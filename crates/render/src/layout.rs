@@ -692,6 +692,8 @@ fn draw_page(
                     None => placeholder(&mut pm, r, "Chart", ppp),
                 }
             }
+            // What it reads and draws comes in its own steps (#2863 parts 2b to 2d).
+            ElementKind::Profile(_) => placeholder(&mut pm, r, "Profile", ppp),
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
                 // Square corners filled as before, so an existing layout draws to the same pixels.
                 let rounded = rounded_rect(r, (*radius * PT_PER_MM * ppp) as f32);

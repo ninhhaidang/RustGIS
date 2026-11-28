@@ -13,10 +13,17 @@ pub(in crate::cmd::layout) fn duplicate_element(s: &mut Session, p: &Value) -> C
     let l = active(s, p)?;
     let e = l.element(id).cloned().ok_or_else(|| format!("no element {id}"))?;
     let name = numbered(&e.name, |n| l.elements.iter().any(|x| x.name == n));
+    let profile = e.kind.is_profile();
     let copy = l.add(name.clone(), (e.x + dx, e.y + dy, e.w, e.h), e.kind);
     if let Some(c) = l.element_mut(copy) {
         c.visible = e.visible;
         c.background = e.background;
+    }
+    // A profile's copy keeps beside the same frame: its box is the frame's side.
+    l.fit_profiles();
+    if profile {
+        let why = "Duplicate Element: a profile's copy is put beside its frame, over the original";
+        s.notify(format!("{why}: its box is the frame's side, so it takes no offset"), false);
     }
     crate::cmd::say_name_cut(s, "Duplicate Element", "the copy's name", &e.name, &name);
     // Its offset can take a text's ink past the page's edge, as a move does (#2703); the lines it

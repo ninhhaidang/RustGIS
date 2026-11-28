@@ -169,6 +169,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("blank-paper", command_uses_blank_paper),
     ("layout-frame-border", command_uses_frame_border),
     ("layout-section", command_uses_section),
+    ("layout-profile", command_uses_profile),
     ("layout-text-size", command_uses_text_size),
     ("layout-legend-fit", command_uses_legend_fit),
     ("layout-legend-class-labels", command_uses_legend_class_labels),
@@ -518,6 +519,17 @@ fn command_uses_section(id: &str, params: &Value) -> bool {
         // A layout file, read as `layout.import` reads it, which `report.existingTemplate` also does.
         "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"sections\""], |e| e.kind.has_sections()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_section)),
+        _ => false,
+    }
+}
+
+/// A layout command that brings in a profile beside a map frame (#2863 part 2): an older reader
+/// refuses the kind `Profile` of a layout file.
+fn command_uses_profile(id: &str, params: &Value) -> bool {
+    match id {
+        // A layout file, read as `layout.import` reads it, which `report.existingTemplate` also does.
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"Profile\""], |e| e.kind.is_profile()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_profile)),
         _ => false,
     }
 }
@@ -1322,6 +1334,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(charts_outlined), "layout-chart-outline"),
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
+        (elements().any(|e| e.kind.is_profile()), "layout-profile"),
         (elements().any(|e| e.kind.has_custom_text_size()), "layout-text-size"),
         (elements().any(legends_fitting), "layout-legend-fit"),
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
@@ -1634,6 +1647,13 @@ mod tests {
             use base64::Engine;
             base64::engine::general_purpose::STANDARD.encode(r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 8 4"/>"#)
         };
+        // A profile beside a frame with no section line of its own, so it needs only its own.
+        let profile_layout = {
+            let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_profile.rgis")).unwrap();
+            let mut layout = serde_json::to_value(&fixture).unwrap()["layouts"][0].clone();
+            layout["elements"][0]["kind"]["MapFrame"]["sections"] = json!([]);
+            layout.to_string()
+        };
         let chart = json!({"kind": "chart"});
         let samples: Vec<(&[&str], &str, Value)> = vec![
             (&["slope-percent"], "raster.function", json!({"function": "slope", "units": "percent"})),
@@ -1658,6 +1678,7 @@ mod tests {
             (&["blank-paper"], "map.basemap", json!({"name": "blank", "color": "#112233"})),
             (&["layout-frame-border"], "layout.update", json!({"element": 1, "border": {}})),
             (&["layout-section"], "layout.update", json!({"element": 1, "section": {"name": "A", "y": 0}})),
+            (&["layout-profile"], "layout.import", json!({"text": profile_layout})),
             (&["layout-text-size"], "layout.update", json!({"element": 1, "textSize": 12})),
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),
