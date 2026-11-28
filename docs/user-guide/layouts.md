@@ -56,14 +56,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     switched or the map renamed, is said and nothing is made); without a name the layout is
     `Publication`; the review says when a layout has that name, so the new one is numbered. The
     **elements** are what is drawn around the map: the locator (the default, named as what it will
-    be, a globe, an inset, both or none), the north arrow (auto, always or none), the legend or not, which
-    can be set always on a box and to list the context layers, the colorbar, the scale bar and the
-    frame grid or not (without it the default reference leaves the graticule out; the map's own
-    graticule is still drawn when on), whether the map may be veiled for the legend's room, and the
-    decimal mark; a choice the sheet can't use is off and isn't sent. Under them, the north
-    arrow's style, the scale bar's units and style, and the legend's title and columns (Auto, or 1
-    to 6) can be picked, and layers ticked to be left out of the legend (every layer of that
-    name). The
+    be, a globe, an inset, both or none), the north arrow (auto, always or none) and its style, the
+    legend or not and its title, the colorbar, the scale bar with its units and style, and the frame
+    grid or not (without it the default reference leaves the graticule out; the map's own graticule
+    is still drawn when on). **Advanced**, closed at first, holds the finer settings, its header
+    counting those changed: the legend always on a box, its context layers listed, its columns
+    (Auto, or 1 to 6) and the layers ticked to be left out of it (every layer of that name, in a
+    list that scrolls), whether the map may be veiled for the legend's room, and the decimal mark. A
+    choice the sheet can't use is off and isn't sent. The
     **placement** is the arrangement (below): `best`, the favourite, one by name or one saved, or
     **Custom**, a corner for each surround (a corner another has swaps the two; on Panel, Editorial
     and Modular only the north arrow and scale bar take one, the locator and legend sitting in the

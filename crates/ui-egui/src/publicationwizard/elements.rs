@@ -9,6 +9,9 @@ use rustgis_engine::render::layout::{legend_lists, tile_listed};
 /// The longest legend title `layout.publication` takes, in characters.
 const MAX_LEGEND_TITLE: usize = 200;
 
+/// The height the layers left out of the legend take before their list scrolls.
+const EXCLUDE_HEIGHT: f32 = 140.0;
+
 /// The locator asked for; `Default` leaves it to `layout.publication`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum LocatorChoice {
@@ -101,7 +104,7 @@ pub(super) enum Control {
     NorthStyle,
     /// The scale bar's units and style.
     ScaleLook,
-    /// The legend's title and columns.
+    /// The legend's title, in the step, and its columns, in its Advanced section.
     LegendLook,
 }
 
@@ -218,6 +221,23 @@ impl Draft {
             return Vec::new();
         }
         listed(s).into_iter().filter(|l| l.left_out(&self.elements)).map(|l| l.name.to_string()).collect()
+    }
+
+    /// How many of the Advanced section's settings are sent other than their default, the layers
+    /// left out counting as one.
+    fn advanced_changed(&self, s: &Session) -> usize {
+        let e = &self.elements;
+        [
+            e.legend_box && self.usable(Control::LegendBox, s),
+            e.context && self.usable(Control::Context, s),
+            self.legend_look(s).1.is_some(),
+            !self.legend_exclude(s).is_empty(),
+            !e.veil && self.usable(Control::Veil, s),
+            e.comma,
+        ]
+        .into_iter()
+        .filter(|&changed| changed)
+        .count()
     }
 
     /// What Create sends: [`Draft::params`] and the elements step's answers, a choice left to the
@@ -410,25 +430,8 @@ pub(super) fn elements_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
         pick_list(ui, "publication_wizard_north_style", tl!("Style"), (usable, why), style, &ArrowStyle::ALL, |v| tl!(v.label()));
     });
     ui.add_space(4.0);
-    // A box the sheet has no use for is off, its tick kept for one that has.
-    let tick = |ui: &mut egui::Ui, usable: bool, on: &mut bool, label: &str, why: &str| {
-        ui.add_enabled(usable, egui::Checkbox::new(on, label)).on_disabled_hover_text(why)
-    };
     ui.checkbox(&mut d.elements.legend, tl!("Legend"));
-    ui.indent("publication_wizard_legend", |ui| {
-        let own_box = d.column() || d.cards();
-        let usable = d.usable(Control::LegendBox, s);
-        let own_note = tl!("In this style the legend has a box of its own.");
-        let why = if own_box { own_note } else { tl!("There is no legend or colorbar to box.") };
-        tick(ui, usable, &mut d.elements.legend_box, tl!("Always on a box"), why);
-        let usable = d.usable(Control::Context, s);
-        tick(ui, usable, &mut d.elements.context, tl!("List the context layers"), tl!("There is no legend to list them in."));
-        if own_box {
-            ui.label(egui::RichText::new(own_note).small().weak());
-        }
-        legend_look_rows(ui, s, d);
-        legend_exclude_rows(ui, s, d);
-    });
+    ui.indent("publication_wizard_legend", |ui| legend_title_row(ui, s, d));
     let usable = d.usable(Control::Colorbar, s);
     let why = colorbar_off_reason(s);
     tick(ui, usable, &mut d.elements.colorbar, tl!("Colorbar"), why)
@@ -451,6 +454,34 @@ pub(super) fn elements_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
         });
     });
     ui.checkbox(&mut d.elements.frame_grid, tl!("Frame grid"));
+    ui.add_space(4.0);
+    // Counted before the section is drawn, so a change shows in its header the next frame.
+    let header = match d.advanced_changed(s) {
+        0 => tl!("Advanced").to_string(),
+        n => i18n::fmt("Advanced ({count})", &[("count", &n.to_string())]),
+    };
+    egui::CollapsingHeader::new(header).id_salt("publication_wizard_advanced").show(ui, |ui| advanced_rows(ui, s, d));
+}
+
+/// A box the sheet has no use for is off, its tick kept for one that has.
+fn tick(ui: &mut egui::Ui, usable: bool, on: &mut bool, label: &str, why: &str) -> egui::Response {
+    ui.add_enabled(usable, egui::Checkbox::new(on, label)).on_disabled_hover_text(why)
+}
+
+/// The fine settings: the legend's box, layers and columns, the veil and the decimal mark.
+fn advanced_rows(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
+    let own_box = d.column() || d.cards();
+    let usable = d.usable(Control::LegendBox, s);
+    let own_note = tl!("In this style the legend has a box of its own.");
+    let why = if own_box { own_note } else { tl!("There is no legend or colorbar to box.") };
+    tick(ui, usable, &mut d.elements.legend_box, tl!("Always on a box"), why);
+    let usable = d.usable(Control::Context, s);
+    tick(ui, usable, &mut d.elements.context, tl!("List the context layers"), tl!("There is no legend to list them in."));
+    if own_box {
+        ui.label(egui::RichText::new(own_note).small().weak());
+    }
+    legend_columns_row(ui, s, d);
+    legend_exclude_rows(ui, s, d);
     let usable = d.usable(Control::Veil, s);
     let why = if d.column() { tl!("In this style the map isn't veiled.") } else { tl!("There is no legend or colorbar to make room for.") };
     tick(ui, usable, &mut d.elements.veil, tl!("Veil the map outside the extent if the legend needs room"), why);
@@ -489,21 +520,36 @@ fn pick_list<T: Copy + PartialEq>(
     });
 }
 
-/// The legend's title and columns.
-fn legend_look_rows(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
-    let usable = d.usable(Control::LegendLook, s);
-    let why = if !d.elements.legend {
-        tl!("There is no legend to title or split.")
+/// Why the legend's title or columns are off: `no_legend` without one.
+fn legend_look_why(s: &Session, d: &Draft, no_legend: &'static str) -> &'static str {
+    if !d.elements.legend {
+        no_legend
     } else if listed(s).is_empty() {
         tl!("The map has no layer the legend lists.")
     } else {
         tl!("Every layer is left out of the legend.")
-    };
+    }
+}
+
+/// The legend's title, with why it is off.
+fn legend_title_row(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
+    let usable = d.usable(Control::LegendLook, s);
+    let why = legend_look_why(s, d, tl!("There is no legend to title."));
     ui.horizontal_wrapped(|ui| {
         let caption = ui.label(tl!("Title"));
         let edit = egui::TextEdit::singleline(&mut d.elements.legend_title).char_limit(MAX_LEGEND_TITLE).desired_width(field_width(ui));
         ui.add_enabled(usable, edit).labelled_by(caption.id).on_disabled_hover_text(why);
     });
+    // With the legend on and no layer for it to list, the reason is said here.
+    if d.elements.legend && !usable {
+        ui.label(egui::RichText::new(why).small().weak());
+    }
+}
+
+/// The legend's columns.
+fn legend_columns_row(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
+    let usable = d.usable(Control::LegendLook, s);
+    let why = legend_look_why(s, d, tl!("There is no legend to split."));
     let columns: Vec<Option<usize>> = std::iter::once(None).chain((1..=MAX_LEGEND_COLUMNS).map(Some)).collect();
     ui.horizontal_wrapped(|ui| {
         let caption = ui.label(tl!("Columns"));
@@ -521,9 +567,6 @@ fn legend_look_rows(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
                 .on_disabled_hover_text(why);
         });
     });
-    if d.elements.legend && !usable {
-        ui.label(egui::RichText::new(why).small().weak());
-    }
 }
 
 /// A box per name the legend lists, ticked to leave its layers out.
@@ -533,17 +576,21 @@ fn legend_exclude_rows(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
         return;
     }
     ui.label(tl!("Leave out of the legend"));
-    for l in listed {
-        let mut out = l.left_out(&d.elements);
-        let why = tl!("There is no legend to leave it out of.");
-        let tick = egui::Checkbox::new(&mut out, l.name);
-        if ui.add_enabled(d.elements.legend, tick).on_disabled_hover_text(why).changed() {
-            d.elements.legend_exclude.retain(|k| !l.layers.contains(k));
-            if out {
-                d.elements.legend_exclude.extend(l.layers);
+    // The step scrolls around the list: without a floor of its own the list takes what the window
+    // has left, a couple of rows.
+    let list = egui::ScrollArea::vertical().id_salt("publication_wizard_exclude").max_height(EXCLUDE_HEIGHT);
+    list.min_scrolled_height(EXCLUDE_HEIGHT).auto_shrink([false, true]).show(ui, |ui| {
+        for l in listed {
+            let mut out = l.left_out(&d.elements);
+            let why = tl!("There is no legend to leave it out of.");
+            if tick(ui, d.elements.legend, &mut out, l.name, why).changed() {
+                d.elements.legend_exclude.retain(|k| !l.layers.contains(k));
+                if out {
+                    d.elements.legend_exclude.extend(l.layers);
+                }
             }
         }
-    }
+    });
 }
 
 #[cfg(test)]
@@ -596,7 +643,38 @@ mod tests {
         ticked_box(h, label).accesskit_node().is_disabled()
     }
 
+    /// The header of the Advanced section, whatever it counts.
+    fn advanced(h: &Wizard) -> egui_kittest::Node<'_> {
+        h.get_all_by_role(Role::DisclosureTriangle).next().expect("the Advanced header")
+    }
+
+    fn open_advanced(h: &mut Wizard) {
+        if advanced(h).accesskit_node().data().is_expanded() == Some(true) {
+            return;
+        }
+        advanced(h).scroll_to_me();
+        h.run_steps(4);
+        advanced(h).click();
+        h.run_steps(8);
+    }
+
+    /// The elements step prepared by `prepare`, its Advanced section open.
+    fn opened_step(prepare: impl FnOnce(&mut RustGisApp)) -> Wizard {
+        let mut h = step_of(prepare);
+        open_advanced(&mut h);
+        h
+    }
+
     fn click_box(h: &mut Wizard, label: &str) {
+        if h.query_by_role_and_label(Role::CheckBox, label).is_none() {
+            open_advanced(h);
+        }
+        // A scroll reaches the innermost area only: for a layer in the list, the box under the
+        // list brings the list into view first.
+        if let Some(under) = h.query_by_role_and_label(Role::CheckBox, "Veil the map outside the extent if the legend needs room") {
+            under.scroll_to_me();
+            h.run_steps(4);
+        }
         ticked_box(h, label).scroll_to_me();
         h.run_steps(4);
         ticked_box(h, label).click();
@@ -607,6 +685,9 @@ mod tests {
     /// north arrow's.
     fn pick(h: &mut Wizard, label: &str, nth: usize) {
         // The step scrolls: one below the window is brought into view first.
+        if h.query_all_by_role_and_label(Role::RadioButton, label).nth(nth).is_none() {
+            open_advanced(h);
+        }
         h.get_all_by_role_and_label(Role::RadioButton, label).nth(nth).expect("the radio").scroll_to_me();
         h.run_steps(4);
         h.get_all_by_role_and_label(Role::RadioButton, label).nth(nth).expect("the radio").click();
@@ -843,6 +924,7 @@ mod tests {
         choose(&mut h, "Style", 0, "Compass rose");
         choose(&mut h, "Units", 0, "Kilometers");
         choose(&mut h, "Style", 1, "Single line");
+        open_advanced(&mut h);
         choose(&mut h, "Columns", 0, "3");
         h.get_by_role_and_label(Role::TextInput, "Title").focus();
         h.run_steps(4);
@@ -856,17 +938,17 @@ mod tests {
     fn a_look_with_no_element_is_off() {
         let off_combo = |h: &Wizard, caption: &str, nth| combo(h, caption, nth).accesskit_node().is_disabled();
         let title_off = |h: &Wizard| h.get_by_role_and_label(Role::TextInput, "Title").accesskit_node().is_disabled();
-        let h = step_of(|_| {});
+        let h = opened_step(|_| {});
         assert!(!off_combo(&h, "Style", 0) && !off_combo(&h, "Style", 1) && !off_combo(&h, "Units", 0));
         assert!(!off_combo(&h, "Columns", 0) && !title_off(&h));
-        let h = step_of(|app| {
+        let h = opened_step(|app| {
             let e = &mut app.dialogs.publication.as_mut().unwrap().elements;
             *e = Elements { north: NorthChoice::None, legend: false, scale_bar: false, ..looks() };
         });
         assert!(off_combo(&h, "Style", 0) && off_combo(&h, "Style", 1) && off_combo(&h, "Units", 0));
         assert!(off_combo(&h, "Columns", 0) && title_off(&h));
         assert_eq!(draft(&h).elements.legend_title, "  Key  ", "kept");
-        let h = step_of(|app| {
+        let h = opened_step(|app| {
             for l in &mut app.session.map_mut().layers {
                 l.visible = false;
             }
@@ -1004,7 +1086,8 @@ mod tests {
             let out = out_of(app, &["Hidden", "Drawings", "Heights"]);
             app.dialogs.publication.as_mut().unwrap().elements.legend_exclude = out;
         };
-        let h = step_of(prepare);
+        let mut h = step_of(prepare);
+        open_advanced(&mut h);
         assert_eq!(added(&h.state().session, draft(&h)), json!({}));
         for label in ["Cities", "Parcels"] {
             assert!(h.query_by_role_and_label(Role::CheckBox, label).is_some(), "{label}");
@@ -1018,6 +1101,7 @@ mod tests {
     #[test]
     fn one_box_leaves_out_every_layer_of_a_name() {
         let mut h = step_of(|app| named(app, &["Cities", "cities", "Roads"]));
+        open_advanced(&mut h);
         assert!(h.query_by_role_and_label(Role::CheckBox, "cities").is_none(), "one box");
         click_box(&mut h, "Cities");
         assert_eq!(added(&h.state().session, draft(&h)), json!({"legend": {"exclude": ["Cities"]}}));
@@ -1064,12 +1148,13 @@ mod tests {
     /// With no legend the list is off and nothing is sent; the ticks are kept.
     #[test]
     fn without_a_legend_nothing_is_left_out() {
-        let h = step_of(|app| {
+        let mut h = step_of(|app| {
             named(app, &["Cities"]);
             let out = out_of(app, &["Cities"]);
             let e = &mut app.dialogs.publication.as_mut().unwrap().elements;
             (e.legend, e.legend_exclude) = (false, out);
         });
+        open_advanced(&mut h);
         assert!(off(&h, "Cities"));
         assert_eq!(added(&h.state().session, draft(&h)), json!({"legend": "none"}));
         assert_eq!(draft(&h).elements.legend_exclude.len(), 1, "kept");
@@ -1078,12 +1163,13 @@ mod tests {
     /// With every layer left out the legend has no title or columns, and says why.
     #[test]
     fn with_every_layer_left_out_the_legend_has_no_look() {
-        let h = step_of(|app| {
+        let mut h = step_of(|app| {
             named(app, &["Cities"]);
             let out = out_of(app, &["Cities"]);
             let e = &mut app.dialogs.publication.as_mut().unwrap().elements;
             (e.legend_title, e.legend_columns, e.legend_exclude) = ("Key".into(), Some(2), out);
         });
+        open_advanced(&mut h);
         assert_eq!(added(&h.state().session, draft(&h)), json!({"legend": {"exclude": ["Cities"]}}));
         assert!(combo(&h, "Columns", 0).accesskit_node().is_disabled());
         assert!(h.query_by_label_contains("Every layer is left out").is_some(), "said");
@@ -1093,7 +1179,8 @@ mod tests {
     /// With nothing to list there is no box to tick, and the step says so once.
     #[test]
     fn with_nothing_to_list_no_layer_is_offered() {
-        let h = step_of(|app| named(app, &[]));
+        let mut h = step_of(|app| named(app, &[]));
+        open_advanced(&mut h);
         assert!(h.query_by_label_contains("Leave out of the legend").is_none());
         assert_eq!(h.query_all_by_label_contains("no layer the legend lists").count(), 1);
     }
@@ -1129,6 +1216,78 @@ mod tests {
         assert!(l.elements.iter().any(|e| left_out(&e.kind)));
         h.state_mut().run("edit.undo", Value::Null).unwrap();
         assert_eq!(h.state().session.project.layouts.len(), before);
+    }
+
+    /// The fine settings are in the Advanced section, closed until opened.
+    #[test]
+    fn the_fine_settings_are_in_a_section_that_starts_closed() {
+        let mut h = step_of(|app| named(app, &["Cities"]));
+        let inside = |h: &Wizard| {
+            [
+                (Role::CheckBox, "Always on a box"),
+                (Role::CheckBox, "List the context layers"),
+                (Role::ComboBox, "Columns"),
+                (Role::CheckBox, "Cities"),
+                (Role::CheckBox, "Veil the map outside the extent if the legend needs room"),
+                (Role::RadioButton, "Comma (1,5)"),
+            ]
+            .map(|(role, label)| h.query_by_role_and_label(role, label).is_some())
+        };
+        assert_eq!(advanced(&h).accesskit_node().data().is_expanded(), Some(false));
+        assert_eq!(inside(&h), [false; 6]);
+        assert!(h.query_by_role_and_label(Role::TextInput, "Title").is_some(), "the title stays out");
+        open_advanced(&mut h);
+        assert_eq!(advanced(&h).accesskit_node().data().is_expanded(), Some(true));
+        assert_eq!(inside(&h), [true; 6]);
+    }
+
+    /// The header counts the settings sent that differ from their default: the layers left out as
+    /// one, and none the sheet can't use.
+    #[test]
+    fn the_header_counts_the_settings_changed() {
+        let header = |prepare: fn(&mut RustGisApp), want: &str| {
+            let h = step_of(prepare);
+            assert!(h.query_by_role_and_label(Role::DisclosureTriangle, want).is_some(), "{want}");
+        };
+        header(|_| {}, "Advanced");
+        header(
+            |app| {
+                named(app, &["Cities", "Roads", "Rivers"]);
+                let out = out_of(app, &["Cities", "Roads"]);
+                let e = &mut app.dialogs.publication.as_mut().unwrap().elements;
+                (e.comma, e.veil, e.legend_exclude) = (true, false, out);
+            },
+            "Advanced (3)",
+        );
+        fn every() -> Elements {
+            Elements { legend_box: true, context: true, legend_columns: Some(2), veil: false, comma: true, ..Elements::default() }
+        }
+        header(|app| app.dialogs.publication.as_mut().unwrap().elements = every(), "Advanced (5)");
+        header(
+            |app| {
+                let d = app.dialogs.publication.as_mut().unwrap();
+                (d.style, d.elements) = ("panel".into(), every());
+            },
+            "Advanced (3)",
+        );
+        header(|app| app.dialogs.publication.as_mut().unwrap().elements = Elements { legend: false, ..every() }, "Advanced (1)");
+    }
+
+    /// With many layers the list keeps its height and scrolls to the last.
+    #[test]
+    fn a_long_list_of_layers_scrolls() {
+        let mut h = step_of(|app| {
+            let names: Vec<String> = (0..100).map(|n| format!("Layer {n:02}")).collect();
+            named(app, &names.iter().map(String::as_str).collect::<Vec<_>>());
+        });
+        open_advanced(&mut h);
+        let top = h.get_by_label("Leave out of the legend").rect().top();
+        let below = ticked_box(&h, "Veil the map outside the extent if the legend needs room").rect().top();
+        // The list, with its caption and the spacing around them.
+        let gap = below - top;
+        assert!(gap > EXCLUDE_HEIGHT && gap < EXCLUDE_HEIGHT + 60.0, "{gap}");
+        click_box(&mut h, "Layer 99");
+        assert_eq!(added(&h.state().session, draft(&h)), json!({"legend": {"exclude": ["Layer 99"]}}));
     }
 
     /// The default locator is named as what it will be.
@@ -1177,17 +1336,17 @@ mod tests {
     /// What the sheet can't use is off, and says why.
     #[test]
     fn what_the_sheet_cant_use_is_off() {
-        let h = step_of(|_| {});
+        let h = opened_step(|_| {});
         for label in ["Always on a box", "List the context layers", "Scale bar", "Veil the map outside the extent if the legend needs room"]
         {
             assert!(!off(&h, label), "classic: {label}");
         }
-        let h = step_of(|app| app.dialogs.publication.as_mut().unwrap().style = "panel".into());
+        let h = opened_step(|app| app.dialogs.publication.as_mut().unwrap().style = "panel".into());
         assert!(off(&h, "Always on a box") && off(&h, "Veil the map outside the extent if the legend needs room"));
         assert!(h.query_by_label_contains("a box of its own").is_some(), "said");
-        let h = step_of(|app| app.dialogs.publication.as_mut().unwrap().elements.legend = false);
+        let h = opened_step(|app| app.dialogs.publication.as_mut().unwrap().elements.legend = false);
         assert!(off(&h, "List the context layers") && off(&h, "Always on a box"));
-        let h = step_of(globe);
+        let h = opened_step(globe);
         assert!(off(&h, "Scale bar"));
         assert!(h.query_by_label_contains("whole globe draws no scale bar").is_some(), "said");
     }
@@ -1199,7 +1358,8 @@ mod tests {
         open(&mut app);
         app.dialogs.publication.as_mut().unwrap().step = Step::Elements;
         app.dialogs.publication.as_mut().unwrap().style = "panel".into();
-        let h = harness_sized(app, egui::vec2(320.0, 900.0));
+        let mut h = harness_sized(app, egui::vec2(320.0, 900.0));
+        open_advanced(&mut h);
         for label in ["Default: Globe", "Inset", "Inset and globe", "Comma (1,5)"] {
             let rect = h.get_by_role_and_label(Role::RadioButton, label).rect();
             assert!(rect.left() >= 0.0 && rect.right() <= 320.0, "{label} at {rect:?}");
@@ -1215,7 +1375,8 @@ mod tests {
         named(&mut app, &[long]);
         open(&mut app);
         app.dialogs.publication.as_mut().unwrap().step = Step::Elements;
-        let h = harness_sized(app, egui::vec2(320.0, 900.0));
+        let mut h = harness_sized(app, egui::vec2(320.0, 900.0));
+        open_advanced(&mut h);
         let rect = ticked_box(&h, long).rect();
         assert!(rect.left() >= 0.0 && rect.right() <= 320.0, "a long name at {rect:?}");
     }
