@@ -15,11 +15,11 @@ which project the user wants to operate on **before** starting the server.
 | User's goal | Entry point |
 | --- | --- |
 | Install RustGIS or make its CLI available to the agent | Read [install-from-agent](references/install-from-agent.md); detect the user's platform, install the app and CLI, verify the CLI, then register MCP. |
-| Manage the map already open in the desktop app | Start **MCP Relay** in the app's Command Search (Ctrl+K), confirm `127.0.0.1:8767`, then register `rustgis-cli mcp --attach`. |
+| Manage the map already open in the desktop app | Start **MCP Relay** in the app's Command Search (Ctrl+K), confirm the status bar shows it, then register `rustgis-cli mcp --attach`. |
 | Work in a separate headless project | Register `rustgis-cli mcp --sample`, `--project file.rgis`, or repeatable `--data file.geojson`. This is the agent's own project, not the desktop app. |
 | Use the browser app | Open <https://web.rustgis.app>. The desktop loopback relay is not a browser-management interface. |
 
-**For the open app, `--attach` is mandatory.** Do not silently fall back to a
+**For the open app, `--attach` (or MCP over HTTP) is mandatory.** Do not silently fall back to a
 private project if the relay is unavailable. Do not combine `--attach` with
 `--sample`, `--project` or `--data`; the CLI rejects that combination.
 
@@ -31,8 +31,11 @@ private project if the relay is unavailable. Do not combine `--attach` with
    Control RustGIS** in the AI Assistant's settings (it also lets attached
    agents use files and the network), or open Command Search (Ctrl+K) and run
    **MCP Relay** (`ui.mcpRelay`). Confirm the status bar says
-   `MCP relay listening on 127.0.0.1:8767`. The listener is off until started
-   and remains active until the app closes.
+   `MCP relay · n attached` (0 until an agent connects; with Full access on,
+   `MCP relay · full access · n attached`). The listener is off
+   until started, and runs until the user clicks that status bar text or the
+   app closes.
+   Ticking the box is remembered: the relay then starts with the app.
 3. Register the attached server in the agent, for example:
 
    ```sh
@@ -41,8 +44,10 @@ private project if the relay is unavailable. Do not combine `--attach` with
    codex mcp add rustgis-app -- rustgis-cli mcp --attach
    ```
 
-   The MCP client launches the stdio process; do not start a separate HTTP
-   server. Add `--yes` only when the user's task authorizes file/network access.
+   The MCP client launches the stdio process; do not start it yourself. Add
+   `--yes` only when the user's task authorizes file/network access. A client
+   that speaks MCP over HTTP can connect without `rustgis-cli mcp`: see the
+   install reference.
 4. Call `list_layers` and `view_map` to establish that this is the user's open
    map before changing it. If connection fails, check that the app is still
    open, MCP Relay is active, and the selected port matches. Do not claim
@@ -73,16 +78,27 @@ port, start the app command with `ui.mcpRelay {"port": 9000}` and use
 
 ## Access and project boundaries
 
-- File and network commands **still require `--yes` when attached**, just as
-  in a private server, unless the user ticked **Let your Agents Control
-  RustGIS**, which allows them for attached agents. It also permits plugin commands and opening project
-  text, which can bring in web layers. Do not enable it to conceal a refusal.
-- Plugin management, scripts, tasks, models and the GeoLibre runner are not
-  available through this MCP surface; `--yes` does not unlock them.
-- In attached mode, opening, replacing, undoing and saving act on the user's
-  open project. Inspect first and preserve their work; do not overwrite it
-  merely to create an example. In private mode, the project belongs to the
-  agent and stays in memory until saved.
+- File and network commands, and commands that plugins add, **still require
+  `--yes` when attached**, just as in a private server, unless the user ticked
+  **Let your Agents Control RustGIS**, which allows them for attached agents
+  even without `--yes`. Do not ask for either to get around a refusal.
+- Installing, removing and listing plugins, scripts, tasks, models and the GeoLibre runner are
+  reserved to the user, though `search_commands` lists them; `--yes` does not
+  unlock them.
+- In attached mode the project is the user's. Creating, opening or otherwise
+  replacing it is refused, and `edit.undo` and `edit.redo` work only on this
+  agent's own steps (agents attached with `--attach` or over HTTP count as one
+  agent). Saving, with file access, saves the user's project, and
+  saving to a path (`project.saveAs`, or `project.save` with one) makes that
+  file their open project. For a copy, use `project.package` with a `.rgispkg`
+  path, which leaves it where it is. Inspect first and preserve their work.
+- **Full access** is a separate box under **Let your Agents Control RustGIS**
+  that the user ticks for that session. It lifts every refusal above for
+  `--attach` and HTTP agents, so it is more than a refused undo or project
+  change needs: ask the user to do that step in the app instead. Ask for Full
+  access only when the task needs a reserved command.
+- In private mode the project belongs to the agent, which may replace and undo
+  in it, and it stays in memory until saved.
 - `view_map` can fetch tiles for web tile layers already in the project.
   Do not describe the default access policy as a complete offline guarantee.
 
