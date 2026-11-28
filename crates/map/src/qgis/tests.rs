@@ -1858,6 +1858,39 @@ fn raster_image_markers_read_a_file_address_as_the_file_it_names() {
     }
 }
 
+/// A raster image marker follows a picture annotation's rules: a project on a share reads the images
+/// in its own folder, not the rest of the share, and a `.qgz` attachment is one in either case.
+#[test]
+fn raster_image_markers_on_a_share_stay_in_the_project_folder() {
+    let asked = std::cell::RefCell::new(Vec::new());
+    let mut read = |source: &str, _: Option<&SvgColours>| {
+        asked.borrow_mut().push(source.to_string());
+        Ok(("QUJD".to_string(), 1.0, false))
+    };
+    let dir = r"\\nas\gis\proj";
+    for (file, refusal) in [
+        (r"..\..\x.png", Some("leaves the project's folder")),
+        (r"\\nas\gis\proj\..\other\x.png", Some("leaves the project's folder")),
+        (r"\\other\share\x.png", Some("network share")),
+        ("ATTACHMENT:x.png", Some(".qgz project")),
+        ("sub/x.png", None),
+        (r"\\NAS\gis\proj\x.png", None),
+    ] {
+        asked.borrow_mut().clear();
+        let mut report = Report::default();
+        let s = super::read_style(&marker_qml("1", &raster_marker(file, "")), "Pins", dir, &mut read, &mut report).unwrap();
+        let Some(Renderer::Single(sym)) = &s.renderer else { panic!("{file}") };
+        match refusal {
+            Some(why) => {
+                assert_eq!(sym.marker, Marker::Circle, "{file}");
+                assert!(asked.borrow().is_empty(), "{file}: {:?}", asked.borrow());
+                assert!(report.notes.iter().any(|n| n.text.contains(why)), "{file}: {:?}", report.notes);
+            }
+            None => assert_eq!(asked.borrow().len(), 1, "{file}: {:?}", report.notes),
+        }
+    }
+}
+
 /// A raster image marker whose image a field or an expression gives has no image of its own to
 /// read; the note says that, not that it has none.
 #[test]
@@ -3794,6 +3827,127 @@ fn a_dropped_virtual_filter_is_not_noted_for_letter_case() {
     read_project(&qgs, "/d", &mut report).unwrap();
     assert!(report.notes.iter().any(|n| n.layer == "v" && n.text.contains("too long to read together")), "{:?}", report.notes);
     assert_eq!(letter_case_notes(&report, "v"), 0, "{:?}", report.notes);
+}
+
+#[test]
+fn picture_annotations_reject_unsafe_paths() {
+    let cases = [
+        (r"\\server\share\a.png", "/d", "network share"),
+        ("//server/share/a.png", "/d", "network share"),
+        (r"/\server\share\a.png", "/d", "network share"),
+        (r"\/server/share/a.png", "/d", "network share"),
+        ("C:relative.png", "/d", "drive's working folder"),
+        ("https://example.com/a.png", "/d", "web address"),
+        ("file:///etc/passwd.png", "/d", "web address"),
+        ("attachment:a.png", "/d", ".qgz project"),
+        ("relative.png", "", "folder the import wasn't given"),
+    ];
+    for (path, dir, expected_note) in cases {
+        let qgs = format!(
+            r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs><projectlayers>
+            <maplayer type="annotation"><id>a</id><layername>Pics</layername><items>
+              <item type="picture" path="{path}" xMin="0" yMin="0" xMax="1" yMax="1"/>
+            </items></maplayer></projectlayers></qgis>"#
+        );
+        let mut report = Report::default();
+        let p = read_project(&qgs, dir, &mut report).unwrap();
+        assert!(p.layers[0].annotations.is_empty(), "{path} (dir={dir:?}) produced {:?}", p.layers[0].annotations);
+        assert!(
+            report.notes.iter().any(|n| n.layer == "Pics" && n.kind == NoteKind::Skipped && n.text.contains(expected_note)),
+            "{path}: {:?}",
+            report.notes
+        );
+    }
+
+    // A refused picture still keeps its background box and frame graphics, omitting only the picture.
+    let qgs = r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs><projectlayers>
+      <maplayer type="annotation"><id>a</id><layername>Framed</layername><items>
+        <item type="picture" path="\\server\share\a.png" backgroundEnabled="1" frameEnabled="1" xMin="0" yMin="0" xMax="1" yMax="1">
+          <symbol type="fill" name="backgroundSymbol"><layer class="SimpleFill"><prop k="color" v="255,255,255,255"/></layer></symbol>
+          <symbol type="fill" name="frameSymbol"><layer class="SimpleFill"><prop k="outline_color" v="0,0,0,255"/></layer></symbol>
+        </item>
+      </items></maplayer></projectlayers></qgis>"#;
+    let mut report = Report::default();
+    let p = read_project(qgs, "/d", &mut report).unwrap();
+    let anns = &p.layers[0].annotations;
+    assert_eq!(anns.len(), 2, "background and frame must be kept: {anns:?}");
+    assert!(anns.iter().all(|a| a.graphic.kind == "rectangle" && a.picture.is_none()), "{anns:?}");
+    assert!(
+        report.notes.iter().any(|n| n.layer == "Framed" && n.kind == NoteKind::Skipped && n.text.contains("network share")),
+        "{:?}",
+        report.notes
+    );
+
+    // An absolute UNC picture path inside the user-opened UNC project folder is accepted, while
+    // another share, sibling folder, or `..` traversal escaping `dir` stays refused.
+    let unc_dir = r"\\nas\gis\proj";
+    for allowed in [r"\\nas\gis\proj\pic.png", r"\\nas\gis\proj\sub\pic.png", r"\\nas\gis\proj\sub\..\pic.png", "//nas/gis/proj/pic.png"] {
+        let qgs = format!(
+            r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs><projectlayers>
+            <maplayer type="annotation"><id>a</id><layername>UncOk</layername><items>
+              <item type="picture" path="{allowed}" xMin="0" yMin="0" xMax="1" yMax="1"/>
+            </items></maplayer></projectlayers></qgis>"#
+        );
+        let mut report = Report::default();
+        let p = read_project(&qgs, unc_dir, &mut report).unwrap();
+        assert_eq!(p.layers[0].annotations.len(), 1, "{allowed}: {:?}", report.notes);
+        assert_eq!(p.layers[0].annotations[0].picture.as_deref(), Some(allowed));
+        assert!(!report.notes.iter().any(|n| n.text.contains("network share")), "{allowed}: {:?}", report.notes);
+    }
+    for denied in [
+        r"\\other\share\pic.png",
+        r"\\nas\other\pic.png",
+        r"\\nas\gis\proj2\pic.png",
+        r"\\nas\gis\proj\..\other\pic.png",
+        r"\\nas\gis\proj\sub\..\..\other\pic.png",
+        r"\\nas\gis\proj//other/pic.png",
+        r"\\nas\gis\proj/\other/pic.png",
+    ] {
+        let qgs = format!(
+            r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs><projectlayers>
+            <maplayer type="annotation"><id>a</id><layername>UncNo</layername><items>
+              <item type="picture" path="{denied}" xMin="0" yMin="0" xMax="1" yMax="1"/>
+            </items></maplayer></projectlayers></qgis>"#
+        );
+        let mut report = Report::default();
+        let p = read_project(&qgs, unc_dir, &mut report).unwrap();
+        assert!(p.layers[0].annotations.is_empty(), "{denied} produced {:?}", p.layers[0].annotations);
+        assert!(
+            report.notes.iter().any(|n| n.layer == "UncNo" && n.kind == NoteKind::Skipped && n.text.contains("network share")),
+            "{denied}: {:?}",
+            report.notes
+        );
+    }
+
+    // A relative picture path whose first segment happens to match a relative project folder is
+    // still resolved relative to `dir` rather than treated as already resolved.
+    assert_eq!(local_image_source("maps/logo.png", "maps"), Ok(ImageSource::File("maps/maps/logo.png".into())));
+    assert_eq!(check_resolved_image_source("data/../pic.png", "data"), Ok(ImageSource::File("data/../pic.png".into())));
+
+    // A relative picture path inside a UNC project folder stays allowed when it remains under
+    // `dir`, but is refused when `..` climbs outside the opened share folder.
+    assert_eq!(local_image_source("sub/../pic.png", unc_dir), Ok(ImageSource::File(format!("{unc_dir}/sub/../pic.png"))));
+    for escaping in ["../other/pic.png", "sub/../../other/pic.png", "../../../other/share/pic.png"] {
+        assert!(
+            local_image_source(escaping, unc_dir).is_err_and(|e| e.contains("network share")),
+            "{escaping} under {unc_dir} should be refused"
+        );
+    }
+    // A relative picture climbing out of a project folder on a share says it leaves that folder,
+    // read from the project and checked again once resolved.
+    let qgs = r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs><projectlayers>
+      <maplayer type="annotation"><id>a</id><layername>Up</layername><items>
+        <item type="picture" path="../img/x.png" xMin="0" yMin="0" xMax="1" yMax="1"/>
+      </items></maplayer></projectlayers></qgis>"#;
+    let mut report = Report::default();
+    let p = read_project(qgs, unc_dir, &mut report).unwrap();
+    assert!(p.layers[0].annotations.is_empty(), "{:?}", p.layers[0].annotations);
+    assert!(report.notes.iter().any(|n| n.layer == "Up" && n.text.contains("leaves the project's folder")), "{:?}", report.notes);
+    assert!(check_resolved_image_source(r"\\nas\gis\proj/../img/x.png", unc_dir).is_err_and(|e| e.contains("leaves the project's folder")));
+    // The share's server and share names (and folders) match in either case, as on Windows.
+    assert_eq!(local_image_source(r"\\NAS\Gis\proj\pic.png", unc_dir), Ok(ImageSource::File(r"\\NAS\Gis\proj\pic.png".into())));
+    // Local sibling assets remain allowed when the project folder is local.
+    assert_eq!(local_image_source("../other/pic.png", "/d/proj"), Ok(ImageSource::File("/d/proj/../other/pic.png".into())));
 }
 
 /// Layers past the most an import reads are a data loss only when one of them holds data: a

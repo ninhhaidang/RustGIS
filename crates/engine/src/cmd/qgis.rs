@@ -290,7 +290,7 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
         let mut landed_on = None;
         let result = rustgis_data::progress::without_counting(|| {
             if layer.kind == "annotation" {
-                add_annotations(s, layer, crs, canvas.as_ref(), dir.is_some(), &mut pictures, &mut report)
+                add_annotations(s, layer, crs, canvas.as_ref(), dir.as_deref(), &mut pictures, &mut report)
                     .map(|(name, d)| Some((name, Some(d))))
             } else {
                 add_layer(s, layer, dir.is_some(), view, &mut landed_on, &mut connections, &mut report)
@@ -1005,9 +1005,18 @@ fn saved_database_connection(s: &mut Session, what: &str, connection: &str, made
     }
 }
 
+/// Defensively validates a picture annotation path already resolved against `dir` before
+/// filesystem access, without re-prefixing `dir`. Delegates to
+/// [`qgis::check_resolved_image_source`], which keeps paths inside the user-opened project folder
+/// `dir` (including UNC project folders) as file sources while refusing other shares and unsafe
+/// paths.
+fn checked_annotation_picture(picture: &str, dir: Option<&str>) -> Result<qgis::ImageSource, &'static str> {
+    qgis::check_resolved_image_source(picture, dir.unwrap_or(""))
+}
+
 /// Adds a QGIS annotation layer as a graphics layer: its annotations taken from its coordinate
 /// system (else the project's, `project_crs`) to longitude/latitude, its pictures read from their
-/// files (a relative one only with the project's folder, `has_dir`), its opacity, blending and
+/// files (a relative one only with the project's folder, `dir`), its opacity, blending and
 /// scale range from its style. What can't be placed or read is noted.
 ///
 /// On the thread that runs the import, as the import's other layers are: like opening a project,
@@ -1021,7 +1030,7 @@ fn add_annotations(
     layer: &qgis::ProjectLayer,
     project_crs: Option<&str>,
     canvas: Option<&rustgis_data::raster::crs::Transformer>,
-    has_dir: bool,
+    dir: Option<&str>,
     pictures: &mut Pictures,
     report: &mut Report,
 ) -> Result<(String, Drawn), String> {
@@ -1087,24 +1096,29 @@ fn add_annotations(
                 Some(Ok(b64)) if b64.len() > left => None,
                 Some(read) => Some(read.clone()),
                 None => {
-                    // Its size first, from its text or its file's length (base64 is 4 bytes for 3):
-                    // one that can't fit isn't read.
-                    let size = match picture.strip_prefix("base64:") {
-                        Some(b64) => Some(b64.trim().len()),
-                        None => std::fs::metadata(picture)
-                            .ok()
-                            .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX).div_ceil(3).saturating_mul(4)),
-                    };
-                    let read = if !has_dir && picture.strip_prefix("base64:").is_none() && qgis::is_relative(picture) {
-                        Err(format!("{picture}, relative to the project's folder, which the import wasn't given (pass dir)"))
-                    } else if size.is_some_and(|size| size > left) {
-                        pictures.over.insert(picture.clone());
-                        over += 1;
-                        continue;
-                    } else if let Some(b64) = picture.strip_prefix("base64:") {
-                        super::graphics::picture(&json!({"image": b64}))
-                    } else {
-                        super::graphics::picture(&json!({"path": picture}))
+                    let read = match checked_annotation_picture(picture, dir) {
+                        Err(why) => Err(format!("{picture}: {why}")),
+                        Ok(source) => {
+                            // Its size first, from its text or its file's length (base64 is 4 bytes for 3):
+                            // one that can't fit isn't read.
+                            let size = match &source {
+                                qgis::ImageSource::Base64 => Some(picture.strip_prefix("base64:").unwrap_or_default().trim().len()),
+                                qgis::ImageSource::File(path) => std::fs::metadata(path)
+                                    .ok()
+                                    .map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX).div_ceil(3).saturating_mul(4)),
+                            };
+                            if size.is_some_and(|size| size > left) {
+                                pictures.over.insert(picture.clone());
+                                over += 1;
+                                continue;
+                            }
+                            match source {
+                                qgis::ImageSource::Base64 => {
+                                    super::graphics::picture(&json!({"image": picture.strip_prefix("base64:").unwrap_or_default()}))
+                                }
+                                qgis::ImageSource::File(path) => super::graphics::picture(&json!({"path": path})),
+                            }
+                        }
                     };
                     if read.as_ref().is_ok_and(|b64| b64.len() > left) {
                         pictures.over.insert(picture.clone());
@@ -2483,4 +2497,128 @@ fn import_style(s: &mut Session, p: &Value) -> CmdResult {
     }
     notify_report(s, &report);
     Ok(json!({"notes": report.notes.iter().map(note_json).collect::<Vec<_>>()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn add_annotations_refuses_unsafe_picture_paths_defensively() {
+        let mut s = Session::new(crate::Project::default());
+        let rect = rustgis_data::Geometry::Polygon(vec![vec![vec![
+            rustgis_geom::Coord::new(0.0, 0.0),
+            rustgis_geom::Coord::new(1.0, 0.0),
+            rustgis_geom::Coord::new(1.0, 1.0),
+            rustgis_geom::Coord::new(0.0, 1.0),
+            rustgis_geom::Coord::new(0.0, 0.0),
+        ]]]);
+        let layer = qgis::ProjectLayer {
+            id: "a".into(),
+            name: "Direct".into(),
+            provider: String::new(),
+            kind: "annotation".into(),
+            vector: false,
+            visible: true,
+            checked: true,
+            group: None,
+            definition_query: None,
+            crs: Some("EPSG:4326".into()),
+            source: qgis::Source::Other { provider: String::new() },
+            style: qgis::Style::default(),
+            annotations: vec![
+                qgis::Annotation {
+                    graphic: rustgis_map::graphics::Graphic::new("picture", rect.clone()),
+                    picture: Some(r"\\server\share\a.png".into()),
+                    keep_aspect: false,
+                },
+                qgis::Annotation {
+                    graphic: rustgis_map::graphics::Graphic::new("picture", rect.clone()),
+                    picture: Some(r"/\server\share\b.png".into()),
+                    keep_aspect: false,
+                },
+                qgis::Annotation {
+                    graphic: rustgis_map::graphics::Graphic::new("picture", rect),
+                    picture: Some("C:rel.png".into()),
+                    keep_aspect: false,
+                },
+            ],
+        };
+        let mut pictures = Pictures::default();
+        let mut report = Report::default();
+        add_annotations(&mut s, &layer, Some("EPSG:4326"), None, Some("/tmp"), &mut pictures, &mut report).unwrap();
+        let added = s.map().layer_by_name("Direct").unwrap();
+        assert!(added.dataset.features.is_empty());
+        assert!(report.notes.iter().any(|n| n.text.contains("network share")), "{:?}", report.notes);
+    }
+
+    #[test]
+    fn add_annotations_keeps_relative_pictures_under_unc_project_folder_and_uses_resolved_path() {
+        let unc_dir = r"\\server\share\proj";
+        let qgs = r#"<qgis><projectCrs><spatialrefsys><authid>EPSG:4326</authid></spatialrefsys></projectCrs><projectlayers>
+          <maplayer type="annotation"><id>a</id><layername>UncPics</layername><items>
+            <item type="picture" path="pic.png" xMin="0" yMin="0" xMax="1" yMax="1"/>
+          </items></maplayer></projectlayers></qgis>"#;
+        let mut report = Report::default();
+        let project = qgis::read_project(qgs, unc_dir, &mut |_, _| Err(("unused", false)), &mut report).unwrap();
+        assert_eq!(project.layers[0].annotations.len(), 1);
+        let resolved = project.layers[0].annotations[0].picture.as_deref().unwrap();
+        assert_eq!(resolved, r"\\server\share\proj/pic.png");
+        assert_eq!(checked_annotation_picture(resolved, Some(unc_dir)), Ok(qgis::ImageSource::File(r"\\server\share\proj/pic.png".into())));
+        // A different network share is still refused even when the project itself lives on a UNC folder.
+        assert!(checked_annotation_picture(r"\\other\share\pic.png", Some(unc_dir)).is_err());
+        assert!(checked_annotation_picture(r"\\server\share\proj//other/pic.png", Some(unc_dir)).is_err());
+        assert!(checked_annotation_picture(r"\\server\share\proj/\other/pic.png", Some(unc_dir)).is_err());
+
+        // Resolved filenames under the project folder stay File sources even if the basename looks like a prefix.
+        assert_eq!(
+            checked_annotation_picture("/tmp/base64:logo.png", Some("/tmp")),
+            Ok(qgis::ImageSource::File("/tmp/base64:logo.png".into()))
+        );
+        assert_eq!(checked_annotation_picture("/tmp/C:logo.png", Some("/tmp")), Ok(qgis::ImageSource::File("/tmp/C:logo.png".into())));
+
+        // Already-resolved relative project paths are not double-prefixed with `dir`.
+        assert_eq!(checked_annotation_picture("data/../pic.png", Some("data")), Ok(qgis::ImageSource::File("data/../pic.png".into())));
+        assert!(checked_annotation_picture("pic.png", None).is_err());
+
+        // Round-trip through add_annotations: not rejected as a network share.
+        let mut s = Session::new(crate::Project::default());
+        let mut pictures = Pictures::default();
+        add_annotations(&mut s, &project.layers[0], Some("EPSG:4326"), None, Some(unc_dir), &mut pictures, &mut report).unwrap();
+        assert!(!report.notes.iter().any(|n| n.text.contains("network share")), "{:?}", report.notes);
+
+        // A relative picture climbing out of the project's folder on the share is refused, read
+        // and checked again in `add_annotations`, with a note that says it leaves the folder.
+        let up = qgs.replace(r#"path="pic.png""#, r#"path="../img/x.png""#);
+        let mut up_report = Report::default();
+        let up_project = qgis::read_project(&up, unc_dir, &mut |_, _| Err(("unused", false)), &mut up_report).unwrap();
+        assert!(up_project.layers[0].annotations.is_empty());
+        assert!(up_report.notes.iter().any(|n| n.text.contains("leaves the project's folder")), "{:?}", up_report.notes);
+        let mut escaping = project.layers[0].clone();
+        if let Some(a) = escaping.annotations.first_mut() {
+            a.picture = Some(r"\\server\share\proj/../img/x.png".into());
+        }
+        let mut s_up = Session::new(crate::Project::default());
+        let mut up_pics = Pictures::default();
+        let mut up_report = Report::default();
+        add_annotations(&mut s_up, &escaping, Some("EPSG:4326"), None, Some(unc_dir), &mut up_pics, &mut up_report).unwrap();
+        assert!(up_report.notes.iter().any(|n| n.text.contains("leaves the project's folder")), "{:?}", up_report.notes);
+
+        // Round-trip read_project -> add_annotations with a real file under `dir`.
+        let dir = std::env::temp_dir().join(format!("rustgis-qgis-ann-rel-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let png = tiny_skia::Pixmap::new(2, 2).unwrap().encode_png().unwrap();
+        std::fs::write(dir.join("pic.png"), &png).unwrap();
+        let dir_str = dir.to_string_lossy();
+        let mut rel_report = Report::default();
+        let rel_project = qgis::read_project(qgs, &dir_str, &mut |_, _| Err(("unused", false)), &mut rel_report).unwrap();
+        let mut s_rel = Session::new(crate::Project::default());
+        let mut rel_pics = Pictures::default();
+        add_annotations(&mut s_rel, &rel_project.layers[0], Some("EPSG:4326"), None, Some(&dir_str), &mut rel_pics, &mut rel_report)
+            .unwrap();
+        let added = s_rel.map().layer_by_name("UncPics").unwrap();
+        assert_eq!(added.dataset.features.len(), 1, "{:?}", rel_report.notes);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

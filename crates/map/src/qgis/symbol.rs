@@ -909,13 +909,6 @@ fn rooted(path: &str) -> bool {
     path.starts_with(['/', '\\']) || (b.first().is_some_and(u8::is_ascii_alphabetic) && b.get(1) == Some(&b':'))
 }
 
-/// Whether image path `file` names a network share (`\\host\share`, `//host/share`), which isn't
-/// opened: looking one up can sign in to the host, and a project may be opened on Windows, where
-/// `//` is one (as `paths::is_absolute_local` refuses it on every platform).
-fn network_share(file: &str) -> bool {
-    file.len() > 1 && file.chars().take(2).all(|c| c == '\\' || c == '/')
-}
-
 /// Reads the images of the raster image and SVG markers under `root` (a project or a style), each
 /// `imageFile` or SVG `name` once, an SVG with `param(…)` values once for each set of colours its
 /// layers give it (a file once for each spelling of its path from the folder: a
@@ -923,7 +916,8 @@ fn network_share(file: &str) -> bool {
 /// [`marker_image`]: a `base64:` one as it is, a file's through `read` (relative to `dir`; a
 /// `file:` address is the file it names).
 /// One at a web address isn't fetched, nor one on a network share (`\\host\share`, `//host/share`,
-/// `file://host/share`), nor one kept inside a `.qgz`
+/// `file://host/share`) outside the project's own folder on it (`source::share_refusal`), nor one
+/// kept inside a `.qgz`
 /// (`attachment:`); one relative to no folder (or to a drive's working folder) isn't looked
 /// for, and those past the pictures a run keeps ([`MAX_PICTURES`],
 /// [`MAX_PICTURES_BYTES`]) aren't read. An image is kept when read, before its symbol is: one
@@ -955,14 +949,17 @@ pub(super) fn read_images(root: Node, dir: &str, read: &mut ReadImage, report: &
         };
         let source = if file.starts_with("base64:") {
             Ok(None)
-        } else if file.starts_with("attachment:") {
+        } else if file.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("attachment:")) {
             Err("whose image is kept inside the .qgz project, which RustGIS doesn't read it from")
         } else if path.contains("://") && (!address || file.trim_start_matches("file:").trim_start_matches('/').contains("://")) {
             Err("whose image is at a web address, which RustGIS doesn't fetch")
-        } else if share || network_share(&path) {
+        } else if share {
             // Looking a share up can sign in to the host the file names, which a style or
             // project chose (as an archive on one isn't opened either).
             Err("whose image is on a network share, which RustGIS doesn't open")
+        } else if let Some(why) = super::source::share_refusal(&path, dir) {
+            // Only a project's own folder on a share is read, not the rest of the share.
+            Err(why)
         } else if address && !rooted(&path) && path.contains("://") {
             // `%3A%2F%2F` in a name is a name, but `absolute` would leave one from the project's folder to
             // the working folder.
@@ -974,11 +971,10 @@ pub(super) fn read_images(root: Node, dir: &str, read: &mut ReadImage, report: &
         } else {
             let joined = super::source::absolute(&path, dir);
             // `.//host/share` from a project at a drive's root (`/`) is `//host/share` once joined; a project
-            // that is itself on a share reads its own images.
-            if network_share(&joined) && !network_share(dir) {
-                Err("whose image is on a network share, which RustGIS doesn't open")
-            } else {
-                Ok(Some(joined))
+            // that is itself on a share reads the images in its own folder, not the rest of the share.
+            match super::source::share_refusal(&joined, dir) {
+                Some(why) => Err(why),
+                None => Ok(Some(joined)),
             }
         };
         if let Ok(Some(path)) = &source
