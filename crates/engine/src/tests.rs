@@ -51349,6 +51349,66 @@ fn hand_edits_and_the_notice_on_a_geoparquet_read_in_place_follow_the_view() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// On a GeoPackage read in place, the notice of a view that isn't the whole layer follows the rows
+/// the file holds, not the count GDAL keeps in `gpkg_ogr_contents`, which an `INSERT OR REPLACE`
+/// leaves high (#2898): 40 points, whose kept count says 40, 50 or 10, with the whole layer in
+/// view or a quarter of it.
+#[test]
+fn the_notice_of_a_part_of_a_geopackage_follows_its_rows_not_its_kept_count() {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as V};
+    // Ten points on each of the parallels 0, 20, 40 and 60.
+    let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..40 {
+        ds.push(Some(Geometry::Point(Coord::new(f64::from(i % 10), f64::from(i / 10 * 20)))), vec![V::Int(i64::from(i))]);
+    }
+    let dir = std::env::temp_dir().join(format!("rustgis-kept-count-notice-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let whole = rustgis_geom::Extent::new(-1.0, -5.0, 10.0, 65.0);
+    let part = rustgis_geom::Extent::new(-1.0, -3.0, 10.0, 3.0);
+    // The kept count, the view, the features it reads and whether the notice is said.
+    let mut wrong = Vec::new();
+    for (kept, view, read, said) in [
+        (40, whole, 40, false),
+        (40, part, 10, true),
+        (50, whole, 40, false),
+        (50, part, 10, true),
+        (10, whole, 40, false),
+        (10, part, 10, true),
+    ] {
+        let path = dir.join(format!("pts-{kept}-{read}.gpkg"));
+        rustgis_data::io::write_path(&ds, &path).unwrap();
+        // The count and the two triggers GDAL keeps it with.
+        rusqlite::Connection::open(&path)
+            .unwrap()
+            .execute_batch(&format!(
+                "CREATE TABLE IF NOT EXISTS gpkg_ogr_contents (table_name TEXT NOT NULL PRIMARY KEY, feature_count INTEGER DEFAULT NULL);
+                 INSERT OR REPLACE INTO gpkg_ogr_contents VALUES ('pts', {kept});
+                 CREATE TRIGGER IF NOT EXISTS \"trigger_insert_feature_count_pts\" AFTER INSERT ON \"pts\" BEGIN UPDATE gpkg_ogr_contents
+                   SET feature_count = feature_count + 1 WHERE lower(table_name) = lower('pts'); END;
+                 CREATE TRIGGER IF NOT EXISTS \"trigger_delete_feature_count_pts\" AFTER DELETE ON \"pts\" BEGIN UPDATE gpkg_ogr_contents
+                   SET feature_count = feature_count - 1 WHERE lower(table_name) = lower('pts'); END;"
+            ))
+            .unwrap();
+        let mut s = Session::new(Project::default());
+        let id =
+            s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap()["layer"].as_u64().unwrap() as u32;
+        let l = s.map().layer(id).unwrap();
+        assert!(l.is_streamed() && l.source.as_ref().and_then(|src| src.exact_count()) == Some(kept), "{kept}");
+        let v = view_of(&mut s, view);
+        crate::render::render_png(s.map_mut(), &v).unwrap();
+        assert_eq!(s.map().layer(id).unwrap().dataset.features.len(), read, "{kept}");
+        let mark = s.notice_mark();
+        s.run("layer.symbology", &json!({"layer": id, "type": "graduated", "field": "n", "classes": 3})).unwrap();
+        let notices: Vec<_> =
+            s.notices_since(mark).iter().filter(|n| n.text.contains("of the view read so far")).map(|n| n.text.clone()).collect();
+        if notices.len() != usize::from(said) {
+            wrong.push(format!("kept {kept}, {read} read: {notices:?}"));
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+    assert!(wrong.is_empty(), "{wrong:#?}");
+}
+
 /// Raster-side projection failures retain good multipart coverage and reach both command results.
 #[test]
 fn raster_projection_failures_are_reported_for_zonal_statistics_and_clipping() {

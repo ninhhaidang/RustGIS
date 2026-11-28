@@ -531,6 +531,22 @@ impl FeatureSource for GpkgSource {
         true
     }
 
+    /// Asked only of a count GDAL keeps (`count_kept`), which may be past the rows or short of
+    /// them: whether the table has a row past the first `n`. SQLite steps over `n` rows to answer,
+    /// without counting the rest. A file that can't answer is taken to hold more, so what depends
+    /// on it says it may not have every feature rather than going by a count that may be wrong.
+    fn holds_more_than(&self, n: u64) -> Option<bool> {
+        if !self.count_kept {
+            return None;
+        }
+        let sql = format!("SELECT EXISTS(SELECT 1 FROM {} LIMIT 1 OFFSET ?1)", quote(&self.table));
+        let asked = |offset: i64| {
+            let guard = self.conn.lock().ok()?;
+            guard.as_ref()?.query_row(&sql, [offset], |r| r.get(0)).ok()
+        };
+        Some(i64::try_from(n).ok().and_then(asked).unwrap_or(true))
+    }
+
     /// Its own system, in which it gives its features as the file holds them.
     fn coord_crs(&self) -> crate::raster::Crs {
         self.reproject.crs()

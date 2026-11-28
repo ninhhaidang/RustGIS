@@ -1298,6 +1298,15 @@ impl SourceLayer {
         self.info().filter(|_| !database)?.count
     }
 
+    /// Whether the `n` features read from it are all its source holds: asked of the source when
+    /// its count may be wrong ([`FeatureSource::holds_more_than`], #2898), else by its exact count.
+    pub fn holds_only(&self, n: u64) -> bool {
+        match self.handle.as_ref().and_then(|h| h.holds_more_than(n)) {
+            Some(more) => !more,
+            None => self.exact_count() == Some(n),
+        }
+    }
+
     /// Whether its source tests its features against a box in its own system
     /// ([`FeatureSource::reads_own_box`]); no until it is open.
     pub fn reads_own_box(&self) -> bool {

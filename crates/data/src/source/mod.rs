@@ -629,6 +629,12 @@ pub trait FeatureSource: Send + Sync {
     fn field_range(&self, _field: &str) -> Option<(f64, f64)> {
         None
     }
+    /// Whether the source holds more features than the `n` read, asked of it when its count
+    /// ([`SourceInfo::count`]) may be wrong and it can tell without reading them all (a
+    /// GeoPackage's kept count, #2898); `None` when its count is taken as it is, or it can't tell.
+    fn holds_more_than(&self, _n: u64) -> Option<bool> {
+        None
+    }
     /// Whether the source's notes ([`SourceInfo::notes`]) already count the features it keeps
     /// with a place that can't be given in longitude/latitude, so a whole read doesn't count them
     /// again.
@@ -900,6 +906,10 @@ impl FeatureSource for Fetching {
 
     fn field_range(&self, field: &str) -> Option<(f64, f64)> {
         self.0.field_range(field)
+    }
+
+    fn holds_more_than(&self, n: u64) -> Option<bool> {
+        self.0.holds_more_than(n)
     }
 
     fn says_unplaced_at_open(&self) -> bool {

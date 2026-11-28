@@ -8324,7 +8324,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     };
     let order = if rest.by_number { "by number" } else { "in text order" };
     // A view that holds the whole source says nothing.
-    let part = l.source.as_ref().is_some_and(|src| src.exact_count() != Some(l.dataset.features.len() as u64));
+    let part = l.source.as_ref().is_some_and(|src| !src.holds_only(l.dataset.features.len() as u64));
     let from_view = from_view.filter(|_| part).map(|then| (l.dataset.kept_features(&l.visible_rows()).count(), then));
     let mut dropped = None;
     let out = with(s, p, |l| {
