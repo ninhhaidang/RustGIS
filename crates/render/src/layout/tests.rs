@@ -3116,6 +3116,33 @@ fn a_reliefs_shadow_softness_changes_its_page_only_off_the_default() {
     assert!(widest > wide, "wide {wide}, widest {widest}");
 }
 
+/// A page whose frame and colour bar draw a relief rising eastward with aerial perspective (#3141)
+/// is lighter the stronger the setting, its low ground hazed; the default draws it as before.
+#[test]
+fn a_reliefs_aerial_perspective_lightens_its_page() {
+    let page = |aerial| {
+        let relief = rustgis_map::raster::RasterRenderer::ShadedRelief {
+            band: 0,
+            ramp: Some(rustgis_map::Ramp::Terrain),
+            azimuth: 315.0,
+            altitude: 30.0,
+            z_factor: 1.0,
+            shadow: 0.0,
+            sky: 0.0,
+            fill: 0.0,
+            rock: None,
+            ambient: None,
+            balanced: false,
+            shadow_softness: None,
+            aerial,
+        };
+        let map = ramp_map(relief, rustgis_map::raster::Stretch::MinMax);
+        colorbar_page(&map, Orientation::Horizontal, false, "").data().iter().map(|c| u64::from(*c)).sum::<u64>()
+    };
+    let (none, some, full) = (page(0.0), page(0.6), page(1.0));
+    assert!(none < some && some < full, "{none} {some} {full}");
+}
+
 /// A map with one 100 × 1 raster valued 0–99 by column, styled by `renderer`.
 fn ramp_map(renderer: rustgis_map::raster::RasterRenderer, stretch: rustgis_map::raster::Stretch) -> Map {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
