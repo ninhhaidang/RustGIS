@@ -103,7 +103,8 @@ pub(crate) fn for_each_row<T: Send, S>(
             f(&mut s, i, row);
             control::advance(1);
         }
-        return Ok(());
+        // A cancel raised during the last row left its cell unwritten: as after the threads join below.
+        return control::check();
     }
     let run = control::current();
     let plane = crate::convert::run_plane();
