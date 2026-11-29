@@ -118,6 +118,9 @@ diagram cut to a circle or to polygons), `terrain-block-polygon` (one cut to pol
 `terrain-block-walls-top` (the band along the top of its walls from a second layer),
 `layer-raster-mask` (a layer masked by a raster's values, stored as `raster_mask` or set by a saved
 `layer.mask` step whose `"mask"` is an object),
+`unique-keep-order` (Unique Values classes kept in the order they are listed in, stored as
+`keep_order` on a layer or in a saved style, or added by a saved `style.add` step whose style
+has it),
 `shaded-relief-effects` (cast shadows, sky visibility, fill light or rock colour),
 `shaded-relief-light` (a Shaded Relief's ambient or balanced light),
 `shaded-relief-shadow-softness` (a softness stored for a Shaded Relief's cast shadows, or set by a saved step;

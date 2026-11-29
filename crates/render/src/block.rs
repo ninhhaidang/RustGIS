@@ -3692,6 +3692,7 @@ mod tests {
                 class_fills: Default::default(),
                 other_fills: Vec::new(),
                 expression: None,
+                keep_order: false,
             };
         }
         if let Some(block) = m.view.terrain.as_mut().and_then(|t| t.block.as_mut()) {

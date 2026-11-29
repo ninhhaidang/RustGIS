@@ -254,6 +254,7 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
         class_fills,
         other_fills,
         expression,
+        keep_order: false,
     });
     // Its boolean categories, matched to the layer's field or the expression's value where the
     // layer is added (each value once).
@@ -486,6 +487,7 @@ fn unique(
         class_fills,
         other_fills,
         expression,
+        keep_order: false,
     });
 }
 

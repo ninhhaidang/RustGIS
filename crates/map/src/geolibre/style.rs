@@ -65,6 +65,7 @@ pub fn apply(layer: &mut Layer, record: &Value, report: &mut Report) {
             class_fills: Default::default(),
             other_fills: Vec::new(),
             expression: None,
+            keep_order: false,
         };
     } else if mode == "graduated" {
         let mut pairs: Vec<_> =

@@ -158,6 +158,7 @@ fn classes_stay_rows_over_a_size_block() {
         class_fills: Default::default(),
         other_fills: Vec::new(),
         expression: None,
+        keep_order: false,
     };
     l.size_by = Some(rustgis_map::symbol_by::SizeBy {
         field: "n".into(),
@@ -205,6 +206,7 @@ fn a_size_of_zero_takes_no_ink_and_gets_no_edge() {
         class_fills: Default::default(),
         other_fills: Vec::new(),
         expression: None,
+        keep_order: false,
     };
     l.size_by = Some(rustgis_map::symbol_by::SizeBy {
         field: "n".into(),

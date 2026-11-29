@@ -229,6 +229,7 @@ fn unique(layer: &mut Layer, r: &Value, g: GeometryType, pictures: &mut Pictures
         class_fills: BTreeMap::new(),
         other_fills: Vec::new(),
         expression: None,
+        keep_order: false,
     };
     layer.line_strokes = Vec::new();
 }

@@ -234,6 +234,11 @@ pub fn commands() -> Vec<C> {
             .params(
                 r##"{"layer"?, "values": [text|number, …] (two or more Unique Values classes; they take the symbol, strokes and fills of the first of them in the class list's order, and one label, so a legend lists them as one entry), "label"?: text (default, or when empty: the values joined with ", "; cut to 200 characters)}"##,
             ),
+        C::new("layer.orderClasses", "Order Classes", "Style › Drawing", order_classes).roles(&[]).effects(crate::policy::Effects::NONE)
+            .when(need_feature_layer)
+            .params(
+                r##"{"layer"?, "values"?: [text|number, …] (Unique Values classes, listed first in this order and kept so; the others follow in their order), "by"?: "name" (back to the sort by name, or by number when the values are numbers)}"##,
+            ),
         C::new("layer.color", "Symbol Color", "Style › Drawing", |s, p| {
             let hex = s_req(p, "color")?;
             let c = Rgba::from_hex(hex).ok_or("color must be #RRGGBB or #RRGGBBAA")?;
@@ -3171,6 +3176,7 @@ fn apply_styles(s: &mut Session, id: u32, styles: &[(String, rustgis_data::kml::
         class_fills: Default::default(),
         other_fills: Vec::new(),
         expression: None,
+        keep_order: false,
     };
 }
 
@@ -8548,6 +8554,38 @@ fn group_classes(s: &mut Session, p: &Value) -> CmdResult {
         );
     }
     Ok(json!({"label": group.label, "values": group.values}))
+}
+
+/// `layer.orderClasses`: Unique Values classes kept in the order given (#3319), or sorted again.
+fn order_classes(s: &mut Session, p: &Value) -> CmdResult {
+    let values = match (p.get("values"), p.get("by")) {
+        (Some(_), Some(_)) => return Err("give values or by, not both".into()),
+        (None, Some(by)) if by.as_str() == Some("name") => None,
+        (Some(Value::Array(v)), None) if !v.is_empty() => Some(v.iter().map(class_value).collect::<Result<Vec<_>, _>>()?),
+        _ => return Err("values is a list of Unique Values classes, or by is \"name\"".into()),
+    };
+    let id = s.layer_id(p)?;
+    let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+    let (missing, moved) = l.renderer.order_classes(values.as_deref())?;
+    // The opacities No Fill saved are by symbol, while they still match them: they move too.
+    if let Some(h) = l.hidden_fills.as_mut().filter(|h| h.alphas.len() == moved.len() + 1) {
+        let mut alphas: Vec<u8> = moved.iter().filter_map(|&i| h.alphas.get(i).copied()).collect();
+        alphas.extend(h.alphas.last().copied());
+        h.alphas = alphas;
+    }
+    let listed = match &l.renderer {
+        Renderer::Unique { classes, .. } => {
+            l.renderer.class_order().into_iter().filter_map(|i| classes.get(i).map(|c| c.0.clone())).collect()
+        }
+        _ => Vec::new(),
+    };
+    if !missing.is_empty() {
+        s.notify(
+            format!("No class with the value(s) {}; skipped", missing.iter().map(|v| format!("'{v}'")).collect::<Vec<_>>().join(", ")),
+            false,
+        );
+    }
+    Ok(json!({"classes": listed, "skipped": missing}))
 }
 
 /// These loaders interpret `layer` inside an external file/database, never as a map layer.

@@ -116,6 +116,7 @@ fn unique(classes: Vec<String>, symbol: Symbol, expression: Option<String>) -> R
         class_fills: Default::default(),
         other_fills: Vec::new(),
         expression,
+        keep_order: false,
     }
 }
 

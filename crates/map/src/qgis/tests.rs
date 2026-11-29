@@ -2463,6 +2463,7 @@ fn a_categorized_renderer_by_an_expression_classes_by_it() {
         class_fills: [("true".to_string(), Vec::new())].into(),
         other_fills: Vec::new(),
         expression: None,
+        keep_order: false,
     };
     assert!(!rename_class(&mut r, "true", "x") && !rename_class(&mut r, "nosuch", "y"));
     assert!(rename_class(&mut r, "true", "True"));

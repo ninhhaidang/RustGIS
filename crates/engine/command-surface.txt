@@ -258,6 +258,7 @@ layer.move layer? to
 layer.moveDown layer?
 layer.moveUp layer?
 layer.noFill layer?
+layer.orderClasses layer? values? by?
 layer.outdent layer?
 layer.outline layer? color? width?
 layer.paste map? group? to?
