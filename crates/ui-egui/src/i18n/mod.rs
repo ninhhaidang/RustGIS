@@ -531,7 +531,7 @@ pub fn note_raw(n: &rustgis_assistant::provider::Note) -> String {
 /// `logical`, a message made in logical order (of parts from [`fmt_raw`] and [`t_raw`]), in
 /// display form, as [`fmt`] gives its message: for a message put together from parts, which
 /// is put in display form once, as a whole.
-pub(crate) fn display(logical: &str) -> String {
+pub fn display(logical: &str) -> String {
     rtl::visual(logical)
 }
 
