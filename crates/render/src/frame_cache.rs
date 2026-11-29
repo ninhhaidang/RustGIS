@@ -71,8 +71,9 @@ const KEPT: usize = 2;
 
 /// The most bytes of meshes the kept GPU checkpoints hold together ([`GpuPart`]), as
 /// [`crate::layer_meshes`] counts them: they share them with the scenes on screen and the meshes
-/// that module keeps, so what they hold beside those is at most this, the same budget again.
-const MAX_MESH_BYTES: usize = crate::layer_meshes::MAX_BYTES;
+/// that module keeps, so what they hold beside those is at most this: 128 MB (32 MB in the
+/// browser), that module's least budget ([`crate::layer_meshes::max_bytes`]).
+const MAX_MESH_BYTES: usize = if cfg!(target_arch = "wasm32") { 32 << 20 } else { 128 << 20 };
 
 /// What a frame is drawn from besides its layers.
 #[derive(Clone, Debug)]

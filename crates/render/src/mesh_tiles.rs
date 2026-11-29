@@ -901,8 +901,14 @@ mod tests {
         let symbol = Symbol::default_for(rustgis_data::GeometryType::Polygon, 0);
         let whole = Feature { geometry: &g, symbol, estimate: 0, extent: Extent::new(0.0, 0.0, 100.0, 100.0), reach: 0.0 };
         let area = Extent::new(0.0, 0.0, 100.0, 100.0);
-        let band =
-            |ground| Band { camera: Camera::new(Coord::new(50.0, 50.0), 1.0), width: 100.0, height: 100.0, depth: (1.0, 2.0), ground };
+        let band = |ground| Band {
+            camera: Camera::new(Coord::new(50.0, 50.0), 1.0),
+            width: 100.0,
+            height: 100.0,
+            depth: (1.0, 2.0),
+            depth_per_unit: 0.0,
+            ground,
+        };
         // Over its box a feature reaches more tiles than a layer may have; over its ground, a
         // strip across it, a row of them.
         let strip = band([Coord::new(0.0, 50.8), Coord::new(100.0, 50.8), Coord::new(100.0, 50.2), Coord::new(0.0, 50.2)]);

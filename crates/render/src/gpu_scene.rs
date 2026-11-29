@@ -93,11 +93,16 @@ pub struct CmdClip {
     pub depth: [f32; 2],
     /// Point markers standing upright, sized by their distance (see `render::upright_markers`).
     pub upright: bool,
+    /// Its strokes' widths and its markers' sizes, in pixels, are drawn this many times as
+    /// large: a long band is drawn at a lower pixel density (`render::band_view`), and its
+    /// meshes, sized in its pixels, are brought to the view's while drawing, not written, so the
+    /// meshes it keeps (`layer_meshes`) stay shared.
+    pub px: f32,
 }
 
 impl CmdClip {
     /// Every depth, markers as drawn.
-    pub const ALL: CmdClip = CmdClip { depth: [0.0, f32::MAX], upright: false };
+    pub const ALL: CmdClip = CmdClip { depth: [0.0, f32::MAX], upright: false, px: 1.0 };
 }
 
 /// One draw command. `Image` is a CPU-rasterized run (basemap, tiles, rasters, and layers

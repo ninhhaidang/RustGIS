@@ -118,10 +118,12 @@ struct CmdUniforms {
     scene_depth: [f32; 4],
     /// The fog a tilted view's ground fades into (premultiplied).
     fog: [f32; 4],
-    /// `x`: map units per physical pixel (scales stroke normals); `y`: 1 for upright markers,
-    /// else 0; `z`, `w`: the band's nearest and farthest depths.
+    /// `x`: map units per physical pixel (scales stroke normals), times the command's
+    /// [`CmdClip::px`]; `y`: 1 for upright markers, else 0; `z`, `w`: the band's nearest and
+    /// farthest depths.
     params: [f32; 4],
-    /// `x`, `y`: physical pixel size of the map view (scales marker pixel offsets); `z`: 1 when
+    /// `x`, `y`: physical pixel size of the map view (scales marker pixel offsets), over the
+    /// command's [`CmdClip::px`]; `z`: 1 when
     /// tilted (fog, the reach, band clipping), else 0; `w`: the reach's depth.
     viewport: [f32; 4],
     /// Extrusions: the light's direction (map units, unit length) and how far a shadow falls per
@@ -140,10 +142,10 @@ impl CmdUniforms {
             view_proj: view_proj(cam, w, h, origin),
             scene_depth: [s[0][3], s[1][3], s[2][3], s[3][3]],
             fog: tilt.map_or([0.0; 4], |t| t.fog),
-            params: [(cam.res / f64::from(ppp)) as f32, if clip.upright { 1.0 } else { 0.0 }, clip.depth[0], clip.depth[1]],
+            params: [(cam.res / f64::from(ppp)) as f32 * clip.px, if clip.upright { 1.0 } else { 0.0 }, clip.depth[0], clip.depth[1]],
             viewport: [
-                (w * f64::from(ppp)) as f32,
-                (h * f64::from(ppp)) as f32,
+                (w * f64::from(ppp)) as f32 / clip.px,
+                (h * f64::from(ppp)) as f32 / clip.px,
                 if rustgis_engine::map::camera::normalize_pitch(cam.pitch) != 0.0 { 1.0 } else { 0.0 },
                 rustgis_engine::map::camera::FAR as f32,
             ],
@@ -1856,6 +1858,22 @@ mod tests {
         let (gx, gy) = ((cx + 1.0) * 0.5 * w, (1.0 - cy) * 0.5 * h);
         let (ex, ey) = cam.to_screen(p, w, h);
         assert!((gx - ex).abs() < 0.01 && (gy - ey).abs() < 0.01, "gpu ({gx},{gy}) vs cpu ({ex},{ey})");
+    }
+
+    /// A command drawn `px` times as large (a long band's, `CmdClip::px`) widens its strokes and
+    /// markers in the uniforms, so its mesh, which the CPU side keeps, is drawn as it is.
+    #[test]
+    fn a_commands_pixel_factor_sizes_its_strokes_and_markers() {
+        let cam = Camera { center: Coord::new(0.0, 0.0), res: 10.0, bearing: 0.0, pitch: 0.0 };
+        let plain = CmdUniforms::new(&cam, [800.0, 600.0], 2.0, [0.0, 0.0], None, CmdClip::ALL);
+        let large = CmdUniforms::new(&cam, [800.0, 600.0], 2.0, [0.0, 0.0], None, CmdClip { px: 2.5, ..CmdClip::ALL });
+        assert!((large.params[0] - plain.params[0] * 2.5).abs() < 1e-6, "strokes");
+        assert!(
+            (large.viewport[0] * 2.5 - plain.viewport[0]).abs() < 1e-3 && (large.viewport[1] * 2.5 - plain.viewport[1]).abs() < 1e-3,
+            "markers"
+        );
+        assert_eq!(large.params[1..], plain.params[1..]);
+        assert_eq!(large.viewport[2..], plain.viewport[2..]);
     }
 
     #[test]
