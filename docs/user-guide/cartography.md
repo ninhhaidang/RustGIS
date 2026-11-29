@@ -17,7 +17,9 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   (by character, so `B` before `a`). Features with a value past them draw as
   `<all other values>`, and a notice says how many and in which order the classes were taken. The
   legend lists the classes by number when every class is a number, a class renamed by hand in its
-  value's place, and otherwise by label without regard to case. The Layers pane and layout
+  value's place, and otherwise by label without regard to case. Classes that share their label,
+  symbol, stacked strokes and stacked fills are one legend entry, in the place of the first of them
+  listed, with the features of all of them counted. The Layers pane and layout
   legends list only the classes that drawn features use (after the definition query and display filters);
   `<all other values>` appears only when a drawn feature falls outside the classes and its symbol
   is not fully transparent. A layout legend can leave it out with **Hide other values** (see

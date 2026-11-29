@@ -12495,7 +12495,7 @@ fn layer_class_style_edits_one_class() {
         let rustgis_map::Renderer::Unique { classes, .. } = &r else { panic!("unique renderer expected") };
         let i = classes.iter().position(|(k, _)| *k == value).unwrap();
         let row = r.class_order().into_iter().position(|o| o == i).unwrap();
-        r.legend().into_iter().nth(row).unwrap()
+        r.class_entries().into_iter().nth(row).unwrap()
     };
     let r = s.run("layer.classStyle", &json!({"layer": "Countries", "value": value, "color": "#123456", "label": "Rich"})).unwrap();
     assert_eq!(r["label"], "Rich");

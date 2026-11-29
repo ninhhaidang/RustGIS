@@ -168,6 +168,23 @@ fn a_streamed_layers_classes_count_the_whole_source() {
     }
 }
 
+/// Classes that look alike and share a label are one row, counting the features of all of them
+/// (#3298), on a layer held whole or read in place.
+#[test]
+fn classes_listed_as_one_count_all_their_features() {
+    for streamed in [false, true] {
+        let mut map = classed(&VALUES);
+        if let Renderer::Unique { class_labels, .. } = &mut map.layers[0].renderer {
+            class_labels.extend([("a".to_string(), "ab".to_string()), ("b".to_string(), "ab".to_string())]);
+        }
+        if streamed {
+            in_place(&mut map.layers[0], FILE);
+        }
+        assert_eq!(counted(&mut map, false, false), ["pts", "ab (5)", "<all other values> (1)"], "streamed {streamed}");
+        assert_eq!(counted(&mut map, true, false), ["pts", "ab (5)", "c (0)", "<all other values> (1)"], "streamed {streamed}");
+    }
+}
+
 #[test]
 fn a_streamed_layer_of_one_symbol_counts_the_whole_source() {
     let mut map = classed(&VALUES);

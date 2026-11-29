@@ -5504,7 +5504,8 @@ fn legend_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
         ui,
         |ui| {
             ui.set_width(ui.available_width());
-            let legend = interface_legend(&l.renderer, l.renderer.legend());
+            // A row for each class: values that a legend lists as one are edited each on its own.
+            let legend = interface_legend(&l.renderer, l.renderer.class_entries());
             // Unique Values legends sort their classes (by value or by label): row i shows class `order[i]`,
             // and the rows past them (`<all other values>`) keep their place.
             let order = l.renderer.class_order();
@@ -10011,6 +10012,39 @@ pub(crate) mod tests {
         }
         h.run_steps(2);
         assert!(h.query_by_label_contains("1 more class isn't listed").is_some());
+    }
+
+    /// Values a legend lists as one entry keep a row each in the class editor (#3298).
+    #[test]
+    fn the_class_editor_lists_each_value_of_a_merged_legend_row() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.symbology", json!({"layer": "Countries", "type": "unique", "field": "continent"})).unwrap();
+        let id = layer(&app, "Countries");
+        let mut classes_len = 0;
+        if let Some(l) = app.session.map_mut().layer_mut(id)
+            && let Renderer::Unique { classes, class_labels, .. } = &mut l.renderer
+        {
+            let first = classes[0].1;
+            for (value, symbol) in classes.iter_mut() {
+                *symbol = first;
+                class_labels.insert(value.clone(), "Land".into());
+            }
+            classes_len = classes.len();
+        }
+        assert!(classes_len > 1);
+        assert_eq!(app.session.map().layer(id).unwrap().renderer.legend().len(), 2, "one legend row and the other values");
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 600.0)).with_max_steps(8).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                let layer = app.session.map().layer(id).unwrap().clone();
+                legend_list(app, ui, &layer, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert_eq!(h.query_all_by_role(Role::TextInput).count(), classes_len + 1);
     }
 
     /// Editing opacity must not turn a transparent red or a near-transparent colour into black.
