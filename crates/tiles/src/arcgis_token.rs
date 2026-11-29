@@ -222,7 +222,7 @@ mod native {
 
     /// One agent, made once (its TLS setup reads the system's certificates). It never follows a
     /// redirect, which would replay the password; keeps no connection; has no cookie jar.
-    static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
+    pub(super) static AGENT: LazyLock<ureq::Agent> = LazyLock::new(|| {
         let config = ureq::Agent::config_builder()
             .tls_config(rustgis_data::http::tls_config())
             .http_status_as_error(false)
