@@ -32,7 +32,7 @@ fn geolibre_card_picker_completion_imports_a_map_without_replacing_work() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "GeoLibre Project…").click();
     h.step();
     h.step();
-    assert_eq!(*calls.lock().unwrap(), vec!["project"]);
+    assert_eq!(*calls.lock().unwrap(), vec!["geolibre"]);
     h.state_mut().open_picked("map.geolibre", &project()).unwrap();
     h.step();
     assert_eq!(h.state().session.project.maps.len(), maps + 1);

@@ -16,7 +16,7 @@ import os
 import pathlib
 import threading
 from typing import Any, Dict, Iterable, List, Optional, Tuple, Union
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from . import PathLike, RustGISError, Session, _Api, _warn_losses
 
@@ -291,8 +291,14 @@ def _app_src(url: Optional[str], lang: Optional[str]) -> str:
         lang: The interface language code, or None.
     """
     base = url or os.environ.get("RUSTGIS_WEB_URL") or DEFAULT_URL
-    query = "embed" + (f"&lang={quote(lang)}" if lang else "")
-    return base + ("&" if "?" in base else "?") + query
+    parts = urlsplit(base)
+    kept = [q for q in parts.query.split("&") if q]
+    if lang:
+        # The app reads the first `lang`: an explicit one replaces any the address holds.
+        kept = [q for q in kept if q.split("=", 1)[0] != "lang"]
+    extra = "embed" + (f"&lang={quote(lang)}" if lang else "")
+    query = "&".join(kept + [extra])
+    return urlunsplit((parts.scheme, parts.netloc, parts.path, query, parts.fragment))
 
 
 def _data_args(path: PathLike) -> Tuple[str, Dict[str, Any]]:
