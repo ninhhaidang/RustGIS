@@ -204,4 +204,12 @@ impl Profile {
         }
         cut
     }
+
+    /// The value axis' ends given, when they make one (the least below the most).
+    pub fn given_range(&self) -> (Option<f64>, Option<f64>) {
+        match (self.min, self.max) {
+            (Some(lo), Some(hi)) if lo >= hi => (None, None),
+            given => given,
+        }
+    }
 }
