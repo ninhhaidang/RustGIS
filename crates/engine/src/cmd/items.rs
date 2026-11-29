@@ -937,6 +937,9 @@ fn package_map(
     // geometry: one notice for all the layers.
     let mut unplaced = (0usize, Vec::new());
     if mobile {
+        if tol > 0.0 && out.downloads() {
+            simplified_copies_fit(&m, out.most())?;
+        }
         for l in &mut m.layers {
             if l.is_raster() || tol <= 0.0 {
                 continue;
@@ -983,6 +986,26 @@ fn package_map(
     Ok(archive)
 }
 
+/// Refuses a mobile package, before any layer is copied, when the copies simplifying takes (one of
+/// each feature layer's features, all held until the package is made) are more than the `most`
+/// bytes its download has room for.
+fn simplified_copies_fit(m: &Map, most: usize) -> Result<(), String> {
+    let mut needs = 0usize;
+    for l in m.layers.iter().filter(|l| !l.is_raster()) {
+        let before = needs;
+        needs = needs.saturating_add(l.dataset.features.held_bytes());
+        if needs > most {
+            let with = if before == 0 { "simplifying it takes" } else { "with the layers before it, simplifying it takes" };
+            let (needs, room) = rustgis_data::io::sizes_apart(needs, most);
+            return Err(format!(
+                "{}: {with} a copy of {needs} of features, more than the {room} this download has room for; hide the layers you don't need, select the features you need and use Make Layer From Selected Features, give \"tolerance\": 0 to package without simplifying, or use the desktop app",
+                l.name
+            ));
+        }
+    }
+    Ok(())
+}
+
 /// The geoprocessing history with the layers its runs made, as GeoJSON.
 fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
     if s.project.gp_history.is_empty() {
@@ -1004,13 +1027,17 @@ fn package_gp(s: &mut Session, out: Output<'_>) -> Result<Vec<u8>, String> {
             file = format!("results/{base}_{k}.geojson");
         }
         // GeoJSON is longitude/latitude, whatever system the result holds its coordinates in; a
-        // feature with a place that can't be given there is written without its geometry.
-        let (ds, lost) = l.dataset.in_lonlat_leaving_out()?;
+        // feature with a place that can't be given there is written without its geometry. Each
+        // is converted as it is written, with no converted copy of the layer.
+        let mut lost = 0;
+        parts.make(file, |w| {
+            lost = rustgis_data::io::write_geojson_in_lonlat(&l.dataset, w).map_err(|e| e.to_string())?;
+            Ok(())
+        })?;
         if lost > 0 {
             unplaced.0 += lost;
             unplaced.1.push(l.name.clone());
         }
-        parts.make(file, |w| rustgis_data::io::write_geojson(&ds, w).map_err(|e| e.to_string()))?;
     }
     let archive = parts.zip()?;
     if let Some(said) = rustgis_data::unplaced_note("Geoprocessing package", &unplaced.1.join(", "), unplaced.0) {

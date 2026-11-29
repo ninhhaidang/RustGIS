@@ -1357,6 +1357,9 @@ struct MapInputs<'a> {
     /// The view's longitude/latitude extent, worked out the first time a tool asks for it (it
     /// inverse-projects the view, which most tools never need).
     view: std::cell::OnceCell<Option<rustgis_geom::Extent>>,
+    /// The room a file the tool makes has, where it is downloaded ([`Session::download_room`]);
+    /// `None` for a file that is written.
+    room: Option<super::exports::Room>,
 }
 
 impl MapInputs<'_> {
@@ -1432,6 +1435,16 @@ impl MapInputs<'_> {
             result.messages.push(format!("{name}{others} is kept in longitude/latitude, not the project's {}: {reason}", p.label()));
         }
         Ok(())
+    }
+
+    /// The file `file_name` as `make` builds it, within the room a download has: stopped as it
+    /// passes the room, and refused in the words a command's download is.
+    fn file_within<T>(&self, file_name: &str, make: impl FnOnce(&rustgis_data::capped::Limit) -> Result<T, String>) -> Result<T, String> {
+        let limit = rustgis_data::capped::Limit::new(self.room.map_or(usize::MAX, |room| room.bytes));
+        make(&limit).map_err(|e| match self.room {
+            Some(room) if limit.passed() => room.refusal(file_name),
+            _ => e,
+        })
     }
 
     /// The flat map's projection, built on first use.
@@ -1549,6 +1562,7 @@ fn inputs_of<'a>(
         _held: held,
         flat: std::cell::OnceCell::new(),
         view: std::cell::OnceCell::new(),
+        room: None,
     })
 }
 
@@ -2445,16 +2459,18 @@ impl Inputs for MapInputs<'_> {
         min_zoom: u8,
         max_zoom: u8,
         source_layer: &str,
+        file_name: &str,
     ) -> Result<(Vec<u8>, Vec<String>), String> {
-        let out = crate::render::rustgis_tiles::vector_export::export(dataset, rows, min_zoom, max_zoom, source_layer)?;
+        use crate::render::rustgis_tiles::vector_export::export_within;
+        let out = self.file_within(file_name, |limit| export_within(dataset, rows, min_zoom, max_zoom, source_layer, limit))?;
         Ok((out.bytes, out.messages))
     }
-    fn raster_to_pmtiles(&self, layer: &str, min_zoom: u8, max_zoom: u8) -> Result<Vec<u8>, String> {
+    fn raster_to_pmtiles(&self, layer: &str, min_zoom: u8, max_zoom: u8, file_name: &str) -> Result<Vec<u8>, String> {
         let map = &self.snap.map;
         let layer = map.layer_by_name(layer).ok_or_else(|| format!("no raster layer named '{layer}'"))?;
         let raster = layer.raster.as_ref().ok_or_else(|| format!("no raster layer named '{}'", layer.name))?;
         let opacity = map.layer_opacity(layer);
-        crate::render::raster_export::export(raster, min_zoom, max_zoom, opacity)
+        self.file_within(file_name, |limit| crate::render::raster_export::export_within(raster, min_zoom, max_zoom, opacity, limit))
     }
     fn dataset(&self, layer: &str) -> Option<&Dataset> {
         // (A standalone table converted for the run is had by its number, [`table_key`].)
@@ -3641,6 +3657,13 @@ pub(crate) fn execute(
             }
             #[cfg(not(target_arch = "wasm32"))]
             let read = recording.then(|| Snapshot::owned(s));
+            // A tool's file is a download in the browser: refused now when no more can wait, before
+            // any of it is made.
+            let room = if writes_files(spec) { s.download_room() } else { Ok(None) };
+            let room = match room {
+                Ok(room) => room,
+                Err(e) => return apply_with(s, run_of(t0), kept(), Err(e), 0, opts),
+            };
             // Reading the inputs stops on Cancel too, as a run the app starts on a thread does.
             #[cfg(not(target_arch = "wasm32"))]
             let _probe = rustgis_analysis::control::install_progress(Some(control.clone()));
@@ -3648,7 +3671,7 @@ pub(crate) fn execute(
             // raster file read in place, as one the app starts on a thread does.
             let tiled = tiled_for(pin);
             let inputs = match map_inputs(s, Some(spec), params, tiled) {
-                Ok(inputs) => inputs,
+                Ok(inputs) => MapInputs { room, ..inputs },
                 // A batch item that can't read its input is kept in the history as a failed run.
                 Err(e) if opts.record.is_some() => return apply_with(s, run_of(t0), kept(), Err(e), now_ms().saturating_sub(t0), opts),
                 Err(e) => return Err(e),

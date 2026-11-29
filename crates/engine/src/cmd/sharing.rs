@@ -1017,12 +1017,14 @@ fn ogc_entries(parts: &mut Parts<'_>, title: &str, layers: &[&Dataset], unplaced
         }
         parts.push(format!("collections/{id}.json"), serde_json::to_vec_pretty(&col).map_err(|e| e.to_string())?)?;
         // GeoJSON is longitude/latitude, whatever system the layer holds its coordinates in; a
-        // feature with a place that can't be given there is written without its geometry.
-        let (lonlat, lost) = ds.in_lonlat_leaving_out()?;
-        unplaced.add(&ds.name, lost);
+        // feature with a place that can't be given there is written without its geometry. Each
+        // is converted as it is written, with no converted copy of the layer.
+        let mut lost = 0;
         parts.make(format!("collections/{id}/items.json"), |w| {
-            rustgis_data::io::write_geojson_items(&lonlat, w).map_err(|e| e.to_string())
+            lost = rustgis_data::io::write_geojson_items_in_lonlat(ds, w).map_err(|e| e.to_string())?;
+            Ok(())
         })?;
+        unplaced.add(&ds.name, lost);
         cols.push(col);
     }
     let landing = json!({"title": title, "links": [
@@ -1041,7 +1043,7 @@ fn web_layer_zip(s: &Session, l: &Layer, unplaced: &mut Unplaced, out: Output<'_
     let src = safe(&l.name);
     // The same features as the collection's items, counted there.
     parts.make(format!("{src}.geojson"), |w| {
-        rustgis_data::io::write_geojson(&l.dataset.in_lonlat_leaving_out()?.0, w).map_err(|e| e.to_string())
+        rustgis_data::io::write_geojson_in_lonlat(&l.dataset, w).map(drop).map_err(|e| e.to_string())
     })?;
     let mut m = s.map().clone();
     m.layers = vec![l.clone()];

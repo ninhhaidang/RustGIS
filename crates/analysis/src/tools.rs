@@ -1545,7 +1545,7 @@ fn vector_to_pmtiles(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let default_name = ds.name.rsplit(['/', '\\']).find(|name| !name.is_empty()).unwrap_or("output");
     let file_name = if output.is_empty() { format!("{default_name}.pmtiles") } else { output.to_string() };
     let selected = inp.selection(s(p, "input"));
-    let (bytes, messages) = inp.vector_to_pmtiles(ds, selected, min_zoom, max_zoom, source_layer)?;
+    let (bytes, messages) = inp.vector_to_pmtiles(ds, selected, min_zoom, max_zoom, source_layer, &file_name)?;
     Ok(ToolResult { losses: Vec::new(), output: Output::File { file_name, bytes }, messages })
 }
 
@@ -1555,7 +1555,7 @@ fn raster_to_pmtiles(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let output = s(p, "output").trim();
     let default_name = name.rsplit(['/', '\\']).find(|part| !part.is_empty()).unwrap_or("output");
     let file_name = if output.is_empty() { format!("{default_name}.pmtiles") } else { output.to_string() };
-    let bytes = inp.raster_to_pmtiles(name, min_zoom, max_zoom)?;
+    let bytes = inp.raster_to_pmtiles(name, min_zoom, max_zoom, &file_name)?;
     Ok(ToolResult { losses: Vec::new(), output: Output::File { file_name, bytes }, messages: vec![] })
 }
 

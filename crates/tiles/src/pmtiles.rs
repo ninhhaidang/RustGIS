@@ -13,8 +13,11 @@
 //! archive information or directories, and reload epochs reject pre-reload completions.
 
 use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::io::Write as _;
 use std::sync::{Arc, Mutex, OnceLock};
 
+use rustgis_data::capped::{Buffer, Limit};
 use serde_json::Value;
 use web_time::{Duration, Instant};
 
@@ -295,113 +298,227 @@ pub struct NewArchive {
 /// stored once, its directories uncompressed, in leaf directories when the root would pass the
 /// first 16 KB. Tiles given twice keep the last.
 pub fn write(tiles: Vec<(u8, u32, u32, Vec<u8>)>, a: &NewArchive) -> Result<Vec<u8>, String> {
-    if !a.metadata.is_object() {
-        return Err("PMTiles metadata must be a JSON object".into());
+    // Metadata that can't be written is said before anything about the tiles.
+    let limit = Limit::none();
+    let meta = metadata_bytes(a, &limit, 0)?;
+    if let Some((z, x, y, _)) = tiles.iter().find(|(z, x, y, _)| !is_address(*z, *x, *y)) {
+        return Err(not_a_tile(*z, *x, *y));
     }
-    let meta = serde_json::to_vec(&a.metadata).map_err(|e| e.to_string())?;
-    if meta.len() > MAX_BYTES {
-        return Err("PMTiles metadata exceeds the 16 MiB limit".into());
-    }
-    // A tile outside its zoom would take the id of another zoom's; readers stop at zoom 30.
-    if let Some((z, x, y, _)) = tiles.iter().find(|(z, x, y, _)| *z > 30 || u64::from(*x) >= 1u64 << z || u64::from(*y) >= 1u64 << z) {
-        return Err(format!("{z}/{x}/{y} isn't a tile (zoom 0–30, x and y below 2^zoom)"));
-    }
-    let mut tiles: Vec<(u64, u8, Vec<u8>)> = tiles.into_iter().map(|(z, x, y, b)| (tile_id(z, x, y), z, b)).collect();
+    let mut tiles: Vec<(u64, (u8, u32, u32, Vec<u8>))> = tiles.into_iter().map(|t| (tile_id(t.0, t.1, t.2), t)).collect();
     tiles.sort_by_key(|t| t.0);
     // The last of each id (a stable sort keeps them in the order given).
-    let mut unique: Vec<(u64, u8, Vec<u8>)> = Vec::with_capacity(tiles.len());
+    let mut unique: Vec<(u64, (u8, u32, u32, Vec<u8>))> = Vec::with_capacity(tiles.len());
     for t in tiles {
         match unique.last_mut() {
             Some(last) if last.0 == t.0 => *last = t,
             _ => unique.push(t),
         }
     }
-    let (Some(first), Some(last)) = (unique.first(), unique.last()) else { return Err("an archive needs at least one tile".into()) };
-    let (min_zoom, max_zoom) = (first.1, last.1);
-    let mut data: Vec<u8> = Vec::new();
-    let mut stored: HashMap<&[u8], (u64, u64)> = HashMap::new();
-    let mut entries: Vec<Entry> = Vec::new();
-    for (id, _, b) in &unique {
-        let (offset, length) = *stored.entry(b.as_slice()).or_insert_with(|| {
-            let at = data.len() as u64;
-            data.extend_from_slice(b);
-            (at, b.len() as u64)
+    let mut archive = Builder::new(&limit);
+    // Each tile's bytes are given back as soon as the archive holds them.
+    for (_, (z, x, y, bytes)) in unique {
+        archive.push(z, x, y, &bytes)?;
+    }
+    archive.finish_with(meta, a)
+}
+
+/// Whether there is a tile at this address: one outside its zoom would take the id of another
+/// zoom's, and readers stop at zoom 30.
+fn is_address(z: u8, x: u32, y: u32) -> bool {
+    z <= 30 && u64::from(x) < 1u64 << z && u64::from(y) < 1u64 << z
+}
+
+fn not_a_tile(z: u8, x: u32, y: u32) -> String {
+    format!("{z}/{x}/{y} isn't a tile (zoom 0–30, x and y below 2^zoom)")
+}
+
+/// How many bytes were written to it.
+struct Length(usize);
+
+impl std::io::Write for Length {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// `a`'s metadata as the archive holds it: measured before it is made, and refused when it and the
+/// `data` bytes of tiles come to more than `limit`, or it alone to more than a reader takes.
+fn metadata_bytes(a: &NewArchive, limit: &Limit, data: usize) -> Result<Vec<u8>, String> {
+    if !a.metadata.is_object() {
+        return Err("PMTiles metadata must be a JSON object".into());
+    }
+    let mut length = Length(0);
+    serde_json::to_writer(&mut length, &a.metadata).map_err(|e| e.to_string())?;
+    if length.0 > MAX_BYTES {
+        return Err("PMTiles metadata exceeds the 16 MiB limit".into());
+    }
+    limit.fits(data.saturating_add(length.0)).map_err(|e| e.to_string())?;
+    serde_json::to_vec(&a.metadata).map_err(|e| e.to_string())
+}
+
+/// An archive made a tile at a time, in the order of their ids ([`tile_id`]), as [`write`] makes
+/// one: each tile goes straight into the file, so none is held beside it, and the file is held to
+/// a limit as it grows.
+pub struct Builder<'a> {
+    /// The tile data so far; the header and directories go before it at the end.
+    data: Buffer<'a>,
+    limit: &'a Limit,
+    entries: Vec<Entry>,
+    /// Where each tile stored lies in the data (offset, length), by the hash of its bytes.
+    stored: HashMap<u64, Vec<(u64, u64)>>,
+    hasher: RandomState,
+    contents: u64,
+    /// The first tile's zoom and the last's: the least and the most, as ids run by zoom.
+    zooms: Option<(u8, u8)>,
+    last: Option<u64>,
+}
+
+impl<'a> Builder<'a> {
+    /// An archive with no tiles yet, held to `limit`.
+    pub fn new(limit: &'a Limit) -> Self {
+        Builder {
+            data: limit.buffer(),
+            limit,
+            entries: Vec::new(),
+            stored: HashMap::new(),
+            hasher: RandomState::new(),
+            contents: 0,
+            zooms: None,
+            last: None,
+        }
+    }
+
+    /// Whether no tile has been added.
+    pub fn is_empty(&self) -> bool {
+        self.last.is_none()
+    }
+
+    /// Adds a tile, which comes after those added in the order of their ids. Refused once the
+    /// data passes the limit ([`Limit::passed`] then says so).
+    pub fn push(&mut self, z: u8, x: u32, y: u32, bytes: &[u8]) -> Result<(), String> {
+        if !is_address(z, x, y) {
+            return Err(not_a_tile(z, x, y));
+        }
+        let id = tile_id(z, x, y);
+        if self.last.is_some_and(|last| id <= last) {
+            return Err(format!("{z}/{x}/{y}: an archive's tiles are added once each, in the order of their ids"));
+        }
+        let same = self.stored.entry(self.hasher.hash_one(bytes)).or_default();
+        let found = same.iter().copied().find(|&(at, length)| {
+            let range = usize::try_from(at).ok().zip(usize::try_from(at + length).ok());
+            range.and_then(|(from, to)| self.data.written().get(from..to)) == Some(bytes)
         });
+        let (offset, length) = match found {
+            Some(place) => place,
+            None => {
+                let place = (self.data.written().len() as u64, bytes.len() as u64);
+                self.data.write_all(bytes).map_err(|e| e.to_string())?;
+                same.push(place);
+                self.contents += 1;
+                place
+            }
+        };
+        self.last = Some(id);
+        self.zooms = Some((self.zooms.map_or(z, |zooms| zooms.0), z));
         // The same tile right after the previous one: a longer run.
-        if let Some(e) = entries.last_mut()
+        if let Some(e) = self.entries.last_mut()
             && e.offset == offset
             && e.length == length
-            && e.tile_id + e.run_length == *id
+            && e.tile_id + e.run_length == id
         {
             e.run_length += 1;
-            continue;
+            return Ok(());
         }
-        entries.push(Entry { tile_id: *id, offset, length, run_length: 1 });
+        // Each entry takes four bytes of a directory at least, so many of one tile's bytes can't pass
+        // the limit in what is held before the directories are made.
+        let least = (self.entries.len() + 1).saturating_mul(4).saturating_add(127);
+        self.limit.fits(self.data.written().len().saturating_add(least)).map_err(|e| e.to_string())?;
+        self.entries.push(Entry { tile_id: id, offset, length, run_length: 1 });
+        Ok(())
     }
-    let contents = stored.len() as u64;
-    let addressed: u64 = entries.iter().map(|e| e.run_length).sum();
-    // The root directory, or leaves of more entries each until the root fits.
-    let mut root = write_dir(&entries);
-    let mut leaves = Vec::new();
-    let mut per_leaf = 4096usize;
-    while 127 + root.len() > HEAD as usize {
-        leaves.clear();
-        let mut index = Vec::new();
-        for chunk in entries.chunks(per_leaf) {
-            let Some(first) = chunk.first() else { continue };
-            let leaf = write_dir(chunk);
-            index.push(Entry { tile_id: first.tile_id, offset: leaves.len() as u64, length: leaf.len() as u64, run_length: 0 });
-            leaves.extend(leaf);
+
+    /// The archive of the tiles added, said of as `a` says. Refused when its header and
+    /// directories, with the data, pass the limit.
+    pub fn finish(self, a: &NewArchive) -> Result<Vec<u8>, String> {
+        let meta = metadata_bytes(a, self.limit, self.data.written().len())?;
+        self.finish_with(meta, a)
+    }
+
+    /// [`Builder::finish`] with `a`'s metadata as [`metadata_bytes`] gave it.
+    fn finish_with(mut self, meta: Vec<u8>, a: &NewArchive) -> Result<Vec<u8>, String> {
+        let Some((min_zoom, max_zoom)) = self.zooms else { return Err("an archive needs at least one tile".into()) };
+        let entries = std::mem::take(&mut self.entries);
+        let addressed: u64 = entries.iter().map(|e| e.run_length).sum();
+        // The root directory, or leaves of more entries each until the root fits.
+        let mut root = write_dir(&entries);
+        let mut leaves = Vec::new();
+        let mut per_leaf = 4096usize;
+        while 127 + root.len() > HEAD as usize {
+            leaves.clear();
+            let mut index = Vec::new();
+            for chunk in entries.chunks(per_leaf) {
+                let Some(first) = chunk.first() else { continue };
+                let leaf = write_dir(chunk);
+                index.push(Entry { tile_id: first.tile_id, offset: leaves.len() as u64, length: leaf.len() as u64, run_length: 0 });
+                leaves.extend(leaf);
+            }
+            root = write_dir(&index);
+            per_leaf = per_leaf.checked_mul(2).ok_or("too many tiles")?;
         }
-        root = write_dir(&index);
-        per_leaf = per_leaf.checked_mul(2).ok_or("too many tiles")?;
+        let root_at = 127u64;
+        let meta_at = root_at + root.len() as u64;
+        let leaf_at = meta_at + meta.len() as u64;
+        let data_at = leaf_at + leaves.len() as u64;
+        let mut h = b"PMTiles".to_vec();
+        h.push(3);
+        for v in [
+            root_at,
+            root.len() as u64,
+            meta_at,
+            meta.len() as u64,
+            leaf_at,
+            leaves.len() as u64,
+            data_at,
+            self.data.written().len() as u64,
+            addressed,
+            entries.len() as u64,
+            self.contents,
+        ] {
+            h.extend_from_slice(&v.to_le_bytes());
+        }
+        let tile_type = match a.tile_type {
+            TileType::Unknown => 0,
+            TileType::Mvt => 1,
+            TileType::Png => 2,
+            TileType::Jpeg => 3,
+            TileType::Webp => 4,
+            TileType::Avif => 5,
+        };
+        // Clustered; directories uncompressed; tiles as given.
+        h.extend_from_slice(&[1, 1, if a.gzipped_tiles { 2 } else { 1 }, tile_type, min_zoom, max_zoom]);
+        let e7 = |v: f64, max: f64| ((v.clamp(-max, max) * 1e7).round() as i32).to_le_bytes();
+        let [w, so, e, n] = a.bounds;
+        for (v, max) in [(w, 180.0), (so, 90.0), (e, 180.0), (n, 90.0)] {
+            h.extend_from_slice(&e7(v, max));
+        }
+        h.push(min_zoom);
+        h.extend_from_slice(&e7((w + e) / 2.0, 180.0));
+        h.extend_from_slice(&e7((so + n) / 2.0, 90.0));
+        // Refused before the parts are put together, not once they are.
+        let parts = [self.data.written().len(), root.len(), meta.len(), leaves.len()];
+        self.limit.fits(parts.into_iter().fold(h.len(), usize::saturating_add)).map_err(|e| e.to_string())?;
+        let mut head = h;
+        for part in [root, meta, leaves] {
+            head.extend_from_slice(&part);
+        }
+        self.data.prepend(&head).map_err(|e| e.to_string())?;
+        Ok(self.data.into_inner())
     }
-    let root_at = 127u64;
-    let meta_at = root_at + root.len() as u64;
-    let leaf_at = meta_at + meta.len() as u64;
-    let data_at = leaf_at + leaves.len() as u64;
-    let mut h = b"PMTiles".to_vec();
-    h.push(3);
-    for v in [
-        root_at,
-        root.len() as u64,
-        meta_at,
-        meta.len() as u64,
-        leaf_at,
-        leaves.len() as u64,
-        data_at,
-        data.len() as u64,
-        addressed,
-        entries.len() as u64,
-        contents,
-    ] {
-        h.extend_from_slice(&v.to_le_bytes());
-    }
-    let tile_type = match a.tile_type {
-        TileType::Unknown => 0,
-        TileType::Mvt => 1,
-        TileType::Png => 2,
-        TileType::Jpeg => 3,
-        TileType::Webp => 4,
-        TileType::Avif => 5,
-    };
-    // Clustered; directories uncompressed; tiles as given.
-    h.extend_from_slice(&[1, 1, if a.gzipped_tiles { 2 } else { 1 }, tile_type, min_zoom, max_zoom]);
-    let e7 = |v: f64, max: f64| ((v.clamp(-max, max) * 1e7).round() as i32).to_le_bytes();
-    let [w, so, e, n] = a.bounds;
-    for (v, max) in [(w, 180.0), (so, 90.0), (e, 180.0), (n, 90.0)] {
-        h.extend_from_slice(&e7(v, max));
-    }
-    h.push(min_zoom);
-    h.extend_from_slice(&e7((w + e) / 2.0, 180.0));
-    h.extend_from_slice(&e7((so + n) / 2.0, 90.0));
-    let mut out = h;
-    out.reserve_exact(root.len() + meta.len() + leaves.len() + data.len());
-    for part in [root, meta, leaves] {
-        out.extend_from_slice(&part);
-    }
-    out.extend_from_slice(&data);
-    Ok(out)
 }
 
 /// A directory: delta-coded tile ids, then run lengths, lengths and offsets (0 for "right after

@@ -1,5 +1,6 @@
 //! Export a styled raster as Web Mercator PNG tiles in a PMTiles archive.
 
+use rustgis_data::capped::Limit;
 use rustgis_geom::{Coord, MERCATOR_R, extent_to_merc};
 use rustgis_map::{camera::Camera, projection::Flat, raster::RasterLayer};
 use serde_json::json;
@@ -25,6 +26,12 @@ fn tile_range(start: f64, end: f64, n: u32) -> (u32, u32) {
 
 /// Raster pixels are rendered with the same style and resampling as the map.
 pub fn export(layer: &RasterLayer, min_zoom: u8, max_zoom: u8, opacity: f32) -> Result<Vec<u8>, String> {
+    export_within(layer, min_zoom, max_zoom, opacity, &Limit::none())
+}
+
+/// [`export`] with the archive held to `limit`: no tile is drawn after the one that passes it
+/// ([`Limit::passed`] then says so).
+pub fn export_within(layer: &RasterLayer, min_zoom: u8, max_zoom: u8, opacity: f32, limit: &Limit) -> Result<Vec<u8>, String> {
     if min_zoom > max_zoom || max_zoom > 16 {
         return Err("zoom range must satisfy 0 <= minZoom <= maxZoom <= 16".into());
     }
@@ -75,93 +82,89 @@ pub fn export(layer: &RasterLayer, min_zoom: u8, max_zoom: u8, opacity: f32) -> 
     let light = raster::Lights { shadow: shadow.as_deref().map(Vec::as_slice), sky: sky.as_deref().map(Vec::as_slice), water: None };
     // A raster read in place waits for its tiles natively, two minutes at most in all.
     let deadline = web_time::Instant::now() + rustgis_data::raster::IN_PLACE_WAIT;
-    let mut tiles = Vec::new();
+    // In the order the archive holds them, so each goes straight into it.
+    let mut places: Vec<(u64, u8, u32, u32)> = ranges
+        .into_iter()
+        .flat_map(|(z, x0, x1, y0, y1)| (y0..=y1).flat_map(move |y| (x0..=x1).map(move |x| (pmtiles::tile_id(z, x, y), z, x, y))))
+        .collect();
+    places.sort_unstable();
+    let mut archive = pmtiles::Builder::new(limit);
     let mut bytes = 0usize;
-    for (z, x0, x1, y0, y1) in ranges {
+    for (_, z, x, y) in places {
         let size = 2.0 * half / f64::from(1u32 << z);
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                rustgis_data::progress::check().map_err(|e| e.to_string())?;
-                if crate::cancel::requested() {
-                    return Err(rustgis_data::DataError::Cancelled.to_string());
-                }
-                let center = Coord::new(-half + (f64::from(x) + 0.5) * size, half - (f64::from(y) + 0.5) * size);
-                let view =
-                    View { width: 256.0, height: 256.0, pixels_per_point: 1.0, camera: Camera::new(center, size / 256.0), sky: false };
-                let place = raster::Place::Flat(&Flat::Mercator, "EPSG:3857");
-                let stats = stats.as_deref().map(Vec::as_slice);
-                let mut image = Pixmap::new(TILE_SIZE, TILE_SIZE).ok_or("couldn't allocate a raster tile")?;
-                match layer.path.as_deref().filter(|_| layer.reads_in_place()) {
-                    // Read in place: at the tile's level, once its parts have arrived (natively;
-                    // the browser draws what has).
-                    Some(address) => {
-                        let mut idle = 0;
-                        loop {
-                            rustgis_data::progress::check().map_err(|e| e.to_string())?;
-                            if crate::cancel::requested() {
-                                return Err(rustgis_data::DataError::Cancelled.to_string());
-                            }
-                            let drawn_at = crate::rustgis_tiles::cache::generation();
-                            match raster::draw_in_place(&mut image, address, r, &layer.style, stats, &view, opacity, true, place, light) {
-                                Ok(false) => break,
-                                Ok(true) => {}
-                                // Drawn from less than the tile needs: not written in its place.
-                                Err(e) => return Err(format!("{}: {e}, so the archive isn't written", r.name)),
-                            }
-                            // An archive of the overview where the image is wanted isn't written.
-                            let left = deadline.saturating_duration_since(web_time::Instant::now());
-                            if cfg!(target_arch = "wasm32") {
-                                return Err(format!(
-                                    "{}: its tiles are still being read (this export asked for the rest): export again once they are in",
-                                    r.name
-                                ));
-                            }
-                            if left.is_zero() || idle >= IDLE_WAITS {
-                                return Err(format!("{}: its tiles didn't all arrive, so the archive isn't written", r.name));
-                            }
-                            crate::rustgis_tiles::cache::wait_for_news_unless(
-                                drawn_at,
-                                left.min(web_time::Duration::from_secs(30)),
-                                || crate::cancel::requested() || rustgis_data::progress::check().is_err(),
-                            );
-                            if crate::rustgis_tiles::cache::generation() == drawn_at {
-                                idle += 1;
-                            } else {
-                                idle = 0;
-                            }
-                            image.fill(tiny_skia::Color::TRANSPARENT);
-                        }
-                    }
-                    None => raster::draw(&mut image, r, &layer.style, stats, &view, opacity, true, place, light),
-                }
-                if image.data().as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
-                    continue;
-                }
-                let png = image.encode_png().map_err(|e| format!("couldn't encode a raster tile: {e}"))?;
-                bytes = bytes.checked_add(png.len()).ok_or("raster tile data is too large")?;
-                if bytes > MAX_BYTES {
-                    return Err("raster export exceeds 64 MiB of tile data; reduce the zoom range or raster extent".into());
-                }
-                tiles.push((z, x, y, png));
-            }
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        if crate::cancel::requested() {
+            return Err(rustgis_data::DataError::Cancelled.to_string());
         }
+        let center = Coord::new(-half + (f64::from(x) + 0.5) * size, half - (f64::from(y) + 0.5) * size);
+        let view = View { width: 256.0, height: 256.0, pixels_per_point: 1.0, camera: Camera::new(center, size / 256.0), sky: false };
+        let place = raster::Place::Flat(&Flat::Mercator, "EPSG:3857");
+        let stats = stats.as_deref().map(Vec::as_slice);
+        let mut image = Pixmap::new(TILE_SIZE, TILE_SIZE).ok_or("couldn't allocate a raster tile")?;
+        match layer.path.as_deref().filter(|_| layer.reads_in_place()) {
+            // Read in place: at the tile's level, once its parts have arrived (natively;
+            // the browser draws what has).
+            Some(address) => {
+                let mut idle = 0;
+                loop {
+                    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+                    if crate::cancel::requested() {
+                        return Err(rustgis_data::DataError::Cancelled.to_string());
+                    }
+                    let drawn_at = crate::rustgis_tiles::cache::generation();
+                    match raster::draw_in_place(&mut image, address, r, &layer.style, stats, &view, opacity, true, place, light) {
+                        Ok(false) => break,
+                        Ok(true) => {}
+                        // Drawn from less than the tile needs: not written in its place.
+                        Err(e) => return Err(format!("{}: {e}, so the archive isn't written", r.name)),
+                    }
+                    // An archive of the overview where the image is wanted isn't written.
+                    let left = deadline.saturating_duration_since(web_time::Instant::now());
+                    if cfg!(target_arch = "wasm32") {
+                        return Err(format!(
+                            "{}: its tiles are still being read (this export asked for the rest): export again once they are in",
+                            r.name
+                        ));
+                    }
+                    if left.is_zero() || idle >= IDLE_WAITS {
+                        return Err(format!("{}: its tiles didn't all arrive, so the archive isn't written", r.name));
+                    }
+                    crate::rustgis_tiles::cache::wait_for_news_unless(drawn_at, left.min(web_time::Duration::from_secs(30)), || {
+                        crate::cancel::requested() || rustgis_data::progress::check().is_err()
+                    });
+                    if crate::rustgis_tiles::cache::generation() == drawn_at {
+                        idle += 1;
+                    } else {
+                        idle = 0;
+                    }
+                    image.fill(tiny_skia::Color::TRANSPARENT);
+                }
+            }
+            None => raster::draw(&mut image, r, &layer.style, stats, &view, opacity, true, place, light),
+        }
+        if image.data().as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
+            continue;
+        }
+        let png = image.encode_png().map_err(|e| format!("couldn't encode a raster tile: {e}"))?;
+        bytes = bytes.checked_add(png.len()).ok_or("raster tile data is too large")?;
+        if bytes > MAX_BYTES {
+            return Err("raster export exceeds 64 MiB of tile data; reduce the zoom range or raster extent".into());
+        }
+        archive.push(z, x, y, &png)?;
     }
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
     if crate::cancel::requested() {
         return Err(rustgis_data::DataError::Cancelled.to_string());
     }
-    if tiles.is_empty() {
+    if archive.is_empty() {
         return Err("the raster has no visible pixels in the requested tiles".into());
     }
-    pmtiles::write(
-        tiles,
-        &NewArchive {
-            tile_type: TileType::Png,
-            gzipped_tiles: false,
-            bounds: [e.min_x, e.min_y, e.max_x, e.max_y],
-            metadata: json!({"name": r.name}),
-        },
-    )
+    archive.finish(&NewArchive {
+        tile_type: TileType::Png,
+        gzipped_tiles: false,
+        bounds: [e.min_x, e.min_y, e.max_x, e.max_y],
+        metadata: json!({"name": r.name}),
+    })
 }
 
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]

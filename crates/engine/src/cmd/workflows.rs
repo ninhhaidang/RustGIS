@@ -2820,30 +2820,27 @@ fn converted(ds: &Dataset, p: &Value, download: Option<super::exports::Room>) ->
         ps(p, "nameField").and_then(|n| ds.field_index(n)).or_else(|| ds.fields.iter().position(|f| f.name.eq_ignore_ascii_case("name")));
     let format = conversion_format(p)?;
     // Every format here is longitude/latitude, whatever system the layer holds its coordinates
-    // in: the text and what it loses are read from the copy there. A feature with a place that
-    // can't be given there is written without its geometry, and said.
-    let (lonlat, unplaced) = ds.in_lonlat_leaving_out()?;
-    let encode = |limit: &rustgis_data::capped::Limit| rustgis_data::io::text_bytes_within(&lonlat, format, name_field, limit);
-    let text = match download {
+    // in: each feature is converted as it is written, with no converted copy of the layer. One
+    // with a place that can't be given there is written without its geometry, and said.
+    // (A system that can't be converted at all is refused in its own words, not as the file's.)
+    ds.lonlat_conversion()?;
+    let encode = |limit: &rustgis_data::capped::Limit| rustgis_data::io::text_bytes_in_lonlat_within(ds, format, name_field, limit);
+    let made = match download {
         Some(room) => room.encode(ps(p, "path").unwrap_or(&ds.name), encode)?,
         None => encode(&rustgis_data::capped::Limit::none()).map_err(|e| e.to_string())?,
     };
     let target = ps(p, "path").unwrap_or(&ds.name);
     let mut notes = rustgis_data::export_notes([(ds, ds.lonlat_extent())], target, rustgis_data::raster::Crs::LonLat);
-    notes.extend(rustgis_data::unplaced_note(target, &ds.name, unplaced));
+    notes.extend(rustgis_data::unplaced_note(target, &ds.name, made.unplaced));
     // CSV holds a point a row, GPX a name for each feature and no areas; reading text back, CSV reads blanks as null and KML and GPX trim it.
-    notes.extend(rustgis_data::io::export_losses_notes(&lonlat, format, name_field, target).map_err(|e| e.to_string())?);
+    notes.extend(rustgis_data::io::export_losses_notes_in_lonlat(ds, format, name_field, target).map_err(|e| e.to_string())?);
     // KML and GPX hold features with geometry only: counted in what is written, so a feature
     // whose geometry is left out above is counted as left out too.
     if let ext @ ("kml" | "gpx") = format {
-        let without = if ext == "gpx" {
-            rustgis_data::io::gpx_left_out(&lonlat)
-        } else {
-            lonlat.features.iter().filter(|f| f.geometry.is_none()).count()
-        };
+        let without = if ext == "gpx" { made.gpx_left_out } else { made.without_geometry };
         notes.extend(rustgis_data::io::left_out_note(target, ext, without));
     }
-    Ok((text, notes))
+    Ok((made.bytes, notes))
 }
 
 /// Binds the extent layer, or all full-extent layers, without computing a view or loading pixels.

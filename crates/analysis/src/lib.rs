@@ -244,6 +244,7 @@ pub trait Inputs {
     }
 
     /// Builds a vector-tile archive without coupling the analysis crate to the tile crate.
+    /// `file_name` is the file it is for, which a refusal names.
     fn vector_to_pmtiles(
         &self,
         _dataset: &Dataset,
@@ -251,12 +252,14 @@ pub trait Inputs {
         _min_zoom: u8,
         _max_zoom: u8,
         _source_layer: &str,
+        _file_name: &str,
     ) -> Result<(Vec<u8>, Vec<String>), String> {
         Err("vector-to-PMTiles export is unavailable in this input provider".into())
     }
 
-    /// Builds a raster tile archive with the layer's existing display style.
-    fn raster_to_pmtiles(&self, _layer: &str, _min_zoom: u8, _max_zoom: u8) -> Result<Vec<u8>, String> {
+    /// Builds a raster tile archive with the layer's existing display style, for the file
+    /// `file_name`, which a refusal names.
+    fn raster_to_pmtiles(&self, _layer: &str, _min_zoom: u8, _max_zoom: u8, _file_name: &str) -> Result<Vec<u8>, String> {
         Err("raster-to-PMTiles export is unavailable in this input provider".into())
     }
 }

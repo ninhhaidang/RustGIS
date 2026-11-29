@@ -16,6 +16,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
 use geo::{BooleanOps, Coord as GC, LineString, Polygon, Rect, Validation};
+use rustgis_data::capped::Limit;
 use rustgis_data::{Coord, Dataset, FieldType, Geometry, Value};
 
 use crate::{mvt, pmtiles};
@@ -57,6 +58,19 @@ struct Notices {
 /// Geometry must already be normalized to WGS 84 degrees, as required by [`Dataset`].
 /// Its `crs` is source provenance and must not be used to transform those degrees again.
 pub fn export(dataset: &Dataset, rows: &[usize], min_zoom: u8, max_zoom: u8, source_layer: &str) -> Result<Export, String> {
+    export_within(dataset, rows, min_zoom, max_zoom, source_layer, &Limit::none())
+}
+
+/// [`export`] with the archive held to `limit`: no tile is encoded after the one that passes it
+/// ([`Limit::passed`] then says so).
+pub fn export_within(
+    dataset: &Dataset,
+    rows: &[usize],
+    min_zoom: u8,
+    max_zoom: u8,
+    source_layer: &str,
+    limit: &Limit,
+) -> Result<Export, String> {
     if min_zoom > max_zoom || max_zoom > 16 {
         return Err("zoom range must satisfy 0 <= minZoom <= maxZoom <= 16".into());
     }
@@ -183,25 +197,38 @@ pub fn export(dataset: &Dataset, rows: &[usize], min_zoom: u8, max_zoom: u8, sou
         "bounds": bounds,
         "vector_layers": [{"id": source_layer, "fields": fields, "minzoom": min_zoom, "maxzoom": max_zoom}]
     });
-    let mut encoded = Vec::with_capacity(tiles.len());
-    let mut encoded_size = 0usize;
-    for ((z, x, y), features) in tiles {
+    // Encoded in the order the archive holds them, so each goes straight into it and none is
+    // held beside it.
+    let mut order: Vec<(u64, TileKey)> = tiles.keys().map(|&(z, x, y)| (pmtiles::tile_id(z, x, y), (z, x, y))).collect();
+    order.sort_unstable();
+    let mut archive = pmtiles::Builder::new(limit);
+    let mut sizes = Vec::with_capacity(order.len());
+    let (mut encoded_size, mut reserved) = (0usize, 0usize);
+    for (_, key @ (z, x, y)) in order {
+        let Some(features) = tiles.remove(&key) else { continue };
         let tile = mvt::Tile { layers: vec![mvt::Layer { name: source_layer.into(), extent: EXTENT, features }] };
         let estimate = tile_size(&tile)?;
         // mvt::encode holds feature messages, values, dedup keys, layer and final bytes.
         budget.ensure(product(estimate, 16)?)?;
         let bytes = mvt::encode(&tile);
+        // What the archive's end asks for, of the tiles so far: more with each tile, so a job it
+        // would refuse is refused as it gets there, before the rest is built.
         encoded_size = encoded_size.checked_add(bytes.len()).ok_or(MEMORY_ERROR)?;
-        budget.add(product(bytes.len().checked_add(128).ok_or(MEMORY_ERROR)?, 2)?)?;
-        encoded.push((z, x, y, bytes));
+        reserved = reserved.checked_add(tile_memory(bytes.len())?).ok_or(MEMORY_ERROR)?;
+        budget.ensure(reserved.checked_add(archive_memory(encoded_size, sizes.len() + 1)?).ok_or(MEMORY_ERROR)?)?;
+        sizes.push((key, estimate, bytes.len()));
+        archive.push(z, x, y, &bytes)?;
     }
-    // pmtiles::write retains input payloads while building deduplicated data and output.
-    // Eight payload lengths cover growth and final copies; directories/hash/sort overhead
-    // is reserved separately (far above the writer's per-entry representation).
-    budget.ensure(product(encoded_size, 8)?.checked_add(product(encoded.len(), 2048)?).ok_or(MEMORY_ERROR)?)?;
-    let tile_count = encoded.len();
-    let bytes =
-        pmtiles::write(encoded, &pmtiles::NewArchive { tile_type: pmtiles::TileType::Mvt, gzipped_tiles: false, bounds, metadata })?;
+    // Which jobs the budget refuses doesn't hang on the order the tiles were encoded in: each is
+    // counted in the order of zoom, column and row, with those before it.
+    sizes.sort_unstable_by_key(|tile| tile.0);
+    for &(_, estimate, length) in &sizes {
+        budget.ensure(product(estimate, 16)?)?;
+        budget.add(tile_memory(length)?)?;
+    }
+    budget.ensure(archive_memory(encoded_size, sizes.len())?)?;
+    let tile_count = sizes.len();
+    let bytes = archive.finish(&pmtiles::NewArchive { tile_type: pmtiles::TileType::Mvt, gzipped_tiles: false, bounds, metadata })?;
     let mut messages = vec![format!("Exported {tile_count} tiles at zooms {min_zoom}–{max_zoom}; clipping buffer is 8/4096 tile units.")];
     if notices.poles > 0 {
         messages.push(format!("Clamped {} coordinates to Web Mercator's ±{MAX_LAT}° latitude limit.", notices.poles));
@@ -250,6 +277,15 @@ impl Budget {
 }
 fn product(a: usize, b: usize) -> Result<usize, String> {
     a.checked_mul(b).ok_or_else(|| MEMORY_ERROR.into())
+}
+/// What a tile of `length` bytes is counted as once it is encoded.
+fn tile_memory(length: usize) -> Result<usize, String> {
+    product(length.checked_add(128).ok_or(MEMORY_ERROR)?, 2)
+}
+/// What the archive of `tiles` tiles, `bytes` in all, is counted as: its data, directories and
+/// hashes, and their growth.
+fn archive_memory(bytes: usize, tiles: usize) -> Result<usize, String> {
+    product(bytes, 8)?.checked_add(product(tiles, 2048)?).ok_or_else(|| MEMORY_ERROR.into())
 }
 fn geometry_memory(vertices: usize, rings: usize, polygon: bool) -> Result<usize, String> {
     let slots = vertices.checked_add(rings).and_then(|n| n.checked_add(8)).ok_or(MEMORY_ERROR)?;
@@ -698,6 +734,22 @@ mod tests {
             _ => return Err("test helper needs a path".into()),
         }
         Ok((tiles, notices))
+    }
+
+    /// A job past the memory budget is refused as its archive passes it, not once the whole
+    /// archive has been built: here after a few of its 48 MiB, well before the limit.
+    #[test]
+    fn a_job_past_the_memory_budget_is_refused_before_its_archive_is_built() {
+        let mut ds = Dataset::new("Notes", rustgis_data::GeometryType::Point, vec![rustgis_data::Field::new("note", FieldType::Text)]);
+        for i in 0..48u8 {
+            let at = Coord::new(-170.0 + f64::from(i % 30) * 11.25, if i < 30 { 20.0 } else { 50.0 });
+            ds.push(Some(Geometry::Point(at)), vec![Value::Text(char::from(b'A' + i).to_string().repeat(1 << 20))]);
+        }
+        let rows: Vec<usize> = (0..48).collect();
+        let limit = Limit::new(40 << 20);
+        let refused = export_within(&ds, &rows, 5, 5, "notes", &limit).map(|e| e.bytes.len());
+        assert_eq!(refused, Err(MEMORY_ERROR.to_string()));
+        assert!(!limit.passed());
     }
 
     #[test]

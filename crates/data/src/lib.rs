@@ -1264,7 +1264,7 @@ impl Dataset {
         for (i, f) in out.features.iter_mut().enumerate() {
             stop_when_asked(i)?;
             if let Some(g) = f.geometry.take() {
-                f.geometry = convert_keeping_missing(&to, &g, &HeldPlaces::default());
+                f.geometry = lonlat_or_left_out(&g, &to);
                 unplaced += usize::from(f.geometry.is_none());
             }
         }
@@ -1603,6 +1603,12 @@ fn edit_into_own(to: &raster::Reprojection, g: &Geometry, held: &HeldPlaces) -> 
         g.for_each_coord(|c| clamped |= c.is_finite() && c.y.abs() > rustgis_geom::MAX_LAT && held.get(c).is_none());
     }
     if clamped { None } else { convert_keeping_missing(to, g, held) }
+}
+
+/// `g` in longitude/latitude by `to`, or `None` when a place of it can't be given there: what
+/// [`Dataset::in_lonlat_leaving_out`] makes of each feature's geometry.
+fn lonlat_or_left_out(g: &Geometry, to: &raster::Reprojection) -> Option<Geometry> {
+    convert_keeping_missing(to, g, &HeldPlaces::default())
 }
 
 /// `g` converted, its missing coordinates (NaN, infinite) kept as they are and a held place
