@@ -16,7 +16,7 @@
 //! Requests go out off the frame: on a thread on the desktop, through `Services::http` (the
 //! browser's fetch) on the web. Their replies are taken in by [`RustGisApp::logic`] each frame.
 
-use rustgis_assistant::{Agent, Config, Entry, HttpRequest, HttpResponse, PRESETS, Step, chatgpt, provider};
+use rustgis_assistant::{Agent, Config, Entry, HttpRequest, HttpResponse, Step, chatgpt, provider};
 
 use crate::{RustGisApp, Slot};
 
@@ -297,8 +297,9 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     let provider = pref(app, provider::PROVIDER_PREF)
         .or_else(|| std::env::var("RUSTGIS_ASSISTANT_PROVIDER").ok())
         .filter(|p| provider::preset(p).is_some())
-        // The first provider with a key in the environment (a ChatGPT sign-in is chosen, not assumed).
-        .or_else(|| PRESETS.iter().find(|p| !p.login && !Config::from_env(p.id).key.is_empty()).map(|p| p.id.to_string()))
+        // The first provider with a key in the environment (a ChatGPT sign-in and Ollama Cloud are
+        // chosen, not assumed).
+        .or_else(|| provider::first_keyed(Config::from_env).map(str::to_string))
         .unwrap_or_else(|| "anthropic".into());
     let mut cfg = load_config(app, &provider, ctx);
     #[cfg(not(target_arch = "wasm32"))]
@@ -368,7 +369,7 @@ fn migrate_keys(app: &mut RustGisApp, ctx: &egui::Context) {
     if !provider::remembers_keys(pref(app, provider::REMEMBER_KEY_PREF).as_deref()) {
         return;
     }
-    for p in PRESETS.iter().filter(|p| !p.login) {
+    for p in rustgis_assistant::PRESETS.iter().filter(|p| !p.login) {
         if let Some(legacy) = pref(app, &format!("assistant_key_{}", p.id)) {
             app.assistant.keys.load(p.id, "", Some(legacy), true, app.services.secrets.clone(), ctx);
         }

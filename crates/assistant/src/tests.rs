@@ -5587,6 +5587,64 @@ fn mistral_lists_models_with_a_bearer_key() {
 }
 
 #[test]
+fn ollama_cloud_needs_a_key_from_ollama_api_key_and_is_never_chosen_by_it_alone() {
+    let p = preset("ollama-cloud").expect("the Ollama Cloud preset");
+    assert_eq!((p.api, p.base_url, p.key_env, p.url_env), (Api::OpenAi, "https://ollama.com/v1", &["OLLAMA_API_KEY"][..], ""));
+    assert!(!p.keyless && !p.login && p.key_url.starts_with("https://ollama.com/"));
+    let mut c = cfg("ollama-cloud");
+    c.key.clear();
+    assert_eq!(c.missing(), Some("Enter an API key."));
+    // The local server stays keyless, and an Ollama Cloud key never takes another provider's place.
+    assert!(preset("ollama").is_some_and(|p| p.keyless && p.key_env.is_empty()));
+    let keyed = |ids: &'static [&'static str]| {
+        move |id: &str| Config { key: if ids.contains(&id) { "k".into() } else { String::new() }, ..cfg(id) }
+    };
+    assert_eq!(first_keyed(keyed(&["ollama-cloud", "mistral"])), Some("mistral"));
+    // `OLLAMA_API_KEY` is often set where only a local server runs: on its own it must not move
+    // requests to ollama.com, so the command line keeps the local default.
+    assert_eq!(first_keyed(keyed(&["ollama-cloud"])), None);
+    assert_eq!(choose(None, None, first_keyed(keyed(&["ollama-cloud"])), None), "ollama");
+    assert_eq!(choose(Some("ollama-cloud"), None, None, None), "ollama-cloud");
+}
+
+#[test]
+fn ollama_cloud_sends_chat_and_model_requests_to_ollama_com_with_a_bearer_key() {
+    let s = sample();
+    let mut a = Agent::new(cfg("ollama-cloud"), &s);
+    let Step::Send(req) = a.ask("what layers?", &s) else { panic!("expected a request") };
+    assert_eq!(req.url, "https://ollama.com/v1/chat/completions");
+    assert!(req.headers.contains(&("Authorization".into(), "Bearer k".into())));
+    let b = body(&req);
+    assert_eq!(b["model"], "gpt-oss:120b");
+    assert!(b["tools"].as_array().is_some_and(|t| t.iter().any(|t| t["function"]["name"] == "list_layers")));
+    let models = models_request(&cfg("ollama-cloud"));
+    assert_eq!(models.url, "https://ollama.com/v1/models");
+    assert!(models.headers.contains(&("Authorization".into(), "Bearer k".into())));
+    // ollama.com lists its catalog in OpenAI's format.
+    let listed =
+        ok(json!({"object": "list", "data": [{"id": "gpt-oss:120b", "object": "model"}, {"id": "gemma4:31b", "object": "model"}]}));
+    assert_eq!(parse_models(Api::OpenAi, &listed.unwrap()), Ok(vec!["gemma4:31b".to_string(), "gpt-oss:120b".to_string()]));
+}
+
+#[test]
+fn ollama_cloud_runs_a_tool_call_and_answers() {
+    let mut s = sample();
+    let mut a = Agent::new(cfg("ollama-cloud"), &s);
+    let Step::Send(_) = a.ask("what layers?", &s) else { panic!("expected a request") };
+    // A reply as ollama.com sends it: empty content, reasoning beside the call.
+    let mut reply = call("call_1", "list_layers", json!({}));
+    reply["choices"][0]["message"]["content"] = json!("");
+    reply["choices"][0]["message"]["reasoning"] = json!("List them.");
+    let Step::Send(req) = a.receive(a.generation(), ok(reply), &mut s) else { panic!("expected a follow-up") };
+    assert_eq!(req.url, "https://ollama.com/v1/chat/completions");
+    let msgs = body(&req)["messages"].as_array().cloned().unwrap_or_default();
+    let result = msgs.iter().find(|m| m["role"] == "tool").expect("the tool result is sent back");
+    assert_eq!(result["tool_call_id"], "call_1");
+    assert!(result["content"].to_string().contains("Cities"));
+    assert_eq!(a.receive(a.generation(), ok(say("Two layers.")), &mut s), Step::Done);
+}
+
+#[test]
 fn mistral_typed_stream_preserves_visible_text_thinking_and_signatures_for_replay() {
     let thinking = json!({"type":"thinking", "thinking":[{"type":"text","text":"private thought"}], "signature":"signed"});
     let chunks = [

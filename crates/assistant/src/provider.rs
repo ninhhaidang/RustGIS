@@ -193,6 +193,20 @@ pub const PRESETS: &[Preset] = &[
         key_url: "https://console.mistral.ai/api-keys",
         login: false,
     },
+    Preset {
+        id: "ollama-cloud",
+        description: "Open models that Ollama runs in its cloud, mainly in the United States and at times in Europe. Ollama says it doesn't store or log prompts and responses and doesn't train on them; it keeps usage metadata.",
+        label: "Ollama Cloud",
+        api: Api::OpenAi,
+        base_url: "https://ollama.com/v1",
+        // In the cloud catalog with tools; direct requests use the catalog's names, without `-cloud`.
+        model: "gpt-oss:120b",
+        key_env: &["OLLAMA_API_KEY"],
+        url_env: "",
+        keyless: false,
+        key_url: "https://ollama.com/settings/keys",
+        login: false,
+    },
 ];
 
 /// The preset with this id.
@@ -335,9 +349,11 @@ pub fn saved_provider(prefs: &Map<String, Value>) -> Option<&'static str> {
 }
 
 /// The first key-using provider whose API key `config` finds (the environment's, for
-/// `Config::from_env`). A sign-in is chosen, not assumed.
+/// `Config::from_env`). A sign-in is chosen, not assumed, and so is Ollama Cloud: its
+/// `OLLAMA_API_KEY` is often set where only a local Ollama server runs, and alone it must not send
+/// requests to ollama.com instead.
 pub fn first_keyed(config: impl Fn(&str) -> Config) -> Option<&'static str> {
-    PRESETS.iter().find(|p| !p.login && !config(p.id).key.is_empty()).map(|p| p.id)
+    PRESETS.iter().find(|p| !p.login && p.id != "ollama-cloud" && !config(p.id).key.is_empty()).map(|p| p.id)
 }
 
 /// The provider a command-line run uses: the explicit choice, then the environment's choice, then
