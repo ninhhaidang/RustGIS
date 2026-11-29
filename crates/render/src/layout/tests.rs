@@ -2988,15 +2988,60 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
     r.overview = Some((1000, 10));
     rl.data = Some(std::sync::Arc::new(r));
     let (_, said) = crate::shadows_said(|| colorbar_page(&map, Orientation::Horizontal, false, ""));
+    // And that its picture is less than the page needs: its file can't be read here.
+    let undrawn = "a layer couldn't be drawn in full, so parts of it may be empty or coarse: dem: dem.tif: ";
     let said = said.notices;
-    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said.len(), 2, "{said:?}");
     assert!(said[0].starts_with("dem: ") && said[0].contains("read in place"), "{said:?}");
+    assert!(said[1].starts_with(undrawn), "{said:?}");
     // What the map view's frame said is not a page's: a clean page drawn after it says nothing.
     let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.5)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
     crate::render(&mut map, &crate::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false });
     let clean = ramp_map(relief(0.0), rustgis_map::raster::Stretch::MinMax);
     let (_, said) = crate::shadows_said(|| colorbar_page(&clean, Orientation::Horizontal, false, ""));
     assert!(said.notices.is_empty(), "{said:?}");
+}
+
+/// An export refused for a raster read in place says that raster's own reason, not that of a layer
+/// whose name goes on from its name with a colon.
+#[test]
+fn a_refused_export_says_the_refused_layers_own_reason() {
+    crate::tiles::tests::serve();
+    let mut map = ramp_map(rustgis_map::raster::RasterRenderer::Rgb { red: 0, green: 0, blue: 0 }, rustgis_map::raster::Stretch::MinMax);
+    let rl = map.layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
+    rl.in_place = true;
+    let mut r = (**rl.data.as_ref().unwrap()).clone();
+    r.overview = Some((1000, 10));
+    rl.data = Some(std::sync::Arc::new(r));
+    // Fails, and is drawn (and so said) before the raster.
+    let failing = "https://tiles.test/unknown-refused/{z}/{x}/{y}.png";
+    map.tiles = vec![rustgis_map::TileLayer::new("dem: tiles", rustgis_map::TileKind::Raster, failing)];
+    let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.995)), res: 100.0, bearing: 0.0, pitch: 0.0 };
+    let view = crate::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false };
+    let drawn = crate::render_complete(&mut map, &view).unwrap();
+    assert!(drawn.tile_errors.first().is_some_and(|e| e.starts_with("dem: tiles: ")), "{:?}", drawn.tile_errors);
+    // Nor that of one named as its error begins.
+    map.tiles.insert(0, rustgis_map::TileLayer::new("dem: dem.tif", rustgis_map::TileKind::Raster, failing));
+    let refused = crate::render_png(&mut map, &view).unwrap_err();
+    assert_eq!(refused, "dem: dem.tif: only http:// and https:// addresses are fetched, so the image isn't written");
+}
+
+/// A map PDF says a raster read in place that is drawn from less than it needs: unlike a PNG or a
+/// GeoTIFF, it doesn't refuse one.
+#[test]
+fn a_map_pdf_says_a_raster_read_in_place_drawn_from_less() {
+    let mut map = ramp_map(rustgis_map::raster::RasterRenderer::Rgb { red: 0, green: 0, blue: 0 }, rustgis_map::raster::Stretch::MinMax);
+    let rl = map.layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
+    rl.in_place = true;
+    let mut r = (**rl.data.as_ref().unwrap()).clone();
+    r.overview = Some((1000, 10));
+    rl.data = Some(std::sync::Arc::new(r));
+    let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.995)), res: 100.0, bearing: 0.0, pitch: 0.0 };
+    let view = crate::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false };
+    let (pdf, said) = crate::shadows_said(|| crate::render_drawing(&mut map, &view));
+    assert!(pdf.is_ok());
+    let undrawn = "a layer couldn't be drawn in full, so parts of it may be empty or coarse: dem: dem.tif: ";
+    assert_eq!(said.notices.iter().filter(|n| n.starts_with(undrawn)).count(), 1, "{:?}", said.notices);
 }
 
 /// A page with maps showing copies of one relief (each layer the first of its map, so with the
@@ -5736,6 +5781,7 @@ fn a_frames_attribution_keeps_clear_of_its_grid_labels() {
         tiles_pending: false,
         data_pending: false,
         tile_errors: Vec::new(),
+        absent: Vec::new(),
         partial: Vec::new(),
         pending_in_place: Vec::new(),
         recorded: None,

@@ -27,9 +27,12 @@ pub(crate) struct TileOutput {
     pub attribution: Vec<String>,
     pub pending: bool,
     pub errors: Vec<String>,
+    /// Layers whose server has none of their tiles in view: said with the errors, but drawing
+    /// again gives no more, so a frame with one is kept as any other (see `frame_cache`).
+    pub absent: Vec<String>,
     /// Raster layers read in place drawn from less than the view needs (a coarser level, tiles
-    /// they couldn't read), by id: shown, with the error among `errors`; an export refuses them.
-    pub partial: Vec<u32>,
+    /// they couldn't read), by id, each with its error (also in `errors`): shown; an export refuses them.
+    pub partial: Vec<(u32, String)>,
     /// Raster layers read in place whose tiles are still on their way, by id.
     pub pending_in_place: Vec<u32>,
 }
@@ -45,6 +48,7 @@ impl TileOutput {
         }
         self.pending |= o.pending;
         self.errors.extend(o.errors);
+        self.absent.extend(o.absent);
     }
 }
 
@@ -349,7 +353,9 @@ fn live_inner(spec: &Spec, opacity: f32, view: &View) -> Option<Live> {
     let coarse = Frame { m_per_px: frame.m_per_px * 8.0, ..frame };
     let _ = rustgis_tiles::place_raster(spec, opacity, &coarse, &fetch, &fetch);
     let origin = [view.camera.center.x, view.camera.center.y];
-    Some(Live { quads: p.tiles.iter().map(|q| quad(q, origin)).collect(), pending: p.pending, error: p.error })
+    let said: Vec<String> = p.error.into_iter().chain(p.absent).collect();
+    let error = (!said.is_empty()).then(|| said.join("; "));
+    Some(Live { quads: p.tiles.iter().map(|q| quad(q, origin)).collect(), pending: p.pending, error })
 }
 
 /// Draws the map's visible tile layers at `which` (indices, top first), bottom first. With
@@ -395,7 +401,7 @@ pub(crate) fn draw(
                     *g.dirty = true;
                 }
                 let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error }, t, &mut out);
+                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, t, &mut out);
                 continue;
             }
             // A vector tile style as meshes, made once a tile and level and drawn at any zoom
@@ -413,8 +419,13 @@ pub(crate) fn draw(
                 if !tiles.is_empty() {
                     g.cmds.push(DrawCmd::TileMeshes { tiles });
                 }
-                let d =
-                    rustgis_tiles::Drawn { labels: v.labels, attribution: v.attribution, pending: v.pending || waiting, error: v.error };
+                let d = rustgis_tiles::Drawn {
+                    labels: v.labels,
+                    attribution: v.attribution,
+                    pending: v.pending || waiting,
+                    error: v.error,
+                    absent: None,
+                };
                 collect(d, t, &mut out);
                 continue;
             }
@@ -435,7 +446,13 @@ pub(crate) fn draw(
                     0
                 };
                 g.cmds.push(DrawCmd::LiveTiles { name: t.name.clone(), spec: s, opacity: t.opacity, archive_revision });
-                let d = rustgis_tiles::Drawn { labels: Vec::new(), attribution: p.attribution, pending: p.pending, error: p.error };
+                let d = rustgis_tiles::Drawn {
+                    labels: Vec::new(),
+                    attribution: p.attribution,
+                    pending: p.pending,
+                    error: p.error,
+                    absent: p.absent,
+                };
                 collect(d, t, &mut out);
                 continue;
             }
@@ -451,7 +468,13 @@ pub(crate) fn draw(
                     if !p.tiles.is_empty() {
                         g.cmds.push(DrawCmd::Tiles { origin, tiles: p.tiles.iter().map(|q| quad(q, origin)).collect() });
                     }
-                    let d = rustgis_tiles::Drawn { labels: p.labels, attribution: p.attribution, pending: p.pending, error: p.error };
+                    let d = rustgis_tiles::Drawn {
+                        labels: p.labels,
+                        attribution: p.attribution,
+                        pending: p.pending,
+                        error: p.error,
+                        absent: p.absent,
+                    };
                     collect(d, t, &mut out);
                     continue;
                 }
@@ -490,7 +513,7 @@ pub(crate) fn draw(
             run.clear();
             if let Some((pending, error)) = crate::single_image::draw(pm, &req, t, view, flat) {
                 let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error }, t, &mut out);
+                collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent: None }, t, &mut out);
                 continue;
             }
         }
@@ -503,9 +526,9 @@ pub(crate) fn draw(
         };
         mosaic(pm, &run, view, place, &mut out);
         run.clear();
-        let (pending, error) = crate::native_tiles::draw(pm, &n, t, view, flat);
+        let crate::native_tiles::Found { pending, error, absent } = crate::native_tiles::draw(pm, &n, t, view, flat);
         let attribution = if t.attribution.trim().is_empty() { Vec::new() } else { vec![t.attribution.clone()] };
-        collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error }, t, &mut out);
+        collect(rustgis_tiles::Drawn { labels: Vec::new(), attribution, pending, error, absent }, t, &mut out);
     }
     mosaic(pm, &run, view, place, &mut out);
     out
@@ -523,6 +546,10 @@ fn collect(d: rustgis_tiles::Drawn, t: &TileLayer, out: &mut TileOutput) {
     }
     if let Some(e) = d.error {
         out.errors.push(format!("{name}: {e}"));
+    }
+    if let Some(e) = d.absent {
+        // One for each of a style's sources: a tilted view's bands may agree on some of them.
+        out.absent.extend(e.split("; ").map(|e| format!("{name}: {e}")));
     }
     // The layer's opacity fades its text and icons as it fades the rest of what it draws (#1358).
     let _layer = crate::approximations::NamedLayer::new(name);
@@ -988,7 +1015,22 @@ pub(crate) mod tests {
                 let _ = tx.send(done);
                 return;
             }
-            if url.starts_with("https://tiles.test/red/") || url.starts_with("https://tiles.test/split/11/") {
+            // Under `gone/`, a retired service: no tile at all. Under `edge/`, one with the
+            // tiles of even columns only, as at its coverage's edge.
+            let column = ["https://tiles.test/edge/", "https://wmts.test/edge/"]
+                .iter()
+                .find_map(|p| url.strip_prefix(p))
+                .and_then(|p| p.split('/').nth(1)?.parse::<u32>().ok());
+            let gone = ["https://tiles.test/gone/", "https://wmts.test/gone/"].iter().any(|p| url.starts_with(p));
+            // Under `deep/`, one with no tile above zoom 8.
+            let deep = url.strip_prefix("https://tiles.test/deep/").and_then(|p| p.split('/').next()?.parse::<u32>().ok());
+            if gone || deep.is_some_and(|z| z < 8) || column.is_some_and(|x| x % 2 == 1) {
+                done(Err("http status: 404".into()));
+            } else if url.starts_with("https://tiles.test/red/")
+                || url.starts_with("https://tiles.test/split/11/")
+                || column.is_some()
+                || deep.is_some()
+            {
                 done(Ok(color(220, 20, 20)));
             } else if url.starts_with("https://tiles.test/split/13/") {
                 done(Ok(color(20, 20, 220)));
@@ -1055,6 +1097,11 @@ pub(crate) mod tests {
             } else if url == "https://tiles.test/style.json" {
                 let style = r##"{"version": 8, "sources": {}, "layers": [{"id": "bg", "type": "background", "paint": {"background-color": "#2050e0"}}]}"##;
                 done(Ok(style.as_bytes().to_vec()));
+            } else if let Some(there) = url.strip_prefix("https://tiles.test/gone-style/") {
+                let source = |kind: &str| serde_json::json!({"type": "raster", "tiles": [format!("https://tiles.test/{kind}/{{z}}/{{x}}/{{y}}.png")]});
+                let style = serde_json::json!({"version": 8, "sources": {"there": source(there), "retired": source("gone")},
+                    "layers": [{"id": "a", "type": "raster", "source": "there"}, {"id": "b", "type": "raster", "source": "retired"}]});
+                done(Ok(serde_json::to_vec(&style).unwrap()));
             } else if url == "https://tiles.test/missing-source-style.json" {
                 let style = serde_json::json!({"version": 8,
                 "sources": {
@@ -1725,6 +1772,160 @@ pub(crate) mod tests {
         }
         assert_eq!(full.tile_errors, [format!("Broken style: {note}")]);
         assert!(!live.quads.is_empty(), "the valid raster layer still draws");
+    }
+
+    /// A tile layer whose server has none of the tiles in view (a retired service) says so, in the
+    /// drawing and in an export of it; one missing only some, as at its coverage's edge, doesn't.
+    #[test]
+    fn a_tile_layer_without_a_tile_in_view_says_so() {
+        serve();
+        // Centred where columns 33 and 34 of zoom 6 meet (67 and 68 of zoom 7): an odd and an
+        // even column in view at either.
+        let camera = Camera { center: lonlat_to_merc(Coord::new(11.25, 50.0)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        let mut map = Map::new("Map");
+        map.basemap = rustgis_map::Basemap::Blank;
+        map.tiles.push(TileLayer::new("Retired", TileKind::Raster, "https://tiles.test/gone/{z}/{x}/{y}.png"));
+        let r = crate::render_complete(&mut map, &view).unwrap();
+        let [error] = &r.tile_errors[..] else { panic!("{:?}", r.tile_errors) };
+        assert!(error.starts_with("Retired: none of the tiles in view are on the server (HTTP 404): "), "{error}");
+        let (png, said) = crate::shadows_said(|| crate::render_png(&mut map, &view));
+        assert!(png.is_ok());
+        assert_eq!(said.notices, [format!("a layer couldn't be drawn in full, so parts of it may be empty or coarse: {error}")]);
+        // Under the key the map view says it under: between them, they say it once.
+        let keys: Vec<String> = crate::tile_error_notices(&map, error).into_iter().map(|(key, _)| key).collect();
+        assert_eq!(said.keys, keys);
+        let (placed, _) = crate::shadows_said(|| crate::render_placed(&mut map, &view));
+        assert_eq!(
+            placed.unwrap().gaps,
+            [format!("a layer couldn't be drawn in full, so parts of it may be empty or coarse: {error}")],
+            "said once"
+        );
+
+        map.tiles = vec![TileLayer::new("Edge", TileKind::Raster, "https://tiles.test/edge/{z}/{x}/{y}.png")];
+        let r = crate::render_complete(&mut map, &view).unwrap();
+        assert!(r.tile_errors.is_empty(), "{:?}", r.tile_errors);
+        let (_, said) = crate::shadows_said(|| crate::render_png(&mut map, &view));
+        assert!(said.notices.is_empty(), "{:?}", said.notices);
+        // Some of it drew: red where an even column's tile is, clear where an odd one's isn't.
+        let reds = (0..200).filter(|x| r.pixmap.pixel(*x, 50).is_some_and(|p| p.red() > 200 && p.green() < 60)).count();
+        assert!(reds > 0 && reds < 200, "{reds}");
+    }
+
+    /// A WMTS layer drawn in the map's own system says when its server has none of its tiles in
+    /// view; one missing only some doesn't.
+    #[test]
+    fn a_wmts_layer_in_its_own_system_without_a_tile_in_view_says_so() {
+        use rustgis_data::ogc::warp::{Grid, Matrix, Warp};
+        serve();
+        let matrix =
+            Matrix { id: "m0".into(), left: 2_420_000.0, top: 1_350_000.0, cell: 5.0, tile_w: 256, tile_h: 256, cols: 5000, rows: 5000 };
+        let says = |kind: &str| {
+            let url = Warp { epsg: 2056, grid: Grid::Tiles(vec![matrix.clone()]), area: None, systems: Vec::new() }
+                .address(&format!("https://wmts.test/{kind}/{{nm}}/{{ncol}}/{{nrow}}.png"));
+            let mut map = Map::new("Map");
+            map.basemap = rustgis_map::Basemap::Blank;
+            map.graticule = false;
+            map.tiles.push(TileLayer::new("WMTS", TileKind::Raster, url));
+            map.set_projection(Projection::Custom("EPSG:2056".into()));
+            let center = map.to_map(Coord::new(7.4474, 46.948)).unwrap();
+            let view = View {
+                width: 800.0,
+                height: 100.0,
+                pixels_per_point: 1.0,
+                camera: Camera { center, res: 5.0, bearing: 0.0, pitch: 0.0 },
+                sky: false,
+            };
+            let r = crate::render_complete(&mut map, &view).unwrap();
+            let reds = (0..800).filter(|x| r.pixmap.pixel(*x, 50).is_some_and(|p| p.red() > 200 && p.green() < 60)).count();
+            (r.tile_errors, reds)
+        };
+        let (said, reds) = says("gone");
+        assert!(matches!(&said[..], [e] if e.starts_with("WMTS: none of the tiles in view are on the server (HTTP 404)")), "{said:?}");
+        assert_eq!(reds, 0);
+        let (said, reds) = says("edge");
+        assert!(said.is_empty(), "{said:?}");
+        assert!(reds > 0 && reds < 800, "some of its tiles are there: {reds}");
+    }
+
+    /// A tilted view, drawn in bands, says that a layer has no tile in view only when no band has
+    /// one: a far band past a layer's coverage, drawn at a lower zoom, says nothing of the view.
+    #[test]
+    fn a_tilted_view_says_a_layer_has_no_tile_only_of_all_its_bands() {
+        use crate::{Backend, RenderOutput};
+        serve();
+        let camera = Camera { center: lonlat_to_merc(Coord::new(11.25, 50.0)), res: 300.0, bearing: 0.0, pitch: 65.0 };
+        let view = View { width: 300.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
+        assert!(camera.tilt_bands(view.width, view.height).len() > 1, "drawn in bands");
+        let says = |kind: &str| {
+            let mut map = Map::new("Map");
+            map.basemap = rustgis_map::Basemap::Blank;
+            map.graticule = false;
+            map.tiles.push(TileLayer::new("Layer", TileKind::Raster, format!("https://tiles.test/{kind}/{{z}}/{{x}}/{{y}}.png")));
+            let drawn = crate::render_complete(&mut map, &view).unwrap();
+            let reds = drawn.pixmap.pixels().iter().filter(|p| p.red() > 200 && p.green() < 60).count();
+            let cpu = drawn.tile_errors;
+            // Asked of the GPU, a tilted map with a tile layer is drawn on the CPU too.
+            let Some(RenderOutput::Cpu(asked)) = crate::render_backend(&mut map, &view, Backend::Gpu) else { panic!("a CPU frame") };
+            (cpu, asked.tile_errors, reds)
+        };
+        let none = |e: &Vec<String>| matches!(&e[..], [e] if e.starts_with("Layer: none of the tiles in view"));
+        let (cpu, gpu, reds) = says("gone");
+        assert!(none(&cpu) && none(&gpu) && reds == 0, "{cpu:?} {gpu:?} {reds}");
+        let (cpu, gpu, reds) = says("deep");
+        assert!(cpu.is_empty() && gpu.is_empty() && reds > 0, "{cpu:?} {gpu:?} {reds}");
+    }
+
+    /// A style of several sources names the one without a tile in view: the others drew theirs.
+    #[test]
+    fn a_style_names_its_source_without_a_tile_in_view() {
+        serve();
+        let camera = Camera { center: lonlat_to_merc(Coord::new(11.25, 50.0)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        let mut map = Map::new("Map");
+        map.basemap = rustgis_map::Basemap::Blank;
+        map.tiles.push(TileLayer::new("Style", TileKind::Style, "https://tiles.test/gone-style/red"));
+        let r = crate::render_complete(&mut map, &view).unwrap();
+        let said = "Style: its source \"retired\": none of the tiles in view are on the server (HTTP 404)";
+        assert!(matches!(&r.tile_errors[..], [e] if e.starts_with(said)), "{:?}", r.tile_errors);
+        assert!(r.pixmap.pixel(100, 50).is_some_and(|p| p.red() > 200 && p.green() < 60), "the other source drew");
+        let live = place_said(&map.tiles[0], &view);
+        assert_eq!(live.as_deref(), r.tile_errors[0].strip_prefix("Style: "), "placed for the GPU, the same");
+        // Both of them: each said by itself.
+        map.tiles = vec![TileLayer::new("Style", TileKind::Style, "https://tiles.test/gone-style/gone")];
+        let said = crate::render_complete(&mut map, &view).unwrap().tile_errors;
+        let of = |id: &str| said.iter().filter(|e| e.starts_with(&format!("Style: its source \"{id}\": none of the tiles"))).count();
+        assert_eq!((said.len(), of("there"), of("retired")), (2, 1, 1), "{said:?}");
+    }
+
+    /// What a raster tile layer placed for the GPU says.
+    fn place_said(t: &TileLayer, view: &View) -> Option<String> {
+        // It fetches past the view: asked again once those are here.
+        super::live(&super::spec(t), 1.0, view)?;
+        rustgis_tiles::cache::wait(std::time::Duration::from_secs(60));
+        super::live(&super::spec(t), 1.0, view).and_then(|l| l.error)
+    }
+
+    /// What a PNG export of `tiles` (name, address) says.
+    fn export_says(tiles: &[(&str, &str)]) -> Vec<String> {
+        serve();
+        let camera = Camera { center: lonlat_to_merc(Coord::new(11.25, 50.0)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };
+        let mut map = Map::new("Map");
+        map.basemap = rustgis_map::Basemap::Blank;
+        map.tiles = tiles.iter().map(|(name, url)| TileLayer::new(*name, TileKind::Raster, *url)).collect();
+        crate::shadows_said(|| crate::render_png(&mut map, &view)).1.notices
+    }
+
+    /// Two layers of one name that fail differently are both said.
+    #[test]
+    fn same_named_layers_failing_differently_are_both_said() {
+        let said = export_says(&[
+            ("Twin", "https://tiles.test/gone/{z}/{x}/{y}.png"),
+            ("Twin", "https://tiles.test/unknown-twin/{z}/{x}/{y}.png"),
+        ]);
+        assert!(said.iter().any(|n| n.contains("Twin: none of the tiles in view")), "{said:?}");
+        assert!(said.iter().any(|n| n.contains("tiles left out: 404")), "{said:?}");
     }
 
     /// A view across the antimeridian on the globe draws the tiles on both sides of it: the

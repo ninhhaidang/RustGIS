@@ -50,6 +50,9 @@ pub struct Drawn {
     /// Some of it is still on its way: drawing again later shows more.
     pub pending: bool,
     pub error: Option<String>,
+    /// That its server has none of its tiles in view ([`none_on_the_server`]): said as an error is,
+    /// but drawing again gives no more.
+    pub absent: Option<String>,
 }
 
 /// Retains each distinct refusal alongside any earlier source or sprite warning.
@@ -82,6 +85,8 @@ pub(crate) struct TileSelection {
     pub(crate) mesh_gaps: bool,
     /// A failed or partial read may supply more pixels after the tile cache changes.
     pub(crate) retry: bool,
+    /// See [`Drawn::absent`].
+    pub(crate) absent: Option<String>,
 }
 
 /// What of a resolved style was left out, as a drawing's error (the style still draws): what
@@ -172,7 +177,7 @@ pub fn draw(pm: &mut Pixmap, spec: &Spec, opacity: f32, frame: &Frame, labels: b
     let (w, h) = (pm.width(), pm.height());
     // A style drawing vector shapes draws them from tile pictures drawn once (see `picture`):
     // a map moving across them only puts them in place.
-    if let Some(pictures) = crate::picture::cover(&r, frame, &frame.extent(w, h), None, &mut out.pending, &mut out.error) {
+    if let Some(pictures) = crate::picture::cover(&r, frame, &frame.extent(w, h), None, &mut out.pending, &mut out.error, &mut out.absent) {
         for it in &pictures {
             // A picture already holds its raster layers as their `raster-resampling` drew them
             // (crisp blocks for `nearest`): placed between its zoom levels it is blended as the
@@ -288,6 +293,9 @@ pub(crate) fn draw_layers(
             let reach = Extent::new(view.min_x - pad, view.min_y - pad, view.max_x + pad, view.max_y + pad);
             let selected = tiles_in(src, &reach, None, frame, zoom, &mut out.pending, &mut out.error);
             retry |= selected.retry;
+            if let Some(none) = selected.absent {
+                add_error(&mut out.absent, of_source(r, src_id, none));
+            }
             items.insert(src_id.to_string(), selected.items);
         }
         let Some(list) = items.get(src_id) else { continue };
@@ -372,6 +380,9 @@ pub struct PlacedTiles {
     pub attribution: Vec<String>,
     pub pending: bool,
     pub error: Option<String>,
+    /// That its server has none of its tiles in view ([`none_on_the_server`]): said as an error is,
+    /// but drawing again gives no more.
+    pub absent: Option<String>,
 }
 
 /// `spec` as placed tiles over `view` (fetching those missing) and out to `reach` (only those
@@ -422,7 +433,7 @@ fn place_as(
     }
     // Without pictures, a style drawing shapes is left to the check below (no raster layers only).
     if let Some(pictures) =
-        pictures.then(|| crate::picture::cover(&r, frame, view, Some(reach), &mut out.pending, &mut out.error)).flatten()
+        pictures.then(|| crate::picture::cover(&r, frame, view, Some(reach), &mut out.pending, &mut out.error, &mut out.absent)).flatten()
     {
         let opacity = opacity.clamp(0.0, 1.0);
         out.tiles =
@@ -451,6 +462,9 @@ fn place_as(
         if !items.contains_key(src_id) {
             let Some(src) = r.style.sources.iter().find(|s| s.0 == src_id).map(|s| &s.1) else { continue };
             let list = tiles_in(src, view, Some(reach), frame, zoom, &mut out.pending, &mut out.error);
+            if let Some(none) = list.absent {
+                add_error(&mut out.absent, of_source(&r, src_id, none));
+            }
             items.insert(src_id, list.items);
         }
         let o = (layer.raster_opacity(zoom) * opacity).clamp(0.0, 1.0);
@@ -630,7 +644,10 @@ fn raster_zoom(frame: &Frame, view: &Extent, tile_size: u32, min_zoom: u8, max_z
 /// The tiles of a source in view and out to `reach` (those in the cache only), with stand-ins
 /// for those not here yet. Expanded destinations retain the supplying document's reach;
 /// refused tiles are counted in `error` and network history without requesting or reusing bytes. Valid
-/// tiles still draw, even when another shard of the same source is refused.
+/// tiles still draw, even when another shard of the same source is refused. A picture tile the
+/// server hasn't (404, 410) is routine past a source's coverage and left clear unsaid, but when
+/// the server has none of those in view, which is how a moved or retired service looks, that
+/// is its `absent` ([`none_on_the_server`]).
 pub(crate) fn tiles_in(
     src: &Source,
     view: &Extent,
@@ -640,6 +657,8 @@ pub(crate) fn tiles_in(
     pending: &mut bool,
     error: &mut Option<String>,
 ) -> TileSelection {
+    // Only a source of pictures says it has no tile in view (see `none_on_the_server`).
+    let pictures = matches!(src, Source::Raster { .. });
     let (tiles, from, min_z, max_z, want, z) = match src {
         Source::Raster { tiles, from, tile_size, min_zoom, max_zoom, .. }
         | Source::RasterDem { tiles, from, tile_size, min_zoom, max_zoom, .. } => {
@@ -648,10 +667,10 @@ pub(crate) fn tiles_in(
         Source::Vector { tiles, from, min_zoom, max_zoom, .. } => {
             (tiles, from, *min_zoom, *max_zoom, Want::Vector, (zoom.floor() as u8).min(*max_zoom))
         }
-        Source::Other => return TileSelection { items: Vec::new(), mesh_gaps: true, retry: false },
+        Source::Other => return TileSelection { items: Vec::new(), mesh_gaps: true, retry: false, absent: None },
     };
     if tiles.is_empty() || z < min_z || zoom + 0.5 < f32::from(min_z) {
-        return TileSelection { items: Vec::new(), mesh_gaps: true, retry: false };
+        return TileSelection { items: Vec::new(), mesh_gaps: true, retry: false, absent: None };
     }
     // A mosaic over half the world wide (the globe's, a world projection's) takes the zoom whose
     // tiles all fit, as its far edges are in view; a flat view keeps those nearest its centre.
@@ -686,6 +705,8 @@ pub(crate) fn tiles_in(
     let mut retry = false;
     let mut partial = 0;
     let mut first_partial = None;
+    // Tiles in view asked for, and those of them the server hasn't (404, 410).
+    let (mut asked, mut not_there, mut first_status) = (0, 0, None);
     // A missing tile is stood in for by its nearest ancestor in the cache and, for raster tiles,
     // by its children in the cache, the ancestor only in the quarters they leave: zooming in, the
     // tiles of the zoom being passed through are often missing while those of the zoom it ends
@@ -714,6 +735,7 @@ pub(crate) fn tiles_in(
         let area = p.extent();
         // A tile merely touching the view's edge has no visible pixels.
         let visible = area.min_x < view.max_x && area.max_x > view.min_x && area.min_y < view.max_y && area.max_y > view.min_y;
+        asked += usize::from(visible);
         let u = match url(p.id) {
             Ok(Some(u)) => u,
             Ok(None) => continue,
@@ -756,6 +778,9 @@ pub(crate) fn tiles_in(
                 if !cache::routine_tile_failure(&e) {
                     omitted += 1;
                     first_error.get_or_insert(e);
+                } else if let Some(status) = cache::http_status(&e).filter(|_| visible) {
+                    not_there += 1;
+                    first_status.get_or_insert(status);
                 }
             }
             State::Pending => {
@@ -775,7 +800,41 @@ pub(crate) fn tiles_in(
     if let Some(reason) = first_partial {
         add_error(error, format!("{partial} tiles are partial (first: {reason})"));
     }
-    TileSelection { items: stand_ins, mesh_gaps, retry }
+    let absent = first_status.filter(|_| pictures && not_there == asked).map(none_on_the_server);
+    TileSelection { items: stand_ins, mesh_gaps, retry, absent }
+}
+
+/// What says that source `id` has no tile in view: named in a style of several, as the others may
+/// have drawn theirs.
+fn of_source(r: &Resolved, id: &str, none: String) -> String {
+    if r.style.sources.len() < 2 {
+        return none;
+    }
+    let at = r.style.sources.iter().position(|(s, _)| s == id).map_or(0, |i| i + 1);
+    format!("its source \"{}\": {none}", source_name(id, at))
+}
+
+/// Source `id`, a style's own text, as a notice names it: at most 60 characters, and without what a
+/// drawing's errors are split at. When any of it is left out it ends in "…" and the source's place
+/// in the style (`at`), as another's name may begin the same.
+fn source_name(id: &str, at: usize) -> String {
+    let name: String = id.chars().filter(|c| !c.is_control() && *c != ';').take(60).collect();
+    if name == id { name } else { format!("{name}… ({at})") }
+}
+
+/// What to say of a picture source whose server has none of the tiles in view, answering
+/// `status` (404 or 410): a moved or retired service draws nothing, as does a view wholly past a
+/// source's coverage or its deepest zoom, and each looks like an empty map. Without their count,
+/// which changes with every pan: the map view says each kind of a layer's error once. Vector and
+/// elevation sources aren't said: their servers often answer 404 for every tile with nothing in
+/// it, as over the sea.
+pub fn none_on_the_server(status: u16) -> String {
+    let why = match status {
+        404 | 410 => ": the service may have moved or been retired, or have nothing here at this scale",
+        // A WMTS tile's other refusals, such as a request it doesn't understand.
+        _ => "",
+    };
+    format!("none of the tiles in view are on the server (HTTP {status}){why}")
 }
 
 /// The nearest ancestor of a missing tile already in the cache, clipped to the missing tile.
@@ -1357,6 +1416,44 @@ pub(crate) mod tests {
         // A source drawn from zoom 11 keeps it, its tiles nearest the view's centre, rather than
         // falling back to a zoom it has none of.
         assert_eq!(zoom_of(6000.0, 3400.0, 2.0, 11), 11);
+    }
+
+    #[test]
+    fn a_source_name_says_when_it_is_shortened() {
+        assert_eq!(super::source_name("satellite", 1), "satellite");
+        assert_eq!(super::source_name(&"é".repeat(60), 2), "é".repeat(60));
+        assert_eq!(super::source_name(&"é".repeat(61), 3), "é".repeat(60) + "… (3)");
+        assert_eq!(super::source_name("a; b", 4), "a b… (4)");
+        let long = "x".repeat(60);
+        assert_ne!(super::source_name(&format!("{long}a"), 1), super::source_name(&format!("{long}b"), 2), "each is said");
+    }
+
+    /// A source of pictures with no tile in view says so; one of elevations or vector tiles, whose
+    /// servers answer 404 for every empty tile, doesn't.
+    #[test]
+    fn only_a_picture_source_says_it_has_no_tile_in_view() {
+        use crate::cache;
+        let _turn = cache::turn();
+        cache::set_fetcher(|_, done| done(Err("http status: 404".into())));
+        // Only a status that says it isn't there is put down to that.
+        assert!(super::none_on_the_server(410).contains("retired") && !super::none_on_the_server(400).contains("retired"));
+        for kind in ["raster", "raster-dem", "vector"] {
+            let doc = serde_json::json!({"version": 8, "layers": [],
+                "sources": {"s": {"type": kind, "maxzoom": 0, "tiles": [format!("http://no-tile.example/{kind}/{{z}}/{{x}}/{{y}}")]}}});
+            let style = crate::style::Style::parse(&doc).unwrap();
+            let src = &style.sources.first().unwrap().1;
+            let frame = world_frame();
+            let ask = || {
+                let (mut pending, mut error) = (false, None);
+                let selected = super::tiles_in(src, &frame.extent(64, 64), None, &frame, 0.0, &mut pending, &mut error);
+                assert_eq!(error, None, "{kind}: not a failure");
+                (pending, selected.absent)
+            };
+            assert_eq!(ask(), (true, None), "{kind}: still on their way");
+            cache::wait(std::time::Duration::from_secs(60));
+            let said = (kind == "raster").then(|| super::none_on_the_server(404));
+            assert_eq!(ask(), (false, said), "{kind}");
+        }
     }
 
     #[test]

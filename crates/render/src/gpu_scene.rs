@@ -55,11 +55,14 @@ pub struct GpuScene {
     pub tiles_pending: bool,
     /// Streamed layers are still reading the view: drawing again later shows them.
     pub data_pending: bool,
-    /// Tile layers that couldn't be drawn, and why.
+    /// Layers that couldn't be drawn in full, or whose server has none of their tiles in view, and why.
     pub tile_errors: Vec<String>,
+    /// Those of `tile_errors` that say a layer's server has none of its tiles in view: a view drawn
+    /// in parts says one only when every part does.
+    pub absent: Vec<String>,
     /// Raster layers read in place drawn from less than the view needs (a coarser level, tiles
-    /// they couldn't read), by id, their errors among `tile_errors`: an export refuses them.
-    pub partial: Vec<u32>,
+    /// they couldn't read), by id, each with its error (also in `tile_errors`): an export refuses them.
+    pub partial: Vec<(u32, String)>,
     /// Raster layers read in place whose tiles are still on their way, by id: drawn again as
     /// they land; an export that can't wait refuses them.
     pub pending_in_place: Vec<u32>,

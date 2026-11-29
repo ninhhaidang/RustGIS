@@ -1987,67 +1987,15 @@ fn show_frame(
 /// Says a tile layer's error ("{layer}: {why}", its kinds joined by "; ") once a project for each
 /// layer and kind of error, each kind a notice of its own: the count of tiles in the view a kind
 /// may carry ("12 tiles left out: …") changes with every pan or zoom, so it is said under its kind
-/// ([`tile_error_kind`]), with the count it had then, rather than again for each new count.
+/// ([`rustgis_engine::render::tile_error_kind`]), with the count it had then, rather than again for each new count.
 /// Another kind of error, or another layer's, is said all the same. `said` is the map view's
 /// [`MapView::tile_errors`].
 pub(crate) fn say_tile_error(said: &mut std::collections::HashSet<String>, session: &mut rustgis_engine::Session, error: String) {
-    let (layer, why) = error.split_once(": ").map_or(("", error.as_str()), |(l, w)| (l, w));
-    for kind in why.split("; ") {
-        let notice = if layer.is_empty() { kind.to_string() } else { format!("{layer}: {kind}") };
-        // The layer's name as it is: only the reason loses its counts.
-        if said.insert(format!("{layer}\0{}", tile_error_kind(kind))) {
+    for (key, notice) in rustgis_engine::render::tile_error_notices(session.map(), &error) {
+        if said.insert(key) {
             session.notify(notice, true);
         }
     }
-}
-
-/// Tile error reason `e` without its counts of tiles ("12 tiles left out", "3 tiles are partial",
-/// "2 warped tile components left out" each become `#`) or what follows the host in the
-/// addresses it names (each tile's differs, by its z/x/y): what it says beside them, the layer,
-/// the server and the reason, is its kind.
-fn tile_error_kind(e: &str) -> String {
-    let unaddressed = without_urls(e);
-    let mut out = String::with_capacity(unaddressed.len());
-    let mut rest = unaddressed.as_str();
-    while let Some(i) = rest.find(|c: char| c.is_ascii_digit()) {
-        let (head, tail) = rest.split_at(i);
-        out.push_str(head);
-        let n = tail.find(|c: char| !c.is_ascii_digit()).unwrap_or(tail.len());
-        let (digits, after) = tail.split_at(n);
-        let starts_word = !out.ends_with(|c: char| c.is_alphanumeric() || c == '.' || c == ',');
-        if starts_word && (after.starts_with(" tiles ") || after.starts_with(" warped tile")) {
-            out.push('#');
-        } else {
-            out.push_str(digits);
-        }
-        rest = after;
-    }
-    out.push_str(rest);
-    out
-}
-
-/// `e` with the rest of each web address in it after its host (`http://` or `https://`, any case,
-/// up to the next space or its end) replaced by `/…`: the path and query, which name the tile,
-/// go; the server stays, so another server's failure is a kind of its own.
-fn without_urls(e: &str) -> String {
-    // ASCII lower case keeps each byte where it is, so positions in it are positions in `e`.
-    let lower = e.to_ascii_lowercase();
-    let mut out = String::with_capacity(e.len());
-    let mut at = 0;
-    while let Some(i) = lower[at..].find("http://").into_iter().chain(lower[at..].find("https://")).min().map(|i| at + i) {
-        out.push_str(&e[at..i]);
-        let end = e[i..].find(char::is_whitespace).map_or(e.len(), |n| i + n);
-        let url = &e[i..end];
-        let host_from = url.find("://").map_or(0, |n| n + 3);
-        let host_end = url[host_from..].find(['/', '?', '#']).map_or(url.len(), |n| host_from + n);
-        out.push_str(&url[..host_end]);
-        if host_end < url.len() {
-            out.push_str("/…");
-        }
-        at = end;
-    }
-    out.push_str(&e[at..]);
-    out
 }
 
 /// Says, once a project each, what the map view's frames drew otherwise than their layers ask
@@ -2057,7 +2005,7 @@ fn without_urls(e: &str) -> String {
 fn say_approximations(app: &mut RustGisApp) {
     let relays = [&app.map.tilt_settle.relay, &app.map.motion_frame.relay, &app.map.tilt_drape.relay];
     for (kind, e) in rustgis_engine::render::take_approximations(&relays) {
-        if app.map.tile_errors.insert(format!("approximated\0{kind}")) {
+        if app.map.tile_errors.insert(rustgis_engine::render::notice_key(&kind)) {
             app.session.warn(e);
         }
     }
@@ -5447,7 +5395,8 @@ mod tile_redraw_tests {
     /// layer and kind; another kind or another layer's is said all the same (#2639).
     #[test]
     fn tile_errors_are_said_once_a_layer_and_kind_whatever_their_counts() {
-        use super::{say_tile_error, tile_error_kind};
+        use super::say_tile_error;
+        use rustgis_engine::render::tile_error_kind;
         assert_eq!(tile_error_kind("Tiles: 12 tiles left out: refused"), "Tiles: # tiles left out: refused");
         assert_eq!(tile_error_kind("Tiles: 3 tiles are partial (first: HTTP 404)"), "Tiles: # tiles are partial (first: HTTP 404)");
         assert_eq!(tile_error_kind("Layer 12: 2 warped tile components left out: x"), "Layer 12: # warped tile components left out: x");
@@ -5485,6 +5434,21 @@ mod tile_redraw_tests {
         say_tile_error(&mut app.map.tile_errors, &mut app.session, "2024 tiles west: missing source".into());
         say_tile_error(&mut app.map.tile_errors, &mut app.session, "2025 tiles west: missing source".into());
         assert_eq!(said(&app, mark).len(), 2);
+        // And those whose names share what comes before their first colon, each kind of both.
+        for name in ["Imagery: 2020", "Imagery: 2021"] {
+            app.session.map_mut().tiles.push(rustgis_engine::map::TileLayer::new(
+                name,
+                rustgis_engine::map::TileKind::Raster,
+                "https://tiles.test/{z}/{x}/{y}.png",
+            ));
+        }
+        let mark = app.session.notice_mark();
+        for name in ["Imagery: 2020", "Imagery: 2021"] {
+            say_tile_error(&mut app.map.tile_errors, &mut app.session, format!("{name}: 3 tiles left out: refused; sprite left out"));
+        }
+        let kinds = ["3 tiles left out: refused", "sprite left out"];
+        let each: Vec<String> = ["Imagery: 2020", "Imagery: 2021"].iter().flat_map(|n| kinds.map(|k| format!("{n}: {k}"))).collect();
+        assert_eq!(said(&app, mark), each);
     }
 
     /// What the map view's frames approximated is said once a project each (#2639).
