@@ -143,6 +143,20 @@ impl Room {
     }
 }
 
+/// What `make` makes of a file held to the limit it is given. Where the file is downloaded
+/// (`download`: the room it has, and its name) that is the room, and a file stopped as it passed
+/// it is refused as such; where it is written, there is no limit but memory.
+pub(crate) fn held_to<T, E: std::fmt::Display>(
+    download: Option<(Room, &str)>,
+    make: impl FnOnce(&Limit) -> Result<T, E>,
+) -> Result<T, String> {
+    let limit = download.map_or_else(Limit::none, |(room, _)| Limit::new(room.bytes));
+    make(&limit).map_err(|why| match download {
+        Some((room, path)) if limit.passed() => room.refusal(path),
+        _ => why.to_string(),
+    })
+}
+
 /// What to do about a file too large to download.
 pub(crate) const SMALLER: &str = "make a smaller file (fewer features or layers, a smaller size or fewer pages), or use the desktop app";
 
@@ -165,9 +179,19 @@ impl<'a> Output<'a> {
         Ok(Output { path, room: s.download_room()? })
     }
 
+    /// Whether it is held to a limit: downloaded, to a front end that has one.
+    pub(crate) fn limited(self) -> bool {
+        self.most() != NO_DOWNLOAD_LIMIT
+    }
+
     /// Whether it is made to be downloaded.
     pub(crate) fn downloads(self) -> bool {
         self.room.is_some()
+    }
+
+    /// [`held_to`] for this file.
+    pub(crate) fn held_to<T, E: std::fmt::Display>(self, make: impl FnOnce(&Limit) -> Result<T, E>) -> Result<T, String> {
+        held_to(self.room.map(|room| (room, self.path)), make)
     }
 
     /// The most bytes it may come to.

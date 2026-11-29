@@ -1,7 +1,6 @@
 //! Publish › Presentation (New and Import Presentation), Publish › Page (Map, Blank, Image, Video), and
 //! Publish › Save As (Presentation File) and Output (Export Presentation): presentations.
 
-use base64::Engine;
 use rustgis_geom::Coord;
 use rustgis_map::Rgba;
 use rustgis_map::layout::{ElementKind, FrameShape, Layout};
@@ -513,8 +512,8 @@ pub fn export_bytes(s: &mut Session, i: usize, format: &str, dpi: f64) -> Result
     export_within(s, i, format, dpi, super::exports::Output::UNLIMITED)
 }
 
-/// [`export_bytes`] for the file `out` describes: a downloaded PDF or slideshow stops at the page
-/// that passes its room.
+/// [`export_bytes`] for the file `out` describes: a downloaded file, and the pages of a PDF or
+/// slideshow as they are drawn, are stopped as they pass its room.
 fn export_within(s: &mut Session, i: usize, format: &str, dpi: f64, out: super::exports::Output<'_>) -> Result<(Vec<u8>, usize), String> {
     let revision = |s: &Session| {
         rustgis_render::archive_revisions(s.project.presentations.get(i).into_iter().flat_map(|p| {
@@ -548,7 +547,7 @@ fn export_bytes_inner(
     }
     if format == "png" {
         let img = draw_page(s, i, 0, dpi)?;
-        return Ok((img.encode_png().map_err(|e| e.to_string())?, 1));
+        return Ok((out.held_to(|limit| rustgis_render::png::within(&img, limit))?, 1));
     }
     let mut pdf_pages = Vec::new();
     let mut slides = String::new();
@@ -570,7 +569,7 @@ fn export_bytes_inner(
         } else {
             let img = draw_page(s, i, k, dpi)?;
             let page = s.project.presentations.get(i).and_then(|p| p.pages.get(k)).ok_or("no page")?;
-            let png = base64::engine::general_purpose::STANDARD.encode(img.encode_png().map_err(|e| e.to_string())?);
+            let png = out.held_to(|limit| rustgis_render::png::base64_within(&img, limit, slides.len()))?;
             held += png.len();
             let body = match &page.kind {
                 // The poster is the drawn page, which already shows the title and caption. The
@@ -608,7 +607,7 @@ fn export_bytes_inner(
     crate::durable::notify(s, &output_report);
     if format == "pdf" {
         super::layout::pictured_notices(s, &frames_pictured, &pages_pictured);
-        return Ok((rustgis_render::pdf::write(&pdf_pages, &name), n));
+        return Ok((out.held_to(|limit| rustgis_render::pdf::write_within(&pdf_pages, &name, limit))?, n));
     }
     let html = format!(
         r#"<!doctype html>

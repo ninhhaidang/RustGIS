@@ -266,7 +266,7 @@ pub(crate) fn orbit_work(s: &Session, p: &Value) -> Result<super::exports::Work,
             let (made, said) = rustgis_render::shadows_said(|| {
                 super::time::animate(n, gif.then_some(speed), |i| {
                     map.camera.set_bearing(orbit_bearing(start, turn, i, n));
-                    super::share::png_of(&mut map, view_size, Some(w), Some(h), Some(dpi))
+                    super::share::png_of(&mut map, view_size, Some(w), Some(h), Some(dpi), &rustgis_data::capped::Limit::none())
                 })
             });
             let bytes = made?;

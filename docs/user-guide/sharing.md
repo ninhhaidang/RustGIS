@@ -114,8 +114,8 @@ the geoprocessing history. A command is refused once its file passes what is lef
 as it is made where the format allows, and for a zipped format (a package, a zipped Shapefile, a
 KMZ) counting its files before they are zipped: choose fewer features or layers, a smaller size or
 fewer pages, or use the desktop app. The web app's buttons that save, share and export hold
-what they download to the same 256 MiB, except Print Map, Export Model, the session log, the history
-script and keyboard shortcuts.
+what they download to the same 256 MiB, except Export Model, the session log, the history script and
+keyboard shortcuts.
 
 `share.exportLayer`, `data.convert`, `share.webMap`, `share.webLayer`, `share.geodataService`
 and `share.webScene` read a layer read in place whole for such a download, up to 256 MiB of

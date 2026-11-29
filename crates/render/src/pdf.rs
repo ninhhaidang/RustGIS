@@ -6,6 +6,9 @@
 //! drawing's layers (layout elements, map layers, their labels) become optional content groups,
 //! which vector editors open as layers ([`Options::layers`]).
 
+use std::io::Write;
+
+use rustgis_data::capped::Limit;
 use tiny_skia::Pixmap;
 
 use crate::vector::{Drawing, Item, deflate_rows};
@@ -156,8 +159,13 @@ fn page_mm(v: f64) -> f64 {
 
 /// The objects of a document being written, in the order written; each is numbered when
 /// reserved, so objects can refer to ones written later.
-pub(crate) struct Doc {
-    out: Vec<u8>,
+pub(crate) struct Doc<'a> {
+    /// Where it is written, as it is made.
+    out: &'a mut dyn Write,
+    /// How many bytes are written: where the next object starts.
+    at: usize,
+    /// Why a write was refused, as by a file passing its limit: nothing more is written then.
+    failed: Option<std::io::Error>,
     offsets: Vec<Option<usize>>,
     /// Shared pictures' image objects, by their pixels' address and whether smoothed (see
     /// [`crate::vector::Image::shared`]): written once, placed wherever drawn. The pixels are
@@ -165,17 +173,34 @@ pub(crate) struct Doc {
     pub(crate) images: std::collections::HashMap<(usize, bool), (std::sync::Arc<crate::vector::Pixels>, usize)>,
 }
 
-impl Doc {
-    /// A document with only its header written.
-    fn new() -> Doc {
-        Doc::of_version("1.4")
+impl<'a> Doc<'a> {
+    /// A document with only its header written to `out`.
+    #[cfg(test)]
+    fn new(out: &'a mut dyn Write) -> Doc<'a> {
+        Doc::of_version(out, "1.4")
     }
 
-    /// A document of PDF version `version` with only its header written.
-    fn of_version(version: &str) -> Doc {
-        let mut out = format!("%PDF-{version}\n").into_bytes();
-        out.extend_from_slice(b"%\xE2\xE3\xCF\xD3\n");
-        Doc { out, offsets: Vec::new(), images: std::collections::HashMap::new() }
+    /// A document of PDF version `version` with only its header written to `out`.
+    fn of_version(out: &'a mut dyn Write, version: &str) -> Doc<'a> {
+        let mut doc = Doc { out, at: 0, failed: None, offsets: Vec::new(), images: std::collections::HashMap::new() };
+        doc.write(format!("%PDF-{version}\n").as_bytes());
+        doc.write(b"%\xE2\xE3\xCF\xD3\n");
+        doc
+    }
+
+    /// Writes `bytes` next, unless a write was refused before.
+    fn write(&mut self, bytes: &[u8]) {
+        if self.failed.is_none() {
+            match self.out.write_all(bytes) {
+                Ok(()) => self.at += bytes.len(),
+                Err(e) => self.failed = Some(e),
+            }
+        }
+    }
+
+    /// Whether a write was refused, so that nothing more is written.
+    pub(crate) fn refused(&self) -> bool {
+        self.failed.is_some()
     }
 
     /// A new object's number.
@@ -186,16 +211,27 @@ impl Doc {
 
     /// Writes object `id`'s `body`; nothing for a number never reserved or already written.
     pub(crate) fn put(&mut self, id: usize, body: &[u8]) {
+        self.object(id, &[body]);
+    }
+
+    /// [`Doc::put`] of a body made of `parts`, written one after the other.
+    fn object(&mut self, id: usize, parts: &[&[u8]]) {
         let Some(slot @ None) = self.offsets.get_mut(id.wrapping_sub(1)) else { return };
-        *slot = Some(self.out.len());
-        self.out.extend_from_slice(format!("{id} 0 obj\n").as_bytes());
-        self.out.extend_from_slice(body);
-        self.out.extend_from_slice(b"\nendobj\n");
+        *slot = Some(self.at);
+        self.write(format!("{id} 0 obj\n").as_bytes());
+        for part in parts {
+            self.write(part);
+        }
+        self.write(b"\nendobj\n");
     }
 
     /// Writes object `id` as a stream of `data`, its dictionary's other entries `dict`,
     /// compressed unless it already is (`deflated`).
     pub(crate) fn stream(&mut self, id: usize, dict: &str, data: &[u8], deflated: bool) {
+        // Nothing more is written, so nothing is compressed for it.
+        if self.refused() {
+            return;
+        }
         let z;
         let (data, filter) = if deflated {
             (data, " /Filter /FlateDecode")
@@ -205,29 +241,25 @@ impl Doc {
         } else {
             (data, "")
         };
-        let mut body = format!("<< {dict}{filter} /Length {} >>\nstream\n", data.len()).into_bytes();
-        body.reserve(data.len() + 11);
-        body.extend_from_slice(data);
-        body.extend_from_slice(b"\nendstream");
-        self.put(id, &body);
+        // The data is written from where it is, not copied into a body first.
+        let head = format!("<< {dict}{filter} /Length {} >>\nstream\n", data.len());
+        self.object(id, &[head.as_bytes(), data, b"\nendstream"]);
     }
 
-    /// The finished document: objects reserved and never written become nulls.
-    fn finish(mut self, root: usize, info: usize) -> Vec<u8> {
+    /// Finishes the document, objects reserved and never written becoming nulls; why it isn't
+    /// whole, when a write was refused.
+    fn finish(mut self, root: usize, info: usize) -> std::io::Result<()> {
         for id in 1..=self.offsets.len() {
             self.put(id, b"null");
         }
-        let xref = self.out.len();
-        let mut out = self.out;
-        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", self.offsets.len() + 1).as_bytes());
-        for o in &self.offsets {
-            out.extend_from_slice(format!("{:010} 00000 n \n", o.unwrap_or(0)).as_bytes());
+        let (xref, size) = (self.at, self.offsets.len() + 1);
+        self.write(format!("xref\n0 {size}\n0000000000 65535 f \n").as_bytes());
+        for at in 0..self.offsets.len() {
+            let offset = self.offsets.get(at).copied().flatten().unwrap_or(0);
+            self.write(format!("{offset:010} 00000 n \n").as_bytes());
         }
-        out.extend_from_slice(
-            format!("trailer\n<< /Size {} /Root {root} 0 R /Info {info} 0 R >>\nstartxref\n{xref}\n%%EOF\n", self.offsets.len() + 1)
-                .as_bytes(),
-        );
-        out
+        self.write(format!("trailer\n<< /Size {size} /Root {root} 0 R /Info {info} 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        self.failed.map_or(Ok(()), Err)
     }
 }
 
@@ -333,14 +365,41 @@ fn has_layer(items: &[Item]) -> bool {
 /// Writes the pages as a PDF document, with their layers, its text in outlines
 /// ([`Text::Outlines`]).
 pub fn write(pages: &[Page], title: &str) -> Vec<u8> {
-    write_with(pages, title, Options { text: Text::Outlines, ..Options::default() }).0
+    write_with(pages, title, OUTLINED).0
 }
+
+/// [`write`] for a file held to `limit`, such as a download: stopped as it passes that.
+pub fn write_within(pages: &[Page], title: &str, limit: &Limit) -> rustgis_data::Result<Vec<u8>> {
+    write_with_within(pages, title, OUTLINED, limit).map(|(file, _)| file)
+}
+
+/// How [`write`] writes a document.
+const OUTLINED: Options = Options { layers: true, text: Text::Outlines };
 
 /// Writes the pages as a PDF document, as `options` say, and the faces set in outlines though
 /// fonts were asked for. Each face is subset in one step; between faces it looks at Cancel
 /// (`rustgis_data::progress`), and once cancelled sets the faces left in outlines, unsaid: a
 /// cancelled export writes nothing.
 pub fn write_with(pages: &[Page], title: &str, options: Options) -> (Vec<u8>, Vec<Outlined>) {
+    let mut out = Vec::new();
+    // Writing into memory isn't refused.
+    let outlined = write_to(&mut out, pages, title, options).unwrap_or_default();
+    (out, outlined)
+}
+
+/// [`write_with`] for a file held to `limit`, such as a download: the document is stopped as it
+/// passes that, which the limit then says ([`Limit::passed`]), and the pages left aren't written.
+pub fn write_with_within(pages: &[Page], title: &str, options: Options, limit: &Limit) -> rustgis_data::Result<(Vec<u8>, Vec<Outlined>)> {
+    let mut outlined = Vec::new();
+    let file = limit.file(|out| {
+        outlined = write_to(out, pages, title, options)?;
+        Ok(())
+    })?;
+    Ok((file, outlined))
+}
+
+/// [`write_with`]'s document written to `out` as it is made, up to the first write refused.
+fn write_to(out: &mut dyn Write, pages: &[Page], title: &str, options: Options) -> std::io::Result<Vec<Outlined>> {
     // Every face's glyphs, gathered before any is written: a face is embedded or not as a whole,
     // and its glyphs' codes are the subset's.
     let mut used: Vec<(&'static ab_glyph::FontRef<'static>, Vec<ab_glyph::GlyphId>)> = Vec::new();
@@ -371,20 +430,24 @@ pub fn write_with(pages: &[Page], title: &str, options: Options) -> (Vec<u8>, Ve
     // holds is 1.4.
     let geo = pages.iter().any(|p| !p.viewports.is_empty());
     let layered = options.layers && pages.iter().any(|p| matches!(&p.content, Content::Vector { items, .. } if has_layer(items)));
-    let mut doc = if geo {
-        Doc::of_version("1.7")
+    let version = if geo {
+        "1.7"
     } else if real.iter().any(|(_, e)| e.cff) {
-        Doc::of_version("1.6")
+        "1.6"
     } else if layered {
-        Doc::of_version("1.5")
+        "1.5"
     } else {
-        Doc::new()
+        "1.4"
     };
+    let mut doc = Doc::of_version(out, version);
     let (catalog, tree, info) = (doc.reserve(), doc.reserve(), doc.reserve());
     let ids: Vec<usize> = pages.iter().map(|_| doc.reserve()).collect();
     let mut fonts = fonts::Fonts::with_real(&mut doc, real);
     let mut layers = Layers { on: layered, ..Layers::default() };
     for (p, &page) in pages.iter().zip(&ids) {
+        if doc.refused() {
+            break;
+        }
         let (pw, ph) = (p.width_mm * 72.0 / 25.4, p.height_mm * 72.0 / 25.4);
         let (contents, resources) = match &p.content {
             Content::Picture { width, height, rgb_z } => {
@@ -425,7 +488,8 @@ pub fn write_with(pages: &[Page], title: &str, options: Options) -> (Vec<u8>, Ve
     let kids: Vec<String> = ids.iter().map(|i| format!("{i} 0 R")).collect();
     doc.put(tree, format!("<< /Type /Pages /Kids [{}] /Count {} >>", kids.join(" "), pages.len()).as_bytes());
     doc.put(info, format!("<< /Title {} /Producer (RustGIS) >>", text_string(title)).as_bytes());
-    (doc.finish(catalog, info), outlined)
+    doc.finish(catalog, info)?;
+    Ok(outlined)
 }
 
 /// Faces' places in the list of glyphs used, by their address, and the glyphs already listed.
@@ -722,12 +786,13 @@ pub(crate) mod tests {
 
     #[test]
     fn unwritten_objects_become_nulls_and_writing_twice_keeps_the_first() {
-        let mut doc = Doc::new();
+        let mut pdf = Vec::new();
+        let mut doc = Doc::new(&mut pdf);
         let (a, b) = (doc.reserve(), doc.reserve());
         doc.put(a, b"<< /Type /Catalog >>");
         doc.put(a, b"<< /Twice true >>");
         doc.put(99, b"never reserved");
-        let pdf = doc.finish(a, b);
+        doc.finish(a, b).unwrap();
         let objs = objects(&pdf);
         assert_eq!(objs.len(), 2);
         assert_eq!((objs[0].0.as_str(), objs[1].0.as_str()), ("<< /Type /Catalog >>", "null"));

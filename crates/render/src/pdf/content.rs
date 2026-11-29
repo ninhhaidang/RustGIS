@@ -20,7 +20,7 @@ use crate::vector::{Brush, Clip, GlyphRun, Group, Image, Item, Pixels, Stroke};
 /// Writes the content of a page `size` (drawing pixels) shown at `page` (points); its content
 /// stream's and resource dictionary's object numbers.
 pub(super) fn page(
-    doc: &mut Doc,
+    doc: &mut Doc<'_>,
     fonts: &mut Fonts,
     layers: &mut Layers,
     size: (f32, f32),
@@ -120,8 +120,8 @@ struct State {
     miter: Option<f32>,
 }
 
-struct Writer<'a> {
-    doc: &'a mut Doc,
+struct Writer<'a, 'out> {
+    doc: &'a mut Doc<'out>,
     fonts: &'a mut Fonts,
     layers: &'a mut Layers,
     res: Resources,
@@ -132,11 +132,15 @@ struct Writer<'a> {
     siblings: HashMap<(Option<usize>, String), usize>,
 }
 
-impl Writer<'_> {
+impl Writer<'_, '_> {
     /// Writes `items` in order.
     fn items(&mut self, out: &mut Vec<u8>, st: &mut State, items: &[Item]) {
         let mut rest = items.iter().peekable();
         while let Some(item) = rest.next() {
+            // Nothing more is written once a write was refused (a picture that passed the limit).
+            if self.doc.refused() {
+                return;
+            }
             // An opaque fill then an opaque stroke of the same path (a polygon and its outline): the
             // path written once, filled and stroked together. (A see-through pair stays apart: a
             // shape filled and stroked together composites as one, unlike two drawn in turn.)
@@ -431,6 +435,10 @@ impl Writer<'_> {
     /// Writes what `f` writes inside `g`'s clip, moved by its transform; nothing when the
     /// transform folds it flat.
     fn clipped(&mut self, out: &mut Vec<u8>, st: &mut State, g: &Group, f: impl FnOnce(&mut Self, &mut Vec<u8>, &mut State)) {
+        // Nothing more is written once a write was refused, the clip (one for each layer) included.
+        if self.doc.refused() {
+            return;
+        }
         let saved = st.clone();
         out.extend_from_slice(b"q\n");
         if let Some(clip) = &g.clip {

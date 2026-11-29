@@ -8,15 +8,20 @@ use std::fmt::Write as _;
 use std::sync::Arc;
 
 use ab_glyph::{Font, OutlineCurve};
-use base64::Engine;
+use rustgis_data::capped::Limit;
 use rustgis_map::effects::Blend;
-use tiny_skia::{Color, FillRule, LineCap, LineJoin, Path, PathSegment, Transform};
+use tiny_skia::{Color, FillRule, LineCap, LineJoin, Path, PathSegment, Pixmap, Transform};
 
 use crate::vector::{Brush, GlyphRun, Group, Image, Item, Pixels, Stroke};
 
 /// What the items refer to, written once into the document's `<defs>`.
 #[derive(Default)]
-pub(super) struct Defs {
+pub(super) struct Defs<'a> {
+    /// What the document is held to, if anything: the body written so far and these together.
+    pub limit: Option<&'a Limit>,
+    /// What the places kept for pictures take of that body until they are filled, which isn't the
+    /// document's.
+    pub places: usize,
     pub text: String,
     count: usize,
     /// Glyph outlines by face (its `FontRef`'s address) and glyph id: their ids.
@@ -26,7 +31,27 @@ pub(super) struct Defs {
     images: HashMap<(usize, bool), (Arc<Pixels>, String)>,
 }
 
-impl Defs {
+impl Defs<'_> {
+    /// What is made of the document, its body `body` bytes so far.
+    fn made(&self, body: usize) -> usize {
+        body.saturating_sub(self.places).saturating_add(self.text.len())
+    }
+
+    /// `None` once these and a body of `body` bytes pass the document's limit, which then says so.
+    pub(super) fn fits(&self, body: usize) -> Option<()> {
+        match self.limit {
+            Some(limit) => limit.fits(self.made(body)).ok(),
+            None => Some(()),
+        }
+    }
+
+    /// `pixmap`'s PNG in base64, for a document whose body has `body` bytes so far: stopped as it
+    /// passes what the limit leaves. `None` then, and when it can't be encoded.
+    pub(super) fn picture_base64(&self, pixmap: &Pixmap, body: usize) -> Option<String> {
+        let none = Limit::none();
+        crate::png::base64_within(pixmap, self.limit.unwrap_or(&none), self.made(body)).ok()
+    }
+
     /// A new id for a definition of `kind` (a gradient, a clip).
     fn id(&mut self, kind: &str) -> String {
         self.count += 1;
@@ -39,6 +64,7 @@ impl Defs {
 pub(super) fn items(out: &mut String, defs: &mut Defs, items: &[Item]) -> Option<()> {
     let mut rest = items.iter().peekable();
     while let Some(item) = rest.next() {
+        defs.fits(out.len())?;
         // An opaque fill then an opaque stroke of the same path: one element, filled and stroked.
         if let Item::Fill { path, brush: Brush::Solid(fill), rule, transform } = item
             && let Some(Item::Stroke { path: outline, color, stroke, transform: at }) = rest.peek()
@@ -275,7 +301,7 @@ fn picture(out: &mut String, defs: &mut Defs, image: &Image) -> Option<()> {
     let opacity = if image.opacity < 1.0 { format!(r#" opacity="{}""#, num(image.opacity)) } else { String::new() };
     let (px, rendering) = (&image.pixels, rendering_attr(image.smooth));
     if !image.shared {
-        let png = png_base64(px)?;
+        let png = defs.picture_base64(&px.pixmap()?, out.len())?;
         let transform = transform_attr(image.transform);
         let _ = writeln!(
             out,
@@ -290,7 +316,7 @@ fn picture(out: &mut String, defs: &mut Defs, image: &Image) -> Option<()> {
     let id = match defs.images.get(&key) {
         Some((_, id)) => id.clone(),
         None => {
-            let png = png_base64(px)?;
+            let png = defs.picture_base64(&px.pixmap()?, out.len())?;
             let id = defs.id("picture");
             let _ = writeln!(
                 defs.text,
@@ -303,12 +329,6 @@ fn picture(out: &mut String, defs: &mut Defs, image: &Image) -> Option<()> {
     };
     let _ = writeln!(out, r##"<use xlink:href="#{id}"{opacity}{}/>"##, transform_attr(image.transform));
     Some(())
-}
-
-/// `px` as a PNG, in base64; `None` if it can't be read back.
-fn png_base64(px: &Pixels) -> Option<String> {
-    let png = px.pixmap()?.encode_png().ok()?;
-    Some(base64::engine::general_purpose::STANDARD.encode(png))
 }
 
 /// ` image-rendering="optimizeSpeed"` for a picture drawn blocky; nothing for a smooth one.

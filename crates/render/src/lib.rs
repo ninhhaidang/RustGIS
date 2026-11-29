@@ -32,6 +32,7 @@ mod native_tiles;
 mod pattern_fill;
 pub mod pdf;
 mod picture;
+pub mod png;
 mod point_marks;
 pub mod post;
 mod raster;
@@ -396,6 +397,7 @@ use std::sync::OnceLock;
 
 pub use block::{FlatWalls, flat_walls};
 pub(crate) use canvas::Canvas;
+use rustgis_data::capped::Limit;
 use rustgis_data::query::Env;
 use rustgis_data::{Dataset, Geometry, GeometryType};
 use rustgis_geom::{Coord, Extent, extent_to_merc, lonlat_to_merc};
@@ -9227,7 +9229,27 @@ pub(crate) fn draw_labels(pm: &mut Canvas, (unplaced, labels, layers): (&[Placed
 /// Renders a map with its labels, a scale bar and a north arrow to PNG bytes.
 /// Refuses an archive changed during rendering or encoding; a caller must not write a destination on error.
 pub fn render_png(map: &mut Map, view: &View) -> Result<Vec<u8>, String> {
+    render_png_within(map, view, &Limit::none())
+}
+
+/// [`render_png`] for a file held to `limit`, such as a download: the PNG is stopped as it passes
+/// that, which the limit then says ([`Limit::passed`]).
+pub fn render_png_within(map: &mut Map, view: &View, limit: &Limit) -> Result<Vec<u8>, String> {
     let revisions = archive_revisions([&*map]);
+    let png = png::within(&exported_pixmap(map, view)?, limit)?;
+    revisions.finish(map, None, Some(png), "could not encode the image")
+}
+
+/// The picture [`render_png`] encodes, for a caller that puts its pixels elsewhere. Refuses an
+/// archive changed during rendering.
+pub fn render_pixmap(map: &mut Map, view: &View) -> Result<Pixmap, String> {
+    let revisions = archive_revisions([&*map]);
+    let pixmap = exported_pixmap(map, view)?;
+    revisions.finish(map, None, Some(pixmap), "could not draw the image")
+}
+
+/// The map drawn for an export, with its labels, a scale bar, a north arrow and its credits.
+fn exported_pixmap(map: &mut Map, view: &View) -> Result<Pixmap, String> {
     let r = render_exported(map, view)?;
     let mut pm = Canvas::from_pixmap(r.pixmap);
     for l in r.unplaced.iter().chain(&r.labels) {
@@ -9235,8 +9257,7 @@ pub fn render_png(map: &mut Map, view: &View) -> Result<Vec<u8>, String> {
     }
     text::scale_bar(&mut pm, view, map.ground_res_at(&view.camera));
     draw_attribution(&mut pm, &r.attribution, view.pixels_per_point as f32, (0.0, 0.0));
-    let png = pm.into_pixmap().encode_png().map_err(|e| e.to_string())?;
-    revisions.finish(map, None, Some(png), "could not encode the image")
+    Ok(pm.into_pixmap())
 }
 
 /// A map drawn as data ([`render_placed`]), with what it holds besides its pixels.

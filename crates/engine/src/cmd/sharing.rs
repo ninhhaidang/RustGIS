@@ -376,11 +376,11 @@ fn map_of(s: &Session, p: &Value) -> Result<Map, String> {
 
 /// A streamed layer shares its whole source, not the features read for the current view; what
 /// that read couldn't read as it is (rows left out, dates read as null or rounded) is said.
-/// For a download, the layers read are held together to what the web app reads for one
+/// For a download with a limit, the layers read are held together to what the web app reads for one
 /// ([`super::exports::read_for_download_after`]), `held` counting their bytes.
 fn load_whole(s: &mut Session, l: &mut Layer, out: Output<'_>, held: &mut usize) -> Result<(), String> {
     if l.is_streamed() {
-        let (ds, unread) = if out.downloads() { super::exports::read_for_download_after(l, *held)? } else { l.load_all_counted()? };
+        let (ds, unread) = if out.limited() { super::exports::read_for_download_after(l, *held)? } else { l.load_all_counted()? };
         *held = held.saturating_add(ds.features.held_bytes());
         l.dataset = ds;
         super::whole::Unread::of(l.name.clone(), unread).say(s);

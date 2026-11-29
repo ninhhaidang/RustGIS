@@ -1146,7 +1146,7 @@ fn projected_bytes_within(ds: &Dataset, ext: &str, crs: Crs, limit: &Limit) -> R
 /// layer whole would take, when the features are more than `limit` holds: the copy is held beside
 /// the layer and the file.
 fn copy_fits(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<()> {
-    let (needs, room) = (ds.features.held_bytes(), limit.max());
+    let (needs, room) = (ds.features.held_bytes(), limit.most());
     if needs <= room {
         return Ok(());
     }

@@ -33,8 +33,8 @@ pub fn layout_bytes_with(
     layout_bytes_for(s, li, pdf, dpi, all, georeference, options, None)
 }
 
-/// [`layout_bytes_with`] for a file that may be downloaded to the path given: a PDF's pages are
-/// then held to that room too, and stopped as they pass it.
+/// [`layout_bytes_with`] for a file that may be downloaded to the path given: the file, and a
+/// PDF's pages as they are drawn, are then held to that room, and stopped as they pass it.
 #[expect(clippy::too_many_arguments, reason = "the export's own settings")]
 fn layout_bytes_for(
     s: &mut Session,
@@ -288,7 +288,7 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
                 }
             } else {
                 let img = rustgis_render::layout::render(layout, &mut s.project.maps, dpi, &info)?;
-                png = Some(img.encode_png().map_err(|e| e.to_string())?);
+                png = Some(crate::cmd::exports::held_to(download, |limit| rustgis_render::png::within(&img, limit))?);
             }
             // A cancelled export stops here, its layout put back below.
             rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
@@ -330,7 +330,8 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     if !pdf {
         return png.ok_or_else(|| "nothing to draw".to_string());
     }
-    let (bytes, outlined) = rustgis_render::pdf::write_with(&pages, &saved.name, options);
+    let (bytes, outlined) =
+        crate::cmd::exports::held_to(download, |limit| rustgis_render::pdf::write_with_within(&pages, &saved.name, options, limit))?;
     outlined_notice(s, &outlined);
     Ok(bytes)
 }
@@ -519,11 +520,11 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
         let mut copy = Session::new(project);
         let mut held = None;
         let written = (|| {
+            let to = download.map(|room| (room, path.as_str()));
             let bytes = if svg {
-                layout_svg(&mut copy, li, dpi)?.into_bytes()
+                layout_svg(&mut copy, li, dpi, to)?.into_bytes()
             } else {
-                let download = download.map(|room| (room, path.as_str()));
-                layout_bytes_for(&mut copy, li, pdf, dpi, all, georeference, options, download)?
+                layout_bytes_for(&mut copy, li, pdf, dpi, all, georeference, options, to)?
             };
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let len = bytes.len();
@@ -538,8 +539,9 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
 }
 
 /// The layout `li` as it is now (a map series at its current page) as SVG, kept as vectors with
-/// pictures at `dpi`; a frame too large for vectors is a picture, and the export says so.
-pub(in crate::cmd::layout) fn layout_svg(s: &mut Session, li: usize, dpi: f64) -> Result<String, String> {
+/// pictures at `dpi`; a frame too large for vectors is a picture, and the export says so. Where
+/// it is downloaded (`download`: its room and name), it is stopped as it passes the room.
+fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd::exports::Room, &str)>) -> Result<String, String> {
     let dpi = if dpi.is_finite() { dpi.clamp(36.0, 600.0) } else { 150.0 };
     let current = s.project.layouts.get(li).ok_or("no layout")?.series.as_ref().map_or(0, |sr| sr.page);
     let series = series_info(s, li, current);
@@ -555,7 +557,11 @@ pub(in crate::cmd::layout) fn layout_svg(s: &mut Session, li: usize, dpi: f64) -
     let gaps = rustgis_render::layout::sections_not_drawn(layout, &s.project.maps).into_iter().map(|g| (g, 1)).collect();
     let profiles: ProfileNotes = rustgis_render::layout::profiles_not_drawn(layout, &s.project.maps).into_iter().map(|n| (n, 1)).collect();
     let ((drawn, unfitted), charts) = rustgis_render::layout::drawn_charts(|| {
-        rustgis_render::layout::unfitted_legends(|| rustgis_render::svg::layout_svg(layout, &mut s.project.maps, dpi, &info))
+        rustgis_render::layout::unfitted_legends(|| {
+            crate::cmd::exports::held_to(download, |limit| {
+                rustgis_render::svg::layout_svg_within(layout, &mut s.project.maps, dpi, &info, limit)
+            })
+        })
     });
     let (text, pictured) = drawn?;
     let chart_notes = chart_notice_lines(layout, &charts);

@@ -30,8 +30,8 @@ fn growth(run: impl FnOnce()) -> usize {
 }
 
 /// The CSV notices, counted before a file is written, then each format, of which `shp`, `parquet`
-/// and `fgb` need the layer whole in the other system. The last write a layer of one feature, whose text alone is
-/// as large, and count what KML loses of it.
+/// and `fgb` need the layer whole in the other system. The `value` cases use a layer of one feature
+/// whose text is as large as that whole layer: three formats, then what KML loses of it.
 const CASES: [&str; 13] =
     ["notices", "geojson", "csv", "kml", "kmz", "gpx", "shp", "parquet", "fgb", "value geojson", "value csv", "value kml", "value notices"];
 
