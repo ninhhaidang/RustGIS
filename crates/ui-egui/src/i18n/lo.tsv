@@ -12,6 +12,8 @@
 (edits not published, changed on disk)	(ການແກ້ໄຂຍັງບໍ່ໄດ້ເຜີຍແຜ່, ປ່ຽນແປງໃນດິສກ໌)
 (expression)	(ນິພົດ)
 (filtered)	(ກັ່ນຕອງແລ້ວ)
+(linked)	(ເຊື່ອມໂຍງ)
+(linked, {note})	(ເຊື່ອມໂຍງ, {note})
 (none)	(ບໍ່ມີ)
 ({selected} of {total})	({selected} ຈາກ {total})
 + Add Stop	+ ເພີ່ມຈຸດຢຸດພັກ
@@ -33,7 +35,7 @@
 12:00 UTC	12:00 UTC
 16 imported Zarr stores are already queued	ບ່ອນເກັບ Zarr ທີ່ນຳເຂົ້າ 16 ແຫ່ງຢູ່ໃນຄິວແລ້ວ
 18:00 UTC	18:00 UTC
-18TWL8395907350 · 18north 583959 4507351	18TWL8395907350 · 18north 583959 4507351
+18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056	18TWL8395907350 · 2600000 mE 1200000 mN EPSG:2056
 3010, lv95	3010, lv95
 3D mesh	ຕາໜ່າງ 3D
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
@@ -57,7 +59,7 @@ A copy of {name} with unsaved changes was kept less than a minute ago.	ສຳເ
 A copy of {name} with unsaved changes was kept {n} days ago.	ສຳເນົາຂອງ {name} ທີ່ຍັງບໍ່ໄດ້ບັນທຶກຖືກເກັບໄວ້ {n} ມື້ກ່ອນ.
 A copy of {name} with unsaved changes was kept {n} hours ago.	ສຳເນົາຂອງ {name} ທີ່ຍັງບໍ່ໄດ້ບັນທຶກຖືກເກັບໄວ້ {n} ຊົ່ວໂມງກ່ອນ.
 A copy of {name} with unsaved changes was kept {n} minutes ago.	ສຳເນົາຂອງ {name} ທີ່ຍັງບໍ່ໄດ້ບັນທຶກຖືກເກັບໄວ້ {n} ນາທີກ່ອນ.
-A country's administrative boundaries from geoBoundaries (CC BY 4.0): the country itself (ADM0), its first-level divisions (ADM1, such as states) and finer ones.	ຂອບເຂດການປົກຄອງຂອງປະເທດຈາກ geoBoundaries (CC BY 4.0): ລະດັບປະເທດ (ADM0), ລະດັບແຂວງ (ADM1) ແລະ ລະດັບຍ່ອຍລົງໄປ.
+A country's administrative boundaries from geoBoundaries (CC BY 4.0): the country itself (ADM0), its first-level divisions (ADM1) and finer ones.	ເຂດແດນປົກຄອງຂອງປະເທດໜຶ່ງຈາກ geoBoundaries (CC BY 4.0): ຕົວປະເທດເອງ (ADM0), ເຂດປົກຄອງລະດັບທຳອິດ (ADM1) ແລະ ລະດັບທີ່ລະອຽດກວ່າ.
 A custom stretch is in this raster's own units: pick another stretch type to save it as the default.	ການປັບດຶງຄ່າແບບກຳນົດເອງແມ່ນອີງຕາມຫົວໜ່ວຍຂອງຣາສເຕີນີ້: ເລືອກຮູບແບບອື່ນເພື່ອບັນທຶກເປັນຄ່າເລີ່ມຕົ້ນ.
 A data cube's trend needs its period: fill in From and To	ທ່າອ່ຽງຂອງຄິວບ໌ຂໍ້ມູນຕ້ອງກຳນົດຊ່ວງເວລາ: ປ້ອນ 'ຈາກ' ແລະ 'ຮອດ'
 A date is missing between two commas	ຂາດວັນທີລະຫວ່າງຈຸດສອງຕົວ
@@ -69,10 +71,12 @@ A flat scene centred on the view (azimuthal equidistant).	ສາກພື້ນ�
 A GeoLens server's datasets, read as features.	ຊຸດຂໍ້ມູນຂອງເຊີບເວີ GeoLens, ອ່ານເປັນຟີເຈີ.
 A globe scene.	ສາກໜ່ວຍໂລກ.
 A hidden class leaves its features unlabelled.	ຊັ້ນຂໍ້ມູນທີ່ເຊື່ອງໄວ້ຈະບໍ່ມີປ້າຍກຳກັບ.
+A key entered now will be kept for this session only.	ກະແຈທີ່ປ້ອນຕອນນີ້ຈະຖືກເກັບໄວ້ສຳລັບເຊດຊັນນີ້ເທົ່ານັ້ນ.
 A label along a line isn't moved.	ປ້າຍກຳກັບລຽບຕາມເສັ້ນຈະບໍ່ຖືກຍ້າຍ.
 A label every so far along the line.	ໃສ່ປ້າຍກຳກັບທຸກໆໄລຍະທີ່ກຳນົດຕາມເສັ້ນ.
 A large serif title; the note, the locator and the legend in a column at the right.	ຫົວຂໍ້ໃຫຍ່ແບບມີຫາງ; ໝາຍເຫດ, ແຜນທີ່ບອກຕຳແໜ່ງ ແລະ ຄຳອະທິບາຍສັນຍະລັກຢູ່ຖັນເບື້ອງຂວາ.
 A latitude and longitude (40.7, -74.0 or 40°42'N 74°0'W), a layer, a bookmark or a value in a layer's table. Enter picks the highlighted row; Search places looks the text up as a place	ເສັ້ນຂະໜານ ແລະ ເສັ້ນແວງ (40.7, -74.0 ຫຼື 40°42'N 74°0'W), ຊັ້ນຂໍ້ມູນ, ບຸກມາກ ຫຼື ຄ່າໃນຕາຕະລາງ. ກົດ Enter ເພື່ອເລືອກແຖວ; ຄົ້ນຫາສະຖານທີ່ຈະຄົ້ນຫາຂໍ້ຄວາມເປັນສະຖານທີ່
+a layer isn't cut: copy it, then remove it with Delete	ຊັ້ນຂໍ້ມູນບໍ່ຖືກຕັດ: ສຳເນົາມັນ, ແລ້ວລຶບອອກດ້ວຍ Delete
 A layer keeps at most {max} label classes besides Default.	ຊັ້ນຂໍ້ມູນສາມາດມີຊັ້ນປ້າຍກຳກັບໄດ້ສູງສຸດ {max} ຊັ້ນ ນອກເໜືອຈາກຄ່າເລີ່ມຕົ້ນ.
 A layer the model reads	ຊັ້ນຂໍ້ມູນທີ່ໂມເດວອ່ານ
 A light from the side opposite the sun that lightens the slopes turned toward it, from 0 (none) to 1	ແສງຈາກດ້ານກົງກັນຂ້າມກັບດວງອາທິດ ທີ່ເຮັດໃຫ້ຄ້ອຍທີ່ຫັນໄປຫາມັນສະຫວ່າງຂຶ້ນ, ຈາກ 0 (ບໍ່ມີ) ຫາ 1
@@ -93,13 +97,15 @@ A new table in a GeoPackage	ຕາຕະລາງໃໝ່ໃນ GeoPackage
 A node cannot connect to itself.	ໂນດບໍ່ສາມາດເຊື່ອມຕໍ່ຫາຕົວມັນເອງໄດ້.
 A notebook of text and command cells.	ປຶ້ມບັນທຶກໂນ້ດບຸກທີ່ປະກອບດ້ວຍຫ້ອງຂໍ້ຄວາມ ແລະ ຫ້ອງຄຳສັ່ງ.
 A password or token in the address was left out of the saved connection definition.	ລະຫັດຜ່ານ ຫຼື ໂທເຄັນໃນທີ່ຢູ່ຖືກຍົກເວັ້ນອອກຈາກການບັນທຶກການເຊື່ອມຕໍ່.
+A picture of the results is left out: {first}	ຮູບພາບຂອງຜົນລັບຖືກປະອອກ: {first}
 A place or an address	ສະຖານທີ່ ຫຼື ທີ່ຢູ່
-A PNG or JPEG file as the marker	ໄຟລ໌ PNG ຫຼື JPEG ເປັນສັນຍະລັກຈຸດ
+A PNG, JPEG or SVG file as the marker	ໄຟລ໌ PNG, JPEG ຫຼື SVG ເປັນສັນຍະລັກຈຸດ
 A previously saved key is still kept unencrypted in the app's preferences until it can be moved to the system keychain.	ຄີທີ່ບັນທຶກໄວ້ກ່ອນໜ້ານີ້ຍັງເກັບໄວ້ແບບບໍ່ໄດ້ເຂົ້າລະຫັດໃນການຕັ້ງຄ່າແອັບ ຈົນກວ່າຈະຍ້າຍໄປໄວ້ໃນລະບົບຈັດເກັບລະຫັດ (keychain) ຂອງເຄື່ອງໄດ້.
 A project keeps at least one map	ໂຄງການຕ້ອງມີແຜນທີ່ຢ່າງໜ້ອຍໜຶ່ງແຜ່ນ
 A project save is already in progress.	ການບັນທຶກໂຄງການກຳລັງດຳເນີນຢູ່ແລ້ວ.
 A projected coordinate system.	ລະບົບພິກັດສາຍແສງ.
 A projected system such as EPSG:32616, or EPSG:4326 for degrees	ລະບົບພິກັດສາຍແຜນທີ່ ເຊັ່ນ EPSG:32616, ຫຼື EPSG:4326 ສຳລັບອົງສາ
+A raster file, read as the mosaic runs: it isn't added to the map	ໄຟລ໌ແຣັສເຕີ, ອ່ານໃນຂະນະທີ່ການຕໍ່ໂມເສກເຮັດວຽກ: ບໍ່ຖືກເພີ່ມໃສ່ແຜນທີ່
 a raster layer has no definition query or time binding: the Query and Time tabs are a feature layer's	ຊັ້ນຂໍ້ມູນແຣັສເຕີບໍ່ມີຄຳສັ່ງສອບຖາມກຳນົດເງື່ອນໄຂ ຫຼື ການຜູກເວລາ: ແຖບຄຳສັ່ງສອບຖາມ ແລະ ເວລາເປັນຂອງຊັ້ນຂໍ້ມູນຟີເຈີ
 A rectangle behind the text.	ຮູບສີ່ແຈສາກທາງຫຼັງຂໍ້ຄວາມ.
 A report listing the selected layer's records, page after page.	ລາຍງານລາຍການຂໍ້ມູນຂອງຊັ້ນຂໍ້ມູນທີ່ເລືອກ, ໄປເທື່ອລະໜ້າ.
@@ -131,7 +137,6 @@ A WGS 84 UTM zone for MGRS labels, by its EPSG code (32632); empty: the map's wh
 A Zarr store (format 2 or 3) by its web address, with consolidated metadata, or a folder on this computer. A variable's map is read for the steps picked of its other dimensions, such as time.	ບ່ອນເກັບ Zarr (ຮູບແບບ 2 ຫຼື 3) ຕາມທີ່ຢູ່ເວັບ ພ້ອມເມຕາເດຕາລວມ, ຫຼື ໂຟນເດີໃນຄອມພິວເຕີນີ້. ແຜນທີ່ຂອງຕົວປ່ຽນຈະຖືກອ່ານຕາມຂັ້ນຕອນທີ່ເລືອກໄວ້ໃນມິຕິອື່ນ ເຊັ່ນ: ເວລາ.
 A Zarr variable's values through time at points clicked on the map.	ຄ່າຂອງຕົວປ່ຽນ Zarr ຕາມຊ່ວງເວລາ ຢູ່ຈຸດທີ່ກົດເທິງແຜນທີ່.
 A5 Grid	ຕາໜ່າງ A5
-A5's equal-area pentagonal cells at a resolution, over the map's extent, a layer or the world, as polygons with their ids.	ຮູບຫ້າແຈເນື້ອທີ່ເທົ່າກັນຂອງ A5 ຕາມຄວາມລະອຽດທີ່ເລືອກ, ຄຸມພື້ນທີ່ແຜນທີ່, ຊັ້ນຂໍ້ມູນ ຫຼື ທົ່ວໂລກ, ໃນຮູບແບບຮູບຫຼາຍແຈພ້ອມລະຫັດ.
 About	ກ່ຽວກັບ
 About plugins	ກ່ຽວກັບປລັກອິນ
 About RustGIS	ກ່ຽວກັບ RustGIS
@@ -167,6 +172,8 @@ Add a PNG or JPEG picture to the page.	ເພີ່ມຮູບ PNG ຫຼື JP
 Add a presentation file.	ເພີ່ມໄຟລ໌ງານນຳສະເໜີ.
 Add a raster and a polygon layer to calculate zonal statistics.	ເພີ່ມຊັ້ນຂໍ້ມູນຣາສເຕີ ແລະ ຊັ້ນຂໍ້ມູນຮູບຫຼາຍແຈເພື່ອຄິດໄລ່ສະຖິຕິຕາມເຂດ (zonal statistics).
 Add a raster of two or more bands first, such as a Landsat or Sentinel-2 scene.	ເພີ່ມແຣັສເຕີທີ່ມີສອງແຖບຄື້ນຂຶ້ນໄປກ່ອນ, ເຊັ່ນ ພາບ Landsat ຫຼື Sentinel-2.
+Add a raster to mask by its values.	ເພີ່ມແຣັສເຕີເພື່ອໃຊ້ເປັນໜ້າກາກຕາມຄ່າຂອງມັນ.
+Add a raster's profile beside the map frame, along one of its section lines.	ເພີ່ມຮູບຕັດຕາມລວງຍາວຂອງແຣັສເຕີຂ້າງກອບແຜນທີ່, ຕາມເສັ້ນຕັດໜຶ່ງຂອງມັນ.
 Add a rectangle, to frame or highlight part of the page.	ເພີ່ມຮູບສີ່ແຈສາກ ເພື່ອເຮັດກອບ ຫຼື ເນັ້ນສ່ວນໃດໜຶ່ງຂອງໜ້າ.
 Add a report file, or a report template for the selected layer.	ເພີ່ມໄຟລ໌ລາຍງານ ຫຼື ແມ່ແບບລາຍງານສຳລັບຊັ້ນຂໍ້ມູນທີ່ເລືອກ.
 Add a scale bar for the map frame.	ເພີ່ມແຖບມາດຕາສ່ວນສຳລັບກອບແຜນທີ່.
@@ -219,6 +226,7 @@ Add field	ເພີ່ມຟິວ
 Add field boundaries	ເພີ່ມຂອບເຂດເນື້ອທີ່ນາ/ໄຮ່
 Add field density	ເພີ່ມຄວາມໜາແໜ້ນຂອງເນື້ອທີ່ນາ/ໄຮ່
 Add Fields of the World	ເພີ່ມ Fields of the World
+Add File…	ເພີ່ມໄຟລ໌…
 Add Fill	ເພີ່ມສີພື້ນ
 Add Folder	ເພີ່ມໂຟນເດີ
 Add Folder…	ເພີ່ມໂຟນເດີ…
@@ -244,6 +252,7 @@ Add Page Before	ເພີ່ມໜ້າກ່ອນໜ້າ
 Add pages, layouts, related reports and related records to the report.	ເພີ່ມໜ້າ, ການຈັດວາງ, ລາຍງານທີ່ກ່ຽວຂ້ອງ ແລະ ຂໍ້ມູນທີ່ກ່ຽວຂ້ອງໃສ່ລາຍງານ.
 Add Photos	ເພີ່ມຮູບພາບ
 Add Plugin Folder…	ເພີ່ມໂຟນເດີປລັກອິນ…
+Add Point	ເພີ່ມຈຸດ
 Add points	ເພີ່ມຈຸດ
 Add PostGIS Layer	ເພີ່ມຊັ້ນຂໍ້ມູນ PostGIS
 Add raster tiles, vector tiles or a map style by address.	ເພີ່ມຣາສເຕີໄທລ໌, ເວັກເຕີໄທລ໌ ຫຼື ສະໄຕລ໌ແຜນທີ່ດ້ວຍທີ່ຢູ່ URL.
@@ -282,6 +291,8 @@ Add To Current Selection	ເພີ່ມໃສ່ການເລືອກປະ�
 Add to Favourites	ເພີ່ມໃສ່ລາຍການໂປດ
 Add to Map	ເພີ່ມໃສ່ແຜນທີ່
 Add to Time Slider	ເພີ່ມໃສ່ແຖບເລື່ອນເວລາ
+Add to: {layer}	ເພີ່ມໃສ່: {layer}
+Add two or more rasters	ເພີ່ມແຣັສເຕີສອງອັນຂຶ້ນໄປ
 Add view	ເພີ່ມມຸມມອງ
 Add With Options…	ເພີ່ມພ້ອມຕົວເລືອກ…
 Add years	ເພີ່ມປີ
@@ -309,24 +320,31 @@ Add…	ເພີ່ມ…
 ADM0	ADM0
 ADM0 — the country	ADM0 — ປະເທດ
 ADM1	ADM1
-ADM1 — states, provinces	ADM1 — ລັດ, ແຂວງ
+ADM1 — first-level divisions	ADM1 — ເຂດປົກຄອງລະດັບທີໜຶ່ງ
 ADM2	ADM2
-ADM2 — districts, counties	ADM2 — ເມືອງ
+ADM2 — second-level divisions	ADM2 — ເຂດປົກຄອງລະດັບທີສອງ
 ADM3	ADM3
+ADM3 — third-level divisions	ADM3 — ເຂດປົກຄອງລະດັບທີສາມ
 ADM4	ADM4
+ADM4 — fourth-level divisions	ADM4 — ເຂດປົກຄອງລະດັບທີສີ່
 ADM5	ADM5
+ADM5 — fifth-level divisions	ADM5 — ເຂດປົກຄອງລະດັບທີຫ້າ
 Administrative Boundaries	ຂອບເຂດການປົກຄອງ
+Aerial perspective	ທັດສະນະທາງອາກາດ
 After	ຫຼັງ
 After the event	ຫຼັງເຫດການ
 Agent input exceeds the protocol line limit.	ຂໍ້ມູນເຂົ້າຂອງເອເຈັນເກີນຂີດຈຳກັດຄວາມຍາວແຖວຂອງໂປຣໂຕຄໍ.
 Agent input pipe closed.	ທໍ່ຮັບຂໍ້ມູນເຂົ້າຂອງເອເຈັນປິດແລ້ວ.
 Agent input queue is full or disconnected; stop the agent and try again.	ຄິວຮັບຂໍ້ມູນເຂົ້າຂອງເອເຈັນເຕັມ ຫຼື ຫຼຸດການເຊື່ອມຕໍ່; ໃຫ້ຢຸດເອເຈັນແລ້ວລອງໃໝ່.
 Agent threads	ເທຣດຂອງເອເຈັນ
+Agent threads stopped: {n}.	ຢຸດເທຣດຂອງເອເຈນແລ້ວ: {n}.
 Agent work	ການເຮັດວຽກຂອງເອເຈັນ
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	ເອເຈັນມີສິດເຂົ້າເຖິງເຕັມຮູບແບບ: ອາດຈະສັ່ງລັນສະຄຣິບ, ໜ້າວຽກ, ໂມເດວ ແລະ ປລັກອິນ. ກົດເພື່ອຢຸດຕົວສົ່ງຕໍ່ MCP
+Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	ເອເຈນໃນຄອມພິວເຕີນີ້ຍັງສາມາດຄວບຄຸມ RustGIS ໄດ້: ສິ່ງນັ້ນບໍ່ແມ່ນສ່ວນໜຶ່ງຂອງສ່ວນຂະຫຍາຍ. ຄລິກສະຖານະຂອງມັນໃນແຖບສະຖານະເພື່ອຢຸດມັນ.
 Agents on this computer that connect (Claude Code, Codex, Cursor and others) work on the map open here, with RustGIS's tools: they can open and save files and use the web. Scripts and plugin management stay off.	ເອເຈັນໃນເຄື່ອງນີ້ທີ່ເຊື່ອມຕໍ່ (Claude Code, Codex, Cursor ແລະ ອື່ນໆ) ເຮັດວຽກເທິງແຜນທີ່ທີ່ເປີດຢູ່ນີ້ ດ້ວຍເຄື່ອງມືຂອງ RustGIS: ສາມາດເປີດ, ບັນທຶກໄຟລ໌ ແລະ ໃຊ້ອິນເຕີເນັດໄດ້. ສ່ວນສະຄຣິບ ແລະ ການຈັດການປລັກອິນຈະຍັງປິດຢູ່.
 Agents then run commands, change files and use the web on this computer without asking you.	ເອເຈັນຈະສັ່ງຄຳສັ່ງ, ແກ້ໄຂໄຟລ໌ ແລະ ໃຊ້ອິນເຕີເນັດໃນເຄື່ອງນີ້ໂດຍບໍ່ໄດ້ຖາມທ່ານ.
 Aggregate Points to A5	ຮວບຮວມຈຸດເຂົ້າສູ່ A5
+Aggregate Points to Grid	ຮວບຮວມຈຸດເຂົ້າສູ່ຕາໜ່າງ
 Aggregation	ການຮວບຮວມ
 Agricultural field boundaries the Fields of the World model found in Sentinel-2 imagery, worldwide, a year at a time (2nd Edition, CC BY 4.0). These are model predictions, not surveyed parcels.	ຂອບເຂດເນື້ອທີ່ກະສິກຳທີ່ໂມເດວ Fields of the World ກວດພົບໃນພາບຖ່າຍດາວທຽມ Sentinel-2 ທົ່ວໂລກ, ເທື່ອລະປີ (ລຸ້ນທີ 2, CC BY 4.0). ເຫຼົ່ານີ້ແມ່ນການຄາດຄະເນຈາກໂມເດວ, ບໍ່ແມ່ນຕອນດິນທີ່ລົງສຳຫຼວດແທ້.
 Agriculture	ກະສິກຳ
@@ -387,6 +405,7 @@ Animation	ພາບເຄື່ອນໄຫວ
 Annotate	ໝາຍເຫດ
 Annotation export uses GeoJSON.	ການສົ່ງອອກໝາຍເຫດໃຊ້ GeoJSON.
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	ອີກໄຟລ໌ໜຶ່ງທີ່ລາກມາວາງບໍ່ໄດ້ຖືກເປີດ: ໃຫ້ລາກມາວາງໃໝ່ອີກຄັ້ງຫຼັງຈາກຕອບເລື່ອງການບັນທຶກການປ່ຽນແປງແລ້ວ.
+Another layer has a listed layer's name: rename one of them	ຊັ້ນຂໍ້ມູນອື່ນມີຊື່ຂອງຊັ້ນຂໍ້ມູນທີ່ຢູ່ໃນລາຍການ: ປ່ຽນຊື່ອັນໃດອັນໜຶ່ງ
 Another project is open now: open the dialog again from its table.	ຕອນນີ້ມີໂຄງການອື່ນເປີດຢູ່: ເປີດກ່ອງໂຕ້ຕອບອີກຄັ້ງຈາກຕາຕະລາງຂອງມັນ.
 another project was opened	ໂຄງການອື່ນຖືກເປີດ
 Another run is under way.	ກຳລັງເຮັດວຽກອື່ນຢູ່.
@@ -413,6 +432,7 @@ ArcGIS	ArcGIS
 ArcGIS Hub	ArcGIS Hub
 ArcGIS Portal	ArcGIS Portal
 ArcGIS Portal…	ArcGIS Portal…
+ArcGIS Pro connection file	ໄຟລ໌ການເຊື່ອມຕໍ່ ArcGIS Pro
 ArcGIS REST	ArcGIS REST
 ArcGIS Sign-In Status	ສະຖານະການເຂົ້າສູ່ລະບົບ ArcGIS
 ArcGIS token	ໂທເຄັນ ArcGIS
@@ -437,6 +457,7 @@ Arrowheads	ຫົວລູກສອນ
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	ຖາມຄຳຖາມກ່ຽວກັບຂໍ້ມູນຂອງທ່ານ ຫຼື ອະທິບາຍສິ່ງທີ່ຕ້ອງການເຮັດກັບແຜນທີ່. ຜູ້ຊ່ວຍຈະສັ່ງຄຳສັ່ງ RustGIS ໃຫ້ທ່ານ; ທຸກການປ່ຽນແປງສາມາດຍົກເລີກ (undo) ໄດ້.
 Ask about the map, or tell it what to do…	ຖາມກ່ຽວກັບແຜນທີ່ ຫຼື ບອກສິ່ງທີ່ຕ້ອງການໃຫ້ເຮັດ…
 Ask about your data, or tell the assistant what to do with the map.	ຖາມກ່ຽວກັບຂໍ້ມູນ ຫຼື ບອກຜູ້ຊ່ວຍສິ່ງທີ່ຕ້ອງການໃຫ້ເຮັດກັບແຜນທີ່.
+Ask OpenRouter to exclude endpoints that collect request data. Turning this off permits more endpoints, subject to your OpenRouter account settings.	ຂໍໃຫ້ OpenRouter ຍົກເວັ້ນ endpoint ທີ່ເກັບກຳຂໍ້ມູນຄຳຮ້ອງຂໍ. ການປິດຕົວເລືອກນີ້ຈະອະນຸຍາດ endpoint ຫຼາຍຂຶ້ນ, ຂຶ້ນກັບການຕັ້ງຄ່າບັນຊີ OpenRouter ຂອງທ່ານ.
 Ask Which Layers to Add	ຖາມວ່າຈະເພີ່ມຊັ້ນຂໍ້ມູນໃດແດ່
 Asking NASA's CMR…	ກຳລັງສອບຖາມ CMR ຂອງ NASA…
 Asking the catalog…	ກຳລັງສອບຖາມສາລະບົບ…
@@ -449,6 +470,8 @@ At both ends	ຢູ່ທັງສອງສົ້ນ
 At inner vertices	ຢູ່ຈຸດຈອດທາງໃນ
 At intervals	ຕາມໄລຍະຫ່າງ
 at most	ສູງສຸດ
+At most {count} messages wait for the assistant: this one isn't sent.	ມີຂໍ້ຄວາມລໍຖ້າຜູ້ຊ່ວຍໄດ້ຫຼາຍສຸດ {count} ຂໍ້ຄວາມ: ຂໍ້ຄວາມນີ້ບໍ່ຖືກສົ່ງ.
+At the default address: {description}	ທີ່ທີ່ຢູ່ເລີ່ມຕົ້ນ: {description}
 At the end	ຢູ່ສົ້ນສຸດ
 At the start	ຢູ່ຈຸດເລີ່ມຕົ້ນ
 At vertices	ຢູ່ຈຸດຈອດ
@@ -476,6 +499,7 @@ Autosave	ບັນທຶກອັດຕະໂນມັດ
 Autosave couldn't keep a recovery copy: {error}	ການບັນທຶກອັດຕະໂນມັດບໍ່ສາມາດເກັບສຳເນົາກູ້ຄືນໄດ້: {error}
 autosave failed unexpectedly; it goes on with the next copy	ການບັນທຶກອັດຕະໂນມັດຫຼົ້ມເຫຼວ; ລະບົບຈະດຳເນີນການຕໍ່ໃນຮອບຖັດໄປ
 autosave needs the desktop app	ການບັນທຶກອັດຕະໂນມັດຮຽກຮ້ອງໃຫ້ໃຊ້ແອັບເດັສທັອບ
+Availability for {level} couldn't be read ({error}); this level remains offered without unit counts.	ບໍ່ສາມາດອ່ານຄວາມພ້ອມໃຊ້ງານຂອງ {level} ໄດ້ ({error}); ລະດັບນີ້ຍັງຄົງມີໃຫ້ເລືອກໂດຍບໍ່ມີຈຳນວນຫົວໜ່ວຍ.
 Avoid	ຫຼີກລ່ຽງ
 AWS, anonymous	AWS, ບໍ່ລະບຸຕົວຕົນ
 Azimuth	ມຸມທິດ (Azimuth)
@@ -633,6 +657,7 @@ Capture To Clipboard	ບັນທຶກຮູບໃສ່ຄລິບບອດ
 Cards on a light page: the map, the locator and the legend each in one.	ຮູບແບບກາດເທິງໜ້າສີແຈ້ງ: ແຜນທີ່, ແຜນທີ່ບອກຕຳແໜ່ງ ແລະ ຄຳອະທິບາຍສັນຍະລັກແຍກກັນຄົນລະກາດ.
 CARGO_PKG_VERSION	CARGO_PKG_VERSION
 Cartography	ການສ້າງແຜນທີ່
+Case	ຕົວພິມໃຫຍ່/ນ້ອຍ
 Case Field	ຟິວຈັດກຸ່ມ (Case Field)
 Case Fields	ຟິວຈັດກຸ່ມ
 Cast Shadow	ສ້າງເງົາຕົກກະທົບ
@@ -649,6 +674,7 @@ Cell size	ຂະໜາດຫ້ອງ
 cell size	ຂະໜາດຫ້ອງ
 cell size °	ຂະໜາດຫ້ອງ °
 Cells	ຫ້ອງ
+Cells of a grid system (H3 hexagons, S2 quadrilaterals, A5 pentagons, or flat hexagons anchored on the map's plane) at a resolution, over the map's extent, a layer or the world, as polygons with their ids.	ຫ້ອງຂອງລະບົບຕາໜ່າງ (ຮູບຫົກແຈ H3, ຮູບສີ່ແຈ S2, ຮູບຫ້າແຈ A5, ຫຼື ຮູບຫົກແຈແບນທີ່ຍຶດກັບລະນາບຂອງແຜນທີ່) ຕາມຄວາມລະອຽດໜຶ່ງ, ເທິງຂອບເຂດແຜນທີ່, ຊັ້ນຂໍ້ມູນໜຶ່ງ ຫຼື ທົ່ວໂລກ, ເປັນຮູບຫຼາຍແຈພ້ອມ ID ຂອງມັນ.
 Census Bureau's public server	ເຊີບເວີສາທາລະນະຂອງ Census Bureau
 Center	ໃຈກາງ
 Center Map Here	ຍ້າຍໃຈກາງແຜນທີ່ມານີ້
@@ -677,6 +703,7 @@ ChatGPT usage is temporarily unavailable. Keep your sign-in and try again later.
 CHE	CHE
 Check	ກວດສອບ
 Check Again	ກວດສອບຄືນໃໝ່
+Check DEM	ກວດສອບ DEM
 Check for\nUpdates	ກວດສອບ\nການອັບເດດ
 Check for Updates	ກວດສອບການອັບເດດ
 Check for Updates…	ກວດສອບການອັບເດດ…
@@ -707,6 +734,7 @@ Choose a loaded editable polygon layer.	ເລືອກຊັ້ນຂໍ້ມ�
 Choose a model.	ເລືອກໂມເດວ.
 Choose a polygon layer	ເລືອກຊັ້ນຂໍ້ມູນຮູບຫຼາຍແຈ
 Choose a position within the supported map and construction grid.	ເລືອກຕຳແໜ່ງພາຍໃນແຜນທີ່ ແລະ ຕາໜ່າງການສ້າງທີ່ຮອງຮັບ.
+Choose a PostGIS layer	ເລືອກຊັ້ນຂໍ້ມູນ PostGIS
 Choose a resampling type for the raster layer.	ເລືອກຮູບແບບການສຸ່ມຕົວຢ່າງຄືນໃໝ່ (resampling) ສຳລັບຊັ້ນຂໍ້ມູນຣາສເຕີ.
 Choose a saved S3 connection before opening this source.	ເລືອກການເຊື່ອມຕໍ່ S3 ທີ່ບັນທຶກໄວ້ກ່ອນເປີດແຫຼ່ງຂໍ້ມູນນີ້.
 Choose a shortcut file in the browser.	ເລືອກໄຟລ໌ປຸ່ມລັດໃນບຣາວເຊີ.
@@ -717,7 +745,7 @@ Choose a zipped Shapefile, or pick its .shp and .dbf together.	ເລືອກ S
 Choose an account	ເລືອກບັນຊີ
 Choose an image and target layer, then draw in the original image grid.	ເລືອກຮູບພາບ ແລະ ຊັ້ນຂໍ້ມູນເປົ້າໝາຍ, ແລ້ວແຕ້ມໃນຕາໜ່າງຮູບພາບຕົ້ນສະບັບ.
 Choose an image before using original-image pixels.	ເລືອກຮູບພາບກ່ອນໃຊ້ພິກເຊວຮູບພາບຕົ້ນສະບັບ.
-Choose an image or Web Mercator grid metres before drawing.	ເລືອກຮູບພາບ ຫຼື ແມັດຕາໜ່າງ Web Mercator ກ່ອນແຕ້ມ.
+Choose an image, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing.	ເລືອກຮູບພາບ, ຫຼື ຕາໜ່າງທີ່ບໍ່ມີຮູບພາບ (ແມັດຕາໜ່າງ Web Mercator, ຫຼື ຕາໜ່າງຂອງຊັ້ນຂໍ້ມູນເອງ), ກ່ອນແຕ້ມ.
 Choose Circle or Rotated Box.	ເລືອກ ວົງມົນ ຫຼື ກອບໝູນ.
 Choose Connection	ເລືອກການເຊື່ອມຕໍ່
 Choose Connection…	ເລືອກການເຊື່ອມຕໍ່…
@@ -788,6 +816,7 @@ Clear the filter to reorder	ລຶບຕົວກັ່ນຕອງເພື່�
 Clear the selection in every layer.	ຍົກເລີກການເລືອກໃນທຸກຊັ້ນຂໍ້ມູນ.
 Clear the selection.	ຍົກເລີກການເລືອກ.
 Clear Visibility Range	ລຶບລ້າງໄລຍະການມອງເຫັນ
+Clearance	ໄລຍະຫ່າງວ່າງ
 Click a feature, then drag its vertices · click an edge to add one	ກົດເລືອກຟີເຈີ, ແລ້ວລາກຈຸດຈອດ · ກົດໃສ່ເສັ້ນຂອບເພື່ອເພີ່ມຈຸດ
 Click a point on the map	ກົດໃສ່ຈຸດເທິງແຜນທີ່
 Click a source to add it, or to open its browser connected. Right-click for favourites.	ກົດໃສ່ແຫຼ່ງຂໍ້ມູນເພື່ອເພີ່ມ, ຫຼື ເປີດບຣາວເຊີທີ່ເຊື່ອມຕໍ່. ກົດຂວາເພື່ອເພີ່ມໃສ່ລາຍການໂປດ.
@@ -822,7 +851,7 @@ Click to select, double-click to add, right-click for more	ກົດເພື່
 Click vertices · click the start or double-click to select · Shift adds · Ctrl/Cmd removes · Esc cancels	ກົດຈຸດຈອດ · ກົດຈຸດເລີ່ມຕົ້ນ ຫຼື ກົດສອງຄັ້ງເພື່ອເລືອກ · Shift ເພີ່ມ · Ctrl/Cmd ເອົາອອກ · Esc ຍົກເລີກ
 Client ID	Client ID
 Clip	ຕັດ (Clip)
-Clip a raster to the view, or resample it.	ຕັດຣາສເຕີຕາມມຸມມອງ, ຫຼື ສຸ່ມຕົວຢ່າງຄືນໃໝ່.
+Clip a raster to polygons or the view, or resample it.	ຕັດແຣັສເຕີຕາມຮູບຫຼາຍແຈ ຫຼື ມຸມມອງ, ຫຼື ປັບຄວາມລະອຽດພາບ (Resample).
 Clip Features	ຕັດຟີເຈີ
 Clip or resample	ຕັດ ຫຼື ສຸ່ມຕົວຢ່າງຄືນໃໝ່
 Clip To Map View	ຕັດຕາມມຸມມອງແຜນທີ່
@@ -888,10 +917,13 @@ Compass rose	ເຂັມທິດດາວ
 Completed	ສຳເລັດແລ້ວ
 Condition	ເງື່ອນໄຂ
 Confirm uninstall	ຢືນຢັນການຖອນການຕິດຕັ້ງ
+Conflicts	ຂໍ້ຂັດແຍ່ງ
+Conflicts: {area}	ຂໍ້ຂັດແຍ່ງ: {area}
 Conic, conformal: true shapes across a mid-latitude region; set its meridian and parallels to the region.	ຈວຍ, ຮັກສາຮູບຮ່າງ: ຮັກສາຮູບຮ່າງແທ້ຈິງຕະຫຼອດເຂດລະຕິຈູດກາງ; ຕັ້ງຄ່າເສັ້ນແວງ ແລະ ເສັ້ນຂະໜານຕາມພາກພື້ນນັ້ນ.
 Conic, equal-area: true sizes across a mid-latitude region; set its meridian and parallels to the region.	ຈວຍ, ຮັກສາເນື້ອທີ່: ຮັກສາເນື້ອທີ່ແທ້ຈິງຕະຫຼອດເຂດລະຕິຈູດກາງ; ຕັ້ງຄ່າເສັ້ນແວງ ແລະ ເສັ້ນຂະໜານຕາມພາກພື້ນນັ້ນ.
 Conical	ຮູບຈວຍ
 Connect	ເຊື່ອມຕໍ່
+Connect even though the server's certificate isn't from an authority this computer trusts, as ArcGIS Pro and SQL Server Management Studio do with Trust server certificate. SQL Server's own self-signed certificate needs it. Tick it only for your organisation's server.	ເຊື່ອມຕໍ່ເຖິງແມ່ນວ່າໃບຢັ້ງຢືນຂອງເຊີບເວີບໍ່ໄດ້ມາຈາກໜ່ວຍງານທີ່ຄອມພິວເຕີນີ້ເຊື່ອຖື, ຄືກັບທີ່ ArcGIS Pro ແລະ SQL Server Management Studio ເຮັດດ້ວຍ Trust server certificate. ໃບຢັ້ງຢືນທີ່ລົງນາມເອງຂອງ SQL Server ຕ້ອງໃຊ້ຕົວເລືອກນີ້. ໝາຍຕິກສະເພາະສຳລັບເຊີບເວີຂອງອົງກອນທ່ານເທົ່ານັ້ນ.
 Connect PostGIS	ເຊື່ອມຕໍ່ PostGIS
 Connect to S3	ເຊື່ອມຕໍ່ຫາ S3
 Connect, or pick a layer	ເຊື່ອມຕໍ່, ຫຼື ເລືອກຊັ້ນຂໍ້ມູນ
@@ -937,9 +969,12 @@ Convert…	ແປງ…
 Coordinate	ພິກັດ
 Coordinate System	ລະບົບພິກັດ
 Coordinate system	ລະບົບພິກັດ
+Coordinate system (blank: longitude/latitude)	ລະບົບພິກັດ (ຫວ່າງ: ເສັ້ນແວງ/ເສັ້ນຂະໜານ)
 Coordinate systems	ລະບົບພິກັດ
 Coordinate System…	ລະບົບພິກັດ…
-Coordinates in {format}. Click to switch: decimal degrees, DMS, UTM, MGRS. UTM and MGRS are grids of the Earth, read in UPS north of 84° N and south of 80° S.	ພິກັດໃນຮູບແບບ {format}. ຄລິກເພື່ອສະຫຼັບ: ອົງສາທົດສະນິຍົມ, DMS, UTM, MGRS. UTM ແລະ MGRS ເປັນຕາໜ່າງຂອງໂລກ, ອ່ານເປັນ UPS ທາງເໜືອຂອງ 84° N ແລະ ທາງໃຕ້ຂອງ 80° S.
+Coordinates in	ພິກັດໃນ
+Coordinates in {format}. Click to switch: map coordinates, decimal degrees, DMS, UTM, MGRS, layer coordinates. Map coordinates are in the map's coordinate system, named beside them, and in degrees on the globe and on another body's map. Layer coordinates are in the projected coordinate system the active layer was read in, named beside them, and in degrees for a layer in degrees, with no layer active and on another body's map. UTM and MGRS are grids of the Earth, read in UPS north of 84° N and south of 80° S.	ພິກັດໃນ {format}. ຄລິກເພື່ອສະຫຼັບ: ພິກັດແຜນທີ່, ອົງສາທົດສະນິຍົມ, DMS, UTM, MGRS, ພິກັດຊັ້ນຂໍ້ມູນ. ພິກັດແຜນທີ່ຢູ່ໃນລະບົບພິກັດຂອງແຜນທີ່, ທີ່ມີຊື່ຢູ່ຂ້າງໆ, ແລະ ເປັນອົງສາເທິງໜ່ວຍໂລກ ແລະ ເທິງແຜນທີ່ຂອງດາວອື່ນ. ພິກັດຊັ້ນຂໍ້ມູນຢູ່ໃນລະບົບພິກັດແບບຄາດພາບທີ່ຊັ້ນຂໍ້ມູນທີ່ໃຊ້ງານຢູ່ຖືກອ່ານ, ທີ່ມີຊື່ຢູ່ຂ້າງໆ, ແລະ ເປັນອົງສາສຳລັບຊັ້ນຂໍ້ມູນທີ່ເປັນອົງສາ, ເມື່ອບໍ່ມີຊັ້ນຂໍ້ມູນທີ່ໃຊ້ງານ ແລະ ເທິງແຜນທີ່ຂອງດາວອື່ນ. UTM ແລະ MGRS ແມ່ນຕາໜ່າງຂອງໂລກ, ອ່ານເປັນ UPS ທາງເໜືອຂອງ 84° N ແລະ ທາງໃຕ້ຂອງ 80° S.
+Coordinates use the system below, independently of the map. A new Points layer is saved in the project.	ພິກັດໃຊ້ລະບົບທາງລຸ່ມ, ເປັນອິດສະຫຼະຈາກແຜນທີ່. ຊັ້ນຂໍ້ມູນຈຸດໃໝ່ຖືກບັນທຶກໄວ້ໃນໂຄງການ.
 Copernicus Data Space	Copernicus Data Space
 Copernicus Data Space Status	ສະຖານະ Copernicus Data Space
 Copernicus Data Space…	Copernicus Data Space…
@@ -948,6 +983,7 @@ Copied the layout to the clipboard	ສຳເນົາໜ້າຈັດວາງ
 Copied the layout to the clipboard at {dpi} dpi, not {wanted}: the page is too large for a larger image	ສຳເນົາໜ້າຈັດວາງໃສ່ຄລິບບອດແລ້ວທີ່ {dpi} dpi, ບໍ່ແມ່ນ {wanted}: ໜ້າໃຫຍ່ເກີນໄປສຳລັບຮູບທີ່ໃຫຍ່ກວ່ານີ້
 Copied the map to the clipboard	ສຳເນົາແຜນທີ່ໃສ່ຄລິບບອດແລ້ວ
 Copied {path}	ສຳເນົາ {path} ແລ້ວ
+Copied.	ສຳເນົາແລ້ວ.
 Copied. The log cut its parameters short or took their secrets out, so it may not run as it ran.	ສຳເນົາແລ້ວ. ບັນທຶກໄດ້ຕັດພາຣາມິເຕີໃຫ້ສັ້ນລົງ ຫຼື ເອົາຂໍ້ມູນລັບອອກ, ສະນັ້ນມັນອາດຈະບໍ່ເຮັດວຽກຄືເກົ່າ.
 Copies the (selected) features of a layer to a new layer.	ສຳເນົາຟີເຈີ (ທີ່ເລືອກ) ຂອງຊັ້ນຂໍ້ມູນໄປຍັງຊັ້ນຂໍ້ມູນໃໝ່.
 Copy	ສຳເນົາ
@@ -964,10 +1000,13 @@ Copy As GeoJSON	ສຳເນົາເປັນ GeoJSON
 Copy as Python	ສຳເນົາເປັນ Python
 Copy Command	ສຳເນົາຄຳສັ່ງ
 Copy coordinates to the clipboard	ສຳເນົາພິກັດໃສ່ຄລິບບອດ
+Copy coordinates to the clipboard. The active layer's coordinate system doesn't reach here, so latitude and longitude are copied	ສຳເນົາພິກັດໃສ່ຄລິບບອດ. ລະບົບພິກັດຂອງຊັ້ນຂໍ້ມູນທີ່ໃຊ້ງານຢູ່ບໍ່ຄອບຄຸມເຖິງບ່ອນນີ້, ສະນັ້ນຈຶ່ງສຳເນົາເສັ້ນຂະໜານ ແລະ ເສັ້ນແວງ
+Copy coordinates to the clipboard. The map's coordinate system doesn't reach here, so latitude and longitude are copied	ສຳເນົາພິກັດໃສ່ຄລິບບອດ. ລະບົບພິກັດຂອງແຜນທີ່ບໍ່ຄອບຄຸມເຖິງບ່ອນນີ້, ສະນັ້ນຈຶ່ງສຳເນົາເສັ້ນຂະໜານ ແລະ ເສັ້ນແວງ
 Copy coordinates to the clipboard. {format} is a grid of the Earth, so latitude and longitude are copied	ສຳເນົາພິກັດໃສ່ຄລິບບອດ. {format} ເປັນຕາໜ່າງຂອງໂລກ, ສະນັ້ນຈຶ່ງສຳເນົາເສັ້ນຂະໜານ ແລະ ເສັ້ນແວງ
 Copy details	ສຳເນົາລາຍລະອຽດ
 Copy diagnostics	ສຳເນົາຂໍ້ມູນການກວດວິນິດໄສ
 Copy Group	ສຳເນົາກຸ່ມ
+Copy into the project	ສຳເນົາເຂົ້າໃນໂຄງການ
 Copy Layer	ສຳເນົາຊັ້ນຂໍ້ມູນ
 Copy Layers	ສຳເນົາບັນດາຊັ້ນຂໍ້ມູນ
 Copy Parameters	ສຳເນົາພາຣາມິເຕີ
@@ -975,6 +1014,8 @@ Copy Path	ສຳເນົາເສັ້ນທາງໄຟລ໌
 Copy Run As Code	ສຳເນົາການເຮັດວຽກເປັນໂຄດ
 Copy Script	ສຳເນົາສະຄຣິບ
 Copy sign-in link	ສຳເນົາລິ້ງເຂົ້າສູ່ລະບົບ
+Copy the diagnostics and open a new bug report on GitHub with the version and system filled in. Paste the diagnostics into it; nothing is posted until you submit it.	ສຳເນົາຂໍ້ມູນການກວດວິນິດໄສ ແລະ ເປີດລາຍງານບັກໃໝ່ໃນ GitHub ພ້ອມເວີຊັນ ແລະ ລະບົບທີ່ຕື່ມໄວ້ແລ້ວ. ວາງຂໍ້ມູນການກວດວິນິດໄສລົງໃນນັ້ນ; ບໍ່ມີຫຍັງຖືກໂພສຈົນກວ່າທ່ານຈະສົ່ງ.
+Copy the diagnostics to paste into a bug report	ສຳເນົາຂໍ້ມູນການກວດວິນິດໄສເພື່ອວາງໃນລາຍງານບັກ
 Copy the filtered history, including technical details	ສຳເນົາປະຫວັດທີ່ກັ່ນຕອງແລ້ວ, ລວມທັງລາຍລະອຽດທາງເຕັກນິກ
 Copy the selected features (also as GeoJSON text).	ສຳເນົາຟີເຈີທີ່ເລືອກ (ໃນຮູບແບບຂໍ້ຄວາມ GeoJSON ພ້ອມ).
 Copy the selected features and delete them.	ສຳເນົາຟີເຈີທີ່ເລືອກ ແລະ ລຶບພວກມັນອອກ.
@@ -992,8 +1033,6 @@ Could not read saved ChatGPT sign-ins: {reason}	ບໍ່ສາມາດອ່�
 Could not start service discovery: {error}	ບໍ່ສາມາດເລີ່ມການຄົ້ນຫາບໍລິການໄດ້: {error}
 could not start the keychain worker	ບໍ່ສາມາດເປີດໃຊ້ຕົວຈັດການ keychain ໄດ້
 Couldn't check for updates: {error}	ບໍ່ສາມາດກວດສອບການອັບເດດໄດ້: {error}
-Couldn't download the font for the {language} text on the map, so it is left out of the map and its exports; pick a language in Settings › Language to retry.	ບໍ່ສາມາດດາວໂຫຼດຟອນສຳລັບຂໍ້ຄວາມ {language} ເທິງແຜນທີ່, ສະນັ້ນມັນຖືກຍົກເວັ້ນອອກຈາກແຜນທີ່ ແລະ ການສົ່ງອອກ; ເລືອກພາສາໃນ ການຕັ້ງຄ່າ › ພາສາ ເພື່ອລອງໃໝ່.
-Couldn't download the font for {language}; pick the language again to retry.	ບໍ່ສາມາດດາວໂຫຼດຟອນສຳລັບ {language}; ກະລຸນາເລືອກພາສາຄືນໃໝ່ເພື່ອລອງອີກຄັ້ງ.
 Couldn't download the update: {error}	ບໍ່ສາມາດດາວໂຫຼດການອັບເດດ: {error}
 Couldn't download the {view} worldview ({error}); the map keeps the {current} borders	ບໍ່ສາມາດດາວໂຫຼດມຸມມອງໂລກ {view} ໄດ້ ({error}); ແຜນທີ່ຍັງໃຊ້ຊາຍແດນ {current}
 Couldn't install the update: {error}	ບໍ່ສາມາດຕິດຕັ້ງການອັບເດດ: {error}
@@ -1002,14 +1041,16 @@ Couldn't start reading: {e}	ບໍ່ສາມາດເລີ່ມອ່ານ�
 Couldn't start the search: {e}	ບໍ່ສາມາດເລີ່ມການຄົ້ນຫາໄດ້: {e}
 Count	ຈຳນວນ
 Counterclockwise	ທວນເຂັມໂມງ
+Counting matching rows…	ກຳລັງນັບແຖວທີ່ກົງກັນ…
 Countries, cities, rivers and lakes	ປະເທດ, ຕົວເມືອງ, ແມ່ນ້ຳ ແລະ ໜອງບຶງ
 Country	ປະເທດ
-Counts a layer's points by the A5 cell holding them (cells of equal area, so the count is a density), with a field's sum and mean.	ນັບຈຳນວນຈຸດໃນຊັ້ນຂໍ້ມູນຕາມຫ້ອງ A5 (ຫ້ອງມີເນື້ອທີ່ເທົ່າກັນ ຈຶ່ງຖືເປັນຄວາມໜາແໜ້ນ), ພ້ອມທັງຄິດໄລ່ຜົນບວກ ແລະ ຄ່າສະເລ່ຍຂອງຟິວ.
+Counts a layer's points by the cell of a grid system (H3, S2, A5 or anchored hexagons) holding them, with the density by each cell's area and a field's sum and mean.	ນັບຈຸດຂອງຊັ້ນຂໍ້ມູນຕາມຫ້ອງຂອງລະບົບຕາໜ່າງ (H3, S2, A5 ຫຼື ຮູບຫົກແຈທີ່ຍຶດໄວ້) ທີ່ບັນຈຸພວກມັນ, ພ້ອມຄວາມໜາແໜ້ນຕາມເນື້ອທີ່ຂອງແຕ່ລະຫ້ອງ ແລະ ຜົນບວກ ແລະ ຄ່າສະເລ່ຍຂອງຟິວໜຶ່ງ.
 Counts the points that fall inside each polygon.	ນັບຈຳນວນຈຸດທີ່ຕົກຢູ່ໃນແຕ່ລະຮູບຫຼາຍແຈ.
 Counts, totals and top categories of what's in view.	ຈຳນວນ, ຍອດລວມ ແລະ ໝວດໝູ່ສູງສຸດຂອງສິ່ງທີ່ສະແດງໃນມຸມມອງ.
 CPU	CPU
 Create	ສ້າງ
 Create (click points)	ສ້າງ (ກົດຈຸດຕ່າງໆ)
+Create a feature by drawing or by coordinates.	ສ້າງຟີເຈີໂດຍການແຕ້ມ ຫຼື ຕາມພິກັດ.
 Create a free account	ສ້າງບັນຊີຟຣີ
 Create a new project or start from the World Atlas sample.	ສ້າງໂຄງການໃໝ່ ຫຼື ເລີ່ມຈາກຕົວຢ່າງ World Atlas.
 Create Feature	ສ້າງຟີເຈີ
@@ -1017,7 +1058,9 @@ Create Hosted\nImagery	ສ້າງພາບຖ່າຍ\nໂຮສຕ໌
 Create Hosted Imagery	ສ້າງພາບຖ່າຍໂຮສຕ໌
 Create Hosted Imagery…	ສ້າງພາບຖ່າຍໂຮສຕ໌…
 Create Line	ສ້າງເສັ້ນ
+Create options	ຕົວເລືອກການສ້າງ
 Create Point	ສ້າງຈຸດ
+Create Point by Coordinates	ສ້າງຈຸດຕາມພິກັດ
 Create Polygon	ສ້າງຮູບຫຼາຍແຈ
 Create Profile	ສ້າງຮູບຕັດໜ້າດິນ
 Create Thumbnail	ສ້າງຮູບຫຍໍ້
@@ -1060,6 +1103,8 @@ Dash-dot	ເສັ້ນຂີດສະຫຼັບຈຸດ
 Dashed	ເສັ້ນຂາດ
 Data	ຂໍ້ມູນ
 Data\nSources	ແຫຼ່ງ\nຂໍ້ມູນ
+data approximated	ຂໍ້ມູນຖືກປະມານ
+data changed	ຂໍ້ມູນຖືກປ່ຽນແປງ
 Data Cube Catalog	ສາລະບົບຄິວບ໌ຂໍ້ມູນ
 Data cube: {name}, read whole	ຄິວບ໌ຂໍ້ມູນ: {name}, ອ່ານທັງໝົດ
 Data cube: {name}, where the map is	ຄິວບ໌ຂໍ້ມູນ: {name}, ສະເພາະຂອບເຂດແຜນທີ່
@@ -1069,6 +1114,8 @@ Data Cubes…	ຄິວບ໌ຂໍ້ມູນ…
 Data Design	ການອອກແບບຂໍ້ມູນ
 Data Engineering	ວິສະວະກຳຂໍ້ມູນ
 Data Interop	ການເຮັດວຽກຮ່ວມກັນຂອງຂໍ້ມູນ
+data left out	ຂໍ້ມູນຖືກປະອອກ
+Data losses	ການສູນເສຍຂໍ້ມູນ
 Data Management	ການຈັດການຂໍ້ມູນ
 Data privacy	ຄວາມເປັນສ່ວນຕົວຂອງຂໍ້ມູນ
 Data Source	ແຫຼ່ງຂໍ້ມູນ
@@ -1079,6 +1126,7 @@ Data you add is listed here	ຂໍ້ມູນທີ່ທ່ານເພີ່�
 data.gov and CKAN catalogues	ສາລະບົບ data.gov ແລະ CKAN
 Database	ຖານຂໍ້ມູນ
 Database connections are used by the desktop app	ການເຊື່ອມຕໍ່ຖານຂໍ້ມູນແມ່ນໃຊ້ໂດຍແອັບເດັສທັອບ
+Database user	ຜູ້ໃຊ້ຖານຂໍ້ມູນ
 databases are read through DuckDB, a program the browser can't run	ຖານຂໍ້ມູນຖືກອ່ານຜ່ານ DuckDB, ເຊິ່ງບຣາວເຊີບໍ່ສາມາດເປີດເຮັດວຽກໄດ້
 Database…	ຖານຂໍ້ມູນ…
 Dataset	ຊຸດຂໍ້ມູນ
@@ -1110,8 +1158,9 @@ Definition\nQuery	ຄຳສັ່ງສອບຖາມ\nກຳນົດເງື
 Definition Query	ຄຳສັ່ງສອບຖາມກຳນົດເງື່ອນໄຂ
 Definition query	ຄຳສັ່ງສອບຖາມກຳນົດເງື່ອນໄຂ
 Degrees (0–90)	ອົງສາ (0–90)
+Degrees (longitude, latitude)	ອົງສາ (ເສັ້ນແວງ, ເສັ້ນຂະໜານ)
 Degrees as decimals or degrees, minutes and seconds.	ອົງສາເປັນທົດສະນິຍົມ ຫຼື ອົງສາ, ລິບດາ ແລະ ພິລິບດາ.
-Degrees as decimals or degrees, minutes and seconds; or a UTM or MGRS reference in place of both.	ອົງສາເປັນທົດສະນິຍົມ ຫຼື ອົງສາ, ລິບດາ ແລະ ພິລິບດາ; ຫຼື ການອ້າງອີງ UTM ຫຼື MGRS ແທນທັງສອງ.
+Degrees as decimals or degrees, minutes and seconds; or a UTM or MGRS reference, or an easting and northing with their system as the map's right-click menu copies them, in place of both.	ອົງສາເປັນທົດສະນິຍົມ ຫຼື ອົງສາ, ລິບດາ ແລະ ພິລິບດາ; ຫຼື ການອ້າງອີງ UTM ຫຼື MGRS, ຫຼື ຄ່າ easting ແລະ northing ພ້ອມລະບົບຂອງມັນ ຕາມທີ່ເມນູຄລິກຂວາຂອງແຜນທີ່ສຳເນົາ, ແທນທັງສອງຢ່າງ.
 degrees, as the cell size is in degrees	ອົງສາ, ເພາະຂະໜາດຫ້ອງເປັນອົງສາ
 degrees, minutes and seconds	ອົງສາ, ລິບດາ ແລະ ຟີລິບດາ
 Delete	ລຶບ
@@ -1142,6 +1191,8 @@ Delete the layout {name}?	ລຶບໜ້າຈັດວາງ {name} ບໍ?
 Delete the map {name}?	ລຶບແຜນທີ່ {name} ບໍ?
 Delete the selected features.	ລຶບຟີເຈີທີ່ເລືອກອອກ.
 Delete the step	ລຶບຂັ້ນຕອນ
+Deleted in the field after a change in the map	ຖືກລຶບໃນພາກສະໜາມຫຼັງຈາກມີການປ່ຽນແປງໃນແຜນທີ່
+Deleted in the field, kept for a change in the map	ຖືກລຶບໃນພາກສະໜາມ, ເກັບໄວ້ເພາະມີການປ່ຽນແປງໃນແຜນທີ່
 Deleted rows	ແຖວທີ່ຖືກລຶບແລ້ວ
 Delimited Text	ຂໍ້ຄວາມທີ່ມີຕົວຂັ້ນ
 Delimited text and spreadsheets	ຂໍ້ຄວາມທີ່ມີຕົວຂັ້ນ ແລະ ສະເປຣດຊີດ
@@ -1160,6 +1211,7 @@ Destinations	ປາຍທາງ
 Destinations ({operation}): {places}	ປາຍທາງ ({operation}): {places}
 Destinations to Find	ປາຍທາງທີ່ຈະຊອກຫາ
 Detail	ລາຍລະອຽດ
+Detail (Alpha)	ລາຍລະອຽດ (Alpha)
 Details	ລາຍລະອຽດ
 Details of the selected layer, on the Source tab of its properties.	ລາຍລະອຽດຂອງຊັ້ນຂໍ້ມູນທີ່ເລືອກ, ໃນແຖບຕົ້ນທາງຂອງຄຸນສົມບັດຂອງມັນ.
 Details…	ລາຍລະອຽດ…
@@ -1174,7 +1226,6 @@ Diagram	ແຜນພູມ
 Diagram Settings	ການຕັ້ງຄ່າແຜນພູມ
 Diamond	ຮູບເຂົ້າຫຼາມຕັດ
 Difference, ratio or percent change between two rasters.	ຜົນຕ່າງ, ອັດຕາສ່ວນ ຫຼື ເປີເຊັນການປ່ຽນແປງລະຫວ່າງສອງຣາສເຕີ.
-Digit	ຕົວເລກ
 Directions	ເສັ້ນທາງ
 Directions From Here	ເສັ້ນທາງເລີ່ມຈາກນີ້
 Directions To Here	ເສັ້ນທາງມານີ້
@@ -1191,6 +1242,9 @@ Discard unsaved changes to the current model?	ປະຖິ້ມການປ່�
 Disconnect	ຕັດການເຊື່ອມຕໍ່
 Disconnect From S3	ຕັດການເຊື່ອມຕໍ່ຈາກ S3
 Disconnect PostGIS	ຕັດການເຊື່ອມຕໍ່ PostGIS
+Dismiss	ປິດ
+Dismiss All	ປິດທັງໝົດ
+Dismiss Conflicts	ປິດຂໍ້ຂັດແຍ່ງ
 Display	ການສະແດງຜົນ
 Display Filters	ຕົວກັ່ນຕອງການສະແດງຜົນ
 Display Filters ({n})	ຕົວກັ່ນຕອງການສະແດງຜົນ ({n})
@@ -1233,7 +1287,7 @@ Download offered: {name}	ມີການສະເໜີດາວໂຫຼດ: {n
 Download offered: {name}. The browser doesn't say whether it saved the file.	ມີການສະເໜີດາວໂຫຼດ: {name}. ບຣາວເຊີບໍ່ບອກວ່າໄດ້ບັນທຶກໄຟລ໌ແລ້ວຫຼືບໍ່.
 Download OpenStreetMap Data	ດາວໂຫຼດຂໍ້ມູນ OpenStreetMap
 Download the GeoLibre runner	ດາວໂຫຼດຕົວເປີດໃຊ້ GeoLibre
-Downloading the font for the {language} text on the map. Images exported before it arrives leave that text out.	ກຳລັງດາວໂຫຼດຟອນສຳລັບຂໍ້ຄວາມ {language} ເທິງແຜນທີ່. ຮູບພາບທີ່ສົ່ງອອກກ່ອນມັນມາຮອດຈະບໍ່ມີຂໍ້ຄວາມນັ້ນ.
+downloaded font cannot draw its script	ຟອນທີ່ດາວໂຫຼດບໍ່ສາມາດແຕ້ມຕົວອັກສອນຂອງມັນໄດ້
 Downloading the tool translations…	ກຳລັງດາວໂຫຼດຄຳແປເຄື່ອງມື…
 Downloading {url}…	ກຳລັງດາວໂຫຼດ {url}…
 Downloading: {done} MB	ກຳລັງດາວໂຫຼດ: {done} MB
@@ -1262,7 +1316,6 @@ Drag from a node's right port to another node's left port to connect them.	ລ�
 Drag from centre to edge to draw. Drag inside to move; drag the radius handle to resize. Ctrl/Cmd+drag draws over existing features. Space or middle-drag pans; releasing Space keeps this tool.	ລາກຈາກຈຸດກາງຫາຂອບເພື່ອແຕ້ມ. ລາກພາຍໃນເພື່ອຍ້າຍ; ລາກຈຸດຈັບລັດສະໝີເພື່ອປ່ຽນຂະໜາດ. Ctrl/Cmd+ລາກ ແຕ້ມທັບຟີເຈີທີ່ມີຢູ່. Space ຫຼື ລາກດ້ວຍປຸ່ມກາງ ເພື່ອເລື່ອນມຸມມອງ; ການປ່ອຍ Space ຍັງຄົງໃຊ້ເຄື່ອງມືນີ້.
 Drag from the centre out	ລາກອອກຈາກໃຈກາງ
 Drag from the centre to draw a circle.	ລາກອອກຈາກໃຈກາງເພື່ອແຕ້ມຮູບວົງມົນ.
-Drag from the centre · release to select · Shift adds · Ctrl/Cmd removes · Esc cancels	ລາກອອກຈາກໃຈກາງ · ປ່ອຍເພື່ອເລືອກ · Shift ເພີ່ມ · Ctrl/Cmd ເອົາອອກ · Esc ຍົກເລີກ
 Drag inside map frames to pan their maps and turn the wheel to zoom them, instead of moving them.	ລາກພາຍໃນກອບແຜນທີ່ເພື່ອຍ້າຍແຜນທີ່ ແລະ ໝູນລໍ້ເມົາສ໌ເພື່ອຊູມ, ແທນທີ່ຈະເປັນການຍ້າຍຕຳແໜ່ງກອບ.
 Drag inside map frames to pan their maps and turn the wheel to zoom them, instead of moving them. Esc stops.	ລາກພາຍໃນກອບແຜນທີ່ເພື່ອຍ້າຍແຜນທີ່ ແລະ ໝູນລໍ້ເມົາສ໌ເພື່ອຊູມ, ແທນທີ່ຈະເປັນການຍ້າຍຕຳແໜ່ງກອບ. Esc ເພື່ອຢຸດ.
 Drag the frame's outline · Esc to stop	ລາກຂອບຂອງກອບ · Esc ເພື່ອຢຸດ
@@ -1304,6 +1357,7 @@ Draw line	ແຕ້ມເສັ້ນ
 Draw new features in the selected layer. Double-click to finish lines and polygons.	ແຕ້ມຟີເຈີໃໝ່ໃນຊັ້ນຂໍ້ມູນທີ່ເລືອກ. ກົດສອງຄັ້ງເພື່ອສິ້ນສຸດການແຕ້ມເສັ້ນ ແລະ ຮູບຫຼາຍແຈ.
 Draw new single-band rasters with the grey stretch again.	ສະແດງຣາສເຕີແຖບດ່ຽວໃໝ່ດ້ວຍການປັບດຶງລະດັບສີເທົາອີກຄັ້ງ.
 Draw on top of layers	ແຕ້ມທັບຊັ້ນຂໍ້ມູນ
+Draw one label of a text where features of this class with the same text lie closer than this.	ແຕ້ມປ້າຍກຳກັບດຽວສຳລັບຂໍ້ຄວາມໜຶ່ງ ໃນບ່ອນທີ່ຟີເຈີຂອງຄລາສນີ້ທີ່ມີຂໍ້ຄວາມດຽວກັນຢູ່ໃກ້ກັນກວ່າໄລຍະນີ້.
 Draw only polygon outlines, keeping their colors and widths.	ແຕ້ມສະເພາະເສັ້ນຂອບຮູບຫຼາຍແຈ ໂດຍຮັກສາສີ ແລະ ຄວາມກວ້າງໄວ້.
 Draw point	ແຕ້ມຈຸດ
 Draw points as bins coloured by how many fall in each.	ສະແດງຈຸດເປັນກຸ່ມກ່ອງຕາມລະດັບສີຂອງຈຳນວນທີ່ຕົກໃນແຕ່ລະກ່ອງ.
@@ -1323,6 +1377,7 @@ Drawing Mode	ໂໝດການສະແດງຜົນ
 Drawing Order	ລຳດັບການສະແດງຜົນ
 Drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	ການແຕ້ມຕ້ອງເປີດການແກ້ໄຂ, ມີຊັ້ນຂໍ້ມູນຮູບຫຼາຍແຈທີ່ໂຫຼດແລ້ວ ແລະ ແຜນທີ່ໂລກແບນທີ່ມີມຸມກົ້ມເງີຍເປັນສູນ.
 drawn by the server	ປະມວນຜົນແຕ້ມໂດຍເຊີເວີ
+Drawn in upper or lower case once its dynamic text is filled in; the text is kept as typed	ແຕ້ມເປັນຕົວພິມໃຫຍ່ ຫຼື ຕົວພິມນ້ອຍເມື່ອຂໍ້ຄວາມແບບໄດນາມິກຖືກຕື່ມແລ້ວ; ຂໍ້ຄວາມຍັງຄົງຖືກເກັບໄວ້ຕາມທີ່ພິມ
 Drive	ລົດໃຫຍ່
 Drone and aerial imagery shared on OpenAerialMap, newest first, added as cloud-optimised GeoTIFFs.	ພາບຖ່າຍຈາກໂດຣນ ແລະ ທາງອາກາດທີ່ແບ່ງປັນເທິງ OpenAerialMap, ສະແດງອັນໃໝ່ສຸດກ່ອນ, ເພີ່ມເຂົ້າມາເປັນ GeoTIFF ທີ່ປັບແຕ່ງສຳລັບຄລາວ (COG).
 Drop this field	ລຶບຟິວນີ້ອອກ
@@ -1369,6 +1424,7 @@ Earthdata Login: no token	Earthdata Login: ບໍ່ມີໂທເຄັນ
 Earthdata Login: token expired	Earthdata Login: ໂທເຄັນໝົດອາຍຸ
 Earthdata Login: token set	Earthdata Login: ຕັ້ງຄ່າໂທເຄັນແລ້ວ
 East	ຕາເວັນອອກ
+Easting (X)	Easting (X)
 Eckert IV (equal-area world)	Eckert IV (ແຜນທີ່ໂລກຮັກສາເນື້ອທີ່)
 Edge	ຂອບ
 Edges	ຂອບຕ່າງໆ
@@ -1392,6 +1448,9 @@ Edit the title and instructions	ແກ້ໄຂຫົວຂໍ້ ແລະ ຄ�
 Edit Vertex	ແກ້ໄຂຈຸດຈອດ
 Edit Vertices	ແກ້ໄຂບັນດາຈຸດຈອດ
 Edit › Features	ແກ້ໄຂ › ຟີເຈີ
+Editable. The project file grows with its data.	ແກ້ໄຂໄດ້. ໄຟລ໌ໂຄງການຈະໃຫຍ່ຂຶ້ນຕາມຂໍ້ມູນຂອງມັນ.
+Edited in both: the field's version went in	ຖືກແກ້ໄຂທັງສອງບ່ອນ: ໃຊ້ເວີຊັນຂອງພາກສະໜາມ
+Edited in the field, deleted in the map meanwhile	ຖືກແກ້ໄຂໃນພາກສະໜາມ, ໃນຂະນະນັ້ນຖືກລຶບໃນແຜນທີ່
 Editing	ກຳລັງແກ້ໄຂ
 Editing on	ເປີດການແກ້ໄຂແລ້ວ
 Editing Settings	ການຕັ້ງຄ່າການແກ້ໄຂ
@@ -1409,6 +1468,7 @@ Element Properties	ຄຸນສົມບັດອົງປະກອບ
 Elevation	ລະດັບຄວາມສູງ
 Elevation model	ໂມເດວຄວາມສູງ
 Elevation profiles along lines, cross sections and more.	ຮູບຕັດໜ້າດິນຕາມເສັ້ນ, ໜ້າຕັດຂວາງ ແລະ ອື່ນໆ.
+Elevation Raster	ແຣັສເຕີລະດັບຄວາມສູງ
 Eligible requests in RustGIS use your ChatGPT plan. You can manage usage in ChatGPT settings.	ຄຳຮ້ອງຂໍທີ່ເຂົ້າເງື່ອນໄຂໃນ RustGIS ຈະໃຊ້ແພັກເກດ ChatGPT ຂອງທ່ານ. ທ່ານສາມາດຈັດການການນຳໃຊ້ໄດ້ໃນການຕັ້ງຄ່າ ChatGPT.
 Ellipse	ຮູບວົງຮີ
 Embedded sessions open peer project JSON only	ເຊສຊັນທີ່ຝັງໄວ້ເປີດໄດ້ສະເພາະ JSON ໂຄງການຂອງ peer
@@ -1419,6 +1479,7 @@ Empty	ຫວ່າງເປົ່າ
 Empty Cache	ລຶບລ້າງແຄຊ
 Empty Index Cache	ລ້າງແຄຊດັດຊະນີ
 Empty the script and its results ({keys} brings the script back)	ລ້າງສະຄຣິບ ແລະ ຜົນໄດ້ຮັບຂອງມັນ ({keys} ນຳສະຄຣິບກັບຄືນມາ)
+Enable Editing	ເປີດການແກ້ໄຂ
 Enable editing	ເປີດການແກ້ໄຂ
 Enable Extension	ເປີດໃຊ້ງານສ່ວນຂະຫຍາຍ
 Enable Lighting	ເປີດໃຊ້ແສງສະຫວ່າງ
@@ -1432,7 +1493,9 @@ End Offset	ໄລຍະຫຍັບຈຸດສິ້ນສຸດ
 Endpoint	Endpoint
 Enhancement	ການປັບແຕ່ງພາບ
 Enter	Enter
+Enter a positive distance in m, km, ft or mi.	ປ້ອນໄລຍະທາງທີ່ເປັນບວກເປັນ m, km, ft ຫຼື mi.
 Enter a valid query parameter name before testing this connection.	ປ້ອນຊື່ພາລາມິເຕີຄຳສັ່ງສອບຖາມທີ່ຖືກຕ້ອງກ່ອນທົດສອບການເຊື່ອມຕໍ່ນີ້.
+Enter an address instead	ປ້ອນທີ່ຢູ່ແທນ
 Enter an API key.	ປ້ອນ API key.
 Enter an EPSG code as a number, such as 32650	ປ້ອນລະຫັດ EPSG ເປັນຕົວເລກ ເຊັ່ນ 32650
 Enter the expiry as a Unix time in milliseconds, or leave it blank.	ປ້ອນເວລາໝົດອາຍຸເປັນເວລາ Unix ເປັນມິນລິວິນາທີ, ຫຼື ປະໃຫ້ຫວ່າງ.
@@ -1442,12 +1505,14 @@ Enter the provider's address.	ປ້ອນທີ່ຢູ່ຂອງຜູ້�
 Enter the user to generate a token for.	ປ້ອນຜູ້ໃຊ້ທີ່ຈະສ້າງໂທເຄັນໃຫ້.
 Enter this connection's password, API key or token to log in.	ປ້ອນລະຫັດຜ່ານ, API key ຫຼື ໂທເຄັນຂອງການເຊື່ອມຕໍ່ນີ້ເພື່ອເຂົ້າສູ່ລະບົບ.
 Enter to send, Shift+Enter for a new line	Enter ເພື່ອສົ່ງ, Shift+Enter ເພື່ອຂຶ້ນແຖວໃໝ່
+Enterprise geodatabase {release}, {tables}	Geodatabase ອົງກອນ {release}, {tables}
+Enterprise geodatabase, {tables}	Geodatabase ອົງກອນ, {tables}
+Enterprise Geodatabase…	Geodatabase ອົງກອນ…
 EnviroAtlas	EnviroAtlas
 EnviroAtlas…	EnviroAtlas…
 Environments	ສະພາບແວດລ້ອມ
 EPSG	EPSG
 EPSG code	ລະຫັດ EPSG
-EPSG:	EPSG:
 EPSG:2263	EPSG:2263
 EPSG:25832, WKT or a PROJ string; empty: the map's when projected, else the UTM zone at the frame's centre.	EPSG:25832, ຂໍ້ຄວາມ WKT ຫຼື PROJ; ຖ້າປະວ່າງ: ໃຊ້ລະບົບສາຍແສງຂອງແຜນທີ່, ຖ້າບໍ່ດັ່ງນັ້ນຈະໃຊ້ເຂດ UTM ຢູ່ຈຸດໃຈກາງກອບ.
 EPSG:32616	EPSG:32616
@@ -1466,7 +1531,6 @@ Errors	ຂໍ້ຜິດພາດ
 Esc	Esc
 Escape	Escape
 ESRI	ESRI
-ESRI:	ESRI:
 Europe Equal Area (ETRS89 LAEA)	Europe Equal Area (ETRS89 LAEA)
 every	ທຸກໆ
 Every editing tool.	ທຸກເຄື່ອງມືແກ້ໄຂ.
@@ -1513,7 +1577,6 @@ Export GeoJSON…	ສົ່ງອອກ GeoJSON…
 Export Keyboard Shortcuts…	ສົ່ງອອກປຸ່ມລັດແປ້ນພິມ…
 Export Layout	ສົ່ງອອກໜ້າຈັດວາງ
 Export Map	ສົ່ງອອກແຜນທີ່
-Export Map failed unexpectedly	ການສົ່ງອອກແຜນທີ່ຫຼົ້ມເຫຼວແບບບໍ່ຄາດຄິດ
 Export Map…	ສົ່ງອອກແຜນທີ່…
 Export Mesh	ສົ່ງອອກຕາໜ່າງ 3D
 Export Mesh (OBJ)…	ສົ່ງອອກຕາໜ່າງ 3D (OBJ)…
@@ -1529,6 +1592,7 @@ Export Report	ສົ່ງອອກລາຍງານ
 Export Report…	ສົ່ງອອກລາຍງານ…
 Export Session Log	ສົ່ງອອກບັນທຶກປະຈຳຮອບວຽກ
 Export Table	ສົ່ງອອກຕາຕະລາງ
+Export Table…	ສົ່ງອອກຕາຕະລາງ…
 Export the animation as PNG frames (zip).	ສົ່ງອອກພາບເຄື່ອນໄຫວເປັນເຟຣມຮູບ PNG (zip).
 Export the layer.	ສົ່ງອອກຊັ້ນຂໍ້ມູນ.
 Export the layout as PDF or PNG.	ສົ່ງອອກໜ້າຈັດວາງເປັນ PDF ຫຼື PNG.
@@ -1552,7 +1616,7 @@ Exports contain ordinary polygons and feature properties. Image/grid choices and
 Export…	ສົ່ງອອກ…
 Expression	ນິພົດ
 Extensions	ສ່ວນຂະຫຍາຍ
-Extensions are optional parts of RustGIS: nothing to download. Turn one off to hide its tab and commands.	ສ່ວນຂະຫຍາຍແມ່ນສ່ວນເສີມທາງເລືອກຂອງ RustGIS: ບໍ່ຕ້ອງດາວໂຫຼດຫຍັງ. ປິດອັນໃດອັນໜຶ່ງເພື່ອເຊື່ອງແຖບ ແລະ ຄຳສັ່ງຂອງມັນ.
+Extensions are optional parts of RustGIS: nothing to download. Turn one off to hide its buttons and commands.	ສ່ວນຂະຫຍາຍແມ່ນສ່ວນທີ່ເລືອກໄດ້ຂອງ RustGIS: ບໍ່ຕ້ອງດາວໂຫຼດຫຍັງ. ປິດອັນໃດອັນໜຶ່ງເພື່ອເຊື່ອງປຸ່ມ ແລະ ຄຳສັ່ງຂອງມັນ.
 Extensions…	ສ່ວນຂະຫຍາຍ…
 Extent	ຂອບເຂດ
 Extent in	ຂອບເຂດເປັນ
@@ -1574,6 +1638,7 @@ Failed	ຫຼົ້ມເຫຼວ
 Failed only	ສະເພາະທີ່ລົ້ມເຫຼວ
 Failed replacement export	ການສົ່ງອອກແທນທີ່ລົ້ມເຫຼວ
 Fallback	ຟອນສຳຮອງ
+fallback font	ຟອນສຳຮອງ
 FALSE	FALSE
 False color urban	ສີບໍ່ແທ້ຕົວເມືອງ
 Farthest	ໄກທີ່ສຸດ
@@ -1581,10 +1646,13 @@ Faster drawing: no antialiasing.	ສະແດງຜົນໄວຂຶ້ນ: ບ
 Favourite Arrangement	ການຈັດລຽງທີ່ມັກ
 Favourite Data Source	ແຫຼ່ງຂໍ້ມູນໂປດ
 Favourites	ລາຍການໂປດ
+Feather	ຂອບຈາງ (Feather)
 Feature	ຟີເຈີ
 Feature\nAnalysis	ການວິເຄາະ\nຟີເຈີ
 Feature\nTo Point	ຟີເຈີ\nເປັນຈຸດ
+Feature #{id} is no longer in the map '{map}'.	ຟີເຈີ #{id} ບໍ່ຢູ່ໃນແຜນທີ່ '{map}' ອີກແລ້ວ.
 Feature Cache	ແຄຊຟີເຈີ
+feature dataset	ຊຸດຂໍ້ມູນຟີເຈີ
 Feature Envelope To Polygon	ແປງຂອບເຂດຟີເຈີເປັນຮູບຫຼາຍແຈ
 Feature ID	ID ຟີເຈີ
 Feature identifier, not a dataset field or a row position.	ຕົວລະບຸຟີເຈີ, ບໍ່ແມ່ນຟິວຂອງຊຸດຂໍ້ມູນ ຫຼື ຕຳແໜ່ງແຖວ.
@@ -1636,6 +1704,7 @@ Fill in: {fields}	ຕື່ມ: {fields}
 Fill Layers	ຊັ້ນຂໍ້ມູນສີພື້ນ
 Fill light	ແສງເສີມ
 Fill the cache whenever the projection changes.	ຕື່ມແຄຊໃໝ່ທຸກຄັ້ງທີ່ລະບົບສາຍແສງປ່ຽນແປງ.
+Fill the form from an ArcGIS Pro connection file	ຕື່ມແບບຟອມຈາກໄຟລ໌ການເຊື່ອມຕໍ່ ArcGIS Pro
 Fill {n}	ສີພື້ນ {n}
 Fills	ສີພື້ນ
 Fills for	ສີພື້ນສຳລັບ
@@ -1645,6 +1714,7 @@ Filter bookmarks	ກັ່ນຕອງບຸກມາກ
 Filter by command	ກັ່ນຕອງຕາມຄຳສັ່ງ
 Filter layers	ກັ່ນຕອງຊັ້ນຂໍ້ມູນ
 Filter rows…	ກັ່ນຕອງແຖວ…
+Find	ຊອກຫາ
 Find a place by coordinates, name, or address.	ຄົ້ນຫາສະຖານທີ່ດ້ວຍພິກັດ, ຊື່, ຫຼື ທີ່ຢູ່.
 Find and run geoprocessing tools.	ຄົ້ນຫາ ແລະ ລັນເຄື່ອງມືປະມວນຜົນພູມສັນຖານ.
 Find any command by name (Ctrl+K).	ຄົ້ນຫາທຸກຄຳສັ່ງຕາມຊື່ (Ctrl+K).
@@ -1655,6 +1725,7 @@ Find plugins in the RustGIS plugin registry.	ຊອກຫາປລັກອິ�
 Find Similar	ຄົ້ນຫາອັນທີ່ຄ້າຍຄືກັນ
 Find Tools	ຄົ້ນຫາເຄື່ອງມື
 Finding routes…	ກຳລັງຊອກຫາເສັ້ນທາງ…
+Finds steps (seams, voids filled at another level, reservoir edges), spikes, pits and runs of values no elevation has in an elevation model, as points with a summary; it changes nothing.	ຊອກຫາຂັ້ນ (ຮອຍຕໍ່, ຊ່ອງຫວ່າງທີ່ຖືກຕື່ມໃນລະດັບອື່ນ, ຂອບອ່າງເກັບນ້ຳ), ຈຸດແຫຼມ, ຫຼຸມ ແລະ ຊຸດຄ່າທີ່ບໍ່ມີລະດັບຄວາມສູງໃດມີໃນແບບຈຳລອງລະດັບຄວາມສູງ, ເປັນຈຸດພ້ອມບົດສະຫຼຸບ; ມັນບໍ່ປ່ຽນແປງຫຍັງ.
 Finds the lines reachable within one or more travel costs of points, along a line network.	ຊອກຫາເສັ້ນທີ່ໄປຮອດໄດ້ພາຍໃນຄ່າເດີນທາງໜຶ່ງ ຫຼື ຫຼາຍຄ່າຈາກຈຸດ, ຕາມເຄືອຂ່າຍເສັ້ນ.
 Finish File Export	ສຳເລັດການສົ່ງອອກໄຟລ໌
 Finish Polygon	ສຳເລັດການແຕ້ມຮູບຫຼາຍແຈ
@@ -1679,6 +1750,9 @@ Fixed Zoom In	ຊູມເຂົ້າໄລຍະຄົງທີ່
 Fixed Zoom Out	ຊູມອອກໄລຍະຄົງທີ່
 Flat	ຮາບພຽງ
 Flat ground keeps the ramp's colour and slopes facing the sun brighten	ພື້ນທີ່ຮາບພຽງຮັກສາສີຂອງແຖບສີ ແລະ ຄວາມຊັນທີ່ຫັນໜ້າຫາຕາເວັນສະຫວ່າງຂຶ້ນ
+Flat Run Length	ຄວາມຍາວຊຸດທີ່ຮາບພຽງ
+Flat-area detail	ລາຍລະອຽດພື້ນທີ່ຮາບພຽງ
+Flat-area size	ຂະໜາດພື້ນທີ່ຮາບພຽງ
 FlatGeobuf	FlatGeobuf
 Flip Line	ກັບທິດທາງເສັ້ນ
 Flowline	ເສັ້ນທາງນ້ຳໄຫຼ
@@ -1693,6 +1767,7 @@ Folder…	ໂຟນເດີ…
 Follow the System	ຕາມລະບົບ
 Follow the time slider	ປ່ຽນຕາມແຖບເລື່ອນເວລາ
 Font	ຟອນ
+font URL has no file name	URL ຂອງຟອນບໍ່ມີຊື່ໄຟລ໌
 for a store that doesn't say	ສຳລັບບ່ອນເກັບຂໍ້ມູນທີ່ບໍ່ໄດ້ລະບຸ
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	ສຳລັບ ArcGIS Online, ລະຫັດ client ID ແມ່ນແອັບຂອງ RustGIS ເອງ. ສຳລັບ ArcGIS Enterprise portal, ໃຫ້ລົງທະບຽນແອັບ OAuth ໃນລະບົບ (ເນື້ອຫາ › ລາຍການໃໝ່ › ຂໍ້ມູນປະຈຳຕົວນັກພັດທະນາ) ທີ່ກຳນົດ redirect URL ເປັນ {redirect}, ແລ້ວປ້ອນ client ID ນັ້ນ.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	ສຳລັບ img1.tiff, ແນະນຳ img1.geojson. ເລືອກບ່ອນໃນກ່ອງບັນທຶກ.
@@ -1717,6 +1792,7 @@ Free the prepared geometry.	ຄືນໜ່ວຍຄວາມຈຳເລຂາ�
 Freehand	ຮູບແຕ້ມອິດສະຫຼະ
 FROM	FROM
 From	ຈາກ
+From .sde file…	ຈາກໄຟລ໌ .sde…
 From Selection	ຈາກລາຍການທີ່ເລືອກ
 From Service…	ຈາກບໍລິການ…
 From symbol	ຈາກສັນຍະລັກ
@@ -1738,7 +1814,9 @@ General	ທົ່ວໄປ
 Generalization	ການປັບລົດລາຍລະອຽດ (Generalization)
 Generate a token	ສ້າງໂທເຄັນ
 Generate ArcGIS Token	ສ້າງໂທເຄັນ ArcGIS
+Generate Tessellation	ສ້າງຕາໜ່າງປົກຄຸມ (Tessellation)
 Generating token…	ກຳລັງສ້າງໂທເຄັນ…
+geoBoundaries has no {level} for {country}	geoBoundaries ບໍ່ມີ {level} ສຳລັບ {country}
 geoBoundaries listed no countries: type a country's code	geoBoundaries ບໍ່ມີລາຍຊື່ປະເທດ: ໃຫ້ພິມລະຫັດປະເທດ
 Geocode	ແປງທີ່ຢູ່ເປັນພິກັດ (Geocode)
 Geocode Addresses	ແປງທີ່ຢູ່ເປັນພິກັດ
@@ -1748,6 +1826,7 @@ Geocoding cancelled; no layer was added.	ຍົກເລີກການແປງ
 Geocoding {n} addresses…	ກຳລັງແປງ {n} ທີ່ຢູ່ເປັນພິກັດ…
 Geocoding…	ກຳລັງແປງທີ່ຢູ່ເປັນພິກັດ…
 Geodata Service	ບໍລິການຂໍ້ມູນພູມສັນຖານ
+Geodatabase on {server}	Geodatabase ເທິງ {server}
 Geodesic circles on a grid that show how the map's projection distorts scale, area and angles.	ວົງມົນຈີໂອເດຊິກເທິງຕາໜ່າງທີ່ສະແດງໃຫ້ເຫັນເຖິງການຜິດຮູບຂອງມາດຕາສ່ວນ, ເນື້ອທີ່ ແລະ ມຸມ ຈາກລະບົບສາຍແສງແຜນທີ່.
 GeoJSON	GeoJSON
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, Shapefile ທີ່ບີບອັດເປັນ zip, KML, GPX ຫຼື GeoTIFF, ຂະໜາດສູງສຸດ 256 MB; ເຊີເວີຕ້ອງຮອງຮັບການຮ້ອງຂໍຈາກໜ້າເວັບ (CORS).
@@ -1801,6 +1880,7 @@ Go forward to the next extent.	ໄປທີ່ຂອບເຂດຖັດໄປ.
 Go to a saved extent or save the current one.	ໄປທີ່ຂອບເຂດທີ່ບັນທຶກໄວ້ ຫຼື ບັນທຶກຂອບເຂດປະຈຸບັນ.
 Go To Bookmark	ໄປທີ່ບຸກມາກ
 Go to Date	ໄປທີ່ວັນທີ
+Go to line {line}	ໄປທີ່ແຖວ {line}
 Go To Map Link	ໄປທີ່ລິ້ງແຜນທີ່
 Go to the first step.	ໄປທີ່ຂັ້ນຕອນທຳອິດ.
 Go to the last step.	ໄປທີ່ຂັ້ນຕອນສຸດທ້າຍ.
@@ -1819,6 +1899,7 @@ Graphics and Text	ກຣາຟິກ ແລະ ຂໍ້ຄວາມ
 Graphics Layer	ຊັ້ນຂໍ້ມູນກຣາຟິກ
 Graticule	ເສັ້ນຕາໜ່າງພິກັດ (Graticule)
 Graticule options	ຕົວເລືອກເສັ້ນຕາໜ່າງພິກັດ
+Greatest	ໃຫຍ່ທີ່ສຸດ
 Greece	ກຣີກ
 Green	ສີຂຽວ
 Greys	ໂທນສີເທົາ
@@ -1828,13 +1909,16 @@ Grid EPSG:{epsg}	ຕາໜ່າງ EPSG:{epsg}
 Grid pixels; angle clockwise from grid right.	ພິກເຊວຕາໜ່າງ; ມຸມຕາມເຂັມໂມງຈາກທາງຂວາຂອງຕາໜ່າງ.
 Grid read cancelled. Reload the grid to draw in image pixels.	ການອ່ານຕາໜ່າງຖືກຍົກເລີກ. ໂຫຼດຕາໜ່າງຄືນເພື່ອແຕ້ມເປັນພິກເຊວຮູບພາບ.
 Grid Spacing (degrees)	ໄລຍະຫ່າງຕາໜ່າງ (ອົງສາ)
+Grid units of {system}: grid x is its x, grid y minus its y; angle clockwise from grid x.	ຫົວໜ່ວຍຕາໜ່າງຂອງ {system}: x ຕາໜ່າງແມ່ນ x ຂອງມັນ, y ຕາໜ່າງແມ່ນລົບ y ຂອງມັນ; ມຸມຕາມເຂັມໂມງຈາກ x ຕາໜ່າງ.
 Ground	ພື້ນດິນ
 Ground\nTo Grid	ໄລຍະໜ້າດິນ\nເປັນຕາໜ່າງ
 Ground heights	ຄວາມສູງພື້ນດິນ
 Ground To Grid	ໄລຍະໜ້າດິນເປັນຕາໜ່າງ
 Group	ກຸ່ມ
+Group as	ຈັດກຸ່ມເປັນ
 GROUP BY	GROUP BY
 Group by	ຈັດກຸ່ມຕາມ
+Group Classes	ຈັດກຸ່ມຄລາສ
 Group features by an integer code, each with default values.	ຈັດກຸ່ມຟີເຈີຕາມລະຫັດຕົວເລກຖ້ວນ, ໂດຍແຕ່ລະກຸ່ມມີຄ່າເລີ່ມຕົ້ນສະເພາະ.
 Group Option	ຕົວເລືອກກຸ່ມ
 Group Properties	ຄຸນສົມບັດກຸ່ມ
@@ -1880,8 +1964,10 @@ Hide values inside a range	ເຊື່ອງຄ່າທີ່ຢູ່ໃນ�
 Hide values outside a range	ເຊື່ອງຄ່າທີ່ຢູ່ນອກຊ່ວງ
 Hide walls facing away from you.	ເຊື່ອງຝາທີ່ປິ່ນໜ້າໜີຈາກທ່ານ.
 Hides fields scoring below this. The score is the model's mean field probability × 100, a ranking rather than a calibrated probability.	ເຊື່ອງພື້ນທີ່ປູກຝັງທີ່ມີຄະແນນຕ່ຳກວ່ານີ້. ຄະແນນແມ່ນຄ່າສະເລ່ຍຄວາມເປັນໄປໄດ້ຂອງພື້ນທີ່ປູກຝັງຈາກຕົວແບບ × 100, ເຊິ່ງເປັນການຈັດລຳດັບຫຼາຍກວ່າຄວາມເປັນໄປໄດ້ທີ່ປັບທຽບແລ້ວ.
+High Percentile	ເປີເຊັນໄທລ໌ສູງ
 High values of the first raster and low values of the second score best.	ຄ່າສູງຂອງແຣັສເຕີທຳອິດ ແລະ ຄ່າຕ່ຳຂອງແຣັສເຕີທີສອງ ຈະໄດ້ຄະແນນດີທີ່ສຸດ.
 Higher draws on top of lower, whatever the layer order	ຄ່າທີ່ສູງກວ່າຖືກແຕ້ມທັບຄ່າທີ່ຕ່ຳກວ່າ, ບໍ່ວ່າລຳດັບຊັ້ນຂໍ້ມູນຈະເປັນແນວໃດ
+Highest Elevation	ລະດັບຄວາມສູງສູງສຸດ
 Highways	ທາງດ່ວນ
 Histogram Equalize	ປັບສະເໝີພາບຮິສໂຕແກຣມ
 Histograms and correlations	ຮິສໂຕແກຣມ ແລະ ຄວາມສຳພັນ
@@ -1905,14 +1991,19 @@ host=localhost dbname=gis user=postgres	host=localhost dbname=gis user=postgres
 host=… dbname=… user=…	host=… dbname=… user=…
 Hosted Imagery	ຮູບພາບພາບຖ່າຍດາວທຽມເທິງໂຮສຕ໌
 Hour	ຊົ່ວໂມງ
+How close two labels of one text may be before the one placed later is left out.	ປ້າຍກຳກັບສອງອັນຂອງຂໍ້ຄວາມດຽວກັນຢູ່ໃກ້ກັນໄດ້ເທົ່າໃດ ກ່ອນທີ່ອັນທີ່ວາງທີຫຼັງຈະຖືກປະອອກ.
 How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set above	ເງົາທີ່ພູມສັນຖານທອດມືດປານໃດ, ຈາກ 0 (ບໍ່ມີ) ຫາ 1, ສຳລັບດວງຕາເວັນທີ່ຕັ້ງໄວ້
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	ປ້າຍຢູ່ຫ່າງຈາກເສັ້ນປານໃດ, ຈົນເຖິງຂອບຂໍ້ຄວາມທີ່ໃກ້ທີ່ສຸດ; 0 ແມ່ນຢູ່ເທິງເສັ້ນ.
+How many cells around each cell its height is compared with, from 1 to 32	ຈຳນວນຫ້ອງອ້ອມແຕ່ລະຫ້ອງທີ່ໃຊ້ປຽບທຽບຄວາມສູງຂອງມັນ, ຈາກ 1 ຫາ 32
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	ແຕ່ລະເຂດຖືກປົກຄຸມໂດຍແຕ່ລະຄລາສຂອງຮູບຫຼາຍແຈຫຼາຍປານໃດ, ໂດຍແບ່ງຍອດລວມຂອງຄລາສໃຫ້ແຕ່ລະເຂດຕາມພື້ນທີ່.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	ປະລິມານທ້ອງຟ້າທີ່ແຕ່ລະຫ້ອງເຫັນ ເໜືອພູມສັນຖານອ້ອມຂ້າງ ກຳນົດແສງລ້ອມຮອບຂອງມັນ, ຈາກ 0 (ບໍ່ເລີຍ) ຫາ 1
 How often RustGIS keeps a copy of unsaved work, to offer it back after a crash.	ຄວາມຖີ່ທີ່ RustGIS ບັນທຶກສຳເນົາວຽກທີ່ຍັງບໍ່ໄດ້ບັນທຶກ ເພື່ອນຳກັບມາຄືນຫຼັງຈາກໂປຣແກຣມຄ້າງ ຫຼື ດັບ.
+How soft the edges of the cast shadows are: half the sun's apparent size, from 0.5° (crisp) to 15°	ຄວາມອ່ອນຂອງຂອບເງົາທີ່ທອດລົງ: ເຄິ່ງໜຶ່ງຂອງຂະໜາດປາກົດຂອງຕາເວັນ, ຈາກ 0.5° (ຄົມຊັດ) ຫາ 15°
 How the ground between the observer and a cell is read: the cell each point falls in, or between the cells' centres. Between cells is an estimate too, but closer on ground that bulges, a hill seen from its top, where the nearest cell can hide cells just inside the horizon.	ວິທີອ່ານພື້ນດິນລະຫວ່າງຜູ້ສັງເກດ ແລະ ຫ້ອງ: ຫ້ອງທີ່ແຕ່ລະຈຸດຕົກຢູ່, ຫຼື ລະຫວ່າງຈຸດກາງຂອງຫ້ອງ. ລະຫວ່າງຫ້ອງກໍເປັນການປະມານເຊັ່ນກັນ, ແຕ່ໃກ້ຄຽງກວ່າເທິງພື້ນດິນທີ່ນູນຂຶ້ນ ເຊັ່ນ ພູທີ່ເບິ່ງຈາກຍອດ, ບ່ອນທີ່ຫ້ອງທີ່ໃກ້ທີ່ສຸດອາດບັງຫ້ອງທີ່ຢູ່ພາຍໃນເສັ້ນຂອບຟ້າ.
 How the layer's colours combine with the tile layers and basemap beneath.	ວິທີທີ່ສີຂອງຊັ້ນຂໍ້ມູນປະສົມປະສານກັບຊັ້ນຂໍ້ມູນໄທລ໌ ແລະ ແຜນທີ່ພື້ນຖານດ້ານລຸ່ມ.
 How the layer's colours combine with what's beneath.	ວິທີທີ່ສີຂອງຊັ້ນຂໍ້ມູນປະສົມປະສານກັບສິ່ງທີ່ຢູ່ດ້ານລຸ່ມ.
+How the layer's pictures are drawn when zoomed past or short of their own pixels: each pixel a crisp block, or blended smooth.	ວິທີແຕ້ມຮູບພາບຂອງຊັ້ນຂໍ້ມູນເມື່ອຊູມເກີນ ຫຼື ຕ່ຳກວ່າພິກເຊວຂອງມັນເອງ: ແຕ່ລະພິກເຊວເປັນບລັອກຄົມຊັດ, ຫຼື ຜະສົມໃຫ້ລຽບ.
+How the sun lights slopes gentler or steeper than 30°: above 0 brings out low hills, below 0 stresses steep ground, from -1 to 1	ວິທີທີ່ຕາເວັນສ່ອງແສງໃສ່ຄວາມຊັນທີ່ຄ້ອຍກວ່າ ຫຼື ຊັນກວ່າ 30°: ສູງກວ່າ 0 ເນັ້ນເນີນພູຕ່ຳ, ຕ່ຳກວ່າ 0 ເນັ້ນພື້ນທີ່ຊັນ, ຈາກ -1 ຫາ 1
 HTTP failure	HTTP ລົ້ມເຫຼວ
 HTTP status: {status}	ສະຖານະ HTTP: {status}
 HUB Ocean's Ocean Data Platform: marine datasets, read as features (up to 10,000 each).	ເວທີຂໍ້ມູນມະຫາສະໝຸດຂອງ HUB Ocean: ຊຸດຂໍ້ມູນທາງທະເລ, ອ່ານເປັນຟີເຈີ (ສູງສຸດ 10,000 ລາຍການຕໍ່ຊຸດ).
@@ -1942,6 +2033,7 @@ Image Classification	ການຈຳແນກຮູບພາບ
 image is required; use null for No image	image is required; use null for No image
 Image markers that can't be drawn were replaced by the circles they showed as: {count} on "{layer}"	ສັນຍະລັກຈຸດຮູບພາບທີ່ແຕ້ມບໍ່ໄດ້ຖືກແທນທີ່ດ້ວຍວົງມົນທີ່ພວກມັນສະແດງ: {count} ໃນ "{layer}"
 Image Page	ໜ້າຮູບພາບ
+Image pixels are the default when an image is selected.	ພິກເຊວຂອງຮູບພາບເປັນຄ່າເລີ່ມຕົ້ນເມື່ອເລືອກຮູບພາບ.
 Image-grid request limit reached	ຮອດຂີດຈຳກັດການຮ້ອງຂໍຕາໜ່າງຮູບພາບແລ້ວ
 Imagery	ພາບຖ່າຍດາວທຽມ
 Imagery Sharing	ການແບ່ງປັນພາບຖ່າຍດາວທຽມ
@@ -1999,6 +2091,7 @@ In the coordinate system's units: metres for UTM.	ໃນຫົວໜ່ວຍຂ
 In the middle	ຢູ່ເຄິ່ງກາງ
 In the web app, give a CORS-enabled proxy server; direct Census access needs the desktop app or CLI.	ໃນແອັບເວັບ, ໃຫ້ລະບຸເຊີບເວີ proxy ທີ່ເປີດ CORS; ການເຂົ້າເຖິງ Census ໂດຍກົງຕ້ອງໃຊ້ແອັບເດັສທັອບ ຫຼື CLI.
 In use	ກຳລັງໃຊ້ງານ
+In {place}.	ໃນ {place}.
 Include Empty Zones	ລວມເຂດທີ່ຫວ່າງເປົ່າ
 Include End Point	ລວມຈຸດສິ້ນສຸດ
 Indent	ຫຍໍ້ໜ້າເຂົ້າ
@@ -2112,6 +2205,7 @@ Its default: {default}. Its times: {times}	ຄ່າເລີ່ມຕົ້ນ�
 Its firewall ({firewall}) blocked RustGIS. The service may only allow some applications: contact its administrator and send them the details below.	ໄຟວໍລ໌ ({firewall}) ໄດ້ບລັອກ RustGIS. ບໍລິການອາດອະນຸຍາດສະເພາະບາງແອັບພລິເຄຊັນ: ໃຫ້ຕິດຕໍ່ຜູ້ເບິ່ງແຍງລະບົບ ແລະ ສົ່ງລາຍລະອຽດດ້ານລຸ່ມນີ້ໃຫ້ເຂົາເຈົ້າ.
 its layer was removed	ຊັ້ນຂໍ້ມູນຂອງມັນຖືກລຶບອອກ
 Its own colour for its text and lines; off, the default dark grey	ສີຂອງມັນເອງສຳລັບຂໍ້ຄວາມ ແລະ ເສັ້ນ; ປິດ, ສີເທົາເຂັ້ມເລີ່ມຕົ້ນ
+its shape	ຮູບຮ່າງຂອງມັນ
 its tile archive changed or was removed	ຄັງເກັບໄທລ໌ຂອງມັນປ່ຽນແປງ ຫຼື ຖືກລຶບ
 Its tool isn't available now (a plugin's, not loaded, or a suite's, not installed)	ເຄື່ອງມືນີ້ບໍ່ພ້ອມໃຊ້ງານໃນຕອນນີ້ (ເປັນຂອງປລັກອິນທີ່ຍັງບໍ່ໄດ້ໂຫຼດ, ຫຼື ເຄື່ອງມືຊຸດທີ່ຍັງບໍ່ໄດ້ຕິດຕັ້ງ)
 Japan	ຍີ່ປຸ່ນ
@@ -2126,6 +2220,7 @@ Join	ເຊື່ອມຕໍ່ຂໍ້ມູນ
 Join Features	ເຊື່ອມຕໍ່ຟີເຈີ
 Join Field	ຟິລດ໌ເຊື່ອມຕໍ່
 Join Operation	ການດຳເນີນການເຊື່ອມຕໍ່
+Join tiles of one grid into one raster	ລວມໄທລ໌ຂອງຕາໜ່າງດຽວເປັນແຣັສເຕີດຽວ
 Joins	ການເຊື່ອມຕໍ່ຂໍ້ມູນ
 Joins attributes from a join layer to a target layer based on their spatial relationship.	ເຊື່ອມຕໍ່ຄຸນລັກສະນະຈາກຊັ້ນຂໍ້ມູນເຊື່ອມຕໍ່ໄປຫາຊັ້ນຂໍ້ມູນເປົ້າໝາຍ ໂດຍອີງຕາມຄວາມສຳພັນທາງພື້ນທີ່.
 Joins attributes from a source table or layer to a target layer or table based on matching key values.	ເຊື່ອມຕໍ່ຄຸນລັກສະນະຈາກຕາຕະລາງ ຫຼື ຊັ້ນຂໍ້ມູນຕົ້ນທາງ ໄປຫາຊັ້ນຂໍ້ມູນ ຫຼື ຕາຕະລາງເປົ້າໝາຍ ໂດຍອີງຕາມຄ່າຫຼັກທີ່ກົງກັນ.
@@ -2137,6 +2232,7 @@ JSON value	ຄ່າ JSON
 Keep a history of every edit to the layer, to look back or restore.	ເກັບຮັກສາປະຫວັດການແກ້ໄຂທຸກຢ່າງຂອງຊັ້ນຂໍ້ມູນ ເພື່ອກວດເບິ່ງຄືນ ຫຼື ກູ້ຄືນ.
 Keep an archive of edits	ເກັບຄັງເອກະສານການແກ້ໄຂ
 keep current	ຮັກສາຄ່າປະຈຸບັນໄວ້
+Keep Field Package Rows	ເກັບແຖວຂອງແພັກເກດພາກສະໜາມ
 Keep it from being moved, resized, deleted or edited by mistake	ປ້ອງກັນບໍ່ໃຫ້ຖືກຍ້າຍ, ປ່ຽນຂະໜາດ, ລຶບ ຫຼື ແກ້ໄຂໂດຍບໍ່ຕັ້ງໃຈ
 Keep one value of each point's vector as its value field	ຮັກສາຄ່າໜຶ່ງຂອງແວັກເຕີແຕ່ລະຈຸດໄວ້ເປັນຟິລດ໌ຄ່າຂອງມັນ
 Keep Result	ຮັກສາຜົນຮັບໄວ້
@@ -2206,6 +2302,7 @@ Lay the nodes out along the flow	ຈັດວາງປຸ່ມຕ່າງໆ�
 Layer	ຊັ້ນຂໍ້ມູນ
 Layer\nTemplates	ແມ່ແບບ\nຊັ້ນຂໍ້ມູນ
 Layer Blend	ການປະສົມຊັ້ນຂໍ້ມູນ
+layer coordinates	ພິກັດຊັ້ນຂໍ້ມູນ
 Layer Extrusion	ການດຶງຍື່ນຊັ້ນຂໍ້ມູນ
 Layer File	ໄຟລ໌ຊັ້ນຂໍ້ມູນ
 Layer From\nSelection	ຊັ້ນຂໍ້ມູນຈາກ\nສິ່ງທີ່ເລືອກ
@@ -2214,9 +2311,12 @@ Layer order	ລຳດັບຊັ້ນຂໍ້ມູນ
 Layer Properties	ຄຸນສົມບັດຊັ້ນຂໍ້ມູນ
 Layer Properties Pane	ແຖບຄຸນສົມບັດຊັ້ນຂໍ້ມູນ
 Layer Properties · {layer}	ຄຸນສົມບັດຊັ້ນຂໍ້ມູນ · {layer}
+Layer statistic	ສະຖິຕິຊັ້ນຂໍ້ມູນ
 Layer Template	ແມ່ແບບຊັ້ນຂໍ້ມູນ
 Layer Templates	ແມ່ແບບຊັ້ນຂໍ້ມູນ
 layer {id}	ຊັ້ນຂໍ້ມູນ {id}
+Layer {layer} ({system})	ຊັ້ນຂໍ້ມູນ {layer} ({system})
+Layer's own grid ({system})	ຕາໜ່າງຂອງຊັ້ນຂໍ້ມູນເອງ ({system})
 Layer: {layer} · Feature {feature}	ຊັ້ນຂໍ້ມູນ: {layer} · ຟີເຈີ {feature}
 Layers	ຊັ້ນຂໍ້ມູນ
 Layers ({n})	ຊັ້ນຂໍ້ມູນ ({n})
@@ -2224,25 +2324,30 @@ Layers and Table Views	ຊັ້ນຂໍ້ມູນ ແລະ ມຸມມອ�
 Layers, a date each	ຊັ້ນຂໍ້ມູນ, ຊັ້ນລະວັນທີ
 Layout	ໜ້າຈັດວາງ
 Layout\nFile	ໄຟລ໌\nໜ້າຈັດວາງ
+Layout\nWizard…	ຕົວຊ່ວຍສ້າງ\nໜ້າຈັດວາງ…
 Layout after: {name}	ໜ້າຈັດວາງຖັດຈາກ: {name}
 Layout before: {name}	ໜ້າຈັດວາງກ່ອນໜ້າ: {name}
 Layout File…	ໄຟລ໌ໜ້າຈັດວາງ…
 Layout name	ຊື່ໜ້າຈັດວາງ
+Layout Wizard…	ຕົວຊ່ວຍສ້າງໜ້າຈັດວາງ…
 Layout: {kind}	ໜ້າຈັດວາງ: {kind}
 Layouts	ໜ້າຈັດວາງ
 Learn	ຮຽນຮູ້
 Learning\nResources	ແຫຼ່ງຂໍ້ມູນ\nການຮຽນຮູ້
+Least	ນ້ອຍທີ່ສຸດ
 Least cloud first	ເມກໜ້ອຍສຸດກ່ອນ
 Leave out	ຍົກເວັ້ນ
 Leave the keys blank to log in with the keys saved on this computer, or type others, then Save.	ປະຄີຫວ່າງໄວ້ເພື່ອເຂົ້າສູ່ລະບົບດ້ວຍຄີທີ່ບັນທຶກໄວ້ໃນເຄື່ອງນີ້, ຫຼື ພິມຄື່ອື່ນ ແລ້ວກົດບັນທຶກ.
 Left	ຊ້າຍ
 Legend	ຄຳອະທິບາຍສັນຍະລັກ
+Legend label of the group	ປ້າຍຄຳອະທິບາຍສັນຍະລັກຂອງກຸ່ມ
 Legend label. Clear it to show the value again.	ປ້າຍຄຳອະທິບາຍສັນຍະລັກ. ລຶບອອກເພື່ອສະແດງຄ່າຄືນໃໝ່.
 Length	ລວງຍາວ
 Length {length} · gain {gain} · loss {loss}	ລວງຍາວ {length} · ເພີ່ມຂຶ້ນ {gain} · ຫຼຸດລົງ {loss}
 Let the assistant hand tasks to agents on this computer	ອະນຸຍາດໃຫ້ຜູ້ຊ່ວຍມອບໝາຍວຽກໃຫ້ກັບຕົວແທນໃນຄອມພິວເຕີເຄື່ອງນີ້
 Let your Agents Control RustGIS	ອະນຸຍາດໃຫ້ຕົວແທນຂອງທ່ານຄວບຄຸມ RustGIS
 Letter spacing	ໄລຍະຫ່າງຕົວອັກສອນ
+Levees, terraces and shallow channels on ground flatter than 4°, lit by their height above the ground around them, from 0 (none) to 1	ຄັນກັ້ນນ້ຳ, ຂັ້ນໄດ ແລະ ຮ່ອງນ້ຳຕື້ນໃນພື້ນທີ່ທີ່ຮາບພຽງກວ່າ 4°, ສ່ອງແສງຕາມຄວາມສູງເໜືອພື້ນດິນອ້ອມຂ້າງ, ຈາກ 0 (ບໍ່ມີ) ຫາ 1
 Level	ລະດັບ
 Library	ຄັງເກັບ
 Licence	ໃບອະນຸຍາດ
@@ -2265,6 +2370,7 @@ Line layer	ຊັ້ນຂໍ້ມູນເສັ້ນ
 Line Of Sight	ເສັ້ນສາຍຕາ
 Line of sight between two points	ເສັ້ນສາຍຕາລະຫວ່າງສອງຈຸດ
 Line Of Sight From Here	ເສັ້ນສາຍຕາຈາກບ່ອນນີ້
+Line spacing	ໄລຍະຫ່າງແຖວ
 Line Strokes	ເສັ້ນຂອບ
 Line width	ຄວາມກວ້າງເສັ້ນ
 line {line} ({command})	ແຖວ {line} ({command})
@@ -2277,7 +2383,9 @@ Lines longer than this are broken between their words.	ແຖວທີ່ຍາ�
 LineString	LineString
 Link	ລິ້ງ
 Link Cursors	ເຊື່ອມຕໍ່ຕົວກະພິບ
+Link to the file	ເຊື່ອມໂຍງກັບໄຟລ໌
 Link Views	ເຊື່ອມຕໍ່ມຸມມອງ
+Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	ເຊື່ອມໂຍງກັບ {path}: ອ່ານຢູ່ກັບທີ່, ເທື່ອລະມຸມມອງ. ໂຄງການເກັບບ່ອນຢູ່ຂອງໄຟລ໌, ບໍ່ແມ່ນຟີເຈີຂອງມັນ: ເພື່ອແກ້ໄຂ ຫຼື ກຳນົດການຄາດພາບຂອງມັນ, ໃຫ້ ໂຫຼດຟີເຈີທັງໝົດ ກ່ອນ.
 List	ລາຍການ
 List a Dataset's Files	ສະແດງລາຍການໄຟລ໌ຂອງຊຸດຂໍ້ມູນ
 List by data source	ສະແດງລາຍການຕາມແຫຼ່ງຂໍ້ມູນ
@@ -2309,6 +2417,8 @@ Listing datasets…	ກຳລັງສະແດງລາຍການຊຸດຂ
 Listing…	ກຳລັງສະແດງລາຍການ…
 Lit	ດ້ານສະຫວ່າງ
 Live summary of the features in view.	ສະຫຼຸບແບບສົດໆຂອງຟີເຈີທີ່ຢູ່ໃນມຸມມອງ.
+Ln {line}, Col {col}	ແຖວ {line}, ຖັນ {col}
+Ln {line}, Col {col} ({n} selected)	ແຖວ {line}, ຖັນ {col} (ເລືອກ {n})
 Load	ໂຫຼດ
 Load a GeoPackage layer's rows again as they are in the file, dropping its edits.	ໂຫຼດແຖວຂອງຊັ້ນຂໍ້ມູນ GeoPackage ຄືນໃໝ່ຕາມໄຟລ໌ຕົ້ນສະບັບ, ໂດຍຍົກເລີກການແກ້ໄຂທັງໝົດ.
 Load a PostGIS layer's rows again as they are in the database, dropping its edits.	ໂຫຼດແຖວຂອງຊັ້ນຂໍ້ມູນ PostGIS ຄືນໃໝ່ຕາມຖານຂໍ້ມູນ, ໂດຍຍົກເລີກການແກ້ໄຂທັງໝົດ.
@@ -2358,15 +2468,20 @@ Long	ຈຳນວນຖ້ວນຍາວ
 Long dash	ຂີດຍາວ
 Longitude	ເສັ້ນແວງ (Longitude)
 Longitude (X)	ເສັ້ນແວງ (X)
+Look at the versions that lost when an offline area's edits came back.	ເບິ່ງເວີຊັນທີ່ເສຍເມື່ອການແກ້ໄຂຂອງພື້ນທີ່ອອບລາຍນ໌ກັບຄືນມາ.
 Look for {name}, outlined on the ribbon.	ຊອກຫາ {name}, ທີ່ເນັ້ນຂອບເທິງແຖບເມນູ.
 Looking up the place…	ກຳລັງຊອກຫາສະຖານທີ່…
 Loop	ວົນຊ້ຳ
+Low ground, by its height on the stretch, lit with less contrast and hazed, so the high ground stands out, from 0 (none) to 1	ພື້ນທີ່ຕ່ຳ, ຕາມຄວາມສູງຂອງມັນໃນຊ່ວງ, ສ່ອງແສງດ້ວຍຄວາມຄົມຊັດໜ້ອຍລົງ ແລະ ເຮັດໃຫ້ມົວ, ເພື່ອໃຫ້ພື້ນທີ່ສູງເດັ່ນອອກມາ, ຈາກ 0 (ບໍ່ມີ) ຫາ 1
+Low Percentile	ເປີເຊັນໄທລ໌ຕ່ຳ
 Lower Priority	ຫຼຸດລຳດັບຄວາມສຳຄັນ
+Lowest Elevation	ລະດັບຄວາມສູງຕ່ຳສຸດ
 Made in RustGIS: samples, drawings and tool outputs	ສ້າງຂຶ້ນໃນ RustGIS: ຕົວຢ່າງ, ຮູບແຕ້ມ ແລະ ຜົນຮັບຈາກເຄື່ອງມື
 Magnifier	ແວ່ນຂະຫຍາຍ
 Major Lakes	ທະເລສາບສຳຄັນ
 Major Rivers	ແມ່ນ້ຳສຳຄັນ
 Make a new layer of the selected features.	ສ້າງຊັ້ນຂໍ້ມູນໃໝ່ຈາກຟີເຈີທີ່ເລືອກ.
+Make a publication sheet or figure of the map view, asked step by step.	ສ້າງແຜ່ນສິ່ງພິມ ຫຼື ຮູບປະກອບຂອງມຸມມອງແຜນທີ່, ໂດຍຖາມເທື່ອລະຂັ້ນຕອນ.
 Make a task of the steps recorded	ສ້າງໜ້າວຽກຈາກຂັ້ນຕອນທີ່ບັນທຶກໄວ້
 Make Layer From Selected Features	ສ້າງຊັ້ນຂໍ້ມູນຈາກຟີເຈີທີ່ເລືອກ
 Making the search area…	ກຳລັງສ້າງພື້ນທີ່ຄົ້ນຫາ…
@@ -2382,6 +2497,7 @@ Map\nFrame	ກອບ\nແຜນທີ່
 Map (the current view)	ແຜນທີ່ (ມຸມມອງປະຈຸບັນ)
 map by date	ແຜນທີ່ຕາມວັນທີ
 Map centre	ຈຸດໃຈກາງແຜນທີ່
+map coordinates	ພິກັດແຜນທີ່
 Map draw	ການແຕ້ມແຜນທີ່
 Map Extent	ຂອບເຂດແຜນທີ່
 Map File	ໄຟລ໌ແຜນທີ່
@@ -2406,6 +2522,7 @@ Map Tool: {tool}	ເຄື່ອງມືແຜນທີ່: {tool}
 Map View	ມຸມມອງແຜນທີ່
 map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}	map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}
 Map: {kind}	ແຜນທີ່: {kind}
+Map: {name}	ແຜນທີ່: {name}
 Mapping	ການສ້າງແຜນທີ່
 Maps	ແຜນທີ່
 Maps move together.	ແຜນທີ່ເຄື່ອນທີ່ພ້ອມກັນ.
@@ -2416,9 +2533,13 @@ Marker Rotation	ການໝູນສັນຍະລັກຈຸດ
 Markers	ສັນຍະລັກຈຸດ
 Marks	ເຄື່ອງໝາຍ
 Marks for	ເຄື່ອງໝາຍສຳລັບ
+Mask by a raster's values	ໃຊ້ໜ້າກາກຕາມຄ່າຂອງແຣັສເຕີ
+Mask by Values	ໜ້າກາກຕາມຄ່າ
 Mask Values	ຄ່າໜ້າກາກ (Mask)
 Masking	ການບັງໜ້າກາກ
+Match Case	ກົງກັນຕົວພິມໃຫຍ່/ນ້ອຍ
 Match Option	ຕົວເລືອກການຈັບຄູ່
+Match Whole Word	ກົງກັນທັງຄຳ
 Matching places	ສະຖານທີ່ທີ່ກົງກັນ
 Matplotlib	Matplotlib
 Max	ສູງສຸດ
@@ -2516,10 +2637,12 @@ Months	ເດືອນ
 Months are numbers from 1 to 12 (12, 1, 2 for December to February)	ເດືອນແມ່ນຕົວເລກແຕ່ 1 ຫາ 12 (12, 1, 2 ສຳລັບເດືອນທັນວາ ຫາ ກຸມພາ)
 More	ເພີ່ມເຕີມ
 More basemaps:	ແຜນທີ່ພື້ນຖານເພີ່ມເຕີມ:
+More in the guide	ເພີ່ມເຕີມໃນຄູ່ມື
 More Quick Access commands	ຄຳສັ່ງເຂົ້າເຖິງດ່ວນເພີ່ມເຕີມ
 More than one saved connection could read these buckets. Choose the one that reads each; the project's sources that read it stay closed until you do.	ມີການເຊື່ອມຕໍ່ທີ່ບັນທຶກໄວ້ຫຼາຍກວ່າໜຶ່ງອັນທີ່ສາມາດອ່ານຖັງເຫຼົ່ານີ້ໄດ້. ກະລຸນາເລືອກອັນທີ່ຈະໃຊ້ອ່ານແຕ່ລະຖັງ; ແຫຼ່ງຂໍ້ມູນຂອງໂຄງການທີ່ອ່ານມັນຈະຍັງຄົງປິດຢູ່ຈົນກວ່າທ່ານຈະເລືອກ.
 more than {bound}	ຫຼາຍກວ່າ {bound}
 Morocco	ໂມຣັອກໂກ
+Mosaic	ໂມເສກ
 Mosaic images into an orthomosaic	ຕໍ່ພາບຖ່າຍເຂົ້າກັນເປັນພາບຕໍ່ອໍໂທ (Orthomosaic)
 Mosaic Rasters	ຕໍ່ແຣັສເຕີ (Mosaic)
 Mosaic the visible rasters into an orthomosaic.	ຕໍ່ແຣັສເຕີທີ່ເບິ່ງເຫັນເຂົ້າກັນເປັນພາບຕໍ່ອໍໂທ.
@@ -2537,7 +2660,9 @@ Move Group	ຍ້າຍກຸ່ມ
 Move Group To Group	ຍ້າຍກຸ່ມໄປຍັງກຸ່ມ
 Move Label	ຍ້າຍປ້າຍກຳກັບ
 Move Label Class	ຍ້າຍຄລາສປ້າຍກຳກັບ
+Move Layout	ຍ້າຍໜ້າຈັດວາງ
 Move Left	ຍ້າຍໄປຊ້າຍ
+Move Map	ຍ້າຍແຜນທີ່
 Move polygon vertices stored at the same coordinate in this layer, including point-only contacts.	ຍ້າຍຈຸດຍອດ (Vertex) ຂອງຮູບຫຼາຍແຈທີ່ເກັບໄວ້ໃນພິກັດດຽວກັນໃນຊັ້ນຂໍ້ມູນນີ້, ລວມທັງຈຸດສຳຜັດສະເພາະຈຸດ.
 Move Right	ຍ້າຍໄປຂວາ
 Move Shared Vertex	ຍ້າຍຈຸດຍອດຮ່ວມ
@@ -2558,8 +2683,10 @@ My OGC Layer	ຊັ້ນຂໍ້ມູນ OGC ຂອງຂ້ອຍ
 MySQL/MariaDB	MySQL/MariaDB
 N/S/E/W	N/S/E/W
 Name	ຊື່
+Name (optional)	ຊື່ (ບໍ່ບັງຄັບ)
 name or code	ຊື່ ຫຼື ລະຫັດ
 name the plugin whose panel to open: {"id": plugin id}	ລະບຸຊື່ປລັກອິນທີ່ຕ້ອງການເປີດແຜງ: {"id": plugin id}
+Name uses a text field named name. Leave it blank if the selected layer has no such field.	ຊື່ໃຊ້ຟິວຂໍ້ຄວາມທີ່ມີຊື່ name. ປ່ອຍຫວ່າງໄວ້ຖ້າຊັ້ນຂໍ້ມູນທີ່ເລືອກບໍ່ມີຟິວດັ່ງກ່າວ.
 Names keep up to 200 characters.	ຊື່ເກັບໄດ້ເຖິງ 200 ຕົວອັກສອນ.
 NASA Earthaccess	NASA Earthaccess
 NASA Earthaccess…	NASA Earthaccess…
@@ -2628,6 +2755,7 @@ New maps are drawn in the project's coordinate system, and new empty layers hold
 New maps stay in Web Mercator: {why}	ແຜນທີ່ໃໝ່ຍັງຢູ່ໃນ Web Mercator: {why}
 New Model From History	ສ້າງຕົວແບບໃໝ່ຈາກປະຫວັດ
 New Notebook	ໂນ້ດບຸກໃໝ່
+New Points layer	ຊັ້ນຂໍ້ມູນຈຸດໃໝ່
 New Presentation	ການນຳສະເໜີໃໝ່
 New Project	ໂຄງການໃໝ່
 New project	ໂຄງການໃໝ່
@@ -2650,6 +2778,7 @@ Newest first	ໃໝ່ສຸດກ່ອນ
 Next	ຕໍ່ໄປ
 Next Coordinate Format	ຮູບແບບພິກັດຖັດໄປ
 Next Extent	ຂອບເຂດຖັດໄປ
+Next match (Enter)	ອັນທີ່ກົງກັນຖັດໄປ (Enter)
 Next month	ເດືອນໜ້າ
 Next Page	ໜ້າຕໍ່ໄປ
 NLDI result cleared.	ລຶບລ້າງຜົນຮັບ NLDI ແລ້ວ.
@@ -2664,6 +2793,7 @@ No catalogs below this one: Find Items lists its items	ບໍ່ມີແຄັ�
 No COMID was returned for this point.	ບໍ່ມີການສົ່ງຄືນຄ່າ COMID ສຳລັບຈຸດນີ້.
 no command	ບໍ່ມີຄຳສັ່ງ
 No command matches	ບໍ່ມີຄຳສັ່ງທີ່ກົງກັນ
+No conflicts are kept for the offline area '{area}'.	ບໍ່ມີຂໍ້ຂັດແຍ່ງທີ່ເກັບໄວ້ສຳລັບພື້ນທີ່ອອບລາຍນ໌ '{area}'.
 No coordinate system matches; a code or PROJ string is used as typed.	ບໍ່ມີລະບົບພິກັດທີ່ກົງກັນ; ລະຫັດ ຫຼື ສະຕຣິງ PROJ ຖືກໃຊ້ຕາມທີ່ພິມ.
 no data	ບໍ່ມີຂໍ້ມູນ
 No data at the points picked.	ບໍ່ມີຂໍ້ມູນຢູ່ຈຸດທີ່ເລືອກ.
@@ -2672,8 +2802,8 @@ No datasets match.	ບໍ່ມີຊຸດຂໍ້ມູນທີ່ກົງ�
 No datasets with data RustGIS can add	ບໍ່ມີຊຸດຂໍ້ມູນທີ່ມີຮູບແບບທີ່ RustGIS ສາມາດເພີ່ມໄດ້
 no date in the name	ບໍ່ມີວັນທີໃນຊື່
 No diagnostic entries match this filter.	ບໍ່ມີລາຍການກວດວິນິດໄສທີ່ກົງກັບຕົວກັ່ນຕອງນີ້.
-no download service	ບໍ່ມີບໍລິການດາວໂຫຼດ
 No edits since the project was saved	ບໍ່ມີການແກ້ໄຂນັບຕັ້ງແຕ່ບັນທຶກໂຄງການ
+no element is selected	ບໍ່ມີອົງປະກອບໃດຖືກເລືອກ
 No features are selected in this layer.	ບໍ່ມີຟີເຈີໃດຖືກເລືອກໃນຊັ້ນຂໍ້ມູນນີ້.
 No field of this layer holds dates.	ບໍ່ມີຟິລດ໌ໃດໃນຊັ້ນຂໍ້ມູນນີ້ທີ່ບັນຈຸວັນທີ.
 No fields match	ບໍ່ມີຟິລດ໌ທີ່ກົງກັນ
@@ -2682,7 +2812,6 @@ No geometry to calculate	ບໍ່ມີຮູບເລຂາຄະນິດທ�
 No granules in this view and date range.	ບໍ່ມີ Granule ໃນມຸມມອງ ແລະ ຊ່ວງວັນທີນີ້.
 no home folder	ບໍ່ມີໂຟນເດີຫຼັກ
 No image	ບໍ່ມີຮູບພາບ
-No installed font draws the {language} text on the map, so it is left out of the map and its exports.	ບໍ່ມີຟອນທີ່ຕິດຕັ້ງໃດແຕ້ມຂໍ້ຄວາມ {language} ເທິງແຜນທີ່ໄດ້, ສະນັ້ນມັນຖືກຍົກເວັ້ນອອກຈາກແຜນທີ່ ແລະ ການສົ່ງອອກ.
 no layer	ບໍ່ມີຊັ້ນຂໍ້ມູນ
 No layer has a field of dates.	ບໍ່ມີຊັ້ນຂໍ້ມູນໃດທີ່ມີຟິລດ໌ວັນທີ.
 no layer has a field of dates: add one that has, or a tile layer whose address has a date (map.addTiles)	ບໍ່ມີຊັ້ນຂໍ້ມູນໃດທີ່ມີຟິລດ໌ວັນທີ: ໃຫ້ເພີ່ມຊັ້ນຂໍ້ມູນທີ່ມີ, ຫຼື ຊັ້ນຂໍ້ມູນໄທລ໌ທີ່ທີ່ຢູ່ມີວັນທີ (map.addTiles)
@@ -2696,6 +2825,7 @@ No notebooks yet. Analyze › New Notebook starts one, or Add and Open Notebook 
 No offline areas	ບໍ່ມີພື້ນທີ່ອອບລາຍນ໌
 No other reports	ບໍ່ມີນິພົນອື່ນ
 No place at this grid reference: {reason}	ບໍ່ມີສະຖານທີ່ຢູ່ຕາມພິກັດຕາໜ່າງນີ້: {reason}
+No place at this position: {reason}	ບໍ່ມີສະຖານທີ່ຢູ່ຕຳແໜ່ງນີ້: {reason}
 No place found	ບໍ່ພົບສະຖານທີ່
 No place matches that address.	ບໍ່ມີສະຖານທີ່ໃດກົງກັບທີ່ຢູ່ນັ້ນ.
 No place there to move the label to; it stays where it was.	ບໍ່ມີບ່ອນໃຫ້ຍ້າຍປ້າຍກຳກັບໄປ; ມັນຈະຢູ່ບ່ອນເດີມ.
@@ -2713,6 +2843,7 @@ No properties	ບໍ່ມີຄຸນສົມບັດ
 No relationships (Data Design › Relationships)	ບໍ່ມີຄວາມສຳພັນ (ການອອກແບບຂໍ້ມູນ › ຄວາມສຳພັນ)
 No relationships yet	ຍັງບໍ່ມີຄວາມສຳພັນເທື່ອ
 No reports yet. Publish › New Report lists the selected layer's records.	ຍັງບໍ່ມີນິພົນເທື່ອ. ໄປທີ່ ເຜີຍແຜ່ › ນິພົນໃໝ່ ເພື່ອສະແດງລາຍການບັນທຶກຂອງຊັ້ນຂໍ້ມູນທີ່ເລືອກ.
+No results	ບໍ່ມີຜົນລັບ
 no row	ບໍ່ມີແຖວ
 No saved login for this connection. Enter it again.	ບໍ່ມີການເຂົ້າສູ່ລະບົບທີ່ບັນທຶກໄວ້ສຳລັບການເຊື່ອມຕໍ່ນີ້. ປ້ອນອີກຄັ້ງ.
 No saved S3 keys. Enter accessKeyId and secretAccessKey.	ບໍ່ມີຄີ S3 ທີ່ບັນທຶກໄວ້. ກະລຸນາປ້ອນ accessKeyId ແລະ secretAccessKey.
@@ -2720,6 +2851,7 @@ No saved web-service connection with this id.	ບໍ່ມີການເຊື�
 No serif font is installed, so this text is drawn in the sans-serif	ບໍ່ມີຟອນຕ໌ແບບ Serif ຕິດຕັ້ງຢູ່, ດັ່ງນັ້ນຂໍ້ຄວາມນີ້ຈຶ່ງສະແດງເປັນແບບ Sans-serif ແທນ
 no service or file links	ບໍ່ມີບໍລິການ ຫຼື ລິ້ງໄຟລ໌
 No services match your search.	ບໍ່ມີບໍລິການທີ່ກົງກັບການຄົ້ນຫາຂອງທ່ານ.
+no shape	ບໍ່ມີຮູບຮ່າງ
 No standalone tables	ບໍ່ມີຕາຕະລາງດ່ຽວ
 No styles yet	ຍັງບໍ່ມີຮູບແບບເທື່ອ
 no such table	ບໍ່ມີຕາຕະລາງນີ້
@@ -2744,6 +2876,7 @@ North	ເໜືອ
 North\nArrow	ລູກສອນ\nທິດເໜືອ
 north of 84° N and south of 80° S the grid is UPS, which has no zone number: write north 2000000 2444268, south 2000000 1555732, or polar MGRS such as Z AM 00000 44268	ທາງເໜືອຂອງ 84° N ແລະ ທາງໃຕ້ຂອງ 80° S ຕາໜ່າງແມ່ນ UPS ເຊິ່ງບໍ່ມີເລກເຂດ: ຂຽນ north 2000000 2444268, south 2000000 1555732, ຫຼື MGRS ຂົ້ວໂລກ ເຊັ່ນ Z AM 00000 44268
 North Polar Stereographic	ສະເຕຣິໂອກຣາຟິກຂົ້ວໂລກເໜືອ
+Northing (Y)	Northing (Y)
 NOT	NOT
 Not a GeoLibre project	ບໍ່ແມ່ນໂຄງການ GeoLibre
 Not a number: {fields}	ບໍ່ແມ່ນຕົວເລກ: {fields}
@@ -2776,6 +2909,7 @@ Nothing named {name} to rename	ບໍ່ມີລາຍການຊື່ {name}
 Nothing ran: the script has no commands.	ບໍ່ມີຫຍັງເຮັດວຽກ: ສະຄຣິບບໍ່ມີຄຳສັ່ງ.
 Nothing shared yet. Publish › Share As makes web maps, layers, styles, scenes and more.	ຍັງບໍ່ມີການແບ່ງປັນເທື່ອ. ໄປທີ່ ເຜີຍແຜ່ › ແບ່ງປັນເປັນ ເພື່ອສ້າງແຜນທີ່ເວັບ, ຊັ້ນຂໍ້ມູນ, ຮູບແບບ, ຊີນ ແລະ ອື່ນໆ.
 Nothing to add here	ບໍ່ມີຫຍັງທີ່ຈະເພີ່ມຢູ່ນີ້
+Nothing to replace	ບໍ່ມີຫຍັງໃຫ້ປ່ຽນແທນ
 Nothing to test	ບໍ່ມີຫຍັງທີ່ຈະທົດສອບ
 Nothing was found at this address.	ບໍ່ພົບຂໍ້ມູນໃດໆທີ່ທີ່ຢູ່ນີ້.
 Nothing was recorded, so no task was made.	ບໍ່ມີຫຍັງຖືກບັນທຶກໄວ້, ຈຶ່ງບໍ່ມີການສ້າງໜ້າວຽກ.
@@ -2815,6 +2949,7 @@ on must be true or false	on ຕ້ອງເປັນ true ຫຼື false
 On the desktop, the key can also come from {vars}.	ເທິງເດັສທັອບ, ຄີສາມາດດຶງມາຈາກ {vars} ໄດ້ເຊັ່ນກັນ.
 On the map	ເທິງແຜນທີ່
 On the Plugins tab.	ຢູ່ແຖບປລັກອິນ.
+on {target}	ເທິງ {target}
 On-screen compass, zoom slider and pan pad.	ເຂັມທິດເທິງໜ້າຈໍ, ແຖບເລື່ອນຊູມ ແລະ ແຜ່ນຄວບຄຸມການເລື່ອນແຜນທີ່.
 One command per line: id {json}. Lines starting with # are comments.	ແຖວລະໜຶ່ງຄຳສັ່ງ: id {json}. ແຖວທີ່ເລີ່ມຕົ້ນດ້ວຍ # ແມ່ນຄຳອະທິບາຍ (Comment).
 One DuckDB SELECT: DuckDB Spatial's ST_ functions, files and web addresses (read_parquet('…')), and the tables of the database below. Ctrl+Enter runs it.	DuckDB SELECT ດຽວ: ສາມາດໃຊ້ຟັງຊັນ ST_ ຂອງ DuckDB Spatial, ໄຟລ໌ ແລະ ທີ່ຢູ່ເວັບ (read_parquet('…')), ພ້ອມທັງຕາຕະລາງຂອງຖານຂໍ້ມູນດ້ານລຸ່ມ. ກົດ Ctrl+Enter ເພື່ອດຳເນີນການ.
@@ -2879,11 +3014,13 @@ Open the Symbology pane.	ເປີດຊ່ອງສັນຍະລັກ.
 Open the task's steps	ເປີດຂັ້ນຕອນຂອງໜ້າວຽກ
 Open the {tab} tab	ເປີດແຖບ {tab}
 Open this granule in Earthdata Search	ເປີດ Granule ນີ້ໃນ Earthdata Search
+Open this map to change its coordinate system	ເປີດແຜນທີ່ນີ້ເພື່ອປ່ຽນລະບົບພິກັດຂອງມັນ
 Open {code} on epsg.io	ເປີດ {code} ເທິງ epsg.io
 Open, save and create projects	ເປີດ, ບັນທຶກ ແລະ ສ້າງໂຄງການ
 OpenAerialMap	OpenAerialMap
 OpenAerialMap…	OpenAerialMap…
 OpenAI-compatible	ເຂົ້າກັນໄດ້ກັບ OpenAI
+Opened the bug report form. Paste the diagnostics from the clipboard into its logs field.	ເປີດແບບຟອມລາຍງານບັກແລ້ວ. ວາງຂໍ້ມູນການກວດວິນິດໄສຈາກຄລິບບອດລົງໃນຊ່ອງບັນທຶກ (logs) ຂອງມັນ.
 Opened {name} for printing	ເປີດ {name} ເພື່ອພິມແລ້ວ
 OpenFreeMap Bright	OpenFreeMap ແຈ້ງ
 OpenFreeMap Dark	OpenFreeMap ມືດ
@@ -2907,7 +3044,7 @@ Optional. Shift+Enter starts a new line.	ເລືອກໄດ້ຕາມໃຈ
 Options	ຕົວເລືອກ
 OR	OR
 Or	ຫຼື
-Or grid reference	ຫຼື ການອ້າງອີງຕາໜ່າງ
+Or position	ຫຼື ຕຳແໜ່ງ
 Or run in a POSIX shell, for Claude Code or Codex:	ຫຼື ສັ່ງດຳເນີນການໃນ POSIX shell ສຳລັບ Claude Code ຫຼື Codex:
 Or run in PowerShell, for Claude Code or Codex:	ຫຼື ສັ່ງດຳເນີນການໃນ PowerShell ສຳລັບ Claude Code ຫຼື Codex:
 Or run, for Claude Code or Codex:	ຫຼື ສັ່ງດຳເນີນການ ສຳລັບ Claude Code ຫຼື Codex:
@@ -2997,6 +3134,7 @@ Parameter name	ຊື່ພາລາມິເຕີ
 Parent folder	ໂຟນເດີຂັ້ນເທິງ
 parks, bike lanes, flood zones…	ສວນສາທາລະນະ, ເສັ້ນທາງລົດຖີບ, ເຂດນ້ຳຖ້ວມ…
 Password	ລະຫັດຜ່ານ
+Past an end, the layer fades in or out over the feather, in the raster's units.	ເລີຍຈຸດສິ້ນສຸດ, ຊັ້ນຂໍ້ມູນຈະຄ່ອຍໆປາກົດ ຫຼື ຈາງຫາຍໄປຕາມໄລຍະຂອບຈາງ, ໃນຫົວໜ່ວຍຂອງແຣັສເຕີ.
 Past its points: its end colors, back and forth, or over again	ເກີນຂອບເຂດຈຸດ: ໃຊ້ສີປາຍສຸດ, ປ່ຽນໄປມາ ຫຼື ເລີ່ມໃໝ່ອີກຄັ້ງ
 Past the limit	ເກີນຂີດຈຳກັດ
 Paste	ວາງ
@@ -3072,6 +3210,7 @@ Planet Open Data…	Planet Open Data…
 Planet's imagery of disasters (CC BY-NC), a static STAC catalog on Source Cooperative: pick an event, then Find Items.	ພາບຖ່າຍໄພພິບັດຂອງ Planet (CC BY-NC), ແຄັດຕາລັອກ STAC ແບບສະຖິດເທິງ Source Cooperative: ເລືອກເຫດການ, ຈາກນັ້ນກົດ 'ຊອກຫາລາຍການ'.
 Planetary Computer	Planetary Computer
 Planning a route sends its start, stops and destination to a routing server, and looking up a place by name sends the name to OpenStreetMap's Nominatim.	ການວາງແຜນເສັ້ນທາງຈະສົ່ງຈຸດເລີ່ມຕົ້ນ, ຈຸດແວ່ ແລະ ຈຸດໝາຍປາຍທາງ ໄປຍັງເຊີບເວີຄຳນວນເສັ້ນທາງ, ແລະ ການຄົ້ນຫາສະຖານທີ່ດ້ວຍຊື່ຈະສົ່ງຊື່ໄປຍັງ Nominatim ຂອງ OpenStreetMap.
+Platform	ແພລດຟອມ
 Play	ຫຼິ້ນ
 Play the animation.	ຫຼິ້ນພາບເຄື່ອນໄຫວ.
 Play through the steps.	ຫຼິ້ນຕາມຂັ້ນຕອນໄປເລື້ອຍໆ.
@@ -3095,6 +3234,7 @@ PMTiles archive	ຄັງເກັບ PMTiles
 PNG frames (zip)	ເຟຣມ PNG (zip)
 PNG image or GeoTIFF	ຮູບພາບ PNG ຫຼື GeoTIFF
 Point	ຈຸດ
+Point by Coordinates…	ຈຸດຕາມພິກັດ…
 Point the selected layer at its file after the file moved or was renamed.	ກຳນົດເສັ້ນທາງຂອງຊັ້ນຂໍ້ມູນທີ່ເລືອກໄປຫາໄຟລ໌ຂອງມັນ ຫຼັງຈາກໄຟລ໌ຖືກຍ້າຍ ຫຼື ປ່ຽນຊື່.
 Points	ຈຸດ
 Points Along Lines	ຈຸດລຽບຕາມເສັ້ນ
@@ -3147,6 +3287,7 @@ Preview Shape Conversion	ສະແດງຕົວຢ່າງການແປງ�
 Preview, edit and play the presentation.	ສະແດງຕົວຢ່າງ, ແກ້ໄຂ ແລະ ຫຼິ້ນການນຳສະເໜີ.
 Previous	ກ່ອນໜ້າ
 Previous Extent	ຂອບເຂດກ່ອນໜ້າ
+Previous match (Shift+Enter)	ອັນທີ່ກົງກັນກ່ອນໜ້າ (Shift+Enter)
 Previous month	ເດືອນກ່ອນ
 Previous Page	ໜ້າກ່ອນໜ້າ
 Primary\nSymbology	ສັນຍະລັກ\nຫຼັກ
@@ -3157,8 +3298,8 @@ Print Map	ພິມແຜນທີ່
 Print the layout.	ພິມໜ້າຈັດວາງ.
 Print the map view (through the system's PDF viewer).	ພິມມຸມມອງແຜນທີ່ (ຜ່ານຕົວເບິ່ງ PDF ຂອງລະບົບ).
 Print the open layout (through the system's PDF viewer).	ພິມໜ້າຈັດວາງທີ່ເປີດຢູ່ (ຜ່ານຕົວເບິ່ງ PDF ຂອງລະບົບ).
-printing failed unexpectedly	ການພິມຫຼົ້ມເຫຼວໂດຍບໍ່ຄາດຄິດ
 printing needs the desktop app	ການພິມຕ້ອງໃຊ້ຜ່ານແອັບພລິເຄຊັນເດັສທັອບ
+Private routing	ການກຳນົດເສັ້ນທາງແບບສ່ວນຕົວ
 Process	ປະມວນຜົນ
 Products	ຜະລິດຕະພັນ
 Profile	ຮູບຕັດຕາມລວງຍາວ (Profile)
@@ -3199,6 +3340,7 @@ Publication Layout	ໜ້າຈັດວາງສິ່ງພິມ
 Publish	ເຜີຍແຜ່
 Publish to Source	ເຜີຍແຜ່ໄປຍັງຕົ້ນທາງ
 Publish › Output	ເຜີຍແຜ່ › ຂໍ້ມູນຂາອອກ
+Put the instance in Server, not in Options	ໃສ່ instance ໃນ ເຊີບເວີ, ບໍ່ແມ່ນໃນ ຕົວເລືອກ
 Put the layer back as it was then	ຍ້ອນສະພາບຊັ້ນຂໍ້ມູນກັບຄືນສູ່ສະຖານະໃນຕອນນັ້ນ
 Put this layer's moved labels back where their classes place them.	ສົ່ງປ້າຍກຳກັບທີ່ຍ້າຍແລ້ວຂອງຊັ້ນຂໍ້ມູນນີ້ກັບໄປບ່ອນທີ່ຄລາສຂອງພວກມັນກຳນົດ.
 Python environment failed: {error}	ສະພາບແວດລ້ອມ Python ຫຼົ້ມເຫຼວ: {error}
@@ -3241,6 +3383,7 @@ Raster layer	ຊັ້ນຂໍ້ມູນແຣັສເຕີ
 Raster tiles (XYZ)	ໄທລ໌ແຣັສເຕີ (XYZ)
 Raster to PMTiles	ປ່ຽນແຣັສເຕີເປັນ PMTiles
 Raster · {w} × {h} · {n} bands · {renderer}	ແຣັສເຕີ · {w} × {h} · {n} ແຖບຄື້ນ · {renderer}
+Rasters	ແຣັສເຕີ
 Rasters: {system}, cell size {cells}	ແຣັສເຕີ: {system}, ຂະໜາດຫ້ອງ {cells}
 Read	ອ່ານ
 Read a script from a file in place of this one ({keys} brings it back)	ອ່ານສະຄຣິບຈາກໄຟລ໌ແທນອັນນີ້ ({keys} ນຳມັນກັບຄືນ)
@@ -3253,19 +3396,18 @@ Read the points in the view, coloured by their principal components	ອ່ານ
 Read the selected layer's local source again. Folders reload only when you choose Reload Data; they are not watched. Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	ອ່ານແຫຼ່ງຂໍ້ມູນທ້ອງຖິ່ນຂອງຊັ້ນຂໍ້ມູນທີ່ເລືອກຄືນໃໝ່. ໂຟນເດີຈະໂຫຼດຄືນໃໝ່ເມື່ອທ່ານເລືອກ ໂຫຼດຂໍ້ມູນຄືນໃໝ່ ເທົ່ານັ້ນ; ມັນບໍ່ໄດ້ຖືກເຝົ້າຕິດຕາມ. ການຍົກເລີກການດຳເນີນການກູ້ຄືນຂໍ້ມູນ ແລະ ການຕັ້ງຄ່າໃນໜ່ວຍຄວາມຈຳ, ບໍ່ແມ່ນໄຟລ໌ທີ່ຖືກຂຽນທັບ ຫຼື ເນື້ອຫາສະຕຣີມໃນອະດີດ.
 Reading a granule's files needs an Earthdata Login token, which works for every NASA DAAC. It is kept until RustGIS closes unless you tick Remember, never in the project, and sent only to NASA's Earthdata data servers.	ການອ່ານໄຟລ໌ Granule ຈຳເປັນຕ້ອງມີໂທເຄັນ Earthdata Login ເຊິ່ງໃຊ້ໄດ້ກັບທຸກໆ NASA DAAC. ມັນຈະຖືກເກັບໄວ້ຈົນກວ່າ RustGIS ຈະປິດ ລົງເວັ້ນແຕ່ທ່ານຈະເລືອກ 'ຈົດຈຳ', ຈະບໍ່ເກັບໄວ້ໃນໂຄງການຢ່າງເດັດຂາດ, ແລະ ຈະສົ່ງໄປຍັງເຊີບເວີຂໍ້ມູນ Earthdata ຂອງ NASA ເທົ່ານັ້ນ.
 Reading dates…	ກຳລັງອ່ານວັນທີ…
+Reading for {command}…	ກຳລັງອ່ານສຳລັບ {command}…
 Reading in place…	ກຳລັງອ່ານໃນບ່ອນເດີມ…
 Reading JAXA Earth's catalog…	ກຳລັງອ່ານລາຍການຂອງ JAXA Earth…
 Reading original image grid…	ກຳລັງອ່ານຕາໜ່າງຮູບພາບຕົ້ນສະບັບ…
 Reading the catalog: {n} documents read, {m} items found…	ກຳລັງອ່ານແຄັດຕາລັອກ: ອ່ານແລ້ວ {n} ເອກະສານ, ພົບ {m} ລາຍການ…
 Reading the catalog…	ກຳລັງອ່ານແຄັດຕາລັອກ…
-Reading the download failed unexpectedly	ການອ່ານການດາວໂຫຼດລົ້ມເຫຼວໂດຍບໍ່ຄາດຄິດ
 Reading the embeddings…	ກຳລັງອ່ານຕົວຝັງແວັກເຕີ (Embeddings)…
 Reading the file's layers…	ກຳລັງອ່ານຊັ້ນຂໍ້ມູນຂອງໄຟລ໌…
 Reading the installed fonts…	ກຳລັງອ່ານຟອນຕ໌ທີ່ຕິດຕັ້ງແລ້ວ…
 Reading the store… ({n} files to go)	ກຳລັງອ່ານຄັງເກັບ… (ເຫຼືອອີກ {n} ໄຟລ໌)
 Reading the tileset of {name}	ກຳລັງອ່ານຊຸດໄທລ໌ຂອງ {name}
 Reading the time series…	ກຳລັງອ່ານອະນຸກົມເວລາ…
-Reading the window failed unexpectedly	ການອ່ານຂອບເຂດ (window) ລົ້ມເຫຼວແບບບໍ່ຄາດຄິດ
 Reading {n} of Overture's {ty} files where the map is: {attribution}	ກຳລັງອ່ານໄຟລ໌ {ty} ຂອງ Overture ຈຳນວນ {n} ໄຟລ໌ ໃນພື້ນທີ່ແຜນທີ່: {attribution}
 Reading {url}…	ກຳລັງອ່ານ {url}…
 Reading {what}…	ກຳລັງອ່ານ {what}…
@@ -3329,6 +3471,7 @@ Remove an offline area.	ລຶບພື້ນທີ່ອອບລາຍນ໌�
 Remove Bookmark	ລຶບບຸກມາກອອກ
 Remove Connection	ລຶບການເຊື່ອມຕໍ່ອອກ
 Remove Data Source	ລຶບແຫຼ່ງຂໍ້ມູນອອກ
+Remove duplicates	ລຶບລາຍການຊ້ຳ
 Remove every guide from this layout.	ລຶບເສັ້ນແນະນຳທັງໝົດອອກຈາກໜ້າຈັດວາງນີ້.
 Remove Extent Indicator	ລຶບຕົວບອກຂອບເຂດອອກ
 Remove Folder	ລຶບໂຟນເດີອອກ
@@ -3377,13 +3520,20 @@ Repair Tile Archive	ສ້ອມແປງຄັງເກັບໄທລ໌
 Repaired {name}	ສ້ອມແປງ {name} ສຳເລັດແລ້ວ
 Repeat	ເຮັດຊ້ຳ
 Replace	ປ່ຽນແທນ
+Replace (Enter)	ປ່ຽນແທນ (Enter)
+Replace All	ປ່ຽນແທນທັງໝົດ
+Replace All would make the script larger than 1 MB: nothing was replaced	ປ່ຽນແທນທັງໝົດຈະເຮັດໃຫ້ສະຄຣິບໃຫຍ່ກວ່າ 1 MB: ບໍ່ມີຫຍັງຖືກປ່ຽນແທນ
+Replace every match (one step of Undo)	ປ່ຽນແທນທຸກອັນທີ່ກົງກັນ (ກັບຄືນໄດ້ໃນຂັ້ນດຽວ)
 Replace Web Layer	ປ່ຽນແທນຊັ້ນຂໍ້ມູນເວັບ
 Replacement	ການປ່ຽນແທນ
 Replaces only this polygon. Its ID and attributes are preserved. Apply is undoable.	ແທນທີ່ສະເພາະຮູບຫຼາຍແຈນີ້. ID ແລະ ຄຸນລັກສະນະຂອງມັນຖືກຮັກສາໄວ້. ການນຳໃຊ້ສາມາດກັບຄືນໄດ້.
 Replaces the parts of input polygons that update polygons cover with the update polygons themselves.	ປ່ຽນແທນພາກສ່ວນຂອງຮູບຫຼາຍແຈຂາເຂົ້າທີ່ຖືກກວມເອົາ ດ້ວຍຮູບຫຼາຍແຈອັບເດດນັ້ນເອງ.
 Replay the route as a drive the map follows	ຫຼິ້ນເສັ້ນທາງຄືນໃໝ່ແບບການຂັບຂີ່ທີ່ແຜນທີ່ເຄື່ອນທີ່ຕາມ
 Report	ນິພົນ
+Report a\nProblem	ລາຍງານ\nບັນຫາ
+Report a Problem	ລາຍງານບັນຫາ
 Report File	ໄຟລ໌ນິພົນ
+Report on GitHub…	ລາຍງານໃນ GitHub…
 Report Pane	ຊ່ອງນິພົນ
 Report Properties	ຄຸນສົມບັດນິພົນ
 Report Section	ພາກສ່ວນນິພົນ
@@ -3395,6 +3545,7 @@ Requests send your message and the map's layer names, fields and the rows the as
 Resample	ປັບຄວາມລະອຽດພາບ (Resample)
 Resampling	ການປັບຄວາມລະອຽດພາບ
 Resampling Type	ປະເພດການປັບຄວາມລະອຽດພາບ
+Resampling: {how}	ການປັບຄວາມລະອຽດພາບ: {how}
 Reset	ຕັ້ງຄ່າໃໝ່
 Reset All	ຕັ້ງຄ່າໃໝ່ທັງໝົດ
 Reset brightness, contrast and gamma.	ຕັ້ງຄ່າຄວາມສະຫວ່າງ, ຄວາມຄົມຊັດ ແລະ ແກມມາ ໃໝ່.
@@ -3407,7 +3558,7 @@ Reset north	ຕັ້ງຄ່າທິດເໜືອໃໝ່
 Reset unreadable saved shortcuts before importing.	ຕັ້ງຄ່າປຸ່ມລັດທີ່ບັນທຶກໄວ້ແຕ່ອ່ານບໍ່ໄດ້ໃໝ່ ກ່ອນທີ່ຈະນຳເຂົ້າ.
 Reset {key}	ຕັ້ງຄ່າ {key} ໃໝ່
 Reshape	ປັບຮູບຊົງ
-Resolution (0–30)	ຄວາມລະອຽດ (0–30)
+Resolution	ຄວາມລະອຽດ
 Response	ການຕອບສະໜອງ
 Restore	ກູ້ຄືນ
 Restore Fill	ກູ້ຄືນການຖົມສີ
@@ -3544,6 +3695,7 @@ Save changes before testing this connection.	ບັນທຶກການປ່�
 Save changes to {name}?	ບັນທຶກການປ່ຽນແປງໃສ່ {name} ຫຼື ບໍ່?
 Save Color Ramps	ບັນທຶກແຖບສີ
 Save Data Source	ບັນທຶກແຫຼ່ງຂໍ້ມູນ
+Save Group File…	ບັນທຶກໄຟລ໌ກຸ່ມ…
 Save History As Python Script	ບັນທຶກປະຫວັດເປັນສະຄຣິບ Python
 Save Layer File	ບັນທຶກໄຟລ໌ຊັ້ນຂໍ້ມູນ
 Save Layout File	ບັນທຶກໄຟລ໌ໜ້າຈັດວາງ
@@ -3614,7 +3766,6 @@ Saved {path}	ບັນທຶກ {path} ແລ້ວ
 Saves the layer's edits to its table in one transaction. When a row you changed or deleted was changed or deleted in the database since it was loaded, or a new row's key is taken, nothing is saved and the rows are listed.	ບັນທຶກການແກ້ໄຂຂອງຊັ້ນຂໍ້ມູນລົງໃນຕາຕະລາງໃນທຸລະກຳດຽວ (Transaction). ຫາກແຖວທີ່ທ່ານປ່ຽນແປງ ຫຼື ລຶບ ຖືກປ່ຽນແປງ ຫຼື ລຶບໄປແລ້ວໃນຖານຂໍ້ມູນຕັ້ງແຕ່ຕອນໂຫຼດມາ, ຫຼື ຄີຂອງແຖວໃໝ່ຖືກນຳໃຊ້ໄປແລ້ວ, ຈະບໍ່ມີການບັນທຶກຫຍັງເລີຍ ແລະ ຈະສະແດງລາຍຊື່ແຖວເຫຼົ່ານັ້ນອອກມາ.
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	ບັນທຶກການແກ້ໄຂຂອງຊັ້ນຂໍ້ມູນລົງໃນຕາຕະລາງຂອງໄຟລ໌ GeoPackage ໃນທຸລະກຳດຽວ (Transaction). ຫາກແຖວທີ່ທ່ານປ່ຽນແປງ ຫຼື ລຶບ ຖືກປ່ຽນແປງ ຫຼື ລຶບໄປແລ້ວໃນໄຟລ໌ຕັ້ງແຕ່ຕອນໂຫຼດມາ, ຈະບໍ່ມີການບັນທຶກຫຍັງເລີຍ ແລະ ຈະສະແດງລາຍຊື່ແຖວເຫຼົ່ານັ້ນອອກມາ. ການບັນທຶກໂຄງການຈະເກັບການແກ້ໄຂໄວ້ສະເພາະໃນໂຄງການເທົ່ານັ້ນ; ການສົ່ງອອກຈະເປັນການສ້າງໄຟລ໌ໃໝ່.
 SAVI (vegetation over soil)	SAVI (ພືດພັນເທິງດິນ)
-saving failed unexpectedly	ການບັນທຶກຫຼົ້ມເຫຼວໂດຍບໍ່ຄາດຄິດ
 Saving to a file of your choice isn't available here on Android yet.	ການບັນທຶກເປັນໄຟລ໌ທີ່ທ່ານເລືອກຍັງບໍ່ສາມາດໃຊ້ໄດ້ຢູ່ນີ້ໃນ Android.
 Saving to a file of your choice isn't available here on iOS yet.	ການບັນທຶກເປັນໄຟລ໌ທີ່ທ່ານເລືອກຍັງບໍ່ສາມາດໃຊ້ໄດ້ຢູ່ນີ້ໃນ iOS.
 Scale	ມາດຕາສ່ວນ
@@ -3645,6 +3796,7 @@ Search candidates not shown: {n} (limit {limit}).	ຜົນຄົ້ນຫາທ
 Search Catalogue	ຄົ້ນຫາແຄັດຕາລັອກ
 Search commands	ຄົ້ນຫາຄຳສັ່ງ
 Search commands — e.g. buffer, basemap, labels	ຄົ້ນຫາຄຳສັ່ງ — ເຊັ່ນ buffer, basemap, labels
+Search countries	ຄົ້ນຫາປະເທດ
 Search datasets, e.g. GEDI biomass	ຄົ້ນຫາຊຸດຂໍ້ມູນ ເຊັ່ນ GEDI biomass
 Search Distance	ໄລຍະທາງຄົ້ນຫາ
 Search every command and its parameters	ຄົ້ນຫາທຸກໆຄຳສັ່ງ ແລະ ພາລາມິເຕີຂອງມັນ
@@ -3687,6 +3839,8 @@ Seconds	ວິນາທີ
 Secret access key	ຄີເຂົ້າເຖິງລັບ (Secret Access Key)
 Sections	ພາກສ່ວນ
 See and set the camera's position and scale.	ກວດເບິ່ງ ແລະ ຕັ້ງຄ່າຕຳແໜ່ງພ້ອມທັງມາດຕາສ່ວນຂອງກ້ອງ.
+See the diagnostics a bug report needs, then copy them or open a bug report on GitHub	ເບິ່ງຂໍ້ມູນການກວດວິນິດໄສທີ່ລາຍງານບັກຕ້ອງການ, ແລ້ວສຳເນົາ ຫຼື ເປີດລາຍງານບັກໃນ GitHub
+See the diagnostics a bug report needs, then copy them or open a bug report on GitHub.	ເບິ່ງຂໍ້ມູນການກວດວິນິດໄສທີ່ລາຍງານບັກຕ້ອງການ, ແລ້ວສຳເນົາ ຫຼື ເປີດລາຍງານບັກໃນ GitHub.
 See the map as people with colour vision deficiencies do.	ເບິ່ງແຜນທີ່ໃນມຸມມອງຂອງຜູ້ທີ່ມີຄວາມບົກຜ່ອງທາງການເບິ່ງເຫັນສີ.
 See the tools you've run.	ເບິ່ງເຄື່ອງມືທີ່ທ່ານເຄີຍດຳເນີນການ.
 See whether a newer RustGIS has been released.	ກວດສອບວ່າມີ RustGIS ລຸ້ນໃໝ່ອອກມາແລ້ວຫຼືບໍ່.
@@ -3731,6 +3885,7 @@ Select Related	ເລືອກລາຍການທີ່ກ່ຽວຂ້ອ�
 Select Rows	ເລືອກແຖວ
 Select rows with a SQL expression.	ເລືອກແຖວດ້ວຍນິພົດ SQL.
 Select Subset From Current Selection	ເລືອກກຸ່ມຍ່ອຍຈາກລາຍການທີ່ເລືອກໃນປະຈຸບັນ
+Select the feature in the map and zoom to it.	ເລືອກຟີເຈີໃນແຜນທີ່ ແລະ ຊູມໄປຫາມັນ.
 Select the rows related to the selection.	ເລືອກແຖວທີ່ກ່ຽວຂ້ອງກັບລາຍການທີ່ເລືອກ.
 Select Tile Layer	ເລືອກຊັ້ນຂໍ້ມູນໄທລ໌
 Selectable	ສາມາດເລືອກໄດ້
@@ -3763,6 +3918,7 @@ Sepia	ສີນ້ຳຕານເຊເປຍ
 Sequential	ຕາມລຳດັບ
 Serif	ມີຫາງ (Serif)
 Server	ເຊີບເວີ
+Server or server\\instance	ເຊີບເວີ ຫຼື ເຊີບເວີ\\instance
 Server reachable, but no tile at {z}/0/0. Check the address and the layer's zoom range.	ເຊີບເວີເຂົ້າເຖິງໄດ້, ແຕ່ບໍ່ມີແຜ່ນທີ່ {z}/0/0. ກວດທີ່ຢູ່ ແລະ ຂອບເຂດການຊູມຂອງຊັ້ນຂໍ້ມູນ.
 Service	ການບໍລິການ
 Service Area	ເຂດໃຫ້ບໍລິການ
@@ -3800,6 +3956,7 @@ Shade to the point deepest inside	ໃສ່ເງົາຈົນຮອດຈຸ�
 Shade walls by the way they face the light.	ໃສ່ເງົາຝາຕາມທິດທາງທີ່ຫັນໃສ່ແສງ.
 Shaded	ມີເງົາ
 Shaded Relief	ພູມສັນຖານມີເງົາ
+Shadow softness	ຄວາມອ່ອນຂອງເງົາ
 Shape	ຮູບຮ່າງ
 Shape conversion isn't recorded: its preview belongs to this session. Convert the polygon explicitly after reopening the project.	ການແປງຮູບຊົງບໍ່ຖືກບັນທຶກ: ຕົວຢ່າງຂອງມັນເປັນຂອງເຊສຊັນນີ້. ແປງຮູບຫຼາຍແຈຢ່າງຊັດເຈນຫຼັງຈາກເປີດໂຄງການຄືນ.
 Shapeburst	ເງົາໄລ່ລະດັບຕາມຮູບຊົງ
@@ -3847,6 +4004,7 @@ Show details when hovering items in the Browser view.	ສະແດງລາຍ�
 Show different features at different scales.	ສະແດງຟີເຈີທີ່ແຕກຕ່າງກັນຕາມມາດຕາສ່ວນຕ່າງກັນ.
 Show grid	ສະແດງຕາໜ່າງ
 Show Group	ສະແດງກຸ່ມ
+Show it outside the range	ສະແດງມັນນອກຊ່ວງ
 Show labels	ສະແດງປ້າຍກຳກັບ
 Show Layers	ສະແດງຊັ້ນຂໍ້ມູນ
 Show layers through time: only the features whose date falls in the slider's window, and dated imagery for its date.	ສະແດງຊັ້ນຂໍ້ມູນຕາມເວລາ: ສະເພາະຟີເຈີທີ່ມີວັນທີຕົກຢູ່ໃນຊ່ວງແຖບເລື່ອນ ແລະ ພາບຖ່າຍທີ່ມີວັນທີກົງກັນ.
@@ -3875,7 +4033,7 @@ Show the bands picked, read in place as the map needs them	ສະແດງແຖ
 Show the description	ສະແດງຄຳອະທິບາຍ
 Show the Labeling pane for the selected layer.	ສະແດງໜ້າຕ່າງການໃສ່ປ້າຍກຳກັບສຳລັບຊັ້ນຂໍ້ມູນທີ່ເລືອກ.
 Show the labels that don't fit, in red.	ສະແດງປ້າຍກຳກັບທີ່ບໍ່ພໍດີເປັນສີແດງ.
-Show the layer only inside another layer's polygons.	ສະແດງຊັ້ນຂໍ້ມູນສະເພາະພາຍໃນຮູບຫຼາຍແຈຂອງຊັ້ນຂໍ້ມູນອື່ນ.
+Show the layer only inside another layer's polygons, or where a raster's values are in a range.	ສະແດງຊັ້ນຂໍ້ມູນສະເພາະພາຍໃນຮູບຫຼາຍແຈຂອງຊັ້ນຂໍ້ມູນອື່ນ, ຫຼື ບ່ອນທີ່ຄ່າຂອງແຣັສເຕີຢູ່ໃນຊ່ວງໜຶ່ງ.
 Show the layer only left of a divider, to compare it with what's beneath.	ສະແດງຊັ້ນຂໍ້ມູນສະເພາະເບື້ອງຊ້າຍຂອງເສັ້ນແບ່ງ ເພື່ອປຽບທຽບກັບສິ່ງທີ່ຢູ່ທາງລຸ່ມ.
 Show the map as a 3D globe, or as a flat map again.	ສະແດງແຜນທີ່ເປັນໜ່ວຍໂລກ 3D ຫຼື ກັບຄືນເປັນແຜນທີ່ຮາບພຽງ.
 Show the next map series page.	ສະແດງໜ້າຕໍ່ໄປຂອງຊຸດແຜນທີ່.
@@ -3965,9 +4123,9 @@ Snapping	ການດູດຕິດ
 Snow	ຫິມະ
 Socrata	Socrata
 Solid	ເສັ້ນທຶບ
-Some characters of the {language} text on the map aren't in its downloaded font, so they are left out.	ບາງຕົວອັກສອນຂອງຂໍ້ຄວາມ {language} ເທິງແຜນທີ່ບໍ່ມີໃນຟອນທີ່ດາວໂຫຼດມາ, ສະນັ້ນພວກມັນຖືກຍົກເວັ້ນ.
 Some images aren't shown: the notebook's images use all the memory set aside for them.	ບາງຮູບພາບບໍ່ໄດ້ສະແດງ: ຮູບພາບຂອງໂນ້ດບຸກໃຊ້ໜ່ວຍຄວາມຈຳທີ່ຈັດສັນໄວ້ຈົນໝົດແລ້ວ.
 Some of the project's S3 sources wait for you to choose the saved connection that reads them	ແຫຼ່ງ S3 ບາງອັນຂອງໂຄງການກຳລັງລໍຖ້າໃຫ້ທ່ານເລືອກການເຊື່ອມຕໍ່ທີ່ບັນທຶກໄວ້ເພື່ອອ່ານພວກມັນ
+something assumed	ມີການສົມມຸດ
 Sort	ຮຽງລຳດັບ
 Sort by	ຮຽງຕາມ
 Sort: {field}	ຮຽງລຳດັບ: {field}
@@ -3995,6 +4153,7 @@ Spectral indices	ດັດຊະນີສະເປກຕຣຳ
 Spectral profile	Spectral profile
 Speed	ຄວາມໄວ
 Speed Display	ສະແດງຄວາມໄວ
+Spike Height	ຄວາມສູງຈຸດແຫຼມ
 Split	ແຍກ
 Split (click the line)	ແຍກ (ຄລິກໃສ່ເສັ້ນ)
 Split Features	ແຍກຟີເຈີ
@@ -4088,6 +4247,8 @@ Std. Dev.	ຄ່າຜັນປ່ຽນມາດຕະຖານ
 Step	ຂັ້ນຕອນ
 Step back	ຖອຍຫຼັງໜຶ່ງຂັ້ນຕອນ
 Step forward	ເດີນໜ້າໜຶ່ງຂັ້ນຕອນ
+Step Height	ຄວາມສູງຂັ້ນ
+Step Ratio	ອັດຕາສ່ວນຂັ້ນ
 Step through a task.	ດຳເນີນການຜ່ານວຽກເທື່ອລະຂັ້ນຕອນ.
 Step through the days with the time slider (View › Time), which starts with the layer's days	ເລື່ອນເບິ່ງແຕ່ລະມື້ດ້ວຍແຖບເລື່ອນເວລາ (ມຸມມອງ › ເວລາ) ເຊິ່ງເລີ່ມຕົ້ນຈາກມື້ຂອງຊັ້ນຂໍ້ມູນ
 Step through the layer's times with the time slider (View › Time), which starts with them	ເລື່ອນເບິ່ງເວລາຂອງຊັ້ນຂໍ້ມູນດ້ວຍແຖບເລື່ອນເວລາ (ມຸມມອງ › ເວລາ) ເຊິ່ງເລີ່ມຕົ້ນຕາມເວລານັ້ນ
@@ -4129,6 +4290,7 @@ Subtypes	ປະເພດຍ່ອຍ
 Subtypes, one per line: code=name	ປະເພດຍ່ອຍ, ແຖວລະໜຶ່ງລາຍການ: ລະຫັດ=ຊື່
 Suggested filename: {name}	ຊື່ໄຟລ໌ທີ່ແນະນຳ: {name}
 Suitability Modeler	ຕົວສ້າງໂມເດວຄວາມເໝາະສົມ
+Sum	ຜົນບວກ
 Sum Fields	ຟິວຜົນລວມ
 Summarise	ສະຫຼຸບ
 Summarise a Data Cube over Time	ສະຫຼຸບກ້ອນຂໍ້ມູນ (Data Cube) ຕາມເວລາ
@@ -4162,11 +4324,13 @@ Symbology Pane	ໜ້າຕ່າງສັນຍະລັກວິທະຍາ
 Symbology Pane…	ໜ້າຕ່າງສັນຍະລັກວິທະຍາ…
 Symmetrical Difference	ຜົນຕ່າງສົມມາດ
 Sync	ຊິ້ງຄ໌ຂໍ້ມູນ
+System	ລະບົບ
 Tab	ແທັບ
 tab is required	ຈຳເປັນຕ້ອງມີແທັບ
 Tab, Enter, Space and arrow key bindings can override keyboard navigation.	ການກຳນົດປຸ່ມ Tab, Enter, Space ແລະ ປຸ່ມລູກສອນ ສາມາດແທນທີ່ການນຳທາງດ້ວຍແປ້ນພິມໄດ້.
 Table	ຕາຕະລາງ
 Table Frame	ກອບຕາຕະລາງ
+Table name	ຊື່ຕາຕະລາງ
 Table or layer	ຕາຕະລາງ ຫຼື ຊັ້ນຂໍ້ມູນ
 Tables	ຕາຕະລາງທັງໝົດ
 Tabulate Area	ຕາຕະລາງເນື້ອທີ່
@@ -4178,6 +4342,8 @@ Take the data in view offline, to edit and sync back later.	ນຳຂໍ້ມ�
 Take this bound out	ເອົາຂອບເຂດນີ້ອອກ
 Take this picture off the message	ເອົາຮູບນີ້ອອກຈາກຂໍ້ຄວາມ
 Take this point off	ເອົາຈຸດນີ້ອອກ
+Takes back this command's changes	ຍົກເລີກການປ່ຽນແປງຂອງຄຳສັ່ງນີ້
+Takes back this command's changes and the {n} after it	ຍົກເລີກການປ່ຽນແປງຂອງຄຳສັ່ງນີ້ ແລະ {n} ຄຳສັ່ງຫຼັງຈາກມັນ
 Target details ({operation}): {targets}	ລາຍລະອຽດເປົ້າໝາຍ ({operation}): {targets}
 Target Features	ຟີເຈີເປົ້າໝາຍ
 Target Key Field	ຟິວຫຼັກເປົ້າໝາຍ
@@ -4198,19 +4364,29 @@ Tennessee GIS	Tennessee GIS
 Tennessee GIS…	Tennessee GIS…
 Tennessee's public GIS data (Tennessee GeoData, geodata.tn.gov): property boundaries, transportation, health, hydrology and more.	ຂໍ້ມູນ GIS ສາທາລະນະຂອງລັດເທນເນສຊີ (Tennessee GeoData, geodata.tn.gov): ຂອບເຂດທີ່ດິນ, ຄົມມະນາຄົມ, ສາທາລະນະສຸກ, ອຸທົກກະສາດ ແລະ ອື່ນໆ.
 Terrain	ພູມສັນຖານ
+Terrain type	ປະເພດພູມສັນຖານ
 Test	ທົດສອບ
 Test Connection	ທົດສອບການເຊື່ອມຕໍ່
 Testing…	ກຳລັງທົດສອບ…
 Text	ຂໍ້ຄວາມ
 Text size	ຂະໜາດຂໍ້ຄວາມ
 Text Symbol	ສັນຍະລັກຂໍ້ຄວາມ
+Text typed for a graphic on another map or project was not saved.	ຂໍ້ຄວາມທີ່ພິມສຳລັບກຣາຟິກໃນແຜນທີ່ ຫຼື ໂຄງການອື່ນບໍ່ໄດ້ຖືກບັນທຶກ.
+Text typed for a graphic that is no longer there was not saved.	ຂໍ້ຄວາມທີ່ພິມສຳລັບກຣາຟິກທີ່ບໍ່ມີຢູ່ແລ້ວບໍ່ໄດ້ຖືກບັນທຶກ.
 Text, e.g. "name" || ' (' || round("pop" / 1e6, 1) || ' M)', in place of the field; size in points, color as '#RRGGBB', angle in degrees clockwise. Empty: the field's or the class's own.	ຂໍ້ຄວາມ, ເຊັ່ນ "name" || ' (' || round("pop" / 1e6, 1) || ' M)', ແທນຟິວ; ຂະໜາດເປັນພອຍ, ສີເປັນ '#RRGGBB', ມຸມເປັນອົງສາຕາມເຂັມໂມງ. ປະວ່າງ: ໃຊ້ຂອງຟິວ ຫຼື ຂອງຄລາສເອງ.
+Texture Shading	ການແຮເງົາແບບພື້ນຜິວ (Texture Shading)
 Th	ພຫ
+That approval was no longer waiting, so nothing was run or declined.	ການອະນຸມັດນັ້ນບໍ່ໄດ້ລໍຖ້າຢູ່ອີກແລ້ວ, ສະນັ້ນບໍ່ມີຫຍັງຖືກດຳເນີນການ ຫຼື ປະຕິເສດ.
 That connection would create a loop.	ການເຊື່ອມຕໍ່ນັ້ນຈະເຮັດໃຫ້ເກີດການວົນຊ້ຳ.
 the 100 km square letters aren't used in this zone	ຕົວອັກສອນສີ່ຫຼ່ຽມ 100 km ບໍ່ໄດ້ໃຊ້ໃນເຂດນີ້
 The active project or map changed; reopen Define Projection for the intended layer.	ໂຄງການ ຫຼື ແຜນທີ່ທີ່ໃຊ້ງານຢູ່ມີການປ່ຽນແປງ; ກະລຸນາເປີດ 'ກຳນົດເສັ້ນໂຄງ' ຄືນໃໝ່ສຳລັບຊັ້ນຂໍ້ມູນທີ່ຕ້ອງການ.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	ໂຄງການ ຫຼື ແຜນທີ່ທີ່ໃຊ້ງານຢູ່ມີການປ່ຽນແປງ; ກະລຸນາເປີດກ່ອງຂໍ້ຄວາມ GeoPackage ຄືນໃໝ່ສຳລັບຊັ້ນຂໍ້ມູນທີ່ຕ້ອງການ.
+The active project or map changed; reopen the PostGIS dialog for the intended layer.	ໂຄງການ ຫຼື ແຜນທີ່ທີ່ໃຊ້ງານຢູ່ປ່ຽນໄປ; ເປີດກ່ອງໂຕ້ຕອບ PostGIS ຄືນໃໝ່ສຳລັບຊັ້ນຂໍ້ມູນທີ່ຕ້ອງການ.
 The address fields are empty in every row.	ຟິວທີ່ຢູ່ຫວ່າງເປົ່າໃນທຸກໆແຖວ.
+The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	ຕົວເລືອກອື່ນຂອງທີ່ຢູ່, ຕາມທີ່ຂຽນໄວ້, ເຊັ່ນ encrypt=strict ຫຼື ca=…: ພວກມັນຍັງຄົງຢູ່ໃນທີ່ຢູ່.
+The AI Assistant is off. Pictures not attached: {n}.	AI ຜູ້ຊ່ວຍປິດຢູ່. ຮູບພາບທີ່ບໍ່ໄດ້ແນບ: {n}.
+The AI Assistant's conversation is kept until RustGIS closes: turn the extension on again to see it.	ການສົນທະນາຂອງ AI ຜູ້ຊ່ວຍຖືກເກັບໄວ້ຈົນກວ່າ RustGIS ຈະປິດ: ເປີດສ່ວນຂະຫຍາຍຄືນເພື່ອເບິ່ງມັນ.
+The AI Assistant's running request was stopped; what it had already done stays.	ຄຳຮ້ອງຂໍທີ່ກຳລັງດຳເນີນຂອງ AI ຜູ້ຊ່ວຍຖືກຢຸດແລ້ວ; ສິ່ງທີ່ມັນເຮັດໄປແລ້ວຍັງຄົງຢູ່.
 The angles run counterclockwise, as in mathematics	ມຸມຈະວົນທວນເຂັມໂມງ ຄືກັນກັບໃນຄະນິດສາດ
 The answer isn't UTF-8 text	ຄຳຕອບບໍ່ແມ່ນຂໍ້ຄວາມ UTF-8
 the answer isn't UTF-8 text	ຄຳຕອບບໍ່ແມ່ນຂໍ້ຄວາມ UTF-8
@@ -4228,7 +4404,8 @@ The Basemaps plugin's tab of public basemaps.	ແທັບແຜນທີ່ພ�
 The browser didn't give RustGIS the clipboard ({why}): paste with {keys}.	ບຣາວເຊີບໍ່ໄດ້ສົ່ງຄລິບບອດໃຫ້ RustGIS ({why}): ວາງດ້ວຍ {keys}.
 the browser kept neither a copy of it nor where to download it	ບຣາວເຊີບໍ່ໄດ້ເກັບທັງສຳເນົາຂອງມັນ ແລະ ບ່ອນທີ່ຈະດາວໂຫຼດມັນ
 the browser runs everything on one thread	ບຣາວເຊີເຮັດວຽກທຸກຢ່າງໃນເທຣດດຽວ
-the capture failed unexpectedly	ການບັນທຶກພາບລົ້ມເຫຼວຢ່າງບໍ່ຄາດຄິດ
+The certificate choice and the options were for the previous server, and were cleared. {next}	ການເລືອກໃບຢັ້ງຢືນ ແລະ ຕົວເລືອກແມ່ນສຳລັບເຊີບເວີກ່ອນໜ້າ, ແລະ ຖືກລຶບລ້າງແລ້ວ. {next}
+The ChatGPT sign-in under way was cancelled.	ການເຂົ້າສູ່ລະບົບ ChatGPT ທີ່ກຳລັງດຳເນີນຢູ່ຖືກຍົກເລີກແລ້ວ.
 The class these label groups and the Labeling pane edit.	ຄລາສທີ່ກຸ່ມປ້າຍກຳກັບເຫຼົ່ານີ້ ແລະ ໜ້າຕ່າງການໃສ່ປ້າຍກຳກັບໃຊ້ດັດແກ້.
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	ຂໍ້ມູນຄລິບບອດມາຮອດຫຼັງຈາກທ່ານຍ້າຍໄປບ່ອນອື່ນແລ້ວ ຈຶ່ງບໍ່ມີຫຍັງຖືກວາງ: ວາງດ້ວຍ {keys}.
 The collection's own licence wasn't read: {why}	ບໍ່ໄດ້ອ່ານໃບອະນຸຍາດຂອງຊຸດຂໍ້ມູນເອງ: {why}
@@ -4236,24 +4413,33 @@ The connection changed while its token was being generated. Generate it again.	�
 The connection failed; trying again in {seconds} s.	ການເຊື່ອມຕໍ່ລົ້ມເຫຼວ; ຈະລອງໃໝ່ໃນອີກ {seconds} ວິນາທີ.
 the connection has no id	ການເຊື່ອມຕໍ່ບໍ່ມີລະຫັດປະຈຳຕົວ (id)
 The constant base: used where no field is chosen, or the field holds no number.	ຖານຄົງທີ່: ໃຊ້ບ່ອນທີ່ບໍ່ໄດ້ເລືອກຟິວ, ຫຼື ຟິວບໍ່ມີຕົວເລກ.
-The coordinate format must be decimal, dms, utm or mgrs	ຮູບແບບພິກັດຕ້ອງເປັນ decimal, dms, utm ຫຼື mgrs
 The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Service's global products (NDVI, LAI, Burnt Area, Water Bodies, Land Cover…) and the Sentinel-1 and Sentinel-2 mosaics as COGs. Its STAC catalog is open, but reading its files needs a sign-in with a free account.	Copernicus Data Space Ecosystem ເຜີຍແຜ່ຜະລິດຕະພັນທົ່ວໂລກຂອງ Copernicus Land Monitoring Service (NDVI, LAI, Burnt Area, Water Bodies, Land Cover…) ແລະ ໂມເຊອິກ Sentinel-1 ແລະ Sentinel-2 ເປັນ COG. ລາຍການ STAC ຂອງມັນເປີດໃຫ້ໃຊ້, ແຕ່ການອ່ານໄຟລ໌ຂອງມັນຕ້ອງເຂົ້າສູ່ລະບົບດ້ວຍບັນຊີຟຣີ.
 The country list couldn't be read ({e}): type a country's code	ບໍ່ສາມາດອ່ານລາຍຊື່ປະເທດໄດ້ ({e}): ພິມລະຫັດປະເທດ
 The current elevation stays in effect while you edit inputs. Click Apply elevation to apply the value and units.	ລະດັບຄວາມສູງປະຈຸບັນຍັງຄົງມີຜົນໃນຂະນະທີ່ທ່ານດັດແກ້ຂໍ້ມູນຂາເຂົ້າ. ຄລິກ 'ນຳໃຊ້ລະດັບຄວາມສູງ' ເພື່ອນຳໃຊ້ຄ່າ ແລະ ຫົວໜ່ວຍ.
+The cursor's line and column, and how many characters are selected	ແຖວ ແລະ ຖັນຂອງເຄີເຊີ, ແລະ ຈຳນວນຕົວອັກສອນທີ່ຖືກເລືອກ
+The database's table names for completion couldn't be read: {reason}	ບໍ່ສາມາດອ່ານຊື່ຕາຕະລາງຂອງຖານຂໍ້ມູນສຳລັບການຕື່ມອັດຕະໂນມັດໄດ້: {reason}
 The dataset has nothing RustGIS can add	ຊຸດຂໍ້ມູນນີ້ບໍ່ມີສິ່ງທີ່ RustGIS ສາມາດເພີ່ມໄດ້
+the deletion	ການລຶບ
 The desktop app adds data cubes	ແອັບເດັສທັອບສາມາດເພີ່ມກ້ອນຂໍ້ມູນ (data cubes) ໄດ້
+The distance between lines, as a multiple of the usual	ໄລຍະຫ່າງລະຫວ່າງແຖວ, ເປັນຈຳນວນເທົ່າຂອງໄລຍະປົກກະຕິ
 The distance between two marks along the line	ໄລຍະຫ່າງລະຫວ່າງສອງເຄື່ອງໝາຍຕາມລວງເສັ້ນ
 The distance to widen by is a number, 0 or more	ໄລຍະທີ່ຈະຂະຫຍາຍແມ່ນຕົວເລກ, 0 ຫຼື ຫຼາຍກວ່າ
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	ຄຳແປທີ່ດາວໂຫຼດມາບໍ່ມີຊື່ເຄື່ອງມືເຫຼົ່ານີ້ເລີຍ: ອາດເປັນສຳລັບ GeoLibre ລຸ້ນອື່ນ.
 the Earthdata Login token	ໂທເຄັນ Earthdata Login
+The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	ຄ່າ easting ແລະ northing ໃນລະບົບທີ່ເລືອກ; ຫຼື ການອ້າງອີງ UTM ຫຼື MGRS, ຫຼື ຄ່າ easting ແລະ northing ພ້ອມລະບົບຂອງມັນ, ແທນທັງສອງຢ່າງ.
 The environment (AWS_ACCESS_KEY_ID…)	ສະພາບແວດລ້ອມລະບົບ (AWS_ACCESS_KEY_ID…)
+The feature was deleted from the map.	ຟີເຈີຖືກລຶບອອກຈາກແຜນທີ່ແລ້ວ.
 The features where the map is	ຟີເຈີໃນບໍລິເວນທີ່ແຜນທີ່ຕັ້ງຢູ່
+The Find field takes {max} characters: {n} left out	ຊ່ອງຊອກຫາຮັບໄດ້ {max} ຕົວອັກສອນ: ປະອອກ {n} ຕົວ
 The first 1,000 entries; narrow it down a folder at a time.	1,000 ລາຍການທຳອິດ; ຈຳກັດຂອບເຂດໃຫ້ແຄບລົງເທື່ອລະໂຟນເດີ.
 The first {n} are listed.	ສະແດງ {n} ລາຍການທຳອິດ.
 The first {n} are shown: search to narrow them.	ສະແດງ {n} ລາຍການທຳອິດ: ຄົ້ນຫາເພື່ອຈຳກັດຂອບເຂດໃຫ້ແຄບລົງ.
 The first {n} of them are listed; the filter searches all of them.	{n} ລາຍການທຳອິດຖືກສະແດງ; ຕົວກັ່ນຕອງຄົ້ນຫາທັງໝົດ.
 The first {n} rows	{n} ແຖວທຳອິດ
 The flowtrace didn't answer: the whole flowline nearest the point is shown.	ການຕິດຕາມສາຍນ້ຳໄຫຼບໍ່ມີການຕອບສະໜອງ: ສະແດງສາຍນ້ຳໄຫຼທັງໝົດທີ່ຢູ່ໃກ້ຈຸດທີ່ສຸດ.
+The form can't show this address ({why}): keep using the address.	ແບບຟອມບໍ່ສາມາດສະແດງທີ່ຢູ່ນີ້ໄດ້ ({why}): ໃຫ້ໃຊ້ທີ່ຢູ່ຕໍ່ໄປ.
+The form can't show this address's database name: keep using the address.	ແບບຟອມບໍ່ສາມາດສະແດງຊື່ຖານຂໍ້ມູນຂອງທີ່ຢູ່ນີ້ໄດ້: ໃຫ້ໃຊ້ທີ່ຢູ່ຕໍ່ໄປ.
+the geodatabase catalog couldn't be read: {why}	ບໍ່ສາມາດອ່ານແຄັດຕາລັອກ geodatabase ໄດ້: {why}
 The grid already has the basemap's color	ຕາໜ່າງມີສີຂອງແຜນທີ່ພື້ນຖານຢູ່ແລ້ວ
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	ຕົວເລກຕາໜ່າງຕ້ອງເປັນຈຳນວນຄູ່ຈາກ 0 ຫາ 10, ເຄິ່ງໜຶ່ງສຳລັບ easting ແລະ ເຄິ່ງໜຶ່ງສຳລັບ northing
 The grid's color and opacity	ສີ ແລະ ຄວາມທຶບແສງຂອງຕາໜ່າງ
@@ -4276,6 +4462,7 @@ the keychain backend stopped unexpectedly	ລະບົບເບື້ອງຫ�
 the keychain worker stopped	ຕົວປະມວນຜົນ keychain ຢຸດເຮັດວຽກ
 The keys saved on this computer were forgotten; a login in this session keeps working.	ຄີທີ່ບັນທຶກໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້ຖືກລຶບການຈື່ຈຳແລ້ວ; ແຕ່ການເຂົ້າສູ່ລະບົບໃນວາລະນີ້ຍັງຄົງໃຊ້ງານໄດ້ຕໍ່ໄປ.
 The kilometres' last two digits, as topographic maps print them: 43 for 543000.	ສອງໂຕເລກທ້າຍຂອງກິໂລແມັດ ຕາມທີ່ພິມໃນແຜນທີ່ພູມສັນຖານ: 43 ແທນໃຫ້ 543000.
+The label goes where it fits best inside the polygon; if that is taken, where it goes without this.	ປ້າຍກຳກັບຈະຖືກວາງໃນບ່ອນທີ່ເໝາະສົມທີ່ສຸດພາຍໃນຮູບຫຼາຍແຈ; ຖ້າບ່ອນນັ້ນຖືກໃຊ້ແລ້ວ, ຈະວາງບ່ອນທີ່ມັນຈະໄປຖ້າບໍ່ມີຕົວເລືອກນີ້.
 The label starts at the point and runs square to the nearest line of the layer chosen below.	ປ້າຍກຳກັບເລີ່ມທີ່ຈຸດ ແລະ ແລ່ນຕັ້ງສາກກັບເສັ້ນທີ່ໃກ້ທີ່ສຸດຂອງຊັ້ນຂໍ້ມູນທີ່ເລືອກຂ້າງລຸ່ມ.
 the latitude band must be a letter from C to X (not I or O)	ແຖບເສັ້ນຂະໜານຕ້ອງເປັນຕົວອັກສອນຈາກ C ຫາ X (ບໍ່ແມ່ນ I ຫຼື O)
 the layer Export Features was opened on is gone	ຊັ້ນຂໍ້ມູນທີ່ ສົ່ງອອກຟີເຈີ ເປີດໃຊ້ນັ້ນບໍ່ມີແລ້ວ
@@ -4284,13 +4471,13 @@ The layer's file couldn't be read: {error}	ບໍ່ສາມາດອ່ານ�
 The layer's fills	ສີຕື່ມຂອງຊັ້ນຂໍ້ມູນ
 the layer's projected system, else degrees	ລະບົບສາຍແຜນທີ່ຂອງຊັ້ນຂໍ້ມູນ, ບໍ່ດັ່ງນັ້ນແມ່ນອົງສາ
 The layer's strokes	ເສັ້ນຂອງຊັ້ນຂໍ້ມູນ
-the layout export failed unexpectedly	ການສົ່ງອອກການຈັດໜ້າລົ້ມເຫຼວຢ່າງບໍ່ຄາດຄິດ
 The link doesn't say its STAC API: Find Items searches {api}	ລິ້ງບໍ່ໄດ້ລະບຸ STAC API: ການຄົ້ນຫາລາຍການຈະຄົ້ນຫາ {api}
 The list of plugins to browse. Leave it empty for the RustGIS plugin registry.	ລາຍຊື່ປລັກອິນທີ່ຈະເບິ່ງ. ປະວ່າງໄວ້ເພື່ອໃຊ້ຄັງລົງທະບຽນປລັກອິນຂອງ RustGIS.
 The log cut it short or took its secrets out: it would run only in part	ບັນທຶກໄດ້ຕັດມັນໃຫ້ສັ້ນ ຫຼື ເອົາຂໍ້ມູນລັບອອກ: ມັນຈະເຮັດວຽກໄດ້ພຽງບາງສ່ວນ
 The login is available for this session but was not remembered on this computer.	ການເຂົ້າສູ່ລະບົບໃຊ້ໄດ້ສຳລັບເຊສຊັນນີ້ ແຕ່ບໍ່ໄດ້ຈົດຈຳໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້.
 The longest a callout's line may be.	ຄວາມຍາວສູງສຸດຂອງເສັ້ນຊີ້.
 The map at the left; the title, locator, legend, sources and reference in a panel at the right.	ແຜນທີ່ຢູ່ເບື້ອງຊ້າຍ; ຫົວຂໍ້, ແຜນທີ່ດັດຊະນີ, ຄຳອະທິບາຍສັນຍະລັກ, ແຫຼ່ງຂໍ້ມູນ ແລະ ອ້າງອີງ ຢູ່ໃນແຜງເບື້ອງຂວາ.
+The map from side to side of the page; a kicker and title over it, the footer under a thin rule.	ແຜນທີ່ເຕັມຄວາມກວ້າງຂອງໜ້າ; ຂໍ້ຄວາມນຳ ແລະ ຫົວຂໍ້ຢູ່ເທິງ, ສ່ວນທ້າຍຢູ່ລຸ່ມເສັ້ນບາງ.
 the map has no GeoPackage layer loaded for editing (Home › Add Data › Edit GeoPackage Table…)	ແຜນທີ່ບໍ່ມີຊັ້ນຂໍ້ມູນ GeoPackage ທີ່ໂຫຼດມາເພື່ອດັດແກ້ (ໜ້າຫຼັກ › ເພີ່ມຂໍ້ມູນ › ດັດແກ້ຕາຕະລາງ GeoPackage…)
 the map has no layers	ແຜນທີ່ບໍ່ມີຊັ້ນຂໍ້ມູນ
 The map has no line or polygon layer to be square to.	ແຜນທີ່ບໍ່ມີຊັ້ນຂໍ້ມູນເສັ້ນ ຫຼື ຮູບຫຼາຍແຈໃຫ້ຕັ້ງສາກນຳ.
@@ -4301,6 +4488,7 @@ the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was
 the map it was asked for isn't open	ແຜນທີ່ທີ່ຮ້ອງຂໍບໍ່ໄດ້ເປີດຢູ່
 The map view as it is now	ມຸມມອງແຜນທີ່ຕາມທີ່ເປັນຢູ່ຕອນນີ້
 The map's extent isn't known yet	ຍັງບໍ່ທັນຮູ້ຂອບເຂດຂອງແຜນທີ່ເທື່ອ
+The map's system ({system})	ລະບົບຂອງແຜນທີ່ ({system})
 The map's UTM zone, else the frame's	ເຂດ UTM ຂອງແຜນທີ່, ບໍ່ດັ່ງນັ້ນແມ່ນຂອງກອບ
 The map's view takes {n} of Overture's {ty} files (up to {max}): zoom in, or add the theme as map tiles	ມຸມມອງແຜນທີ່ຕ້ອງໃຊ້ {n} ໄຟລ໌ {ty} ຂອງ Overture (ສູງສຸດ {max}): ຊູມເຂົ້າ ຫຼື ເພີ່ມຮູບແບບເປັນໄທລ໌ແຜນທີ່
 The map's, else its UTM zone	ຂອງແຜນທີ່, ຖ້າບໍ່ດັ່ງນັ້ນແມ່ນເຂດ UTM ຂອງມັນ
@@ -4308,6 +4496,8 @@ The marker to change is no longer there	ສັນຍະລັກຈຸດທີ�
 the MCP relay couldn't start	ບໍ່ສາມາດເລີ່ມຕົ້ນຣີເລ MCP ໄດ້
 The MCP relay couldn't start; agents can still use the file bridge. Click to turn agents off	ບໍ່ສາມາດເລີ່ມຕົ້ນຣີເລ MCP ໄດ້; ຕົວແທນຍັງຄົງສາມາດໃຊ້ຂົວເຊື່ອມຕໍ່ໄຟລ໌ໄດ້. ຄລິກເພື່ອປິດການໃຊ້ງານຕົວແທນ
 The menu bar keeps that key: choose another.	ແຖບເມນູໃຊ້ປຸ່ມນັ້ນແລ້ວ: ກະລຸນາເລືອກປຸ່ມອື່ນ.
+The message is in the message box, above what was being written: send it from there.	ຂໍ້ຄວາມຢູ່ໃນກ່ອງຂໍ້ຄວາມ, ເໜືອສິ່ງທີ່ກຳລັງຂຽນຢູ່: ສົ່ງມັນຈາກບ່ອນນັ້ນ.
+The messages waiting for the assistant are at most {size} KiB together: this one isn't sent.	ຂໍ້ຄວາມທີ່ລໍຖ້າຜູ້ຊ່ວຍລວມກັນໄດ້ຫຼາຍສຸດ {size} KiB: ຂໍ້ຄວາມນີ້ບໍ່ຖືກສົ່ງ.
 The model answering; click to change it	ໂມເດວກຳລັງຕອບ; ຄລິກເພື່ອປ່ຽນ
 The model declined this request.	ໂມເດວປະຕິເສດຄຳຮ້ອງຂໍນີ້.
 The model declined this request: {why}	ໂມເດວປະຕິເສດຄຳຮ້ອງຂໍນີ້: {why}
@@ -4334,6 +4524,7 @@ The password is sent only to Copernicus Data Space's sign-in server and never ke
 The password must be at most 4096 bytes, without control characters.	ລະຫັດຜ່ານຕ້ອງມີບໍ່ເກີນ 4096 ໄບຕ໌, ໂດຍບໍ່ມີຕົວອັກສອນຄວບຄຸມ.
 The password or key must fit a 4096-byte HTTP header, without control characters.	ລະຫັດຜ່ານ ຫຼື ຄີຕ້ອງພໍດີກັບ HTTP header 4096 ໄບຕ໌, ໂດຍບໍ່ມີຕົວອັກສອນຄວບຄຸມ.
 The password was refused. Type a password to try again.	ລະຫັດຜ່ານບໍ່ຖືກຕ້ອງ. ພິມລະຫັດຜ່ານເພື່ອລອງໃໝ່.
+The paste would make the script larger than 1 MB: nothing was pasted	ການວາງຈະເຮັດໃຫ້ສະຄຣິບໃຫຍ່ກວ່າ 1 MB: ບໍ່ມີຫຍັງຖືກວາງ
 the phone keeps a recovery copy after edits	ໂທລະສັບເກັບສຳເນົາກູ້ຄືນຫຼັງການແກ້ໄຂ
 the picture is too large to show	ຮູບພາບໃຫຍ່ເກີນໄປທີ່ຈະສະແດງ
 the picture is too large to show, or isn't one	ຮູບພາບໃຫຍ່ເກີນໄປທີ່ຈະສະແດງ ຫຼື ບໍ່ແມ່ນໄຟລ໌ຮູບພາບ
@@ -4347,12 +4538,13 @@ The plugins installed in this browser can't be read, so this change isn't rememb
 The plugins installed in this browser couldn't be read (they aren't a JSON list): none is loaded, and plugins installed or removed now aren't remembered.	ອ່ານປລັກອິນທີ່ຕິດຕັ້ງໃນບຣາວເຊີນີ້ບໍ່ໄດ້ (ພວກມັນບໍ່ແມ່ນລາຍການ JSON): ບໍ່ມີອັນໃດຖືກໂຫຼດ, ແລະ ປລັກອິນທີ່ຕິດຕັ້ງ ຫຼື ລຶບອອກຕອນນີ້ຈະບໍ່ຖືກຈົດຈຳ.
 The polygon layer doesn't draw at this scale. Zoom in or out until it draws, then draw.	ຊັ້ນຂໍ້ມູນຮູບຫຼາຍແຈບໍ່ແຕ້ມໃນມາດຕາສ່ວນນີ້. ຊູມເຂົ້າ ຫຼື ອອກຈົນມັນແຕ້ມ, ແລ້ວແຕ້ມ.
 The portal's OAuth app	ແອັບ OAuth ຂອງພໍທັລ
-the presentation export failed unexpectedly	ການສົ່ງອອກບົດສະເໜີລົ້ມເຫຼວຢ່າງບໍ່ຄາດຄິດ
-the preview failed unexpectedly	ການສະແດງຕົວຢ່າງລົ້ມເຫຼວຢ່າງບໍ່ຄາດຄິດ
+the preview	ການສະແດງຕົວຢ່າງ
 The preview replaces the boundary; curved grid edges remain straight-edge approximations after projection. Saved/exported results are ordinary polygons.	ຕົວຢ່າງແທນທີ່ເສັ້ນຂອບ; ຂອບຕາໜ່າງທີ່ໂຄ້ງຍັງເປັນການປະມານດ້ວຍຂອບຊື່ຫຼັງການສາຍແສງ. ຜົນທີ່ບັນທຶກ/ສົ່ງອອກແມ່ນຮູບຫຼາຍແຈທຳມະດາ.
 The project changed while this was open: check the changes, then answer again.	ໂຄງການມີການປ່ຽນແປງໃນຂະນະທີ່ໜ້າຕ່າງນີ້ເປີດຢູ່: ກວດເບິ່ງການປ່ຽນແປງ ແລ້ວຕອບອີກຄັ້ງ.
 The project downloads as this file, to the folder your browser saves downloads in.	ໂຄງການຈະດາວໂຫຼດເປັນໄຟລ໌ນີ້ ໄປຍັງໂຟນເດີດາວໂຫຼດຂອງບຣາວເຊີຂອງທ່ານ.
-The project or map changed. Choose an image again or select Web Mercator grid metres before drawing.	ໂຄງການ ຫຼື ແຜນທີ່ປ່ຽນໄປ. ເລືອກຮູບພາບອີກຄັ້ງ ຫຼື ເລືອກແມັດຕາໜ່າງ Web Mercator ກ່ອນແຕ້ມ.
+the project has no standalone tables	ໂຄງການບໍ່ມີຕາຕະລາງແບບແຍກຕ່າງຫາກ
+The project keeps where the file is. Read in place, a view at a time: to edit it or define its projection, Load All Features first.	ໂຄງການເກັບບ່ອນຢູ່ຂອງໄຟລ໌. ອ່ານຢູ່ກັບທີ່, ເທື່ອລະມຸມມອງ: ເພື່ອແກ້ໄຂ ຫຼື ກຳນົດການຄາດພາບຂອງມັນ, ໃຫ້ ໂຫຼດຟີເຈີທັງໝົດ ກ່ອນ.
+The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing.	ໂຄງການ ຫຼື ແຜນທີ່ປ່ຽນໄປ. ເລືອກຮູບພາບອີກຄັ້ງ, ຫຼື ຕາໜ່າງທີ່ບໍ່ມີຮູບພາບ (ແມັດຕາໜ່າງ Web Mercator, ຫຼື ຕາໜ່າງຂອງຊັ້ນຂໍ້ມູນເອງ), ກ່ອນແຕ້ມ.
 The project's items in place of the map.	ລາຍການຂອງໂຄງການແທນທີ່ແຜນທີ່.
 The project's thumbnail, from an image.	ຮູບຕົວຢ່າງຂອງໂຄງການ, ຈາກຮູບພາບ.
 The project's thumbnail, from the map view.	ຮູບຕົວຢ່າງຂອງໂຄງການ, ຈາກມຸມມອງແຜນທີ່.
@@ -4368,15 +4560,15 @@ the recovery copy is incomplete	ສຳເນົາກູ້ຄືນບໍ່ສ
 the recovery copy is too large (maximum {mib} MiB on this computer)	ສຳເນົາກູ້ຄືນໃຫຍ່ເກີນໄປ (ສູງສຸດ {mib} MiB ໃນຄອມພິວເຕີນີ້)
 the recovery copy isn't text	ສຳເນົາກູ້ຄືນບໍ່ແມ່ນຂໍ້ຄວາມ
 the release isn't known	ບໍ່ຮູ້ລຸ້ນປ່ອຍ
+The Replace field takes {max} characters: {n} left out	ຊ່ອງປ່ຽນແທນຮັບໄດ້ {max} ຕົວອັກສອນ: ປະອອກ {n} ຕົວ
 The reply reached its length limit.	ຄຳຕອບຍາວຮອດຂີດຈຳກັດແລ້ວ.
 The reply stopped before completion; no actions were run.	ຄຳຕອບຢຸດກ່ອນທີ່ຈະສຳເລັດ; ບໍ່ມີການດຳເນີນການໃດໆ.
 The reply stopped early ({reason}).	ຄຳຕອບຢຸດກ່ອນກຳນົດ ({reason}).
-the report export failed unexpectedly	ການສົ່ງອອກລາຍງານລົ້ມເຫຼວຢ່າງບໍ່ຄາດຄິດ
 The request failed.	ຄຳຮ້ອງຂໍລົ້ມເຫຼວ.
 The result wired into this output is added to the map under this name.	ຜົນຮັບທີ່ເຊື່ອມຕໍ່ກັບຜົນອອກນີ້ຈະຖືກເພີ່ມໃສ່ແຜນທີ່ພາຍໃຕ້ຊື່ນີ້.
+The room this class's labels keep free of other labels.	ພື້ນທີ່ທີ່ປ້າຍກຳກັບຂອງຄລາສນີ້ຮັກສາໃຫ້ວ່າງຈາກປ້າຍກຳກັບອື່ນ.
 The sample tile changes the connection's origin. Use a concrete hostname to test with a saved login.	ແຜ່ນຕົວຢ່າງປ່ຽນ origin ຂອງການເຊື່ອມຕໍ່. ໃຊ້ hostname ທີ່ແນ່ນອນເພື່ອທົດສອບດ້ວຍການເຂົ້າສູ່ລະບົບທີ່ບັນທຶກໄວ້.
 The saved arrangements of publication layouts can't be read: they are left as they are, and arrangements saved now last only until the app closes.	ອ່ານການຈັດວາງທີ່ບັນທຶກໄວ້ຂອງໂຄງຮ່າງການພິມເຜີຍແຜ່ບໍ່ໄດ້: ພວກມັນຖືກປະໄວ້ຕາມເດີມ, ແລະ ການຈັດວາງທີ່ບັນທຶກຕອນນີ້ຈະຢູ່ພຽງຈົນກວ່າແອັບຈະປິດ.
-The saved coordinate format isn't known to this version, so decimal degrees are shown.	ລຸ້ນນີ້ບໍ່ຮູ້ຈັກຮູບແບບພິກັດທີ່ບັນທຶກໄວ້, ສະນັ້ນຈຶ່ງສະແດງເປັນອົງສາທົດສະນິຍົມ.
 The saved favourite arrangement of publication layouts can't be used ({why}), so "classic" is used.	ການຈັດລຽງທີ່ມັກຂອງໜ້າຈັດວາງສິ່ງພິມທີ່ບັນທຶກໄວ້ບໍ່ສາມາດໃຊ້ໄດ້ ({why}), ສະນັ້ນຈຶ່ງໃຊ້ "classic".
 The saved login could not be forgotten. The connection was not changed.	ບໍ່ສາມາດລືມການເຂົ້າສູ່ລະບົບທີ່ບັນທຶກໄວ້ໄດ້. ການເຊື່ອມຕໍ່ບໍ່ໄດ້ຖືກປ່ຽນແປງ.
 The saved login could not be used. Enter it again.	ບໍ່ສາມາດໃຊ້ການເຂົ້າສູ່ລະບົບທີ່ບັນທຶກໄວ້ໄດ້. ປ້ອນອີກຄັ້ງ.
@@ -4394,6 +4586,8 @@ The search area has no point, line or polygon to search with	ພື້ນທີ�
 The search area is still loading: search when it has finished	ພື້ນທີ່ຄົ້ນຫາຍັງກຳລັງໂຫຼດ: ຄົ້ນຫາເມື່ອມັນໂຫຼດສຳເລັດ
 the selected features	ຟີເຈີທີ່ເລືອກ
 The selected GeoPackage layer is no longer available; choose a layer	ຊັ້ນຂໍ້ມູນ GeoPackage ທີ່ເລືອກບໍ່ພ້ອມໃຊ້ງານອີກຕໍ່ໄປ; ເລືອກຊັ້ນຂໍ້ມູນ
+The selected layer is read in place. Points will go into a new layer instead.	ຊັ້ນຂໍ້ມູນທີ່ເລືອກຖືກອ່ານຢູ່ກັບທີ່. ຈຸດຈະຖືກໃສ່ໃນຊັ້ນຂໍ້ມູນໃໝ່ແທນ.
+The selected PostGIS layer is no longer available; choose a layer	ຊັ້ນຂໍ້ມູນ PostGIS ທີ່ເລືອກບໍ່ມີໃຫ້ໃຊ້ອີກແລ້ວ; ເລືອກຊັ້ນຂໍ້ມູນ
 The server answered, but the response is not a usable tile.	ເຊີບເວີຕອບແລ້ວ, ແຕ່ການຕອບບໍ່ແມ່ນແຜ່ນທີ່ໃຊ້ໄດ້.
 The server didn't answer the token request in time.	ເຊີບເວີບໍ່ໄດ້ຕອບການຮ້ອງຂໍໂທເຄັນທັນເວລາ.
 The server didn't give a token. Check the user name, password and token endpoint.	ເຊີບເວີບໍ່ໄດ້ໃຫ້ໂທເຄັນ. ກວດຊື່ຜູ້ໃຊ້, ລະຫັດຜ່ານ ແລະ Endpoint ໂທເຄັນ.
@@ -4403,6 +4597,7 @@ The server refused the request.	ເຊີບເວີປະຕິເສດຄຳ
 The server took too long to answer.	ເຊີບເວີໃຊ້ເວລາຕອບສະໜອງດົນເກີນໄປ.
 The server's answer to the token request was too large.	ການຕອບຂອງເຊີບເວີຕໍ່ການຮ້ອງຂໍໂທເຄັນໃຫຍ່ເກີນໄປ.
 The server's answer wasn't an ArcGIS token.	ການຕອບຂອງເຊີບເວີບໍ່ແມ່ນໂທເຄັນ ArcGIS.
+The service import was cancelled because the map or project in view changed.	ການນຳເຂົ້າບໍລິການຖືກຍົກເລີກ ເພາະແຜນທີ່ ຫຼື ໂຄງການທີ່ສະແດງຢູ່ປ່ຽນໄປ.
 The service may be private or need a token.	ການບໍລິການອາດຈະເປັນສ່ວນຕົວ ຫຼື ຕ້ອງການໂທເຄັນ.
 The service needs a sign-in or a token.	ການບໍລິການຕ້ອງການການເຂົ້າສູ່ລະບົບ ຫຼື ໂທເຄັນ.
 The service test requires a credential-free HTTP or HTTPS address at the connection's origin.	ການທົດສອບບໍລິການຕ້ອງໃຊ້ທີ່ຢູ່ HTTP ຫຼື HTTPS ທີ່ບໍ່ມີຂໍ້ມູນຢັ້ງຢືນຕົວຕົນ ທີ່ຕົ້ນທາງຂອງການເຊື່ອມຕໍ່.
@@ -4432,6 +4627,8 @@ The system keychain could not complete the request.	keychain ຂອງລະບ�
 The system keychain is locked or access was refused.	keychain ຂອງລະບົບຖືກລັອກ ຫຼື ການເຂົ້າເຖິງຖືກປະຕິເສດ.
 The system keychain is unavailable, so this sign-in won't be remembered: it lasts until RustGIS closes.	keychain ຂອງລະບົບບໍ່ພ້ອມໃຊ້ງານ ດັ່ງນັ້ນການເຂົ້າສູ່ລະບົບນີ້ຈະບໍ່ຖືກຈື່ໄວ້: ມັນຈະຄົງຢູ່ຈົນກວ່າຈະປິດ RustGIS.
 The system keychain is unavailable.	keychain ຂອງລະບົບບໍ່ພ້ອມໃຊ້ງານ.
+The system refused a thread to do this on ({error}); try again	ລະບົບປະຕິເສດການໃຫ້ເທຣດເພື່ອເຮັດສິ່ງນີ້ ({error}); ລອງໃໝ່
+the system refused a thread to read them on ({error})	ລະບົບປະຕິເສດການໃຫ້ເທຣດເພື່ອອ່ານພວກມັນ ({error})
 The task's steps changed, so the step being edited was closed: edit it again.	ຂັ້ນຕອນຂອງວຽກມີການປ່ຽນແປງ ຈຶ່ງປິດຂັ້ນຕອນທີ່ກຳລັງດັດແກ້ຢູ່: ກະລຸນາດັດແກ້ໃໝ່ອີກຄັ້ງ.
 The tile URL has an unsupported placeholder.	URL ແຜ່ນມີ placeholder ທີ່ບໍ່ຮອງຮັບ.
 The time series couldn't start: {error}	ອະນຸກົມເວລາເລີ່ມບໍ່ໄດ້: {error}
@@ -4452,11 +4649,16 @@ The token request was cancelled.	ການຮ້ອງຂໍໂທເຄັນ�
 the tool's own	ຂອງເຄື່ອງມືເອງ
 the tool's own; {d}	ຂອງເຄື່ອງມືເອງ; {d}
 The tools run on this project: saved with it, and each can run again	ເຄື່ອງມືທີ່ເຮັດວຽກໃນໂຄງການນີ້: ບັນທຶກພ້ອມກັບໂຄງການ, ແລະ ແຕ່ລະອັນສາມາດເຮັດວຽກອີກຄັ້ງ
+The trend	ແນວໂນ້ມ
 The trend couldn't start: {error}	ບໍ່ສາມາດເລີ່ມຕົ້ນການວິເຄາະທ່າອ່ຽງໄດ້: {error}
-The trend failed unexpectedly	ການວິເຄາະທ່າອ່ຽງລົ້ມເຫຼວຢ່າງບໍ່ຄາດຄິດ
 The trend finished after another project was opened, so it wasn't added	ການວິເຄາະທ່າອ່ຽງສຳເລັດຫຼັງຈາກເປີດໂຄງການອື່ນແລ້ວ ຈຶ່ງບໍ່ໄດ້ຖືກເພີ່ມເຂົ້າ
 the UTM zone must be 1 to 60	ເຂດ UTM ຕ້ອງເປັນ 1 ຫາ 60
+The value of 1 feature isn't listed: longer than {max} characters, with a line break or other control character, or too large	ຄ່າຂອງ 1 ຟີເຈີບໍ່ໄດ້ຖືກລະບຸ: ຍາວກວ່າ {max} ຕົວອັກສອນ, ມີການຂຶ້ນແຖວໃໝ່ ຫຼື ຕົວອັກສອນຄວບຄຸມອື່ນ, ຫຼື ໃຫຍ່ເກີນໄປ
+The values of {n} features aren't listed: longer than {max} characters, with a line break or other control character, or too large	ຄ່າຂອງ {n} ຟີເຈີບໍ່ໄດ້ຖືກລະບຸ: ຍາວກວ່າ {max} ຕົວອັກສອນ, ມີການຂຶ້ນແຖວໃໝ່ ຫຼື ຕົວອັກສອນຄວບຄຸມອື່ນ, ຫຼື ໃຫຍ່ເກີນໄປ
 The values shown from black to white, the same for every date and tile (the band's own units). Empty: each file's own stretch.	ຄ່າທີ່ສະແດງຈາກສີດຳຫາສີຂາວ ຄືກັນສຳລັບທຸກວັນທີ ແລະ ທຸກໄທລ໌ (ຫົວໜ່ວຍຂອງແຖບຄື້ນເອງ). ຖ້າຫວ່າງເປົ່າ: ໃຊ້ການດຶງຍືດຂອງແຕ່ລະໄຟລ໌ເອງ.
+The version that lost	ເວີຊັນທີ່ເສຍ
+The versions that lost when edits came back to the map '{map}'. Dismiss one once it has been dealt with; Undo brings it back.	ເວີຊັນທີ່ເສຍເມື່ອການແກ້ໄຂກັບຄືນມາສູ່ແຜນທີ່ '{map}'. ປິດອັນໜຶ່ງເມື່ອຈັດການແລ້ວ; ກັບຄືນ ຈະນຳມັນກັບມາ.
+The vertex can't be placed there: that place has no longitude/latitude	ບໍ່ສາມາດວາງຈຸດຍອດຢູ່ບ່ອນນັ້ນໄດ້: ບ່ອນນັ້ນບໍ່ມີເສັ້ນແວງ/ເສັ້ນຂະໜານ
 the view has no extent	ມຸມມອງບໍ່ມີຂອບເຂດ
 The view is larger than one read: its centre was read (zoom in for the rest)	ມຸມມອງໃຫຍ່ກວ່າການອ່ານຄັ້ງດຽວ: ອ່ານສະເພາະສ່ວນໃຈກາງ (ຊູມເຂົ້າເພື່ອເບິ່ງສ່ວນທີ່ເຫຼືອ)
 the web app	ເວັບແອັບ
@@ -4469,9 +4671,11 @@ The {n} waiting after it were left too	{n} ອັນທີ່ລໍຖ້າຢ�
 Theme	ຮູບແບບສີສັນ
 Theme {name} loaded and kept at {path}	ໂຫຼດຮູບແບບສີສັນ {name} ແລ້ວ ແລະ ເກັບໄວ້ທີ່ {path}
 There is no expression defined.	ບໍ່ມີການກຳນົດນິພົດໄວ້.
+There is no offline area '{name}'.	ບໍ່ມີພື້ນທີ່ອອບລາຍນ໌ '{name}'.
 There is no touch interface to go back to: it is on phones.	ບໍ່ມີສ່ວນຕິດຕໍ່ແບບສຳຜັດໃຫ້ກັບໄປ: ມັນມີຢູ່ໃນໂທລະສັບ.
 there is no unsaved work to recover	ບໍ່ມີວຽກທີ່ຍັງບໍ່ໄດ້ບັນທຶກໃຫ້ກູ້ຄືນ
 Thermal	ຄວາມຮ້ອນ
+These diagnostics help someone find what went wrong: this RustGIS and computer, the bugs met, the last commands as a script that runs them again, and Messages. Logins and secrets RustGIS recognises are taken out, but not every password can be told from other text, and file paths and layer names stay. Read them first, and delete anything you don't want to share: Copy and Report on GitHub use the text as you leave it.	ຂໍ້ມູນການກວດວິນິດໄສເຫຼົ່ານີ້ຊ່ວຍໃຫ້ຜູ້ອື່ນຊອກຫາວ່າມີຫຍັງຜິດພາດ: RustGIS ແລະ ຄອມພິວເຕີນີ້, ບັກທີ່ພົບ, ຄຳສັ່ງຫຼ້າສຸດເປັນສະຄຣິບທີ່ດຳເນີນພວກມັນອີກຄັ້ງ, ແລະ ຂໍ້ຄວາມ. ຂໍ້ມູນເຂົ້າສູ່ລະບົບ ແລະ ຄວາມລັບທີ່ RustGIS ຮູ້ຈັກຈະຖືກເອົາອອກ, ແຕ່ບໍ່ແມ່ນທຸກລະຫັດຜ່ານທີ່ສາມາດແຍກອອກຈາກຂໍ້ຄວາມອື່ນໄດ້, ແລະ ເສັ້ນທາງໄຟລ໌ ແລະ ຊື່ຊັ້ນຂໍ້ມູນຍັງຄົງຢູ່. ອ່ານມັນກ່ອນ, ແລະ ລຶບສິ່ງໃດກໍຕາມທີ່ທ່ານບໍ່ຢາກແບ່ງປັນ: ສຳເນົາ ແລະ ລາຍງານໃນ GitHub ໃຊ້ຂໍ້ຄວາມຕາມທີ່ທ່ານປະໄວ້.
 These layers share no numeric field.	ຊັ້ນຂໍ້ມູນເຫຼົ່ານີ້ບໍ່ມີຟິວຕົວເລກຮ່ວມກັນ.
 Thesis figure, full page (160 × 225 mm)	ຮູບປະກອບວິທະຍານິພົນ, ເຕັມໜ້າ (160 × 225 ມມ)
 Thesis figure, half page (160 × 110 mm)	ຮູບປະກອບວິທະຍານິພົນ, ເຄິ່ງໜ້າ (160 × 110 ມມ)
@@ -4479,6 +4683,8 @@ Thin	ເຮັດໃຫ້ບາງລົງ
 Thinking…	ກຳລັງຄິດ…
 Third-party licences	ໃບອະນຸຍາດພາກສ່ວນທີສາມ
 THIRD-PARTY-LICENSES.txt	THIRD-PARTY-LICENSES.txt
+This address has a password or key in it, which the form doesn't show: take it out of the address and type the password in the Password box, or keep using the address.	ທີ່ຢູ່ນີ້ມີລະຫັດຜ່ານ ຫຼື ກະແຈຢູ່ໃນນັ້ນ, ເຊິ່ງແບບຟອມບໍ່ສະແດງ: ເອົາມັນອອກຈາກທີ່ຢູ່ ແລະ ພິມລະຫັດຜ່ານໃນກ່ອງ ລະຫັດຜ່ານ, ຫຼື ໃຊ້ທີ່ຢູ່ຕໍ່ໄປ.
+This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	ທີ່ຢູ່ນີ້ລະບຸ instance ຫວ່າງເປົ່າ, ເຊິ່ງແບບຟອມບໍ່ສາມາດສະແດງໄດ້: ຕັ້ງຊື່ instance ຫຼື ເອົາມັນອອກ, ຫຼື ໃຊ້ທີ່ຢູ່ຕໍ່ໄປ.
 This app can't request ArcGIS tokens.	ແອັບນີ້ຮ້ອງຂໍໂທເຄັນ ArcGIS ບໍ່ໄດ້.
 this build can't download plugins	ລຸ້ນບິວດ໌ນີ້ບໍ່ສາມາດດາວໂຫຼດປລັກອິນໄດ້
 this build can't reach AI providers	ລຸ້ນບິວດ໌ນີ້ບໍ່ສາມາດເຂົ້າເຖິງຜູ້ໃຫ້ບໍລິການ AI ໄດ້
@@ -4496,10 +4702,19 @@ This computer keeps this connection's keys: logging in reads them.	ຄອມພ�
 This computer's clock can't be read, so an expiring ArcGIS token can't be used.	ອ່ານໂມງຂອງຄອມພິວເຕີເຄື່ອງນີ້ບໍ່ໄດ້, ສະນັ້ນໃຊ້ໂທເຄັນ ArcGIS ທີ່ມີວັນໝົດອາຍຸບໍ່ໄດ້.
 This connection has no user: set user (connection.edit) to generate a token.	ການເຊື່ອມຕໍ່ນີ້ບໍ່ມີຜູ້ໃຊ້: ຕັ້ງ user (connection.edit) ເພື່ອສ້າງໂທເຄັນ.
 This connection is logged out. Log in explicitly to use it again.	ການເຊື່ອມຕໍ່ນີ້ອອກຈາກລະບົບແລ້ວ. ເຂົ້າສູ່ລະບົບຢ່າງຊັດເຈນເພື່ອໃຊ້ມັນອີກຄັ້ງ.
+This file signs in as the Windows user: Save, or Test to check the connection.	ໄຟລ໌ນີ້ເຂົ້າສູ່ລະບົບເປັນຜູ້ໃຊ້ Windows: ບັນທຶກ, ຫຼື ທົດສອບ ເພື່ອກວດສອບການເຊື່ອມຕໍ່.
 This font isn't installed here, so the text is drawn in the sans-serif	ຟອນນີ້ບໍ່ໄດ້ຕິດຕັ້ງຢູ່ນີ້ ດັ່ງນັ້ນຂໍ້ຄວາມຈຶ່ງຖືກແຕ້ມດ້ວຍຕົວອັກສອນແບບບໍ່ມີຫາງ (sans-serif)
 This font isn't installed here, so the text is drawn in the serif	ຟອນນີ້ບໍ່ໄດ້ຕິດຕັ້ງຢູ່ນີ້ ດັ່ງນັ້ນຂໍ້ຄວາມຈຶ່ງຖືກແຕ້ມດ້ວຍຕົວອັກສອນແບບມີຫາງ (serif)
 This image can't be a marker: it has more pixels than {side} × {side}; make it smaller	ຮູບພາບນີ້ເປັນສັນຍະລັກຈຸດບໍ່ໄດ້: ມັນມີພິກເຊວຫຼາຍກວ່າ {side} × {side}; ກະລຸນາເຮັດໃຫ້ນ້ອຍລົງ
-This image can't be a marker: it isn't a readable PNG or JPEG	ຮູບພາບນີ້ເປັນສັນຍະລັກຈຸດບໍ່ໄດ້: ມັນບໍ່ແມ່ນ PNG ຫຼື JPEG ທີ່ອ່ານໄດ້
+This image can't be a marker: it is an SVG that isn't UTF-8 text	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນເປັນ SVG ທີ່ບໍ່ແມ່ນຂໍ້ຄວາມ UTF-8
+This image can't be a marker: it is an SVG too small to draw	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນເປັນ SVG ທີ່ນ້ອຍເກີນໄປທີ່ຈະແຕ້ມ
+This image can't be a marker: it is an SVG whose style sheets, element attributes, namespaces or entities take more to read than RustGIS allows	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນເປັນ SVG ທີ່ສະໄຕລ໌ຊີດ, ແອັດທຣິບິວຂອງອົງປະກອບ, namespace ຫຼື entity ຕ້ອງອ່ານຫຼາຍກວ່າທີ່ RustGIS ອະນຸຍາດ
+This image can't be a marker: it is an SVG with a radius whose size RustGIS can't know (in em or ex, or in % of a size in em or ex, or of a nested size in % over 100%)	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນເປັນ SVG ທີ່ມີລັດສະໝີທີ່ RustGIS ບໍ່ສາມາດຮູ້ຂະໜາດໄດ້ (ເປັນ em ຫຼື ex, ຫຼື ເປັນ % ຂອງຂະໜາດທີ່ເປັນ em ຫຼື ex, ຫຼື ຂອງຂະໜາດຊ້ອນກັນທີ່ເປັນ % ເກີນ 100%)
+This image can't be a marker: it is an SVG with filters, text, images, animation or links to other files, which RustGIS doesn't draw in marker images	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນເປັນ SVG ທີ່ມີຟິວເຕີ, ຂໍ້ຄວາມ, ຮູບພາບ, ພາບເຄື່ອນໄຫວ ຫຼື ລິ້ງໄປຫາໄຟລ໌ອື່ນ, ເຊິ່ງ RustGIS ບໍ່ແຕ້ມໃນຮູບສັນຍະລັກຈຸດ
+This image can't be a marker: it is an SVG with more than 40,000 XML nodes or nested deeper than 64 levels	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນເປັນ SVG ທີ່ມີ XML node ຫຼາຍກວ່າ 40,000 ອັນ ຫຼື ຊ້ອນກັນເລິກກວ່າ 64 ລະດັບ
+This image can't be a marker: it is an SVG with more to draw than a {side} × {side} image	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນເປັນ SVG ທີ່ມີສິ່ງທີ່ຕ້ອງແຕ້ມຫຼາຍກວ່າຮູບພາບຂະໜາດ {side} × {side}
+This image can't be a marker: it is longer than {mib} MiB as base64; make it smaller	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນຍາວກວ່າ {mib} MiB ເມື່ອເປັນ base64; ເຮັດໃຫ້ມັນນ້ອຍລົງ
+This image can't be a marker: it isn't a readable PNG, JPEG or SVG	ຮູບພາບນີ້ບໍ່ສາມາດເປັນສັນຍະລັກຈຸດໄດ້: ມັນບໍ່ແມ່ນ PNG, JPEG ຫຼື SVG ທີ່ອ່ານໄດ້
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	ຮູບພາບນີ້ເປັນສັນຍະລັກຈຸດບໍ່ໄດ້: RustGIS ຖອດລະຫັດຮູບສັນຍະລັກຈຸດຄົບຈຳນວນທີ່ມັນເຮັດໄດ້ຈົນກວ່າຈະເປີດໃໝ່ແລ້ວ; ເປີດມັນໃໝ່ເພື່ອໃຊ້ຮູບອື່ນ
 This image is too large for a marker: at most about 1.5 MiB	ຮູບພາບນີ້ໃຫຍ່ເກີນໄປສຳລັບສັນຍະລັກຈຸດ: ສູງສຸດປະມານ 1.5 MiB
 This image is unavailable. Choose another image or No image.	ຮູບພາບນີ້ບໍ່ມີ. ເລືອກຮູບພາບອື່ນ ຫຼື ບໍ່ມີຮູບພາບ.
@@ -4533,6 +4748,8 @@ This value cannot be shown as a list. Edit its JSON below.	ຄ່ານີ້ບ
 Threads	ເທຣດ
 Thumbnail	ຮູບຕົວຢ່າງ
 Tick length	ຄວາມຍາວຂີດໝາຍ
+Tick Trust the server's certificate instead of typing it in Options	ໝາຍຕິກ ເຊື່ອຖືໃບຢັ້ງຢືນຂອງເຊີບເວີ ແທນການພິມມັນໃນ ຕົວເລືອກ
+Tick two or more classes to group them	ໝາຍຕິກສອງຄລາສຂຶ້ນໄປເພື່ອຈັດກຸ່ມພວກມັນ
 Ticks	ຂີດໝາຍ
 Ticks only	ສະເພາະຂີດໝາຍ
 Tile archive	ຄັງເກັບໄທລ໌
@@ -4567,6 +4784,7 @@ Toggle Dark Mode	ເປີດ/ປິດ ໂໝດສີມືດ
 Toggle Downloading Datum Grids	ເປີດ/ປິດ ການດາວໂຫຼດຕາໜ່າງດາຕຳ
 Toggle GPU Rendering	ເປີດ/ປິດ ການປະມວນຜົນດ້ວຍ GPU
 Toggle Imperial Measurements	ເປີດ/ປິດ ຫົວໜ່ວຍວັດແທກອັງກິດ (Imperial)
+Toggle Replace	ສະຫຼັບການປ່ຽນແທນ
 Toggle Sharp Tiles on HiDPI Displays	ເປີດ/ປິດ ແຜ່ນຄົມຊັດເທິງໜ້າຈໍ HiDPI
 Token	ໂທເຄັນ
 Token endpoint	Endpoint ໂທເຄັນ
@@ -4575,7 +4793,9 @@ Token Required	ຕ້ອງການໂທເຄັນ
 Tolerance	ຄ່າຄວາມຄາດເຄື່ອນທີ່ຍອມຮັບໄດ້
 Tolerance (km)	ຄ່າຄວາມຄາດເຄື່ອນທີ່ຍອມຮັບໄດ້ (km)
 Tolls	ດ່ານເກັບຄ່າທຳນຽມ
+Too large to read whole: it can only be linked.	ໃຫຍ່ເກີນໄປທີ່ຈະອ່ານທັງໝົດ: ສາມາດເຊື່ອມໂຍງໄດ້ເທົ່ານັ້ນ.
 Too many DXF pickers are open; close one before choosing another drawing	ຕົວເລືອກ DXF ເປີດຢູ່ຫຼາຍເກີນໄປ; ປິດອັນໜຶ່ງກ່ອນເລືອກແບບແຕ້ມອື່ນ
+Too many matches to replace at once (more than {n})	ມີອັນທີ່ກົງກັນຫຼາຍເກີນໄປທີ່ຈະປ່ຽນແທນພ້ອມກັນ (ຫຼາຍກວ່າ {n})
 Too many shortcut changes to save.	ມີການປ່ຽນແປງປຸ່ມລັດຫຼາຍເກີນໄປທີ່ຈະບັນທຶກ.
 Too many shortcut changes to save. Changes apply only to this session.	ມີການປ່ຽນແປງປຸ່ມລັດຫຼາຍເກີນໄປທີ່ຈະບັນທຶກ. ການປ່ຽນແປງຈະມີຜົນສະເພາະວາລະນີ້ເທົ່ານັ້ນ.
 Tool Gallery	ຄັງເຄື່ອງມື
@@ -4618,11 +4838,13 @@ Trend over a series of rasters	ທ່າອ່ຽງຕາມຊຸດຂໍ້�
 Triangle	ສາມແຈ
 TRUE	TRUE
 True color	ສີແທ້
+Trust the server's certificate	ເຊື່ອຖືໃບຢັ້ງຢືນຂອງເຊີບເວີ
 Try Again	ລອງອີກຄັ້ງ
 Try again	ລອງໃໝ່
 Try again in a moment.	ກະລຸນາລອງໃໝ່ອີກຄັ້ງໃນຈັກໜ່ອຍ.
 Try again later.	ກະລຸນາລອງໃໝ່ພາຍຫຼັງ.
 Try other places along the line	ລອງບ່ອນອື່ນລຽບຕາມເສັ້ນ
+Try other places inside the polygon	ລອງບ່ອນອື່ນພາຍໃນຮູບຫຼາຍແຈ
 Try other places round the point	ລອງຕຳແໜ່ງອື່ນອ້ອມຮອບຈຸດ
 Trying again…	ກຳລັງລອງອີກຄັ້ງ…
 Tu	ອ
@@ -4634,6 +4856,7 @@ Turn each point's marker by the angle in a field, in degrees	ໝູນເຄື�
 Turn editing on and choose a loaded polygon layer in a flat Earth map.	ເປີດການແກ້ໄຂ ແລະ ເລືອກຊັ້ນຂໍ້ມູນຮູບຫຼາຍແຈທີ່ໂຫຼດແລ້ວ ໃນແຜນທີ່ໂລກແບບແບນ.
 Turn editing on and select a loaded polygon layer in a flat Earth map.	ເປີດການແກ້ໄຂ ແລະ ເລືອກຊັ້ນຂໍ້ມູນຮູບຫຼາຍແຈທີ່ໂຫຼດແລ້ວ ໃນແຜນທີ່ໂລກແບບແບນ.
 Turn editing on or off for the map.	ເປີດ ຫຼື ປິດ ການດັດແກ້ສຳລັບແຜນທີ່.
+Turn editing on to add points.	ເປີດການແກ້ໄຂເພື່ອເພີ່ມຈຸດ.
 Turn Labels Off	ປິດປ້າຍກຳກັບ
 Turn labels on or off.	ເປີດ ຫຼື ປິດ ປ້າຍກຳກັບ.
 Turn Off	ປິດ
@@ -4655,12 +4878,17 @@ Type an address or coordinates and press Enter, or click the map.	ພິມທ�
 Type numbers separated by commas	ພິມຕົວເລກຂັ້ນດ້ວຍໝາຍຈຸດ
 Type the access key ID and the secret access key to remember them on this computer.	ພິມ Access Key ID ແລະ Secret Access Key ເພື່ອຈື່ໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້.
 Type the keys to log in for this session, then Save.	ພິມຄີເພື່ອເຂົ້າສູ່ລະບົບສຳລັບວາລະນີ້ ແລ້ວກົດບັນທຶກ.
+Type the password in the Password box, not in Options	ພິມລະຫັດຜ່ານໃນກ່ອງ ລະຫັດຜ່ານ, ບໍ່ແມ່ນໃນ ຕົວເລືອກ
 Type the password or key to remember it on this computer.	ພິມລະຫັດຜ່ານ ຫຼື ຄີເພື່ອຈົດຈຳໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້.
 Type the password or key, or leave it blank to use this connection's session or saved login, then Save.	ພິມລະຫັດຜ່ານ ຫຼື ຄີ, ຫຼື ປະໃຫ້ຫວ່າງເພື່ອໃຊ້ເຊສຊັນ ຫຼື ການເຂົ້າສູ່ລະບົບທີ່ບັນທຶກໄວ້ຂອງການເຊື່ອມຕໍ່ນີ້, ແລ້ວກົດບັນທຶກ.
 Type the password to remember it on this computer.	ພິມລະຫັດຜ່ານເພື່ອຈື່ໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້.
+Type the password, then Save.	ພິມລະຫັດຜ່ານ, ແລ້ວ ບັນທຶກ.
 Type the password, then Save. Remember on this computer is optional.	ພິມລະຫັດຜ່ານ ແລ້ວກົດບັນທຶກ. ການເລືອກ 'ຈື່ໃນຄອມພິວເຕີເຄື່ອງນີ້' ແມ່ນຂຶ້ນກັບຄວາມສະໝັກໃຈ.
+Type the server	ພິມເຊີບເວີ
 Type the token this expiry is for.	ພິມໂທເຄັນທີ່ວັນໝົດອາຍຸນີ້ເປັນຂອງ.
 Type the token, or the password to generate one, to remember it on this computer.	ພິມໂທເຄັນ, ຫຼື ລະຫັດຜ່ານເພື່ອສ້າງມັນ, ເພື່ອຈົດຈຳໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້.
+Type the user and the password, then Save.	ພິມຜູ້ໃຊ້ ແລະ ລະຫັດຜ່ານ, ແລ້ວ ບັນທຶກ.
+Type the user name, or choose Windows sign-in	ພິມຊື່ຜູ້ໃຊ້, ຫຼື ເລືອກການເຂົ້າສູ່ລະບົບ Windows
 Typed below	ພິມໄວ້ດ້ານລຸ່ມ
 U.S. Census (addresses)	U.S. Census (ທີ່ຢູ່)
 Ukraine	ຢູເຄຣນ
@@ -4675,6 +4903,7 @@ Undo doesn't remove the recorded step: delete it in Edit Steps once you stop rec
 Undo History	ປະຫວັດການກັບຄືນ
 Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	ການຍົກເລີກການດຳເນີນການກູ້ຄືນຂໍ້ມູນ ແລະ ການຕັ້ງຄ່າໃນໜ່ວຍຄວາມຈຳ, ບໍ່ແມ່ນໄຟລ໌ທີ່ຖືກຂຽນທັບ ຫຼື ເນື້ອຫາສະຕຣີມໃນອະດີດ.
 Undo the last change.	ກັບຄືນການປ່ຽນແປງຫຼ້າສຸດ.
+Undo to before this	ກັບຄືນໄປກ່ອນໜ້ານີ້
 Undo {action}	ກັບຄືນ {action}
 Ungroup	ຍົກເລີກການຈັດກຸ່ມ
 Uninstall	ຖອນການຕິດຕັ້ງ
@@ -4700,6 +4929,7 @@ Unsplit Line	ເຊື່ອມເສັ້ນທີ່ແຍກກັນ
 Unsupervised classes (k-means)	ຊັ້ນຂໍ້ມູນແບບບໍ່ມີຜູ້ກຳກັບ (k-means)
 Unsupervised classes (k-means).	ຊັ້ນຂໍ້ມູນແບບບໍ່ມີຜູ້ກຳກັບ (k-means).
 Unsupported shortcut file version.	ລຸ້ນໄຟລ໌ປຸ່ມລັດບໍ່ຮອງຮັບ.
+Until you choose, each table follows its own size: large ones are linked, small ones copied.	ຈົນກວ່າທ່ານຈະເລືອກ, ແຕ່ລະຕາຕະລາງຈະເຮັດຕາມຂະໜາດຂອງມັນເອງ: ອັນໃຫຍ່ຖືກເຊື່ອມໂຍງ, ອັນນ້ອຍຖືກສຳເນົາ.
 Untitled	ບໍ່ມີຫົວຂໍ້
 Untitled model	ໂມເດວບໍ່ມີຫົວຂໍ້
 Up	ຂຶ້ນເທິງ
@@ -4739,6 +4969,7 @@ Use field range	ໃຊ້ຂອບເຂດຂອງຟິວ
 Use image filename	ໃຊ້ຊື່ໄຟລ໌ຮູບພາບ
 Use layers instead	ໃຊ້ຊັ້ນຂໍ້ມູນແທນ
 Use System	ໃຊ້ຂອງລະບົບ
+Use the form instead	ໃຊ້ແບບຟອມແທນ
 Use the Layer's Strokes	ໃຊ້ເສັ້ນຂອງຊັ້ນຂໍ້ມູນ
 Use the Touch Interface	ໃຊ້ສ່ວນຕິດຕໍ່ແບບສຳຜັດ
 User	ຜູ້ໃຊ້
@@ -4788,6 +5019,7 @@ Version {version}	ລຸ້ນ {version}
 Vertex	ຈຸດຍອດ
 VERTEX_PART_INDEX	VERTEX_PART_INDEX
 Vertical	ແນວຕັ້ງ
+Vertical alignment	ການຈັດລຽນແນວຕັ້ງ
 Via {roads}	ຜ່ານ {roads}
 Video	ວິດີໂອ
 Video file or URL	ໄຟລ໌ວິດີໂອ ຫຼື URL
@@ -4849,7 +5081,6 @@ Web maps	ແຜນທີ່ເທິງເວັບ
 Web Mercator	Web Mercator
 Web Mercator grid metres	ແມັດຕາໜ່າງ Web Mercator
 Web Mercator grid metres, not ground metres.	ແມັດຕາໜ່າງ Web Mercator, ບໍ່ແມ່ນແມັດພື້ນດິນ.
-Web Mercator grid metres, not ground metres. Image pixels are the default when an image is selected.	ແມັດຕາໜ່າງ Web Mercator, ບໍ່ແມ່ນແມັດເທິງພື້ນດິນ. ພິກເຊວຮູບພາບເປັນຄ່າເລີ່ມຕົ້ນເມື່ອເລືອກຮູບພາບ.
 Web Scene	ຊີຣນເທິງເວັບ
 Web service (detected)	ການບໍລິການເວັບ (ກວດພົບແລ້ວ)
 Web Style	ຮູບແບບເທິງເວັບ
@@ -4857,6 +5088,7 @@ Web Tile Layers	ຊັ້ນຂໍ້ມູນໄທລ໌ເທິງເວັ�
 Web Tool	ເຄື່ອງມືເທິງເວັບ
 Website	ເວັບໄຊ
 Weekly usage	ການນຳໃຊ້ປະຈຳອາທິດ
+Weight	ນ້ຳໜັກ
 Weights	ນ້ຳໜັກ
 Welcome to RustGIS	ຍິນດີຕ້ອນຮັບສູ່ RustGIS
 West	ຕາເວັນຕົກ
@@ -4864,10 +5096,12 @@ WFS	WFS
 WGS 84 / Globe	WGS 84 / ໜ່ວຍໂລກ
 WGS 84 / Web Mercator	WGS 84 / Web Mercator
 What each slice or bar says beside it: its value, its share in percent, or both	ສິ່ງທີ່ແຕ່ລະສ່ວນ ຫຼື ແທ່ງສະແດງຢູ່ຂ້າງມັນ: ຄ່າ, ສ່ວນແບ່ງເປັນເປີເຊັນ, ຫຼື ທັງສອງ
+What happened	ເກີດຫຍັງຂຶ້ນ
 What RustGIS opens with: the World Atlas sample or a blank map.	ສິ່ງທີ່ RustGIS ຈະເປີດຂຶ້ນມາ: ຕົວຢ່າງ World Atlas ຫຼື ແຜນທີ່ຫວ່າງເປົ່າ.
 What RustGIS opens with: the World Atlas sample, a blank map, a project you choose, or the last project opened or saved.	ສິ່ງທີ່ RustGIS ຈະເປີດຂຶ້ນມາ: ຕົວຢ່າງ World Atlas, ແຜນທີ່ຫວ່າງເປົ່າ, ໂຄງການທີ່ທ່ານເລືອກ ຫຼື ໂຄງການຫຼ້າສຸດທີ່ເປີດ ຫຼື ບັນທຶກໄວ້.
 What the graticule draws: latitudes and longitudes, a measured grid, the UTM zones or the MGRS grid.	ສິ່ງທີ່ເສັ້ນຕາໜ່າງພິກັດແຕ້ມ: ເສັ້ນຂະໜານ ແລະ ເສັ້ນແວງ, ເສັ້ນຕາໜ່າງວັດແທກ, ເຂດ UTM ຫຼື ຕາໜ່າງ MGRS.
 What the walls stand on: the ground, a field or the constant Base (m).	ສິ່ງທີ່ຝາຕັ້ງຢູ່ເທິງ: ພື້ນດິນ, ຟິວ ຫຼື ຖານ (m) ຄົງທີ່.
+What to do	ຄວນເຮັດຫຍັງ
 What to do, where to find it and why	ສິ່ງທີ່ຕ້ອງເຮັດ, ບ່ອນທີ່ຈະຊອກຫາ ແລະ ເຫດຜົນ
 What's near a point	ສິ່ງທີ່ຢູ່ໃກ້ຈຸດ
 What's new	ມີຫຍັງໃໝ່
@@ -4877,11 +5111,15 @@ When a file holds several layers, choose the ones to add instead of adding them 
 When its place is taken, the label tries the other places round the point, corners first.	ເມື່ອບ່ອນນັ້ນຖືກຄອບຄອງແລ້ວ, ປ້າຍກຳກັບຈະພະຍາຍາມວາງຢູ່ຕຳແໜ່ງອື່ນອ້ອມຮອບຈຸດ ໂດຍເລີ່ມຈາກມຸມຕ່າງໆກ່ອນ.
 WHERE	WHERE
 Where	ບ່ອນທີ່
+Where a raster's values are in a range:	ບ່ອນທີ່ຄ່າຂອງແຣັສເຕີຢູ່ໃນຊ່ວງໜຶ່ງ:
 Where Clause	ເງື່ອນໄຂ WHERE
+Where labels compete for a place, the heavier class's label wins, whatever its layer's place.	ເມື່ອປ້າຍກຳກັບແຂ່ງຂັນກັນເພື່ອບ່ອນວາງ, ປ້າຍກຳກັບຂອງຄລາສທີ່ມີນ້ຳໜັກຫຼາຍກວ່າຈະຊະນະ, ບໍ່ວ່າຊັ້ນຂໍ້ມູນຂອງມັນຈະຢູ່ລຳດັບໃດ.
 Where labels sit relative to their features.	ຕຳແໜ່ງທີ່ປ້າຍກຳກັບວາງທຽບກັບຟີເຈີຂອງພວກມັນ.
 Where new features get their elevation (the z field).	ບ່ອນທີ່ຟີເຈີໃໝ່ໄດ້ຮັບຄ່າຄວາມສູງ (ຟິວ z).
 Where the font isn't installed, the text is drawn in this family	ບ່ອນທີ່ບໍ່ໄດ້ຕິດຕັ້ງຟອນໄວ້, ຂໍ້ຄວາມຈະຖືກແຕ້ມດ້ວຍຕະກູນຟອນນີ້
+Where the lines sit down the box; a text taller than its box starts at its top	ຕຳແໜ່ງຂອງແຖວໃນແນວຕັ້ງພາຍໃນກ່ອງ; ຂໍ້ຄວາມທີ່ສູງກວ່າກ່ອງຈະເລີ່ມຈາກດ້ານເທິງ
 Where the map opens: the full extent or a view you saved.	ບ່ອນທີ່ແຜນທີ່ເປີດ: ຂອບເຂດເຕັມ ຫຼື ມຸມມອງທີ່ທ່ານບັນທຶກໄວ້.
+Where tiles overlap, the first in the list with data wins.	ບ່ອນທີ່ໄທລ໌ຊ້ອນກັນ, ອັນທຳອິດໃນລາຍການທີ່ມີຂໍ້ມູນຈະຊະນະ.
 Where tools work	ຂອບເຂດທີ່ເຄື່ອງມືເຮັດວຽກ
 Whether the Layers pane lists the layer's classes	ວ່າແຜງຊັ້ນຂໍ້ມູນສະແດງຊັ້ນຂອງຊັ້ນຂໍ້ມູນນັ້ນຫຼືບໍ່
 Whether the Select tool picks these layers' features on the map	ເຄື່ອງມືເລືອກຈະເລືອກເອົາຟີເຈີຂອງຊັ້ນຂໍ້ມູນເຫຼົ່ານີ້ເທິງແຜນທີ່ຫຼືບໍ່
@@ -4892,6 +5130,7 @@ While drawing, click two points on a feature's edge to follow the edge between t
 While drawing, click two points on a feature's edge to follow the edge between them.	ຂະນະແຕ້ມ, ກົດສອງຈຸດເທິງຂອບຂອງຟີເຈີເພື່ອຕິດຕາມຂອບລະຫວ່າງພວກມັນ.
 While it has none, take it from the first layer added	ໃນຂະນະທີ່ຍັງບໍ່ມີ, ເອົາມາຈາກຊັ້ນຂໍ້ມູນທຳອິດທີ່ເພີ່ມ
 While typing, shortcuts without Ctrl/⌘ are paused. First-person navigation keeps Escape, Home and Delete.	ໃນຂະນະທີ່ກຳລັງພິມ, ປຸ່ມລັດທີ່ບໍ່ມີ Ctrl/⌘ ຈະຖືກພັກໄວ້ຊົ່ວຄາວ. ການນຳທາງມຸມມອງບຸກຄົນທີໜຶ່ງຈະຮັກສາປຸ່ມ Escape, Home ແລະ Delete ໄວ້.
+White	ສີຂາວ
 White behind dark text, dark behind light.	ສີຂາວຢູ່ຫຼັງຂໍ້ຄວາມສີມືດ, ສີມືດຢູ່ຫຼັງຂໍ້ຄວາມສີສະຫວ່າງ.
 Whitebox and GeoLibre tools	ເຄື່ອງມື Whitebox ແລະ GeoLibre
 Whole map	ແຜນທີ່ທັງໝົດ
@@ -4945,19 +5184,24 @@ Wrap length	ຄວາມຍາວຕັດແຖວ
 Wrap to the box	ຕັດແຖວໃຫ້ພໍດີກອບ
 Write a plugin	ຂຽນປລັກອິນ
 Write a turn of the view about its centre as an animated GIF or PNG frames.	ຂຽນການໝູນມຸມມອງອ້ອມຈຸດກາງຂອງມັນເປັນ GIF ເຄື່ອນໄຫວ ຫຼື ເຟຣມ PNG.
+Write no file	ບໍ່ຂຽນໄຟລ໌
+Write the mosaic to a GeoTIFF too	ຂຽນໂມເສກເປັນ GeoTIFF ນຳ
 Writes a separate two-vertex line for each consecutive vertex pair.	ສ້າງເສັ້ນສອງຈຸດຈອດແຍກຕ່າງຫາກສຳລັບແຕ່ລະຄູ່ຈຸດຈອດທີ່ຕິດກັນ.
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	ຂຽນທຸກຟີເຈີໂດຍເຮັດໃຫ້ຮູບຊົງເລຂາຄະນິດຖືກຕ້ອງເທົ່າທີ່ເຮັດໄດ້: ປິດວົງແຫວນ, ລຶບຈຸດຍອດທີ່ຊ້ຳ ແລະ ສ່ວນທີ່ເສື່ອມ, ແກ້ໄຂການຕັດກັນເອງ, ສ່ວນທີ່ຊ້ອນທັບ ແລະ ຮູທີ່ຢູ່ນອກເປືອກດ້ວຍກົດທີ່ເລືອກ (Shells Minus Holes ລວມສ່ວນທີ່ຊ້ອນທັບ; Even-Odd ຮັກສາສິ່ງທີ່ຢູ່ພາຍໃນວົງແຫວນຈຳນວນຄີກ). ຟີເຈີທີ່ມີພິກັດຂາດຫາຍ ຫຼື ບໍ່ຈຳກັດຢູ່ບ່ອນໃດກໍຕາມ, ແມ່ນແຕ່ໃນຮູ, ຫຼື ບໍ່ເຫຼືອຈຸດທີ່ໃຊ້ໄດ້ ຫຼື, ສຳລັບຮູບຫຼາຍແຈ, ບໍ່ມີເນື້ອທີ່ຫຼັງການສ້ອມແປງ, ຈະຖືກຂຽນໂດຍບໍ່ມີຮູບຊົງເລຂາຄະນິດ. ຟີເຈີອື່ນທີ່ຊັບຊ້ອນເກີນກວ່າຈະກວດ, ຫຼື ສ້ອມແປງບໍ່ສຳເລັດ, ຈະຖືກຂຽນໂດຍບໍ່ປ່ຽນແປງ. ບອກວ່າແຕ່ລະອັນໄດ້ສ້ອມແປງຫຍັງ.
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	ຂຽນສີ່ຫຼ່ຽມຂອບເຂດທີ່ຂະໜານກັບແກນໜຶ່ງອັນຕໍ່ຟີເຈີ ໃນພິກັດຂອງຊັ້ນຂໍ້ມູນເອງ ເມື່ອມັນຢູ່ໃນລະບົບທີ່ສາຍແລ້ວທີ່ບໍ່ແມ່ນ Web Mercator ແລະ ການສາຍແຜນທີ່ໂລກອື່ນໆ (Robinson, Plate Carrée ແລະ ອື່ນໆ), ບໍ່ດັ່ງນັ້ນໃນ longitude/latitude. ຂອບເຂດທີ່ມີພື້ນທີ່ສູນຈະຖືກຂ້າມ.
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	ບັນທຶກຄວາມຊັນຂອງ Sen, ຄ່າ Z ແລະ p-value ຂອງການທົດສອບ ລວມທັງຄວາມຊັນໃນສ່ວນທີ່ທ່າອ່ຽງມີໄນສຳຄັນ.
 Writes the features with invalid geometry, such as self-intersecting or unclosed rings, holes outside their shell or overlapping parts, and says what is wrong with each.	ຂຽນຟີເຈີທີ່ມີເລຂາຄະນິດບໍ່ຖືກຕ້ອງ, ເຊັ່ນ ວົງທີ່ຕັດກັນເອງ ຫຼື ບໍ່ປິດ, ຮູທີ່ຢູ່ນອກເປືອກ ຫຼື ສ່ວນທີ່ຊ້ອນກັນ, ແລະ ບອກວ່າແຕ່ລະອັນຜິດຫຍັງ.
+Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.	ຂຽນພື້ນຜິວຂອງແບບຈຳລອງລະດັບຄວາມສູງ (texture shading ຂອງ Leland Brown, fractional Laplacian): ສັນພູສະຫວ່າງ ແລະ ຮ່ອມພູມືດໃນທຸກມາດຕາສ່ວນ, ໂດຍບໍ່ມີທິດທາງແສງ, ຍືດໃຫ້ເປັນ 0–1.
 writing the copy failed unexpectedly	ການຂຽນສຳເນົາລົ້ມເຫຼວຢ່າງບໍ່ຄາດຄິດ
 X (mm)	X (ມມ)
+X / Longitude	X / ເສັ້ນແວງ
 X column	ຖັນ X
 X Field	ຟິວ X
 X-API-Key	X-API-Key
 XY Table To Point	ຕາຕະລາງ XY ເປັນຈຸດ
 XY Table To Point…	ຕາຕະລາງ XY ເປັນຈຸດ…
 Y (mm)	Y (ມມ)
+Y / Latitude	Y / ເສັ້ນຂະໜານ
 Y column	ຖັນ Y
 Y Field	ຟິວ Y
 Year	ປີ
