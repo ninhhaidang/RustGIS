@@ -5876,6 +5876,7 @@ mod tests {
             shadow_softness: None,
             aerial: 0.0,
             terrain_type: 0.0,
+            flats: None,
         };
         let set = |map: &mut Map, shadow: f64, visible: bool| {
             let l = map.layer_mut(id).unwrap();

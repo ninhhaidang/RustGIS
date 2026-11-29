@@ -1453,6 +1453,36 @@ impl Rock {
     }
 }
 
+/// Shaded Relief's detail on flat ground (#3143): each cell's height above the mean height within
+/// `size` cells around it (a square `2 × size + 1` cells a side, without its no data) moves its
+/// direct light by [`Flats::shift`], on flat ground only.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Flats {
+    pub amount: f64,
+    pub size: u32,
+}
+
+impl Flats {
+    /// What it is turned on without settings: all of it, over 6 cells, which drew a 90 m DEM's
+    /// plateau cleanly where 3 was grainy.
+    pub const DEFAULT: Flats = Flats { amount: 1.0, size: 6 };
+    /// The widest neighbourhood, in cells.
+    pub const MAX_SIZE: u32 = 32;
+    /// The slope, in degrees, from which ground isn't flat: its light is left as it was.
+    pub const SLOPE: f64 = 4.0;
+
+    /// How far (0–255) the direct light of a cell on a slope of `degrees` (the ground's own, see
+    /// [`slope`]) moves when it stands `above` its neighbourhood's mean (in the DEM's units):
+    /// `amount` (0 to 1) × a weight of 1 on flat ground fading to 0 at [`Flats::SLOPE`] × `40 ×
+    /// above` kept within ±80, so a metre up brightens by 40 and a channel darkens. 0 when that
+    /// isn't a number.
+    pub fn shift(&self, degrees: f64, above: f64) -> f64 {
+        let w = (1.0 - degrees / Self::SLOPE).clamp(0.0, 1.0);
+        let shift = self.amount.clamp(0.0, 1.0) * w * (40.0 * above).clamp(-80.0, 80.0);
+        if shift.is_nan() { 0.0 } else { shift }
+    }
+}
+
 /// The share of the colour a Shaded Relief slope turned fully from the sun keeps: its `ambient`
 /// when set, or else 0.25 (the light of old), and 0.5 with the `balanced` light, which keeps about
 /// the old light's contrast (#1977).
@@ -1751,6 +1781,8 @@ pub enum RasterRenderer {
     /// [`relief_hillshade`]): above 0 gentle relief shows, below 0 steep ground stands out; 0, the
     /// default, lights as before. Cast shadows, the sky, the fill light and rock keep the ground's
     /// own slope.
+    /// `flats` brings out flat ground's detail (#3143, see [`Flats`]); none, the default, lights it
+    /// as before.
     ShadedRelief {
         band: usize,
         ramp: Option<Ramp>,
@@ -1775,6 +1807,8 @@ pub enum RasterRenderer {
         aerial: f64,
         #[serde(default, skip_serializing_if = "is_no_light")]
         terrain_type: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        flats: Option<Flats>,
     },
 }
 
@@ -2847,6 +2881,7 @@ mod tests {
             shadow_softness: None,
             aerial: 0.0,
             terrain_type: 0.0,
+            flats: None,
         }
     }
 
@@ -3440,6 +3475,7 @@ mod tests {
             shadow_softness: None,
             aerial: 0.0,
             terrain_type: 0.0,
+            flats: None,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -3498,6 +3534,7 @@ mod tests {
             shadow_softness: None,
             aerial: 0.0,
             terrain_type: 0.0,
+            flats: None,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -3587,6 +3624,7 @@ mod tests {
             shadow_softness: None,
             aerial,
             terrain_type: 0.0,
+            flats: None,
         }
     }
 
@@ -3788,6 +3826,25 @@ mod tests {
             assert_eq!(relief_hillshade(&wall, 50.0, 50.0, azimuth, 45.0, 2.0, terrain_type), want, "{terrain_type} {azimuth}");
         }
         assert!(hillshade(&wall, 50.0, 50.0, 270.0, 45.0, 2.0) > 0, "lit without a terrain type");
+    }
+
+    /// Flat ground's detail (#3143): a metre above the neighbourhood brightens by 40 at full
+    /// amount, kept within ±80, scaled by the amount and by a weight fading from flat ground to
+    /// none at 4°; past that, and for what isn't a number, nothing moves. A project from before it
+    /// reads as none and saves as it was.
+    #[test]
+    fn flat_ground_detail_moves_the_light_by_height_on_flat_ground_only() {
+        let shift = |amount, degrees, above| Flats { amount, size: 6 }.shift(degrees, above);
+        let flat = [shift(1.0, 0.0, 1.0), shift(1.0, 0.0, -0.5), shift(1.0, 0.0, 3.0), shift(1.0, 0.0, -9.0), shift(0.5, 0.0, 1.0)];
+        assert_eq!(flat, [40.0, -20.0, 80.0, -80.0, 20.0]);
+        let sloped = [shift(1.0, 1.0, 1.0), shift(1.0, 2.0, -1.0), shift(1.0, 4.0, 1.0), shift(1.0, 30.0, -5.0)];
+        assert_eq!(sloped, [30.0, -20.0, 0.0, 0.0]);
+        let odd = [shift(0.0, 0.0, 1.0), shift(2.0, 0.0, 1.0), shift(1.0, 0.0, f64::NAN), shift(1.0, f64::NAN, 1.0)];
+        assert_eq!(odd, [0.0, 40.0, 0.0, 0.0]);
+        let before = r#"{"ShadedRelief":{"band":0,"ramp":"Terrain","azimuth":315.0,"altitude":45.0,"z_factor":2.0}}"#;
+        let read: RasterRenderer = serde_json::from_str(before).unwrap();
+        assert!(matches!(read, RasterRenderer::ShadedRelief { flats: None, .. }));
+        assert_eq!(serde_json::to_string(&read).unwrap(), before);
     }
 
     /// A tower lit from the east, drawn as Shaded Relief with `shadow`.

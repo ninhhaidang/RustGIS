@@ -1101,6 +1101,13 @@ fn sets_terrain_type(layer: &Layer) -> bool {
         .is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { terrain_type, .. } if *terrain_type != 0.0))
 }
 
+/// Whether a layer sets its Shaded Relief's detail on flat ground (#3143): an older reader would
+/// draw flat ground even and save the layer again without the setting (even at an amount of 0,
+/// which draws none but is saved, with its size).
+fn sets_flats(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { flats: Some(_), .. }))
+}
+
 /// Whether a layer is a window of a Zarr variable following the time slider (#1720): an older
 /// reader would drop the window and read the whole map at each step.
 fn zarr_window(layer: &Layer) -> bool {
@@ -1146,6 +1153,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_shadow_softness(layer), "shaded-relief-shadow-softness"),
         (sets_aerial(layer), "shaded-relief-aerial"),
         (sets_terrain_type(layer), "shaded-relief-terrain-type"),
+        (sets_flats(layer), "shaded-relief-flats"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (layer.has_picture_markers(), "picture-markers"),
         (layer.any_picture(svg_picture), "svg-markers"),
@@ -1182,7 +1190,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut polygon, mut svg) = (false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped) =
         (false, false, false, false, false, false, false);
-    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type) = (false, false, false, false, false, false);
+    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats) =
+        (false, false, false, false, false, false, false);
     for map in maps {
         offline_area_id |= map.offline_area_id.is_some();
         // A blank basemap's paper colour (#2532), which an older reader would draw and save white.
@@ -1222,6 +1231,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         soft |= map.layers.iter().any(sets_shadow_softness);
         aerial |= map.layers.iter().any(sets_aerial);
         terrain_type |= map.layers.iter().any(sets_terrain_type);
+        flats |= map.layers.iter().any(sets_flats);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
         svg |= map.layers.iter().any(|layer| layer.any_picture(svg_picture));
@@ -1246,6 +1256,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (soft, "shaded-relief-shadow-softness"),
         (aerial, "shaded-relief-aerial"),
         (terrain_type, "shaded-relief-terrain-type"),
+        (flats, "shaded-relief-flats"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
         (pictures, "picture-markers"),
@@ -3501,10 +3512,11 @@ mod tests {
         }))
         .unwrap();
         let clean = Layer::new_raster(1, "DEM", raster);
-        for field in ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial", "terrain_type"] {
+        for field in ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial", "terrain_type", "flats"] {
             let mut value = serde_json::to_value(&clean).unwrap();
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
+                "flats" => json!({"amount": 0.0, "size": 6}),
                 "balanced" => json!(true),
                 _ => json!(0.4),
             };
@@ -3521,6 +3533,7 @@ mod tests {
                     "shadow_softness" => "shaded-relief-shadow-softness",
                     "aerial" => "shaded-relief-aerial",
                     "terrain_type" => "shaded-relief-terrain-type",
+                    "flats" => "shaded-relief-flats",
                     _ => "shaded-relief-effects",
                 };
                 assert_eq!(document["requires"], json!([needs]), "{field}: {document}");

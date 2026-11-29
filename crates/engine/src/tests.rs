@@ -8060,6 +8060,31 @@ fn shaded_relief_keeps_its_terrain_type() {
     assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-terrain-type"]));
 }
 
+/// Shaded Relief's detail on flat ground (#3143) reads back from a project, required by name; a
+/// new relief has none, and one set is kept when the relief is styled again, and saved.
+#[test]
+fn shaded_relief_keeps_its_flat_ground_detail() {
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_flats.rgis")).unwrap();
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-flats"]));
+    let flats = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
+        Some(rustgis_map::RasterRenderer::ShadedRelief { flats, .. }) => *flats,
+        other => panic!("{other:?}"),
+    };
+    assert_eq!(flats(&Session::new(fixture)), Some(rustgis_map::raster::Flats::DEFAULT));
+    let mut s = with_raster();
+    s.run("raster.symbology", &json!({"type": "shadedRelief"})).unwrap();
+    assert_eq!(flats(&s), None, "none by default");
+    if let Some(rustgis_map::RasterRenderer::ShadedRelief { flats, .. }) =
+        s.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).map(|r| &mut r.style.renderer)
+    {
+        *flats = Some(rustgis_map::raster::Flats::DEFAULT);
+    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 200, "shadow": 0.5})).unwrap();
+    assert_eq!(flats(&s), Some(rustgis_map::raster::Flats::DEFAULT), "kept");
+    let text = s.project.saved_text(None).unwrap().0;
+    assert!(text.contains(r#""flats":{"amount":1.0,"size":6}"#) && text.contains("shaded-relief-flats"), "{text}");
+}
+
 /// Shaded Relief's rock on steep slopes (#1913): an object turns it on, its missing keys from the
 /// current rock or the defaults; kept when left out; `false` removes it; a `from` not below `to`
 /// or a bad colour is refused; saved with the project only when set.
