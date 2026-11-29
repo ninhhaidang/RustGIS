@@ -118,9 +118,8 @@ pub(in crate::cmd::layout) fn texts_of(p: &Value, k: &str) -> Result<Option<Vec<
     }
 }
 
-/// The extent's height over its width on the active map's projection, along its edges.
-pub(in crate::cmd::layout) fn aspect(s: &Session, e: &Extent) -> Option<f64> {
-    let ext = projected_extent(s, e);
+/// The height over the width of an area's rectangle in the map's coordinates.
+pub(in crate::cmd::layout) fn aspect(ext: &Extent) -> Option<f64> {
     (ext.width() > 0.0 && ext.height() > 0.0).then(|| ext.height() / ext.width())
 }
 

@@ -126,9 +126,15 @@ pub fn fit_scale(map: &Map, e: &rustgis_geom::Extent, w_mm: f64, h_mm: f64) -> O
             ext.expand(p);
         }
     }
-    if ext.is_empty() {
+    fit_scale_plane(map, &ext, w_mm, h_mm)
+}
+
+/// [`fit_scale`] for a rectangle in the map's own coordinates (the flat projection's).
+pub fn fit_scale_plane(map: &Map, ext: &rustgis_geom::Extent, w_mm: f64, h_mm: f64) -> Option<(Coord, f64)> {
+    if ext.is_empty() || w_mm <= 0.0 || h_mm <= 0.0 {
         return None;
     }
+    let flat = map.flat();
     let center = flat.inverse(ext.center())?;
     let per = (flat.ground_per_unit(ext.center()) * map.body().ratio()).max(1e-9);
     // A lone point gets a metre around it; anything larger fits as it is, down to a find a

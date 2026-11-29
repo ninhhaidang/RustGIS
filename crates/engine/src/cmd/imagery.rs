@@ -401,7 +401,7 @@ fn view_in_map_system(s: &Session) -> Result<(rustgis_geom::Extent, Crs), String
 }
 
 /// A coordinate system given as an EPSG code or any text [`Crs::parse`] reads.
-fn crs_param(s: &mut Session, p: &Value, key: &str) -> Result<Option<Crs>, String> {
+pub(crate) fn crs_param(s: &mut Session, p: &Value, key: &str) -> Result<Option<Crs>, String> {
     let (crs, warning) = crs_param_read(p, key)?;
     if let Some(w) = warning {
         s.warn(w);

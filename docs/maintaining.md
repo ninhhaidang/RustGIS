@@ -423,6 +423,10 @@ object that gives something, #3095) requires `layout-publication-legend`, so an 
 refuses it instead of making the default legend. `null`, a `legend` of `{}`, a blank `title` and
 an empty `exclude` need nothing.
 
+A saved `layout.publication` that gives its extent in the map's coordinate system (`crs`, #3322)
+requires `layout-publication-crs`, so an older reader refuses it instead of reading the extent as
+degrees. A `crs` of `null` needs nothing.
+
 ## New dependencies
 
 A proposal for a dependency answers:

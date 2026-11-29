@@ -163,6 +163,9 @@ mod layout_report_text;
 #[path = "tests/layout_publication_locators.rs"]
 mod layout_publication_locators;
 
+#[path = "tests/layout_publication_crs.rs"]
+mod layout_publication_crs;
+
 #[path = "tests/sde_connections.rs"]
 mod sde_connections;
 
