@@ -128,6 +128,8 @@ pub(crate) struct Placed {
     pub groups: Vec<u32>,
     pub unmasked: Vec<String>,
     names_cut: usize,
+    /// How many of `unmasked`, at its end, lost a raster mask (#3147) rather than a polygon one.
+    raster_unmasked: usize,
 }
 
 impl Placed {
@@ -141,10 +143,16 @@ impl Placed {
                 false,
             );
         }
-        match self.unmasked.as_slice() {
+        let (polygons, rasters) = self.unmasked.split_at(self.unmasked.len().saturating_sub(self.raster_unmasked));
+        match polygons {
             [] => {}
             [one] => s.notify(format!("{one} lost its mask: {map} has no polygon layer by that name"), false),
             many => s.notify(format!("{} lost their masks: {map} has no polygon layers by those names", many.join(", ")), false),
+        }
+        match rasters {
+            [] => {}
+            [one] => s.notify(format!("{one} lost its mask: {map} has no raster layer by that name"), false),
+            many => s.notify(format!("{} lost their masks: {map} has no raster layers by those names", many.join(", ")), false),
         }
     }
 }
@@ -217,16 +225,22 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
     }
     // A mask follows its layer when that was pasted too; one the map lacks is cleared. Masks are
     // found as the renderer finds them: the first polygon layer of that name, case aside (ASCII).
-    let mut unmasked: Vec<String> = Vec::new();
+    // A raster mask (#3147) follows its raster the same way, found as a raster layer.
+    let (mut unmasked, mut raster_unmasked): (Vec<String>, Vec<String>) = (Vec::new(), Vec::new());
     for id in &pasted {
-        let Some(mask) = m.layer(*id).and_then(|l| l.mask.clone()) else { continue };
-        let found = mask_target(&mask, copied.iter().filter_map(|(name, id)| m.layer(*id).map(|l| (name.as_str(), l))), m).map(|l| l.id);
+        let Some((mask, raster)) = m.layer(*id).and_then(mask_name).map(|(n, r)| (n.clone(), r)) else { continue };
+        let pasted_layers = copied.iter().filter_map(|(name, id)| m.layer(*id).map(|l| (name.as_str(), l)));
+        let found = mask_target(&mask, raster, pasted_layers, m, &pasted).map(|l| l.id);
         let target = found.and_then(|c| m.layer(c)).map(|l| l.name.clone());
         if let Some(l) = m.layer_mut(*id) {
             if target.is_none() {
-                unmasked.push(l.name.clone());
+                if raster { &mut raster_unmasked } else { &mut unmasked }.push(l.name.clone());
             }
-            l.mask = target;
+            match (raster, target) {
+                (false, target) => l.mask = target,
+                (true, Some(target)) => l.raster_mask.iter_mut().for_each(|r| r.raster = target.clone()),
+                (true, None) => l.raster_mask = None,
+            }
         }
     }
     let mut group_ids = Vec::new();
@@ -254,7 +268,9 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
     {
         s.active_layer = Some(*first);
     }
-    Ok(Placed { map, layers: pasted, groups: group_ids, unmasked, names_cut })
+    let rasters = raster_unmasked.len();
+    unmasked.extend(raster_unmasked);
+    Ok(Placed { map, layers: pasted, groups: group_ids, unmasked, names_cut, raster_unmasked: rasters })
 }
 
 /// Resolves explicit layer lists and expanded groups with copy's precise active-layer fallback.
@@ -311,21 +327,35 @@ fn paste_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inp
     let clip = s.layer_clipboard.as_ref().ok_or("no layers have been copied")?;
     let map = s.project.maps.get(super::navigate::map_at(input, p)?).ok_or("no map")?;
     let group = p.get("group").filter(|v| !v.is_null()).map(|_| super::group::group_id(map, p)).transpose()?;
-    let masks = clip.layers.iter().filter_map(|l| l.mask.as_ref()).filter_map(|name| {
-        let found = mask_target(name, clip.layers.iter().map(|l| (l.name.as_str(), l)), map)?;
+    let masks = clip.layers.iter().filter_map(mask_name).filter_map(|(name, raster)| {
+        let found = mask_target(name, raster, clip.layers.iter().map(|l| (l.name.as_str(), l)), map, &[])?;
         map.layers.iter().find(|l| std::ptr::eq(*l, found))
     });
     let mut inputs = super::Inputs::layers(masks.map(|l| (map, l)));
     inputs.maps.push(map.instance_id());
-    inputs.state = json!({"group":group,"clipboard":clip.layers.iter().map(|l|(l.instance_id(),&l.name,&l.mask,crate::policy::input_source(l))).collect::<Vec<_>>(),"groups":clip.groups.iter().map(|g|(g.id,g.parent,&g.children)).collect::<Vec<_>>()});
+    inputs.state = json!({"group":group,"clipboard":clip.layers.iter().map(|l|(l.instance_id(),&l.name,&l.mask,&l.raster_mask,crate::policy::input_source(l))).collect::<Vec<_>>(),"groups":clip.groups.iter().map(|g|(g.id,g.parent,&g.children)).collect::<Vec<_>>()});
     Ok(inputs)
 }
 
-/// Copied polygons win over the destination's first matching polygon, exactly as paste remaps masks.
-fn mask_target<'a>(name: &str, copied: impl IntoIterator<Item = (&'a str, &'a Layer)>, destination: &'a Map) -> Option<&'a Layer> {
+/// The layer a pasted layer is masked by, and whether it is a raster (#3147).
+fn mask_name(l: &Layer) -> Option<(&String, bool)> {
+    l.mask.as_ref().map(|n| (n, false)).or_else(|| l.raster_mask.as_ref().map(|r| (&r.raster, true)))
+}
+
+/// Copied polygons (or with `raster`, rasters) win over the destination's first matching one,
+/// exactly as paste remaps masks. The destination's are those it had: not the `pasted` layers,
+/// which a copy's new name could match.
+fn mask_target<'a>(
+    name: &str,
+    raster: bool,
+    copied: impl IntoIterator<Item = (&'a str, &'a Layer)>,
+    destination: &'a Map,
+    pasted: &[u32],
+) -> Option<&'a Layer> {
+    let masks = |l: &Layer| if raster { l.is_raster() } else { l.geometry_type() == GeometryType::Polygon };
     copied
         .into_iter()
-        .find(|(was, l)| was.eq_ignore_ascii_case(name) && l.geometry_type() == GeometryType::Polygon)
+        .find(|(was, l)| was.eq_ignore_ascii_case(name) && masks(l))
         .map(|(_, l)| l)
-        .or_else(|| destination.layers.iter().find(|l| l.name.eq_ignore_ascii_case(name) && l.geometry_type() == GeometryType::Polygon))
+        .or_else(|| destination.layers.iter().find(|l| !pasted.contains(&l.id) && l.name.eq_ignore_ascii_case(name) && masks(l)))
 }

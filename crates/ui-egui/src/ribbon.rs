@@ -4,6 +4,7 @@
 use egui::{Align2, CornerRadius, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rustgis_engine::Tool;
 use rustgis_engine::data::GeometryType;
+use rustgis_engine::map::effects::ValueMask;
 use rustgis_engine::map::planets::EARTH_BASEMAP;
 use rustgis_engine::map::view::Weather;
 use rustgis_engine::map::{Basemap, RasterRenderer, Renderer, Resampling, Stretch};
@@ -4524,12 +4525,14 @@ pub(crate) fn mask_choices(app: &RustGisApp, layer: &rustgis_engine::map::Layer)
         .collect()
 }
 
-/// The polygon layers that could mask `layer`.
+/// The polygon layers that could mask `layer`, and a raster's values (#3147).
 fn mask_menu(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Layer) {
     let polys = mask_choices(app, layer);
     let cur = layer.mask.clone();
-    small_menu(ui, app, "polygon_layer", "Masking", "Show the layer only inside another layer's polygons.", move |ui, app| {
-        if ui.radio(cur.is_none(), tl!("No mask")).clicked() {
+    let unmasked = cur.is_none() && layer.raster_mask.is_none();
+    let desc = "Show the layer only inside another layer's polygons, or where a raster's values are in a range.";
+    small_form_menu(ui, app, "polygon_layer", "Masking", desc, |ui, app| {
+        if ui.radio(unmasked, tl!("No mask")).clicked() {
             let _ = app.run("layer.mask", json!({"mask": null}));
             ui.close();
         }
@@ -4539,7 +4542,95 @@ fn mask_menu(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Lay
                 ui.close();
             }
         }
+        ui.separator();
+        raster_mask_form(ui, app, layer);
     });
+}
+
+/// The raster mask being set in [`raster_mask_form`]: the raster, the ends (blank for an open
+/// one) and the feather as typed, and whether the layer shows outside the range.
+#[derive(Clone, Default)]
+struct RasterMaskForm {
+    raster: String,
+    min: String,
+    max: String,
+    feather: String,
+    outside: bool,
+}
+
+impl RasterMaskForm {
+    /// The form for a layer's raster mask `mask`, or for a new one on `raster`.
+    fn of(mask: Option<&ValueMask>, raster: &str) -> RasterMaskForm {
+        match mask {
+            Some(m) => RasterMaskForm {
+                raster: m.raster.clone(),
+                min: m.min.map(|v| v.to_string()).unwrap_or_default(),
+                max: m.max.map(|v| v.to_string()).unwrap_or_default(),
+                feather: m.feather.to_string(),
+                outside: !m.inside,
+            },
+            None => RasterMaskForm { raster: raster.to_string(), feather: "0".into(), ..RasterMaskForm::default() },
+        }
+    }
+}
+
+/// The form [`raster_mask_form`] shows, with the layer's mask it started from: the one `kept`
+/// from the last frame while the layer's raster mask `mask` is still that one, else one from
+/// `mask` (or a new one on `raster`), so an undo or another command shows in it.
+fn raster_mask_draft(
+    kept: Option<(RasterMaskForm, Option<ValueMask>)>,
+    mask: Option<&ValueMask>,
+    raster: &str,
+) -> (RasterMaskForm, Option<ValueMask>) {
+    match kept {
+        Some((form, started)) if started.as_ref() == mask => (form, started),
+        _ => (RasterMaskForm::of(mask, raster), mask.cloned()),
+    }
+}
+
+/// Masks `layer` by a raster's values (`layer.mask` with a range, #3147): the raster, the range
+/// (either end left blank), the feather in the raster's units and whether it shows outside. It
+/// starts from the layer's raster mask; the command says what it refuses. The ribbon's Masking
+/// menu and the Layer Properties pane show the same form.
+pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgis_engine::map::Layer) {
+    let rasters: Vec<String> =
+        app.session.map().layers.iter().filter(|l| l.id != layer.id && l.is_raster()).map(|l| l.name.clone()).collect();
+    if rasters.is_empty() {
+        ui.label(egui::RichText::new(tl!("Add a raster to mask by its values.")).small().weak());
+        return;
+    }
+    let id = egui::Id::unique(("raster_mask_form", layer.id));
+    let kept = ui.data(|d| d.get_temp::<(RasterMaskForm, Option<ValueMask>)>(id));
+    let (mut f, started) = raster_mask_draft(kept, layer.raster_mask.as_ref(), &rasters[0]);
+    ui.label(egui::RichText::new(tl!("Where a raster's values are in a range:")).small().weak());
+    egui::Grid::new(("raster_mask_grid", layer.id)).num_columns(2).show(ui, |ui| {
+        let label = ui.label(tl!("Raster"));
+        egui::ComboBox::from_id_salt(("raster_mask_raster", layer.id))
+            .selected_text(f.raster.as_str())
+            .show_ui(ui, |ui| {
+                for r in &rasters {
+                    ui.selectable_value(&mut f.raster, r.clone(), r.as_str());
+                }
+            })
+            .response
+            .labelled_by(label.id);
+        ui.end_row();
+        for (name, text, hint) in [("Min", &mut f.min, "open"), ("Max", &mut f.max, "open"), ("Feather", &mut f.feather, "0")] {
+            let label = ui.label(tl!(name));
+            ui.add(egui::TextEdit::singleline(text).hint_text(tl!(hint)).desired_width(80.0)).labelled_by(label.id);
+            ui.end_row();
+        }
+    });
+    ui.checkbox(&mut f.outside, tl!("Show it outside the range"))
+        .on_hover_text(tl!("Past an end, the layer fades in or out over the feather, in the raster's units."));
+    if ui.button(tl!("Mask by Values")).clicked() {
+        let end = |t: &str| if t.trim().is_empty() { Value::Null } else { json!(t.trim()) };
+        let range = json!({"raster": f.raster, "min": end(&f.min), "max": end(&f.max), "inside": !f.outside, "feather": end(&f.feather)});
+        if app.run("layer.mask", json!({"layer": layer.id, "mask": range})).is_ok() {
+            ui.close();
+        }
+    }
+    ui.data_mut(|d| d.insert_temp(id, (f, started)));
 }
 
 /// Masking, display filters, aggregation and extrusion for feature layers.
@@ -5884,6 +5975,20 @@ fn language_menu(app: &mut RustGisApp, ui: &mut Ui) {
 
 #[cfg(test)]
 mod tests {
+    /// The raster mask form keeps what is typed while the layer's mask stays as it was, and starts
+    /// again from the mask when an undo or another command changes it (#3147).
+    #[test]
+    fn the_raster_mask_form_starts_again_when_the_layers_mask_changes() {
+        let m = |min| ValueMask { raster: "Slope".into(), min: Some(min), max: None, inside: true, feather: 5.0 };
+        let (mut typed, started) = raster_mask_draft(None, Some(&m(25.0)), "Slope");
+        assert_eq!((typed.min.as_str(), typed.feather.as_str()), ("25", "5"));
+        typed.min = "40".into();
+        let kept = Some((typed, started));
+        assert_eq!(raster_mask_draft(kept.clone(), Some(&m(25.0)), "Slope").0.min, "40");
+        assert_eq!(raster_mask_draft(kept.clone(), Some(&m(30.0)), "Slope").0.min, "30");
+        assert_eq!(raster_mask_draft(kept, None, "Slope").0.min, "");
+    }
+
     use super::*;
     use egui_kittest::kittest::Queryable;
 

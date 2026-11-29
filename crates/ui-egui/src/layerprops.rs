@@ -449,18 +449,24 @@ fn blend_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
     });
 }
 
-/// The polygon layer the layer shows only inside (`layer.mask`), as the ribbon's Masking menu
-/// offers it.
+/// The polygon layer the layer shows only inside, or the raster whose values it shows by
+/// (`layer.mask`), as the ribbon's Masking menu offers them.
 fn mask_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
     let choices = crate::ribbon::mask_choices(app, l);
+    let unmasked = l.mask.is_none() && l.raster_mask.is_none();
     ui.horizontal(|ui| {
         let input_label = ui.label(tl!("Masking"));
         let none = tl!("No mask").to_string();
+        let shown = match (&l.mask, &l.raster_mask) {
+            (Some(n), _) => n.clone(),
+            (None, Some(m)) => crate::i18n::fmt("{raster} values", &[("raster", &m.raster)]),
+            (None, None) => none.clone(),
+        };
         egui::ComboBox::from_id_salt("layer_properties_mask")
-            .selected_text(l.mask.clone().unwrap_or_else(|| none.clone()))
+            .selected_text(shown)
             .width(130.0)
             .show_ui(ui, |ui| {
-                if ui.selectable_label(l.mask.is_none(), none).clicked() && l.mask.is_some() {
+                if ui.selectable_label(unmasked, none).clicked() && !unmasked {
                     run(app, "layer.mask", json!({"layer": l.id, "mask": null}));
                 }
                 for n in &choices {
@@ -473,6 +479,10 @@ fn mask_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
             .response
             .labelled_by(input_label.id);
     });
+    egui::CollapsingHeader::new(tl!("Mask by a raster's values"))
+        .id_salt(("layer_properties_raster_mask", l.id))
+        .default_open(l.raster_mask.is_some())
+        .show(ui, |ui| crate::ribbon::raster_mask_form(ui, app, l));
 }
 
 /// The layer's binding to the time slider (`time.bind`, `time.unbind`), as the slider's Layers

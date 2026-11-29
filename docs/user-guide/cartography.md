@@ -976,6 +976,15 @@ For a raster layer, the **Style** tab also has **Layer Blend** (multiply, screen
 darken, lighten, difference), **Swipe** (the layer shows only left of a divider you slide, to
 compare it with what's beneath), **Masking** and **Rotation**.
 
+**Masking** can also show a layer only where a raster's values are in a range, such as a rock
+texture on slopes above 25° or a shading on the plains below 300 m. Pick the **Raster** (a slope
+or height raster made by a tool, or any other), a **Min** and a **Max** (leave either blank for an
+open end) and a **Feather** in the raster's units: past an end the layer fades out over that width
+instead of being cut, so a feather of 5 on a minimum of 25° fades it in from 20°. **Show it outside
+the range** turns it round. Where the raster has no value, the layer is hidden. The raster is read
+as the map draws it, and it may be hidden itself. The Layer Properties pane's Display tab has the
+same choices (`layer.mask` with `{"raster", "min", "max", "inside", "feather"}`).
+
 ## Graphics
 
 **Edit › Graphics** draws shapes in a graphics layer (**Home › Add › Add Data › Graphics Layer**, or

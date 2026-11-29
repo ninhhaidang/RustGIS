@@ -7479,7 +7479,8 @@ pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode
 
 /// The mask of every masked or swiped layer: inside its mask layer's polygons, where its mask
 /// raster's values show it (#3147, `full_res` as rasters are drawn) and left of the swipe divider.
-/// A failed mask read returns its source layer's identity through `failed_source`.
+/// `None` when a mask can't be allocated or its read failed; a failed read returns its source
+/// layer's identity through `failed_source`.
 fn layer_masks(
     map: &mut Map,
     ctx: &Ctx,
@@ -7504,7 +7505,8 @@ fn layer_masks(
     let mut out = Vec::new();
     let mut paths = std::collections::HashMap::new();
     for (id, by, values, swipe) in wanted {
-        let Some(mut m) = tiny_skia::Mask::new(w, h) else { continue };
+        // A mask that can't be allocated fails the frame: drawn unmasked, its layer would be whole.
+        let mut m = tiny_skia::Mask::new(w, h)?;
         match by
             .as_deref()
             .and_then(|n| map.layers.iter().position(|l| l.name.eq_ignore_ascii_case(n) && l.geometry_type() == GeometryType::Polygon))
@@ -7606,13 +7608,10 @@ fn layer_masks(
                 Some(g) => raster::Place::Globe(g),
                 None => raster::Place::Flat(flat, key),
             };
-            let shares = map
-                .layers
-                .iter()
-                .find(|l| l.id != id && l.name.eq_ignore_ascii_case(&values.raster))
-                .and_then(|l| l.raster.as_ref())
-                .and_then(|rl| value_mask::shares(rl, &values, ctx.view, place, w, h, full_res));
-            if let Some(shares) = shares {
+            // A raster of that name, past any other layer named so, as a polygon mask finds polygons.
+            let raster = map.layers.iter().find(|l| l.id != id && l.is_raster() && l.name.eq_ignore_ascii_case(&values.raster));
+            if let Some(rl) = raster.and_then(|l| l.raster.as_ref()) {
+                let shares = value_mask::shares(rl, &values, ctx.view, place, w, h, full_res)?;
                 for (a, s) in m.data_mut().iter_mut().zip(shares) {
                     *a = ((u16::from(*a) * u16::from(s) + 127) / 255) as u8;
                 }
