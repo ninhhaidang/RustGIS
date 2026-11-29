@@ -804,6 +804,19 @@ pub fn address_in_message(address: &str) -> String {
     shown
 }
 
+/// Fixed fetch failure text that paging notices may retain from an address-bearing error.
+pub mod fetch_reason {
+    pub const BROWSER_UNREACHABLE: &str = "the browser couldn't reach it";
+    pub const STALLED: &str = "nothing came in";
+    pub const LARGER_THAN: &str = "larger than";
+    pub const PAGES_TIMED_OUT: &str = "the pages timed out";
+    pub const ADDRESS_HAS_SPACES: &str = "the address has spaces in it";
+    pub const HTTP_ONLY: &str = "only http:// and https:// addresses are fetched";
+    pub const DOWNGRADE_REDIRECT: &str = "a redirect from https to http";
+    pub const FORBIDDEN_ADDRESS: &str = "that address is never fetched";
+    pub const PUBLIC_TO_LOCAL: &str = "a document on the web can't point into the local network";
+}
+
 /// Composes a known address and its failure reason without exposing credentials or swallowing
 /// the reason after a secret query. Exact address occurrences (including unescaped whitespace)
 /// are sanitized first; unrelated URLs and credential fields still use conservative [`redact`].

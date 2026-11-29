@@ -5,7 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use rustgis_ui_egui::rustgis_engine::{data::diagnostics::Capture, sources::message_with_address};
+use rustgis_ui_egui::rustgis_engine::{
+    data::diagnostics::{
+        Capture,
+        fetch_reason::{BROWSER_UNREACHABLE, LARGER_THAN, STALLED},
+    },
+    sources::message_with_address,
+};
 use rustgis_ui_egui::{FindChords, Inbox, RustGisApp, Services, Slot};
 
 use crate::parts::Notes;
@@ -850,7 +856,7 @@ async fn fetch_reached(
         let err = |e: wasm_bindgen::JsValue| {
             if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
         };
-        let stalled = || format!("nothing came in {} seconds", STALL_MS / 1000);
+        let stalled = || format!("{STALLED} {} seconds", STALL_MS / 1000);
         let result = async {
             // A refused fetch is an opaque TypeError ("Failed to fetch") by design. Keep its message
             // only on requests without a login: even a browser's error may repeat credentials.
@@ -867,7 +873,7 @@ async fn fetch_reached(
                         e.dyn_ref::<js_sys::Error>().map(|e| String::from(e.message())).unwrap_or_else(|| err(e))
                     };
                     format!(
-                        "the browser couldn't reach it (offline, blocked by a browser extension or the network, or the server doesn't accept requests from web pages): {why}"
+                        "{BROWSER_UNREACHABLE} (offline, blocked by a browser extension or the network, or the server doesn't accept requests from web pages): {why}"
                     )
                 })?
                 .dyn_into()
@@ -930,7 +936,7 @@ async fn fetch_reached(
                         if whole_tail.is_some() {
                             return Err(message_with_address(&url, cache::NO_RANGES));
                         }
-                        return Err(format!("larger than {max} bytes"));
+                        return Err(format!("{LARGER_THAN} {max} bytes"));
                     }
                     let at = bytes.len();
                     bytes.resize(at + n, 0);
@@ -1020,7 +1026,7 @@ async fn post_json(
         let result = async {
             let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(promise)
                 .await
-                .map_err(|_| "the browser couldn't reach it (offline, or the server doesn't accept requests from web pages)".to_string())?
+                .map_err(|_| format!("{BROWSER_UNREACHABLE} (offline, or the server doesn't accept requests from web pages)"))?
                 .dyn_into()
                 .map_err(err)?;
             diagnostics.answered(resp.status());
@@ -1121,7 +1127,7 @@ async fn head(
         let result = async {
             let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(promise)
                 .await
-                .map_err(|_| "the browser couldn't reach it (offline, or the server doesn't accept requests from web pages)".to_string())?
+                .map_err(|_| format!("{BROWSER_UNREACHABLE} (offline, or the server doesn't accept requests from web pages)"))?
                 .dyn_into()
                 .map_err(err)?;
             diagnostics.answered(resp.status());

@@ -602,10 +602,11 @@ pub(crate) fn bounds_of(v: Option<&Value>) -> Result<Option<[f64; 4]>, String> {
 /// layer's pages, its description read first, see [`begin`](rustgis_data::ogc::begin)): at most
 /// `max` bytes of features. The description waits at most
 /// [`DESCRIPTION_TIMEOUT`](rustgis_data::ogc::DESCRIPTION_TIMEOUT) and takes at most
-/// [`DESCRIPTION_MAX`](rustgis_data::ogc::DESCRIPTION_MAX) bytes, apart; the features
-/// [`BLOCKING_TIMEOUT`](crate::render::rustgis_tiles::cache::BLOCKING_TIMEOUT) in all after it
-/// (75 s at most). A page is fetched only where the page before it may point. With `public` (a
-/// layer a document read from the internet lists), only internet addresses are fetched.
+/// [`DESCRIPTION_MAX`](rustgis_data::ogc::DESCRIPTION_MAX) bytes. Feature requests share
+/// [`BLOCKING_TIMEOUT`](crate::render::rustgis_tiles::cache::BLOCKING_TIMEOUT). An ArcGIS
+/// description before the features has its own deadline (75 s at most in total). A WFS description
+/// after a rejected offset shares the running feature deadline. A page is fetched only where
+/// the page before it may point. With `public`, only internet addresses are fetched.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn download_features(s: &mut Session, name: &str, url: &str, max: usize, public: bool) -> Result<Vec<u8>, String> {
     // Its features alone: what they are used for (a task's input, an export) has no layer to draw
@@ -765,16 +766,17 @@ fn download_layer_with(
             Step::Fetch(pages) => pages,
         };
         let describing = pages.describing();
+        let before_features = describing && pages.read() == 0;
         let allowed = previous.as_ref().map_or_else(|| address::check(pages.next_url(), None), |origin| origin.check(pages.next_url()));
         let answer = allowed.and_then(|()| {
             let wait = until.saturating_duration_since(std::time::Instant::now());
-            // A layer's description is small: one that hangs is given up on, and its features
-            // asked for as they are.
+            // A description gets a short wait. On timeout WFS keeps the rows already read;
+            // other services proceed without the schema.
             let wait =
                 if describing { wait.min(DESCRIPTION_TIMEOUT) } else { pages.page_timeout().map_or(wait, |timeout| wait.min(timeout)) };
             // Said as a timeout, so its error says how to add the layer instead.
             if wait.is_zero() {
-                return Err("the pages timed out".to_string());
+                return Err(rustgis_data::diagnostics::fetch_reason::PAGES_TIMED_OUT.into());
             }
             // A description has a small budget of its own.
             let budget = if describing { left.min(DESCRIPTION_MAX) } else { left };
@@ -792,8 +794,9 @@ fn download_layer_with(
             Ok(page)
         });
         step = (*pages).land(answer);
-        // Nor their time: the features have all of it from when the description is in.
-        if describing {
+        // A description before the features leaves their full budget. A WFS description
+        // fetched after a rejected offset shares the existing deadline.
+        if before_features {
             until = std::time::Instant::now() + cache::BLOCKING_TIMEOUT;
             if let Step::Fetch(pages) = &mut step {
                 drawing = pages.take_drawing_info();
@@ -2355,6 +2358,62 @@ mod tests {
             } else {
                 assert!(s.notices_since(0).iter().any(|notice| notice.text.contains("local network")));
             }
+        }
+    }
+
+    /// The native reader charges the sorted retry to the same byte budget. An exhausted
+    /// budget must still leave at least the rows that survived the original offset refusal.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn wfs_native_byte_budget_preserves_original_row_count() {
+        use crate::render::rustgis_tiles::{address::Origin, cache::Fetched};
+        let root = "https://gis.example.invalid/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=roads";
+        let first = br#"{"features":[{"id":"old.1"},{"id":"old.2"},{"id":"old.3"}]}"#;
+        let hits = br#"<FeatureCollection numberMatched="4"/>"#;
+        let schema = br#"<x:schema xmlns:x="http://www.w3.org/2001/XMLSchema"><x:element name="roads"><x:complexType><x:sequence><x:element name="k" type="x:int"/></x:sequence></x:complexType></x:element></x:schema>"#;
+        for count in [1, 3] {
+            let mut sorted = json!({"features": (1..=count)
+                .map(|key| json!({"id":format!("sorted.{key}"),"properties":{"k":key}}))
+                .collect::<Vec<_>>() })
+            .to_string()
+            .into_bytes();
+            sorted.resize(sorted.len().max(schema.len()), b' ');
+            let max = first.len() + hits.len() + sorted.len();
+            let mut s = Session::new(crate::Project::default());
+            let mut exhausted = false;
+            let result = download_layer_with(&mut s, "roads", root, max, false, |url, budget, _, ceiling| {
+                let bytes = if url.contains("REQUEST=DescribeFeatureType") {
+                    assert!(budget <= rustgis_data::ogc::DESCRIPTION_MAX);
+                    schema.to_vec()
+                } else if url.contains("RESULTTYPE=hits") {
+                    hits.to_vec()
+                } else if url.contains("STARTINDEX=0") {
+                    assert_eq!(budget, sorted.len());
+                    sorted.clone()
+                } else if url.contains("SORTBY=k") {
+                    assert_eq!(budget, 0);
+                    exhausted = true;
+                    return Err("the pages are larger than RustGIS downloads".into());
+                } else if url.contains("STARTINDEX=3") {
+                    return Err("HTTP 400".into());
+                } else {
+                    assert_eq!(url, root);
+                    first.to_vec()
+                };
+                Ok(Fetched { bytes, origin: Origin::named(url).narrow_reach(ceiling) })
+            });
+            let (Downloaded::Bytes(bytes), _) = result.unwrap() else { panic!("GeoJSON pages") };
+            let doc: Value = serde_json::from_slice(&bytes).unwrap();
+            let ids: Vec<_> = doc["features"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
+            if count == 1 {
+                assert_eq!(ids, ["old.1", "old.2", "old.3"]);
+                assert!(!exhausted);
+            } else {
+                assert_eq!(ids, ["sorted.1", "sorted.2", "sorted.3"]);
+                assert!(exhausted);
+            }
+            let note = &s.notices_since(0)[0].text;
+            assert!(note.contains("3 of 4 WFS features read"), "{note}");
         }
     }
 

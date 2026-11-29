@@ -285,18 +285,17 @@ pub fn check_reach(url: &str, ceiling: Reach) -> Result<(), String> {
     if crate::s3::is_s3(url) {
         return check_reach(&crate::s3::https_url(url)?, ceiling);
     }
+    use rustgis_data::diagnostics::{fetch_reason::*, message_with_address};
     let lower = url.to_ascii_lowercase();
     if !(lower.starts_with("https://") || lower.starts_with("http://")) {
-        return Err(rustgis_data::diagnostics::message_with_address(url, "only http:// and https:// addresses are fetched"));
+        return Err(message_with_address(url, HTTP_ONLY));
     }
     if url.chars().any(|c| c.is_whitespace() || c.is_control()) {
-        return Err(rustgis_data::diagnostics::message_with_address(url, "the address has spaces in it"));
+        return Err(message_with_address(url, ADDRESS_HAS_SPACES));
     }
     match reach(url) {
-        Reach::Forbidden => Err(rustgis_data::diagnostics::message_with_address(url, "that address is never fetched")),
-        Reach::Local if ceiling == Reach::Public => {
-            Err(rustgis_data::diagnostics::message_with_address(url, "a document on the web can't point into the local network"))
-        }
+        Reach::Forbidden => Err(message_with_address(url, FORBIDDEN_ADDRESS)),
+        Reach::Local if ceiling == Reach::Public => Err(message_with_address(url, PUBLIC_TO_LOCAL)),
         _ => Ok(()),
     }
 }
@@ -306,7 +305,7 @@ pub fn check_reach(url: &str, ceiling: Reach) -> Result<(), String> {
 pub fn is_refusal(error: &str) -> bool {
     [
         "can't point into the local network",
-        "that address is never fetched",
+        rustgis_data::diagnostics::fetch_reason::FORBIDDEN_ADDRESS,
         "that peer address is never fetched",
         "resolves to this computer or the local network",
     ]
