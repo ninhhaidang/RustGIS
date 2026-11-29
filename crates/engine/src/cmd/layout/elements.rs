@@ -267,6 +267,10 @@ pub(crate) fn color(p: &Value, k: &str, d: Rgba) -> Result<Rgba, String> {
 
 pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResult {
     let kind = ps(p, "kind").ok_or("kind is required")?;
+    // A profile reads its own keys (#2863 part 2), several of them other kinds' too.
+    if kind == "profile" {
+        return add_profile(s, p);
+    }
     if kind != "legend" && kind != "scaleBar" && p.get("textSize").is_some_and(|v| !v.is_null()) {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }

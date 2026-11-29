@@ -6,7 +6,7 @@ use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Data};
 use rustgis_geom::Coord;
 use rustgis_map::layout::{ElementKind, Profile, ProfileSide};
-use serde_json::json;
+use serde_json::{Value, json};
 
 /// A profile put beside the first frame of the session's first layout, and its id.
 fn put_profile(s: &mut Session, frame: u32, side: ProfileSide) -> u32 {
@@ -68,6 +68,76 @@ fn a_box_given_to_a_profile_is_said_not_kept() {
 
 fn said(s: &Session, mark: u64) -> Vec<String> {
     s.notices_since(mark).iter().map(|n| n.text.clone()).collect()
+}
+
+/// Profile `id` of the first layout, and its box (x, y, w, h).
+fn profile(s: &Session, id: u64) -> (Profile, [f64; 4]) {
+    let e = s.project.layouts[0].element(id as u32).expect("the element");
+    match &e.kind {
+        ElementKind::Profile(p) => (p.clone(), [e.x, e.y, e.w, e.h]),
+        _ => panic!("a profile"),
+    }
+}
+
+/// Element `frame`'s box (x, y, w, h) in the first layout.
+fn frame_box(s: &Session, frame: u32) -> [f64; 4] {
+    let e = s.project.layouts[0].element(frame).expect("the frame");
+    [e.x, e.y, e.w, e.h]
+}
+
+/// A profile is added along a section line of its frame (its first unless named), of the top
+/// raster shown unless named, beside the frame on the side the line runs along; it follows the
+/// frame when moved or resized, and goes with it; and all of it is undone.
+#[test]
+fn a_profile_is_added_follows_its_frame_and_is_undone() {
+    let (mut s, frame) = with_dem();
+    let err = s.run("layout.addElement", &json!({"kind": "profile"})).unwrap_err();
+    assert!(err.contains("the frame has no section line"), "{err}");
+    // At 1:5,000,000 the line lies on the DEM end to end, so the profile has nothing to say.
+    s.run("layout.update", &json!({"element": frame, "scale": 5e6})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "section", "at": [10, 50]})).unwrap();
+    let mark = s.notice_mark();
+    let id = s.run("layout.addElement", &json!({"kind": "profile", "unit": "m", "layout": 0, "text": null})).unwrap()["element"]
+        .as_u64()
+        .unwrap();
+    assert!(said(&s, mark).is_empty(), "{:?}", said(&s, mark));
+    let (p, at) = profile(&s, id);
+    assert_eq!(
+        (p.section.as_str(), p.layer.as_str(), p.side, p.title.as_str(), p.unit.as_str()),
+        ("A", "DEM", ProfileSide::Bottom, "DEM", "m")
+    );
+    let [fx, fy, fw, fh] = frame_box(&s, frame);
+    assert_eq!(at, [fx, fy + fh + p.gap, fw, p.thickness]);
+    // Refused, nothing changed: a side across its line, a key it doesn't read, a box of its own.
+    for (bad, says) in [
+        (json!({"kind": "profile", "side": "left"}), "goes bottom or top of its frame"),
+        (json!({"kind": "profile", "rows": 5}), "a profile takes no \"rows\""),
+        (json!({"kind": "profile", "x": 5}), "a profile's box is its frame's side"),
+        (json!({"kind": "profile", "layer": "Countries"}), "no raster layer 'Countries'"),
+        (json!({"kind": "profile", "band": 2}), "'DEM' has 1 band(s)"),
+        (json!({"kind": "profile", "band": 0}), "band is a whole number from 1"),
+        (json!({"kind": "profile", "min": 9, "max": 1}), "min (9) isn't below max (1)"),
+        (json!({"kind": "profile", "min": 5, "max": 5}), "min (5) isn't below max (5)"),
+    ] {
+        let err = s.run("layout.addElement", &bad).unwrap_err();
+        assert!(err.contains(says), "{bad}: {err}");
+    }
+    assert_eq!(s.project.layouts[0].elements.iter().filter(|e| e.kind.is_profile()).count(), 1);
+    // The frame moved and resized: the profile with it.
+    s.run("layout.update", &json!({"element": frame, "x": 20, "y": 30, "w": 120})).unwrap();
+    let (p, at) = profile(&s, id);
+    assert_eq!(at, [20.0, 30.0 + fh + p.gap, 120.0, p.thickness]);
+    // Its frame removed, it goes with it; undone, both are back.
+    s.run("layout.removeElement", &json!({"element": frame})).unwrap();
+    assert!(s.project.layouts[0].element(id as u32).is_none());
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.project.layouts[0].element(id as u32).is_some());
+    // Added beside a tilted frame, it says it isn't drawn, and why.
+    s.run("layout.update", &json!({"element": frame, "pitch": 40})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.addElement", &json!({"kind": "profile"})).unwrap();
+    let notes = said(&s, mark);
+    assert!(notes.len() == 1 && notes[0].contains("1 profile(s) not drawn") && notes[0].contains("tilted"), "{notes:?}");
 }
 
 /// A profile its page can't draw says so when the page is drawn: beside a tilted frame, one notice

@@ -559,10 +559,12 @@ fn command_uses_section(id: &str, params: &Value) -> bool {
     }
 }
 
-/// A layout command that brings in a profile beside a map frame (#2863 part 2): an older reader
-/// refuses the kind `Profile` of a layout file.
+/// A layout command that adds a profile beside a map frame or brings one in (#2863 part 2): an
+/// older reader refuses the kind `profile` of `layout.addElement` and the kind `Profile` of a
+/// layout file.
 fn command_uses_profile(id: &str, params: &Value) -> bool {
     match id {
+        "layout.addElement" => params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("profile")),
         // A layout file, read as `layout.import` reads it, which `report.existingTemplate` also does.
         "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"Profile\""], |e| e.kind.is_profile()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_profile)),
@@ -1752,6 +1754,7 @@ mod tests {
             (&["layout-frame-border"], "layout.update", json!({"element": 1, "border": {}})),
             (&["layout-section"], "layout.update", json!({"element": 1, "section": {"name": "A", "y": 0}})),
             (&["layout-profile"], "layout.import", json!({"text": profile_layout})),
+            (&["layout-profile"], "layout.addElement", json!({"kind": "profile"})),
             (&["layout-text-size"], "layout.update", json!({"element": 1, "textSize": 12})),
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),

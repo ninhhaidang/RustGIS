@@ -81,6 +81,17 @@ pub(in crate::cmd::layout) fn series_page_inputs(input: &crate::cmd::InputContex
 pub(in crate::cmd::layout) fn element_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let s = input;
     let kind = ps(p, "kind").ok_or("kind is required")?;
+    // A profile reads the raster it draws (#2863 part 2).
+    if kind == "profile" {
+        let layout = s.project.layouts.get(index(input, p)?).ok_or("no layout")?;
+        let frame = frame_of(layout, p)?;
+        let map = frame_map(input, layout, frame)?;
+        let name = added_profile_layer(map, p)?;
+        let mut inputs = crate::cmd::Inputs::named(map, [name.as_str()])?;
+        inputs.maps.push(map.instance_id());
+        inputs.state = json!({"layout":index(input,p)?,"frame":frame});
+        return Ok(inputs);
+    }
     if !matches!(kind, "table" | "chart" | "colorbar" | "legend") {
         let mut inputs = object_inputs(input, p)?;
         if matches!(kind, "northArrow" | "scaleBar" | "extentIndicator" | "grid" | "section") {
