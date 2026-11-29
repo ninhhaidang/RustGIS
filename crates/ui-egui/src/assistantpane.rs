@@ -143,8 +143,9 @@ fn provider_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Co
             .width(180.0)
             .show_ui(ui, |ui| {
                 for p in PRESETS {
-                    // Signing in needs the browser and a server on this computer: the desktop app.
-                    if p.login && cfg!(target_arch = "wasm32") {
+                    // Signing in needs the browser and a server on this computer, and ollama.com
+                    // refuses web pages: the desktop app.
+                    if !provider::usable_choice(p.id, cfg!(target_arch = "wasm32")) {
                         continue;
                     }
                     if ui.selectable_label(cfg.provider == p.id, tl!(p.label)).clicked() && cfg.provider != p.id {

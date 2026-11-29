@@ -441,8 +441,8 @@ Plain HTTP is only used for servers on your computer or local network.
 In the web app, the browser calls the provider directly. Anthropic, OpenAI, Gemini,
 OpenRouter, Requesty, TrustedRouter, Opper and Mistral accept that; a local Ollama server must allow the page's origin
 (`OLLAMA_ORIGINS=https://web.rustgis.app ollama serve`). Ollama Cloud refuses requests from
-web pages, so in the web app use its models through a local Ollama server signed in with
-`ollama signin`.
+web pages, so the web app doesn't list it: use its models there through a local Ollama server
+signed in with `ollama signin`.
 
 ## Retries and long conversations
 
