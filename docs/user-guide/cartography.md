@@ -764,6 +764,18 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   take the place a less important one had. The class's offset applies to every place, and Lock
   keeps the place each label took
   (`labels.placement={"layer": "Cities", "otherPositions": true}`).
+- **Other places inside polygons**: a polygon's label goes where its shape fits best inside the
+  polygon, as seen on the screen (the point with the most room round it for something as wide and
+  tall as the text), so a name sits in the body of a lake or bay rather than against a shore. Where
+  another label takes that place, it goes where it goes without this setting, and is left out if
+  that is taken too (Labeling pane › Position › **Try other places inside the polygon**, for polygon
+  layers). With that point out of view, the label stays where it goes without this. On a polygon
+  more than 64 times longer than wide on screen, once narrowed to the text's shape, only its first
+  64 widths are searched. Curved labels and labels along a guide don't use it: the box is hidden for
+  them, the command refuses to turn it on, and a setting already on has no effect. Off by default,
+  as round points; the class's position and offset apply from each of the two places (Above sets the
+  name above that point), and Lock keeps the place each label took
+  (`labels.placement={"layer": "Lakes", "otherPositions": true}`).
 - **Other places along lines**: a Parallel or Curved label whose place at the middle is taken, or
   (curved) where the line bends too sharply, tries up to seven others along the same stretch,
   nearest the middle first, and goes to the first that will do (Labeling pane › Position › Along

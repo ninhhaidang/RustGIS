@@ -337,6 +337,53 @@ pub(super) fn screen_rings(ctx: &super::Ctx<'_>, polys: &[Vec<Vec<Coord>>]) -> O
         .collect()
 }
 
+/// Where in `g`'s label part a label `aspect` times as wide as it is tall fits best on the screen
+/// (#3268), from its rings thinned as [`screen_rings`] thins them: the pole of inaccessibility with
+/// the rings narrowed `aspect` times, so the centre of the largest ellipse of that shape inside
+/// them. The largest circle's would put a wide name in a corner of a U or an L, out over its side.
+/// Searched in the narrowed rings, to about a point up and down and `aspect` points across (a
+/// two-hundredth of a large polygon where that is coarser). It starts with at most 64 cells along
+/// a side and takes at most about 1,000 steps: on a shape more than 64 times longer than wide, as
+/// narrowed, only its first 64 widths are searched.
+///
+/// The text stays upright in the view the frame is `shown` in (a turned or tilted one; none: the
+/// frame's own), so the search is made there. The place is given in the frame's points, then in
+/// that view's. `None` for no polygon, one with no area near the view or one with a place behind
+/// the globe or the camera.
+pub(super) fn pole(
+    ctx: &super::Ctx<'_>,
+    g: &rustgis_data::Geometry,
+    aspect: f32,
+    shown: Option<&super::View>,
+) -> Option<((f32, f32), (f32, f32))> {
+    #[cfg(test)]
+    SEARCHES.with(|n| n.set(n.get() + 1));
+    let mut rings = screen_rings(ctx, std::slice::from_ref(g.label_part()?))?;
+    let here = ctx.view;
+    if let Some(to) = shown {
+        for p in rings.iter_mut().flatten() {
+            let m = here.camera.to_map(f64::from(p.0), f64::from(p.1), here.width, here.height);
+            let (x, y) = to.camera.try_to_screen(m, to.width, to.height)?;
+            *p = (x as f32, y as f32);
+        }
+    }
+    // A text of no measurable shape counts as square; a very long or tall one as 20 to 1.
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.05, 20.0) } else { 1.0 };
+    rings.iter_mut().flatten().for_each(|p| p.0 /= aspect);
+    let (x, y) = rustgis_tiles::symbols::pole_of_inaccessibility(&rings, 1.0)?;
+    let there = (x * aspect, y);
+    let Some(to) = shown else { return Some((there, there)) };
+    let m = to.camera.try_to_map(f64::from(there.0), f64::from(there.1), to.width, to.height)?;
+    let (x, y) = here.to_screen(m);
+    Some(((x as f32, y as f32), there))
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The [`pole`] searches made on this thread.
+    pub(super) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 /// [`glyphs`]' characters `advances` wide and `height` tall, as [`Line::curved`] takes them.
 fn curved(
     ctx: &super::Ctx<'_>,
