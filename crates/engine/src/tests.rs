@@ -7737,6 +7737,54 @@ fn custom_projections_switch_keep_scale_query_and_render() {
     }
 }
 
+/// A Shaded Relief drawn from a band holding values outside the range of a land elevation (an
+/// undeclared no-data of -32768, a height of 65535, a depth of a bathymetry) says so and names
+/// them, without calling a depth a no-data, once: not again at a change of its light. A clean band,
+/// or one whose no-data is declared, says nothing (#3151).
+#[test]
+fn shaded_relief_names_values_outside_a_land_elevation() {
+    let dir = std::env::temp_dir().join(format!("rustgis-engine-relief-values-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut s = Session::new(Project::default());
+    for (name, head, corner, said) in [
+        ("hole.asc", "", "-32768", Some("as low as -32768")),
+        ("high.asc", "", "65535", Some("as high as 65535")),
+        ("deep.asc", "", "-10900", Some("as low as -10900")),
+        ("clean.asc", "", "818", None),
+        ("declared.asc", "NODATA_value -32768\n", "-32768", None),
+    ] {
+        let path = dir.join(name);
+        let grid =
+            format!("ncols 3\nnrows 3\nxllcorner 10\nyllcorner 40\ncellsize 0.001\n{head}812 815 {corner}\n809 811 814\n806 808 810\n");
+        std::fs::write(&path, grid).unwrap();
+        let id = s.run("layer.addData", &json!({"path": path})).unwrap()["layer"].as_u64().unwrap();
+        let mark = s.notice_mark();
+        s.run("raster.symbology", &json!({"layer": id, "type": "shadedRelief"})).unwrap();
+        let notice = s.notices_since(mark).iter().find(|n| n.text.contains("holds values outside")).map(|n| n.text.clone());
+        match said {
+            Some(values) => {
+                let notice = notice.unwrap_or_else(|| panic!("{name}: {:?}", s.notices_since(mark)));
+                assert!(notice.contains(values) && notice.contains("Check DEM (checkDem)"), "{notice}");
+                // A depth is real: the notice names it as one, and the undeclared no-data apart from it.
+                assert!(
+                    notice.contains("Depths, as in a bathymetry, are real") && notice.contains("a no-data the file doesn't declare"),
+                    "{notice}"
+                );
+            }
+            None => assert_eq!(notice, None, "{name}"),
+        }
+        // A change of the relief's light says nothing again.
+        let mark = s.notice_mark();
+        s.run("raster.symbology", &json!({"layer": id, "type": "shadedRelief", "azimuth": 270})).unwrap();
+        assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("holds values outside")), "{name}");
+        // Another symbology says nothing of it.
+        let mark = s.notice_mark();
+        s.run("raster.symbology", &json!({"layer": id, "type": "stretch"})).unwrap();
+        assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("holds values outside")), "{name}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 /// Shaded Relief's cast shadows: set, kept when left out, clamped, a new one without; saved with
 /// the project only when there are some, and drawn in an export (waited for).
 #[test]

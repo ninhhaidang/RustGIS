@@ -1733,6 +1733,19 @@ stretch, and an opaque black cell still counts. The alpha band's own statistics 
 alpha with a value, see-through ones included.
 **Change Detection** gives no-data where either image is see-through.
 
+When **Shaded Relief** is applied, or moved to another band, it posts a notice if the band's lowest
+or highest value lies outside −500 to 9,000. The notice gives those two extremes, not each such
+value. They come from the band's statistics, which leave out a no-data the file declares, so only
+the values it doesn't declare are named. On a layer held as an overview of its file, such as a
+large cloud-optimised GeoTIFF, they are the overview's unless the file stores its own, so a lone
+cell of such a value may not show in them; Check DEM runs on the same cells and says when they are
+an overview's. The values named may be real depths, as in a bathymetry such as GEBCO, which are
+drawn as they are, or a no-data the file doesn't declare, such as −32768, which the relief draws as
+cliffs. Check DEM (`checkDem`, see [Checking an elevation
+model](analysis.md#checking-an-elevation-model)) finds where they are, and `raster.mask` hides
+those that aren't terrain. A change of the relief's light, such as its azimuth or shadow, posts no
+notice again.
+
 **Cast shadows**, on a Shaded Relief layer (`raster.symbology` `"shadow"`, 0 to 1), darkens the
 slopes the terrain hides from the sun as well as those facing away from it: a valley behind a ridge
 is in shadow, with a soft edge. Only the direct light is darkened: a slope in full shadow keeps the

@@ -990,6 +990,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         })
         .transpose()?;
     let bnd = band(p, "band", &r)?;
+    let was = relief_band(s, id);
     with(s, p, |rl, r| {
         let cur_band = rl.style.renderer.bands().first().copied().unwrap_or(0);
         let bi = bnd.unwrap_or(cur_band).min(r.band_count().saturating_sub(1));
@@ -1094,7 +1095,48 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
             rl.style.stretch = Stretch::default();
         }
         Ok(())
-    })
+    })?;
+    if relief_band(s, id) != was {
+        relief_notice(s, id, &r);
+    }
+    Ok(Value::Null)
+}
+
+/// The band a layer's Shaded Relief is drawn from, if it is drawn as one.
+fn relief_band(s: &Session, id: u32) -> Option<usize> {
+    match s.map().layer(id)?.raster.as_ref()?.style.renderer {
+        RasterRenderer::ShadedRelief { band, .. } => Some(band),
+        _ => None,
+    }
+}
+
+/// Says when a Shaded Relief is drawn from a band holding values outside
+/// [`rustgis_analysis::PLAUSIBLE_ELEVATION`] (#3151). They may be real depths, as in a bathymetry
+/// such as GEBCO, or a no-data the file doesn't declare, such as -32768, which the relief draws as
+/// cliffs: the notice names both and leaves the choice to the user. A look at the band's
+/// statistics, when the relief is applied or moves to another band, not at each change of its
+/// light; Check DEM says where the values are.
+fn relief_notice(s: &mut Session, id: u32, r: &Raster) {
+    let (lowest, highest) = rustgis_analysis::PLAUSIBLE_ELEVATION;
+    let Some(l) = s.map().layer(id) else { return };
+    let Some(RasterRenderer::ShadedRelief { band, .. }) = l.raster.as_ref().map(|rl| &rl.style.renderer) else { return };
+    let Some(stats) = r.bands.get(*band).map(|b| &b.stats).filter(|st| st.count > 0) else { return };
+    let mut odd = Vec::new();
+    if stats.min < lowest {
+        odd.push(format!("as low as {}", stats.min));
+    }
+    if stats.max > highest {
+        odd.push(format!("as high as {}", stats.max));
+    }
+    if odd.is_empty() {
+        return;
+    }
+    let text = format!(
+        "'{}' holds values outside {lowest} to {highest} ({}). Depths, as in a bathymetry, are real and drawn as they are; a no-data the file doesn't declare, such as -32768, is drawn as cliffs. Check DEM (checkDem) finds where the values are, and raster.mask hides those that aren't terrain",
+        l.name,
+        odd.join(" and ")
+    );
+    s.notify(text, false);
 }
 
 /// `raster.symbology`'s `"type"` as the command matches it: lower case, without spaces, `_` or `-`;

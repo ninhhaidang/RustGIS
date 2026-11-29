@@ -31,9 +31,9 @@ const MAX_POINTS: usize = 100_000;
 /// About how many cells one item of the scan reads: enough to share out on threads, few enough
 /// items that a small model is checked in a few looks at Cancel.
 const BLOCK_CELLS: usize = 1 << 16;
-/// The lowest and highest values an elevation model can hold, in metres: below the Dead Sea's
-/// shore and the deepest mine, above Everest.
-pub(crate) const PLAUSIBLE_ELEVATION: (f64, f64) = (-500.0, 9000.0);
+/// The lowest and highest values an elevation model of the land can hold, in metres: below the
+/// Dead Sea's shore and the deepest mine, above Everest. A bathymetry goes deeper.
+pub const PLAUSIBLE_ELEVATION: (f64, f64) = (-500.0, 9000.0);
 /// The eight neighbours, as (column, row) steps.
 const AROUND: [(i64, i64); 8] = [(-1, -1), (0, -1), (1, -1), (-1, 0), (1, 0), (-1, 1), (0, 1), (1, 1)];
 

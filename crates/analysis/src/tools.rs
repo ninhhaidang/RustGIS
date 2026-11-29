@@ -1,6 +1,7 @@
 //! The tools.
 
 mod check_dem;
+pub use check_dem::PLAUSIBLE_ELEVATION;
 mod check_geometry;
 mod geometry;
 mod network_analysis;
