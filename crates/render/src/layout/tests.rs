@@ -8538,6 +8538,41 @@ fn a_legend_labels_a_layers_classes_itself() {
     };
     assert_eq!(labels_of(&legend_rows(&map, None, &opts(&listed, false))), ["c0", "c1", "c99"]);
     assert_eq!(class_row_labels(&map.layers[0]), ["c0", "c1", "c99"]);
+    for l in &map.layers {
+        assert_eq!(has_class_rows(l), !class_row_labels(l).is_empty(), "{}", l.name);
+    }
+    // Graduated Colors with no class, as an imported style can bring: its "No data" row is one.
+    let mut empty = rows_map(1);
+    let l = &mut empty.layers[0];
+    l.renderer = rustgis_map::Renderer::Graduated {
+        field: "g".into(),
+        breaks: Vec::new(),
+        symbols: Vec::new(),
+        ramp: rustgis_map::Ramp::Ember,
+        method: rustgis_map::ClassMethod::NaturalBreaks,
+        min: 0.0,
+        classes: 0,
+        class_labels: Default::default(),
+        class_strokes: Default::default(),
+        class_fills: Default::default(),
+    };
+    assert_eq!(class_row_labels(l), ["No data"]);
+    assert!(has_class_rows(l));
+    // One symbol: no row of its own until a diagram brings its categories.
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol::default_for(GeometryType::Point, 0));
+    assert!(class_row_labels(l).is_empty() && !has_class_rows(l));
+    l.diagram = Some(rustgis_map::DiagramSettings {
+        kind: rustgis_map::DiagramKind::Pie,
+        categories: vec![rustgis_map::DiagramCategory { field: "g".into(), colour: Rgba::rgb(255, 0, 0) }],
+        size: rustgis_map::DiagramSize::Fixed(12.0),
+        start_angle: 0.0,
+        background: None,
+        stroke: rustgis_map::DiagramSettings::default_stroke(),
+        stroke_width: 0.75,
+        labels: rustgis_map::DiagramLabel::None,
+    });
+    assert_eq!(class_row_labels(l), ["g"]);
+    assert!(has_class_rows(l));
     let mut own = ClassLabels::default();
     own.by_layer.insert(
         "PTS".into(),

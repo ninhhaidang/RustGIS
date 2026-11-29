@@ -2352,6 +2352,216 @@ fn a_legend_listing_no_layer_still_goes_back_to_the_maps_order() {
     assert!(h.query_by_label("Layers").is_none(), "nothing left to list");
 }
 
+/// A legend of the sample's layers and `extra` copies, "Extra 000" on, with its Layers section
+/// open in the Format pane.
+fn legend_tree(extra: u32, params: serde_json::Value) -> (egui_kittest::Harness<'static, RustGisApp>, usize, u32) {
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layer.symbology", json!({"layer": "Countries", "type": "unique", "field": "continent"})).unwrap();
+    for i in 0..extra {
+        let mut copy = app.session.map().layers.iter().find(|l| l.name == "Cities").unwrap().clone();
+        copy.id = 1000 + i;
+        copy.name = format!("Extra {i:03}");
+        app.session.map_mut().layers.push(copy);
+    }
+    app.run("layout.new", json!({"name": "Legend"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let legend = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    let mut p = params;
+    p["element"] = json!(legend);
+    app.run("layout.update", p).unwrap();
+    app.layout.selected = Some(legend);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1600.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    // An order or a layer left out opens it already.
+    if h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Rivers").is_none() {
+        h.get_by_label("Layers").click();
+        h.run_steps(10);
+    }
+    (h, li, legend)
+}
+
+/// The filter box of a legend's Layers section, if it shows one.
+fn layer_filter<'a>(h: &'a egui_kittest::Harness<'_, RustGisApp>) -> Option<egui_kittest::Node<'a>> {
+    use egui_kittest::kittest::Queryable;
+    h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Filter layers")
+}
+
+/// Over eight layers, a legend's Layers section filters them by name, in any case; ▲ and ▼ then
+/// swap a layer with the nearest one shown, and ticking keeps the hidden layers left out (#3306).
+#[test]
+fn a_legends_layers_are_filtered_by_name() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (h, ..) = legend_tree(4, json!({}));
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Extra 003").is_some());
+    assert!(layer_filter(&h).is_none(), "eight layers: none");
+
+    let (mut h, li, legend) = legend_tree(8, json!({"layerOrder": ["Rivers", "Cities", "Countries"], "exclude": ["Cities"]}));
+    let shown = |h: &egui_kittest::Harness<'_, RustGisApp>, n: &str| h.query_by_role_and_label(Role::CheckBox, n).is_some();
+    let kept = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { exclude, layer_order, .. } => (exclude.clone(), layer_order.clone()),
+        _ => panic!("a legend"),
+    };
+    let typed = |h: &mut egui_kittest::Harness<'_, RustGisApp>, text: &str| {
+        layer_filter(h).unwrap().focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        layer_filter(h).unwrap().type_text(text);
+        h.run_steps(3);
+    };
+    // Spaces alone filter nothing out.
+    typed(&mut h, "  ");
+    assert!(shown(&h, "Cities") && shown(&h, "Extra 007"));
+    typed(&mut h, "no such layer");
+    assert!(!shown(&h, "Rivers"));
+    assert!(h.query_by_label("No layers match your search.").is_some());
+    assert!(h.query_by_label("Map order").is_some());
+    typed(&mut h, " RI ");
+    assert!(shown(&h, "Rivers") && shown(&h, "Countries"));
+    assert!(!shown(&h, "Cities") && !shown(&h, "Extra 000"));
+    assert!(h.query_by_label("No layers match your search.").is_none());
+    let disabled = |h: &egui_kittest::Harness<'_, RustGisApp>, l: &str| h.get_by_label(l).accesskit_node().is_disabled();
+    assert!(disabled(&h, "Move Rivers up"), "the first shown");
+    assert!(disabled(&h, "Move Countries down"), "the last shown");
+    // Up over the hidden Cities, which keeps its place.
+    let depth = h.state().session.undo_depth();
+    h.get_by_label("Move Countries up").click();
+    h.run_steps(3);
+    assert_eq!(kept(&h).1[..3], ["Countries", "Cities", "Rivers"]);
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    h.get_by_label("Move Countries down").click();
+    h.run_steps(3);
+    assert_eq!(kept(&h).1[..3], ["Rivers", "Cities", "Countries"]);
+    h.get_by_role_and_label(Role::CheckBox, "Rivers").click();
+    h.run_steps(3);
+    assert_eq!(kept(&h).0, ["Cities", "Rivers"]);
+}
+
+/// A layer drawn by classes expands to the classes as the legend labels them, and stays expanded
+/// when moved; a layer drawn in one symbol has no arrow, nor a web layer (#3306).
+#[test]
+fn a_legends_layers_expand_to_their_classes() {
+    use egui_kittest::kittest::Queryable;
+    let (mut h, ..) = legend_tree(0, json!({}));
+    let mut web = rustgis_engine::map::TileLayer::new("Walls", rustgis_engine::map::TileKind::Raster, "https://h/{z}/{x}/{y}.png");
+    web.legends = vec![Default::default()];
+    h.state_mut().session.map_mut().tiles.push(web);
+    h.run_steps(3);
+    let countries = h.state().session.map().layers.iter().find(|l| l.name == "Countries").unwrap();
+    let classes = rustgis_engine::render::layout::class_row_labels(countries);
+    assert!(classes.len() > 2, "{classes:?}");
+    assert!(h.query_by_label("Show the classes of Countries").is_some());
+    assert!(h.query_by_label("Show the classes of Cities").is_some(), "sized in proportion: it has rows");
+    for none in ["Rivers", "Lakes", "Walls"] {
+        assert!(h.query_by_label(&format!("Show the classes of {none}")).is_none(), "{none}");
+    }
+    assert!(h.query_by_label(&classes[0]).is_none(), "closed at first");
+    let legend = h.state().layout.selected.unwrap();
+    h.state_mut()
+        .run("layout.update", json!({"element": legend, "classLabels": {"Countries": {classes[0].clone(): "Renamed here"}}}))
+        .unwrap();
+    h.run_steps(2);
+    h.get_by_label("Show the classes of Countries").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Renamed here").is_some());
+    assert!(h.query_by_label(&classes[0]).is_none(), "the legend's text in its place");
+    let rows: Vec<f32> = classes[1..].iter().map(|c| h.get_by_label(c).rect().min.y).collect();
+    assert!(rows.windows(2).all(|w| w[0] < w[1]), "in the legend's order: {classes:?}");
+    let way = if h.query_by_label("Move Countries up").is_some_and(|n| !egui_kittest::kittest::NodeT::accesskit_node(&n).is_disabled()) {
+        "up"
+    } else {
+        "down"
+    };
+    h.get_by_label(&format!("Move Countries {way}")).click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Hide the classes of Countries").is_some(), "still expanded in its new place");
+    assert!(h.query_by_label("Renamed here").is_some());
+    h.get_by_label("Hide the classes of Countries").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Renamed here").is_none());
+}
+
+/// A hundred layers scroll in a box of their own, so what follows the list stays near (#3306).
+#[test]
+fn a_hundred_layers_scroll_in_the_legends_section() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, ..) = legend_tree(100, json!({"layerOrder": ["Extra 000"]}));
+    let top = layer_filter(&h).unwrap().rect().max.y;
+    let below = h.get_by_label("Map order").rect().min.y;
+    assert!(below - top < 360.0, "{top} {below}");
+    layer_filter(&h).unwrap().focus();
+    h.run_steps(2);
+    layer_filter(&h).unwrap().type_text("extra 099");
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Extra 099").is_some());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Extra 000").is_none());
+    // Short again, the list has no box, and the text typed before hides nothing.
+    h.state_mut().session.map_mut().layers.retain(|l| !l.name.starts_with("Extra"));
+    h.run_steps(3);
+    assert!(layer_filter(&h).is_none());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Rivers").is_some());
+}
+
+/// A filter typed and classes opened in one layout's legend leave another layout's alone (#3306).
+#[test]
+fn a_legends_layer_filter_is_its_layouts_own() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, _, legend) = legend_tree(8, json!({"layerOrder": ["Rivers", "Countries"]}));
+    h.get_by_label("Show the classes of Countries").click();
+    h.run_steps(3);
+    layer_filter(&h).unwrap().focus();
+    h.run_steps(2);
+    layer_filter(&h).unwrap().type_text("riv");
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Lakes").is_none());
+    h.state_mut().run("layout.new", json!({"name": "Other"})).unwrap();
+    let li = h.state().session.active_layout.unwrap();
+    let other = h.state().session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    assert_eq!(other, legend, "the same element id in both");
+    h.state_mut().run("layout.update", json!({"element": other, "layerOrder": ["Rivers", "Countries"]})).unwrap();
+    h.state_mut().layout.selected = Some(other);
+    h.run_steps(10);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Lakes").is_some());
+    assert!(h.query_by_label("Show the classes of Countries").is_some(), "and its classes closed");
+}
+
+/// The filter finds a name in any case, a Greek sigma too, whose lower case depends on its place
+/// (#3306).
+#[test]
+fn a_legends_layer_filter_folds_a_final_sigma() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, ..) = legend_tree(8, json!({"layerOrder": ["Rivers"]}));
+    h.state_mut().run("layer.rename", json!({"layer": "Lakes", "name": "ΟΔΟΣ"})).unwrap();
+    for typed in ["Σ", "οδος", "οδοσ"] {
+        layer_filter(&h).unwrap().focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+        h.key_press(Key::Backspace);
+        h.run_steps(2);
+        layer_filter(&h).unwrap().type_text(typed);
+        h.run_steps(3);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "ΟΔΟΣ").is_some(), "{typed}");
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Rivers").is_none(), "{typed}");
+    }
+}
+
 /// A legend's Fit and Layer names in the Format pane: shown at their defaults on opening and
 /// sending nothing then, each change one undo step, picking the current fit none, and a column
 /// count past six set at six.

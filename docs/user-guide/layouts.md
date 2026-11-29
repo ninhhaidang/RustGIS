@@ -546,7 +546,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     `"exclude": ["Graticule"]` on `layout.addElement` or `layout.update` (`[]` lists every layer
     again); a renamed layer stays left out. The section lists the layers in the order the legend
     draws them; ▲ and ▼ move one a place, each move one undo step, and **Map order** returns to
-    the map's order.
+    the map's order. The rows scroll in a box of their own, and over eight layers **Filter
+    layers** keeps those whose name contains the text, in any case; ▲ and ▼ then swap a layer
+    with the nearest one shown. The arrow beside a layer drawn by classes shows its classes as
+    the legend labels them, every one it can list, to read only.
   - **Layer order** (`"layerOrder"`, or ▲ and ▼ in the Layers section): a legend lists its layers as the
     map draws them, top first, unless it is given its own order:
     `layout.update {"element": 3, "layerOrder": ["Rivers", "Roads"]}` lists those layers first, in
