@@ -7547,14 +7547,14 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             balanced,
             shadow_softness,
             aerial,
-            // Not in this pane yet (#3142).
-            terrain_type: _,
+            terrain_type,
         } => {
             use rustgis_engine::map::shadow::{SOFT_EDGE_MAX, SOFT_EDGE_MIN, soft_edge};
             let (az, alt, zf, sh, sk, fl) = (*azimuth, *altitude, *z_factor, *shadow, *sky, *fill);
             let ss = soft_edge(*shadow_softness);
             let am = relief_ambient(*ambient, *balanced);
             let ae = *aerial;
+            let tt = *terrain_type;
             let rp = ramp.as_ref().map(|r| r.name().to_string());
             let relief = move |band: usize, az: f64, alt: f64, zf: f64, sh: f64| {
                 let mut p = json!({
@@ -7578,6 +7578,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                     ("Fill light", fl, 0.0..=1.0, 0.01, 5),
                     ("Ambient", am, 0.0..=1.0, 0.01, 6),
                     ("Aerial perspective", ae, 0.0..=1.0, 0.01, 8),
+                    ("Terrain type", tt, -1.0..=1.0, 0.01, 9),
                 ] {
                     let input_label = ui.label(tl!(label));
                     let mut x = v;
@@ -7601,6 +7602,9 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                         8 => r.on_hover_text(tl!(
                             "Low ground, by its height on the stretch, lit with less contrast and hazed, so the high ground stands out, from 0 (none) to 1"
                         )),
+                        9 => r.on_hover_text(tl!(
+                            "How the sun lights slopes gentler or steeper than 30°: above 0 brings out low hills, below 0 stresses steep ground, from -1 to 1"
+                        )),
                         _ => r,
                     };
                     if drag.settled(ui, &r, &mut x) && x != v {
@@ -7618,6 +7622,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                             6 => p["ambient"] = json!(x),
                             7 => p["shadowSoftness"] = json!(x),
                             8 => p["aerial"] = json!(x),
+                            9 => p["terrain"] = json!(x),
                             _ => {}
                         }
                         let _ = app.run("raster.symbology", p);

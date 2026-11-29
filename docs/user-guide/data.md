@@ -1828,6 +1828,20 @@ pit. A layout's colour bar shows the haze but not the lowered contrast, which is
 value outside 0 to 1 is refused; `"aerial": null` or 0 removes it. It is saved with the project
 only when set.
 
+**Terrain type**, on a Shaded Relief layer (`raster.symbology` `"terrain"`, -1 to 1), changes how
+the sun lights gentle and steep slopes, so one setting suits a plain or a mountain range. Above 0,
+gentle slopes are lit as if steeper and slopes steeper than 30° as if gentler: low hills and
+shallow valleys show, while the mountains keep their tones. Below 0, steep ground is stressed and
+gentle ground calmed. Slopes of 30° are lit the same at any setting, and the direction a slope
+faces never changes. With `g` a cell's gradient (the tangent of its own slope, before the Z
+factor) and `g₀ = tan 30°`, the sun lights it as if its gradient were `g₀ × (g / g₀)^p`, with
+`p = 1 − 0.5 × terrain`; a slope is made at most 8 times steeper. Only the sun's light uses it:
+cast shadows, sky visibility, the fill light and the rock tint keep the ground's own slope, and a
+layout's colour bar, which shows flat ground, is the same at any setting. 0, the default, draws
+the relief as before; about 0.6 is a good start for a plateau or a plain with low hills. A value
+outside -1 to 1 is refused; `"terrain": null` or 0 removes it. It is saved with the project only
+when set.
+
 With **Resampling** set to bilinear, a Shaded Relief layer's light (its hillshade, cast shadows,
 sky visibility and fill light) and its rock tint are blended between the cells' centres, as its
 values are, so a cell drawn over many pixels shades smoothly instead of in squares; nearest keeps

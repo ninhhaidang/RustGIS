@@ -3213,6 +3213,88 @@ fn a_reliefs_aerial_perspective_lightens_its_page() {
     assert!(none < some && some < full, "{none} {some} {full}");
 }
 
+/// A page whose frame draws gentle hills (#3142) has more contrast with a positive terrain type and
+/// less with a negative one; its colour bar, which shows flat ground, is the same at any setting.
+#[test]
+fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    let n = 300usize;
+    // Hills 800 m high and about 60 km across, on cells of about 740 m: slopes of a few degrees.
+    let heights: Vec<f32> = (0..n * n).map(|i| (((i % n) as f32 / 9.0).sin() + ((i / n) as f32 / 7.0).cos()) * 400.0).collect();
+    let gt = GeoTransform { origin_x: -1.0, origin_y: 1.0, pixel_width: 2.0 / n as f64, pixel_height: -2.0 / n as f64 };
+    let dem = Raster::new("dem", n as u32, n as u32, vec![heights], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    // The frame's grey levels, from 20 to 110 pixels down and 20 to 170 across, and the colour bar's pixels.
+    let page = |terrain_type: f64| {
+        let mut rl = rustgis_map::raster::RasterLayer::from_path(dem.clone(), "dem.tif");
+        rl.style.renderer = rustgis_map::raster::RasterRenderer::ShadedRelief {
+            band: 0,
+            ramp: Some(rustgis_map::Ramp::Terrain),
+            azimuth: 315.0,
+            altitude: 45.0,
+            z_factor: 1.0,
+            shadow: 0.0,
+            sky: 0.0,
+            fill: 0.0,
+            rock: None,
+            ambient: None,
+            balanced: false,
+            shadow_softness: None,
+            aerial: 0.0,
+            terrain_type,
+        };
+        let mut m = Map::new("m");
+        assert_eq!(m.add_raster("dem", rl), 1);
+        let mut l = Layout::new("Layout", 100.0, 100.0);
+        let frame = ElementKind::MapFrame {
+            map: "m".into(),
+            center: Coord::new(0.0, 0.0),
+            scale: 2.5e6,
+            shape: FrameShape::Rectangle,
+            grid: None,
+            sections: Vec::new(),
+            extent_of: None,
+            extent_color: rustgis_map::layout::INDICATOR_COLOR,
+            extent_width: rustgis_map::layout::INDICATOR_WIDTH,
+            border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
+            border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
+            bearing: 0.0,
+            pitch: 0.0,
+        };
+        let frame = l.add("m", (5.0, 5.0, 90.0, 60.0), frame);
+        let bar = ElementKind::Colorbar {
+            frame,
+            layer: Some("dem".into()),
+            title: String::new(),
+            orientation: Orientation::Horizontal,
+            ticks: 5,
+            tick_side: TickSide::End,
+            reverse: false,
+            color: None,
+        };
+        l.add("Colorbar", (10.0, 72.0, 80.0, 20.0), bar);
+        let drawn = render(&l, &mut [m], 48.0, &PageInfo::default()).unwrap();
+        let w = drawn.width() as usize;
+        let px = |x: usize, y: usize| &drawn.data()[(y * w + x) * 4..(y * w + x) * 4 + 4];
+        let greys: Vec<f64> = (20..110)
+            .flat_map(|y| (20..170).map(move |x| (y, x)))
+            .map(|(y, x)| px(x, y)[..3].iter().map(|c| f64::from(*c)).sum::<f64>() / 3.0)
+            .collect();
+        let bar: Vec<u8> = (136..175).flat_map(|y| (0..w).flat_map(move |x| px(x, y).to_vec())).collect();
+        (greys, bar)
+    };
+    let spread = |greys: &[f64]| {
+        let mean = greys.iter().sum::<f64>() / greys.len() as f64;
+        (greys.iter().map(|g| (g - mean).powi(2)).sum::<f64>() / greys.len() as f64).sqrt()
+    };
+    let (today, today_bar) = page(0.0);
+    let (hills, hills_bar) = page(0.6);
+    let (steep, steep_bar) = page(-0.6);
+    assert!(today_bar.iter().any(|c| *c < 200), "the colour bar is drawn");
+    assert!(hills_bar == today_bar && steep_bar == today_bar, "the colour bar is the same at any terrain type");
+    let (today, hills, steep) = (spread(&today), spread(&hills), spread(&steep));
+    assert!(steep < today && today < hills, "{steep} {today} {hills}");
+}
+
 /// A map with one 100 × 1 raster valued 0–99 by column, styled by `renderer`.
 fn ramp_map(renderer: rustgis_map::raster::RasterRenderer, stretch: rustgis_map::raster::Stretch) -> Map {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
