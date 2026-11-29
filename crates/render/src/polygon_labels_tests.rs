@@ -275,8 +275,7 @@ fn turned_and_tilted_views_place_the_pole() {
     }
 }
 
-/// A lock that took the label point (place 1) still finds it in a frame with no pole, as with a
-/// vertex behind the globe.
+/// A lock that took the label point (place 1) still finds it in a frame with no pole.
 #[test]
 fn a_lock_on_the_label_point_holds_without_a_pole() {
     let g = Geometry::Polygon(vec![vec![ring(&[(-0.2, 0.0), (0.0, 0.0), (0.2, 0.0)])]]);
@@ -290,9 +289,8 @@ fn a_lock_on_the_label_point_holds_without_a_pole() {
     assert!(near(one(&mut m, &v), at_lock));
 }
 
-/// A lock taken where no place inside can be found (here a polygon with no area; on the globe,
-/// one reaching behind it) keeps the label point's map place as the first, so the label doesn't
-/// move when a place inside appears.
+/// A lock taken where no place inside can be found (here a polygon with no area) keeps the label
+/// point's map place as the first, so the label doesn't move when a place inside appears.
 #[test]
 fn a_lock_taken_without_a_pole_keeps_the_label_point() {
     let g = Geometry::Polygon(vec![vec![ring(&[(-0.2, 0.0), (0.0, 0.0), (0.2, 0.0)])]]);
@@ -582,4 +580,157 @@ fn a_tilted_view_labels_a_polygon_reaching_behind_the_camera() {
         let (mut m, _) = map(Geometry::Polygon(vec![huge.clone()]), true);
         box_in_view_and_polygon(&mut m, &v, &huge);
     }
+}
+
+/// 60 to 140 degrees east and 40 south to 40 north (#3356): on a globe centred on the prime
+/// meridian its label point is behind the horizon and a sliver of it is in view.
+fn eastward() -> Vec<Coord> {
+    ring(&[(60.0, -40.0), (140.0, -40.0), (140.0, 40.0), (60.0, 40.0)])
+}
+
+/// A globe showing the polygon `rings`, labelled "Lake", trying other places when `on`.
+fn globe(rings: &[Vec<Coord>], on: bool) -> (Map, u32) {
+    let (mut m, id) = map(Geometry::Polygon(vec![rings.to_vec()]), on);
+    m.projection = rustgis_map::Projection::Globe;
+    (m, id)
+}
+
+/// The whole globe, centred on the equator at `lon`.
+fn globe_at(lon: f64) -> View {
+    let mut v = view_at(lon, 0.0);
+    v.camera.res = 25_000.0;
+    v
+}
+
+/// The longitude and latitude under a place on the globe.
+fn globe_under(v: &View, (x, y): (f32, f32)) -> Coord {
+    let g = rustgis_map::Globe::new(&v.camera, v.width, v.height);
+    g.inverse(f64::from(x), f64::from(y)).expect("on the globe")
+}
+
+/// The one "Lake" label's place, in view and inside `rings`.
+fn on_globe_inside(m: &mut Map, v: &View, rings: &[Vec<Coord>]) -> Coord {
+    let (x, y) = one(m, v);
+    assert!((0.0..=800.0).contains(&x) && (0.0..=600.0).contains(&y), "out of view: {:?}", (x, y));
+    let there = globe_under(v, (x, y));
+    assert!(depth(rings, there) > 0.0, "out of the polygon: {there:?}, tilted {}", v.camera.pitch);
+    there
+}
+
+/// Whether the whole box of the "Lake" label is in view and inside `rings` on the globe.
+fn globe_box_inside(m: &mut Map, v: &View, rings: &[Vec<Coord>]) {
+    let placed = render(m, v).unwrap().labels;
+    let p = placed.iter().find(|l| l.text == "Lake").expect("labelled");
+    let face = text::Face { bold: false, italic: false, serif: false, family: None };
+    let (hw, hh) = (text::spaced_block_width("Lake", p.size, face, 0.0) / 2.0, text::block_height("Lake", p.size) / 2.0);
+    for (x, y) in [(p.x - hw, p.y - hh), (p.x + hw, p.y - hh), (p.x - hw, p.y + hh), (p.x + hw, p.y + hh)] {
+        assert!((0.0..=800.0).contains(&x) && (0.0..=600.0).contains(&y), "out of view: {:?}", (p.x, p.y));
+        assert!(depth(rings, globe_under(v, (x, y))) > 0.0, "out of the polygon: {:?}", (p.x, p.y));
+    }
+}
+
+#[test]
+fn on_the_globe_a_polygon_crossing_the_horizon_is_labelled_in_its_visible_part() {
+    let rings = [eastward()];
+    on_globe_inside(&mut globe(&rings, true).0, &globe_at(0.0), &rings);
+    // Off, as on the flat map: its label point is behind the globe, so no label.
+    assert!(places(&mut globe(&rings, false).0, &globe_at(0.0)).is_empty());
+}
+
+#[test]
+fn on_the_globe_a_visible_label_point_gives_way_to_a_place_in_the_visible_part() {
+    // Centred on 30 degrees east the label point (100, 0) is in view, near the horizon.
+    let rings = [eastward()];
+    let (mut m, _) = globe(&rings, true);
+    let v = globe_at(30.0);
+    let there = on_globe_inside(&mut m, &v, &rings);
+    assert!(there.x < 90.0, "still at the label point: {there:?}");
+    globe_box_inside(&mut m, &v, &rings);
+}
+
+#[test]
+fn a_turned_and_tilted_globe_labels_the_visible_part() {
+    let rings = [eastward()];
+    // East is up, and tilted the camera sees less of that way: only about 55 degrees.
+    let mut v = globe_at(20.0);
+    (v.camera.bearing, v.camera.pitch) = (90.0, 30.0);
+    let g = rustgis_map::Globe::new(&v.camera, v.width, v.height);
+    assert!(g.forward(c(100.0, 0.0)).is_none(), "the label point is behind");
+    on_globe_inside(&mut globe(&rings, true).0, &v, &rings);
+}
+
+#[test]
+fn a_zoomed_globe_labels_a_polygon_far_larger_than_the_view() {
+    // Its label point (70, 0) is on the near side but off the screen; its east side is behind.
+    let rings = [ring(&[(-10.0, -30.0), (150.0, -30.0), (150.0, 30.0), (-10.0, 30.0)])];
+    let mut v = view();
+    v.camera.res = 5_000.0;
+    globe_box_inside(&mut globe(&rings, true).0, &v, &rings);
+}
+
+#[test]
+fn on_the_globe_a_hole_behind_the_horizon_leaves_the_visible_part_labelled() {
+    let rings = [eastward(), square(125.0, 0.0, 5.0)];
+    globe_box_inside(&mut globe(&rings, true).0, &globe_at(30.0), &rings);
+}
+
+#[test]
+fn on_the_globe_a_curved_label_follows_the_visible_part() {
+    let rings = [eastward()];
+    let (mut m, id) = globe(&rings, true);
+    m.layer_mut(id).unwrap().labels.default.placement = LabelPlacement::Curved;
+    let v = globe_at(30.0);
+    let placed = render(&mut m, &v).unwrap().labels;
+    let p = placed.iter().find(|l| l.text == "Lake").expect("labelled");
+    assert_eq!(p.glyphs.len(), 4, "along its centre line");
+    for g in &p.glyphs {
+        let there = globe_under(&v, (p.x + g.dx, p.y + g.dy));
+        assert!(depth(&rings, there) > 0.0, "{} out of the polygon: {there:?}", g.text);
+    }
+}
+
+#[test]
+fn a_lock_holds_a_visible_parts_label_on_a_turning_globe() {
+    let rings = [eastward()];
+    let (mut m, _) = globe(&rings, true);
+    m.label_display.locked = true;
+    let before = on_globe_inside(&mut m, &globe_at(0.0), &rings);
+    let after = on_globe_inside(&mut m, &globe_at(2.0), &rings);
+    assert!((after.x - before.x).abs() < 0.05 && (after.y - before.y).abs() < 0.05, "{before:?} {after:?}");
+}
+
+#[test]
+fn on_the_globe_a_guided_label_follows_its_line_in_the_visible_part() {
+    let rings = [eastward()];
+    let (mut m, id) = globe(&rings, false);
+    let mut d = Dataset::new("ridges", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    let ridge = (0..=40).map(|i| c(75.0, f64::from(i) - 20.0)).collect();
+    d.push(Some(Geometry::Line(vec![ridge])), vec![Value::Text("Ridge".into())]);
+    m.add_dataset(d);
+    m.layer_mut(id).unwrap().labels.default.guide = Some(rustgis_map::symbology::LabelGuide { layer: "ridges".into(), field: None });
+    let v = globe_at(30.0);
+    let placed = render(&mut m, &v).unwrap().labels;
+    let p = placed.iter().find(|l| l.text == "Lake").expect("labelled");
+    assert_eq!(p.glyphs.len(), 4, "along its guide");
+    for g in &p.glyphs {
+        let there = globe_under(&v, (p.x + g.dx, p.y + g.dy));
+        assert!((there.x - 75.0).abs() < 1.0, "{} off the guide: {there:?}", g.text);
+    }
+}
+
+#[test]
+fn on_the_globe_a_line_is_labelled_along_its_visible_stretch_only() {
+    let along = |lons: std::ops::RangeInclusive<i32>| {
+        let line = lons.step_by(5).map(|x| c(f64::from(x), 0.0)).collect();
+        let (mut m, id) = map(Geometry::Line(vec![line]), false);
+        m.projection = rustgis_map::Projection::Globe;
+        m.layer_mut(id).unwrap().labels.default.placement = LabelPlacement::Parallel;
+        m
+    };
+    // Wholly behind the globe: no label.
+    assert!(places(&mut along(150..=170), &globe_at(0.0)).is_empty());
+    // Its middle (110, 0) behind, its west end in view.
+    let v = globe_at(20.0);
+    let there = globe_under(&v, one(&mut along(50..=170), &v));
+    assert!((50.0..101.0).contains(&there.x), "{there:?}");
 }
