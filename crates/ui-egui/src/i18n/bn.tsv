@@ -3340,7 +3340,7 @@ Publication Layout	প্রকাশনা layout
 Publish	প্রকাশ করুন
 Publish to Source	উৎসে প্রকাশ করুন
 Publish › Output	প্রকাশ করুন › Output
-Put the instance in Server, not in Options	instance Server-এ দিন, Options-এ নয়
+Put the instance in Server, not in Options	ইনস্ট্যান্সটি সার্ভার-এ দিন, বিকল্প-এ নয়
 Put the layer back as it was then	Layer-কে তখনকার অবস্থায় ফিরিয়ে আনুন
 Put this layer's moved labels back where their classes place them.	এই লেয়ারের সরানো লেবেলগুলো তাদের শ্রেণির নির্ধারিত জায়গায় ফিরিয়ে দিন।
 Python environment failed: {error}	Python environment ব্যর্থ: {error}
@@ -3918,7 +3918,7 @@ Sepia	সেপিয়া
 Sequential	ক্রমিক
 Serif	সেরিফ
 Server	সার্ভার
-Server or server\\instance	সার্ভার বা সার্ভার\\instance
+Server or server\\instance	সার্ভার বা সার্ভার\\ইনস্ট্যান্স
 Server reachable, but no tile at {z}/0/0. Check the address and the layer's zoom range.	সার্ভারে পৌঁছানো যায়, কিন্তু {z}/0/0-এ কোনো টাইল নেই। ঠিকানা ও লেয়ারের জুম পরিসর দেখে নিন।
 Service	সার্ভিস
 Service Area	সার্ভিস এরিয়া
@@ -4684,7 +4684,7 @@ Thinking…	ভাবছে…
 Third-party licences	তৃতীয় পক্ষের লাইসেন্স
 THIRD-PARTY-LICENSES.txt	THIRD-PARTY-LICENSES.txt
 This address has a password or key in it, which the form doesn't show: take it out of the address and type the password in the Password box, or keep using the address.	এই ঠিকানায় একটি পাসওয়ার্ড বা key আছে, যা ফর্মটি দেখায় না: এটি ঠিকানা থেকে সরিয়ে Password ঘরে পাসওয়ার্ড লিখুন, অথবা ঠিকানাটিই ব্যবহার করতে থাকুন।
-This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	এই ঠিকানায় একটি ফাঁকা instance উল্লেখ আছে, যা ফর্মটি দেখাতে পারে না: instance-এর নাম দিন বা এটি সরিয়ে দিন, অথবা ঠিকানাটিই ব্যবহার করতে থাকুন।
+This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	এই ঠিকানায় একটি ফাঁকা ইনস্ট্যান্স উল্লেখ আছে, যা ফর্মটি দেখাতে পারে না: ইনস্ট্যান্স-এর নাম দিন বা এটি সরিয়ে দিন, অথবা ঠিকানাটিই ব্যবহার করতে থাকুন।
 This app can't request ArcGIS tokens.	এই অ্যাপ ArcGIS টোকেন চাইতে পারে না।
 this build can't download plugins	এই build plugin download করতে পারে না
 this build can't reach AI providers	এই build AI provider-এ পৌঁছাতে পারে না

@@ -3340,7 +3340,7 @@ Publication Layout	ໜ້າຈັດວາງສິ່ງພິມ
 Publish	ເຜີຍແຜ່
 Publish to Source	ເຜີຍແຜ່ໄປຍັງຕົ້ນທາງ
 Publish › Output	ເຜີຍແຜ່ › ຂໍ້ມູນຂາອອກ
-Put the instance in Server, not in Options	ໃສ່ instance ໃນ ເຊີບເວີ, ບໍ່ແມ່ນໃນ ຕົວເລືອກ
+Put the instance in Server, not in Options	ໃສ່ ອິນສະແຕນ ໃນ ເຊີບເວີ, ບໍ່ແມ່ນໃນ ຕົວເລືອກ
 Put the layer back as it was then	ຍ້ອນສະພາບຊັ້ນຂໍ້ມູນກັບຄືນສູ່ສະຖານະໃນຕອນນັ້ນ
 Put this layer's moved labels back where their classes place them.	ສົ່ງປ້າຍກຳກັບທີ່ຍ້າຍແລ້ວຂອງຊັ້ນຂໍ້ມູນນີ້ກັບໄປບ່ອນທີ່ຄລາສຂອງພວກມັນກຳນົດ.
 Python environment failed: {error}	ສະພາບແວດລ້ອມ Python ຫຼົ້ມເຫຼວ: {error}
@@ -3918,7 +3918,7 @@ Sepia	ສີນ້ຳຕານເຊເປຍ
 Sequential	ຕາມລຳດັບ
 Serif	ມີຫາງ (Serif)
 Server	ເຊີບເວີ
-Server or server\\instance	ເຊີບເວີ ຫຼື ເຊີບເວີ\\instance
+Server or server\\instance	ເຊີບເວີ ຫຼື ເຊີບເວີ\\ອິນສະແຕນ
 Server reachable, but no tile at {z}/0/0. Check the address and the layer's zoom range.	ເຊີບເວີເຂົ້າເຖິງໄດ້, ແຕ່ບໍ່ມີແຜ່ນທີ່ {z}/0/0. ກວດທີ່ຢູ່ ແລະ ຂອບເຂດການຊູມຂອງຊັ້ນຂໍ້ມູນ.
 Service	ການບໍລິການ
 Service Area	ເຂດໃຫ້ບໍລິການ
@@ -4684,7 +4684,7 @@ Thinking…	ກຳລັງຄິດ…
 Third-party licences	ໃບອະນຸຍາດພາກສ່ວນທີສາມ
 THIRD-PARTY-LICENSES.txt	THIRD-PARTY-LICENSES.txt
 This address has a password or key in it, which the form doesn't show: take it out of the address and type the password in the Password box, or keep using the address.	ທີ່ຢູ່ນີ້ມີລະຫັດຜ່ານ ຫຼື ກະແຈຢູ່ໃນນັ້ນ, ເຊິ່ງແບບຟອມບໍ່ສະແດງ: ເອົາມັນອອກຈາກທີ່ຢູ່ ແລະ ພິມລະຫັດຜ່ານໃນກ່ອງ ລະຫັດຜ່ານ, ຫຼື ໃຊ້ທີ່ຢູ່ຕໍ່ໄປ.
-This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	ທີ່ຢູ່ນີ້ລະບຸ instance ຫວ່າງເປົ່າ, ເຊິ່ງແບບຟອມບໍ່ສາມາດສະແດງໄດ້: ຕັ້ງຊື່ instance ຫຼື ເອົາມັນອອກ, ຫຼື ໃຊ້ທີ່ຢູ່ຕໍ່ໄປ.
+This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	ທີ່ຢູ່ນີ້ລະບຸ ອິນສະແຕນ ຫວ່າງເປົ່າ, ເຊິ່ງແບບຟອມບໍ່ສາມາດສະແດງໄດ້: ຕັ້ງຊື່ ອິນສະແຕນ ຫຼື ເອົາມັນອອກ, ຫຼື ໃຊ້ທີ່ຢູ່ຕໍ່ໄປ.
 This app can't request ArcGIS tokens.	ແອັບນີ້ຮ້ອງຂໍໂທເຄັນ ArcGIS ບໍ່ໄດ້.
 this build can't download plugins	ລຸ້ນບິວດ໌ນີ້ບໍ່ສາມາດດາວໂຫຼດປລັກອິນໄດ້
 this build can't reach AI providers	ລຸ້ນບິວດ໌ນີ້ບໍ່ສາມາດເຂົ້າເຖິງຜູ້ໃຫ້ບໍລິການ AI ໄດ້
