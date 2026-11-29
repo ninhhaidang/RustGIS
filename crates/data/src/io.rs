@@ -3708,7 +3708,7 @@ const FORMULA_START: [char; 6] = ['=', '+', '-', '@', '\t', '\r'];
 /// Text needs an apostrophe if it starts like a spreadsheet formula. The numeric exception
 /// keeps finite numbers that fit Double precision and have at most 15 significant digits.
 /// A leading-zero code stays guarded unless its mantissa has digits after a decimal point.
-fn csv_needs_guard(text: &str) -> bool {
+pub(crate) fn csv_needs_guard(text: &str) -> bool {
     if !text.starts_with(FORMULA_START) {
         return false;
     }
@@ -3722,12 +3722,17 @@ fn csv_needs_guard(text: &str) -> bool {
 
 /// What goes before a cell's file text, an apostrophe when the spreadsheet guard applies, and
 /// that text.
-fn csv_cell(v: &Value) -> (&'static str, Cow<'_, str>) {
+pub(crate) fn csv_cell(v: &Value) -> (&'static str, Cow<'_, str>) {
     let guard = match v {
         Value::Text(t) if csv_needs_guard(t) => "'",
         _ => "",
     };
     (guard, v.file_text())
+}
+
+/// A CSV header name, prefixed with an apostrophe when it starts like a spreadsheet formula.
+pub(crate) fn csv_header(name: &str) -> String {
+    if csv_needs_guard(name) { format!("'{name}") } else { name.to_string() }
 }
 
 /// The names of a point layer's longitude and latitude columns in CSV: the first of the names
@@ -3805,7 +3810,7 @@ impl<W: std::io::Write> CsvWriter<W> {
             // The coordinate columns come first, before any attributes using recognised names.
             head.extend(csv_names_in(fields, crs));
         }
-        head.extend(fields.iter().map(|f| f.name.clone()));
+        head.extend(fields.iter().map(|f| csv_header(&f.name)));
         w.write_record(&head).map_err(|e| DataError::Format(e.to_string()))?;
         Ok(CsvWriter { w: Some(w), point, columns: head.len() })
     }
@@ -5582,21 +5587,8 @@ impl CsvLosses {
                 format!("{target}: CSV holds a point a row, so the geometry of {what} wasn't written, only the attributes"),
             ));
         }
-        let total: usize = self.guarded.iter().sum();
-        if total > 0 {
-            let target: String = target.chars().map(dbf_notice_char).collect();
-            let values = if total == 1 { "value" } else { "values" };
-            let affected = fields
-                .iter()
-                .zip(&self.guarded)
-                .filter(|(_, n)| **n > 0)
-                .map(|(f, n)| format!("'{}' ({n})", dbf_notice_name(&f.name)))
-                .collect::<Vec<_>>()
-                .join(", ");
-            notes.push(crate::loss::Note::plain(format!(
-                "{target}: CSV prefixed {total} text {values} with an apostrophe for spreadsheet protection in {affected}"
-            )));
-        }
+        notes.extend(csv_guarded_headers_note(fields, target));
+        notes.extend(csv_guarded_cells_note(fields, &self.guarded, target));
         notes
     }
 
@@ -5842,12 +5834,7 @@ impl TextLosses {
                 if let Some(column) = &mut loss.column
                     && !column.is_text()
                 {
-                    let (guard, cell) = if ext == "csv" {
-                        csv_cell(v)
-                    } else {
-                        let cell = v.file_text();
-                        (if ext == "wkt" { crate::interop::wkt_csv_guard(&cell) } else { "" }, cell)
-                    };
+                    let (guard, cell) = if ext == "csv" || ext == "wkt" { csv_cell(v) } else { ("", v.file_text()) };
                     // Guarded text types its column as text, as its apostrophe alone does.
                     let text = if guard.is_empty() { cell.as_ref() } else { guard };
                     // CSV's `<Null>` reads as null, so it types a column no more than an empty cell.
@@ -6009,6 +5996,58 @@ pub fn export_losses_notes(ds: &Dataset, ext: &str, name_field: Option<usize>, t
     export_losses_notes_in(ds, ext, name_field, target, Crs::LonLat)
 }
 
+/// Notice for CSV/WKT CSV field names prefixed with an apostrophe for spreadsheet protection.
+fn csv_guarded_headers_note(fields: &[Field], target: &str) -> Option<crate::loss::Note> {
+    let guarded: Vec<String> =
+        fields.iter().filter(|f| csv_needs_guard(&f.name)).map(|f| format!("'{}'", dbf_notice_name(&f.name))).collect();
+    if guarded.is_empty() {
+        return None;
+    }
+    let target: String = target.chars().map(dbf_notice_char).collect();
+    let count = guarded.len();
+    let (names, pronoun) = if count == 1 { ("field name", "it reads") } else { ("field names", "they read") };
+    // A guarded name can come out the same as another field's name that already starts with an
+    // apostrophe (`=1+1` and `'=1+1`): the file then holds two columns under one header.
+    let clashes: Vec<String> = fields
+        .iter()
+        .filter(|f| csv_needs_guard(&f.name))
+        .filter(|f| {
+            let written = format!("'{}", f.name);
+            fields.iter().any(|other| other.name == written)
+        })
+        .map(|f| format!("'{}'", dbf_notice_name(&f.name)))
+        .collect();
+    let clash = match clashes.len() {
+        0 => String::new(),
+        1 => format!("; 1 of them now has the same header as another field: {}", clashes.join(", ")),
+        n => format!("; {n} of them now have the same header as another field: {}", clashes.join(", ")),
+    };
+    Some(crate::loss::Note::plain(format!(
+        "{target}: CSV prefixed {count} {names} with an apostrophe for spreadsheet protection ({}); {pronoun} back with that prefix{clash}",
+        guarded.join(", ")
+    )))
+}
+
+/// Notice for CSV/WKT CSV text cells prefixed with an apostrophe for spreadsheet protection.
+fn csv_guarded_cells_note(fields: &[Field], guarded: &[usize], target: &str) -> Option<crate::loss::Note> {
+    let total: usize = guarded.iter().sum();
+    if total == 0 {
+        return None;
+    }
+    let target: String = target.chars().map(dbf_notice_char).collect();
+    let values = if total == 1 { "value" } else { "values" };
+    let affected = fields
+        .iter()
+        .zip(guarded)
+        .filter(|(_, n)| **n > 0)
+        .map(|(f, n)| format!("'{}' ({n})", dbf_notice_name(&f.name)))
+        .collect::<Vec<_>>()
+        .join(", ");
+    Some(crate::loss::Note::plain(format!(
+        "{target}: CSV prefixed {total} text {values} with an apostrophe for spreadsheet protection in {affected}"
+    )))
+}
+
 /// As [`export_losses_notes`], for an export written in `crs`.
 pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>, target: &str, crs: Crs) -> Result<crate::loss::Notes> {
     let mut notes = match ext {
@@ -6035,6 +6074,13 @@ pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>
             };
             let mut notes = losses.notes(&ds.fields, target);
             notes.extend(losses.coordinates_note_in(&ds.fields, target, crs).map(crate::loss::Note::plain));
+            notes
+        }
+        "wkt" => {
+            let mut notes = Vec::new();
+            notes.extend(csv_guarded_headers_note(&ds.fields, target));
+            let guarded_cells = CsvLosses::of(&ds.features, GeometryType::None, &ds.fields)?;
+            notes.extend(csv_guarded_cells_note(&ds.fields, &guarded_cells.guarded, target));
             notes
         }
         "kml" | "kmz" => {

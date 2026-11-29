@@ -672,10 +672,10 @@ impl WktParser {
     }
 }
 
-/// What goes before a [`to_wkt_csv`] cell's text: `'` before text starting like a formula, so
-/// spreadsheets show it rather than run it, else nothing.
+/// What goes before a [`to_wkt_csv`] field name: `'` before a name starting like a formula, so
+/// spreadsheets show it rather than run it, else nothing. The same guard as plain CSV's.
 pub(crate) fn wkt_csv_guard(s: &str) -> &'static str {
-    if s.starts_with(['=', '+', '-', '@']) && s.parse::<f64>().is_err() { "'" } else { "" }
+    if crate::io::csv_needs_guard(s) { "'" } else { "" }
 }
 
 /// One CSV cell of `text`, `guard` before it: quoted when the text holds a comma, a quote or a
@@ -704,16 +704,17 @@ pub fn to_wkt_csv(ds: &Dataset) -> crate::Result<String> {
     text(out)
 }
 
-/// [`to_wkt_csv`]'s text, written to `out` as it is made.
+/// [`to_wkt_csv`]'s text, written to `out` as it is made. Field names and text cells that start
+/// like a spreadsheet formula take an apostrophe, as in plain CSV.
 pub(crate) fn write_wkt_csv(ds: &Dataset, out: &mut impl Write) -> crate::Result<()> {
-    /// A comma, then `text` as a CSV cell with its formula guard.
-    fn cell(out: &mut impl Write, text: &str) -> std::io::Result<()> {
+    /// A comma, then `text` as a CSV cell with `guard` before it.
+    fn cell(out: &mut impl Write, guard: &str, text: &str) -> std::io::Result<()> {
         out.write_all(b",")?;
-        write_csv_cell(out, wkt_csv_guard(text), text)
+        write_csv_cell(out, guard, text)
     }
     out.write_all(b"wkt")?;
     for f in &ds.fields {
-        cell(out, &f.name)?;
+        cell(out, wkt_csv_guard(&f.name), &f.name)?;
     }
     out.write_all(b"\n")?;
     for f in &ds.features {
@@ -727,7 +728,8 @@ pub(crate) fn write_wkt_csv(ds: &Dataset, out: &mut impl Write) -> crate::Result
             out.write_all(quote)?;
         }
         for v in &f.attrs {
-            cell(out, &v.file_text())?;
+            let (guard, text) = crate::io::csv_cell(v);
+            cell(out, guard, &text)?;
         }
         out.write_all(b"\n")?;
     }
@@ -792,6 +794,121 @@ mod tests {
         assert!(to_gpx(&numbered, Some(0)).unwrap().contains("<name>0.1234567891</name>"));
         let c = to_wkt_csv(&ds).unwrap();
         assert!(c.contains("POINT (1 2),,0.1234567891\n") && c.contains(",B,0.000000001\n"), "{c}");
+    }
+
+    #[test]
+    fn wkt_csv_formula_guard_matches_csv() {
+        for guarded in ["=SUM(A1)", "@cmd", "\t=1", "\r+1", "+Inf", "-NaN", "+0123", "-007", "+1234567890123456", "-1234567890123456"] {
+            let value = Value::Text(guarded.into());
+            let (guard, text) = crate::io::csv_cell(&value);
+            assert_eq!(format!("{guard}{text}"), format!("'{guarded}"), "{guarded:?}");
+        }
+        for plain in ["-12.5", "+42", "-0.5", "Paris"] {
+            let value = Value::Text(plain.into());
+            let (guard, text) = crate::io::csv_cell(&value);
+            assert_eq!(format!("{guard}{text}"), plain, "{plain:?}");
+        }
+        // Formula-like headers (`=1+1`, `=HYPERLINK(...)`, `+0123`) are apostrophe-guarded on
+        // export in both WKT CSV and plain CSV, reported via `export_losses_notes`, and read back
+        // with the guard intact; 16-digit negative integers stay unguarded and round-trip as
+        // Integer; formula-like text cells are guarded on export and unguarded on read.
+        let mut ds = Dataset::new(
+            "rt",
+            GeometryType::Point,
+            vec![
+                Field::new("=1+1", FieldType::Text),
+                Field::new("=HYPERLINK(\"https://example.com\",\"x\")", FieldType::Text),
+                Field::new("+0123", FieldType::Text),
+                Field::new("big_id", FieldType::Integer),
+            ],
+        );
+        ds.push(
+            Some(Geometry::Point(Coord::new(1.0, 2.0))),
+            vec![Value::Text("\t=1".into()), Value::Text("ok".into()), Value::Text("+0123".into()), Value::Int(-1_234_567_890_123_456)],
+        );
+        let csv = to_wkt_csv(&ds).unwrap();
+        let header_line = csv.lines().next().unwrap_or("");
+        assert_eq!(header_line, "wkt,'=1+1,\"'=HYPERLINK(\"\"https://example.com\"\",\"\"x\"\")\",'+0123,big_id");
+        assert!(csv.contains("'\t=1,ok,'+0123,-1234567890123456\n"), "text guarded, integer unguarded: {csv}");
+        // Plain CSV writer has header-guard parity too.
+        let plain_csv = crate::io::to_csv(&ds).unwrap();
+        assert_eq!(
+            plain_csv.lines().next().unwrap_or(""),
+            "longitude,latitude,'=1+1,\"'=HYPERLINK(\"\"https://example.com\"\",\"\"x\"\")\",'+0123,big_id"
+        );
+        // Both WKT CSV and plain CSV report the guarded field names (including that they read back
+        // with the apostrophe prefix) and guarded text values.
+        for ext in ["wkt", "csv"] {
+            let notes = crate::io::export_losses_notes(&ds, ext, None, "rt.csv").unwrap();
+            assert!(
+                notes.iter().any(|n| {
+                    n.contains("CSV prefixed 3 field names with an apostrophe for spreadsheet protection")
+                        && n.ends_with("; they read back with that prefix")
+                }),
+                "{ext}: {notes:?}"
+            );
+            assert!(
+                notes.iter().any(|n| n.contains("CSV prefixed 2 text values with an apostrophe for spreadsheet protection")),
+                "{ext}: {notes:?}"
+            );
+        }
+        // Clean dataset produces zero guard notices.
+        let mut clean = Dataset::new("clean", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        clean.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Text("Paris".into())]);
+        assert!(!to_wkt_csv(&clean).unwrap().contains('\''));
+        assert!(crate::io::export_losses_notes(&clean, "wkt", None, "clean.csv").unwrap().is_empty());
+        assert!(crate::io::export_losses_notes(&clean, "csv", None, "clean.csv").unwrap().is_empty());
+
+        // Round-trip: guarded field names come back with their reported apostrophe prefix;
+        // integer column stays Integer; text cells unguard back to their original values.
+        let (back, _) = crate::io::read_csv(&csv, "rt").unwrap();
+        let names: Vec<&str> = back.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["'=1+1", "'=HYPERLINK(\"https://example.com\",\"x\")", "'+0123", "big_id"]);
+        assert_eq!(back.fields[3].ty, FieldType::Integer);
+        assert_eq!(back.features[0].attrs[0], Value::Text("\t=1".into()));
+        assert_eq!(back.features[0].attrs[2], Value::Text("+0123".into()));
+        assert_eq!(back.features[0].attrs[3], Value::Int(-1_234_567_890_123_456));
+
+        // External CSVs whose headers literally start with an apostrophe keep their exact names
+        // and still match explicit `CsvOptions.wkt`.
+        let external = "'=geom,'-foo\nPOINT (1 2),bar\n";
+        let opts = crate::io::CsvOptions { wkt: Some("'=geom".into()), ..Default::default() };
+        let (ext, _) = crate::io::read_csv_with(external, "ext", &opts).unwrap();
+        assert_eq!(ext.fields.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["'-foo"]);
+        assert_eq!(ext.features[0].geometry, Some(Geometry::Point(Coord::new(1.0, 2.0))));
+    }
+
+    /// A guarded field name that comes out the same as another field's name (`=1+1` next to
+    /// `'=1+1`) is said in the export notice; names that don't clash say nothing more.
+    #[test]
+    fn guarded_header_that_clashes_with_another_field_is_said() {
+        let mut ds = Dataset::new(
+            "clash",
+            GeometryType::Point,
+            vec![Field::new("=1+1", FieldType::Text), Field::new("'=1+1", FieldType::Text), Field::new("@x", FieldType::Text)],
+        );
+        ds.push(
+            Some(Geometry::Point(Coord::new(1.0, 2.0))),
+            vec![Value::Text("a".into()), Value::Text("b".into()), Value::Text("c".into())],
+        );
+        let csv = to_wkt_csv(&ds).unwrap();
+        assert_eq!(csv.lines().next(), Some("wkt,'=1+1,'=1+1,'@x"));
+        for ext in ["wkt", "csv"] {
+            let notes = crate::io::export_losses_notes(&ds, ext, None, "clash.csv").unwrap();
+            let texts: Vec<&str> = notes.texts().collect();
+            assert!(
+                texts
+                    .iter()
+                    .any(|n| n.ends_with("they read back with that prefix; 1 of them now has the same header as another field: '=1+1'")),
+                "{ext}: {texts:?}"
+            );
+        }
+        let mut plain = Dataset::new("plain", GeometryType::Point, vec![Field::new("=1+1", FieldType::Text)]);
+        plain.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Text("a".into())]);
+        let notes = crate::io::export_losses_notes(&plain, "wkt", None, "plain.csv").unwrap();
+        let texts: Vec<&str> = notes.texts().collect();
+        assert!(texts.iter().any(|n| n.ends_with("it reads back with that prefix")), "{texts:?}");
+        assert!(!texts.iter().any(|n| n.contains("same header")), "{texts:?}");
     }
 
     /// Values longer than a piece, with every character that is escaped, a quote or the formula
