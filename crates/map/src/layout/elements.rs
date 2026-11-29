@@ -165,6 +165,10 @@ pub enum ElementKind {
         /// bytes.
         #[serde(default, skip_serializing_if = "String::is_empty")]
         subtitle: String,
+        /// How it draws a point layer's rows of sizes (#3347). Left out as rows, so layouts saved
+        /// before keep their bytes.
+        #[serde(default, skip_serializing_if = "LegendSizes::is_rows")]
+        sizes: LegendSizes,
     },
     /// The colour scale of a raster layer in a frame's map: a gradient bar for a stretch, steps
     /// for classes, a block per value for unique values and colour tables (#326).
@@ -464,6 +468,12 @@ impl ElementKind {
     /// Whether this is a legend with a subtitle: what a layout file needs a newer reader for.
     pub fn legend_subtitle_features(&self) -> bool {
         matches!(self, ElementKind::Legend { subtitle, .. } if !subtitle.is_empty())
+    }
+
+    /// Whether this is a legend that draws sizes nested: what a layout file needs a newer reader
+    /// for.
+    pub fn legend_nested_sizes_features(&self) -> bool {
+        matches!(self, ElementKind::Legend { sizes: LegendSizes::Nested, .. })
     }
 
     /// Whether this is a scale bar with any of the details set: subdivisions, divisions before

@@ -2104,6 +2104,11 @@ pub(crate) fn picture_marker(
     !image || picture::draw_marker(pm, p, width, t, opacity)
 }
 
+/// Picture marker `p`'s height for its width; `None` where it is drawn as a circle.
+pub(crate) fn picture_marker_height(p: rustgis_map::Picture) -> Option<f32> {
+    picture::marker_aspect(p)
+}
+
 /// How far a `marker` reaches from its centre, in its sizes: a shape (a star's points) 0.6, a
 /// character as far as its outline does.
 pub(crate) fn marker_reach(marker: Marker) -> f32 {

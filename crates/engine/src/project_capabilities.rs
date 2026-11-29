@@ -176,6 +176,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-class-labels", command_uses_legend_class_labels),
     ("layout-legend-counts", command_uses_legend_counts),
     ("layout-legend-subtitle", command_uses_legend_subtitle),
+    ("layout-legend-nested-sizes", command_uses_legend_nested_sizes),
     ("layout-legend-order", command_uses_legend_order),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
@@ -585,6 +586,24 @@ fn command_uses_legend_subtitle(id: &str, params: &Value) -> bool {
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_subtitle)),
         _ => false,
     }
+}
+
+/// A layout command that nests a legend's sizes (#3347): an older reader ignores `sizes`, and a
+/// legend saved with it, drawing rows. `"rows"` and `null` ask for what it draws.
+fn command_uses_legend_nested_sizes(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => {
+            crate::cmd::layout::legend_sizes_param(params) == Ok(Some(rustgis_map::layout::LegendSizes::Nested))
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"sizes\""], legend_nested_sizes_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_nested_sizes)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a legend that draws sizes nested.
+fn legend_nested_sizes_features(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_nested_sizes_features()
 }
 
 /// Whether a layout element is a legend with a subtitle.
@@ -1477,6 +1496,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
         (elements().any(legend_counts_features), "layout-legend-counts"),
         (elements().any(legend_subtitle_features), "layout-legend-subtitle"),
+        (elements().any(legend_nested_sizes_features), "layout-legend-nested-sizes"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(bar_details), "layout-scale-bar-details"),
         (layouts.iter().any(|l| l.paper.is_some()), "layout-page-color"),
@@ -1831,6 +1851,7 @@ mod tests {
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),
+            (&["layout-legend-nested-sizes"], "layout.update", json!({"element": 1, "sizes": "nested"})),
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),

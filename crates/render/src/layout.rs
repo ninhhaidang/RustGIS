@@ -548,6 +548,7 @@ fn draw_page(
                 class_labels,
                 show_counts,
                 subtitle,
+                sizes,
             } => {
                 if let Some(&(_, mi, cam, ..)) = frame(*f)
                     && let Some(map) = maps.get(mi)
@@ -585,6 +586,7 @@ fn draw_page(
                         scale,
                         size,
                         text_size: *text_size,
+                        sizes: *sizes,
                     };
                     // Whether a picture was still on its way when the rows were made: the very lookup
                     // that drew the legend, not an earlier one a retry or an eviction could outdate.
@@ -1052,6 +1054,7 @@ pub(crate) fn legend_pin_pages() -> Vec<(Layout, Vec<Map>)> {
             class_labels: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
+            sizes: Default::default(),
         };
         f(&mut kind);
         l.add("Legend", at, kind);

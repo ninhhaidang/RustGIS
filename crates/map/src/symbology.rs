@@ -1012,6 +1012,8 @@ pub struct LegendEntry {
     pub fallback: bool,
     /// The features its row stands for, in a legend that counts them (#3237).
     pub count: Option<u64>,
+    /// Its row shows a marker size, not a class: a layout legend can draw such rows nested (#3347).
+    pub sized: bool,
 }
 
 impl LegendEntry {
@@ -1024,12 +1026,13 @@ impl LegendEntry {
             fills: fills.cloned().unwrap_or_default(),
             fallback: false,
             count: None,
+            sized: false,
         }
     }
 
     /// A row with no stacked strokes or fills of its own.
     pub fn plain(label: String, symbol: Symbol) -> Self {
-        LegendEntry { label, symbol, strokes: Vec::new(), fills: Vec::new(), fallback: false, count: None }
+        LegendEntry { label, symbol, strokes: Vec::new(), fills: Vec::new(), fallback: false, count: None, sized: false }
     }
 }
 
@@ -1863,6 +1866,7 @@ impl Renderer {
                 fills: other_fills.clone(),
                 fallback: true,
                 count: None,
+                sized: false,
             });
         }
         merge_alike(v)
@@ -2058,6 +2062,7 @@ impl Renderer {
                     fills: other_fills.clone(),
                     fallback: true,
                     count: None,
+                    sized: false,
                 });
                 v
             }
@@ -2074,11 +2079,11 @@ impl Renderer {
                     })
                     .collect()
             }
-            Renderer::Proportional { base, min_size, max_size, min, max, .. } => vec![
-                LegendEntry::plain(fmt_num(*min), Symbol { size: *min_size, ..*base }),
-                LegendEntry::plain(fmt_num((min + max) / 2.0), Symbol { size: min_size + (max_size - min_size) * 0.707, ..*base }),
-                LegendEntry::plain(fmt_num(*max), Symbol { size: *max_size, ..*base }),
-            ],
+            Renderer::Proportional { base, min_size, max_size, min, max, .. } => {
+                [(*min, *min_size), ((min + max) / 2.0, min_size + (max_size - min_size) * 0.707), (*max, *max_size)]
+                    .map(|(v, size)| LegendEntry { sized: true, ..LegendEntry::plain(fmt_num(v), Symbol { size, ..*base }) })
+                    .into()
+            }
         }
     }
 

@@ -137,6 +137,7 @@ impl SizeBy {
                     fills: Vec::new(),
                     fallback: false,
                     count: None,
+                    sized: true,
                 }
             })
             .collect()

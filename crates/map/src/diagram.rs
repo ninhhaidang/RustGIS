@@ -284,6 +284,7 @@ impl DiagramSettings {
                 },
                 fallback: false,
                 count: None,
+                sized: false,
             })
             .collect()
     }

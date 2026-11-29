@@ -1,7 +1,7 @@
 //! The legend: its rows, columns, sizes and the wait for service legend pictures.
 
 use super::*;
-use rustgis_map::layout::ClassLabels;
+use rustgis_map::layout::{ClassLabels, LegendSizes};
 
 /// Each visible layer's legend for what it draws at a scale denominator (#207), by layer id; a
 /// layer that draws nothing there isn't listed. The scale is the one the renderer draws the frame
@@ -214,6 +214,8 @@ pub(super) struct LegendOptions<'a> {
     pub(super) scale: f64,
     pub(super) size: f32,
     pub(super) text_size: f64,
+    /// How a point layer's rows of sizes are drawn (#3347).
+    pub(super) sizes: LegendSizes,
 }
 
 /// How many times the default a legend of `text_size` points draws its text, rows, swatches and
@@ -239,6 +241,9 @@ pub(super) enum LegendRow<'a> {
     Plain(&'a rustgis_map::Layer, std::borrow::Cow<'a, str>),
     Head(std::borrow::Cow<'a, str>),
     Class(&'a rustgis_map::Layer, LegendEntry),
+    /// A point layer's sizes drawn nested (#3347): the tallest first, each with what its marker
+    /// takes.
+    Sizes(&'a rustgis_map::Layer, Vec<(LegendEntry, nested::Ink)>),
     Picture(std::sync::Arc<rustgis_tiles::cache::Payload>),
 }
 
@@ -248,6 +253,9 @@ impl LegendRow<'_> {
     pub(super) fn symbol_side(&self, scale: f64) -> f32 {
         #[cfg(test)]
         tests::SYMBOL_SIDES.with(|n| n.set(n.get() + 1));
+        if let LegendRow::Sizes(_, block) = self {
+            return block.iter().map(|(_, ink)| ink.side).fold(0.0, f32::max);
+        }
         let (LegendRow::Plain(l, _) | LegendRow::Class(l, _)) = self else { return 0.0 };
         if l.geometry_type() != GeometryType::Point {
             return 0.0;
@@ -256,7 +264,7 @@ impl LegendRow<'_> {
             LegendRow::Class(_, en) => (en.symbol, row_strokes(l, en)),
             _ => (l.renderer.symbol_for(&l.dataset, 0), l.line_strokes.as_slice()),
         };
-        (2.0 * point_marks::reach(&s, strokes) * l.size_factor(scale)).min(MAX_LEGEND_SIDE as f32)
+        point_side(l, &s, strokes, scale)
     }
 
     /// Its height at 1:`scale` in a legend `size` times the default ([`legend_size`]), in points:
@@ -274,6 +282,7 @@ impl LegendRow<'_> {
     fn height_beside(&self, side: f32, size: f32) -> f32 {
         match self {
             LegendRow::Picture(p) => picture_size(p).1 * size,
+            LegendRow::Sizes(_, block) => nested::places(&nested::heights(block), nested::LINE * size).2,
             _ => (LEGEND_ROW * size).max(side),
         }
     }
@@ -285,6 +294,11 @@ impl LegendRow<'_> {
             LegendRow::Plain(_, name) => (name.as_ref(), LEGEND_NAME_PT * size, false),
             LegendRow::Head(name) => (name.as_ref(), LEGEND_NAME_PT * size, true),
             LegendRow::Class(_, en) => (en.label.as_str(), LEGEND_LABEL_PT * size, false),
+            LegendRow::Sizes(_, block) => {
+                #[cfg(test)]
+                tests::TEXT_MEASURES.with(|n| n.set(n.get() + 1));
+                return block.iter().map(|(en, _)| text::measure(&en.label, LEGEND_LABEL_PT * size, false)).fold(0.0, f32::max);
+            }
             LegendRow::Picture(_) => return 0.0,
         };
         #[cfg(test)]
@@ -299,10 +313,16 @@ impl LegendRow<'_> {
         match self {
             LegendRow::Plain(..) => column + LEGEND_INDENT * size + text,
             LegendRow::Head(_) => text,
-            LegendRow::Class(..) => column + LEGEND_LABEL_INDENT * size + text,
+            LegendRow::Class(..) | LegendRow::Sizes(..) => column + LEGEND_LABEL_INDENT * size + text,
             LegendRow::Picture(_) => text,
         }
     }
+}
+
+/// The side of the square a point layer's symbol `s` with its stacked `strokes` takes at
+/// 1:`scale`, in points ([`LegendRow::symbol_side`]).
+fn point_side(l: &rustgis_map::Layer, s: &rustgis_map::Symbol, strokes: &[rustgis_map::LineStroke], scale: f64) -> f32 {
+    (2.0 * point_marks::reach(s, strokes) * l.size_factor(scale)).min(MAX_LEGEND_SIDE as f32)
 }
 
 /// The side of each of a legend's `rows`' point symbols at 1:`scale` ([`LegendRow::symbol_side`]),
@@ -1092,7 +1112,7 @@ pub(super) fn legend_rows_missing<'a>(
         }
         // The legend's own text for a class, by the label the layer gives it (#3187).
         let own = opts.class_labels.of(&l.name);
-        rows.extend(entries.into_iter().map(|mut en| {
+        let entries = entries.into_iter().map(|mut en| {
             if let Some(text) = own.and_then(|o| o.get(&en.label)) {
                 en.label.clone_from(text);
             }
@@ -1100,8 +1120,25 @@ pub(super) fn legend_rows_missing<'a>(
             if let Some(n) = en.count {
                 en.label = format!("{} ({n})", en.label);
             }
-            LegendRow::Class(l, en)
-        }));
+            en
+        });
+        if opts.sizes == LegendSizes::Nested && l.geometry_type() == GeometryType::Point {
+            // Its sizes make one block, where the first of them would be listed.
+            let (mut sizes, mut at) = (Vec::new(), None);
+            for en in entries {
+                if en.sized {
+                    at.get_or_insert(rows.len());
+                    sizes.push(en);
+                } else {
+                    rows.push(LegendRow::Class(l, en));
+                }
+            }
+            if let Some(at) = at {
+                rows.insert(at, nested::block(l, sizes, opts.scale));
+            }
+        } else {
+            rows.extend(entries.map(|en| LegendRow::Class(l, en)));
+        }
     }
     (rows, missing)
 }
@@ -1245,7 +1282,7 @@ pub(super) fn legend_column(
             break;
         }
         if let (true, LegendRow::Head(_), Some(&(next, next_height))) = (name_with_class, &row, rows.peek())
-            && matches!(next, LegendRow::Class(..))
+            && matches!(next, LegendRow::Class(..) | LegendRow::Sizes(..))
             && y + height + next_height * ppp > r.bottom() + line * 1e-3
         {
             break;
@@ -1286,6 +1323,14 @@ pub(super) fn legend_column(
                     false,
                 );
             }
+            LegendRow::Sizes(l, block) => nested::draw(
+                pm,
+                (r.x() + LEGEND_INDENT * size * ppp, y, sw),
+                (l, block.as_slice()),
+                (map.layer_opacity(l), opts.scale),
+                (size, ppp),
+                (r.x() + sw + LEGEND_LABEL_INDENT * size * ppp, dark),
+            ),
             LegendRow::Picture(_) => {}
         }
         y += height;
@@ -1388,6 +1433,7 @@ pub fn legend_sizes_in_columns_mm<const N: usize>(
         labels,
         class_labels,
         show_counts: false,
+        sizes: Default::default(),
     };
     sizes_asked_mm(map, scale, &asked)
 }
@@ -1406,6 +1452,7 @@ pub struct LegendAsked<'a> {
     pub labels: &'a BTreeMap<String, String>,
     pub class_labels: &'a ClassLabels,
     pub show_counts: bool,
+    pub sizes: LegendSizes,
 }
 
 /// The columns and text size a legend's fit draws its rows at, and whether they are still wider
@@ -1432,6 +1479,7 @@ fn asked_rows<T>(map: &mut Map, scale: f64, asked: &LegendAsked, with: impl FnOn
         labels,
         class_labels,
         show_counts,
+        sizes,
     } = *asked;
     let env = Env::default();
     let drawn = if all_classes { None } else { Some(complete_shown_legends(map, scale, show_no_data, exclude, &mut None, &env)?) };
@@ -1451,6 +1499,7 @@ fn asked_rows<T>(map: &mut Map, scale: f64, asked: &LegendAsked, with: impl FnOn
         scale,
         size,
         text_size,
+        sizes,
     };
     Some(with(&legend_rows(map, drawn.as_deref(), &opts)))
 }
@@ -1533,3 +1582,4 @@ pub fn legend_head_mm(title: &str, subtitle: &str, text_size: f64) -> f64 {
 
 #[cfg(test)]
 mod count_tests;
+mod nested;

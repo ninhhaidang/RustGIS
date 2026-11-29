@@ -345,6 +345,13 @@ whose `subtitle` is text require it too; `""` and `null` need nothing. A saved `
 `report.existingTemplate` carrying such a legend requires it as well, and a layout file
 (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend that nests a layer's sizes (`"sizes": "nested"` on a legend element)
+require `layout-legend-nested-sizes`, so an older reader refuses them instead of drawing rows and
+saving the legend again without the setting (#3347). Saved `layout.addElement` and `layout.update`
+commands with that value require it too; `"rows"` and `null` need nothing. A saved `layout.import`
+or `report.existingTemplate` carrying such a legend requires it as well, and a layout file
+(`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that shows feature counts (`show_counts` on a legend element) require
 `layout-legend-counts`, so an older reader refuses them instead of drawing no numbers and saving
 the legend again without the setting (#3237). Saved `layout.addElement` and `layout.update`

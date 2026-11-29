@@ -190,6 +190,69 @@ impl<'de> Deserialize<'de> for LegendFit {
     }
 }
 
+/// How a legend draws a point layer's rows of sizes (#3347).
+///
+/// `Invalid` is what a file's unknown name or wrong kind of value is read as; it is never kept:
+/// [`Layout::clamp`] sends it to the default and counts the element, and a save leaves it out, as
+/// it does the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegendSizes {
+    /// A row each, its marker beside its value.
+    #[default]
+    Rows,
+    /// One block: the markers one inside another on a common base, each led to its value.
+    Nested,
+    /// A value read from a file that is not a name; repaired to the default on load.
+    #[doc(hidden)]
+    Invalid,
+}
+
+impl LegendSizes {
+    pub const ALL: [LegendSizes; 2] = [LegendSizes::Rows, LegendSizes::Nested];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            LegendSizes::Rows | LegendSizes::Invalid => "rows",
+            LegendSizes::Nested => "nested",
+        }
+    }
+
+    /// `rows` or `nested` in any case, trimmed.
+    pub fn from_name(s: &str) -> Option<LegendSizes> {
+        let s = s.trim();
+        LegendSizes::ALL.into_iter().find(|v| v.code().eq_ignore_ascii_case(s))
+    }
+
+    /// This value, or the default where it is [`LegendSizes::Invalid`].
+    pub fn kept(self) -> LegendSizes {
+        if self == LegendSizes::Invalid { LegendSizes::default() } else { self }
+    }
+
+    /// Whether a save leaves it out: rows, or a value that is not a name, which reads back as rows.
+    pub fn is_rows(&self) -> bool {
+        self.kept() == LegendSizes::Rows
+    }
+}
+
+impl Serialize for LegendSizes {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.kept().code())
+    }
+}
+
+impl<'de> Deserialize<'de> for LegendSizes {
+    /// A name as [`LegendSizes::from_name`] reads it; null as the default; anything else as
+    /// `Invalid`, so the read never fails and `Layout::clamp` repairs and counts it.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<LegendSizes, D::Error> {
+        let v: Option<serde_json::Value> = Deserialize::deserialize(d)?;
+        Ok(match v {
+            None | Some(serde_json::Value::Null) => LegendSizes::default(),
+            Some(serde_json::Value::String(s)) => LegendSizes::from_name(&s).unwrap_or(LegendSizes::Invalid),
+            Some(_) => LegendSizes::Invalid,
+        })
+    }
+}
+
 /// Whether a legend shows each layer's name over the layer's classes.
 ///
 /// `Invalid` is what a file's value that is not `true` or `false` is read as; it is never kept:

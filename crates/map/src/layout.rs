@@ -628,12 +628,14 @@ impl Layout {
                     class_labels,
                     show_counts,
                     subtitle,
+                    sizes,
                     ..
                 } => {
                     let end = subtitle.char_indices().nth(MAX_LEGEND_SUBTITLE_CHARS).map_or(subtitle.len(), |(i, _)| i);
                     cut |= end < subtitle.len();
                     subtitle.truncate(end);
                     *show_counts = show_counts.kept();
+                    *sizes = sizes.kept();
                     cut |= class_labels.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);
                     // A file's unknown name or wrong kind of value is read as a marker: back to the

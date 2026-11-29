@@ -1,0 +1,180 @@
+//! A point layer's rows of sizes drawn as one block (#3347): its markers one inside another on a
+//! common base, each led to its value.
+
+use super::*;
+use std::borrow::Cow;
+
+/// The width in points of the line that edges a bare marker, which keeps it as the marker keeps
+/// its size, and of the leaders at the default size, which follow the legend's.
+const EDGE: f32 = 0.5;
+/// The least two labels' middles are apart in a block, in points at the default size: a line of
+/// their text, closer than rows are.
+pub(super) const LINE: f32 = 12.0;
+
+/// What a marker of a block takes at the frame's scale, in points: how far its ink reaches above
+/// and below its point, and the square its row would give it ([`point_side`]), which can be larger.
+#[derive(Clone, Copy)]
+pub(in crate::layout) struct Ink {
+    up: f32,
+    down: f32,
+    pub(super) side: f32,
+}
+
+impl Ink {
+    /// From the marker's top to its bottom, which stands on the block's base.
+    pub(super) fn height(self) -> f32 {
+        self.up + self.down
+    }
+}
+
+/// The symbol and stacked strokes a block draws for `s` with `strokes` at the reference factor
+/// `k`. A marker with no outline that shows gets one in `ink`: its symbol's, or each mark of a
+/// stack none of whose marks has one (a stack that outlines any is drawn as it is). A marker sized
+/// zero stays without ink.
+fn edged<'a>(
+    s: &rustgis_map::Symbol,
+    strokes: &'a [rustgis_map::LineStroke],
+    k: f32,
+    ink: Rgba,
+) -> (rustgis_map::Symbol, Cow<'a, [rustgis_map::LineStroke]>) {
+    let (mut symbol, mut stack) = (*s, Cow::Borrowed(strokes));
+    if k <= 0.0 {
+        return (symbol, stack);
+    }
+    if point_marks::plain(strokes, 0.0) {
+        if (s.stroke.a() == 0 || s.stroke_width <= 0.0) && s.size > 0.0 {
+            (symbol.stroke, symbol.stroke_width) = (ink, EDGE / k);
+        }
+        return (symbol, stack);
+    }
+    let outlined = strokes
+        .iter()
+        .any(|st| st.markers.is_some_and(|m| m.outline.is_some_and(|c| c.a() > 0)) && st.width.unwrap_or(s.stroke_width) > 0.0);
+    if !outlined {
+        for st in stack.to_mut() {
+            if let Some(m) = &mut st.markers
+                && matches!(m.mark, rustgis_map::LineMark::Marker(_))
+                && m.size > 0.0
+            {
+                (m.outline, st.width) = (Some(ink), Some(EDGE / k));
+            }
+        }
+    }
+    (symbol, stack)
+}
+
+/// The [`Ink`] of the layer `l`'s marker `s` with its stacked `strokes` at 1:`scale`, as a block
+/// draws it ([`edged`]); one with no ink takes nothing.
+fn ink_of(l: &rustgis_map::Layer, s: &rustgis_map::Symbol, strokes: &[rustgis_map::LineStroke], scale: f64) -> Ink {
+    let side = point_side(l, s, strokes, scale);
+    // One its row would give no room is not drawn.
+    if side <= 0.0 {
+        return Ink { up: 0.0, down: 0.0, side: 0.0 };
+    }
+    let k = l.size_factor(scale);
+    // Its colour changes nothing here.
+    let (symbol, stack) = edged(s, strokes, k, INK);
+    let Some((up, down)) = point_marks::ink_reach(&symbol, &stack) else {
+        return Ink { up: 0.0, down: 0.0, side: 0.0 };
+    };
+    let (up, down) = (up * k, down * k);
+    // One past the largest a legend draws is cut to its square.
+    if up + down > MAX_LEGEND_SIDE as f32 { Ink { up: side / 2.0, down: side / 2.0, side } } else { Ink { up, down, side } }
+}
+
+/// The row of the sizes `entries` of the point layer `l` at 1:`scale`: the tallest marker first.
+pub(super) fn block<'a>(l: &'a rustgis_map::Layer, entries: Vec<LegendEntry>, scale: f64) -> LegendRow<'a> {
+    let mut block: Vec<(LegendEntry, Ink)> = entries
+        .into_iter()
+        .map(|en| {
+            let ink = ink_of(l, &en.symbol, row_strokes(l, &en), scale);
+            (en, ink)
+        })
+        .collect();
+    // The entries list the smallest value first. The sort is stable, so reversed before it, markers
+    // of one size are labelled from the largest value down, as the others are.
+    block.reverse();
+    block.sort_by(|a, b| b.1.height().total_cmp(&a.1.height()));
+    LegendRow::Sizes(l, block)
+}
+
+/// The heights of a block's markers, in its order.
+pub(super) fn heights(block: &[(LegendEntry, Ink)]) -> Vec<f32> {
+    block.iter().map(|(_, ink)| ink.height()).collect()
+}
+
+/// Where a block's parts go, in points from its top, its labels' lines `line` high, its
+/// markers `sides` high, the tallest first: the base they stand on, each label's middle, and the
+/// block's height. A label is level with the top of its marker, or a line under the label above
+/// where the tops are closer than that.
+pub(super) fn places(sides: &[f32], line: f32) -> (f32, Vec<f32>, f32) {
+    let base = line / 2.0 + sides.first().copied().unwrap_or(0.0);
+    let mut above = f32::NEG_INFINITY;
+    let middles: Vec<f32> = sides
+        .iter()
+        .map(|&side| {
+            above = (base - side).max(above + line);
+            above
+        })
+        .collect();
+    let height = middles.last().map_or(base, |&m| (m + line / 2.0).max(base));
+    (base, middles, height)
+}
+
+/// Draws a block ([`block`]) of the layer `l` from `y` down: its markers in the column of swatches
+/// `column` pixels wide from `x`, over one another from the largest, composited as one when the
+/// layer is see-through (`opacity`); then each one's leader, from its top to its label at
+/// `text_x`. A marker with no edge of its own gets one in the legend's `ink`, or nested ones of
+/// one fill couldn't be told apart. `size` times the default, `ppp` pixels a point.
+pub(super) fn draw(
+    pm: &mut Canvas,
+    (x, y, column): (f32, f32, f32),
+    (l, block): (&rustgis_map::Layer, &[(LegendEntry, Ink)]),
+    (opacity, scale): (f32, f64),
+    (size, ppp): (f32, f32),
+    (text_x, ink): (f32, Rgba),
+) {
+    let (base, middles, height) = places(&heights(block), LINE * size);
+    let (cx, base) = (x + column / 2.0, y + base * ppp);
+    let k = l.size_factor(scale);
+    // Room round each marker's box for an edge it didn't have.
+    let room = EDGE * ppp;
+    let widest = block.iter().map(|(_, ink)| ink.side * ppp).fold(0.0, f32::max) + 2.0 * room;
+    let markers = |c: &mut Canvas, (left, top): (f32, f32)| {
+        for (en, ink_box) in block {
+            // A marker sized zero has no ink to edge or to draw.
+            if ink_box.side <= 0.0 {
+                continue;
+            }
+            let (symbol, strokes) = edged(&en.symbol, row_strokes(l, en), k, ink);
+            let across = ink_box.side * ppp + 2.0 * room;
+            // Its point as far above the base as its ink reaches below it.
+            let cy = base - ink_box.down * ppp;
+            let cell = (cx - across / 2.0 - left, cy - across / 2.0 - top, across, across);
+            point_swatch(c, cell, (&symbol, &strokes), 1.0, ppp * k);
+        }
+    };
+    if opacity >= 0.999 {
+        markers(pm, (0.0, 0.0));
+    } else {
+        composited(pm, (cx - widest / 2.0, y, widest, height * ppp), opacity, markers);
+    }
+    let stroke = Stroke { width: EDGE * size * ppp, ..Stroke::default() };
+    for ((en, ink_box), middle) in block.iter().zip(middles) {
+        let (top, middle) = (base - ink_box.height() * ppp, y + middle * ppp);
+        let mut leader = PathBuilder::new();
+        leader.move_to(cx, top);
+        // Level to the column's edge, then to a label pushed down.
+        if middle - top > 0.01 {
+            leader.line_to(x + column, top);
+        }
+        leader.line_to(text_x - 2.0 * size * ppp, middle);
+        if let Some(path) = leader.finish() {
+            pm.stroke_path(&path, &paint(ink, 1.0), &stroke, Transform::identity(), None);
+        }
+        text::text_at(pm, &en.label, text_x, middle, LEGEND_LABEL_PT * size * 1.33 * ppp, ink, false, text::Align::Left, false);
+    }
+}
+
+#[cfg(test)]
+mod tests;

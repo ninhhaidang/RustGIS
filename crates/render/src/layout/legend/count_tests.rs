@@ -137,6 +137,7 @@ fn asked(all_classes: bool, show_no_data: bool, show_counts: bool) -> LegendAske
         labels: &LABELS,
         class_labels: &NO_CLASS_LABELS,
         show_counts,
+        sizes: Default::default(),
     }
 }
 
@@ -149,6 +150,7 @@ fn texts(map: &mut Map, asked: &LegendAsked) -> Option<Vec<String>> {
                 LegendRow::Plain(_, n) => n.to_string(),
                 LegendRow::Class(_, e) => e.label.clone(),
                 LegendRow::Picture(_) => "picture".into(),
+                LegendRow::Sizes(..) => "sizes".into(),
             })
             .collect()
     })
@@ -392,6 +394,7 @@ fn counts_page(all_classes: bool) -> rustgis_map::layout::Layout {
             class_labels: Default::default(),
             show_counts: rustgis_map::layout::FeatureCounts::from_shown(true),
             subtitle: Default::default(),
+            sizes: Default::default(),
         },
     );
     page

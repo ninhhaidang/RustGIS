@@ -590,6 +590,7 @@ fn layout_export_keeps_all_drawn_legend_classes() {
             class_labels: Default::default(),
             show_counts: Default::default(),
             subtitle: Default::default(),
+            sizes: Default::default(),
         },
     );
     let expected = layout::render(&page, &mut [base.clone()], 96.0, &layout::PageInfo::default()).unwrap();

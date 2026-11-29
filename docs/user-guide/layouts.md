@@ -486,7 +486,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"` or `"subtitle"`, and,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"subtitle"` or `"sizes"`, and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
     what it lists changes. A legend in one column at the default size and with no fit is told so
     only when given one of those. A manual legend is checked when it is added or changed, as it always has been, not again
@@ -513,6 +513,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     line. The rows start under it, so a box holds one row less, which the fit and its warnings
     count; a fit shrinks the rows, not the subtitle. Like the title, a line wider than the box
     runs past it. `""` takes it away.
+  - **Sizes** (`"sizes"`, set with a command): how the legend draws the rows that show a point
+    layer's marker sizes, those of Proportional Symbols and those a layer sized by a field lists
+    after its classes. `"rows"`, the default, gives each its own row. `"nested"` draws a layer's
+    as one block: the markers one inside another, the largest first, on a common base, each with a
+    thin line from its top to its value. A marker with no outline (a stack of
+    markers, when none of them has one) gets a thin one in the legend's ink. The markers keep the
+    size the map draws them at, and the block is never split between columns. Class rows stay as
+    rows.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
     beside its swatch, since that is what labels it; classes that carry no label of their own
