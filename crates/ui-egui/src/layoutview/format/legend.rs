@@ -166,8 +166,8 @@ pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
         let unlisted: Vec<&String> = layer_order.iter().filter(|x| on_map(x) && !names.iter().any(|n| n.eq_ignore_ascii_case(x))).collect();
         // What a row or button asks for, sent once the map is no longer read.
         let mut change = None;
-        // With none to list, still there to drop the legend's own order.
-        if !names.is_empty() || !layer_order.is_empty() {
+        // With none to list, still there to reset the legend's own order or the names left out.
+        if !names.is_empty() || !layer_order.is_empty() || !kept.is_empty() {
             ui.add_space(4.0);
             let open = !exclude.is_empty() || !layer_order.is_empty();
             // By layout too, as element ids repeat: the section's rows, scroll and open classes
