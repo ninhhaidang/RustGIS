@@ -2486,18 +2486,26 @@ Cancel can wait for that mask fill to finish.
 
 **Check DEM** (`checkDem`) finds what a relief shading shows glaring and a stretched grey raster
 hides: seams between tiles, voids filled at another level, cliffs at a reservoir's edge in a
-surface model, spikes and pits. It writes a point per finding, with `kind` (`step`, `spike` or
-`pit`), `size` and the `elevation` there, and a summary of the counts and the share of the model's
-cells affected, each cell once. It reports and changes nothing.
+surface model, spikes, pits, and no-data the file doesn't declare. It writes a point per finding,
+with `kind` (`step`, `spike`, `pit`, `out of range` or `flat run`), `size` and the `elevation`
+there, and a summary of the counts and the share of the cells with a value affected, each cell
+once. It reports and changes nothing.
 
 A **step** is a drop to a neighbour of more than `stepHeight` (default 20) and more than
 `stepRatio` (default 5) times the larger of the drops just before and after it on the same line. A
 cliff whose face goes on dropping, cell after cell, is not one; a face one cell high between
 flatter ground is. Its `size` is the drop. A **spike** or a **pit** is a cell more than
 `spikeHeight` (default 30) above or below the median of its eight neighbours; its `size` is how
-far. Heights are in the model's elevation unit. Cells at the edge or next to no-data can't follow
-every line, and the summary says how many; the spike and pit rule skips a cell missing one of its
-eight neighbours. The layer holds the first 100,000 findings, from the top row down; the rest are
+far. A run of **out of range** values along a row lies below `lowest` (default −500) or above
+`highest` (default 9,000), such as −32768 or −9999 written for no-data; those values are left out
+of the rules above, so a hole of them isn't also a ring of pits. A **flat run** is a run of at
+least `runLength` (default 100) cells along a row at the band's lowest or highest value in range: a
+no-data of 0, or the sea held at 0, which the summary names so that you look before masking it. A
+lake held level at any other value is not one. A run is placed on its middle cell; its `size` is
+its length in cells, and its `elevation` the run's first value. Heights are in the model's
+elevation unit. Cells at the edge, or next to no-data or a value out of range, can't follow every
+line, and the summary says how many; the spike and pit rule skips a cell missing one of its eight
+neighbours. The layer holds the first 100,000 findings, from the top row down; the rest are
 counted. On a 1-second SRTM tile of the Quadrilátero Ferrífero, 82% of the steps lie within a cell
 of where SRTM and the Copernicus 30 m model differ by more than 10 m, and 88% of the spikes and
 pits; the clean ANADEM terrain model of the Serra do Brigadeiro has 16 steps per million cells, and
