@@ -2047,7 +2047,8 @@ fn legend_class_labels_save_only_when_set_and_load_into_range() {
 }
 
 /// A profile beside its frame (#2863 part 2): its box is the frame's side, which it takes back after
-/// the frame moves or is resized; saved with only what isn't its default, read back as saved; a hostile file's brought into range and counted,
+/// the frame moves or is resized, a box asked of it read as its gap and thickness; saved with only
+/// what isn't its default, read back as saved; a hostile file's brought into range and counted,
 /// and one saved elsewhere than its frame's side put back there.
 #[test]
 fn a_profile_keeps_to_its_frames_side() {
@@ -2058,8 +2059,28 @@ fn a_profile_keeps_to_its_frames_side() {
         (ProfileSide::Right, (219.0, 34.0, 30.0, 112.0)),
         (ProfileSide::Left, (-3.0, 34.0, 30.0, 112.0)),
     ] {
-        let p = Profile::new(1, "A".into(), "DEM".into(), side);
+        let mut p = Profile::new(1, "A".into(), "DEM".into(), side);
         assert_eq!(p.rect(frame), rect, "{side:?}");
+        // Dragged off along the frame, 5 mm further from it and 4 mm thicker: only the gap and
+        // thickness follow.
+        let (x, y, w, h) = rect;
+        let moved = match side {
+            ProfileSide::Bottom => (x + 40.0, y + 5.0, w, h + 4.0),
+            ProfileSide::Top => (x + 40.0, y - 9.0, w, h + 4.0),
+            ProfileSide::Right => (x + 5.0, y + 40.0, w + 4.0, h),
+            ProfileSide::Left => (x - 9.0, y + 40.0, w + 4.0, h),
+        };
+        assert!(!p.take_rect(frame, moved));
+        assert_eq!((p.gap, p.thickness), (8.0, 34.0), "{side:?}");
+        // Into the frame, or too thin: held.
+        assert!(p.take_rect(frame, if side.is_horizontal() { (x, 60.0, w, 2.0) } else { (100.0, y, 2.0, h) }));
+        assert_eq!((p.gap, p.thickness), (PROFILE_GAPS.0, PROFILE_THICKNESSES.0), "{side:?}");
+        // At a limit already, given back its own box off a frame whose edges aren't round: nothing held.
+        let odd = (30.1, 0.1, 186.3, 112.7);
+        for gap in [PROFILE_GAPS.0, PROFILE_GAPS.1] {
+            p.gap = gap;
+            assert!(!p.take_rect(odd, p.rect(odd)), "{side:?} at gap {gap}");
+        }
     }
     assert!(ProfileSide::Bottom.suits(SectionLine::Horizontal(Coord::new(0.0, 0.0))));
     assert!(!ProfileSide::Left.suits(SectionLine::Horizontal(Coord::new(0.0, 0.0))));

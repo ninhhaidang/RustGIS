@@ -2,10 +2,11 @@
 //! profile agrees with `profile.create`.
 
 use crate::{Session, sample};
-use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+use rustgis_data::raster::Crs;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Data};
 use rustgis_geom::Coord;
 use rustgis_map::layout::{ElementKind, Profile, ProfileSide};
+use rustgis_render::testing::{grid, mantiqueira};
 use serde_json::{Value, json};
 
 /// A profile put beside the first frame of the session's first layout, and its id.
@@ -21,10 +22,7 @@ fn put_profile(s: &mut Session, frame: u32, side: ProfileSide) -> u32 {
 /// metres of latitude over it, and the frame's id.
 fn with_dem() -> (Session, u32) {
     let mut s = Session::new(sample::world_project());
-    let (n, cell) = (400usize, 0.05);
-    let data = (0..n * n).map(|i| ((60.0 - ((i / n) as f64 + 0.5) * cell) * 100.0) as f32).collect();
-    let gt = GeoTransform { origin_x: 0.0, origin_y: 60.0, pixel_width: cell, pixel_height: -cell };
-    let r = Raster::new("dem", n as u32, n as u32, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    let r = grid(Crs::LonLat, (0.0, 60.0), 0.05, (400, 400), |_, lat| lat * 100.0).unwrap();
     s.map_mut().add_raster("DEM", rustgis_map::RasterLayer::from_path(r, "dem.tif"));
     s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
     let frame = s.project.layouts[0].first_frame().unwrap();
@@ -47,23 +45,30 @@ fn a_profiles_copy_keeps_beside_its_frame_and_says_so() {
     assert!(said.iter().any(|t| t.contains("beside its frame") && t.contains("offset")), "{said:?}");
 }
 
-/// A box given to a profile is its frame's side again, and said; the frame's own move is not.
+/// A box given to a profile sets its gap and thickness, along its frame it keeping the frame's; the
+/// frame's own move takes it along and says nothing.
 #[test]
-fn a_box_given_to_a_profile_is_said_not_kept() {
+fn a_box_given_to_a_profile_sets_its_gap_and_thickness() {
     let mut s = Session::new(sample::world_project());
     s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
     let frame = s.project.layouts[0].first_frame().unwrap();
     let id = put_profile(&mut s, frame, ProfileSide::Bottom);
     let box_of = |s: &Session| s.project.layouts[0].element(id).map(|e| (e.x, e.y, e.w, e.h));
-    let at = box_of(&s);
+    let (x, y, w, _) = box_of(&s).unwrap();
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": id, "x": 5, "h": 50})).unwrap();
-    assert_eq!(box_of(&s), at);
-    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
-    assert!(said.iter().any(|t| t.contains("Profile") && t.contains("beside its frame")), "{said:?}");
+    assert_eq!(box_of(&s), Some((x, y, w, 50.0)));
+    let notes: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(notes.iter().any(|n| n.contains("x 5 not used")), "the frame's x kept, said: {notes:?}");
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "x": x, "h": 45})).unwrap();
+    assert!(s.notices_since(mark).is_empty(), "its own x is no change");
+    let err = s.run("layout.update", &json!({"element": id, "y": "far"})).unwrap_err();
+    assert!(err.contains("y is a number of mm"), "{err}");
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": frame, "x": 20})).unwrap();
     assert!(s.notices_since(mark).is_empty(), "the frame takes its profile along");
+    assert_eq!(box_of(&s).map(|b| b.0), Some(20.0));
 }
 
 fn said(s: &Session, mark: u64) -> Vec<String> {
@@ -140,6 +145,64 @@ fn a_profile_is_added_follows_its_frame_and_is_undone() {
     assert!(notes.len() == 1 && notes[0].contains("1 profile(s) not drawn") && notes[0].contains("tilted"), "{notes:?}");
 }
 
+/// A profile left on a band its raster no longer has (a one-band file put in its place) is still
+/// renamed, hidden and locked; only a band or layer given is checked against the raster.
+#[test]
+fn a_profile_on_a_lost_band_still_takes_its_name_and_visibility() {
+    let (mut s, frame) = with_dem();
+    let id = put_profile(&mut s, frame, ProfileSide::Bottom);
+    if let Some(ElementKind::Profile(p)) = s.project.layouts[0].element_mut(id).map(|e| &mut e.kind) {
+        p.band = 2;
+    }
+    s.run("layout.update", &json!({"element": id, "name": "Perfil", "visible": false, "locked": true})).unwrap();
+    let e = s.project.layouts[0].element(id).unwrap();
+    assert_eq!((e.name.as_str(), e.visible, e.locked), ("Perfil", false, true));
+    let err = s.run("layout.update", &json!({"element": id, "locked": false, "band": 2})).unwrap_err();
+    assert!(err.contains("'DEM' has 1 band(s)"), "{err}");
+}
+
+/// A profile is changed with `layout.update`: dragged along its frame and away from it, only its
+/// gap follows, and resized, its thickness; a value past its limits is held there and said; it
+/// follows its section line and its layer when they are renamed.
+#[test]
+fn a_profile_is_changed_and_follows_its_names() {
+    let (mut s, frame) = with_dem();
+    s.run("layout.addElement", &json!({"kind": "section", "at": [10, 50]})).unwrap();
+    let id = s.run("layout.addElement", &json!({"kind": "profile"})).unwrap()["element"].as_u64().unwrap();
+    let (_, at) = profile(&s, id);
+    s.run("layout.update", &json!({"element": id, "x": 60, "y": at[1] + 4.0, "h": 40})).unwrap();
+    let (p, moved) = profile(&s, id);
+    assert_eq!((moved[0], p.gap, p.thickness), (at[0], 7.0, 40.0));
+    // Moved to a vertical line with only x given: it goes to the right side, 8 mm off, keeping its
+    // thickness, not taking the frame's width it had along the bottom.
+    s.run("layout.addElement", &json!({"kind": "section", "name": "B", "at": [10, 50], "direction": "vertical"})).unwrap();
+    let [fx, _, fw, _] = frame_box(&s, frame);
+    s.run("layout.update", &json!({"element": id, "section": "B", "x": fx + fw + 8.0})).unwrap();
+    let (p, _) = profile(&s, id);
+    assert_eq!((p.side, p.gap, p.thickness), (ProfileSide::Right, 8.0, 40.0));
+    s.run("layout.update", &json!({"element": id, "section": "A"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "thickness": 1000, "fill": null, "lineColor": "#1F5C84", "min": 0})).unwrap();
+    assert!(said(&s, mark).iter().any(|n| n.contains("thickness 1000 held to 300")), "{:?}", said(&s, mark));
+    let (p, _) = profile(&s, id);
+    assert_eq!((p.thickness, p.fill, p.line_color.hex(), p.min), (300.0, None, "#1F5C84".to_string(), Some(0.0)));
+    s.run("layout.update", &json!({"element": id, "min": null})).unwrap();
+    assert_eq!(profile(&s, id).0.min, None, "null gives back the samples' own");
+    for (bad, says) in [
+        (json!({"element": id, "gap": 2, "y": 9}), "not both"),
+        (json!({"element": id, "rows": 3}), "a profile takes no \"rows\""),
+        (json!({"element": id, "side": "right"}), "goes bottom or top of its frame"),
+    ] {
+        let err = s.run("layout.update", &bad).unwrap_err();
+        assert!(err.contains(says), "{bad}: {err}");
+    }
+    // Its section line and its layer renamed: it follows them.
+    s.run("layout.update", &json!({"element": frame, "section": {"name": "a", "newName": "Serra"}})).unwrap();
+    s.run("layer.rename", &json!({"layer": "DEM", "name": "Relevo"})).unwrap();
+    let (p, _) = profile(&s, id);
+    assert_eq!((p.section.as_str(), p.layer.as_str()), ("Serra", "Relevo"));
+}
+
 /// A profile its page can't draw says so when the page is drawn: beside a tilted frame, one notice
 /// naming it and why, from a PNG, a PDF and the picture `view_map` draws alike, and from a report
 /// with its layout named.
@@ -195,16 +258,9 @@ fn a_profile_not_drawn_is_said() {
 fn the_mantiqueira_profile_agrees_with_profile_create() {
     let mut s = Session::new(sample::world_project());
     s.run("map.projection", &json!({"type": "EPSG:31983"})).unwrap();
-    let crs = Crs::from_epsg(31983).unwrap();
-    let to = crs.transformer().unwrap();
-    let mid = to.from_lonlat(Coord::new(-44.715, -22.412)).unwrap();
-    let (cols, rows, cell) = (1600usize, 1000usize, 30.0);
-    let (x0, y0) = (((mid.x - 24_000.0) / cell).round() * cell, ((mid.y + 15_000.0) / cell).round() * cell);
     // Ridges and valleys a few kilometres across, some 2,000 m of relief, as the Mantiqueira's.
     let z = |e: f64, n: f64| 1500.0 + 600.0 * (e / 2_300.0).sin() * (n / 1_700.0).cos() + 300.0 * ((e + n) / 900.0).sin();
-    let data = (0..rows * cols).map(|i| z(x0 + ((i % cols) as f64 + 0.5) * cell, y0 - ((i / cols) as f64 + 0.5) * cell) as f32).collect();
-    let gt = GeoTransform { origin_x: x0, origin_y: y0, pixel_width: cell, pixel_height: -cell };
-    let r = Raster::new("dem", cols as u32, rows as u32, vec![data], gt, crs, None, ColorHint::Gray, "Float32").unwrap();
+    let r = mantiqueira(z).unwrap();
     s.map_mut().add_raster("DEM", rustgis_map::RasterLayer::from_path(r, "dem.tif"));
     s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "blank"})).unwrap();
     s.run("layout.addFrame", &json!({})).unwrap();

@@ -561,12 +561,14 @@ impl ElementKind {
     /// Whether `key` given as null changes an element of this kind, giving it back its default:
     /// an ink's `color`, a chart's `title` (the title it is given), `barColor`, `max` (its bars'
     /// own scale) and `barOutline` (none), a legend's or scale bar's `textSize` (#2581), and a
-    /// scale bar's `unitLabel` (its unit's abbreviation).
+    /// scale bar's `unitLabel` (its unit's abbreviation), and a profile's `fill` (none), `min` and
+    /// `max` (its samples' own).
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
             || (matches!(self, ElementKind::Chart { .. }) && matches!(key, "title" | "barColor" | "max" | "barOutline"))
             || (matches!(self, ElementKind::Legend { .. } | ElementKind::ScaleBar { .. }) && key == "textSize")
             || (matches!(self, ElementKind::ScaleBar { .. }) && key == "unitLabel")
+            || (self.is_profile() && matches!(key, "fill" | "min" | "max"))
     }
 
     /// Its ink, when it [takes one](ElementKind::takes_ink) and has one; `None` draws in [`INK`].

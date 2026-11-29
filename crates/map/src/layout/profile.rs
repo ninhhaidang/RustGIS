@@ -181,6 +181,24 @@ impl Profile {
         }
     }
 
+    /// The gap and thickness that put it at `rect` (x, y, w, h in mm), beside a frame whose box is
+    /// `frame`, as far as they can: what is along the frame stays the frame's ([`Profile::rect`]).
+    /// Whether either was held to its limits.
+    pub fn take_rect(&mut self, (fx, fy, fw, fh): (f64, f64, f64, f64), (x, y, w, h): (f64, f64, f64, f64)) -> bool {
+        let (gap, thickness) = match self.side {
+            ProfileSide::Bottom => (y - (fy + fh), h),
+            ProfileSide::Top => (fy - (y + h), h),
+            ProfileSide::Right => (x - (fx + fw), w),
+            ProfileSide::Left => (fx - (x + w), w),
+        };
+        self.gap = finite_or(gap, self.gap);
+        self.thickness = finite_or(thickness, self.thickness);
+        let (g, t) = (self.gap, self.thickness);
+        self.clamp();
+        // Read back off the frame's edges, a gap at its limit can be a rounding past it: no hold.
+        (g - self.gap).abs() > 1e-9 || (t - self.thickness).abs() > 1e-9
+    }
+
     /// Its numbers and texts brought into range (a layout file is hostile input). Whether a text was
     /// cut.
     pub(super) fn clamp(&mut self) -> bool {
@@ -191,9 +209,7 @@ impl Profile {
         self.min = self.min.filter(|v| v.is_finite());
         self.max = self.max.filter(|v| v.is_finite());
         // Ends that cross can't be an axis: the samples' own range, counted as a repair.
-        if matches!((self.min, self.max), (Some(lo), Some(hi)) if lo >= hi) {
-            (self.min, self.max) = (None, None);
-        }
+        (self.min, self.max) = self.given_range();
         let mut cut = false;
         for (text, most) in [(&mut self.title, MAX_PROFILE_TEXT), (&mut self.unit, MAX_PROFILE_TEXT), (&mut self.section, MAX_SECTION_NAME)]
         {

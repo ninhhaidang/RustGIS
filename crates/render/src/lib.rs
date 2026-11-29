@@ -43,6 +43,9 @@ mod square_labels;
 mod stroke_paths;
 pub mod svg;
 pub mod terrain;
+/// Test rasters, for this crate's tests and, with the `testing` feature, those over it.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing;
 mod text;
 mod value_mask;
 pub use text::CALLOUT_WIDTH;

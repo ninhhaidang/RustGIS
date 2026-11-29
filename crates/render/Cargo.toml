@@ -8,6 +8,10 @@ description = "RustGIS L3: CPU map renderer (tiny-skia), label placement, PNG ex
 [lints]
 workspace = true
 
+[features]
+# Test rasters for the tests of the crates over this one (`testing`).
+testing = []
+
 [dependencies]
 rustgis-geom = { workspace = true }
 rustgis-data = { workspace = true }

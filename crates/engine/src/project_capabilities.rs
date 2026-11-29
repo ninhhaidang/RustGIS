@@ -606,12 +606,20 @@ fn command_uses_section(id: &str, params: &Value) -> bool {
     }
 }
 
-/// A layout command that adds a profile beside a map frame or brings one in (#2863 part 2): an
-/// older reader refuses the kind `profile` of `layout.addElement` and the kind `Profile` of a
-/// layout file.
+/// The keys of `layout.update` only a profile reads (#2863 part 2), besides a `section` given as a
+/// name, which a map frame takes as an object.
+const PROFILE_ONLY_KEYS: &[&str] = &["band", "side", "gap", "thickness", "unit", "lineColor", "lineWidth", "guides", "min"];
+
+/// A layout command that adds, changes or brings in a profile beside a map frame (#2863 part 2): an
+/// older reader refuses the kind `profile` of `layout.addElement`, the keys of `layout.update` only
+/// a profile reads, and the kind `Profile` of a layout file.
 fn command_uses_profile(id: &str, params: &Value) -> bool {
     match id {
         "layout.addElement" => params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("profile")),
+        "layout.update" => {
+            PROFILE_ONLY_KEYS.iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()))
+                || params.get("section").is_some_and(Value::is_string)
+        }
         // A layout file, read as `layout.import` reads it, which `report.existingTemplate` also does.
         "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"Profile\""], |e| e.kind.is_profile()),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_profile)),
@@ -1807,6 +1815,7 @@ mod tests {
             (&["layout-section"], "layout.update", json!({"element": 1, "section": {"name": "A", "y": 0}})),
             (&["layout-profile"], "layout.import", json!({"text": profile_layout})),
             (&["layout-profile"], "layout.addElement", json!({"kind": "profile"})),
+            (&["layout-profile"], "layout.update", json!({"element": 2, "thickness": 20})),
             (&["layout-text-size"], "layout.update", json!({"element": 1, "textSize": 12})),
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),

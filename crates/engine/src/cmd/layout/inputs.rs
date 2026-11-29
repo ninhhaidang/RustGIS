@@ -235,6 +235,12 @@ pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>
                 inputs.extend(crate::cmd::Inputs::named(frame_map(input, l, *frame)?, [name.as_str()])?);
             }
         }
+        // A profile's new raster (#2863 part 2).
+        Some(ElementKind::Profile(profile)) if ps(p, "layer").is_some_and(|n| !n.trim().is_empty()) => {
+            let map = frame_map(input, l, profile.frame)?;
+            let name = added_profile_layer(map, p)?;
+            inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
+        }
         Some(ElementKind::Legend { frame, .. }) => {
             let (names, labels) = (legend_exclude(input, l, *frame, p)?, legend_labels(input, l, *frame, p)?);
             let classes = legend_class_labels(input, l, *frame, p)?;
@@ -302,6 +308,7 @@ pub(in crate::cmd::layout) fn element_selectors(kind: &ElementKind) -> Option<Va
             json!({"frame":frame,"exclude":exclude,"layerOrder":layer_order,"labels":labels,"classLabels":class_labels})
         }
         ElementKind::Colorbar { frame, layer, .. } => json!({"frame":frame,"layer":layer}),
+        ElementKind::Profile(p) => json!({"frame":p.frame,"layer":p.layer,"section":p.section}),
         ElementKind::NorthArrow { frame, .. } | ElementKind::ScaleBar { frame, .. } => json!({"frame":frame}),
         _ => return None,
     })

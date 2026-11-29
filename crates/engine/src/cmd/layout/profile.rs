@@ -7,7 +7,7 @@ use rustgis_map::layout::{
 
 use super::*;
 
-/// The keys of a profile's own, which `layout.addElement` reads.
+/// The keys of a profile's own, which `layout.addElement` and `layout.update` read.
 const PROFILE_KEYS: &[&str] = &[
     "section",
     "layer",
@@ -28,6 +28,18 @@ const PROFILE_KEYS: &[&str] = &[
 ];
 /// What `layout.addElement` reads for a profile, besides [`PROFILE_KEYS`].
 const ADD_PROFILE_KEYS: &[&str] = &["layout", "kind", "frame", "background"];
+/// What `layout.update` reads for a profile, besides [`PROFILE_KEYS`]: `x`, `y`, `w` and `h` as its
+/// gap and thickness ([`Profile::take_rect`]).
+const UPDATE_PROFILE_KEYS: &[&str] = &["layout", "element", "name", "visible", "locked", "background", "x", "y", "w", "h"];
+
+/// A profile's keys that null gives back their default: no fill, the samples' own ends, the dark
+/// grey ink.
+const PROFILE_NULL_KEYS: &[&str] = &["fill", "min", "max", "color", "background"];
+
+/// Whether element `id` of layout `li` is a profile.
+pub(in crate::cmd::layout) fn is_profile(s: &Session, li: usize, id: u32) -> bool {
+    s.project.layouts.get(li).and_then(|l| l.element(id)).is_some_and(|e| e.kind.is_profile())
+}
 
 /// A frame's map, its section lines and its box (x, y, w, h in mm).
 fn frame_parts<'a>(s: &'a Session, l: &'a Layout, frame: u32) -> Result<(&'a Map, &'a [Section], (f64, f64, f64, f64)), String> {
@@ -118,7 +130,8 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
         }
         base.band = v as u32;
     }
-    if let Some(n) = bands_of(map, &base.layer).filter(|n| base.band as usize > *n) {
+    // Only a band or layer given is checked: one left on a band its raster lost still takes the rest.
+    if let Some(n) = bands_of(map, &base.layer).filter(|n| base.band as usize > *n && (gives(p, "band") || gives(p, "layer"))) {
         return Err(format!("'{}' has {n} band(s): band is 1 to {n}", base.layer));
     }
     let mut mm = |k: &str, range: (f64, f64), v: &mut f64| -> Result<(), String> {
@@ -219,6 +232,78 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
     Ok(json!({"element": id}))
 }
 
+/// `layout.update` for a profile: its own options, its name, visibility, lock and background, and
+/// `x`, `y`, `w` and `h` read as its gap and thickness, along its frame it keeping the frame's.
+pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usize, id: u32) -> CmdResult {
+    let keys: Vec<&str> = UPDATE_PROFILE_KEYS.iter().chain(PROFILE_KEYS).copied().collect();
+    if let Some(k) = p.as_object().and_then(|o| o.keys().find(|k| !keys.contains(&k.as_str()) && gives(p, k))) {
+        let shown: String = k.chars().take(40).map(|c| if c.is_control() { '?' } else { c }).collect();
+        return Err(format!("layout.update: a profile takes no \"{shown}\" (it reads {})", keys.join(", ")));
+    }
+    let l = s.project.layouts.get(li).ok_or("no layout")?;
+    let e = l.element(id).ok_or_else(|| format!("no element {id}"))?;
+    let ElementKind::Profile(current) = &e.kind else { return Err(format!("element {id} isn't a profile")) };
+    let changes = p.as_object().is_some_and(|o| {
+        o.iter().any(|(k, v)| {
+            (!v.is_null() || PROFILE_NULL_KEYS.contains(&k.as_str())) && !matches!(k.as_str(), "layout" | "element" | "locked")
+        })
+    });
+    if changes && b(p, "locked") != Some(false) {
+        unlocked(l, id)?;
+    }
+    let new_name = crate::cmd::name_given(p, "an element's name", 200)?;
+    let new_background = match element_background(p, e.background)? {
+        BackgroundParam::Set(b) => Some(Some(b)),
+        BackgroundParam::Remove => Some(None),
+        BackgroundParam::Absent => None,
+    };
+    let boxed = ["x", "y", "w", "h"].iter().any(|k| gives(p, k));
+    if boxed && (gives(p, "gap") || gives(p, "thickness")) {
+        return Err("give a profile a gap and thickness, or x, y, w and h, not both".into());
+    }
+    let (mut new, mut held) = profile_params(s, l, p, current.clone())?;
+    let (_, _, frame_box) = frame_parts(s, l, new.frame)?;
+    if boxed {
+        // What isn't given is where it would sit now, on its side after this change.
+        let (x, y, w, h) = new.rect(frame_box);
+        let at = |k: &str, now: f64| given_num(p, k, "a number of mm").map(|v| v.unwrap_or(now));
+        let rect = (at("x", x)?, at("y", y)?, at("w", w)?, at("h", h)?);
+        if new.take_rect(frame_box, rect) {
+            let ((g0, g1), (t0, t1)) = (PROFILE_GAPS, PROFILE_THICKNESSES);
+            held.push(format!("its gap held to {} ({g0} to {g1} mm) and thickness to {} ({t0} to {t1} mm)", new.gap, new.thickness));
+        }
+        // Along its frame it keeps the frame's: what was given there and isn't that, said.
+        let along = if new.side.is_horizontal() { [("x", x), ("w", w)] } else { [("y", y), ("h", h)] };
+        for (k, kept) in along {
+            if let Some(v) = f(p, k).filter(|v| (v - kept).abs() > 1e-9) {
+                held.push(format!("{k} {v} not used: along its frame a profile keeps the frame's ({kept})"));
+            }
+        }
+    }
+    let reread = ["section", "layer", "band", "side"].iter().any(|k| gives(p, k));
+    let l = s.project.layouts.get_mut(li).ok_or("no layout")?;
+    let e = l.element_mut(id).ok_or_else(|| format!("no element {id}"))?;
+    e.kind = ElementKind::Profile(new);
+    if let Some(n) = new_name {
+        e.name = n;
+    }
+    if let Some(v) = b(p, "visible") {
+        e.visible = v;
+    }
+    if let Some(v) = b(p, "locked") {
+        e.locked = v;
+    }
+    if let Some(v) = new_background {
+        e.background = v;
+    }
+    l.fit_profiles();
+    say_held(s, "Element Properties", held);
+    if reread {
+        say_profile_drawn(s, li, id);
+    }
+    Ok(Value::Null)
+}
+
 /// Says that profile `id` of layout `li` isn't drawn, and why, or that it is read at fewer samples
 /// than its raster's cells along its section line, when it is.
 pub(in crate::cmd::layout) fn say_profile_drawn(s: &mut Session, li: usize, id: u32) {
@@ -227,6 +312,19 @@ pub(in crate::cmd::layout) fn say_profile_drawn(s: &mut Session, li: usize, id: 
     let notes = notes.into_iter().filter(|n| n.element == id).map(|n| (n, 1)).collect();
     for note in rustgis_render::layout::profiles_notice(&notes, 1) {
         s.warn(note);
+    }
+}
+
+/// The profiles of section line `old` of frame `frame` named `new` instead, after the line was
+/// renamed: they follow it.
+pub(in crate::cmd::layout) fn profiles_follow_section(l: &mut Layout, frame: u32, old: &str, new: &str) {
+    for e in &mut l.elements {
+        if let ElementKind::Profile(p) = &mut e.kind
+            && p.frame == frame
+            && p.section.eq_ignore_ascii_case(old)
+        {
+            p.section = new.to_string();
+        }
     }
 }
 
