@@ -6190,6 +6190,13 @@ fn render_frame(
                     .fold(0.0, f32::max);
                 let offset_reach = f64::from(offset_reach.max(locked_reach));
                 let (vw, vh) = (ctx.view.width, ctx.view.height);
+                // Whether a class's polygon labels go to a place inside (#3268): in view too
+                // when their label point isn't (#3276).
+                let goes_inside = |class: &rustgis_map::LabelClass, g: &Geometry| {
+                    class.other_positions && class.places_inside_polygons() && matches!(g, Geometry::Polygon(_))
+                };
+                let any_inside =
+                    labels.in_order().zip(&label_fields).any(|(c, f)| f.is_some() && c.other_positions && c.places_inside_polygons());
                 // Labels moved by hand (the Move Label tool): any class's, its feature known by
                 // its id. Where one was put is in view or not whatever its feature's place.
                 let any_moved = labels.in_order().zip(&label_fields).any(|(c, f)| f.is_some() && !c.moved.is_empty());
@@ -6218,7 +6225,8 @@ fn render_frame(
                     } else {
                         None
                     };
-                    let line_in_view = || globe.is_some() || ctx.cull.intersects(&extents.get(row).copied().unwrap_or_else(|| g.extent()));
+                    let extent_in_view =
+                        || globe.is_some() || ctx.cull.intersects(&extents.get(row).copied().unwrap_or_else(|| g.extent()));
                     let fid = layer.dataset.features.get(row).map(|f| f.id);
                     // (Its class's clause read only for a feature with a label moved.)
                     let moved_here = || {
@@ -6226,7 +6234,13 @@ fn render_frame(
                             && fid.is_some_and(|id| labels.in_order().any(|c| c.moved_to(id).is_some()))
                             && classes.classes_of(ds_ptr, row).any(|(_, c)| moved_to(c, fid).is_some())
                     };
-                    if point.is_none() && !(any_along && matches!(g, Geometry::Line(_)) && line_in_view()) && !moved_here() {
+                    // (A polygon with its label point behind the globe is behind it too.)
+                    let reaches_view = || {
+                        ((any_along && matches!(g, Geometry::Line(_)))
+                            || (any_inside && globe.is_none() && matches!(g, Geometry::Polygon(_))))
+                            && extent_in_view()
+                    };
+                    if point.is_none() && !reaches_view() && !moved_here() {
                         continue;
                     }
                     let is_point = g.kind() == GeometryType::Point;
@@ -6253,12 +6267,12 @@ fn render_frame(
                         }
                         // Moved by hand: one label, upright, where it was put.
                         let moved = if any_moved { moved_to(class, fid) } else { None };
-                        if point.is_none() && moved.is_none() && !along_line(class.placement, g) {
+                        if point.is_none() && moved.is_none() && !along_line(class.placement, g) && !goes_inside(class, g) {
                             continue;
                         }
                         // Its feature's place, for a callout's line back to it: off the screen too
                         // when the label was moved into view.
-                        let anchor = point.or_else(|| moved.and_then(|_| ctx.screen(c)));
+                        let mut anchor = point.or_else(|| moved.and_then(|_| ctx.screen(c)));
                         // (Along a line, the label is put on its stretch in view below.)
                         let (x, y) = point.unwrap_or_default();
                         let Some(fi) = label_fields.get(ci).copied().flatten() else { continue };
@@ -6664,10 +6678,7 @@ fn render_frame(
                             // A polygon's label trying other places (#3268) goes first where its
                             // shape fits best inside (a pole of inaccessibility), then here. A curved
                             // or guided one has its own course, which this is only what's left of.
-                            let tries = class.other_positions
-                                && moved.is_none()
-                                && class.places_inside_polygons()
-                                && matches!(g, Geometry::Polygon(_));
+                            let tries = moved.is_none() && goes_inside(class, g);
                             // The view the frame is shown in, where that isn't its own.
                             let shown = match &labels_to {
                                 Labels::Turned(to) | Labels::Tilted(to, _) => Some(*to),
@@ -6675,10 +6686,22 @@ fn render_frame(
                             };
                             let key = (lid, label_id(row), ci, 0);
                             let locked_at = lock.as_ref().and_then(|k| k.get(&key)).map(|won| won.place);
+                            // Whether a place in the frame's points is in the view shown.
+                            let (shown_w, shown_h) = shown.map_or((vw, vh), |to| (to.width, to.height));
+                            let on_shown = |(x, y): (f64, f64)| (0.0..=shown_w).contains(&x) && (0.0..=shown_h).contains(&y);
+                            let in_view = |(x, y): (f32, f32)| {
+                                let (x, y) = (f64::from(x), f64::from(y));
+                                let there = match shown {
+                                    Some(to) => to.camera.try_to_screen(ctx.view.camera.to_map(x, y, vw, vh), shown_w, shown_h),
+                                    None => Some((x, y)),
+                                };
+                                there.is_some_and(on_shown)
+                            };
                             // Where it goes first, when that isn't its label point: locked there,
                             // the map place it was locked at (not what a search finds now, as along
                             // a flat stretch many places are as good); not locked, the pole, when a
-                            // search finds one in view. Locked at the place after, neither.
+                            // search finds one in view, or with its label point out of view too, the
+                            // pole of its part in view (#3276). Locked at the place after, neither.
                             let first = match locked_at {
                                 _ if !tries => None,
                                 Some(0) => {
@@ -6687,16 +6710,30 @@ fn render_frame(
                                         None => flat.forward(anchor).map(|p| view.to_screen(p)),
                                     });
                                     let Some((x, y)) = target else { continue };
-                                    Some((x as f32, y as f32))
+                                    Some((x as f32, y as f32)).filter(|&at| point.is_some() || in_view(at))
                                 }
                                 Some(_) => None,
-                                None => area_labels::pole(ctx, g, bw / bh, shown)
-                                    .filter(|&(_, (px, py))| {
-                                        let (w, h) = shown.map_or((vw, vh), |to| (to.width, to.height));
-                                        (0.0..=w).contains(&f64::from(px)) && (0.0..=h).contains(&f64::from(py))
+                                None => area_labels::pole(ctx, g, bw / bh, shown, false)
+                                    .filter(|&(_, (px, py))| on_shown((f64::from(px), f64::from(py))))
+                                    .or_else(|| {
+                                        let own_seen = point.is_some() && in_view((x as f32, y as f32));
+                                        if own_seen { None } else { area_labels::pole(ctx, g, bw / bh, shown, true) }
                                     })
                                     .map(|(here, _)| here),
                             };
+                            // Its label point, where that is a place for it: not one out of view
+                            // when it has a place in view.
+                            let own = point.is_some() && (first.is_none() || locked_at.is_some() || in_view((x as f32, y as f32)));
+                            if tries && !own && first.is_none() {
+                                continue;
+                            }
+                            // A callout's line goes back to the place inside when the label point
+                            // isn't in view.
+                            if let Some((fx, fy)) = first
+                                && !(point.is_some() && in_view((x as f32, y as f32)))
+                            {
+                                anchor = Some((f64::from(fx), f64::from(fy)));
+                            }
                             // The first place and the label point on the map, while the lock is
                             // taken (never from a tilted view), for it to keep.
                             if tries && display.locked && lock.is_none() && !matches!(labels_to, Labels::Tilted(..)) {
@@ -6704,13 +6741,16 @@ fn render_frame(
                                     Some(globe) => globe.inverse(f64::from(x), f64::from(y)),
                                     None => flat.inverse(view.camera.to_map(f64::from(x), f64::from(y), view.width, view.height)),
                                 };
-                                let own = (x as f32, y as f32);
-                                let anchors = vec![on_map(first.unwrap_or(own)), on_map(own)];
+                                let label_point = (x as f32, y as f32);
+                                let mut anchors = vec![on_map(first.unwrap_or(label_point))];
+                                if own {
+                                    anchors.push(on_map(label_point));
+                                }
                                 line_places = Some(LinePlaces { anchors, ..Default::default() });
                             }
                             // The label point is the place after the first, so a lock that took it
                             // there finds it.
-                            if tries {
+                            if tries && own {
                                 line_alternatives.push(LabelPlace { x: lx, y: ly, angle: turned, glyphs: Vec::new() });
                             }
                             let (px, py) = first.map_or((lx, ly), |first| place_at(first, class.placement));

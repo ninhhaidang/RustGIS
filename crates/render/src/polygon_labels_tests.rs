@@ -378,3 +378,208 @@ fn locking_leaves_a_label_whose_pole_is_just_out_of_view() {
     assert!(near(one(&mut m, &v), today(&v, &g)), "as before the lock");
     assert!(near(one(&mut m, &v), today(&v, &g)), "and locked");
 }
+
+/// [`view`] zoomed in twice, its bottom edge 12 points under the place `p`.
+fn just_under(p: Coord) -> View {
+    let mut v = view();
+    v.camera.res = 50.0;
+    v.camera.center.y = lonlat_to_merc(p).y + 288.0 * v.camera.res;
+    v
+}
+
+/// A square of 2 by 2 degrees: its label point and its pole are at (0, 0).
+fn big() -> Vec<Vec<Coord>> {
+    vec![square(0.0, 0.0, 1.0)]
+}
+
+/// A view of [`big`]'s east side, its label point well out of view.
+fn east() -> View {
+    view_at(0.9, 0.0)
+}
+
+/// Whether the "Lake" label at `p` has its whole box in view and inside `rings` (#3276).
+fn box_in_view_and_polygon(m: &mut Map, v: &View, rings: &[Vec<Coord>]) {
+    let placed = render(m, v).unwrap().labels;
+    let lake: Vec<_> = placed.iter().filter(|l| l.text == "Lake").collect();
+    assert_eq!(lake.len(), 1, "turned {}, tilted {}", v.camera.bearing, v.camera.pitch);
+    let p = lake[0];
+    let face = text::Face { bold: false, italic: false, serif: false, family: None };
+    let (hw, hh) = (text::spaced_block_width("Lake", p.size, face, 0.0) / 2.0, text::block_height("Lake", p.size) / 2.0);
+    for (x, y) in [(p.x - hw, p.y - hh), (p.x + hw, p.y - hh), (p.x - hw, p.y + hh), (p.x + hw, p.y + hh)] {
+        assert!((0.0..=800.0).contains(&x) && (0.0..=600.0).contains(&y), "out of view: {:?}", (p.x, p.y));
+        assert!(depth(rings, at(v, (x, y))) > 0.0, "out of the polygon: {:?}", (p.x, p.y));
+    }
+}
+
+#[test]
+fn with_its_label_point_out_of_view_a_polygon_is_labelled_in_its_visible_part() {
+    let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+    box_in_view_and_polygon(&mut m, &east(), &big());
+    // Off, as without the setting: no label.
+    assert!(places(&mut map(Geometry::Polygon(vec![big()]), false).0, &east()).is_empty());
+}
+
+#[test]
+fn a_view_wholly_inside_a_polygon_labels_it_near_its_middle() {
+    let rings = vec![square(0.0, 0.0, 2.0)];
+    let (mut m, _) = map(Geometry::Polygon(vec![rings]), true);
+    let (x, y) = one(&mut m, &view_at(0.5, 0.5));
+    assert!((x - 400.0).abs() < 10.0 && (150.0..=450.0).contains(&y), "{:?}", (x, y));
+}
+
+#[test]
+fn a_visible_parts_label_keeps_out_of_a_hole() {
+    let rings = vec![square(0.0, 0.0, 1.0), square(0.82, 0.0, 0.1)];
+    let (mut m, _) = map(Geometry::Polygon(vec![rings.clone()]), true);
+    box_in_view_and_polygon(&mut m, &view_at(0.8, 0.0), &rings);
+}
+
+#[test]
+fn a_polygon_out_of_view_is_not_searched() {
+    let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+    area_labels::SEARCHES.with(|n| n.set(0));
+    assert!(places(&mut m, &view_at(5.0, 0.0)).is_empty());
+    area_labels::SEARCHES.with(|n| assert_eq!(n.get(), 0));
+}
+
+#[test]
+fn a_sliver_is_labelled_in_its_visible_part_and_no_area_is_not() {
+    // Three points of the polygon's east side in view.
+    let mut v = view();
+    v.camera.center.x = lonlat_to_merc(c(1.0, 0.0)).x + 397.0 * v.camera.res;
+    let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+    // Too thin for the name, which then shows in part, its middle inside the sliver.
+    let (x, y) = one(&mut m, &v);
+    assert!((0.0..=3.0).contains(&x) && (0.0..=600.0).contains(&y), "{:?}", (x, y));
+    let flat = Geometry::Polygon(vec![vec![ring(&[(-1.0, 0.0), (0.0, 0.0), (1.0, 0.0)])]]);
+    let (mut m, _) = map(flat, true);
+    assert!(places(&mut m, &east()).is_empty());
+}
+
+#[test]
+fn a_lock_keeps_a_visible_parts_label_where_it_was() {
+    let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+    let v = east();
+    m.label_display.locked = true;
+    let before = at(&v, one(&mut m, &v));
+    let moved = view_at(0.87, 0.03);
+    let after = at(&moved, one(&mut m, &moved));
+    assert!((after.x - before.x).abs() < 2e-3 && (after.y - before.y).abs() < 2e-3, "{before:?} {after:?}");
+}
+
+#[test]
+fn a_lock_inside_holds_with_the_label_point_out_of_view() {
+    let g = Geometry::Polygon(vec![u()]);
+    let (mut m, _) = map(g.clone(), true);
+    let v = view();
+    m.label_display.locked = true;
+    let before = at(&v, one(&mut m, &v));
+    let low = just_under(before);
+    assert!(today(&low, &g).1 > 640.0, "the label point is out of view, past the cull margin: {:?}", today(&low, &g));
+    let after = at(&low, one(&mut m, &low));
+    assert!((after.x - before.x).abs() < 2e-3 && (after.y - before.y).abs() < 2e-3, "{before:?} {after:?}");
+    // Its place out of view too: no label.
+    assert!(places(&mut m, &view_at(0.0, -1.0)).is_empty());
+}
+
+#[test]
+fn a_lock_on_the_label_point_hides_with_it_out_of_view() {
+    let (mut m, _) = map(Geometry::Polygon(vec![u()]), true);
+    let v = view();
+    let pole = one(&mut m, &v);
+    block(&mut m, &v, &[pole]);
+    m.label_display.locked = true;
+    one(&mut m, &v);
+    // The label point, at the south edge, below the view; the pole's place in it.
+    let low = just_under(at(&v, pole));
+    assert!(today(&low, &Geometry::Polygon(vec![u()])).1 > 640.0);
+    assert!(places(&mut m, &low).is_empty());
+}
+
+/// A label point just past the view's edge, within the margin features are still drawn in, is out
+/// of view too.
+#[test]
+fn a_label_point_just_past_the_edge_labels_the_visible_part() {
+    let mut v = view();
+    v.camera.center.x = lonlat_to_merc(c(0.0, 0.0)).x + 410.0 * v.camera.res;
+    let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+    box_in_view_and_polygon(&mut m, &v, &big());
+}
+
+#[test]
+fn turned_and_tilted_views_label_the_visible_part() {
+    for (bearing, pitch) in [(90.0, 0.0), (0.0, 30.0)] {
+        let mut v = east();
+        (v.camera.bearing, v.camera.pitch) = (bearing, pitch);
+        let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+        box_in_view_and_polygon(&mut m, &v, &big());
+    }
+}
+
+#[test]
+fn a_visible_parts_label_with_its_place_taken_is_left_out() {
+    let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+    let v = east();
+    let here = one(&mut m, &v);
+    block(&mut m, &v, &[here]);
+    m.label_display.show_unplaced = true;
+    let r = render(&mut m, &v).unwrap();
+    assert!(r.labels.iter().all(|l| l.text != "Lake"));
+    let unplaced: Vec<_> = r.unplaced.iter().filter(|l| l.text == "Lake").map(|l| (l.x, l.y)).collect();
+    assert_eq!(unplaced.len(), 1);
+    assert!(near(unplaced[0], here), "{unplaced:?} {here:?}");
+}
+
+/// A callout moved off a crowded place draws its line back to that place, with the label point far
+/// out of view or just past the edge, and with Lock on.
+#[test]
+fn a_visible_parts_callout_points_back_to_its_place() {
+    let mut past_edge = view();
+    past_edge.camera.center.x = lonlat_to_merc(c(0.0, 0.0)).x + 410.0 * past_edge.camera.res;
+    for v in [east(), past_edge] {
+        let (mut m, id) = map(Geometry::Polygon(vec![big()]), true);
+        m.layer_mut(id).unwrap().labels.default.callout = Some(60.0);
+        let here = one(&mut m, &v);
+        block(&mut m, &v, &[here]);
+        for locked in [false, true] {
+            m.label_display.locked = locked;
+            // Twice: the frame that takes the lock, then one replaying it.
+            for frame in 0..2 {
+                let r = render(&mut m, &v).unwrap();
+                let l = r.labels.iter().find(|l| l.text == "Lake").unwrap();
+                let [ax, ay] = l.collide.callout_anchor.expect("a line back");
+                assert!(near((l.x + ax, l.y + ay), here), "locked {locked}, frame {frame}: {:?} {here:?}", (l.x + ax, l.y + ay));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_curved_label_stays_out_with_its_label_point_out_of_view() {
+    let (mut m, id) = map(Geometry::Polygon(vec![big()]), true);
+    m.layer_mut(id).unwrap().labels.default.placement = LabelPlacement::Curved;
+    assert!(places(&mut m, &east()).is_empty());
+}
+
+/// On the globe, a polygon behind it has no part in view to search.
+#[test]
+fn a_polygon_behind_the_globe_is_not_searched() {
+    let (mut m, _) = map(Geometry::Polygon(vec![vec![square(180.0 - 1.0, 0.0, 0.5)]]), true);
+    m.projection = rustgis_map::Projection::Globe;
+    area_labels::SEARCHES.with(|n| n.set(0));
+    assert!(places(&mut m, &view()).is_empty());
+    area_labels::SEARCHES.with(|n| assert_eq!(n.get(), 0));
+}
+
+/// A polygon far larger than a tilted view reaches behind the camera: the part in view is still
+/// found.
+#[test]
+fn a_tilted_view_labels_a_polygon_reaching_behind_the_camera() {
+    let huge = vec![square(0.0, 0.0, 20.0)];
+    for pitch in [30.0, 60.0] {
+        let mut v = view_at(19.9, 0.0);
+        v.camera.pitch = pitch;
+        let (mut m, _) = map(Geometry::Polygon(vec![huge.clone()]), true);
+        box_in_view_and_polygon(&mut m, &v, &huge);
+    }
+}

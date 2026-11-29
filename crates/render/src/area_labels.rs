@@ -350,22 +350,35 @@ pub(super) fn screen_rings(ctx: &super::Ctx<'_>, polys: &[Vec<Vec<Coord>>]) -> O
 /// frame's own), so the search is made there. The place is given in the frame's points, then in
 /// that view's. `None` for no polygon, one with no area near the view or one with a place behind
 /// the globe or the camera.
+///
+/// With `clip` (#3276), the rings are first cut to that view, so the place is in the polygon's
+/// part in view and the view's edges count as its own: a name that fits in that part is whole on
+/// the screen.
 pub(super) fn pole(
     ctx: &super::Ctx<'_>,
     g: &rustgis_data::Geometry,
     aspect: f32,
     shown: Option<&super::View>,
+    clip: bool,
 ) -> Option<((f32, f32), (f32, f32))> {
     #[cfg(test)]
     SEARCHES.with(|n| n.set(n.get() + 1));
     let mut rings = screen_rings(ctx, std::slice::from_ref(g.label_part()?))?;
     let here = ctx.view;
+    // Cut to the frame before a tilted view is projected to: a vertex far outside the frame may be
+    // behind its camera.
+    if clip {
+        rings = clipped(&rings, here)?;
+    }
     if let Some(to) = shown {
         for p in rings.iter_mut().flatten() {
             let m = here.camera.to_map(f64::from(p.0), f64::from(p.1), here.width, here.height);
             let (x, y) = to.camera.try_to_screen(m, to.width, to.height)?;
             *p = (x as f32, y as f32);
         }
+    }
+    if let Some(to) = shown.filter(|_| clip) {
+        rings = clipped(&rings, to)?;
     }
     // A text of no measurable shape counts as square; a very long or tall one as 20 to 1.
     let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.05, 20.0) } else { 1.0 };
@@ -376,6 +389,22 @@ pub(super) fn pole(
     let m = to.camera.try_to_map(f64::from(there.0), f64::from(there.1), to.width, to.height)?;
     let (x, y) = here.to_screen(m);
     Some(((x as f32, y as f32), there))
+}
+
+/// The parts of `rings` (an outer ring first) inside `view`'s box, in its points; `None` with none
+/// of the outer ring in it, whatever is left of the holes.
+fn clipped(rings: &[Vec<(f32, f32)>], view: &super::View) -> Option<Vec<Vec<(f32, f32)>>> {
+    let screen = Extent { min_x: 0.0, min_y: 0.0, max_x: view.width, max_y: view.height };
+    let cut = |ring: &Vec<(f32, f32)>| {
+        let ring: Vec<(f64, f64)> = ring.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect();
+        super::clip_ring(&ring, &screen).into_iter().map(|(x, y)| (x as f32, y as f32)).collect::<Vec<_>>()
+    };
+    let mut cut: Vec<_> = rings.iter().map(cut).collect();
+    if cut.first().is_none_or(Vec::is_empty) {
+        return None;
+    }
+    cut.retain(|r| !r.is_empty());
+    Some(cut)
 }
 
 #[cfg(test)]
