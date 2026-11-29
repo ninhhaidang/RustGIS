@@ -7,6 +7,7 @@ mod geometry;
 mod network_analysis;
 mod repair_geometry;
 mod tabulate_area;
+mod texture_shading;
 
 use geo::{BooleanOps, Contains, ConvexHull, CoordsIter, InteriorPoint, Intersects, MultiPolygon, Orient, Relate, orient::Direction};
 use rustgis_data::raster::{Crs, Transformer};
@@ -1204,6 +1205,49 @@ pub static TOOLS: &[ToolSpec] = &[
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "Output point layer name." },
         ],
         run: check_dem::run,
+    },
+    ToolSpec {
+        id: "textureShading",
+        name: "Texture Shading",
+        toolbox: "Analysis › Terrain",
+        summary: "Writes the texture of an elevation model (Leland Brown's texture shading, a fractional Laplacian): ridges light and valleys dark at every scale, with no light direction, stretched to 0–1.",
+        params: &[
+            P {
+                name: "input",
+                label: "Elevation Raster",
+                kind: K::RasterLayer,
+                required: true,
+                default: "",
+                help: "The elevation model to shade.",
+            },
+            P { name: "band", label: "Band", kind: K::Number, required: false, default: "1", help: "1-based band of elevations." },
+            P {
+                name: "alpha",
+                label: "Detail (Alpha)",
+                kind: K::Number,
+                required: false,
+                default: "0.5",
+                help: "More than 0, at most 1: the power of the spatial frequency the elevations are multiplied by. Higher sharpens the small valleys; lower keeps more of the large ones.",
+            },
+            P {
+                name: "lowPercent",
+                label: "Low Percentile",
+                kind: K::Number,
+                required: false,
+                default: "0.5",
+                help: "The share of the cells, in percent, at or below which the texture is 0.",
+            },
+            P {
+                name: "highPercent",
+                label: "High Percentile",
+                kind: K::Number,
+                required: false,
+                default: "99.5",
+                help: "The share of the cells, in percent, at or below which the texture is under 1.",
+            },
+            P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "Output raster name." },
+        ],
+        run: texture_shading::run,
     },
     ToolSpec {
         id: "zonalStats",
@@ -11916,10 +11960,10 @@ mod tests {
             if !spec.params.iter().any(|p| p.name.eq_ignore_ascii_case("output") && matches!(p.kind, K::Text)) {
                 continue;
             }
-            // Check DEM reads only a raster, which `inputs()` doesn't hold, so it stops before it
-            // makes anything: it is still run, to write nothing, but isn't counted among those
-            // expected to run (with it, fewer than half of them would).
-            tested += usize::from(spec.id != "checkDem");
+            // Check DEM and Texture Shading read only a raster, which `inputs()` doesn't hold, so
+            // they stop before they make anything: they are still run, to write nothing, but
+            // aren't counted among those expected to run (with them, fewer than half would).
+            tested += usize::from(!matches!(spec.id, "checkDem" | "textureShading"));
             let mut p = serde_json::Map::new();
             for param in spec.params {
                 let value = match serde_json::from_str::<serde_json::Value>(param.default) {

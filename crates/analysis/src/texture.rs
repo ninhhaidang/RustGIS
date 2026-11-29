@@ -29,7 +29,8 @@ const BLOCK_CELLS: usize = 1 << 16;
 /// The fractional Laplacian of band `b` of `r` with exponent `alpha`: positive on ridges, negative
 /// in valleys, in the band's unit per metre^α, [`NODATA`] where the band has none. Cells are
 /// measured in metres ([`Raster::cell_size_m`]: a geographic model at its middle's latitude, a
-/// projected one's unit converted). An alpha the cells overflow Float32 with is an error.
+/// projected one's unit converted). A texture that overflows Float32 is an error: an alpha too
+/// large for the cells, or values near Float32's limit.
 ///
 /// A cell with no value is taken at the model's mean, so a hole stays level: the texture next to
 /// it is of the ground around it and a flat hole.
@@ -152,9 +153,12 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
             }
         },
     )?;
-    // |k|^α past Float32 (a large alpha on fine cells) turns every cell to NaN.
+    // |k|^α past Float32 (a large alpha on fine cells), or values near its limit, turn cells to NaN.
     if out.iter().any(|v| !v.is_finite()) {
-        return Err(format!("alpha {alpha} is too large for {}'s cells: the texture overflows", r.name));
+        return Err(format!(
+            "the texture of {} overflows Float32: alpha {alpha} is too large for its cells, or the band holds values near Float32's limit (a no-data value it doesn't declare?)",
+            r.name
+        ));
     }
     Ok(out)
 }
@@ -223,12 +227,21 @@ mod tests {
     }
 
     /// An alpha that overflows the filter on fine cells (4.4 rad/m to the 100th is 1e64, past
-    /// Float32) is refused, not written as cells of NaN.
+    /// Float32) is refused, not written as cells of NaN, and so is a no-data value near Float32's
+    /// limit that the model doesn't declare; the error names both.
     #[test]
     fn an_alpha_that_overflows_is_refused() {
-        let r = dem_in(Crs::Epsg(32723), (1., 1.), 20, 20, |c, rr| 100.0 + (c / 3.0).sin() + (rr / 2.0).cos());
-        assert_eq!(texture(&r, 0, 100.0), Err("alpha 100 is too large for dem's cells: the texture overflows".into()));
+        let z = |c: f64, rr: f64| 100.0 + (c / 3.0).sin() + (rr / 2.0).cos();
+        let r = dem_in(Crs::Epsg(32723), (1., 1.), 20, 20, z);
+        let overflow = |alpha: &str| {
+            format!(
+                "the texture of dem overflows Float32: alpha {alpha} is too large for its cells, or the band holds values near Float32's limit (a no-data value it doesn't declare?)"
+            )
+        };
+        assert_eq!(texture(&r, 0, 100.0), Err(overflow("100")));
         assert!(texture(&r, 0, 2.0).unwrap().iter().all(|v| v.is_finite()));
+        let r = dem_in(Crs::Epsg(32723), (30., 30.), 20, 20, |c, rr| if c == 4.0 && rr == 7.0 { 3.4e38 } else { z(c, rr) });
+        assert_eq!(texture(&r, 0, 0.5), Err(overflow("0.5")));
     }
 
     #[test]

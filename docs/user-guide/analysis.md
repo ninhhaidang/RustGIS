@@ -475,6 +475,7 @@ Use these ids in `gp.run`'s `tool` parameter (`gp.tools` lists the available too
 | Zonal Statistics | `zonalStats` | Analysis › Raster |
 | Tabulate Area | `tabulateArea` | Analysis › Raster |
 | Check DEM | `checkDem` | Analysis › Terrain |
+| Texture Shading | `textureShading` | Analysis › Terrain |
 | Kernel Density | `kernelDensity` | Analysis › Density |
 
 **Raster to PMTiles** (`rasterToPmtiles`) writes Web Mercator PNG tiles using the raster's current
@@ -2519,6 +2520,26 @@ counted. On a 1-second SRTM tile of the Quadrilátero Ferrífero, 82% of the ste
 of where SRTM and the Copernicus 30 m model differ by more than 10 m, and 88% of the spikes and
 pits; the clean ANADEM terrain model of the Serra do Brigadeiro has 16 steps per million cells, and
 no spikes or pits. On the desktop it runs in the background with progress and Cancel.
+
+## Texture shading
+
+**Texture Shading** (`textureShading`) draws the drainage network and the ridges between the
+valleys at every scale at once, with no light direction: Leland Brown's texture shading, the
+fractional Laplacian of the elevation model. In frequency it multiplies the elevations by `|k|^α`,
+with `alpha` (default 0.5) more than 0 and at most 1: 0.8 sharpens the small valleys, lower values
+keep more of the large ones. Ridges come out light and valleys dark. The result is stretched to 0–1
+between the `lowPercent` and `highPercent` percentiles of its cells (defaults 0.5 and 99.5), and
+written as a 32-bit raster on the model's grid, to draw in grey, multiply with a hillshade or
+classify. The model's mean is removed and its edges are mirrored 64 cells out before the filter,
+so one edge doesn't bleed onto the other. Cells are measured in metres, a geographic model at its
+middle's latitude, as the hillshade does, and the tool says so. A cell with no value stays without
+one; the texture around it takes it as level ground at the model's mean, and the tool says how many
+there are. A no-data value near Float32's limit that the model doesn't declare overflows the
+texture and is refused: set it as the file's no-data value first. Percentiles that both fall on
+one value of a texture that isn't flat are refused too: widen them. At its peak it holds two
+working grids of 16 bytes for each cell of the model and its margins, about 8 times a Float32 model
+and more by its margins; the stretch after them holds 8 bytes a cell. On the desktop it runs in the
+background with progress and Cancel.
 
 ## Zonal statistics and polygon clipping
 
