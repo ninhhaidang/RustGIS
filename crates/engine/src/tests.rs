@@ -52,6 +52,9 @@ mod cube_mask;
 #[path = "tests/cube_rgb.rs"]
 mod cube_rgb;
 #[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/cube_strips.rs"]
+mod cube_strips;
+#[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/plugin_summaries.rs"]
 mod plugin_summaries;
 
@@ -53942,9 +53945,9 @@ fn a_window_of_a_geotiff_in_strips_comes_in_as_a_raster() {
     assert_eq!((whole.width, whole.height), (300, 200));
 }
 
-/// A file in strips has no overviews: a cellSize coarser than its cells takes one strip and column
-/// in so many (#2592), each value the middle cell of its block, the raster's cells that much
-/// larger, and says so.
+/// A file in strips without overviews: a cellSize coarser than its cells takes one strip and
+/// column in so many (#2592), each value the middle cell of its block, the raster's cells that
+/// much larger, and says so.
 #[test]
 fn a_cell_size_steps_over_the_strips_of_a_file_in_strips() {
     // 300 × 200 cells of 0.01° (1,113.2 m) from 10° E, 46° N, a row a strip; cell (x, y) is

@@ -950,7 +950,7 @@ pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     }
     // The first file's header gives the coordinate system, the grid and its overviews.
     let first = by_day.values().flatten().next().map(|(h, ..)| h.clone()).ok_or("no file to read")?;
-    let info = cog::info_blocking(&first)?;
+    let info = values_header(&first)?;
     let layout = &info.layout;
     if layout.transform.pixel_height > 0.0 {
         return Err(crate::sources::message_with_address(&first, "stored bottom up, which a trend doesn't read yet"));
@@ -959,9 +959,30 @@ pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     // overview, not its 463 m one); the full images by default.
     let level = size.map_or(0, |size| level_near(layout, size));
     let lv = layout.levels.get(level).ok_or("the file has no image")?;
-    let lt = layout.transform_of(lv);
+    let mut lt = layout.transform_of(lv);
     let full = layout.levels.first().ok_or("the file has no image")?;
-    let (read, factor) = if average && level > 0 {
+    // A file in strips with no overview near the size (#2592): its full image's blocks of `f` ×
+    // `f` pixels are the cells, averaged; nearest would read every pixel to keep one in each, so
+    // it is refused, saying what to take.
+    let blocks = size.map(|size| (size / lt.pixel_width.abs()).round()).filter(|f| layout.strips && level == 0 && *f >= 2.0);
+    if let Some(f) = blocks {
+        if !average {
+            return Err(crate::sources::message_with_address(
+                &first,
+                "a GeoTIFF in strips with no overview near that cellSize: take \"resampling\": \"average\" (each cell the mean of its pixels)",
+            ));
+        }
+        if f > 64.0 {
+            return Err(crate::sources::message_with_address(
+                &first,
+                &format!("a cellSize of {f} of its cells; averaging takes 64 at most"),
+            ));
+        }
+        lt = rustgis_data::raster::GeoTransform { pixel_width: lt.pixel_width * f, pixel_height: lt.pixel_height * f, ..lt };
+    }
+    let (read, factor) = if let Some(f) = blocks {
+        (0, f as u32)
+    } else if average && level > 0 {
         let f = (f64::from(full.width) / f64::from(lv.width.max(1))).round();
         // Averaging takes `f` × `f` full pixels a cell: the overview has to be exactly the full
         // image's size divided by `f` (rounded up), or its cells aren't those blocks.
@@ -1030,7 +1051,7 @@ pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     let mut probed = 0;
     while !covered && probed < COVER_PROBES {
         let Some(h) = others.next() else { break };
-        covered = covers(&*cog::info_blocking(h)?);
+        covered = covers(&*values_header(h)?);
         probed += 1;
     }
     // Tiles beyond the probes are left to the reading, which leaves what none covers empty.
@@ -1139,6 +1160,14 @@ fn mask_values(
     Ok(values)
 }
 
+/// A file's header for reading its values (a cube's windows, its range's sample): a GeoTIFF in
+/// strips too, whose windows are read strip by strip (#2592). Cached per address, as
+/// [`info_blocking`](crate::render::rustgis_tiles::cog::info_blocking) caches it.
+#[cfg(not(target_arch = "wasm32"))]
+fn values_header(href: &str) -> Result<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, String> {
+    crate::render::rustgis_tiles::cog::window_info_until(href, &std::sync::atomic::AtomicBool::new(false))
+}
+
 /// The level of a file whose pixels are nearest `size` across, by ratio.
 #[cfg(not(target_arch = "wasm32"))]
 fn level_near(layout: &rustgis_data::raster::cog::Layout, size: f64) -> usize {
@@ -1159,8 +1188,7 @@ impl StacCube {
         rows: (u32, u32),
     ) -> Result<MaskPlace, String> {
         use super::cube_mask::nearest;
-        use crate::render::rustgis_tiles::cog;
-        let info = cog::info_blocking(href)?;
+        let info = values_header(href)?;
         if info.layout.crs != self.crs {
             return Err(crate::sources::message_with_address(href, "a mask in another coordinate system than its band"));
         }
@@ -1280,7 +1308,6 @@ impl super::cube::TimeCube for StacCube {
     /// as not clear.
     fn clear_share(&self, i: usize, cancel: &std::sync::atomic::AtomicBool) -> Result<Option<f64>, String> {
         use super::cube_mask::{nearest, span};
-        use crate::render::rustgis_tiles::cog;
         use std::sync::atomic::Ordering::Relaxed;
         let Some(test) = &self.mask else { return Ok(None) };
         let files = self.files.get(i).ok_or_else(|| format!("no date {i}"))?;
@@ -1294,7 +1321,7 @@ impl super::cube::TimeCube for StacCube {
         let (sx, sy) = ((x1 - x0) / f64::from(gw), (y1 - y0).abs() / f64::from(gh));
         let mut clear = vec![false; gw as usize * gh as usize];
         for (href, stored) in files.iter().filter_map(|f| f.3.as_ref()) {
-            let info = cog::info_blocking(href)?;
+            let info = values_header(href)?;
             if info.layout.crs != self.crs {
                 return Err(crate::sources::message_with_address(href, "a mask in another coordinate system than its band"));
             }
@@ -1390,7 +1417,7 @@ impl StacCube {
         for (href, scale, fill, mask, more) in files {
             // Cached per address for the process (`with_info`, a failure too, for a while), so a
             // file's header is fetched once however many pieces and dates read it.
-            let info = cog::info_blocking(href)?;
+            let info = values_header(href)?;
             if info.layout.crs != self.crs {
                 return Err(crate::sources::message_with_address(href, "in another coordinate system than the first file"));
             }
@@ -1402,9 +1429,11 @@ impl StacCube {
             let lt = info.layout.transform_of(lv);
             let (dx, dy) = offset_in(&grid, &lt)
                 .ok_or_else(|| crate::sources::message_with_address(href, "on another grid of pixels than the first file"))?;
-            // Averaged, a cell is a block of `f` × `f` of the file's pixels: the file's corner
-            // has to fall on a block's, or the blocks would straddle cells.
-            if dx.rem_euclid(i64::from(f)) != 0 || dy.rem_euclid(i64::from(f)) != 0 {
+            // Averaged, a cell is a block of `f` × `f` of the file's pixels: a tiled file's corner
+            // has to fall on a block's, or the blocks would straddle cells ("nearest" reads its
+            // overview instead). A file in strips has none to take (#2592): a block its corner
+            // cuts takes its pixels from the files on both sides, each counted in the cell's mean.
+            if !info.layout.strips && (dx.rem_euclid(i64::from(f)) != 0 || dy.rem_euclid(i64::from(f)) != 0) {
                 return Err(crate::sources::message_with_address(
                     href,
                     "its pixels don't fall in whole cells of the area: take \"resampling\": \"nearest\"",
@@ -1475,7 +1504,7 @@ impl StacCube {
                 let read = if b == 0 {
                     cog::read_values_blocking(&info, href, self.level, 0, cols, rows)?
                 } else {
-                    let bi = cog::info_blocking(bh)?;
+                    let bi = values_header(bh)?;
                     let same = bi.layout.crs == self.crs
                         && bi.layout.levels.get(self.level).is_some_and(|l| {
                             (l.width, l.height) == (lv.width, lv.height) && offset_in(&grid, &bi.layout.transform_of(l)) == Some((dx, dy))
@@ -1897,7 +1926,7 @@ fn sample_range(
     let picked: Vec<&String> = (0..n.min(SAMPLE_FILES)).filter_map(|i| newest.get(i * n / n.min(SAMPLE_FILES))).copied().collect();
     let mut values = Vec::new();
     for href in picked {
-        let info = cog::info_blocking(href)?;
+        let info = values_header(href)?;
         let l = &info.layout;
         if l.palette.is_some() {
             return Ok(Sample::Classes);
