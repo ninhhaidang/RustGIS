@@ -4883,9 +4883,14 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
             ramp_picker_with(app, ui, ramp, t, !l.graphics);
             ui.add_space(6.0);
-            ui.label(
-                egui::RichText::new(crate::i18n::fmt("{n} classes", &[("n", &classes.len().to_string())])).size(11.5).color(t.text_dim),
-            );
+            // The count, and on its line the order the list keeps (#3319), so the list starts
+            // where it did.
+            ui.horizontal(|ui| {
+                ui.label(
+                    egui::RichText::new(crate::i18n::fmt("{n} classes", &[("n", &classes.len().to_string())])).size(11.5).color(t.text_dim),
+                );
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| class_order_choice(app, ui, &l, t));
+            });
             legend_list(app, ui, &l, t);
         }
         Renderer::Graduated { field, breaks, ramp, method, min, .. } => {
@@ -5501,6 +5506,43 @@ fn apply_class_color_drag(app: &mut RustGisApp, drag: ClassColorDrag) {
     run_class_style(app, drag.params);
 }
 
+/// Unique Values' values in the order the class list shows them, each once (#3319).
+fn listed_values(r: &Renderer) -> Vec<String> {
+    let Renderer::Unique { classes, .. } = r else { return Vec::new() };
+    let mut once = std::collections::HashSet::new();
+    r.class_order().into_iter().filter_map(|i| classes.get(i)).map(|(k, _)| k.clone()).filter(|k| once.insert(k.clone())).collect()
+}
+
+/// Unique Values classes listed by name (or number), or kept in the order given, which ▲/▼ in the
+/// class list then change (#3319). Drawn right to left; nothing for fewer than two classes.
+fn class_order_choice(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
+    let listed = listed_values(&l.renderer);
+    if listed.len() < 2 {
+        return;
+    }
+    let kept = matches!(&l.renderer, Renderer::Unique { keep_order: true, .. });
+    // As tall as the count beside it, so the pane below keeps its place.
+    ui.spacing_mut().button_padding.y = 0.0;
+    ui.spacing_mut().interact_size.y = 0.0;
+    let text = |s: &str| egui::RichText::new(s).size(11.5);
+    let as_listed = ui.selectable_label(kept, text(tl!("As listed")));
+    if as_listed.on_hover_text(tl!("Kept in the order you give them, with ▲ and ▼")).clicked() && !kept {
+        run_order_classes(app, json!({"layer": l.id, "values": listed}));
+    }
+    let by_name = ui.selectable_label(!kept, text(tl!("By name")));
+    if by_name.on_hover_text(tl!("Sorted by name, or by number when the values are numbers")).clicked() && kept {
+        run_order_classes(app, json!({"layer": l.id, "by": "name"}));
+    }
+    ui.label(egui::RichText::new(tl!("Order")).size(11.5).color(t.text));
+}
+
+/// Runs a layer.orderClasses from the pane (#3319); a refusal shows as a notice.
+fn run_order_classes(app: &mut RustGisApp, params: Value) {
+    if let Err(e) = app.run("layer.orderClasses", params) {
+        app.session.notify(e, true);
+    }
+}
+
 /// Runs a layer.classStyle from the pane; a refusal (the class is gone, say) shows as a notice.
 fn run_class_style(app: &mut RustGisApp, params: Value) {
     if let Err(e) = app.run("layer.classStyle", params) {
@@ -5511,7 +5553,8 @@ fn run_class_style(app: &mut RustGisApp, params: Value) {
 /// The renderer's legend rows. A Unique Values or Graduated Colors class can be edited in place
 /// (#314): its colour button and its legend label, which applies when the field loses focus and
 /// goes back to the value or range when cleared. Unique Values classes can also be ticked and,
-/// two or more of them, grouped into one legend entry (#3308).
+/// two or more of them, grouped into one legend entry (#3308), and, kept as listed, moved with
+/// ▲/▼ ([`class_order_choice`], #3319).
 fn legend_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
     // Each row's class, as layer.classStyle names it (and as the renderer does); none for
     // renderers without classes.
@@ -5533,6 +5576,10 @@ fn legend_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             // Unique Values legends sort their classes (by value or by label): row i shows class `order[i]`,
             // and the rows past them (`<all other values>`) keep their place.
             let order = l.renderer.class_order();
+            // Unique Values classes sorted by name (or number), or kept in the order given (#3319):
+            // the values as shown, each once, are what a move sends.
+            let kept = matches!(&l.renderer, Renderer::Unique { keep_order: true, .. });
+            let listed = listed_values(&l.renderer);
             // As many classes as can be drawn from an expression or a QGIS rule style
             // (MAX_EXPRESSION_CLASSES), then Unique Values' `<all other values>`, the legend's
             // last row, whatever their number. A categorized style import can bring more: how
@@ -5589,6 +5636,25 @@ fn legend_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                         tick.on_hover_text(tl!("Tick two or more classes to group them"));
                         if on {
                             ticked.push(v.clone());
+                        }
+                        // As listed, a class moves one place up or down: one command, one undo step.
+                        if kept && let Some(at) = listed.iter().position(|k| k == v) {
+                            let mut moved = None;
+                            if ui.add_enabled(at > 0, egui::Button::new("▲").small()).on_hover_text(tl!("Move up")).clicked() {
+                                moved = Some(at - 1);
+                            }
+                            if ui
+                                .add_enabled(at + 1 < listed.len(), egui::Button::new("▼").small())
+                                .on_hover_text(tl!("Move down"))
+                                .clicked()
+                            {
+                                moved = Some(at + 1);
+                            }
+                            if let Some(to) = moved {
+                                let mut values = listed.clone();
+                                values.swap(at, to);
+                                run_order_classes(app, json!({"layer": l.id, "values": values}));
+                            }
                         }
                     }
                     // A fill No Fill hides shows the opacity Restore Fill gives back, so a colour
@@ -10210,6 +10276,61 @@ pub(crate) mod tests {
         assert_eq!(legend[0].label, format!("{}, {}", listed[0].label, listed[1].label));
         assert_eq!(h.state().session.undo_depth(), depth + 1);
         assert!(h.query_by_label("Group").is_none(), "the ticks are cleared");
+    }
+
+    /// The class list keeps Unique Values classes as listed, moves one with ▲/▼, and sorts them by
+    /// name again: one command and one undo step each (#3319).
+    #[test]
+    fn the_class_list_keeps_and_moves_the_classes_as_listed() {
+        use egui_kittest::kittest::Queryable;
+
+        let mut app = RustGisApp::with_sample();
+        app.run("layer.symbology", json!({"layer": "Countries", "type": "unique", "field": "continent"})).unwrap();
+        let id = layer(&app, "Countries");
+        let labels =
+            |app: &RustGisApp| app.session.map().layer(id).unwrap().renderer.legend().into_iter().map(|e| e.label).collect::<Vec<_>>();
+        let kept = |app: &RustGisApp| matches!(app.session.map().layer(id).unwrap().renderer, Renderer::Unique { keep_order: true, .. });
+        let sorted = labels(&app);
+        // The app's fonts draw ▲ and ▼.
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 900.0)).with_max_steps(8).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let layer = app.session.map().layer(id).unwrap().clone();
+                ui.horizontal(|ui| class_order_choice(app, ui, &layer, &Tokens::light()));
+                legend_list(app, ui, &layer, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(2);
+        assert!(h.query_by_label("▲").is_none(), "sorted by name: nothing to move");
+        let depth = h.state().session.undo_depth();
+        h.get_by_label("As listed").click();
+        h.run_steps(2);
+        assert!(kept(h.state()));
+        assert_eq!(labels(h.state()), sorted, "the order shown is the one kept");
+        assert_eq!(h.state().session.undo_depth(), depth + 1);
+        // One ▲ and one ▼ on each class; the first can't go up, the last can't go down.
+        let classes = sorted.len() - 1;
+        assert_eq!(h.query_all_by_label("▼").count(), classes);
+        h.query_all_by_label("▼").next().unwrap().click();
+        h.run_steps(2);
+        let mut moved = sorted.clone();
+        moved.swap(0, 1);
+        assert_eq!(labels(h.state()), moved);
+        assert_eq!(h.state().session.undo_depth(), depth + 2);
+        h.query_all_by_label("▲").nth(1).unwrap().click();
+        h.run_steps(2);
+        assert_eq!(labels(h.state()), sorted, "moved back up");
+        h.get_by_label("By name").click();
+        h.run_steps(2);
+        assert!(!kept(h.state()));
+        assert!(h.query_by_label("▲").is_none());
+        assert_eq!(labels(h.state()), sorted);
     }
 
     /// Layer ids repeat across maps and projects: the ticks made on one layer aren't another's.

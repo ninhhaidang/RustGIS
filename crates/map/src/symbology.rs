@@ -2183,10 +2183,17 @@ impl Renderer {
     /// Recolours every class from a ramp, preserving each polygon fill's opacity.
     pub fn apply_ramp(&mut self, ramp: Ramp, g: GeometryType) {
         match self {
-            Renderer::Unique { classes, ramp: r, .. } => {
+            Renderer::Unique { classes, ramp: r, keep_order, .. } => {
                 let n = classes.len();
+                // Classes kept in an order of their own take the colour of their place by value,
+                // as Classify gave it and as `carry_edits_from` reads it (#3319).
+                let mut by_value: Vec<String> = classes.iter().map(|(k, _)| k.clone()).collect();
+                if *keep_order {
+                    rustgis_data::value::sort_class_values(&mut by_value);
+                }
                 for (k, c) in classes.iter_mut().enumerate() {
-                    c.1 = c.1.with_ramp_fill(ramp.pick(k, n), g);
+                    let place = if *keep_order { by_value.iter().position(|v| *v == c.0).unwrap_or(k) } else { k };
+                    c.1 = c.1.with_ramp_fill(ramp.pick(place, n), g);
                 }
                 *r = ramp;
             }
@@ -5304,6 +5311,21 @@ mod tests {
         let Renderer::Unique { classes, .. } = &again else { panic!("unique renderer expected") };
         let fresh: Vec<Rgba> = (0..3).map(|k| Ramp::Ember.pick(k, 3)).collect();
         assert_eq!(classes.iter().map(|c| c.1.fill).collect::<Vec<_>>(), fresh);
+
+        // Moved, then given another scheme: classifying again with a value more gives each class
+        // the scheme's colour at its place by value, none of them edited (#3367 review).
+        let mut old = ramped(&["a", "b"]);
+        old.order_classes(Some(&["b".into()])).unwrap();
+        old.apply_ramp(Ramp::Harbour, g);
+        let n = 3;
+        let classes: Vec<(&str, Symbol)> =
+            ["a", "b", "c"].iter().enumerate().map(|(k, v)| (*v, base.with_fill(Ramp::Harbour.pick(k, n), g))).collect();
+        let mut again = unique(&classes, base, Ramp::Harbour);
+        again.carry_edits_from(&old, g);
+        let Renderer::Unique { classes, .. } = &again else { panic!("unique renderer expected") };
+        let by_value = |k| Ramp::Harbour.pick(k, n);
+        let got: Vec<(&str, Rgba)> = classes.iter().map(|c| (c.0.as_str(), c.1.fill)).collect();
+        assert_eq!(got, [("b", by_value(1)), ("a", by_value(0)), ("c", by_value(2))]);
     }
 
     /// Past [`MAX_UNIQUE`] values, the classes are the smallest numbers and the features past

@@ -307,21 +307,26 @@ fn command_masks_by_raster(id: &str, params: &Value) -> bool {
     }
 }
 
-/// A saved `style.add` whose style keeps its Unique Values classes in their order (#3319), from
-/// `text` or `data` (a style read from a `"path"` is a file, whose header requires what it uses):
-/// an older reader would add the style with the classes sorted. Read only when the text names
+/// A saved `style.add`, `style.import`, `layer.addLayerFile`, `map.import` or `project.openText`
+/// whose inline style, layer, map or project (`text` or `data`) keeps Unique Values classes in
+/// their order (#3319): an older reader would take the renderer with the classes sorted. One read
+/// from a `"path"` is a file, whose header requires what it uses. Read only when the text names
 /// `keep_order` (or escapes, which could hide it).
 fn command_adds_kept_class_order(id: &str, params: &Value) -> bool {
     match id {
-        "style.add" => crate::cmd::items::inline_text(params)
-            .ok()
-            .flatten()
-            .filter(|t| t.contains("keep_order") || t.contains('\\'))
-            .and_then(|t| serde_json::from_str::<Vec<crate::project::StyleItem>>(&t).ok())
-            .is_some_and(|items| items.iter().any(|i| keeps_class_order(&i.renderer))),
+        "style.add" | "style.import" | "layer.addLayerFile" | "map.import" => {
+            crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_keeps_class_order(&t))
+        }
+        // It opens its `text` only, whatever else the step holds.
+        "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(text_keeps_class_order),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_adds_kept_class_order)),
         _ => false,
     }
+}
+
+/// Whether saved JSON text holds a Unique Values renderer that keeps its class order.
+fn text_keeps_class_order(text: &str) -> bool {
+    (text.contains("keep_order") || text.contains('\\')) && serde_json::from_str::<Value>(text).is_ok_and(|v| holds_kept_class_order(&v))
 }
 
 /// A saved `labels.placement` that has a class remove duplicates, read as the command reads it
@@ -1283,6 +1288,21 @@ fn removes_duplicate_labels(layer: &Layer) -> bool {
 /// A Unique Values class order kept as listed (#3319).
 const UNIQUE_KEEP_ORDER: &str = "unique-keep-order";
 
+/// Whether saved JSON holds a Unique Values renderer that keeps its class order, wherever it is
+/// (a style's, a layer's, a map's or a project's), in JSON text a string carries too (a saved
+/// step's inline project).
+fn holds_kept_class_order(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            o.get("Unique").and_then(|u| u.get("keep_order")).and_then(Value::as_bool).unwrap_or(false)
+                || o.values().any(holds_kept_class_order)
+        }
+        Value::Array(a) => a.iter().any(holds_kept_class_order),
+        Value::String(s) => s.contains("keep_order") && text_keeps_class_order(s),
+        _ => false,
+    }
+}
+
 /// Whether Unique Values classes keep the order they are listed in (#3319): an older reader would
 /// list them sorted, and save them so.
 fn keeps_class_order(renderer: &rustgis_map::Renderer) -> bool {
@@ -2067,6 +2087,47 @@ mod tests {
         let sorted = style.replace("\"keep_order\":true", "\"keep_order\":false");
         assert_ne!(sorted, style);
         assert!(needs(json!({"text": sorted})).is_empty());
+    }
+
+    /// So does a saved `style.import`, `layer.addLayerFile`, `map.import` or `project.openText`
+    /// whose inline layer, map or project keeps one, a file without its header included: an older
+    /// reader would take the renderer with the classes sorted (#3367 and #3385 reviews).
+    #[test]
+    fn a_saved_import_of_a_kept_class_order_requires_it() {
+        let text = include_str!("../../../schema/fixtures/unique_keep_order.rgis");
+        let project: Value = serde_json::from_str(text).unwrap();
+        let layer = project["maps"][0]["layers"][0].to_string();
+        let map = project["maps"][0].to_string();
+        let needs = |tool: &str, text: &str| model_capabilities(&[ModelStep { tool: tool.into(), params: json!({"text": text}) }], None);
+        let imports = [
+            ("style.import", text),
+            ("style.import", &map),
+            ("style.import", &layer),
+            ("layer.addLayerFile", &layer),
+            ("map.import", &map),
+            ("map.import", text),
+            ("project.openText", text),
+        ];
+        for (tool, text) in imports {
+            assert_eq!(needs(tool, text), ["unique-keep-order"], "{tool} {}", &text[..40]);
+            assert!(needs(tool, &text.replace("\"keep_order\":true", "\"keep_order\":false")).is_empty(), "{tool}");
+        }
+        // `project.openText` opens its `text`, whatever `data` holds (#3385 review).
+        let sorted = text.replace("\"keep_order\":true", "\"keep_order\":false");
+        let data = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(&sorted)
+        };
+        let both = |text: &str| {
+            let params = json!({"text": text, "data": data});
+            model_capabilities(&[ModelStep { tool: "project.openText".into(), params }], None)
+        };
+        assert_eq!(both(text), ["unique-keep-order"]);
+        assert!(both(&sorted).is_empty());
+        // A project that opens another one from its own saved step requires what that one keeps.
+        let mut outer: Value = serde_json::from_str(&sorted).unwrap();
+        outer["tasks"] = json!([{"name": "Open", "steps": [{"title": "Open", "command": "project.openText", "params": {"text": text}}]}]);
+        assert_eq!(needs("project.openText", &outer.to_string()), ["unique-keep-order"]);
     }
 
     /// `report.existingTemplate` imports a layout file as `layout.import` does, so a step of it
