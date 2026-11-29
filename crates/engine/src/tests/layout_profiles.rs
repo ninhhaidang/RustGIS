@@ -1,6 +1,9 @@
-//! Profiles beside a layout's map frame (#2863 part 2): the commands and what they say.
+//! Profiles beside a layout's map frame (#2863 part 2): the commands, what they say, and how a
+//! profile agrees with `profile.create`.
 
 use crate::{Session, sample};
+use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+use rustgis_geom::Coord;
 use rustgis_map::layout::{ElementKind, Profile, ProfileSide};
 use serde_json::json;
 
@@ -45,4 +48,58 @@ fn a_box_given_to_a_profile_is_said_not_kept() {
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": frame, "x": 20})).unwrap();
     assert!(s.notices_since(mark).is_empty(), "the frame takes its profile along");
+}
+
+/// The Mantiqueira of #2863: a vertical section line of a UTM 23S frame through the Pedra da Mina,
+/// whose profile `profile.create` gave again within 0.11 m over 1,600 samples of the Copernicus DEM.
+/// On a relief of that frame, the profile's samples and `profile.create`'s between the line's ends,
+/// as many, agree as closely: a vertical line of a UTM frame strays little from the straight line
+/// of longitude and latitude between its ends.
+#[test]
+fn the_mantiqueira_profile_agrees_with_profile_create() {
+    let mut s = Session::new(sample::world_project());
+    s.run("map.projection", &json!({"type": "EPSG:31983"})).unwrap();
+    let crs = Crs::from_epsg(31983).unwrap();
+    let to = crs.transformer().unwrap();
+    let mid = to.from_lonlat(Coord::new(-44.715, -22.412)).unwrap();
+    let (cols, rows, cell) = (1600usize, 1000usize, 30.0);
+    let (x0, y0) = (((mid.x - 24_000.0) / cell).round() * cell, ((mid.y + 15_000.0) / cell).round() * cell);
+    // Ridges and valleys a few kilometres across, some 2,000 m of relief, as the Mantiqueira's.
+    let z = |e: f64, n: f64| 1500.0 + 600.0 * (e / 2_300.0).sin() * (n / 1_700.0).cos() + 300.0 * ((e + n) / 900.0).sin();
+    let data = (0..rows * cols).map(|i| z(x0 + ((i % cols) as f64 + 0.5) * cell, y0 - ((i / cols) as f64 + 0.5) * cell) as f32).collect();
+    let gt = GeoTransform { origin_x: x0, origin_y: y0, pixel_width: cell, pixel_height: -cell };
+    let r = Raster::new("dem", cols as u32, rows as u32, vec![data], gt, crs, None, ColorHint::Gray, "Float32").unwrap();
+    s.map_mut().add_raster("DEM", rustgis_map::RasterLayer::from_path(r, "dem.tif"));
+    s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "blank"})).unwrap();
+    s.run("layout.addFrame", &json!({})).unwrap();
+    let frame = s.project.layouts[0].first_frame().unwrap();
+    s.run(
+        "layout.update",
+        &json!({"element": frame, "x": 30, "y": 34, "w": 186, "h": 112, "center": [-44.715, -22.412], "scale": 200_000}),
+    )
+    .unwrap();
+    s.run("layout.addElement", &json!({"kind": "section", "direction": "vertical", "at": [-44.8429, -22.4282]})).unwrap();
+    let id = put_profile(&mut s, frame, ProfileSide::Right);
+    let ElementKind::Profile(p) = &s.project.layouts[0].element(id).unwrap().kind else { panic!("a profile") };
+    let (samples, _) = rustgis_render::layout::profile_samples(&s.project.layouts[0], &s.project.maps, p).unwrap();
+    // The line's ends on the ground, as the frame shows them.
+    let map = &s.project.maps[0];
+    let ElementKind::MapFrame { center, scale, .. } = &s.project.layouts[0].element(frame).unwrap().kind else { panic!("a frame") };
+    let cam = rustgis_map::layout::frame_camera(map, *center, *scale, 0.0, 0.0);
+    let (fw, fh) = (186.0 * rustgis_map::layout::PT_PER_MM, 112.0 * rustgis_map::layout::PT_PER_MM);
+    let (x, _) = cam.try_to_screen(map.to_map(Coord::new(-44.8429, -22.4282)).unwrap(), fw, fh).unwrap();
+    let ends: Vec<[f64; 2]> =
+        [0.0, fh].iter().map(|y| map.to_lonlat(cam.try_to_map(x, *y, fw, fh).unwrap()).unwrap()).map(|c| [c.x, c.y]).collect();
+    let n = samples.values.len();
+    assert!(n > 700, "a sample a cell: {n}");
+    let got = s.run("profile.create", &json!({"layer": "DEM", "points": ends, "samples": n})).unwrap();
+    let theirs: Vec<f64> = got["samples"].as_array().unwrap().iter().map(|r| r["elevation"].as_f64().unwrap()).collect();
+    assert_eq!(theirs.len(), n);
+    let off = samples.values.iter().zip(&theirs).map(|(a, b)| (a.unwrap() - b).abs()).fold(0.0, f64::max);
+    assert!(off < 0.5, "{off} m apart");
+    // Its length is the frame's height on the ground (112 mm at 1:200,000, the UTM scale factor
+    // aside) on the ellipsoid; profile.create's, on the sphere, a few tenths of a percent longer.
+    let (ours, theirs) = (*samples.metres.last().unwrap(), got["length"].as_f64().unwrap());
+    assert!((ours / 22_400.0 - 1.0).abs() < 0.002, "{ours} m");
+    assert!((theirs / ours - 1.0).abs() < 0.006, "{theirs} m against {ours} m");
 }

@@ -1350,6 +1350,26 @@ impl Raster {
         if wrapped < w { wrapped } else { c }
     }
 
+    /// The value of `band` at a longitude/latitude point, read bilinearly between the four cell
+    /// centres around it, in the raster's own system: the nearest cell's where one of the four is
+    /// no-data or off the grid, and `None` where that one is too. A grid stored from 0 to 360° is
+    /// read at a western longitude in its columns past 180° ([`Raster::wrap_col`]). The elevation profiles read
+    /// this (`profile.*`, and a layout's profiles beside a map frame, #2863).
+    pub fn bilinear(&self, band: usize, lonlat: Coord) -> Option<f64> {
+        let w = self.transformer.from_lonlat(lonlat)?;
+        let (x, y) = self.transform.to_pixel(w);
+        let (x, y) = (self.wrap_col(x) - 0.5, y - 0.5);
+        let (c0, r0) = (x.floor() as i64, y.floor() as i64);
+        let (fx, fy) = (x - c0 as f64, y - r0 as f64);
+        let v = |c: i64, r: i64| self.value(band, c, r).map(f64::from);
+        match (v(c0, r0), v(c0 + 1, r0), v(c0, r0 + 1), v(c0 + 1, r0 + 1)) {
+            (Some(a), Some(b), Some(c), Some(d)) => {
+                Some(a * (1.0 - fx) * (1.0 - fy) + b * fx * (1.0 - fy) + c * (1.0 - fx) * fy + d * fx * fy)
+            }
+            _ => v(x.round() as i64, y.round() as i64),
+        }
+    }
+
     /// Cell size in the raster's units (x, y).
     pub fn cell_size(&self) -> (f64, f64) {
         (self.transform.pixel_width.abs(), self.transform.pixel_height.abs())
@@ -2765,6 +2785,19 @@ pub(crate) mod tests {
         assert_eq!(part.pixel_at(Coord::new(-165.0, 0.0)), Some((10, 154)));
         assert_eq!(grid(-0.25, 720, 0.5, Crs::WebMercator).wrap_col(-1.5), -1.5);
         assert!(grid(-0.25, 720, 0.5, Crs::LonLat).wrap_col(f64::NAN).is_nan());
+    }
+
+    /// A grid stored from 0 to 360° is read bilinearly at a western longitude in its columns past
+    /// 180°, as `pixel_at` finds it (#1109), not as off the grid (#2863).
+    #[test]
+    fn a_western_place_on_a_grid_past_180_is_read_bilinearly() {
+        let gt = GeoTransform { origin_x: -0.25, origin_y: 77.25, pixel_width: 0.5, pixel_height: -0.5 };
+        let data = (0..720 * 309).map(|i| (i % 720) as f32).collect();
+        let r = Raster::new("g", 720, 309, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let at = |lon: f64| r.bilinear(0, Coord::new(lon, 0.0));
+        assert!(at(100.0).is_some_and(|v| (v - 200.0).abs() < 1e-6), "{:?}", at(100.0));
+        assert!(at(-100.0).is_some_and(|v| (v - 520.0).abs() < 1e-6), "260°: {:?}", at(-100.0));
+        assert!(at(-100.1).is_some_and(|v| (v - 519.8).abs() < 1e-6), "259.9°: {:?}", at(-100.1));
     }
 
     #[test]

@@ -2094,10 +2094,12 @@ fn a_profile_keeps_to_its_frames_side() {
     assert_eq!(l.fit_profiles(), 0, "already beside it");
     // Saved with only what isn't its default; read back as saved; a repaired one needs nothing more.
     let text = serde_json::to_string(&l).unwrap();
-    let saved = text.split("\"Profile\":").nth(1).unwrap();
-    for left_out in ["\"band\"", "\"min\"", "\"max\"", "\"units\"", "\"guides\"", "\"color\"", "\"title\"", "\"unit\""] {
-        assert!(!saved.contains(left_out), "{left_out} in {saved}");
+    let value: serde_json::Value = serde_json::from_str(&text).unwrap();
+    let saved = value["elements"].as_array().unwrap().iter().find_map(|e| e["kind"]["Profile"].as_object()).unwrap();
+    for left_out in ["band", "min", "max", "units", "guides", "color", "title", "unit"] {
+        assert!(!saved.contains_key(left_out), "{left_out} in {saved:?}");
     }
+    assert!(saved.contains_key("section"), "the profile's own object: {saved:?}");
     let back: Layout = serde_json::from_str(&text).unwrap();
     assert_eq!(back, l);
     assert!(l.clamp().is_empty());
