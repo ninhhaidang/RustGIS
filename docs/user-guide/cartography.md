@@ -265,6 +265,19 @@ layer.classStyle={"layer":"Countries","index":0,"color":"#2E6B4FFF"}
 layer.classStyle={"layer":"Countries","other":true,"label":"No data"}
 ```
 
+To list several Unique Values classes as one legend entry, tick two or more of them in the list,
+type the entry's label (their values joined, to start with) and press **Group**. They take the
+symbol (colour, outline, size and marker), strokes and fills of the first of the ticked classes in
+the list's order, and the group's label in place of their own. Notices say how many had another
+symbol, a legend label, or strokes or fills of their own that were replaced, and how much of a
+label longer than 200 characters was cut. Each value stays
+its own class, so changing one's colour or label afterwards lists it apart again; to rename a
+group, tick its classes and group them with the new label. By command:
+
+```text
+layer.groupClasses={"layer":"Countries","values":["1. High income: OECD","2. High income: nonOECD"],"label":"High income"}
+```
+
 `value` names a Unique Values class, `index` a Graduated Colors class (0 is the lowest) and
 `other` the `<all other values>` class; `outline` sets a class's outline colour.
 `#RRGGBBAA` sets the fill opacity exactly for every geometry type: `FF` is fully opaque for

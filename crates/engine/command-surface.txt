@@ -245,6 +245,7 @@ layer.fields layer?
 layer.fillLayers layer? value? index? other? fills
 layer.geocode table? layer? address provider? url? name? places?
 layer.group layer? group before?
+layer.groupClasses layer? values label?
 layer.indent layer?
 layer.invertRamp layer?
 layer.lightShadow layer? lighting? shadows?
