@@ -1468,6 +1468,11 @@ fn layer_group_row(
                 let _ = app.run("layer.paste", json!({"group": group.id}));
                 ui.close();
             }
+            // The group, its subgroups and their layers, in one layer file (#2870).
+            if ui.button(tl!("Save Group File…")).clicked() {
+                let _ = app.run("ui.saveItem", json!({"kind": "layer", "group": group.id}));
+                ui.close();
+            }
             ui.separator();
             if ui.button(tl!("Ungroup")).clicked() {
                 let _ = app.run("group.ungroup", json!({"group": group.id}));

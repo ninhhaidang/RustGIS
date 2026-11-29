@@ -1523,6 +1523,28 @@ pub(crate) fn layer_file_within(layer: &Layer, out: Output<'_>) -> Result<Vec<u8
     out.json(&Item { format: FORMAT, requires, value: layer })
 }
 
+/// A layer file holding a group (#2870): `groups` and their `layers`, requiring `layer-group`
+/// and what each layer requires in a layer file of its own, each once.
+pub(crate) fn group_file_within(groups: &[rustgis_map::LayerGroup], layers: &[Layer], out: Output<'_>) -> Result<Vec<u8>, String> {
+    #[derive(Serialize)]
+    struct GroupFile<'a> {
+        format: u32,
+        requires: Vec<&'static str>,
+        groups: &'a [rustgis_map::LayerGroup],
+        layers: &'a [Layer],
+    }
+    let mut requires = vec![crate::cmd::group_file::LAYER_GROUP];
+    for l in layers {
+        let wkt = l.needs_wkt().then_some("crs-wkt");
+        for name in layer_capabilities(l).into_iter().chain(wkt) {
+            if !requires.contains(&name) {
+                requires.push(name);
+            }
+        }
+    }
+    out.json(&GroupFile { format: FORMAT, requires, groups, layers })
+}
+
 /// Only executable export options require the capability, not fields in unrelated data.
 /// Models and web tools run analysis tools, so cannot execute share.exportTable.
 fn command_uses_table_export_order(id: &str, params: &serde_json::Value) -> bool {

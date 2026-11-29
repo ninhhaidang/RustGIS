@@ -117,3 +117,25 @@ fn offline_areas_in_a_project_package_are_counted_too() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].starts_with("Package Project: 6 layer(s) stay linked"), "{}", said[0]);
 }
+
+/// A layer file holding a group (#2870) embeds its local rasters and names the layers it leaves
+/// linked, as a package does; it adds back whole in another session.
+#[test]
+fn a_group_layer_file_names_the_layers_it_leaves_linked() {
+    let f = Fixture::new("group-file-linked");
+    let (mut s, Layers { cities, countries, dem }) = populated(&f);
+    s.run("group.add", &json!({"name": "Base", "layers": [cities, countries, dem]})).unwrap();
+    let path = f.file("out/base.rgislyr");
+    let mark = s.notice_mark();
+    s.run("layer.save", &json!({"group": "Base", "path": path})).unwrap();
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("outside the layer file")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].starts_with("Save Layer File: 2 layer(s) stay linked to files outside the layer file"), "{}", said[0]);
+    assert!(said[0].ends_with(": Countries, Cities"), "the raster is embedded: {}", said[0]);
+    let mut other = session();
+    let r = other.run("layer.addLayerFile", &json!({"path": path})).unwrap();
+    assert_eq!((r["layers"].as_array().map(Vec::len), r["groups"].as_array().map(Vec::len)), (Some(3), Some(1)));
+    let m = other.map();
+    let raster = m.layers.iter().find_map(|l| l.raster.as_ref()).unwrap();
+    assert!(raster.embedded.is_some() && raster.path.is_none(), "embedded, not linked");
+}

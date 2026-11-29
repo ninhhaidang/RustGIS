@@ -269,7 +269,7 @@ layer.remove layer?
 layer.rename layer? name
 layer.repairSource layer? path table?
 layer.restoreFill layer?
-layer.save layer? path
+layer.save layer? group? path
 layer.scaleRange layer? min? max?
 layer.select layer? mode?
 layer.selectable layer? on?

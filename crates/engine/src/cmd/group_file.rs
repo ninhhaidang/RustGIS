@@ -1,5 +1,6 @@
-//! Layer files holding a group (#2870): the group, its subgroups and their layers, added back
-//! whole by Add Layer File, Add Data and a drop, as Paste Layers places a copied group.
+//! Layer files holding a group (#2870): the group, its subgroups and their layers, saved by
+//! `layer.save` with `"group"` (the group's Save Group File…) and added back whole by Add Layer
+//! File, Add Data and a drop, as Paste Layers places a copied group.
 //!
 //! The file has a layer file's header and lists in place of the one layer:
 //! `{"format": 2, "requires": ["layer-group", …], "groups": [LayerGroup, …], "layers": [Layer, …]}`.
@@ -12,6 +13,7 @@ use rustgis_map::{Layer, LayerGroup, MAX_GROUP_DEPTH, MAX_GROUPS};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::exports::Output;
 use super::layer_copy::{LayerClip, pasted_what};
 use crate::render::rustgis_tiles::address::Reach;
 use crate::{CmdResult, Session};
@@ -91,6 +93,65 @@ pub(crate) fn add_within(s: &mut Session, text: &str, reach: Reach, p: &Value) -
     placed.say(s, "Add Layer File");
     super::layer::settle_added(s, &placed.layers);
     Ok(json!({"layers": placed.layers, "groups": placed.groups, "unmasked": placed.unmasked}))
+}
+
+/// Whether `layer.save` is given a group to save in place of a layer.
+pub(crate) fn saves_group(p: &Value) -> bool {
+    p.get("group").is_some_and(|v| !v.is_null())
+}
+
+/// The groups `p` names with their subgroups, outermost first, and their layers in drawing
+/// order, as Copy Group takes them: copied without their selection, the outermost groups at the
+/// top level.
+fn saved_group(s: &Session, p: &Value) -> Result<(Vec<LayerGroup>, Vec<Layer>), String> {
+    if p.get("layer").is_some_and(|v| !v.is_null()) {
+        return Err("give a layer or a group to save, not both".into());
+    }
+    // Copy Group takes the active layer when no group is named: a save names one.
+    if p.get("group").and_then(Value::as_array).is_some_and(Vec::is_empty) {
+        return Err("name the group to save".into());
+    }
+    let (ids, mut groups) = super::layer_copy::copy_selection(s, &json!({"group": p["group"]}))?;
+    let m = s.map();
+    let layers = ids
+        .iter()
+        .filter_map(|id| m.layer(*id))
+        .map(|l| {
+            let mut l = l.clone();
+            l.selection.clear();
+            l.synced = None;
+            l
+        })
+        .collect();
+    let saved: HashSet<u32> = groups.iter().map(|g| g.id).collect();
+    for g in &mut groups {
+        g.parent = g.parent.filter(|p| saved.contains(p));
+    }
+    Ok((groups, layers))
+}
+
+/// What saving the group `p` names says of its layers under construction.
+pub(crate) fn construction_notes(s: &Session, p: &Value) -> Result<Vec<rustgis_data::loss::Note>, String> {
+    let (_, layers) = saved_group(s, p)?;
+    let m = s.map();
+    s.constructions.output_notes(layers.iter().filter_map(|l| m.layer(l.id)).map(|l| (m.instance_id(), l)))
+}
+
+/// The layer file of the group `p` names, for the file `out` describes: its name (the outermost
+/// group's), its bytes, and what it says of the layers left linked to files outside it. Local
+/// rasters are embedded within one budget for the whole file, as a map file's are.
+pub(crate) fn output_within(s: &mut Session, p: &Value, out: Output<'_>) -> Result<(String, Vec<u8>, Option<String>), String> {
+    let (groups, layers) = saved_group(s, p)?;
+    if layers.iter().any(|l| l.dataset.source.as_deref().is_some_and(|source| source.starts_with("geolibre-pending:"))) {
+        return Err("a layer of the group is still downloading; wait for it to finish before saving".into());
+    }
+    let mut budget = super::items::MAX_EMBED;
+    let layers: Vec<Layer> = layers.into_iter().map(|l| super::items::embed_layer(l, &mut budget)).collect();
+    let linked: Vec<&str> = layers.iter().filter(|l| l.linked_file().is_some()).map(|l| l.name.as_str()).collect();
+    let linked = super::items::linked_said("Save Layer File", "the layer file", &linked);
+    let name = groups.first().map(|g| g.name.clone()).unwrap_or_default();
+    let bytes = super::items::durable_bytes_with(s, layers, |layers| crate::project::group_file_within(&groups, layers, out))?;
+    Ok((name, bytes, linked))
 }
 
 /// The group file in `text`, refused whole when it is damaged.
@@ -353,6 +414,61 @@ mod tests {
         let from = s.notices.len();
         s.run("layer.addLayerFile", &json!({"text": missing})).unwrap();
         assert_eq!(said(&s, from), Vec::<String>::new());
+    }
+
+    /// Save Group File writes the group, its subgroups and their layers, which add back whole;
+    /// a subgroup saved alone is at the top level of its file.
+    #[test]
+    fn a_saved_group_adds_back_whole() {
+        let mut s = sample();
+        let path = std::env::temp_dir().join(format!("rustgis-2870-save-{}.rgislyr", std::process::id()));
+        let at = path.to_string_lossy().to_string();
+        let read = |path: &std::path::Path| -> Value { serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap() };
+        let groups = |file: &Value| -> Vec<(String, bool)> {
+            file["groups"].as_array().unwrap().iter().map(|g| (g["name"].as_str().unwrap().to_string(), g["parent"].is_null())).collect()
+        };
+        s.run("layer.save", &json!({"group": "Places", "path": at})).unwrap();
+        let file = read(&path);
+        assert_eq!((file["format"].clone(), file["requires"][0].clone()), (json!(2), json!(LAYER_GROUP)));
+        assert_eq!(groups(&file), [("Places".to_string(), true), ("Borders".to_string(), false)]);
+        let layers: Vec<&str> = file["layers"].as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap()).collect();
+        assert_eq!(layers, ["Cities", "Countries"]);
+        // Back in another map, as it was.
+        s.run("map.new", &json!({"name": "Second"})).unwrap();
+        s.run("layer.addLayerFile", &json!({"path": at})).unwrap();
+        assert_eq!(names(&s), ["Cities", "Countries"]);
+        let m = s.map();
+        let borders = m.group_of(m.layer_by_name("Countries").unwrap().id).unwrap();
+        let places = borders.parent.and_then(|p| m.group(p)).map(|g| g.name.as_str());
+        assert_eq!((borders.name.as_str(), places), ("Borders", Some("Places")));
+        assert_eq!(m.layer_by_name("Cities").unwrap().mask.as_deref(), Some("Countries"));
+        s.run("layer.save", &json!({"group": "Borders", "path": at})).unwrap();
+        assert_eq!(groups(&read(&path)), [("Borders".to_string(), true)]);
+        std::fs::remove_file(&path).ok();
+        for bad in [json!({"group": "Borders", "layer": "Cities", "path": at}), json!({"group": "Nowhere", "path": at})] {
+            assert!(s.run("layer.save", &bad).is_err(), "{bad}");
+        }
+        assert!(!path.exists(), "nothing written when refused");
+    }
+
+    /// A group is saved with no layer active, as scripts call it; an empty list of groups is
+    /// refused, not taken for the active layer, and an empty group is saved.
+    #[test]
+    fn a_group_is_saved_without_an_active_layer_and_an_empty_list_is_refused() {
+        let mut s = sample();
+        let path = std::env::temp_dir().join(format!("rustgis-2870-active-{}.rgislyr", std::process::id()));
+        let at = path.to_string_lossy().to_string();
+        s.active_layer = None;
+        s.run("layer.save", &json!({"group": "Places", "path": at})).unwrap();
+        std::fs::remove_file(&path).unwrap();
+        s.active_layer = s.map().layers.first().map(|l| l.id);
+        assert!(s.run("layer.save", &json!({"group": [], "path": at})).is_err());
+        assert!(!path.exists(), "nothing written");
+        s.run("group.add", &json!({"name": "Empty"})).unwrap();
+        s.run("layer.save", &json!({"group": "Empty", "path": at})).unwrap();
+        let file: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!((file["groups"].as_array().map(Vec::len), file["layers"].clone()), (Some(1), json!([])));
+        std::fs::remove_file(&path).ok();
     }
 
     /// Import Styles takes the styles of every feature layer in a group file.

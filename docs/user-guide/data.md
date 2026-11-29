@@ -2042,6 +2042,7 @@ RustGIS saves pieces of a project as files you can share and reuse:
 | --- | --- | --- | --- |
 | Map file (a map with its data) | `.rgismap` | Publish › Save As › Map File | Command Search (`map.import`), or drop it on the window |
 | Layer file (a layer with its symbology) | `.rgislyr` | Publish › Save As › Layer File | Add Data |
+| Layer file of a group (the group, its subgroups and their layers) | `.rgislyr` | Save Group File… in the group's menu in the Layers pane | Add Data, Add Layer File, or drop it on the window |
 | Styles (saved symbology) | `.rgisstyle` | Style › Styles › New Style, then Publish › Save As › Style Items | Style › Styles › Add Style File |
 | [Color ramps](cartography.md#custom-color-ramps) | `.rgisramp` (also reads QGIS `.xml`/`.qml`, GDAL color `.txt` and GMT `.cpt`) | Publish › Save As › Color Ramps, or by hand | Style › Styles › Add Color Ramp File |
 | Project template (the setup without features) | `.rgistemplate` | Publish › Save As, or Command Search (`project.saveTemplate`) | Command Search (`project.fromTemplate`) |
@@ -2063,6 +2064,15 @@ layer file, map file or project. Data › Layer Templates adds empty layers with
 (places, routes, areas, observations…) to draw into. Add Folder connects a folder to the Browser,
 which also lists the project's layouts, styles and tasks. A task's steps each run a command; New Task
 From History turns the geoprocessing history into a task you can replay.
+
+A layer file of a group is for a base shared by many maps (towns, roads, rivers, boundaries):
+the layers are saved as a layer file saves one, features inside and local rasters embedded within
+one budget for the whole file (a package's), and the layers left linked to files outside it are
+named. Added, the groups come in nested as saved, with their visibility, transparency,
+visibility ranges and folding, at the top of the map in one undo step; a name the map has gets
+" copy", as when pasting. They are copies: later changes to the file don't reach the project.
+Scripts use `layer.save` with `"group"` and `layer.addLayerFile` (`"group"` or `"to"` place it
+elsewhere).
 
 Saved projects, templates, map and layer files, and packages remove recognized credentials from
 supported addresses and recognized executable parameters. The open project keeps its credentials. Removal

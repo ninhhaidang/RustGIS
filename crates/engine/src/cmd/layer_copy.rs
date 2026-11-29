@@ -258,7 +258,7 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
 }
 
 /// Resolves explicit layer lists and expanded groups with copy's precise active-layer fallback.
-fn copy_selection(input: &impl super::InputSource, p: &Value) -> Result<(Vec<u32>, Vec<LayerGroup>), String> {
+pub(crate) fn copy_selection(input: &impl super::InputSource, p: &Value) -> Result<(Vec<u32>, Vec<LayerGroup>), String> {
     let context = input.input_context();
     let s = &context;
     let mut ids: Vec<u32> = Vec::new();
