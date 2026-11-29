@@ -401,13 +401,22 @@ fn color(p: &Value, k: &str) -> Result<Option<String>, String> {
 
 /// The picture's bytes as base64, from `image` or a file `path`.
 pub(crate) fn picture(p: &Value) -> Result<String, String> {
-    let b64 = match (ps(p, "image"), ps(p, "path")) {
-        (Some(b), _) => b.trim().to_string(),
-        (None, Some(path)) => {
-            base64::engine::general_purpose::STANDARD.encode(read_picture_file(path, MAX_PICTURE).map_err(PictureFileError::message)?)
-        }
-        (None, None) => return Err("a picture needs an image or a path".into()),
-    };
+    match (ps(p, "image"), ps(p, "path")) {
+        (Some(b), _) => checked_picture(b.trim().to_string()),
+        (None, Some(path)) => picture_file(path, path),
+        (None, None) => Err("a picture needs an image or a path".into()),
+    }
+}
+
+/// The bytes of the picture file at `path` as base64: read by [`read_picture_file`], at most
+/// 16 MiB, and a PNG or JPEG. A file that doesn't open or read is called `named` in the refusal.
+pub(crate) fn picture_file(path: &str, named: &str) -> Result<String, String> {
+    let bytes = read_picture_file(path, MAX_PICTURE).map_err(|e| e.message(named))?;
+    checked_picture(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
+/// `b64` when it is at most 16 MiB of a PNG or JPEG image.
+pub(crate) fn checked_picture(b64: String) -> Result<String, String> {
     if b64.len() > MAX_PICTURE / 3 * 4 + 4 {
         return Err("the picture is too large".into());
     }
@@ -417,7 +426,8 @@ pub(crate) fn picture(p: &Value) -> Result<String, String> {
     Ok(b64)
 }
 
-/// Why [`read_picture_file`] gave no picture, with how many of its bytes were read.
+/// Why [`read_picture_file`] gave no picture, with how many of its bytes were read. The reasons
+/// never hold the path: [`PictureFileError::message`] names the file as its caller chooses.
 pub(crate) enum PictureFileError {
     /// It isn't a regular file, or doesn't open: none read.
     Unopened(String),
@@ -436,10 +446,10 @@ impl PictureFileError {
         }
     }
 
-    /// What a command says of it.
-    pub(crate) fn message(self) -> String {
+    /// What a command says of it, the file called `named` where it is the file's fault.
+    pub(crate) fn message(self, named: &str) -> String {
         match self {
-            Self::Unopened(why) | Self::Unread(why, _) => why,
+            Self::Unopened(why) | Self::Unread(why, _) => format!("{named}: {why}"),
             Self::TooLarge(_) => "the picture is too large".into(),
         }
     }
@@ -449,13 +459,14 @@ impl PictureFileError {
 /// or endless file is too), its provenance kept. Only a regular file is opened: opening a named
 /// pipe or a device (`/dev/stdin`) waits for a writer, and this runs on the command's thread.
 pub(crate) fn read_picture_file(path: &str, max: usize) -> Result<Vec<u8>, PictureFileError> {
-    let unopened = |e: std::io::Error| PictureFileError::Unopened(format!("{path}: {e}"));
+    // The system's own words for an error (`std::io::Error`'s display) don't hold the path.
+    let unopened = |e: std::io::Error| PictureFileError::Unopened(e.to_string());
     if !std::fs::metadata(path).map_err(unopened)?.is_file() {
-        return Err(PictureFileError::Unopened(format!("{path}: not a regular file")));
+        return Err(PictureFileError::Unopened("not a regular file".into()));
     }
     let file = rustgis_data::provenance::open(path).map_err(unopened)?;
     let bytes = read_within(&file, max).map_err(|(e, n)| match e {
-        Some(e) => PictureFileError::Unread(format!("{path}: {e}"), n),
+        Some(e) => PictureFileError::Unread(e.to_string(), n),
         None => PictureFileError::TooLarge(n),
     })?;
     rustgis_data::provenance::buffer(std::path::Path::new(path), &file, &bytes);
