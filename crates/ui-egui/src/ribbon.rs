@@ -1319,6 +1319,12 @@ fn project_group(app: &mut RustGisApp, ui: &mut Ui) {
     group(ui, "Project", |ui| {
         big(ui, app, "new_map", "New\nMap", "Add a new map to the project.", "map.new", Value::Null, false, false);
         big_menu(ui, app, "new_layout", "New\nLayout", "Add a page layout for printing and exporting the map.", |ui, app| {
+            // A publication layout asked step by step: its size, style and texts too (#2850).
+            if ui.button(tl!("Layout Wizard…")).clicked() {
+                let _ = app.run("ui.dialog", json!({"name": "publicationWizard"}));
+                ui.close();
+            }
+            ui.separator();
             for (id, label, w, h) in rustgis_engine::map::layout::PAGES {
                 if ui.button(page_label(label, *w, *h)).clicked() {
                     let _ = app.run("layout.new", json!({"page": id}));
@@ -1349,12 +1355,6 @@ fn project_group(app: &mut RustGisApp, ui: &mut Ui) {
                         publication_layout(app, profile, None);
                         ui.close();
                     }
-                }
-                // The same layout asked step by step: its texts and accent too (#2850).
-                ui.separator();
-                if ui.button(tl!("Publication Layout Wizard…")).clicked() {
-                    let _ = app.run("ui.dialog", json!({"name": "publicationWizard"}));
-                    ui.close();
                 }
             });
             ui.separator();
@@ -2800,14 +2800,32 @@ fn extension_groups(app: &mut RustGisApp, ui: &mut Ui, id: &str) {
     }
 }
 
-/// The Publish tab: the open layout's groups first, then reports, presentations, export and
-/// sharing.
+/// The Publish tab: the open layout's groups first, then the Layout Wizard, reports,
+/// presentations, export and sharing.
 fn publish_tab(app: &mut RustGisApp, ui: &mut Ui) {
     layout_groups(app, ui);
+    new_publication_group(app, ui);
     report_group(app, ui);
     presentation_group(app, ui);
     share_groups(app, ui);
     thumbnail_group(app, ui);
+}
+
+/// The Layout Wizard, ahead of the reports so it is in reach without scrolling (#3115).
+fn new_publication_group(app: &mut RustGisApp, ui: &mut Ui) {
+    group(ui, "New", |ui| {
+        big(
+            ui,
+            app,
+            "new_layout",
+            "Layout\nWizard…",
+            "Make a publication sheet or figure of the map view, asked step by step.",
+            "ui.dialog",
+            json!({"name": "publicationWizard"}),
+            false,
+            false,
+        );
+    });
 }
 
 /// The layer selected in Layers.
@@ -7080,10 +7098,11 @@ mod tests {
         assert!(l.elements.iter().all(|e| e.name != "Panel Box" && e.name != "Title"), "a figure, its title left to the caption");
     }
 
-    /// New Layout › Publication Layout › Publication Layout Wizard… opens the wizard and closes
-    /// the menu, with nothing made yet (#2850).
+    /// New Layout › Layout Wizard…, the menu's first row (#3115) and no longer in the
+    /// Publication Layout submenu, opens the wizard and closes the menu, with nothing made yet
+    /// (#2850).
     #[test]
-    fn the_publication_menu_opens_the_wizard() {
+    fn the_new_layout_menu_opens_the_wizard() {
         let mut fonts = false;
         let mut h = egui_kittest::Harness::builder().with_size(vec2(1600.0, 1000.0)).build_ui_state(
             move |ui, app: &mut RustGisApp| {
@@ -7102,12 +7121,34 @@ mod tests {
         h.run();
         h.get_by_label("Publication Layout").hover();
         h.run();
-        h.get_by_label("Publication Layout Wizard…").click();
+        // One row, the submenu open or not, above the first page size.
+        let wizard = h.get_by_label("Layout Wizard…").rect();
+        let (_, first, w, height) = rustgis_engine::map::layout::PAGES[0];
+        let page = h.query_all_by_label(&page_label(first, w, height)).next().expect("the page sizes").rect();
+        assert!(wizard.max.y <= page.min.y, "the wizard at {wizard:?}, the first page size at {page:?}");
+        h.get_by_label("Layout Wizard…").click();
         h.run();
         assert_eq!(h.state().dialogs.open, Some("publicationWizard"));
         assert!(h.state().dialogs.publication.is_some());
         assert_eq!(h.state().session.project.layouts.len(), before, "nothing made yet");
-        assert!(h.query_by_label("Publication Layout Wizard…").is_none(), "the menu closed");
+        assert!(h.query_by_label("Layout Wizard…").is_none(), "the menu closed");
+    }
+
+    /// Publish › New › Layout Wizard… comes before the reports, so it needs no scrolling with no
+    /// layout open, and opens the wizard, with nothing made yet (#3115).
+    #[test]
+    fn the_publish_tab_opens_the_wizard() {
+        let mut h = tab_harness(cities(), publish_tab);
+        let before = h.state().session.project.layouts.len();
+        let wizard = h.get_by_label("Layout Wizard…").rect();
+        let report = h.get_by_label("New Report").rect();
+        assert!(wizard.max.x <= report.min.x, "the wizard at {wizard:?}, New Report at {report:?}");
+        assert!(wizard.max.x <= 1366.0, "the wizard at {wizard:?}, past a 1366 px window");
+        h.get_by_label("Layout Wizard…").click();
+        h.run();
+        assert_eq!(h.state().dialogs.open, Some("publicationWizard"));
+        assert!(h.state().dialogs.publication.is_some());
+        assert_eq!(h.state().session.project.layouts.len(), before, "nothing made yet");
     }
 
     /// A submenu of short rows (a sheet's styles) opens at least SUBMENU_MIN_W wide, not as a

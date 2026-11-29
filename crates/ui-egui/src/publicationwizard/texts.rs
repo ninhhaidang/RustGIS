@@ -281,7 +281,7 @@ mod tests {
         let long = "a long headline figure of sixty characters, or about as many".to_string();
         d.figures = [(long.clone(), long.clone()), (long.clone(), long.clone()), (long.clone(), long)];
         let mut h = harness_sized(app, egui::vec2(420.0, 360.0));
-        let window = |h: &Wizard| h.get_by_role_and_label(Role::Window, "Publication Layout Wizard").rect();
+        let window = |h: &Wizard| h.get_by_role_and_label(Role::Window, "Layout Wizard").rect();
         let next = |h: &Wizard| h.get_by_role_and_label(Role::Button, "Next").rect();
         let (size, at_next) = (window(&h).size(), next(&h));
         h.state_mut().dialogs.publication.as_mut().unwrap().step = Step::Texts;

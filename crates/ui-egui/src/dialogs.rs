@@ -59,7 +59,7 @@ pub struct Dialogs {
     /// Map-local layer IDs require the dialog to retain its original project and map as well.
     pub projection_map: Option<MapOwner>,
     pub geometry: Option<crate::geometrycalc::Form>,
-    /// Publication Layout Wizard: what it has asked so far (#2850).
+    /// Layout Wizard: what it has asked so far (#2850).
     pub publication: Option<crate::publicationwizard::Draft>,
     pub repair: Option<crate::repairsource::Form>,
     pub conflicts: Option<crate::conflictsui::Form>,

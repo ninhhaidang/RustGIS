@@ -1,4 +1,4 @@
-//! Publication Layout Wizard: `layout.publication` asked step by step (size, map, style, elements,
+//! Layout Wizard: `layout.publication` asked step by step (size, map, style, elements,
 //! placement, texts, sources and reference, accent), then made at once, as the New Layout ›
 //! Publication Layout menu makes it (#2850).
 mod accent;
@@ -546,7 +546,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     let screen = ctx.content_rect();
     let width = crate::widgets::dialog_width(ctx, SIZE.x, frame);
     let list = screen.width() >= LIST_FROM;
-    egui::Window::new(tl!("Publication Layout Wizard"))
+    egui::Window::new(tl!("Layout Wizard"))
         .id(egui::Id::unique("publication_wizard"))
         .frame(frame)
         .open(&mut open)
@@ -860,7 +860,7 @@ mod tests {
     }
 
     fn window(h: &egui_kittest::Harness<'static, RustGisApp>) -> egui::Rect {
-        h.get_by_role_and_label(Role::Window, "Publication Layout Wizard").rect()
+        h.get_by_role_and_label(Role::Window, "Layout Wizard").rect()
     }
 
     /// Drags the window's bottom right corner `by` points.
