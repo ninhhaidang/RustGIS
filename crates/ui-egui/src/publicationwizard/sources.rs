@@ -69,21 +69,21 @@ fn heading(ui: &mut egui::Ui, d: &mut Draft, label: &str, at: usize) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::harness::*;
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
     use rustgis_engine::map::layout::ElementKind;
 
-    type Wizard = egui_kittest::Harness<'static, RustGisApp>;
+    pub(in crate::publicationwizard) type Wizard = egui_kittest::Harness<'static, RustGisApp>;
 
     fn draft() -> Draft {
         Draft::new(&app().session)
     }
 
     /// The wizard on `step`, over the sample project (its map has vector layers).
-    fn at(step: Step, set: impl FnOnce(&mut Draft)) -> Wizard {
+    pub(in crate::publicationwizard) fn at(step: Step, set: impl FnOnce(&mut Draft)) -> Wizard {
         let mut app = app();
         open(&mut app);
         let d = app.dialogs.publication.as_mut().unwrap();
@@ -92,12 +92,12 @@ mod tests {
         harness(app)
     }
 
-    fn wizard(h: &Wizard) -> &Draft {
+    pub(in crate::publicationwizard) fn wizard(h: &Wizard) -> &Draft {
         h.state().dialogs.publication.as_ref().expect("the wizard is open")
     }
 
     /// The first vector layer of the active map, which the statistic menu lists.
-    fn layer(h: &Wizard) -> String {
+    pub(in crate::publicationwizard) fn layer(h: &Wizard) -> String {
         crate::textform::StatLayer::of_map(h.state().session.map()).first().expect("a vector layer").name.clone()
     }
 
@@ -107,7 +107,7 @@ mod tests {
     }
 
     /// Insert Statistic › the first layer › Count.
-    fn insert_count(h: &mut Wizard) -> String {
+    pub(in crate::publicationwizard) fn insert_count(h: &mut Wizard) -> String {
         let name = layer(h);
         let token = format!("{{count:{name}}}");
         for label in ["Insert Statistic", &name, &format!("Count  {token}")] {

@@ -64,6 +64,8 @@ enum LeftOut {
     NoSources,
     NoReference,
     NotEditorial,
+    NotEdge,
+    NoFigures,
 }
 
 /// A text field of the wizard that takes a layer statistic.
@@ -76,6 +78,10 @@ enum Field {
     Author,
     Reference,
     Heading(usize),
+    Kicker,
+    /// A headline figure's value and its label, by the figure's place.
+    FigureValue(usize),
+    FigureLabel(usize),
 }
 
 impl Field {
@@ -83,6 +89,7 @@ impl Field {
     fn step(self) -> Step {
         match self {
             Field::Title | Field::Subtitle | Field::Note | Field::Author | Field::Heading(2) => Step::Texts,
+            Field::Kicker | Field::FigureValue(_) | Field::FigureLabel(_) => Step::Texts,
             Field::Sources | Field::Reference | Field::Heading(_) => Step::Sources,
         }
     }
@@ -109,6 +116,12 @@ pub struct Draft {
     pub title: String,
     /// Whether the title was typed; until then it is the active map's name, as the menu's.
     pub title_typed: bool,
+    /// An edge sheet's short line over its title.
+    pub kicker: String,
+    /// The headline figures of an edge or panel sheet, each a value and its label.
+    pub figures: [(String, String); 3],
+    /// An edge sheet's paper, or `None` for white, as `layout.page` keeps it.
+    pub paper: Option<egui::Color32>,
     pub subtitle: String,
     pub note: String,
     pub sources: String,
@@ -156,6 +169,9 @@ impl Draft {
             style: "classic".into(),
             title: s.map().name.clone(),
             title_typed: false,
+            kicker: String::new(),
+            figures: Default::default(),
+            paper: None,
             subtitle: String::new(),
             note: String::new(),
             sources: String::new(),
@@ -245,6 +261,19 @@ impl Draft {
                 p[key] = json!(text.trim());
             }
         }
+        if self.left_out(Field::Kicker).is_none() && !self.kicker.trim().is_empty() {
+            p["kicker"] = json!(self.kicker.trim());
+        }
+        let figures: Vec<Value> = self
+            .figures_sent()
+            .map(|(value, label)| if label.is_empty() { json!({"value": value}) } else { json!({"value": value, "label": label}) })
+            .collect();
+        if !figures.is_empty() {
+            p["figures"] = json!(figures);
+        }
+        if let Some(c) = self.paper_sent() {
+            p["paper"] = json!(hex(c));
+        }
         if self.no_author {
             p["author"] = json!("");
         }
@@ -277,6 +306,22 @@ impl Draft {
         self.style == "editorial"
     }
 
+    fn edge(&self) -> bool {
+        self.style == "edge"
+    }
+
+    /// The headline figures sent, in their order: those with a value, each trimmed, none for a
+    /// sheet that draws none.
+    fn figures_sent(&self) -> impl Iterator<Item = (&str, &str)> {
+        let drawn = self.left_out(Field::FigureValue(0)).is_none();
+        self.figures.iter().map(|(value, label)| (value.trim(), label.trim())).filter(move |(value, _)| drawn && !value.is_empty())
+    }
+
+    /// The paper sent: the one picked, on an edge sheet; white is left to the command.
+    fn paper_sent(&self) -> Option<egui::Color32> {
+        self.paper.filter(|&c| self.edge() && c != egui::Color32::WHITE)
+    }
+
     /// Why the sheet has no place for `field`'s text, if it hasn't: what is sent, what the review
     /// says isn't used and which boxes are off all follow from this.
     fn left_out(&self, field: Field) -> Option<LeftOut> {
@@ -284,6 +329,8 @@ impl Draft {
             Field::Heading(0) if lines(&self.sources).next().is_none() => Some(LeftOut::NoSources),
             Field::Reference | Field::Heading(1) if self.no_reference => Some(LeftOut::NoReference),
             Field::Heading(2) if !self.editorial() => Some(LeftOut::NotEditorial),
+            Field::Kicker if !self.edge() => Some(LeftOut::NotEdge),
+            Field::FigureValue(_) | Field::FigureLabel(_) if !self.edge() && self.style != "panel" => Some(LeftOut::NoFigures),
             _ => None,
         }
     }
@@ -291,7 +338,8 @@ impl Draft {
     /// Whether `field`'s box is switched off or not shown. The sources' heading stays on with no
     /// sources, which may be typed after it.
     fn off(&self, field: Field) -> bool {
-        field == Field::Author && self.no_author || matches!(self.left_out(field), Some(LeftOut::NoReference | LeftOut::NotEditorial))
+        field == Field::Author && self.no_author
+            || matches!(self.left_out(field), Some(LeftOut::NoReference | LeftOut::NotEditorial | LeftOut::NotEdge | LeftOut::NoFigures))
     }
 
     fn field_mut(&mut self, field: Field) -> &mut String {
@@ -306,6 +354,9 @@ impl Draft {
             Field::Heading(0) => sources,
             Field::Heading(1) => reference,
             Field::Heading(_) => column,
+            Field::Kicker => &mut self.kicker,
+            Field::FigureValue(at) => &mut self.figures[at].0,
+            Field::FigureLabel(at) => &mut self.figures[at].1,
         }
     }
 

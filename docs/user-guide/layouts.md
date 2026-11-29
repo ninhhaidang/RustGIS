@@ -45,8 +45,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     if it has one, with the accent colour picked, or else its own, where the sheet takes it, which
     Classic's doesn't; a click on the outline picks the style), the elements, the placement, the
     texts (title, the active map's name until one is typed; subtitle, note and credit line, or none;
-    an Editorial sheet's column heading), the sources and reference (each one per line, with its
-    heading; the reference can be left out) and the accent colour, then shows what was picked;
+    an Editorial sheet's column heading; an Edge sheet's kicker; the headline figures of an Edge or
+    Panel sheet, up to three, each a value and its label), the sources and reference (each one per
+    line, with its heading; the reference can be left out) and the accent colour, with an Edge
+    sheet's paper (the texts' colour follows it as the sheet is made, which Page Color afterwards
+    doesn't change), then shows what was picked;
     **Create** makes the layout as the menu does. **Insert Statistic**, on the texts and sources
     steps, adds a layer figure of the active map to the field the cursor was last in there (the note
     or the sources, where it was in none). The map extent is the view, the features one layer shows
