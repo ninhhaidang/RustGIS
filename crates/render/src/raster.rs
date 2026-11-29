@@ -229,16 +229,23 @@ pub(crate) fn draw_in_place(
     read.extend(alpha);
     // The strips in view: one, or two across a 0–360° grid's seam.
     let strips: Vec<(f64, f64)> = std::iter::once(want.cols).chain(want.cols2).collect();
+    // A pixel past each side for bilinear sampling, or the cells flat ground's detail averages
+    // (#3143), so the part's edge is drawn as the whole image's.
+    let pad = match style.renderer {
+        RasterRenderer::ShadedRelief { flats: Some(f), .. } if f.amount > 0.0 => f.size.min(Flats::MAX_SIZE) + 1,
+        _ => 1,
+    };
     let mut window = None;
     while let Some(l) = levels.get(level) {
-        // The part in view, in the level's pixels, a pixel past each side (for bilinear sampling).
+        // The part in view, in the level's pixels, `pad` past each side.
         let (sx, sy) = (f64::from(l.width) / f64::from(r.width.max(1)), f64::from(l.height) / f64::from(r.height.max(1)));
         let edge = |v: f64, k: f64, max: u32| ((v * k).floor() as i64).clamp(0, i64::from(max)) as u32;
         let cols: Vec<(u32, u32)> = strips
             .iter()
-            .map(|c| (edge(c.0, sx, l.width).saturating_sub(1), edge(c.1, sx, l.width).saturating_add(2).min(l.width)))
+            .map(|c| (edge(c.0, sx, l.width).saturating_sub(pad), edge(c.1, sx, l.width).saturating_add(pad + 1).min(l.width)))
             .collect();
-        let rows = (edge(want.rows.0, sy, l.height).saturating_sub(1), edge(want.rows.1, sy, l.height).saturating_add(2).min(l.height));
+        let rows =
+            (edge(want.rows.0, sy, l.height).saturating_sub(pad), edge(want.rows.1, sy, l.height).saturating_add(pad + 1).min(l.height));
         if cols.iter().all(|cols| rustgis_tiles::cog::raster::fits(address, level, *cols, rows, &read)) {
             window = Some((level, cols, rows));
             break;
