@@ -1000,6 +1000,15 @@ pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     } else {
         (level, 1)
     };
+    // The cells read, said when they aren't the size asked (the overview nearest it, or a whole
+    // number of a file in strips' cells): the cube is that much finer or coarser.
+    if let Some(size) = size {
+        let got = lt.pixel_width.abs();
+        if (got - size).abs() > size * 1e-6 {
+            let show = |v: f64| format!("{v:.9}").trim_end_matches('0').trim_end_matches('.').to_string();
+            s.notify(format!("cellSize {} is read as {}: the files' cells nearest it", show(size), show(got)), false);
+        }
+    }
     let read_tile_rows = layout.levels.get(read).map_or(1, |l| l.tile_height).div_ceil(factor).max(1);
     // The area, in the files' coordinates: the box's edges, each at 32 points, as a curved grid
     // (MODIS's sinusoidal) bends them. A point the system refuses (one it can't bring back,
@@ -1772,7 +1781,17 @@ fn add_cube(s: &mut Session, p: &Value) -> CmdResult {
             m.layers.retain(|l| layers_before.contains(&l.id));
         };
         for (tile, by_day) in &tiles {
-            let urls: Vec<(f64, String)> = by_day.iter().map(|(d, u)| (*d as f64 * 86_400_000.0, format!("{u}{look}"))).collect();
+            // Each date's file keeps the cube's look, and says it is a data cube's: the map draws
+            // it in place in strips too (#2592), at every date the slider shows.
+            let urls: Vec<(f64, String)> = by_day
+                .iter()
+                .map(|(d, u)| {
+                    let file = format!("{u}{look}");
+                    let mut cube = crate::render::rustgis_tiles::cog::split(&file).1;
+                    cube.cube = true;
+                    (*d as f64 * 86_400_000.0, crate::render::rustgis_tiles::cog::with_look(&file, &cube))
+                })
+                .collect();
             let Some((_, first)) = urls.first() else { continue };
             let name = if many { format!("{base} {tile}") } else { base.clone() };
             let r = match super::layer::add_url(s, &json!({"url": first, "name": name, "cube": true, "connection": p.get("connection")})) {

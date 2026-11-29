@@ -4,10 +4,10 @@
 use super::*;
 
 /// Two dates of a 300 × 200 file of 0.01° cells from 10° E, 46° N, a row a strip, cell (x, y)
-/// 7 x − 3 y: the API's address.
-fn collection() -> String {
+/// 7 x − 3 y: the API's address, and the files' requests (a path and its range, empty when whole).
+fn collection() -> (String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
     let file = rustgis_data::raster::cog::example_strips(300, 200, 1);
-    let (files, _) = serve_ranged_files(vec![("/a.tif".into(), file.clone()), ("/b.tif".into(), file)]);
+    let (files, asked) = serve_ranged_files(vec![("/a.tif".into(), file.clone()), ("/b.tif".into(), file)]);
     let features: Vec<String> = [("a", "2026-04-02"), ("b", "2026-05-04")]
         .iter()
         .map(|(id, d)| {
@@ -19,7 +19,7 @@ fn collection() -> String {
         })
         .collect();
     let search = format!(r#"{{"type": "FeatureCollection", "features": [{}]}}"#, features.join(","));
-    format!("{}/v1", serve_routes(vec![("/v1/search", search)], 64))
+    (format!("{}/v1", serve_routes(vec![("/v1/search", search)], 64)), asked)
 }
 
 /// The first raster `cube.reduce` adds for `p`.
@@ -35,7 +35,7 @@ fn reduce(s: &mut Session, p: &Value) -> std::sync::Arc<rustgis_data::raster::Ra
 /// take.
 #[test]
 fn a_cube_of_geotiffs_in_strips_is_reduced_from_their_windows() {
-    let api = collection();
+    let (api, _) = collection();
     let mut s = Session::new(Project::default());
     let p = json!({"url": api, "collection": "wpm", "asset": "BAND0", "bbox": [10.5, 45.0, 10.8, 45.3], "start": "2026-04-01",
         "end": "2026-05-31", "stat": "mean"});
@@ -118,4 +118,41 @@ fn averaged_blocks_cross_the_seam_of_two_files_in_strips() {
             assert!((f64::from(got) - mean).abs() < 1e-3, "block ({x}, {y}) of columns {cx}–{}: {got}, not {mean}", cx + 2);
         }
     }
+}
+
+/// `stac.addCube` over a collection in strips (#2592) adds a tile layer that follows the time
+/// slider through its dates, its files drawn in place: none downloaded whole, no raster layer.
+#[test]
+fn stac_add_cube_draws_a_collection_in_strips_in_place() {
+    let (api, asked) = collection();
+    let mut s = Session::new(Project::default());
+    let layers = s.map().layers.len();
+    let p = json!({"url": api, "collection": "wpm", "asset": "BAND0", "bbox": [10.5, 45.0, 10.8, 45.3], "start": "2026-04-01",
+        "end": "2026-05-31"});
+    let r = s.run("stac.addCube", &p).unwrap_or_else(|e| panic!("{e}"));
+    assert_eq!((r["layers"].as_u64(), r["dates"].as_u64()), (Some(1), Some(2)), "{r}");
+    assert_eq!(s.map().layers.len(), layers, "no raster layer");
+    let t = s.map().tiles.last().unwrap();
+    assert!(t.url.contains("cube=1") && t.time_urls.len() == 2, "{} {:?}", t.url, t.time_urls);
+    let whole: Vec<(String, String)> = asked.lock().unwrap().iter().filter(|(_, range)| range.is_empty()).cloned().collect();
+    assert!(whole.is_empty(), "downloaded whole: {whole:?}");
+}
+
+/// A cube's cellSize read at another size, the nearest whole number of a file in strips' cells,
+/// says so (AGENTS.md, Never silent); one that is a whole number of them says nothing.
+#[test]
+fn a_cubes_cell_size_read_at_another_size_says_so() {
+    let (api, _) = collection();
+    let mut s = Session::new(Project::default());
+    let mut said = |size: f64| {
+        let p = json!({"url": api, "collection": "wpm", "asset": "BAND0", "bbox": [10.5, 45.0, 10.8, 45.3], "start": "2026-04-01",
+            "end": "2026-05-31", "stat": "mean", "cellSize": size, "resampling": "average"});
+        let mark = s.notice_mark();
+        reduce(&mut s, &p);
+        s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    let even = said(0.03);
+    assert!(!even.iter().any(|n| n.contains("is read as")), "{even:?}");
+    let rounded = said(0.025);
+    assert!(rounded.iter().any(|n| n.contains("cellSize 0.025 is read as 0.03")), "{rounded:?}");
 }

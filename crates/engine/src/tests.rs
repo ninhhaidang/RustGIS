@@ -34114,7 +34114,12 @@ fn a_static_collection_by_date_as_a_data_cube() {
     assert!(!said.iter().any(|t| t.contains("left out, as their codes")), "codes read whole leave nothing out: {said:?}");
     let tile = &s.map().tiles[0];
     assert_eq!(tile.time_urls.len(), 2);
-    assert!(tile.time_urls[0].1.ends_with("/2024-01.tiff#range=0,100"), "the range through je:rasters' slope: {}", tile.time_urls[0].1);
+    // The range through je:rasters' slope, and a data cube's file (drawn in place in strips too).
+    assert!(
+        tile.time_urls[0].1.ends_with("/2024-01.tiff#range=0,100&cube=1"),
+        "the range through je:rasters' slope: {}",
+        tile.time_urls[0].1
+    );
     // A document missing: its date is left out, and said.
     let mut gap = Session::new(Project::default());
     let mark = gap.notice_mark();
@@ -34159,6 +34164,21 @@ fn a_static_collection_by_date_as_a_data_cube() {
     p["url"] = json!(odd_url);
     let e = Session::new(Project::default()).run("stac.addCube", &p).unwrap_err();
     assert!(e.contains("1 item(s) left out, as their codes for a failed retrieval"), "{e}");
+}
+
+/// A GeoTIFF in strips too large to read in place (#2592): one strip of 1,048,576 rows, 64 MiB
+/// once read, which even a data cube's file is refused for, as one that isn't cloud-optimised.
+fn strips_too_large() -> Vec<u8> {
+    let mut file = rustgis_data::raster::cog::example_strips(16, 8, 8);
+    let ifd = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
+    let n = u16::from_le_bytes(file[ifd..ifd + 2].try_into().unwrap()) as usize;
+    for e in (0..n).map(|i| ifd + 2 + i * 12) {
+        // ImageLength and RowsPerStrip, both LONG.
+        if matches!(u16::from_le_bytes(file[e..e + 2].try_into().unwrap()), 257 | 278) {
+            file[e + 8..e + 12].copy_from_slice(&(1u32 << 20).to_le_bytes());
+        }
+    }
+    file
 }
 
 /// A STAC collection's band as a data cube on the time slider (#559), from a local API: a tile
@@ -34234,7 +34254,7 @@ fn a_stac_data_cube_on_the_time_slider() {
     // A file per date (the first item of a tile and day), the range in stored values (0.9 / 0.0001).
     assert_eq!(t1.time_urls.len(), 2);
     assert_eq!(t2.time_urls.len(), 1);
-    assert!(t1.time_urls.iter().all(|(_, u)| u.ends_with("#range=0,9000")), "{:?}", t1.time_urls);
+    assert!(t1.time_urls.iter().all(|(_, u)| u.ends_with("#range=0,9000&cube=1")), "{:?}", t1.time_urls);
     assert!(t2.time_urls[0].1.contains("/b1.tif"));
     // The slider: on, over the two dates; at the first, both tiles draw.
     assert_eq!(s.run("time.info", &Value::Null).unwrap()["steps"], 2);
@@ -34265,22 +34285,10 @@ fn a_stac_data_cube_on_the_time_slider() {
     ] {
         assert!(s.run("stac.addCube", &bad).is_err(), "{bad}");
     }
-    // A file read whole (a GeoTIFF that isn't cloud-optimised) can't follow the slider: the cube
-    // is refused, and what it added is taken back, the view its first tile framed included.
-    let gt = rustgis_data::raster::GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.5, pixel_height: -0.5 };
-    let plain = rustgis_data::raster::Raster::new(
-        "p",
-        2,
-        2,
-        vec![vec![1.0; 4]],
-        gt,
-        rustgis_data::raster::Crs::LonLat,
-        None,
-        rustgis_data::raster::ColorHint::Gray,
-        "Float32",
-    )
-    .unwrap();
-    let (file, _) = serve_ranges(rustgis_data::raster::geotiff::write(&plain, 0).unwrap());
+    // A file read whole (a GeoTIFF that can't be read in place, even as a data cube's) can't
+    // follow the slider: the cube is refused, and what it added is taken back, the view its first
+    // tile framed included.
+    let (file, _) = serve_ranges(strips_too_large());
     let one = format!(
         r#"{{"type": "Feature", "id": "p1", "collection": "cube", "bbox": [10, 45, 11, 46], "geometry": null,
            "properties": {{"datetime": "2024-01-01T00:00:00Z", "bdc:tiles": ["P"]}}, "assets": {{"NDVI": {{"href": "{file}/p.tif"}}}}}}"#
@@ -34296,7 +34304,8 @@ fn a_stac_data_cube_on_the_time_slider() {
             &json!({"url": format!("{plain_api}/v1"), "collection": "cube", "asset": "ndvi", "bbox": [10, 45, 11, 46], "start": "2024-01-01", "end": "2024-01-31"}),
         )
         .unwrap_err();
-    assert!(e.contains("not a cloud-optimised"), "{e}");
+    // Downloaded whole as such a file is, it can't be read (its strips are past the bytes).
+    assert!(e.contains("/p.tif"), "{e}");
     assert_eq!((s.map().tiles.len(), s.map().layers.len()), (tiles, layers));
     // The view tile A framed and the slider are put back too.
     assert_eq!(s.map().camera, camera);
@@ -34364,7 +34373,7 @@ fn a_stac_data_cube_from_a_plugin_command_in_the_app() {
     assert!(s.take_url_requests().is_empty(), "a cube's files are read in place, not left to the app to download");
     let t1 = s.map().tiles.iter().find(|t| t.name.ends_with("T1")).unwrap();
     assert_eq!(t1.time_urls.len(), 2);
-    assert!(t1.time_urls.iter().all(|(_, u)| u.ends_with("#range=0,9000")), "{:?}", t1.time_urls);
+    assert!(t1.time_urls.iter().all(|(_, u)| u.ends_with("#range=0,9000&cube=1")), "{:?}", t1.time_urls);
     assert_eq!(s.map().tiles.iter().filter(|t| !t.time_urls.is_empty()).count(), 2);
     assert_eq!(s.run("time.info", &Value::Null).unwrap()["steps"], 2);
     s.run("time.goTo", &json!({"step": 1})).unwrap();
@@ -34397,14 +34406,9 @@ fn a_stac_data_cube_from_a_plugin_command_in_the_app() {
     assert!(e.contains("left to the app to download") && !e.contains("not a cloud-optimised"), "{e}");
     assert_eq!((s.map().tiles.len(), s.map().layers.len()), (tiles, layers));
     assert!(s.take_url_requests().is_empty(), "the failed command's request is taken back with it");
-    // A file that isn't cloud-optimised is added all the same (its header isn't read on the
+    // A file that can't be read in place is added all the same (its header isn't read on the
     // frame); its header's read fails, and the map drawing it says why, as for any tile layer.
-    let gt = rustgis_data::raster::GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.5, pixel_height: -0.5 };
-    let crs = rustgis_data::raster::Crs::LonLat;
-    let plain =
-        rustgis_data::raster::Raster::new("p", 2, 2, vec![vec![1.0; 4]], gt, crs, None, rustgis_data::raster::ColorHint::Gray, "Float32")
-            .unwrap();
-    let (stripped, _) = serve_ranges(rustgis_data::raster::geotiff::write(&plain, 0).unwrap());
+    let (stripped, _) = serve_ranges(strips_too_large());
     let one = item("p1", "P", "2024-01-01", "p1.tif").replace(&format!("{cog}/"), &format!("{stripped}/"));
     let stripped_api = serve_routes(vec![("/v1/search", format!(r#"{{"type": "FeatureCollection", "features": [{one}]}}"#))], 2);
     let mut flat = Session::new(Project::default());
@@ -34533,6 +34537,7 @@ fn an_entry_without_a_range_takes_one_from_its_files() {
     assert_eq!(r["rangeFrom"], "sample");
     let look = format!("#range={},{}", range[0] / 0.0001, range[1] / 0.0001);
     let tile = &s.map().tiles[0];
+    let look = format!("{look}&cube=1");
     assert!(tile.time_urls.len() == 2 && tile.time_urls.iter().all(|(_, u)| u.ends_with(&look)), "{:?} {look}", tile.time_urls);
     assert_eq!(tile.attribution, "JAXA, A test dataset");
     assert_eq!(
@@ -34546,7 +34551,7 @@ fn an_entry_without_a_range_takes_one_from_its_files() {
     // A range given takes its place, as for any entry.
     let mut t = Session::new(Project::default());
     let r = crate::cmd::cube_catalog::open_entry(&mut t, &entry, &json!({"bbox": [10, 45, 11, 46], "range": [0, 0.01]})).unwrap();
-    assert!(r.get("rangeFrom").is_none() && t.map().tiles[0].time_urls.iter().all(|(_, u)| u.ends_with("#range=0,100")), "{r}");
+    assert!(r.get("rangeFrom").is_none() && t.map().tiles[0].time_urls.iter().all(|(_, u)| u.ends_with("#range=0,100&cube=1")), "{r}");
     // Other text is refused, naming "auto", before anything is read.
     assert!(
         t.run("stac.addCube", &json!({"url": entry.url, "collection": "cube", "asset": "B1", "range": "wide"}))
@@ -34747,7 +34752,7 @@ fn a_catalog_entry_opens_as_its_command_would() {
         .unwrap();
     let urls = |s: &Session| s.map().tiles.iter().map(|t| t.time_urls.clone()).collect::<Vec<_>>();
     assert_eq!(urls(&by_entry), urls(&typed), "the same files, the entry's range in stored values");
-    assert!(urls(&by_entry)[0].iter().all(|(_, u)| u.ends_with("#range=0,9000")));
+    assert!(urls(&by_entry)[0].iter().all(|(_, u)| u.ends_with("#range=0,9000&cube=1")));
     // As one step: undone, the cube goes.
     by_entry.run("edit.undo", &Value::Null).unwrap();
     assert!(by_entry.map().tiles.is_empty());
@@ -34756,7 +34761,7 @@ fn a_catalog_entry_opens_as_its_command_would() {
         crate::cmd::cube_catalog::open_entry(&mut by_entry, &entry, &json!({"bbox": [10, 45, 11, 46], "range": [0, 0.5], "name": "NDVI"}))
             .unwrap();
     assert_eq!(r["layers"], 1);
-    assert!(by_entry.map().tiles[0].time_urls.iter().all(|(_, u)| u.ends_with("#range=0,5000")));
+    assert!(by_entry.map().tiles[0].time_urls.iter().all(|(_, u)| u.ends_with("#range=0,5000&cube=1")));
     assert_eq!(by_entry.map().tiles[0].name, "NDVI");
     // Refused before anything is added: an area the entry has no data in, a period outside its
     // dates, one end of the period alone.

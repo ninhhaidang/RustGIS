@@ -793,14 +793,32 @@ pub fn example(size: u32, tile: u32) -> Vec<u8> {
 /// 10° E, 46° N in cells of 0.01°; cell (x, y) is `7 x − 3 y`.
 #[doc(hidden)]
 pub fn example_strips(width: u32, height: u32, rows: u32) -> Vec<u8> {
+    example_strips_in(width, height, rows, None)
+}
+
+/// [`example_strips`] in UTM zone 23 south (EPSG:32723) from easting 200,000 m, northing
+/// 7,750,000 m (about 47.8° W, 20.3° S, 3° west of the zone's meridian), in cells of 30 m: its
+/// rows lie at an angle to the map's, as a CBERS scene's do.
+#[doc(hidden)]
+pub fn example_strips_utm(width: u32, height: u32, rows: u32) -> Vec<u8> {
+    example_strips_in(width, height, rows, Some(32723))
+}
+
+/// [`example_strips`], in longitude/latitude, or in the UTM zone `utm` names.
+fn example_strips_in(width: u32, height: u32, rows: u32, utm: Option<u16>) -> Vec<u8> {
     use tiff::encoder::{Compression, DeflateLevel, TiffEncoder, colortype};
     let values: Vec<i16> = (0..height).flat_map(|y| (0..width).map(move |x| (7 * x as i32 - 3 * y as i32) as i16)).collect();
+    let (cell, corner) = if utm.is_some() { (30.0, (200_000.0, 7_750_000.0)) } else { (0.01, (10.0, 46.0)) };
+    let keys = match utm {
+        Some(code) => vec![1u16, 1, 0, 2, 1024, 0, 1, 1, 3072, 0, 1, code],
+        None => vec![1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326],
+    };
     let mut out = std::io::Cursor::new(Vec::new());
     let made = TiffEncoder::new(&mut out).map(|e| e.with_compression(Compression::Deflate(DeflateLevel::Balanced))).and_then(|mut enc| {
         let mut img = enc.new_image::<colortype::GrayI16>(width, height)?;
-        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[0.01f64, 0.01, 0.0][..])?;
-        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, 10.0, 46.0, 0.0][..])?;
-        img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &[1u16, 1, 0, 2, 1024, 0, 1, 2, 2048, 0, 1, 4326][..])?;
+        img.encoder().write_tag(Tag::ModelPixelScaleTag, &[cell, cell, 0.0][..])?;
+        img.encoder().write_tag(Tag::ModelTiepointTag, &[0.0f64, 0.0, 0.0, corner.0, corner.1, 0.0][..])?;
+        img.encoder().write_tag(Tag::GeoKeyDirectoryTag, &keys[..])?;
         img.rows_per_strip(rows)?;
         img.write_data(&values)
     });
@@ -859,6 +877,8 @@ pub struct Example {
     pub rounded_down: bool,
     /// Geographic without an EPSG code (no GeographicTypeGeoKey): read as WGS 84, said.
     pub no_epsg: bool,
+    /// In strips of `tile` rows as wide as the image (#2592), no overviews.
+    pub strips: bool,
 }
 
 impl Default for Example {
@@ -884,6 +904,7 @@ impl Default for Example {
             wavelengths: false,
             rounded_down: false,
             no_epsg: false,
+            strips: false,
         }
     }
 }
@@ -896,7 +917,7 @@ pub fn example_with(e: &Example) -> Vec<u8> {
     let planes = if e.planar { nb } else { 1 };
     let per_chunk = nb / planes;
     let mut sizes = vec![size];
-    while !e.no_overviews && *sizes.last().unwrap_or(&tile) > tile {
+    while !e.no_overviews && !e.strips && *sizes.last().unwrap_or(&tile) > tile {
         let last = *sizes.last().unwrap_or(&tile);
         sizes.push(if e.rounded_down { last / 2 } else { last.div_ceil(2) });
     }
@@ -913,13 +934,16 @@ pub fn example_with(e: &Example) -> Vec<u8> {
         .map(|&s| {
             let k = size / s;
             let n = s.div_ceil(tile);
+            // A strip is `tile` rows as wide as the image (the last one what is left).
+            let (count, cw) = if e.strips { (n, s) } else { (n * n, tile) };
             let mut chunks = Vec::new();
             for plane in 0..planes {
-                for i in 0..n * n {
-                    let (tx, ty) = (i % n, i / n);
-                    let mut c = Vec::with_capacity((tile * tile * per_chunk) as usize);
-                    for p in 0..tile * tile {
-                        let (x, y) = (tx * tile + p % tile, ty * tile + p / tile);
+                for i in 0..count {
+                    let (tx, ty) = if e.strips { (0, i) } else { (i % n, i / n) };
+                    let ch = if e.strips { tile.min(s - i * tile) } else { tile };
+                    let mut c = Vec::with_capacity((cw * ch * per_chunk) as usize);
+                    for p in 0..cw * ch {
+                        let (x, y) = (tx * cw + p % cw, ty * tile + p / cw);
                         for b in 0..per_chunk {
                             let band = if e.planar { plane } else { b };
                             let v = if x < s && y < s { value(x * k, y * k, band) } else { 0 };
@@ -964,7 +988,7 @@ pub fn example_with(e: &Example) -> Vec<u8> {
         };
     let mut ifds: Vec<Vec<(u16, V)>> = Vec::new();
     for (i, &s) in sizes.iter().enumerate() {
-        let n = (s.div_ceil(tile) * s.div_ceil(tile) * planes) as usize;
+        let n = (if e.strips { s.div_ceil(tile) } else { s.div_ceil(tile) * s.div_ceil(tile) } * planes) as usize;
         let tagged_huge = e.huge || (e.huge_overviews && i > 0);
         let mut t = vec![
             (254u16, V::L(vec![if i == 0 { 0 } else { 1 }])),
@@ -987,11 +1011,13 @@ pub fn example_with(e: &Example) -> Vec<u8> {
             (262, V::S(vec![if e.classes && !(e.stray && i == 0) { 3 } else { e.photometric }])),
             (277, V::S(vec![nb as u16])),
             (284, V::S(vec![if e.planar { 2 } else { 1 }])),
-            (322, V::L(vec![tile])),
-            (323, V::L(vec![tile])),
-            (324, V::L(vec![0; n])),
-            (325, V::L(images.get(i).map_or(vec![chunk_len; n], |c| c.iter().map(|c| c.len() as u32).collect()))),
         ];
+        let counts = V::L(images.get(i).map_or(vec![chunk_len; n], |c| c.iter().map(|c| c.len() as u32).collect()));
+        if e.strips {
+            t.extend([(273, V::L(vec![0; n])), (278, V::L(vec![tile])), (279, counts)]);
+        } else {
+            t.extend([(322, V::L(vec![tile])), (323, V::L(vec![tile])), (324, V::L(vec![0; n])), (325, counts)]);
+        }
         // The samples past the colour ones (three of an RGB image, else one): the first alpha
         // when asked, the others undefined.
         let colours = if e.photometric == 2 { 3 } else { 1 };
@@ -1065,7 +1091,7 @@ pub fn example_with(e: &Example) -> Vec<u8> {
     out.extend_from_slice(&header_len.to_le_bytes());
     for (lvl, t) in ifds.iter_mut().enumerate() {
         for (tag, v) in t.iter_mut() {
-            if *tag == 324
+            if (*tag == 324 || *tag == 273)
                 && let V::L(offs) = v
             {
                 for (j, o) in offs.iter_mut().enumerate() {

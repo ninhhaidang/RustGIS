@@ -5514,7 +5514,12 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
         // and anything that doesn't answer as one is downloaded whole, as before.
         let unnamed = !tiff && is_unnamed_url(url);
         if (tiff || unnamed) && !scan && !super::b(p, "whole").unwrap_or(false) {
-            let cog = match crate::render::rustgis_tiles::cog::probe_blocking(url) {
+            // A data cube's file is asked for as one: a GeoTIFF in strips is drawn in place then
+            // (#2592), where a single one is downloaded whole.
+            let (_, mut look) = crate::render::rustgis_tiles::cog::split(url);
+            look.cube |= super::b(p, "cube") == Some(true);
+            let asked = crate::render::rustgis_tiles::cog::with_look(url, &look);
+            let cog = match crate::render::rustgis_tiles::cog::probe_blocking(&asked) {
                 Ok(cog) => cog,
                 Err(_) if unnamed => false,
                 Err(e) => return Err(named(e)),
