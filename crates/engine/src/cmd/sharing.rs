@@ -282,16 +282,27 @@ fn share_bytes_inner(s: &mut Session, kind: &str, p: &Value, out: Output<'_>) ->
             let mut m = map_of(s, p)?;
             m.layers.iter_mut().filter(|l| shared_layer("webMap", l)).try_for_each(|l| load_whole(s, l, out, &mut held))?;
             let mut unplaced = Unplaced::default();
-            let html = out.file(|w| write_web_map(w, &m, &m.name, &mut unplaced))?;
+            let mut limited = 0usize;
+            let html = out.file(|w| write_web_map(w, &m, &m.name, &mut unplaced, &mut limited))?;
             unplaced.say(s, "The web map");
+            if limited > 0 {
+                s.notify(format!("{limited} feature(s) left out of the web map: the {MAX_FEATURES} feature limit was reached"), false);
+            }
             Ok((m.name.clone(), html, m.name))
         }
         "webLayer" => {
             let mut l = layer_of(s, p)?;
             load_whole(s, &mut l, out, &mut held)?;
             let mut unplaced = Unplaced::default();
-            let zip = web_layer_zip(s, &l, &mut unplaced, out)?;
+            let mut limited = 0usize;
+            let zip = web_layer_zip(s, &l, &mut unplaced, &mut limited, out)?;
             unplaced.say(s, "The web layer");
+            if limited > 0 {
+                s.notify(
+                    format!("{limited} feature(s) left out of the web layer's viewer page: the {MAX_FEATURES} feature limit was reached"),
+                    false,
+                );
+            }
             Ok((l.name.clone(), zip, l.name.clone()))
         }
         "webStyle" => {
@@ -304,8 +315,12 @@ fn share_bytes_inner(s: &mut Session, kind: &str, p: &Value, out: Output<'_>) ->
             let fields: Option<Vec<String>> =
                 p.get("fields").and_then(Value::as_array).map(|a| a.iter().filter_map(Value::as_str).map(str::to_string).collect());
             let mut unplaced = Unplaced::default();
-            let loc = locator(&l, fields.as_deref(), &mut unplaced, out)?;
+            let mut limited = 0usize;
+            let loc = locator(&l, fields.as_deref(), &mut unplaced, &mut limited, out)?;
             unplaced.say(s, "The locator");
+            if limited > 0 {
+                s.notify(format!("{limited} feature(s) left out of the locator: the {MAX_FEATURES} feature limit was reached"), false);
+            }
             Ok((l.name.clone(), out.json(&loc)?, l.name.clone()))
         }
         "geodataService" => {
@@ -633,20 +648,35 @@ fn css(c: Rgba) -> String {
 
 /// A layer's visible features as GeoJSON, each with its drawn style: in longitude/latitude,
 /// whatever system the layer holds its coordinates in. One with a place that can't be given there
-/// is left out, counted in `unplaced`.
+/// is left out, counted in `unplaced`; visible features past `budget` are counted in `limited`.
 fn styled_features(
     l: &Layer,
     budget: &mut usize,
     unplaced: &mut Unplaced,
+    limited: &mut usize,
     mut each: impl FnMut(Value) -> Result<(), String>,
 ) -> Result<(), String> {
     let rows = l.visible_rows();
+    // Visible features with a geometry from `from` on: the ones the limit leaves out. Features past
+    // the limit are never converted, so one that couldn't be placed is counted here too: it is left
+    // out of the page either way. One pass over the rows, reading no coordinates and without a
+    // Cancel check, like the rest of this command, which runs on the UI thread (not in
+    // `exports::IN_BACKGROUND`).
+    let left_out = |from: usize| {
+        l.dataset.features.rows().enumerate().skip(from).filter(|(i, ft)| rows.get(*i) == Some(&true) && ft.geometry().is_some()).count()
+    };
+    // A layer that can't be given in longitude/latitude fails the page, budget left or not.
+    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
+    if *budget == 0 {
+        *limited = limited.saturating_add(left_out(0));
+        return Ok(());
+    }
     let opacity = 1.0 - f64::from(l.transparency.clamp(0.0, 100.0)) / 100.0;
     // Its symbol by expression (no map scale: the page zooms on its own).
     let styler = l.styler(None);
-    let to = l.dataset.lonlat_conversion().map_err(|e| format!("{}: {e}", l.name))?;
     for (row, ft) in l.dataset.features.rows().enumerate() {
         if *budget == 0 {
+            *limited = limited.saturating_add(left_out(row));
             break;
         }
         if rows.get(row) != Some(&true) {
@@ -674,7 +704,8 @@ fn styled_features(
 /// A self-contained web map page: the map's layers (rasters as images) drawn on a canvas in Web
 /// Mercator, with pan, zoom, a layer list and pop-ups. No libraries or server. Its layers are
 /// written to `page` as they are made, so a page held to a limit stops there.
-fn write_web_map(page: &mut dyn std::io::Write, m: &Map, title: &str, unplaced: &mut Unplaced) -> Result<(), String> {
+/// Visible features past the page's feature limit are counted in `limited`.
+fn write_web_map(page: &mut dyn std::io::Write, m: &Map, title: &str, unplaced: &mut Unplaced, limited: &mut usize) -> Result<(), String> {
     let failed = |e: std::io::Error| e.to_string();
     let mut budget = MAX_FEATURES;
     let mut pictures = 0usize;
@@ -724,7 +755,7 @@ const L=["#,
             // A feature at a time, its members in the order a whole layer's value has them.
             write!(page, r#"{separator}{{"features":["#).map_err(failed)?;
             let mut between = "";
-            styled_features(l, &mut budget, unplaced, |feature| {
+            styled_features(l, &mut budget, unplaced, limited, |feature| {
                 write!(page, "{between}{}", script_json(&feature)).map_err(failed)?;
                 between = ",";
                 Ok(())
@@ -1036,7 +1067,7 @@ fn ogc_entries(parts: &mut Parts<'_>, title: &str, layers: &[&Dataset], unplaced
 }
 
 /// A web layer: the layer as an OGC API Features collection, its style, and a viewer page.
-fn web_layer_zip(s: &Session, l: &Layer, unplaced: &mut Unplaced, out: Output<'_>) -> Result<Vec<u8>, String> {
+fn web_layer_zip(s: &Session, l: &Layer, unplaced: &mut Unplaced, limited: &mut usize, out: Output<'_>) -> Result<Vec<u8>, String> {
     let mut parts = out.parts();
     ogc_entries(&mut parts, &l.name, &[&l.dataset], unplaced)?;
     parts.make("style.json".into(), |w| serde_json::to_writer_pretty(w, &web_style(l)).map_err(|e| e.to_string()))?;
@@ -1057,8 +1088,19 @@ fn web_layer_zip(s: &Session, l: &Layer, unplaced: &mut Unplaced, out: Output<'_
         m.camera.clamp();
     }
     // The page's features are the same, already counted by the collection.
-    parts.make("index.html".into(), |w| write_web_map(w, &m, &l.name, &mut Unplaced::default()))?;
+    parts.make("index.html".into(), |w| write_web_map(w, &m, &l.name, &mut Unplaced::default(), limited))?;
     parts.zip()
+}
+
+/// Whether `g` has no coordinates at all (an empty extent), found from its parts without reading
+/// every vertex.
+fn geometry_is_empty(g: &Geometry) -> bool {
+    match g {
+        Geometry::Point(_) => false,
+        Geometry::MultiPoint(points) => points.is_empty(),
+        Geometry::Line(parts) => parts.iter().all(Vec::is_empty),
+        Geometry::Polygon(polygons) => polygons.iter().all(|rings| rings.iter().all(Vec::is_empty)),
+    }
 }
 
 /// A locator: searchable place names and where they are.
@@ -1070,7 +1112,7 @@ pub struct Locator {
     pub entries: Vec<(String, f64, f64)>,
 }
 
-fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced, out: Output<'_>) -> Result<Locator, String> {
+fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced, limited: &mut usize, out: Output<'_>) -> Result<Locator, String> {
     let ds = &l.dataset;
     let fis: Vec<usize> = match fields {
         Some(fs) => {
@@ -1085,7 +1127,16 @@ fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced, out: O
     let mut entries = Vec::new();
     // The entries' text so far, less than the file they make comes to.
     let mut held = 0usize;
-    for (row, ft) in ds.features.iter().enumerate().take(MAX_FEATURES) {
+    let mut taken = 0usize;
+    for (row, ft) in ds.features.iter().enumerate() {
+        if taken >= MAX_FEATURES {
+            // Rows with no geometry or an empty one were never going to be in the locator. Told
+            // apart by their parts, not their vertices, so this pass stays cheap. It has no Cancel
+            // check, like the rest of `share.locator`, which runs on the UI thread (not in
+            // `exports::IN_BACKGROUND`).
+            *limited = ds.features.rows().skip(row).filter(|ft| ft.geometry().is_some_and(|g| !geometry_is_empty(g))).count();
+            break;
+        }
         let Some(g) = &ft.geometry else { continue };
         let e = g.extent();
         if e.is_empty() {
@@ -1102,6 +1153,7 @@ fn locator(l: &Layer, fields: Option<&[String]>, unplaced: &mut Unplaced, out: O
             unplaced.add(&l.name, 1);
             continue;
         };
+        taken += 1;
         for &fi in &fis {
             let t = match ds.value(row, fi) {
                 rustgis_data::Value::Null => continue,

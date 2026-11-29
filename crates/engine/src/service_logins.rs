@@ -1193,12 +1193,17 @@ fn reads(s: &Session) -> BTreeMap<(String, String), Reads> {
 /// layers record, the one chosen this session, or the only one. Several, a missing login, or a
 /// recorded connection this computer doesn't have are asked about ([`LoginRequest`]), never
 /// guessed.
+///
+/// Under a scope that may not use saved logins by itself (a peer's text, an agent's import), a
+/// connection with a login is never logged in to here: its layers ask for the login instead
+/// ([`LoginReason::Password`]), which the user gives explicitly.
 pub(crate) fn resolve(s: &mut Session, only: Option<&BTreeSet<String>>) {
     // Imports and nested commands a plugin runs must not adopt a login before their additions
     // have been marked anonymous at the plugin boundary.
     if s.web_logins.is_anonymous() {
         return;
     }
+    let may_login = s.policy_allows_reserved();
     let mut pending = Vec::new();
     let mut touched = BTreeSet::new();
     let mut rebind_failures = BTreeMap::new();
@@ -1255,6 +1260,10 @@ pub(crate) fn resolve(s: &mut Session, only: Option<&BTreeSet<String>>) {
             }
             continue;
         };
+        if !may_login && !c.auth.is_empty() {
+            pending.push(request(LoginReason::Password, vec![c.id.clone()]));
+            continue;
+        }
         if recorded_id != c.id {
             record_choice(s, &origin, &recorded_id, &c);
         }

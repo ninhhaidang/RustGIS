@@ -977,3 +977,49 @@ fn peer_database_replacement_requires_the_exact_previously_shared_source() {
         }
     }
 }
+
+/// A Bridge round trip of a retained database source says once that its layers wait for a
+/// password, after the retained login was tried, not once before it and again after.
+#[test]
+fn peer_bridge_retained_database_says_waiting_once() {
+    if isolated("peer_bridge_retained_database_says_waiting_once") {
+        return;
+    }
+    let server = Server::start(false);
+    let mut s = app(Arc::new(MemorySecrets::new()), "{}");
+    remember(&mut s, "Refusing", &server.address, "RGSYNTH_refused_password");
+    s.project = serde_json::from_str(&project_layers(&server.address, 1)).unwrap();
+    let (text, _) = s.peer_text(crate::Peer::Bridge).unwrap();
+    let mut incoming: Value = serde_json::from_str(&text).unwrap();
+    incoming["maps"][0]["layers"][0]["visible"] = json!(false);
+    let mark = s.notice_mark();
+    s.open_peer_text(crate::Peer::Bridge, &incoming.to_string()).unwrap();
+    let waiting: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("need its password")).map(|n| n.text.clone()).collect();
+    assert_eq!(waiting.len(), 1, "one waiting notice per connection: {waiting:?}");
+}
+
+/// Bridge text that names a database source the project doesn't hold as it was shared (a new
+/// table on the same database) never loads a saved login, though the Bridge resolves retained
+/// sources' logins with the caller's authority.
+#[test]
+fn peer_bridge_text_naming_a_new_database_source_never_loads_a_saved_login() {
+    if isolated("peer_bridge_text_naming_a_new_database_source_never_loads_a_saved_login") {
+        return;
+    }
+    let server = Server::start(true);
+    let store = Counting::over(Arc::new(MemorySecrets::new()));
+    let mut s = Session::new(Project::default());
+    s.database_logins.set_store(Some(store.clone()));
+    remember(&mut s, "Bridge", &server.address, "RGSYNTH_bridge_password");
+    // Whatever the login itself sent.
+    while server.packets.try_recv().is_ok() {}
+    s.project = serde_json::from_str(&project_layers(&server.address, 1)).unwrap();
+    let (text, _) = s.peer_text(crate::Peer::Bridge).unwrap();
+    let mut incoming: Value = serde_json::from_str(&text).unwrap();
+    incoming["maps"][0]["layers"][0]["source"]["postgis"]["table"] = json!("unapproved");
+    let loads = store.loads();
+    let report = s.open_peer_text(crate::Peer::Bridge, &incoming.to_string()).unwrap();
+    assert_eq!(store.loads(), loads, "a source the exchange didn't retain must not load a saved login");
+    server.empty();
+    assert!(report.notices().iter().any(|n| n.contains("reconnect")), "{report:?}");
+}
