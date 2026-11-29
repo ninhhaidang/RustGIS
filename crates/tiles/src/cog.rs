@@ -1820,13 +1820,34 @@ pub fn read_bands_counted_blocking(
     wait: Duration,
     stop: &std::sync::atomic::AtomicBool,
 ) -> Result<Vec<(Vec<f32>, u64, u64)>, String> {
+    read_bands_stepped_blocking(info, url, level, bands, cols, rows, 1, wait, stop)
+}
+
+/// [`read_bands_counted_blocking`] taking every `step`-th column and row of the window, in a
+/// window of `⌈w / step⌉ × ⌈h / step⌉` values: each is the cell in the middle of its block of
+/// `step × step` (nearest), or the last inside the file of a block the file's edge cuts. Only a
+/// file in strips reads fewer bytes for it, the strips of the rows taken (#2592); a tiled file's
+/// tiles are read whole, as its overviews are what make it cheap.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_bands_stepped_blocking(
+    info: &Arc<Info>,
+    url: &str,
+    level: usize,
+    bands: &[usize],
+    cols: (u32, u32),
+    rows: (u32, u32),
+    step: u32,
+    wait: Duration,
+    stop: &std::sync::atomic::AtomicBool,
+) -> Result<Vec<(Vec<f32>, u64, u64)>, String> {
     let url = split(url).0.to_string();
     let l = info.layout.levels.get(level).ok_or("no such overview")?;
     if bands.iter().any(|b| *b >= info.layout.bands.max(1)) {
         return Err(format!("the file has {} band(s)", info.layout.bands));
     }
+    let step = step.max(1);
     // The window's size checked before its values are allocated: a caller's window, not the file.
-    let (w, h) = (cols.1.saturating_sub(cols.0) as usize, rows.1.saturating_sub(rows.0) as usize);
+    let (w, h) = (cols.1.saturating_sub(cols.0).div_ceil(step) as usize, rows.1.saturating_sub(rows.0).div_ceil(step) as usize);
     let n = (w as u64).saturating_mul(h as u64);
     if n > MAX_VALUES_READ {
         return Err(format!("a window of {w} × {h} values; one read takes {MAX_VALUES_READ} at most"));
@@ -1842,7 +1863,8 @@ pub fn read_bands_counted_blocking(
     if x1 <= x0 || y1 <= y0 {
         return Ok(outs);
     }
-    let window = Window { x: (x0, x1), y: (y0, y1), from: (cols.0, rows.0), w, nodata: info.layout.nodata.map(|v| v as f32) };
+    let nodata = info.layout.nodata.map(|v| v as f32);
+    let window = Window { x: (x0, x1), y: (y0, y1), from: (cols.0, rows.0), w, step, off: (step - 1) / 2, nodata };
     if info.layout.strips {
         read_strips(info, &url, level, bands, &window, &mut outs, wait, stop)?;
         return Ok(outs);
@@ -1878,25 +1900,45 @@ pub fn read_bands_counted_blocking(
 }
 
 /// Where a read's values go: the window's part inside the file (columns `x`, rows `y` of the
-/// level's grid), its first column and row (`from`), its width, and the value that means none.
+/// level's grid), its first column and row (`from`), its width (in values), the cells it steps
+/// by and where in a step's block it takes one (`off`), and the value that means none.
 #[cfg(not(target_arch = "wasm32"))]
 struct Window {
     x: (u32, u32),
     y: (u32, u32),
     from: (u32, u32),
     w: usize,
+    step: u32,
+    off: u32,
     nodata: Option<f32>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Window {
+    /// The cell of the level's grid the window's value `i` takes along one axis: `from + i × step
+    /// + off`, or the last inside the file (before `end`) when the file's edge cuts its block.
+    fn cell(&self, from: u32, end: u32, i: u32) -> u32 {
+        from.saturating_add(i.saturating_mul(self.step)).saturating_add(self.off).min(end.saturating_sub(1))
+    }
+
+    /// The window's values along one axis whose cells ([`Window::cell`]) lie in `lo..hi`.
+    fn picks(&self, from: u32, end: u32, lo: u32, hi: u32) -> std::ops::Range<u32> {
+        let start = from.saturating_add(self.off);
+        let first = lo.saturating_sub(start).div_ceil(self.step);
+        let last = if hi >= end { end.saturating_sub(from).div_ceil(self.step) } else { hi.saturating_sub(start).div_ceil(self.step) };
+        first..last.max(first)
+    }
+
     /// Copies band `b` of a decoded chunk into `out` (values, rounded, overflowed): the chunk is a
-    /// tile `tw × th` whose first cell is (`tx0`, `ty0`), and only its cells in the window go.
+    /// tile `tw × th` whose first cell is (`tx0`, `ty0`), and only its cells the window takes go.
     fn copy(&self, chunk: &cog::Tile, b: usize, (tx0, ty0, tw, th): (u32, u32, u32, u32), out: &mut (Vec<f32>, u64, u64)) {
         let Some(values) = chunk.get(b) else { return };
         let (out, rounded, overflowed) = out;
-        for py in ty0.max(self.y.0)..ty0.saturating_add(th).min(self.y.1) {
-            for px in tx0.max(self.x.0)..tx0.saturating_add(tw).min(self.x.1) {
+        let columns = self.picks(self.from.0, self.x.1, tx0.max(self.x.0), tx0.saturating_add(tw).min(self.x.1));
+        for j in self.picks(self.from.1, self.y.1, ty0.max(self.y.0), ty0.saturating_add(th).min(self.y.1)) {
+            let py = self.cell(self.from.1, self.y.1, j);
+            for k in columns.clone() {
+                let px = self.cell(self.from.0, self.x.1, k);
                 let i = (py - ty0) as usize * tw as usize + (px - tx0) as usize;
                 let Some(&v) = values.get(i) else { continue };
                 // A marked value past `f32`'s range is infinite: left out as no value, and
@@ -1906,7 +1948,7 @@ impl Window {
                 }
                 if v.is_finite()
                     && Some(v) != self.nodata
-                    && let Some(slot) = out.get_mut((py - self.from.1) as usize * self.w + (px - self.from.0) as usize)
+                    && let Some(slot) = out.get_mut(j as usize * self.w + k as usize)
                 {
                     *slot = v;
                 }
@@ -1920,22 +1962,29 @@ impl Window {
 #[cfg(not(target_arch = "wasm32"))]
 const STRIP_RUN_BYTES: u64 = 4 << 20;
 
+/// Strips this close in the file are read in one request, with the bytes between them: those a
+/// window that steps over strips (`cellSize`) leaves out, when a request costs about as much as
+/// reading them from a slow server (#2592).
+#[cfg(not(target_arch = "wasm32"))]
+const STRIP_GAP_BYTES: u64 = 256 << 10;
+
 /// The requests of a window of a file in strips under way at once.
 #[cfg(not(target_arch = "wasm32"))]
 const STRIP_RUNS_AT_ONCE: usize = 8;
 
 /// The chunks of `chunks` (in the order of the file's index) split into runs whose bytes follow
-/// one another in the file, of at most `max` bytes each unless a chunk alone is larger: each run
-/// (a range of places in `chunks`) is one request. A chunk without bytes is in no run (no data).
+/// one another in the file, or with at most `gap` bytes between two, of at most `max` bytes each
+/// (gaps counted) unless a chunk alone is larger: each run (a range of places in `chunks`) is one
+/// request. A chunk without bytes is in no run (no data).
 #[cfg(not(target_arch = "wasm32"))]
-fn strip_runs(l: &Level, chunks: &[u32], max: u64) -> Vec<std::ops::Range<usize>> {
+fn strip_runs(l: &Level, chunks: &[u32], max: u64, gap: u64) -> Vec<std::ops::Range<usize>> {
     let place = |c: u32| Some((*l.offsets.get(c as usize)?, *l.counts.get(c as usize)?));
     let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
     let mut end = None::<(u64, u64)>;
     for (k, &c) in chunks.iter().enumerate() {
         let Some((at, len)) = place(c).filter(|p| p.1 > 0) else { continue };
         match (runs.last_mut(), end) {
-            (Some(run), Some((first, next))) if run.end == k && next == at && at.saturating_add(len) - first <= max => {
+            (Some(run), Some((first, next))) if run.end == k && at >= next && at - next <= gap && at.saturating_add(len) - first <= max => {
                 run.end = k + 1;
                 end = Some((first, at.saturating_add(len)));
             }
@@ -1948,8 +1997,9 @@ fn strip_runs(l: &Level, chunks: &[u32], max: u64) -> Vec<std::ops::Range<usize>
     runs
 }
 
-/// [`read_bands_counted_blocking`] for a file in strips (#2592): the window's strips that follow
-/// one another in the file are read in requests of up to [`STRIP_RUN_BYTES`],
+/// [`read_bands_stepped_blocking`] for a file in strips (#2592): the strips of the rows the window
+/// takes, those that follow one another in the file (or lie within [`STRIP_GAP_BYTES`]) read in
+/// requests of up to [`STRIP_RUN_BYTES`],
 /// [`STRIP_RUNS_AT_ONCE`] under way at once, and each strip, decoded, is copied out to the
 /// window's columns. The strips aren't kept in the tile cache: no map tile draws them. The
 /// [`MAX_VALUE_TILES`] bound counts the requests, not the strips.
@@ -1968,14 +2018,17 @@ fn read_strips(
     let th = l.tile_height.max(1);
     // Each chunk the window takes, with the bands it holds: (place in `outs`, place in the chunk).
     let mut wanted: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
-    for strip in window.y.0 / th..=(window.y.1 - 1) / th {
+    let (from, end) = (window.from.1, window.y.1);
+    let mut strips: Vec<u32> = window.picks(from, end, window.y.0, end).map(|j| window.cell(from, end, j) / th).collect();
+    strips.dedup();
+    for strip in strips {
         for (i, &b) in bands.iter().enumerate() {
             let (c, at) = info.layout.chunk(l, strip, b).ok_or_else(|| format!("no band {} in strip {strip}", b + 1))?;
             wanted.entry(c).or_default().push((i, at));
         }
     }
     let chunks: Vec<u32> = wanted.keys().copied().collect();
-    let runs = strip_runs(l, &chunks, STRIP_RUN_BYTES);
+    let runs = strip_runs(l, &chunks, STRIP_RUN_BYTES, STRIP_GAP_BYTES);
     if runs.len() > MAX_VALUE_TILES {
         return Err(format!("{} reads of the file's strips for one read; at most {MAX_VALUE_TILES}: take a smaller area", runs.len()));
     }
@@ -2146,8 +2199,57 @@ mod tests {
         // Strips 0–1 follow one another, 2 is empty, 3 lies apart, 4–6 pass 12 bytes together.
         let mut l = l.clone();
         (l.offsets, l.counts) = (vec![100, 104, 0, 200, 300, 306, 312], vec![4, 4, 0, 6, 6, 6, 6]);
-        assert_eq!(super::strip_runs(&l, &[0, 1, 2, 3, 4, 5, 6], 12), vec![0..2, 3..4, 4..6, 6..7]);
-        assert_eq!(super::strip_runs(&l, &[3], 2), vec![0..1], "a strip larger than a run is read alone");
+        assert_eq!(super::strip_runs(&l, &[0, 1, 2, 3, 4, 5, 6], 12, 0), vec![0..2, 3..4, 4..6, 6..7]);
+        assert_eq!(super::strip_runs(&l, &[3], 2, 0), vec![0..1], "a strip larger than a run is read alone");
+        // Strip 3 lies 92 bytes past 1, and 4 lies 94 past 3: a gap of 92 joins the first two, 94
+        // all; an empty strip still ends a run.
+        assert_eq!(super::strip_runs(&l, &[0, 1, 3, 4], 1000, 91), vec![0..2, 2..3, 3..4]);
+        assert_eq!(super::strip_runs(&l, &[0, 1, 3, 4], 1000, 92), vec![0..3, 3..4]);
+        assert_eq!(super::strip_runs(&l, &[0, 1, 2, 3, 4, 5, 6], 1000, 94), vec![0..2, 3..7]);
+    }
+
+    /// A window read stepping over the file's cells takes the cell in the middle of each block, or
+    /// the last in the file of a block its edge cuts: a file in strips only the strips of those
+    /// rows, those close together in one request; a tiled file's tiles whole, the same cells.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_stepped_window_takes_a_cell_a_block() {
+        let _turn = crate::cache::turn();
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let file = Arc::new(cog::example_strips(300, 200, 1));
+        let (bytes, asked) = serve_strips(file, Arc::new(AtomicU64::new(u64::MAX)), 0);
+        let url = "https://strips-cog.invalid/stepped.tif";
+        let info = super::window_info_until(url, &never).unwrap();
+        let (header, headers) = (bytes.load(Ordering::SeqCst), asked.load(Ordering::SeqCst));
+        // Columns 10–49 and rows 20–60 in blocks of 4: 10 × 11 values, the last row's block cut
+        // to its first cell (row 60), the others taking their second (11, 15…; 21, 25…).
+        let wait = Duration::from_secs(120);
+        let mut read = super::read_bands_stepped_blocking(&info, url, 0, &[0], (10, 50), (20, 61), 4, wait, &never).unwrap();
+        let values = read.pop().unwrap().0;
+        assert_eq!(values.len(), 10 * 11);
+        for (k, v) in values.iter().enumerate() {
+            let (x, y) = (11 + 4 * (k as i32 % 10), (21 + 4 * (k as i32 / 10)).min(60));
+            assert_eq!(*v, (7 * x - 3 * y) as f32, "value {k}: cell ({x}, {y})");
+        }
+        let l = &info.layout.levels[0];
+        let span = l.offsets[60] + l.counts[60] - l.offsets[21];
+        assert_eq!(bytes.load(Ordering::SeqCst) - header, span, "strips 21 to 60, the gaps between them read too");
+        assert_eq!(asked.load(Ordering::SeqCst) - headers, 1, "in one request");
+        super::forget_file(url);
+        let tiled = Arc::new(cog::example(512, 128));
+        serve_strips(tiled, Arc::new(AtomicU64::new(u64::MAX)), 0);
+        let url = "https://tiled-cog.invalid/stepped.tif";
+        let info = super::info_until(url, &never).unwrap();
+        let full = super::read_values_blocking(&info, url, 0, 0, (3, 300), (5, 250)).unwrap();
+        let mut read = super::read_bands_stepped_blocking(&info, url, 0, &[0], (3, 300), (5, 250), 5, wait, &never).unwrap();
+        let stepped = read.pop().unwrap().0;
+        assert_eq!(stepped.len(), 60 * 49);
+        for (k, v) in stepped.iter().enumerate() {
+            let (x, y) = ((2 + 5 * (k % 60)).min(296), (2 + 5 * (k / 60)).min(244));
+            assert_eq!(v.to_bits(), full[y * 297 + x].to_bits(), "value {k}");
+        }
+        crate::cache::clear_fetcher();
+        super::forget_file(url);
     }
 
     /// A read of strips stopped before it starts asks for none, and one whose address may reach
