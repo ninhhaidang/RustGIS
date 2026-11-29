@@ -2,7 +2,7 @@
 //! filters, point aggregation, and extrusion with face culling, lighting and shadows.
 
 use rustgis_data::GeometryType;
-use rustgis_map::effects::{Aggregation, Blend, DisplayFilter, Extrusion};
+use rustgis_map::effects::{Aggregation, Blend, DisplayFilter, Extrusion, ValueMask};
 use serde_json::{Value, json};
 
 use super::layer::with;
@@ -39,14 +39,17 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"layer"?, "mode": "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference"}"#),
         C::new("layer.mask", "Masking", "Style › Drawing", |s, p| {
             let id = s.layer_id(p)?;
-            let mask = mask_of(s, p, id)?;
-            with(s, p, |l| l.mask = mask.clone())
+            let (mask, values) = mask_of(s, p, id)?;
+            with(s, p, |l| {
+                l.mask = mask;
+                l.raster_mask = values;
+            })
         })
         .inputs(mask_inputs)
         .roles(&[])
         .effects(crate::policy::Effects::NONE)
         .when(need_layer)
-        .params(r#"{"layer"?, "mask": polygon layer|null}"#),
+        .params(r#"{"layer"?, "mask": polygon layer|{"raster", "min"?, "max"?, "inside"?: bool, "feather"?: raster units}|null}"#),
         C::new("layer.swipe", "Swipe", "Style › Compare", |s, p| {
             let id = s.layer_id(p)?;
             let pos = match p.get("position") {
@@ -349,41 +352,69 @@ fn change_extrusion(s: &mut Session, p: &Value, f: impl FnOnce(&mut Extrusion)) 
 /// Binds the primary target and literal mask, retaining names resolved by earlier planned steps.
 fn mask_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let mut inputs = super::Inputs::single_layer(input, p)?;
-    if let Some(name) = mask_name(p)? {
+    if let Some((name, values)) = mask_name(p)? {
         // Preserve known live validation; future names are bound by the planner and checked
-        // against the actual polygon and target when the handler runs.
+        // against the actual polygon or raster and target when the handler runs.
         if input.map().layer_by_name(name).is_some() {
-            mask_layer(input.map(), name, input.layer_id(p).ok())?;
+            mask_layer(input.map(), name, values.is_some(), input.layer_id(p).ok())?;
         }
         inputs.extend(super::Inputs::named(input.map(), [name])?);
     }
     Ok(inputs)
 }
 
-/// Parses the optional literal name exactly as the mask handler consumes it.
-fn mask_name(p: &Value) -> Result<Option<&str>, String> {
+/// Parses the optional literal mask exactly as the mask handler consumes it: the layer it names,
+/// and for a raster's values (#3147) the range they show the layer in.
+fn mask_name(p: &Value) -> Result<Option<(&str, Option<ValueMask>)>, String> {
     match p.get("mask") {
         None | Some(Value::Null) => Ok(None),
         Some(Value::String(n)) if n.trim().is_empty() => Ok(None),
-        Some(Value::String(n)) => Ok(Some(n)),
-        Some(_) => Err("mask is a polygon layer's name, or null".into()),
+        Some(Value::String(n)) => Ok(Some((n, None))),
+        Some(m @ Value::Object(_)) => {
+            let name = ps(m, "raster").ok_or(r#"a raster mask names its raster: {"raster": layer, "min"?, "max"?}"#)?;
+            // A number, or a numeric string as forms send it; left out or null, an open end.
+            let number = |k: &str, what: &str| match m.get(k) {
+                None | Some(Value::Null) => Ok(None),
+                Some(_) => f(m, k).map(Some).ok_or_else(|| format!("{k} is {what}")),
+            };
+            let inside = match m.get("inside") {
+                None | Some(Value::Null) => true,
+                Some(v) => super::bool_value(v).ok_or("inside is true or false")?,
+            };
+            let values = ValueMask {
+                raster: name.to_string(),
+                min: number("min", "a number, or null for an open end")?,
+                max: number("max", "a number, or null for an open end")?,
+                inside,
+                feather: number("feather", "0 or more, in the raster's units")?.unwrap_or(0.0),
+            };
+            values.check()?;
+            Ok(Some((name, Some(values))))
+        }
+        Some(_) => Err(r#"mask is a polygon layer's name, {"raster": layer, …} or null"#.into()),
     }
 }
 
-/// Validates a live polygon mask, including the existing self-mask refusal.
-fn mask_layer<'a>(map: &'a rustgis_map::Map, name: &str, id: Option<u32>) -> Result<&'a rustgis_map::Layer, String> {
+/// Validates a live polygon (or with `values`, raster) mask, including the self-mask refusal.
+fn mask_layer<'a>(map: &'a rustgis_map::Map, name: &str, values: bool, id: Option<u32>) -> Result<&'a rustgis_map::Layer, String> {
     let mask = map
         .layer_by_name(name)
-        .filter(|l| l.geometry_type() == GeometryType::Polygon)
-        .ok_or_else(|| format!("no polygon layer '{name}'"))?;
+        .filter(|l| if values { l.is_raster() } else { l.geometry_type() == GeometryType::Polygon })
+        .ok_or_else(|| format!("no {} layer '{name}'", if values { "raster" } else { "polygon" }))?;
     if Some(mask.id) == id {
         return Err("a layer can't mask itself".into());
     }
     Ok(mask)
 }
 
-/// Resolves and validates the literal mask against the actual execution map.
-fn mask_of(input: &impl super::InputSource, p: &Value, id: u32) -> Result<Option<String>, String> {
+/// Resolves and validates the literal mask against the actual execution map: a polygon layer's
+/// name, or a raster's values, under the layer's own name.
+fn mask_of(input: &impl super::InputSource, p: &Value, id: u32) -> Result<(Option<String>, Option<ValueMask>), String> {
     let context = input.input_context();
-    mask_name(p)?.map(|name| mask_layer(context.map(), name, Some(id)).map(|mask| mask.name.clone())).transpose()
+    let Some((name, values)) = mask_name(p)? else { return Ok((None, None)) };
+    let name = mask_layer(context.map(), name, values.is_some(), Some(id))?.name.clone();
+    Ok(match values {
+        Some(values) => (None, Some(ValueMask { raster: name, ..values })),
+        None => (Some(name), None),
+    })
 }

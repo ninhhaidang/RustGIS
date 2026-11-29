@@ -14,6 +14,8 @@ mod held_databases;
 mod own_grid_edits;
 #[path = "tests/own_segments.rs"]
 mod own_segments;
+#[path = "tests/raster_mask.rs"]
+mod raster_mask;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/scene_losses.rs"]
 mod scene_losses;

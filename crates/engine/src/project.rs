@@ -132,6 +132,7 @@ pub const CAPABILITIES: &[&str] = &[
     "label-clearance",
     "svg-markers",
     "label-duplicates",
+    "layer-raster-mask",
     "tile-resampling",
     "layout-page-color",
     "layout-text-statistics",

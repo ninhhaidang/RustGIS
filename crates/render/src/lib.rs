@@ -44,6 +44,7 @@ mod stroke_paths;
 pub mod svg;
 pub mod terrain;
 mod text;
+mod value_mask;
 pub use text::CALLOUT_WIDTH;
 mod frame_cache;
 mod layer_meshes;
@@ -3691,6 +3692,7 @@ pub fn gpu_may_turn(map: &Map, view: &View) -> bool {
             && l.opacity() >= 0.999
             && !faded.contains_key(&l.id)
             && l.mask.is_none()
+            && l.raster_mask.is_none()
             && l.blend == rustgis_map::effects::Blend::Normal
             && map.swipe.is_none_or(|(id, _)| id != l.id)
             && l.aggregation.is_none()
@@ -4012,6 +4014,7 @@ fn stands_up(map: &Map, layer: &rustgis_map::Layer) -> bool {
         && layer.aggregation.is_none()
         && !layer.graphics
         && layer.mask.is_none()
+        && layer.raster_mask.is_none()
         && layer.blend == rustgis_map::effects::Blend::Normal
         && map.swipe.is_none_or(|(id, _)| id != layer.id)
         // Marks and turned markers stay on the ground, drawn as the flat map draws them.
@@ -4759,7 +4762,10 @@ fn keeps_pictures(map: &Map, view: &View) -> bool {
         && !map.projection.is_globe()
         && map.swipe.is_none()
         && map.view.terrain.as_ref().is_none_or(|t| t.water.is_none())
-        && map.layers.iter().all(|l| l.mask.is_none() && l.labels.in_order().all(|c| c.square_to.is_none() && c.guide.is_none()))
+        && map
+            .layers
+            .iter()
+            .all(|l| l.mask.is_none() && l.raster_mask.is_none() && l.labels.in_order().all(|c| c.square_to.is_none() && c.guide.is_none()))
 }
 
 /// Draws one north-up frame. `labels_to` says where its labels go: a turned or tilted view the
@@ -5212,8 +5218,9 @@ fn render_frame(
     }
     let tokens = rustgis_map::graphics::TokenValues::of(map, scale);
     let n_layers = map.layers.len();
-    // Masks: layers shown only inside another layer's polygons, or left of the swipe divider.
-    let masks = layer_masks(map, &ctx, w, h, &flat, &key, scale, failed_source)?;
+    // Masks: layers shown only inside another layer's polygons or where a raster's values say,
+    // or left of the swipe divider.
+    let masks = layer_masks(map, &ctx, w, h, &flat, &key, scale, full_res_rasters, failed_source)?;
     // The lines point labels are turned square to (#2263), on the screen.
     // Of those held in another system, the ids, noted read once a label is squared to them.
     let mut square_held = std::collections::HashMap::new();
@@ -7422,8 +7429,8 @@ pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode
     }
 }
 
-/// The mask of every masked or swiped layer: inside its mask layer's polygons and left of the
-/// swipe divider.
+/// The mask of every masked or swiped layer: inside its mask layer's polygons, where its mask
+/// raster's values show it (#3147, `full_res` as rasters are drawn) and left of the swipe divider.
 /// A failed mask read returns its source layer's identity through `failed_source`.
 fn layer_masks(
     map: &mut Map,
@@ -7433,20 +7440,22 @@ fn layer_masks(
     flat: &rustgis_map::projection::Flat,
     key: &str,
     scale: f64,
+    full_res: bool,
     failed_source: &mut Option<u64>,
 ) -> Option<Vec<(u32, tiny_skia::Mask)>> {
-    let wanted: Vec<(u32, Option<String>, Option<f64>)> = map
+    type Wanted = (u32, Option<String>, Option<rustgis_map::effects::ValueMask>, Option<f64>);
+    let wanted: Vec<Wanted> = map
         .layers
         .iter()
         .filter(|l| map.draws_at(l, scale))
         .filter_map(|l| {
             let swipe = map.swipe.filter(|(id, _)| *id == l.id).map(|(_, x)| x.clamp(0.0, 1.0));
-            (l.mask.is_some() || swipe.is_some()).then(|| (l.id, l.mask.clone(), swipe))
+            (l.mask.is_some() || l.raster_mask.is_some() || swipe.is_some()).then(|| (l.id, l.mask.clone(), l.raster_mask.clone(), swipe))
         })
         .collect();
     let mut out = Vec::new();
     let mut paths = std::collections::HashMap::new();
-    for (id, by, swipe) in wanted {
+    for (id, by, values, swipe) in wanted {
         let Some(mut m) = tiny_skia::Mask::new(w, h) else { continue };
         match by
             .as_deref()
@@ -7541,6 +7550,25 @@ fn layer_masks(
             && let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, (w as f64 * x) as f32, h as f32)
         {
             m.intersect_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
+        }
+        if let Some(values) = values {
+            // No raster of that name: as with no mask layer, everything shows. One with no pixels
+            // has no value anywhere, so none of the layer shows (`value_mask::shares`).
+            let place = match &ctx.globe {
+                Some(g) => raster::Place::Globe(g),
+                None => raster::Place::Flat(flat, key),
+            };
+            let shares = map
+                .layers
+                .iter()
+                .find(|l| l.id != id && l.name.eq_ignore_ascii_case(&values.raster))
+                .and_then(|l| l.raster.as_ref())
+                .and_then(|rl| value_mask::shares(rl, &values, ctx.view, place, w, h, full_res));
+            if let Some(shares) = shares {
+                for (a, s) in m.data_mut().iter_mut().zip(shares) {
+                    *a = ((u16::from(*a) * u16::from(s) + 127) / 255) as u8;
+                }
+            }
         }
         out.push((id, m));
     }

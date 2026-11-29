@@ -67,6 +67,58 @@ impl DisplayFilter {
     }
 }
 
+/// A layer shown only where a raster's values are in a range (#3147): read at its first band, as
+/// the map draws that raster. Either end may be open. Past an end the layer fades out over
+/// `feather` (in the raster's units) instead of being cut; `inside: false` shows it outside the
+/// range instead. Where the raster has no value, the layer is hidden either way.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ValueMask {
+    /// The raster layer, by name, as a polygon mask names its layer.
+    pub raster: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default = "yes")]
+    pub inside: bool,
+    #[serde(default)]
+    pub feather: f64,
+}
+
+impl ValueMask {
+    /// Why the range can't mask: an end or the feather that is no number, an end past the other,
+    /// or a feather below 0.
+    pub fn check(&self) -> Result<(), String> {
+        if self.min.iter().chain(&self.max).any(|v| !v.is_finite()) {
+            return Err("min and max are numbers, or null for an open end".into());
+        }
+        if let (Some(lo), Some(hi)) = (self.min, self.max)
+            && lo > hi
+        {
+            return Err(format!("min {lo} is above max {hi}"));
+        }
+        if !(self.feather.is_finite() && self.feather >= 0.0) {
+            return Err("feather is 0 or more, in the raster's units".into());
+        }
+        Ok(())
+    }
+
+    /// How much of the layer shows where the raster's value is `v`: 1 in the range, falling to 0
+    /// a feather past either end (at once with no feather), the reverse outside; 0 with no value.
+    pub fn share(&self, v: f64) -> f64 {
+        if !v.is_finite() {
+            return 0.0;
+        }
+        let edge = |past: f64| match past {
+            p if p <= 0.0 => 1.0,
+            p if self.feather > 0.0 => (1.0 - p / self.feather).max(0.0),
+            _ => 0.0,
+        };
+        let inside = self.min.map_or(1.0, |lo| edge(lo - v)) * self.max.map_or(1.0, |hi| edge(v - hi));
+        if self.inside { inside } else { 1.0 - inside }
+    }
+}
+
 /// Points drawn as bins coloured by how many fall in each.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aggregation {
@@ -150,6 +202,37 @@ fn one() -> f64 {
 
 fn yes() -> bool {
     true
+}
+
+#[cfg(test)]
+mod value_mask_tests {
+    use super::ValueMask;
+
+    fn mask(min: Option<f64>, max: Option<f64>, inside: bool, feather: f64) -> ValueMask {
+        ValueMask { raster: "slope".into(), min, max, inside, feather }
+    }
+
+    #[test]
+    fn a_layer_fades_out_a_feather_past_either_end() {
+        let m = mask(Some(20.0), Some(40.0), true, 5.0);
+        let shares = [10.0, 15.0, 17.5, 20.0, 30.0, 40.0, 42.5, 45.0, 50.0].map(|v| m.share(v));
+        assert_eq!(shares, [0.0, 0.0, 0.5, 1.0, 1.0, 1.0, 0.5, 0.0, 0.0]);
+        let outside = ValueMask { inside: false, ..m.clone() };
+        assert_eq!([17.5, 30.0, 50.0].map(|v| outside.share(v)), [0.5, 0.0, 1.0], "the reverse outside");
+        let cut = mask(Some(25.0), None, true, 0.0);
+        assert_eq!([24.999, 25.0, 1e9].map(|v| cut.share(v)), [0.0, 1.0, 1.0], "no feather: cut at the end, the other open");
+        for m in [m, outside, cut, mask(None, None, false, 0.0)] {
+            assert_eq!(m.share(f64::NAN), 0.0, "no value hides the layer either way");
+        }
+    }
+
+    #[test]
+    fn a_saved_value_mask_reads_back_and_its_defaults_are_inside_with_no_feather() {
+        let m = mask(Some(300.0), None, false, 50.0);
+        assert_eq!(serde_json::from_str::<ValueMask>(&serde_json::to_string(&m).unwrap()).unwrap(), m);
+        let plain: ValueMask = serde_json::from_str(r#"{"raster":"dem"}"#).unwrap();
+        assert_eq!(plain, ValueMask { raster: "dem".into(), min: None, max: None, inside: true, feather: 0.0 });
+    }
 }
 
 #[cfg(test)]

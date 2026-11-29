@@ -7480,6 +7480,9 @@ fn references_follow_layer(s: &mut Session, old: &str, new: &str) {
         if let Some(mask) = &mut layer.mask {
             replace(mask);
         }
+        if let Some(values) = &mut layer.raster_mask {
+            replace(&mut values.raster);
+        }
     }
     // The terrain's water layer (#1915), kept by name as a mask is.
     if let Some(water) = s.map_mut().view.terrain.as_mut().and_then(|t| t.water.as_mut()) {
