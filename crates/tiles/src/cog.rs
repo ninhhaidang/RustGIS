@@ -380,7 +380,7 @@ pub fn info(url: &str) -> Result<Option<Arc<Info>>, String> {
     {
         let i = infos().lock().unwrap_or_else(|e| e.into_inner());
         match i.get(url) {
-            Some(State::Ready(info, reach)) if *reach <= crate::cache::ceiling_for(url) => return Ok(Some(info.clone())),
+            Some(State::Ready(info, reach)) if *reach <= crate::cache::ceiling_for(url) => return drawn(info.clone()).map(Some),
             Some(State::Loading(..)) => return Ok(None),
             Some(State::Failed(e, at, reach)) if *reach == crate::cache::ceiling_for(url) => {
                 // Not read again until its wait is over: the map draws again then.
@@ -405,7 +405,7 @@ pub fn info_landed(url: &str) -> Option<Arc<Info>> {
     crate::logins::check(url).ok()?;
     let url = split(url).0;
     match infos().lock().unwrap_or_else(|e| e.into_inner()).get(url) {
-        Some(State::Ready(info, reach)) if *reach <= crate::cache::ceiling_for(url) => Some(info.clone()),
+        Some(State::Ready(info, reach)) if *reach <= crate::cache::ceiling_for(url) => drawn(info.clone()).ok(),
         _ => None,
     }
 }
@@ -444,8 +444,21 @@ fn forget_if_rewritten(url: &str) {
 }
 
 /// Shares parsed headers and loading waiters, retaining retry delays only for resource failures.
+/// A file in strips is refused, as one the map draws from it read whole ([`drawn`]).
 fn with_info(url: &str, then: Box<dyn FnOnce(Result<Arc<Info>, String>) + Send>) {
+    with_any_info(url, Box::new(move |r| then(r.and_then(drawn))));
+}
+
+/// [`with_info`], a file in strips too: for a window read from its strips ([`window_info_until`]).
+fn with_any_info(url: &str, then: Box<dyn FnOnce(Result<Arc<Info>, String>) + Send>) {
     with_info_at(url, crate::cache::ceiling_for(url), then);
+}
+
+/// A file's header, for the map to draw it in place: a file in strips (#2592), whose strips are
+/// read for a window only (it has no overviews to draw from), is refused as before, so the map
+/// draws it from the file read whole.
+fn drawn(info: Arc<Info>) -> Result<Arc<Info>, String> {
+    if info.layout.strips { Err(format!("{NOT_COG}: a GeoTIFF in strips is read whole")) } else { Ok(info) }
 }
 
 /// Retains a waiter's original ceiling when another reader's in-flight load must finish first.
@@ -1694,10 +1707,28 @@ pub fn info_blocking(url: &str) -> Result<Arc<Info>, String> {
 /// [`STOPPED`].
 #[cfg(not(target_arch = "wasm32"))]
 pub fn info_until(url: &str, stop: &std::sync::atomic::AtomicBool) -> Result<Arc<Info>, String> {
+    info_until_then(url, stop, false)
+}
+
+/// [`info_until`] for a window: a file in strips too (#2592), whose strips
+/// [`read_bands_counted_blocking`] reads as tiles.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn window_info_until(url: &str, stop: &std::sync::atomic::AtomicBool) -> Result<Arc<Info>, String> {
+    info_until_then(url, stop, true)
+}
+
+/// [`info_until`], a file in strips too when `strips`.
+#[cfg(not(target_arch = "wasm32"))]
+fn info_until_then(url: &str, stop: &std::sync::atomic::AtomicBool, strips: bool) -> Result<Arc<Info>, String> {
     let url = split(url).0;
     ask_again_if_dropped(url);
     let (tx, rx) = std::sync::mpsc::channel();
-    with_info(url, Box::new(move |r| tx.send(r).unwrap_or_default()));
+    let then: Box<dyn FnOnce(Result<Arc<Info>, String>) + Send> = Box::new(move |r| tx.send(r).unwrap_or_default());
+    if strips {
+        with_any_info(url, then)
+    } else {
+        with_info(url, then)
+    }
     wait_until(&rx, Duration::from_secs(120), stop).map_err(|stopped| stopped_or(stopped, url, "no answer in two minutes"))?
 }
 
@@ -1861,6 +1892,45 @@ pub fn read_bands_counted_blocking(
 
 #[cfg(test)]
 mod tests {
+    /// A window of a GeoTIFF in strips (#2592) is read by range, a strip a tile, only its rows'
+    /// strips; the map doesn't draw the file in place (it is read whole for that, as before).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_window_of_a_geotiff_in_strips_reads_its_rows_by_range() {
+        let _turn = crate::cache::turn();
+        let file = Arc::new(cog::example_strips(300, 200, 2));
+        let (bytes, served) = (Arc::new(std::sync::atomic::AtomicU64::new(0)), file.clone());
+        let counted = bytes.clone();
+        crate::cache::set_fetcher(move |url, done| {
+            let (a, b) = crate::cache::split_range(&url).1.unwrap();
+            let range = served.get(a as usize..((b + 1) as usize).min(served.len())).unwrap_or_default().to_vec();
+            counted.fetch_add(range.len() as u64, std::sync::atomic::Ordering::SeqCst);
+            done(Ok(range));
+        });
+        let url = "https://strips-cog.invalid/scene.tif";
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let e = super::info_until(url, &never).err().unwrap_or_default();
+        assert_eq!(e, format!("{NOT_COG}: a GeoTIFF in strips is read whole"));
+        assert_eq!(super::probe_blocking(url), Ok(false), "drawn from the file read whole");
+        let info = super::window_info_until(url, &never).unwrap();
+        assert!(info.layout.strips && info.layout.levels[0].tiles() == 100, "a strip a tile");
+        assert!(super::info(url).is_err_and(|e| e.contains(NOT_COG)) && super::info_landed(url).is_none(), "not drawn in place");
+        let header = bytes.load(std::sync::atomic::Ordering::SeqCst);
+        // Columns 40–89 and rows 51–100: the 26 strips of rows 50–101.
+        let values = super::read_values_blocking(&info, url, 0, 0, (40, 90), (51, 101)).unwrap();
+        assert_eq!(values.len(), 50 * 50);
+        for (i, v) in values.iter().enumerate() {
+            let (x, y) = (40 + i as i32 % 50, 51 + i as i32 / 50);
+            assert_eq!(*v, (7 * x - 3 * y) as f32, "cell ({x}, {y})");
+        }
+        let full = &info.layout.levels[0];
+        let strips: u64 = full.counts[25..51].iter().sum();
+        assert_eq!(bytes.load(std::sync::atomic::Ordering::SeqCst) - header, strips, "only the window's strips are read");
+        assert!(strips < file.len() as u64 / 3);
+        crate::cache::clear_fetcher();
+        super::forget_file(url);
+    }
+
     /// Two callers share cached bytes, but a joining callback never borrows the loader's
     /// lifetime. Both metadata-to-overview and tile-to-next-tile run the real range reader;
     /// a retired loader also leaves no successful header or raw tile for later callers.

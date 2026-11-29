@@ -53616,6 +53616,30 @@ fn a_bottom_up_cog_window_comes_in_north_up() {
     assert_eq!(c.transform.origin_y, 45.0 + f64::from(c.height) / 1024.0);
 }
 
+/// `layer.addUrl` with `"bbox"` on a GeoTIFF in strips (#2592), as the Brazil Data Cube serves its
+/// CBERS scenes: the window comes in, read by range, its values where they lie. Without a box the
+/// file is downloaded whole, as before.
+#[test]
+fn a_window_of_a_geotiff_in_strips_comes_in_as_a_raster() {
+    // 300 × 200 cells of 0.01° from 10° E, 46° N, a row a strip; cell (x, y) is 7 x − 3 y.
+    let file = rustgis_data::raster::cog::example_strips(300, 200, 1);
+    let (base, _) = serve_ranges(file.clone());
+    let mut s = world();
+    let url = format!("{base}/cbers.tif");
+    let r = s.run("layer.addUrl", &json!({"url": url, "bbox": [10.505, 45.005, 11.005, 45.505], "name": "Strips"})).unwrap();
+    let (c0, r0) = (r["window"]["columns"][0].as_i64().unwrap(), r["window"]["rows"][0].as_i64().unwrap());
+    assert!((49..=51).contains(&c0) && (49..=51).contains(&r0), "{r}");
+    let w = s.map().layer_by_name("Strips").and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+    assert!((50..=52).contains(&w.width) && (50..=52).contains(&w.height), "{} × {}", w.width, w.height);
+    assert_eq!(w.data_type, "Int16");
+    for (x, y) in [(0, 0), (10, 5), (i64::from(w.width) - 1, i64::from(w.height) - 1)] {
+        assert_eq!(w.value(0, x, y), Some((7 * (c0 + x) - 3 * (r0 + y)) as f32), "cell ({x}, {y})");
+    }
+    s.run("layer.addUrl", &json!({"url": url, "name": "Whole"})).unwrap();
+    let whole = s.map().layer_by_name("Whole").and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+    assert_eq!((whole.width, whole.height), (300, 200));
+}
+
 /// A window read for a raster made from it (AlphaEarth's similarity and change, #1720) says what
 /// its header left out, as `layer.addUrl` says it when it adds the window; a clean file, nothing.
 #[test]
