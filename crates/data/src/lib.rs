@@ -15,6 +15,7 @@ pub mod date_format;
 mod dbf;
 pub mod diagnostics;
 pub mod dirs;
+pub mod display_marks;
 pub mod dxf;
 pub mod esripbf;
 pub mod export;

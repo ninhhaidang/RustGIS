@@ -3727,7 +3727,10 @@ impl Session {
     /// redacted: what a notice or history record may show. Login values are known only here, so
     /// a failure redacted by [`Session::notify_redacted`]'s callers goes through this first.
     pub fn redacted(text: &str) -> rustgis_data::diagnostics::Redacted {
-        rustgis_data::diagnostics::Redacted::new(&durable::generated_text(text))
+        // Right-to-left text a front end shaped for painting is kept in logical order, and
+        // first, so that a secret in it is recognised.
+        let logical = rustgis_data::display_marks::logical(text);
+        rustgis_data::diagnostics::Redacted::new(&durable::generated_text(logical.as_deref().unwrap_or(text)))
     }
 
     /// [`Session::notify`] for text already scrubbed and redacted by [`Session::redacted`] (a

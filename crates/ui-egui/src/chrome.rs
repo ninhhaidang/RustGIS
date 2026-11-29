@@ -2237,7 +2237,7 @@ fn notice_text(notice: &rustgis_engine::Notice) -> String {
         .translated(crate::i18n::fmt_raw)
         .map(|message| crate::i18n::fmt("{message}", &[("message", &message)]))
         .or_else(|| crate::i18n::file_size_error(&notice.text, crate::i18n::fmt))
-        .unwrap_or_else(|| notice.text.clone())
+        .unwrap_or_else(|| crate::i18n::shaped(&notice.text))
 }
 
 /// A deferred message stays in logical order until the complete tooltip is shaped, including
@@ -2477,6 +2477,21 @@ mod tests {
     fn mosaic_rasters_opens_its_section() {
         assert!(matches!(search_action("raster.mosaic"), Some(SearchAction::Workflow("mosaic"))));
         assert!(super::search_disabled(&RustGisApp::with_sample(), "raster.mosaic").is_none());
+    }
+
+    /// A Persian notice is kept in logical order and shown in display form, as before.
+    #[test]
+    fn a_right_to_left_notice_is_painted_in_display_form() {
+        crate::i18n::set_current(crate::i18n::Lang::from_code("fa").unwrap());
+        let args = &[("names", "GeoPackage 42")];
+        let (shown, text) = (crate::i18n::fmt("Added: {names}", args), crate::i18n::fmt_raw("Added: {names}", args));
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.session.notify(shown.clone(), false);
+        let notice = app.session.notices.last().unwrap();
+        let (stored, painted) = (notice.text.clone(), notice_text(notice));
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        assert_eq!(stored, text);
+        assert_eq!(painted, shown);
     }
 
     /// Past the 200 notices the session keeps, each new notice it holds still makes one toast (#1755).

@@ -24,9 +24,12 @@
 //! # Adding a language
 //! Add `xx.tsv` (copy the keys of another catalog) and one row to [`LANGUAGES`].
 
+use std::borrow::Cow;
 use std::cell::Cell;
 use std::collections::HashMap;
 use std::sync::OnceLock;
+
+use rustgis_engine::data::display_marks::{logical, unmarked};
 
 mod rtl;
 
@@ -528,11 +531,74 @@ pub fn note_raw(n: &rustgis_assistant::provider::Note) -> String {
     fmt_raw(n.template, &args)
 }
 
-/// `logical`, a message made in logical order (of parts from [`fmt_raw`] and [`t_raw`]), in
+/// `message`, made in logical order (of parts from [`fmt_raw`] and [`t_raw`]), in
 /// display form, as [`fmt`] gives its message: for a message put together from parts, which
 /// is put in display form once, as a whole.
-pub fn display(logical: &str) -> String {
-    rtl::visual(logical)
+pub fn display(message: &str) -> String {
+    rtl::visual(message)
+}
+
+/// Text the session keeps in logical order (a notice, a redacted error), as it is painted.
+/// Only a right-to-left interface lays such a line out back to front with one face, and a
+/// display form already there (a translated message around the kept text) is left as it is.
+pub(crate) fn shaped(text: &str) -> String {
+    if current().script() != Script::Arabic || logical(text).is_some() {
+        return text.to_owned();
+    }
+    display(text)
+}
+
+/// `s` as it leaves the screen: what a display form in it rewrote is put back in logical
+/// order, and its marks are gone.
+pub(crate) fn outgoing(s: &str) -> Cow<'_, str> {
+    logical(s).map_or(Cow::Borrowed(s), Cow::Owned)
+}
+
+/// Takes the display marks out of every string of a command's parameters. What a command keeps
+/// (a layer's name) is painted as data, which nothing shapes again, so it stays as it was
+/// painted.
+pub(crate) fn unmark_params(value: &mut serde_json::Value) {
+    use serde_json::Value;
+    match value {
+        Value::String(s) => {
+            if let Some(text) = unmarked(s) {
+                *s = text;
+            }
+        }
+        Value::Array(items) => items.iter_mut().for_each(unmark_params),
+        Value::Object(fields) => fields.values_mut().for_each(unmark_params),
+        _ => {}
+    }
+}
+
+/// Puts what egui itself sends out of the window (the clipboard, the window title) in logical
+/// order.
+#[derive(Default)]
+pub(crate) struct LogicalOutput;
+
+impl egui::Plugin for LogicalOutput {
+    fn debug_name(&self) -> &'static str {
+        "rustgis_logical_output"
+    }
+
+    fn output_hook(&mut self, _ctx: &egui::Context, output: &mut egui::FullOutput) {
+        use egui::{OutputCommand, ViewportCommand};
+        let restore = |s: &mut String| {
+            if let Some(text) = logical(s) {
+                *s = text;
+            }
+        };
+        for command in &mut output.platform_output.commands {
+            if let OutputCommand::CopyText(s) | OutputCommand::TextSelectionSettled(s) = command {
+                restore(s);
+            }
+        }
+        for command in output.viewport_output.values_mut().flat_map(|v| &mut v.commands) {
+            if let ViewportCommand::Title(s) = command {
+                restore(s);
+            }
+        }
+    }
 }
 
 /// [`fmt`] in logical order, without the display form: for a message shown with
@@ -677,5 +743,7 @@ macro_rules! tl_raw {
     };
 }
 
+#[cfg(test)]
+mod boundary_tests;
 #[cfg(test)]
 mod tests;

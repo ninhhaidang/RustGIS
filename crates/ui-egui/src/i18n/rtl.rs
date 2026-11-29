@@ -30,6 +30,11 @@
 //! The run rules are the Unicode bidirectional algorithm's, kept to what one
 //! line needs: a neutral joins a run when left-to-right text is on both sides
 //! of it (N1), and a bracket when it opens or closes onto a Latin letter (N0).
+//!
+//! What is rewritten is marked ([`rustgis_engine::data::display_marks`]), so text that leaves
+//! the screen can be put back in logical order.
+
+use rustgis_engine::data::display_marks::{LINE_END, LINE_START, RUN_END, RUN_START, mirror};
 
 /// A character of a script written right to left (Arabic, Persian, Hebrew). Digits
 /// read left to right, and the comma, semicolon and question mark take the line's
@@ -77,23 +82,6 @@ fn strong(c: char) -> Option<bool> {
         Some(false)
     } else {
         None
-    }
-}
-
-/// The mirrored glyph of a bracket, which the shaper mirrors back on a back-to-front line.
-fn mirror(c: char) -> char {
-    match c {
-        '(' => ')',
-        ')' => '(',
-        '[' => ']',
-        ']' => '[',
-        '{' => '}',
-        '}' => '{',
-        '«' => '»',
-        '»' => '«',
-        '‹' => '›',
-        '›' => '‹',
-        c => c,
     }
 }
 
@@ -229,16 +217,26 @@ fn visual_line(line: &str) -> String {
     };
     let mut out = String::with_capacity(line.len());
     let mut run: Vec<char> = Vec::new();
+    // A run of one character reads the same either way: it takes no marks.
+    let flush = |out: &mut String, run: &mut Vec<char>| {
+        let marked = run.len() > 1;
+        out.extend(marked.then_some(RUN_START));
+        out.extend(run.drain(..).rev().map(mirror));
+        out.extend(marked.then_some(RUN_END));
+    };
     for (i, c) in chars.iter().enumerate() {
         if in_run(i) {
             run.push(*c);
         } else {
-            out.extend(run.drain(..).rev().map(mirror));
+            flush(&mut out, &mut run);
             out.push(mirror(*c));
         }
     }
-    out.extend(run.drain(..).rev().map(mirror));
-    out
+    flush(&mut out, &mut run);
+    if out == line {
+        return out;
+    }
+    format!("{LINE_START}{out}{LINE_END}")
 }
 
 /// `s` broken into lines whose display form is no wider than `max_width`, so the
@@ -248,7 +246,7 @@ fn visual_line(line: &str) -> String {
 /// is laid out front to back, and the right-to-left words in it would read
 /// backwards, so it ends before the first word with right-to-left text; a row with
 /// no right-to-left text at all reads correctly front to back on its own. `width`
-/// measures a line's display form. Strings with no right-to-left text come back
+/// measures a line's display form, marks included (they have no width). Strings with no right-to-left text come back
 /// unchanged.
 #[must_use]
 pub fn fit(s: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> String {
@@ -292,8 +290,29 @@ fn fit_line(line: &str, max_width: f32, width: &dyn Fn(&str) -> f32, rows: &mut 
 
 #[cfg(test)]
 mod tests {
-    use super::{fit, visual};
-    use crate::i18n::{Lang, fmt, set_current, tr};
+    use crate::i18n::{Lang, set_current};
+    use rustgis_engine::data::display_marks::MARKS;
+
+    /// What is painted: the display form without its marks.
+    fn painted(s: &str) -> String {
+        s.replace(MARKS, "")
+    }
+
+    fn visual(s: &str) -> String {
+        painted(&super::visual(s))
+    }
+
+    fn fit(s: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> String {
+        painted(&super::fit(s, max_width, &|row| width(&painted(row))))
+    }
+
+    fn tr(lang: Lang, s: &'static str) -> String {
+        painted(crate::i18n::tr(lang, s))
+    }
+
+    fn fmt(template: &str, args: &[(&str, &str)]) -> String {
+        painted(&crate::i18n::fmt(template, args))
+    }
 
     #[test]
     fn text_without_latin_runs_is_untouched() {

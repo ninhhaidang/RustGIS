@@ -138,8 +138,8 @@ fn keep(values: &Map<String, Value>, form: &[ParamDecl]) -> Map<String, Value> {
 
 /// A command's error as the dialog shows it: redacted as its notice is (an address's password or
 /// token left out), and cut like an answer.
-fn error_shown(e: &str) -> String {
-    shown(rustgis_engine::Session::redacted(e).into_string())
+pub(crate) fn error_shown(e: &str) -> String {
+    crate::i18n::shaped(&shown(rustgis_engine::Session::redacted(e).into_string()))
 }
 
 /// The most of an answer the dialog shows, in bytes: a longer one would hold the window (in a

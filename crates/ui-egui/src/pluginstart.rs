@@ -274,6 +274,18 @@ mod tests {
         plugins::unload("ui-queued-url");
     }
 
+    /// A queued plugin command's parameters lose the display marks, as any command's do.
+    #[test]
+    fn a_queued_command_keeps_no_display_mark() {
+        use rustgis_engine::data::display_marks::{LINE_END, LINE_START};
+        let mut h = launch("ui-pinned-marks");
+        let shown = format!("{LINE_START}Streams{LINE_END}");
+        h.state_mut().run_by_user("plugin:ui-pinned-marks/f", rename("Rivers", &shown)).unwrap();
+        h.run();
+        assert!(h.state().session.map().layer_by_name("Streams").is_some());
+        plugins::unload("ui-pinned-marks");
+    }
+
     /// The delay never transfers an admitted command to another load with the same plugin id.
     #[test]
     fn a_queued_command_refuses_a_replacement_plugin_load() {

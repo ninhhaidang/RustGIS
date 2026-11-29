@@ -178,7 +178,7 @@ fn entry(ui: &mut Ui, record: &Record, t: &Tokens, standalone: bool, open_url: &
             ui.label(RichText::new(source).small().color(t.text_dim));
         }
     });
-    ui.add(egui::Label::new(&record.message).wrap().selectable(true));
+    ui.add(egui::Label::new(crate::i18n::shaped(&record.message)).wrap().selectable(true));
     if let Some(code) = record.loss {
         let spec = code.spec();
         // What the code means and what to do, in a quiet inset under the message.
