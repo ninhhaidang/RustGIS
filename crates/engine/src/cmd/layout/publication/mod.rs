@@ -313,8 +313,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // A later pass failing where an earlier one held (its shorter page leaving the texts too
     // little room) settles on the last that held: only the first pass's failure is the request's.
     let (mut held, mut settled) = (0.0f64, false);
-    // A panel's height down to its locator, and what the sources and reference take from the map
-    // once under it.
+    // A panel's or an editorial column's height from the frame's top down to its locator, and what
+    // a panel's sources and reference take from the map once under it.
     let mut panel_head = None;
     // Context around the data (neighbouring borders, the states around in one colour), which the
     // placement already sets aside, is left out of the legend too, unless "contextInLegend" (#1379).
@@ -337,7 +337,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let legend_pad = 2.0;
     // What the legend of a frame `fw` × `fh` mm shows and the room it asks for, in `column` or over
     // the map, `map` read for that frame (`reading`: a read still running). The one measure of it:
-    // the placement's, and the check of a panel's cut.
+    // the placement's, and the check of a sheet's cut.
     let legend_content =
         |map: &mut rustgis_map::Map, center: Coord, scale: f64, (fw, fh): (f64, f64), column: Option<Column>, reading: bool| {
             let mut said = Vec::new();
@@ -912,6 +912,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                                 .push("the column's note leaves the locator and the legend little room under it: shorten the note".into());
                         }
                         let ft = y + 4.0 * k;
+                        // The column over the locator, from the frame's top: none of it moves
+                        // under a cut frame.
+                        panel_head = Some((cy - ft, 0.0));
                         (page_w, page_h, (x0, ft, mw, room(ft, fb)?), Some(Column { x: cx, y: cy, w: cw, h: (fb - cy).max(0.0) }))
                     }
                 }
@@ -983,9 +986,10 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                 .then(|| aspect(s, &extent))
                 .flatten()
                 .map(|a| (((lw - 2.0 * room_side).max(1.0) * a + 2.0 * room_end) * 1.15).max(40.0 * k));
-            // The least a panel is cut to, with 1·k to spare (a pass may land 0.5 mm short): its
-            // texts down to the locator and the 30·k the panel's check asks for, or the 40·k the
-            // map's frame needs. A shorter one fails the next pass and leaves the sheet uncut.
+            // The least a sheet is cut to, with 1·k to spare (a pass may land 0.5 mm short): its
+            // column's texts down to the locator and 30·k for it and the legend (which the panel's
+            // check asks for), or the 40·k the map's frame needs. A shorter frame fails the next
+            // pass and leaves the sheet uncut.
             let least = panel_head.map_or(0.0, |(head, _)| (head + 31.0 * k).max(41.0 * k));
             // Only a frame clearly too tall is cut, and one the page can give up with what moves
             // under the map.
@@ -1000,9 +1004,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                 let moving = if freed > 0.0 { 0.0 } else { moved_under(panel_head) };
                 (held, freed) = (freed, (freed + lh - n - moving).max(0.0));
             }
-            // A panel's cut is taken only with its legend whole in the column the frame leaves: else
-            // it is cut less, or, with no pass or no cut left for that, not at all.
-            _ if freed > 0.0 && style == Style::Panel => {
+            // A cut is taken only with the legend whole in the column the frame leaves: else the
+            // sheet is cut less, or, with no pass or no cut left for that, not at all.
+            _ if freed > 0.0 => {
                 // The height the frame must grow to for its legend: none when the column holds it.
                 let short = laid.3.filter(|_| legend.is_some() || colorbar).and_then(|c| {
                     let inner = inner_frame((lw, lh), (room_side, room_end));
