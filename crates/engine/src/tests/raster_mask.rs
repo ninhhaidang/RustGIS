@@ -149,3 +149,30 @@ fn a_pasted_layer_named_as_its_mask_isnt_masked_by_itself() {
     let pasted = s.map().layer_by_name(&format!("{dem} copy")).unwrap();
     assert_eq!((pasted.raster_mask.clone(), r["unmasked"].clone()), (None, json!([format!("{dem} copy")])));
 }
+
+/// A raster mask names a raster even when a polygon layer of that name comes first: names can
+/// collide after a rename, and the drawing finds the raster past it (#3360 review).
+#[test]
+fn layer_mask_finds_the_raster_past_a_polygon_of_that_name() {
+    let (mut s, dem) = with_dem();
+    let square = r#"{"type":"Polygon","coordinates":[[[10,45],[10.04,45],[10.04,45.04],[10,45.04],[10,45]]]}"#;
+    s.run("layer.addDataText", &json!({"name": "Hill", "fileName": "hill.geojson", "text": square})).unwrap();
+    s.run("layer.rename", &json!({"layer": "Hill", "name": dem})).unwrap();
+    s.run("layer.mask", &json!({"layer": "Cities", "mask": {"raster": dem, "min": 250}})).unwrap();
+    assert_eq!(masks(&s, "Cities").1.map(|m| m.raster), Some(dem));
+}
+
+/// A raster isn't refused as its own mask when another raster of that name follows it: the drawing
+/// passes over the layer itself and takes that one (#3371 review).
+#[test]
+fn layer_mask_takes_another_raster_of_the_layers_own_name() {
+    let (mut s, dem) = with_dem();
+    s.run("layer.copy", &json!({"layer": dem})).unwrap();
+    s.run("layer.paste", &Value::Null).unwrap();
+    s.run("layer.rename", &json!({"layer": format!("{dem} copy"), "name": dem})).unwrap();
+    // The pasted copy, on top, is the first raster of that name.
+    let first = s.map().layers.iter().find(|l| l.is_raster()).unwrap().id;
+    s.run("layer.mask", &json!({"layer": first, "mask": {"raster": dem, "min": 250}})).unwrap();
+    let mask = s.map().layer(first).unwrap().raster_mask.clone().map(|m| m.raster);
+    assert_eq!(mask, Some(dem));
+}

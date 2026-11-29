@@ -4574,6 +4574,12 @@ impl RasterMaskForm {
     }
 }
 
+/// Where [`raster_mask_form`] keeps the draft of layer `layer` on map `map` (its
+/// `instance_id`): a layer's id is its map's own, so another map's layer of that id has its own.
+fn raster_mask_form_id(map: u64, layer: u32) -> egui::Id {
+    egui::Id::unique(("raster_mask_form", map, layer))
+}
+
 /// The form [`raster_mask_form`] shows, with the layer's mask it started from: the one `kept`
 /// from the last frame while the layer's raster mask `mask` is still that one, else one from
 /// `mask` (or a new one on `raster`), so an undo or another command shows in it.
@@ -4599,7 +4605,7 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
         ui.label(egui::RichText::new(tl!("Add a raster to mask by its values.")).small().weak());
         return;
     }
-    let id = egui::Id::unique(("raster_mask_form", layer.id));
+    let id = raster_mask_form_id(app.session.map().instance_id(), layer.id);
     let kept = ui.data(|d| d.get_temp::<(RasterMaskForm, Option<ValueMask>)>(id));
     let (mut f, started) = raster_mask_draft(kept, layer.raster_mask.as_ref(), &rasters[0]);
     ui.label(egui::RichText::new(tl!("Where a raster's values are in a range:")).small().weak());
@@ -5979,6 +5985,9 @@ mod tests {
     /// again from the mask when an undo or another command changes it (#3147).
     #[test]
     fn the_raster_mask_form_starts_again_when_the_layers_mask_changes() {
+        // Layer ids are a map's own: the same id on two maps keeps two drafts.
+        assert_ne!(super::raster_mask_form_id(1, 7), super::raster_mask_form_id(2, 7));
+        assert_ne!(super::raster_mask_form_id(1, 7), super::raster_mask_form_id(1, 8));
         let m = |min| ValueMask { raster: "Slope".into(), min: Some(min), max: None, inside: true, feather: 5.0 };
         let (mut typed, started) = raster_mask_draft(None, Some(&m(25.0)), "Slope");
         assert_eq!((typed.min.as_str(), typed.feather.as_str()), ("25", "5"));
