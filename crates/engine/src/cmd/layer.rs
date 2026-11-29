@@ -4742,6 +4742,9 @@ pub(crate) fn add_layer_text(s: &mut Session, text: &str) -> CmdResult {
 /// ([`Session::file_reach`]).
 pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::render::rustgis_tiles::address::Reach) -> CmdResult {
     crate::project::check_format(text, "layer file")?;
+    if super::group_file::holds_group(text) {
+        return super::group_file::add_within(s, text, reach, &Value::Null);
+    }
     let mut layer: rustgis_map::Layer = serde_json::from_str(text).map_err(|e| format!("not a RustGIS layer file: {e}"))?;
     if layer.dataset.source.as_deref().is_some_and(|source| source.starts_with("geolibre-pending:")) {
         return Err("a layer file cannot contain runtime GeoLibre download reservations".into());
@@ -4766,6 +4769,14 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
         layer.name = format!("{base} ({i})");
     }
     let id = s.map_mut().add_layer(layer);
+    settle_added(s, &[id]);
+    s.active_layer = Some(id);
+    Ok(json!({"layer": id}))
+}
+
+/// Settles layers `ids` just added to the map in view from a layer file: the project repaired
+/// around them, the databases they read resolved, and what reading their rasters left out said.
+pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) {
     super::connections::clear_active();
     for notice in s.project.normalize_text() {
         s.notify_text(notice, false);
@@ -4773,24 +4784,24 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
     super::connections::restore_active(s);
     s.wait_in_place_reads();
     super::project::say_conversion_fallbacks(s);
-    // Only the database the added layer reads can change here.
-    let keys: Vec<_> = s.map().layer(id).and_then(|l| l.source.as_ref()).map(super::connections::layer_keys).unwrap_or_default();
+    // Only the databases the added layers read can change here.
+    let m = s.map();
+    let keys: Vec<_> = ids.iter().filter_map(|id| m.layer(*id)?.source.as_ref()).flat_map(super::connections::layer_keys).collect();
     super::connections::resolve_keys(s, &keys);
     crate::s3_connections::resolve_project_s3(s);
     super::connections::note_waiting(s);
-    s.active_layer = Some(id);
-    // What reading its raster left out is said, as for a raster added (one still read in the
+    // What reading their rasters left out is said, as for a raster added (one still read in the
     // background isn't here yet).
-    let lost: Vec<rustgis_data::loss::Note> = s
-        .map()
-        .layer(id)
-        .and_then(|l| Some((&l.name, l.raster.as_ref()?.data.as_ref()?)))
-        .map(|(name, d)| d.lost.iter().map(|l| l.clone().prefixed(name)).collect())
-        .unwrap_or_default();
+    let m = s.map();
+    let lost: Vec<rustgis_data::loss::Note> = ids
+        .iter()
+        .filter_map(|id| m.layer(*id))
+        .filter_map(|l| Some((&l.name, l.raster.as_ref()?.data.as_ref()?)))
+        .flat_map(|(name, d)| d.lost.iter().map(|l| l.clone().prefixed(name)))
+        .collect();
     for l in lost {
         s.say(l);
     }
-    Ok(json!({"layer": id}))
 }
 
 /// The most polylines added at once.

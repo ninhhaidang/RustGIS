@@ -77,9 +77,16 @@ pub fn commands() -> Vec<C> {
         C::new("layer.addLayerFile", "Add Layer File", "Home › Add", |s, p| {
             let text = read_text(p)?;
             let reach = s.file_reach(p);
+            // A file holding a group places it as Paste Layers does (#2870).
+            if super::group_file::holds_group(&text) {
+                return super::group_file::add_within(s, &text, reach, p);
+            }
+            if ["group", "to"].iter().any(|k| p.get(k).is_some_and(|v| !v.is_null())) {
+                return Err("group and to place the layers of a layer file that holds a group; this one holds one layer".into());
+            }
             super::layer::add_layer_text_within(s, &text, reach)
         }).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
-        .params(r#"{"path"?: "*.rgislyr", "text"?: layer file JSON, "data"?: base64 file}"#),
+        .params(r#"{"path"?: "*.rgislyr", "text"?: layer file JSON, "data"?: base64 file, "group"?: name|id (a file holding a group: into that group, at its top), "to"?: position (a file holding a group: 0 = top, the default)}"#),
         // Styles.
         C::new("style.new", "New Style", "Style › Styles", |s, p| {
             let id = s.layer_id(p)?;
@@ -718,7 +725,9 @@ fn add_file_styles(s: &mut Session, what: &str, items: Vec<StyleItem>) -> usize 
 fn import_styles(s: &mut Session, p: &Value) -> CmdResult {
     let text = read_text(p)?;
     crate::project::check_format(&text, "layer file, map file or project")?;
-    let layers: Vec<Layer> = if let Ok(l) = serde_json::from_str::<Layer>(&text) {
+    let layers: Vec<Layer> = if super::group_file::holds_group(&text) {
+        super::group_file::layers_for_styles(s, &text)?
+    } else if let Ok(l) = serde_json::from_str::<Layer>(&text) {
         for notice in crate::project::label_losses::layer_notices(&text, &l, false) {
             s.notify(notice, false);
         }

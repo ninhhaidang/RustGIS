@@ -144,6 +144,10 @@ an older reader must refuse them rather than fail on the marker or lose it. Wher
 is an SVG, they also require `svg-markers`: a reader of PNG and JPEG markers only would draw it
 as a circle and refuse the command that sets it.
 
+A layer file holding a group (#2870) lists `groups` and `layers` in place of the one layer and
+requires `layer-group`, so a reader of one layer refuses it by that name rather than as damaged.
+Add Layer File, Add Data and a drop place it as Paste Layers places a copied group.
+
 Projects, model files and web tools that save a percent-slope function require `slope-percent`:
 an older reader must refuse them rather than run the saved function in degrees. Project
 requirements also cover executable task steps, replayable history and notebook command cells.

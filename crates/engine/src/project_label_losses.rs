@@ -519,22 +519,25 @@ pub(crate) fn map_notices(text: &str, map: &rustgis_map::Map, diagrams: bool) ->
 /// (matched by place, not by value), or on a perpendicular label (square to its line where one is
 /// near).
 fn unfollowed_guides<'a>(maps: impl Iterator<Item = &'a rustgis_map::Map>) -> Vec<(ReadPart, String)> {
+    unfollowed_guides_of(maps.flat_map(|m| m.layers.iter().map(move |l| (m, l))))
+}
+
+/// [`unfollowed_guides`] for the layers `labelled`, each with the map it is in.
+fn unfollowed_guides_of<'a>(labelled: impl Iterator<Item = (&'a rustgis_map::Map, &'a rustgis_map::Layer)>) -> Vec<(ReadPart, String)> {
     use rustgis_data::GeometryType;
     let (mut streamed, mut missing, mut fields, mut square) = (Vec::new(), Vec::new(), Vec::new(), 0usize);
-    for map in maps {
-        for labelled in &map.layers {
-            for (c, g) in labelled.labels.in_order().filter_map(|c| Some((c, c.guide.as_ref()?))) {
-                match map.layer_by_name(&g.layer) {
-                    Some(l) if l.source.is_some() => streamed.push(&g.layer),
-                    Some(l) if l.has_geometry(GeometryType::Polyline) => {
-                        if let Some(f) = g.field.as_ref().filter(|f| [l, labelled].iter().any(|l| l.dataset.field_index(f).is_none())) {
-                            fields.push(f);
-                        }
+    for (map, labelled) in labelled {
+        for (c, g) in labelled.labels.in_order().filter_map(|c| Some((c, c.guide.as_ref()?))) {
+            match map.layer_by_name(&g.layer) {
+                Some(l) if l.source.is_some() => streamed.push(&g.layer),
+                Some(l) if l.has_geometry(GeometryType::Polyline) => {
+                    if let Some(f) = g.field.as_ref().filter(|f| [l, labelled].iter().any(|l| l.dataset.field_index(f).is_none())) {
+                        fields.push(f);
                     }
-                    _ => missing.push(&g.layer),
                 }
-                square += usize::from(c.placement == rustgis_map::LabelPlacement::Perpendicular);
+                _ => missing.push(&g.layer),
             }
+            square += usize::from(c.placement == rustgis_map::LabelPlacement::Perpendicular);
         }
     }
     let named = |mut v: Vec<&String>| {
@@ -566,6 +569,25 @@ fn unfollowed_guides<'a>(maps: impl Iterator<Item = &'a rustgis_map::Map>) -> Ve
         ));
     }
     notices.into_iter().map(|m| (ReadPart::Labels, m)).collect()
+}
+
+/// What the label guides of the layers `ids`, just added to `map` from a layer file holding a
+/// group (#2870), can't follow there, as a map file's are audited.
+pub(crate) fn added_guide_notices(map: &rustgis_map::Map, ids: &[u32]) -> Vec<String> {
+    let labelled = ids.iter().filter_map(|id| map.layer(*id)).map(|l| (map, l));
+    unfollowed_guides_of(labelled).into_iter().map(|(_, m)| m).collect()
+}
+
+/// The same audit for a layer file holding a group (#2870), whose `layers` are read as a map
+/// file's are; `name` is the group's.
+pub(crate) fn group_file_notices(text: &str, layers: &[rustgis_map::Layer], name: &str, diagrams: bool) -> Vec<String> {
+    let Ok(raw) = serde_json::from_str::<Map>(text) else { return only(hidden(layers.iter()), diagrams) };
+    let mut notices = count(raw.layers.iter(), layers.iter().map(|l| &l.labels), name, "the layer file");
+    if diagrams {
+        notices.extend(refused_reference_scales(raw.layers.iter()));
+    }
+    notices.extend(hidden(layers.iter()));
+    only(notices, diagrams)
 }
 
 /// The same audit for a layer file read on its own.

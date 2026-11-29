@@ -101,7 +101,7 @@ fn unique_group_name(m: &Map, name: &str) -> (String, bool) {
 
 /// What a paste added, as its notice says it: "2 layers", "1 group and 3 layers", "1 group" (an
 /// empty group copied).
-fn pasted_what(layers: usize, groups: usize) -> String {
+pub(crate) fn pasted_what(layers: usize, groups: usize) -> String {
     let count = |n: usize, one: &str, many: &str| if n == 1 { format!("1 {one}") } else { format!("{n} {many}") };
     match (groups, layers) {
         (0, n) => count(n, "layer", "layers"),
@@ -113,6 +113,47 @@ fn pasted_what(layers: usize, groups: usize) -> String {
 fn paste(s: &mut Session, p: &Value) -> CmdResult {
     let clip = s.layer_clipboard.clone().ok_or("no layers have been copied")?;
     let mi = super::navigate::map_at(s, p)?;
+    let placed = place(s, mi, clip, p)?;
+    // Said, as a paste from the Browser can go to a map out of view.
+    s.notify(format!("Pasted {} into {}", pasted_what(placed.layers.len(), placed.groups.len()), placed.map), false);
+    placed.say(s, "Paste Layers");
+    Ok(json!({"map": placed.map, "layers": placed.layers, "groups": placed.groups, "unmasked": placed.unmasked}))
+}
+
+/// What [`place`] added: to which map, the layers' ids in drawing order, the groups' ids
+/// (outermost first), the layers whose masks were cleared, and how many names were cut.
+pub(crate) struct Placed {
+    pub map: String,
+    pub layers: Vec<u32>,
+    pub groups: Vec<u32>,
+    pub unmasked: Vec<String>,
+    names_cut: usize,
+}
+
+impl Placed {
+    /// Says the names cut and the masks lost, after the notice of what was added (`what`: the
+    /// command).
+    pub(crate) fn say(&self, s: &mut Session, what: &str) {
+        let (map, names_cut) = (&self.map, self.names_cut);
+        if names_cut > 0 {
+            s.notify(
+                format!("{what}: {names_cut} copied name(s) cut so \" copy\" and a number fit in {} characters", super::MAX_NAME),
+                false,
+            );
+        }
+        match self.unmasked.as_slice() {
+            [] => {}
+            [one] => s.notify(format!("{one} lost its mask: {map} has no polygon layer by that name"), false),
+            many => s.notify(format!("{} lost their masks: {map} has no polygon layers by those names", many.join(", ")), false),
+        }
+    }
+}
+
+/// Places `clip`'s layers and groups in map `mi` as Paste Layers does (#2870 shares it): into
+/// `p`'s `"group"` at its top, or at its position `"to"` (the top by default); a name the map
+/// has gets " copy", and a mask follows its layer when that came too ([`Placed::say`] says
+/// what that changed).
+pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> Result<Placed, String> {
     let m = s.project.maps.get(mi).ok_or("no such map")?;
     let into = match p.get("group") {
         None | Some(Value::Null) => None,
@@ -213,20 +254,7 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
     {
         s.active_layer = Some(*first);
     }
-    // Said, as a paste from the Browser can go to a map out of view.
-    s.notify(format!("Pasted {} into {map}", pasted_what(pasted.len(), group_ids.len())), false);
-    if names_cut > 0 {
-        s.notify(
-            format!("Paste Layers: {names_cut} copied name(s) cut so \" copy\" and a number fit in {} characters", super::MAX_NAME),
-            false,
-        );
-    }
-    match unmasked.as_slice() {
-        [] => {}
-        [one] => s.notify(format!("{one} lost its mask: {map} has no polygon layer by that name"), false),
-        many => s.notify(format!("{} lost their masks: {map} has no polygon layers by those names", many.join(", ")), false),
-    }
-    Ok(json!({"map": map, "layers": pasted, "groups": group_ids, "unmasked": unmasked}))
+    Ok(Placed { map, layers: pasted, groups: group_ids, unmasked, names_cut })
 }
 
 /// Resolves explicit layer lists and expanded groups with copy's precise active-layer fallback.

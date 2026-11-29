@@ -95,6 +95,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-element-background",
     SIZE_BY_CAPABILITY,
     "picture-markers",
+    crate::cmd::group_file::LAYER_GROUP,
     "graticule-mgrs",
     "graticule-on-top",
     "graticule-color",

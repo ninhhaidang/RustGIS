@@ -27,6 +27,7 @@ pub mod gp;
 pub mod gpkg;
 pub mod graphics;
 pub mod group;
+pub(crate) mod group_file;
 pub mod history;
 pub mod imagery;
 #[cfg(not(target_arch = "wasm32"))]
