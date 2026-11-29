@@ -732,7 +732,10 @@ fn write_layer(
     let mut held = None;
     use std::borrow::Cow;
     let (mut whole, unreadable) = if l.is_streamed() && chunks.is_none() {
-        let (dataset, unreadable) = if download.is_some() { super::exports::read_for_download(l)? } else { l.load_all_counted()? };
+        let (dataset, unreadable) = match download {
+            Some(room) => super::exports::read_for_download(l, room)?,
+            None => l.load_all_counted()?,
+        };
         (Cow::Owned(dataset), unreadable)
     } else {
         (Cow::Borrowed(&l.dataset), rustgis_map::Unreadable::default())

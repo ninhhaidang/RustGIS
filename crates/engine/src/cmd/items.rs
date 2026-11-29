@@ -1921,9 +1921,12 @@ pub fn item_bytes(s: &mut Session, kind: &str, p: &Value) -> Result<(String, Vec
     Ok((name, bytes))
 }
 
-/// Builds an item and returns construction-loss notes for publication only after delivery.
+/// Builds an item and returns construction-loss notes for publication only after delivery. In the
+/// browser, where it is downloaded, it is stopped as it passes the room a download has.
 pub fn item_output(s: &mut Session, kind: &str, p: &Value) -> Result<(String, Vec<u8>, rustgis_data::loss::Notes), String> {
-    item_output_within(s, kind, p, Output::UNLIMITED)
+    let what = ITEMS.iter().find(|i| i.0 == kind).map_or("the file", |i| i.2);
+    let out = Output::here(s, what)?;
+    item_output_within(s, kind, p, out)
 }
 
 /// [`item_output`] for the file `out` describes: a downloaded one is stopped as it passes its room.
@@ -2006,7 +2009,7 @@ fn item_output_within(
         }
         "projectPackage" => (s.project.name.clone(), package_project(s, &mut construction_notes, out)?),
         "fieldPackage" => {
-            let (name, bytes, notes) = super::field::package_output(s, p)?;
+            let (name, bytes, notes) = super::field::package_output_within(s, p, out)?;
             construction_notes.extend(notes);
             (name, bytes)
         }
@@ -2072,6 +2075,8 @@ fn item_output_within(
         }
         k => return Err(format!("unknown item '{k}'")),
     };
+    // A small file's writer, such as the bookmarks', takes no limit.
+    out.check(bytes.len())?;
     let ext = ITEMS.iter().find(|i| i.0 == kind).map_or("json", |i| i.1);
     Ok((format!("{}.{ext}", safe(&name)), bytes, construction_notes))
 }

@@ -943,6 +943,9 @@ pub struct Session {
     notices_given: u64,
     /// While a download's file is made, the notices that wait with it ([`Session::holding_notices`]).
     held_notices: Option<Vec<Notice>>,
+    /// While the front end runs a command whose file it downloads, the most bytes it takes
+    /// ([`Session::offer_files`]).
+    offering: Option<usize>,
     /// Loss notices given in this session by code, including ones no longer kept, less those a
     /// failed command withdrew (see [`Session::losses_given`]).
     losses_given: Vec<(rustgis_data::loss::LossCode, u64)>,
@@ -1538,6 +1541,7 @@ impl Session {
             diagnostics: rustgis_data::diagnostics::History::default(),
             notices_given: 0,
             held_notices: None,
+            offering: None,
             losses_given: Vec::new(),
             beyond_said: None,
             crs_notes_said: Vec::new(),
@@ -1854,7 +1858,20 @@ impl Session {
         if self.queue_gp_files {
             return true;
         }
-        cfg!(target_arch = "wasm32")
+        self.offering.is_some() || cfg!(target_arch = "wasm32")
+    }
+
+    /// For a front end whose button saves by downloading: until it is set back, a command that
+    /// takes a path queues its file ([`Session::take_gp_files`]) as a browser's script does, held
+    /// to `most` bytes ([`cmd::exports::NO_DOWNLOAD_LIMIT`] for no limit but memory). It leaves saying that the file was
+    /// offered to the front end. Gives what was set before.
+    pub fn offer_files(&mut self, most: Option<usize>) -> Option<usize> {
+        std::mem::replace(&mut self.offering, most)
+    }
+
+    /// Whether the front end says itself that a file was offered ([`Session::offer_files`]).
+    pub(crate) fn offers_files(&self) -> bool {
+        self.offering.is_some()
     }
 
     /// The most bytes the files waiting for download may hold in all.
@@ -1863,7 +1880,7 @@ impl Session {
         if let Some(cap) = self.download_cap {
             return cap;
         }
-        cmd::exports::MAX_DOWNLOAD_BYTES
+        self.offering.unwrap_or(cmd::exports::MAX_DOWNLOAD_BYTES)
     }
 
     /// Where files are downloaded, the room for one more; `None` where they are written. Refused
@@ -1873,7 +1890,9 @@ impl Session {
             return Ok(None);
         }
         let waiting = self.waiting_download_bytes();
-        let bytes = self.download_cap().saturating_sub(waiting);
+        // No limit stays none whatever waits.
+        let cap = self.download_cap();
+        let bytes = if cap == cmd::exports::NO_DOWNLOAD_LIMIT { cap } else { cap.saturating_sub(waiting) };
         if self.waiting_download_count() >= cmd::exports::MAX_DOWNLOADS || bytes == 0 {
             return Err(cmd::gp::queue_full(self.download_cap()));
         }

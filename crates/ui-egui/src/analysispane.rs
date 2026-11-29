@@ -313,16 +313,15 @@ fn combo(ui: &mut Ui, id: &str, name: &str, value: &mut String, options: &[Strin
         .on_hover_text(tl!(name));
 }
 
-/// Asks where a desktop conversion goes before starting its export worker. Browser downloads
-/// retain the text-returning command; that command refuses a streamed layer's partial view.
+/// Asks where a desktop conversion goes before starting its export worker; where the app
+/// downloads, the command's file is offered instead.
 fn convert_layer(app: &mut RustGisApp) -> Result<(), String> {
     let format = app.workflow.format.clone();
     let ext = if format == "wkt" { "csv" } else { &format };
     let name = format!("{}.{ext}", app.workflow.layer);
     let mut params = json!({"layer": app.workflow.layer, "format": format});
     if app.services.download.is_some() {
-        let answer = app.session.run("data.convert", &params)?;
-        app.download_bytes(&name, answer["text"].as_str().unwrap_or("").as_bytes().to_vec());
+        app.run_offering("data.convert", &name, params, None)?;
     } else if let Some(path) = crate::dialogs::pick_save(&name, &[ext], tl!("Converted data")) {
         params["path"] = json!(path);
         #[cfg(not(target_arch = "wasm32"))]
@@ -1569,19 +1568,22 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             if kind == "reality" {
                 combo(ui, "wf_mesh", "Layer", &mut app.workflow.layer, &rasters);
                 if ui.button(tl!("Export Mesh (OBJ)…")).clicked() {
-                    match app.session.run("imagery.mesh", &json!({"layer": app.workflow.layer})) {
-                        Ok(v) => {
-                            let name = format!("{}.obj", app.workflow.layer);
-                            let bytes = v["text"].as_str().unwrap_or("").as_bytes().to_vec();
-                            if app.services.download.is_some() {
-                                app.download_bytes(&name, bytes);
-                            } else if let Some(path) = crate::dialogs::pick_save(&name, &["obj"], tl!("3D mesh")) {
-                                app.workflow.error = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes)
-                                    .err()
-                                    .map(|e| e.to_string());
+                    let name = format!("{}.obj", app.workflow.layer);
+                    let params = json!({"layer": app.workflow.layer});
+                    if app.services.download.is_some() {
+                        app.workflow.error = app.run_offering("imagery.mesh", &name, params, None).err();
+                    } else {
+                        match app.session.run("imagery.mesh", &params) {
+                            Ok(v) => {
+                                let bytes = v["text"].as_str().unwrap_or("").as_bytes().to_vec();
+                                if let Some(path) = crate::dialogs::pick_save(&name, &["obj"], tl!("3D mesh")) {
+                                    app.workflow.error = rustgis_engine::data::io::write_atomic(std::path::Path::new(&path), &bytes)
+                                        .err()
+                                        .map(|e| e.to_string());
+                                }
                             }
+                            Err(e) => app.workflow.error = Some(e),
                         }
-                        Err(e) => app.workflow.error = Some(e),
                     }
                 }
             }

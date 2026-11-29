@@ -3882,15 +3882,17 @@ pub(super) fn queue_export(s: &mut Session, mut wrote: super::exports::Wrote) ->
     // Not exported until the download is taken: the claim goes from the pending answer, and what
     // follows it (what the file leaves out) stays, under the file's name.
     let exported = format!("Exported {file_name}");
-    let messages: Vec<String> = wrote
-        .completion_notes()
-        .into_iter()
-        .filter_map(|message| match message.strip_prefix(&exported) {
-            Some("") => None,
-            Some(note) if note.starts_with([' ', ';']) => Some(format!("{file_name}{note}")),
-            _ => Some(message),
-        })
-        .collect();
+    let unclaimed = |message: &str| match message.strip_prefix(&exported) {
+        Some("") => None,
+        Some(note) if note.starts_with([' ', ';']) => Some(format!("{file_name}{note}")),
+        _ => Some(message.to_string()),
+    };
+    let messages: Vec<String> = wrote.completion_notes().iter().filter_map(|message| unclaimed(message)).collect();
+    // A front end that offers the file says so itself, and its browser or phone may not save it:
+    // what follows the claim is all that is said once it is taken.
+    if s.offers_files() {
+        wrote.notes = wrote.notes.into_vec().into_iter().filter_map(|n| unclaimed(n.as_str()).map(|text| n.map_text(|_| text))).collect();
+    }
     let mut out = queue(s, file_name, bytes, Delivery::Export(Box::new(wrote)))?;
     out["messages"] = json!(messages);
     Ok(out)
@@ -3898,11 +3900,10 @@ pub(super) fn queue_export(s: &mut Session, mut wrote: super::exports::Wrote) ->
 
 /// Why no more can wait for download, of the `cap` bytes that waiting files may hold in all.
 pub(crate) fn queue_full(cap: usize) -> String {
-    format!(
-        "file export queue limit reached ({} files or {} MiB); split the task, model, or script into smaller runs",
-        super::exports::MAX_DOWNLOADS,
-        super::exports::mib(cap)
-    )
+    let files = super::exports::MAX_DOWNLOADS;
+    // Without a limit on the bytes, only the files can be too many.
+    let bytes = if cap == super::exports::NO_DOWNLOAD_LIMIT { String::new() } else { format!(" or {} MiB", super::exports::mib(cap)) };
+    format!("file export queue limit reached ({files} files{bytes}); split the task, model, or script into smaller runs")
 }
 
 /// Holds `bytes` for the front end to offer as the download `file_name` and acknowledge with
@@ -3919,7 +3920,7 @@ fn queue(s: &mut Session, file_name: String, bytes: Arc<Vec<u8>>, from: Delivery
         Err(shared) => shared,
     };
     let cap = s.download_cap();
-    let held = s.waiting_download_bytes();
+    let held = if cap == super::exports::NO_DOWNLOAD_LIMIT { 0 } else { s.waiting_download_bytes() };
     // An export whose writer takes a limit was stopped at it; this is what holds the others (a
     // picture, an SVG, a PDF past its pages, the file a raster layer holds) to it.
     // Measured as the queue counts what waits: by what the file holds, its spare room included.

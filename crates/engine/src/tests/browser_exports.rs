@@ -749,12 +749,11 @@ fn a_browser_file_command_downloads_the_desktops_file_and_says_the_same() {
 
 /// Every command that saves, packages or shares a file, over the limit (a stand-in of ten
 /// bytes), is stopped as the file is made: nothing waits to be downloaded, and the refusal says
-/// what to do. A bookmarks file, of a bounded size, is refused once made, and a mobile package
-/// before the copies it simplifies are. Under the limit, each downloads.
+/// what to do. A mobile package is refused before the copies it simplifies are made. Under the
+/// limit, each downloads.
 #[test]
 fn a_browser_file_command_over_the_limit_is_stopped_as_it_is_made() {
     const STOPPED: &str = "stopped once the file passed";
-    const MADE: &str = "more than the 1 MiB a command can download";
     let files = Files::new();
     let mut s = items(&files, true);
     let mut cases = file_cases();
@@ -764,13 +763,12 @@ fn a_browser_file_command_over_the_limit_is_stopped_as_it_is_made() {
         ("project.exportLog", json!({}), "log.csv", false),
     ]);
     for (command, params, file, _) in cases {
-        let refusal = if command == "bookmark.save" { MADE } else { STOPPED };
         s.download_cap = Some(10);
         let e = s.run(command, &to(&params, file)).unwrap_err();
         if file == "mobile.rgismpk" {
             assert!(e.contains("simplifying it takes a copy") && e.contains("desktop app"), "{command} {file}: {e}");
         } else {
-            assert!(e.contains(file) && e.contains(refusal) && e.contains("make a smaller file"), "{command} {file}: {e}");
+            assert!(e.contains(file) && e.contains(STOPPED) && e.contains("make a smaller file"), "{command} {file}: {e}");
         }
         assert!(s.take_gp_files().is_empty(), "{command} {file}");
         s.download_cap = Some(8 << 20);
@@ -778,6 +776,44 @@ fn a_browser_file_command_over_the_limit_is_stopped_as_it_is_made() {
         let (_, bytes, answer) = deliver(&mut s, &pending, None);
         assert!(!bytes.is_empty() && bytes.len() <= 8 << 20, "{command} {file}: {}", bytes.len());
         answer.unwrap();
+    }
+}
+
+/// An item the interface downloads itself (the ribbon's save buttons) is held to the same room as
+/// the command that saves it, and takes none of the queue's places.
+#[test]
+fn a_browser_item_over_the_limit_is_stopped_as_it_is_made() {
+    let files = Files::new();
+    let mut s = items(&files, true);
+    for (kind, params) in [
+        ("map", json!({})),
+        ("layer", json!({"layer": "Places"})),
+        ("styles", json!({})),
+        ("ramps", json!({})),
+        ("template", json!({})),
+        ("projectPackage", json!({})),
+        ("mapPackage", json!({})),
+        ("mobilePackage", json!({})),
+        ("gpPackage", json!({})),
+        ("bookmarks", json!({})),
+        ("task", json!({"task": "Steps"})),
+        ("report", json!({"report": "List"})),
+        ("presentation", json!({})),
+        ("notebook", json!({})),
+        ("obj", json!({"layer": "Places"})),
+        ("stl", json!({"layer": "training"})),
+        ("webMap", json!({})),
+        ("webLayer", json!({"layer": "Places"})),
+        ("fieldPackage", json!({})),
+    ] {
+        s.download_cap = Some(10);
+        let e = crate::cmd::items::item_output(&mut s, kind, &params).unwrap_err();
+        // Refused before the copies it simplifies are made.
+        let said = if kind == "mobilePackage" { "simplifying it takes a copy" } else { "stopped once the file passed" };
+        assert!(e.contains(said) && e.contains("desktop app"), "{kind}: {e}");
+        s.download_cap = None;
+        let (_, bytes, _) = crate::cmd::items::item_output(&mut s, kind, &params).unwrap_or_else(|e| panic!("{kind}: {e}"));
+        assert!(!bytes.is_empty() && s.take_gp_files().is_empty(), "{kind}");
     }
 }
 

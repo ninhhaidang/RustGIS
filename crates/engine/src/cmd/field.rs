@@ -81,8 +81,18 @@ pub(crate) fn package(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), S
 
 /// Construction notes describe the delivered package, so callers emit them after delivery.
 pub(crate) fn package_output(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>, rustgis_data::loss::Notes), String> {
+    package_output_within(s, p, super::exports::Output::UNLIMITED)
+}
+
+/// [`package_output`] for the file `out` describes: a downloaded one is stopped as it passes its
+/// room.
+pub(crate) fn package_output_within(
+    s: &mut Session,
+    p: &Value,
+    out: super::exports::Output<'_>,
+) -> Result<(String, Vec<u8>, rustgis_data::loss::Notes), String> {
     let mut notes = rustgis_data::loss::Notes::new();
-    let (name, bytes) = build_package(s, p, &mut notes)?;
+    let (name, bytes) = build_package(s, p, &mut notes, out)?;
     Ok((name, bytes, notes))
 }
 
@@ -106,7 +116,12 @@ fn legacy_user(s: &Session) -> Result<(), String> {
 /// `notes`, said once the package has been delivered. Cancel is checked between streamed
 /// chunks, tile archives and the encoding steps. A single archive read or ZIP compression
 /// runs through before the next check.
-fn build_package(s: &mut Session, p: &Value, notes: &mut rustgis_data::loss::Notes) -> Result<(String, Vec<u8>), String> {
+fn build_package(
+    s: &mut Session,
+    p: &Value,
+    notes: &mut rustgis_data::loss::Notes,
+    out: super::exports::Output<'_>,
+) -> Result<(String, Vec<u8>), String> {
     use rustgis_data::progress;
     progress::check().map_err(|e| e.to_string())?;
     let mut losses = rustgis_data::loss::Notes::new();
@@ -582,7 +597,11 @@ fn build_package(s: &mut Session, p: &Value, notes: &mut rustgis_data::loss::Not
     if let Some(package) = project.field_origin.as_ref().map(|o| o.package.as_str()).filter(|p| !coming_back && !p.is_empty()) {
         entries.push((super::field_changes::GIVEN.into(), super::field_changes::given_entry(package)?));
     }
-    let bytes = rustgis_data::zip::write(&entries)?;
+    let mut parts = out.parts();
+    for (name, bytes) in entries {
+        parts.push(name, bytes)?;
+    }
+    let bytes = parts.zip()?;
     progress::check().map_err(|e| e.to_string())?;
     notes.extend(losses);
     Ok((area, bytes))
