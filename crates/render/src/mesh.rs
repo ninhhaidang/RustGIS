@@ -479,7 +479,7 @@ pub(crate) fn estimate_vertices(g: &Geometry, s: &Symbol, wireframe: bool) -> us
 /// widest it is drawn at before the scene is made again ([`tessellation_width`]), and a pixel
 /// at that scale beside it. 0 for a feature with no stroke (a fill, a point: markers aren't
 /// tiled).
-fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, map_per_px: f64) -> f64 {
+pub(crate) fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, map_per_px: f64) -> f64 {
     let width_px = match g {
         Geometry::Point(_) | Geometry::MultiPoint(_) => return 0.0,
         Geometry::Line(_) if s.stroke.a() > 0 => (s.stroke_width * ppp).max(0.5),
@@ -500,8 +500,10 @@ fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, map_per_px:
 /// draws them, their cached extents, row filter, extent cull), so the GPU draws exactly the
 /// features the CPU would. Its lines and polygons are cut into the tiles of the scene's cull
 /// ([`Tiling`], [`crate::mesh_tiles`]), those kept from an earlier scene taken as they are and
-/// the rest meshed on several threads, or made one mesh when `tiling` is `None` (a tilted view,
-/// whose far strokes are wider than a tile's reach); its markers follow them as one command.
+/// the rest meshed on several threads, or made one mesh when `tiling` is `None` (a view drawn
+/// tilted whole); its markers follow them as one command. A tilted view's band
+/// ([`Tiling::band`]) makes only the tiles on its ground, its strokes reaching as far as the
+/// shader widens them, and is one mesh when one reaches a tile side or more.
 /// Tiled, its lines and polygons are those within a tile of the cull's tiles
 /// ([`crate::mesh_tiles::feature_area`]), which may be more than `visible` keeps, out of view.
 /// `limit` is what is left of the layer's room ([`layer_room`]; its earlier batches took the
@@ -572,7 +574,10 @@ pub(crate) fn collect_layer(
                 return Err(TessError::TooDense);
             }
         }
+        // In a tilted view's band the shader widens a stroke by its depth, past `grow` times from
+        // past the far edge.
         let reach = stroke_reach(g, &s, wireframe, ppp, map_per_px);
+        let reach = tiling.as_ref().map_or(reach, |t| t.widened(reach));
         farthest = farthest.max(reach);
         features.push(crate::mesh_tiles::Feature { geometry: g, symbol: s, estimate: n, extent: e, reach });
     }
@@ -581,12 +586,16 @@ pub(crate) fn collect_layer(
     }
     let tiled = match tiling {
         _ if features.is_empty() => Some(Ok((Vec::new(), 0))),
+        // A tilted view's band with a stroke reaching a tile or more past its feature is one mesh,
+        // as a tilted view was: widened by depth, it could reach in from one left out (past
+        // `near`), over ground the band shows.
+        Some(t) if t.band.is_some() && side.is_none_or(|side| farthest >= side) => None,
         Some(t) => {
             // A stroke reaching a tile or more past its feature could reach in from one left out
             // (past `near`): its tiles aren't taken again, nor kept.
             let keeps = side.is_some_and(|side| farthest < side);
             let kept = if keeps { t.kept } else { &[] };
-            let made = crate::mesh_tiles::tile_meshes(&features, t.area, kept, wireframe, ppp, map_per_px, limit);
+            let made = crate::mesh_tiles::tile_meshes(&features, t.area, t.band, kept, wireframe, ppp, map_per_px, limit);
             made.map(|made| {
                 made.map(|(tiles, used)| {
                     let cmds = tiles.iter().filter_map(|t| t.cmd.as_ref().and_then(DrawCmd::share)).collect();

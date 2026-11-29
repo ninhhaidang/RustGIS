@@ -28,6 +28,13 @@
 //! stroke reaching a tile side or more past its feature (wider than about 1,000 px) could reach
 //! in from a feature left out, which the scene doesn't look at: a layer that has one keeps no
 //! tiles.
+//!
+//! A tilted view's bands are tiled too, each drawn as a flat view for the shader to tilt
+//! ([`Tiling::band`]). A band makes only the tiles touching its own ground (its bounding box,
+//! the band's cull, is much larger at a steep pitch). The shader widens a stroke by its depth,
+//! so a band's strokes reach as far as at its far edge, and a stroke from past that edge, wider
+//! there, a little farther ([`Tiling::widened`]); one that reaches a tile side or more that way
+//! leaves its layer one mesh in that band.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -132,6 +139,30 @@ pub(crate) struct Tiling<'a> {
     /// Filled with this scene's tiles, in grid order, to keep; left empty when they can't be
     /// taken again.
     pub made: &'a mut Vec<MadeTile>,
+    /// A tilted view's band the scene is ([`crate::GpuBand`]): only the tiles touching its ground
+    /// are made, and its strokes reach as far as [`Tiling::widened`] (the shader widens them by
+    /// their depth). `None`, 1 and 0 for a flat scene.
+    pub band: Option<&'a rustgis_map::camera::Band>,
+    /// How many times as far as tessellated a stroke reaches at the band's far edge.
+    pub grow: f64,
+    /// How much more a stroke is widened per map unit past the far edge, per map unit it reaches
+    /// as tessellated: [`rustgis_map::camera::Band::depth_per_unit`] times `grow`'s scale.
+    pub spread: f64,
+}
+
+impl Tiling<'_> {
+    /// How far a stroke reaching `reach` as tessellated reaches over the band's ground, the shader
+    /// widening it by its depth: `grow` times at the far edge, and more from past it, where it
+    /// is deeper, by as much again as it reaches there. Unbounded when it widens faster than it
+    /// goes away.
+    pub fn widened(&self, reach: f64) -> f64 {
+        let grown = reach * self.grow.max(1.0);
+        if self.spread <= 0.0 {
+            return grown;
+        }
+        let left = 1.0 - reach * self.spread;
+        if left > 0.0 { grown / left } else { f64::INFINITY }
+    }
 }
 
 /// The tiles touching `area`: their columns and rows. `None` for an area that isn't finite.
@@ -167,15 +198,41 @@ pub(crate) struct Feature<'a> {
     pub reach: f64,
 }
 
-/// The tiles touching `area` that a layer's features reach, each with the features (by index)
-/// reaching it, in grid order. A tile lists every feature reaching it, wherever in the tile, so
-/// its features don't hang on where `area` lies. `None` when they would be more than
-/// [`MAX_TILES`], or list more than [`MAX_MEMBERS`] features in all.
-fn buckets(features: &[Feature<'_>], area: &Extent, side: f64) -> Option<Vec<(Tile, Vec<usize>)>> {
+/// No columns of a row: an empty run.
+const NO_COLUMNS: std::ops::RangeInclusive<i64> = std::ops::RangeInclusive::new(1, 0);
+
+/// The tiles touching `area` (and a band's ground, when it is one) that a layer's features
+/// reach, each with the features (by index) reaching it, in grid order. A tile lists every
+/// feature reaching it, wherever in the tile, so its features don't hang on where `area` lies.
+/// `None` when they would be more than [`MAX_TILES`], or list more than [`MAX_MEMBERS`] features
+/// in all.
+fn buckets(
+    features: &[Feature<'_>],
+    area: &Extent,
+    side: f64,
+    band: Option<&rustgis_map::camera::Band>,
+) -> Option<Vec<(Tile, Vec<usize>)>> {
     let index = |v: f64| (v / side).floor() as i64;
     let (in_columns, in_rows) = grid(area, side)?;
+    // A band draws only its own ground: a tile off it shows nothing there, so it is neither made
+    // nor counted (its cull, the ground's box, is much larger at a steep pitch). Each row's
+    // tiles on it run unbroken, the ground being convex: their columns, by row.
+    let on_ground: Option<Vec<std::ops::RangeInclusive<i64>>> = band.map(|b| {
+        in_rows
+            .clone()
+            .map(|row| {
+                let y = row as f64 * side;
+                match b.ground_across(y, y + side) {
+                    // A tile whose edge meets the ground's touches it.
+                    Some((lo, hi)) => ((lo / side).ceil() as i64).saturating_sub(1)..=index(hi),
+                    None => NO_COLUMNS,
+                }
+            })
+            .collect()
+    });
     let mut tiles: BTreeMap<Tile, Vec<usize>> = BTreeMap::new();
     let mut members = 0usize;
+    let span = |r: &std::ops::RangeInclusive<i64>| if r.is_empty() { 0 } else { r.end().saturating_sub(*r.start()).saturating_add(1) };
     for (k, f) in features.iter().enumerate() {
         let r = f.reach;
         let grown = Extent::new(f.extent.min_x - r, f.extent.min_y - r, f.extent.max_x + r, f.extent.max_y + r);
@@ -188,8 +245,18 @@ fn buckets(features: &[Feature<'_>], area: &Extent, side: f64) -> Option<Vec<(Ti
         if columns.is_empty() || rows.is_empty() {
             continue;
         }
-        let span = |r: &std::ops::RangeInclusive<i64>| r.end().saturating_sub(*r.start()).saturating_add(1);
-        let count = span(&columns).saturating_mul(span(&rows));
+        // The feature's columns in a row: those on the band's ground, if it is one.
+        let row_columns = |row: i64| match &on_ground {
+            Some(on) => {
+                let at = usize::try_from(row.saturating_sub(*in_rows.start())).ok();
+                match at.and_then(|i| on.get(i)) {
+                    Some(on) => *columns.start().max(on.start())..=*columns.end().min(on.end()),
+                    None => NO_COLUMNS,
+                }
+            }
+            None => columns.clone(),
+        };
+        let count = rows.clone().map(|row| span(&row_columns(row))).fold(0i64, i64::saturating_add);
         if usize::try_from(count).map_or(true, |n| n > MAX_TILES) {
             return None;
         }
@@ -198,7 +265,7 @@ fn buckets(features: &[Feature<'_>], area: &Extent, side: f64) -> Option<Vec<(Ti
             return None;
         }
         for row in rows {
-            for column in columns.clone() {
+            for column in row_columns(row) {
                 tiles.entry(Tile { row, column }).or_default().push(k);
             }
         }
@@ -461,20 +528,22 @@ fn tile_mesh(
 pub(crate) fn tile_meshes(
     features: &[Feature<'_>],
     area: &Extent,
+    band: Option<&rustgis_map::camera::Band>,
     kept: &[MadeTile],
     wireframe: bool,
     ppp: f32,
     map_per_px: f64,
     limit: usize,
 ) -> Option<Result<(Vec<MadeTile>, usize), TessError>> {
-    tile_meshes_on(features, area, kept, wireframe, ppp, map_per_px, limit, CAPS, None)
+    tile_meshes_on(features, area, band, kept, wireframe, ppp, map_per_px, limit, CAPS, None)
 }
 
 /// [`tile_meshes`] within `caps`, on `threads` threads, or as [`threads_for`] decides.
-#[expect(clippy::too_many_arguments, reason = "the layer, the scene's area and scale, the tiles kept, the limits and the threads")]
+#[expect(clippy::too_many_arguments, reason = "the layer, the scene's area, band and scale, the tiles kept, the limits and the threads")]
 fn tile_meshes_on(
     features: &[Feature<'_>],
     area: &Extent,
+    band: Option<&rustgis_map::camera::Band>,
     kept: &[MadeTile],
     wireframe: bool,
     ppp: f32,
@@ -484,7 +553,7 @@ fn tile_meshes_on(
     threads: Option<usize>,
 ) -> Option<Result<(Vec<MadeTile>, usize), TessError>> {
     let side = tile_side(map_per_px)?;
-    let tiles = buckets(features, area, side)?;
+    let tiles = buckets(features, area, side, band)?;
     // The tiles kept from the last scene, as meshing them again would make them.
     let taken: Vec<Option<&MadeTile>> =
         tiles.iter().map(|(tile, _)| kept.binary_search_by(|k| k.tile.cmp(tile)).ok().and_then(|i| kept.get(i))).collect();
@@ -620,7 +689,8 @@ mod tests {
         let features: Vec<Feature<'_>> = geoms.iter().map(|g| feature(g, symbol(rustgis_map::Rgba::rgb(9, 99, 199), 3.0))).collect();
         let area = Extent::new(-2048.0, -2048.0, 2048.0, 2048.0);
         let made = |threads| {
-            let (cmds, used) = tile_meshes_on(&features, &area, &[], false, 1.0, 1.0, usize::MAX, CAPS, Some(threads)).unwrap().unwrap();
+            let (cmds, used) =
+                tile_meshes_on(&features, &area, None, &[], false, 1.0, 1.0, usize::MAX, CAPS, Some(threads)).unwrap().unwrap();
             let cmds = commands(&cmds);
             let bytes: Vec<Vec<u8>> = cmds
                 .iter()
@@ -651,7 +721,7 @@ mod tests {
         let f = feature(&line, symbol(rustgis_map::Rgba::rgb(0, 0, 0), 2.0));
         let area = Extent::new(-1024.0, -1024.0, 1024.0, 1024.0);
         let (all, used) =
-            tile_meshes_on(std::slice::from_ref(&f), &area, &[], false, 1.0, 1.0, usize::MAX, CAPS, Some(1)).unwrap().unwrap();
+            tile_meshes_on(std::slice::from_ref(&f), &area, None, &[], false, 1.0, 1.0, usize::MAX, CAPS, Some(1)).unwrap().unwrap();
         let all = commands(&all);
         assert!(tiles(&all).len() >= 4, "{}", tiles(&all).len());
         assert!(used < f.estimate, "cut to the area: {used} of {}", f.estimate);
@@ -659,12 +729,13 @@ mod tests {
         // Room for the biggest tile but not the whole estimate: it meshes.
         let room = used.max(biggest);
         assert!(room < f.estimate);
-        assert!(tile_meshes_on(std::slice::from_ref(&f), &area, &[], false, 1.0, 1.0, room, CAPS, Some(1)).unwrap().is_ok());
+        assert!(tile_meshes_on(std::slice::from_ref(&f), &area, None, &[], false, 1.0, 1.0, room, CAPS, Some(1)).unwrap().is_ok());
         // Past the limit by a vertex, or with room for each tile but not all: refused alike on
         // any number of threads.
         for limit in [used - 1, biggest.max(used / 2)] {
             for threads in [1, 8] {
-                let short = tile_meshes_on(std::slice::from_ref(&f), &area, &[], false, 1.0, 1.0, limit, CAPS, Some(threads)).unwrap();
+                let short =
+                    tile_meshes_on(std::slice::from_ref(&f), &area, None, &[], false, 1.0, 1.0, limit, CAPS, Some(threads)).unwrap();
                 assert!(matches!(short, Err(TessError::TooDense)), "limit {limit}, {threads} threads");
             }
         }
@@ -684,8 +755,9 @@ mod tests {
         let s = symbol(rustgis_map::Rgba::rgb(0, 0, 0), 1.0);
         let features: Vec<Feature<'_>> = lines.iter().map(|l| feature(l, s)).collect();
         let area = Extent::new(10.0, 10.0, 2100.0, 500.0);
-        let made =
-            |caps: Caps, threads: usize| tile_meshes_on(&features, &area, &[], false, 1.0, 1.0, usize::MAX, caps, Some(threads)).unwrap();
+        let made = |caps: Caps, threads: usize| {
+            tile_meshes_on(&features, &area, None, &[], false, 1.0, 1.0, usize::MAX, caps, Some(threads)).unwrap()
+        };
         let Ok((tiles, used)) = made(CAPS, 1) else { panic!("meshed") };
         let needs: Vec<usize> = tiles.iter().filter(|t| t.cmd.is_some()).map(|t| t.need).collect();
         assert!(needs.len() >= 4, "{needs:?}");
@@ -709,7 +781,7 @@ mod tests {
         let line = Geometry::Line(vec![vec![Coord::new(510.0, 100.0), Coord::new(510.0, 300.0)]]);
         let wide = feature(&line, symbol(rustgis_map::Rgba::rgb(0, 0, 0), 8.0));
         let area = Extent::new(-2048.0, -2048.0, 2048.0, 2048.0);
-        let (cmds, _) = tile_meshes(std::slice::from_ref(&wide), &area, &[], false, 1.0, 1.0, usize::MAX).unwrap().unwrap();
+        let (cmds, _) = tile_meshes(std::slice::from_ref(&wide), &area, None, &[], false, 1.0, 1.0, usize::MAX).unwrap().unwrap();
         let cmds = commands(&cmds);
         let origins: Vec<[f64; 2]> = tiles(&cmds).into_iter().map(|(o, _)| o).collect();
         assert_eq!(origins, [[0.0, 0.0], [512.0, 0.0]], "its own tile and the next east");
@@ -720,7 +792,7 @@ mod tests {
             Coord::new(-300.0, 900.0),
         ]]]);
         let filled = feature(&square, Symbol { stroke_width: 0.0, ..symbol(rustgis_map::Rgba::rgb(9, 99, 199), 0.0) });
-        let (cmds, _) = tile_meshes(std::slice::from_ref(&filled), &area, &[], false, 1.0, 1.0, usize::MAX).unwrap().unwrap();
+        let (cmds, _) = tile_meshes(std::slice::from_ref(&filled), &area, None, &[], false, 1.0, 1.0, usize::MAX).unwrap().unwrap();
         let cmds = commands(&cmds);
         let tiled = tiles(&cmds);
         assert_eq!(tiled.len(), 9, "the nine tiles it covers");
@@ -771,7 +843,7 @@ mod tests {
         let before = Extent::new(-1800.0, -1500.0, 700.0, 900.0);
         let after = Extent::new(-1000.0, -1100.0, 1535.0, 1300.0);
         let made = |area: &Extent, kept: &[MadeTile]| {
-            tile_meshes_on(&features, area, kept, false, 1.0, 1.0, usize::MAX, CAPS, Some(1)).unwrap().unwrap()
+            tile_meshes_on(&features, area, None, kept, false, 1.0, 1.0, usize::MAX, CAPS, Some(1)).unwrap().unwrap()
         };
         let (kept, _) = made(&before, &[]);
         let (fresh, fresh_used) = made(&after, &[]);
@@ -797,7 +869,7 @@ mod tests {
     }
 
     fn made_within(features: &[Feature<'_>], area: &Extent, kept: &[MadeTile], limit: usize) -> Result<(Vec<MadeTile>, usize), TessError> {
-        tile_meshes_on(features, area, kept, false, 1.0, 1.0, limit, CAPS, Some(1)).unwrap()
+        tile_meshes_on(features, area, None, kept, false, 1.0, 1.0, limit, CAPS, Some(1)).unwrap()
     }
 
     #[test]
@@ -811,8 +883,67 @@ mod tests {
             reach,
         };
         let area = Extent::new(-4096.0, -4096.0, 4096.0, 4096.0);
-        let tiles = |reach| buckets(&[f(reach)], &area, 512.0).unwrap().into_iter().map(|(t, _)| (t.column, t.row)).collect::<Vec<_>>();
+        let tiles =
+            |reach| buckets(&[f(reach)], &area, 512.0, None).unwrap().into_iter().map(|(t, _)| (t.column, t.row)).collect::<Vec<_>>();
         assert_eq!(tiles(0.0), [(0, 0)]);
         assert_eq!(tiles(2.0), [(-1, -1), (0, -1), (1, -1), (-1, 0), (0, 0), (1, 0)]);
+    }
+
+    #[test]
+    fn a_bands_tiles_are_those_of_its_ground_and_only_they_count() {
+        use rustgis_map::camera::{Band, Camera};
+        let g = Geometry::Polygon(vec![vec![vec![
+            Coord::new(0.0, 0.0),
+            Coord::new(100.0, 0.0),
+            Coord::new(100.0, 100.0),
+            Coord::new(0.0, 0.0),
+        ]]]);
+        let symbol = Symbol::default_for(rustgis_data::GeometryType::Polygon, 0);
+        let whole = Feature { geometry: &g, symbol, estimate: 0, extent: Extent::new(0.0, 0.0, 100.0, 100.0), reach: 0.0 };
+        let area = Extent::new(0.0, 0.0, 100.0, 100.0);
+        let band =
+            |ground| Band { camera: Camera::new(Coord::new(50.0, 50.0), 1.0), width: 100.0, height: 100.0, depth: (1.0, 2.0), ground };
+        // Over its box a feature reaches more tiles than a layer may have; over its ground, a
+        // strip across it, a row of them.
+        let strip = band([Coord::new(0.0, 50.8), Coord::new(100.0, 50.8), Coord::new(100.0, 50.2), Coord::new(0.0, 50.2)]);
+        assert!(buckets(std::slice::from_ref(&whole), &area, 1.0, None).is_none());
+        let tiles = buckets(std::slice::from_ref(&whole), &area, 1.0, Some(&strip)).expect("within the caps");
+        assert_eq!(tiles.len(), 101);
+        assert!(tiles.iter().all(|(t, members)| t.row == 50 && members == &[0]));
+        // A steep trapezoid's tiles are those touching it, edges and corners too, whatever the
+        // features reach.
+        let ground = [Coord::new(-3.2, 90.0), Coord::new(97.5, 90.0), Coord::new(60.0, 10.0), Coord::new(40.0, 10.0)];
+        let trapezoid = band(ground);
+        let small =
+            |x: f64, y: f64, reach| Feature { geometry: &g, symbol, estimate: 0, extent: Extent::new(x, y, x + 3.0, y + 2.0), reach };
+        let features: Vec<Feature<'_>> =
+            (0..30).map(|i| small(f64::from(i * 7 % 97), f64::from(i * 13 % 89), f64::from(i % 3) * 2.5)).collect();
+        let side = 8.0;
+        let tiles = buckets(&features, &area, side, Some(&trapezoid)).expect("tiles");
+        let all = buckets(&features, &area, side, None).expect("tiles");
+        let on = |t: &Tile| {
+            let [x, y] = t.corner(side);
+            trapezoid.ground_touches(&Extent::new(x, y, x + side, y + side))
+        };
+        let want: Vec<_> = all.into_iter().filter(|(t, _)| on(t)).collect();
+        assert!(!want.is_empty() && tiles.len() < 100);
+        assert_eq!(tiles, want);
+    }
+
+    #[test]
+    fn a_stroke_past_a_bands_far_edge_reaches_as_far_as_its_widening_there() {
+        let (area, mut made) = (Extent::new(0.0, 0.0, 1.0, 1.0), Vec::new());
+        let mut tiling = Tiling { area: &area, kept: &[], made: &mut made, band: None, grow: 1.0, spread: 0.0 };
+        assert_eq!(tiling.widened(3.0), 3.0, "flat");
+        tiling.grow = 2.0;
+        assert_eq!(tiling.widened(3.0), 6.0, "at the far edge");
+        // Past the far edge by `s`, a stroke reaching `r` as tessellated is widened to
+        // `r × (grow + spread × s)`: it reaches back over the edge from as far as that is.
+        tiling.spread = 0.01;
+        let (r, s) = (3.0, tiling.widened(3.0));
+        assert!((r * (tiling.grow + tiling.spread * s) - s).abs() < 1e-9, "{s}");
+        assert!(s > 6.0);
+        // One widened faster than it goes away reaches any tile.
+        assert_eq!(tiling.widened(100.0), f64::INFINITY);
     }
 }

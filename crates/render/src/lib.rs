@@ -3494,6 +3494,10 @@ fn gpu_turned(
     let absent = Vec::new();
     let mut plain = true;
     let last = bands.len().saturating_sub(1);
+    // Each band's frame cuts its layers into tiles of its own ground, the bands sharing the
+    // scene's budget (`GpuBand`).
+    let _held = GpuBandHeld::hold();
+    let mut meshed = 0usize;
     for (i, b) in bands.iter().enumerate() {
         // A stopped frame (see `cancel`) draws no further band, nor falls back to the CPU.
         if cancel::requested() {
@@ -3501,9 +3505,14 @@ fn gpu_turned(
             return None;
         }
         let v = band_view(view, b);
-        let Some(RenderOutput::Gpu(scene)) =
-            render_frame(map, &v, full_res_rasters, Backend::Gpu, Labels::Tilted(view, &mut candidates), false, failed_source, env)
-        else {
+        let scale = view.camera.res / b.camera.res;
+        let grow = (scale * b.depth.1).max(1.0);
+        let spread = scale * b.depth_per_unit();
+        let (grow, spread) = if grow.is_finite() && spread.is_finite() { (grow, spread) } else { (f64::MAX, f64::MAX) };
+        GPU_BAND.with(|g| g.set(Some(GpuBand { band: *b, grow, spread, meshed })));
+        let frame = render_frame(map, &v, full_res_rasters, Backend::Gpu, Labels::Tilted(view, &mut candidates), false, failed_source, env);
+        meshed = GPU_BAND.with(|g| g.take()).map_or(meshed, |g| g.meshed);
+        let Some(RenderOutput::Gpu(scene)) = frame else {
             if cancel::requested() {
                 map.label_lock = lock;
                 return None;
@@ -3563,6 +3572,8 @@ fn gpu_turned(
         cmds.extend(scene.cmds);
     }
     map.label_lock = lock;
+    #[cfg(test)]
+    TILTED_MESHED.set(Some(meshed));
     // A frame stopped during its last band goes no further (see `cancel`).
     if cancel::requested() {
         return None;
@@ -4556,6 +4567,49 @@ thread_local! {
     static BAND_WATER: std::cell::RefCell<Option<Option<std::sync::Arc<terrain::Water>>>> = const { std::cell::RefCell::new(None) };
 }
 
+/// The band of a tilted view a GPU frame is drawn for ([`gpu_turned`]), so the frame cuts its
+/// layers into tiles of that band's ground ([`mesh_tiles::Tiling::band`]).
+#[derive(Clone, Copy)]
+struct GpuBand {
+    band: rustgis_map::camera::Band,
+    /// How many times as wide as tessellated the shader draws a stroke at the band's far edge:
+    /// it widens strokes by their depth (`vs_mesh`), from the tilted view's scale, while the band
+    /// tessellates them at its own (that of its near edge, or coarser).
+    grow: f64,
+    /// And how much more past the far edge, per map unit there and per map unit a stroke reaches
+    /// as tessellated ([`mesh_tiles::Tiling::spread`]).
+    spread: f64,
+    /// The mesh vertices the bands before it took of the scene's budget ([`mesh::layer_room`]):
+    /// the bands are one scene. The frame adds its own.
+    meshed: usize,
+}
+
+thread_local! {
+    /// The band a GPU frame of a tilted view is being drawn for ([`GpuBand`]); `None` for any
+    /// other frame.
+    static GPU_BAND: std::cell::Cell<Option<GpuBand>> = const { std::cell::Cell::new(None) };
+    /// The mesh vertices the last tilted GPU scene's bands took together.
+    #[cfg(test)]
+    static TILTED_MESHED: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
+}
+
+/// Holds [`GPU_BAND`] while a tilted view's bands are drawn on the GPU, and puts back what was
+/// there when dropped (also when a band panics).
+struct GpuBandHeld(Option<GpuBand>);
+
+impl GpuBandHeld {
+    fn hold() -> GpuBandHeld {
+        GpuBandHeld(GPU_BAND.with(|b| b.take()))
+    }
+}
+
+impl Drop for GpuBandHeld {
+    fn drop(&mut self) {
+        let kept = self.0.take();
+        GPU_BAND.with(|b| b.set(kept));
+    }
+}
+
 /// Holds [`BAND_WATER`] while a tilted view's bands are drawn, and puts back what was there when
 /// dropped (also when a band panics).
 struct BandWater(Option<Option<std::sync::Arc<terrain::Water>>>);
@@ -4785,11 +4839,14 @@ fn render_frame(
     };
     // GPU meshes reach further (`GPU_CULL_MARGIN`), so the camera fast path can move them.
     let mesh_cull = cull_extent(view, GPU_CULL_MARGIN);
-    // A tilted view widens a far stroke past a tile's reach (the shader scales it by depth), so
-    // it keeps one mesh a layer; a flat one cuts its layers into tiles of the cull. A tilted
-    // view's bands are drawn as flat views (their cameras look straight down) for the shader to
-    // tilt, so they're told apart by what their labels are for.
-    let tilted = view.camera.pitch != 0.0 || matches!(labels_to, Labels::Tilted(..) | Labels::Shared);
+    // A flat view cuts its layers into tiles of the cull. A tilted view's bands are drawn as flat
+    // views (their cameras look straight down) for the shader to tilt, so they're told apart by
+    // what their labels are for. A GPU band (`gpu_turned`) is cut into tiles of its own ground,
+    // its strokes' reach grown by their depth, which the shader widens them by (`GpuBand`); a
+    // view drawn tilted whole, or a drape's band, keeps one mesh a layer.
+    let band = if gpu && matches!(labels_to, Labels::Tilted(..)) { GPU_BAND.with(std::cell::Cell::get) } else { None };
+    let tilted =
+        view.camera.pitch != 0.0 || matches!(labels_to, Labels::Shared) || (matches!(labels_to, Labels::Tilted(..)) && band.is_none());
     let mesh_tiled = (!tilted).then_some(&mesh_cull);
     let mesh_visible = |e: &Extent| match &globe {
         Some(g) => g.may_see(e),
@@ -4882,7 +4939,8 @@ fn render_frame(
     // The GPU scene's mesh vertices so far, against its budget: a layer may take more than its
     // own limit only from what is left (`mesh::layer_room`).
     let scene_budget = if backend.is_gpu() { mesh::scene_vertices() } else { 0 };
-    let mut scene_meshed = 0usize;
+    // A tilted view's band adds to what the bands before took: they are one scene.
+    let mut scene_meshed = band.map_or(0, |b| b.meshed);
     // The pictures flushed so far, as the CPU fallback counts them (see `Runs`).
     let mut runs = Runs::default();
     // The see-through layers drawn as pictures of their own so far (see `GPU_ALONE`); none unless
@@ -5691,7 +5749,14 @@ fn render_frame(
                             _ => std::sync::Arc::from(Vec::new()),
                         };
                         let mut made_tiles = Vec::new();
-                        let tiling = mesh_tiled.map(|area| mesh_tiles::Tiling { area, kept: &kept_tiles, made: &mut made_tiles });
+                        let tiling = mesh_tiled.map(|area| mesh_tiles::Tiling {
+                            area,
+                            kept: &kept_tiles,
+                            made: &mut made_tiles,
+                            band: band.as_ref().map(|b| &b.band),
+                            grow: band.map_or(1.0, |b| b.grow),
+                            spread: band.map_or(0.0, |b| b.spread),
+                        });
                         let collected = mesh::collect_layer(
                             &mut cmds,
                             layer,
@@ -5716,6 +5781,9 @@ fn render_frame(
                 // room); one lyon refused leaves the room to the batches after it.
                 if let Ok(used) = collected {
                     scene_meshed = scene_meshed.saturating_add(used);
+                    if let Some(b) = band {
+                        GPU_BAND.with(|g| g.set(Some(GpuBand { meshed: scene_meshed, ..b })));
+                    }
                 }
                 mesh_room = match collected {
                     Ok(used) => mesh_room.saturating_sub(used),
@@ -7849,7 +7917,10 @@ fn render_tilt_drape_drawn(map: &mut Map, view: &View, margin: f64, max_side: u3
         let v = View { width: w, height: h, pixels_per_point: ppp, camera, sky: false };
         // The bands share the read above.
         if let Some(RenderOutput::Cpu(r)) = render_frame(map, &v, false, Backend::Cpu, Labels::Shared, false, &mut None, &Env::default()) {
-            out.push(TiltPatch { pixmap: r.pixmap, band: rustgis_map::camera::Band { camera, width: w, height: h, depth: b.depth } });
+            out.push(TiltPatch {
+                pixmap: r.pixmap,
+                band: rustgis_map::camera::Band { camera, width: w, height: h, depth: b.depth, ground: b.ground },
+            });
         }
     }
     map.label_display = display;
@@ -8278,7 +8349,7 @@ pub fn turned_band(view: &View) -> Option<rustgis_map::camera::Band> {
     let cam = view.camera;
     (cam.pitch == 0.0 && cam.bearing != 0.0).then(|| {
         let side = view.width.hypot(view.height) + 2.0;
-        rustgis_map::camera::Band { camera: Camera { bearing: 0.0, ..cam }, width: side, height: side, depth: (1.0, 1.0) }
+        rustgis_map::camera::Band::flat(Camera { bearing: 0.0, ..cam }, side, side)
     })
 }
 
@@ -11647,6 +11718,94 @@ mod tests {
         assert!(meshes.iter().all(|v| *v <= mesh::MAX_TILE_VERTICES), "each tile within its own: {meshes:?}");
     }
 
+    /// A tilted view of a layer too dense for one mesh a band is a GPU scene still: each band cuts
+    /// it into tiles of its own ground, each tile touching that ground, the bands sharing the
+    /// scene's budget.
+    #[test]
+    fn a_tilted_view_cuts_each_bands_layers_into_tiles_of_its_ground() {
+        // 160,000 stroked triangles a few pixels across.
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("spread", GeometryType::Polygon, vec![]);
+        for i in 0..400 {
+            for j in 0..400 {
+                let (x, y) = (f64::from(i) * 0.03, f64::from(j) * 0.03);
+                let ring = vec![Coord::new(x, y), Coord::new(x + 0.02, y), Coord::new(x, y + 0.02)];
+                d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![]);
+            }
+        }
+        m.add_dataset(d);
+        let camera = Camera { center: lonlat_to_merc(Coord::new(6.0, 11.0)), res: 700.0, bearing: 10.0, pitch: 60.0 };
+        let view = View { width: 1600.0, height: 1000.0, pixels_per_point: 1.0, camera, sky: false };
+        let bands = view.camera.tilt_bands(view.width, view.height);
+        TILTED_MESHED.set(None);
+        let Some(RenderOutput::Gpu(scene)) = render_backend(&mut m, &view, Backend::Gpu) else { panic!("a GPU scene") };
+        assert!(!cmd_kinds(&scene).contains(&"image"), "no CPU picture: {:?}", cmd_kinds(&scene));
+        // Each band's meshes, told apart by the depth they are clipped to at their far edge.
+        let mut per_band = vec![0usize; bands.len()];
+        let mut tiles = 0;
+        for (c, clip) in scene.cmds.iter().zip(&scene.clips) {
+            let gpu_scene::DrawCmd::Mesh { origin, vertices, square, .. } = c else { continue };
+            let i = if clip.depth[1] == f32::MAX {
+                bands.len() - 1
+            } else {
+                bands.iter().position(|b| b.depth.1 as f32 == clip.depth[1]).expect("a band's clip")
+            };
+            per_band[i] += vertices.len();
+            let Some([x0, y0, x1, y1]) = square else { continue };
+            tiles += 1;
+            let e =
+                Extent::new(origin[0] + f64::from(*x0), origin[1] + f64::from(*y0), origin[0] + f64::from(*x1), origin[1] + f64::from(*y1));
+            assert!(bands[i].ground_touches(&e), "band {i}'s tile {e:?} on its ground");
+        }
+        assert!(per_band.iter().any(|v| *v > mesh::MAX_LAYER_VERTICES), "a band past one mesh's limit: {per_band:?}");
+        assert!(tiles > bands.len(), "in tiles: {tiles}");
+        // The bands' meshes are counted together, against the scene's budget.
+        assert_eq!(TILTED_MESHED.get(), Some(per_band.iter().sum::<usize>()));
+    }
+
+    /// A stroke reaching less than a tile past its line is cut into tiles, but in a tilted view's
+    /// band, where the shader widens it by its depth past a tile's side, its layer is one mesh:
+    /// the band grows the stroke's reach by the depth of its far edge.
+    #[test]
+    fn a_tilted_bands_wide_stroke_reaches_as_far_as_the_shader_widens_it() {
+        let line = Geometry::Line(vec![vec![Coord::new(-5.0, 0.0), Coord::new(5.0, 1.0)]]);
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        m.graticule = false;
+        let mut d = Dataset::new("wide", GeometryType::Polyline, vec![]);
+        d.push(Some(line.clone()), vec![]);
+        let id = m.add_dataset(d);
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.5)), res: 2000.0, bearing: 0.0, pitch: 50.0 };
+        let view = View { width: 1200.0, height: 900.0, pixels_per_point: 1.0, camera, sky: false };
+        let bands = view.camera.tilt_bands(view.width, view.height);
+        let near = band_view(&view, &bands[0]);
+        let mpp = near.camera.res / near.pixels_per_point;
+        let side = mesh_tiles::tile_side(mpp).expect("tiles");
+        let grow = view.camera.res * bands[0].depth.1 / bands[0].camera.res;
+        assert!(grow > 1.5, "{grow}");
+        // A width reaching less than a side as tessellated, and past it widened.
+        let symbol = |w: f32| Symbol { stroke_width: w, ..m.layers[0].symbol(0) };
+        let reach = |w: f32| mesh::stroke_reach(&line, &symbol(w), false, near.pixels_per_point as f32, mpp);
+        let w = (1..4000).map(|w| w as f32 * 0.5).find(|w| reach(*w) < side && reach(*w) * grow >= side * 1.05).expect("a width");
+        let wide = symbol(w);
+        if let Some(l) = m.layer_mut(id) {
+            l.renderer = rustgis_map::Renderer::Single(wide);
+        }
+        let tiled = |m: &mut Map, view: &View| {
+            let Some(RenderOutput::Gpu(scene)) = render_backend(m, view, Backend::Gpu) else { panic!("a GPU scene") };
+            let first = scene.cmds.iter().find_map(|c| match c {
+                gpu_scene::DrawCmd::Mesh { square, .. } => Some(square.is_some()),
+                _ => None,
+            });
+            first.expect("meshed")
+        };
+        // Flat at the near band's scale: in tiles.
+        assert!(tiled(&mut m, &View { camera: Camera { pitch: 0.0, bearing: 0.0, ..near.camera }, ..near }), "flat: in tiles");
+        // In the near band, widened: one mesh.
+        assert!(!tiled(&mut m, &view), "tilted: one mesh");
+    }
+
     /// A turned or tilted view with a layer too dense to mesh is drawn on the CPU, as the CPU
     /// backend draws it, and the GPU frame tried first stops at that layer: the one above it is
     /// never meshed (#2540). Without it, the view stays a GPU scene.
@@ -11868,12 +12027,12 @@ mod tests {
         let reach = gpu_scene::reach(&scene.cmds);
         assert!(reach >= side && reach < side * 1.01, "reach {reach} vs a tile's side {side}");
 
-        // Tilted, its bands (each drawn as a flat view for the shader to tilt) keep one mesh a
-        // layer: a far stroke widens past a tile's reach.
+        // Tilted, its bands (each drawn as a flat view for the shader to tilt) cut it into tiles
+        // too, each band of its own ground.
         let view = View { camera: Camera { pitch: 45.0, ..camera }, ..view };
         let Some(RenderOutput::Gpu(scene)) = render_backend(&mut m, &view, Backend::Gpu) else { panic!("gpu scene") };
         assert!(scene.tilt.is_some() && cmd_kinds(&scene).contains(&"mesh"), "a tilted scene: {:?}", cmd_kinds(&scene));
-        assert!(scene.cmds.iter().all(|c| !matches!(c, gpu_scene::DrawCmd::Mesh { square: Some(_), .. })), "no tiles in a tilted view");
+        assert!(scene.cmds.iter().any(|c| matches!(c, gpu_scene::DrawCmd::Mesh { square: Some(_), .. })), "tiles in a tilted view");
     }
 
     #[test]
