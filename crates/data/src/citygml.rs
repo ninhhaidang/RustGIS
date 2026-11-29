@@ -99,7 +99,7 @@ const WRAP_BUDGET: usize = 1 << 30;
 const LINK_READS: usize = 4;
 
 /// The namespace every CityGML version's core namespace starts with.
-const CITYGML: &str = "http://www.opengis.net/citygml/";
+pub(crate) const CITYGML: &str = "http://www.opengis.net/citygml/";
 
 /// CityGML 3.0's core namespace.
 const CITYGML_3: &str = "http://www.opengis.net/citygml/3.0";

@@ -33227,6 +33227,30 @@ fn a_system_without_an_epsg_code_is_exported_in_its_own_system() {
 }
 
 #[test]
+fn application_gml_members_leave_other_zip_layers_available() {
+    use base64::Engine;
+    use std::fmt::Write;
+    let mut gml = r#"<a:Set xmlns:a="urn:test" xmlns:gml="http://www.opengis.net/gml/3.2">"#.to_string();
+    for i in 0..40 {
+        write!(gml, "<a:kMember><a:K{i}><a:shape><gml:Point><gml:pos>1 2</gml:pos></gml:Point></a:shape></a:K{i}></a:kMember>").unwrap();
+    }
+    gml.push_str("</a:Set>");
+    let geojson = br#"{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[5,52]}}"#;
+    let zip = rustgis_data::zip::write(&[("a.gml".into(), gml.into_bytes()), ("z.geojson".into(), geojson.to_vec())]).unwrap();
+    let data = base64::engine::general_purpose::STANDARD.encode(zip);
+    for pick in [false, true] {
+        let mut s = Session::new(Project::default());
+        let mut params = json!({"fileName": "mixed.zip", "data": data});
+        if pick {
+            params["layer"] = json!("z");
+        }
+        s.run("layer.addDataBytes", &params).unwrap();
+        assert_eq!(s.map().layers.len(), 1);
+        assert_eq!(s.map().layers[0].name, "z");
+    }
+}
+
+#[test]
 fn zipped_shapefiles_add_as_layers() {
     use base64::Engine;
     // The sample's countries and cities as Shapefiles in one zip, under a folder.

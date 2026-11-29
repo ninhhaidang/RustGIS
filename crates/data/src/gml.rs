@@ -429,10 +429,10 @@ fn approximated(g: &Node) -> Vec<String> {
 struct Names(Vec<String>, bool);
 
 impl Names {
-    fn add(&mut self, p: String) {
-        if !self.0.contains(&p) {
+    fn add(&mut self, p: impl AsRef<str> + Into<String>) {
+        if !self.0.iter().any(|n| n == p.as_ref()) {
             if self.0.len() < 3 {
-                self.0.push(p);
+                self.0.push(p.into());
             } else {
                 self.1 = true;
             }
@@ -476,9 +476,102 @@ struct Kind {
     centred: usize,
 }
 
+/// A standard member element, under any namespace.
+fn is_member(n: &Node) -> bool {
+    n.is_element() && matches!(local(n), "featureMember" | "featureMembers" | "member" | "members")
+}
+
+fn is_gml_shape(n: Node) -> bool {
+    n.is_element() && is_gml(&n) && is_shape(local(&n))
+}
+
+/// Whether a property of `feature` directly holds a GML shape, its bounds aside.
+fn has_shape_property(feature: &Node) -> bool {
+    feature.children().any(|p| p.is_element() && !(is_gml(&p) && local(&p) == "boundedBy") && p.children().any(is_gml_shape))
+}
+
+/// Finds inline features in direct application-schema members. A root with a property that
+/// directly holds a GML geometry isn't read as a collection.
+fn application_features<'a, 'input>(root: Node<'a, 'input>, file_name: &str, report: &mut ReadReport) -> Result<Vec<Node<'a, 'input>>> {
+    let holds_shape = |n: Node| n.is_element() && n.children().any(is_gml_shape);
+    let bounds = |n: &Node| is_gml(n) && local(n) == "boundedBy";
+    let has_text = |n: Node| n.is_text() && n.text().is_some_and(|text| !text.trim().is_empty());
+    let property = |n: &str| n.ends_with("Member") || n.ends_with("Members");
+    // GML names properties in lower camel case: a member's child named like one, with no shape of
+    // its own but one further in, is a nested collection.
+    let nested = |n: &Node| {
+        property(local(n))
+            && local(n).starts_with(char::is_lowercase)
+            && !has_shape_property(n)
+            && n.descendants().any(|d| has_shape_property(&d))
+    };
+    if is_gml_shape(root) || root.tag_name().namespace().is_some_and(|ns| ns.starts_with(crate::citygml::CITYGML)) {
+        return Ok(Vec::new());
+    }
+
+    let mut features = Vec::new();
+    let mut has_shape = false;
+    let mut omitted = 0;
+    let mut omitted_names = Names::default();
+    let mut omit = |name: &str| {
+        omitted += 1;
+        omitted_names.add(name);
+    };
+    for member in root.children().filter(|n| (n.is_element() && !bounds(n)) || has_text(*n)) {
+        crate::progress::check()?;
+        if has_text(member) {
+            omit("root text");
+            continue;
+        }
+        if holds_shape(member) {
+            return Ok(Vec::new());
+        }
+        let name = local(&member);
+        if !is_gml(&member) && !is_member(&member) && name != "cityObjectMember" && property(name) {
+            let mut empty = true;
+            for child in member.children().filter(|n| n.is_element() || has_text(*n)) {
+                crate::progress::check()?;
+                empty = false;
+                if has_text(child) {
+                    omit(&format!("{name} text"));
+                } else if is_gml(&child) || nested(&child) || child.first_element_child().is_none() {
+                    omit(local(&child));
+                } else {
+                    has_shape = has_shape || has_shape_property(&child);
+                    if child.children().any(has_text) {
+                        omit(&format!("{} text", local(&child)));
+                    }
+                    features.push(child);
+                }
+            }
+            if !empty {
+                continue;
+            }
+        }
+        omit(name);
+    }
+    if !has_shape {
+        return Ok(Vec::new());
+    }
+    if omitted > 0 {
+        let what = if omitted == 1 { "item" } else { "items" };
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedValue,
+            format!("{file_name}: {omitted} {what} not read when reading application members ({})", omitted_names.said()),
+        ));
+    }
+    Ok(features)
+}
+
 /// Reads a GML file into a layer per feature type (those with features). Cancel is looked at
 /// between features; parsing the whole document first is one step without a look.
 pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>> {
+    read_with_members(file_name, bytes, true)
+}
+
+/// Uses only standard members inside archives so their layer and memory budgets stay available
+/// to the same files.
+pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_members: bool) -> Result<Vec<(Dataset, ReadReport)>> {
     let stem = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("gml").to_string();
     let text = std::str::from_utf8(bytes).map_err(|_| DataError::Format(format!("{file_name} is not UTF-8 text")))?;
     let opts = ParsingOptions { allow_dtd: false, nodes_limit: crate::io::XML_NODES, ..ParsingOptions::default() };
@@ -486,15 +579,39 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
     let root = doc.root_element();
     // The features: children of member elements (not of one inside a feature, such as a
     // property or a geometry collection's member named alike).
-    let is_member = |n: &Node| n.is_element() && matches!(local(n), "featureMember" | "featureMembers" | "member" | "members");
     let members: Vec<Node> = root
         .descendants()
         .filter(|n| is_member(n) && n.ancestors().skip(1).all(|a| !is_member(&a)))
         .flat_map(|m| m.children().filter(|c| c.is_element()))
         .filter(|f| !(is_gml(f) && GEOMETRIES.contains(&local(f))))
         .collect();
+    let mut report = ReadReport::default();
+    let mut found = ReadReport::default();
+    let application = application_features(root, file_name, &mut found)?;
+    let members = if members.is_empty() && application_members {
+        report = found;
+        application
+    } else {
+        // A root that is a member has these read as its features, and one holding members but no
+        // shape of its own only wraps features that are read.
+        let counted = |f: &&Node| has_shape_property(f) || !f.descendants().any(|n| is_member(&n));
+        let count = if is_member(&root) { 0 } else { application.iter().filter(counted).count() };
+        if !members.is_empty() && count > 0 {
+            let them = if count == 1 { "feature" } else { "features" };
+            report.messages.push(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedValue,
+                format!("{file_name}: {count} {them} in application members not read beside standard members"),
+            ));
+        }
+        members
+    };
     if members.is_empty() {
-        return Err(DataError::Format(format!("{file_name}: no features (featureMember elements) in the GML")));
+        let reason = if application_members {
+            "no features found in featureMember, member or …Member elements"
+        } else {
+            "no features (featureMember elements) in the GML"
+        };
+        return Err(DataError::Format(format!("{file_name}: {reason}")));
     }
     let mut kinds: BTreeMap<String, Kind> = BTreeMap::new();
     let mut order: Vec<String> = Vec::new();
@@ -623,7 +740,6 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
         kind.lost += rings_lost;
         kind.rows.push((geom, attrs));
     }
-    let mut report = ReadReport::default();
     if over > 0 {
         report.messages.push(crate::loss::Note::loss(
             crate::loss::LossCode::DroppedOverLimit,
@@ -873,6 +989,169 @@ mod tests {
   <app:geom><gml:Polygon srsName="urn:ogc:def:crs:EPSG::4326"><gml:exterior><gml:LinearRing><gml:posList>48 10 48 11 49 11 48 10</gml:posList></gml:LinearRing></gml:exterior>
   <gml:interior><gml:LinearRing><gml:posList>48.2 10.4 48.3 10.5 48.4 10.4 48.2 10.4</gml:posList></gml:LinearRing></gml:interior></gml:Polygon></app:geom></app:parks></wfs:member>
 </wfs:FeatureCollection>"#;
+
+    // As in BRK, the application member wraps the parcel, whose boundary precedes its label
+    // point and whose history is a nested record. All coordinates and values are synthetic.
+    const PARCELS: &str = r#"<app:DKK xmlns:app="urn:example:cadastre" xmlns:gml="http://www.opengis.net/gml/3.2">
+<app:perceelMember><app:Perceel gml:id="parcel-1">
+  <app:identificatie>101</app:identificatie>
+  <app:historie><app:status><app:code>A</app:code></app:status></app:historie>
+  <app:begrenzingPerceel><gml:Polygon><gml:exterior><gml:LinearRing>
+    <gml:posList>1 1 3 1 3 3 1 3 1 1</gml:posList>
+  </gml:LinearRing></gml:exterior></gml:Polygon></app:begrenzingPerceel>
+  <app:plaatscoordinaten><gml:Point><gml:pos>2 2</gml:pos></gml:Point></app:plaatscoordinaten>
+</app:Perceel></app:perceelMember>
+</app:DKK>"#;
+
+    #[test]
+    fn application_members_keep_the_parcel_boundary() {
+        let layers = read("parcels.gml", PARCELS.as_bytes()).unwrap();
+        assert_eq!(layers.len(), 1);
+        let (parcels, report) = &layers[0];
+        assert_eq!(parcels.name, "parcels");
+        assert_eq!(parcels.features.len(), 1);
+        assert_eq!(parcels.features[0].attrs, [Value::Text("parcel-1".into()), Value::Int(101)]);
+        assert!(matches!(&parcels.features[0].geometry, Some(Geometry::Polygon(_))));
+        assert_eq!(report.messages.len(), 1);
+        let note = &report.messages[0];
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedValue));
+        assert!(note.contains("2 properties not read") && note.contains("(historie, plaatscoordinaten)"));
+    }
+
+    #[test]
+    fn standard_members_take_precedence_over_application_members() {
+        let mixed =
+            PARCELS.replace("</app:DKK>", "<gml:featureMember><app:Other><app:name>A</app:name></app:Other></gml:featureMember></app:DKK>");
+        let layers = read("mixed.gml", mixed.as_bytes()).unwrap();
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].0.features.len(), 1);
+        assert_eq!(layers[0].0.fields[0].name, "name");
+        let notes = &layers[0].1.messages;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedValue));
+        assert_eq!(notes[0].as_str(), "mixed.gml: 1 feature in application members not read beside standard members");
+
+        let around = |root: &str, shape: &str| {
+            let inner = "<gml:featureMember><a:F><a:n>1</a:n></a:F></gml:featureMember>";
+            let other = "<a:T><a:s><gml:Point/></a:s></a:T>";
+            let set = format!("<a:setMember><a:Set>{shape}{inner}</a:Set>{other}</a:setMember>");
+            format!(r#"<a:{root} xmlns:a="urn:a" xmlns:gml="http://www.opengis.net/gml/3.2">{set}</a:{root}>"#)
+        };
+        let shape = "<a:s><gml:Point/></a:s>";
+        for (xml, count) in [
+            (mixed.replace("app:perceelMember", "app:featureMember"), 0),
+            (around("members", shape), 0),
+            (around("Set", ""), 1),
+            (around("Set", shape), 2),
+        ] {
+            let layers = read("read.gml", xml.as_bytes()).unwrap();
+            let said: Vec<_> = layers.iter().flat_map(|(_, r)| &r.messages).filter(|m| m.contains("beside")).collect();
+            assert_eq!(said.len(), usize::from(count > 0), "{xml}");
+            assert!(said.iter().all(|m| m.contains(&format!(": {count} feature"))), "{said:?}");
+        }
+    }
+
+    #[test]
+    fn application_members_do_not_turn_a_feature_with_a_shape_into_a_collection() {
+        let feature = PARCELS.replace("</app:DKK>", "<app:shape><gml:Point><gml:pos>2 2</gml:pos></gml:Point></app:shape></app:DKK>");
+        assert!(read("feature.gml", feature.as_bytes()).is_err());
+    }
+
+    #[test]
+    fn application_members_report_omitted_root_children_once() {
+        let clean = r#"<app:Set xmlns:app="urn:example:cadastre" xmlns:gml="http://www.opengis.net/gml/3.2">
+<gml:boundedBy><gml:Envelope/></gml:boundedBy>
+<app:parcelMembers><app:Parcel><app:name>A</app:name><app:shape><gml:Point><gml:pos>1 2</gml:pos></gml:Point></app:shape></app:Parcel></app:parcelMembers>
+</app:Set>"#;
+        let layers = read("clean.gml", clean.as_bytes()).unwrap();
+        assert_eq!(layers[0].0.features.len(), 1);
+        assert!(layers[0].1.messages.is_empty());
+
+        let mixed = clean.replace(
+            "</app:Set>",
+            "<app:metadata/><app:metadata/><gml:definitionMember><gml:Definition/></gml:definitionMember></app:Set>",
+        );
+        let layers = read("mixed.gml", mixed.as_bytes()).unwrap();
+        assert_eq!(layers.len(), 1);
+        assert_eq!(layers[0].0.features.len(), 1);
+        let notes = &layers[0].1.messages;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedValue));
+        assert!(notes[0].contains("3 items not read") && notes[0].contains("(metadata, definitionMember)"));
+    }
+
+    #[test]
+    fn application_members_require_a_feature_with_a_gml_shape() {
+        let cases = [
+            (
+                "definition",
+                "<a:definitionMember><gml:Definition><gml:name>D</gml:name></gml:Definition></a:definitionMember>",
+                "Definition",
+            ),
+            ("crs", "<a:crsMember><gml:ProjectedCRS><gml:name>C</gml:name></gml:ProjectedCRS></a:crsMember>", "ProjectedCRS"),
+            (
+                "coverage",
+                "<a:coverageMember><gml:RectifiedGridCoverage><gml:rangeSet/></gml:RectifiedGridCoverage></a:coverageMember>",
+                "RectifiedGridCoverage",
+            ),
+            (
+                "time",
+                "<a:timeMember><gml:TimeInstant><gml:timePosition>2020</gml:timePosition></gml:TimeInstant></a:timeMember>",
+                "TimeInstant",
+            ),
+            ("topology", "<a:topologyMember><gml:Node/></a:topologyMember>", "Node"),
+            ("empty WFS", "<a:responseMember><wfs:FeatureCollection numberReturned=\"0\"/></a:responseMember>", "FeatureCollection"),
+            ("linked member", "<a:linkMember xlink:href=\"#ref\"/>", "linkMember"),
+            ("text feature", "<a:teamMembers><a:Player>Ann</a:Player></a:teamMembers>", "Player"),
+            (
+                "nested collection",
+                "<a:layerMembers><a:segMember><a:Seg><a:geom><gml:Point/></a:geom></a:Seg></a:segMember></a:layerMembers>",
+                "segMember",
+            ),
+            (
+                "CityGML lookalike",
+                "<a:cityObjectMember><a:Building><a:name>B</a:name></a:Building></a:cityObjectMember>",
+                "cityObjectMember",
+            ),
+            ("bounding box only", "<a:siteMember><a:Site><gml:boundedBy><gml:Envelope/></gml:boundedBy></a:Site></a:siteMember>", ""),
+            ("unqualified shape", "<a:pointsMember><Point><pos>1 1</pos></Point></a:pointsMember>", ""),
+        ];
+        let point = "<a:siteMember><a:Site><a:shape><gml:Point><gml:pos>1 2</gml:pos></gml:Point></a:shape></a:Site></a:siteMember>";
+        let wrap = |content: &str| {
+            format!(
+                r#"<a:Set xmlns:a="urn:test" xmlns:gml="http://www.opengis.net/gml/3.2" xmlns:wfs="http://www.opengis.net/wfs/2.0"
+                       xmlns:xlink="http://www.w3.org/1999/xlink">{content}</a:Set>"#
+            )
+        };
+        for (case, xml, omitted) in cases {
+            assert!(read("case.gml", wrap(xml).as_bytes()).is_err(), "{case}");
+            if !omitted.is_empty() {
+                let layers = read("case.gml", wrap(&format!("{xml}{point}")).as_bytes()).unwrap();
+                assert_eq!(layers.len(), 1, "{case}");
+                let note = &layers[0].1.messages[0];
+                assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedValue), "{case}");
+                assert!(note.contains(&format!("({omitted})")), "{case}: {note:?}");
+            }
+        }
+
+        let mixed = wrap(&format!("loose root text{point}<a:teamMembers>loose member text<a:Player>Ann</a:Player></a:teamMembers>"));
+        let layers = read("case.gml", mixed.as_bytes()).unwrap();
+        assert_eq!(layers.len(), 1);
+        let notes = &layers[0].1.messages;
+        assert_eq!(notes.len(), 1);
+        assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedValue));
+        assert!(notes[0].contains("3 items") && notes[0].contains("(root text, teamMembers text, Player)"));
+
+        let named = r#"<a:siteMembers><a:siteMember><a:name>A</a:name></a:siteMember>
+            <a:siteMember><a:shape><gml:Point><gml:pos>1 2</gml:pos></gml:Point></a:shape></a:siteMember></a:siteMembers>"#;
+        let layers = read("case.gml", wrap(named).as_bytes()).unwrap();
+        assert_eq!(layers[0].0.features.len(), 2, "a feature type named like a member, with and without a shape");
+        assert!(layers[0].1.messages.is_empty(), "{:?}", layers[0].1.messages);
+
+        let stray = wrap(&point.replace("</a:Site>", "stray</a:Site>"));
+        let layers = read("case.gml", stray.as_bytes()).unwrap();
+        assert_eq!(layers[0].1.messages[0].as_str(), "case.gml: 1 item not read when reading application members (Site text)");
+    }
 
     #[test]
     fn reads_wfs_gml3() {
