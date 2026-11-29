@@ -221,10 +221,14 @@ fn command_sets_publication_legend(id: &str, params: &Value) -> bool {
 
 /// A saved `raster.symbology` that sets a Shaded Relief's shadow softness (#3144): an older reader
 /// runs it without the key, saying nothing, so the shadows would be traced at the default disc.
-/// `null` asks for that default.
+/// Read as the command reads it (its type, and a numeric string is its number): `null` and the
+/// default, which the command keeps as none, ask for that disc; another renderer reads no softness.
 fn command_sets_shadow_softness(id: &str, params: &Value) -> bool {
     match id {
-        "raster.symbology" => params.get("shadowSoftness").is_some_and(|v| !v.is_null()),
+        "raster.symbology" => {
+            crate::cmd::raster::symbology_is_relief(params)
+                && crate::cmd::f(params, "shadowSoftness").is_some_and(|v| v != rustgis_map::shadow::SOFT_EDGE)
+        }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_shadow_softness)),
         _ => false,
     }
@@ -232,11 +236,11 @@ fn command_sets_shadow_softness(id: &str, params: &Value) -> bool {
 
 /// A saved `raster.symbology` that sets a Shaded Relief's aerial perspective (#3141): an older reader
 /// runs it without the key, saying nothing, so the low ground would be drawn without its haze.
-/// Read as the command reads it (a numeric string is its number): `null` and 0 ask for none,
-/// which an older reader draws.
+/// Read as the command reads it (its type, and a numeric string is its number): `null` and 0 ask
+/// for none, which an older reader draws; another renderer reads no aerial perspective.
 fn command_sets_aerial(id: &str, params: &Value) -> bool {
     match id {
-        "raster.symbology" => crate::cmd::f(params, "aerial").is_some_and(|v| v != 0.0),
+        "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "aerial").is_some_and(|v| v != 0.0),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_aerial)),
         _ => false,
     }
@@ -1722,6 +1726,17 @@ mod tests {
             // Read as the command reads it: a numeric string is its number, so "0" is none too.
             (&[], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0"})),
             (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0.5"})),
+            // Only a Shaded Relief draws them, its type read as the command reads it: left out, the
+            // command draws a stretch, which an older reader draws the same.
+            (&[], "raster.symbology", json!({"type": "stretch", "aerial": 0.6, "shadowSoftness": 1.5})),
+            (&[], "raster.symbology", json!({"aerial": 0.6, "shadowSoftness": 1.5})),
+            (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "hillshade", "aerial": 0.6})),
+            (&["shaded-relief-shadow-softness"], "raster.symbology", json!({"type": "Shaded Relief", "shadowSoftness": 1.5})),
+            // The default softness, 5, is kept as none, which an older reader draws; a numeric
+            // string is its number.
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": 5})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": "5"})),
+            (&["shaded-relief-shadow-softness"], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": "1.5"})),
             // An SVG image is a picture marker as well, in a node as in a saved command.
             (&["picture-markers", "svg-markers"], "layer.marker", json!({"image": svg})),
             (&[], "buffer", json!({"input": "Cities", "distance": 1})),
@@ -1742,9 +1757,14 @@ mod tests {
         let missing: Vec<&str> = COMMAND_CAPABILITIES.iter().map(|&(name, _)| name).filter(|name| !covered.contains(name)).collect();
         assert!(missing.is_empty(), "add a sample for each command capability, missing: {missing:?}");
         // A saved script's step is read as the command reads it too.
-        for (aerial, needs) in [("0", false), ("0.5", true)] {
-            let script = format!(r#"raster.symbology {{"type": "shadedRelief", "aerial": "{aerial}"}}"#);
-            assert_eq!(command_sets_aerial("script.run", &json!({ "script": script })), needs, "{aerial}");
+        for (key, value, needs) in
+            [("aerial", "0", false), ("aerial", "0.5", true), ("shadowSoftness", "5", false), ("shadowSoftness", "1.5", true)]
+        {
+            for kind in ["shadedRelief", "stretch"] {
+                let script = format!(r#"raster.symbology {{"type": "{kind}", "{key}": "{value}"}}"#);
+                let uses = if key == "aerial" { command_sets_aerial } else { command_sets_shadow_softness };
+                assert_eq!(uses("script.run", &json!({ "script": script })), needs && kind == "shadedRelief", "{kind} {key} {value}");
+            }
         }
     }
 

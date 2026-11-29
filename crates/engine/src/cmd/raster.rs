@@ -975,7 +975,7 @@ pub(crate) fn add_named_bytes_read(
 
 fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     let (id, r) = get(s, p)?;
-    let kind = ps(p, "type").unwrap_or("stretch").to_string();
+    let kind = symbology_kind(p);
     // A custom ramp deleted from the project is still found on the raster that uses it.
     let ramp = ps(p, "ramp")
         .map(|n| {
@@ -994,7 +994,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         let cur_band = rl.style.renderer.bands().first().copied().unwrap_or(0);
         let bi = bnd.unwrap_or(cur_band).min(r.band_count().saturating_sub(1));
         let cur_ramp = rl.style.renderer.ramp();
-        rl.style.renderer = match kind.to_ascii_lowercase().replace([' ', '_', '-'], "").as_str() {
+        rl.style.renderer = match kind.as_str() {
             "stretch" => {
                 let ramp = ramp.or(cur_ramp.filter(|r| !r.is_qualitative())).unwrap_or_else(Ramp::gray);
                 // Left out, a stretch keeps its own inversion (a band change); a new one isn't inverted.
@@ -1085,6 +1085,17 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         }
         Ok(())
     })
+}
+
+/// `raster.symbology`'s `"type"` as the command matches it: lower case, without spaces, `_` or `-`;
+/// left out, a stretch.
+pub(crate) fn symbology_kind(p: &Value) -> String {
+    ps(p, "type").unwrap_or("stretch").to_ascii_lowercase().replace([' ', '_', '-'], "")
+}
+
+/// Whether a `raster.symbology` draws a Shaded Relief, the only renderer that reads its relief keys.
+pub(crate) fn symbology_is_relief(p: &Value) -> bool {
+    matches!(symbology_kind(p).as_str(), "shadedrelief" | "hillshade")
 }
 
 /// A Shaded Relief's `"shadowSoftness"` (see `raster.symbology`), `v` being the number given, if
