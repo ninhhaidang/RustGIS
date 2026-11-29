@@ -709,8 +709,8 @@ fn field(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat, field:
         let id = format!("assistant:setting:{}", state.entries);
         state.entries += 1;
         let (label, kind) = match field {
-            Field::Model => (tl!("The model's name"), TextKind::Plain),
-            Field::Address => (tl!("The provider's address"), TextKind::Plain),
+            Field::Model => (tl!("The model's name"), TextKind::Verbatim),
+            Field::Address => (tl!("The provider's address"), TextKind::Verbatim),
             _ => (tl!("The provider's API key"), TextKind::Secret),
         };
         let provider = app.assistant.config().map(|c| c.provider.clone()).unwrap_or_default();
@@ -1212,6 +1212,13 @@ mod tests {
         raise(&held.ctx, Height::Full);
         held.frame(Vec::new());
         assert!(held.find("Enter an API key.").is_some());
+        // The model's name and the address are what the provider knows them by: kept as typed.
+        for value in ["gpt-test", provider::preset("openai").map(|p| p.base_url).unwrap()] {
+            let place = held.find(value).unwrap().center();
+            held.touch(&[place]);
+            let entry = asked.borrow().last().cloned().expect("the system's text field");
+            assert_eq!((entry.kind, entry.value.as_str()), (TextKind::Verbatim, value));
+        }
         let key = held.find("paste the provider's key here").unwrap().center();
         held.touch(&[key]);
         let entry = asked.borrow().last().cloned().expect("the system's text field");

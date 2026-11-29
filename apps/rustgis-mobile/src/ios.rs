@@ -12,6 +12,8 @@
 // each block says why it holds.
 #![expect(unsafe_code, reason = "Objective-C classes, the few UIKit calls objc2 marks unsafe and one libSystem function; see each SAFETY")]
 
+mod entry;
+
 use crate::shell;
 use eframe::egui;
 use objc2::rc::Retained;
@@ -31,7 +33,7 @@ use objc2_ui_kit::{
     UIViewController, UIWindow, UIWindowDidBecomeVisibleNotification, UIWindowScene, UIWindowSceneDelegate,
 };
 use objc2_uniform_type_identifiers::UTTypeItem;
-use rustgis_engine::platform::{Event, Fix, Platform};
+use rustgis_engine::platform::{Event, Fix, Platform, TextEntry};
 use rustgis_ui_egui::i18n;
 use std::cell::{Cell, RefCell};
 use std::path::{Path, PathBuf};
@@ -712,19 +714,23 @@ define_class!(
             let Some(window) = key_window(mtm).map(|window| window.frame()) else { return };
             let bottom = window.origin.y + window.size.height;
             // Only a keyboard across the window takes room from it: a floating one beside a window
-            // in Split View or Stage Manager takes none.
+            // in Split View or Stage Manager takes none, nor one floating over it, clear of its bottom.
             let height = frame
                 .map(|f| {
                     let across = f.origin.x < window.origin.x + window.size.width && f.origin.x + f.size.width > window.origin.x;
-                    if across { (bottom - f.origin.y).clamp(0.0, window.size.height) } else { 0.0 }
+                    let docked = f.origin.y + f.size.height >= bottom - 1.0;
+                    if across && docked { (bottom - f.origin.y).clamp(0.0, window.size.height) } else { 0.0 }
                 })
                 .unwrap_or(0.0);
             self.ivars().height.set(height);
+            // An open text field is put above it by the next frame ([`Ios::place_entry`]).
+            wake(mtm);
         }
 
         #[unsafe(method(keyboardHidden:))]
         fn hidden(&self, _notification: &NSNotification) {
             self.ivars().height.set(0.0);
+            wake(self.mtm());
         }
     }
 );
@@ -1012,6 +1018,8 @@ pub struct Ios {
     location: Retained<CLLocationManager>,
     located: Retained<LocationDelegate>,
     keyboard: Retained<KeyboardObserver>,
+    /// The text field of iOS's own that is open, or was last (UIKit holds its delegate weakly).
+    entry: RefCell<Option<Retained<entry::Entry>>>,
     memory: Retained<MemoryObserver>,
     /// A file to save being written, until its export picker shows.
     saving: RefCell<Option<Saving>>,
@@ -1036,6 +1044,7 @@ struct Saving {
 
 impl Drop for Ios {
     fn drop(&mut self) {
+        self.close_entry();
         let center = NSNotificationCenter::defaultCenter();
         // SAFETY: removes the observers `KeyboardObserver::new` and `MemoryObserver::new` added.
         unsafe {
@@ -1069,6 +1078,7 @@ impl Ios {
             location,
             located,
             keyboard: KeyboardObserver::new(mtm),
+            entry: RefCell::new(None),
             saving: RefCell::new(None),
             presenting: RefCell::new(None),
         }
@@ -1157,6 +1167,27 @@ impl Ios {
                 self.shared.add(Event::Ended { purpose });
             }
             None => self.shared.failed(error),
+        }
+    }
+
+    /// Keeps the text field of iOS's own that is open above the soft keyboard, which comes, goes
+    /// and changes height. Closes it as the window turns: what it holds has been told, and a tap
+    /// opens it again. Lets go of one that closed. Asked each frame (`take_events`).
+    fn place_entry(&self) {
+        let Some(entry) = self.entry.borrow().clone() else { return };
+        match entry.window().filter(|window| entry.is_open() && !entry.turned(window)) {
+            Some(window) => entry.place(&window, self.keyboard.ivars().height.get()),
+            // Closed already, this does nothing but let go of it.
+            None => self.close_entry(),
+        }
+    }
+
+    /// Closes the text field of iOS's own that is open, if one is.
+    fn close_entry(&self) {
+        // Taken first: closing calls back into UIKit, which must not find it borrowed.
+        let open = self.entry.borrow_mut().take();
+        if let Some(entry) = open {
+            entry.close();
         }
     }
 
@@ -1319,9 +1350,24 @@ impl Platform for Ios {
         self.present(&presenter, &picker, true)
     }
 
+    fn enters_text(&self) -> bool {
+        true
+    }
+
+    fn enter_text(&self, entry: &TextEntry) -> Result<(), String> {
+        // One opened while another is open replaces it, which closes first.
+        self.close_entry();
+        let window = key_window(self.mtm).ok_or_else(|| i18n::fmt("RustGIS has no window to type in yet.", &[]))?;
+        let height = || self.keyboard.ivars().height.get();
+        let opened = entry::Entry::open(self.mtm, self.shared.clone(), &window, entry, &height)?;
+        self.entry.replace(Some(opened));
+        Ok(())
+    }
+
     fn take_events(&self) -> Vec<Event> {
         self.check_presented();
         self.show_export();
+        self.place_entry();
         self.shared.events.lock().unwrap_or_else(|e| e.into_inner()).take()
     }
 }

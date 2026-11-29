@@ -22,6 +22,8 @@ mod vaultanswer;
 
 #[cfg(target_os = "ios")]
 mod ios;
+#[cfg(any(target_os = "ios", test))]
+mod typed;
 #[cfg(target_os = "ios")]
 pub use ios::main as ios_main;
 

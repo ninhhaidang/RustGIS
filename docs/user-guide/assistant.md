@@ -51,7 +51,7 @@ From the command line, `rustgis-cli ask` sends one request (see
 In the [touch interface](field-work.md#the-touch-interface) nothing of the assistant shows until
 a provider is set up: **Set Up the Assistant**, in the More sheet, chooses the provider, its model
 and its key. Then the bar has an **Assistant** button, which opens the conversation in a sheet.
-Tap the message box to type in Android's own text field (with its paste, suggestions and
+Tap the message box to type in the phone's own text field (with its paste, suggestions and
 dictation), then **Send**. The sheet stands half up, to see the map with the conversation, or full
 for reading and typing: the arrow beside its **×** switches, and a swipe up or down on its heading
 moves it a step. Lowered while the assistant works, a strip over the bar says what it is doing and

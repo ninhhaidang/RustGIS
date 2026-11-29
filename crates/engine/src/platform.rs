@@ -62,6 +62,9 @@ pub enum TextKind {
     Plain,
     /// Text of several lines: the keyboard's Return starts a new one.
     Lines,
+    /// A line kept as it is typed (an address, a name a service knows something by): no capital
+    /// put at its start, nothing corrected.
+    Verbatim,
     /// A password or key: hidden as it is typed, and offered to the system's password manager.
     Secret,
     /// A number, with the keyboard for numbers.
@@ -69,11 +72,12 @@ pub enum TextKind {
 }
 
 impl TextKind {
-    /// The word a shell's own half reads it by (`plain`, `lines`, `secret`, `number`).
+    /// The word a shell's own half reads it by (`plain`, `lines`, `verbatim`, `secret`, `number`).
     pub fn word(self) -> &'static str {
         match self {
             TextKind::Plain => "plain",
             TextKind::Lines => "lines",
+            TextKind::Verbatim => "verbatim",
             TextKind::Secret => "secret",
             TextKind::Number => "number",
         }

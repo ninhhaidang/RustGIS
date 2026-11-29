@@ -97,7 +97,7 @@ Rust calls Java and never the other way: each frame the app collects what happen
 A phone starts in the touch interface: the map, with a Layers button at its top-right corner, a bar
 of large buttons under it (Add Data, Capture, the AI Assistant once a provider is set up, More) and
 sheets that rise over the map. Until then, **Set Up the Assistant** in the More sheet is the only
-trace of the Assistant, and with its extension off there is none; its sheet types into Android's
+trace of the Assistant, and with its extension off there is none; its sheet types into the system's
 own text field and stands full or half up, with a strip and Stop while it works
 ([AI Assistant › On a phone](../../docs/user-guide/assistant.md#on-a-phone)). The Layers sheet
 switches between the project's maps and layouts when it has more than one, shows and hides layers, zooms to one and
@@ -420,6 +420,7 @@ cp parcels.gpkg "$(xcrun simctl get_app_container booted org.rustgis.mobile data
 | Position | Core Location, best accuracy. Asked the first time (`NSLocationWhenInUseUsageDescription`); positions start once the user allows them. Refused, now or later in Settings, the app says so and stops asking |
 | Out of sight | Recording a track turns on background location updates (the app's `location` background mode in `Info.plist`), with iOS's indicator that an app is using the location. Positions found out of sight wait, at most 200,000, as on Android |
 | Camera | `UIImagePickerController`: the photo is written as a JPEG to `Library/Application Support/photos`. A device without a camera (the Simulator) says so |
+| Typing | The Capture form's fields and the Assistant's are typed into iOS's own text field, in a bar docked above the soft keyboard (`src/ios/entry.rs`): a `UITextField`, or a `UITextView` for several lines, with paste, suggestions, autocorrection, dictation and, for a key, the password manager. A model's name and a provider's address are kept as typed, with neither suggestions nor corrections (on Android too). What it holds is sent as it changes; Done, a tap beside it, Return on a single line, the keyboard's own key that puts it away and the phone being turned close it (the keyboard of winit's window doesn't turn while it is up). Fields the desktop interface draws are typed through winit's own, below |
 | Soft keyboard | winit's own (`UIKeyInput`): letters, Backspace and Return reach the form. The room the keyboard takes comes from UIKit's keyboard notices and keeps the field above it. Return reaches the form as the Enter key: winit 0.30 hands it on as the character `"\n"`, which egui takes for no key, so winit's view is given a subclass whose `insertText:` keeps Return for the shell, which gives egui an Enter. Each field then does what it does with Enter: a single-line one ends typing, and a dialog's text box takes Enter as its button (Shift+Enter there starts a new line, which the soft keyboard can't type) |
 | Folders | Settings, app data and the cache are in `Library/Application Support` |
 | Picked copies | Kept in `picked/`, as on Android: data and projects open from their copies and are edited there. The folder is left out of the device's backups (`NSURLIsExcludedFromBackupKey`), as the documents are the user's elsewhere. Remove Unused Copies removes those the project doesn't name, as on Android |
@@ -427,7 +428,7 @@ cp parcels.gpkg "$(xcrun simctl get_app_container booted org.rustgis.mobile data
 | Memory limits | What `os_proc_available_memory` says is left stands for the app's limit at start, and is asked again for each job; 1.5 GiB where it says nothing. A memory warning drops the tile and drawing caches, as on Android |
 | Plugins | None can be installed, and the registry isn't fetched: App Review doesn't let an app download code that adds to what it does (guideline 2.5.2), and a plugin, from the registry or a file, is such code. Each way of installing one says so (`rustgis_plugins::INSTALLS`). A later build could carry plugins reviewed with the app |
 
-`src/ios.rs` is the one module of the app with `unsafe` code beyond Android's `no_mangle`, an
+`src/ios.rs`, with its `ios/entry.rs`, is the one module of the app with `unsafe` code beyond Android's `no_mangle`, an
 exception to the workspace's rule allowed by `#![expect(unsafe_code)]` on the module: UIKit's
 delegates are Objective-C classes made with `objc2`'s `define_class!`, which needs `unsafe impl`,
 a few of UIKit's calls are unsafe in `objc2`, and libSystem's `os_proc_available_memory` is

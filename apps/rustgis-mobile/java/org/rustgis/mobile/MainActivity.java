@@ -523,7 +523,7 @@ public class MainActivity extends NativeActivity {
      * glide typing, dictation, and a password manager for a "secret". What it holds is sent as a
      * "text" event each time it changes, and "text-closed" when it closes (Done, Back, or a tap
      * beside it, which goes no further). One opened while another is open replaces it. The kind
-     * is "plain", "lines", "secret" or "number"; done is the label of its button.
+     * is "plain", "lines", "verbatim", "secret" or "number"; done is the label of its button.
      */
     public void enterText(final String id, final String value, final String label, final String kind, final String done) {
         // Counted until it closes: the Rust side keeps looking for what is typed meanwhile.
@@ -583,6 +583,10 @@ public class MainActivity extends NativeActivity {
                 field.setInputType(text | android.text.InputType.TYPE_TEXT_FLAG_MULTI_LINE
                         | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
                 field.setMaxLines(6);
+                break;
+            case "verbatim":
+                field.setInputType(text | android.text.InputType.TYPE_TEXT_VARIATION_URI
+                        | android.text.InputType.TYPE_TEXT_FLAG_NO_SUGGESTIONS);
                 break;
             default:
                 field.setInputType(text | android.text.InputType.TYPE_TEXT_FLAG_CAP_SENTENCES);
