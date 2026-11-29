@@ -58,7 +58,13 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     line is widened to 0.01°, and what lies past ±180° or ±90° is left out of the frame; an area
     with nothing to frame, one gone by Create, or one picked before the map or the project was
     switched or the map renamed, is said and nothing is made); without a name the layout is
-    `Publication`; the review says when a layout has that name, so the new one is numbered. The
+    `Publication`; the review says when a layout has that name, so the new one is numbered. It can
+    also be **Coordinates**: West, East, South and North as longitude and latitude (WGS 84)
+    in decimal degrees, whatever the map's projection, filled from the view
+    when first picked, West less than East and South less than North. They are asked as the sheet
+    is made (the frame's properties don't take them afterwards, and what the sheet derives from
+    the area stays as made); an area crossing ±180° isn't taken (a view that crosses it is cut
+    there, as with View), and the choice is off for a map on the globe. The
     **elements** are what is drawn around the map: the locator (the default, named as what it will
     be, a globe, an inset, both or none), the north arrow (auto, always or none) and its style, the
     legend or not and its title, the colorbar, the scale bar with its units and style, and the frame

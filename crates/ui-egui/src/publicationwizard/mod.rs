@@ -110,6 +110,9 @@ pub struct Draft {
     pub size: String,
     pub orientation: Orientation,
     pub area: Area,
+    /// West, south, east and north as typed for [`Area::Coordinates`], filled from the view when
+    /// it is first picked and kept while another choice is.
+    pub coords: Option<[f64; 4]>,
     /// The layout's name; empty leaves it to the command.
     pub name: String,
     pub style: String,
@@ -165,6 +168,7 @@ impl Draft {
             size: "a4".into(),
             orientation: Orientation::Auto,
             area: Area::View,
+            coords: None,
             name: String::new(),
             style: "classic".into(),
             title: s.map().name.clone(),
@@ -626,7 +630,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // A layout the command refuses is said (a map with no extent), and the wizard stays.
     if create {
         let held = d.arrangement.held(&app.session).map_err(String::from);
-        match held.and_then(|_| area_extent(&app.session, &d.area)) {
+        match held.and_then(|_| area_extent(&app.session, &d.area, d.coords)) {
             Ok(extent) => {
                 let mut params = d.sent(&app.session);
                 if let Some(extent) = extent {
