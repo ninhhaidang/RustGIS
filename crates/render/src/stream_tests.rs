@@ -2323,3 +2323,45 @@ fn a_shapefile_on_another_map_reads_the_view_by_its_boxes_as_drawn() {
         assert!(got.pixmap.data() == whole_zoomed.pixmap.data(), "{what}: the zoomed pixels changed");
     }
 }
+
+/// `@row_number` keeps each feature's position in the layer across chunks (#3271): a definition
+/// query or display filter like `@row_number <= 3` draws the same features as the whole layer.
+#[test]
+fn streamed_row_number_keeps_layer_position_across_chunks() {
+    let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..8 {
+        ds.push(Some(Geometry::Point(Coord::new(-3.5 + i as f64, 0.0))), vec![Value::Int(i)]);
+    }
+    let view = View {
+        width: 240.0,
+        height: 120.0,
+        pixels_per_point: 1.0,
+        camera: Camera::new(rustgis_geom::lonlat_to_merc(Coord::new(0.0, 0.0)), 6_000.0),
+        sky: false,
+    };
+    let cases: [(&str, fn(&mut Layer)); 2] = [
+        ("definition query", |l| l.definition_query = Some("@row_number <= 3".into())),
+        ("display filter", |l| {
+            l.display_filters = vec![rustgis_map::effects::DisplayFilter {
+                name: "first three".into(),
+                min_scale: None,
+                max_scale: None,
+                where_: "@row_number <= 3".into(),
+            }];
+        }),
+    ];
+    for (name, configure) in cases {
+        let mut whole = Map::new("whole");
+        whole.basemap = rustgis_map::Basemap::Blank;
+        whole.add_dataset(ds.clone());
+        configure(&mut whole.layers[0]);
+        let expected = render(&mut whole.clone(), &view).unwrap();
+
+        let mut chunked = whole.clone();
+        chunked.layers[0] = streamed(&whole.layers[0], 2);
+        let Some(RenderOutput::Cpu(got)) = render_with_backend(&mut chunked, &view, true, Backend::Cpu) else {
+            panic!("{name}: expected complete streamed frame");
+        };
+        assert!(got.pixmap.data() == expected.pixmap.data(), "{name}: streamed pixels differed from whole layer");
+    }
+}

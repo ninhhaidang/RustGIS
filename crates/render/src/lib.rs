@@ -5525,14 +5525,17 @@ fn render_frame(
         let dirty_before = cpu_dirty;
         // Whether the layer drew anything (`gpu_own`: a picture of its own only then).
         let mut layer_drew = false;
-        let mut draw_chunk = |layer: &mut rustgis_map::Layer| -> rustgis_data::Result<()> {
+        let mut draw_chunk = |layer: &mut rustgis_map::Layer, row_offset: usize| -> rustgis_data::Result<()> {
             // A stopped frame draws no more of a layer or a streamed chunk (see `cancel`).
             if cancel::requested() {
                 return Ok(());
             }
+            let chunk_env = env.at_row_offset(row_offset);
+            let chunk_style_env = style_env.at_row_offset(row_offset);
+            let chunk_label_env = label_env.at_row_offset(row_offset);
             // The definition query and the display filters that apply at this scale (a feature draws
             // only if it matches all of them).
-            let mut rows = layer.drawn_rows_with(scale, env);
+            let mut rows = layer.drawn_rows_with(scale, &chunk_env);
             // View clipping: features entirely beyond the distance from the view's centre are left
             // out; one reaching into it (its box's nearest point within the distance) still draws.
             if let Some((centre, d)) = clip {
@@ -5573,7 +5576,7 @@ fn render_frame(
             // Everything below only reads the layer: borrow rather than copy its data each frame.
             let layer: &rustgis_map::Layer = layer;
             // Its symbol by expression, compiled once for the drawing (none: the layer's own).
-            let styler = layer.styler_with(style_env.clone());
+            let styler = layer.styler_with(chunk_style_env);
             // A label is named by its feature's id, not its row: a lock holds through edits that
             // move rows (#1046).
             let label_id = |row: usize| layer.dataset.features.get(row).map_or(row as u64, |f| f.id);
@@ -6054,7 +6057,7 @@ fn render_frame(
             // shown, in range and on a field the layer has (#618) or by a text expression. Its
             // expressions are compiled once for the drawing.
             let label_exprs: Vec<Option<rustgis_map::label_by::LabelExprs>> = if labels.enabled && !display.paused {
-                labels.in_order().map(|c| rustgis_map::label_by::LabelExprs::with_env(&c.by, ds_ptr, label_env.clone())).collect()
+                labels.in_order().map(|c| rustgis_map::label_by::LabelExprs::with_env(&c.by, ds_ptr, chunk_label_env.clone())).collect()
             } else {
                 Vec::new()
             };
@@ -6082,7 +6085,7 @@ fn render_frame(
                 // `render_frame`'s contract) waits for the font index; a frame on screen doesn't.
                 let find = if full_res_rasters { families::find } else { families::find_ready };
                 let class_fonts: Vec<Option<u16>> = labels.in_order().map(|c| c.font.as_deref().and_then(find)).collect();
-                let classes = rustgis_map::LabelMatcher::with_env(labels, ds_ptr, label_env.clone());
+                let classes = rustgis_map::LabelMatcher::with_env(labels, ds_ptr, chunk_label_env);
                 // Whether a class labels lines along them: those take the stretch of a line in
                 // view, wherever its label point is.
                 let along_line = |placement: LabelPlacement, g: &Geometry| placement.along_line() && matches!(g, Geometry::Line(_));
@@ -6897,7 +6900,7 @@ fn render_frame(
             let mut skipped = 0usize;
             // The view's own read isn't needed when a wider one is read to keep: its ids let go.
             let near_read = near_read.filter(|_| keep.is_none());
-            let mut draw_rows = |chunk: &mut rustgis_map::Layer| -> rustgis_data::Result<()> {
+            let mut draw_rows = |chunk: &mut rustgis_map::Layer, row_offset: usize| -> rustgis_data::Result<()> {
                 chunk.selection = chunk
                     .dataset
                     .features
@@ -6905,7 +6908,7 @@ fn render_frame(
                     .enumerate()
                     .filter_map(|(r, row)| selected_order.contains_key(&row.id()).then_some(r))
                     .collect();
-                draw_chunk(chunk)?;
+                draw_chunk(chunk, row_offset)?;
                 if let Some((chunks, bytes)) = &mut keeping {
                     *bytes = bytes.saturating_add(chunk.view_cache_bytes());
                     if *bytes <= room {
@@ -6948,7 +6951,7 @@ fn render_frame(
                         return Err(rustgis_data::DataError::Cancelled);
                     }
                     chunk.draw_rows_of(rows);
-                    draw_rows(&mut chunk)
+                    draw_rows(&mut chunk, 0)
                 }),
                 None => {
                     // A read of every feature on a map in the file's own system takes those
@@ -6961,15 +6964,18 @@ fn render_frame(
                         })
                     });
                     let read = keep.as_ref().map(|(_, r)| r).or(near_read.as_ref()).or(whole.as_ref());
+                    let mut row_offset = 0usize;
                     visit_within(source.as_ref(), read, &mut |features| {
                         // A frame no longer wanted reads no further (see `cancel`).
                         if cancel::requested() {
                             return Err(rustgis_data::DataError::Cancelled);
                         }
+                        let offset = row_offset;
+                        row_offset = row_offset.saturating_add(features.len());
                         chunk.clear_cache();
                         chunk.dataset.features = features.into();
                         chunk.touch_geometry();
-                        draw_rows(&mut chunk)
+                        draw_rows(&mut chunk, offset)
                     })
                     .map(|batch| skipped = batch.skipped)
                 }
@@ -7021,7 +7027,7 @@ fn render_frame(
             if let Some(source) = &mut layer.source {
                 source.clear_error();
             }
-        } else if let Err(e) = draw_chunk(layer) {
+        } else if let Err(e) = draw_chunk(layer, 0) {
             if !declined {
                 log::warn!("cannot render layer '{}': {e}", layer.name);
             }

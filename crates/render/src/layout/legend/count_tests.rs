@@ -438,3 +438,51 @@ fn every_legend_of_a_frame_counts_a_streamed_layer() {
         assert!(draw(map) == draw(classed(&VALUES)), "all classes {kinds:?}");
     }
 }
+
+/// `@row_number` keeps each feature's position in the layer across chunks in legends (#3271),
+/// both when counting features and when listing shown classes.
+#[test]
+fn streamed_legends_keep_row_number_across_chunks() {
+    let values = ["a", "a", "a", "b", "b", "b"];
+    let cases: [(&str, fn(&mut Layer)); 2] = [
+        ("definition query", |l| l.definition_query = Some("@row_number <= 3".into())),
+        ("display filter", |l| {
+            l.display_filters = vec![rustgis_map::effects::DisplayFilter {
+                name: "first three".into(),
+                min_scale: None,
+                max_scale: None,
+                where_: "@row_number <= 3".into(),
+            }];
+        }),
+    ];
+    for (name, configure) in cases {
+        let mut loaded = classed(&values);
+        configure(&mut loaded.layers[0]);
+        let mut streamed_map = loaded.clone();
+        in_place(&mut streamed_map.layers[0], Reads { streams: true, ..FILE });
+
+        let (expected_entries, expected_total) = loaded.layers[0].counted_legend(1e6, &Env::default(), false, false);
+        assert_eq!(expected_total, 3, "{name}");
+
+        let mut failed = None;
+        let counted = complete_counted_legends(&mut streamed_map.clone(), 1e6, (false, false), &[], &mut failed, &Env::default()).unwrap();
+        assert_eq!(failed, None, "{name}");
+        let (_, got_counted) = counted.into_iter().next().unwrap();
+        let (got_entries, got_total) = got_counted.unwrap();
+        assert_eq!(got_total, expected_total, "{name}: counted total");
+        assert_eq!(
+            got_entries.iter().map(|e| (&e.label, e.count)).collect::<Vec<_>>(),
+            expected_entries.iter().map(|e| (&e.label, e.count)).collect::<Vec<_>>(),
+            "{name}: counted classes",
+        );
+
+        let expected_shown = shown_legends(&loaded, 1e6, false, &Env::default());
+        let got_shown = complete_shown_legends(&mut streamed_map, 1e6, false, &[], &mut failed, &Env::default()).unwrap();
+        assert_eq!(failed, None, "{name}");
+        assert_eq!(
+            got_shown.iter().map(|(id, es)| (*id, es.iter().map(|e| &e.label).collect::<Vec<_>>())).collect::<Vec<_>>(),
+            expected_shown.iter().map(|(id, es)| (*id, es.iter().map(|e| &e.label).collect::<Vec<_>>())).collect::<Vec<_>>(),
+            "{name}: shown classes",
+        );
+    }
+}

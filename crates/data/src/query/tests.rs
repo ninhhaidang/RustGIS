@@ -720,8 +720,11 @@ fn catalog_layers() -> Vec<Dataset> {
 
 /// The value `text` gives on the first layer of `layers` it parses on.
 fn catalog_value(text: &str, layers: &[Dataset]) -> Option<Value> {
-    let env =
-        Env { map_scale: Some(25_000.0), page: Some(std::sync::Arc::new(SeriesPage { feature_id: 42, name: "North".into(), number: 1 })) };
+    let env = Env {
+        map_scale: Some(25_000.0),
+        page: Some(std::sync::Arc::new(SeriesPage { feature_id: 42, name: "North".into(), number: 1 })),
+        ..Env::default()
+    };
     layers.iter().find_map(|d| parse(text, d).ok().map(|e| value(&e, d, 0, &env)))
 }
 

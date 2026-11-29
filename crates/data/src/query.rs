@@ -228,6 +228,8 @@ pub struct Env {
     pub map_scale: Option<f64>,
     /// Shared by all expressions and source reads for a layout page.
     pub page: Option<std::sync::Arc<SeriesPage>>,
+    /// Preceding rows before this chunk's first row, so `@row_number` keeps its position in the layer.
+    pub row_offset: usize,
 }
 
 /// The index feature and displayed name and number of a map series page.
@@ -242,7 +244,12 @@ pub struct SeriesPage {
 impl Env {
     /// Use the same page at the drawing scale of the frame, band or labels.
     pub fn at_scale(&self, map_scale: Option<f64>) -> Self {
-        Self { map_scale: map_scale.filter(|s| s.is_finite() && *s > 0.0), page: self.page.clone() }
+        Self { map_scale: map_scale.filter(|s| s.is_finite() && *s > 0.0), page: self.page.clone(), row_offset: self.row_offset }
+    }
+
+    /// Use the same environment for a chunk whose first row has `row_offset` preceding rows.
+    pub fn at_row_offset(&self, row_offset: usize) -> Self {
+        Self { map_scale: self.map_scale, page: self.page.clone(), row_offset }
     }
 }
 
@@ -1850,14 +1857,14 @@ pub(crate) fn eval_in_chunk(e: &Expr, ds: &Dataset, row: usize, offset: usize) -
 /// `@row_number` reads its place there: a chunk of a source, or a copy of one row (#2837).
 pub fn matches_at(e: &Expr, ds: &Dataset, row: usize, env: &Env, offset: usize) -> bool {
     let mut eval = Eval::new(ds, row, env);
-    eval.row_offset = offset;
+    eval.row_offset = env.row_offset.saturating_add(offset);
     eval.cond(e) == Some(true)
 }
 
 /// [`value_or_fault`] at `offset`, as [`matches_at`] reads a row.
 pub fn value_or_fault_at(e: &Expr, ds: &Dataset, row: usize, env: &Env, offset: usize) -> (Value, Option<Fault>) {
     let mut eval = Eval::new(ds, row, env);
-    eval.row_offset = offset;
+    eval.row_offset = env.row_offset.saturating_add(offset);
     let v = eval.value(e).into_owned();
     let fault = if v.is_null() { eval.fault.get() } else { None };
     (v, fault)
@@ -2013,7 +2020,7 @@ struct Eval<'a> {
 
 impl<'a> Eval<'a> {
     fn new(ds: &'a Dataset, row: usize, env: &'a Env) -> Self {
-        Eval { ds, row, row_offset: 0, env, like_steps: Cell::new(MAX_ROW_LIKE_STEPS), fault: Cell::new(None) }
+        Eval { ds, row, row_offset: env.row_offset, env, like_steps: Cell::new(MAX_ROW_LIKE_STEPS), fault: Cell::new(None) }
     }
 
     /// Null, for the error `fault`, kept when it is the row's first.

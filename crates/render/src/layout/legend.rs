@@ -59,9 +59,9 @@ pub(super) fn failed_source_error(map: &Map, failed_source: Option<u64>) -> Opti
     layer.source.as_ref()?.read_error().map(|why| format!("{}: {why}", layer.name))
 }
 
-/// Complete-source legends retain one minimal value per used class, never its geometry. A layer
-/// named in `exclude` isn't read from its source. A failed traversal returns its live layer
-/// identity for the page's source-error report.
+/// Complete-source legends walk each streamed layer once, counting its used classes without
+/// retaining feature geometry. A layer named in `exclude` isn't read from its source. A failed
+/// traversal returns its live layer identity for the page's source-error report.
 pub(super) fn complete_shown_legends(
     map: &mut Map,
     scale: f64,
@@ -74,7 +74,6 @@ pub(super) fn complete_shown_legends(
     if !map.layers.iter().any(|l| l.source.as_ref().and_then(|s| s.chunk_source()).is_some()) {
         return Some(shown_legends(map, scale, show_no_data, env));
     }
-    let style_env = env.at_scale(Some(scale));
     // A layer left out is not read: its rows aren't listed, and its failure doesn't stop the rest.
     let excluded = |name: &str| exclude.iter().any(|n| n.eq_ignore_ascii_case(name));
     let wanted: Vec<usize> = map
@@ -93,80 +92,42 @@ pub(super) fn complete_shown_legends(
             }
             continue;
         };
-        // Its own copy: the read below holds the layer.
-        let renderer = layer.renderer.clone();
-        let unique = match &renderer {
-            rustgis_map::Renderer::Unique { field, classes, .. } => Some((field, classes)),
-            _ => None,
-        };
-        // By expression: a feature of each class seen is kept whole, for the legend to class again.
-        let by_expression = layer.renderer.expression().is_some();
-        let fi = unique.filter(|_| !by_expression).and_then(|(field, _)| layer.dataset.field_index(field));
-        let fields = if by_expression {
-            layer.dataset.fields.clone()
-        } else {
-            unique
-                .filter(|_| fi.is_some())
-                .map_or_else(Vec::new, |(field, _)| vec![rustgis_data::Field::new(field, rustgis_data::FieldType::Text)])
-        };
-        let mut sample = rustgis_data::Dataset::new("legend", layer.geometry_type(), fields);
-        let mut used = std::collections::HashSet::new();
-        let mut any = false;
-        let mut no_data = None;
-        read_whole(layer, source.as_ref(), failed_source, &mut |chunk| {
-            let rows = chunk.drawn_rows_with(scale, env);
-            if show_no_data && no_data.is_none() {
-                no_data = chunk.renderer.no_data_legend(&chunk.dataset, Some(&rows));
-            }
-            let classer = by_expression.then(|| chunk.renderer.classer_with(&chunk.dataset, style_env.clone()));
-            for row in rows.iter().enumerate().filter_map(|(row, keep)| keep.then_some(row)) {
-                any = true;
-                if let Some(c) = &classer {
-                    let key = chunk.renderer.unique_class(&chunk.dataset, row, c).unwrap_or(usize::MAX);
-                    // Kept with its id ($id), without its geometry.
-                    if used.insert(key)
-                        && let Some(f) = chunk.dataset.features.get(row)
-                    {
-                        let mut f = f.clone();
-                        f.geometry = None;
-                        sample.features.push(f);
-                    }
-                } else if let Some((_, classes)) = unique {
-                    let value = fi.map(|fi| chunk.dataset.value(row, fi).to_string());
-                    let key = value.as_ref().and_then(|v| classes.iter().position(|(k, _)| k == v)).unwrap_or(classes.len());
-                    if used.insert(key) {
-                        sample.push(None, value.map_or_else(Vec::new, |v| vec![rustgis_data::Value::Text(v)]));
-                    }
-                }
-            }
+        let mut count = rustgis_map::LegendCount::default();
+        read_whole(layer, source.as_ref(), failed_source, &mut |chunk, offset| {
+            chunk.count_for_legend(scale, &env.at_row_offset(offset), &mut count);
         })?;
-        if any {
-            // (A sample of the classes seen: classed again at this scale, by expression.)
-            let mut entries = layer.with_size_legend(layer.renderer.legend_with(&sample, &[], style_env.clone()));
-            entries.extend(no_data);
+        if count.total() > 0 {
+            let (mut entries, _) = layer.legend_of_count(&count, false, show_no_data);
+            for entry in &mut entries {
+                entry.count = None;
+            }
             out.push((layer.id, entries));
         }
     }
     Some(out)
 }
 
-/// Gives `visit` each chunk of `layer`'s `source` read whole, as a copy of the layer holding it. A
-/// failed traversal leaves the layer's error, gives its live identity for the page's source-error
-/// report and returns `None`.
+/// Gives `visit` each chunk of `layer`'s `source` read whole, as a copy of the layer holding it,
+/// with the number of preceding rows in the source so `@row_number` keeps its position in the
+/// layer. A failed traversal leaves the layer's error, gives its live identity for the page's
+/// source-error report and returns `None`.
 fn read_whole(
     layer: &mut rustgis_map::Layer,
     source: &dyn rustgis_data::source::FeatureSource,
     failed_source: &mut Option<u64>,
-    visit: &mut dyn FnMut(&rustgis_map::Layer),
+    visit: &mut dyn FnMut(&rustgis_map::Layer, usize),
 ) -> Option<()> {
     let mut chunk = layer.clone();
     chunk.source = None;
     // Its chunks come in the source's own system.
     chunk.dataset.held_in = source.coord_crs();
     chunk.clear_cache();
+    let mut row_offset = 0usize;
     let result = crate::visit_complete(source, &mut |features| {
+        let offset = row_offset;
+        row_offset = row_offset.saturating_add(features.len());
         chunk.dataset.features = features.into();
-        visit(&chunk);
+        visit(&chunk, offset);
         chunk.dataset.features = Vec::new().into();
         Ok(())
     });
@@ -216,7 +177,9 @@ pub(super) fn complete_counted_legends(
         let layer = map.layers.get_mut(index)?;
         let Some(source) = layer.source.as_ref().and_then(|s| s.count_source()) else { continue };
         let mut count = rustgis_map::LegendCount::default();
-        read_whole(layer, source.as_ref(), failed_source, &mut |chunk| chunk.count_for_legend(scale, env, &mut count))?;
+        read_whole(layer, source.as_ref(), failed_source, &mut |chunk, offset| {
+            chunk.count_for_legend(scale, &env.at_row_offset(offset), &mut count);
+        })?;
         let shown = (all || count.total() > 0).then(|| layer.legend_of_count(&count, all, show_no_data));
         out.push((layer.id, shown));
     }
