@@ -1454,8 +1454,9 @@ impl Rock {
 }
 
 /// Shaded Relief's detail on flat ground (#3143): each cell's height above the mean height within
-/// `size` cells around it (a square `2 × size + 1` cells a side, without its no data) moves its
-/// direct light by [`Flats::shift`], on flat ground only.
+/// `size` cells around it (a square `2 × size + 1` cells a side, without its no data, and cut off
+/// at the grid's edges unless a whole turn wraps) moves its direct light by [`Flats::shift`], on
+/// flat ground only.
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Flats {
     pub amount: f64,
@@ -1474,8 +1475,8 @@ impl Flats {
     /// How far (0–255) the direct light of a cell on a slope of `degrees` (the ground's own, see
     /// [`slope`]) moves when it stands `above` its neighbourhood's mean (in the DEM's units):
     /// `amount` (0 to 1) × a weight of 1 on flat ground fading to 0 at [`Flats::SLOPE`] × `40 ×
-    /// above` kept within ±80, so a metre up brightens by 40 and a channel darkens. 0 when that
-    /// isn't a number.
+    /// above` kept within ±80, so a unit of height up (a metre in a DEM in metres) brightens by 40
+    /// and a channel darkens. 0 when that isn't a number.
     pub fn shift(&self, degrees: f64, above: f64) -> f64 {
         let w = (1.0 - degrees / Self::SLOPE).clamp(0.0, 1.0);
         let shift = self.amount.clamp(0.0, 1.0) * w * (40.0 * above).clamp(-80.0, 80.0);
