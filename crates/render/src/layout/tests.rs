@@ -736,6 +736,7 @@ fn an_ink_colours_legends_colorbars_tables_and_charts() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -805,6 +806,7 @@ fn layout_no_data_legend_follows_the_frame() {
             show_no_data: show,
             hide_other: true,
             exclude: &[],
+            layer_order: &[],
             labels: &NO_LABELS,
             scale: 1e6,
             size: 1.0,
@@ -871,6 +873,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             hide_other: false,
             show_no_data: false,
             exclude: vec![],
+            layer_order: Default::default(),
             columns: 1,
             labels: BTreeMap::new(),
             color: None,
@@ -924,6 +927,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             hide_other: false,
             show_no_data: false,
             exclude: Vec::new(),
+            layer_order: Default::default(),
             columns: 1,
             labels: BTreeMap::new(),
             color: None,
@@ -1035,6 +1039,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             hide_other: false,
             show_no_data: false,
             exclude: Vec::new(),
+            layer_order: Default::default(),
             columns: 1,
             labels: BTreeMap::new(),
             color: None,
@@ -1097,6 +1102,7 @@ fn a_legend_says_from_the_lookup_that_draws_it_whether_a_picture_is_missing() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -1411,6 +1417,7 @@ fn a_web_layers_legend_is_its_services_picture() {
             show_no_data: false,
             hide_other: false,
             exclude,
+            layer_order: &[],
             labels: &NO_LABELS,
             scale,
             size: 1.0,
@@ -1452,6 +1459,7 @@ fn a_web_layers_legend_is_its_services_picture() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -1777,6 +1785,7 @@ fn a_legends_rows_go_into_columns() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -1880,6 +1889,7 @@ fn a_layers_name_stays_with_its_class_only_in_columns() {
         show_no_data: false,
         hide_other: true,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -1915,6 +1925,7 @@ fn a_legends_columns_hold_large_point_symbols() {
         show_no_data: false,
         hide_other: true,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -1993,6 +2004,7 @@ fn opts(names: bool) -> LegendOptions<'static> {
         hide_other: false,
         names,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -2167,6 +2179,7 @@ fn layer_names_can_be_left_off_a_legend() {
             layer_names,
             text_size: rustgis_map::layout::LEGEND_TEXT_PT,
             exclude: &[],
+            layer_order: &[],
             labels: &NO_LABELS,
             class_labels: &NO_CLASS_LABELS,
             show_counts: false,
@@ -2240,6 +2253,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             hide_other: false,
             show_no_data: false,
             exclude: Vec::new(),
+            layer_order: Default::default(),
             columns,
             labels: BTreeMap::new(),
             color: None,
@@ -2267,6 +2281,7 @@ fn a_legends_fit_is_the_same_at_every_resolution() {
         layer_names: true,
         text_size: 9.0,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         class_labels: &NO_CLASS_LABELS,
         show_counts: false,
@@ -2306,6 +2321,7 @@ fn a_fitted_legend_exports_as_a_manual_legend_of_its_fitted_size() {
         layer_names: true,
         text_size: 9.0,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         class_labels: &NO_CLASS_LABELS,
         show_counts: false,
@@ -2635,6 +2651,7 @@ fn a_legend_measured_in_its_own_columns_lays_out_only_those() {
         layer_names: true,
         text_size: 9.0,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         class_labels: &NO_CLASS_LABELS,
         show_counts: false,
@@ -2682,6 +2699,7 @@ fn a_legend_shows_a_layers_label() {
             show_no_data: false,
             hide_other: true,
             exclude: &[],
+            layer_order: &[],
             labels,
             scale: 1e6,
             size: 1.0,
@@ -2719,6 +2737,7 @@ fn a_legend_shows_a_layers_label() {
             show_no_data: false,
             hide_other: true,
             exclude: &[],
+            layer_order: &[],
             labels,
             scale: 1e6,
             size: 1.0,
@@ -2773,6 +2792,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
             show_no_data: false,
             hide_other,
             exclude,
+            layer_order: &[],
             labels: &NO_LABELS,
             scale: 1e6,
             size: 1.0,
@@ -2813,6 +2833,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
                     show_no_data: false,
                     hide_other: false,
                     exclude: &[],
+                    layer_order: &[],
                     labels: &NO_LABELS,
                     scale: 1e6,
                     size: 1.0,
@@ -3186,6 +3207,7 @@ fn a_legend_lists_a_classified_rasters_classes() {
         show_no_data: false,
         hide_other: true,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -7088,6 +7110,7 @@ fn point_legend(map: &Map) -> Pixmap {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -7108,6 +7131,7 @@ fn recorded_legend(map: &Map, side: u32) -> Pixmap {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -7334,6 +7358,7 @@ fn a_legend_grows_to_hold_a_large_point() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -7380,6 +7405,7 @@ fn a_legends_text_size_scales_its_rows_but_not_its_point_symbols() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 2.0,
@@ -7801,6 +7827,7 @@ fn a_recorded_point_is_cut_at_its_box() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -7936,6 +7963,7 @@ fn an_oversized_point_stays_in_its_row() {
             show_no_data: false,
             hide_other: false,
             exclude: &[],
+            layer_order: &[],
             labels: &NO_LABELS,
             scale: 1e6,
             size: 1.0,
@@ -7976,6 +8004,7 @@ fn a_see_through_point_larger_than_the_canvas_covers_it_from_off_its_edge() {
         show_no_data: false,
         hide_other: false,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         scale: 1e6,
         size: 1.0,
@@ -8367,6 +8396,7 @@ fn a_legend_labels_a_layers_classes_itself() {
         hide_other,
         names: true,
         exclude: &[],
+        layer_order: &[],
         labels: &NO_LABELS,
         class_labels,
         counts: None,
@@ -8394,6 +8424,7 @@ fn a_legend_labels_a_layers_classes_itself() {
             layer_names: true,
             text_size: 9.0,
             exclude: &[],
+            layer_order: &[],
             labels: &NO_LABELS,
             class_labels,
             show_counts: false,
@@ -8403,6 +8434,76 @@ fn a_legend_labels_a_layers_classes_itself() {
     let plain = width(&listed);
     own.by_layer.get_mut("PTS").unwrap().insert("c1".into(), "A much longer text for the second class".into());
     assert!(width(&own) > plain);
+}
+
+/// A legend's own order (#3279): the layers it names come first, in that order, the others follow as
+/// the map draws them; a name left out stays out, and layers sharing a name go together.
+#[test]
+fn a_legend_lists_its_layers_in_its_own_order() {
+    use rustgis_data::{Dataset, Geometry};
+    let url = "https://tiles.test/waits/ordered-legend.png";
+    let fetch = crate::tiles::tests::hold_fetch(url);
+    let mut map = Map::new("m");
+    for name in ["A", "B", "C", "b"] {
+        let mut d = Dataset::new(name, GeometryType::Point, Vec::new());
+        d.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), Vec::new());
+        map.add_dataset(d);
+    }
+    let mut tile = rustgis_map::TileLayer::new("Walls", rustgis_map::TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png");
+    tile.legends = vec![rustgis_data::ogc::Legend { url: url.into(), ..Default::default() }];
+    map.tiles.push(tile);
+    assert!(tile_legends_pending(&map, 1e6, &[]), "the picture is asked for");
+    fetch.recv_timeout(std::time::Duration::from_secs(5)).unwrap()(Ok(red_picture()));
+    wait_for_tile_legends(&map, 1e6, &[], web_time::Instant::now() + LEGEND_WAIT).unwrap();
+    let listed_in = |map: &Map, order: &[&str], exclude: &[&str]| -> Vec<String> {
+        let order: Vec<String> = order.iter().map(|n| n.to_string()).collect();
+        let exclude: Vec<String> = exclude.iter().map(|n| n.to_string()).collect();
+        let opts = LegendOptions {
+            show_no_data: false,
+            hide_other: false,
+            names: false,
+            exclude: &exclude,
+            layer_order: &order,
+            labels: &NO_LABELS,
+            class_labels: &NO_CLASS_LABELS,
+            counts: None,
+            scale: 1e6,
+            size: 1.0,
+            text_size: 9.0,
+        };
+        legend_rows(map, None, &opts)
+            .iter()
+            .map(|r| match r {
+                LegendRow::Plain(l, _) => l.name.clone(),
+                LegendRow::Picture(_) => "picture".into(),
+                _ => "other".into(),
+            })
+            .collect()
+    };
+    let listed = |order: &[&str], exclude: &[&str]| listed_in(&map, order, exclude);
+    // Top first, as the map draws them.
+    let drawn = listed(&[], &[]);
+    assert_eq!(drawn.len(), 5, "{drawn:?}");
+    // Layers sharing a name keep the map's order between them.
+    let shared: Vec<String> = drawn.iter().filter(|n| n.eq_ignore_ascii_case("b")).cloned().collect();
+    let rest = |taken: &[&str]| drawn.iter().filter(|n| !taken.iter().any(|t| n.eq_ignore_ascii_case(t))).cloned().collect::<Vec<_>>();
+    let expect = |first: &[&str], taken: &[&str]| -> Vec<String> {
+        let mut out: Vec<String> = first.iter().flat_map(|f| if *f == "b" { shared.clone() } else { vec![f.to_string()] }).collect();
+        out.extend(rest(taken));
+        out
+    };
+    assert_eq!(listed(&["C", "A"], &[]), expect(&["C", "A"], &["C", "A"]));
+    assert_eq!(listed(&["a", "b"], &[]), expect(&["A", "b"], &["A", "b"]));
+    // A web layer's picture takes its place; a name the map no longer has orders nothing.
+    assert_eq!(listed(&["gone", "A", "walls"], &[]), expect(&["A", "picture"], &["A", "picture"]));
+    // Left out wins over ordered.
+    assert_eq!(listed(&["C", "A"], &["c"]), expect(&["A"], &["A", "C"]));
+    // A layer added later is one the order doesn't name: after the named, on top of the others, as
+    // the map draws it, not at the end.
+    map.add_dataset(Dataset::new("D", GeometryType::Point, Vec::new()));
+    let with_new = listed_in(&map, &["C", "A"], &[]);
+    assert_eq!(with_new[..3], ["C", "A", "D"], "{with_new:?}");
+    assert_eq!(with_new.len(), drawn.len() + 1);
 }
 
 /// A legend that counts features (#3237) ends each class row, and a one-symbol layer's row, in the
@@ -8437,6 +8538,7 @@ fn a_legend_counts_the_features_of_each_row() {
             hide_other: false,
             names: true,
             exclude: &[],
+            layer_order: &[],
             labels: &NO_LABELS,
             class_labels: own,
             counts: counted.then_some(Counts { env: &env, streamed: &[] }),

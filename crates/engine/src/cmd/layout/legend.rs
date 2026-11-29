@@ -6,6 +6,8 @@ pub(in crate::cmd::layout) const ONLY_LEGEND_COLUMNS: &str = "only legends have 
 /// A legend's layer names given to another element.
 pub(in crate::cmd::layout) const ONLY_LEGEND_NAMES: &str = "only legends take showLayerNames";
 pub(in crate::cmd::layout) const ONLY_LEGEND_COUNTS: &str = "only legends take showCounts";
+/// A legend's order of layers given to another element.
+pub(in crate::cmd::layout) const ONLY_LEGEND_ORDER: &str = "only legends take layerOrder";
 /// A fit given to an element that is neither a legend nor a scale bar, each of which reads `fit`
 /// as its own.
 pub(in crate::cmd::layout) const ONLY_FIT: &str = "only legends and scale bars take fit";
@@ -120,7 +122,8 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
     let ElementKind::Legend { columns, text_size, fit, .. } = kind else { return false };
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
     let watched = *columns > 1 || *text_size != rustgis_map::layout::LEGEND_TEXT_PT || fit.kept() != LegendFit::Manual;
-    let refitted = ["w", "h", "title", "allClasses", "hideOther", "exclude", "labels", "classLabels"].iter().any(|k| given(k));
+    let refitted =
+        ["w", "h", "title", "allClasses", "hideOther", "exclude", "layerOrder", "labels", "classLabels"].iter().any(|k| given(k));
     ["columns", "showNoData", "labels", "classLabels", "fit", "showLayerNames", "showCounts"].iter().any(|k| given(k))
         || p.get("textSize").is_some()
         || (watched && refitted)
@@ -140,6 +143,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         hide_other,
         show_no_data,
         exclude,
+        layer_order,
         columns,
         labels,
         text_size,
@@ -161,6 +165,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         (*all_classes, *hide_other, *show_no_data, exclude.clone(), *columns, labels.clone(), *text_size);
     let (fit, layer_names, class_labels) = (fit.kept(), show_layer_names.shown(), class_labels.clone());
     let show_counts = show_counts.shown();
+    let layer_order = layer_order.clone();
     let found = shown
         .and_then(|(name, center, scale)| Some((s.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name))?, center, scale)));
     let Some((map, center, scale)) = found else {
@@ -175,6 +180,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         layer_names,
         text_size,
         exclude: &exclude,
+        layer_order: &layer_order,
         labels: &labels,
         class_labels: &class_labels,
         show_counts,
@@ -371,13 +377,31 @@ pub(in crate::cmd::layout) fn legend_exclude(
 
 /// The layers of `map` that `v`, a legend's `exclude`, names, as the map spells them, each once.
 pub(in crate::cmd::layout) fn excluded_layers(map: &Map, v: &Value) -> Result<Vec<String>, String> {
-    let names = v.as_array().ok_or("exclude is a list of layer names")?;
+    listed_layers(map, v, "exclude", "leaves out")
+}
+
+/// A legend's `layerOrder` from `p` (#3279), read as [`legend_exclude`] reads its list.
+pub(in crate::cmd::layout) fn legend_layer_order(
+    input: &impl crate::cmd::InputSource,
+    l: &Layout,
+    frame: u32,
+    p: &Value,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(v) = p.get("layerOrder").filter(|v| !v.is_null()) else { return Ok(None) };
+    listed_layers(legend_map(input, l, frame)?, v, "layerOrder", "orders").map(Some)
+}
+
+/// The layers of `map` that `v`, a legend's list `key`, names, as the map spells them, each once;
+/// `does` is what the legend does with them, for the refusal of too long a list.
+fn listed_layers(map: &Map, v: &Value, key: &str, does: &str) -> Result<Vec<String>, String> {
+    let not_names = || format!("{key} is a list of layer names");
+    let names = v.as_array().ok_or_else(not_names)?;
     if names.len() > rustgis_map::layout::MAX_LEGEND_EXCLUDED {
-        return Err(format!("a legend leaves out at most {} layers", rustgis_map::layout::MAX_LEGEND_EXCLUDED));
+        return Err(format!("a legend {does} at most {} layers", rustgis_map::layout::MAX_LEGEND_EXCLUDED));
     }
     let mut out: Vec<String> = Vec::new();
     for n in names {
-        let n = n.as_str().ok_or("exclude is a list of layer names")?;
+        let n = n.as_str().ok_or_else(not_names)?;
         let name = legend_layer(map, n)?;
         if !out.iter().any(|o| o.eq_ignore_ascii_case(name)) {
             out.push(name.clone());

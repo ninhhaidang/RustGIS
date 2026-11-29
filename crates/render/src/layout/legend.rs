@@ -235,6 +235,8 @@ pub(super) struct LegendOptions<'a> {
     pub(super) show_no_data: bool,
     pub(super) names: bool,
     pub(super) exclude: &'a [String],
+    /// The layers listed first, by name; the others follow in the map's order (#3279).
+    pub(super) layer_order: &'a [String],
     pub(super) labels: &'a BTreeMap<String, String>,
     pub(super) class_labels: &'a ClassLabels,
     /// Its features' numbers (#3237); none, no numbers.
@@ -1009,8 +1011,20 @@ pub(super) fn legend_rows_missing<'a>(
     let mut missing = false;
     let excluded = |name: &str| opts.exclude.iter().any(|n| n.eq_ignore_ascii_case(name));
     let mut rows = Vec::new();
-    // In the order the map draws them and the Layers pane lists them, top first.
-    for item in map.stack() {
+    // In the order the map draws them and the Layers pane lists them, top first; those the legend
+    // orders (#3279) come before the others, in its order. The sort is stable, so layers sharing a
+    // name keep the map's.
+    let mut stack = map.stack();
+    if !opts.layer_order.is_empty() {
+        stack.sort_by_cached_key(|item| {
+            let name = match *item {
+                rustgis_map::Drawn::Layer(i) => map.layers.get(i).map(|l| &l.name),
+                rustgis_map::Drawn::Tile(i) => map.tiles.get(i).map(|t| &t.name),
+            };
+            name.and_then(|n| opts.layer_order.iter().position(|o| o.eq_ignore_ascii_case(n))).unwrap_or(usize::MAX)
+        });
+    }
+    for item in stack {
         let l = match item {
             rustgis_map::Drawn::Layer(i) => match map.layers.get(i) {
                 Some(l) => l,
@@ -1375,6 +1389,8 @@ pub fn legend_sizes_in_columns_mm<const N: usize>(
         layer_names: true,
         text_size,
         exclude,
+        // Publication's legends and the public sizers list the map's order.
+        layer_order: &[],
         labels,
         class_labels,
         show_counts: false,
@@ -1392,6 +1408,7 @@ pub struct LegendAsked<'a> {
     pub layer_names: bool,
     pub text_size: f64,
     pub exclude: &'a [String],
+    pub layer_order: &'a [String],
     pub labels: &'a BTreeMap<String, String>,
     pub class_labels: &'a ClassLabels,
     pub show_counts: bool,
@@ -1410,15 +1427,37 @@ pub struct LegendFitted {
 /// The rows of the legend `asked` of `map` at the renderer's scale denominator `scale`, as the
 /// drawing makes them, given to `with`. `None` when a listed layer's complete source can't be read.
 fn asked_rows<T>(map: &mut Map, scale: f64, asked: &LegendAsked, with: impl FnOnce(&[LegendRow]) -> T) -> Option<T> {
-    let LegendAsked { all_classes, hide_other, show_no_data, layer_names, text_size, exclude, labels, class_labels, show_counts } = *asked;
+    let LegendAsked {
+        all_classes,
+        hide_other,
+        show_no_data,
+        layer_names,
+        text_size,
+        exclude,
+        layer_order,
+        labels,
+        class_labels,
+        show_counts,
+    } = *asked;
     let env = Env::default();
     let drawn = if all_classes { None } else { Some(complete_shown_legends(map, scale, show_no_data, exclude, &mut None, &env)?) };
     let size = legend_size(text_size);
     let streamed =
         if show_counts { complete_counted_legends(map, scale, (all_classes, show_no_data), exclude, &mut None, &env)? } else { Vec::new() };
     let counts = show_counts.then_some(Counts { env: &env, streamed: &streamed });
-    let opts =
-        LegendOptions { show_no_data, hide_other, names: layer_names, exclude, labels, class_labels, counts, scale, size, text_size };
+    let opts = LegendOptions {
+        show_no_data,
+        hide_other,
+        names: layer_names,
+        exclude,
+        layer_order,
+        labels,
+        class_labels,
+        counts,
+        scale,
+        size,
+        text_size,
+    };
     Some(with(&legend_rows(map, drawn.as_deref(), &opts)))
 }
 

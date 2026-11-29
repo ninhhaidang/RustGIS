@@ -1969,6 +1969,36 @@ fn scale_bars_without_details_save_as_before() {
     assert_eq!(ScaleBarFit::from_name("manual"), None);
 }
 
+/// A legend's own layer order (#3279) saves only when set; a hand-edited file's keeps one entry a
+/// name and stays in range, what is cut being counted.
+#[test]
+fn a_legends_layer_order_saves_only_when_set_and_loads_into_range() {
+    use serde_json::json;
+    let plain = r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false}}"#;
+    let set = r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false,"layer_order":["b","a"]}}"#;
+    for text in [plain, set] {
+        let k: ElementKind = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&k).unwrap(), text);
+    }
+    let load = |given: &[String]| {
+        let frame = json!({"id": 1, "name": "f", "x": 0, "y": 0, "w": 100, "h": 100,
+            "kind": {"MapFrame": {"map": "M", "center": {"x": 0, "y": 0}, "scale": 1e6}}});
+        let legend = json!({"id": 2, "name": "l", "x": 0, "y": 0, "w": 50, "h": 50,
+            "kind": {"Legend": {"frame": 1, "title": "L", "all_classes": false, "hide_other": false, "layer_order": given}}});
+        let mut l: Layout = serde_json::from_value(json!({"name": "x", "width": 297, "height": 210, "elements": [frame, legend]})).unwrap();
+        let repairs = l.clamp();
+        let saved = serde_json::to_value(&l.element(2).unwrap().kind).unwrap()["Legend"]["layer_order"].clone();
+        (saved, repairs.elements_adjusted, repairs.elements_cut)
+    };
+    let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    assert_eq!(load(&names(&["B", "a"])), (json!(["B", "a"]), 0, 0));
+    // One entry a name, in any case: the first stays, and the other is cut.
+    assert_eq!(load(&names(&["B", "a", "b"])), (json!(["B", "a"]), 1, 1));
+    let many: Vec<String> = (0..=MAX_LEGEND_EXCLUDED).map(|i| format!("l{i}")).collect();
+    let (saved, _, cut) = load(&many);
+    assert_eq!((saved.as_array().unwrap().len(), cut), (MAX_LEGEND_EXCLUDED, 1));
+}
+
 /// A legend's class labels (#3187) save only when set; a hand-edited file's are brought into
 /// range and counted, and never fail the read.
 #[test]

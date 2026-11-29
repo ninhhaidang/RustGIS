@@ -533,6 +533,7 @@ fn draw_page(
                 hide_other,
                 show_no_data,
                 exclude,
+                layer_order,
                 columns,
                 labels,
                 color,
@@ -568,6 +569,7 @@ fn draw_page(
                         hide_other: *hide_other,
                         names,
                         exclude,
+                        layer_order,
                         labels,
                         class_labels,
                         counts: show_counts.shown().then(|| Counts {
@@ -1028,6 +1030,7 @@ pub(crate) fn legend_pin_pages() -> Vec<(Layout, Vec<Map>)> {
             hide_other: false,
             show_no_data: false,
             exclude: Vec::new(),
+            layer_order: Default::default(),
             columns,
             labels: BTreeMap::new(),
             color: None,

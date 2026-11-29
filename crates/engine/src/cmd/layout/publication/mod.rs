@@ -2030,6 +2030,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     hide_other: false,
                     show_no_data: false,
                     exclude: legend.left_out(&context),
+                    layer_order: Vec::new(),
                     columns: legend_cols,
                     labels: Default::default(),
                     color: None,

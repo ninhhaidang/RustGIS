@@ -580,6 +580,7 @@ fn layout_export_keeps_all_drawn_legend_classes() {
             hide_other: false,
             show_no_data: false,
             exclude: vec![],
+            layer_order: Default::default(),
             columns: 1,
             labels: Default::default(),
             color: None,

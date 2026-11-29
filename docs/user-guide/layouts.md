@@ -442,9 +442,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
     `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"` or `"showCounts"`, and,
-    in columns, at a text size of its own or with a fit, when its box or what it lists changes. A
-    legend in one column at the default size and with no fit is told so only when given one of
-    those. A manual legend is checked when it is added or changed, as it always has been, not again
+    in columns, at a text size of its own or with a fit, when its box, the order of its layers or
+    what it lists changes. A legend in one column at the default size and with no fit is told so
+    only when given one of those. A manual legend is checked when it is added or changed, as it always has been, not again
     when the map's layers change later. A legend with a fit is checked then too, and again by every
     export, which says, in the same words, when its fit no longer makes it fit (a layer added to the
     map, the frame's scale changed); the drawing itself fits again on every draw, as below.
@@ -539,6 +539,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     (a mask, a highlight, a basemap-like layer). Scripts give the same with
     `"exclude": ["Graticule"]` on `layout.addElement` or `layout.update` (`[]` lists every layer
     again); a renamed layer stays left out.
+  - **Layer order** (`"layerOrder"`, commands and scripts only): a legend lists its layers as the
+    map draws them, top first, unless it is given its own order:
+    `layout.update {"element": 3, "layerOrder": ["Rivers", "Roads"]}` lists those layers first, in
+    that order, and the others after them as the map draws them, a layer added to the map later
+    among those. The map is not changed. `[]` returns to the map's order. A renamed layer keeps
+    its place.
   - **Labels**: a legend can show a layer under a label instead of its name, so a layer named for
     a plugin or a script (`BrasilData: Setores censitários 2022 (MG)`, `setores_mg_2022_clip`)
     reads well on the page while it keeps its name everywhere else. Scripts give

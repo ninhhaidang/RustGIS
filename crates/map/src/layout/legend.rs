@@ -2,7 +2,7 @@
 
 use super::*;
 
-/// The most layers a legend leaves out.
+/// The most layers a legend leaves out, and the most it orders (#3279).
 pub const MAX_LEGEND_EXCLUDED: usize = 1000;
 
 /// The most layers a legend labels.

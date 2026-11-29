@@ -117,6 +117,11 @@ pub enum ElementKind {
         /// highlight, a basemap-like layer. Empty, it lists every layer it would otherwise.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         exclude: Vec<String>,
+        /// The layers (by name, any case) it lists first, in this order; the others follow as the
+        /// map draws them (#3279). Empty, the map's order, and left out then, so layouts saved
+        /// before keep their bytes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        layer_order: Vec<String>,
         /// The columns its rows are laid in, 1 to [`MAX_LEGEND_COLUMNS`], under its title: as even
         /// as they can be, a layer's name staying with the row under it. Under a fit that adds
         /// columns ([`LegendFit::AdjustColumns`], [`LegendFit::AdjustColumnsAndSize`]), the fewest

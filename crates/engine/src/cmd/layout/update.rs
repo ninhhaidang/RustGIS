@@ -415,6 +415,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             _ => None,
         }
     };
+    // And its layers' order (#3279).
+    let new_order = {
+        let l = s.project.layouts.get(li).ok_or("no layout")?;
+        match l.element(id).map(|e| &e.kind) {
+            Some(ElementKind::Legend { frame, .. }) => legend_layer_order(s, l, *frame, p)?,
+            _ if p.get("layerOrder").is_some_and(|v| !v.is_null()) => return Err(ONLY_LEGEND_ORDER.into()),
+            _ => None,
+        }
+    };
     // And its labels, put in over those it has.
     let new_labels = {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
@@ -588,6 +597,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             hide_other,
             show_no_data,
             exclude,
+            layer_order,
             columns,
             labels,
             text_size,
@@ -605,6 +615,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(names) = new_exclude {
                 *exclude = names;
+            }
+            if let Some(names) = new_order {
+                *layer_order = names;
             }
             if let Some(v) = new_fit {
                 *fit = v;

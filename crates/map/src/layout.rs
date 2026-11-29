@@ -617,7 +617,18 @@ impl Layout {
                     }
                     cut |= Section::clamp_all(sections);
                 }
-                ElementKind::Legend { exclude, columns, labels, text_size, fit, show_layer_names, class_labels, show_counts, .. } => {
+                ElementKind::Legend {
+                    exclude,
+                    layer_order,
+                    columns,
+                    labels,
+                    text_size,
+                    fit,
+                    show_layer_names,
+                    class_labels,
+                    show_counts,
+                    ..
+                } => {
                     *show_counts = show_counts.kept();
                     cut |= class_labels.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);
@@ -629,6 +640,12 @@ impl Layout {
                     // longer match it.
                     cut |= exclude.len() > MAX_LEGEND_EXCLUDED;
                     exclude.truncate(MAX_LEGEND_EXCLUDED);
+                    // The order's names too, one a name in any case: the first stays.
+                    let ordered = layer_order.len();
+                    let mut named = std::collections::HashSet::new();
+                    layer_order.retain(|name| named.insert(name.to_ascii_lowercase()));
+                    layer_order.truncate(MAX_LEGEND_EXCLUDED);
+                    cut |= layer_order.len() < ordered;
                     *columns = legend_columns_in_range(*columns);
                     // The same for the names labelled; a label is cut to its length, and a blank
                     // one shows the name, as it would without.

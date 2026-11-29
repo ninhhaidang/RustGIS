@@ -7309,7 +7309,15 @@ fn add_sample(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"layer": id}))
 }
 
-/// Legends that leave out or label layer `old` of the active map, in the frames that show it,
+/// Gives `old` its new name `new` in a legend's list of layer names, each once, should the new
+/// name have been listed already.
+fn rename_listed(names: &mut Vec<String>, old: &str, new: &str) {
+    names.iter_mut().filter(|x| x.eq_ignore_ascii_case(old)).for_each(|x| *x = new.to_string());
+    let mut seen = std::collections::HashSet::new();
+    names.retain(|x| seen.insert(x.to_ascii_lowercase()));
+}
+
+/// Legends that leave out, order or label layer `old` of the active map, in the frames that show it,
 /// follow it: to its new name, or (`None`, the layer deleted) by dropping it, so a later layer of
 /// that name isn't left out or labelled unasked. Called once the layer is renamed or gone: while
 /// another layer still bears `old` (names may repeat), the legends keep it for that one. Renamed
@@ -7335,7 +7343,7 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
             .map(|e| e.id)
             .collect();
         for e in &mut layout.elements {
-            if let rustgis_map::layout::ElementKind::Legend { frame, exclude, labels, class_labels, .. } = &mut e.kind
+            if let rustgis_map::layout::ElementKind::Legend { frame, exclude, layer_order, labels, class_labels, .. } = &mut e.kind
                 && frames.contains(frame)
             {
                 // Its label (#1654), taken off the old name; onto the new one unless another layer
@@ -7367,19 +7375,14 @@ pub(crate) fn legends_follow_layer(s: &mut Session, old: &str, new: Option<&str>
                     Some(n) if shared && !exclude.iter().any(|x| x.eq_ignore_ascii_case(n)) => {
                         exclude.retain(|x| !x.eq_ignore_ascii_case(old));
                     }
-                    Some(n) => {
-                        exclude.iter_mut().filter(|x| x.eq_ignore_ascii_case(old)).for_each(|x| *x = n.to_string());
-                        // Once each, should the new name have been left out already.
-                        let mut seen: Vec<String> = Vec::new();
-                        exclude.retain(|x| {
-                            let first = !seen.iter().any(|y| y.eq_ignore_ascii_case(x));
-                            if first {
-                                seen.push(x.clone());
-                            }
-                            first
-                        });
-                    }
+                    Some(n) => rename_listed(exclude, old, n),
                     None => exclude.retain(|x| !x.eq_ignore_ascii_case(old)),
+                }
+                // Its place in the legend's order (#3279) goes with it; onto a name already
+                // there, the layers sharing it go together at the first of the two.
+                match new {
+                    Some(n) => rename_listed(layer_order, old, n),
+                    None => layer_order.retain(|x| !x.eq_ignore_ascii_case(old)),
                 }
             }
         }

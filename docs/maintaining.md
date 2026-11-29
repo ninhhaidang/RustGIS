@@ -332,6 +332,13 @@ commands with `"showCounts": true` require it too; `false` and `null` need nothi
 `layout.import` or `report.existingTemplate` carrying such a legend requires it as well, and a
 layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend that orders its layers itself (`layer_order` on a legend element) require
+`layout-legend-order`, so an older reader refuses them instead of listing the layers as the map
+draws them and saving the legend again without its order (#3279). Saved `layout.addElement` and
+`layout.update` commands whose `layerOrder` names a layer require it too; `null` and an empty
+list need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a legend
+requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a scale bar that has subdivisions, divisions before zero, labels below, a unit
 label of its own or placed elsewhere, decimals or a fit other than the defaults
 (`subdivisions`, `divisions_before_zero`, `label_position`, `unit_label`, `unit_label_position`,
