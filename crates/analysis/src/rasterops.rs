@@ -617,8 +617,14 @@ pub fn elevation_at(r: &Raster, b: usize, ll: Coord) -> Option<f64> {
 }
 
 /// An elevation profile along a path: (distance from the start in metres, point, elevation).
+/// Each leg runs the short way round the globe, so one crossing the antimeridian stays near it.
+/// A leg whose ends are under 180° apart keeps the path's own longitudes (a path given in
+/// 0..360 is sampled there); a longer one, which goes round the other way, is given in -180..180.
 pub fn profile(r: &Raster, b: usize, path: &[Coord], samples: usize) -> Vec<(f64, Coord, Option<f64>)> {
     let samples = samples.clamp(2, 10_000);
+    if path.iter().any(|p| !p.is_finite()) {
+        return Vec::new();
+    }
     let legs: Vec<f64> = path
         .windows(2)
         .map(|w| match w {
@@ -627,7 +633,7 @@ pub fn profile(r: &Raster, b: usize, path: &[Coord], samples: usize) -> Vec<(f64
         })
         .collect();
     let total: f64 = legs.iter().sum();
-    if total <= 0.0 {
+    if !(total.is_finite() && total > 0.0) {
         return path.first().map(|p| vec![(0.0, *p, elevation_at(r, b, *p))]).unwrap_or_default();
     }
     // Samples are in order along the path, so the legs are walked once.
@@ -642,7 +648,17 @@ pub fn profile(r: &Raster, b: usize, path: &[Coord], samples: usize) -> Vec<(f64
         let len = legs.get(li).copied().unwrap_or(0.0);
         let t = if len > 0.0 { ((d - acc) / len).clamp(0.0, 1.0) } else { 0.0 };
         let at = match (path.get(li), path.get(li + 1)) {
-            (Some(a), Some(c)) => Coord::new(a.x + (c.x - a.x) * t, a.y + (c.y - a.y) * t),
+            (Some(a), Some(c)) => {
+                // A leg already running the short way keeps the path's own longitudes (a sight
+                // line from 190° to 195° stays there); a longer one goes the short way round,
+                // however many turns apart its ends are given, in -180..180.
+                let x = if (c.x - a.x).abs() <= 180.0 {
+                    a.x + (c.x - a.x) * t
+                } else {
+                    rustgis_geom::fold_lon(a.x + rustgis_geom::fold_lon(c.x - a.x) * t)
+                };
+                Coord::new(x, a.y + (c.y - a.y) * t)
+            }
             _ => path.last().copied().unwrap_or_default(),
         };
         out.push((d, at, elevation_at(r, b, at)));
@@ -3986,6 +4002,77 @@ mod tests {
             let got = zonal_means_in(&r, polar, &[0], &[vec![ring]]).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(got, Some((vec![1.0], inside)), "{x0} {x1} {y0} {y1}");
         }
+    }
+
+    #[test]
+    fn profile_guards_nan_and_interpolates_across_antimeridian() {
+        // Global 1-degree LonLat raster: elevation 100 near +/-180 deg, 0 elsewhere.
+        let (w, h) = (360u32, 10u32);
+        let mut data = vec![0.0f32; (w * h) as usize];
+        for row in 0..h {
+            for col in 0..w {
+                let lon = -180.0 + col as f64 + 0.5;
+                if lon.abs() >= 178.0 {
+                    data[(row * w + col) as usize] = 100.0;
+                }
+            }
+        }
+        let gt = GeoTransform { origin_x: -180.0, origin_y: 5.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("dem", w, h, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+
+        // A path with a NaN coordinate must not emit NaN samples.
+        let nan_prof = profile(&r, 0, &[Coord::new(0.0, 0.0), Coord::new(f64::NAN, 0.0)], 500);
+        assert!(nan_prof.is_empty(), "expected empty profile for NaN path, got {} samples", nan_prof.len());
+
+        // Crossing the antimeridian from 179 to -179 must interpolate along the 2-degree arc
+        // across +/-180 rather than sweeping across longitude 0.
+        let prof = profile(&r, 0, &[Coord::new(179.0, 0.0), Coord::new(-179.0, 0.0)], 20);
+        assert_eq!(prof.len(), 20);
+        for &(d, c, z) in &prof {
+            assert!(d.is_finite() && c.is_finite());
+            assert!(c.x.abs() >= 178.999 && c.x.abs() <= 180.0, "sample swept away from antimeridian: {c:?}");
+            assert_eq!(z, Some(100.0), "expected antimeridian elevation at {c:?}");
+        }
+        // Westbound across the antimeridian (-179 to 179) also stays on the short arc.
+        let prof_west = profile(&r, 0, &[Coord::new(-179.0, 0.0), Coord::new(179.0, 0.0)], 21);
+        assert_eq!(prof_west.len(), 21);
+        for &(d, c, _) in &prof_west {
+            assert!(d.is_finite() && c.is_finite());
+            assert!(c.x.abs() >= 178.999 && c.x.abs() <= 180.0, "westbound sample swept away: {c:?}");
+        }
+
+        // Regional raster spanning 179..183 deg: wrapped samples past 180 (e.g. -179.5) must still
+        // resolve onto the raster's columns via its longitude wrap.
+        let reg_gt = GeoTransform { origin_x: 179.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let reg = Raster::new("regional", 4, 4, vec![vec![250.0; 16]], reg_gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let prof_reg = profile(&reg, 0, &[Coord::new(179.5, 0.0), Coord::new(-177.5, 0.0)], 13);
+        assert_eq!(prof_reg.len(), 13);
+        for &(d, c, z) in &prof_reg {
+            assert!(d.is_finite() && c.is_finite());
+            assert_eq!(z, Some(250.0), "regional antimeridian raster missed elevation at {c:?}");
+        }
+
+        // Longitudes given more than 540 degrees apart (359 and -359, i.e. -1 and 1) still run
+        // the short way, through 0, not round the far side through 180.
+        let prof_turns = profile(&r, 0, &[Coord::new(359.0, 0.0), Coord::new(-359.0, 0.0)], 11);
+        assert_eq!(prof_turns.len(), 11);
+        for &(_, c, z) in &prof_turns {
+            assert!(c.x.abs() <= 1.0 + 1e-9, "sample left the short arc: {c:?}");
+            assert_eq!(z, Some(0.0), "{c:?}");
+        }
+        let mid = prof_turns.get(5).map(|s| s.1.x);
+        assert!(mid.is_some_and(|x| x.abs() < 1e-9), "{mid:?}");
+
+        // A leg already the short way keeps the path's own longitudes: 190..195 stays there (not
+        // -170..-165) and still reads the raster, which runs -180..180, at its wrapped columns.
+        let prof_east = profile(&r, 0, &[Coord::new(178.5, 0.0), Coord::new(181.5, 0.0)], 6);
+        assert_eq!(prof_east.len(), 6);
+        for &(_, c, z) in &prof_east {
+            assert!((178.5..=181.5).contains(&c.x), "sample left the path's frame: {c:?}");
+            assert_eq!(z, Some(100.0), "{c:?}");
+        }
+        let prof_frame = profile(&r, 0, &[Coord::new(190.0, 0.0), Coord::new(195.0, 0.0)], 6);
+        assert!(prof_frame.iter().all(|s| (190.0..=195.0).contains(&s.1.x) && s.2 == Some(0.0)), "{prof_frame:?}");
     }
 
     /// A DEM in feet sees as far as the same ground in metres: its radius is metres, not feet

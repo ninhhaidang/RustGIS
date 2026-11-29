@@ -89,13 +89,22 @@ impl Mlp {
 
     /// Class probabilities for one pixel's band values.
     pub fn probabilities(&self, x: &[f32]) -> Vec<f32> {
+        let out_len = self.layers.last().map_or(0, |l| l.out);
         let mut a: Vec<f32> = x.iter().zip(self.mean.iter().zip(&self.std)).map(|(v, (m, s))| (v - m) / s).collect();
+        if !a.iter().all(|v| v.is_finite()) {
+            return vec![f32::NAN; out_len];
+        }
         let last = self.layers.len().saturating_sub(1);
         for (k, l) in self.layers.iter().enumerate() {
             let mut z = l.b.clone();
             for (o, zo) in z.iter_mut().enumerate() {
                 let row = l.w.get(o * l.inp..(o + 1) * l.inp).unwrap_or(&[]);
                 *zo += row.iter().zip(&a).map(|(w, v)| w * v).sum::<f32>();
+            }
+            // Reject non-finite activations before ReLU: `f32::NAN.max(0.0)` returns `0.0`, which
+            // would silently mask a hidden-layer overflow into finite probabilities.
+            if !z.iter().all(|v| v.is_finite()) {
+                return vec![f32::NAN; out_len];
             }
             if k < last {
                 z.iter_mut().for_each(|v| *v = v.max(0.0));
@@ -106,22 +115,48 @@ impl Mlp {
         a
     }
 
-    /// The most likely class (0-based) and its probability.
-    pub fn predict(&self, x: &[f32]) -> (usize, f32) {
+    /// The most likely class (0-based) and its probability, or `None` when the pixel's values
+    /// overflowed the network and produced non-finite probabilities.
+    pub fn predict_checked(&self, x: &[f32]) -> Option<(usize, f32)> {
         let p = self.probabilities(x);
-        p.iter().enumerate().fold((0, f32::MIN), |best, (i, v)| if *v > best.1 { (i, *v) } else { best })
+        if p.is_empty() || !p.iter().all(|v| v.is_finite()) {
+            return None;
+        }
+        let mut best = (0, f32::NEG_INFINITY);
+        for (i, &v) in p.iter().enumerate() {
+            if v > best.1 {
+                best = (i, v);
+            }
+        }
+        Some(best)
+    }
+
+    /// The most likely class (0-based) and its probability. When the network overflows the
+    /// probability is NaN and the class (0) means nothing; [`Mlp::predict_checked`] says so with
+    /// `None` instead.
+    pub fn predict(&self, x: &[f32]) -> (usize, f32) {
+        self.predict_checked(x).unwrap_or((0, f32::NAN))
     }
 }
 
 fn softmax(a: &mut [f32]) {
-    let m = a.iter().copied().fold(f32::MIN, f32::max);
+    if a.is_empty() {
+        return;
+    }
+    if a.iter().any(|v| !v.is_finite()) {
+        a.fill(f32::NAN);
+        return;
+    }
+    let m = a.iter().copied().fold(f32::NEG_INFINITY, f32::max);
     let mut sum = 0.0;
     for v in a.iter_mut() {
         *v = (*v - m).exp();
         sum += *v;
     }
-    if sum > 0.0 {
+    if sum > 0.0 && sum.is_finite() {
         a.iter_mut().for_each(|v| *v /= sum);
+    } else {
+        a.fill(f32::NAN);
     }
 }
 
@@ -306,17 +341,25 @@ pub fn train(
     if samples.len() < 2 * k {
         return Err("too few training pixels: draw larger training polygons".into());
     }
-    // Input scaling from the samples.
-    let mut mean = vec![0.0f32; n_in];
-    let mut std = vec![0.0f32; n_in];
+    // Input scaling from the samples, accumulated in f64 so large finite f32 values don't overflow.
+    let mut mean64 = vec![0.0f64; n_in];
+    let mut var64 = vec![0.0f64; n_in];
+    let n_samples = samples.len() as f64;
     for (x, _) in &samples {
-        mean.iter_mut().zip(x).for_each(|(m, v)| *m += v);
+        mean64.iter_mut().zip(x).for_each(|(m, v)| *m += f64::from(*v));
     }
-    mean.iter_mut().for_each(|m| *m /= samples.len() as f32);
+    mean64.iter_mut().for_each(|m| *m /= n_samples);
     for (x, _) in &samples {
-        std.iter_mut().zip(x.iter().zip(&mean)).for_each(|(s, (v, m))| *s += (v - m) * (v - m));
+        var64.iter_mut().zip(x.iter().zip(&mean64)).for_each(|(s, (v, m))| {
+            let d = f64::from(*v) - m;
+            *s += d * d;
+        });
     }
-    std.iter_mut().for_each(|s| *s = (*s / samples.len() as f32).sqrt().max(1e-6));
+    let mean: Vec<f32> = mean64.iter().map(|m| *m as f32).collect();
+    let std: Vec<f32> = var64.iter().map(|s| ((s / n_samples).sqrt() as f32).max(1e-6)).collect();
+    if !mean.iter().chain(&std).all(|v| v.is_finite()) {
+        return Err("training values are out of range to scale".into());
+    }
     // Layers, He-initialised.
     let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
     let mut sizes = vec![n_in];
@@ -443,24 +486,43 @@ pub fn train(
     }
     // A cancelled run makes no model: the accuracy check on held-back samples can take long too.
     crate::control::check()?;
-    if !layers.iter().all(|l| l.w.iter().chain(&l.b).all(|v| v.is_finite())) {
+    if !mean.iter().chain(&std).all(|v| v.is_finite()) || !layers.iter().all(|l| l.w.iter().chain(&l.b).all(|v| v.is_finite())) {
         return Err("training diverged; try fewer epochs or smaller layers".into());
     }
     let model = Mlp { bands: bands.to_vec(), mean, std, layers, classes };
-    let correct = test.iter().filter(|&&i| samples.get(i).is_some_and(|(x, c)| model.predict(x).0 == *c)).count();
+    let correct =
+        test.iter().filter(|&&i| samples.get(i).is_some_and(|(x, c)| model.predict_checked(x).is_some_and(|(p, _)| p == *c))).count();
     let accuracy = if test.is_empty() { 1.0 } else { correct as f64 / test.len() as f64 };
     Ok(Trained { model, accuracy, samples: samples.len(), epochs, epochs_asked, fitted: fit.len(), training })
+}
+
+/// Result of classifying a raster: 1-based class numbers (`nodata` where a band has no data or
+/// where the network overflowed), each pixel's probability of that class, and how many valid
+/// pixels overflowed to non-finite probabilities and were left as `nodata`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Classified {
+    pub class: Vec<f32>,
+    pub prob: Vec<f32>,
+    pub overflowed: usize,
 }
 
 /// Classifies every pixel: class numbers (1-based, `nodata` where a band has no data) and each
 /// pixel's probability of that class. Rows go on several threads when the work is large, except in
 /// the browser, which uses one (#1252).
 pub fn classify(r: &Raster, model: &Mlp, nodata: f32) -> Result<(Vec<f32>, Vec<f32>), String> {
+    let out = classify_on(r, model, nodata, None)?;
+    Ok((out.class, out.prob))
+}
+
+/// Like [`classify`], and also counts valid pixels whose values overflowed the network to
+/// non-finite probabilities and were left as `nodata`.
+pub fn classify_reporting(r: &Raster, model: &Mlp, nodata: f32) -> Result<Classified, String> {
     classify_on(r, model, nodata, None)
 }
 
-/// [`classify`] on `threads` threads (none: as many as pay off).
-fn classify_on(r: &Raster, model: &Mlp, nodata: f32, threads: Option<usize>) -> Result<(Vec<f32>, Vec<f32>), String> {
+/// [`classify_reporting`] on `threads` threads (none: as many as pay off).
+fn classify_on(r: &Raster, model: &Mlp, nodata: f32, threads: Option<usize>) -> Result<Classified, String> {
+    use std::sync::atomic::{AtomicUsize, Ordering};
     model.validate()?;
     // A large model on a large raster is refused rather than run for minutes, unless the run can
     // be cancelled.
@@ -476,6 +538,7 @@ fn classify_on(r: &Raster, model: &Mlp, nodata: f32, threads: Option<usize>) -> 
     }
     let (w, h) = (r.width as usize, r.height as usize);
     let (mut class, mut prob) = (crate::rasterops::new_band(w, h, nodata)?, crate::rasterops::new_band(w, h, nodata)?);
+    let overflowed = AtomicUsize::new(0);
     // In [`crate::parallel::MIN_ROW_WORK`]'s units (about 30 ns each): a weight of a pixel costs
     // about 1 ns.
     let work = w.saturating_mul(h).saturating_mul(weights) / 30;
@@ -487,6 +550,7 @@ fn classify_on(r: &Raster, model: &Mlp, nodata: f32, threads: Option<usize>) -> 
         threads,
         || (vec![0.0f32; model.bands.len()], crate::control::Pace::default()),
         |(x, pace): &mut (Vec<f32>, crate::control::Pace), row, (class, prob): (&mut [f32], &mut [f32])| {
+            let mut row_overflowed = 0usize;
             for (col, (c_out, p_out)) in class.iter_mut().zip(prob.iter_mut()).enumerate() {
                 // A large model on a wide row takes long without a cap: Cancel is looked at
                 // within it.
@@ -504,13 +568,19 @@ fn classify_on(r: &Raster, model: &Mlp, nodata: f32, threads: Option<usize>) -> 
                     }
                 });
                 if ok {
-                    let (c, p) = model.predict(x);
-                    (*c_out, *p_out) = ((c + 1) as f32, p);
+                    if let Some((c, p)) = model.predict_checked(x) {
+                        (*c_out, *p_out) = ((c + 1) as f32, p);
+                    } else {
+                        row_overflowed += 1;
+                    }
                 }
+            }
+            if row_overflowed > 0 {
+                overflowed.fetch_add(row_overflowed, Ordering::Relaxed);
             }
         },
     )?;
-    Ok((class, prob))
+    Ok(Classified { class, prob, overflowed: overflowed.load(Ordering::Relaxed) })
 }
 
 #[cfg(test)]
@@ -580,12 +650,14 @@ mod tests {
         }
         let transform = GeoTransform { origin_x: 0.0, origin_y: 45.0, pixel_width: 0.001, pixel_height: -0.001 };
         let r = Raster::new("img", w, h, vec![a, b], transform, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
-        let (c1, p1) = classify_on(&r, &model, -1.0, Some(1)).unwrap();
+        let Classified { class: c1, prob: p1, overflowed } = classify_on(&r, &model, -1.0, Some(1)).unwrap();
+        assert_eq!(overflowed, 0);
         assert!(c1.contains(&1.0) && c1.contains(&2.0) && c1.contains(&-1.0), "both classes and no data");
         // A classified pixel has its class's probability; one with no data has none.
         assert!(c1.iter().zip(&p1).all(|(c, p)| if *c == -1.0 { *p == -1.0 } else { (0.0..=1.0).contains(p) && *p >= 0.5 }));
         for threads in [2, 7, 16] {
-            let (c, p) = classify_on(&r, &model, -1.0, Some(threads)).unwrap();
+            let Classified { class: c, prob: p, overflowed: ov } = classify_on(&r, &model, -1.0, Some(threads)).unwrap();
+            assert_eq!(ov, 0);
             let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!((bits(&c), bits(&p)), (bits(&c1), bits(&p1)), "{threads} threads");
         }
@@ -656,5 +728,71 @@ mod tests {
         let whole = crate::run_under("Train", &control, || train(&[0, 1], vec!["out".into(), "in".into()], &samples, &[8], 3)).unwrap();
         assert_eq!((whole.fitted, whole.epochs, whole.limited()), (whole.training, 3, None));
         assert!(train(&[0, 1], vec!["a".into(), "b".into()], &samples[..2], &[4], 1).is_err(), "too few");
+    }
+
+    #[test]
+    fn large_scale_training_and_overflowing_inference_stay_finite() {
+        use rustgis_data::raster::{ColorHint, Crs, GeoTransform};
+        // Large finite f32 samples overflow `(v - m) * (v - m)` if variance is summed in f32.
+        let mut samples = Vec::new();
+        for i in 0..40 {
+            let class = usize::from(i >= 20);
+            let base = if class == 0 { 1.0e25f32 } else { 2.0e25f32 };
+            samples.push((vec![base + (i % 5) as f32 * 1.0e23f32], class));
+        }
+        let trained = train(&[0], vec!["low".into(), "high".into()], &samples, &[4], 30).unwrap();
+        trained.model.validate().unwrap();
+        assert!(trained.model.mean.iter().all(|v| v.is_finite()));
+        assert!(trained.model.std.iter().all(|v| v.is_finite() && *v > 0.0));
+        assert_eq!(trained.model.predict(&[1.0e25]).0, 0);
+        assert_eq!(trained.model.predict(&[2.0e25]).0, 1);
+
+        // An extreme finite pixel overflowing logits to +/-inf must stay nodata rather than
+        // writing a bogus class or f32::MIN probability.
+        let model = Mlp {
+            bands: vec![0],
+            mean: vec![0.0],
+            std: vec![1.0],
+            layers: vec![Dense { inp: 1, out: 2, w: vec![10.0, -10.0], b: vec![0.0, 0.0] }],
+            classes: vec!["a".into(), "b".into()],
+        };
+        model.validate().unwrap();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let r = Raster::new("img", 2, 1, vec![vec![1.0, 1.0e38]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let classified = classify_reporting(&r, &model, -1.0).unwrap();
+        let (class, prob) = (classified.class, classified.prob);
+        assert_eq!(classified.overflowed, 1, "one valid pixel overflowed the network");
+        assert_eq!(model.predict_checked(&[1.0e38]), None);
+        assert!(model.predict(&[1.0e38]).1.is_nan());
+        assert_eq!(class[0], 1.0);
+        assert!(prob[0] > 0.9 && prob[0].is_finite());
+        assert_eq!(class[1], -1.0, "overflowing pixel stays nodata, got class {} prob {}", class[1], prob[1]);
+        assert_eq!(prob[1], -1.0, "overflowing pixel stays nodata, got prob {}", prob[1]);
+
+        let clean = Raster::new("clean", 2, 1, vec![vec![1.0, -1.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        assert_eq!(classify_reporting(&clean, &model, -1.0).unwrap().overflowed, 0);
+
+        // A hidden-layer NaN (+inf + -inf) must not be turned into 0.0 by ReLU.
+        let hidden_model = Mlp {
+            bands: vec![0, 1],
+            mean: vec![0.0, 0.0],
+            std: vec![1.0, 1.0],
+            layers: vec![
+                Dense { inp: 2, out: 1, w: vec![10.0, -5.0], b: vec![0.0] },
+                Dense { inp: 1, out: 2, w: vec![1.0, -1.0], b: vec![-1.0, 1.0] },
+            ],
+            classes: vec!["a".into(), "b".into()],
+        };
+        hidden_model.validate().unwrap();
+        assert_eq!(hidden_model.predict_checked(&[1.0e38, 1.0e38]), None);
+        assert!(hidden_model.predict_checked(&[1.0, 1.0]).is_some_and(|(c, p)| c == 0 && p > 0.9));
+        let r_hidden =
+            Raster::new("hidden_img", 2, 1, vec![vec![1.0, 1.0e38], vec![1.0, 1.0e38]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32")
+                .unwrap();
+        let res_hidden = classify_reporting(&r_hidden, &hidden_model, -1.0).unwrap();
+        assert_eq!(res_hidden.overflowed, 1);
+        assert_eq!(res_hidden.class[0], 1.0);
+        assert_eq!(res_hidden.class[1], -1.0);
+        assert_eq!(res_hidden.prob[1], -1.0);
     }
 }

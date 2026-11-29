@@ -2506,6 +2506,20 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
                 && polygons.features.row(r).is_some_and(|f| f.geometry().is_none())
         })
         .count();
+    // Polygons `random_points` skips for an empty, zero-area or non-finite extent, counted to be
+    // said; the scan looks at Cancel as it goes.
+    let mut unusable = 0usize;
+    for (i, &r) in rows.iter().enumerate() {
+        if i & 1023 == 0 {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        }
+        let skipped = polygons
+            .features
+            .row(r)
+            .and_then(|f| f.geometry())
+            .is_some_and(|g| matches!(g, Geometry::Polygon(_)) && !network::usable_polygon_extent(g.extent()));
+        unusable += usize::from(skipped);
+    }
     let source = l.name.clone();
     let seed = f(p, "seed").map_or(42, |v| v.max(0.0) as u64);
     let pts: Vec<(usize, Coord)> = match ps(p, "field") {
@@ -2546,13 +2560,20 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(notice) = query_notice {
         s.notify_text(notice, false);
     }
-    if unplaced > 0 {
+    // One notice for the polygons left without points, whichever the reason (the two are apart:
+    // an unplaced polygon has no geometry left to measure).
+    let dropped = unplaced + unusable;
+    if dropped > 0 {
+        let why = match (unplaced > 0, unusable > 0) {
+            (true, false) => "have a place that can't be given in longitude/latitude".to_string(),
+            (false, true) => "have an empty, zero-area or non-finite extent".to_string(),
+            _ => format!(
+                "can't be used ({unplaced} with a place that can't be given in longitude/latitude, {unusable} with an empty, zero-area or non-finite extent)"
+            ),
+        };
         s.say(rustgis_data::loss::Note::loss(
             rustgis_data::loss::LossCode::DroppedFeature,
-            format!(
-                "{}: {unplaced} polygon(s) of {source} have a place that can't be given in longitude/latitude, so no points are simulated in them",
-                ds.name
-            ),
+            format!("{}: {dropped} polygon(s) of {source} {why}, so no points are simulated in them", ds.name),
         ));
     }
     let nid = super::layer::add_dataset(s, ds);
