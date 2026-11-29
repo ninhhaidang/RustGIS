@@ -3,6 +3,7 @@
 
 use crate::{Session, sample};
 use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Data};
 use rustgis_geom::Coord;
 use rustgis_map::layout::{ElementKind, Profile, ProfileSide};
 use serde_json::json;
@@ -14,6 +15,21 @@ fn put_profile(s: &mut Session, frame: u32, side: ProfileSide) -> u32 {
     let at = (e.x, e.y, e.w, e.h);
     let p = Profile::new(frame, "A".into(), "DEM".into(), side);
     l.add("Profile", p.rect(at), ElementKind::Profile(p))
+}
+
+/// A layout with a frame of the sample's map round (10, 50), a raster "DEM" of one degree's hundred
+/// metres of latitude over it, and the frame's id.
+fn with_dem() -> (Session, u32) {
+    let mut s = Session::new(sample::world_project());
+    let (n, cell) = (400usize, 0.05);
+    let data = (0..n * n).map(|i| ((60.0 - ((i / n) as f64 + 0.5) * cell) * 100.0) as f32).collect();
+    let gt = GeoTransform { origin_x: 0.0, origin_y: 60.0, pixel_width: cell, pixel_height: -cell };
+    let r = Raster::new("dem", n as u32, n as u32, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+    s.map_mut().add_raster("DEM", rustgis_map::RasterLayer::from_path(r, "dem.tif"));
+    s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+    let frame = s.project.layouts[0].first_frame().unwrap();
+    s.run("layout.update", &json!({"element": frame, "center": [10, 50], "scale": 1e7})).unwrap();
+    (s, frame)
 }
 
 /// A profile's copy stays beside its frame, over the original, and says it took no offset.
@@ -48,6 +64,56 @@ fn a_box_given_to_a_profile_is_said_not_kept() {
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": frame, "x": 20})).unwrap();
     assert!(s.notices_since(mark).is_empty(), "the frame takes its profile along");
+}
+
+fn said(s: &Session, mark: u64) -> Vec<String> {
+    s.notices_since(mark).iter().map(|n| n.text.clone()).collect()
+}
+
+/// A profile its page can't draw says so when the page is drawn: beside a tilted frame, one notice
+/// naming it and why, from a PNG, a PDF and the picture `view_map` draws alike, and from a report
+/// with its layout named.
+#[test]
+fn a_profile_not_drawn_is_said() {
+    let (mut s, frame) = with_dem();
+    s.run("layout.addElement", &json!({"kind": "section", "at": [10, 50], "direction": "vertical"})).unwrap();
+    s.run("layout.update", &json!({"element": frame, "pitch": 40})).unwrap();
+    let id = put_profile(&mut s, frame, ProfileSide::Right);
+    let notes = vec![format!(
+        "1 profile(s) not drawn: 'Profile' ({id}): its frame is tilted or on the globe, where a line straight on the page isn't a section of the ground"
+    )];
+    let drawn: Vec<(&str, Box<dyn Fn(&mut Session)>)> = vec![
+        ("png", Box::new(|s| drop(crate::cmd::layout::layout_bytes(s, 0, false, 48.0, false).unwrap()))),
+        ("pdf", Box::new(|s| drop(crate::cmd::layout::layout_bytes(s, 0, true, 48.0, true).unwrap()))),
+        ("view", Box::new(|s| drop(crate::cmd::layout::layout_png(s, 0, 48.0, None).unwrap()))),
+    ];
+    let profile_notes = |s: &Session, mark: u64| said(s, mark).into_iter().filter(|n| n.contains("profile(s)")).collect::<Vec<_>>();
+    for (how, export) in &drawn {
+        let mark = s.notice_mark();
+        export(&mut s);
+        assert_eq!(profile_notes(&s, mark), notes, "{how}");
+    }
+    let layout = s.project.layouts[0].name.clone();
+    let mut shops = Dataset::new("Shops", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
+    shops.push(Some(Geometry::Point(Coord::new(10.0, 50.0))), vec![Data::Float(1.0)]);
+    s.map_mut().add_dataset(shops);
+    s.run("report.new", &json!({"layer": "Shops", "name": "R"})).unwrap();
+    s.run("report.existingTemplate", &json!({"report": "R", "layout": layout, "end": true})).unwrap();
+    let dir = std::env::temp_dir().join(format!("rustgis-2863c-{}-{:?}", std::process::id(), std::thread::current().id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mark = s.notice_mark();
+    let exported = s.run("report.export", &json!({"report": "R", "path": dir.join("r.pdf"), "dpi": 36}));
+    std::fs::remove_dir_all(&dir).ok();
+    exported.unwrap();
+    let why = "its frame is tilted or on the globe, where a line straight on the page isn't a section of the ground";
+    assert_eq!(profile_notes(&s, mark), [format!("The report: 1 profile(s) not drawn: 'Profile' ({id}) in layout '{layout}': {why}")]);
+    // Flat again, it is drawn, and nothing is said.
+    s.run("layout.update", &json!({"element": frame, "pitch": 0})).unwrap();
+    for (how, export) in &drawn {
+        let mark = s.notice_mark();
+        export(&mut s);
+        assert!(profile_notes(&s, mark).is_empty(), "{how}: {:?}", said(&s, mark));
+    }
 }
 
 /// The Mantiqueira of #2863: a vertical section line of a UTM 23S frame through the Pedra da Mina,

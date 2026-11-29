@@ -133,6 +133,45 @@ fn the_page_line_is_not_a_straight_line_of_longitude_and_latitude() {
     assert!(s.values.iter().flatten().all(|v| (v - along).abs() < 0.05));
 }
 
+/// What keeps a profile from being drawn is said, one notice with each profile and why: a tilted
+/// frame, a section line running the other way, a band the raster hasn't, a raster read in place, a
+/// section line that isn't there, and no data along the line. A drawable one says nothing.
+#[test]
+fn a_profile_not_drawn_says_why() {
+    let notes = |l: &Layout, maps: &[Map]| {
+        let n = profiles_not_drawn(l, maps);
+        profiles_notice(&n.into_iter().map(|n| (n, 1)).collect(), 1)
+    };
+    let maps = vec![utm_map(dem(|_, n| n))];
+    let (l, _) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
+    assert!(notes(&l, &maps).is_empty(), "{:?}", notes(&l, &maps));
+    let (tilted, _) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 40.0));
+    let said = notes(&tilted, &maps);
+    assert!(said.len() == 1 && said[0].starts_with("1 profile(s) not drawn: 'Profile' (2): its frame is tilted"), "{said:?}");
+    let (across, _) = page(SectionLine::Horizontal(CENTER), ProfileSide::Right, (0.0, 0.0));
+    assert!(notes(&across, &maps)[0].contains("a horizontal section line's profile goes under or over its frame, not right"));
+    let change = |f: &dyn Fn(&mut Profile)| {
+        let (mut l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
+        if let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) {
+            f(p);
+        }
+        notes(&l, &maps).join(" | ")
+    };
+    assert!(change(&|p| p.band = 2).contains("its layer 'DEM' has no band 2 (it has 1)"));
+    assert!(change(&|p| p.section = "B".into()).contains("its frame has no section line 'B'"));
+    assert!(change(&|p| p.layer = "Other".into()).contains("the frame's map has no raster layer 'Other'"));
+    let mut in_place = utm_map(dem(|_, n| n));
+    if let Some(r) = in_place.layers.first_mut().and_then(|l| l.raster.as_mut()) {
+        r.in_place = true;
+    }
+    assert!(notes(&l, &[in_place]).join("").contains("is read in place, a part at a time, not held whole"));
+    let empty = vec![utm_map(dem(|_, _| f64::NAN))];
+    assert!(notes(&l, &empty).join("").contains("has no data along section line 'A'"));
+    // Drawn, it draws its placeholder otherwise.
+    let mut maps = maps;
+    assert!(render(&tilted, &mut maps, 96.0, &PageInfo::default()).is_ok());
+}
+
 /// A gap of no data along the line leaves a gap in the samples, which breaks the curve: two runs,
 /// each drawn.
 #[test]
@@ -195,4 +234,40 @@ fn a_line_across_the_antimeridian_counts_the_cells_it_crosses() {
     let (s, _) = profile_samples(&l, &maps, profile_of(&l, id)).unwrap();
     assert!(s.cells.is_none() && (5..=20).contains(&s.values.len()), "{} samples, {:?} cells", s.values.len(), s.cells);
     assert!(s.values.iter().all(|v| v.is_some_and(|v| (v - 1.0).abs() < 1e-9)), "{:?}", s.values);
+}
+
+/// A profile drawn with gaps, where its line runs off its raster or over no data, says so, with how
+/// many of its samples have no value: a broken curve is not left unexplained (#2863).
+#[test]
+fn a_profile_with_gaps_says_how_many_samples_have_no_value() {
+    let mid = Crs::from_epsg(31983).unwrap().transformer().unwrap().from_lonlat(CENTER).unwrap().x;
+    let gap = vec![utm_map(dem(move |e, _| if (e - mid).abs() < 2_000.0 { f64::NAN } else { 100.0 }))];
+    let (l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
+    let said = |maps: &[Map]| profiles_notice(&profiles_not_drawn(&l, maps).into_iter().map(|n| (n, 1)).collect(), 1);
+    let (s, _) = profile_samples(&l, &gap, profile_of(&l, id)).unwrap();
+    let blank = s.values.iter().filter(|v| v.is_none()).count();
+    assert!(blank > 100, "{blank} of {}", s.values.len());
+    let want = format!("1 profile(s) drawn with gaps, where the line has no data: 'Profile' ({id}), {blank} of {} samples", s.values.len());
+    assert_eq!(said(&gap), vec![want]);
+    // A line read whole says nothing.
+    assert!(said(&[utm_map(dem(|_, _| 100.0))]).is_empty());
+}
+
+/// Over several pages, a profile read thinned or with gaps says on how many of them, as one not
+/// drawn does; on one page it says nothing of pages (#2863).
+#[test]
+fn a_thinned_or_gapped_profile_says_on_how_many_pages() {
+    let note = |cells, blank| ProfileNote { layout: String::new(), element: 2, name: "Profile".into(), why: None, cells, blank };
+    let notes: BTreeMap<ProfileNote, usize> = [(note(12_000, (0, 10_000)), 2), (note(0, (133, 1242)), 1)].into_iter().collect();
+    assert_eq!(
+        profiles_notice(&notes, 3),
+        [
+            format!(
+                "1 profile(s) read at {MAX_PROFILE_SAMPLES} samples, fewer than their raster's cells along the line: 'Profile' (2), across 12000 cells on 2 of 3 pages"
+            ),
+            "1 profile(s) drawn with gaps, where the line has no data: 'Profile' (2), 133 of 1242 samples on 1 of 3 pages".to_string(),
+        ]
+    );
+    let one: BTreeMap<ProfileNote, usize> = [(note(0, (133, 1242)), 1)].into_iter().collect();
+    assert_eq!(profiles_notice(&one, 1), ["1 profile(s) drawn with gaps, where the line has no data: 'Profile' (2), 133 of 1242 samples"]);
 }

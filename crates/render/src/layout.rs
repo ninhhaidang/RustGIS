@@ -696,7 +696,7 @@ fn draw_page(
                     None => placeholder(&mut pm, r, "Chart", ppp),
                 }
             }
-            // What it reads is worked out from 2b (`profile_samples`); it is said in 2c and drawn in 2d (#2863).
+            // Its curve comes in its own step (#2863 part 2d); what it reads is said meanwhile.
             ElementKind::Profile(_) => placeholder(&mut pm, r, "Profile", ppp),
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
                 // Square corners filled as before, so an existing layout draws to the same pixels.
