@@ -11,6 +11,9 @@ pub const MAX_LEGEND_LABELS: usize = 1000;
 /// The most characters of a legend's label for a layer.
 pub const MAX_LEGEND_LABEL_CHARS: usize = 200;
 
+/// The longest subtitle a legend keeps, in characters (#3324).
+pub const MAX_LEGEND_SUBTITLE_CHARS: usize = 200;
+
 /// A legend's own labels for its layers' classes (#3187): by the layer's name (any case), the
 /// label the layer gives a class, and the text this legend shows instead.
 ///

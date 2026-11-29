@@ -274,6 +274,18 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                 });
                 cy += px * 1.25 * block.1;
             }
+            // A legend's subtitle, one line under its title, can run off the page too (#3324).
+            if let ElementKind::Legend { title, subtitle, text_size, .. } = &e.kind
+                && !subtitle.is_empty()
+            {
+                let size = legend_size(*text_size);
+                let row = LEGEND_ROW * size * ppp;
+                let cy = r.y() + if title.is_empty() { 0.0 } else { row * LEGEND_TITLE_ROWS } + row / 2.0;
+                let ink = text::styled_bounds(subtitle, LEGEND_LABEL_PT * size * 1.33 * ppp, text::Face::default(), 0.0);
+                off_page |= ink.is_some_and(|ink| {
+                    r.x() + ink.left() < 0.0 || r.x() + ink.right() > w as f32 || cy + ink.top() < 0.0 || cy + ink.bottom() > h as f32
+                });
+            }
             // A wrapped text ends at the line past the 200 drawn ([`wrapped`]): it may go on.
             let at_least = broken && s.lines().nth(200).is_some();
             below_box |= labels_cut;

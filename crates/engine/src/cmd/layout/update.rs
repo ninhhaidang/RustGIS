@@ -479,6 +479,10 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if new_counts.is_some() && !is_legend {
         return Err(ONLY_LEGEND_COUNTS.into());
     }
+    if gives(p, "subtitle") && !is_legend {
+        return Err(ONLY_LEGEND_SUBTITLE.into());
+    }
+    let new_subtitle = legend_subtitle_param(p)?;
     if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }
@@ -605,8 +609,12 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             show_layer_names,
             class_labels,
             show_counts,
+            subtitle,
             ..
         } => {
+            if let Some(text) = new_subtitle {
+                *subtitle = text;
+            }
             if let Some(shown) = new_counts {
                 *show_counts = FeatureCounts::from_shown(shown);
             }

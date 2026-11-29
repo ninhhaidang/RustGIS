@@ -175,6 +175,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-fit", command_uses_legend_fit),
     ("layout-legend-class-labels", command_uses_legend_class_labels),
     ("layout-legend-counts", command_uses_legend_counts),
+    ("layout-legend-subtitle", command_uses_legend_subtitle),
     ("layout-legend-order", command_uses_legend_order),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
@@ -532,6 +533,24 @@ fn command_uses_legend_counts(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a legend that shows feature counts.
 fn legend_counts_features(e: &rustgis_map::layout::Element) -> bool {
     e.kind.legend_counts_features()
+}
+
+/// A layout command that gives a legend a subtitle (#3324): an older reader ignores `subtitle`,
+/// and a legend saved with it, drawing none. `""` and `null` ask for what it draws.
+fn command_uses_legend_subtitle(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => {
+            crate::cmd::layout::legend_subtitle_param(params).is_ok_and(|t| t.is_some_and(|t| !t.is_empty()))
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"subtitle\""], legend_subtitle_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_subtitle)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a legend with a subtitle.
+fn legend_subtitle_features(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_subtitle_features()
 }
 
 /// A layout command that changes a map frame's border (#2557): an older reader warns that it
@@ -1406,6 +1425,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legends_fitting), "layout-legend-fit"),
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
         (elements().any(legend_counts_features), "layout-legend-counts"),
+        (elements().any(legend_subtitle_features), "layout-legend-subtitle"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(bar_details), "layout-scale-bar-details"),
         (layouts.iter().any(|l| l.paper.is_some()), "layout-page-color"),
@@ -1759,6 +1779,7 @@ mod tests {
             (&["layout-legend-fit"], "layout.update", json!({"element": 1, "fit": "adjustSize"})),
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),
+            (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),

@@ -697,6 +697,7 @@ pub(crate) fn save_drafts(app: &mut RustGisApp) {
             ("name", _) => Some(e.name.clone()),
             ("text", ElementKind::Text { text, .. }) => Some(text.clone()),
             ("title", ElementKind::Legend { title, .. } | ElementKind::Colorbar { title, .. }) => Some(title.clone()),
+            ("subtitle", ElementKind::Legend { subtitle, .. }) => Some(subtitle.clone()),
             ("title", ElementKind::Chart { title, .. }) => title.clone(),
             ("unitLabel", ElementKind::ScaleBar { unit_label, .. }) => Some(unit_label.clone().unwrap_or_default()),
             _ => None,

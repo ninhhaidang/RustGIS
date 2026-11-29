@@ -41,7 +41,7 @@ pub(crate) use inputs::*;
 mod legend;
 pub(in crate::cmd) use legend::say_unfitted_legends_in;
 use legend::*;
-pub(crate) use legend::{legend_columns_param, legend_counts_param, legend_fit_param, legend_names_param};
+pub(crate) use legend::{legend_columns_param, legend_counts_param, legend_fit_param, legend_names_param, legend_subtitle_param};
 mod page;
 use page::*;
 mod profile;
@@ -203,6 +203,7 @@ pub fn commands() -> Vec<C> {
                 r##""font"?: "sans"|"serif"|an installed font family's name, as labels.fonts lists them (text, dynamicText; a family not installed here is drawn in its fallback, and a serif where none is installed in the sans, with a warning; refused for other kinds), "##,
                 r##""fallback"?: "sans"|"serif" (a named font's, where it isn't installed; default its own class, else sans), "##,
                 r##""title"?: legend title (default "Legend"); chart: its own title ("" for none; default: its field, or the statistic of its field by the group); profile: written over its curve ("" for none; default its layer's name), "##,
+                r##""subtitle"?: text (legend: one line under its title, at the rows' text size, up to 200 characters; "" for none, the default; refused for other kinds), "##,
                 r##""allClasses"?: bool (legend: every class, not only those the frame draws), "##,
                 r##""hideOther"?: bool (legend: leave out <all other values>), "##,
                 r##""showNoData"?: bool (legend: include Graduated Colors’ missing-value symbol; default false), "##,
@@ -315,6 +316,7 @@ pub fn commands() -> Vec<C> {
                 r##""font"?: "sans"|"serif"|an installed font family's name, "##,
                 r##""fallback"?: "sans"|"serif" (text, as in layout.addElement; refused for other elements), "##,
                 r##""title"? (legend, colorbar; chart: its own title ("" for none; null giving it the title it is given again)), "##,
+                r##""subtitle"?: text (legend, as in layout.addElement; "" takes it away, null leaves it as it is), "##,
                 r##""allClasses"?: bool (legend), "##,
                 r##""hideOther"?: bool (legend), "##,
                 r##""showNoData"?: bool (legend; default false), "##,
@@ -622,6 +624,7 @@ pub(crate) fn new_layout(s: &mut Session, p: &Value) -> CmdResult {
                     show_layer_names: rustgis_map::layout::LayerNames::Shown,
                     class_labels: Default::default(),
                     show_counts: Default::default(),
+                    subtitle: Default::default(),
                 },
             );
             l.add("North Arrow", (side + sw / 2.0 - 8.0, m + 16.0 + fh * 0.62, 16.0, 24.0), ElementKind::north_arrow(frame));

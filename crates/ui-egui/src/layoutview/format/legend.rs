@@ -12,7 +12,17 @@ use serde_json::{Value, json};
 /// A legend's rows in the grid.
 pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
     let ElementKind::Legend {
-        title, all_classes, hide_other, show_no_data, columns, text_size, fit, show_layer_names, show_counts, ..
+        title,
+        subtitle,
+        all_classes,
+        hide_other,
+        show_no_data,
+        columns,
+        text_size,
+        fit,
+        show_layer_names,
+        show_counts,
+        ..
     } = &e.kind
     else {
         return;
@@ -22,6 +32,11 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     let input_label = ui.label(tl!("Title"));
     if let Some(tt) = text_field(app, ui, (li, id, "title"), title, false, input_label.id) {
         update(app, json!({"title": tt}));
+    }
+    ui.end_row();
+    let input_label = ui.label(tl!("Subtitle"));
+    if let Some(text) = text_field(app, ui, (li, id, "subtitle"), subtitle, false, input_label.id) {
+        update(app, json!({"subtitle": text}));
     }
     ui.end_row();
     // Off, the legend lists only what the frame draws (#207).

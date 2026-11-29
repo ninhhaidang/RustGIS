@@ -1127,7 +1127,7 @@ pub(super) fn legend_missing(
     pm: &mut Canvas,
     r: Rect,
     map: &Map,
-    (title, columns, fit): (&str, usize, LegendFit),
+    ((title, subtitle), columns, fit): ((&str, &str), usize, LegendFit),
     drawn: Option<&[(u32, Vec<LegendEntry>)]>,
     opts: LegendOptions,
     ink: Rgba,
@@ -1139,6 +1139,13 @@ pub(super) fn legend_missing(
         let line = LEGEND_ROW * opts.size * ppp;
         text::text_at(pm, title, r.x(), y + line / 2.0, LEGEND_TITLE_PT * opts.size * 1.33 * ppp, ink, true, text::Align::Left, false);
         y += line * LEGEND_TITLE_ROWS;
+    }
+    if !subtitle.is_empty() {
+        // At the legend's own size, as the title is: a fit shrinks the rows alone.
+        let line = LEGEND_ROW * opts.size * ppp;
+        let pt = LEGEND_LABEL_PT * opts.size * 1.33 * ppp;
+        text::text_at(pm, subtitle, r.x(), y + line / 2.0, pt, ink, false, text::Align::Left, false);
+        y += line;
     }
     let (rows, missing) = legend_rows_missing(map, drawn, &opts);
     let sides = symbol_sides(&rows, opts.scale);
@@ -1188,7 +1195,7 @@ pub(super) fn legend(
     opts: LegendOptions,
     ppp: f64,
 ) {
-    legend_missing(pm, r, map, (title, columns, LegendFit::Manual), drawn, opts, INK, ppp);
+    legend_missing(pm, r, map, ((title, ""), columns, LegendFit::Manual), drawn, opts, INK, ppp);
 }
 
 /// A column of a legend: its rows `m` from the top of `r`, as many as fit, by their measures (their
@@ -1513,6 +1520,15 @@ pub fn legend_title_width_mm(title: &str, text_size: f64) -> f64 {
 /// in a legend whose text is `text_size` points (#2581).
 pub fn legend_title_mm(text_size: f64) -> f64 {
     f64::from(LEGEND_ROW * legend_size(text_size)) * f64::from(LEGEND_TITLE_ROWS) * 25.4 / 96.0
+}
+
+/// The height in mm [`legend`] gives what is above its rows, in a legend whose text is
+/// `text_size` points: its title's ([`legend_title_mm`]) and one row for a subtitle (#3324), each
+/// when it has one.
+pub fn legend_head_mm(title: &str, subtitle: &str, text_size: f64) -> f64 {
+    let title = if title.is_empty() { 0.0 } else { legend_title_mm(text_size) };
+    let row = f64::from(LEGEND_ROW * legend_size(text_size)) * 25.4 / 96.0;
+    title + if subtitle.is_empty() { 0.0 } else { row }
 }
 
 #[cfg(test)]

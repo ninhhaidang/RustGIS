@@ -627,8 +627,12 @@ impl Layout {
                     show_layer_names,
                     class_labels,
                     show_counts,
+                    subtitle,
                     ..
                 } => {
+                    let end = subtitle.char_indices().nth(MAX_LEGEND_SUBTITLE_CHARS).map_or(subtitle.len(), |(i, _)| i);
+                    cut |= end < subtitle.len();
+                    subtitle.truncate(end);
                     *show_counts = show_counts.kept();
                     cut |= class_labels.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);

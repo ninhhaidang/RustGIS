@@ -2562,6 +2562,32 @@ fn a_legends_layer_filter_folds_a_final_sigma() {
     }
 }
 
+/// A legend's Subtitle in the Format pane writes it, follows the project and removes it, one
+/// undo step each (#3324).
+#[test]
+fn a_legends_subtitle_is_set_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, li, legend) = legend_tree(0, json!({"layerOrder": ["Rivers"]}));
+    let saved = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        k @ ElementKind::Legend { .. } => serde_json::to_value(k).unwrap()["Legend"]["subtitle"].as_str().unwrap_or("").to_string(),
+        _ => panic!("a legend"),
+    };
+    let depth = h.state().session.undo_depth();
+    h.get_by_role_and_label(Role::TextInput, "Subtitle").focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Subtitle").type_text("By region");
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(saved(&h), "By region");
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(saved(&h), "");
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Subtitle").value().unwrap_or_default(), "");
+}
+
 /// A legend's Fit and Layer names in the Format pane: shown at their defaults on opening and
 /// sending nothing then, each change one undo step, picking the current fit none, and a column
 /// count past six set at six.

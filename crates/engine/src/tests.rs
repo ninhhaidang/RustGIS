@@ -152,6 +152,9 @@ mod layout_legend_counts;
 #[path = "tests/layout_legend_order.rs"]
 mod layout_legend_order;
 
+#[path = "tests/layout_legend_subtitle.rs"]
+mod layout_legend_subtitle;
+
 #[path = "tests/layout_report_text.rs"]
 mod layout_report_text;
 

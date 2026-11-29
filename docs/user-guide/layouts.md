@@ -453,7 +453,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"` or `"showCounts"`, and,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"` or `"subtitle"`, and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
     what it lists changes. A legend in one column at the default size and with no fit is told so
     only when given one of those. A manual legend is checked when it is added or changed, as it always has been, not again
@@ -475,6 +475,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     the layout view and every export, and it fits itself again on every draw, so when the map's
     layers change it follows them. A legend that can't fit even at 4 points or in the most columns
     its box takes says so, naming what it tried; one that fits says nothing.
+  - **Subtitle** (`"subtitle"`, none by default; up to 200 characters): one line under the title,
+    not bold, at the rows' text size and in the legend's ink; without a title it is the first
+    line. The rows start under it, so a box holds one row less, which the fit and its warnings
+    count; a fit shrinks the rows, not the subtitle. Like the title, a line wider than the box
+    runs past it. `""` takes it away.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
     beside its swatch, since that is what labels it; classes that carry no label of their own
