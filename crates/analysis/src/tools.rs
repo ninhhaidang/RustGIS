@@ -1141,7 +1141,7 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "checkDem",
         name: "Check DEM",
         toolbox: "Analysis › Terrain",
-        summary: "Finds steps in an elevation model (seams, voids filled at another level, reservoir edges), as points with a summary; it changes nothing.",
+        summary: "Finds steps (seams, voids filled at another level, reservoir edges), spikes and pits in an elevation model, as points with a summary; it changes nothing.",
         params: &[
             P {
                 name: "input",
@@ -1167,6 +1167,14 @@ pub static TOOLS: &[ToolSpec] = &[
                 required: false,
                 default: "20",
                 help: "The least drop that is a step.",
+            },
+            P {
+                name: "spikeHeight",
+                label: "Spike Height",
+                kind: K::Number,
+                required: false,
+                default: "30",
+                help: "A cell this far above the median of its eight neighbours is a spike, this far below a pit.",
             },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "Output point layer name." },
         ],
