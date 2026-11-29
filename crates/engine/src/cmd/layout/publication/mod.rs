@@ -605,7 +605,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                                 Broken::from(crate::render::report::wrap_with(&t, iw, width))
                             };
                             let kh = lines.lines.len() as f64 * pitch(pt) + 1.0 * k;
-                            let mut kind = pub_text(lines, pt, accent, true, TextAlign::Left);
+                            let colour = accent_ink(accent, page_colour.unwrap_or(Rgba::rgb(0xFF, 0xFF, 0xFF)), ink);
+                            let mut kind = pub_text(lines, pt, colour, true, TextAlign::Left);
                             // The stored text is in capitals but for its tokens, which the case
                             // covers (#3126). With nothing left to raise, no case: a saved project
                             // asks for none.

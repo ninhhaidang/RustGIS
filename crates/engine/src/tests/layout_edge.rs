@@ -148,6 +148,59 @@ fn a_kicker_sits_over_the_title_in_spaced_capitals_of_the_accent() {
     }
 }
 
+/// The WCAG contrast ratio of two opaque colours.
+fn contrast(a: Rgba, b: Rgba) -> f64 {
+    let luminance = |c: Rgba| {
+        let linear = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}
+
+/// The kicker's colour on an edge sheet with this paper and, when given, this accent.
+fn kicker_colour(paper: &str, accent: Option<&str>) -> Rgba {
+    let mut s = world();
+    let mut p = json!({"kicker": "Day 22", "paper": paper});
+    if let Some(a) = accent {
+        p["accent"] = json!(a);
+    }
+    edge(&mut s, p).unwrap();
+    text_colour(last(&s), "Kicker")
+}
+
+#[test]
+fn the_default_accent_is_lightened_to_read_on_a_dark_paper() {
+    assert_eq!(kicker_colour("#1B2430", None), Rgba::rgb(0xC7, 0x76, 0x65));
+}
+
+/// An accent the paper doesn't let read moves toward that paper's ink, only until it reads.
+#[test]
+fn a_kicker_accent_that_does_not_read_moves_toward_the_ink() {
+    for (paper, accent, ink) in [("#1B2430", "#1F6F8B", LIGHT_INK), ("#F4EFE6", "#F2C14E", INK)] {
+        let (paper_colour, given) = (Rgba::from_hex(&paper[1..]).unwrap(), Rgba::from_hex(&accent[1..]).unwrap());
+        let got = kicker_colour(paper, Some(accent));
+        assert!(got != given && got != ink, "{paper} {accent}: {got:?}");
+        assert!(contrast(got, paper_colour) >= 4.5, "{paper} {accent}: {got:?}");
+    }
+}
+
+#[test]
+fn a_kicker_accent_that_reads_stays_as_given() {
+    for (paper, accent) in [("#1B2430", "#F2C14E"), ("#F4EFE6", "#1F2D4D")] {
+        assert_eq!(kicker_colour(paper, Some(accent)), Rgba::from_hex(&accent[1..]).unwrap(), "{paper} {accent}");
+    }
+}
+
+/// On a mid grey not even the ink reaches 4.5:1: the kicker takes the ink, as the title does.
+#[test]
+fn a_kicker_on_a_paper_no_mix_reads_on_takes_the_ink() {
+    assert_eq!(kicker_colour("#8A8A8A", None), LIGHT_INK);
+}
+
 #[test]
 fn a_long_kicker_wraps_within_the_page() {
     let mut s = world();

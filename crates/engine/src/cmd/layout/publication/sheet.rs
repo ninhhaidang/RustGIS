@@ -207,3 +207,33 @@ pub(in crate::cmd::layout) const VISUAL_CENTRE_DOWN: f64 = 0.45;
 pub(in crate::cmd::layout) fn visual_centre_offset(at: (f64, f64), (w, h): (f64, f64)) -> f64 {
     (at.0 - w / 2.0).hypot(at.1 - h * VISUAL_CENTRE_DOWN)
 }
+
+/// `accent` as a small text on `paper`: as given where it reaches [`TEXT_CONTRAST`] against it,
+/// else mixed toward `ink`, that paper's text colour, in twentieths until it does. A paper on
+/// which no mix reaches it (a mid grey) gives `ink`, as the other texts have.
+pub(in crate::cmd::layout) fn accent_ink(accent: Rgba, paper: Rgba, ink: Rgba) -> Rgba {
+    (0..20u8)
+        .map(|step| {
+            let t = f64::from(step) / 20.0;
+            let mix = |a: u8, b: u8| (f64::from(a) + (f64::from(b) - f64::from(a)) * t).round() as u8;
+            Rgba::rgb(mix(accent.r(), ink.r()), mix(accent.g(), ink.g()), mix(accent.b(), ink.b()))
+        })
+        .find(|&c| contrast(c, paper) >= TEXT_CONTRAST)
+        .unwrap_or(ink)
+}
+
+/// The least contrast WCAG asks of a small text against its background.
+const TEXT_CONTRAST: f64 = 4.5;
+
+/// The WCAG contrast ratio of two opaque colours, 1 to 21.
+fn contrast(a: Rgba, b: Rgba) -> f64 {
+    let luminance = |c: Rgba| {
+        let linear = |v: u8| {
+            let v = f64::from(v) / 255.0;
+            if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * linear(c.r()) + 0.7152 * linear(c.g()) + 0.0722 * linear(c.b())
+    };
+    let (a, b) = (luminance(a), luminance(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
+}

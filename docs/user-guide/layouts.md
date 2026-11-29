@@ -252,7 +252,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     other styles and figures refuse all three. An edge sheet's graticule labels sit at the page's side
     edges, so a printer with no bleed may clip them. `"accent"` (`#RRGGBB`) colours the
     band, the panel's tint, the headings and rules, a poster's page and an edge sheet's kicker (a
-    deep brown, green or blue by default, a brick red on an edge sheet).
+    deep brown, green or blue by default, a brick red on an edge sheet). Where the accent would be
+    hard to read on an edge sheet's paper (under 4.5:1 contrast), the kicker takes it lightened or
+    darkened toward the texts' colour, as the sheet is made.
     A figure leaves the style to its caption. In the menu, each sheet opens a list of the seven
     styles, each saying what it looks like, in its default accent (`"accent"` in the command
     picks another).
