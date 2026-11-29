@@ -289,9 +289,14 @@ def _app_src(url: Optional[str], lang: Optional[str]) -> str:
     Args:
         url: The web app's address, or None for ``RUSTGIS_WEB_URL`` or the default.
         lang: The interface language code, or None.
+
+    Raises:
+        ValueError: When the address is not an ``http://`` or ``https://`` URL with a host.
     """
     base = url or os.environ.get("RUSTGIS_WEB_URL") or DEFAULT_URL
     parts = urlsplit(base)
+    if parts.scheme.lower() not in ("http", "https") or not parts.netloc or not parts.hostname:
+        raise ValueError(f"web app url must be an http:// or https:// address with a host, got {base!r}")
     kept = [q for q in parts.query.split("&") if q]
     if lang:
         # The app reads the first `lang`: an explicit one replaces any the address holds.

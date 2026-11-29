@@ -143,7 +143,7 @@ fn rects_touch(a: &geo::Rect<f64>, b: &geo::Rect<f64>) -> bool {
 pub fn overlaps(ds: &Dataset, rows: &[usize]) -> Checked {
     let mut p = polygons(ds, rows);
     // Sweep from west to east: only polygons whose boxes overlap in x are compared.
-    p.sort_by(|a, b| a.2.min().x.partial_cmp(&b.2.min().x).unwrap_or(std::cmp::Ordering::Equal));
+    p.sort_by(|a, b| a.2.min().x.total_cmp(&b.2.min().x));
     let mut out = Vec::new();
     let mut work = 0usize;
     crate::control::begin(p.len());

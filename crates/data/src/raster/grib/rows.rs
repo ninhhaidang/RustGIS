@@ -67,6 +67,7 @@ fn why(s: Skip) -> String {
     match s {
         Skip::Other(w) | Skip::Damaged(w) => format!("{w} can't be read row by row"),
         Skip::TooLarge | Skip::OtherGrid => "this record can't be read row by row".to_string(),
+        Skip::Cancelled => "a cancelled read".to_string(),
     }
 }
 

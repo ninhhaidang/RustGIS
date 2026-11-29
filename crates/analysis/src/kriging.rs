@@ -368,6 +368,7 @@ fn kriging_on(
     let scratch = || (Vec::<(f64, f64, Coord)>::with_capacity(points.len()), KrigingBuffers::new(), crate::control::Pace::default());
     let (mut pred_data, mut var_data) = (crate::rasterops::new_band(w, h, NODATA)?, crate::rasterops::new_band(w, h, NODATA)?);
     let rows = pred_data.chunks_mut(w).zip(var_data.chunks_mut(w));
+    let (past_pred, past_var) = (std::sync::atomic::AtomicUsize::new(0), std::sync::atomic::AtomicUsize::new(0));
     crate::control::begin(h);
     crate::parallel::for_each_row(rows, threads, scratch, |(near, buffers, pace), row, (pred, var): (&mut [f32], &mut [f32])| {
         // East-west degrees shrink with latitude; a projected system's units don't.
@@ -387,19 +388,27 @@ fn kriging_on(
             }));
 
             if k < near.len() {
-                near.select_nth_unstable_by(k - 1, |a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+                near.select_nth_unstable_by(k - 1, |a, b| a.0.total_cmp(&b.0));
                 near.truncate(k);
             }
 
             let (val, var_est) = ordinary_kriging_point(c, near, params, kx, buffers);
-            *pred = if val.is_finite() { val as f32 } else { NODATA };
-            *var = if var_est.is_finite() { var_est as f32 } else { NODATA };
+            // Each band counted on its own, so its note says which output lost the values.
+            *pred = crate::rasterops::stored_counting(val, &past_pred);
+            *var = crate::rasterops::stored_counting(var_est, &past_var);
         }
     })?;
 
     let gt = GeoTransform { origin_x: extent.min_x, origin_y: extent.max_y, pixel_width: cell, pixel_height: -cell };
-    Raster::new(name, w as u32, h as u32, vec![pred_data, var_data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
-        .map_err(|e| e.to_string())
+    let mut r = Raster::new(name, w as u32, h as u32, vec![pred_data, var_data], gt, crs, Some(NODATA as f64), ColorHint::Gray, "Float32")
+        .map_err(|e| e.to_string())?;
+    // Named as the tool names its two outputs: the prediction, and `{name}_variance`.
+    for (band, past) in [(name.to_string(), past_pred), (format!("{name}_variance"), past_var)] {
+        if let Some(note) = crate::rasterops::past_f32_note(past.into_inner()) {
+            r.lost.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedValue, format!("{band}: {note}")));
+        }
+    }
+    Ok(r)
 }
 
 #[cfg(test)]

@@ -1668,11 +1668,26 @@ pub(crate) fn index_work(s: &Session, p: &Value) -> Result<super::workflows::Wor
     // A file too large to read whole at its full size: a block at a time (#2865).
     #[cfg(not(target_arch = "wasm32"))]
     if let Some(blocks) = super::in_blocks::plan(s, &r, &out)? {
-        return Ok(Box::new(move || blocks.run(|block, _| rasterops::band_math(block, &expr), super::in_blocks::Shape::default())));
+        return Ok(Box::new(move || {
+            // Cells past the range of 32-bit floats, added up over the blocks and said once.
+            let past = std::cell::Cell::new(0usize);
+            let made = blocks.run(
+                |block, _| {
+                    let (cells, n) = rasterops::band_math_reported(block, &expr)?;
+                    past.set(past.get().saturating_add(n));
+                    Ok(cells)
+                },
+                super::in_blocks::Shape::default(),
+            )?;
+            let notes: Vec<String> = rasterops::past_f32_note(past.get()).map(|n| format!("{out}: {n}")).into_iter().collect();
+            Ok(super::workflows::also(made, super::workflows::notices(notes)))
+        }));
     }
     Ok(Box::new(move || {
         let r = r.read()?;
-        super::workflows::made(rasterops::derive(&r, &out, vec![rasterops::band_math(&r, &expr)?])?, None)
+        let (cells, past) = rasterops::band_math_reported(&r, &expr)?;
+        let notes: Vec<String> = rasterops::past_f32_note(past).map(|n| format!("{out}: {n}")).into_iter().collect();
+        super::workflows::made_then(rasterops::derive(&r, &out, vec![cells])?, None, Some(super::workflows::notices(notes)))
     }))
 }
 

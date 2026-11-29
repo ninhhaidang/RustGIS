@@ -154,7 +154,7 @@ fn shapes(
     }
     // Painted by where they stand on the ground: a part raised over a building behind it may be
     // painted under it; the GPU's depth buffer has no such limit.
-    shapes.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    shapes.sort_by(|a, b| a.0.total_cmp(&b.0));
     shapes
 }
 
@@ -467,7 +467,7 @@ pub fn tilted_walls(
             walls.push(TiltedWall { depth: mid.1, quad: [fa, fb, tb, ta], top, foot });
         }
     }
-    walls.sort_by(|a, b| a.depth.partial_cmp(&b.depth).unwrap_or(std::cmp::Ordering::Equal));
+    walls.sort_by(|a, b| a.depth.total_cmp(&b.depth));
     walls
 }
 

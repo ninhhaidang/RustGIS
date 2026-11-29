@@ -209,8 +209,9 @@ mod desktop {
         let id = ix.id;
         Ok(Box::new(move || {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let (stacked, notes) = read_and_stack(&name, &wanted, &picked, &hrefs, bbox, cell)?;
-            let band = rustgis_analysis::rasterops::band_math(&stacked, &expr)?;
+            let (stacked, mut notes) = read_and_stack(&name, &wanted, &picked, &hrefs, bbox, cell)?;
+            let (band, past) = rustgis_analysis::rasterops::band_math_reported(&stacked, &expr)?;
+            notes.extend(rustgis_analysis::rasterops::past_f32_note(past).map(|note| Note::loss(LossCode::DroppedValue, note)));
             // An index with no value anywhere (every cell 0 / 0, say) is no result: an error, not an empty layer.
             if !rustgis_analysis::rasterops::has_values(&band, stacked.width as usize)? {
                 return Err(format!(
