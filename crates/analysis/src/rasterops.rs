@@ -840,7 +840,8 @@ fn viewshed_on(
 ) -> Result<Viewshed, String> {
     let (oc, or) = r.pixel_at(observer).ok_or("the observer is outside the raster")?;
     let z0 = r.value(b, oc, or).ok_or("the observer stands on no-data")? as f64 + height;
-    let (cx, cy) = r.cell_size_m();
+    // The radius and the Earth's curvature are metres: so are the cells, in a system in feet too.
+    let (cx, cy) = r.cell_size_ground_m();
     if !(cx > 0.0 && cy > 0.0 && radius_m.is_finite() && radius_m > 0.0) {
         return Err("the raster's cells or the radius have no size".into());
     }
@@ -3985,5 +3986,28 @@ mod tests {
             let got = zonal_means_in(&r, polar, &[0], &[vec![ring]]).unwrap_or_else(|e| panic!("{e}"));
             assert_eq!(got, Some((vec![1.0], inside)), "{x0} {x1} {y0} {y1}");
         }
+    }
+
+    /// A DEM in feet sees as far as the same ground in metres: its radius is metres, not feet
+    /// (#3346). 200 × 200 flat cells of 10 US survey feet (3.048 m), seen 1.7 m up from the
+    /// middle, 300 m around: π · 98.4² cells, in either system.
+    #[test]
+    fn a_viewshed_on_a_dem_in_feet_takes_its_radius_in_metres() {
+        let seen = |crs: Crs, cell: f64, x0: f64, y0: f64| {
+            let transform = GeoTransform { origin_x: x0, origin_y: y0, pixel_width: cell, pixel_height: -cell };
+            let flat = Raster::new("flat", 200, 200, vec![vec![0.0; 40_000]], transform, crs, None, ColorHint::Gray, "Float32")
+                .unwrap_or_else(|e| panic!("{e}"));
+            let eye = flat.transformer().to_lonlat(transform.to_world(100.5, 100.5)).unwrap_or_else(|| panic!("no eye"));
+            let vs = viewshed(&flat, 0, eye, 1.7, 300.0, Heights::Nearest).unwrap_or_else(|e| panic!("{e}"));
+            vs.cells.iter().filter(|v| **v == 1.0).count()
+        };
+        let feet = Crs::Epsg(2263);
+        let metre = feet.metres_per_unit();
+        assert!((metre - 1200.0 / 3937.0).abs() < 1e-12, "{metre}");
+        let in_feet = seen(feet, 10.0, 980_000.0, 200_000.0);
+        let in_metres = seen(Crs::Epsg(32618), 10.0 * metre, 585_000.0, 4_510_000.0);
+        assert_eq!(in_feet, in_metres);
+        let circle = std::f64::consts::PI * (300.0 / (10.0 * metre)).powi(2);
+        assert!((in_feet as f64 / circle - 1.0).abs() < 0.02, "{in_feet} cells, {circle} in the circle");
     }
 }

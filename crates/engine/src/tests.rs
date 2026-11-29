@@ -58119,6 +58119,54 @@ fn rgbi_mosaics_keep_nir_without_alpha_and_reject_mixed_band_roles() {
     assert_eq!((r.band_count(), r.color.clone()), (4, ColorHint::Rgb { alpha: false }));
 }
 
+/// A DEM in feet measures its volume in cubic metres, as the same ground in metres does: a box
+/// 10 high on 10 × 10 cells of 10 US survey feet is 100 · 10 · 3.048² m³ (#3346).
+#[test]
+fn a_volume_on_a_dem_in_feet_is_in_cubic_metres() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
+    let mut s = Session::new(Project::default());
+    let feet = Crs::Epsg(2263);
+    let metre = feet.metres_per_unit();
+    let mut volume = |name: &str, crs: Crs, cell: f64, x0: f64, y0: f64| {
+        let gt = GeoTransform { origin_x: x0, origin_y: y0, pixel_width: cell, pixel_height: -cell };
+        let z: Vec<f32> = (0..400).map(|i| if (5..15).contains(&(i % 20)) && (5..15).contains(&(i / 20)) { 10.0 } else { 0.0 }).collect();
+        let r = Raster::new(name, 20, 20, vec![z], gt, crs, None, ColorHint::Gray, "Float32").unwrap();
+        let ring: Vec<_> = [(0.25, 0.25), (19.75, 0.25), (19.75, 19.75), (0.25, 19.75)]
+            .into_iter()
+            .map(|(c, r_)| r.transformer().to_lonlat(gt.to_world(c, r_)).map(|ll| [ll.x, ll.y]).unwrap())
+            .collect();
+        s.map_mut().add_raster(name, rustgis_map::RasterLayer::from_path(r, format!("{name}.tif")));
+        let m = s.run("raster.measure", &json!({"layer": name, "kind": "volume", "points": ring, "base": 0.0})).unwrap();
+        assert_eq!(m["cells"], 400, "{m}");
+        m["cubicMetresAbove"].as_f64().unwrap()
+    };
+    let in_feet = volume("feet", feet, 10.0, 980_000.0, 200_000.0);
+    let in_metres = volume("metres", Crs::Epsg(32618), 10.0 * metre, 585_000.0, 4_510_000.0);
+    let want = 100.0 * 10.0 * (10.0 * metre).powi(2);
+    assert!((in_feet - want).abs() < 1e-6 * want && (in_metres - want).abs() < 1e-6 * want, "{in_feet} {in_metres} {want}");
+}
+
+/// A mosaic in degrees of an image in feet has the image's own pixel by default: 10 US survey
+/// feet, 3.048 m, in degrees at its latitude, not 10 m (#3346).
+#[test]
+fn a_mosaic_in_degrees_of_an_image_in_feet_keeps_its_pixel() {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    use rustgis_map::raster::RasterLayer;
+    let mut s = Session::new(Project::default());
+    let feet = Crs::Epsg(2263);
+    let gt = GeoTransform { origin_x: 980_000.0, origin_y: 200_000.0, pixel_width: 10.0, pixel_height: -10.0 };
+    let r = Raster::new("feet", 10, 10, vec![vec![1.0; 100]], gt, feet, None, ColorHint::Gray, "Float32").unwrap();
+    let lat = r.extent().center().y.to_radians().cos();
+    let bytes = geotiff::write(&r, 0).unwrap();
+    s.map_mut().add_raster("feet", RasterLayer::from_bytes(r, "feet.tif", bytes));
+    s.run("imagery.workspace", &json!({"kind": "ortho", "name": "Feet", "images": ["feet"], "crs": "EPSG:4326"})).unwrap();
+    let v = s.run("imagery.mosaic", &json!({"name": "Feet"})).unwrap();
+    let mo = s.map().layer(v["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let want = 10.0 * feet.metres_per_unit() / (111_320.0 * lat);
+    assert_eq!(mo.crs, Crs::LonLat, "{v}");
+    assert!((mo.transform.pixel_width / want - 1.0).abs() < 1e-9, "{} against {want}", mo.transform.pixel_width);
+}
+
 /// An ortho workspace's mosaic is made in the projected system its images share unless it sets
 /// one, and says so; images in different systems, or a cell size in degrees, keep degrees and say
 /// why; "EPSG:4326" asks for degrees, another geographic system is refused (#1743 step 3).

@@ -1380,6 +1380,16 @@ impl Raster {
         self.cell_size_m_on(&self.extent)
     }
 
+    /// Ground size of a pixel in metres whatever the system's unit: [`Raster::cell_size_m`] with
+    /// a projected system's unit (a foot, a US survey foot) turned into metres, for lengths and
+    /// areas given in metres (#3346). `cell_size_m` keeps that unit: slope, aspect and hillshade
+    /// take heights in the coordinates' unit.
+    pub fn cell_size_ground_m(&self) -> (f64, f64) {
+        let (x, y) = self.cell_size_m();
+        let unit = if self.crs.is_geographic() { 1.0 } else { self.crs.metres_per_unit() };
+        (x * unit, y * unit)
+    }
+
     /// [`Raster::cell_size_m`] as on `ground` (longitude/latitude): a cell of a geographic raster
     /// measured at its middle's latitude, as a raster covering that ground measures its cells. A
     /// part of a raster measures its cells so as the whole of it does.

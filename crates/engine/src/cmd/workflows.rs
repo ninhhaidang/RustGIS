@@ -2068,7 +2068,7 @@ fn viewshed_work(s: &Session, p: &Value) -> Result<Work, String> {
     let dem_name = dem.held().name.clone();
     Ok(Box::new(move || {
         let dem = dem.read()?;
-        let (cx, cy) = dem.cell_size_m();
+        let (cx, cy) = dem.cell_size_ground_m();
         // The whole raster by default, however large: its diagonal reaches every cell from any
         // observer, and only the raster's cells are worked out. A radius given past the diagonal
         // covers the same cells, so it is taken as the diagonal: nothing is left out.
