@@ -122,6 +122,8 @@ diagram cut to a circle or to polygons), `terrain-block-polygon` (one cut to pol
 `raster.symbology` stores the default as none),
 `shaded-relief-aerial` (a Shaded Relief's aerial perspective, stored or set by a saved step; 0 and
 `null` are none),
+`shaded-relief-terrain-type` (a Shaded Relief's terrain type, stored as `terrain_type`, left out at
+0, or set by a saved step's `"terrain"` on a Shaded Relief, where 0 and `null` light as before),
 `blank-paper` (a blank basemap's paper colour) and
 `normalized-legend-urls` for normalized legend addresses. Project
 requirements include offline map snapshots. `table-export-order` protects saved task commands,

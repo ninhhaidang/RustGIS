@@ -188,6 +188,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-publication-legend", command_sets_publication_legend),
     ("shaded-relief-shadow-softness", command_sets_shadow_softness),
     ("shaded-relief-aerial", command_sets_aerial),
+    ("shaded-relief-terrain-type", command_sets_terrain_type),
 ];
 
 /// A saved `layout.publication` that leaves out or sets up its grid, scale bar or north arrow
@@ -243,6 +244,18 @@ fn command_sets_aerial(id: &str, params: &Value) -> bool {
     match id {
         "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "aerial").is_some_and(|v| v != 0.0),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_aerial)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.symbology` that sets a Shaded Relief's terrain type (#3142): an older reader runs
+/// it without the key, saying nothing, so the relief would be lit from its unshaped slopes. Read as
+/// the command reads it (its type, and a numeric string is its number): `null` and 0 light as an
+/// older reader does; another renderer reads no terrain type.
+fn command_sets_terrain_type(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "terrain").is_some_and(|v| v != 0.0),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_terrain_type)),
         _ => false,
     }
 }
@@ -1079,6 +1092,15 @@ fn sets_aerial(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { aerial, .. } if *aerial != 0.0))
 }
 
+/// Whether a layer sets its Shaded Relief's terrain type (#3142): an older reader would light it
+/// from its unshaped slopes and save the layer again without the setting.
+fn sets_terrain_type(layer: &Layer) -> bool {
+    layer
+        .raster
+        .as_ref()
+        .is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { terrain_type, .. } if *terrain_type != 0.0))
+}
+
 /// Whether a layer is a window of a Zarr variable following the time slider (#1720): an older
 /// reader would drop the window and read the whole map at each step.
 fn zarr_window(layer: &Layer) -> bool {
@@ -1123,6 +1145,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (relief_light(layer), "shaded-relief-light"),
         (sets_shadow_softness(layer), "shaded-relief-shadow-softness"),
         (sets_aerial(layer), "shaded-relief-aerial"),
+        (sets_terrain_type(layer), "shaded-relief-terrain-type"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (layer.has_picture_markers(), "picture-markers"),
         (layer.any_picture(svg_picture), "svg-markers"),
@@ -1159,7 +1182,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut polygon, mut svg) = (false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped) =
         (false, false, false, false, false, false, false);
-    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial) = (false, false, false, false, false);
+    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type) = (false, false, false, false, false, false);
     for map in maps {
         offline_area_id |= map.offline_area_id.is_some();
         // A blank basemap's paper colour (#2532), which an older reader would draw and save white.
@@ -1198,6 +1221,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         light |= map.layers.iter().any(relief_light);
         soft |= map.layers.iter().any(sets_shadow_softness);
         aerial |= map.layers.iter().any(sets_aerial);
+        terrain_type |= map.layers.iter().any(sets_terrain_type);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
         svg |= map.layers.iter().any(|layer| layer.any_picture(svg_picture));
@@ -1221,6 +1245,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (light, "shaded-relief-light"),
         (soft, "shaded-relief-shadow-softness"),
         (aerial, "shaded-relief-aerial"),
+        (terrain_type, "shaded-relief-terrain-type"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
         (pictures, "picture-markers"),
@@ -1757,6 +1782,14 @@ mod tests {
             (&[], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": 5})),
             (&[], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": "5"})),
             (&["shaded-relief-shadow-softness"], "raster.symbology", json!({"type": "shadedRelief", "shadowSoftness": "1.5"})),
+            (&["shaded-relief-terrain-type"], "raster.symbology", json!({"type": "shadedRelief", "terrain": -0.6})),
+            (&["shaded-relief-terrain-type"], "raster.symbology", json!({"type": "Shaded Relief", "terrain": "0.6"})),
+            // null and 0 (a numeric string too) light as an older reader does; only a Shaded
+            // Relief, its type read as the command reads it (left out, a stretch), reads the key.
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "terrain": null})),
+            (&[], "raster.symbology", json!({"type": "hillshade", "terrain": "0"})),
+            (&[], "raster.symbology", json!({"type": "stretch", "terrain": 0.6})),
+            (&[], "raster.symbology", json!({"terrain": 0.6})),
             // An SVG image is a picture marker as well, in a node as in a saved command.
             (&["picture-markers", "svg-markers"], "layer.marker", json!({"image": svg})),
             (&[], "buffer", json!({"input": "Cities", "distance": 1})),
@@ -1785,6 +1818,10 @@ mod tests {
                 let uses = if key == "aerial" { command_sets_aerial } else { command_sets_shadow_softness };
                 assert_eq!(uses("script.run", &json!({ "script": script })), needs && kind == "shadedRelief", "{kind} {key} {value}");
             }
+        }
+        for (kind, terrain, needs) in [("shadedRelief", "0", false), ("shadedRelief", "0.6", true), ("stretch", "0.6", false)] {
+            let script = format!(r#"raster.symbology {{"type": "{kind}", "terrain": "{terrain}"}}"#);
+            assert_eq!(command_sets_terrain_type("script.run", &json!({ "script": script })), needs, "{kind} {terrain}");
         }
     }
 
@@ -3469,7 +3506,7 @@ mod tests {
         }))
         .unwrap();
         let clean = Layer::new_raster(1, "DEM", raster);
-        for field in ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial"] {
+        for field in ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial", "terrain_type"] {
             let mut value = serde_json::to_value(&clean).unwrap();
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
@@ -3488,6 +3525,7 @@ mod tests {
                     "ambient" | "balanced" => "shaded-relief-light",
                     "shadow_softness" => "shaded-relief-shadow-softness",
                     "aerial" => "shaded-relief-aerial",
+                    "terrain_type" => "shaded-relief-terrain-type",
                     _ => "shaded-relief-effects",
                 };
                 assert_eq!(document["requires"], json!([needs]), "{field}: {document}");

@@ -10,7 +10,7 @@ use rustgis_data::raster::{BandStats, ColorHint, Raster, Reprojection};
 use rustgis_geom::{Coord, Extent, extent_to_merc, lonlat_to_merc};
 use rustgis_map::Globe;
 use rustgis_map::projection::Flat;
-use rustgis_map::raster::{Colorizer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, hillshade, slope};
+use rustgis_map::raster::{Colorizer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, hillshade, relief_hillshade, slope};
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
 use crate::View;
@@ -529,6 +529,11 @@ fn draw_with(
         RasterRenderer::ShadedRelief { rock, .. } => rock,
         _ => None,
     };
+    // The terrain type reshapes the gradient the sun lights (#3142); 0 lights as before.
+    let terrain_type = match style.renderer {
+        RasterRenderer::ShadedRelief { terrain_type, .. } => terrain_type,
+        _ => 0.0,
+    };
     // Blending neighbours would invent values that aren't classes or palette entries.
     let resampling = match style.renderer {
         RasterRenderer::UniqueValues { .. } | RasterRenderer::Colormap => Resampling::Nearest,
@@ -562,6 +567,7 @@ fn draw_with(
         sky,
         fill,
         rock,
+        terrain_type,
         water: light.water.filter(|_| relief.is_some()).map(|w| WaterCells::new(w, r, &grid)),
         resampling,
         alpha_band,
@@ -770,6 +776,8 @@ struct Pass1<'a> {
     fill: f64,
     /// Shaded Relief's rock on steep slopes, when it has one.
     rock: Option<Rock>,
+    /// Shaded Relief's terrain type (see [`relief_hillshade`]): the sun's light only.
+    terrain_type: f64,
     /// The terrain's water, for Shaded Relief: its cells take its level and flat ground's light.
     water: Option<WaterCells<'a>>,
     resampling: Resampling,
@@ -968,7 +976,8 @@ impl Pass1<'_> {
     }
 
     /// The lights on the relief's cell `(ci, ri)`, from 0 to 255 and not rounded: the direct
-    /// light, the hillshade of its 3 × 3 window times what the cast shadows leave on it; and the
+    /// light, the hillshade of its 3 × 3 window (its gradient reshaped by the terrain type, see
+    /// [`relief_hillshade`]) times what the cast shadows leave on it; and the
     /// ambient light, scaled by the sky the cell sees; the fill light (see [`FILL_ALTITUDE`]), which
     /// nothing shadows; and its share of rock (see [`Rock::share`]), from the ground's own slope in
     /// the same window. `centre` is the cell's height, and stands in for a neighbour that is no
@@ -992,7 +1001,9 @@ impl Pass1<'_> {
         let left = |grid: Option<(&[u8], f64)>| {
             grid.and_then(|(grid, strength)| grid.get(at).map(|v| 1.0 - strength * (1.0 - f64::from(*v) / 255.0)))
         };
-        let mut direct = f64::from(hillshade(&z, self.cell.0, self.cell.1, az, alt, zf));
+        // The terrain type reshapes the gradient for the sun's light alone (#3142): the fill light
+        // and rock below, like the cast shadows and the sky, keep the ground's own slope.
+        let mut direct = f64::from(relief_hillshade(&z, self.cell.0, self.cell.1, az, alt, zf, self.terrain_type));
         if let Some(left) = left(self.shadow) {
             direct *= left;
         }
@@ -1140,6 +1151,7 @@ mod tests {
             balanced: false,
             shadow_softness: None,
             aerial: 0.0,
+            terrain_type: 0.0,
         }
     }
 
@@ -1238,6 +1250,7 @@ mod tests {
                 balanced: false,
                 shadow_softness: None,
                 aerial: 0.0,
+                terrain_type: 0.0,
             };
             style.resampling = Resampling::Nearest;
             let mut pm = Pixmap::new(1, 1).unwrap();
@@ -1415,6 +1428,7 @@ mod tests {
                 balanced: false,
                 shadow_softness: None,
                 aerial: 0.0,
+                terrain_type: 0.0,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -1443,6 +1457,65 @@ mod tests {
         assert_eq!(drawn(flat, 1.0), drawn(flat, 0.0), "flat ground gains nothing");
         assert_eq!(drawn(to_sun, 1.0), drawn(to_sun, 0.0), "nor a slope turned to the sun");
         assert!(drawn(to_fill, 0.3) > drawn(to_fill, 0.0) && drawn(to_fill, 1.0) > drawn(to_fill, 0.3), "a slope turned to the fill");
+    }
+
+    /// The terrain type (#3142) reshapes only the sun's light: on a gentle slope turned from a western
+    /// sun toward the fill light, the hillshade is [`relief_hillshade`]'s, while the fill light and
+    /// rock keep the ground's own slope; 0 draws today's pixels.
+    #[test]
+    fn the_terrain_type_reshapes_only_the_suns_light() {
+        let rock = Rock { from: 2.0, to: 20.0, color: rustgis_map::Rgba::rgb(0xB2, 0xAC, 0xA4) };
+        // Three columns of 100 m cells falling 10 m a cell to the east (5.7°): the middle cell.
+        let east = [120.0, 110.0, 100.0];
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 300.0, pixel_width: 100.0, pixel_height: -100.0 };
+        let r = Raster::new("relief", 3, 3, vec![east.map(|h| h as f32).repeat(3)], gt, Crs::WebMercator, None, ColorHint::Gray, "Float32")
+            .unwrap();
+        let z: [f64; 9] = std::array::from_fn(|k| east[k % 3]);
+        let painted = |terrain_type: f64| {
+            let mut style = RasterStyle::default_for(&r);
+            style.renderer = RasterRenderer::ShadedRelief {
+                band: 0,
+                ramp: None,
+                azimuth: 270.0,
+                altitude: 45.0,
+                z_factor: 2.0,
+                shadow: 0.0,
+                sky: 0.0,
+                fill: 0.5,
+                rock: Some(rock),
+                ambient: None,
+                balanced: false,
+                shadow_softness: None,
+                aerial: 0.0,
+                terrain_type,
+            };
+            style.resampling = Resampling::Nearest;
+            let view = View {
+                width: 1.0,
+                height: 1.0,
+                pixels_per_point: 1.0,
+                camera: Camera { center: Coord::new(150.0, 150.0), res: 1.0, bearing: 0.0, pitch: 0.0 },
+                sky: false,
+            };
+            let mut pm = Pixmap::new(1, 1).unwrap();
+            draw(&mut pm, &r, &style, None, &view, 1.0, false, Place::Flat(&Flat::Mercator, "mercator"), Lights::default());
+            let p = pm.pixel(0, 0).unwrap();
+            // The sun's light reshaped; the fill light and rock from the ground's own slope.
+            let sun = relief_hillshade(&z, 100.0, 100.0, 270.0, 45.0, 2.0, terrain_type);
+            let toward = f64::from(hillshade(&z, 100.0, 100.0, 90.0, FILL_ALTITUDE, 2.0));
+            let fill = (0.5 * (toward - FILL_FLAT).max(0.0)).round() as u8;
+            let rocky = (rock.share(slope(&z, 100.0, 100.0)) * 255.0).round() as u8;
+            let want = Colorizer::new(&style, &r, None).color_lit(&[110.0], Some(sun), None, Some(fill), Some(rocky)).unwrap();
+            ([p.red(), p.green(), p.blue(), p.alpha()], want, sun)
+        };
+        let (today, want, sun) = painted(0.0);
+        assert_eq!(today, want, "0 draws today's pixels");
+        assert_eq!(sun, hillshade(&z, 100.0, 100.0, 270.0, 45.0, 2.0));
+        for terrain_type in [0.6, -0.6, 1.0] {
+            let (drawn, want, sun) = painted(terrain_type);
+            assert_eq!(drawn, want, "{terrain_type}");
+            assert_ne!(drawn, today, "{terrain_type}: {sun}");
+        }
     }
 
     /// A 0–360° grid seen across its seam: the part in view is two strips, one at each end of
@@ -1782,6 +1855,7 @@ mod tests {
             balanced: false,
             shadow_softness: None,
             aerial: 0.0,
+            terrain_type: 0.0,
         };
         style.resampling = resampling;
         let view = View {

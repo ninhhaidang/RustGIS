@@ -7962,6 +7962,56 @@ fn shaded_relief_keeps_its_aerial_perspective() {
     assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-aerial"]));
 }
 
+/// Shaded Relief's terrain type (#3142) is set, kept when left out, refused by name outside −1 to 1
+/// (never brought into it), saved only when set, and back when the project is opened again; null
+/// or 0 lights as before again, which saves nothing new.
+#[test]
+fn shaded_relief_keeps_its_terrain_type() {
+    let mut s = with_raster();
+    let terrain = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
+        Some(rustgis_map::RasterRenderer::ShadedRelief { terrain_type, .. }) => *terrain_type,
+        other => panic!("{other:?}"),
+    };
+    let saved = |s: &mut Session| s.project.saved_text(None).unwrap().0;
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "shadow": 0.8})).unwrap();
+    assert_eq!(terrain(&s), 0.0);
+    assert!(!saved(&mut s).contains("\"terrain_type\":"), "none saves nothing new");
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "terrain": -0.6})).unwrap();
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 200})).unwrap();
+    assert_eq!(terrain(&s), -0.6, "left out, kept");
+    for refused in [json!(-1.5), json!(1.01), json!("hills"), json!(true)] {
+        let e = s.run("raster.symbology", &json!({"type": "shadedRelief", "terrain": refused})).unwrap_err();
+        assert!(e.contains("\"terrain\"") && e.contains("-1 to 1"), "{refused}: {e}");
+        assert_eq!(terrain(&s), -0.6, "{refused}: refused, nothing changed");
+    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "terrain": "1"})).unwrap();
+    assert_eq!(terrain(&s), 1.0, "a numeric string is its number");
+    let text = saved(&mut s);
+    assert!(text.contains("\"terrain_type\":1.0") && text.contains("shaded-relief-terrain-type"), "saved, and required by name");
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("rustgis-terrain-type-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("terrain.rgis");
+    s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
+    let mut t = Session::new(Project::default());
+    t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(terrain(&t), 1.0, "back when opened");
+    for none in [json!(null), json!(0)] {
+        s.run("raster.symbology", &json!({"type": "shadedRelief", "terrain": 0.3})).unwrap();
+        s.run("raster.symbology", &json!({"type": "shadedRelief", "terrain": none})).unwrap();
+        assert_eq!(terrain(&s), 0.0, "{none}: none");
+    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "terrain": 0.3})).unwrap();
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(terrain(&s), 0.0, "undone");
+    assert!(!saved(&mut s).contains("\"terrain_type\":"), "none saves nothing new");
+    // The fixture reads back as saved, requiring what it sets by name.
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_terrain_type.rgis")).unwrap();
+    assert_eq!(terrain(&Session::new(fixture.clone())), 0.6);
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-terrain-type"]));
+}
+
 /// Shaded Relief's rock on steep slopes (#1913): an object turns it on, its missing keys from the
 /// current rock or the defaults; kept when left out; `false` removes it; a `from` not below `to`
 /// or a bad colour is refused; saved with the project only when set.

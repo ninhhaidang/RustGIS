@@ -1484,6 +1484,46 @@ pub fn aerial_share(aerial: f64, t: f64) -> f64 {
     (aerial.min(1.0) * low.powf(1.5)).clamp(0.0, 1.0)
 }
 
+/// The slope whose gradient a Shaded Relief's terrain type leaves as it is (#3142), in degrees.
+pub const TERRAIN_TYPE_PIVOT: f64 = 30.0;
+/// The most a Shaded Relief's terrain type multiplies a gradient by, so that nearly flat noise (a
+/// surface model's canopy steps) isn't blown up.
+pub const TERRAIN_TYPE_MAX_STEEPEN: f64 = 8.0;
+/// The smallest gradient a terrain type reshapes from: below it the steepening is at its cap.
+const TERRAIN_TYPE_MIN_GRADIENT: f64 = 1e-6;
+
+/// What a Shaded Relief's terrain type (#3142, −1 to 1) multiplies the ground's own `gradient` (the
+/// tangent of its slope) by before the light is worked out: `g′ = g₀ × (g / g₀)^p`, with
+/// `p = 1 − 0.5 × terrain_type` and `g₀` the tangent of [`TERRAIN_TYPE_PIVOT`], so the factor is
+/// `(g / g₀)^(p − 1)`, at most [`TERRAIN_TYPE_MAX_STEEPEN`]. Above 0 gentle slopes are steepened
+/// more than steep ones, below 0 steep ground is stressed and gentle ground calmed. 1 for a setting
+/// of 0 or not a number (drawn as before); a setting past ±1 counts as ±1.
+pub fn terrain_type_factor(terrain_type: f64, gradient: f64) -> f64 {
+    if terrain_type.is_nan() || terrain_type == 0.0 {
+        return 1.0;
+    }
+    let p = 1.0 - 0.5 * terrain_type.clamp(-1.0, 1.0);
+    let g = if gradient.is_nan() { 0.0 } else { gradient.abs() }.max(TERRAIN_TYPE_MIN_GRADIENT);
+    (g / TERRAIN_TYPE_PIVOT.to_radians().tan()).powf(p - 1.0).min(TERRAIN_TYPE_MAX_STEEPEN)
+}
+
+/// A Shaded Relief cell's [`hillshade`] with its terrain type (#3142): the gradient reshaped by
+/// [`terrain_type_factor`] from the ground's own, then the Z factor. Both of its components are
+/// scaled alike, so the aspect, and the light's direction, never change. 0 is [`hillshade`] itself.
+pub fn relief_hillshade(z: &[f64; 9], cell_x: f64, cell_y: f64, azimuth: f64, altitude: f64, z_factor: f64, terrain_type: f64) -> u8 {
+    if terrain_type.is_nan() || terrain_type == 0.0 {
+        return hillshade(z, cell_x, cell_y, azimuth, altitude, z_factor);
+    }
+    let (dzdx, dzdy) = horn(z, cell_x, cell_y);
+    let gradient = dzdx.hypot(dzdy);
+    // An infinite gradient stays infinite at any setting: lit as before, where its factor (0) would
+    // multiply infinity into a black cell.
+    if gradient.is_infinite() {
+        return hillshade(z, cell_x, cell_y, azimuth, altitude, z_factor);
+    }
+    hillshade(z, cell_x, cell_y, azimuth, altitude, z_factor * terrain_type_factor(terrain_type, gradient))
+}
+
 fn is_no_light(v: &f64) -> bool {
     *v == 0.0
 }
@@ -1706,7 +1746,11 @@ pub enum RasterRenderer {
     /// [`crate::shadow::SOFT_EDGE_MAX`]): how soft their edges are (#3144); none, the default, is
     /// [`crate::shadow::SOFT_EDGE`]. `aerial` (0 to 1) is its aerial perspective (#3141): low ground,
     /// by the cell's height on the layer's stretch, is lit with less contrast and hazed toward
-    /// [`AERIAL_HAZE`] (see [`aerial_share`]); 0, the default, draws it as before.
+    /// [`AERIAL_HAZE`] (see [`aerial_share`]); 0, the default, draws it as before. `terrain_type`
+    /// (−1 to 1) reshapes each cell's gradient for the sun's light only (#3142, see
+    /// [`relief_hillshade`]): above 0 gentle relief shows, below 0 steep ground stands out; 0, the
+    /// default, lights as before. Cast shadows, the sky, the fill light and rock keep the ground's
+    /// own slope.
     ShadedRelief {
         band: usize,
         ramp: Option<Ramp>,
@@ -1729,6 +1773,8 @@ pub enum RasterRenderer {
         shadow_softness: Option<f64>,
         #[serde(default, skip_serializing_if = "is_no_light")]
         aerial: f64,
+        #[serde(default, skip_serializing_if = "is_no_light")]
+        terrain_type: f64,
     },
 }
 
@@ -2800,6 +2846,7 @@ mod tests {
             balanced: false,
             shadow_softness: None,
             aerial: 0.0,
+            terrain_type: 0.0,
         }
     }
 
@@ -3392,6 +3439,7 @@ mod tests {
             balanced: false,
             shadow_softness: None,
             aerial: 0.0,
+            terrain_type: 0.0,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -3449,6 +3497,7 @@ mod tests {
             balanced,
             shadow_softness: None,
             aerial: 0.0,
+            terrain_type: 0.0,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -3537,6 +3586,7 @@ mod tests {
             balanced,
             shadow_softness: None,
             aerial,
+            terrain_type: 0.0,
         }
     }
 
@@ -3647,6 +3697,97 @@ mod tests {
             assert_eq!(c.key_color(&[v], Some(255)), Some([hazed[0], hazed[1], hazed[2], 255]), "{v}");
         }
         assert_eq!(c.key_color(&[100.0], Some(255)), Some(ramp(100.0)), "the top: the ramp itself");
+    }
+
+    /// Without a terrain type (#3142), its default, a Shaded Relief cell is lit exactly as before it
+    /// existed: every hillshade against the formula main lit with, copied here, over windows from
+    /// flat to steep facing every way, cell sizes, suns and Z factors; not a number is none too. A
+    /// project from before it reads as none, and none saves nothing new.
+    #[test]
+    fn no_terrain_type_lights_as_before() {
+        // Main's hillshade before #3142, as it was.
+        let before = |z: &[f64; 9], cx: f64, cy: f64, azimuth: f64, altitude: f64, zf: f64| {
+            let [a, b, c, d, _, f, g, h, i] = *z;
+            let dzdx = ((c + 2.0 * f + i) - (a + 2.0 * d + g)) / (8.0 * cx.max(1e-9));
+            let dzdy = ((g + 2.0 * h + i) - (a + 2.0 * b + c)) / (8.0 * cy.max(1e-9));
+            let tilt = (zf * (dzdx * dzdx + dzdy * dzdy).sqrt()).atan();
+            let aspect = if dzdx != 0.0 || dzdy != 0.0 { dzdy.atan2(-dzdx) } else { 0.0 };
+            let zenith = (90.0 - altitude.clamp(0.0, 90.0)).to_radians();
+            let az = (360.0 - azimuth + 90.0).rem_euclid(360.0).to_radians();
+            let v = zenith.cos() * tilt.cos() + zenith.sin() * tilt.sin() * (az - aspect).cos();
+            (v.max(0.0) * 255.0).round().clamp(0.0, 255.0) as u8
+        };
+        // Heights from a linear congruential sequence, 0 to `relief`: windows of every slope and aspect.
+        let mut seed = 12_345u64;
+        let mut next = move || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
+            (seed >> 11) as f64 / (1u64 << 53) as f64
+        };
+        let mut lit = 0;
+        for relief in [0.0, 0.5, 5.0, 50.0, 500.0] {
+            for _ in 0..200 {
+                let z: [f64; 9] = std::array::from_fn(|_| next() * relief);
+                for (cx, cy) in [(1.0, 1.0), (30.0, 30.0), (90.0, 60.0)] {
+                    for (azimuth, altitude) in [(315.0, 45.0), (90.0, 20.0), (200.0, 70.0)] {
+                        for zf in [1.0, 2.0] {
+                            for none in [0.0, -0.0, f64::NAN] {
+                                let want = before(&z, cx, cy, azimuth, altitude, zf);
+                                assert_eq!(relief_hillshade(&z, cx, cy, azimuth, altitude, zf, none), want, "{z:?} {none}");
+                                lit += 1;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(lit > 50_000, "{lit}");
+        let old = r#"{"ShadedRelief":{"band":0,"ramp":null,"azimuth":315.0,"altitude":45.0,"z_factor":1.0}}"#;
+        let read: RasterRenderer = serde_json::from_str(old).unwrap();
+        assert!(matches!(read, RasterRenderer::ShadedRelief { terrain_type, .. } if terrain_type == 0.0));
+        assert_eq!(serde_json::to_string(&read).unwrap(), old, "none saves nothing new");
+    }
+
+    /// The terrain type's curve (#3142): `g′ = g₀ × (g / g₀)^p`, `p = 1 − 0.5 × terrain_type`,
+    /// pivoting on 30°, the steepening at most 8 times; above 0 gentle slopes are steepened and
+    /// steep ones calmed, below 0 the reverse; flat ground stays flat.
+    #[test]
+    fn the_terrain_type_reshapes_the_gradient_about_30_degrees() {
+        let g0 = 30f64.to_radians().tan();
+        let shaped = |terrain_type: f64, g: f64| g * terrain_type_factor(terrain_type, g);
+        for terrain_type in [-1.0, -0.6, 0.3, 0.6, 1.0] {
+            assert!((shaped(terrain_type, g0) - g0).abs() < 1e-12, "{terrain_type}: 30° unchanged");
+            for degrees in [2.0, 5.0, 15.0, 45.0, 70.0] {
+                let g = f64::to_radians(degrees).tan();
+                let p = 1.0 - 0.5 * terrain_type;
+                assert!((shaped(terrain_type, g) - g0 * (g / g0).powf(p)).abs() < 1e-12, "{terrain_type} {degrees}°");
+                // Toward 30° above 0, away from it below.
+                assert_eq!(shaped(terrain_type, g) > g, (terrain_type > 0.0) == (degrees < 30.0), "{terrain_type} {degrees}°");
+            }
+        }
+        // At most 8 times steeper: nearly flat noise, flat ground and not a number.
+        for g in [1e-4, 1e-9, 0.0, f64::NAN] {
+            assert_eq!(terrain_type_factor(1.0, g), TERRAIN_TYPE_MAX_STEEPEN, "{g}");
+        }
+        // None for 0 or not a number; past ±1 counts as ±1.
+        let g = 5f64.to_radians().tan();
+        assert_eq!((terrain_type_factor(0.0, g), terrain_type_factor(f64::NAN, g)), (1.0, 1.0));
+        assert_eq!(terrain_type_factor(3.0, g), terrain_type_factor(1.0, g));
+        assert_eq!(terrain_type_factor(-3.0, g), terrain_type_factor(-1.0, g));
+        // A gentle slope turned from the sun darkens above 0 and lightens below; flat ground keeps
+        // its light at any setting.
+        let east: [f64; 9] = std::array::from_fn(|k| [10.0, 5.0, 0.0][k % 3]);
+        let lit = |terrain_type: f64| relief_hillshade(&east, 50.0, 50.0, 270.0, 45.0, 1.0, terrain_type);
+        assert!(lit(0.6) < lit(0.0) && lit(-0.6) > lit(0.0), "{} {} {}", lit(0.6), lit(0.0), lit(-0.6));
+        assert_eq!(relief_hillshade(&[7.0; 9], 50.0, 50.0, 270.0, 45.0, 1.0, 1.0), hillshade(&[7.0; 9], 50.0, 50.0, 270.0, 45.0, 1.0));
+        // An infinite gradient (an infinite height in a float model) stays infinite at any setting,
+        // so it is lit as without one, never drawn black.
+        let mut wall = [0.0; 9];
+        wall[5] = f64::INFINITY;
+        for (terrain_type, azimuth) in [(0.6, 270.0), (0.6, 90.0), (-0.6, 90.0), (1.0, 0.0)] {
+            let want = hillshade(&wall, 50.0, 50.0, azimuth, 45.0, 2.0);
+            assert_eq!(relief_hillshade(&wall, 50.0, 50.0, azimuth, 45.0, 2.0, terrain_type), want, "{terrain_type} {azimuth}");
+        }
+        assert!(hillshade(&wall, 50.0, 50.0, 270.0, 45.0, 2.0) > 0, "lit without a terrain type");
     }
 
     /// A tower lit from the east, drawn as Shaded Relief with `shadow`.

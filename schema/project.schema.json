@@ -1298,7 +1298,8 @@
           "layout-publication-parts",
           "layout-publication-legend",
           "shaded-relief-shadow-softness",
-          "shaded-relief-aerial"
+          "shaded-relief-aerial",
+          "shaded-relief-terrain-type"
         ],
         "type": "string"
       },
@@ -1425,7 +1426,8 @@
     "layout-publication-parts",
     "layout-publication-legend",
     "shaded-relief-shadow-softness",
-    "shaded-relief-aerial"
+    "shaded-relief-aerial",
+    "shaded-relief-terrain-type"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2
