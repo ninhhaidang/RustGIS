@@ -22,6 +22,13 @@ pub fn legend_lists(l: &rustgis_map::Layer) -> bool {
     !l.graphics && l.raster.as_ref().is_none_or(|r| r.style.renderer.draws_classes())
 }
 
+/// Where a legend ordering its layers `layer_order` (#3279) lists the layer `name`: its place in
+/// the order, or after every layer the order names. A stable sort of the map's stack by it gives
+/// the legend's order, as it draws it and as its Layers section lists it (#3294).
+pub fn legend_place(layer_order: &[String], name: &str) -> usize {
+    layer_order.iter().position(|o| o.eq_ignore_ascii_case(name)).unwrap_or(usize::MAX)
+}
+
 /// What a layer a legend lists draws at 1:`scale` ([`rustgis_map::Layer::shown_legend`]); for a
 /// classified raster, the classes it holds ([`raster_classes`]). `None` when it draws nothing
 /// there.
@@ -1021,7 +1028,7 @@ pub(super) fn legend_rows_missing<'a>(
                 rustgis_map::Drawn::Layer(i) => map.layers.get(i).map(|l| &l.name),
                 rustgis_map::Drawn::Tile(i) => map.tiles.get(i).map(|t| &t.name),
             };
-            name.and_then(|n| opts.layer_order.iter().position(|o| o.eq_ignore_ascii_case(n))).unwrap_or(usize::MAX)
+            name.map_or(usize::MAX, |n| legend_place(opts.layer_order, n))
         });
     }
     for item in stack {

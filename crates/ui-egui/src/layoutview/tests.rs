@@ -2161,6 +2161,197 @@ fn a_legend_leaves_out_the_layers_unticked() {
     assert_eq!(left_out(&h), ["Cities"]);
 }
 
+/// A legend's Layers section lists them as the legend draws them, moves one a place up or down
+/// in one undo step, and goes back to the map's order (#3294).
+#[test]
+fn a_legends_layers_are_moved_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::ElementKind;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Legend"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let legend = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    // A web layer with a legend, over the first vector layer: not the last of the list.
+    let mut web = rustgis_engine::map::TileLayer::new("Walls", rustgis_engine::map::TileKind::Raster, "https://h/{z}/{x}/{y}.png");
+    web.legends = vec![Default::default()];
+    web.over = Some(app.session.map().layers[0].id);
+    app.session.map_mut().tiles.push(web);
+    let map = app.session.map();
+    let drawn: Vec<String> = map
+        .stack()
+        .into_iter()
+        .map(|d| match d {
+            rustgis_engine::map::Drawn::Layer(i) => map.layers[i].name.clone(),
+            rustgis_engine::map::Drawn::Tile(i) => map.tiles[i].name.clone(),
+        })
+        .collect();
+    assert_eq!(drawn[0], "Walls");
+    let last = drawn.len() - 1;
+    assert!(last >= 2, "{drawn:?}");
+    app.layout.selected = Some(legend);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.get_by_label("Layers").click();
+    h.run_steps(10);
+    let order = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { layer_order, .. } => layer_order.clone(),
+        _ => panic!("a legend"),
+    };
+    let listed = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+        let mut rows: Vec<(f32, String)> =
+            drawn.iter().map(|n| (h.get_by_role_and_label(Role::CheckBox, n).rect().min.y, n.clone())).collect();
+        rows.sort_by(|a, b| a.0.total_cmp(&b.0));
+        rows.into_iter().map(|(_, n)| n).collect::<Vec<_>>()
+    };
+    // Each row's arrows are named for its layer.
+    let disabled = |h: &egui_kittest::Harness<'_, RustGisApp>, way: &str| {
+        listed(h).iter().map(|n| h.get_by_label(&format!("Move {n} {way}")).accesskit_node().is_disabled()).collect::<Vec<_>>()
+    };
+    let press = |h: &mut egui_kittest::Harness<'_, RustGisApp>, way: &str, row: usize| {
+        let name = listed(h)[row].clone();
+        h.get_by_label(&format!("Move {name} {way}")).click();
+        h.run_steps(3);
+    };
+    assert_eq!(listed(&h), drawn);
+    assert!(h.query_by_label("Map order").is_none(), "no order of its own");
+    let ends = |end: usize| (0..=last).map(|i| i == end).collect::<Vec<_>>();
+    assert_eq!(disabled(&h, "up"), ends(0));
+    assert_eq!(disabled(&h, "down"), ends(last));
+    // Down from the first row: the whole list written, the first two swapped.
+    let depth = h.state().session.undo_depth();
+    press(&mut h, "down", 0);
+    let mut down = drawn.clone();
+    down.swap(0, 1);
+    assert_eq!(order(&h), down);
+    assert_eq!(listed(&h), down);
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert!(order(&h).is_empty());
+    assert_eq!(listed(&h), drawn);
+    // Up from the last row.
+    press(&mut h, "up", last);
+    let mut up = drawn.clone();
+    up.swap(last - 1, last);
+    assert_eq!(order(&h), up);
+    // A layer left out moves as any other and stays left out.
+    h.get_by_role_and_label(Role::CheckBox, &up[0]).click();
+    h.run_steps(3);
+    press(&mut h, "down", 0);
+    let mut moved = up.clone();
+    moved.swap(0, 1);
+    assert_eq!(order(&h), moved);
+    match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { exclude, .. } => assert_eq!(exclude, &[up[0].clone()]),
+        _ => panic!("a legend"),
+    }
+    h.get_by_label("Map order").click();
+    h.run_steps(3);
+    assert!(order(&h).is_empty());
+    assert_eq!(listed(&h), drawn);
+    assert!(h.query_by_label("Map order").is_none(), "and its button gone");
+    // The keyboard's focus goes with the layer it moves: Enter twice moves it two places.
+    h.get_by_label(&format!("Move {} up", drawn[last])).focus();
+    h.run_steps(2);
+    for _ in 0..2 {
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+    }
+    let mut twice = drawn.clone();
+    twice[last - 2..].rotate_right(1);
+    assert_eq!(order(&h), twice);
+}
+
+/// An order made before opens the section in it; a layer it doesn't name follows those it
+/// does, and a move puts an ordered layer the section doesn't list after those it lists.
+#[test]
+fn a_legends_layers_section_opens_in_the_legends_order() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::ElementKind;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Legend"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let legend = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    app.run("layout.update", json!({"element": legend, "layerOrder": ["Rivers", "Cities"]})).unwrap();
+    app.session.map_mut().layers.iter_mut().find(|l| l.name == "Cities").unwrap().graphics = true;
+    app.layout.selected = Some(legend);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Map order").is_some());
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Cities").is_none());
+    let rivers = h.get_by_role_and_label(Role::CheckBox, "Rivers").rect().min.y;
+    let countries = h.get_by_role_and_label(Role::CheckBox, "Countries").rect().min.y;
+    assert!(rivers < countries, "ordered first, though the map draws it elsewhere");
+    h.get_by_label("Move Rivers down").click();
+    h.run_steps(3);
+    let ordered = match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { layer_order, .. } => layer_order.clone(),
+        _ => panic!("a legend"),
+    };
+    assert_eq!(ordered.last().map(String::as_str), Some("Cities"), "{ordered:?}");
+    assert!(ordered.iter().position(|n| n == "Rivers") == Some(1), "{ordered:?}");
+}
+
+/// An order of its own can be dropped in the pane though no layer it names is listed there.
+#[test]
+fn a_legend_listing_no_layer_still_goes_back_to_the_maps_order() {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::ElementKind;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Legend"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let legend = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    app.run("layout.update", json!({"element": legend, "layerOrder": ["Rivers"]})).unwrap();
+    for l in &mut app.session.map_mut().layers {
+        l.graphics = true;
+    }
+    app.layout.selected = Some(legend);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.get_by_label("Map order").click();
+    h.run_steps(3);
+    match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { layer_order, .. } => assert!(layer_order.is_empty(), "{layer_order:?}"),
+        _ => panic!("a legend"),
+    }
+    assert!(h.query_by_label("Layers").is_none(), "nothing left to list");
+}
+
 /// A legend's Fit and Layer names in the Format pane: shown at their defaults on opening and
 /// sending nothing then, each change one undo step, picking the current fit none, and a column
 /// count past six set at six.

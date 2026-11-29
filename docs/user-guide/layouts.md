@@ -542,8 +542,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     layer with a legend): untick one to leave it out of the legend while the map still draws it
     (a mask, a highlight, a basemap-like layer). Scripts give the same with
     `"exclude": ["Graticule"]` on `layout.addElement` or `layout.update` (`[]` lists every layer
-    again); a renamed layer stays left out.
-  - **Layer order** (`"layerOrder"`, commands and scripts only): a legend lists its layers as the
+    again); a renamed layer stays left out. The section lists the layers in the order the legend
+    draws them; ▲ and ▼ move one a place, each move one undo step, and **Map order** returns to
+    the map's order.
+  - **Layer order** (`"layerOrder"`, or ▲ and ▼ in the Layers section): a legend lists its layers as the
     map draws them, top first, unless it is given its own order:
     `layout.update {"element": 3, "layerOrder": ["Rivers", "Roads"]}` lists those layers first, in
     that order, and the others after them as the map draws them, a layer added to the map later
