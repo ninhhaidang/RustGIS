@@ -517,10 +517,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     layer's marker sizes, those of Proportional Symbols and those a layer sized by a field lists
     after its classes. `"rows"`, the default, gives each its own row. `"nested"` draws a layer's
     as one block: the markers one inside another, the largest first, on a common base, each with a
-    thin line from its top to its value. A marker with no outline (a stack of
-    markers, when none of them has one) gets a thin one in the legend's ink. The markers keep the
-    size the map draws them at, and the block is never split between columns. Class rows stay as
-    rows.
+    thin line from its top to its value. A marker that shows and has no
+    outline (each such mark of a stack of markers) gets a thin one in the legend's ink. The markers
+    keep the size the map draws them at, and the block is never split between columns. Class rows
+    stay as rows.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
     beside its swatch, since that is what labels it; classes that carry no label of their own

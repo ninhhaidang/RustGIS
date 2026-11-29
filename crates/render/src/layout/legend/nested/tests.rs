@@ -235,8 +235,100 @@ fn a_stacked_mark_sized_zero_takes_no_height() {
     assert_eq!((block[0].1.height(), block[0].1.side), (0.0, 0.0));
 }
 
+/// A stroke of one red marker of `shape`, `size` points across, with the outline `outline` 1 point
+/// wide.
+fn stacked(shape: rustgis_map::LineMark, size: f32, outline: Option<Rgba>) -> rustgis_map::LineStroke {
+    let mark = rustgis_map::LineMarkers { mark: shape, size, outline, ..Default::default() };
+    rustgis_map::LineStroke { color: Some(RED), width: Some(1.0), markers: Some(mark), ..Default::default() }
+}
+
+/// A "+" of two hash marks, 10 points long and `width` wide.
+fn plus(width: f32) -> Vec<rustgis_map::LineStroke> {
+    [0.0, 90.0]
+        .map(|angle| {
+            let mut stroke = stacked(rustgis_map::LineMark::Hash, 10.0, None);
+            stroke.width = Some(width);
+            if let Some(m) = &mut stroke.markers {
+                m.angle = angle;
+            }
+            stroke
+        })
+        .to_vec()
+}
+
 #[test]
-fn a_stack_with_no_outline_gets_one_in_the_legends_ink_and_an_outlined_one_stays() {
+fn every_mark_stands_on_the_base_and_its_leader_meets_its_top() {
+    use rustgis_map::{Glyph, LineMark, Marker};
+    let mut map = circles(10.0, 40.0, 0.0);
+    let mut shifted = stacked(LineMark::Marker(Marker::Circle), 20.0, Some(RED));
+    shifted.offset = 3.0;
+    let cases = [
+        ("circle", vec![stacked(LineMark::Marker(Marker::Circle), 20.0, Some(RED))]),
+        ("triangle", vec![stacked(LineMark::Marker(Marker::Triangle), 20.0, Some(RED))]),
+        ("character", vec![stacked(LineMark::Marker(Marker::Char(Glyph::new('A', ""))), 20.0, Some(RED))]),
+        ("offset", vec![shifted]),
+        ("hash plus", plus(2.0)),
+    ];
+    // The leaders and labels in no colour: all that shows is the marker.
+    let none = Rgba::new(0, 0, 0, 0);
+    for (name, strokes) in cases {
+        for reference in [None, Some(2e6)] {
+            map.layers[0].reference_scale = reference;
+            let l = &map.layers[0];
+            let mut entry = l.renderer.legend().remove(0);
+            entry.strokes = strokes.clone();
+            let LegendRow::Sizes(_, block) = block(l, vec![entry], 1e6) else { panic!() };
+            let (base, _, _) = places(&heights(&block), LINE);
+            let height = block[0].1.height();
+            for opacity in [1.0, 0.5] {
+                let mut pm = Pixmap::new(800, 800).unwrap();
+                pm.fill(tiny_skia::Color::WHITE);
+                crate::canvas::with_canvas(&mut pm, |c| {
+                    draw(c, (0.0, 0.0, 400.0), (l, &block), (opacity, 1e6), (1.0, 4.0), (500.0, none));
+                });
+                let rows: Vec<u32> = (0..800).filter(|&y| (0..800).any(|x| pm.pixel(x, y).unwrap().green() < 235)).collect();
+                let (top, bottom) = (rows[0] as f32, rows[rows.len() - 1] as f32 + 1.0);
+                let want = ((base - height) * 4.0, base * 4.0);
+                assert!(
+                    (top - want.0).abs() <= 2.0 && (bottom - want.1).abs() <= 2.0,
+                    "{name}, k {reference:?}, opacity {opacity}: {top} {bottom}, want {want:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_hash_marks_ink_is_as_long_as_it_is_drawn() {
+    let map = circles(10.0, 40.0, 0.0);
+    let l = &map.layers[0];
+    // Wide, and a hairline.
+    for width in [2.0, 0.0] {
+        let mut entry = l.renderer.legend().remove(0);
+        entry.strokes = plus(width);
+        let LegendRow::Sizes(_, block) = block(l, vec![entry], 1e6) else { panic!() };
+        let height = block[0].1.height();
+        assert!((height - 10.0).abs() < 0.1, "width {width}: {height}");
+    }
+}
+
+#[test]
+fn a_see_through_block_is_composited_as_one() {
+    let mut map = circles(10.0, 40.0, 1.0);
+    map.layers[0].transparency = 50.0;
+    let pm = drawn_at(&map, LegendSizes::Nested, 4);
+    let reddish = |x, y| pm.pixel(x, y).is_some_and(|p| p.red() > p.green().saturating_add(40));
+    let rows: Vec<u32> = (0..pm.height()).filter(|&y| (0..pm.width()).any(|x| reddish(x, y))).collect();
+    let cols: Vec<u32> = (0..pm.width()).filter(|&x| (0..pm.height()).any(|y| reddish(x, y))).collect();
+    let (bottom, axis) = (rows[rows.len() - 1], (cols[0] + cols[cols.len() - 1]) / 2);
+    // Left of the axis, where no leader runs: a point in all three circles, 5 points above the base,
+    // and one in the largest alone, 30 points above it.
+    let (all, one) = (pm.pixel(axis - 8, bottom - 20).unwrap(), pm.pixel(axis - 12, bottom - 120).unwrap());
+    assert_eq!(all, one);
+}
+
+#[test]
+fn a_mark_that_shows_and_has_no_outline_gets_one_in_the_legends_ink() {
     use rustgis_map::{LineMark, LineMarkers, LineStroke, Marker};
     let ink = Rgba::rgb(1, 2, 3);
     let mark = |size, outline| LineStroke {
@@ -253,7 +345,37 @@ fn a_stack_with_no_outline_gets_one_in_the_legends_ink_and_an_outlined_one_stays
     assert_eq!(edged_marks[0].width, Some(EDGE / 2.0));
     // One sized zero stays without ink.
     assert_eq!(edged_marks[1].markers.unwrap().outline, None);
-    // A stack that outlines any of its marks is drawn as it is.
-    let designed = [mark(20.0, Some(RED)), mark(10.0, None)];
-    assert_eq!(edged(&symbol, &designed, 1.0, ink).1.as_ref(), &designed);
+    // Beside an outlined mark too, which stays as it is.
+    let mixed = [mark(20.0, None), mark(6.0, Some(INK))];
+    let (_, edged_marks) = edged(&symbol, &mixed, 1.0, ink);
+    assert_eq!(edged_marks[0].markers.unwrap().outline, Some(ink));
+    assert_eq!(edged_marks[1], mixed[1]);
+    // An outline no width draws is none.
+    let mut hairless = mark(20.0, Some(RED));
+    hairless.width = Some(0.0);
+    assert_eq!(edged(&symbol, &[hairless], 1.0, ink).1[0].markers.unwrap().outline, Some(ink));
+}
+
+#[test]
+fn a_mark_that_does_not_show_gets_no_edge() {
+    use rustgis_map::{LineMark, Marker};
+    let map = circles(10.0, 40.0, 0.0);
+    let l = &map.layers[0];
+    let circle = LineMark::Marker(Marker::Circle);
+    // A see-through spacer under a red dot: the block is as tall as the dot and its edge.
+    let mut spacer = stacked(circle, 30.0, None);
+    spacer.color = Some(Rgba::new(0, 0, 0, 0));
+    let mut dot = stacked(circle, 10.0, None);
+    dot.width = Some(0.0);
+    let mut entry = l.renderer.legend().remove(0);
+    entry.strokes = vec![spacer, dot];
+    assert_eq!(edged(&entry.symbol, &entry.strokes, 1.0, INK).1[0], spacer);
+    let LegendRow::Sizes(_, stack) = block(l, vec![entry], 1e6) else { panic!() };
+    assert!((stack[0].1.height() - 10.5).abs() < 0.1, "{}", stack[0].1.height());
+    // A plain marker with no fill and no outline: no ink.
+    let mut entry = l.renderer.legend().remove(0);
+    entry.symbol.fill = Rgba::new(0, 0, 0, 0);
+    assert_eq!(edged(&entry.symbol, &[], 1.0, INK).0, entry.symbol);
+    let LegendRow::Sizes(_, plain) = block(l, vec![entry], 1e6) else { panic!() };
+    assert_eq!(plain[0].1.height(), 0.0);
 }

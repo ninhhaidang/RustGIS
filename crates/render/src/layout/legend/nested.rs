@@ -28,36 +28,31 @@ impl Ink {
 }
 
 /// The symbol and stacked strokes a block draws for `s` with `strokes` at the reference factor
-/// `k`. A marker with no outline that shows gets one in `ink`: its symbol's, or each mark of a
-/// stack none of whose marks has one (a stack that outlines any is drawn as it is). A marker sized
-/// zero stays without ink.
+/// `k`. Each marker that shows and has no outline of its own gets one in `ink`: the symbol's, or
+/// each such mark of its stack. One sized zero or with a fully transparent fill gets none.
 fn edged<'a>(
     s: &rustgis_map::Symbol,
     strokes: &'a [rustgis_map::LineStroke],
     k: f32,
     ink: Rgba,
 ) -> (rustgis_map::Symbol, Cow<'a, [rustgis_map::LineStroke]>) {
+    let bare = |size: f32, fill: Rgba, outline: Option<Rgba>, width: f32| {
+        size > 0.0 && fill.a() > 0 && !(outline.is_some_and(|c| c.a() > 0) && width > 0.0)
+    };
     let (mut symbol, mut stack) = (*s, Cow::Borrowed(strokes));
-    if k <= 0.0 {
-        return (symbol, stack);
-    }
     if point_marks::plain(strokes, 0.0) {
-        if (s.stroke.a() == 0 || s.stroke_width <= 0.0) && s.size > 0.0 {
+        if bare(s.size, s.fill, Some(s.stroke), s.stroke_width) {
             (symbol.stroke, symbol.stroke_width) = (ink, EDGE / k);
         }
         return (symbol, stack);
     }
-    let outlined = strokes
-        .iter()
-        .any(|st| st.markers.is_some_and(|m| m.outline.is_some_and(|c| c.a() > 0)) && st.width.unwrap_or(s.stroke_width) > 0.0);
-    if !outlined {
-        for st in stack.to_mut() {
-            if let Some(m) = &mut st.markers
-                && matches!(m.mark, rustgis_map::LineMark::Marker(_))
-                && m.size > 0.0
-            {
-                (m.outline, st.width) = (Some(ink), Some(EDGE / k));
-            }
+    for st in stack.to_mut() {
+        let (fill, width) = (st.color.unwrap_or(s.fill), st.width.unwrap_or(s.stroke_width));
+        if let Some(m) = &mut st.markers
+            && matches!(m.mark, rustgis_map::LineMark::Marker(_))
+            && bare(m.size, fill, m.outline, width)
+        {
+            (m.outline, st.width) = (Some(ink), Some(EDGE / k));
         }
     }
     (symbol, stack)
@@ -124,8 +119,8 @@ pub(super) fn places(sides: &[f32], line: f32) -> (f32, Vec<f32>, f32) {
 /// Draws a block ([`block`]) of the layer `l` from `y` down: its markers in the column of swatches
 /// `column` pixels wide from `x`, over one another from the largest, composited as one when the
 /// layer is see-through (`opacity`); then each one's leader, from its top to its label at
-/// `text_x`. A marker with no edge of its own gets one in the legend's `ink`, or nested ones of
-/// one fill couldn't be told apart. `size` times the default, `ppp` pixels a point.
+/// `text_x`. A marker with no edge of its own gets one in the legend's `ink`, so that nested
+/// markers of one fill can be told apart. `size` times the default, `ppp` pixels a point.
 pub(super) fn draw(
     pm: &mut Canvas,
     (x, y, column): (f32, f32, f32),
