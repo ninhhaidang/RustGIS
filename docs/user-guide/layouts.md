@@ -299,11 +299,13 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   paper colour to match a coloured page.
 
 - **Map frames**: rectangle, circle and ellipse frames, or polygon and lasso frames drawn on the
-  page. Each frame shows a map of the project at its own centre and scale. Turn on **Pan/Zoom
-  Map** (Map Frames group, or a frame's properties) to drag inside frames to pan their maps and
-  turn the wheel to zoom them about the pointer; Esc turns it off. Without it, Shift-drag a frame
-  to pan its map. Double-click a frame to match the map view, or set the scale in its properties:
-  from the whole world down to site plans at 1:20, finds at 1:1 and 2:1 (a scale of 1:0.5).
+  page. The credits of a frame's tile layers are written inside its shape, their ends cut only
+  when they are wider than it. Each frame shows a map of the project at its own centre and
+  scale. Turn on **Pan/Zoom Map** (Map Frames group, or a frame's properties) to drag inside
+  frames to pan their maps and turn the wheel to zoom them about the pointer; Esc turns it off.
+  Without it, Shift-drag a frame to pan its map. Double-click a frame to match the map view, or
+  set the scale in its properties: from the whole world down to site plans at 1:20, finds at 1:1
+  and 2:1 (a scale of 1:0.5).
   A frame can be turned and tilted like the map view: a new frame, or one matched to the view,
   takes the view's bearing and pitch, and **Bearing** and **Pitch** in its properties (or
   `layout.update` with `bearing` and `pitch`) set them. Its north arrows turn with it. **Grid** draws a labelled graticule over a frame; **Section Lines** draws the traces of cross-sections; **Extent Indicator** outlines another frame's

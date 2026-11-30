@@ -6164,7 +6164,7 @@ fn a_frames_attribution_keeps_clear_of_its_grid_labels() {
         recorded: None,
         label_layers: Vec::new(),
     };
-    let framed = finish_frame(img, ppp, Some((&map, &view, &all, false)), &[]);
+    let framed = finish_frame(img, ppp, Some((&map, &view, &all, false)), &[], None);
     let (a, b) = (labels_pm.pixmap(), framed.pixmap());
     assert_ne!(a.data(), b.data(), "the credit is drawn");
     for (_, [x0, y0, x1, y1]) in &labels {
@@ -6173,6 +6173,133 @@ fn a_frames_attribution_keeps_clear_of_its_grid_labels() {
             assert_eq!(a.pixel(x, y), b.pixel(x, y), "({x}, {y})");
         }
     }
+}
+
+/// The pixels of a `w` × `h` point frame its credit darkens once finished in `shape`, and
+/// whether each lies inside that shape.
+fn credit_pixels((w, h): (f32, f32), credit: &str, shape: &FrameShape) -> Vec<(u32, u32, bool)> {
+    let ppp = 2.0f32;
+    let mut pm = Pixmap::new((w * ppp) as u32, (h * ppp) as u32).unwrap();
+    pm.fill(tiny_skia::Color::WHITE);
+    let img = crate::Rendered {
+        pixmap: pm,
+        labels: Vec::new(),
+        unplaced: Vec::new(),
+        attribution: vec![credit.to_string()],
+        tiles_pending: false,
+        data_pending: false,
+        tile_errors: Vec::new(),
+        absent: Vec::new(),
+        partial: Vec::new(),
+        pending_in_place: Vec::new(),
+        recorded: None,
+        label_layers: Vec::new(),
+    };
+    let framed = finish_frame(img, f64::from(ppp), None, &[], Some(shape));
+    let pm = framed.pixmap();
+    let mut mask = Mask::new(pm.width(), pm.height()).unwrap();
+    let path = shape_path(shape, Rect::from_xywh(0.0, 0.0, w * ppp, h * ppp).unwrap()).unwrap();
+    mask.fill_path(&path, FillRule::Winding, true, tiny_skia::Transform::identity());
+    (0..pm.height())
+        .flat_map(|y| (0..pm.width()).map(move |x| (x, y)))
+        .filter(|&(x, y)| pm.pixel(x, y).is_some_and(|p| p.red() < 150))
+        .map(|(x, y)| (x, y, mask.data()[(y * pm.width() + x) as usize] >= 128))
+        .collect()
+}
+
+/// A round, elliptical, polygon or lasso frame writes its whole credit inside its shape (#3470):
+/// in its box's corner, the shape cut it off.
+#[test]
+fn a_shaped_frames_attribution_stays_inside_its_shape() {
+    let credit = "© OpenStreetMap contributors";
+    // A lasso with a notch reaching in from the bottom right.
+    let notched = FrameShape::Polygon(vec![(0.0, 0.0), (1.0, 0.0), (1.0, 0.4), (0.4, 0.6), (0.9, 1.0), (0.0, 1.0)]);
+    // Wide at the top, a point at the foot.
+    let down = FrameShape::Polygon(vec![(0.0, 0.0), (1.0, 0.0), (0.5, 1.0)]);
+    for (size, shape) in [
+        ((227.0, 227.0), FrameShape::Circle),
+        ((340.0, 142.0), FrameShape::Ellipse),
+        ((340.0, 210.0), FrameShape::Circle),
+        ((227.0, 227.0), down),
+        ((227.0, 227.0), notched),
+    ] {
+        let whole = credit_pixels(size, credit, &FrameShape::Rectangle).len();
+        let drawn = credit_pixels(size, credit, &shape);
+        let outside = drawn.iter().filter(|p| !p.2).count();
+        assert_eq!(outside, 0, "{shape:?} {size:?}: credit pixels outside the shape");
+        // The whole text, give or take its antialiasing at another place.
+        assert!(drawn.len() * 10 >= whole * 9, "{shape:?} {size:?}: {} of {whole}", drawn.len());
+    }
+}
+
+/// On a shaped frame the credit sits as low as its shape lets it, clear of the labels in its way;
+/// one wider than every row of the shape is centred on the widest.
+#[test]
+fn a_shaped_frames_attribution_takes_the_lowest_row_that_holds_it() {
+    let size = crate::ATTRIBUTION_SIZE;
+    let place = |(w, h): (f32, f32), tw: f32, shape: &FrameShape, labels: &[(Edge, [f32; 4])]| {
+        let (bottom, right) = attribution_in_shape((w, h), tw, shape, labels);
+        (crate::attribution_center(w, tw, right), h - bottom - size * 0.9)
+    };
+    let (_, circle) = place((142.0, 142.0), 100.0, &FrameShape::Circle, &[]);
+    let (_, ellipse) = place((340.0, 142.0), 100.0, &FrameShape::Ellipse, &[]);
+    assert!(ellipse > circle && circle > 71.0, "ellipse {ellipse}, circle {circle}");
+    // A label where the credit would go: the credit keeps off it.
+    let (cx, cy) = place((227.0, 227.0), 100.0, &FrameShape::Circle, &[]);
+    let label = [(Edge::Bottom, [cx - 10.0, cy - 5.0, cx + 10.0, cy + 5.0])];
+    let (x, y) = place((227.0, 227.0), 100.0, &FrameShape::Circle, &label);
+    let (b, half) = (label[0].1, size * 0.8);
+    assert!(!(x - 50.0 < b[2] && b[0] < x + 50.0 && y - half < b[3] && b[1] < y + half), "({x}, {y}) covers {b:?}");
+    // Wider than the circle: its middle on the circle's middle.
+    let (x, y) = place((142.0, 142.0), 300.0, &FrameShape::Circle, &[]);
+    // The lowest of the rows as wide, a few points under the centre.
+    assert!((y - 71.0).abs() <= 6.0, "{y}");
+    assert!((x - 71.0).abs() <= 1.0, "{x}");
+    // Wider than every row, with a label on the widest: it goes on the widest row clear of it.
+    let across = [(Edge::Right, [0.0, 50.0, 142.0, 90.0])];
+    let (_, y) = place((142.0, 142.0), 300.0, &FrameShape::Circle, &across);
+    assert!(y - size * 0.8 >= 90.0 || y + size * 0.8 <= 50.0, "{y} covers the label");
+    // The same for one narrower than the frame that the labels leave no row wide enough: a
+    // label down the middle splits every row of the lower half.
+    let split = [(Edge::Bottom, [60.0, 40.0, 82.0, 142.0])];
+    let (x, y) = place((142.0, 142.0), 130.0, &FrameShape::Circle, &split);
+    assert!(y + size * 0.8 <= 40.0, "({x}, {y}) covers the label");
+    // Of rooms clear of the labels as wide as each other, the lowest, though the shape is
+    // narrower there.
+    let step = FrameShape::Polygon(
+        [(0.0, 0.0), (142.0, 0.0), (142.0, 60.0), (142.0, 142.0), (20.0, 142.0), (20.0, 60.0), (0.0, 60.0)]
+            .map(|(x, y): (f64, f64)| (x / 142.0, y / 142.0))
+            .to_vec(),
+    );
+    let bar = [(Edge::Bottom, [40.0, 0.0, 82.0, 142.0])];
+    let (x, y) = place((142.0, 142.0), 58.0, &step, &bar);
+    assert!(y > 120.0, "({x}, {y}) is not on the lowest of the rooms");
+    // A shape lower than the credit in a tall box: the credit lies across it.
+    let strip = FrameShape::Polygon(vec![(0.0, 0.4), (1.0, 0.4), (1.0, 0.42), (0.0, 0.42)]);
+    let (x, y) = place((227.0, 227.0), 100.0, &strip, &[]);
+    assert!((x - 113.5).abs() <= 1.0 && (y - 0.41 * 227.0).abs() <= 1.0, "({x}, {y})");
+    // A frame lower than the credit.
+    let (x, y) = place((20.0, 6.0), 100.0, &FrameShape::Circle, &[]);
+    assert!(x.is_finite() && y.is_finite());
+}
+
+/// A shape is searched for the credit's place within a fixed number of cells, however large the
+/// frame: on one of a 5000 mm page the credit still goes inside the shape.
+#[test]
+fn a_huge_shaped_frames_attribution_is_placed_within_the_cell_budget() {
+    let side = 5000.0 * PT_PER_MM as f32;
+    let scale = attribution_mask_scale((side, side));
+    assert!((side * scale).ceil().powi(2) <= 1.01 * ATTRIBUTION_MASK_CELLS, "{scale}");
+    assert_eq!(attribution_mask_scale((227.0, 227.0)), 1.0, "a point a cell on an ordinary frame");
+    let (tw, size) = (175.0, crate::ATTRIBUTION_SIZE);
+    let (bottom, right) = attribution_in_shape((side, side), tw, &FrameShape::Circle, &[]);
+    let (cx, cy) = (crate::attribution_center(side, tw, right), side - bottom - size * 0.9);
+    let r = side / 2.0;
+    for (dx, dy) in [(-0.5, -0.8), (0.5, -0.8), (-0.5, 0.8), (0.5, 0.8)] {
+        let (x, y) = (cx + dx * tw, cy + dy * size);
+        assert!((x - r).hypot(y - r) <= r, "({x}, {y}) leaves the circle");
+    }
+    assert!(cy > side * 0.95, "near the circle's foot: {cy}");
 }
 
 /// The credit stays in the corner with nothing under it, goes up above a bottom label and left

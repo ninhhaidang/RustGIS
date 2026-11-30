@@ -9502,6 +9502,8 @@ fn render_exported(map: &mut Map, view: &View) -> Result<Rendered, String> {
 
 /// The size of the tile layers' credits, in points.
 pub(crate) const ATTRIBUTION_SIZE: f32 = 9.0;
+/// How far in from the right edge they end, in points.
+pub(crate) const ATTRIBUTION_MARGIN: f32 = 4.0;
 
 /// The tile layers' credits as [`draw_attribution`] writes them, and their whole width in points;
 /// none when there are none.
@@ -9518,7 +9520,7 @@ pub(crate) fn attribution_text(attribution: &[String]) -> Option<(String, f32)> 
 /// `right` points further in from its right edge: one wider than the canvas is centred as if it
 /// were the canvas's width, so it runs past both edges.
 pub(crate) fn attribution_center(w: f32, tw: f32, right: f32) -> f32 {
-    w - right - tw.min(w) / 2.0 - 4.0
+    w - right - tw.min(w) / 2.0 - ATTRIBUTION_MARGIN
 }
 
 /// The tile layers' credits, small, in the bottom-right corner: `inset` points further in (up

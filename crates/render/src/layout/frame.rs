@@ -21,6 +21,8 @@ pub(super) struct FrameOver<'a> {
     pub(super) grid: Option<(&'a Grid, bool)>,
     /// The section lines drawn, each with its ends ([`section_ends`]).
     pub(super) sections: &'a [(&'a Section, SectionEnds)],
+    /// The frame's shape, which the attribution stays inside; none for its whole box.
+    pub(super) shape: Option<&'a FrameShape>,
 }
 
 /// [`frame_map`] on a canvas: one that records (see [`crate::canvas`]) when `record` and the
@@ -43,7 +45,7 @@ pub(super) fn frame_canvas(
     let img = img?;
     *pending |= img.tiles_pending || img.data_pending || shadows;
     let grid = over.grid.map(|(g, comma)| (&*map, view, g, comma));
-    Some(finish_frame(img, view.pixels_per_point, grid, over.sections))
+    Some(finish_frame(img, view.pixels_per_point, grid, over.sections, over.shape))
 }
 
 /// [`frame_map`] without waiting for tiles still on their way, for a preview drawn while the
@@ -56,7 +58,7 @@ pub fn frame_map_preview(map: &mut Map, camera: rustgis_map::Camera, w: f64, h: 
 /// Map preview during a layout pan, using the same expression context as its page.
 pub fn frame_map_preview_with(map: &mut Map, camera: rustgis_map::Camera, w: f64, h: f64, ppp: f64, env: &Env) -> Option<Pixmap> {
     let view = View { width: w, height: h, pixels_per_point: ppp, camera, sky: false };
-    crate::render_cpu(map, &view, false, false, &mut None, env).map(|img| finish_frame(img, ppp, None, &[]).into_pixmap())
+    crate::render_cpu(map, &view, false, false, &mut None, env).map(|img| finish_frame(img, ppp, None, &[], None).into_pixmap())
 }
 
 /// A rendered frame map with its labels, its `grid` (drawn on `map` in `view`, with a decimal
@@ -68,6 +70,7 @@ pub(super) fn finish_frame(
     ppp: f64,
     grid: Option<(&Map, &View, &Grid, bool)>,
     sections: &[(&Section, SectionEnds)],
+    shape: Option<&FrameShape>,
 ) -> Canvas {
     let crate::Rendered { pixmap, recorded, labels, unplaced, label_layers, attribution, .. } = img;
     let mut pm = recorded.unwrap_or_else(|| Canvas::from_pixmap(pixmap));
@@ -80,7 +83,10 @@ pub(super) fn finish_frame(
     kept_clear.extend(draw_sections(&mut pm, sections, ppp));
     pm.layer(None);
     let (w, h) = (pm.width() as f32 / ppp as f32, pm.height() as f32 / ppp as f32);
-    let inset = crate::attribution_text(&attribution).map_or((0.0, 0.0), |(_, tw)| attribution_inset((w, h), tw, &kept_clear));
+    let inset = crate::attribution_text(&attribution).map_or((0.0, 0.0), |(_, tw)| match shape {
+        Some(s) if !matches!(s, FrameShape::Rectangle) => attribution_in_shape((w, h), tw, s, &kept_clear),
+        _ => attribution_inset((w, h), tw, &kept_clear),
+    });
     crate::draw_attribution(&mut pm, &attribution, ppp as f32, inset);
     pm
 }
@@ -123,6 +129,85 @@ pub(super) fn attribution_inset((w, h): (f32, f32), tw: f32, labels: &[(Edge, [f
         }
     }
     (bottom, right)
+}
+
+/// The most cells a shape is searched in for the attribution's place: a 5000 mm page's frame has
+/// some 200 million points.
+pub(super) const ATTRIBUTION_MASK_CELLS: f32 = 4_000_000.0;
+
+/// Cells a point of that search on a `w` × `h` point frame.
+pub(super) fn attribution_mask_scale((w, h): (f32, f32)) -> f32 {
+    (ATTRIBUTION_MASK_CELLS / (w * h)).sqrt().min(1.0)
+}
+
+/// [`attribution_inset`] on a frame of another `shape` than a rectangle, whose box's corner the
+/// shape cuts off: the credit goes on the lowest row of the shape that holds all of it clear of
+/// every one of the `labels`, against the right end of its room there. One that no row holds so
+/// is centred on the widest room clear of them (of rows with none, on the widest inside the
+/// shape), the lowest of those as wide; on a shape lower than the credit everywhere, which has
+/// no such row, it lies across the shape's middle.
+pub(super) fn attribution_in_shape((w, h): (f32, f32), tw: f32, shape: &FrameShape, labels: &[(Edge, [f32; 4])]) -> (f32, f32) {
+    let size = crate::ATTRIBUTION_SIZE;
+    // The shape at a cell a point (fewer on a huge frame), cut as the frame's drawing is
+    // ([`shape_path`]).
+    let scale = attribution_mask_scale((w, h));
+    let (cols, rows) = ((w * scale).ceil().max(1.0) as u32, (h * scale).ceil().max(1.0) as u32);
+    let Some(mut mask) = Mask::new(cols, rows) else { return (0.0, 0.0) };
+    let Some(path) = Rect::from_xywh(0.0, 0.0, w, h).and_then(|r| shape_path(shape, r)) else { return (0.0, 0.0) };
+    mask.fill_path(&path, FillRule::Winding, true, Transform::from_scale(scale, scale));
+    // The rows the credit takes, its halo included, and the gaps at its right and from a label.
+    let band = ((size * 1.6 * scale).ceil() as u32).min(rows);
+    let (margin, gap) = (crate::ATTRIBUTION_MARGIN, 2.0);
+    // The room it needs across, in cells.
+    let room = (tw + margin) * scale;
+    // Per column, how many rows up to this one are inside the shape.
+    let mut inside = vec![0u32; cols as usize];
+    // The credit's right end and its foot on the lowest row holding it; of the widest room, its
+    // length clear of the labels (with none, inside the shape), its middle and its foot.
+    let middle = path.bounds();
+    let across = ((middle.left() + middle.right()) / 2.0 * scale, (middle.top() + middle.bottom()) / 2.0 * scale + band as f32 / 2.0);
+    let (mut lowest, mut widest) = (None, ((0u32, 0u32), across.0, across.1));
+    for (y, line) in mask.data().chunks_exact(cols as usize).enumerate() {
+        for (n, &a) in inside.iter_mut().zip(line) {
+            // Wholly inside: a cell half covered would let the credit past the edge by half a cell.
+            *n = if a == u8::MAX { *n + 1 } else { 0 };
+        }
+        let foot = y as u32 + 1;
+        if foot < band {
+            continue;
+        }
+        let (top, foot) = ((foot - band) as f32, foot as f32);
+        // Each label's box with its gap, in cells.
+        let in_row: Vec<[f32; 4]> = labels
+            .iter()
+            .map(|(_, b)| [b[0] - gap, b[1] - gap, b[2] + gap, b[3] + gap].map(|v| v * scale))
+            .filter(|b| b[1] < foot && top < b[3])
+            .collect();
+        // The columns in a row inside the shape, and those of them clear of the labels.
+        let (mut run, mut free) = (0u32, 0u32);
+        for (x, &n) in inside.iter().enumerate() {
+            let full = n >= band;
+            let x = x as f32;
+            run = if full { run + 1 } else { 0 };
+            free = if full && !in_row.iter().any(|b| x < b[2] && b[0] < x + 1.0) { free + 1 } else { 0 };
+            let found = (free, if free == 0 { run } else { 0 });
+            if run > 0 && (found > widest.0 || (found == widest.0 && foot > widest.2)) {
+                let length = if free > 0 { free } else { run };
+                widest = (found, x + 1.0 - length as f32 / 2.0, foot);
+            }
+            // The rightmost room of the lowest row wins.
+            if free as f32 >= room {
+                lowest = Some((x + 1.0, foot));
+            }
+        }
+    }
+    // Where [`crate::draw_attribution`] centres a credit this far in and up.
+    let (cx, foot) = match lowest {
+        Some((end, foot)) => (end / scale - margin - tw / 2.0, foot),
+        None => (widest.1 / scale, widest.2),
+    };
+    let cy = (foot - band as f32 / 2.0) / scale;
+    (h - size * 0.9 - cy, w - cx - tw.min(w) / 2.0 - margin)
 }
 
 pub(super) fn shape_path(shape: &FrameShape, r: Rect) -> Option<tiny_skia::Path> {

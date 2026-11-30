@@ -462,7 +462,7 @@ fn draw_page(
                 let grid = grid.as_ref().map(|g| (g, layout.decimal_comma));
                 let sections: Vec<_> =
                     sections.iter().filter_map(|s| Some((s, section_ends(map, &cam, (fw, fh), shape, s.line).ok()?))).collect();
-                let over = FrameOver { grid, sections: &sections };
+                let over = FrameOver { grid, sections: &sections, shape: Some(shape) };
                 let mut failed_source = None;
                 let Some(mut frame_pm) = frame_canvas(map, &view, pm.is_recording(), &mut pending.frames, over, &mut failed_source, env)
                 else {
