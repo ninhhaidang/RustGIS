@@ -1513,6 +1513,85 @@ fn a_north_arrows_font_is_picked_in_the_format_pane() {
     assert_eq!(family(h.state()), FontFamily::Sans, "one step undoes it");
 }
 
+/// A scale bar's Font in the Format pane (#3468): Serif picked from the list is stored as one
+/// undoable step.
+#[test]
+fn a_scale_bars_font_is_picked_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, FontFamily};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Scale"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let bar = app.session.project.layouts[li].elements.iter().find(|e| e.name == "Scale Bar").unwrap().id;
+    app.layout.selected = Some(bar);
+    let family = move |app: &RustGisApp| match &app.session.project.layouts[li].element(bar).unwrap().kind {
+        ElementKind::ScaleBar { font, .. } => *font,
+        other => panic!("{other:?}"),
+    };
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert_eq!(family(h.state()), FontFamily::Sans);
+    h.get_by_role_and_label(Role::ComboBox, "Font").click();
+    h.run_steps(2);
+    h.get_by_label("Serif").click();
+    h.run_steps(3);
+    assert_eq!(family(h.state()), FontFamily::Serif);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(family(h.state()), FontFamily::Sans, "one step undoes it");
+}
+
+/// A family this computer hasn't doesn't widen a scale bar's Format pane (#3468): its long name
+/// is cut in the list and its note wraps in the column the pane already has.
+#[test]
+fn a_scale_bars_missing_font_does_not_widen_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Scale"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let bar = app.session.project.layouts[li].elements.iter().find(|e| e.name == "Scale Bar").unwrap().id;
+    app.layout.selected = Some(bar);
+    // The families indexed, so a name is shown as not installed from the first frame.
+    rustgis_engine::render::families::installed();
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(320.0, 1100.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(4);
+    // The right edge of the pane's column of fields, as the unit label's field fills it.
+    let column = h.get_by_role_and_label(Role::TextInput, "Unit label").rect().right();
+    let change = json!({"element": bar, "font": "A Family Nobody Has Installed 3468", "fallback": "serif"});
+    h.state_mut().run("layout.update", change).unwrap();
+    h.run_steps(4);
+    for rect in [
+        h.get_by_role_and_label(Role::ComboBox, "Font").rect(),
+        h.get_by_label_contains("This font isn't installed here").rect(),
+        h.get_by_role_and_label(Role::TextInput, "Unit label").rect(),
+    ] {
+        assert!(rect.right() <= column + 0.5, "{rect:?} past {column}");
+    }
+}
+
 /// A text element's "Wrap to the box" (#2346): off as it is added, on when ticked, as one
 /// undoable step, and off again.
 #[test]

@@ -33,6 +33,8 @@ pub(super) fn scale_bar_rows(
         unit_label_position,
         decimals,
         fit,
+        font,
+        font_name,
         ..
     } = &e.kind
     else {
@@ -83,6 +85,16 @@ pub(super) fn scale_bar_rows(
     // Its labels' points; their room follows, the bar keeping its size (#2581).
     if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
         update(app, json!({"textSize": pt}));
+    }
+    // The numbers' and unit's font, chosen as a text's is.
+    let (mut family, mut named) = (*font, font_name.clone());
+    if crate::textform::font_rows(ui, egui::Id::unique(("scale_font", id)), &mut family, &mut named, true) {
+        // A named family with its fallback, else the generic one.
+        let change = match &named {
+            Some(n) => json!({"font": n, "fallback": family.code()}),
+            None => json!({"font": family.code()}),
+        };
+        update(app, change);
     }
     // Each division split into parts, and divisions left of zero.
     for (label, key, current, max) in [

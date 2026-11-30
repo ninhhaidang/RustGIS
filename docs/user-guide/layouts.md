@@ -443,10 +443,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   points, 8 by default; the room over the bar and between the labels follows, the bar keeps its
   length and height and moves down, and right, in its box to make room for larger labels, which
   reach no further past its top and left than the default size's, and `null` gives the default
-  back) (`"style":"line","units":"miles","divisions":2,"color":"#1F4E79","textSize":12`). A box too
+  back) and the **Font** of its numbers and unit (sans-serif by default), with its **Fallback**,
+  both chosen as a text's are; its labels are measured in it, a wider family taking more room
+  (`"style":"line","units":"miles","divisions":2,"color":"#1F4E79","textSize":12,"font":"serif"`). A box too
   small for its labels and bar (too short, which draws the bar below it, too narrow for its last
   label, or so narrow that a larger last label runs into the first), or a label that runs off the
-  page, is said when its place, size, text size, units, divisions or details change or its frame is
+  page, is said when its place, size, text size, units, divisions, details or font change or its frame is
   drawn at another scale, and an export reports it as cut off, as it does a text. A locked scale bar
   refuses a new text size, `null` included. It also takes the details printed maps commonly use: **Subdivisions** (0 to 10: the first
   division after zero cut into unlabelled parts), **Divisions before zero** (0 to 2, counted toward the ten in all, labelled with

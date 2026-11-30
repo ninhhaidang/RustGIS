@@ -64,8 +64,9 @@ pub fn text_loss(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, id: u
 /// Whether a scale bar `e` drawn in `r` puts a label's ink past the page's `size` in pixels, and
 /// whether its box is too small for its labels and bar ([`BarLayout::cramped`]), its labels placed
 /// by [`bar_layout`] as the drawing places them: their line's middle at `label_y`, each centred on
-/// its advance as `text_at` draws it, and its unit label where it is drawn; and whether that unit
-/// label is shortened or left out to fit ([`BarLayout::unit_cut`]). `None` when it draws no bar.
+/// its advance in the bar's face as the drawing writes it, and its unit label where it is drawn;
+/// and whether that unit label is shortened or left out to fit ([`BarLayout::unit_cut`]). `None`
+/// when it draws no bar.
 pub(super) fn bar_labels_cut(
     layout: &Layout,
     maps: &[Map],
@@ -78,14 +79,16 @@ pub(super) fn bar_labels_cut(
     let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = &layout.element(*frame)?.kind else { return None };
     let m = maps.get(map_index(maps, map)?)?;
     let ground = m.ground_res_at(&frame_camera(m, *center, *scale, *bearing, *pitch));
-    let bar = bar_layout(r, ground, &BarOptions::of(&e.kind)?, f64::from(ppp), layout.decimal_comma)?;
+    let options = BarOptions::of(&e.kind)?;
+    let bar = bar_layout(r, ground, &options, f64::from(ppp), layout.decimal_comma)?;
+    let face = options.face;
     let (w, h) = size;
     // Its labels, centred on their divisions, and its unit label where it is drawn.
     let unit = bar.unit.as_ref().map(|u| (u.x, u.y, u.text.as_str(), matches!(u.align, text::Align::Center)));
     let drawn = bar.labels.iter().map(|(x, s)| (*x, bar.label_y, s.as_str(), true)).chain(unit);
     let off_page = drawn.into_iter().any(|(x, y, s, centred)| {
-        let pen = if centred { x - text::measure(s, bar.px / 1.33, false) / 2.0 } else { x };
-        text::styled_bounds(s, bar.px, text::Face::default(), 0.0)
+        let pen = if centred { x - text::measure_in(s, bar.px / 1.33, face) / 2.0 } else { x };
+        text::styled_bounds(s, bar.px, face, 0.0)
             .is_some_and(|ink| pen + ink.left() < 0.0 || y + ink.top() < 0.0 || pen + ink.right() > w || y + ink.bottom() > h)
     });
     Some((off_page, bar.cramped, bar.unit_cut))

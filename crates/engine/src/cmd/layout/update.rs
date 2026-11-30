@@ -73,8 +73,11 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
             unit_label_position,
             decimals,
             fit,
+            font,
+            font_name,
         } => {
-            if SCALE_BAR_LOOK_KEYS.iter().chain(SCALE_BAR_KEYS.iter()).all(|k| p.get(k).is_none()) {
+            let keys = SCALE_BAR_LOOK_KEYS.iter().chain(SCALE_BAR_KEYS.iter()).chain(["font", "fallback"].iter());
+            if keys.into_iter().all(|k| p.get(k).is_none()) {
                 return Ok(None);
             }
             let style = match given_name(p, "style", "alternating, stepped or line")? {
@@ -122,6 +125,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 }
                 Some(_) => return Err("unitLabel is text, or null for the unit's abbreviation".into()),
             };
+            let (font, font_name) = text_font(p, (*font, font_name.clone()))?;
             Ok(Some(ElementKind::ScaleBar {
                 frame: *frame,
                 units,
@@ -137,6 +141,8 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 unit_label_position,
                 decimals,
                 fit,
+                font,
+                font_name,
             }))
         }
         ElementKind::Rectangle { fill, outline, width, dash, .. } | ElementKind::Ellipse { fill, outline, width, dash } => {
@@ -401,8 +407,8 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::Text { italic, align, letter_spacing, font, font_name, .. }) => {
             Some((text_style(p, *italic, *align, *letter_spacing)?, text_font(p, (*font, font_name.clone()))?))
         }
-        // A north arrow's are read with its look, by `restyle`.
-        Some(ElementKind::NorthArrow { .. }) => None,
+        // A north arrow's and a scale bar's are read with their look, by `restyle`.
+        Some(ElementKind::NorthArrow { .. } | ElementKind::ScaleBar { .. }) => None,
         _ if gives_font(p) => return Err(ONLY_TEXT_FONT.into()),
         _ => None,
     };
@@ -431,10 +437,11 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::Text { bold, .. }) => b(p, "bold").unwrap_or(*bold),
         _ => false,
     };
-    // The family asked for: a text's, or a north arrow's, whose `N` is bold.
+    // The family asked for: a text's, a north arrow's, whose `N` is bold, or a scale bar's.
     let asked = match (&new_text_style, &restyled) {
         (Some(((italic, _, _), (f, n))), _) => Some((*f, n.as_deref(), (bold_now, *italic))),
         (None, Some(ElementKind::NorthArrow { font, font_name, .. })) => Some((*font, font_name.as_deref(), (true, false))),
+        (None, Some(ElementKind::ScaleBar { font, font_name, .. })) => Some((*font, font_name.as_deref(), (false, false))),
         _ => None,
     };
     let font_told = asked

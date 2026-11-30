@@ -198,6 +198,10 @@ mod layout_open;
 #[path = "tests/layout_north_font.rs"]
 mod layout_north_font;
 
+/// A scale bar's font (#3468).
+#[path = "tests/layout_scale_font.rs"]
+mod layout_scale_font;
+
 #[path = "tests/sde_connections.rs"]
 mod sde_connections;
 
@@ -49030,11 +49034,12 @@ fn text_elements_take_a_font_family() {
         assert!(s.run("layout.addElement", &json!({"kind": "text", "font": bad})).is_err());
     }
     assert_eq!(font(&s, title), FontFamily::Serif);
-    // Only a text or a north arrow takes a family: another element refuses it rather than ignore it.
-    let bar = s.run("layout.addElement", &json!({"kind": "scaleBar"})).unwrap()["element"].clone();
-    let err = s.run("layout.update", &json!({"element": bar, "font": "serif"})).unwrap_err();
+    // Only a text, a north arrow or a scale bar takes a family: another element refuses it rather
+    // than ignore it.
+    let shape = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].clone();
+    let err = s.run("layout.update", &json!({"element": shape, "font": "serif"})).unwrap_err();
     assert!(err.contains("only text elements"), "{err}");
-    assert!(s.run("layout.addElement", &json!({"kind": "scaleBar", "font": "serif"})).unwrap_err().contains("only text elements"));
+    assert!(s.run("layout.addElement", &json!({"kind": "rectangle", "font": "serif"})).unwrap_err().contains("only text elements"));
     // The page draws either way.
     assert!(s.run("layout.update", &json!({"element": title, "text": "Mapa do Brasil", "bold": true, "italic": true})).is_ok());
     assert!(!crate::cmd::layout::layout_bytes(&mut s, 0, false, 72.0, false).unwrap().is_empty());
@@ -49103,8 +49108,8 @@ fn text_elements_take_an_installed_font_family_by_name() {
         assert!(s.run("layout.update", &p).is_err(), "{bad}");
     }
     assert_eq!(font(&s, id), (FontFamily::Sans, None), "a refused call changes nothing");
-    let bar = s.run("layout.addElement", &json!({"kind": "scaleBar"})).unwrap()["element"].clone();
-    assert!(s.run("layout.update", &json!({"element": bar, "fallback": "serif"})).unwrap_err().contains("only text elements"));
+    let shape = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].clone();
+    assert!(s.run("layout.update", &json!({"element": shape, "fallback": "serif"})).unwrap_err().contains("only text elements"));
     // An installed family, where this computer has a small one (its file read whatever the
     // session's budget): kept as the font names it, its fallback its own class, and nothing said.
     let small = |f: &&rustgis_render::families::Family| {

@@ -96,14 +96,26 @@ pub(super) fn bar_label(total: f64, divisions: usize, i: usize, abbr: &str, comm
 /// included, so a box can be the size of its bar (#1379). `width_pt` when no narrower one draws
 /// that bar; `None` when it draws none.
 pub fn scale_bar_width_pt(ground_per_pt: f64, width_pt: f64, bar: (ScaleUnits, usize, f64), comma: bool, pad_pt: f64) -> Option<f64> {
+    plain_width_pt(ground_per_pt, width_pt, bar, text::Face::default(), comma, pad_pt)
+}
+
+/// [`scale_bar_width_pt`] with the labels measured in `face`.
+fn plain_width_pt(
+    ground_per_pt: f64,
+    width_pt: f64,
+    bar: (ScaleUnits, usize, f64),
+    face: text::Face,
+    comma: bool,
+    pad_pt: f64,
+) -> Option<f64> {
     let (units, divisions, text_size) = bar;
     let k = layout_text_scale(text_size, SCALE_BAR_TEXT_PT);
     let plan = bar_plan(ground_per_pt, width_pt, units)?;
     let divisions = divisions.clamp(1, rustgis_map::layout::MAX_SCALE_DIVISIONS);
     let len = plan.total * plan.unit_m / ground_per_pt;
     let last = bar_label(plan.total, divisions, divisions, plan.abbr, comma);
-    let half = f64::from(text::measure(&last, (SCALE_BAR_TEXT_PT * k) as f32, false)) / 2.0;
-    let inset = f64::from(bar_inset(&bar_label(plan.total, divisions, 0, plan.abbr, comma), k as f32, 1.0));
+    let half = f64::from(text::measure_in(&last, (SCALE_BAR_TEXT_PT * k) as f32, face)) / 2.0;
+    let inset = f64::from(bar_inset(&bar_label(plan.total, divisions, 0, plan.abbr, comma), k as f32, 1.0, face));
     // A little over the share the bar takes, so the f32 rectangle an export rebuilds the width
     // from (its error growing with the element's place on the page) doesn't pick the next shorter
     // length: a ten-thousandth, 0.003 mm on a 30 mm box.
@@ -121,7 +133,8 @@ pub fn scale_bar_width_pt(ground_per_pt: f64, width_pt: f64, bar: (ScaleUnits, u
 pub fn scale_bar_box_width_pt(ground_per_pt: f64, width_pt: f64, bar: &ElementKind, comma: bool, pad_pt: f64) -> Option<f64> {
     let options = BarOptions::of(bar)?;
     if !bar.scale_bar_uses_details() {
-        return scale_bar_width_pt(ground_per_pt, width_pt, (options.units, options.divisions, options.text_size), comma, pad_pt);
+        let bar = (options.units, options.divisions, options.text_size);
+        return plain_width_pt(ground_per_pt, width_pt, bar, options.face, comma, pad_pt);
     }
     // At a point a pixel; the height leaves the width as it is.
     let place = |w: f64| Rect::from_xywh(0.0, 0.0, w as f32, 60.0).and_then(|r| bar_layout(r, ground_per_pt, &options, 1.0, comma));
@@ -163,8 +176,8 @@ pub fn scale_bar_box_width_pt(ground_per_pt: f64, width_pt: f64, bar: &ElementKi
 /// reaches no further past the side than it does at the default size, as the bar moves down to
 /// keep its labels from reaching higher. At the default size, [`BAR_INSET`]: pixels, as the
 /// drawing has always placed the bar, not following `ppp`, which only the labels' widths do.
-pub(super) fn bar_inset(first: &str, k: f32, ppp: f32) -> f32 {
-    let half = |k: f32| text::measure(first, SCALE_BAR_TEXT_PT as f32 * k * ppp, false) / 2.0;
+pub(super) fn bar_inset(first: &str, k: f32, ppp: f32, face: text::Face) -> f32 {
+    let half = |k: f32| text::measure_in(first, SCALE_BAR_TEXT_PT as f32 * k * ppp, face) / 2.0;
     (BAR_INSET * k).max(half(k) - (half(1.0) - BAR_INSET).max(0.0))
 }
 
@@ -182,6 +195,8 @@ pub(super) struct BarOptions<'a> {
     pub(super) decimals: Option<u8>,
     pub(super) text_size: f64,
     pub(super) fit: ScaleBarFit,
+    /// The face its labels are drawn and measured in.
+    pub(super) face: text::Face,
 }
 
 impl<'a> BarOptions<'a> {
@@ -199,11 +214,14 @@ impl<'a> BarOptions<'a> {
             decimals,
             text_size,
             fit,
+            font,
+            font_name,
             ..
         } = kind
         else {
             return None;
         };
+        let face = text_style(false, false, *font, font_name.as_deref(), TextAlign::Center, 0.0).face;
         Some(BarOptions {
             units: *units,
             divisions: *divisions,
@@ -216,6 +234,7 @@ impl<'a> BarOptions<'a> {
             decimals: *decimals,
             text_size: *text_size,
             fit: *fit,
+            face,
         })
     }
 }
@@ -348,7 +367,7 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
     let bar_h = (r.height() * 0.28).min(6.0 * p);
     // Its labels' size, and the default's, in pixels.
     let (px, px8) = (SCALE_BAR_TEXT_PT as f32 * k * 1.33 * p, SCALE_BAR_TEXT_PT as f32 * 1.33 * p);
-    let measure_at = |s: &str, px: f32| text::measure(s, px / 1.33, false);
+    let measure_at = |s: &str, px: f32| text::measure_in(s, px / 1.33, bar.face);
     let measure = |s: &str| measure_at(s, px);
     let half = |s: &str| measure(s) / 2.0;
     let gap = 3.0 * k * p;
@@ -405,7 +424,7 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
     // How far in the bar starts for labels `k` times the default size: past a first label before
     // zero, or as far as the first label at zero needs ([`bar_inset`]).
     let zero = number(total, divs, 0);
-    let inset_at = |k: f32, pad: f32| if before > 0 { BAR_INSET * k + pad } else { bar_inset(&zero, k, p) };
+    let inset_at = |k: f32, pad: f32| if before > 0 { BAR_INSET * k + pad } else { bar_inset(&zero, k, p, bar.face) };
     let x0 = r.x() + inset_at(k, pad);
     // The box less the insets the bar keeps.
     let (inner_left, inner_right) = (r.x() + BAR_INSET, r.right() - BAR_INSET);
@@ -592,11 +611,21 @@ pub(super) fn scale_bar(pm: &mut Canvas, r: Rect, ground_per_pt: f64, bar: &BarO
         }
     }
     // Labels at the divisions, over or under the bar, and the unit label where it is asked.
+    // A line of it, placed across as `align` says, in the bar's face.
+    let draw_label = |pm: &mut Canvas, s: &str, x: f32, y: f32, align: text::Align| {
+        let w = || text::measure_in(s, px / 1.33, bar.face);
+        let left = match align {
+            text::Align::Left => x,
+            text::Align::Center => x - w() / 2.0,
+            text::Align::Right => x - w(),
+        };
+        text::styled_at(pm, s, left, y, px, dark, bar.face, 0.0);
+    };
     for (x, s) in &labels {
-        text::text_at(pm, s, *x, label_y, px, dark, false, text::Align::Center, false);
+        draw_label(pm, s, *x, label_y, text::Align::Center);
     }
     if let Some(BarUnit { x, y, text: shown, align }) = unit {
-        text::text_at(pm, &shown, x, y, px, dark, false, align, false);
+        draw_label(pm, &shown, x, y, align);
     }
 }
 

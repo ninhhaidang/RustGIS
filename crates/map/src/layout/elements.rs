@@ -112,6 +112,12 @@ pub enum ElementKind {
         /// What gives way when the bar's length does not fit its box.
         #[serde(default, skip_serializing_if = "is_default")]
         fit: ScaleBarFit,
+        /// The numbers' and unit's family, as a text's `font`; left out when sans.
+        #[serde(default, skip_serializing_if = "is_sans")]
+        font: FontFamily,
+        /// An installed family for them, as a text's `font_name`.
+        #[serde(default, deserialize_with = "crate::symbology::de_font", skip_serializing_if = "Option::is_none")]
+        font_name: Option<String>,
     },
     Legend {
         frame: u32,
@@ -627,6 +633,8 @@ impl ElementKind {
             unit_label_position: UnitLabelPosition::default(),
             decimals: None,
             fit: ScaleBarFit::default(),
+            font: FontFamily::Sans,
+            font_name: None,
         }
     }
 
@@ -897,10 +905,12 @@ impl ElementKind {
         matches!(self, ElementKind::Colorbar { text_size, decimals, .. } if !is_colorbar_text_pt(text_size) || decimals.is_some())
     }
 
-    /// The installed family a text or a north arrow's `N` is set in by name.
+    /// The installed family a text, a north arrow's `N` or a scale bar's labels are set in by name.
     pub fn named_font(&self) -> Option<&str> {
         match self {
-            ElementKind::Text { font_name, .. } | ElementKind::NorthArrow { font_name, .. } => font_name.as_deref(),
+            ElementKind::Text { font_name, .. } | ElementKind::NorthArrow { font_name, .. } | ElementKind::ScaleBar { font_name, .. } => {
+                font_name.as_deref()
+            }
             _ => None,
         }
     }
@@ -909,6 +919,12 @@ impl ElementKind {
     /// its `N` in the sans and save it again without.
     pub fn north_arrow_uses_font(&self) -> bool {
         matches!(self, ElementKind::NorthArrow { font, font_name, .. } if !is_sans(font) || font_name.is_some())
+    }
+
+    /// Whether this is a scale bar with a font of its own (#3468): an older reader would draw its
+    /// labels in the sans and save it again without.
+    pub fn scale_bar_uses_font(&self) -> bool {
+        matches!(self, ElementKind::ScaleBar { font, font_name, .. } if !is_sans(font) || font_name.is_some())
     }
 
     /// Whether a chart uses what a chart had none of before (grouping, its statistic, its order,

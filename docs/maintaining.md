@@ -333,6 +333,14 @@ north arrow with a font other than the sans require it too. A saved `layout.impo
 `project.openText` whose project needs it. A saved `layout.update` doesn't: it names no element
 kind, and an older reader refuses a font on a north arrow when the step runs.
 
+Projects with a layout scale bar whose labels have a font of their own (`font` or `font_name` on a
+scale bar) require `layout-scale-bar-font`, so an older reader refuses them instead of drawing the
+sans-serif and saving the bar again without (#3468). Saved `layout.addElement` commands for a scale
+bar with a font other than the sans require it too. A saved `layout.import` or
+`report.existingTemplate` carrying such a bar requires it as well, as does a saved
+`project.openText` whose project needs it. A saved `layout.update` doesn't, for the reason given for
+a north arrow's.
+
 Projects with a map frame whose border isn't the default dark grey 0.8 pt line (`border_color`,
 `border_width` on a map frame, a width of 0 drawing none) require `layout-frame-border`, so an
 older reader refuses them instead of drawing the default border and saving the frame again

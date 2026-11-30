@@ -408,6 +408,8 @@ pub(crate) fn font_rows(ui: &mut Ui, id: egui::Id, fam: &mut FontFamily, name: &
     let search_id = id.with("font_search");
     let list = egui::ComboBox::from_id_salt(id.with("font"))
         .selected_text(shown)
+        // A long family's name is cut with an ellipsis rather than widen a narrow pane.
+        .truncate()
         .height(320.0)
         .close_behavior(crate::labelpane::SEARCHED_LIST_CLOSES)
         .show_ui(ui, |ui| {

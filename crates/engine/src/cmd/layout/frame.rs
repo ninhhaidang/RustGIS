@@ -305,7 +305,7 @@ pub(in crate::cmd::layout) fn frame_view_changed(s: &mut Session, li: usize, fra
 /// box as wide as `before` (what it was measured from before the change: its frame, bar and text)
 /// is measured again: one set by hand keeps its width. A change to the text under the bar or to
 /// anything of the bar's that changes its labels or their room (its units, divisions, text size,
-/// subdivisions, divisions before zero, labels, unit label and where it sits, decimals or fit)
+/// subdivisions, divisions before zero, labels, unit label and where it sits, decimals, fit or font)
 /// measures it again too, with every setting the bar has. A box that would then cover the legend,
 /// locator or north arrow, which it didn't, stays as it was, which is said.
 pub(in crate::cmd::layout) fn refit_scale_box(s: &mut Session, li: usize, before: &BoxBasis) {

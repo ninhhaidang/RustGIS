@@ -131,8 +131,8 @@ fn a_bad_font_or_fallback_is_refused() {
 #[test]
 fn an_element_without_a_font_still_refuses_one() {
     let (mut s, _) = arrowed(json!({}));
-    let said = "only text elements and north arrows take a font or a fallback";
-    let bar = s.run("layout.addElement", &json!({"kind": "scaleBar"})).unwrap()["element"].clone();
-    refused(&mut s, "layout.update", json!({"element": bar, "font": "serif"}), said);
+    let said = "only text elements, north arrows and scale bars take a font or a fallback";
+    let shape = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].clone();
+    refused(&mut s, "layout.update", json!({"element": shape, "font": "serif"}), said);
     refused(&mut s, "layout.addElement", json!({"kind": "rectangle", "font": "serif"}), said);
 }

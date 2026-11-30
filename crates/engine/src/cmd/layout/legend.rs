@@ -262,8 +262,8 @@ pub(in crate::cmd) fn say_unfitted_legends_in(
 /// What a scale bar is given that changes its labels (#2581): its text size (`null` included, which
 /// gives the default back), its units and divisions, which change what they say, and its details,
 /// which change its rows, its labels and the room they have (`null` included: a unit label given
-/// back is its abbreviation again).
-pub(in crate::cmd::layout) const BAR_FIT_KEYS: [&str; 10] = [
+/// back is its abbreviation again), and the font they are measured in.
+pub(in crate::cmd::layout) const BAR_FIT_KEYS: [&str; 12] = [
     "textSize",
     "units",
     "divisions",
@@ -274,6 +274,8 @@ pub(in crate::cmd::layout) const BAR_FIT_KEYS: [&str; 10] = [
     "unitLabelPosition",
     "decimals",
     "fit",
+    "font",
+    "fallback",
 ];
 
 /// The `"columns"` a legend is given, refused outside 1 to [`MAX_LEGEND_COLUMNS`]: the one reader
