@@ -3976,3 +3976,11 @@ fn layers_past_the_limit_are_coded_only_when_one_holds_data() {
     assert_eq!(past(memory), Some(None), "a memory layer opens empty: plain");
     assert_eq!(past(vector), Some(Some(rustgis_data::loss::LossCode::DroppedFeature)));
 }
+
+/// Without a redactor (no engine session in this process), an expression that would be cut isn't
+/// quoted at all, while a short one is quoted whole, as its note is redacted when published.
+#[test]
+fn a_quoted_expression_fails_closed_without_a_redactor() {
+    assert_eq!(super::quoted_expression("  \"a\" = 1 "), "\"a\" = 1");
+    assert_eq!(super::quoted_expression(&"x".repeat(81)), "…");
+}

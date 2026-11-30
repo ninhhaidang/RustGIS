@@ -324,7 +324,7 @@ fn build_package(
         if !photos.missing.is_empty() {
             let named = &photos.missing;
             losses.push(format!(
-                "{} photo(s) a photos field names aren't files on this computer by their full path, so they stayed out of the field package: {}",
+                "{} photo(s) a photos field names aren't on this computer (or aren't named by a full path), so they stayed out of the field package: {}",
                 named.len(),
                 some_of(named)
             ));
@@ -1337,7 +1337,12 @@ fn unpacked_index(folder: &Path, package: &str) -> Result<std::collections::Hash
     // that carried no photo has none; one whose photos are there without it is damaged.
     let file = folder.join(INDEX_FILE);
     if matches!(std::fs::symlink_metadata(&file), Err(e) if e.kind() == std::io::ErrorKind::NotFound) {
-        let photos = std::fs::read_dir(folder).map_err(|e| format!("{}: {e}", folder.display()))?.next().is_some();
+        // The photos folder itself gone since (removed by hand): no photos, not a damaged index.
+        let photos = match std::fs::read_dir(folder) {
+            Ok(mut d) => d.next().is_some(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => false,
+            Err(e) => return Err(format!("{}: {e}", folder.display())),
+        };
         return if photos { Err(format!("{}: missing beside the photos", file.display())) } else { Ok(std::collections::HashMap::new()) };
     }
     let bytes = crate::project::read_file(&file, MAX_INDEX)?;
@@ -2875,7 +2880,7 @@ mod tests {
         assert!(entries.iter().any(|(n, b)| n == "photos/home-00002.jpg" && b == b"of a feature deleted in the field"));
         // The two named that aren't files here (one by no full path) are counted, for the sender
         // and the crew.
-        let expected = "2 photo(s) a photos field names aren't files on this computer by their full path";
+        let expected = "2 photo(s) a photos field names aren't on this computer (or aren't named by a full path)";
         let said: Vec<String> = home.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert_eq!(said.iter().filter(|t| t.starts_with(expected) && t.contains("relative.jpg")).count(), 1, "{said:?}");
         let unpacked = temp.path().join("field");
@@ -3052,6 +3057,33 @@ mod tests {
         package(&mut field, &Value::Null).unwrap();
         let said: Vec<String> = field.notices_since(mark).iter().map(|n| n.text.clone()).collect();
         assert!(said.iter().any(|t| t.starts_with("The photo index of the field package this map came from couldn't be read")), "{said:?}");
+    }
+
+    /// The photos folder of an unpacked package removed by hand since: sending back says the
+    /// photo isn't on this device, as for any absent file, not that the photo index is damaged.
+    #[test]
+    fn a_removed_photos_folder_is_no_photos_not_a_damaged_index() {
+        let temp = Temp::new("photos-gone");
+        let mut home = sample();
+        home.path = Some(temp.path().join("home.rgis"));
+        let cities = layer(&home, "Cities");
+        home.run("edit.addField", &json!({"layer": cities, "name": "photos", "type": "text"})).unwrap();
+        let photo = temp.path().join("site.jpg");
+        std::fs::write(&photo, b"a picture").unwrap();
+        home.run("edit.setValue", &json!({"layer": cities, "row": 0, "field": "photos", "value": photo.display().to_string()})).unwrap();
+        let (_, out) = package(&mut home, &json!({"name": "Gone", "extent": [-180.0, -85.0, 180.0, 85.0]})).unwrap();
+        let unpacked = temp.path().join("field");
+        let text = unpack_into(&out, &unpacked).unwrap().0;
+        let mut field = opened(project_in(&text, &unpacked).unwrap());
+        field.opened_package = Some(temp.path().join("sent.rgisfield"));
+        let there = unpacked.join("photos").join("home-00001.jpg");
+        field.run("edit.setValue", &json!({"layer": cities, "row": 0, "field": "photos", "value": there.display().to_string()})).unwrap();
+        std::fs::remove_dir_all(unpacked.join("photos")).unwrap();
+        let mark = field.notice_mark();
+        package(&mut field, &Value::Null).unwrap();
+        let said: Vec<String> = field.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(!said.iter().any(|t| t.contains("couldn't be read")), "{said:?}");
+        assert!(said.iter().any(|t| t.contains("aren't on this device")), "{said:?}");
     }
 
     /// Unpacked into a folder whose name isn't UTF-8, a photo from home keeps its name at home

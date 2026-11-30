@@ -149,6 +149,12 @@ OID `id=7` and string `name=Place`. `feature-xy.pbf` (100 bytes) is clean.
 `hasM`, a third coordinate 37, and that component's unit scale/zero translation.
 The clean file serves both pairs. This tests separate dimension flags, not renamed files.
 
+| File | Bytes | SHA-256 |
+|---|---|---|
+| `feature-xy.pbf` | 100 | `c02aea6cf56166128686f1a6c8034844739965a64a823f60b04e2464b9e8744f` |
+| `feature-xyz.pbf` | 121 | `f0fec1f171e722353b82905c467a3371d98e32e807f4a073ac1018bdd393e463` |
+| `feature-xym.pbf` | 121 | `bf2bb92583b29a78993694e108260d86b9bebcb00b474c4a175e8a8524fe437e` |
+
 The corpus checks exact geometry, feature ID, field names/types and attributes through
 `esripbf::read` and `layer.addData`, with no skipped features. The native and command
 messages must be exactly the one-feature Z/M drop message for XYZ/XYM and absent for XY.

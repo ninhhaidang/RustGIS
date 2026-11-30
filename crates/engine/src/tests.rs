@@ -1235,9 +1235,13 @@ fn simulation_respects_selected_polygons_and_the_definition_query() {
             if query == "missing = 1" {
                 assert!(notices[0].text.contains("Polygons {error}") && notices[0].text.contains("missing"), "{notices:?}");
                 let translated = notices[0].translated(|key, args| {
-                    assert_eq!(key, "1 layer with an unreadable definition query; reading without that query: {layer}: {error}");
-                    assert_eq!(args.iter().find(|(key, _)| *key == "layer").map(|(_, value)| *value), Some("Polygons {error}"));
-                    assert!(args.iter().any(|(key, value)| *key == "error" && value.contains("missing")));
+                    if key == "{layer}: {error}" {
+                        assert_eq!(args.iter().find(|(key, _)| *key == "layer").map(|(_, value)| *value), Some("Polygons {error}"));
+                        assert!(args.iter().any(|(key, value)| *key == "error" && value.contains("missing")));
+                    } else {
+                        assert_eq!(key, "{count} layer with an unreadable definition query; reading without that query: {layers}");
+                        assert_eq!(args.iter().find(|(key, _)| *key == "count").map(|(_, value)| *value), Some("1"));
+                    }
                     key.to_string()
                 });
                 assert!(translated.is_some(), "the query fallback must retain a translatable template");
@@ -1286,8 +1290,11 @@ fn route_reports_unreadable_query_and_keeps_query_only_network() {
             assert!(
                 notices[0]
                     .translated(|key, args| {
-                        assert_eq!(key, "1 layer with an unreadable definition query; reading without that query: {layer}: {error}");
-                        assert_eq!(args.iter().find(|(key, _)| *key == "layer").map(|(_, value)| *value), Some("Roads {error}"));
+                        if key == "{layer}: {error}" {
+                            assert_eq!(args.iter().find(|(key, _)| *key == "layer").map(|(_, value)| *value), Some("Roads {error}"));
+                        } else {
+                            assert_eq!(key, "{count} layer with an unreadable definition query; reading without that query: {layers}");
+                        }
                         key.to_string()
                     })
                     .is_some()
@@ -1361,6 +1368,27 @@ fn neighborhood_reports_unreadable_queries_and_keeps_query_only_search() {
             }
         }
     }
+}
+
+/// Six layers with unreadable queries name five and count the last one in the singular.
+#[test]
+fn six_unreadable_queries_count_one_more_layer() {
+    use rustgis_data::{Coord, Dataset, Geometry, GeometryType};
+    let mut s = Session::new(Project::default());
+    for i in 0..6 {
+        let mut ds = Dataset::new(format!("Road {i}"), GeometryType::Point, vec![]);
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![]);
+        let id = s.map_mut().add_dataset(ds);
+        s.map_mut().layer_mut(id).unwrap().definition_query = Some("missing = 1".into());
+    }
+    let mark = s.notice_mark();
+    s.run("analysis.neighborhood", &json!({"lon": 0, "lat": 0, "radius": 100})).unwrap();
+    let notices = s.notices_since(mark);
+    assert_eq!(notices.len(), 1);
+    let text = &notices[0].text;
+    assert!(text.starts_with("6 layers with unreadable definition queries"), "{text}");
+    assert!(text.ends_with("; 1 more layer"), "{text}");
+    assert!(!text.contains("1 more layers"), "{text}");
 }
 
 /// The fallback count covers every searched layer, while the recursive diagnostic list stays
@@ -3865,6 +3893,30 @@ fn a_calculation_past_the_length_limit_is_refused_by_rules_and_calculate_field()
     assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("rule(s)")), "{:?}", s.notices_since(mark));
 }
 
+/// A constraint rule that no longer reads (one past the length limit, from an earlier version or a
+/// hand-edited file) is skipped by an edit and said once; a constraint that reads says nothing.
+#[test]
+fn a_constraint_rule_that_no_longer_reads_is_said_when_an_edit_skips_it() {
+    let mut s = numbered_points(&[1]);
+    let id = s.map().layer_by_name("Herds").unwrap().id;
+    let rule = |expression: String| rustgis_map::design::AttributeRule {
+        name: "Long".into(),
+        kind: rustgis_map::design::RuleKind::Constraint,
+        field: String::new(),
+        expression,
+    };
+    s.map_mut().layer_mut(id).unwrap().design.rules.push(rule(format!("'{}'", "a".repeat(rustgis_data::query::MAX_LEN - 1))));
+    let mark = s.notice_mark();
+    s.run("edit.setValue", &json!({"layer": "Herds", "row": 0, "field": "n", "value": 2})).unwrap();
+    let said: Vec<&str> = s.notices_since(mark).iter().map(|n| n.text.as_str()).filter(|t| t.contains("no longer read")).collect();
+    assert_eq!(said, ["Herds: 1 constraint rule(s) skipped because they no longer read, so edits weren't checked against them: Long"]);
+    // A constraint that reads, and holds: nothing said.
+    s.map_mut().layer_mut(id).unwrap().design.rules = vec![rule("n > 0".into())];
+    let mark = s.notice_mark();
+    s.run("edit.setValue", &json!({"layer": "Herds", "row": 0, "field": "n", "value": 3})).unwrap();
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("no longer read")), "{:?}", s.notices_since(mark));
+}
+
 /// A layer of points read from GeoJSON, one for each value given, in that order: the integer
 /// field `n` holds it, the text field `code` its digits, the text field `name` "h" and them.
 fn numbered_points(values: &[i64]) -> Session {
@@ -6159,7 +6211,7 @@ fn removing_a_perpendicular_label_line_says_so() {
     s.run("layer.remove", &json!({"layer": "Rivers"})).unwrap();
     let notes = said(&s, mark);
     assert_eq!(notes.len(), 1, "{notes:?}");
-    assert!(notes[0].contains("1 perpendicular labels' line layer 'Rivers' removed"), "{notes:?}");
+    assert!(notes[0].contains("the line layer 'Rivers' that perpendicular labels are square to was removed"), "{notes:?}");
     let c = s.map().layer_by_name("Cities").unwrap().labels.default.clone();
     assert_eq!((c.placement, c.square_to.unwrap().layer.as_str()), (crate::map::LabelPlacement::Perpendicular, "Rivers"));
 }
@@ -6214,7 +6266,7 @@ fn labels_are_guided_along_a_line_layer() {
     let mark = s.notices_given();
     s.run("layer.remove", &json!({"layer": "Waters"})).unwrap();
     let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("guide layer")).map(|n| n.text.clone()).collect();
-    assert!(said.len() == 1 && said[0].contains("1 guide layer(s) 'Waters' removed"), "{said:?}");
+    assert!(said.len() == 1 && said[0].contains("the guide layer 'Waters' was removed"), "{said:?}");
     place(&mut s, "Lakes", Value::Null).unwrap();
     assert_eq!(guide(&s), None);
     let said = |v: &Value| {
@@ -8970,8 +9022,8 @@ fn hostile_params_never_panic(shard: usize) {
                     // unchanged and catches any row, attribute or geometry mutation.
                     l.dataset.features.clone(),
                     l.selection.len(),
-                    l.labels.enabled,
-                    l.labels.default.field.len(),
+                    l.renderer.clone(),
+                    l.labels.clone(),
                     l.definition_query.as_deref().map(str::len),
                 )
             })
@@ -12467,6 +12519,13 @@ fn a_terrain_block_object_changes_only_the_keys_it_gives() {
     s.run("map.terrain", &json!({"block": false})).unwrap();
     let b = block(s.run("map.terrain", &json!({"block": {"depth": 200}})).unwrap());
     assert_eq!((b["extent_from"].as_str(), &b["walls"], b["depth"].as_f64()), (Some("layer"), &json!("#C8B89A"), Some(200.0)));
+    // On a switch to elevation tiles, a block given in the call isn't merged onto one cut to the
+    // DEM's extent, which the switch drops: none of its settings carry over. (One cut to polygons
+    // has a box of its own, so it carries over, settings and shape, as without a block given.)
+    let tiles = "https://e.com/{z}/{x}/{y}.png";
+    s.run("map.terrain", &json!({"layer": dem, "block": {"extent": null, "depth": 50, "walls": "#806040"}})).unwrap();
+    let b = block(s.run("map.terrain", &json!({"tiles": tiles, "block": {"extent": inside}})).unwrap());
+    assert_eq!((&b["walls"], b["depth"].as_f64()), (&json!("#C8B89A"), None), "{b}");
 }
 
 #[test]
@@ -21874,7 +21933,7 @@ fn saving_kept_conflicts_counts_numbers_written_as_null_and_refuses_bad_shapes()
     let (done, notices) = said(&mut s);
     assert!(done.is_ok(), "{done:?}");
     assert!(
-        notices.iter().any(|n| n.contains("1 attribute value(s)") && n.contains("offline area 'Fieldwork''s conflicts")),
+        notices.iter().any(|n| n.contains("1 attribute value(s)") && n.contains("the conflicts of offline area 'Fieldwork'")),
         "{notices:?}"
     );
     let before = std::fs::read(&path).unwrap();
@@ -55723,8 +55782,8 @@ fn a_grib_files_byte_range_is_added_as_the_file() {
         (json!({"url": format!("{base}/a.tif"), "bytes": [0, 9]}), "a range of another format isn't a file"),
         (json!({"url": format!("{base}/a.tif"), "bytes": [0, 9], "format": "grib"}), "the address names a.tif"),
         (json!({"url": grb, "bytes": [9, 0]}), "comes after the last"),
-        (json!({"url": grb, "bytes": [0, 64 << 20]}), "more than a range may have (64 MB)"),
-        (json!({"url": grb, "bytes": [0, u64::MAX]}), "more than a range may have (64 MB)"),
+        (json!({"url": grb, "bytes": [0, 64 << 20]}), "more than a range may have (64 MiB)"),
+        (json!({"url": grb, "bytes": [0, u64::MAX]}), "more than a range may have (64 MiB)"),
         (json!({"url": grb, "bytes": "0-9"}), "two octet offsets"),
         (json!({"url": grb, "bytes": [0, 9], "format": "tiff"}), "the one format a byte range is read as"),
         (json!({"url": grb, "format": "grib"}), "\"format\" goes with \"bytes\""),
@@ -56775,6 +56834,22 @@ fn background_raster_function_says_unread_keep() {
     assert_eq!(said(&s), 2, "{:?}", s.notices.last());
 }
 
+/// Past the eight runs kept waiting to land, a ninth is refused rather than forgetting the
+/// oldest, which then still waits for its raster.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_ninth_waiting_raster_run_is_refused_and_the_first_still_waits() {
+    use crate::cmd::workflows::{raster_start, raster_waiting};
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    let dem = s.map().layers.iter().find(|l| l.is_raster()).unwrap().name.clone();
+    let p = json!({"layer": dem, "function": "slope"});
+    let runs: Vec<_> = (0..8).map(|_| raster_start(&mut s, "raster.function", &p).unwrap()).collect();
+    let e = raster_start(&mut s, "raster.function", &p).err().unwrap();
+    assert_eq!(e, "too many Analysis runs are under way: wait for one to finish");
+    assert!(runs.iter().all(|r| raster_waiting(&s, r.id)), "every earlier run still waits");
+}
+
 /// Viewshed and Interpolate made on another thread, as the Analysis pane runs them (#1291 step 3):
 /// the raster handed over (`ran`) is the one the command makes here, a cancelled run is an error
 /// saying so, and a run whose project was closed meanwhile adds nothing.
@@ -57287,10 +57362,13 @@ fn raster_tools_run_on_another_thread() {
         // The answer is the added layer's, whatever else the command says.
         assert!(there["width"].is_u64() && there["bands"].is_u64(), "{command}: {there}");
         let run = raster_start(&mut s, command, &p).unwrap();
+        let id = run.id;
         let control = Control::new();
         control.cancel();
         let e = run.run(&control).err().unwrap();
         assert!(e.contains("was cancelled"), "{command}: {e}");
+        // Forgotten, as the desktop forgets a run that failed.
+        crate::cmd::workflows::raster_abandon(&mut s, id);
     }
     // Their inputs are read when they start: a missing one is refused then.
     assert!(raster_start(&mut s, "raster.change", &json!({"before": dem, "after": "nowhere"})).err().unwrap().contains("nowhere"));
@@ -57372,9 +57450,11 @@ fn a_mosaic_made_on_another_thread_is_the_one_made_here() {
         let files = || std::fs::read_dir(&dir).unwrap().count();
         let before = files();
         let run = raster_start(&mut s, "raster.mosaic", &p).unwrap();
+        let dropped = run.id;
         let mark = s.notice_mark();
         let made = std::thread::spawn(move || run.run(&Control::new())).join().unwrap().unwrap();
         drop(made);
+        crate::cmd::workflows::raster_abandon(&mut s, dropped);
         assert!(file.is_none() || std::fs::read(&path_there).unwrap() == b"before", "{inputs}");
         assert_eq!(files(), before, "{inputs}: a staged file was left");
         let run = raster_start(&mut s, "raster.mosaic", &p).unwrap();
@@ -57414,7 +57494,13 @@ fn a_mosaic_made_on_another_thread_is_the_one_made_here() {
         assert!(here.contains(why), "{p}: {here}");
         let there = match raster_start(&mut s, "raster.mosaic", &p) {
             Err(e) => (e, false),
-            Ok(run) => (std::thread::spawn(move || run.run(&Control::new())).join().unwrap().err().unwrap(), true),
+            Ok(run) => {
+                let id = run.id;
+                let e = std::thread::spawn(move || run.run(&Control::new())).join().unwrap().err().unwrap();
+                // Forgotten, as the desktop forgets a run that failed.
+                crate::cmd::workflows::raster_abandon(&mut s, id);
+                (e, true)
+            }
         };
         assert_eq!(there, (here, starts), "{p}");
         assert_eq!(s.map().layers.len(), layers, "{p}");
@@ -65088,7 +65174,7 @@ fn resident_data_diagnostics_keep_all_rows_despite_map_filters() {
         assert_eq!(notices.len(), 1 + usize::from(excluded > 0) + usize::from(unreadable));
         assert!(notices.iter().any(|n| n.text.starts_with("Candidate features skipped: 1")));
         if excluded > 0 {
-            assert!(notices.iter().any(|n| n.text.starts_with(&format!("{excluded} features aren't drawn"))));
+            assert!(notices.iter().any(|n| n.text.starts_with(&format!("{excluded} of the returned matches and reference aren't drawn"))));
         }
         if unreadable {
             assert!(
@@ -65109,7 +65195,7 @@ fn resident_data_diagnostics_keep_all_rows_despite_map_filters() {
     let mark = s.notice_mark();
     assert_eq!(s.run("data.similar", &json!({"layer": id, "row": 0, "fields": ["n"], "count": 2})).unwrap(), expected);
     assert_eq!(s.map().layer(id).unwrap().selection, vec![2]);
-    assert!(s.notices_since(mark).iter().any(|n| n.text.starts_with("2 features aren't drawn")));
+    assert!(s.notices_since(mark).iter().any(|n| n.text.starts_with("2 of the returned matches and reference aren't drawn")));
     let l = s.map_mut().layer_mut(id).unwrap();
     l.display_filters[0].where_ = "missing = 1".into();
     l.display_filters.push(rustgis_map::effects::DisplayFilter {
@@ -65437,6 +65523,12 @@ fn similar_rejects_invalid_rows_without_selecting() {
         params["row"] = row;
         assert_eq!(s.run("data.similar", &params).unwrap(), expected);
     }
+    // An integral float, as some clients send, is the same row as the integer.
+    let mut whole = params.clone();
+    whole["row"] = json!(1);
+    let expected = s.run("data.similar", &whole).unwrap();
+    whole["row"] = json!(1.0);
+    assert_eq!(s.run("data.similar", &whole).unwrap(), expected);
 }
 
 /// Invalid counts must be refused rather than silently changing the requested ranking size.
@@ -65445,7 +65537,7 @@ fn similar_rejects_invalid_counts_without_selecting() {
     let (mut s, id) = similar_lifecycle_session();
     s.run("select.rows", &json!({"layer":id,"rows":[0]})).unwrap();
     let depth = s.undo_depth();
-    for count in [json!(0), json!(1001), json!(-1), json!("2"), json!(1.5)] {
+    for count in [json!(0), json!(0.0), json!(1001), json!(-1), json!("2"), json!(1.5)] {
         let error = s.run("data.similar", &json!({"layer":id,"row":0,"count":count,"fields":["n"]})).unwrap_err();
         assert!(error.contains("count"), "{count}: {error}");
         assert_eq!(s.map().layer(id).unwrap().selection, vec![0]);
@@ -65460,6 +65552,11 @@ fn similar_rejects_invalid_counts_without_selecting() {
         params["count"] = json!(count);
         assert_eq!(s.run("data.similar", &params).unwrap()["similar"].as_array().unwrap().len(), count.min(2));
     }
+    // An integral float, as some clients send, is the same count as the integer.
+    params["count"] = json!(5);
+    let five = s.run("data.similar", &params).unwrap();
+    params["count"] = json!(5.0);
+    assert_eq!(s.run("data.similar", &params).unwrap(), five);
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -66134,4 +66231,51 @@ fn headless_session_run_emits_cjk_scan_notice_only_when_lossy() {
         let still_pending = crate::TEST_CJK_SCAN_SUMMARY.with_borrow(|slot| slot.as_ref().and_then(Option::as_ref).is_some());
         assert!(still_pending, "copy session must not consume the CJK scan summary once UI owns it");
     }
+}
+
+/// `gp.batch` says a `folder` that isn't text, once, and still runs its `inputs`; a folder given
+/// as text says nothing of the kind.
+#[test]
+fn gp_batch_says_a_folder_that_is_not_text() {
+    let mut s = world();
+    let said = |s: &Session, mark: u64| s.notices_since(mark).iter().filter(|n| n.text.contains("'folder' must be a string")).count();
+    let mark = s.notice_mark();
+    let r = s.run("gp.batch", &json!({"tool": "repairGeometry", "inputs": ["Cities"], "folder": 5, "params": {}})).unwrap();
+    assert_eq!(r["succeeded"], 1, "{r}");
+    assert_eq!(said(&s, mark), 1, "{:?}", s.notices_since(mark));
+    // A folder of its own, empty: given as text, it is read as a folder (and ignored beside inputs).
+    let root = std::env::temp_dir().join(format!("rustgis-batch-text-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mark = s.notice_mark();
+    let folder = root.display().to_string();
+    s.run("gp.batch", &json!({"tool": "repairGeometry", "inputs": ["Cities"], "folder": folder, "params": {}})).unwrap();
+    assert_eq!(said(&s, mark), 0, "{:?}", s.notices_since(mark));
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A folder batch counts entries that are neither files, folders nor links (a socket here) as
+/// special files, not as unreadable entries; a folder of files alone says neither.
+#[cfg(unix)]
+#[test]
+fn gp_batch_says_special_files_in_a_folder_apart_from_unreadable_entries() {
+    let root = std::env::temp_dir().join(format!("rustgis-batch-special-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let point =
+        r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#;
+    std::fs::write(root.join("a.geojson"), point).unwrap();
+    let folder = root.display().to_string();
+    let run = |s: &mut Session| {
+        let mark = s.notice_mark();
+        s.run("gp.batch", &json!({"tool": "repairGeometry", "folder": folder, "params": {}})).unwrap();
+        s.notices_since(mark).iter().map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    let mut s = Session::new(Project::default());
+    let clean = run(&mut s);
+    assert!(!clean.iter().any(|n| n.contains("special file") || n.contains("unreadable")), "{clean:?}");
+    let _socket = std::os::unix::net::UnixListener::bind(root.join("s.sock")).unwrap();
+    let said = run(&mut s);
+    assert!(said.iter().any(|n| n.contains("1 special file(s) (not regular files) skipped")), "{said:?}");
+    assert!(!said.iter().any(|n| n.contains("unreadable")), "{said:?}");
+    let _ = std::fs::remove_dir_all(&root);
 }

@@ -38,6 +38,14 @@ struct Input {
     _retained: crate::undo_memory::ReadRows,
 }
 
+/// A non-negative whole number, given as an integer or as an integral float (`1.0`, as some
+/// clients send); `None` for a negative, fractional, non-finite or non-number value.
+fn whole(value: &Value) -> Option<u64> {
+    value.as_u64().or_else(|| {
+        value.as_f64().filter(|f| f.is_finite() && *f >= 0.0 && f.fract() == 0.0 && *f <= f64::from(u32::MAX)).map(|f| f as u64)
+    })
+}
+
 impl Input {
     /// Resolves the reference and schema without traversing features. Selection supplies only
     /// its first row when no explicit reference is given.
@@ -47,7 +55,7 @@ impl Input {
         let row = match p.get("row") {
             None | Some(Value::Null) => *l.selection.first().ok_or("select a feature (or give row)")?,
             Some(value) => {
-                let row = value.as_u64().ok_or("row must be a non-negative whole number")?;
+                let row = whole(value).ok_or("row must be a non-negative whole number")?;
                 usize::try_from(row).map_err(|_| "no such row")?
             }
         };
@@ -60,9 +68,7 @@ impl Input {
         }
         let count = match p.get("count") {
             None | Some(Value::Null) => 10,
-            Some(value) => {
-                value.as_u64().filter(|count| (1..=1000).contains(count)).ok_or("count must be a whole number from 1 to 1000")?
-            }
+            Some(value) => whole(value).filter(|count| (1..=1000).contains(count)).ok_or("count must be a whole number from 1 to 1000")?,
         } as usize;
         let select = super::b(p, "select").unwrap_or(true);
         let visibility = select.then(|| Visibility {
@@ -197,7 +203,7 @@ fn gather(input: &Input) -> Result<Done, String> {
     let excluded = matched - rows.len();
     if excluded > 0 {
         notices.push(NoticeText::format(
-            "{n} features aren't drawn (the layer's definition query, time window or display filters hide them), and aren't selected",
+            "{n} of the returned matches and reference aren't drawn (the layer's definition query, time window or display filters hide them), so they aren't selected",
             [("n", excluded.to_string().into())],
         ));
     }

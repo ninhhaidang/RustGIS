@@ -58,6 +58,28 @@ impl NoticeText {
         })
     }
 
+    /// One notice for `total` layers whose definition query no longer reads, naming the given
+    /// `details` (callers keep at most five) and counting the rest as "1 more layer" or
+    /// "{count} more layers". `None` when no layer failed.
+    pub(crate) fn unreadable_queries(total: usize, details: Vec<Self>) -> Option<Self> {
+        if total == 0 {
+            return None;
+        }
+        let more = total.saturating_sub(details.len());
+        let mut layers = Self::list(details);
+        if more == 1 {
+            layers = Self::format("{layers}; 1 more layer", [("layers", layers)]);
+        } else if more > 1 {
+            layers = Self::format("{layers}; {count} more layers", [("layers", layers), ("count", more.to_string().into())]);
+        }
+        let key = if total == 1 {
+            "{count} layer with an unreadable definition query; reading without that query: {layers}"
+        } else {
+            "{count} layers with unreadable definition queries; reading without those queries: {layers}"
+        };
+        Some(Self::format(key, [("count", total.to_string().into()), ("layers", layers)]))
+    }
+
     /// Renders trusted templates through the front end's formatter; literal data bypasses it.
     pub(crate) fn render(&self, format: &impl Fn(&str, &[(&str, &str)]) -> String) -> String {
         match self {
@@ -124,6 +146,17 @@ mod tests {
             .ok_or("missing translation")?;
         assert!(!translated.contains("NOT_A_REAL_NOTICE_KEY"));
         Ok(())
+    }
+
+    /// A QGIS expression quoted cut short is redacted whole first: a secret that starts before the
+    /// 80th character and runs past it isn't left in by halves.
+    #[test]
+    fn a_quoted_expression_is_redacted_before_it_is_cut() {
+        let _session = crate::Session::new(crate::Project::default());
+        let expr = format!("\"name\" = '{}https://e.invalid/d?token=NOT_A_REAL_SECRET_VALUE_PAST_EIGHTY'", "a".repeat(30));
+        let quoted = rustgis_map::qgis::quoted_expression(&expr);
+        assert!(!quoted.contains("NOT_A_R"), "{quoted}");
+        assert!(quoted.starts_with("\"name\" = 'aaa"), "{quoted}");
     }
 
     #[test]

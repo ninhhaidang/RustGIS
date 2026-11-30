@@ -152,9 +152,11 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     if let Some(i) = dismiss {
         // The indexes are those of the list as it was drawn, in this state of the project.
         let state = app.session.state();
-        let _ = app.run("offline.dismissConflicts", json!({"name": form.name, "conflicts": [i], "state": state}));
-    } else if all {
-        let _ = app.run("offline.dismissConflicts", json!({"name": form.name}));
+        if let Err(e) = app.run("offline.dismissConflicts", json!({"name": form.name, "conflicts": [i], "state": state})) {
+            app.session.notify(e, true);
+        }
+    } else if all && let Err(e) = app.run("offline.dismissConflicts", json!({"name": form.name})) {
+        app.session.notify(e, true);
     }
     if open {
         app.dialogs.conflicts = Some(form);

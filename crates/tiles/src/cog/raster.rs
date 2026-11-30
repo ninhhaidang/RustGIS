@@ -164,10 +164,15 @@ fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raste
                 // the file's own grid is checked against.
                 #[cfg(not(target_arch = "wasm32"))]
                 if let Some(before) = before {
-                    let Some(revision) =
-                        before.filter(|b| Some(b) == rustgis_data::raster::FileRevision::of(std::path::Path::new(&url)).as_ref())
-                    else {
-                        return Err(format!("{url}: the file changed while its overview was read: read it again"));
+                    let now = rustgis_data::raster::FileRevision::of(std::path::Path::new(&url));
+                    let revision = match (before, now) {
+                        (Some(before), Some(now)) if before == now => before,
+                        (Some(_), Some(_)) => return Err(format!("{url}: the file changed while its overview was read: read it again")),
+                        _ => {
+                            return Err(format!(
+                                "{url}: its modification details can't be read, so its overview can't be checked against the file: read it again"
+                            ));
+                        }
                     };
                     // The revision checked, recorded as is (not the file's again).
                     r.set_source_revision(revision);

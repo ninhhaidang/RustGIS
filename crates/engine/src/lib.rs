@@ -1477,6 +1477,9 @@ impl Session {
         // Every panic an incident with a reference, whatever embeds the session (the apps, Python,
         // MCP): installed once, before the hook that was there (a crash log) runs.
         rustgis_data::incident::install();
+        // A QGIS expression a note quotes cut short is redacted whole first, so a login it holds
+        // can't be cut past the redactor (`rustgis_map::qgis::quoted_expression`).
+        rustgis_map::qgis::set_redactor(|text| Session::redacted(text).into_string());
         // The engine's tests never add Shapefile indexes to the user's cache (#1230).
         #[cfg(all(test, not(target_arch = "wasm32")))]
         rustgis_data::source::shp::use_temporary_index_dir();
@@ -3879,8 +3882,10 @@ impl Session {
 
     /// How many loss notices this session has given for each code, including those the notice
     /// queue no longer keeps: compare two of these to learn what a run lost, however much it said.
-    /// A failed command's losses are taken back with its changes, except counted losses
-    /// ([`Session::notify_counted`]), which outlive its rollback, and one whose notice the queue
+    /// A failed command that is rolled back takes back the losses of the notices it withdraws, but
+    /// keeps those of its errors and of its notices of committed writes; a failed command that
+    /// isn't rolled back (a read-only one) keeps them all. Counted losses
+    /// ([`Session::notify_counted`]) outlive any rollback, and so does one whose notice the queue
     /// had already let go: which of those described a committed write isn't kept, so it stays
     /// counted, erring towards a loss.
     pub fn losses_given(&self) -> &[(rustgis_data::loss::LossCode, u64)] {

@@ -322,7 +322,7 @@ impl<'a> Prepare<'a> {
             ));
         }
         let count = conflicts.iter().flat_map(|c| &c.values).filter(|(_, v)| v.is_non_finite()).count();
-        let place = crate::notice_text::NoticeText::format("offline area {name}'s conflicts", [("name", format!("'{area}'").into())]);
+        let place = crate::notice_text::NoticeText::format("the conflicts of offline area {name}", [("name", format!("'{area}'").into())]);
         self.record_numbers(count, place);
     }
 

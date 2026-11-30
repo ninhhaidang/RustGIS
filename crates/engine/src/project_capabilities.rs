@@ -1198,11 +1198,27 @@ fn script_uses(script: &str, uses: impl Fn(&str, &Value) -> bool) -> bool {
         .any(|line| crate::script_line(line).is_some_and(|parsed| parsed.is_ok_and(|(id, params)| command_uses(&uses, &id, &params))))
 }
 
-/// `uses` on a saved command and, for a `model.run` given its graph inline, on each of the graph's
-/// tool nodes as on a saved model's steps (#2758): that graph is in no saved model, so nothing
-/// else reads it, and an older reader would run its nodes with the option dropped.
+/// `uses` on a saved command and, for a command given a model's graph inline (`model.run`,
+/// `model.new`, `model.save`), on each of the graph's tool nodes as on a saved model's steps
+/// (#2758), and for `model.new` given its `steps` inline, on each step: that graph or those steps
+/// are in no saved model, so nothing else reads them, and an older reader would replay them with
+/// the option dropped.
 fn command_uses(uses: &impl Fn(&str, &Value) -> bool, id: &str, params: &Value) -> bool {
-    uses(id, params) || (id == "model.run" && inline_graph_uses(params, uses))
+    uses(id, params)
+        || (matches!(id, "model.run" | "model.new" | "model.save") && inline_graph_uses(params, uses))
+        || (id == "model.new" && inline_steps_uses(params, uses))
+}
+
+/// A `model.new`'s inline `steps` read as it reads them: an array of `{tool, params}`, at most
+/// `MAX_NODES` (more is refused there, so needs nothing), each checked by the leaf check only, and
+/// one naming `script.run` skipped, as for a graph's node ([`inline_graph_uses`]).
+fn inline_steps_uses(params: &Value, uses: &impl Fn(&str, &Value) -> bool) -> bool {
+    params.get("steps").and_then(Value::as_array).filter(|steps| steps.len() <= crate::model::MAX_NODES).is_some_and(|steps| {
+        steps.iter().any(|step| {
+            let tool = step.get("tool").and_then(Value::as_str).unwrap_or("");
+            tool != "script.run" && uses(tool, step.get("params").unwrap_or(&Value::Null))
+        })
+    })
 }
 
 /// A graph read as the run reads it (`model::graph_from_json_counted`): an object with `nodes`, at
@@ -1895,13 +1911,18 @@ mod tests {
     /// notebook cell and a recorded command: what a project saves as `requires` for each (`None`:
     /// no header).
     fn saved_requires_of_inline_graph(run: &Value) -> Vec<Option<Value>> {
-        let script = format!("# Run\nmodel.run {run}");
+        saved_requires_of_inline("model.run", run)
+    }
+
+    /// `command` with `run` as its parameters, saved as [`saved_requires_of_inline_graph`] saves it.
+    fn saved_requires_of_inline(command: &str, run: &Value) -> Vec<Option<Value>> {
+        let script = format!("# Run\n{command} {run}");
         let base = serde_json::to_value(Project::default()).unwrap();
         [
-            ("tasks", json!([{"name": "Task", "steps": [{"title": "Run", "command": "model.run", "params": run}]}])),
+            ("tasks", json!([{"name": "Task", "steps": [{"title": "Run", "command": command, "params": run}]}])),
             ("tasks", json!([{"name": "Script", "steps": [{"title": "Run", "command": "script.run", "params": {"script": script}}]}])),
             ("notebooks", json!([{"name": "Notebook", "cells": [{"kind": "code", "source": script}]}])),
-            ("gp_history", json!([{"tool": "Run", "params": {}, "command": ["model.run", run], "ok": true, "messages": [], "millis": 0}])),
+            ("gp_history", json!([{"tool": "Run", "params": {}, "command": [command, run], "ok": true, "messages": [], "millis": 0}])),
         ]
         .into_iter()
         .map(|(field, value)| {
@@ -1941,6 +1962,21 @@ mod tests {
             }
             for (index, saved) in saved_requires_of_inline_graph(&graph_of_one_tool(tool, needs_not.clone())).into_iter().enumerate() {
                 assert_eq!(saved, None, "{tool} {needs_not} in container {index}");
+            }
+        }
+    }
+
+    /// `model.new` and `model.save` take a graph inline too, and `model.new` its steps: each
+    /// requires what its tools do, in every container; the default option, nothing.
+    #[test]
+    fn an_inline_graph_or_steps_of_model_new_or_save_requires_what_its_tools_do() {
+        for (system, expected) in [("H3", Some(json!(["dggs-system"]))), ("A5", None)] {
+            let graph = graph_of_one_tool("a5Grid", json!({"system": system}));
+            let steps = json!({"steps": [{"tool": "a5Grid", "params": {"system": system}}]});
+            for (command, params) in [("model.new", &graph), ("model.save", &graph), ("model.new", &steps)] {
+                for (index, saved) in saved_requires_of_inline(command, params).into_iter().enumerate() {
+                    assert_eq!(saved, expected, "{command} {params} in container {index}");
+                }
             }
         }
     }
@@ -2305,7 +2341,7 @@ mod tests {
         let mut edges = nodes_with_last(2, h3());
         edges["graph"]["edges"] = json!(vec![json!({"from": "j", "to": "h", "toPort": "input"}); MAX_EDGES + 1]);
         all(edges, None, "more connections than a run takes");
-        // A node that is itself a `model.run`, nested to the depth the project's JSON allows (128).
+        // A node that is itself a `model.run`, nested 24 levels deep.
         let mut nested = graph_of_one_tool("a5Grid", json!({"system": "H3"}));
         for _ in 0..24 {
             nested = json!({"graph": {"nodes": [{"id": "m", "kind": "tool", "tool": "model.run", "params": nested}]}});
@@ -2318,14 +2354,21 @@ mod tests {
             cycle = json!({"graph": {"nodes": [{"id": "s", "kind": "tool", "tool": "script.run", "params": {"script": script}}]}});
         }
         all(cycle, None, "a script node is not read into");
-        // A script of as many graph lines as a script takes.
+        // A script of as many graph lines as a script takes, the last one needing it: every line is
+        // read. One line more puts that one past what a script takes, so it isn't read.
         let line = format!("model.run {}", graph_of_one_tool("buffer", json!({})));
-        let script = vec![line; crate::cmd::workflows::MAX_SCRIPT_LINES].join("\n");
-        let base = serde_json::to_value(Project::default()).unwrap();
-        let mut document = base;
-        document["tasks"] = json!([{"name": "T", "steps": [{"title": "Run", "command": "script.run", "params": {"script": script}}]}]);
-        let project = Project::from_json(&document.to_string()).unwrap();
-        assert!(serde_json::to_value(&project).unwrap().get("requires").is_none());
+        let last = format!("model.run {}", graph_of_one_tool("a5Grid", json!({"system": "H3"})));
+        let saved = |lines: usize| {
+            let mut script = vec![line.clone(); lines - 1];
+            script.push(last.clone());
+            let mut document = serde_json::to_value(Project::default()).unwrap();
+            let params = json!({"script": script.join("\n")});
+            document["tasks"] = json!([{"name": "T", "steps": [{"title": "Run", "command": "script.run", "params": params}]}]);
+            let project = Project::from_json(&document.to_string()).unwrap();
+            serde_json::to_value(&project).unwrap().get("requires").cloned()
+        };
+        assert_eq!(saved(crate::cmd::workflows::MAX_SCRIPT_LINES), Some(json!(["dggs-system"])));
+        assert_eq!(saved(crate::cmd::workflows::MAX_SCRIPT_LINES + 1), None);
     }
 
     /// All replayable project containers require non-default options only when requested.

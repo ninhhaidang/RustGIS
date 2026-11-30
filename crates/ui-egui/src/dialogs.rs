@@ -3325,18 +3325,13 @@ fn coordinate_system(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> boo
         let first =
             app.session.map().layers.iter().find_map(|l| rustgis_engine::cmd::project::layer_system(l).map(|c| (c, l.name.clone())));
         let offers = [
-            (
-                tl!("Use the project's"),
-                project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string()),
-                "useProject",
-            ),
+            (tl!("Use the project's"), project.ok_or_else(|| tl!("The project has no coordinate system (Project Properties)").to_string())),
             (
                 tl!("Use the first layer's"),
                 first.map(|(c, _)| c).ok_or_else(|| tl!("No layer of the map has a coordinate system of its own").to_string()),
-                "useFirstLayer",
             ),
         ];
-        for (label, crs, _) in offers {
+        for (label, crs) in offers {
             let projection = crs.and_then(|c| map_projection_for(c).map(|p| (c, p)));
             let r = ui.add_enabled(projection.is_ok(), egui::Button::new(label));
             let r = match &projection {

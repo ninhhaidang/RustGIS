@@ -637,6 +637,10 @@ pub fn raster_start(s: &mut Session, command: &str, p: &Value) -> Result<RasterR
     s.start_raster(command, p)
 }
 
+/// The most runs from [`raster_start`] waiting to land at once.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_RASTER_RUNS: usize = 8;
+
 /// Raw preparation requires the engine's admission token and retains its initiating scope.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<crate::policy::RasterOp>) -> Result<RasterRun, String> {
@@ -646,16 +650,18 @@ pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
     let &(_, name, start) =
         IN_BACKGROUND.iter().find(|(c, ..)| *c == command).ok_or_else(|| format!("{command} doesn't run in the background"))?;
     continuation.check()?;
+    // One runs at a time from the app; a few are kept, apart from the downloads' list, so no
+    // number of downloads meanwhile pushes a run out. Past them a new run is refused before any
+    // work is made for it, rather than forgetting an older one, whose landing would then be told
+    // its project was closed.
+    if s.raster_runs.len() >= MAX_RASTER_RUNS {
+        return Err("too many Analysis runs are under way: wait for one to finish".into());
+    }
     let current = continuation.clone();
     let still = std::sync::Arc::new(move || current.check().is_ok());
     let work = crate::render::rustgis_tiles::cache::with_still(still, || start(s, p))?;
     s.next_pending = s.next_pending.wrapping_add(1);
     let id = s.next_pending;
-    // One runs at a time from the app; a few are kept, apart from the downloads' list, so no
-    // number of downloads meanwhile pushes a run out.
-    if s.raster_runs.len() >= 8 {
-        s.raster_runs.remove(0);
-    }
     s.raster_runs.push((id, continuation.clone()));
     Ok(RasterRun { id, name, work, map: s.map().instance_id(), continuation, capture_inputs: s.log.on() })
 }
@@ -2389,11 +2395,10 @@ fn route(s: &mut Session, p: &Value) -> CmdResult {
     let name = out_name(p, format!("Route on {}", l.name))?;
     let cost = ps(p, "costField").map(|n| l.dataset.field_index(n).ok_or_else(|| format!("no field named '{n}'"))).transpose()?;
     let resolved = l.resolve_rows(&l.dataset, rustgis_map::rows::Policy::Query, None)?;
-    let query_notice = resolved.query_error.map(|error| {
-        crate::notice_text::NoticeText::format(
-            "1 layer with an unreadable definition query; reading without that query: {layer}: {error}",
-            [("layer", l.name.clone().into()), ("error", error.into())],
-        )
+    let query_notice = resolved.query_error.and_then(|error| {
+        use crate::notice_text::NoticeText;
+        let detail = NoticeText::format("{layer}: {error}", [("layer", l.name.clone().into()), ("error", error.into())]);
+        NoticeText::unreadable_queries(1, vec![detail])
     });
     let rows: Vec<usize> = match resolved.rows {
         rustgis_map::rows::Rows::All => (0..l.dataset.features.len()).collect(),
@@ -2504,19 +2509,8 @@ fn neighborhood(s: &mut Session, p: &Value) -> CmdResult {
             super::select::set(s, id, rows, super::select::Mode::Add);
         }
     }
-    if query_error_count > 0 {
-        use crate::notice_text::NoticeText;
-        let key = if query_error_count == 1 {
-            "{count} layer with an unreadable definition query; reading without that query: {layers}"
-        } else {
-            "{count} layers with unreadable definition queries; reading without those queries: {layers}"
-        };
-        let more = query_error_count - query_errors.len();
-        let mut layers = NoticeText::list(query_errors);
-        if more > 0 {
-            layers = NoticeText::format("{layers}; {count} more layers", [("layers", layers), ("count", more.to_string().into())]);
-        }
-        s.notify_text(NoticeText::format(key, [("count", query_error_count.to_string().into()), ("layers", layers)]), false);
+    if let Some(notice) = crate::notice_text::NoticeText::unreadable_queries(query_error_count, query_errors) {
+        s.notify_text(notice, false);
     }
     Ok(json!({"radiusKm": radius / 1000.0, "layers": out}))
 }
@@ -2531,11 +2525,10 @@ fn simulate(s: &mut Session, p: &Value) -> CmdResult {
     }
     let name = out_name(p, format!("{}_simulated", l.name))?;
     let resolved = l.resolve_rows(&l.dataset, rustgis_map::rows::Policy::SelectionAndQuery, None)?;
-    let query_notice = resolved.query_error.map(|error| {
-        crate::notice_text::NoticeText::format(
-            "1 layer with an unreadable definition query; reading without that query: {layer}: {error}",
-            [("layer", l.name.clone().into()), ("error", error.into())],
-        )
+    let query_notice = resolved.query_error.and_then(|error| {
+        use crate::notice_text::NoticeText;
+        let detail = NoticeText::format("{layer}: {error}", [("layer", l.name.clone().into()), ("error", error.into())]);
+        NoticeText::unreadable_queries(1, vec![detail])
     });
     let rows: Vec<usize> = match resolved.rows {
         rustgis_map::rows::Rows::All => (0..l.dataset.features.len()).collect(),

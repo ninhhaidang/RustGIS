@@ -168,6 +168,29 @@ fn a_layer_without_a_system_of_its_own_gives_none() {
     assert_eq!(s.project.coordinate_system, None);
 }
 
+/// A feature layer whose file names WGS 84 (a Shapefile's `.prj`) is read in longitude/latitude
+/// with no system of its own, as one that names none, so it gives none; a later projected layer
+/// gives its system (docs/user-guide/maps.md).
+#[test]
+fn a_feature_layer_in_wgs84_gives_none_and_a_later_projected_one_gives_its_system() {
+    let (dir, lv95) = lv95_file("wgs84-first");
+    let shp = dir.join("places.shp");
+    let mut w = Session::new(Project::default());
+    w.run("layer.template", &json!({"template": "points", "name": "Places"})).unwrap();
+    w.map_mut().editing.settings.enabled = true;
+    w.run("edit.addFeature", &json!({"layer": "Places", "geometry": {"type": "Point", "coordinates": [7.43863, 46.95108]}})).unwrap();
+    w.run("share.exportLayer", &json!({"layer": "Places", "path": shp})).unwrap();
+    let prj = std::fs::read_to_string(dir.join("places.prj")).unwrap();
+    assert!(prj.contains("WGS"), "the .prj names WGS 84: {prj}");
+    let mut s = Session::new(Project::default());
+    s.run("project.coordinateSystem", &json!({"fromFirstLayer": true})).unwrap();
+    s.run("layer.addData", &json!({"path": shp})).unwrap();
+    assert_eq!(s.project.coordinate_system, None);
+    s.run("layer.addData", &json!({"path": lv95, "name": "Bern"})).unwrap();
+    assert_eq!(s.project.coordinate_system, Some(LV95));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
 /// An ASCII grid of 4 × 3 cells at (x, y), 0.5 units a side.
 fn grid(dir: &std::path::Path, name: &str, x: f64, y: f64, prj: Option<String>) -> std::path::PathBuf {
     let path = dir.join(format!("{name}.asc"));

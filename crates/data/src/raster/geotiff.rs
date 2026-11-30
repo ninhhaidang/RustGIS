@@ -345,7 +345,15 @@ pub(crate) const NO_EPSG_GEOGRAPHIC: &str =
 
 /// The file's Copyright tag, trimmed, or why it is left out (`Err`); `Ok(None)` without one.
 pub(crate) fn copyright_tag<R: Read + Seek>(dec: &mut Decoder<R>) -> std::result::Result<Option<String>, String> {
-    match dec.find_tag(Tag::Copyright).map(|v| v.map(|v| v.into_string())) {
+    copyright_of(dec.find_tag(Tag::Copyright))
+}
+
+/// The Copyright tag as `found` (however it was read): trimmed, or why it is left out (`Err`);
+/// `Ok(None)` without one. Shared by a whole read and the in-place layout's (`cog::read_layout`).
+pub(crate) fn copyright_of(
+    found: std::result::Result<Option<tiff::decoder::ifd::Value>, impl std::fmt::Display>,
+) -> std::result::Result<Option<String>, String> {
+    match found.map(|v| v.map(|v| v.into_string())) {
         Ok(None) => Ok(None),
         Ok(Some(Ok(c))) => Ok(Some(c.trim().to_string())),
         Ok(Some(Err(e))) => Err(format!("its Copyright tag: it isn't ASCII text ({e}), so it is left out")),

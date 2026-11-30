@@ -196,6 +196,25 @@ fn a_file_that_fits_or_has_a_sidecar_is_held_whole() {
     assert!(!raster(&s, "checks").tiled, "a sidecar keeps it whole");
 }
 
+/// A large tiled file whose header reports a loss (here a geographic system without an EPSG
+/// code, read as WGS 84) is held whole, not read in place, and says its loss; the clean case is
+/// `a_large_local_tiled_geotiff_draws_its_full_image_zoomed_in`.
+#[test]
+fn a_large_tiled_file_with_a_lossy_header_is_held_whole_and_says_so() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    let d = dir("lossy");
+    let path = d.join("lossy.tif");
+    std::fs::write(&path, example_with(&Example { size: 1024, tile: 512, no_epsg: true, ..Example::default() })).unwrap();
+    let _held = HeldWhole::at(1_000_000);
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert!(!raster(&s, "lossy").tiled, "a lossy header keeps it whole");
+    let said = said(&s, mark);
+    assert!(!said.iter().any(|n| n.contains("read in place")), "{said:?}");
+    assert!(said.iter().any(|n| n.contains("read as longitude/latitude on WGS 84")), "{said:?}");
+}
+
 /// How each kind of run reads a raster layer read in place from its file: a built-in tool's run
 /// reads the file, a plugin's reads the overview the layer holds and says so, and a suite tool
 /// (which stages the file by its path) neither reads nor says anything. A layer held whole is

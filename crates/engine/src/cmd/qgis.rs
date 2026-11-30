@@ -1378,7 +1378,12 @@ fn check_fields(
         }
         report.approximated(
             name,
-            format!("its classes by the expression `{}`, which doesn't fit the layer ({why}): every feature drawn {drawn}", by.qgis),
+            format!(
+                "its classes by the expression `{}`, which doesn't fit the layer ({why}): every feature drawn {drawn}",
+                // Redacted whole before it is cut (`qgis::set_redactor`), so a login it holds can't
+                // be cut past the redactor.
+                rustgis_map::qgis::quoted_expression(&by.qgis)
+            ),
         );
     }
     // The style's boolean categories, matching values as they print: by an expression, a

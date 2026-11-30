@@ -822,7 +822,7 @@ impl From<&Window> for WindowKey {
 struct Tally {
     windows: Vec<(WindowKey, Vec<usize>)>,
     /// Counts of windows past [`WINDOWS_COUNTED`], added up as they come.
-    // ponytail: past 64 windows between two notice passes a window read again adds up as before;
+    // Known limit: past 64 windows between two notice passes a window read again adds up as before;
     // keep rows' identity in `Batch` to count exactly.
     rest: Vec<usize>,
 }

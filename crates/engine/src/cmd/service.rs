@@ -366,7 +366,14 @@ fn read_documents_with(
             };
             parse(text.as_bytes(), read_within)
         } else if left {
-            let Some(read) = s.left_document(&address).map_err(|e| crate::sources::message_with_address(original, &e))? else {
+            // A refusal here ends the discovery as the loop's other failures do: the layers found
+            // so far are kept, and what the dataset discovery left out is said. Named by the
+            // document refused, as a parse error is.
+            let read = match s.left_document(&address) {
+                Ok(read) => read,
+                Err(e) => return result.failed(s, crate::sources::message_with_address(&address, &e), dataset.as_ref()),
+            };
+            let Some(read) = read else {
                 result.next = Some(address);
                 result.dataset_notes(dataset.as_ref());
                 return Ok(result);
@@ -1335,9 +1342,11 @@ fn add_discovered(s: &mut Session, p: &Value, url: &str, want: &str, found: &Dis
             // A layer the listing left out, and why (a collection of 3D Tiles, say).
             let quoted = format!("'{}'", want.to_lowercase());
             let left_out = |n: &&String| n.contains(rustgis_data::ogc::LEFT_OUT_3D) && n.to_lowercase().contains(&quoted);
-            match found.service.notes.iter().find(left_out) {
-                Some(why) => crate::sources::message_with_address(url, &format!("no layer '{want}': {why}")),
-                None => not_listed(url, "layer", want, &found.service),
+            match (found.service.notes.iter().find(left_out), &found.error) {
+                (Some(why), _) => crate::sources::message_with_address(url, &format!("no layer '{want}': {why}")),
+                // Discovery stopped before reaching it: the refusal that stopped it, not just "no layer".
+                (None, Some(error)) => format!("no layer '{want}' among those found before the discovery stopped: {error}"),
+                (None, None) => not_listed(url, "layer", want, &found.service),
             }
         })?;
     let capability_crossed = source.crossed_origin;

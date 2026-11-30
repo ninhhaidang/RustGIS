@@ -93,7 +93,7 @@ fn ogc_dataset_stopped_discovery_counts_a_pending_tilejson_source_once() {
     for command in ["service.layers", "service.add"] {
         let error = session.run(command, &params).unwrap_err();
         assert!(error.contains("metadata budget"), "{error}");
-        assert!(error.contains("1 TileJSON source checks were left out: dataset discovery stopped"), "{error}");
+        assert!(error.contains("1 TileJSON source check was left out: dataset discovery stopped"), "{error}");
     }
 }
 
@@ -122,10 +122,10 @@ fn ogc_dataset_rejected_landing_links_never_guess_a_template() {
                 .unwrap()
                 .iter()
                 .filter_map(Value::as_str)
-                .filter(|n| n.contains("tileset documents were left out"))
+                .filter(|n| n.contains("tileset document"))
                 .collect::<Vec<_>>();
             assert_eq!(omitted.len(), 1, "{listing}");
-            assert!(omitted[0].starts_with("1 tileset documents were left out"));
+            assert!(omitted[0].starts_with("1 tileset document was left out"));
             assert!(omitted[0].contains(reason), "{listing}");
         }
     }
@@ -252,7 +252,7 @@ fn ogc_dataset_unusable_style_catalogues_are_counted() {
         assert!(listing["next"].is_null(), "{listing}");
         let notes = listing["notes"].as_array().unwrap();
         if styles.is_some() {
-            assert_eq!(notes, &[json!("1 style catalogues were left out: no usable JSON link")], "{listing}");
+            assert_eq!(notes, &[json!("1 style catalogue was left out: no usable JSON link")], "{listing}");
         } else {
             assert!(notes.is_empty(), "{listing}");
         }
@@ -331,7 +331,7 @@ fn ogc_dataset_styles_use_advertised_projection_and_native_web_parity() {
     assert_eq!(native["count"], 1, "{native}");
     assert_eq!(native["layers"][0]["name"], "rd-name");
     assert_eq!(native["layers"][0]["offer"]["type"], "style");
-    assert!(native["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("1 styles were left out")));
+    assert!(native["notes"].as_array().unwrap().iter().any(|n| n.as_str().unwrap().starts_with("1 style was left out")));
     let requests = server.requests().len();
     assert_eq!(requests, docs.len());
     #[cfg(not(target_arch = "wasm32"))]
@@ -412,7 +412,7 @@ fn ogc_dataset_styles_require_templates_allowed_from_the_tileset_document() {
             assert!(notes.is_empty(), "{listing}");
         } else {
             assert!(
-                notes.iter().any(|n| n.as_str().unwrap().starts_with("1 tilesets were left out: disallowed template addresses")),
+                notes.iter().any(|n| n.as_str().unwrap().starts_with("1 tileset was left out: disallowed template addresses")),
                 "{listing}"
             );
             params["layer"] = json!("roads");
@@ -503,7 +503,7 @@ fn ogc_dataset_shared_documents_keep_independent_offers() {
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|n| n.as_str().unwrap().starts_with("1 dataset documents were left out: repeated addresses")),
+                .any(|n| n.as_str().unwrap().starts_with("1 dataset document was left out: repeated addresses")),
             "{native}"
         );
         let requests = server.requests();
@@ -757,7 +757,7 @@ fn ogc_dataset_linked_scheme_declarations_are_checked() {
         } else {
             assert_eq!(notes.len(), 1, "{listing}");
             assert!(
-                notes[0].as_str().unwrap().starts_with("1 tilesets were left out: unsupported or undeclared tile matrix set"),
+                notes[0].as_str().unwrap().starts_with("1 tileset was left out: unsupported or undeclared tile matrix set"),
                 "{listing}"
             );
         }
@@ -884,9 +884,9 @@ fn ogc_dataset_failed_discovery_keeps_prior_omission_counts() {
         for command in ["service.layers", "service.add"] {
             let error = session.run(command, &params).unwrap_err();
             assert!(error.contains("metadata budget"), "{error}");
-            assert!(error.contains("1 tileset documents were left out: dataset discovery stopped"), "{error}");
-            assert!(error.contains("1 style catalogues were left out: dataset discovery stopped"), "{error}");
-            assert_eq!(error.contains("1 tilesets were left out"), omitted, "{error}");
+            assert!(error.contains("1 tileset document was left out: dataset discovery stopped"), "{error}");
+            assert!(error.contains("1 style catalogue was left out: dataset discovery stopped"), "{error}");
+            assert_eq!(error.contains("1 tileset was left out"), omitted, "{error}");
             #[cfg(not(target_arch = "wasm32"))]
             {
                 use crate::cmd::reads::{read_ahead, read_land};
@@ -933,7 +933,7 @@ fn ogc_dataset_map_tiles_reject_declared_coverage_and_unknown_types() {
                 assert!(notes.is_empty(), "{listing}");
             } else {
                 assert_eq!(notes.len(), 1, "{listing}");
-                assert!(notes[0].as_str().unwrap().starts_with("1 tilesets were left out"), "{listing}");
+                assert!(notes[0].as_str().unwrap().starts_with("1 tileset was left out"), "{listing}");
             }
         }
     }

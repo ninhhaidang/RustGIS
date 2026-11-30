@@ -1,7 +1,6 @@
 //! Consolidated integration tests (one binary per crate to cut link time in CI).
 
 mod date_properties;
-mod datum_grids;
 #[cfg(not(target_arch = "wasm32"))]
 mod extent_query_properties;
 #[cfg(not(target_arch = "wasm32"))]

@@ -577,8 +577,9 @@ fn read(url: &str, at: u64, len: u64, ceiling: crate::address::Reach, done: Done
             done(Err(e));
             return;
         }
-        // Read on the fetch workers, as a web address's ranges are, never on the frame; not kept
-        // in the tile cache, as the file is at hand.
+        // Read on the fetch workers, as a web address's ranges are, never on the frame; its byte
+        // ranges aren't kept in the byte cache, as the file is at hand (its decoded tiles are, as
+        // a web address's).
         crate::cache::fetch_local(format!("{url}{RANGE}{at}-{end}"), done);
         return;
     }
@@ -3402,8 +3403,16 @@ mod tests {
     #[test]
     fn a_local_geotiff_is_read_in_place_from_its_file() {
         let _turn = crate::cache::turn();
-        let dir = std::env::temp_dir().join(format!("rustgis-cog-local-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        /// The test's folder, removed when it goes, whether the test passed.
+        struct Dir(std::path::PathBuf);
+        impl Drop for Dir {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let held = Dir(std::env::temp_dir().join(format!("rustgis-cog-local-{}", std::process::id())));
+        let dir = &held.0;
+        std::fs::create_dir_all(dir).unwrap();
         let path = dir.join("local.tif");
         std::fs::write(&path, cog::example(512, 128)).unwrap();
         let url = path.display().to_string();
@@ -3466,7 +3475,6 @@ mod tests {
         let fresh = new_rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!(fresh.bands[0][1], 1.0, "pixel (1, 0) of the file, not the stale tile");
         forget_local_file(&url);
-        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

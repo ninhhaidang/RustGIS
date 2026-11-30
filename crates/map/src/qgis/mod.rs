@@ -267,6 +267,32 @@ pub struct CategoriesBy {
     pub first: Option<(crate::symbology::Symbol, Vec<LineStroke>, Vec<crate::fills::FillLayer>)>,
 }
 
+/// What redacts a note's text before [`quoted_expression`] cuts it: set by the engine, which knows
+/// the logins to take out ([`set_redactor`]); none, and the text is cut as it is.
+static REDACTOR: std::sync::OnceLock<fn(&str) -> String> = std::sync::OnceLock::new();
+
+/// Sets what [`quoted_expression`] redacts with, once for the process (a later call changes
+/// nothing): a note is redacted again when it is published, but a login cut in two there would no
+/// longer be recognised.
+pub fn set_redactor(redact: fn(&str) -> String) {
+    let _ = REDACTOR.set(redact);
+}
+
+/// A style's expression as a note quotes it: trimmed, redacted whole ([`set_redactor`]), then cut
+/// to 80 characters with `…` when longer (one too long to read is longer than the expression
+/// limit, so isn't quoted whole). Without a redactor one that would be cut isn't quoted at all
+/// (fails closed): whole, the note is redacted when it is published, but cut it might not be.
+pub fn quoted_expression(expr: &str) -> String {
+    let redacted = REDACTOR.get().map(|redact| redact(expr.trim()));
+    let e = redacted.as_deref().unwrap_or(expr).trim();
+    let shown: String = e.chars().take(80).collect();
+    match (shown.len() < e.len(), redacted.is_some()) {
+        (false, _) => shown,
+        (true, true) => format!("{shown}…"),
+        (true, false) => "…".to_string(),
+    }
+}
+
 /// Renames the Unique Values class `from` of `r` to `to`, with its label, strokes and fills;
 /// `false` (nothing renamed) when there is no such class or another class is already `to`.
 pub fn rename_class(r: &mut Renderer, from: &str, to: &str) -> bool {

@@ -531,30 +531,48 @@ const MAX_LINKED_NAMED: usize = 5;
 /// package is delivered: the desktop app builds it before its Save dialog, the browser before its
 /// download.
 fn left_linked<'a>(what: &str, maps: impl IntoIterator<Item = &'a Map>) -> Option<String> {
-    let names: Vec<&str> = maps
-        .into_iter()
-        .flat_map(|m| {
-            let layers = m.layers.iter().filter(|l| l.linked_file().is_some()).map(|l| l.name.as_str());
-            layers.chain(m.tiles.iter().filter(|t| t.archive_file().is_some()).map(|t| t.name.as_str()))
-        })
-        .collect();
-    linked_said(what, "the package", &names)
+    let (mut names, mut edited) = (Vec::new(), Vec::new());
+    for m in maps {
+        names.extend(m.layers.iter().filter(|l| l.linked_file().is_some()).map(|l| l.name.as_str()));
+        names.extend(m.tiles.iter().filter(|t| t.archive_file().is_some()).map(|t| t.name.as_str()));
+        edited.extend(m.layers.iter().filter(|l| l.edits_saved_outside()).map(|l| l.name.as_str()));
+    }
+    linked_said(what, "the package", &names, &edited)
 }
 
-/// What [`left_linked`] says of the layers `names` left linked to files outside `holder` (the
-/// package, or a layer file holding a group, #2870); `None` when there are none.
-pub(crate) fn linked_said(what: &str, holder: &str, names: &[&str]) -> Option<String> {
-    if names.is_empty() {
-        return None;
-    }
+/// `names`, at most [`MAX_LINKED_NAMED`] of them listed and the rest counted.
+fn listed(names: &[&str]) -> String {
     let mut listed = names[..names.len().min(MAX_LINKED_NAMED)].join(", ");
     if names.len() > MAX_LINKED_NAMED {
         listed.push_str(&format!(" and {} more", names.len() - MAX_LINKED_NAMED));
     }
-    Some(format!(
-        "{what}: {} layer(s) stay linked to files outside {holder}, so it opens without them on another computer: {listed}",
-        names.len()
-    ))
+    listed
+}
+
+/// What [`left_linked`] says of the layers `names` left linked to files outside `holder` (the
+/// package, or a layer file holding a group, #2870), and of those `edited` that hold their
+/// features but save their edits to a GeoPackage outside it ([`rustgis_map::Layer::edits_saved_outside`]);
+/// `None` when there are none.
+pub(crate) fn linked_said(what: &str, holder: &str, names: &[&str], edited: &[&str]) -> Option<String> {
+    let linked = (!names.is_empty()).then(|| {
+        format!(
+            "{} layer(s) stay linked to files outside {holder}, so it opens without them on another computer: {}",
+            names.len(),
+            listed(names)
+        )
+    });
+    let saved = (!edited.is_empty()).then(|| {
+        format!(
+            "{} layer(s) edited from a GeoPackage keep their features but save their edits to a file outside {holder}, so Save Edits needs that file on another computer: {}",
+            edited.len(),
+            listed(edited)
+        )
+    });
+    match (linked, saved) {
+        (None, None) => None,
+        (Some(one), None) | (None, Some(one)) => Some(format!("{what}: {one}")),
+        (Some(linked), Some(saved)) => Some(format!("{what}: {linked}; {saved}")),
+    }
 }
 
 /// The most maps one `map.import` adds.
@@ -1088,10 +1106,11 @@ pub(super) fn layer_template(s: &mut Session, p: &Value) -> CmdResult {
     };
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(title);
     let mut ds = Dataset::new(name, gt, fields);
-    // Held in the project's coordinate system, when it has one (#2032 C3a).
+    // Held in the project's coordinate system, when it has one (#2032 C3a), named as its own
+    // unless that is longitude/latitude, which a dataset names as none (`Dataset::crs`).
     // One that doesn't convert to longitude/latitude, which the map draws through, is said.
     if let Some(crs) = s.project.coordinate_system
-        && let Err(e) = ds.hold_as(crs, Some(crs))
+        && let Err(e) = ds.hold_as(crs, (crs != rustgis_data::raster::Crs::LonLat).then_some(crs))
     {
         s.notify(format!("Layer '{name}' is held in longitude/latitude, not the project's coordinate system: {e}"), false);
     }

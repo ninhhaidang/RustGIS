@@ -981,12 +981,13 @@ pub(crate) fn sync_error(layer: &str, e: String) -> String {
 /// Copies the edits `edited` holds of offline area `ai` (its offline map, here or from a field
 /// package) back to the area's source map, as [`offline_sync`] describes, and refreshes the area.
 ///
-/// A feature added offline keeps its id when the source doesn't use it, so the next sync of the
-/// same copy (a field package's phone keeps its ids) finds it again as the same feature. One whose
-/// id is taken gets a fresh one, counted in `renumbered` (a field package's Bring Back says it; an
-/// offline map here is renewed from the source after the sync, so it has the new id): a later sync
-/// of a copy that kept the old id finds it under it, so the source's copy is deleted and the
-/// area's added again (no feature twice, but a new id, and a change made to it here meanwhile is
+/// A feature added offline keeps its id when it is above every id the source layer had or keeps new
+/// ones above, and no row uses it ([`super::field_changes::id_at_home`]), so the next sync of the
+/// same copy (a field package's phone keeps its ids) finds it again as the same feature. Otherwise
+/// it takes the next free one above them, counted in `renumbered` (a field package's Bring Back
+/// says it; an offline map here is renewed from the source after the sync, so it has the new id): a
+/// later sync of a copy that kept the old id finds it under it, so the source's copy is deleted and
+/// the area's added again (no feature twice, but a new id, and a change made to it here meanwhile is
 /// said as a conflict).
 ///
 /// Each conflict's losing version is kept on the area ([`keep_conflicts`]), named by `package`, the

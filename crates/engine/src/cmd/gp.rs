@@ -564,8 +564,8 @@ pub fn plugin_start(s: &mut Session, tool: &str, params: &Value) -> Result<Plugi
         .unwrap_or_else(|payload| Err(crate::bug(spec.name, payload.as_ref())))?;
         Ok((job, full_ids(&inputs.loaded), inputs.messages.clone(), inputs.losses.clone()))
     })?;
-    // What reading its inputs approximated (a raster's overview read for a file read in place),
-    // said now: the run's result is the plugin's own.
+    // What reading its inputs said (a streamed or converted input's notes, a raster's held
+    // overview for a file read in place), said now: the run's result is the plugin's own.
     if !said.is_empty() {
         s.notify(format!("{}: {}", spec.name, said.join("; ")), false);
     }
@@ -1643,11 +1643,13 @@ pub(crate) fn tiled_inputs(
                 continue;
             }
             if tiled == Tiled::Overview {
-                if let Some(held) = l.raster.as_ref().and_then(|rl| rl.data.as_ref())
-                    && let Some((fw, fh)) = held.overview
+                if let Some(overview) = l.raster.as_ref().and_then(|rl| rl.data.as_ref())
+                    && let Some((fw, fh)) = overview.overview
                 {
-                    held_overviews
-                        .push(format!("{} at the {} × {} overview of the {fw} × {fh} raster it holds", l.name, held.width, held.height));
+                    held_overviews.push(format!(
+                        "{} at the {} × {} overview of the {fw} × {fh} raster it holds",
+                        l.name, overview.width, overview.height
+                    ));
                 }
                 continue;
             }
@@ -2314,6 +2316,12 @@ pub(crate) fn bent_edges(original: &Dataset, converted: &Dataset, work: Crs) -> 
         let closing = ring.then(|| part.first().zip(part.last())).flatten().filter(|(a, b)| a != b).map(|(a, b)| (*b, *a));
         part.windows(2).filter_map(|w| Some((*w.first()?, *w.get(1)?))).chain(closing)
     }
+    /// The edges of a part as [`edges`] gives them, by the indices of their two ends.
+    fn edge_ends(part: &[Coord], ring: bool) -> impl Iterator<Item = (usize, usize)> {
+        let n = part.len();
+        let closing = (ring && n > 0 && part.first() != part.last()).then(|| (n - 1, 0));
+        (1..n).map(|i| (i - 1, i)).chain(closing)
+    }
     let (to_lonlat, into, back) = (original.lonlat_conversion()?, Crs::LonLat.to(work)?, work.to(Crs::LonLat)?);
     let (mut n, mut far) = (0usize, 0.0f64);
     for (i, (f, c)) in original.features.rows().zip(converted.features.rows()).enumerate() {
@@ -2322,8 +2330,21 @@ pub(crate) fn bent_edges(original: &Dataset, converted: &Dataset, work: Crs) -> 
         }
         let (Some(g), Some(h)) = (f.geometry(), c.geometry()) else { continue };
         for ((part, ring), (held, _)) in parts(g).into_iter().zip(parts(h)) {
-            for ((a, b), (c0, c1)) in edges(part, ring).zip(edges(held, ring)) {
-                let (Some(a), Some(b)) = (to_lonlat.point(a), to_lonlat.point(b)) else { continue };
+            // Each vertex converted once, not once for each edge it ends, keeping only the last
+            // one converted and the first (for a ring's closing edge): the edges come in order.
+            let first = part.first().and_then(|c| to_lonlat.point(*c));
+            let mut last: Option<(usize, Option<Coord>)> = None;
+            let mut at = |i: usize| match last {
+                _ if i == 0 => first,
+                Some((j, ll)) if j == i => ll,
+                _ => {
+                    let ll = part.get(i).and_then(|c| to_lonlat.point(*c));
+                    last = Some((i, ll));
+                    ll
+                }
+            };
+            for ((ia, ib), (c0, c1)) in edge_ends(part, ring).zip(edges(held, ring)) {
+                let (Some(a), Some(b)) = (at(ia), at(ib)) else { continue };
                 let (pa, pb) = (lonlat_to_plane(a), lonlat_to_plane(b));
                 // (Also skipped: a length that is no number, a coordinate being missing.)
                 let length = (pb.x - pa.x).hypot(pb.y - pa.y);
@@ -2792,6 +2813,8 @@ pub fn run_batch_with(s: &mut Session, p: &Value, control: &std::sync::Arc<rustg
         let mut symlinks = 0;
         let mut non_utf8 = 0;
         let mut unreadable = 0;
+        // FIFOs, sockets and devices: neither files, folders nor links.
+        let mut special = 0;
         // The folder is read twice so only the files a batch runs are held, however many other
         // entries it has: the first pass finds them and the Shapefile/GeoPackage names, the
         // second counts the sidecar-like files that match neither as skipped.
@@ -2821,7 +2844,7 @@ pub fn run_batch_with(s: &mut Session, p: &Value, control: &std::sync::Arc<rustg
                 continue;
             }
             if !ft.is_file() {
-                unreadable += 1;
+                special += 1;
                 continue;
             }
             let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
@@ -2881,6 +2904,9 @@ pub fn run_batch_with(s: &mut Session, p: &Value, control: &std::sync::Arc<rustg
         }
         if unreadable > 0 {
             s.notify(format!("folder '{folder}': {unreadable} unreadable directory entries skipped"), true);
+        }
+        if special > 0 {
+            s.notify(format!("folder '{folder}': {special} special file(s) (not regular files) skipped"), false);
         }
         files.sort();
         targets.extend(files);
@@ -3635,8 +3661,8 @@ pub(crate) fn execute(
     #[cfg(not(target_arch = "wasm32"))]
     let control = current.as_ref().unwrap_or(control);
     let t0 = now_ms();
-    // A look at Cancel as the work's own are (counted for a test's control): a model's or script's
-    // tool on the copy stops here when cancelled between steps.
+    // A look at Cancel, counted as the work's own checks are (for a test's control): a model's or
+    // script's tool on the copy stops here when cancelled between steps.
     if rustgis_data::progress::Probe::cancelled(control.as_ref()) {
         let e = format!("{} was cancelled before it started", spec.name);
         return apply_with(s, run_of(t0), kept(), Err(e), 0, opts);

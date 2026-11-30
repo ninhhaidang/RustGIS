@@ -303,6 +303,19 @@ fn walk(s: &mut Session, p: &Value) -> CmdResult {
     Ok(json!({"lon": c.x, "lat": c.y}))
 }
 
+/// The keys of `map.terrain`'s `"block"` object, which its refusals list (and the help reads).
+const BLOCK_KEYS: &[&str] = &["extent", "depth", "walls", "shape", "radius", "water"];
+/// The keys of a block's `"walls"` object.
+const WALLS_KEYS: &[&str] = &["color", "layer", "top"];
+/// The keys of a block's `"water"` object.
+const BLOCK_WATER_KEYS: &[&str] = &["depth", "field", "bed"];
+/// The keys of a block's walls' `"top"` object.
+const TOP_KEYS: &[&str] = &["layer", "thickness"];
+/// The keys of a block's `"shape"` object.
+const SHAPE_KEYS: &[&str] = &["layer", "where"];
+/// The keys of `map.terrain`'s `"water"` object.
+const WATER_KEYS: &[&str] = &["layer", "level", "glint", "shore"];
+
 /// A block diagram's settings (#1914) from `map.terrain`'s `"block"` object: the shape read here,
 /// the values checked by [`rustgis_map::view::TerrainBlock::check`] (as a saved project's are),
 /// and the walls' layer as the water's is ([`polygon_layer`]).
@@ -314,8 +327,8 @@ fn terrain_block(
     base: Option<&rustgis_map::view::TerrainBlock>,
 ) -> Result<rustgis_map::view::TerrainBlock, String> {
     use rustgis_map::view::{BLOCK_WALLS, BlockShape};
-    if let Some(k) = b.keys().find(|k| !matches!(k.as_str(), "extent" | "depth" | "walls" | "shape" | "radius" | "water")) {
-        return Err(format!("block has no '{k}' (extent, depth, walls, shape, radius, water)"));
+    if let Some(k) = b.keys().find(|k| !BLOCK_KEYS.contains(&k.as_str())) {
+        return Err(format!("block has no '{k}' ({})", BLOCK_KEYS.join(", ")));
     }
     let mut extent = match b.get("extent") {
         None => base.and_then(|b| b.extent),
@@ -349,8 +362,8 @@ fn terrain_block(
         None => (kept_color, kept_layer, kept_top),
         Some(Value::Null) => (BLOCK_WALLS, None, None),
         Some(Value::Object(w)) => {
-            if let Some(k) = w.keys().find(|k| !matches!(k.as_str(), "color" | "layer" | "top")) {
-                return Err(format!("block's walls has no '{k}' (color, layer, top)"));
+            if let Some(k) = w.keys().find(|k| !WALLS_KEYS.contains(&k.as_str())) {
+                return Err(format!("block's walls has no '{k}' ({})", WALLS_KEYS.join(", ")));
             }
             let layer = match w.get("layer") {
                 None => kept_layer,
@@ -375,8 +388,8 @@ fn terrain_block(
         None => base.and_then(|b| b.water.clone()),
         Some(Value::Null | Value::Bool(false)) => None,
         Some(Value::Object(w)) => {
-            if let Some(k) = w.keys().find(|k| !matches!(k.as_str(), "depth" | "field" | "bed")) {
-                return Err(format!("block's water has no '{k}' (depth, field, bed)"));
+            if let Some(k) = w.keys().find(|k| !BLOCK_WATER_KEYS.contains(&k.as_str())) {
+                return Err(format!("block's water has no '{k}' ({})", BLOCK_WATER_KEYS.join(", ")));
             }
             let depth = match w.get("depth") {
                 None | Some(Value::Null) => None,
@@ -465,8 +478,8 @@ const WALLS_TOP: &str =
 /// [`rustgis_map::view::TerrainBlock::check`]) or `{"field"}`, a numeric field of that layer.
 fn walls_top_band(s: &Session, t: &serde_json::Map<String, Value>) -> Result<rustgis_map::view::WallsTop, String> {
     use rustgis_map::view::BandThickness;
-    if let Some(k) = t.keys().find(|k| !matches!(k.as_str(), "layer" | "thickness")) {
-        return Err(format!("block's walls' top has no '{k}' (layer, thickness)"));
+    if let Some(k) = t.keys().find(|k| !TOP_KEYS.contains(&k.as_str())) {
+        return Err(format!("block's walls' top has no '{k}' ({})", TOP_KEYS.join(", ")));
     }
     let name = t.get("layer").and_then(Value::as_str).ok_or(WALLS_TOP)?;
     let layer = polygon_layer(s, name, "block's walls' top", "the units the band shows")?;
@@ -494,8 +507,8 @@ fn walls_top_band(s: &Session, t: &serde_json::Map<String, Value>) -> Result<rus
 /// water's ([`polygon_layer`]) and a `where` that reads and picks a polygon among the rows its
 /// definition query keeps.
 fn block_polygons(s: &Session, o: &serde_json::Map<String, Value>) -> Result<rustgis_map::view::BlockShape, String> {
-    if let Some(k) = o.keys().find(|k| !matches!(k.as_str(), "layer" | "where")) {
-        return Err(format!("block's shape has no '{k}' (layer, where)"));
+    if let Some(k) = o.keys().find(|k| !SHAPE_KEYS.contains(&k.as_str())) {
+        return Err(format!("block's shape has no '{k}' ({})", SHAPE_KEYS.join(", ")));
     }
     let name = o.get("layer").and_then(Value::as_str).ok_or("block's shape needs a layer: a polygon layer of the outline")?;
     let name = polygon_layer(s, name, "block's shape", "the outline the block is cut to")?;
@@ -566,8 +579,8 @@ fn polygon_layer(s: &Session, name: &str, what: &str, holds: &str) -> Result<Str
 /// A terrain's water (#1915) from `map.terrain`'s `"water"` object, checked: a polygon layer of a
 /// name of its own, a numeric field of it, and a glint and a shore band from 0 to 1.
 fn terrain_water(s: &Session, w: &serde_json::Map<String, Value>) -> Result<rustgis_map::view::TerrainWater, String> {
-    if let Some(k) = w.keys().find(|k| !matches!(k.as_str(), "layer" | "level" | "glint" | "shore")) {
-        return Err(format!("water has no '{k}' (layer, level, glint, shore)"));
+    if let Some(k) = w.keys().find(|k| !WATER_KEYS.contains(&k.as_str())) {
+        return Err(format!("water has no '{k}' ({})", WATER_KEYS.join(", ")));
     }
     let name = w.get("layer").and_then(Value::as_str).ok_or("water needs a layer: a polygon layer of water bodies")?;
     let name = polygon_layer(s, name, "water", "water bodies")?;
@@ -612,23 +625,13 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
         s.map_mut().view.terrain = None;
         return Ok(json!({"terrain": null}));
     }
-    // Left out, the block stays as it was; an object changes only the keys it gives (`true` is one
-    // with none); false or null takes it off.
-    let base = s.map().view.terrain.as_ref().and_then(|t| t.block.clone());
-    let block = match p.get("block") {
-        None => None,
-        Some(Value::Null | Value::Bool(false)) => Some(None),
-        Some(Value::Bool(true)) => Some(Some(terrain_block(s, &serde_json::Map::new(), base.as_ref())?)),
-        Some(Value::Object(b)) => Some(Some(terrain_block(s, b, base.as_ref())?)),
-        Some(_) => return Err("block is an object (extent, depth, walls, shape, radius, water), or false to take it off".into()),
-    };
     // Left out (or null, as for the exaggeration), the water stays as it was; false takes it off
     // (#1915).
     let water = match p.get("water") {
         None | Some(Value::Null) => None,
         Some(Value::Bool(false)) => Some(None),
         Some(Value::Object(w)) => Some(Some(terrain_water(s, w)?)),
-        Some(_) => return Err("water is an object (layer, level, glint, shore), or false to take it off".into()),
+        Some(_) => return Err(format!("water is an object ({}), or false to take it off", WATER_KEYS.join(", "))),
     };
     let exaggeration = match p.get("exaggeration").filter(|v| !v.is_null()) {
         Some(_) => {
@@ -672,6 +675,19 @@ fn terrain(s: &mut Session, p: &Value) -> CmdResult {
         let l = s.active_layer.and_then(|id| s.map().layer(id)).filter(|l| l.raster.is_some())?;
         Some(TerrainSource::Layer(l.name.clone()))
     });
+    // Left out, the block stays as it was; an object changes only the keys it gives (`true` is one
+    // with none); false or null takes it off. What it is merged onto is the old block as this call
+    // keeps it: one cut to the old DEM's extent is dropped on a switch to elevation tiles (below),
+    // so none of its settings carry into the new block.
+    let to_tiles = matches!(source, Some(TerrainSource::Tiles { .. }));
+    let base = s.map().view.terrain.as_ref().and_then(|t| t.block.clone()).filter(|b| b.own_box() || !to_tiles);
+    let block = match p.get("block") {
+        None => None,
+        Some(Value::Null | Value::Bool(false)) => Some(None),
+        Some(Value::Bool(true)) => Some(Some(terrain_block(s, &serde_json::Map::new(), base.as_ref())?)),
+        Some(Value::Object(b)) => Some(Some(terrain_block(s, b, base.as_ref())?)),
+        Some(_) => return Err(format!("block is an object ({}), or false to take it off", BLOCK_KEYS.join(", "))),
+    };
     // Relief shows on a tilted Web Mercator map only (the globe and other projections stay flat).
     let mercator = matches!(s.map().projection, rustgis_map::Projection::WebMercator);
     let flat = s.map().camera.pitch.abs() < 0.5;

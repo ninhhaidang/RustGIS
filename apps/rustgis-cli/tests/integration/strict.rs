@@ -78,6 +78,8 @@ fn a_strict_run_stops_at_a_command_that_loses_data() {
     assert!(err.contains("stopped after edit.calculateField") && err.contains("changed.truncated (1 notice)"), "{err}");
     let printed = String::from_utf8_lossy(&out.stdout);
     assert!(!printed.contains("\"cores\""), "the command after it didn't run: {printed}");
+    // The command the run stopped after did run: its result is printed before the stop.
+    assert!(printed.trim_end().ends_with("\"rows\": 2\n}"), "the stopping command's result: {printed}");
 }
 
 /// A failed command still reports the losses its rollback can't take back (a counted omission):

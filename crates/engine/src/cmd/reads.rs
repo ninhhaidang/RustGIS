@@ -290,7 +290,8 @@ pub(crate) fn in_background(command: &str) -> Option<&'static str> {
 
 /// Why `command` can't be read ahead.
 pub(crate) fn not_in_background(command: &str) -> String {
-    format!("{command} doesn't prepare background work")
+    let those: Vec<&str> = IN_BACKGROUND.iter().map(|(c, _)| *c).collect();
+    format!("{command} doesn't prepare background work; those that do: {}, and table edits", those.join(", "))
 }
 
 /// Picks work only for an already admitted command, retaining its exact streamed-source opening.

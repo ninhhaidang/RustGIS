@@ -122,7 +122,7 @@ impl DatasetDiscovery {
 
     /// A snapshot of counted omissions, including partial listings and failed traversals.
     pub fn notes(&self) -> Vec<String> {
-        self.omissions.iter().map(|(reason, count)| format!("{count} {reason}")).collect()
+        self.omissions.iter().map(|(reason, count)| counted(*count, reason)).collect()
     }
 
     /// Adds counts for known work abandoned by a terminal discovery error or budget. A document
@@ -141,7 +141,7 @@ impl DatasetDiscovery {
             };
             *left.entry(kind).or_default() += count;
         }
-        notes.extend(left.into_iter().map(|(kind, count)| format!("{count} {kind} were left out: dataset discovery stopped")));
+        notes.extend(left.into_iter().map(|(kind, count)| counted(count, &format!("{kind} were left out: dataset discovery stopped"))));
         notes
     }
 
@@ -603,5 +603,24 @@ impl DatasetDiscovery {
         }
         self.styled.extend(candidate.templates);
         service.layers.push(candidate.layer);
+    }
+}
+
+/// `count` and `reason` ("tileset documents were left out: …"), in the singular for one: the first
+/// "s were " of every reason, a regular plural, becomes " was " ("1 tileset document was left out").
+fn counted(count: usize, reason: &str) -> String {
+    match reason.split_once("s were ") {
+        Some((what, why)) if count == 1 => format!("1 {what} was {why}"),
+        _ => format!("{count} {reason}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn one_omission_is_said_in_the_singular_and_two_in_the_plural() {
+        let reason = "tileset documents were left out: no usable JSON link";
+        assert_eq!(super::counted(1, reason), "1 tileset document was left out: no usable JSON link");
+        assert_eq!(super::counted(2, reason), "2 tileset documents were left out: no usable JSON link");
     }
 }

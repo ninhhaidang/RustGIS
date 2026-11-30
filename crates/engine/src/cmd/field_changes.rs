@@ -731,7 +731,8 @@ pub(crate) fn list(map: &rustgis_map::Map, package: &str) -> Result<Option<Chang
 /// change is to a field the source map hasn't, or has with another type. Says by feature which
 /// changes replaced one made at home, which deletions were kept for one made at home, and which
 /// edits were dropped for a deletion at home; and the layers no longer there. A feature added in the
-/// field keeps its id unless the source map uses it, else takes the next free one (`renumbered`).
+/// field keeps its id when it is above every id the source layer had or keeps new ones above, and no
+/// row uses it; otherwise it takes the next free one above them ([`id_at_home`], `renumbered`).
 ///
 /// It runs on the window's thread, as Bring Back does: one pass over each changed layer of the
 /// source and of the package's map, the rest as large as the changes.
@@ -876,8 +877,9 @@ pub(crate) fn apply(s: &mut Session, ai: usize, edited: &rustgis_map::Map, chang
         let at_field: HashMap<u64, usize> =
             theirs.features.rows().enumerate().filter(|(_, r)| wanted.contains(&r.id())).map(|(i, r)| (r.id(), i)).collect();
         let mut at: HashMap<u64, usize> = HashMap::new();
-        // A feature added in the field keeps its id while home doesn't use it: a replacement for one
-        // that home uses is taken above every id the field added, so it never takes a free one.
+        // A feature added in the field keeps its id when it is above every id the source layer had or
+        // keeps new ones above, and no row uses it ([`id_at_home`]); otherwise it takes the next free
+        // one above every id the field added and home has, so it never takes a free one below them.
         let mut top = lc.added.iter().copied().max().unwrap_or(0).max(sl.dataset.features.highest_id());
         for (i, r) in sl.dataset.features.rows().enumerate() {
             top = top.max(r.id());
@@ -1146,11 +1148,13 @@ pub(crate) fn id_at_home(own: u64, home_top: u64, taken: bool, top: u64, layer: 
     Ok((id, renumbered))
 }
 
-/// The refusal when a feature added in the field needs a new id and none is left above the
-/// layer's highest (`u64::MAX`): the command fails, and the project is put back as it was.
+/// The refusal when a feature added offline or in the field needs a new id and none below
+/// `i64::MAX` (the largest a GeoPackage or PostGIS feature can have) is left above the highest id
+/// the layer and the added features have: the command (Bring Back or Sync) fails, and the project
+/// is put back as it was. Worded for either command, as both reach it through [`id_at_home`].
 pub(crate) fn exhausted(layer: &str) -> String {
     format!(
-        "cannot bring back layer '{layer}': a feature added in the field needs an id below {}, the largest a GeoPackage or PostGIS feature can have, and none is left above the layer's highest. Nothing was changed",
+        "layer '{layer}': a feature added offline or in the field needs an id below {}, the largest a GeoPackage or PostGIS feature can have, and none is left above the highest id the layer and the added features have. Nothing was changed",
         i64::MAX
     )
 }

@@ -213,13 +213,14 @@ marked as sent in that folder: a package comes back once, so opening it again, e
 keeps no copy and says so; make a new one for more edits. If the return file is lost after **Send
 Field Package**, sending again goes back as a whole map, which the computer may refuse once another
 package of the area has come back, so keep the return file until the computer has it. The copy of a
-package opened but never sent stays in that folder until it is removed by hand. **Send Field Package** compares the map with that copy and sends
-the list of changes with the map. A package opened on a device that doesn't keep its rows (the
-browser, or a field project copied to another device) goes back as a whole map, and the phone says
-so: Bring Back then compares the map with the area as it was last synced, and refuses it if the area
-has been brought back or synced since the package was made. A package made before packages carried
-that return check has none: it comes back with a notice, and can undo or repeat what came home
-since.
+package opened but never sent stays in that folder until it is removed by hand.
+
+**Send Field Package** compares the map with that copy and sends the list of changes with the map. A
+package opened on a device that doesn't keep its rows (the browser, or a field project copied to
+another device) goes back as a whole map, and the phone says so: Bring Back then compares the map
+with the area as it was last synced, and refuses it if the area has been brought back or synced
+since the package was made. A package made before packages carried that return check has none: it
+comes back with a notice, and can undo or repeat what came home since.
 
 Where a change meets one made on the computer since the package was made:
 

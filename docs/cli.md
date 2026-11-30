@@ -145,7 +145,9 @@ and before `--save`. That command, including a failed one, has already run: a fi
 project `--save` wrote when the save itself reported the loss, is already there. Standard error
 lists each loss by code, with how many notices reported it (each notice says how much it lost)
 and what to do about it. Other failures
-still exit with status 1.
+still exit with status 1. The check runs after each top-level `--cmd`, and after each `--data` or
+`--project` load and `--save`, so the steps inside one `script.run` or `model.run` aren't stopped
+one by one: a script runs to its end, and the stop comes after it.
 
 Repeat `--allow` to accept the losses a job expects, by kind (`dropped`, `changed`, `approximated`
 or `assumed`) or by code:

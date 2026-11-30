@@ -213,20 +213,42 @@ impl Strict {
     }
 }
 
+/// Why [`run_strict`] stops the run: the message, and the result of the command when it ran but
+/// [`Strict::check`] stopped the run after it (its effect happened, so a `--cmd` prints it).
+struct Stop {
+    /// The result of a command that succeeded before the run was stopped.
+    kept: Option<Value>,
+    message: String,
+}
+
+impl From<String> for Stop {
+    /// A failure with no result kept.
+    fn from(message: String) -> Self {
+        Stop { kept: None, message }
+    }
+}
+
+impl From<Stop> for String {
+    /// The message alone, where the result isn't printed (a load, `--save`).
+    fn from(stop: Stop) -> Self {
+        stop.message
+    }
+}
+
 /// [`run`], then [`Strict::check`] when the run is strict: after a failure too, as a failed
 /// command still reports the losses that outlive its rollback (a counted omission).
-fn run_strict(s: &mut Session, strict: Option<&Strict>, id: &str, p: Value) -> Result<Value, String> {
+fn run_strict(s: &mut Session, strict: Option<&Strict>, id: &str, p: Value) -> Result<Value, Stop> {
     let before = strict.map(|_| s.losses_given().to_vec());
     let out = run(s, id, p);
     if let (Some(strict), Some(before)) = (strict, before)
         && let Err(said) = strict.check(s, &before, id)
     {
         return Err(match out {
-            Err(e) => format!("{e}\n{said}"),
-            Ok(_) => said,
+            Err(e) => Stop::from(format!("{e}\n{said}")),
+            Ok(kept) => Stop { kept: Some(kept), message: said },
         });
     }
-    out
+    Ok(out?)
 }
 
 fn is_project(path: &str) -> bool {
@@ -1293,9 +1315,17 @@ fn cli() -> ExitCode {
                         Some((id, json)) => (id, serde_json::from_str(json).map_err(|e| format!("{id}: bad JSON: {e}"))?),
                         None => (c.as_str(), Value::Null),
                     };
-                    let out = run_strict(&mut s, strict, id, p)?;
-                    if !out.is_null() {
+                    // A command that ran before a strict stop has its result printed too: its
+                    // effect (a file written) happened.
+                    let (out, stop) = match run_strict(&mut s, strict, id, p) {
+                        Ok(out) => (Some(out), None),
+                        Err(stop) => (stop.kept, Some(stop.message)),
+                    };
+                    if let Some(out) = out.filter(|out| !out.is_null()) {
                         print(&out);
+                    }
+                    if let Some(stop) = stop {
+                        return Err(stop);
                     }
                 }
             }

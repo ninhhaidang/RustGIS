@@ -524,6 +524,8 @@ pub fn land_job(app: &mut RustGisApp) -> bool {
             // Likewise: its project was closed, so the raster it is making has nowhere to go.
             if !workflows::raster_waiting(&app.session, *id) {
                 job.control.cancel();
+                // Forgotten, so it holds no place among the runs kept waiting.
+                workflows::raster_abandon(&mut app.session, *id);
                 let name = job.name;
                 let section = job.section;
                 app.workflow.job = None;
@@ -564,7 +566,11 @@ pub fn land_job(app: &mut RustGisApp) -> bool {
                     show_job(app, job.section, result);
                 }
                 Ok(false) => dropped(app, job.section, job.name),
-                Err(e) => show_job(app, job.section, Err(e)),
+                Err(e) => {
+                    // It can't land now: forgotten, so it holds no place among the runs kept.
+                    workflows::raster_abandon(&mut app.session, id);
+                    show_job(app, job.section, Err(e));
+                }
             },
             Some(Err(e)) => {
                 workflows::raster_abandon(&mut app.session, id);

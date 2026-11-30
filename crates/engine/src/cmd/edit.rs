@@ -1948,7 +1948,8 @@ pub fn preview_calculation(
     // The layer's fields, which its rules are read against, and its constraint rules.
     let prepared = ruled.map(|d| {
         let metadata = rustgis_data::Dataset::new(ds.name.clone(), ds.geometry_type, ds.fields.clone());
-        let constraints = super::design::constraint_rules(d, &metadata);
+        // Those that no longer read are said by the edit itself, not by this preview.
+        let (constraints, _) = super::design::constraint_rules(d, &metadata);
         (d, metadata, constraints)
     });
     // What the layer's rules leave in `field` of `row` with `value` written (the value and what
