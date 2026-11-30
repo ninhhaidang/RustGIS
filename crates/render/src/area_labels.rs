@@ -374,18 +374,39 @@ fn globe_outline(globe: &rustgis_map::Globe, mut ring: Vec<Coord>) -> Vec<(f32, 
 /// for no polygon, one with no area near the view (or this side of the horizon) or one with a
 /// place behind the camera.
 ///
-/// With `clip` (#3276), the rings are first cut to that view, so the place is in the polygon's
-/// part in view and the view's edges count as its own: a name that fits in that part is whole on
-/// the screen.
+/// `rings` are [`shown_rings`]' of the label part. Cut to the view there (#3276), the place is in
+/// the polygon's part in view and the view's edges count as its own: a name that fits in that part
+/// is whole on the screen.
 pub(super) fn pole(
     ctx: &super::Ctx<'_>,
-    g: &rustgis_data::Geometry,
+    mut rings: Vec<Vec<(f32, f32)>>,
     aspect: f32,
     shown: Option<&super::View>,
-    clip: bool,
 ) -> Option<((f32, f32), (f32, f32))> {
     #[cfg(test)]
     SEARCHES.with(|n| n.set(n.get() + 1));
+    let here = ctx.view;
+    // A text of no measurable shape counts as square; a very long or tall one as 20 to 1.
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.05, 20.0) } else { 1.0 };
+    rings.iter_mut().flatten().for_each(|p| p.0 /= aspect);
+    let (x, y) = rustgis_tiles::symbols::pole_of_inaccessibility(&rings, 1.0)?;
+    let there = (x * aspect, y);
+    let Some(to) = shown else { return Some((there, there)) };
+    let m = to.camera.try_to_map(f64::from(there.0), f64::from(there.1), to.width, to.height)?;
+    let (x, y) = here.to_screen(m);
+    Some(((x as f32, y as f32), there))
+}
+
+/// The rings of `g`'s label part as [`pole`] searches them, in the points of the view the frame is
+/// `shown` in (none: the frame's own), cut to the frame and that view with `clip`.
+pub(super) fn shown_rings(
+    ctx: &super::Ctx<'_>,
+    g: &rustgis_data::Geometry,
+    shown: Option<&super::View>,
+    clip: bool,
+) -> Option<Vec<Vec<(f32, f32)>>> {
+    #[cfg(test)]
+    THINNED.with(|n| n.set(n.get() + 1));
     let mut rings = screen_rings(ctx, std::slice::from_ref(g.label_part()?))?;
     let here = ctx.view;
     // Cut to the frame before a tilted view is projected to: a vertex far outside the frame may be
@@ -403,15 +424,15 @@ pub(super) fn pole(
     if let Some(to) = shown.filter(|_| clip) {
         rings = clipped(&rings, to)?;
     }
-    // A text of no measurable shape counts as square; a very long or tall one as 20 to 1.
-    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.05, 20.0) } else { 1.0 };
-    rings.iter_mut().flatten().for_each(|p| p.0 /= aspect);
-    let (x, y) = rustgis_tiles::symbols::pole_of_inaccessibility(&rings, 1.0)?;
-    let there = (x * aspect, y);
-    let Some(to) = shown else { return Some((there, there)) };
-    let m = to.camera.try_to_map(f64::from(there.0), f64::from(there.1), to.width, to.height)?;
-    let (x, y) = here.to_screen(m);
-    Some(((x as f32, y as f32), there))
+    Some(rings)
+}
+
+/// The box round [`shown_rings`], as left, top, right and bottom: what a label goes round when its
+/// places inside are taken (#3484).
+pub(super) fn around(rings: &[Vec<(f32, f32)>]) -> Option<(f32, f32, f32, f32)> {
+    let none = (f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY);
+    let (l, t, r, b) = rings.iter().flatten().fold(none, |(l, t, r, b), &(x, y)| (l.min(x), t.min(y), r.max(x), b.max(y)));
+    (l <= r && t <= b).then_some((l, t, r, b))
 }
 
 /// The parts of `rings` (an outer ring first) inside `view`'s box, in its points; `None` with none
@@ -434,6 +455,8 @@ fn clipped(rings: &[Vec<(f32, f32)>], view: &super::View) -> Option<Vec<Vec<(f32
 thread_local! {
     /// The [`pole`] searches made on this thread.
     pub(super) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The times [`shown_rings`] thinned a label's rings on this thread.
+    pub(super) static THINNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// [`glyphs`]' characters `advances` wide and `height` tall, as [`Line::curved`] takes them.

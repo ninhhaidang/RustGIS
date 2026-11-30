@@ -3013,7 +3013,8 @@ pub struct LabelClass {
     pub placement: LabelPlacement,
     /// A label taken by another tries nearby positions before it is left out (#1011):
     /// round a point ([`LabelPlacement::alternatives`]), or along a non-repeated line. A polygon's
-    /// goes first where its shape fits best inside it (#3268).
+    /// goes first where its shape fits best inside it (#3268), and last,
+    /// if its text doesn't fit the polygon's box, round it (#3484).
     /// Off by default: placed
     /// elsewhere, a label may take the place another has today.
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]

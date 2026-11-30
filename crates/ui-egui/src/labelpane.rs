@@ -881,13 +881,16 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         }
         square_to(app, ui, l, c);
     }
-    // Polygons: where the text fits best inside, tried before the label's own place (#3268). Not for
-    // a label curved or along a guide, whose course is its place.
+    // Polygons: where the text fits best inside, tried before the label's own place (#3268), then
+    // round a polygon its name doesn't fit (#3484). Not for a label curved or along a guide, whose
+    // course is its place.
     if l.geometry_type() == rustgis_engine::data::GeometryType::Polygon && c.it.places_inside_polygons() {
         ui.add_space(4.0);
         let mut on = c.it.other_positions;
-        let help = tl!("The label goes where it fits best inside the polygon; if that is taken, where it goes without this.");
-        if ui.checkbox(&mut on, tl!("Try other places inside the polygon")).on_hover_text(help).changed() {
+        let help = tl!(
+            "The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then round a polygon its text doesn't fit."
+        );
+        if ui.checkbox(&mut on, tl!("Try other places inside and around the polygon")).on_hover_text(help).changed() {
             run(app, "labels.placement", c.params(json!({"otherPositions": on})));
         }
     }
@@ -1636,7 +1639,7 @@ mod tests {
     #[test]
     fn other_positions_are_set_in_the_pane_for_polygons() {
         use egui::accesskit::Role;
-        const BOX: &str = "Try other places inside the polygon";
+        const BOX: &str = "Try other places inside and around the polygon";
         let mut h = harness(with_cities());
         h.run();
         let countries = layer_id(h.state(), "Countries");

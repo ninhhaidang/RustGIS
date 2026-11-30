@@ -2309,8 +2309,8 @@ pub struct Map {
     /// drawn while the lock holds, there, wherever the map moves. Filled by the renderer.
     #[serde(skip)]
     pub label_lock: Option<Vec<(LabelKey, LockedPlace)>>,
-    /// Geographic anchors of locked non-repeated line labels, and of polygon labels trying places
-    /// inside. Render cache only, never saved.
+    /// Geographic anchors of locked non-repeated line labels, and of polygon labels trying other
+    /// places, inside or round their polygon. Render cache only, never saved.
     #[serde(skip)]
     pub label_lock_line_anchors: std::collections::HashMap<LabelKey, Coord>,
     /// Relationships, snapping, topology rules and edit settings.
