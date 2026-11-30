@@ -213,10 +213,14 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
     let first = sections.first().ok_or("the frame has no section line: add one first (layout.addElement with kind section)")?;
     let layer = if gives(p, "layer") { String::new() } else { first_profile_layer(map)? };
     let base = Profile::new(frame, first.name.clone(), layer, ProfileSide::default_for(first.line));
-    let (mut new, held) = profile_params(s, l, p, base)?;
-    // Titled with its layer's name unless given one ("" for none), as a colorbar is.
+    let (mut new, mut held) = profile_params(s, l, p, base)?;
+    // Titled with its layer's name unless given one ("" for none), as a colorbar is; a name
+    // longer than a title holds is cut, and said.
     if p.get("title").is_none_or(Value::is_null) {
         new.title = new.layer.chars().take(MAX_PROFILE_TEXT).collect();
+        if new.layer.chars().count() > MAX_PROFILE_TEXT {
+            held.push(format!("title cut to the first {MAX_PROFILE_TEXT} characters of the layer's name"));
+        }
     }
     let rect = new.rect(frame_box);
     let l = s.project.layouts.get_mut(li).ok_or("no layout")?;

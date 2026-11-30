@@ -2754,21 +2754,21 @@ mod tests {
         let mark = app.session.notice_mark();
         assert!(!add_point(&mut app, cities.id, &state));
         assert!(app.session.notices_since(mark).iter().any(|n| n.error));
-        // A code of no text is not offered: it would show as chosen whenever nothing is.
-        run(
-            &mut app,
-            "data.domain",
-            json!({"layer": cities.id, "field": text.name, "coded": [["", "None"], ["cap", "Capital"]], "force": true}),
-        );
-        let layer = app.session.map().layer(cities.id).unwrap();
-        assert_eq!(choices(layer, &text), Some(vec![("cap".into(), "Capital".into())]));
-        // With no code left to offer, the field is typed into, as one without a list is.
-        // (The command itself drops a code of no text; a design read from a project may hold one.)
+        // A code of no text is not offered: it would show as chosen whenever nothing is. The
+        // command refuses one; a design read from a project may still hold one.
+        let coded = json!({"layer": cities.id, "field": text.name, "coded": [["", "None"], ["cap", "Capital"]], "force": true});
+        assert!(app.session.run("data.domain", &coded).is_err());
         use rustgis_ui_egui::rustgis_engine::data::Value as Stored;
         use rustgis_ui_egui::rustgis_engine::map::design::{Domain, DomainKind};
+        let none = (Stored::Text(String::new()), "None".to_string());
         let mut copy = app.session.map().layer(cities.id).unwrap().clone();
-        copy.design.domains =
-            vec![Domain { field: text.name.clone(), kind: DomainKind::Coded(vec![(Stored::Text(String::new()), "None".into())]) }];
+        copy.design.domains = vec![Domain {
+            field: text.name.clone(),
+            kind: DomainKind::Coded(vec![none.clone(), (Stored::Text("cap".into()), "Capital".into())]),
+        }];
+        assert_eq!(choices(&copy, &text), Some(vec![("cap".into(), "Capital".into())]));
+        // With no code left to offer, the field is typed into, as one without a list is.
+        copy.design.domains = vec![Domain { field: text.name.clone(), kind: DomainKind::Coded(vec![none]) }];
         assert_eq!(choices(&copy, &text), None);
         // A template chosen and since removed is let go by the sheet, with a notice.
         set_form(&ctx, Form { shown: Some(cities.instance), template: Some("Gone".into()), ..Form::default() });

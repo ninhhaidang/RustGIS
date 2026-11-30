@@ -41,8 +41,9 @@ pub const CACHE_BYTES: usize = 64 * 1024 * 1024;
 /// each thread takes several turns, in a layer of few rows.
 const CHUNK_ROWS: usize = 256;
 
-/// A level of fewer vertices than this is built on the calling thread alone.
-const THREADS_FROM_VERTICES: usize = 50_000;
+/// Work of fewer vertices than this is done on the calling thread alone: starting threads would
+/// cost more than they save ([`threads_for`]; the map view's meshes follow it too).
+pub const THREADS_FROM_VERTICES: usize = 50_000;
 
 /// What building a row takes beside its result, per vertex: each run projected (16 bytes a vertex),
 /// which vertices to keep, and the kept ones, before the row is counted in the budget.
@@ -231,10 +232,11 @@ fn map_budgeted_at<'g>(
     map_budgeted_rows(len, budget, threads, |row| geometry(row).map(&build))
 }
 
-/// The threads to build a level of `total` vertices on, the biggest row taking `biggest` bytes to
-/// build ([`row_scratch`]): at most `most`, one below [`THREADS_FROM_VERTICES`], and as many as
-/// `scratch` bytes hold beyond one thread's, each building a row as big as the biggest.
-fn threads_for(total: usize, biggest: usize, most: usize, scratch: usize) -> usize {
+/// The threads to do work of `total` vertices on (a level, or the map view's meshes), the biggest
+/// item taking `biggest` bytes to do (a level's [`row_scratch`]): at most `most`, one below
+/// [`THREADS_FROM_VERTICES`], and as many as `scratch` bytes hold beyond one thread's, each doing
+/// an item as big as the biggest.
+pub fn threads_for(total: usize, biggest: usize, most: usize, scratch: usize) -> usize {
     if total < THREADS_FROM_VERTICES {
         return 1;
     }

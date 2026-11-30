@@ -850,7 +850,7 @@ pub(crate) fn similarity_work(s: &Session, p: &Value) -> Result<super::workflows
         if let Some(from) = from {
             answer["reference"] = from;
         }
-        made_saying(raster, notes, answer)
+        super::workflows::made_noted(raster, notes, answer, |_| {})
     }))
 }
 
@@ -884,31 +884,13 @@ pub(crate) fn change_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         let band = change_band(&a.raster, &b.raster)?;
         let name = name.unwrap_or_else(|| format!("AlphaEarth change {from}–{to}"));
         let raster = rustgis_analysis::rasterops::derive(&a.raster, &name, vec![band])?;
-        made_saying(raster, notes, json!({"from": from, "to": to, "tile": place}))
+        super::workflows::made_noted(raster, notes, json!({"from": from, "to": to, "tile": place}), |_| {})
     }))
 }
 
 /// Similarity and change aren't worked out in the web app yet: nothing there may wait for files.
 #[cfg(target_arch = "wasm32")]
 const IN_THE_BROWSER: &str = "AlphaEarth's similarity and change are worked out on the desktop and the command line for now";
-
-/// The made raster, kept as a GeoTIFF, with what to say of it once it is added (by its name on
-/// the map) and what the command answers besides.
-#[cfg(not(target_arch = "wasm32"))]
-fn made_saying(r: rustgis_data::raster::Raster, notes: Vec<Note>, extra: Value) -> Result<super::workflows::Made, String> {
-    let bytes = raster::geotiff::write_all(&r).map_err(|e| e.to_string())?;
-    let name = r.name.clone();
-    let layer = RasterLayer::from_written(r, format!("{name}.tif"), bytes);
-    let said = name.clone();
-    let then: super::workflows::Then = Box::new(move |s: &mut Session, v: &mut Value| {
-        let id = v.get("layer").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
-        let added = id.and_then(|id| s.map().layer(id)).map_or(said, |l| l.name.clone());
-        for note in notes {
-            s.say(note.prefixed(&added));
-        }
-    });
-    Ok(super::workflows::made_layer(name, layer, Some(extra), Some(then)))
-}
 
 /// AlphaEarth's files of `years` (in their order) for the tile nearest the centre of `area` that
 /// has them all, from one read of the index (a wait that doesn't look at Cancel); the tile's
@@ -1558,7 +1540,7 @@ mod tests {
         let r = quantised([[1.0; 3]; 4]);
         let made = |name: &str, notes: Vec<Note>| {
             let raster = rustgis_analysis::rasterops::derive(&r, name, vec![vec![0.5; 4]]).unwrap();
-            made_saying(raster, notes, json!({"year": 2024})).unwrap()
+            super::super::workflows::made_noted(raster, notes, json!({"year": 2024}), |_| {}).unwrap()
         };
         let mark = s.notice_mark();
         let mut with_loss: Vec<Note> = notes.iter().map(Note::from).collect();
@@ -1717,7 +1699,8 @@ mod tests {
         s.map_mut().add_dataset(lines);
         let grid = quantised([[1.0; 3]; 4]);
         let raster = rustgis_analysis::rasterops::derive(&grid, "Grid", vec![vec![0.5; 4]]).unwrap();
-        super::super::workflows::add_made(&mut s, made_saying(raster, Vec::new(), json!({})).unwrap()).unwrap();
+        super::super::workflows::add_made(&mut s, super::super::workflows::made_noted(raster, Vec::new(), json!({}), |_| {}).unwrap())
+            .unwrap();
         let mut refused = |points: Value| {
             let before = s.map().layers.len();
             let e = s.run("embeddings.similarity", &json!({"dataset": "alphaearth", "points": points, "bbox": area})).unwrap_err();

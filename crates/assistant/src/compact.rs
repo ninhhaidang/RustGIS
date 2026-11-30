@@ -190,10 +190,7 @@ fn cut_results(rs: &mut [ToolResult]) -> bool {
     let mut changed = false;
     for r in rs.iter_mut() {
         if r.content.len() > TRIMMED_RESULT {
-            let mut end = TRIMMED_RESULT - TRIMMED_SUFFIX.len();
-            while !r.content.is_char_boundary(end) {
-                end -= 1;
-            }
+            let end = r.content.floor_char_boundary(TRIMMED_RESULT - TRIMMED_SUFFIX.len());
             r.content = format!("{}{TRIMMED_SUFFIX}", r.content.get(..end).unwrap_or_default());
             changed = true;
         }
@@ -222,10 +219,7 @@ pub fn as_text_with_limit(turns: &[Turn], upto: usize, limit: usize) -> String {
             remaining -= text.len();
             chunks.push(text);
         } else {
-            let mut start = text.len().saturating_sub(remaining);
-            while !text.is_char_boundary(start) {
-                start += 1;
-            }
+            let start = text.ceil_char_boundary(text.len().saturating_sub(remaining));
             chunks.push(text.get(start..).unwrap_or_default().to_string());
             omitted = true;
             break;

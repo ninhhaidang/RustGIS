@@ -58,28 +58,20 @@ const MAX_TILES: usize = 4096;
 /// tiles), the layer is made one mesh, so the lists stay within 8 MB of indices.
 const MAX_MEMBERS: usize = 1 << 20;
 
-/// A layer estimated at fewer vertices than this is meshed on one thread: starting threads would
-/// cost more than they save.
-const THREADS_FROM_VERTICES: usize = 50_000;
-
 /// The bytes a mesh vertex takes while a tile is tessellated: the vertex (40 bytes), its share of
 /// the indices and lyon's scratch.
 const SCRATCH_PER_VERTEX: usize = 96;
 
-/// The threads to mesh `tiles` on: one for little work, else as many as the tiles and the user's
-/// thread count allow, and no more than [`rustgis_data::memory::thread_scratch`] holds beyond one
-/// thread's, each meshing a tile as big as the biggest (by the features' estimates, each counted
-/// whole in every tile it reaches).
+/// The threads to mesh `tiles` on, by [`rustgis_map::lod::threads_for`]: one for little work, else
+/// as many as the tiles and the user's thread count allow, and no more than
+/// [`rustgis_data::memory::thread_scratch`] holds beyond one thread's, each meshing a tile as big
+/// as the biggest (by the features' estimates, each counted whole in every tile it reaches).
 fn threads_for(features: &[Feature<'_>], tiles: &[&(Tile, Vec<usize>)]) -> usize {
     let estimate =
         |members: &[usize]| members.iter().filter_map(|k| features.get(*k)).map(|f| f.estimate).fold(0usize, usize::saturating_add);
     let total = tiles.iter().map(|(_, m)| estimate(m)).fold(0usize, usize::saturating_add);
-    if total < THREADS_FROM_VERTICES {
-        return 1;
-    }
-    let biggest = tiles.iter().map(|(_, m)| estimate(m)).max().unwrap_or(0).saturating_mul(SCRATCH_PER_VERTEX).max(1);
-    let affordable = (rustgis_data::memory::thread_scratch() / biggest).saturating_add(1);
-    rustgis_data::threads::for_items(tiles.len()).min(affordable).max(1)
+    let biggest = tiles.iter().map(|(_, m)| estimate(m)).max().unwrap_or(0).saturating_mul(SCRATCH_PER_VERTEX);
+    rustgis_map::lod::threads_for(total, biggest, rustgis_data::threads::for_items(tiles.len()), rustgis_data::memory::thread_scratch())
 }
 
 /// The side of the tiles, map units: the power of two nearest [`TILE_PX`] physical pixels at

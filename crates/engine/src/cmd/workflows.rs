@@ -423,6 +423,38 @@ pub(crate) fn made_then(raster: Raster, extra: Option<Value>, then: Option<Then>
     Ok(m)
 }
 
+/// What to say of a made layer once it is added: each note, by the layer's name on the map
+/// (`name` when the answer names no layer).
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn noted(name: String, notes: Vec<rustgis_data::loss::Note>) -> Then {
+    Box::new(move |s: &mut Session, v: &mut Value| {
+        let id = v.get("layer").and_then(Value::as_u64).and_then(|i| u32::try_from(i).ok());
+        let added = id.and_then(|id| s.map().layer(id)).map_or(name, |l| l.name.clone());
+        for note in notes {
+            s.say(note.prefixed(&added));
+        }
+    })
+}
+
+/// The made raster, kept as a GeoTIFF and styled by `style`, with what to say of it once it is
+/// added ([`noted`]) and what the command answers besides (`extra`). The encode is one step with
+/// no look inside it: Cancel is looked at before it.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn made_noted(
+    raster: Raster,
+    notes: Vec<rustgis_data::loss::Note>,
+    extra: Value,
+    style: impl FnOnce(&mut rustgis_map::RasterLayer),
+) -> Result<Made, String> {
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    let bytes = rustgis_data::raster::geotiff::write_all(&raster).map_err(|e| e.to_string())?;
+    let name = raster.name.clone();
+    let mut layer = rustgis_map::RasterLayer::from_written(raster, format!("{name}.tif"), bytes);
+    style(&mut layer);
+    let then = noted(name.clone(), notes);
+    Ok(made_layer(name, layer, Some(extra), Some(then)))
+}
+
 /// A layer made (styled, say), to be added as `name`.
 pub(crate) fn made_layer(name: String, layer: rustgis_map::RasterLayer, extra: Option<Value>, then: Option<Then>) -> Made {
     Made { name, layer, extra, then, ran: None, continuation: None, inputs: Vec::new(), staged: None }

@@ -1065,11 +1065,7 @@ fn loss_forms(losses: &[Value]) -> Vec<(Value, bool)> {
 
 /// The first `max` bytes of `text`, cut at a character boundary.
 fn clip_bytes(text: &str, max: usize) -> String {
-    let mut end = max.min(text.len());
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    text[..end].to_string()
+    text.get(..text.floor_char_boundary(max)).unwrap_or_default().to_string()
 }
 
 /// A failed command's error, cleaned of login values, with what the command said before failing
@@ -1535,6 +1531,14 @@ mod tests {
     }
     use super::*;
     use rustgis_engine::render::rustgis_tiles::logins;
+
+    /// A clip keeps whole characters: one straddling the limit is dropped, not cut.
+    #[test]
+    fn clip_bytes_drops_a_character_straddling_the_limit() {
+        assert_eq!(clip_bytes("aé", 2), "a");
+        assert_eq!(clip_bytes("aé", 3), "aé");
+        assert_eq!(clip_bytes("abc", 10), "abc");
+    }
 
     #[test]
     fn results_carry_plain_addresses_not_login_wrappers() {

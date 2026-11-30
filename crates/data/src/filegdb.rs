@@ -304,6 +304,18 @@ pub(crate) fn crs_of_code(code: u32) -> Option<Crs> {
     Crs::from_epsg(code).or_else(|| crate::raster::crs::esri_crs(code))
 }
 
+/// An ArcGIS `spatialReference`'s system and code: the first of its `latestWkid` and `wkid` that
+/// [`crs_of_code`] knows, so a newer code RustGIS can't read falls back to the older one.
+pub(crate) fn arcgis_code(reference: &serde_json::Value) -> Option<(Crs, u32)> {
+    arcgis_codes(reference).find_map(|c| Some((crs_of_code(c)?, c)))
+}
+
+/// An ArcGIS `spatialReference`'s codes, `latestWkid` then `wkid`, each a nonzero `u32`.
+pub(crate) fn arcgis_codes(reference: &serde_json::Value) -> impl Iterator<Item = u32> {
+    let code = |k: &str| reference.get(k).and_then(serde_json::Value::as_u64).and_then(|c| u32::try_from(c).ok()).filter(|c| *c != 0);
+    [code("latestWkid"), code("wkid")].into_iter().flatten()
+}
+
 /// One table as a dataset: `None` for a table with no rows and no fields worth showing. `wkid` is
 /// its coordinate system's code, when the item definitions give one.
 /// Reads a table and its row index, keeping typed attributes and reporting invalid or rounded dates.

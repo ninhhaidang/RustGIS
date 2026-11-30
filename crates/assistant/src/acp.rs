@@ -569,10 +569,7 @@ impl Session {
                 if let Some(t) = u.pointer("/content/text").and_then(Value::as_str) {
                     // A message past MAX_TEXT is cut there: the agent's output is untrusted.
                     let room = MAX_TEXT.saturating_sub(self.text.len());
-                    let mut end = t.len().min(room);
-                    while !t.is_char_boundary(end) {
-                        end -= 1;
-                    }
+                    let end = t.floor_char_boundary(room);
                     self.text.push_str(t.get(..end).unwrap_or(""));
                 }
                 Vec::new()

@@ -52,9 +52,15 @@ pub(in crate::cmd::layout) fn gives_scale_bar_details(p: &Value) -> bool {
 /// A whole number from 0 to `hi` given as `k`, when it's given (and not null): an error when it's
 /// not a number, not whole or out of range.
 pub(in crate::cmd::layout) fn given_count(p: &Value, k: &str, hi: usize) -> Result<Option<usize>, String> {
-    let what = format!("a whole number from 0 to {hi}");
+    given_count_from(p, k, 0, hi)
+}
+
+/// [`given_count`] with a lowest count other than 0: one outside `lo..=hi` is refused, not held
+/// to the nearest end.
+pub(in crate::cmd::layout) fn given_count_from(p: &Value, k: &str, lo: usize, hi: usize) -> Result<Option<usize>, String> {
+    let what = format!("a whole number from {lo} to {hi}");
     match given_num(p, k, &what)? {
-        Some(n) if n >= 0.0 && n.fract() == 0.0 && n <= hi as f64 => Ok(Some(n as usize)),
+        Some(n) if n >= lo as f64 && n.fract() == 0.0 && n <= hi as f64 => Ok(Some(n as usize)),
         Some(_) => Err(format!("{k} is {what}")),
         None => Ok(None),
     }

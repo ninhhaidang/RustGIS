@@ -26,6 +26,28 @@ pub const PAD: usize = 64;
 /// items that a small model is shaded in a few looks at Cancel.
 const BLOCK_CELLS: usize = 1 << 16;
 
+/// The most padded cells a model may take: the column pass holds two padded grids of complex
+/// 32-bit numbers at once, 8 bytes a padded cell each and 16 for both, the whole of the 16 bytes a
+/// cell that [`max_pixels`] plans: half as many leaves room for the model, the output and the
+/// percentiles' copy beside them.
+fn max_padded_cells() -> usize {
+    padded_cells_within(max_pixels())
+}
+
+/// The padded cells a plan of `pixels` cells (16 bytes each) holds: half of them.
+fn padded_cells_within(pixels: usize) -> usize {
+    pixels / 2
+}
+
+/// The padded sides of a `w` × `h` model, each mirrored [`PAD`] cells out and grown to small
+/// factors: `None` when a side or their product is past `limit`. A side past the limit on its own
+/// is refused before it is padded, so the sum can't overflow.
+fn padded_size(w: usize, h: usize, limit: usize) -> Option<(usize, usize)> {
+    let side = |n: usize| (n <= limit).then(|| smooth(n + 2 * PAD));
+    let (pw, ph) = (side(w)?, side(h)?);
+    (pw <= limit && ph <= limit && pw.saturating_mul(ph) <= limit).then_some((pw, ph))
+}
+
 /// The fractional Laplacian of band `b` of `r` with exponent `alpha`: positive on ridges, negative
 /// in valleys, in the band's unit per metre^α, [`NODATA`] where the band has none. Cells are
 /// measured in metres ([`Raster::cell_size_m`]: a geographic model at its middle's latitude, a
@@ -43,7 +65,8 @@ pub fn texture(r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
 /// Three passes, each by blocks of rows on the threads: the padded model is read and its rows transformed;
 /// each column is transformed, filtered and transformed back; then each row of the model is
 /// transformed back. Beyond the model and the output, it holds two padded grids of complex
-/// 32-bit numbers (16 bytes a padded cell), the first only until the columns are taken from it.
+/// 32-bit numbers (8 bytes a padded cell each, 16 for both), the first only until the columns
+/// are taken from it; [`max_padded_cells`] plans for both.
 pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
     if !(alpha.is_finite() && alpha > 0.0) {
         return Err("alpha must be a number more than 0".into());
@@ -66,19 +89,13 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
     if !(cx.is_finite() && cy.is_finite() && cx > 0.0 && cy > 0.0) {
         return Err(format!("{}'s cells have no size", r.name));
     }
-    let too_large = || {
-        format!(
-            "{} is too large for texture shading: with its margins, more than the {} cells this computer can hold",
-            r.name,
-            max_pixels()
-        )
+    let limit = max_padded_cells();
+    let Some((pw, ph)) = padded_size(w, h, limit) else {
+        return Err(format!(
+            "{} is too large for texture shading: with its margins, more than the {limit} cells this computer can hold; clip it to a smaller area first",
+            r.name
+        ));
     };
-    // A side past the limit on its own is refused before it is padded, so the sum can't overflow.
-    let side = |n: usize| (n <= max_pixels()).then(|| smooth(n + 2 * PAD));
-    let (Some(pw), Some(ph)) = (side(w), side(h)) else { return Err(too_large()) };
-    if pw.saturating_mul(ph) > max_pixels() {
-        return Err(too_large());
-    }
     let mut planner = FftPlanner::<f32>::new();
     let (row_fwd, row_inv) = (planner.plan_fft_forward(pw), planner.plan_fft_inverse(pw));
     let (col_fwd, col_inv) = (planner.plan_fft_forward(ph), planner.plan_fft_inverse(ph));
@@ -198,6 +215,18 @@ fn smooth(n: usize) -> usize {
 mod tests {
     use super::*;
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform};
+
+    /// The padded size is refused one cell past the limit and kept at it, a side past it on its
+    /// own included; the limit plans for both complex grids, not one.
+    #[test]
+    fn the_padded_size_keeps_to_its_limit() {
+        let (pw, ph) = (smooth(100 + 2 * PAD), smooth(40 + 2 * PAD));
+        let at = pw * ph;
+        assert_eq!(padded_size(100, 40, at), Some((pw, ph)));
+        assert_eq!(padded_size(100, 40, at - 1), None);
+        assert_eq!(padded_size(usize::MAX, 1, at), None, "a side past the limit isn't padded");
+        assert_eq!(padded_cells_within(64 << 20), 32 << 20, "two grids of 8 bytes a cell, and room beside them, against a plan of 16");
+    }
 
     /// A `width × height` grid of 30 m × 20 m cells in UTM 23S, each `z(col, row)`, -9999 its no-data.
     fn dem(width: u32, height: u32, z: impl Fn(f64, f64) -> f64) -> Raster {

@@ -163,8 +163,7 @@ pub(crate) fn output_with_budget(
     run(c, timeout, what, workspace, None)
 }
 
-/// The most of a program's standard output, and of its standard error, that is kept.
-const PIPE_LIMIT: u64 = 64 << 20;
+use crate::process::PIPE_LIMIT;
 
 fn run(
     mut c: Command,
@@ -197,18 +196,10 @@ fn run(
             return Err(e);
         }
     }
-    // Keeps the first `PIPE_LIMIT` bytes and reads the rest into the void, so a program that prints
-    // without end can't fill the memory, and can't block on a full pipe either.
-    let drain = |p: Option<Box<dyn Read + Send>>| {
-        std::thread::Builder::new().spawn(move || {
-            let mut buf = Vec::new();
-            if let Some(mut p) = p {
-                let _ = p.by_ref().take(PIPE_LIMIT).read_to_end(&mut buf);
-                let _ = std::io::copy(&mut p, &mut std::io::sink());
-            }
-            buf
-        })
-    };
+    // Keeps the first `PIPE_LIMIT` bytes of each, so a program that prints without end can't
+    // fill the memory, and can't block on a full pipe either.
+    let drain =
+        |p: Option<Box<dyn Read + Send>>| crate::process::drain_bounded(p.unwrap_or_else(|| Box::new(std::io::empty())), PIPE_LIMIT);
     let out = drain(child.stdout.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     let err = drain(child.stderr.take().map(|p| Box::new(p) as Box<dyn Read + Send>));
     // No thread to read its output with: the program is stopped, as without one to write with.
@@ -257,8 +248,17 @@ fn run(
             return Err(e);
         }
     };
-    let stdout = out.join().unwrap_or_default();
-    let stderr = err.join().unwrap_or_default();
+    // A reader that stopped without an answer leaves nothing to trust: an error, not an empty one.
+    let unread = |pipe: &str| std::io::Error::other(format!("{what}'s {pipe} couldn't be read"));
+    let (stdout, out_cut) = out.join().map_err(|_| unread("output"))?;
+    let (stderr, err_cut) = err.join().map_err(|_| unread("messages"))?;
+    // Its output is parsed: a part of it is no answer. Its messages are only shown: cut, and said.
+    if out_cut {
+        return Err(std::io::Error::other(format!(
+            "{what}'s output couldn't be read to the end, or it printed more than {PIPE_LIMIT} bytes: narrow the request first (a smaller extent, a row limit or a filter)"
+        )));
+    }
+    let stderr = crate::process::marked_cut(stderr, err_cut, PIPE_LIMIT);
     Ok(std::process::Output { status, stdout, stderr })
 }
 
@@ -593,17 +593,26 @@ mod tests {
         assert!(out.status.success(), "without a probe a program only runs");
     }
 
-    /// A program that prints more than the limit keeps the start of it and still finishes: its
-    /// pipes are read to the end.
+    /// A program that prints more than the limit still finishes (its pipes are read to the end):
+    /// output past it is an error, not a shorter answer; messages past it keep their start and
+    /// say they were cut.
     #[cfg(unix)]
     #[test]
-    fn output_past_the_limit_is_dropped_and_the_program_finishes() {
+    fn output_past_the_limit_is_refused_and_the_program_finishes() {
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "head -c 100000000 /dev/zero; head -c 70000000 /dev/zero >&2; echo done >&2"]);
+        let e = output(c, std::time::Duration::from_secs(120), "printer").unwrap_err();
+        assert!(
+            e.to_string().contains(&format!("printer's output couldn't be read to the end, or it printed more than {PIPE_LIMIT} bytes")),
+            "{e}"
+        );
+        let mut c = Command::new("/bin/sh");
+        c.args(["-c", "echo small; head -c 70000000 /dev/zero >&2"]);
         let out = output(c, std::time::Duration::from_secs(120), "printer").unwrap();
         assert!(out.status.success());
-        assert_eq!(out.stdout.len() as u64, PIPE_LIMIT);
+        assert_eq!(out.stdout, b"small\n");
         assert_eq!(out.stderr.len() as u64, PIPE_LIMIT, "the limit is per pipe");
+        assert!(out.stderr.ends_with(crate::process::CUT));
         let mut c = Command::new("/bin/sh");
         c.args(["-c", "echo small; echo oops >&2"]);
         let out = output(c, std::time::Duration::from_secs(60), "printer").unwrap();

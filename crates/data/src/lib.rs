@@ -42,6 +42,8 @@ pub mod ogc;
 pub mod osm;
 pub mod photo;
 pub mod png;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod process;
 pub mod progress;
 pub mod provenance;
 #[cfg(not(target_arch = "wasm32"))]

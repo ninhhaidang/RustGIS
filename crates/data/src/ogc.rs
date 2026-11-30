@@ -2694,7 +2694,11 @@ fn merc_to_lonlat(x: f64, y: f64) -> (f64, f64) {
 fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
     let f = |k: &str| e.get(k).and_then(|v| v.as_f64());
     let (x0, y0, x1, y1) = (f("xmin")?, f("ymin")?, f("xmax")?, f("ymax")?);
-    let wkid = e.pointer("/spatialReference/latestWkid").or_else(|| e.pointer("/spatialReference/wkid")).and_then(|w| w.as_i64())?;
+    // The first of latestWkid and wkid that RustGIS reads, as a layer's own system is chosen: an
+    // extent it can't convert in that system has no box, not one read in the other.
+    let mercator = |c: u32| matches!(c, 3857 | 102100 | 102113 | 900913);
+    let wkid = crate::filegdb::arcgis_codes(e.get("spatialReference")?)
+        .find(|c| *c == 4326 || mercator(*c) || crate::filegdb::crs_of_code(*c).is_some())?;
     match wkid {
         4326 => lonlat_box(x0, y0, x1, y1),
         3857 | 102100 | 102113 | 900913 => {
@@ -2704,7 +2708,7 @@ fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
         }
         // Another system RustGIS reads: its box converted, its edges followed.
         _ => {
-            let crs = crate::filegdb::crs_of_code(u32::try_from(wkid).ok()?)?;
+            let crs = crate::filegdb::crs_of_code(wkid)?;
             let b = crs.to(crate::raster::Crs::LonLat).ok()?.extent(&rustgis_geom::Extent { min_x: x0, min_y: y0, max_x: x1, max_y: y1 });
             if b.is_empty() {
                 return None;
@@ -2717,7 +2721,11 @@ fn arcgis_extent(e: &serde_json::Value) -> Option<[f64; 4]> {
 /// Whether a cached map service's tiles are Web Mercator's own pyramid (zoom 0 at 156543 m/px).
 fn arcgis_mercator_cache(v: &serde_json::Value) -> bool {
     let Some(ti) = v.get("tileInfo") else { return false };
-    let wkid = ti.pointer("/spatialReference/latestWkid").or_else(|| ti.pointer("/spatialReference/wkid")).and_then(|w| w.as_i64());
+    // The first of latestWkid and wkid that RustGIS reads, as an extent's code is chosen.
+    let mercator = |c: u32| matches!(c, 3857 | 102100 | 102113);
+    let wkid = ti
+        .get("spatialReference")
+        .and_then(|r| crate::filegdb::arcgis_codes(r).find(|c| mercator(*c) || crate::filegdb::crs_of_code(*c).is_some()));
     let first = ti.pointer("/lods/0/resolution").and_then(|r| r.as_f64());
     let level0 = ti.pointer("/lods/0/level").and_then(|l| l.as_i64());
     let rows = ti.get("rows").and_then(|r| r.as_i64()).unwrap_or(256);
@@ -5782,6 +5790,20 @@ mod document_tests;
 mod tests {
     use super::*;
 
+    /// A tile cache's code is the first of latestWkid and wkid that RustGIS reads: one it can't
+    /// read falls back to Web Mercator's wkid, and one it reads that isn't Web Mercator stays not.
+    #[test]
+    fn a_mercator_cache_falls_back_to_its_wkid() {
+        let cache = |sr: serde_json::Value| serde_json::json!({"tileInfo": {"rows": 256, "spatialReference": sr, "lods": [{"level": 0, "resolution": 156_543.033_928_041}]}});
+        assert!(arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 3857}))));
+        assert!(arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 999_999}))));
+        assert!(!arcgis_mercator_cache(&cache(serde_json::json!({"wkid": 102100, "latestWkid": 4326}))));
+        // An extent its first readable code can't hold has no box, rather than one read in the other.
+        let extent =
+            serde_json::json!({"xmin": 200, "ymin": 40, "xmax": 201, "ymax": 41, "spatialReference": {"latestWkid": 4326, "wkid": 3857}});
+        assert_eq!(arcgis_extent(&extent), None);
+    }
+
     #[test]
     fn capabilities_and_collections_preserve_only_the_explicit_login() {
         let binding = "0123456789abcdef";
@@ -5975,6 +5997,14 @@ mod tests {
         let bern = parse("https://x.org/arcgis/rest/services/A/FeatureServer", lv95.as_bytes()).unwrap();
         let [w, so, e, n] = bern.layers[0].bbox.unwrap();
         assert!(w < 7.44 && e > 7.44 && so < 46.95 && n > 46.95 && e - w < 2.0 && n - so < 1.5, "{:?}", bern.layers[0].bbox);
+        // A latestWkid RustGIS doesn't read falls back to the wkid, as a layer's own system does.
+        let newer = lv95.replace(r#"{"wkid": 2056}"#, r#"{"wkid": 2056, "latestWkid": 999999}"#);
+        assert_ne!(newer, lv95);
+        let newer = parse("https://x.org/arcgis/rest/services/A/FeatureServer", newer.as_bytes()).unwrap();
+        assert_eq!(newer.layers[0].bbox, bern.layers[0].bbox);
+        // Web Mercator's old and new codes stay Web Mercator.
+        let [w, so, e, n] = s.layers[0].bbox.unwrap();
+        assert!((w + 8.98).abs() < 0.01 && so.abs() < 1e-9 && (e - 8.98).abs() < 0.01 && (n - 8.94).abs() < 0.01, "{:?}", s.layers[0].bbox);
         // In longitude/latitude, or a system RustGIS doesn't read (said): asked in EPSG:4326.
         // A system given only as WKT has no code to ask for it by: said too.
         for (sr, note) in [

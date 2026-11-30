@@ -828,8 +828,10 @@ pub(in crate::cmd::layout) fn tick_side(p: &Value) -> Result<Option<TickSide>, S
     }
 }
 
+/// A colorbar's tick count: one outside 2 to [`MAX_COLORBAR_TICKS`] is refused, not held to the
+/// nearest end.
 pub(in crate::cmd::layout) fn ticks(p: &Value) -> Result<Option<usize>, String> {
-    Ok(given_num(p, "ticks", "a number")?.map(|v| v.round().clamp(2.0, MAX_COLORBAR_TICKS as f64) as usize))
+    given_count_from(p, "ticks", 2, MAX_COLORBAR_TICKS)
 }
 
 /// An extent indicator's outline colour and width (points) from `color` and `width` in `p`, each

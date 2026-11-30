@@ -1118,7 +1118,7 @@ impl StreamPreview {
             self.text.push_str(&self.delta(&v));
             // Previews stay small: the whole reply is read separately.
             if self.text.len() > MAX_RESPONSE {
-                let cut = (0..=MAX_RESPONSE).rev().find(|i| self.text.is_char_boundary(*i)).unwrap_or(0);
+                let cut = self.text.floor_char_boundary(MAX_RESPONSE);
                 self.text.truncate(cut);
             }
         }

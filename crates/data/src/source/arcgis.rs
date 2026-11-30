@@ -216,8 +216,7 @@ pub fn open_now(remote: Arc<Remote>) -> Result<ArcgisSource> {
 /// longitude/latitude or one RustGIS can't read, which is asked for in longitude/latitude instead.
 fn own_system(description: &serde_json::Value) -> Option<(crate::raster::Crs, crate::raster::Transformer, u32)> {
     let reference = description.pointer("/extent/spatialReference").or_else(|| description.get("sourceSpatialReference"))?;
-    let code = |k: &str| reference.get(k).and_then(serde_json::Value::as_u64).and_then(|c| u32::try_from(c).ok());
-    let (crs, code) = [code("latestWkid"), code("wkid")].into_iter().flatten().find_map(|c| Some((crate::filegdb::crs_of_code(c)?, c)))?;
+    let (crs, code) = crate::filegdb::arcgis_code(reference)?;
     if crs == crate::raster::Crs::LonLat {
         return None;
     }
