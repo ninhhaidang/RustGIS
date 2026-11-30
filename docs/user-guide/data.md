@@ -305,7 +305,19 @@ nothing. The datum's ellipsoid is retained for datum transformations and
 exported coordinate system definitions.
 
 Shapefile text uses a supported `.cpg` encoding, otherwise the `.dbf` code page, with UTF-8 as
-the fallback. Keep the sidecar files together. A shape with a coordinate that isn't a number (NaN,
+the fallback. Keep the sidecar files together. RustGIS does not decode using `.cst`. When neither
+a usable `.cpg` nor a supported DBF language driver declares the encoding, an accompanying
+`.cst` produces an advisory: if you trust its encoding label, write that label to a
+same-basename `.cpg` (replacing an unusable declaration if present) and reopen the data, or
+confirm the encoding with the provider. This applies to local whole and streamed Shapefiles,
+standalone DBF files, ZIP members, and loose files
+picked together in the browser or phone app. Encoding selection does not read CST contents.
+Loose URL imports do not probe for CST; a downloaded ZIP can report it from the member names.
+This is an informational reminder about
+unused metadata, including for ASCII-only text, rather than a report of changed or lost values.
+The advisory changes no decoded values, saved project data, sync tracking or Publish behavior.
+
+A shape with a coordinate that isn't a number (NaN,
 which some programs write for an empty point, or an infinity) has no place: its feature keeps its
 attributes without geometry, and a notice says how many (a large Shapefile read in place on the
 desktop leaves the whole record out, counted with its unreadable shapes). A project, project package or map package is never saved with such a

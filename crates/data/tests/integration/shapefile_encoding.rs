@@ -796,3 +796,109 @@ fn malformed_values_are_counted_per_value_and_clean_text_says_nothing() {
         assert_eq!(texts(&rustgis_data::source::materialize(&src).unwrap().1.messages), [invalid_note(1, "name", "Shift_JIS")]);
     }
 }
+
+/// CST is advisory only, including ZIP and browser packaging, with exactly the decoder's
+/// existing CPG/LDID precedence. Compare data, fields and geometry against the same read without it.
+#[test]
+fn unused_cst_advises_without_changing_decoding() {
+    #[cfg(not(target_arch = "wasm32"))]
+    use rustgis_data::source::FeatureSource;
+    let advisory = |notes: &rustgis_data::loss::Notes, expected: bool| {
+        let found: Vec<_> = notes.iter().filter(|n| n.contains("unused .cst")).collect();
+        assert_eq!(found.len(), usize::from(expected), "{notes:?}");
+        if expected {
+            assert!(found[0].contains("trusted") && found[0].contains(".cpg (replacing an unusable declaration if present) and reopen"));
+            assert_eq!(found[0].loss, None);
+        }
+    };
+    for (ldid, cpg, warn) in [
+        (0, None, true),
+        (0x6c, None, true),
+        (0, Some(b"bogus".as_slice()), true),
+        (0, Some(b"1252".as_slice()), false),
+        (0x57, None, false),
+        (0xf0, None, false),
+        (0xc9, None, false),
+    ] {
+        let baseline = parts(b"Mu\xf1oz", ldid, cpg);
+        let mut with = baseline.clone();
+        with.push(("places.CsT".into(), b"1252".to_vec()));
+        let same = |a: &Dataset, b: &Dataset| {
+            assert_eq!(names(a), names(b));
+            assert_eq!(a.fields, b.fields);
+            assert_eq!(a.features.row(0).unwrap().geometry(), b.features.row(0).unwrap().geometry());
+        };
+        let base = io::read_zip("places.zip", &rustgis_data::zip::write(&baseline).unwrap()).unwrap();
+        advisory(&base[0].1.messages, false);
+        let read = io::read_zip("places.zip", &rustgis_data::zip::write(&with).unwrap()).unwrap();
+        same(&base[0].0, &read[0].0);
+        advisory(&read[0].1.messages, warn);
+        let (gathered, problems) = io::gather_shapefiles(with.clone());
+        assert!(problems.is_empty());
+        assert_eq!(gathered.len(), 1);
+        let gathered = io::read_zip(&gathered[0].0, &gathered[0].1).unwrap();
+        same(&base[0].0, &gathered[0].0);
+        advisory(&gathered[0].1.messages, warn);
+        let table: Vec<_> = with.iter().filter(|(n, _)| n.ends_with("dbf") || n.ends_with("cpg") || n.ends_with("CsT")).cloned().collect();
+        let (gathered, problems) = io::gather_shapefiles(table);
+        assert!(problems.is_empty());
+        let table = io::read_zip(&gathered[0].0, &gathered[0].1).unwrap();
+        assert_eq!(names(&base[0].0), names(&table[0].0));
+        advisory(&table[0].1.messages, warn);
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let dir = tempfile::tempdir().unwrap();
+            for (n, b) in with {
+                std::fs::write(dir.path().join(n), b).unwrap();
+            }
+            let path = dir.path().join("places.shp");
+            let (whole, report) = io::read_path(&path).unwrap();
+            same(&base[0].0, &whole);
+            advisory(&report.messages, warn);
+            let src = open_shp(&path, "places").unwrap();
+            advisory(&src.info().notes, warn);
+            let (streamed, _) = rustgis_data::source::materialize(&src).unwrap();
+            same(&base[0].0, &streamed);
+            let (table, report) = io::read_path(&path.with_extension("dbf")).unwrap();
+            assert_eq!(names(&whole), names(&table));
+            advisory(&report.messages, warn);
+            // Presence needs no read permission and never observes CST as an input.
+            let capture = rustgis_data::provenance::Capture::start();
+            io::read_path(&path).unwrap();
+            assert!(!capture.inputs().iter().any(|i| i.path.ends_with("CsT")));
+        }
+    }
+}
+
+/// An unused declaration is informational even when all current text is ASCII.
+#[test]
+fn unused_cst_ascii_advisory_is_not_a_loss() {
+    let baseline = parts(b"plain", 0, None);
+    let mut with = baseline.clone();
+    with.push(("places.cst".into(), b"1252".to_vec()));
+    let base = io::read_zip("places.zip", &rustgis_data::zip::write(&baseline).unwrap()).unwrap();
+    let read = io::read_zip("places.zip", &rustgis_data::zip::write(&with).unwrap()).unwrap();
+    assert_eq!(names(&base[0].0), names(&read[0].0));
+    assert!(!base[0].1.messages.iter().any(|n| n.contains("unused .cst")));
+    let notices: Vec<_> = read[0].1.messages.iter().filter(|n| n.contains("unused .cst")).collect();
+    assert_eq!(notices.len(), 1);
+    assert_eq!(notices[0].loss, None);
+}
+
+/// An optional CST with an unreadable ZIP body must not turn a valid layer into a failure.
+#[test]
+fn damaged_cst_zip_body_is_not_read() {
+    let mut files = parts(b"plain", 0, None);
+    files.push(("places.cst".into(), vec![b'x'; 100]));
+    let mut zip = rustgis_data::zip::write(&files).unwrap();
+    // Unsupported compression in its central record would fail if this member were requested.
+    let at = zip
+        .windows(4)
+        .enumerate()
+        .find_map(|(at, b)| (b == b"PK\x01\x02" && zip.get(at + 46..at + 56) == Some(b"places.cst")).then_some(at))
+        .unwrap();
+    zip[at + 10..at + 12].copy_from_slice(&99u16.to_le_bytes());
+    let read = io::read_zip("places.zip", &zip).unwrap();
+    assert_eq!(names(&read[0].0), [Value::Text("plain".into())]);
+    assert_eq!(read[0].1.messages.iter().filter(|n| n.contains("unused .cst")).count(), 1);
+}

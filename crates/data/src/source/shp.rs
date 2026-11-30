@@ -146,7 +146,8 @@ impl ShpSource {
         let stamps = [Stamp::of(path), Stamp::of(&dbf)];
         let mut notes = crate::loss::Notes::new();
         let table = read_table(&dbf)?;
-        let cpg = crate::dbf::read_cpg(path, &mut notes);
+        let cpg = crate::dbf::read_cpg(path, &mut notes)?;
+        crate::dbf::unused_cst(cpg.as_deref(), table.ldid, || crate::dbf::has_cst(path), &mut notes);
         let encoding = crate::dbf::encoding(cpg.as_deref(), table.ldid, &mut notes);
         let shp_len = std::fs::metadata(path)?.len();
         if shp_len > u64::from(u32::MAX) {

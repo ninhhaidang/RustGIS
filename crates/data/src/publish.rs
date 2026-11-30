@@ -153,12 +153,27 @@ struct Original {
 
 /// Reads an original file at `p`, `None` when absent. The caller supplies format-specific size advice.
 fn read_part(p: &Path, size_error: fn(&str, u64) -> String) -> Result<Option<Vec<u8>>> {
-    match std::fs::metadata(p) {
-        Ok(m) if m.len() > crate::io::max_bytes() => Err(DataError::Format(size_error(&p.to_string_lossy(), crate::io::max_bytes()))),
-        Ok(_) => Ok(Some(std::fs::read(p)?)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+    use std::io::Read;
+    let file = match crate::dbf::open_regular_file(p) {
+        Ok(Some(file)) => file,
+        Ok(None) => return Err(refused(p, "not a regular file")),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e.into()),
+    };
+    let max = crate::io::max_bytes();
+    let too_large = || DataError::Format(size_error(&p.to_string_lossy(), max));
+    let len = file.metadata()?.len();
+    if len > max {
+        return Err(too_large());
     }
+    let mut bytes = Vec::new();
+    let capacity = usize::try_from(len).map_err(|_| too_large())?;
+    bytes.try_reserve_exact(capacity).map_err(|e| std::io::Error::new(std::io::ErrorKind::OutOfMemory, e))?;
+    file.take(max.saturating_add(1)).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > max {
+        return Err(too_large());
+    }
+    Ok(Some(bytes))
 }
 
 impl Original {
@@ -911,6 +926,18 @@ mod tests {
     use super::*;
     use crate::{Coord, Field, GeometryType};
 
+    /// A part just above a growth boundary needs one part's storage, rather than double capacity.
+    #[test]
+    fn original_part_buffer_follows_the_file_length() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("part.dbf");
+        let len = 1024 * 1024 + 1;
+        std::fs::File::create(&path).unwrap().set_len(len as u64).unwrap();
+        let bytes = read_part(&path, crate::io::shapefile_size_error).unwrap().unwrap();
+        assert_eq!(bytes.len(), len);
+        assert!(bytes.capacity() <= len + 4096, "{} bytes reserved for a {len}-byte part", bytes.capacity());
+    }
+
     /// A layer held in the file's own system (#2032 C2) is written as it is held; one held in
     /// another is converted from it, without matching the file as read in longitude/latitude.
     #[test]
@@ -959,6 +986,51 @@ mod tests {
         let (read, files) = FileSync::around(path, || crate::io::read_path(path).unwrap()).unwrap();
         let rows = crate::sync::rows_digest(&read.0).unwrap();
         (read.0, Synced { files: files.unwrap(), rows, native: None })
+    }
+
+    /// Publishing must refuse a skipped FIFO spelling without waiting for a pipe writer.
+    #[cfg(unix)]
+    #[test]
+    fn publish_cpg_fifo_does_not_block() {
+        use std::process::Command;
+        if std::env::var_os("RUSTGIS_PUBLISH_CPG_CHILD").is_some() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("parcels.shp");
+            written(&parcels(), &path);
+            std::fs::remove_file(path.with_extension("cpg")).unwrap();
+            assert!(Command::new("mkfifo").arg(path.with_extension("cpg")).status().unwrap().success());
+            // The two spellings are distinct only on a case-sensitive filesystem.
+            if path.with_extension("CPG").exists() {
+                return;
+            }
+            std::fs::write(path.with_extension("CPG"), b"UTF-8").unwrap();
+            let (mut ds, sync) = read(&path);
+            assert!(sync.files.changed(&path).unwrap().is_empty());
+            ds.features.set_value(0, 0, Value::Text("Smyth".into()));
+            let before = std::fs::read(path.with_extension("dbf")).unwrap();
+            let error = shapefile(&ds, &path, &sync).err().unwrap().to_string();
+            assert!(error.contains("regular file"), "{error}");
+            assert_eq!(std::fs::read(path.with_extension("dbf")).unwrap(), before);
+            return;
+        }
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "publish::tests::publish_cpg_fifo_does_not_block", "--nocapture"])
+            .env("RUSTGIS_PUBLISH_CPG_CHILD", "1")
+            .spawn()
+            .unwrap();
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success());
+                break;
+            }
+            if std::time::Instant::now() >= until {
+                child.kill().unwrap();
+                child.wait().unwrap();
+                panic!("Publish blocked on a CPG FIFO");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: bound the child when a FIFO blocks Publish; no completion signal on failure.
+        }
     }
 
     /// An edit is written back: the file reads as the layer, keeps its columns and `.prj`, and

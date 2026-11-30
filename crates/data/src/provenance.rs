@@ -357,13 +357,18 @@ pub(crate) fn hashed(path: &Path, metadata: Option<&Metadata>, sha256: String) {
 pub fn open(path: impl AsRef<Path>) -> std::io::Result<File> {
     let path = path.as_ref();
     let file = File::open(path)?;
+    opened(path, &file);
+    Ok(file)
+}
+
+/// Records an already opened input from its handle, including a caller's specialized safe open.
+pub(crate) fn opened(path: &Path, file: &File) {
     if active() {
         let metadata = file.metadata().ok();
         if metadata.as_ref().is_none_or(Metadata::is_file) {
             observe(path, metadata.as_ref(), None);
         }
     }
-    Ok(file)
 }
 
 /// Reads once; a cheap digest uses those bytes, never a second file read.

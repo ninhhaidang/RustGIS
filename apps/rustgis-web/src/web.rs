@@ -45,6 +45,7 @@ const DATA_EXTS: &[&str] = &[
     "shx",
     "prj",
     "cpg",
+    "cst",
     "kml",
     "kmz",
     "gpx",
@@ -540,9 +541,19 @@ async fn read_together(mut files: Vec<web_sys::File>, mark: &str, inbox: &Inbox,
         );
         notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
     }
+    let markers = if mark.is_empty() || mark == rustgis_ui_egui::SHAPEFILE_PICK {
+        crate::picker::cst_markers(files.iter().map(|file| file.name()))
+    } else {
+        Default::default()
+    };
     let mut too_large = Vec::new();
     for file in files {
         let name = file.name();
+        // Data sidecars travel as presence markers; script and tool pickers keep their own reads.
+        if markers.contains(&name.to_ascii_lowercase()) {
+            read.push((name, Vec::new()));
+            continue;
+        }
         let shortcut = mark == rustgis_ui_egui::SHORTCUT_PICK || (mark.is_empty() && name.to_ascii_lowercase().ends_with(".rgisshortcuts"));
         if shortcut && file.size() > rustgis_ui_egui::SHORTCUT_FILE_MAX_BYTES as f64 {
             notes
@@ -568,6 +579,7 @@ async fn read_together(mut files: Vec<web_sys::File>, mark: &str, inbox: &Inbox,
             read.push((name, bytes));
         }
     }
+    crate::picker::discard_failed_cst_markers(&mut read, &markers);
     if let Some(first) = too_large.first() {
         let why = rustgis_ui_egui::rustgis_assistant::attach::too_large(first.clone());
         let text = if too_large.len() == 1 {
@@ -1401,7 +1413,7 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
             } else if purpose == "script" {
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("Script"), &["txt"])
             } else if purpose == "shapefile" {
-                rfd::AsyncFileDialog::new().add_filter("Shapefile", &["shp", "dbf", "shx", "prj", "cpg", "zip"])
+                rfd::AsyncFileDialog::new().add_filter("Shapefile", &["shp", "dbf", "shx", "prj", "cpg", "cst", "zip"])
             } else if let Some(exts) = crate::picker::filter_extensions(purpose) {
                 let label = if purpose == "project" {
                     rustgis_ui_egui::tl!("Projects and JSON data (RustGIS, QGIS, GeoLibre)")
