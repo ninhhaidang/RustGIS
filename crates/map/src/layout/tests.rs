@@ -773,6 +773,7 @@ fn a_balanced_reliefs_colour_bar_is_its_flat_ground() {
             aerial: 0.0,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         };
         let Some(ColorScale::Ramp { lo, hi, colors }) = color_scale(&rl) else { panic!("a ramp") };
         let colorizer = Colorizer::new(&rl.style, &r, None);

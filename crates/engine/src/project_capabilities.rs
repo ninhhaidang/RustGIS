@@ -1276,6 +1276,15 @@ fn sets_flats(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { flats: Some(_), .. }))
 }
 
+/// Whether a layer generalises its Shaded Relief (#3145): an older reader would light every
+/// landform and save the layer again without the setting.
+fn sets_generalize(layer: &Layer) -> bool {
+    layer
+        .raster
+        .as_ref()
+        .is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { generalize, .. } if *generalize != 0.0))
+}
+
 /// Whether a layer is a window of a Zarr variable following the time slider (#1720): an older
 /// reader would drop the window and read the whole map at each step.
 fn zarr_window(layer: &Layer) -> bool {
@@ -1349,6 +1358,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_aerial(layer), "shaded-relief-aerial"),
         (sets_terrain_type(layer), "shaded-relief-terrain-type"),
         (sets_flats(layer), "shaded-relief-flats"),
+        (sets_generalize(layer), "shaded-relief-generalize"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (layer.has_picture_markers(), "picture-markers"),
         (layer.any_picture(svg_picture), "svg-markers"),
@@ -1388,8 +1398,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut polygon, mut svg, mut raster_mask, mut class_order) = (false, false, false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped) =
         (false, false, false, false, false, false, false);
-    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats) =
-        (false, false, false, false, false, false, false);
+    let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
+        (false, false, false, false, false, false, false, false);
     for map in maps {
         offline_area_id |= map.offline_area_id.is_some();
         // A blank basemap's paper colour (#2532), which an older reader would draw and save white.
@@ -1430,6 +1440,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         aerial |= map.layers.iter().any(sets_aerial);
         terrain_type |= map.layers.iter().any(sets_terrain_type);
         flats |= map.layers.iter().any(sets_flats);
+        generalize |= map.layers.iter().any(sets_generalize);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
         svg |= map.layers.iter().any(|layer| layer.any_picture(svg_picture));
@@ -1457,6 +1468,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (aerial, "shaded-relief-aerial"),
         (terrain_type, "shaded-relief-terrain-type"),
         (flats, "shaded-relief-flats"),
+        (generalize, "shaded-relief-generalize"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
         (pictures, "picture-markers"),
@@ -3974,7 +3986,9 @@ mod tests {
         }))
         .unwrap();
         let clean = Layer::new_raster(1, "DEM", raster);
-        for field in ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial", "terrain_type", "flats"] {
+        for field in
+            ["shadow", "sky", "fill", "rock", "ambient", "balanced", "shadow_softness", "aerial", "terrain_type", "flats", "generalize"]
+        {
             let mut value = serde_json::to_value(&clean).unwrap();
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
@@ -3996,6 +4010,7 @@ mod tests {
                     "aerial" => "shaded-relief-aerial",
                     "terrain_type" => "shaded-relief-terrain-type",
                     "flats" => "shaded-relief-flats",
+                    "generalize" => "shaded-relief-generalize",
                     _ => "shaded-relief-effects",
                 };
                 assert_eq!(document["requires"], json!([needs]), "{field}: {document}");

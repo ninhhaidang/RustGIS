@@ -131,6 +131,8 @@ diagram cut to a circle or to polygons), `terrain-block-polygon` (one cut to pol
 0, or set by a saved step's `"terrain"` on a Shaded Relief, where 0 and `null` light as before),
 `shaded-relief-flats` (a Shaded Relief's detail on flat ground, stored at any amount, or set by a
 saved step, where `false`, `null` and an amount of 0 are none),
+`shaded-relief-generalize` (a Shaded Relief generalised, its lights read from its heights smoothed
+over `generalize` metres, left out at 0),
 `blank-paper` (a blank basemap's paper colour) and
 `normalized-legend-urls` for normalized legend addresses. Project
 requirements include offline map snapshots. `table-export-order` protects saved task commands,

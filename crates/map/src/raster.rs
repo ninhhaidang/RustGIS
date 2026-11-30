@@ -1812,9 +1812,13 @@ pub enum RasterRenderer {
     /// (−1 to 1) reshapes each cell's gradient for the sun's light only (#3142, see
     /// [`relief_hillshade`]): above 0 gentle relief shows, below 0 steep ground stands out; 0, the
     /// default, lights as before. Cast shadows, the sky, the fill light and rock keep the ground's
-    /// own slope.
+    /// own slope (the smoothed one for the fill light and rock when it is generalised).
     /// `flats` brings out flat ground's detail (#3143, see [`Flats`]); none, the default, lights it
-    /// as before.
+    /// as before. `generalize` (metres, 0 or more) generalises the relief (#3145): every light read
+    /// from its slopes (the sun's, the fill light and rock) is worked out from its heights smoothed
+    /// with a Gaussian of that size, so small landforms fade and large ones stay. The colour ramp
+    /// keeps each cell's own height, and so does flat ground's detail (on the smoothed slope); cast
+    /// shadows and the sky read the heights as they are. 0, the default, lights as before.
     ShadedRelief {
         band: usize,
         ramp: Option<Ramp>,
@@ -1841,6 +1845,8 @@ pub enum RasterRenderer {
         terrain_type: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         flats: Option<Flats>,
+        #[serde(default, skip_serializing_if = "is_no_light")]
+        generalize: f64,
     },
 }
 
@@ -2915,6 +2921,7 @@ mod tests {
             aerial: 0.0,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         }
     }
 
@@ -3509,6 +3516,7 @@ mod tests {
             aerial: 0.0,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         };
         let (mut rocky, mut plain) = (RasterStyle::default_for(&r), RasterStyle::default_for(&r));
         (rocky.renderer, plain.renderer) = (relief(Some(rock)), relief(None));
@@ -3568,6 +3576,7 @@ mod tests {
             aerial: 0.0,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         };
         let relief = |altitude, ambient, balanced| tinted_relief(None, altitude, ambient, balanced);
         // Grey relief: white shaded, so a channel is 255 times the light.
@@ -3658,6 +3667,7 @@ mod tests {
             aerial,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         }
     }
 
@@ -3878,6 +3888,20 @@ mod tests {
         let read: RasterRenderer = serde_json::from_str(before).unwrap();
         assert!(matches!(read, RasterRenderer::ShadedRelief { flats: None, .. }));
         assert_eq!(serde_json::to_string(&read).unwrap(), before);
+    }
+
+    /// A Shaded Relief's generalisation (#3145): a project from before it reads as 0 (off) and
+    /// saves as it was; one set is saved in metres and reads back.
+    #[test]
+    fn a_reliefs_generalisation_is_saved_only_when_set() {
+        let before = r#"{"ShadedRelief":{"band":0,"ramp":"Terrain","azimuth":315.0,"altitude":45.0,"z_factor":2.0}}"#;
+        let read: RasterRenderer = serde_json::from_str(before).unwrap();
+        assert!(matches!(read, RasterRenderer::ShadedRelief { generalize: 0.0, .. }));
+        assert_eq!(serde_json::to_string(&read).unwrap(), before);
+        let set = r#"{"ShadedRelief":{"band":0,"ramp":"Terrain","azimuth":315.0,"altitude":45.0,"z_factor":2.0,"generalize":120.0}}"#;
+        let read: RasterRenderer = serde_json::from_str(set).unwrap();
+        assert!(matches!(read, RasterRenderer::ShadedRelief { generalize: 120.0, .. }));
+        assert_eq!(serde_json::to_string(&read).unwrap(), set);
     }
 
     /// A tower lit from the east, drawn as Shaded Relief with `shadow`.

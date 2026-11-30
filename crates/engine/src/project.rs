@@ -150,6 +150,7 @@ pub const CAPABILITIES: &[&str] = &[
     "shaded-relief-terrain-type",
     "shaded-relief-flats",
     "layout-publication-crs",
+    "shaded-relief-generalize",
 ];
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.

@@ -8135,6 +8135,31 @@ fn shaded_relief_keeps_its_flat_ground_detail() {
     assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-flats"]));
 }
 
+/// A Shaded Relief's generalisation (#3145) reads back from a project, required by name; a new
+/// relief has none, and one set is kept when the relief is styled again, and saved.
+#[test]
+fn shaded_relief_keeps_its_generalisation() {
+    let generalize = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
+        Some(rustgis_map::RasterRenderer::ShadedRelief { generalize, .. }) => *generalize,
+        other => panic!("{other:?}"),
+    };
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_generalize.rgis")).unwrap();
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-generalize"]));
+    assert_eq!(generalize(&Session::new(fixture)), 90.0);
+    let mut s = with_raster();
+    s.run("raster.symbology", &json!({"type": "shadedRelief"})).unwrap();
+    assert_eq!(generalize(&s), 0.0, "none by default");
+    if let Some(rustgis_map::RasterRenderer::ShadedRelief { generalize, .. }) =
+        s.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).map(|r| &mut r.style.renderer)
+    {
+        *generalize = 120.0;
+    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 200, "shadow": 0.5})).unwrap();
+    assert_eq!(generalize(&s), 120.0, "kept");
+    let text = s.project.saved_text(None).unwrap().0;
+    assert!(text.contains(r#""generalize":120.0"#) && text.contains("shaded-relief-generalize"), "{text}");
+}
+
 /// Shaded Relief's rock on steep slopes (#1913): an object turns it on, its missing keys from the
 /// current rock or the defaults; kept when left out; `false` removes it; a `from` not below `to`
 /// or a bad colour is refused; saved with the project only when set.

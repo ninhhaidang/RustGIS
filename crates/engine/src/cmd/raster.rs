@@ -1045,10 +1045,10 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                     }
                     _ => (0.0, 0.0, 0.0, None, None, false, None, 0.0),
                 };
-                // And its terrain type and flat ground's detail, likewise.
-                let (cur_terrain, cur_flats) = match rl.style.renderer {
-                    RasterRenderer::ShadedRelief { terrain_type, flats, .. } => (terrain_type, flats),
-                    _ => (0.0, None),
+                // And its terrain type, flat ground's detail and generalisation, likewise.
+                let (cur_terrain, cur_flats, cur_generalize) = match rl.style.renderer {
+                    RasterRenderer::ShadedRelief { terrain_type, flats, generalize, .. } => (terrain_type, flats, generalize),
+                    _ => (0.0, None, 0.0),
                 };
                 RasterRenderer::ShadedRelief {
                     band: bi,
@@ -1089,6 +1089,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                         None => cur_flats,
                         Some(v) => relief_flats(v, cur_flats)?,
                     },
+                    generalize: cur_generalize,
                 }
             }
             other => return Err(format!("unknown raster symbology '{other}'")),

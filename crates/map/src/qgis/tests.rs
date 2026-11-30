@@ -918,6 +918,7 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
             aerial: 0.0,
             terrain_type: 0.0,
             flats: None,
+            generalize: 0.0,
         }
     );
     assert!(report.notes.iter().any(|n| n.text.contains("saturation")));
