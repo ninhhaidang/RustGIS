@@ -1881,6 +1881,19 @@ fields, roads and embankments are heights too and show up as relief. In a script
 and 6), and `false`, `null` or an amount of 0 removes it; an amount outside 0 to 1 or a size that
 isn't a whole number from 1 to 32 is refused. It is saved with the project only when set.
 
+**Generalise**, on a Shaded Relief layer (`raster.symbology` `"generalize"`, in metres, 0 to
+10 000), generalises the relief for a smaller scale without a filtered copy of the DEM: the light,
+the fill light, rock, cast shadows and the sky are worked out from the heights smoothed with a
+Gaussian of that size, so gullies fade and the valleys and ranges stay. The colour ramp keeps each
+cell's own height, so hypsometric tints don't move. About two to four cells' worth suits a map at
+1:100,000 of a 30 m DEM (60 to 120 m); 0, the default, lights every landform as before. The size is
+on the ground, so it means the same at any cell size and zoom. A GeoTIFF read in place reads past
+the view as far as the smoothing reaches; when that is more than can be read at the resolution the
+view needs (a fine DEM at a large size), the view's edges are smoothed from fewer cells and that is
+said, and an export refuses it: a smaller size or view draws it whole. A value outside 0 to 10 000
+in a file written by hand is set to the nearest and said as it opens. In a script,
+`"generalize": 90` sets it, and `null` or 0 removes it.
+
 With **Resampling** set to bilinear, a Shaded Relief layer's light (its hillshade, cast shadows,
 sky visibility and fill light) and its rock tint are blended between the cells' centres, as its
 values are, so a cell drawn over many pixels shades smoothly instead of in squares; nearest keeps
