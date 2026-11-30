@@ -10,6 +10,36 @@ use rustgis_engine::map::layout::{
 };
 use serde_json::{Value, json};
 
+/// Each section line's name box in [`LayoutView`]'s typing, by its place among the frame's.
+pub(super) const SECTION_NAMES: [&str; MAX_SECTIONS] = [
+    "section A",
+    "section B",
+    "section C",
+    "section D",
+    "section E",
+    "section F",
+    "section G",
+    "section H",
+    "section I",
+    "section J",
+    "section K",
+    "section L",
+    "section M",
+    "section N",
+    "section O",
+    "section P",
+    "section Q",
+    "section R",
+    "section S",
+    "section T",
+    "section U",
+    "section V",
+    "section W",
+    "section X",
+    "section Y",
+    "section Z",
+];
+
 /// A map frame's section lines (#2863), each with its name, direction, place and look, why it isn't
 /// drawn when it isn't, and Remove; below them, the buttons that add one, whose direction is given
 /// back when one is clicked. `update` sends a change.
@@ -17,6 +47,7 @@ fn section_rows(
     app: &mut RustGisApp,
     ui: &mut Ui,
     layout: &Layout,
+    li: usize,
     id: u32,
     sections: &[Section],
     update: &dyn Fn(&mut RustGisApp, Value),
@@ -30,17 +61,16 @@ fn section_rows(
         ui.push_id(("section", id, i), |ui| {
             egui::Grid::new("section_place").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
                 let label = ui.label(tl!("Name"));
-                // Typing is kept with the view until the field is left.
-                let key = egui::Id::unique(("section_name", id, i));
-                let mut name = ui.data_mut(|d| d.get_temp::<String>(key)).unwrap_or_else(|| s.name.clone());
+                // Sections are capped at MAX_SECTIONS on load and on add: the clamp only guards the index.
+                let key = (li, id, SECTION_NAMES[i.min(MAX_SECTIONS - 1)]);
+                let mut name = draft(app, key, &s.name);
                 let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(60.0)).labelled_by(label.id);
-                if r.has_focus() {
-                    ui.data_mut(|d| d.insert_temp(key, name));
-                } else {
-                    ui.data_mut(|d| d.remove::<String>(key));
-                    if r.lost_focus() && name.trim() != s.name {
+                if r.lost_focus() {
+                    if let Some(name) = send(app, key, &s.name, name) {
                         set(app, json!({"section": {"newName": name}}));
                     }
+                } else if r.has_focus() {
+                    app.layout.typing.insert(key, name);
                 }
                 ui.end_row();
                 let label = ui.label(tl!("Direction"));
@@ -108,7 +138,7 @@ fn section_rows(
 }
 
 /// A map frame's grid options; `set` sends the changed ones (`false` removes the grid).
-fn grid_properties(app: &mut RustGisApp, ui: &mut Ui, grid: Option<&Grid>, id: u32, set: &dyn Fn(&mut RustGisApp, Value)) {
+fn grid_properties(app: &mut RustGisApp, ui: &mut Ui, grid: Option<&Grid>, li: usize, id: u32, set: &dyn Fn(&mut RustGisApp, Value)) {
     let mut on = grid.is_some();
     if ui.checkbox(&mut on, tl!("Show grid")).changed() {
         set(app, json!(on));
@@ -133,7 +163,7 @@ fn grid_properties(app: &mut RustGisApp, ui: &mut Ui, grid: Option<&Grid>, id: u
             .labelled_by(input_label.id);
         ui.end_row();
         if measured {
-            crs_row(app, ui, g, id, set);
+            crs_row(app, ui, g, li, id, set);
         }
         let input_label = ui.label(tl!("Interval"));
         let mut step = g.step;
@@ -323,11 +353,11 @@ fn grid_properties(app: &mut RustGisApp, ui: &mut Ui, grid: Option<&Grid>, id: u
 
 /// A measured grid's coordinate system, typed (EPSG:25832, WKT or a PROJ string) and set when the
 /// field is left; empty is the map's when projected, else the UTM zone at the frame's centre.
-fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, id: u32, set: &dyn Fn(&mut RustGisApp, Value)) {
+fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, li: usize, id: u32, set: &dyn Fn(&mut RustGisApp, Value)) {
     let input_label = ui.label(tl!("Coordinate system"));
-    let key = egui::Id::unique(("grid_crs", id));
+    let key = (li, id, "crs");
     let current = g.crs.clone().unwrap_or_default();
-    let mut buf = ui.data(|d| d.get_temp::<String>(key)).unwrap_or_else(|| current.clone());
+    let mut buf = draft(app, key, &current);
     let (hint, help) = if g.mgrs {
         (
             tl!("The map's UTM zone, else the frame's"),
@@ -343,13 +373,12 @@ fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, id: u32, set: &dyn Fn(&m
     };
     let r =
         ui.add(egui::TextEdit::singleline(&mut buf).hint_text(hint).desired_width(150.0)).labelled_by(input_label.id).on_hover_text(help);
-    if r.has_focus() {
-        ui.data_mut(|d| d.insert_temp(key, buf));
-    } else {
-        ui.data_mut(|d| d.remove::<String>(key));
-        if r.lost_focus() && buf.trim() != current {
-            set(app, json!({"crs": buf.trim()}));
+    if r.lost_focus() {
+        if let Some(crs) = send(app, key, &current, buf.trim().to_string()) {
+            set(app, json!({"crs": crs}));
         }
+    } else if r.has_focus() {
+        app.layout.typing.insert(key, buf);
     }
     ui.end_row();
 }
@@ -421,7 +450,7 @@ pub(super) fn frame_sections(
     if let ElementKind::MapFrame { grid, .. } = &e.kind {
         ui.add_space(4.0);
         egui::CollapsingHeader::new(tl!("Grid")).id_salt(("frame_grid", id)).default_open(grid.is_some()).show(ui, |ui| {
-            grid_properties(app, ui, grid.as_ref(), id, &|app, g| update(app, json!({"grid": g})));
+            grid_properties(app, ui, grid.as_ref(), li, id, &|app, g| update(app, json!({"grid": g})));
         });
     }
     if let ElementKind::MapFrame { sections, .. } = &e.kind {
@@ -429,7 +458,7 @@ pub(super) fn frame_sections(
         egui::CollapsingHeader::new(tl!("Section Lines")).id_salt(("frame_sections", id)).default_open(!sections.is_empty()).show(
             ui,
             |ui| {
-                if let Some(direction) = section_rows(app, ui, layout, id, sections, &update) {
+                if let Some(direction) = section_rows(app, ui, layout, li, id, sections, &update) {
                     let _ = app.run("layout.addElement", json!({"layout": li, "kind": "section", "frame": id, "direction": direction}));
                 }
             },

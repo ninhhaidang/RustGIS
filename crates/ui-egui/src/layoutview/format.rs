@@ -48,8 +48,51 @@ pub(super) fn orientation_row(ui: &mut Ui, current: Orientation) -> Option<&'sta
     picked
 }
 
+/// A text a field sent to its element ([`send`]).
+pub(super) struct Sent {
+    /// The value the element had: another one drops the text.
+    was: String,
+    text: String,
+    /// Set when its field was drawn or saved this frame; [`super::save_drafts`] keeps the text
+    /// only for a drawn field of the element shown.
+    pub(super) drawn: bool,
+}
+
+/// What a text field holding `current` shows: the text being typed, else the one it sent while the
+/// element still has the value it was typed over (so the command refused it, #3348), else `current`.
+pub(super) fn draft(app: &mut RustGisApp, key: (usize, u32, &'static str), current: &str) -> String {
+    // A value set since, by this text or from elsewhere, drops what was sent.
+    if app.layout.sent.get(&key).is_some_and(|s| s.was != current) {
+        app.layout.sent.remove(&key);
+    }
+    let kept = app.layout.sent.get_mut(&key).map(|s| {
+        s.drawn = true;
+        s.text.clone()
+    });
+    app.layout.typing.remove(&key).or(kept).unwrap_or_else(|| current.to_string())
+}
+
+/// What a text field gives its element on losing focus: `text`, when it differs from `current`
+/// and wasn't sent already, kept for [`draft`] in case it is refused. A field is left more than
+/// once with the same refused text (egui says so again, the user clicks in and out): it is said
+/// once.
+pub(super) fn send(app: &mut RustGisApp, key: (usize, u32, &'static str), current: &str, text: String) -> Option<String> {
+    // A name is trimmed by its command: spaces alone around it change nothing. A blank element
+    // name is ignored without a word, so it isn't kept either.
+    let name = key.2 == "name" || SECTION_NAMES.contains(&key.2);
+    if text == current || (name && text.trim() == current) || (key.2 == "name" && text.trim().is_empty()) {
+        app.layout.sent.remove(&key);
+        return None;
+    }
+    if app.layout.sent.get(&key).is_some_and(|s| s.was == current && s.text == text) {
+        return None;
+    }
+    app.layout.sent.insert(key, Sent { was: current.to_string(), text: text.clone(), drawn: true });
+    Some(text)
+}
+
 /// A text field whose typing is kept in the view's state while it has focus. Returns the new text
-/// when the field loses focus with a change.
+/// when the field loses focus with a change; one the element doesn't take stays in the field.
 pub(super) fn text_field(
     app: &mut RustGisApp,
     ui: &mut Ui,
@@ -71,7 +114,7 @@ pub(super) fn hinted_text_field(
     hint: Option<&str>,
     label_id: egui::Id,
 ) -> Option<String> {
-    let mut buf = app.layout.typing.remove(&key).unwrap_or_else(|| current.to_string());
+    let mut buf = draft(app, key, current);
     let mut edit = if multiline {
         egui::TextEdit::multiline(&mut buf).desired_rows(3).desired_width(240.0)
     } else {
@@ -82,7 +125,7 @@ pub(super) fn hinted_text_field(
     }
     let r = ui.add(edit).labelled_by(label_id);
     if r.lost_focus() {
-        return (buf != current).then_some(buf);
+        return send(app, key, current, buf);
     }
     if r.has_focus() {
         app.layout.typing.insert(key, buf);

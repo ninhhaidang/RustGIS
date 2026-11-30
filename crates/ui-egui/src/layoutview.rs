@@ -14,6 +14,8 @@ mod actions;
 mod format;
 mod handles;
 mod interact;
+#[cfg(test)]
+mod refused_tests;
 mod section;
 mod snap;
 #[cfg(test)]
@@ -177,6 +179,9 @@ pub struct LayoutView {
     /// The layouts (their [`Layout::instance_id`]), in their order, when `typing` last followed
     /// them ([`follow_project`]).
     typing_order: Vec<u64>,
+    /// Text a field sent to its element, by the same key: shown while the element still has the
+    /// value it was typed over, so a refused text stays to be corrected (#3348).
+    sent: std::collections::HashMap<(usize, u32, &'static str), format::Sent>,
     /// The layout shown, shared between frames until the project changes (layouts can hold
     /// megabytes of pictures, too much to copy every frame), keyed by layout and revision.
     shown: Option<(usize, u64, std::rc::Rc<Layout>)>,
@@ -224,9 +229,10 @@ impl LayoutView {
     }
 }
 
-/// Forgets the selection, the text typed into its fields and the layouts' page views once another
-/// project has replaced the one they were for: its elements and layouts may have the same ids and
-/// names. Run after every command, after what agents and scripts sent, and before drafts are saved.
+/// Forgets the selection, the text typed into its fields or kept after a refusal, and the
+/// layouts' page views once another project has replaced the one they were for: its elements and
+/// layouts may have the same ids and names. Run after every command, after what agents and scripts
+/// sent, and before drafts are saved.
 pub(crate) fn follow_project(app: &mut RustGisApp) {
     let opened = app.session.opened;
     if app.layout.project.is_some_and(|p| p != opened) {
@@ -234,6 +240,7 @@ pub(crate) fn follow_project(app: &mut RustGisApp) {
         app.layout.formatted = None;
         app.layout.drawn = None;
         app.layout.typing.clear();
+        app.layout.sent.clear();
         app.layout.viewed = None;
         app.layout.text_warning = None;
         app.layout.section_warning = None;
@@ -260,11 +267,12 @@ pub(crate) fn follow_project(app: &mut RustGisApp) {
     if !app.layout.typing_order.iter().copied().eq(layouts.iter().map(Layout::instance_id)) {
         let was = std::mem::replace(&mut app.layout.typing_order, layouts.iter().map(Layout::instance_id).collect());
         let now = &app.layout.typing_order;
+        let follow = |(l, id, field): (usize, u32, &'static str)| Some((now.iter().position(|m| Some(m) == was.get(l))?, id, field));
         let typing = std::mem::take(&mut app.layout.typing);
-        app.layout.typing = typing
-            .into_iter()
-            .filter_map(|((l, id, field), text)| Some(((now.iter().position(|m| Some(m) == was.get(l))?, id, field), text)))
-            .collect();
+        app.layout.typing = typing.into_iter().filter_map(|(key, text)| Some((follow(key)?, text))).collect();
+        // What a field sent goes with it, so a refused text isn't sent as new.
+        let sent = std::mem::take(&mut app.layout.sent);
+        app.layout.sent = sent.into_iter().filter_map(|(key, text)| Some((follow(key)?, text))).collect();
     }
 }
 
@@ -717,13 +725,24 @@ pub fn page_info(app: &mut RustGisApp, li: usize) -> rustgis_engine::render::lay
 
 /// Saves the text typed into fields the Format pane didn't draw this frame: the selection or the
 /// layout changed, or the pane was closed or hidden, before the field could notice it lost focus.
+/// A text kept after a refusal is dropped with its field.
 /// Runs once a frame, after the panes and the view.
 pub(crate) fn save_drafts(app: &mut RustGisApp) {
     follow_project(app);
     let shown = app.layout.drawn.take();
+    save_typed(app, shown);
+    // What save_typed has no value for goes with an element no longer shown.
+    app.layout.typing.retain(|(l, id, _), _| Some((*l, *id)) == shown);
+    // A refused text goes with the field that showed it: not drawn this frame (another element,
+    // mode or pane), it is dropped, never sent again, one just saved for such an element too.
+    app.layout.sent.retain(|(l, id, _), sent| std::mem::take(&mut sent.drawn) && Some((*l, *id)) == shown);
+}
+
+/// Saves the text typed into the fields of every element but `shown` (all of them when `shown` is
+/// `None`), as far as their values are known here.
+fn save_typed(app: &mut RustGisApp, shown: Option<(usize, u32)>) {
     let stale: Vec<_> = app.layout.typing.keys().filter(|(l, id, _)| Some((*l, *id)) != shown).copied().collect();
     for key in stale {
-        let Some(text) = app.layout.typing.remove(&key) else { continue };
         let (l, id, field) = key;
         let current = app.session.project.layouts.get(l).and_then(|x| x.element(id)).and_then(|e| match (field, &e.kind) {
             ("name", _) => Some(e.name.clone()),
@@ -734,7 +753,11 @@ pub(crate) fn save_drafts(app: &mut RustGisApp) {
             ("unitLabel", ElementKind::ScaleBar { unit_label, .. }) => Some(unit_label.clone().unwrap_or_default()),
             _ => None,
         });
-        if current.is_some_and(|c| c != text) {
+        // A field with no value here (a section line's name, a grid's CRS, a chart's automatic
+        // title) stays being typed.
+        let Some(current) = current else { continue };
+        let Some(text) = app.layout.typing.remove(&key) else { continue };
+        if let Some(text) = format::send(app, key, &current, text) {
             // An emptied unit label gives the unit's abbreviation back, as the field does.
             let value = if field == "unitLabel" && text.is_empty() { Value::Null } else { json!(text) };
             let _ = app.run("layout.update", json!({"layout": l, "element": id, field: value}));
@@ -742,9 +765,11 @@ pub(crate) fn save_drafts(app: &mut RustGisApp) {
     }
 }
 
-/// Saves all text being typed, the field the Format pane shows included: for a command that
-/// draws the page before the pane runs this frame (the ribbon is drawn first).
+/// Saves the text being typed, the field the Format pane shows included, for a command that
+/// draws the page before the pane runs this frame (the ribbon is drawn first). A section line's
+/// name, a grid's CRS and a chart's automatic title have no value in [`save_typed`] and stay
+/// being typed.
 pub(crate) fn commit_drafts(app: &mut RustGisApp) {
-    app.layout.drawn = None;
-    save_drafts(app);
+    follow_project(app);
+    save_typed(app, None);
 }

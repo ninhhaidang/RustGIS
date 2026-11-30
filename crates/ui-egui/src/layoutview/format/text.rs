@@ -63,7 +63,7 @@ pub(super) fn text_section(
     } = &e.kind
     {
         let key = (li, id, "text");
-        let mut buf = app.layout.typing.remove(&key).unwrap_or_else(|| text.clone());
+        let mut buf = draft(app, key, text);
         let (mut sz, mut c, mut bb) = (*size, crate::theme::c32(*color), *bold);
         let (mut it, mut al, mut ls, mut fam, mut named) = (*italic, *align, *letter_spacing, *font, font_name.clone());
         let (mut wr, mut va, mut line_sp, mut cs) = (*wrap, valign.kept(), *line_spacing, case.kept());
@@ -99,8 +99,10 @@ pub(super) fn text_section(
                 .unwrap_or_default();
         if settled.typing {
             app.layout.typing.insert(key, buf);
-        } else if settled.text && buf != *text {
-            update(app, json!({"text": buf}));
+        } else if settled.text
+            && let Some(new_text) = send(app, key, text, buf)
+        {
+            update(app, json!({"text": new_text}));
         }
         if settled.size {
             update(app, json!({"size": sz}));
