@@ -1515,6 +1515,10 @@ impl Flats {
     }
 }
 
+/// The widest a Shaded Relief's generalisation (#3145) is set, in metres: ten kilometres smooths
+/// away all but a region's largest landforms.
+pub const GENERALIZE_MAX: f64 = 10_000.0;
+
 /// The share of the colour a Shaded Relief slope turned fully from the sun keeps: its `ambient`
 /// when set, or else 0.25 (the light of old), and 0.5 with the `balanced` light, which keeps about
 /// the old light's contrast (#1977).

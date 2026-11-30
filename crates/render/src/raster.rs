@@ -11,7 +11,7 @@ use rustgis_geom::{Coord, Extent, extent_to_merc, lonlat_to_merc};
 use rustgis_map::Globe;
 use rustgis_map::projection::Flat;
 use rustgis_map::raster::{
-    Colorizer, Flats, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, hillshade, relief_hillshade, slope,
+    Colorizer, Flats, GENERALIZE_MAX, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, hillshade, relief_hillshade, slope,
 };
 use tiny_skia::{FilterQuality, Pixmap, PixmapPaint, Transform};
 
@@ -230,22 +230,30 @@ pub(crate) fn draw_in_place(
     // The strips in view: one, or two across a 0–360° grid's seam.
     let strips: Vec<(f64, f64)> = std::iter::once(want.cols).chain(want.cols2).collect();
     // A pixel past each side for bilinear sampling, or the cells flat ground's detail averages
-    // (#3143), so the part's edge is drawn as the whole image's.
-    let pad = match style.renderer {
-        RasterRenderer::ShadedRelief { flats: Some(f), .. } if f.amount > 0.0 => f.size.min(Flats::MAX_SIZE) + 1,
-        _ => 1,
+    // (#3143), or a generalised relief smooths (#3145), so the part's edge is drawn as the whole
+    // image's.
+    let pad = |l: &rustgis_data::raster::cog::Level| {
+        let flats = match style.renderer {
+            RasterRenderer::ShadedRelief { flats: Some(f), .. } if f.amount > 0.0 => f.size.min(Flats::MAX_SIZE) + 1,
+            _ => 1,
+        };
+        let Some(generalize) = generalisation(&style.renderer) else { return flats };
+        let scale = (f64::from(r.width) / f64::from(l.width.max(1)), f64::from(r.height) / f64::from(l.height.max(1)));
+        let sy = generalise_sigma(generalize, r, scale, 0.0).1;
+        // Along the rows, at the rows nearest a pole the part reaches, as the smoothing reads them.
+        let sx = |row: f64| generalise_sigma(generalize, r, scale, row.clamp(0.0, f64::from(r.height))).0;
+        let past = generalised_reach(sx(want.rows.0).max(sx(want.rows.1)), sy).1 as f64 * scale.1;
+        let (reach_x, reach_y) = generalised_reach(sx(want.rows.0 - past).max(sx(want.rows.1 + past)), sy);
+        flats.max(u32::try_from(reach_x.max(reach_y)).unwrap_or(u32::MAX))
     };
     let mut window = None;
     while let Some(l) = levels.get(level) {
+        let pad = pad(l);
         // The part in view, in the level's pixels, `pad` past each side.
         let (sx, sy) = (f64::from(l.width) / f64::from(r.width.max(1)), f64::from(l.height) / f64::from(r.height.max(1)));
         let edge = |v: f64, k: f64, max: u32| ((v * k).floor() as i64).clamp(0, i64::from(max)) as u32;
-        let cols: Vec<(u32, u32)> = strips
-            .iter()
-            .map(|c| (edge(c.0, sx, l.width).saturating_sub(pad), edge(c.1, sx, l.width).saturating_add(pad + 1).min(l.width)))
-            .collect();
-        let rows =
-            (edge(want.rows.0, sy, l.height).saturating_sub(pad), edge(want.rows.1, sy, l.height).saturating_add(pad + 1).min(l.height));
+        let cols: Vec<(u32, u32)> = strips.iter().map(|c| padded((edge(c.0, sx, l.width), edge(c.1, sx, l.width)), pad, l.width)).collect();
+        let rows = padded((edge(want.rows.0, sy, l.height), edge(want.rows.1, sy, l.height)), pad, l.height);
         if cols.iter().all(|cols| rustgis_tiles::cog::raster::fits(address, level, *cols, rows, &read)) {
             window = Some((level, cols, rows));
             break;
@@ -584,8 +592,8 @@ fn draw_with(
             }
             _ => None,
         },
-        smoothed: match style.renderer {
-            RasterRenderer::ShadedRelief { generalize, .. } if generalize > 0.0 => {
+        smoothed: match generalisation(&style.renderer) {
+            Some(generalize) => {
                 // A turned raster's pixels are found turned back about its centre: the smoothing
                 // covers where they fall, not the unturned box.
                 let turned: Vec<_> = if rotated {
@@ -902,9 +910,10 @@ fn box_radii(sigma: f64) -> [usize; 3] {
     [0.0, 1.0, 2.0].map(|i| if i < wide { (low - 1) / 2 } else { low.div_ceil(2) })
 }
 
-/// A generalisation's Gaussian (#3145) over `metres`, in cells of `r`, each way: along the row
-/// `row` (a geographic grid's cells narrow toward the poles), and down the columns.
-fn generalise_sigma(metres: f64, r: &Raster, row: f64) -> (f64, f64) {
+/// A generalisation's Gaussian (#3145) over `metres`, in cells of `r` made `scale` times larger (a
+/// coarser level's), each way: along the row `row` of `r` (a geographic grid's cells narrow toward
+/// the poles), and down the columns.
+fn generalise_sigma(metres: f64, r: &Raster, scale: (f64, f64), row: f64) -> (f64, f64) {
     let (x, y) = if r.crs.is_geographic() {
         let (x, y) = r.cell_size();
         let lat = r.transform.to_world(0.0, row).y.to_radians().cos().abs().max(0.01);
@@ -913,13 +922,43 @@ fn generalise_sigma(metres: f64, r: &Raster, row: f64) -> (f64, f64) {
         r.cell_size_ground_m()
     };
     let sigma = |cell: f64| if cell.abs() > 0.0 && metres.is_finite() { metres / cell.abs() } else { 0.0 };
-    (sigma(x), sigma(y))
+    (sigma(x * scale.0), sigma(y * scale.1))
 }
 
 /// How many cells past those it lights a smoothing of `sigma` cells, in blocks of `step`, reads:
 /// its boxes' reach, and a light's neighbours.
 fn smoothing_reach(sigma: f64, step: i64) -> i64 {
-    (box_radii(sigma / step as f64).iter().sum::<usize>() as i64 + 1) * step + 2
+    (box_radii(sigma / step as f64).iter().sum::<usize>() as i64 + 1).saturating_mul(step).saturating_add(2)
+}
+
+/// A Shaded Relief's generalisation, in metres, as drawn: none when it isn't one or is 0 or less
+/// (NaN too), and past [`GENERALIZE_MAX`] (a file written by hand) the widest.
+fn generalisation(renderer: &RasterRenderer) -> Option<f64> {
+    match renderer {
+        RasterRenderer::ShadedRelief { generalize, .. } if *generalize > 0.0 => Some(generalize.min(GENERALIZE_MAX)),
+        _ => None,
+    }
+}
+
+/// The pixels `from` to `to` (half-open) of a level `len` pixels long, `pad` past each side and
+/// one more past the end, kept on the level whatever the pad.
+fn padded((from, to): (u32, u32), pad: u32, len: u32) -> (u32, u32) {
+    (from.saturating_sub(pad), to.saturating_add(pad).saturating_add(1).min(len))
+}
+
+/// Cells to a block's side for a Gaussian of `sigma` cells at its widest: as many as make it fit
+/// [`MAX_SIGMA_CELLS`], at least 1.
+fn block_step(sigma: f64) -> i64 {
+    // At most a block of 2³² cells a side, larger than any grid, so the sums stay in range.
+    let fits = (sigma / MAX_SIGMA_CELLS).ceil();
+    if fits > 1.0 { fits.min(4_294_967_296.0) as i64 } else { 1 }
+}
+
+/// [`smoothing_reach`] along the rows and down the columns, for a Gaussian of `sx` and `sy` cells,
+/// in the blocks it is smoothed in ([`block_step`]).
+fn generalised_reach(sx: f64, sy: f64) -> (i64, i64) {
+    let step = block_step(sx.max(sy));
+    (smoothing_reach(sx, step), smoothing_reach(sy, step))
 }
 
 /// Box filters of `radii` passed one after another along `line`, the cells past its ends counting
@@ -1016,18 +1055,18 @@ impl Smoothed {
         limits: SmoothLimits,
         threads: usize,
     ) -> Smoothed {
-        let (sy, max_cells, threads) = (generalise_sigma(metres, r, 0.0).1, limits.cells.max(1), threads.max(1));
+        let (sy, max_cells, threads) = (generalise_sigma(metres, r, (1.0, 1.0), 0.0).1, limits.cells.max(1), threads.max(1));
         let mut step = 1i64;
         loop {
             // The filter's reach: along the rows, as far as it is widest, at the rows nearest a pole.
             let reach_y = smoothing_reach(sy, step);
             let (_, (r0, r1)) = cells_reached(r, grid, wrap_width, (0, reach_y));
-            let sx = |row: f64| generalise_sigma(metres, r, row).0;
+            let sx = |row: f64| generalise_sigma(metres, r, (1.0, 1.0), row).0;
             let widest = sx(r0 as f64).max(sx(r1 as f64));
             // Blocks wide enough that the Gaussian fits the widest kernel.
-            let fits = (widest.max(sy) / MAX_SIGMA_CELLS).ceil();
-            if fits.is_finite() && fits > step as f64 {
-                step = fits as i64;
+            let fits = block_step(widest.max(sy));
+            if fits > step {
+                step = fits;
                 continue;
             }
             let reach_x = smoothing_reach(widest, step);
@@ -2664,7 +2703,7 @@ mod tests {
             Raster::new("turn", 4, 3, vec![[0.0, 0.0, 0.0, 100.0].repeat(3)], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let wrap = full_turn_width(&r);
         assert_eq!(wrap, Some(4));
-        let metres = 2.5 * generalise_sigma(1.0, &r, 1.5).0.recip();
+        let metres = 2.5 * generalise_sigma(1.0, &r, (1.0, 1.0), 1.5).0.recip();
         let all: Vec<_> = (0..12).map(|i| Some(((i % 4) as f64 + 0.5, (i / 4) as f64 + 0.5))).collect();
         let smoothed = Smoothed::new(metres, &r, &RasterMask::default(), 0, wrap, &all, 1);
         // The three boxes' kernel, wrapped round the four columns.
@@ -2685,6 +2724,64 @@ mod tests {
             let got = smoothed.height((c, 1), wrap).unwrap();
             assert!((got - want).abs() < 1e-9, "{c}: {got} {want}");
         }
+    }
+
+    /// The cells a generalisation reads past those it lights reach about three times its Gaussian,
+    /// past the widest kernel too, in the blocks it is smoothed in: a part read in place is padded
+    /// by them (#3145).
+    #[test]
+    fn a_generalisations_reach_covers_three_times_its_gaussian() {
+        for sigma in [1.0, 4.0, 40.0, 255.0, 333.0, 1000.0] {
+            let reach = generalised_reach(sigma, sigma / 2.0);
+            assert!(reach.0 as f64 >= 2.95 * sigma && reach.1 as f64 >= 1.45 * sigma, "{sigma}: {reach:?}");
+            assert!((reach.0 as f64) < 3.0 * sigma + 2.0 * block_step(sigma) as f64 + 4.0, "{sigma}: {reach:?}");
+        }
+    }
+
+    /// A generalisation written by hand past the widest, or not a size, draws without a panic (a
+    /// file is hostile): past the widest, as the widest; NaN or below 0, as none (#3434 review).
+    #[test]
+    fn a_generalisation_out_of_range_in_a_file_draws_within_it() {
+        let r = valley_in_metres();
+        let view = View {
+            width: 64.0,
+            height: 48.0,
+            pixels_per_point: 1.0,
+            camera: Camera { center: Coord::new(960.0, 720.0), res: 30.0, bearing: 0.0, pitch: 0.0 },
+            sky: false,
+        };
+        let paint = |generalize: f64| {
+            let mut style = RasterStyle::default_for(&r);
+            style.renderer = grey_relief(315.0, 45.0, 1.0, 0.0, 0.0);
+            if let RasterRenderer::ShadedRelief { generalize: g, .. } = &mut style.renderer {
+                *g = generalize;
+            }
+            let mut pm = Pixmap::new(64, 48).unwrap();
+            draw(&mut pm, &r, &style, None, &view, 1.0, false, Place::Flat(&Flat::Mercator, "mercator"), Lights::default());
+            pm.data().to_vec()
+        };
+        let (widest, none) = (paint(rustgis_map::raster::GENERALIZE_MAX), paint(0.0));
+        assert_ne!(widest, none);
+        for past in [1e20, f64::INFINITY, f64::MAX, rustgis_map::raster::GENERALIZE_MAX + 1.0] {
+            assert!(paint(past) == widest, "{past}");
+        }
+        for odd in [f64::NAN, -5.0, f64::NEG_INFINITY] {
+            assert!(paint(odd) == none, "{odd}");
+        }
+        // However small the cells, the smoothing's sums stay in range.
+        assert!(smoothing_reach(f64::MAX, block_step(f64::MAX)) > 0);
+        assert!(generalised_reach(1e300, 1e300).0 > 0);
+    }
+
+    /// A part's pixels `pad` past each side of a level `len` pixels long stay on the level, however
+    /// large the pad: a generalisation's reach on a hostile file's tiny cells is `u32::MAX`
+    /// (#3434 review).
+    #[test]
+    fn a_part_padded_past_its_level_stays_on_it() {
+        assert_eq!(padded((10, 20), 3, 100), (7, 24));
+        assert_eq!(padded((10, 20), 50, 100), (0, 71));
+        assert_eq!(padded((10, 20), u32::MAX, 100), (0, 100));
+        assert_eq!(padded((u32::MAX - 1, u32::MAX), u32::MAX, u32::MAX), (0, u32::MAX));
     }
 
     /// Past the cap on reads, a block is the mean of a regular sample of its cells: with a read a

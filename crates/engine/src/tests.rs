@@ -8191,7 +8191,9 @@ fn shaded_relief_keeps_its_flat_ground_detail() {
 }
 
 /// A Shaded Relief's generalisation (#3145) reads back from a project, required by name; a new
-/// relief has none, and one set is kept when the relief is styled again, and saved.
+/// relief has none. Its `"generalize"` sets it in metres (a numeric string is its number), is kept
+/// when left out, goes back to none with null or 0, is undone, and is refused by name outside 0 to
+/// the widest; one set is saved.
 #[test]
 fn shaded_relief_keeps_its_generalisation() {
     let generalize = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
@@ -8204,13 +8206,27 @@ fn shaded_relief_keeps_its_generalisation() {
     let mut s = with_raster();
     s.run("raster.symbology", &json!({"type": "shadedRelief"})).unwrap();
     assert_eq!(generalize(&s), 0.0, "none by default");
-    if let Some(rustgis_map::RasterRenderer::ShadedRelief { generalize, .. }) =
-        s.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).map(|r| &mut r.style.renderer)
-    {
-        *generalize = 120.0;
-    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "generalize": 120})).unwrap();
+    assert_eq!(generalize(&s), 120.0);
     s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 200, "shadow": 0.5})).unwrap();
     assert_eq!(generalize(&s), 120.0, "kept");
+    let widest = rustgis_map::raster::GENERALIZE_MAX;
+    for bad in [json!(-1), json!(widest + 1.0), json!("wide"), json!(true)] {
+        let e = s.run("raster.symbology", &json!({"type": "shadedRelief", "generalize": bad})).unwrap_err();
+        assert!(e.to_string().contains("\"generalize\""), "{bad}: {e}");
+        assert_eq!(generalize(&s), 120.0, "{bad}: refused, not changed");
+    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "generalize": "60"})).unwrap();
+    assert_eq!(generalize(&s), 60.0, "a numeric string");
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(generalize(&s), 120.0, "undone");
+    for none in [json!(null), json!(0)] {
+        s.run("raster.symbology", &json!({"type": "shadedRelief", "generalize": none})).unwrap();
+        assert_eq!(generalize(&s), 0.0, "{none}: none");
+        s.run("raster.symbology", &json!({"type": "shadedRelief", "generalize": widest})).unwrap();
+        assert_eq!(generalize(&s), widest);
+    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "generalize": 120})).unwrap();
     let text = s.project.saved_text(None).unwrap().0;
     assert!(text.contains(r#""generalize":120.0"#) && text.contains("shaded-relief-generalize"), "{text}");
 }
@@ -35552,6 +35568,40 @@ fn flat_ground_detail_read_in_place_has_no_step_at_the_views_edges() {
             (0..3 * 64 * 64).filter(|i| at(i / 4096, i % 64, i / 64 % 64, &small) != at(i / 4096, i % 64 + 32, i / 64 % 64 + 32, &large));
         assert_eq!(differ.count(), 0, "{flats}: pixels of the small view drawn otherwise");
     }
+    let _ = std::fs::remove_file(&tif);
+}
+
+/// A generalised relief (#3145) read in place smooths the cells past the part in view too: a
+/// small view's pixels are the middle of a view twice as large, with no step at its edges.
+#[test]
+fn a_generalised_relief_read_in_place_has_no_step_at_the_views_edges() {
+    let (base, _) = serve_ranges(rustgis_data::raster::cog::example(2048, 256));
+    let mut s = Session::new(Project::default());
+    s.run("layer.addUrl", &json!({"url": format!("{base}/scene.tif")})).unwrap();
+    s.map_mut().camera.center = rustgis_geom::lonlat_to_merc(rustgis_geom::Coord::new(10.5, 45.5));
+    s.map_mut().camera.res = 25.0;
+    s.run("raster.symbology", &json!({"type": "shadedRelief"})).unwrap();
+    let tif = std::env::temp_dir().join(format!("rustgis-generalize-in-place-{}.tif", std::process::id()));
+    let drawn = |s: &mut Session, side: u32| {
+        s.view_size = (f64::from(side), f64::from(side));
+        s.run("share.exportMap", &json!({"path": tif.to_string_lossy(), "width": side, "height": side})).unwrap();
+        rustgis_data::raster::geotiff::read(std::io::Cursor::new(std::fs::read(&tif).unwrap()), "view").unwrap()
+    };
+    let mut views = Vec::new();
+    for metres in [0.0, 150.0] {
+        if let Some(rustgis_map::RasterRenderer::ShadedRelief { generalize, .. }) =
+            s.map_mut().layers.iter_mut().find_map(|l| l.raster.as_mut()).map(|r| &mut r.style.renderer)
+        {
+            *generalize = metres;
+        }
+        let (small, large) = (drawn(&mut s, 64), drawn(&mut s, 128));
+        let at = |b: usize, x: usize, y: usize, r: &rustgis_data::raster::Raster| r.bands[b].data[y * r.width as usize + x];
+        let differ =
+            (0..3 * 64 * 64).filter(|i| at(i / 4096, i % 64, i / 64 % 64, &small) != at(i / 4096, i % 64 + 32, i / 64 % 64 + 32, &large));
+        assert_eq!(differ.count(), 0, "{metres} m: pixels of the small view drawn otherwise");
+        views.push(small);
+    }
+    assert_ne!(views[0].bands[0].data, views[1].bands[0].data, "generalised");
     let _ = std::fs::remove_file(&tif);
 }
 

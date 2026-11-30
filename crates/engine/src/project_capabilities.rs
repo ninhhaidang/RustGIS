@@ -200,6 +200,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("shaded-relief-shadow-softness", command_sets_shadow_softness),
     ("shaded-relief-aerial", command_sets_aerial),
     ("shaded-relief-terrain-type", command_sets_terrain_type),
+    ("shaded-relief-generalize", command_sets_generalize),
     ("shaded-relief-flats", command_sets_flats),
     ("layout-publication-crs", command_gives_publication_crs),
 ];
@@ -295,6 +296,60 @@ fn command_sets_terrain_type(id: &str, params: &Value) -> bool {
     match id {
         "raster.symbology" => crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "terrain").is_some_and(|v| v != 0.0),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_terrain_type)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.symbology` that generalises a Shaded Relief (#3145), or a step that adds one
+/// from inline text: an older reader runs it without the key, saying nothing, so every landform
+/// would be lit. Read as the command reads it
+/// (its type, and a numeric string is its number): `null` and 0 ask for none, which an older
+/// reader draws, a size it refuses is never saved, and another renderer reads none.
+fn command_sets_generalize(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.symbology" => {
+            crate::cmd::raster::symbology_is_relief(params)
+                && crate::cmd::f(params, "generalize")
+                    .is_some_and(|v| crate::cmd::raster::relief_generalize(Some(v)).is_ok_and(|g| g > 0.0))
+        }
+        // A style, layer, map or project given inline (`text` or `data`) that holds one (#3425
+        // review); one read from a `"path"` is a file, whose header requires what it uses.
+        "style.add" | "style.import" | "layer.addLayerFile" | "map.import" => {
+            crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_generalizes(&t))
+        }
+        // It opens its `text` only, whatever else the step holds.
+        "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(text_generalizes),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_generalize)),
+        _ => false,
+    }
+}
+
+/// Whether saved JSON text holds a generalised Shaded Relief. Read only when the text names
+/// `generalize`, or could hide it: escapes, base64 `data` of a step, a notebook. A project is read
+/// as one and requires what it would saved, its steps' and notebooks' included (#3434 review).
+fn text_generalizes(text: &str) -> bool {
+    let hidden = ["generalize", "\\", "\"data\"", "\"notebooks\""].iter().any(|k| text.contains(k));
+    let Some(v) = hidden.then(|| serde_json::from_str::<Value>(text).ok()).flatten() else { return false };
+    if v.get("maps").is_some()
+        && let Ok(project) = Project::from_json(text)
+    {
+        return project.required_capabilities().contains(&"shaded-relief-generalize");
+    }
+    holds_generalize(&v)
+}
+
+/// Whether saved JSON holds a Shaded Relief generalised (#3145), wherever it is, in JSON text a
+/// string carries too; a saved step in it is read as the command reads it.
+fn holds_generalize(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            let step = ["command", "tool", "id"].iter().find_map(|k| o.get(*k).and_then(Value::as_str)).zip(o.get("params"));
+            o.get("ShadedRelief").and_then(|r| r.get("generalize")).and_then(Value::as_f64).is_some_and(|g| g != 0.0)
+                || step.is_some_and(|(id, params)| command_sets_generalize(id, params))
+                || o.values().any(holds_generalize)
+        }
+        Value::Array(a) => a.iter().any(holds_generalize),
+        Value::String(s) => s.contains("generalize") && text_generalizes(s),
         _ => false,
     }
 }
@@ -2116,6 +2171,14 @@ mod tests {
             (&[], "raster.symbology", json!({"type": "hillshade", "terrain": "0"})),
             (&[], "raster.symbology", json!({"type": "stretch", "terrain": 0.6})),
             (&[], "raster.symbology", json!({"terrain": 0.6})),
+            // A generalisation, its size in metres; null and 0 are the none an older reader draws,
+            // and one refused is never saved.
+            (&["shaded-relief-generalize"], "raster.symbology", json!({"type": "shadedRelief", "generalize": 120})),
+            (&["shaded-relief-generalize"], "raster.symbology", json!({"type": "hillshade", "generalize": "60"})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "generalize": null})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "generalize": "0"})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "generalize": -5})),
+            (&[], "raster.symbology", json!({"type": "stretch", "generalize": 120})),
             (&["layer-raster-mask"], "layer.mask", json!({"mask": {"raster": "Slope", "min": 25}})),
             (&[], "layer.mask", json!({"mask": "Countries"})),
             (&[], "layer.mask", json!({"mask": null})),
@@ -2151,6 +2214,10 @@ mod tests {
         for (kind, terrain, needs) in [("shadedRelief", "0", false), ("shadedRelief", "0.6", true), ("stretch", "0.6", false)] {
             let script = format!(r#"raster.symbology {{"type": "{kind}", "terrain": "{terrain}"}}"#);
             assert_eq!(command_sets_terrain_type("script.run", &json!({ "script": script })), needs, "{kind} {terrain}");
+        }
+        for (kind, metres, needs) in [("shadedRelief", "0", false), ("shadedRelief", "90", true), ("stretch", "90", false)] {
+            let script = format!(r#"raster.symbology {{"type": "{kind}", "generalize": "{metres}"}}"#);
+            assert_eq!(command_sets_generalize("script.run", &json!({ "script": script })), needs, "{kind} {metres}");
         }
         for (value, needs) in [(r#"{"amount": "0"}"#, false), (r#"{"amount": "0.5"}"#, true)] {
             for kind in ["shadedRelief", "stretch"] {
@@ -2247,6 +2314,69 @@ mod tests {
         };
         outer["tasks"] = step(json!({"data": sorted_data}));
         assert!(needs("project.openText", &outer.to_string()).is_empty());
+    }
+
+    /// A saved `style.add`, `style.import`, `layer.addLayerFile`, `map.import`, `project.openText`
+    /// or `script.run` whose inline project, map or layer generalises a Shaded Relief (#3145)
+    /// requires `shaded-relief-generalize`; one at 0 needs nothing: an older reader would light
+    /// every landform (#3425 review).
+    #[test]
+    fn a_saved_import_of_a_generalised_relief_requires_it() {
+        let text = include_str!("../../../schema/fixtures/shaded_relief_generalize.rgis");
+        let project: Value = serde_json::from_str(text).unwrap();
+        let (layer, map) = (project["maps"][0]["layers"][0].to_string(), project["maps"][0].to_string());
+        let needs = |tool: &str, params: Value| model_capabilities(&[ModelStep { tool: tool.into(), params }], None);
+        let off = |text: &str| text.replace("\"generalize\":90.0", "\"generalize\":0.0");
+        let steps = [
+            ("style.add", layer.as_str()),
+            ("style.import", &layer),
+            ("layer.addLayerFile", &layer),
+            ("map.import", &map),
+            ("project.openText", text),
+        ];
+        for (tool, text) in steps {
+            assert_eq!(needs(tool, json!({"text": text})), ["shaded-relief-generalize"], "{tool}");
+            assert_ne!(off(text), text);
+            assert!(needs(tool, json!({"text": off(text)})).is_empty(), "{tool}: at 0");
+            let line = format!("{tool} {}", json!({"text": text}));
+            assert_eq!(needs("script.run", json!({"script": line})), ["shaded-relief-generalize"], "script.run {tool}");
+        }
+    }
+
+    /// An inline project requires `shaded-relief-generalize` as the same project saved does: for a
+    /// saved step in it that adds a generalised layer from base64 `data`, and for a code cell of its
+    /// own notebook that sets one; at 0, in a Markdown cell or in a Python notebook, nothing (#3434
+    /// review).
+    #[test]
+    fn an_inline_project_requires_what_its_steps_and_notebooks_generalise() {
+        use base64::Engine;
+        let text = include_str!("../../../schema/fixtures/shaded_relief_generalize.rgis");
+        let mut project: Value = serde_json::from_str(text).unwrap();
+        let layer = project["maps"][0]["layers"][0].to_string();
+        // A project of its own that generalises nothing, without its header.
+        project.as_object_mut().unwrap().remove("requires");
+        project["maps"][0]["layers"][0]["raster"]["style"]["renderer"]["ShadedRelief"].as_object_mut().unwrap().remove("generalize");
+        assert!(!project.to_string().contains("generalize"));
+        let needs =
+            |p: &Value| model_capabilities(&[ModelStep { tool: "project.openText".into(), params: json!({"text": p.to_string()}) }], None);
+        assert!(needs(&project).is_empty(), "nothing generalised");
+        for (layer, wanted) in [(layer.clone(), true), (layer.replace("\"generalize\":90.0", "\"generalize\":0.0"), false)] {
+            let data = base64::engine::general_purpose::STANDARD.encode(&layer);
+            let mut with = project.clone();
+            with["tasks"] =
+                json!([{"name": "Add", "steps": [{"title": "Add", "command": "layer.addLayerFile", "params": {"data": data}}]}]);
+            assert_eq!(needs(&with).contains(&"shaded-relief-generalize"), wanted, "base64 layer");
+        }
+        let line = r#"raster.symbology {"type": "shadedRelief", "generalize": 90}"#;
+        for (kind, jupyter, wanted) in [
+            ("code", json!(null), true),
+            ("markdown", json!(null), false),
+            ("code", json!({"metadata": {"kernelspec": {"language": "python"}}}), false),
+        ] {
+            let mut with = project.clone();
+            with["notebooks"] = json!([{"name": "N", "cells": [{"kind": kind, "source": line}], "jupyter": jupyter}]);
+            assert_eq!(needs(&with).contains(&"shaded-relief-generalize"), wanted, "{kind} {jupyter}");
+        }
     }
 
     /// `report.existingTemplate` imports a layout file as `layout.import` does, so a step of it
