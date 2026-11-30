@@ -686,7 +686,10 @@ impl Layout {
                     cut |= end < text.len();
                     text.truncate(end);
                 }
-                ElementKind::Table { rows, .. } => *rows = (*rows).clamp(1, 500),
+                ElementKind::Table { rows, text_size, .. } => {
+                    *rows = (*rows).clamp(1, 500);
+                    *text_size = layout_text_in_range(*text_size, TABLE_TEXT_PT);
+                }
                 // A maximum the chart can't draw to (only a hand-edited file has one) gives it its
                 // bars' own scale back, counted with the values out of range (#2487 part 4); a bar
                 // outline's width past 5 points is held to them, and one below 0 let go (part 4b).

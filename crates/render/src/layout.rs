@@ -680,10 +680,13 @@ fn draw_page(
                 }
                 None => draw_picture_box(&mut pm, r, source.as_deref(), ppp),
             },
-            ElementKind::Table { frame: f, layer, rows, color } => {
+            ElementKind::Table { frame: f, layer, rows, color, fields, text_size, header } => {
                 let ds = frame(*f).and_then(|fr| maps.get(fr.1)).and_then(|m| m.layer_by_name(layer)).map(|l| &l.dataset);
                 match ds {
-                    Some(ds) => table(&mut pm, r, ds, *rows, *color, ppp),
+                    Some(ds) => {
+                        let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header };
+                        table(&mut pm, r, ds, look, *color, ppp)
+                    }
                     None => placeholder(&mut pm, r, "Table", ppp),
                 }
             }

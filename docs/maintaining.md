@@ -295,6 +295,14 @@ object without a width or with one above 0 require it too (only a chart takes th
 a width of 0 need nothing. A saved `layout.import` whose `text` has such a chart requires it as
 well.
 
+Projects with a layout table whose columns are chosen (`fields` on a table element), whose text
+isn't 8 points (`text_size`) or whose header is off (`header`) require `layout-table-look`, so an
+older reader refuses them instead of drawing the whole table and saving it again without (#3409).
+In a hand-edited file, a text size outside 4 to 100 points is brought into that range on read, said
+as a value out of range. Saved `layout.addElement` commands for a table with any of them, and
+`layout.update` commands that give `fields` or `header`, require it too; `null` needs nothing. A
+saved `layout.import` whose `text` has such a table requires it as well.
+
 Projects with a map frame whose border isn't the default dark grey 0.8 pt line (`border_color`,
 `border_width` on a map frame, a width of 0 drawing none) require `layout-frame-border`, so an
 older reader refuses them instead of drawing the default border and saving the frame again

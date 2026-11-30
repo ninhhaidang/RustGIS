@@ -768,14 +768,70 @@ fn an_ink_colours_legends_colorbars_tables_and_charts() {
     }
     // Two columns 90 px wide, a header and two rows 17 px high: (175, 25) is in the first
     // row's empty right end, (175, 8) in the header's.
-    let plain = draw(&|c| table(c, r, &ds, 5, None, 1.0));
-    let inked = draw(&|c| table(c, r, &ds, 5, Some(red), 1.0));
+    let look = TableLook { rows: 5, fields: &[], text_size: 8.0, header: true };
+    let plain = draw(&|c| table(c, r, &ds, look, None, 1.0));
+    let inked = draw(&|c| table(c, r, &ds, look, Some(red), 1.0));
     assert!(!reddish(&plain) && reddish(&inked));
     let at = |c: &Canvas, x, y| c.pixmap().pixel(x, y).unwrap();
     assert_eq!((at(&plain, 175, 25).red(), at(&plain, 175, 25).alpha()), (255, 255), "white cells without an ink");
     assert_eq!(at(&inked, 175, 25).alpha(), 0, "none with one");
     let header = at(&inked, 175, 8);
     assert!(header.alpha() > 0 && header.alpha() < 100 && header.green() < header.red(), "a tint of the ink: {header:?}");
+}
+
+/// A table draws the fields named, in their order, at its text size, headed or not (#3409). A
+/// column whose field the layer hasn't is still drawn.
+#[test]
+fn a_table_draws_its_fields_at_its_size_headed_or_not() {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, Value};
+    let mut ds = Dataset::new("t", GeometryType::Point, vec![Field::new("name", FieldType::Text), Field::new("n", FieldType::Integer)]);
+    for n in 0..20 {
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Text("abc".into()), Value::Int(n)]);
+    }
+    let r = Rect::from_xywh(0.0, 0.0, 300.0, 120.0).unwrap();
+    let draw = |ds: &Dataset, fields: &[&str], text_size: f64, header: bool| {
+        let fields: Vec<String> = fields.iter().map(|f| (*f).to_string()).collect();
+        let mut c = Canvas::new(300, 120).unwrap();
+        table(&mut c, r, ds, TableLook { rows: 20, fields: &fields, text_size, header }, None, 1.0);
+        c.pixmap().data().to_vec()
+    };
+    // The white paper's right and bottom ends, from the pixels painted.
+    let ends = |data: &[u8]| {
+        data.chunks(4).enumerate().filter(|(_, p)| p[3] > 0).fold((0, 0), |(x, y), (i, _)| (x.max(i % 300 + 1), y.max(i / 300 + 1)))
+    };
+    let all = draw(&ds, &[], 8.0, true);
+    assert_eq!(draw(&ds, &["name", "n"], 8.0, true), all, "the layer's order, named");
+    assert_ne!(draw(&ds, &["n", "name"], 8.0, true), all, "another order");
+    assert_eq!(ends(&all).0, 180, "two columns of 90");
+    assert_eq!(ends(&draw(&ds, &["n"], 8.0, true)).0, 90, "one");
+    assert_eq!(ends(&draw(&ds, &["n"], 16.0, true)).0, 180, "twice as wide at twice the size");
+    // A column whose field is gone keeps its place and its name.
+    let gone = draw(&ds, &["n", "gone"], 8.0, true);
+    assert_eq!(ends(&gone).0, 180);
+    assert_ne!(gone, draw(&ds, &["n"], 8.0, true));
+    // A field is the one its column names, spelled so: one added under another case after it was
+    // removed doesn't take the column over.
+    let other = draw(&ds, &["n", "NAME"], 8.0, true);
+    assert_ne!(other, draw(&ds, &["n", "name"], 8.0, true));
+    let mut without = ds.clone();
+    without.fields[0].name = "unrelated".into();
+    assert_eq!(other, draw(&without, &["n", "NAME"], 8.0, true), "dashes, as with no such field");
+    // A field of that very name, added since, is the column's again, as a chart's field is.
+    let mut again = ds.clone();
+    again.fields[0].name = "NAME".into();
+    assert_ne!(other, draw(&again, &["n", "NAME"], 8.0, true));
+    // Rows are 17.024 high: seven fit 120 with a header's among them, and without it all seven
+    // are the layer's.
+    let bare = draw(&ds, &["n"], 8.0, false);
+    assert_eq!(ends(&bare).1, ends(&draw(&ds, &["n"], 8.0, true)).1);
+    assert_ne!(bare, draw(&ds, &["n"], 8.0, true));
+    let short = {
+        let mut ds = ds.clone();
+        ds.features.truncate(2);
+        ds
+    };
+    assert_eq!(ends(&draw(&short, &["n"], 8.0, true)).1, 52, "a header and two rows");
+    assert_eq!(ends(&draw(&short, &["n"], 8.0, false)).1, 35, "two rows");
 }
 
 /// No-data rows reuse the map's fallback symbol, respect filters, and never appear by

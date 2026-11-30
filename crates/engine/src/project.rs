@@ -110,6 +110,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-chart-stack",
     "layout-chart-facing",
     "layout-chart-outline",
+    "layout-table-look",
     "field-generation",
     "field-package",
     FIELD_CONFLICTS,

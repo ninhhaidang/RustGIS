@@ -207,6 +207,12 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::Table { .. }) => table_rows(p)?,
         _ => None,
     };
+    // A table's fields, read against the layer it will show; its header.
+    if !matches!(current, Some(ElementKind::Table { .. })) && (gives(p, "fields") || gives(p, "header")) {
+        return Err(ONLY_TABLE_LOOK.into());
+    }
+    let new_header = table_header(p)?;
+    let new_fields = table_update(s, p, li, id, checked.as_ref())?;
     // A chart's options, read over its own on the layer it will chart.
     let (new_chart, chart_field, chart_said) = match chart_update(s, p, li, id, checked.as_ref())? {
         Some((o, f, said)) => (Some(o), f, said),
@@ -473,6 +479,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     let new_counts = legend_counts_param(p)?;
     let kind_of = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind);
     let is_legend = kind_of.is_some_and(|k| matches!(k, ElementKind::Legend { .. }));
+    let is_table = kind_of.is_some_and(|k| matches!(k, ElementKind::Table { .. }));
     let sized = is_legend || kind_of.is_some_and(|k| matches!(k, ElementKind::ScaleBar { .. }));
     // A legend's fit; a scale bar's is read with its other options (`restyle`), by its own names.
     let new_fit = if is_legend { legend_fit_param(p)? } else { None };
@@ -493,15 +500,21 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         return Err(ONLY_LEGEND_SIZES.into());
     }
     let new_sizes = legend_sizes_param(p)?;
-    if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized {
+    if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }
     // A grid's label size is one of its options, given in "grid".
     if p.get("labelSize").is_some_and(|v| !v.is_null()) {
         return Err(ONLY_GRID_LABEL_SIZE.into());
     }
-    // A legend's; a scale bar's is set with its other options.
-    let new_text_size = if is_legend { text_size_param(p, "textSize", rustgis_map::layout::LEGEND_TEXT_PT)? } else { None };
+    // A legend's or a table's; a scale bar's is set with its other options.
+    let new_text_size = if is_legend {
+        text_size_param(p, "textSize", rustgis_map::layout::LEGEND_TEXT_PT)?
+    } else if is_table {
+        text_size_param(p, "textSize", TABLE_TEXT_PT)?
+    } else {
+        None
+    };
     if p.get("showNoData").is_some_and(|v| !v.is_null()) && !is_legend {
         return Err(ONLY_LEGEND_NO_DATA.into());
     }
@@ -519,6 +532,17 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     // Given an image, a picture that remembered its file forgets it, which is said.
     let forgotten =
         matches!(kind_now, Some(ElementKind::Picture { source: Some(_), .. })) && new_picture.as_ref().is_some_and(|g| g.given_image);
+    // Given another layer and no fields of it, a table that had chosen some drops them, which is
+    // said.
+    let moved = checked.as_ref().map(|(to, _)| to);
+    let fields_dropped = match (s.project.layouts.get(li).and_then(|l| l.element(id)), moved) {
+        (Some(rustgis_map::layout::Element { name, kind: ElementKind::Table { layer, fields, .. }, .. }), Some(to))
+            if new_fields.is_none() && !fields.is_empty() && !to.eq_ignore_ascii_case(layer) =>
+        {
+            Some(format!("Update Element: {name} ({id}) shows every field of {to}: its {} chosen field(s) were {layer}'s", fields.len()))
+        }
+        _ => None,
+    };
     let l = active(s, p)?;
     let e = l.element_mut(id).ok_or_else(|| format!("no element {id}"))?;
     // A text or scale bar with no ink isn't measured: given a colour that shows it, it is told
@@ -747,12 +771,25 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
                 *center = c;
             }
         }
-        ElementKind::Table { rows, layer, .. } => {
+        ElementKind::Table { rows, layer, fields, text_size, header, .. } => {
             if let Some(v) = new_rows {
                 *rows = v;
             }
             if let Some((l, _)) = &checked {
+                // Another layer's fields aren't this one's: they go unless new ones come.
+                if !l.eq_ignore_ascii_case(layer) {
+                    fields.clear();
+                }
                 *layer = l.clone();
+            }
+            if let Some(v) = new_fields {
+                *fields = v;
+            }
+            if let Some(v) = new_text_size {
+                *text_size = v;
+            }
+            if let Some(v) = new_header {
+                *header = v;
             }
         }
         ElementKind::Chart {
@@ -812,6 +849,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     if forgotten {
         s.notify(PICTURE_FORGOTTEN, false);
+    }
+    if let Some(said) = fields_dropped {
+        s.notify(said, false);
     }
     if fit {
         say_legend_fit(s, li, id);
@@ -911,6 +951,22 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     Ok(Value::Null)
 }
 
+/// The fields a table is given, read against the layer it will show (`checked`'s, which
+/// [`checked_update`] gives whenever fields come); `None` for another element or when none come.
+fn table_update(
+    s: &Session,
+    p: &Value,
+    li: usize,
+    id: u32,
+    checked: Option<&(String, Option<String>)>,
+) -> Result<Option<Vec<String>>, String> {
+    let Some(l) = s.project.layouts.get(li) else { return Ok(None) };
+    let Some(ElementKind::Table { frame, .. }) = l.element(id).map(|e| &e.kind) else { return Ok(None) };
+    let Some(names) = table_fields(p)? else { return Ok(None) };
+    let Some((layer, _)) = checked else { return Err("fields need the table's layer".into()) };
+    Ok(Some(table_columns(frame_dataset(s, l, *frame, layer).ok_or("no such layer")?, &names)?))
+}
+
 /// Validates a table/chart's effective layer and field before mutation; input binding uses this same choice.
 pub(in crate::cmd::layout) fn checked_update(
     input: &impl crate::cmd::InputSource,
@@ -931,8 +987,12 @@ pub(in crate::cmd::layout) fn checked_update(
             ElementKind::Chart { .. } => given_name(p, "field", "a field's name")?,
             _ => ps(p, "field"),
         };
+        // A table's fields are read against its layer, so they bind it too.
+        let columns = matches!(e.kind, ElementKind::Table { .. }) && gives(p, "fields");
         match (&e.kind, new_layer, new_field) {
-            (ElementKind::Table { frame, layer, .. } | ElementKind::Chart { frame, layer, .. }, nl, nf) if nl.is_some() || nf.is_some() => {
+            (ElementKind::Table { frame, layer, .. } | ElementKind::Chart { frame, layer, .. }, nl, nf)
+                if nl.is_some() || nf.is_some() || columns =>
+            {
                 let map = match l.element(*frame).map(|f| &f.kind) {
                     Some(ElementKind::MapFrame { map, .. }) => map.clone(),
                     _ => return Err("the element's map frame is gone".into()),

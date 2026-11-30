@@ -324,6 +324,17 @@ pub(super) fn is_legend_text_pt(size: &f64) -> bool {
     *size == LEGEND_TEXT_PT
 }
 
+/// A table's text, in points, unless set.
+pub const TABLE_TEXT_PT: f64 = 8.0;
+
+pub(super) fn table_text_pt() -> f64 {
+    TABLE_TEXT_PT
+}
+
+pub(super) fn is_table_text_pt(size: &f64) -> bool {
+    *size == TABLE_TEXT_PT
+}
+
 pub(super) fn scale_bar_text_pt() -> f64 {
     SCALE_BAR_TEXT_PT
 }

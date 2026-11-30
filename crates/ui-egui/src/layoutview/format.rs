@@ -240,7 +240,7 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                     ElementKind::Picture { .. } => picture_rows(app, ui, &e, &update),
                     ElementKind::ScaleBar { .. } => scale_bar_rows(app, ui, layout, li, &e, &update),
                     ElementKind::Chart { .. } => chart_rows(app, ui, layout, li, &e, &update),
-                    ElementKind::Table { .. } => table_rows(app, ui, li, &e, &update),
+                    ElementKind::Table { .. } => table_look(app, ui, li, &e, &update),
                     ElementKind::Rectangle { .. } | ElementKind::Ellipse { .. } => shape_rows(app, ui, li, &e, &update),
                     ElementKind::Line { .. } => line_rows(app, ui, li, &e, &update),
                     _ => {}

@@ -868,6 +868,27 @@ fn elements_add_hit_and_remove_with_surrounds() {
     assert!(l.element(t).is_some());
 }
 
+/// A table's text size from a file is kept in range, counted, and the default isn't written
+/// (#3409).
+#[test]
+fn a_tables_text_size_is_kept_in_range() {
+    let page = |size: &str| {
+        format!(
+            r#"{{"name":"L","width":100,"height":80,"elements":[{{"id":2,"name":"Frame","x":0,"y":0,"w":50,"h":40,"kind":{{"MapFrame":{{"map":"M","center":{{"x":0,"y":0}},"scale":1000000}}}}}},{{"id":1,"name":"Table","x":0,"y":0,"w":50,"h":40,"kind":{{"Table":{{"frame":2,"layer":"a"{size}}}}}}}]}}"#
+        )
+    };
+    let mut plain: Layout = serde_json::from_str(&page("")).unwrap();
+    assert_eq!(plain.clamp().elements_adjusted, 0);
+    assert_eq!(plain.elements.len(), 2);
+    assert!(!serde_json::to_string(&plain).unwrap().contains("text_size"));
+    for (given, kept) in [("1e9", 100.0), ("1", 4.0)] {
+        let mut l: Layout = serde_json::from_str(&page(&format!(r#","text_size":{given}"#))).unwrap();
+        assert_eq!(l.clamp().elements_adjusted, 1, "{given}");
+        let ElementKind::Table { text_size, .. } = &l.elements[1].kind else { panic!("a table") };
+        assert_eq!(*text_size, kept);
+    }
+}
+
 /// A legend's text size (#2581): 9 points unless set, and left out then, so a layout saved
 /// before keeps its bytes; one past its range is brought into it, and counted.
 #[test]

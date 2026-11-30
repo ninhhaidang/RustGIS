@@ -127,7 +127,7 @@ pub(crate) fn align_footer(
     }
 }
 
-pub(in crate::cmd::layout) const ONLY_LAYOUT_TEXT_SIZE: &str = "only legends and scale bars take textSize";
+pub(in crate::cmd::layout) const ONLY_LAYOUT_TEXT_SIZE: &str = "only legends, scale bars and tables take textSize";
 
 /// Says how many lines of the text `id` of the layout `li` don't fit its box (#2346), as the
 /// layout view and an export count them: on the series' current page, measured at 300 dpi as a

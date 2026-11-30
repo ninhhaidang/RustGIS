@@ -179,6 +179,9 @@ mod layout_publication_crs;
 #[path = "tests/layout_frame_scale.rs"]
 mod layout_frame_scale;
 
+#[path = "tests/layout_table.rs"]
+mod layout_table;
+
 #[path = "tests/sde_connections.rs"]
 mod sde_connections;
 
@@ -17402,7 +17405,10 @@ fn scale_bars_and_grids_take_a_label_size() {
         ("layout.update", json!({"element": frame, "labelSize": 12})),
     ] {
         let err = s.run(cmd, &p).unwrap_err();
-        assert!(err.contains("only legends and scale bars take textSize") || err.contains("only grids take labelSize"), "{p}: {err}");
+        assert!(
+            err.contains("only legends, scale bars and tables take textSize") || err.contains("only grids take labelSize"),
+            "{p}: {err}"
+        );
     }
     s.run("layout.addElement", &json!({"kind": "northArrow", "textSize": null, "labelSize": null})).unwrap();
     s.run("layout.update", &json!({"element": bar, "labelSize": null})).unwrap();
@@ -17465,9 +17471,9 @@ fn a_legend_takes_a_text_size() {
     assert_eq!(size(&s, id), LEGEND_TEXT_PT, "undone");
     let arrow = s.run("layout.addElement", &json!({"kind": "northArrow"})).unwrap();
     let err = s.run("layout.addElement", &json!({"kind": "northArrow", "textSize": 12})).unwrap_err();
-    assert!(err.contains("only legends and scale bars take textSize"), "{err}");
+    assert!(err.contains("only legends, scale bars and tables take textSize"), "{err}");
     let err = s.run("layout.update", &json!({"element": arrow["element"], "textSize": 12})).unwrap_err();
-    assert!(err.contains("only legends and scale bars take textSize"), "{err}");
+    assert!(err.contains("only legends, scale bars and tables take textSize"), "{err}");
     // A null there is let through, as for showNoData: it asks for nothing.
     s.run("layout.addElement", &json!({"kind": "northArrow", "textSize": null})).unwrap();
     s.run("layout.update", &json!({"element": arrow["element"], "textSize": null})).unwrap();

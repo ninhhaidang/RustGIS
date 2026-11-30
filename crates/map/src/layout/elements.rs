@@ -265,6 +265,19 @@ pub enum ElementKind {
         /// when none, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         color: Option<Rgba>,
+        /// The fields shown as its columns, in this order, by their own names; none, the layer's
+        /// fields in its own order. A name the layer has no field of, spelled so, is drawn over a
+        /// dash in each row, and a field given that name later is shown there. This and the
+        /// options below are left out at their defaults, so layouts saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        fields: Vec<String>,
+        /// The size of its text, in points, within [`LAYOUT_TEXT_SIZE`]: its rows and columns
+        /// follow in proportion.
+        #[serde(default = "table_text_pt", skip_serializing_if = "is_table_text_pt")]
+        text_size: f64,
+        /// The row of field names over its rows.
+        #[serde(default = "yes", skip_serializing_if = "is_true")]
+        header: bool,
     },
     /// A bar chart of a numeric field of a layer in a frame's map: one bar per feature, or one
     /// per value of a `group` field ([`ElementKind::chart_data`], #2487).
@@ -390,6 +403,16 @@ pub enum ElementKind {
 
 pub(super) fn rows() -> usize {
     12
+}
+
+fn is_true(v: &bool) -> bool {
+    *v
+}
+
+/// The place in `ds` of the field a name typed for a table's column means: spelled exactly, else
+/// ignoring case. A column's stored name is the field's own and is drawn only from that field.
+pub fn table_field(ds: &rustgis_data::Dataset, name: &str) -> Option<usize> {
+    ds.fields.iter().position(|f| f.name == name).or_else(|| ds.field_index(name))
 }
 
 impl ElementKind {
@@ -575,13 +598,13 @@ impl ElementKind {
 
     /// Whether `key` given as null changes an element of this kind, giving it back its default:
     /// an ink's `color`, a chart's `title` (the title it is given), `barColor`, `max` (its bars'
-    /// own scale) and `barOutline` (none), a legend's or scale bar's `textSize` (#2581), and a
+    /// own scale) and `barOutline` (none), a legend's, scale bar's or table's `textSize` (#2581), and a
     /// scale bar's `unitLabel` (its unit's abbreviation), and a profile's `fill` (none), `min` and
     /// `max` (its samples' own).
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
             || (matches!(self, ElementKind::Chart { .. }) && matches!(key, "title" | "barColor" | "max" | "barOutline"))
-            || (matches!(self, ElementKind::Legend { .. } | ElementKind::ScaleBar { .. }) && key == "textSize")
+            || (matches!(self, ElementKind::Legend { .. } | ElementKind::ScaleBar { .. } | ElementKind::Table { .. }) && key == "textSize")
             || (matches!(self, ElementKind::ScaleBar { .. }) && key == "unitLabel")
             || (self.is_profile() && matches!(key, "fill" | "min" | "max"))
     }
@@ -649,6 +672,13 @@ impl ElementKind {
             | ElementKind::Profile(Profile { frame, .. }) => Some(*frame),
             _ => None,
         }
+    }
+
+    /// Whether this is a table with its fields chosen, its text sized or its header left off
+    /// (#3409): an older reader would draw it without and save it again without.
+    pub fn table_uses_look(&self) -> bool {
+        matches!(self, ElementKind::Table { fields, text_size, header, .. }
+            if !fields.is_empty() || !is_table_text_pt(text_size) || !header)
     }
 
     /// Whether a chart uses what a chart had none of before (grouping, its statistic, its order,
