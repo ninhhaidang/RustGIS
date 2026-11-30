@@ -1084,10 +1084,13 @@ fn load(
                                 // A feature with a place that can't be given in longitude/latitude
                                 // is kept as read, and counted: it doesn't draw (#2032 C2f-4b). Each
                                 // place is converted to be checked; the layer keeps its own.
-                                let (mut lost, mut beyond) = (0usize, 0usize);
+                                let (mut lost, mut beyond, mut placed) = (0usize, 0usize, 0usize);
                                 for g in ds.features.rows().filter_map(|r| r.geometry()) {
                                     match Dataset::converted_to_lonlat(&to, g) {
-                                        Some(l) => beyond += usize::from(l.extent().beyond_lonlat()),
+                                        Some(l) => {
+                                            placed += 1;
+                                            beyond += usize::from(l.extent().beyond_lonlat());
+                                        }
                                         None => lost += 1,
                                     }
                                 }
@@ -1098,12 +1101,10 @@ fn load(
                                         job.crs.label()
                                     ));
                                 }
-                                if lost > 0 {
-                                    let have = if lost == 1 { "feature has" } else { "features have" };
-                                    messages.push(format!(
-                                        "{layer_name}: {lost} {have} a place in {} that can't be given in longitude/latitude: kept as read, but not drawn",
-                                        job.crs.label()
-                                    ));
+                                // In the words every reader uses, with Define Projection's
+                                // advice when none of them has a place.
+                                if let Some(note) = rustgis_data::io::kept_unplaced_note("features", lost, placed == 0, job.crs) {
+                                    messages.push(format!("{layer_name}: {note}"));
                                 }
                             }
                             // Not held in a system it can't be converted from: kept as read, and said.
@@ -1166,6 +1167,13 @@ fn colours_split(
             rgba
         }
         Ok(None) => bytes.to_vec(),
+        // Undecided: the band may not be colour at all, so no loss is claimed.
+        Err(rustgis_data::DataError::Unsupported(why)) => {
+            messages.push(format!(
+                "{layer_name}: its one band couldn't be checked for packed colours ({why}): it is kept as written; if it holds packed colours, their red byte is lost"
+            ));
+            bytes.to_vec()
+        }
         Err(e) => {
             messages.push(format!(
                 "{layer_name}: its one band of packed colours couldn't be split into red, green and blue bands ({e}): it is kept as one band of 32-bit floats, which lose the red byte"

@@ -268,7 +268,7 @@ fn a_zips_own_notices_reach_the_layer_picked() {
             s.run("layer.addData", &p).unwrap();
             let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
             // Said once, whichever layer is picked.
-            let overlays: Vec<&String> = said.iter().filter(|n| n.contains("ground overlays (pictures) aren't drawn")).collect();
+            let overlays: Vec<&String> = said.iter().filter(|n| n.contains("1 ground overlay (picture) isn't drawn")).collect();
             assert!(overlays.len() == 1 && overlays[0].contains(named), "{i} {layer:?}: {said:?}");
         }
     }
@@ -290,7 +290,7 @@ fn a_kml_layer_picked_says_the_overlays_left_out() {
         let p = if picked { json!({"path": path, "layer": "trip"}) } else { json!({"path": path}) };
         s.run("layer.addData", &p).unwrap();
         let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
-        let left_out = said.iter().filter(|n| n.contains("1 ground overlays (pictures) aren't added with a layer picked")).count();
+        let left_out = said.iter().filter(|n| n.contains("1 ground overlay (picture) isn't added with a layer picked")).count();
         assert_eq!(left_out, usize::from(picked), "picked {picked}: {said:?}");
     }
     let _ = std::fs::remove_dir_all(&dir);

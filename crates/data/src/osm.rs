@@ -842,6 +842,8 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
     let mut unsupported_members = 0u64;
     let mut short_ways = 0usize;
     let mut no_closed_outer = 0usize;
+    // Relations whose outer geometry is only in nested relations, which aren't read.
+    let mut nested_only = 0usize;
     // Ways in a multipolygon are drawn as its parts, not again on their own when their tags are
     // the relation's (as old-style multipolygons repeat them): only a way saying more is a
     // feature of its own.
@@ -883,12 +885,15 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
         let mut inner_ways = Vec::new();
         let (mut relation_missing_members, mut relation_missing_rings, mut relation_unclosed) = (0usize, 0usize, 0usize);
         let mut relation_subrelations = 0usize;
+        // Sub-relation members that may hold the outer rings (any role but `inner`).
+        let mut outer_subrelations = 0usize;
         let mut unavailable_outer = false;
         // Places the member ways store themselves (LocationsOnWays), by node id.
         let mut local: HashMap<i64, Coord> = HashMap::new();
         for (ty, m, role) in members {
             if *ty == 2 {
                 relation_subrelations += 1;
+                outer_subrelations += usize::from(role != "inner");
                 continue;
             }
             if *ty != 1 {
@@ -916,6 +921,8 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
                 })
                 .collect()
         };
+        // Outer ways of its own, closed or not: then its outer isn't only in sub-relations.
+        let own_outer_ways = !outer_ways.is_empty();
         let outer_rings = join_rings(outer_ways, &mut relation_unclosed);
         // Closed outer rings with no usable coordinates refer to unavailable nodes.
         unavailable_outer |= !outer_rings.is_empty();
@@ -924,6 +931,8 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
         if outers.is_empty() {
             if unavailable_outer {
                 missing += 1;
+            } else if outer_subrelations > 0 && !own_outer_ways {
+                nested_only += 1;
             } else {
                 no_closed_outer += 1;
             }
@@ -962,7 +971,7 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
         }
         polys.push_next(Some(Geometry::Polygon(parts)), attrs(*id, t));
     }
-    let mut report = ReadReport { skipped: missing + short_ways + no_closed_outer, ..ReadReport::default() };
+    let mut report = ReadReport { skipped: missing + short_ways + no_closed_outer + nested_only, ..ReadReport::default() };
     if osm.omitted_members > 0 {
         let members = if osm.omitted_members == 1 { "relation member" } else { "relation members" };
         report.messages.push(crate::loss::Note::loss(
@@ -981,6 +990,17 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
         report.messages.push(crate::loss::Note::loss(
             crate::loss::LossCode::DroppedFeature,
             format!("{no_closed_outer} {subject} no usable closed outer ring"),
+        ));
+    }
+    if nested_only > 0 {
+        let subject = if nested_only == 1 {
+            "relation left out because its outer rings are"
+        } else {
+            "relations left out because their outer rings are"
+        };
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedFeature,
+            format!("{nested_only} {subject} in nested relations, which aren't read"),
         ));
     }
     if osm.capped {
@@ -1003,7 +1023,7 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
             parts.push(format!("{n} {} (omitted from multipolygons)", if n == 1 { "relation" } else { "relations" }));
         }
         format!(
-            "OSM tag/role text reached the {}-byte limit: {} ({} bytes of text and per-entry overhead left out)",
+            "OSM tag/role text reached its per-kind share (a third each for nodes, ways and relations) of the {}-byte limit: {} ({} bytes of text and per-entry overhead left out)",
             osm.text_limit,
             parts.join(", "),
             osm.text_capped_bytes,
@@ -1021,8 +1041,8 @@ fn read_with_text_limit(file_name: &str, bytes: &[u8], text_limit: usize) -> Res
     for (count, one, many) in [
         (
             unsupported_members,
-            "OSM sub-relation member was omitted because nested relations are not supported",
-            "OSM sub-relation members were omitted because nested relations are not supported",
+            "OSM sub-relation member not merged into its parent (nested relations aren't supported; a multipolygon or boundary member the extract holds is drawn on its own)",
+            "OSM sub-relation members not merged into their parent (nested relations aren't supported; a multipolygon or boundary member the extract holds is drawn on its own)",
         ),
         (
             missing_members,
@@ -1397,13 +1417,30 @@ pub(crate) mod tests {
         assert_eq!(lossy[0].1.skipped, 0);
         assert_eq!(
             lossy[0].1.messages.texts().collect::<Vec<_>>(),
-            ["1 OSM sub-relation member was omitted because nested relations are not supported"]
+            [
+                "1 OSM sub-relation member not merged into its parent (nested relations aren't supported; a multipolygon or boundary member the extract holds is drawn on its own)"
+            ]
         );
         assert!(lossy[1].1.messages.is_empty());
+        // Its outer only in a sub-relation (role outer): said as nested.
         let omitted =
-            read("nested.pbf", &finite_member_arrays_file(ways, &[(200, &[8], &[201], &[2]), (201, &[7], &[101], &[1])])).unwrap();
+            read("nested.pbf", &finite_member_arrays_file(ways, &[(200, &[7], &[201], &[2]), (201, &[7], &[101], &[1])])).unwrap();
         assert_eq!(omitted[0].1.skipped, 1);
-        assert_eq!(omitted[0].1.messages.texts().collect::<Vec<_>>(), ["1 relation left out because it has no usable closed outer ring"]);
+        assert_eq!(
+            omitted[0].1.messages.texts().collect::<Vec<_>>(),
+            ["1 relation left out because its outer rings are in nested relations, which aren't read"]
+        );
+        // An inner sub-relation, or an outer way of its own that never closes, doesn't show its
+        // outer is nested: said as having no usable closed outer ring.
+        let no_outer = "1 relation left out because it has no usable closed outer ring";
+        let open: &[(u64, &[i64], bool)] = &[(100, &[1, 2, 3], false), (101, &[5, 6, 7, 5], false)];
+        for (ways, relations) in [
+            (ways, vec![(200u64, &[8u64][..], &[201i64][..], &[2u64][..]), (201, &[7], &[101], &[1])]),
+            (open, vec![(200, &[7, 7][..], &[100, 201][..], &[1, 2][..]), (201, &[7], &[101], &[1])]),
+        ] {
+            let read = read("nested.pbf", &finite_member_arrays_file(ways, &relations)).unwrap();
+            assert!(read[0].1.messages.says(no_outer), "{:?}", read[0].1.messages);
+        }
     }
 
     /// Parallel member arrays must agree; valid geometry must not hide an unmatched tail.
@@ -1764,7 +1801,7 @@ pub(crate) mod tests {
         assert_eq!(
             note.as_str(),
             format!(
-                "OSM tag/role text reached the 1800-byte limit: 9 tagged nodes (left out of points), 1 tagged way (omitted from lines/multipolygons), 1 relation (omitted from multipolygons) ({expected_bytes} bytes of text and per-entry overhead left out)"
+                "OSM tag/role text reached its per-kind share (a third each for nodes, ways and relations) of the 1800-byte limit: 9 tagged nodes (left out of points), 1 tagged way (omitted from lines/multipolygons), 1 relation (omitted from multipolygons) ({expected_bytes} bytes of text and per-entry overhead left out)"
             )
         );
 
@@ -1846,7 +1883,7 @@ pub(crate) mod tests {
         assert_eq!(
             note.as_str(),
             format!(
-                "OSM tag/role text reached the 3000-byte limit: 1 tagged way (omitted from lines/multipolygons) ({expected} bytes of text and per-entry overhead left out)"
+                "OSM tag/role text reached its per-kind share (a third each for nodes, ways and relations) of the 3000-byte limit: 1 tagged way (omitted from lines/multipolygons) ({expected} bytes of text and per-entry overhead left out)"
             )
         );
     }
@@ -1925,7 +1962,7 @@ pub(crate) mod tests {
             .find(|m| m.loss == Some(crate::loss::LossCode::DroppedOverLimit))
             .expect("node cap notice must be emitted");
         assert!(note.contains("9 tagged nodes (left out of points)"), "{note:?}");
-        assert!(!note.contains("tagged way") && !note.contains("relation"), "{note:?}");
+        assert!(!note.contains("tagged way") && !note.contains("(omitted from multipolygons)"), "{note:?}");
     }
 
     /// The text budget follows the file's size between its floor and ceiling, so an ordinary

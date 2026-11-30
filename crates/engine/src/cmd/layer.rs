@@ -58,7 +58,7 @@ pub fn commands() -> Vec<C> {
         C::new("layer.addEncodedPolyline", "Add Encoded Polyline", "Home › Add", add_encoded_polyline).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"polyline": "encoded polyline text" | [texts] (one line each), "precision"?: 5 (Google) | 6 (OSRM, Valhalla), "name"?: text}"#,
         ),
-        C::new("layer.addDataText", "Add Data (from text)", "Home › Add", add_data_text).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"fileName": "name.geojson|.csv|.tsv|.city.json|.gml|.dxf|.kml|.gpx|.rss|.xml (LandXML, GeoRSS) (a file of several layers, such as a city model, KML or GPX: all its layers)", "text": string, "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "delimiter"? (as layer.addData, for delimited text; crs also for a CityJSON or CityGML model, and for a DXF), "layer"?, "paperSpace"?, "blocks"? (as layer.addData, for a DXF)}"#),
+        C::new("layer.addDataText", "Add Data (from text)", "Home › Add", add_data_text).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"fileName": "name.geojson|.csv|.tsv|.city.json|.gml|.topojson|.dxf|.kml|.gpx|.rss|.atom|.georss|.landxml|.xml (LandXML or GeoRSS); a file of several layers (a city model, KML, GPX and the like) gives all its layers", "text": string, "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "delimiter"? (as layer.addData, for delimited text; crs also for a CityJSON or CityGML model, and for a DXF), "layer"?, "paperSpace"?, "blocks"? (as layer.addData, for a DXF)}"#),
         C::new("layer.addSample", "Add Sample Data", "Home › Add › Add Data", add_sample).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"name": "countries"|"cities"|"rivers"|"lakes"}"#),
         C::new("layer.remove", "Remove", "Layers", remove).roles(&[]).effects(crate::policy::Effects::NONE)
             .key("Delete")
@@ -2830,13 +2830,14 @@ pub(crate) fn add_layers(s: &mut Session, p: &Value, file_name: &str, bytes: &[u
     // A layer picked leaves the document's ground overlays (pictures, not layers) out: said.
     if kml && picked && within {
         match rustgis_data::kml::ground_overlays(file_name, bytes) {
-            Ok((found, undrawn, over_budget)) if found.len() + undrawn + over_budget > 0 => s.notify(
-                format!(
-                    "{file_name}: {} ground overlays (pictures) aren't added with a layer picked; add the file without \"layer\" to draw them",
-                    found.len() + undrawn + over_budget
-                ),
-                false,
-            ),
+            Ok((found, undrawn, over_budget)) if found.len() + undrawn + over_budget > 0 => {
+                let count = found.len() + undrawn + over_budget;
+                let what = if count == 1 { "ground overlay (picture) isn't" } else { "ground overlays (pictures) aren't" };
+                s.notify(
+                    format!("{file_name}: {count} {what} added with a layer picked; add the file without \"layer\" to draw them"),
+                    false,
+                )
+            }
             Ok(_) => {}
             Err(e) => s.notify(format!("{file_name}: its ground overlays (pictures) couldn't be read, so none is added: {e}"), false),
         }

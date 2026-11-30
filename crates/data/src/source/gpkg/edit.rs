@@ -179,7 +179,7 @@ impl EditTable {
             let mut rows = st.query([limit.clamp(1, MAX_EDITABLE) as i64]).map_err(err)?;
             while let Some(row) = rows.next().map_err(err)? {
                 let id = row.get::<_, i64>(key).map_err(err)?.cast_unsigned();
-                let Some(geometry) = self.geometry(row.get_ref(geom).map_err(err)?, &Held::Own) else {
+                let Ok(geometry) = self.geometry(row.get_ref(geom).map_err(err)?, &Held::Own) else {
                     out.skipped += 1;
                     continue;
                 };
@@ -328,7 +328,7 @@ impl EditTable {
                 }
             }
             let old = ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?);
-            let stored = self.geometry(old, how).ok_or_else(|| self.unread(f.id, how))?;
+            let stored = self.geometry(old, how).map_err(|why| self.unread(f.id, how, why))?;
             let geometry_changed = stored != f.geometry;
             spatial_changed |= geometry_changed;
             if geometry_changed {
@@ -464,8 +464,8 @@ impl EditTable {
         for (original, k) in originals {
             let row = rows.get(&k).ok_or_else(|| DataError::Format(format!("row {k}: it was removed while saving")))?;
             let geometry =
-                self.geometry(ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?), how).ok_or_else(|| match how {
-                    Held::Other { crs, .. } => DataError::Format(format!(
+                self.geometry(ValueRef::from(row.get(geom).ok_or_else(|| self.shape_error())?), how).map_err(|why| match (how, why) {
+                    (Held::Other { crs, .. }, Unread::Unconverted) => DataError::Format(format!(
                         "row {k}: its stored geometry can't be converted to {}, so nothing was saved",
                         crs.label()
                     )),
@@ -597,33 +597,34 @@ impl EditTable {
         })
     }
 
-    /// A stored geometry that can't be read, or given in `how`'s system.
-    fn unread(&self, id: u64, how: &Held) -> DataError {
-        match how {
-            Held::Other { crs, .. } => {
+    /// A stored geometry that can't be read, or (in another system) given in `how`'s system.
+    fn unread(&self, id: u64, how: &Held, why: Unread) -> DataError {
+        match (how, why) {
+            (Held::Other { crs, .. }, Unread::Unconverted) => {
                 DataError::Format(format!("row {}: its stored geometry can't be converted to {}", id.cast_signed(), crs.label()))
             }
             _ => self.shape_error(),
         }
     }
 
-    // Outer None is unreadable (or, in another system, can't be converted); inner None is a valid
-    // NULL or empty geometry. As the table holds it, in longitude/latitude (for a layer a project
-    // saved before RustGIS kept a table's own coordinates), or in another system.
-    fn geometry(&self, v: ValueRef<'_>, how: &Held) -> Option<Option<Geometry>> {
+    // `Err` says why a geometry isn't there: unreadable, or (in another system) not converted;
+    // `Ok(None)` is a valid NULL or empty geometry. As the table holds it, in longitude/latitude
+    // (for a layer a project saved before RustGIS kept a table's own coordinates), or in another
+    // system.
+    fn geometry(&self, v: ValueRef<'_>, how: &Held) -> std::result::Result<Option<Geometry>, Unread> {
         match v {
-            ValueRef::Null => Some(None),
-            ValueRef::Blob(b) if is_empty_blob(b) => Some(None),
+            ValueRef::Null => Ok(None),
+            ValueRef::Blob(b) if is_empty_blob(b) => Ok(None),
             ValueRef::Blob(b) => {
-                let (_, body) = split_blob(b)?;
-                let g = wkb::decode(body)?;
-                match how {
-                    Held::Own => Some(Some(g)),
-                    Held::LonLat => self.src.reproject.to_lonlat_geometry(g).map(Some),
-                    Held::Other { to_held, .. } => to_held.whole_geometry(&g).map(Some),
-                }
+                let g = split_blob(b).and_then(|(_, body)| wkb::decode(body)).ok_or(Unread::Unreadable)?;
+                let placed = match how {
+                    Held::Own => Some(g),
+                    Held::LonLat => self.src.reproject.to_lonlat_geometry(g),
+                    Held::Other { to_held, .. } => to_held.whole_geometry(&g),
+                };
+                placed.map(Some).ok_or(Unread::Unconverted)
             }
-            _ => None,
+            _ => Err(Unread::Unreadable),
         }
     }
 
@@ -649,16 +650,17 @@ impl EditTable {
         let Some(g) = g else {
             return Ok(Sql::Null);
         };
-        let id = || row.map(|(k, _)| k.cast_signed().to_string()).unwrap_or_else(|| "new".into());
-        let unconverted = || DataError::Format(format!("row {}: its geometry can't be converted to {}", id(), self.src.reproject.label()));
+        // An update's row by its key; an insert is a new feature, which has none yet.
+        let subject = || row.map(|(k, _)| format!("row {}", k.cast_signed())).unwrap_or_else(|| "a new feature".into());
+        let unconverted = || DataError::Format(format!("{}: its geometry can't be converted to {}", subject(), self.src.reproject.label()));
         // A coordinate that isn't a number can't be stored (it reads back as an empty or
         // unreadable geometry), nor converted: an infinite one could convert to a finite pole.
         let mut finite = true;
         g.for_each_coord(|c| finite &= c.is_finite());
         if !finite {
             return Err(DataError::Format(format!(
-                "row {}: its geometry has a coordinate that isn't a number, so it can't be saved",
-                id()
+                "{}: its geometry has a coordinate that isn't a number, so it can't be saved",
+                subject()
             )));
         }
         let native = match how {
@@ -975,6 +977,15 @@ fn maintain_rtree(conn: &Connection, rtree: Option<&str>, key: i64, extent: &Ext
         .map_err(err)?;
     }
     Ok(())
+}
+
+/// Why a stored geometry isn't there to compare or keep.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Unread {
+    /// Its blob can't be read as a geometry.
+    Unreadable,
+    /// It reads, but can't be given in the system the layer holds.
+    Unconverted,
 }
 
 /// How the edits' coordinates meet the table's ([`EditTable::save`]).
@@ -1427,6 +1438,30 @@ mod tests {
             .query_row("SELECT min_x,min_y,max_x,max_y FROM gpkg_contents", [], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
             .unwrap();
         assert_eq!(bounds, (0.0, 0.0, 2.0, 3.0));
+    }
+
+    /// Held in a third system, a stored geometry that can't be read is said to be unreadable, not
+    /// unconvertible, which would send the user to the coordinate system.
+    #[test]
+    fn gpkg_an_unreadable_geometry_held_in_a_third_system_is_said_unreadable() {
+        let (_dir, path) = fixture();
+        let conn = Connection::open(&path).unwrap();
+        conn.execute_batch(
+            "INSERT INTO roads (fid, geom, name, lanes) VALUES (2,x'00','unreadable',2);
+             CREATE TRIGGER modify_other AFTER UPDATE OF name ON roads WHEN NEW.fid=1
+             BEGIN UPDATE roads SET lanes=7 WHERE fid=2; END;",
+        )
+        .unwrap();
+        let table = EditTable::open(&path, "roads").unwrap();
+        let read = table.read_editable(MAX_EDITABLE).unwrap();
+        let mercator = Crs::WebMercator;
+        let to = table.coord_crs().to(mercator).unwrap();
+        let mut feature = read.features[0].clone();
+        feature.geometry = feature.geometry.as_ref().and_then(|g| to.whole_geometry(g));
+        feature.attrs[0] = Value::Text("edited".into());
+        let edits = Edits { updates: vec![(feature, read.versions[0].1)], ..Default::default() };
+        let error = table.save(&edits, &table.info().fields, [2].into_iter(), &read.revision, mercator).unwrap_err().to_string();
+        assert!(error.contains("stored geometry can't be read") && !error.contains("converted"), "{error}");
     }
 
     #[test]

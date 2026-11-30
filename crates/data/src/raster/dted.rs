@@ -86,17 +86,18 @@ fn digits(bytes: &[u8], at: usize, len: usize) -> Option<u32> {
     if s.bytes().all(|b| b.is_ascii_digit()) { s.parse().ok() } else { None }
 }
 
-/// An angle written `DDDMMSSH` (3.12 c) as signed degrees: `H` is `N` or `E` for positive, `S`
-/// or `W` for negative.
-fn angle(bytes: &[u8], at: usize) -> Option<f64> {
+/// An angle written `DDDMMSSH` (3.12 c) as signed degrees: `H` is `positive` (`N` for a latitude,
+/// `E` for a longitude) or `negative` (`S` or `W`); any other letter, such as a latitude's `E`,
+/// can't be read.
+fn angle(bytes: &[u8], at: usize, positive: u8, negative: u8) -> Option<f64> {
     let (d, m, s) = (digits(bytes, at, 3)?, digits(bytes, at + 3, 2)?, digits(bytes, at + 5, 2)?);
     if m >= 60 || s >= 60 {
         return None;
     }
     let v = f64::from(d) + f64::from(m) / 60.0 + f64::from(s) / 3600.0;
     match bytes.get(at + 7)?.to_ascii_uppercase() {
-        b'N' | b'E' => Some(v),
-        b'S' | b'W' => Some(-v),
+        h if h == positive => Some(v),
+        h if h == negative => Some(-v),
         _ => None,
     }
 }
@@ -244,9 +245,12 @@ fn read_from_limited(file_name: &str, mut source: impl std::io::Read, max: usize
         return Err(bad("the DSI and ACC records aren't where the UHL ends"));
     }
     // The UHL: origin, intervals and counts (3.12 c).
-    let west =
-        angle(bytes, 4).filter(|v| (-180.0..=180.0).contains(v)).ok_or_else(|| bad("the UHL's longitude of origin can't be read"))?;
-    let south = angle(bytes, 12).filter(|v| (-90.0..=90.0).contains(v)).ok_or_else(|| bad("the UHL's latitude of origin can't be read"))?;
+    let west = angle(bytes, 4, b'E', b'W')
+        .filter(|v| (-180.0..=180.0).contains(v))
+        .ok_or_else(|| bad("the UHL's longitude of origin can't be read"))?;
+    let south = angle(bytes, 12, b'N', b'S')
+        .filter(|v| (-90.0..=90.0).contains(v))
+        .ok_or_else(|| bad("the UHL's latitude of origin can't be read"))?;
     let lon_tenths = digits(bytes, 20, 4).filter(|v| *v > 0).ok_or_else(|| bad("the UHL's longitude interval can't be read"))?;
     let lat_tenths = digits(bytes, 24, 4).filter(|v| *v > 0).ok_or_else(|| bad("the UHL's latitude interval can't be read"))?;
     let posts = |v: Option<u32>| v.map(|v| v as usize).filter(|v| (2..=MAX_POSTS).contains(v));
@@ -970,6 +974,9 @@ mod tests {
             (with(4, "0006000E"), "longitude of origin"),
             (with(12, "0910000N"), "latitude of origin"),
             (with(12, "0000000Q"), "latitude of origin"),
+            // Each axis takes only its own hemisphere letters.
+            (with(12, "0000000E"), "latitude of origin"),
+            (with(4, "0000000N"), "longitude of origin"),
             (with(20, "9999"), "more than the one-degree cell"),
             (with(12, "0895959N"), "more than the one-degree cell"),
         ] {

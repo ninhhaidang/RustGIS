@@ -835,12 +835,11 @@ fn lex_first(s: &str, tolerant: bool, most: usize) -> Result<Lexed, String> {
 
 /// The token of a number literal, refusing one that can't be held exactly rather than rounding it.
 /// A literal of digits only is an exact `i64`; past `i64::MAX`, a decimal that holds it exactly, or
-/// refused. Any other literal is a
-/// decimal (`f64`), refused only when the decimal read would have other whole-number digits than
-/// written (`9007199254740993.0`, `1.2345678901234567891e19`, `2.99999999999999999`); its
-/// fraction digits round as any do. One that merely has no
-/// exact binary form (`0.1`) or many fraction digits (`0.12345678901234567891`) is read as the
-/// nearest decimal, as every number written in decimal is.
+/// refused. Any other literal is a decimal (`f64`), refused only when the decimal read would have
+/// other whole-number digits than written (`9007199254740993.0`, `1.2345678901234567891e19`,
+/// `2.99999999999999999`); its fraction digits round as any do. One that merely has no exact
+/// binary form (`0.1`) or many fraction digits (`0.12345678901234567891`) is read as the nearest
+/// decimal, as every number written in decimal is.
 fn number_token(t: &str) -> Result<Tok, String> {
     if t.bytes().all(|b| b.is_ascii_digit()) {
         if let Ok(i) = t.parse::<i64>() {

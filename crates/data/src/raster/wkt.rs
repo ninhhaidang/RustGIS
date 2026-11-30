@@ -358,10 +358,7 @@ fn read_tree(root: &Node, code: Option<u32>, text: &str) -> Result<(Crs, Option<
     let note = match geogcs(root).filter(|g| (crs.custom_def().is_some() || (crs == Crs::LonLat && !by_code)) && g.child("DATUM").is_none())
     {
         Some(_) => {
-            let said = format!(
-                "the coordinate system {} has no datum and is read on WGS 84, so positions may be off by up to a few hundred metres",
-                clip(root.title())
-            );
+            let said = format!("the coordinate system {} has no datum and is read on WGS 84, {OFF_BY}", clip(root.title()));
             Some(note.map_or(said.clone(), |n| format!("{n}; {said}")))
         }
         None => note,
@@ -2257,6 +2254,22 @@ fn unapplied(datum: Option<&Node>) -> Option<String> {
     })
 }
 
+/// How every note of a datum read as WGS 84 for want of a conversion ends: what
+/// [`approximated_note`] codes `approximated.datum`.
+pub(crate) const OFF_BY: &str = "so positions may be off by up to a few hundred metres";
+
+/// A note of reading a coordinate system (from [`read_wkt`], or a PROJ definition), coded
+/// `approximated.datum` when it says the datum was read as WGS 84 ([`OFF_BY`]), so `--strict`,
+/// Python's warnings and the Assistant see it; plain otherwise.
+pub fn approximated_note(text: impl Into<String>) -> crate::loss::Note {
+    let text = text.into();
+    if text.contains(OFF_BY) {
+        crate::loss::Note::loss(crate::loss::LossCode::ApproximatedDatum, text)
+    } else {
+        crate::loss::Note::plain(text)
+    }
+}
+
 /// A note when the datum (of a `GEOGCS`) is neither WGS 84-like nor shifted to it by `TOWGS84`.
 /// A datum whose file gives a shift that can't be applied has [`read_wkt`] say that instead.
 fn datum_note(geog: Option<&Node>) -> Option<String> {
@@ -2268,10 +2281,7 @@ fn datum_note(geog: Option<&Node>) -> Option<String> {
     {
         return None;
     }
-    Some(format!(
-        "the datum {} has no conversion to WGS 84 in the file, so positions may be off by up to a few hundred metres",
-        clip(datum.title())
-    ))
+    Some(format!("the datum {} has no conversion to WGS 84 in the file, {OFF_BY}", clip(datum.title())))
 }
 
 /// [`datum_note`] for a system terrio-crs finds no transformation of: said unless the file names
@@ -2281,10 +2291,7 @@ fn unshifted_datum_note(geog: Option<&Node>) -> Option<String> {
     if wgs84_like(Some(datum)).is_some() || towgs84(Some(datum)).is_some() || unapplied(Some(datum)).is_some() {
         return None;
     }
-    Some(format!(
-        "the datum {} has no conversion to WGS 84 in the file, so positions may be off by up to a few hundred metres",
-        clip(datum.title())
-    ))
+    Some(format!("the datum {} has no conversion to WGS 84 in the file, {OFF_BY}", clip(datum.title())))
 }
 
 /// The datum of a `GEOGCS`, by name for the common ones, else by its spheroid's axes; and its

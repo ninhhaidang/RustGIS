@@ -1,7 +1,11 @@
 //! The WHERE clause parser and evaluator as they were before the expression language, kept
 //! verbatim as the oracle of the differential tests (every clause it accepts must select the
-//! same rows through the new one) but for the one rule the expression language changes: a NULL
-//! in an IN list matches nothing, where the text `<Null>` once matched it.
+//! same rows through the new one). Among the rules the expression language changes: a NULL in an
+//! IN list matches nothing, where the text `<Null>` once matched it; a whole number within the
+//! `i64` range is exact there, where this parser reads every number as `f64` and rounds it; and a
+//! decimal literal (or a whole number past `i64`) whose whole-number digits a decimal read would
+//! change (`9007199254740993.0`) is refused there, where this one rounds it (#3155). The
+//! generated clauses of the differential tests use no literal where the two differ.
 
 use crate::{Dataset, Value};
 

@@ -778,7 +778,7 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
         let unread_names = kind.unread_names.said();
         let (mut outside, mut null_text) = (false, Vec::new());
         // Features with a place the file's system can't give in longitude/latitude, kept missing.
-        let (mut unplaced, mut beyond) = (0usize, 0usize);
+        let (mut unplaced, mut beyond, mut placed) = (0usize, 0usize, 0usize);
         // Held as the file holds its coordinates, in its own system (in the axis order RustGIS
         // gives every system's), when RustGIS converts it.
         if let Some((Some(_), _)) = &transform
@@ -814,6 +814,7 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
                         }
                     });
                     unplaced += usize::from(missing.get());
+                    placed += usize::from(!missing.get());
                     e = lonlat.get();
                     // Converted, but beyond longitude/latitude: it draws out of place.
                     beyond += usize::from(!missing.get() && e.beyond_lonlat());
@@ -847,7 +848,8 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
         ds.geometry_type = crate::io::dominant_type(&ds);
         // The file's notices go with its first layer only.
         let mut rep = if out.is_empty() { report.clone() } else { ReadReport::default() };
-        // Features whose shape couldn't be read are said with their own feature type.
+        // Features whose shape couldn't be read are said with their own feature type. These rows
+        // are kept, without their geometry: `skipped` counts them as the reading corpus compares.
         rep.skipped = kind.skipped;
         if kind.skipped > 0 {
             let what = if kind.skipped == 1 { "feature" } else { "features" };
@@ -857,13 +859,8 @@ pub(crate) fn read_with_members(file_name: &str, bytes: &[u8], application_membe
                 format!("{}: {} {what} had geometry that couldn't be read", ds.name, kind.skipped),
             ));
         }
-        if unplaced > 0 {
-            let what = if unplaced == 1 { "feature has" } else { "features have" };
-            let system = file_srs.map_or_else(String::new, |(c, _)| format!(" in {}", c.label()));
-            rep.messages.push(format!(
-                "{}: {unplaced} {what} places{system} that can't be given in longitude/latitude; they are kept as the file holds them, but don't draw",
-                ds.name
-            ));
+        if let Some((c, _)) = file_srs {
+            rep.messages.extend(crate::io::kept_unplaced_note("features", unplaced, placed == 0, c).map(|n| format!("{}: {n}", ds.name)));
         }
         if let Some((c, _)) = file_srs {
             rep.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c).map(|n| format!("{}: {n}", ds.name)));
@@ -1216,9 +1213,19 @@ mod tests {
         assert_eq!(parts[0][0], Coord::new(500000.0, 4649776.0), "the file's numbers");
         assert_eq!(parts[0][1], Coord::new(1e15, 4649776.0), "the file's numbers");
         assert!(serde_json::to_string(ds).is_ok(), "saves");
+        // None of its features has a place: the system doesn't seem to be theirs, which Define
+        // Projection can set.
         let said = &layers[0].1.messages;
-        assert!(said.iter().any(|m| m.contains("1 feature has places") && m.contains("kept as the file holds them")), "{said:?}");
+        let all = ": none of the features has a place in longitude/latitude from";
+        assert!(said.iter().any(|m| m.contains(all) && m.contains("Define Projection can set the right one")), "{said:?}");
         assert_eq!(ds.in_lonlat_leaving_out().unwrap().1, 1);
+        // Beside one with a place, it is counted alone.
+        let two = gml.replace("</ogr:FeatureCollection>", r#"<gml:featureMember><ogr:roads fid="roads.1"><ogr:geometryProperty><gml:LineString srsName="EPSG:32633"><gml:coordinates>500000,4649776 500100,4649776</gml:coordinates></gml:LineString></ogr:geometryProperty></ogr:roads></gml:featureMember>
+</ogr:FeatureCollection>"#);
+        let said = read("r.gml", two.as_bytes()).unwrap()[0].1.messages.clone();
+        let one = ": one of the features has a place in";
+        assert!(said.iter().any(|m| m.contains(one) && m.contains("it is kept as the file holds it, but doesn't draw")), "{said:?}");
+        assert!(said.iter().all(|m| !m.contains("Define Projection")), "{said:?}");
     }
 
     /// A place a file's system converts to beyond longitude/latitude (Web Mercator a billion

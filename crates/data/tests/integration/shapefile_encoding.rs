@@ -98,7 +98,7 @@ fn invalid_note(values: usize, field: &str, encoding: &str) -> String {
 /// What opening a `.dbf` says of its one field name that isn't valid in `encoding`, the first column.
 fn invalid_name_note(encoding: &str) -> String {
     format!(
-        "Shapefile: 1 field name isn't valid {encoding} and was read with U+FFFD in place of the bytes that can't be read, in field 1; {}",
+        "1 field name isn't valid {encoding} and was read with U+FFFD in place of the bytes that can't be read, in field 1; {}",
         cause(encoding)
     )
 }
@@ -649,11 +649,14 @@ fn check_ldid_readers(ldid: u8, text: &[u8], expected: &str, cpg: Option<&[u8]>,
             assert_eq!(ds.value(row, 0), &Value::Text(expected.into()), "LDID {ldid:02X} row {row}");
         }
     };
+    // Every read of the whole file names the layer in each note; the notes of opening a source
+    // read in place are named once it is read whole.
+    let whole: Vec<String> = notes.iter().map(|n| if n.starts_with("places: ") { n.to_string() } else { format!("places: {n}") }).collect();
     let layers = io::read_zip("places.zip", &rustgis_data::zip::write(&files).unwrap()).unwrap();
     assert_eq!(layers.len(), 1);
     check(&layers[0].0, 3);
     assert_eq!(layers[0].1.skipped, 0);
-    assert_eq!(texts(&layers[0].1.messages), notes, "LDID {ldid:02X} ZIP notes");
+    assert_eq!(texts(&layers[0].1.messages), whole, "LDID {ldid:02X} ZIP notes");
     encoding_assumed(&layers[0].1.messages, ldid);
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -666,15 +669,13 @@ fn check_ldid_readers(ldid: u8, text: &[u8], expected: &str, cpg: Option<&[u8]>,
         let (ds, report) = io::read_path(&path).unwrap();
         check(&ds, 3);
         assert_eq!(report.skipped, 0);
-        assert_eq!(texts(&report.messages), notes, "LDID {ldid:02X} loose-file notes");
+        assert_eq!(texts(&report.messages), whole, "LDID {ldid:02X} loose-file notes");
         encoding_assumed(&report.messages, ldid);
         let src = open_shp(&path, "places").unwrap();
         assert_eq!(src.info().fields[0].name, expected, "LDID {ldid:02X} streamed field name");
         let opening: Vec<&str> = notes.iter().copied().filter(|n| !n.starts_with("places: ")).collect();
         assert_eq!(texts(&src.info().notes), opening, "LDID {ldid:02X} streamed notes");
         encoding_assumed(&src.info().notes, ldid);
-        let whole: Vec<String> =
-            notes.iter().map(|n| if n.starts_with("places: ") { n.to_string() } else { format!("places: {n}") }).collect();
         assert_eq!(texts(&rustgis_data::source::materialize(&src).unwrap().1.messages), whole, "LDID {ldid:02X} whole read in place");
         for (request, rows, complete) in [(Request { extent: None, limit: 1, own: None }, 1, false), (Request::all(), 3, true)] {
             let batch = src.read(&request).unwrap();
@@ -714,10 +715,10 @@ fn documented_unsupported_ldids_and_unknown_markers_keep_lossy_utf8_with_a_diagn
     // The last byte isn't UTF-8: the name and the three values it is replaced in are counted.
     let (name, values) = (name_not_utf8_note(), not_utf8_note(3, "é�"));
     for &(ldid, page) in UNSUPPORTED_LDIDS {
-        let note = format!("Shapefile: unsupported .dbf code page 0x{ldid:02X} (code page {page}); using UTF-8");
+        let note = format!("unsupported .dbf code page 0x{ldid:02X} (code page {page}); using UTF-8");
         check_ldid_readers(ldid, b"\xc3\xa9\xff", "é�", None, &[&note, &name, &values]);
     }
-    check_ldid_readers(0xFF, b"\xc3\xa9\xff", "é�", None, &["Shapefile: unsupported .dbf code page 0xFF; using UTF-8", &name, &values]);
+    check_ldid_readers(0xFF, b"\xc3\xa9\xff", "é�", None, &["unsupported .dbf code page 0xFF; using UTF-8", &name, &values]);
 }
 
 #[test]
@@ -731,7 +732,7 @@ fn cpg_overrides_every_supported_or_unsupported_ldid() {
 
 #[test]
 fn unusable_cpg_falls_back_to_each_supported_decoder() {
-    let note = "Shapefile: unsupported or empty .cpg; using the .dbf code page, or UTF-8 if unavailable";
+    let note = "unsupported or empty .cpg; using the .dbf code page, or UTF-8 if unavailable";
     for &(markers, text, expected) in SUPPORTED_LDIDS {
         check_ldid_readers(markers[0], text, expected, Some(b"not-an-encoding"), &[note]);
     }
@@ -740,7 +741,7 @@ fn unusable_cpg_falls_back_to_each_supported_decoder() {
         b"\xc3\xa9\xff",
         "é�",
         Some(b""),
-        &[note, "Shapefile: unsupported .dbf code page 0xFF; using UTF-8", &name_not_utf8_note(), &not_utf8_note(3, "é�")],
+        &[note, "unsupported .dbf code page 0xFF; using UTF-8", &name_not_utf8_note(), &not_utf8_note(3, "é�")],
     );
 }
 
@@ -795,6 +796,42 @@ fn malformed_values_are_counted_per_value_and_clean_text_says_nothing() {
         let src = open_shp(&dir.path().join("places.shp"), "places").unwrap();
         assert_eq!(texts(&rustgis_data::source::materialize(&src).unwrap().1.messages), [invalid_note(1, "name", "Shift_JIS")]);
     }
+}
+
+/// A `.dbf` opened by itself names its layer in its encoding note, as a Shapefile's does, never
+/// "Shapefile:"; an unreadable `.cpg` (here a folder) is said once, with what is used instead,
+/// assumed only where the `.dbf` names no code page; a clean table with a valid `.cpg` says nothing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_standalone_dbf_names_its_layer_and_an_unreadable_cpg_is_said_once() {
+    let dir = tempfile::tempdir().unwrap();
+    let write = |ldid: u8, cpg: Option<&[u8]>| {
+        let path = dir.path().join("places.dbf");
+        let files = named_parts(b"name", b"plain", ldid, None, 1);
+        let dbf = files.iter().find(|(n, _)| n.ends_with(".dbf")).map(|(_, b)| b.clone()).unwrap();
+        std::fs::write(&path, dbf).unwrap();
+        let cpg_path = dir.path().join("places.cpg");
+        let _ = std::fs::remove_file(&cpg_path);
+        let _ = std::fs::remove_dir(&cpg_path);
+        match cpg {
+            Some(b"<dir>") => std::fs::create_dir(&cpg_path).unwrap(),
+            Some(bytes) => std::fs::write(&cpg_path, bytes).unwrap(),
+            None => {}
+        }
+        io::read_path(&path).unwrap().1.messages
+    };
+    let said = write(0xFF, None);
+    assert_eq!(texts(&said), ["places: unsupported .dbf code page 0xFF; using UTF-8"]);
+    // Unreadable: one note, coded when the `.dbf` names no code page, plain when it names one.
+    for (ldid, coded) in [(0x00, true), (0x57, false)] {
+        let said = write(ldid, Some(b"<dir>"));
+        let encoding: Vec<_> = said.iter().filter(|n| n.contains(".cpg")).collect();
+        assert_eq!(encoding.len(), 1, "{said:?}");
+        assert!(encoding[0].starts_with("places: could not read the .cpg ("), "{said:?}");
+        assert!(encoding[0].ends_with("using the .dbf code page if RustGIS reads it, otherwise UTF-8"), "{said:?}");
+        assert_eq!(encoding[0].loss == Some(rustgis_data::loss::LossCode::AssumedEncoding), coded, "{said:?}");
+    }
+    assert!(write(0x57, Some(b"UTF-8")).is_empty());
 }
 
 /// CST is advisory only, including ZIP and browser packaging, with exactly the decoder's

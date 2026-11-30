@@ -1690,7 +1690,7 @@ pub fn apply_world_file(path: &Path, mut r: Raster) -> Raster {
     };
     match r.placed_by_world_file(&wf, crs) {
         Ok(mut r) => {
-            r.lost.extend(note.map(|n| format!("the .prj file: {n}")));
+            r.lost.extend(note.map(|n| wkt::approximated_note(format!("the .prj file: {n}"))));
             r
         }
         Err((r, why)) => {
@@ -2128,7 +2128,7 @@ fn read_ascii(path: &Path, text: &str, name: &str, nodata: Option<f64>) -> Resul
     // missing. A readable system keeps its other notes, without repeating the planetary body.
     let mut r = ascii::read_with_nodata(text, name, crs, nodata, note.as_deref().filter(|_| crs.is_none()))?;
     if crs.is_some() {
-        r.lost.extend(note);
+        r.lost.extend(note.map(wkt::approximated_note));
     }
     Ok(r)
 }
@@ -2940,6 +2940,12 @@ pub(crate) mod tests {
         std::fs::write(dir.join("g.prj"), wkt::to_wkt(Crs::LonLat).unwrap()).unwrap();
         let r = read_path(&asc).unwrap();
         assert!(r.lost.is_empty(), "{:?}", r.lost);
+        // A datum with no shift to WGS 84 is read as it, and said with its code.
+        let unshifted = r#"GEOGCS["g",DATUM["Somewhere",SPHEROID["Clarke 1880",6378249.145,293.465]],PRIMEM["Greenwich",0],UNIT["degree",0.0174532925199433]]"#;
+        std::fs::write(dir.join("g.prj"), unshifted).unwrap();
+        let r = read_path(&asc).unwrap();
+        let datum: Vec<_> = r.lost.iter().filter(|n| n.loss == Some(crate::loss::LossCode::ApproximatedDatum)).collect();
+        assert!(datum.len() == 1 && datum[0].contains("has no conversion to WGS 84"), "{:?}", r.lost);
         std::fs::write(dir.join("g.prj"), "not a coordinate system").unwrap();
         let r = read_path(&asc).unwrap();
         assert_eq!(r.lost.len(), 1, "{:?}", r.lost);

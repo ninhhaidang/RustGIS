@@ -571,8 +571,24 @@ fn coordinates_that_cant_be_converted_are_said() {
     assert!(rows[0].geometry.is_some() && rows[1].geometry.is_some(), "{:?}", rows[1].geometry);
     assert!(!ds.crs_incomplete);
     assert!(
-        report.messages.iter().any(|m| m.starts_with("one feature has a place that can't be given in longitude/latitude")),
+        report
+            .messages
+            .iter()
+            .any(|m| m.starts_with("one of the features has a place in EPSG:3035 that can't be given in longitude/latitude")),
         "{report:?}"
+    );
+    // None of them placed: the system doesn't seem to be theirs, which Define Projection can set.
+    let all_out = vec![vec![V::Blob(polygon(&square(9e8, 9e8, 10.0))), V::Text(Some("out"))]];
+    let files = geodatabase(vec![("T", table(4, &fields, &all_out))]);
+    let layers = read_files(&files).unwrap();
+    assert!(
+        layers[0]
+            .1
+            .messages
+            .iter()
+            .any(|m| m.starts_with("none of the features has a place") && m.contains("Define Projection can set the right one")),
+        "{:?}",
+        layers[0].1
     );
 }
 

@@ -87,6 +87,11 @@ pub fn read(file_name: &str, bytes: &[u8], crs: Option<Crs>) -> Result<Vec<(Data
 }
 
 fn read_with_max_faces(file_name: &str, bytes: &[u8], crs: Option<Crs>, max_faces: usize) -> Result<Vec<(Dataset, ReadReport)>> {
+    // Read as added, on the desktop's UI thread: within [`crate::io::BYTES_FLOOR`] by every route
+    // (a coordinate system given, or a zip member), as `read_layers` holds it.
+    if bytes.len() as u64 > crate::io::BYTES_FLOOR {
+        return Err(DataError::Format(crate::io::file_size_error(file_name, crate::io::BYTES_FLOOR)));
+    }
     let name = std::path::Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("landxml").to_string();
     let text = std::str::from_utf8(bytes).map_err(|_| DataError::Format(format!("{file_name} is not UTF-8 text")))?;
     let opts = ParsingOptions { allow_dtd: false, nodes_limit: crate::io::XML_NODES, ..ParsingOptions::default() };
@@ -374,6 +379,15 @@ fn read_with_max_faces(file_name: &str, bytes: &[u8], crs: Option<Crs>, max_face
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A LandXML file past the limit of files read as added is refused with a coordinate system
+    /// given too, as `read_layers` refuses it without one.
+    #[test]
+    fn landxml_past_the_floor_is_refused_with_a_crs_given() {
+        let past_floor = vec![b' '; crate::io::BYTES_FLOOR as usize + 1];
+        let e = read("site.landxml", &past_floor, Crs::from_epsg(2056)).err().map(|e| e.to_string());
+        assert_eq!(e, Some(crate::io::file_size_error("site.landxml", crate::io::BYTES_FLOOR)));
+    }
 
     #[test]
     fn xml_loss_parcels_without_coordgeom_are_counted() {

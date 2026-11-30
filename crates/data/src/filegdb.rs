@@ -390,6 +390,8 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
         ds.held_in = c;
     }
     let (mut curves, mut wall_hulls, mut unmerged, mut unprojected, mut beyond) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    // Features with a place in longitude/latitude.
+    let mut placed = 0usize;
     // Multipatches with points but no footprint: too few, all on one line, or not finite numbers.
     let mut no_footprint = 0usize;
     // Shapes decoded, a multipatch's too (its M values go even when it has no footprint).
@@ -448,7 +450,10 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
         // longitude/latitude.
         if let (Some(g), Some(t)) = (&geometry, &to_lonlat) {
             match crate::io::places_lonlat_extent(g, t) {
-                Some(e) => beyond += usize::from(e.beyond_lonlat()),
+                Some(e) => {
+                    placed += 1;
+                    beyond += usize::from(e.beyond_lonlat());
+                }
                 None => unprojected += 1,
             }
         }
@@ -475,14 +480,8 @@ fn read_table(name: &str, t: &[u8], x: &[u8], wkid: Option<u32>) -> Result<Optio
     if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
         report.messages.extend(crate::io::beyond_lonlat_note("features", beyond, c));
     }
-    if unprojected > 0 {
-        report
-            .messages
-            .push(if unprojected == 1 {
-                "one feature has a place that can't be given in longitude/latitude (coordinates outside its coordinate system): it is kept as the file holds it, but doesn't draw".to_string()
-            } else {
-                format!("{unprojected} features have a place that can't be given in longitude/latitude (coordinates outside their coordinate system): they are kept as the file holds them, but don't draw")
-            });
+    if let Some(c) = crs.filter(|_| to_lonlat.is_some()) {
+        report.messages.extend(crate::io::kept_unplaced_note("features", unprojected, placed == 0, c));
     }
     if zm {
         // The table declares them for every shape.

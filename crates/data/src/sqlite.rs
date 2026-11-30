@@ -266,7 +266,7 @@ impl<B: AsRef<[u8]>> Db<B> {
     ) -> Result<Vec<usize>, String> {
         let floor = ptrs.saturating_add(2usize.saturating_mul(cells));
         if floor > self.usable {
-            return Err(bad("overlapping cells"));
+            return Err(bad("a cell pointer array past the end of its page"));
         }
         let mut spans = Vec::with_capacity(cells);
         for i in 0..cells {
@@ -917,6 +917,11 @@ mod tests {
         assert_eq!(rows(&leaf(&[450, 453], &[(450, [1, 1, 8, 0]), (453, [1, 2, 9, 0])])), Err(bad("overlapping cells")));
         // Distinct cells side by side are read, each once.
         assert_eq!(rows(&leaf(&[450, 454], &[(450, [2, 1, 2, 0]), (454, [2, 2, 2, 0])])), Ok(2));
+        // More cells than the page has room for pointers to: the pointer array itself runs past it.
+        let mut crowded = [0u8; 512];
+        crowded[0] = 0x0d;
+        crowded[3..5].copy_from_slice(&300u16.to_be_bytes());
+        assert_eq!(rows(&make_db(crowded)), Err(bad("a cell pointer array past the end of its page")));
     }
 
     #[test]

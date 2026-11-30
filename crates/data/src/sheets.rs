@@ -49,6 +49,20 @@ fn guarded<T>(f: impl FnOnce() -> Result<T>) -> Result<T> {
 /// named `<name>` (or `<name> <sheet>` when the workbook has several). The report names the other
 /// sheets.
 pub fn read(bytes: &[u8], name: &str, sheet: Option<&str>, opts: &CsvOptions) -> Result<(Dataset, ReadReport)> {
+    read_with_hint(bytes, name, sheet, opts, "", "add one with \"layer\"")
+}
+
+/// [`read`], its note of the other sheets after `prefix` (a zip member's path) and ending with
+/// `hint`, the way to pick one: a workbook inside a zip can't be picked from with `"layer"`, which
+/// picks among the zip's own layers.
+pub(crate) fn read_with_hint(
+    bytes: &[u8],
+    name: &str,
+    sheet: Option<&str>,
+    opts: &CsvOptions,
+    prefix: &str,
+    hint: &str,
+) -> Result<(Dataset, ReadReport)> {
     let g = grid(bytes, sheet)?;
     let title = if g.names.len() > 1 { format!("{name} {}", g.pick) } else { name.to_string() };
     let (ds, mut report) = read_rows(&g.headers, &g.rows, 0, &title, opts, Some((&g.dates, &g.phantom_dates)))?;
@@ -103,7 +117,7 @@ pub fn read(bytes: &[u8], name: &str, sheet: Option<&str>, opts: &CsvOptions) ->
     }
     let others: Vec<&str> = g.names.iter().filter(|n| **n != g.pick).map(String::as_str).take(20).collect();
     if !others.is_empty() {
-        report.messages.push(format!("the workbook has more sheets ({}): add one with \"layer\"", others.join(", ")));
+        report.messages.push(format!("{prefix}the workbook has more sheets ({}): {hint}", others.join(", ")));
     }
     Ok((ds, report))
 }

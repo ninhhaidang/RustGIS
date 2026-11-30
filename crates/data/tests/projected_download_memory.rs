@@ -20,13 +20,21 @@ fn peak_bytes() -> usize {
     line.trim().trim_end_matches("kB").trim().parse::<usize>().unwrap() * 1024
 }
 
-/// How far `run` takes the peak past what is held as it starts.
-fn growth(run: impl FnOnce()) -> usize {
+/// How far `run` takes the peak past what is held as it starts; `None` (`run` still run) where
+/// the peak can't be set back, a host whose `/proc` is read-only or has no page monitor (some
+/// containers), so a host problem doesn't read as a failure of what is measured.
+fn growth(run: impl FnOnce()) -> Option<usize> {
     // Linux sets the peak back to what is held now.
-    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    if let Err(e) = std::fs::write("/proc/self/clear_refs", "5") {
+        // On CI the peak is measured, never skipped.
+        assert!(std::env::var_os("CI").is_none(), "the peak can't be set back on CI ({e})");
+        eprintln!("the peak can't be set back on this host ({e}), so it isn't measured");
+        run();
+        return None;
+    }
     let before = peak_bytes();
     run();
-    peak_bytes().saturating_sub(before)
+    Some(peak_bytes().saturating_sub(before))
 }
 
 /// The CSV notices, counted before a file is written, then each format, of which `shp`, `parquet`
@@ -83,8 +91,10 @@ fn measure(case: &str) {
         said = rustgis_data::io::write_bytes_noted_within(&ds, format, crs, "t", &limit).err().map(|e| e.to_string());
         passed = limit.passed();
     });
-    eprintln!("{case}: the peak grew {:.3} of the layer ({} KiB of {} KiB)", grew as f64 / held as f64, grew >> 10, held >> 10);
-    assert!(grew < held / 4, "{case}: the peak grew {} MiB, the layer holding {} MiB", grew >> 20, held >> 20);
+    if let Some(grew) = grew {
+        eprintln!("{case}: the peak grew {:.3} of the layer ({} KiB of {} KiB)", grew as f64 / held as f64, grew >> 10, held >> 10);
+        assert!(grew < held / 4, "{case}: the peak grew {} MiB, the layer holding {} MiB", grew >> 20, held >> 20);
+    }
     assert_eq!(said.is_some(), !notices, "{case}: an over-limit write is refused");
     assert_eq!(passed, !whole && !notices, "{case}: {said:?}");
     if whole {

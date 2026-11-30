@@ -531,9 +531,10 @@ pub fn read_path(path: &Path) -> Result<(Dataset, ReadReport)> {
         "dbf" => {
             check_size(path)?;
             let mut notes = crate::loss::Notes::new();
-            let cpg = crate::dbf::read_cpg(path, &mut notes)?;
             let bytes = std::fs::read(path)?;
-            crate::dbf::unused_cst(cpg.as_deref(), bytes.get(29).copied().unwrap_or(0), || crate::dbf::has_cst(path), &mut notes);
+            let ldid = bytes.get(29).copied().unwrap_or(0);
+            let cpg = crate::dbf::read_cpg(path, ldid, &mut notes)?;
+            crate::dbf::unused_cst(cpg.as_deref(), ldid, || crate::dbf::has_cst(path), &mut notes);
             let (ds, mut report) = read_dbf(bytes, cpg.as_deref(), &name, &mut csv_memory_budget())?;
             report.messages.extend(notes.prefixed(&name));
             (ds, report)
@@ -879,11 +880,14 @@ fn project_pieces_leaving_out(
                 }
             }
             match done.lock() {
-                Ok(mut d) => {
-                    if let Some(slot) = d.get_mut(k) {
-                        *slot = (unplaced, placed);
+                Ok(mut d) => match d.get_mut(k) {
+                    Some(slot) => *slot = (unplaced, placed),
+                    // Never so (a slot for each piece); said rather than dropping its count.
+                    None => {
+                        stop(DataError::Format("a piece of the features had no place to record its count".into()));
+                        break;
                     }
-                }
+                },
                 Err(_) => {
                     stop(poisoned());
                     break;
@@ -2240,7 +2244,7 @@ pub(crate) fn places_lonlat_extent(g: &Geometry, t: &crate::raster::Transformer)
 /// host's layers) (#2032 C2f-4b). `all` when none of the file's has a place there: then its system
 /// doesn't seem to match its coordinates, and Define Projection can set the one that does, as
 /// nothing was lost. `None` for none.
-pub(crate) fn kept_unplaced_note(what: &str, n: usize, all: bool, crs: Crs) -> Option<String> {
+pub fn kept_unplaced_note(what: &str, n: usize, all: bool, crs: Crs) -> Option<String> {
     (n > 0).then(|| {
         if all {
             format!(
@@ -4118,7 +4122,7 @@ impl<W: std::io::Write> CsvWriter<W> {
     }
 }
 
-/// The error of a CSV writer used after a write of its failed.
+/// The error of a CSV writer used after one of its writes failed.
 fn csv_stopped() -> DataError {
     DataError::Format("CSV: writing stopped at an earlier error".into())
 }
@@ -4155,14 +4159,14 @@ pub fn read_shapefile_in(path: &Path, name: &str, crs: Option<Crs>) -> Result<(D
         check_size_with(&shx, shapefile_size_error)?;
     }
     let mut notes = crate::loss::Notes::new();
-    let parts = ShapefileParts {
-        shp: crate::provenance::read(path)?,
-        shx: if shx.is_file() { Some(crate::provenance::read(shx)?) } else { None },
-        dbf: crate::provenance::read(dbf)?,
-        prj: crate::raster::read_prj(path),
-        cpg: crate::dbf::read_cpg(path, &mut notes)?,
-    };
-    crate::dbf::unused_cst(parts.cpg.as_deref(), parts.dbf.get(29).copied().unwrap_or(0), || crate::dbf::has_cst(path), &mut notes);
+    let shp = crate::provenance::read(path)?;
+    let shx = if shx.is_file() { Some(crate::provenance::read(shx)?) } else { None };
+    let dbf = crate::provenance::read(dbf)?;
+    // The `.dbf`'s language driver, for what an unreadable `.cpg` falls back to.
+    let ldid = dbf.get(29).copied().unwrap_or(0);
+    let cpg = crate::dbf::read_cpg(path, ldid, &mut notes)?;
+    crate::dbf::unused_cst(cpg.as_deref(), ldid, || crate::dbf::has_cst(path), &mut notes);
+    let parts = ShapefileParts { shp, shx, dbf, prj: crate::raster::read_prj(path), cpg };
     let (ds, mut report) = read_shapefile_parts(parts, name, crs)?;
     report.messages.extend(notes.prefixed(name));
     Ok((ds, report))
@@ -4402,6 +4406,14 @@ pub fn read_zip_layers(file_name: &str, bytes: &[u8], opts: &CsvOptions) -> Resu
     read_zip_layers_budget(file_name, bytes, opts, &mut csv_memory_budget())
 }
 
+/// Whether a zip member's path ends as a vector tile set's do, `…/<z>/<x>/<y>.pbf`.
+fn is_tile_path(n: &str) -> bool {
+    let digits = |p: &str| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit());
+    let mut parts = n.rsplit('/');
+    let y = parts.next().and_then(|leaf| leaf.get(..leaf.len().saturating_sub(4)).filter(|_| leaf.to_ascii_lowercase().ends_with(".pbf")));
+    y.is_some_and(digits) && parts.next().is_some_and(digits) && parts.next().is_some_and(digits)
+}
+
 /// [`read_zip_layers_budget`] without the styles.
 fn read_zip_budget(file_name: &str, bytes: &[u8], crs: Option<Crs>, budget: &mut usize) -> Result<Vec<(Dataset, ReadReport)>> {
     Ok(read_zip_layers_budget(file_name, bytes, &CsvOptions { crs, ..Default::default() }, budget)?
@@ -4410,8 +4422,8 @@ fn read_zip_budget(file_name: &str, bytes: &[u8], crs: Option<Crs>, budget: &mut
         .collect())
 }
 
-/// Delimited, dBASE and workbook members share one allowance, including gzip members whose text
-/// is nested in ZIP.
+/// Delimited, dBASE, workbook, LandXML and multi-layer members (KML, GPX and the like) share one
+/// allowance, including gzip members whose text is nested in ZIP.
 fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budget: &mut usize) -> Result<Vec<LayerRead>> {
     let crs = opts.crs;
     // The tables' options: not every member holds the columns given.
@@ -4432,6 +4444,10 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
     // A `.pbf` is read only as an OpenStreetMap extract (`.osm.pbf`): a vector tile set's
     // `z/x/y.pbf` files aren't extracted at all.
     let geodatabase = std::cell::Cell::new(false);
+    // Members of formats read when added by themselves that aren't read from a zip, said: a zip
+    // inside the zip, and a `.pbf` that isn't an extract (a service's page). A tile set's
+    // `z/x/y.pbf` files are left out without a word. Names only.
+    let left_inside: std::cell::RefCell<Vec<String>> = std::cell::RefCell::new(Vec::new());
     let cst_names = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let wanted = |n: &str| {
         if crate::progress::check().is_err() {
@@ -4445,6 +4461,13 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
         if e == "cst" && !is_resource_fork(n) {
             cst_names.borrow_mut().insert(lower(n));
             return false; // Presence only: never inflate or validate this optional member.
+        }
+        if !is_resource_fork(n) {
+            if e == "zip" {
+                left_inside.borrow_mut().push(format!("{n} (a zip inside the zip: extract it and add it by itself)"));
+            } else if e == "pbf" && !lower(n).ends_with(".osm.pbf") && !is_tile_path(n) {
+                left_inside.borrow_mut().push(format!("{n} (a .pbf that isn't an OpenStreetMap extract: extract it and add it by itself)"));
+            }
         }
         !is_resource_fork(n)
             && (matches!(e.as_str(), "shp" | "shx" | "dbf" | "prj" | "cpg" | "mid")
@@ -4466,7 +4489,7 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
     let cst_names = cst_names.into_inner();
     let mut out = Vec::new();
     // Members that couldn't be read are skipped, and said in the first layer's report.
-    let mut skipped: Vec<String> = Vec::new();
+    let mut skipped: Vec<String> = left_inside.into_inner();
     // KML and KMZ members with ground overlays, which aren't drawn from a zip: each, and how many.
     let mut overlays_left: Vec<(String, usize)> = Vec::new();
     for n in shps {
@@ -4558,6 +4581,8 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
             reads.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new() }).collect::<Vec<_>>()
         };
         let mut table = false;
+        // The ground overlays of a KML member, said once the member is read.
+        let mut member_overlays = None;
         // A city model has many layers.
         let read = if ext_of(&n) == "dbf" {
             let cpg = take(&mut entries, &stem(&n), "cpg").map(|(_, b)| b);
@@ -4582,7 +4607,11 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
             table = true;
             // A workbook's first sheet, as a workbook added by itself is read, within the allowance.
             let name = Path::new(leaf).file_stem().and_then(|s| s.to_str()).unwrap_or("sheet");
-            crate::sheets::read(&b, name, None, &member).and_then(|r| charge_retained([&r.0], leaf, budget).map(|()| plain(vec![r])))
+            // Its note of the other sheets names the member, and "layer" picks among the zip's
+            // layers, not its sheets.
+            let hint = "unzip it and add the workbook by itself to pick one with \"layer\"";
+            crate::sheets::read_with_hint(&b, name, None, &member, &format!("{n}: "), hint)
+                .and_then(|r| charge_retained([&r.0], leaf, budget).map(|()| plain(vec![r])))
         } else if let Some(crs) = crs.filter(|_| {
             crate::landxml::is_landxml_name(leaf)
                 || (ext_of(&n) == "xml"
@@ -4601,7 +4630,7 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
             if matches!(ext_of(&n).as_str(), "kml" | "kmz") && b.len() as u64 <= BYTES_FLOOR {
                 match crate::kml::ground_overlays(leaf, &b) {
                     Ok((found, undrawn, over_budget)) if found.len() + undrawn + over_budget > 0 => {
-                        overlays_left.push((n.clone(), found.len() + undrawn + over_budget));
+                        member_overlays = Some(found.len() + undrawn + over_budget);
                     }
                     Ok(_) => {}
                     // Overlays that can't even be counted (a KMZ entry too large to expand) are
@@ -4614,12 +4643,17 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
                 let styles = layers.iter().flat_map(|l| &l.styles).fold(0usize, |sum, (id, _)| {
                     sum.saturating_add(std::mem::size_of::<(String, crate::kml::Style)>()).saturating_add(id.capacity())
                 });
-                charge_retained_with(layers.iter().map(|l| &l.dataset), styles, leaf, budget)?;
+                // A member the allowance refuses isn't named for its overlays, only as skipped.
+                charge_retained_with(layers.iter().map(|l| &l.dataset), styles, leaf, budget).inspect_err(|_| member_overlays = None)?;
                 Ok(layers)
             })
         } else {
             read_bytes(leaf, &b).map(|r| plain(vec![r]))
         };
+        // A document of overlays alone gives no layer (an error), and its overlays are said.
+        if let Some(count) = member_overlays {
+            overlays_left.push((n.clone(), count));
+        }
         match read {
             Ok(layers) => {
                 for mut layer in layers {
@@ -4663,10 +4697,8 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
     let overlays = (!overlays_left.is_empty()).then(|| {
         let count: usize = overlays_left.iter().map(|(_, c)| c).sum();
         let names: Vec<String> = overlays_left.iter().map(|(n, c)| format!("{n} ({c})")).collect();
-        format!(
-            "{count} ground overlays (pictures) aren't drawn from inside a zip, in {}; unzip it and add the KML to draw them",
-            names.join(", ")
-        )
+        let what = if count == 1 { "ground overlay (picture) isn't" } else { "ground overlays (pictures) aren't" };
+        format!("{count} {what} drawn from inside a zip, in {}; unzip it and add the KML to draw them", names.join(", "))
     });
     if out.is_empty() {
         let why = if skipped.is_empty() { String::new() } else { format!(": {}", skipped.join("; ")) };
@@ -4798,7 +4830,8 @@ fn dbf_reader(mut bytes: Vec<u8>, cpg: Option<&[u8]>, name: &str) -> Result<DbfR
         })
         .collect();
     let fields = order.into_iter().map(|(n, t)| Field::new(n, t)).collect();
-    let report = ReadReport { messages: encoding_notes, ..Default::default() };
+    // Named by the layer they are about, a Shapefile's or a table's alone.
+    let report = ReadReport { messages: encoding_notes.prefixed(name), ..Default::default() };
     Ok(DbfRead { reader: dbf, fields, decimals, report, not_utf8, deleted, encoding: encoding.name() })
 }
 
@@ -6350,7 +6383,9 @@ pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>
         "csv" => {
             // Of the coordinates the file is written in: longitude/latitude, or another
             // geographic system's, whose points alone are converted to be checked (no copy of the
-            // layer); a projected system's aren't degrees, so aren't checked as such.
+            // layer). A projected system's, and the layer's own geographic one, are counted as
+            // they are held; for a projected one the degree count isn't read
+            // (`coordinates_note_in`).
             let losses = if crs == Crs::LonLat {
                 let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
                 match csv_losses_in_lonlat(ds, &to)? {
@@ -6461,8 +6496,8 @@ fn run_of(features: &[crate::Feature], most: usize, vertices: usize) -> Result<u
 }
 
 /// KML fields whose name is blank once trimmed, with values in the placemarks written: each is
-/// written as `<Data name="">`, which reading drops, so the column and its values are gone
-/// (#2415). A field with no value written is said by [`kml_empty_fields_note`].
+/// written with its name as it is (`<Data name="">`, or spaces or a tab), which reading drops, so
+/// the column and its values are gone (#2415). A field with no value written is said by [`kml_empty_fields_note`].
 fn kml_blank_names_note(ds: &Dataset, placed: &[bool], target: &str) -> Result<Option<crate::loss::Note>> {
     let blank: Vec<usize> = ds.fields.iter().enumerate().filter(|(_, f)| f.name.trim().is_empty()).map(|(k, _)| k).collect();
     if blank.is_empty() {
@@ -7043,9 +7078,9 @@ const SHAPEFILE_HEADER: usize = 100;
 const SHX_RECORD: usize = 8;
 
 /// The bytes `g`'s record adds to a `.shp` in a layer of type `gt` (its `.shx` entry is
-/// [`SHX_RECORD`] more), counted from
-/// the vertices [`shapefile_parts_within`] keeps, without copying them; `None` for one it leaves
-/// out. `multi_points` says the layer's points are written as multipoints.
+/// [`SHX_RECORD`] more), counted from the vertices [`shapefile_parts_within`] keeps, without
+/// copying them; `None` for one it leaves out. `multi_points` says the layer's points are written
+/// as multipoints.
 fn shapefile_record_bytes(g: &Geometry, gt: GeometryType, multi_points: bool) -> Option<usize> {
     if !shapefile_keeps(Some(g), gt) {
         return None;
@@ -10394,6 +10429,22 @@ mod tests {
         assert!(e.contains("a.xlsx") && e.contains("memory budget"), "{e}");
     }
 
+    /// A zipped workbook of several sheets names the member and says how to pick another sheet
+    /// (unzipped: `"layer"` inside a zip picks among its layers); added by itself, the advice is
+    /// `"layer"`.
+    #[test]
+    fn a_zipped_workbook_names_itself_and_how_to_pick_a_sheet() {
+        let book = crate::sheets::xlsx(&[("First", &[&["id", "x", "y"], &["1", "1", "2"]]), ("Second", &[&["id"], &["2"]])]);
+        let zip = crate::zip::write(&[("book.xlsx".into(), book.clone())]).unwrap();
+        let read = read_zip_budget("books.zip", &zip, None, &mut { usize::MAX }).unwrap();
+        let said: Vec<&str> = read[0].1.messages.texts().filter(|m| m.contains("more sheets")).collect();
+        assert_eq!(said.len(), 1, "{:?}", read[0].1.messages);
+        assert!(said[0].starts_with("book.xlsx: ") && said[0].contains("Second"), "{said:?}");
+        assert!(said[0].ends_with("unzip it and add the workbook by itself to pick one with \"layer\""), "{said:?}");
+        let (_, alone) = crate::sheets::read(&book, "book", None, &CsvOptions::default()).unwrap();
+        assert!(alone.messages.says("the workbook has more sheets (Second): add one with \"layer\""), "{:?}", alone.messages);
+    }
+
     /// A zipped KML says the ground overlays it doesn't draw, and its layers share the zip's
     /// allowance: two that each fit don't both fit in it.
     #[test]
@@ -10403,7 +10454,7 @@ mod tests {
         let alone = read_zip_budget("trips.zip", &one, None, &mut { usize::MAX }).unwrap();
         assert_eq!(alone.len(), 1);
         assert!(
-            alone[0].1.messages.iter().any(|m| m.contains("1 ground overlays (pictures) aren't drawn") && m.contains("a.kml (1)")),
+            alone[0].1.messages.iter().any(|m| m.contains("1 ground overlay (picture) isn't drawn") && m.contains("a.kml (1)")),
             "{:?}",
             alone[0].1.messages
         );
@@ -10414,6 +10465,10 @@ mod tests {
         let limited = read_zip_budget("trips.zip", &zip, None, &mut { cost }).unwrap();
         assert_eq!(limited.len(), 1);
         assert!(limited[0].1.messages.iter().any(|m| m.contains("b.kml") && m.contains("memory budget")), "{:?}", limited[0].1.messages);
+        // The member refused isn't named for its overlays: only the one read is.
+        let overlays: Vec<&str> = limited[0].1.messages.texts().filter(|m| m.contains("ground overlay")).collect();
+        assert!(overlays.len() == 1 && overlays[0].contains("1 ground overlay (picture) isn't drawn"), "{overlays:?}");
+        assert!(overlays[0].contains("a.kml (1)") && !overlays[0].contains("b.kml"), "{overlays:?}");
         let both = read_zip_budget("trips.zip", &zip, None, &mut (cost * 2)).unwrap();
         assert_eq!(both.len(), 2);
         // One notice for both members' overlays, with the count.
@@ -10429,10 +10484,14 @@ mod tests {
         let zip = crate::zip::write(&[("a.csv".into(), b"id,x,y\n1,1,2\n".to_vec()), ("o.kml".into(), only.to_vec())]).unwrap();
         let read = read_zip("mixed.zip", &zip).unwrap();
         assert_eq!(read.len(), 1);
-        assert!(read[0].1.messages.iter().any(|m| m.contains("1 ground overlays") && m.contains("o.kml (1)")), "{:?}", read[0].1.messages);
+        assert!(
+            read[0].1.messages.iter().any(|m| m.contains("1 ground overlay (picture) isn't") && m.contains("o.kml (1)")),
+            "{:?}",
+            read[0].1.messages
+        );
         // A zip of only that document is refused, saying its overlays and how to draw them.
         let e = read_zip("only.zip", &crate::zip::write(&[("o.kml".into(), only.to_vec())]).unwrap()).unwrap_err().to_string();
-        assert!(e.contains("1 ground overlays") && e.contains("o.kml (1)") && e.contains("unzip it and add the KML"), "{e}");
+        assert!(e.contains("1 ground overlay (picture) isn't") && e.contains("o.kml (1)") && e.contains("unzip it and add the KML"), "{e}");
         // Without overlays, nothing is said.
         let plain = crate::zip::write(&[("a.gpx".into(), br#"<?xml version="1.0"?><gpx version="1.1" creator="t" xmlns="http://www.topografix.com/GPX/1/1"><wpt lat="1" lon="2"/></gpx>"#.to_vec())]).unwrap();
         assert!(read_zip("p.zip", &plain).unwrap().iter().all(|(_, r)| r.messages.is_empty()));
@@ -10958,6 +11017,17 @@ mod tests {
         let layers = read_zip("x.zip", &crate::zip::write(&with_tiles).unwrap()).unwrap();
         assert_eq!(layers.len(), 2);
         assert!(layers[0].1.messages.iter().all(|m| !m.contains(".pbf")), "{:?}", layers[0].1.messages);
+        // A zip inside the zip and a .pbf that isn't an extract (a service's page) are named, not
+        // left out without a word.
+        let mut with_inner = entries.clone();
+        with_inner.push(("inner.zip".to_string(), crate::zip::write(&[("a.csv".to_string(), b"x,y\n1,2\n".to_vec())]).unwrap()));
+        with_inner.push(("page.pbf".to_string(), vec![0x1a, 2, 0, 0]));
+        let layers = read_zip("x.zip", &crate::zip::write(&with_inner).unwrap()).unwrap();
+        assert_eq!(layers.len(), 2);
+        let said = layers[0].1.messages.texts().collect::<Vec<_>>().join(" | ");
+        assert!(said.contains("inner.zip (a zip inside the zip: extract it and add it by itself)"), "{said}");
+        assert!(said.contains("page.pbf (a .pbf that isn't an OpenStreetMap extract: extract it and add it by itself)"), "{said}");
+        assert!(is_tile_path("tiles/3/1/2.pbf") && !is_tile_path("page.pbf") && !is_tile_path("a/b/1.pbf"));
         // Nothing readable at all is an error.
         let only_shp: Vec<_> = entries.iter().filter(|(n, _)| n.ends_with(".SHP")).cloned().collect();
         assert!(read_zip("x.zip", &crate::zip::write(&only_shp).unwrap()).is_err());

@@ -805,6 +805,22 @@ impl FeatureSource for ParquetSource {
         if unbounded {
             crate::progress::begin(usize::try_from(matched).unwrap_or(0));
         }
+        // What the features kept hold, across every group: the per-group budget bounds one
+        // group's decode, this the rows the sample keeps until the read returns. Charged as rows
+        // are kept, and counted again over what the sample still holds when it has thinned (a
+        // pass over its rows that thinning has just made anyway). Within twice the budget: a row
+        // kept holds its slots and string capacity besides the values the budget counts.
+        let mut held = 0u64;
+        let held_limit = decoded.saturating_mul(2);
+        let mut charge = |items: &Vec<Feature>, added: u64, thinned: bool, g: usize| -> Result<()> {
+            held = if thinned { items.iter().map(|f| super::memory::feature_bytes(f) as u64).sum() } else { held.saturating_add(added) };
+            if held > held_limit {
+                return Err(DataError::Format(format!(
+                    "GeoParquet: the features kept up to row group {g} hold {held} bytes, more than the {held_limit} bytes a read keeps (twice the decoded-column budget): choose a smaller view or a lower limit"
+                )));
+            }
+            Ok(())
+        };
         for (&g, take) in groups.iter().zip(&takes) {
             if unbounded {
                 crate::progress::check()?;
@@ -846,6 +862,7 @@ impl FeatureSource for ParquetSource {
                 if geoms.len() != wanted {
                     return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
                 }
+                let mut thinned = false;
                 for (k, (r, _)) in take.iter().enumerate().filter(|(_, t)| **t).enumerate() {
                     if unbounded {
                         crate::progress::step(1)?;
@@ -863,22 +880,31 @@ impl FeatureSource for ParquetSource {
                     if !geometry.as_ref().map_or(req.extent.is_none(), |g| g.inside) || !sample.wants() {
                         continue;
                     }
+                    let before = sample.items.len();
                     sample.keep(Feature {
                         id: base.saturating_add(r as u64 + 1),
                         geometry: geometry.map(|p| p.geometry),
                         attrs: Vec::new(),
                     });
+                    thinned |= sample.items.len() <= before;
                 }
                 // The rows of this group the sample still holds, in order (it may have dropped some).
                 let (chosen, mine) = rows_held(&sample.items, |f| f.id, base, take.len());
                 if mine.is_empty() {
+                    charge(&sample.items, 0, thinned, g)?;
                     continue;
+                }
+                // A cancel during the last geometry step is heard as a cancel, not as the budget
+                // the attribute pass would refuse.
+                if unbounded {
+                    crate::progress::check()?;
                 }
                 let attrs: Vec<ColumnValues> =
                     self.field_cols.iter().map(|&c| read_values(rg.as_ref(), c, &chosen, &budget)).collect::<Result<_>>()?;
                 if attrs.iter().any(|a| a.values.len() != mine.len()) {
                     return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
                 }
+                let mut added = 0u64;
                 for (n, &i) in mine.iter().enumerate() {
                     if let Some(f) = sample.items.get_mut(i) {
                         f.attrs = attrs
@@ -886,8 +912,10 @@ impl FeatureSource for ParquetSource {
                             .enumerate()
                             .map(|(field, col)| col.value(n, field, &mut unread_dates, &mut rounded_dates))
                             .collect();
+                        added = added.saturating_add(super::memory::feature_bytes(f) as u64);
                     }
                 }
+                charge(&sample.items, added, thinned, g)?;
                 continue;
             }
             let attrs: Vec<ColumnValues> =
@@ -920,7 +948,10 @@ impl FeatureSource for ParquetSource {
                 let geometry = geometry.map(|p| p.geometry);
                 let values =
                     attrs.iter().enumerate().map(|(field, col)| col.value(k, field, &mut unread_dates, &mut rounded_dates)).collect();
-                sample.keep(Feature { id: base.saturating_add(r as u64 + 1), geometry, attrs: values });
+                let feature = Feature { id: base.saturating_add(r as u64 + 1), geometry, attrs: values };
+                let (added, before) = (super::memory::feature_bytes(&feature) as u64, sample.items.len());
+                sample.keep(feature);
+                charge(&sample.items, added, sample.items.len() <= before, g)?;
             }
         }
         let matched = (if late { sample.seen() } else { matched }).saturating_mul(thinned as u64);
@@ -1259,6 +1290,7 @@ fn column_reader_within(rg: &dyn RowGroupReader, col: usize, limit: u64) -> Resu
         max_rep: desc.max_rep_level(),
         chunk_values: u64::try_from(chunk.num_values()).ok().filter(|&n| n > 0).unwrap_or(u64::MAX),
         note: note.clone(),
+        column: desc.path().string(),
     };
     Ok((parquet::column::reader::get_column_reader(desc, Box::new(pages)), note))
 }
@@ -1382,6 +1414,8 @@ struct CheckedPages {
     /// The values the column chunk's footer says it holds, when it says (levels included).
     chunk_values: u64,
     note: Arc<PageNote>,
+    /// The column's name (its path), which a refusal names.
+    column: String,
 }
 
 impl Iterator for CheckedPages {
@@ -1395,6 +1429,14 @@ impl Iterator for CheckedPages {
 }
 
 impl CheckedPages {
+    /// `e` with the column it is about named first, for a refusal of this reader's own.
+    fn named(&self, e: parquet::errors::ParquetError) -> parquet::errors::ParquetError {
+        match e {
+            parquet::errors::ParquetError::General(m) => parquet::errors::ParquetError::General(format!("column {}: {m}", self.column)),
+            other => other,
+        }
+    }
+
     /// Refuses a dictionary page whose count its bytes can't hold, and a page of more bytes than
     /// its column chunk says it holds or than the read allows; the page's bytes otherwise.
     fn check_size(&self, page: &parquet::column::page::Page) -> parquet::errors::Result<u64> {
@@ -1478,13 +1520,26 @@ impl CheckedPages {
             per_value: if delta { 8 } else { 4 },
         };
         let (count, end) = delta_stream(values, &bounds)?;
-        if delta {
+        // The lengths stream of a DELTA_LENGTH_BYTE_ARRAY page, or of a DELTA_BYTE_ARRAY page's
+        // suffixes, and the bytes after it. A prefix length past the value before it is refused by
+        // the crate itself.
+        let lengths = if delta {
             // The prefix lengths are followed by the suffixes, a DELTA_LENGTH_BYTE_ARRAY stream of as many.
             let rest = values.get(end..).ok_or_else(|| delta_err("its prefix lengths run past the page"))?;
             let (suffixes, _) = delta_stream(rest, &bounds)?;
             if suffixes != count {
                 return Err(delta_err(&format!("it has {count} prefix lengths and {suffixes} suffixes")));
             }
+            rest
+        } else {
+            values
+        };
+        // The crate slices each value from the bytes after the lengths as they say, and panics
+        // on a slice past their end or a negative length.
+        let (total, at) = delta_lengths(lengths)?;
+        let left = lengths.len().saturating_sub(at) as u64;
+        if total > left {
+            return Err(delta_err(&format!("its values are longer than the page: {total} bytes, of {left} left")));
         }
         Ok(())
     }
@@ -1582,21 +1637,76 @@ fn delta_stream(data: &[u8], bounds: &DeltaBounds) -> parquet::errors::Result<(u
     Ok((count, at))
 }
 
+/// The sum of the lengths a DELTA_BINARY_PACKED stream at the start of `data` holds, and the offset
+/// where it ends, decoding each as the crate's `DeltaBitPackDecoder` does for 32-bit values. Its
+/// layout has been checked by [`delta_stream`]; a negative length is refused. One pass over the
+/// page's lengths, a few byte reads each, bounded by the count [`delta_stream`] held to the budget,
+/// so no Cancel check is needed within a page.
+fn delta_lengths(data: &[u8]) -> parquet::errors::Result<(u64, usize)> {
+    let cut = || delta_err("a stream header is cut off or malformed");
+    let zigzag = |v: u64| ((v >> 1) as i64) ^ -((v & 1) as i64);
+    let negative = || delta_err("a value has a negative length");
+    let mut at = 0usize;
+    let block = uleb(data, &mut at).ok_or_else(cut)?;
+    let mini_blocks = uleb(data, &mut at).ok_or_else(cut)?;
+    let count = uleb(data, &mut at).ok_or_else(cut)?;
+    let mut last = zigzag(uleb(data, &mut at).ok_or_else(cut)?) as i32;
+    if count == 0 {
+        return Ok((0, at));
+    }
+    let per_mini = usize::try_from(block.checked_div(mini_blocks).ok_or_else(cut)?).map_err(|_| cut())?;
+    let widths = usize::try_from(mini_blocks).map_err(|_| cut())?;
+    let mut total = u64::try_from(last).map_err(|_| negative())?;
+    let mut left = count.saturating_sub(1);
+    while left > 0 {
+        let min_delta = zigzag(uleb(data, &mut at).ok_or_else(cut)?) as i32;
+        let end = at.checked_add(widths).ok_or_else(cut)?;
+        let bits = data.get(at..end).ok_or_else(cut)?.to_vec();
+        at = end;
+        for width in bits {
+            if left == 0 {
+                break;
+            }
+            let width = usize::from(width);
+            let bytes = width.saturating_mul(per_mini) / 8;
+            let packed = data.get(at..at.saturating_add(bytes)).ok_or_else(cut)?;
+            for i in 0..per_mini {
+                if left == 0 {
+                    break;
+                }
+                // Value `i`'s `width` bits (at most 32), least significant first: read from the
+                // five bytes that hold them, a missing byte as 0.
+                let bit = i * width;
+                let mut window = [0u8; 8];
+                for (k, w) in window.iter_mut().take(5).enumerate() {
+                    *w = packed.get(bit / 8 + k).copied().unwrap_or(0);
+                }
+                let v = (u64::from_le_bytes(window) >> (bit % 8)) & ((1u64 << width) - 1);
+                last = last.wrapping_add(min_delta).wrapping_add(v as u32 as i32);
+                total = total.saturating_add(u64::try_from(last).map_err(|_| negative())?);
+                left -= 1;
+            }
+            at = at.saturating_add(bytes);
+        }
+    }
+    Ok((total, at))
+}
+
 impl parquet::column::page::PageReader for CheckedPages {
     /// The next page, or an error for a dictionary page whose count its bytes can't hold.
     fn get_next_page(&mut self) -> parquet::errors::Result<Option<parquet::column::page::Page>> {
         let page = self.pages.get_next_page()?;
         if let Some(page) = &page {
-            let len = self.check_size(page)?;
+            let len = self.check_size(page).map_err(|e| self.named(e))?;
             if let parquet::column::page::Page::DataPage { encoding, .. } | parquet::column::page::Page::DataPageV2 { encoding, .. } = page
                 && let Some(at) = [Encoding::DELTA_BYTE_ARRAY, Encoding::DELTA_LENGTH_BYTE_ARRAY].iter().position(|e| e == encoding)
                 && !self.delta_listed.get(at).copied().unwrap_or(false)
             {
-                return Err(parquet::errors::ParquetError::General(format!(
+                return Err(self.named(parquet::errors::ParquetError::General(format!(
                     "a page uses the {encoding} encoding, which its column chunk doesn't list"
-                )));
+                ))));
             }
-            self.check_delta(page)?;
+            self.check_delta(page).map_err(|e| self.named(e))?;
             if let parquet::column::page::Page::DataPage { num_values, .. } | parquet::column::page::Page::DataPageV2 { num_values, .. } =
                 page
             {
@@ -2976,6 +3086,7 @@ mod tests {
             max_rep: 0,
             chunk_values: u64::MAX,
             note: Arc::new(PageNote::default()),
+            column: "height".into(),
         }
         .get_next_page()
     }
@@ -3056,6 +3167,7 @@ mod tests {
             max_rep: 0,
             chunk_values: u64::MAX,
             note: Arc::new(PageNote::default()),
+            column: "height".into(),
         }
         .get_next_page()
     }
@@ -3128,6 +3240,7 @@ mod tests {
                 max_rep: 0,
                 chunk_values: u64::MAX,
                 note: note.clone(),
+                column: "c".into(),
             };
             assert!(pages.get_next_page().unwrap().is_some());
             assert_eq!((note.page.load(Ordering::Relaxed), note.in_page.load(Ordering::Relaxed)), (40, 1));
@@ -3254,6 +3367,7 @@ mod tests {
             max_rep: 0,
             chunk_values,
             note,
+            column: "c".into(),
         }
         .get_next_page()
     }
@@ -3286,7 +3400,7 @@ mod tests {
         let lengths = Encoding::DELTA_LENGTH_BYTE_ARRAY;
         let sound = delta_bytes(3, [0; 4], b"ababab");
         // Widths that need bits, over several blocks.
-        let wide = delta_bytes(300, [3, 0, 5, 7], b"");
+        let wide = delta_bytes(300, [3, 0, 5, 7], &[b'a'; 600]);
         for v2 in [false, true] {
             // Level bytes in front, in version 2 (a version 1 page of a column without levels has none).
             for levels in [0, 2] {
@@ -3349,11 +3463,23 @@ mod tests {
                 says(refused(odd, 3, delta), "it has 3 prefix lengths and 2 suffixes");
                 // Sound pages go through, and so does a column of nothing but nulls.
                 for (values, n) in
-                    [(sound.clone(), 3), (wide.clone(), 300), (delta_bytes(0, [0; 4], b""), 3), (delta_bytes(1, [0; 4], b"a"), 1)]
+                    [(sound.clone(), 3), (wide.clone(), 300), (delta_bytes(0, [0; 4], b""), 3), (delta_bytes(1, [0; 4], b"aa"), 1)]
                 {
                     assert!(checked(page(values, n, delta), None, 1 << 30, true).unwrap().is_some(), "{at}");
                 }
-                assert!(checked(page(delta_flat(3, 4), 3, lengths), None, 1 << 30, true).unwrap().is_some(), "{at}");
+                assert!(
+                    checked(page([delta_flat(3, 4), b"ababab".to_vec()].concat(), 3, lengths), None, 1 << 30, true).unwrap().is_some(),
+                    "{at}"
+                );
+                // The lengths run one byte past the page, in either encoding: refused, as the
+                // crate would slice past the end.
+                says(
+                    refused([delta_flat(3, 4), b"ababa".to_vec()].concat(), 3, lengths),
+                    "its values are longer than the page: 6 bytes, of 5 left",
+                );
+                says(refused(delta_bytes(3, [0; 4], b"ababa"), 3, delta), "its values are longer than the page: 6 bytes, of 5 left");
+                // A negative length (zigzag 3 is -2).
+                says(refused([delta_flat(3, 3), b"ab".to_vec()].concat(), 3, lengths), "a value has a negative length");
             }
         }
     }
@@ -3362,7 +3488,7 @@ mod tests {
     /// the crate reads them, and a page with them cut off or in no encoding a page has is refused.
     #[test]
     fn checked_pages_find_the_values_after_a_version_one_pages_levels() {
-        let sound = delta_bytes(300, [3, 0, 5, 7], b"");
+        let sound = delta_bytes(300, [3, 0, 5, 7], &[b'a'; 600]);
         let rle = |bytes: &[u8]| [u32::try_from(bytes.len()).unwrap().to_le_bytes().to_vec(), bytes.to_vec()].concat();
         let page = |levels: Vec<u8>, values: Vec<u8>, encoding| delta_page_with_levels(levels, values, 300, encoding);
         // A definition level stream of 3 bytes, then the values.
@@ -3381,7 +3507,7 @@ mod tests {
     /// count allows it; and one the budget left can't hold the arrays of, though the whole limit could.
     #[test]
     fn checked_pages_hold_a_delta_count_to_the_chunk_and_the_budget_left() {
-        let values = delta_bytes(300, [3, 0, 5, 7], b"");
+        let values = delta_bytes(300, [3, 0, 5, 7], &[b'a'; 600]);
         let page = || delta_page(0, values.clone(), 300, Encoding::DELTA_BYTE_ARRAY, true);
         assert!(checked_in(page(), 0, 300, 2400).unwrap().is_some());
         let error = checked_in(page(), 0, 299, u64::MAX).unwrap_err().to_string();
@@ -3453,8 +3579,8 @@ mod tests {
         both.extend(delta_flat(count, 4));
         let error = checked(delta_page(0, both, count, Encoding::DELTA_BYTE_ARRAY, true), None, limit, true).unwrap_err().to_string();
         assert!(error.contains("decoded-column budget"), "{error}");
-        // The one array of DELTA_LENGTH_BYTE_ARRAY fits.
-        let page = delta_page(0, delta_flat(count, 4), count, Encoding::DELTA_LENGTH_BYTE_ARRAY, true);
+        // The one array of DELTA_LENGTH_BYTE_ARRAY fits (empty values, so the page holds them).
+        let page = delta_page(0, delta_flat(count, 0), count, Encoding::DELTA_LENGTH_BYTE_ARRAY, true);
         assert!(checked(page, None, limit, true).unwrap().is_some());
     }
 
@@ -3487,6 +3613,7 @@ mod tests {
             max_rep: 0,
             chunk_values: u64::MAX,
             note: Arc::new(PageNote::default()),
+            column: "c".into(),
         };
         assert!(pages.get_next_page().unwrap().is_some());
     }
@@ -3534,6 +3661,7 @@ mod tests {
             max_rep: 0,
             chunk_values: u64::MAX,
             note: note.clone(),
+            column: "c".into(),
         };
         let budget = Budget::new(1 << 20, 0);
         let pace = Pace { watch: Some((&note, &budget)) };

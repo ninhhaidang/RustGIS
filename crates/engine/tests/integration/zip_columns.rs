@@ -140,7 +140,7 @@ fn a_zips_other_members_ignore_the_columns_and_keep_their_notices() {
     assert!(s.map().layers.iter().any(|l| l.dataset.name == "a" && l.dataset.features.len() == 1));
     assert!(s.map().layers.len() >= 2, "the KML's own layer stays");
     assert!(said.iter().any(|t| t.contains("skipped") && t.contains("junk.txt")), "{said:?}");
-    assert!(said.iter().any(|t| t.contains("1 ground overlays (pictures) aren't drawn from inside a zip, in o.kml (1)")), "{said:?}");
+    assert!(said.iter().any(|t| t.contains("1 ground overlay (picture) isn't drawn from inside a zip, in o.kml (1)")), "{said:?}");
     // Every notice but the columns' (there is none here) is what the zip says without the columns given.
     let (_, before) = add("path", &bytes, json!({}));
     let strip =

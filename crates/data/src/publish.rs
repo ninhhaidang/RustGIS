@@ -555,6 +555,9 @@ fn retain_source_numbers(parts: &mut [(&str, Vec<u8>)], original: &RawTable<'_>,
     };
     let le16 = |at| bytes.get(at..at + 2).and_then(|v| <[u8; 2]>::try_from(v).ok()).map(u16::from_le_bytes).map(usize::from);
     let (Some(header), Some(stride)) = (le16(8), le16(10)) else { return Ok(()) };
+    // Each numeric column's place in the original table, found once rather than for every row.
+    let source_of: Vec<Option<usize>> =
+        columns.iter().map(|c| if matches!(c.ty, b'N' | b'F') { original.columns.iter().position(|old| old == c) } else { None }).collect();
     let mut by_shape = std::collections::HashMap::<u64, Option<usize>>::new();
     for (i, row) in source.features.iter().enumerate() {
         crate::progress::check()?;
@@ -569,10 +572,7 @@ fn retain_source_numbers(parts: &mut [(&str, Vec<u8>)], original: &RawTable<'_>,
         for (column_index, column) in columns.iter().enumerate() {
             let start = header.checked_add(row_index.saturating_mul(stride)).and_then(|v| v.checked_add(offset));
             offset = offset.saturating_add(usize::from(column.len));
-            if !matches!(column.ty, b'N' | b'F') {
-                continue;
-            }
-            let Some(source_column) = original.columns.iter().position(|old| old == column) else { continue };
+            let Some(Some(source_column)) = source_of.get(column_index).copied() else { continue };
             let Some(old) = before.attrs.get(source_column) else { continue };
             let Some(current) = row.attrs.get(column_index) else { continue };
             if old != current || !matches!(old, Value::Int(_) | Value::Float(_)) {

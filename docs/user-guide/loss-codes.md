@@ -54,7 +54,7 @@ A value could not be kept and was read or written as empty (null). Examples are 
 
 **Where you see it:** reading a spreadsheet, Parquet, PostGIS or table-based source; reading DTED or GRIB rasters; Calculate Field.
 
-**What to do:** Correct the value or use a destination field that can hold it.
+**What to do:** Correct the value in the source, or, on export, use a destination field that can hold it.
 
 ### `dropped.calculation-result` { #dropped.calculation-result }
 
@@ -78,7 +78,7 @@ A coordinate system's name or definition could not be written with the data, so 
 
 **Where you see it:** exporting to a Shapefile (no .prj file) or to CSV; exporting layers on another body than the Earth; reading Zarr stores.
 
-**What to do:** Keep the source file's coordinate system definition with the export, or export in WGS 84, which every format can name.
+**What to do:** On reading, give the coordinate system in a form RustGIS reads ("crs" when adding the data, or Define Projection); on export, keep the source's coordinate system definition with it, or export in WGS 84, which every format can name.
 
 ### `dropped.epoch` { #dropped.epoch }
 
@@ -102,15 +102,15 @@ A feature's geometry could not be read or written. The feature was kept without 
 
 **Where you see it:** reading CSV with WKT, GPX, TopoJSON or MapInfo data; exporting layers with a place the target coordinate system cannot hold; Repair Geometry.
 
-**What to do:** Correct the geometry in the source, or give the coordinate system its coordinates are in.
+**What to do:** Correct the geometry in the source; when the notice names a coordinate system, give the one its coordinates are in.
 
 ### `dropped.over-limit` { #dropped.over-limit }
 
 RustGIS read only part of the data because it is past a size limit.
 
-**Where you see it:** reading point-cloud (LAS and LAZ), DXF, KML or photo data, or a raster with a very long list of class names.
+**Where you see it:** reading point-cloud (LAS and LAZ), DXF, GML, KML or photo data, or a raster with a very long list of class names.
 
-**What to do:** Read less at once, such as by filtering or clipping the source first.
+**What to do:** Read less at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it.
 
 ## Changed
 
@@ -138,7 +138,7 @@ Text was cut short to fit a format or a limit.
 
 **Where you see it:** exporting to Shapefile (254 bytes per value); labels and annotations; reading raster band or class names.
 
-**What to do:** Shorten the text to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage.
+**What to do:** Shorten the text or name in the source; on export, to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage.
 
 ### `changed.body` { #changed.body }
 
@@ -154,7 +154,7 @@ Text that is not valid in the encoding it was read with was read with a replacem
 
 **Where you see it:** reading a Shapefile or dBASE file, a DXF drawing, or feature service answers in PBF.
 
-**What to do:** Put a .cpg file naming the file's own encoding beside it.
+**What to do:** Give the source's encoding in a form RustGIS reads: a .cpg beside a Shapefile or dBASE file, a DXF saved as UTF-8 or with its $DWGCODEPAGE, or a service that sends UTF-8.
 
 ### `changed.rounded` { #changed.rounded }
 
@@ -182,7 +182,7 @@ A datum RustGIS does not shift was treated as WGS 84, so places may be a little 
 
 **Where you see it:** reading DTED rasters; exporting a layer that is not in WGS 84 to a format that holds only longitude and latitude.
 
-**What to do:** Export in the layer's own coordinate system, or give that system with a known transformation to WGS 84.
+**What to do:** On reading, give the coordinate system with a known transformation to WGS 84; on export, export in the layer's own coordinate system.
 
 ### `approximated.curve` { #approximated.curve }
 

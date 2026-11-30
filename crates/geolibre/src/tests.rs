@@ -699,6 +699,12 @@ fn packed_colour_outputs_come_back_as_rgb_bands() {
     let (bytes, _, messages) = returned(&turned);
     assert_eq!(bytes, turned);
     assert!(messages.iter().any(|m| m.contains("couldn't be split") && m.contains("rotated or skewed")), "{messages:?}");
+    // A rotated band of IDs whose no-data value (2^32 as read) is past every colour isn't colour:
+    // kept as written, and no loss of a red byte is said.
+    let ids = u32_tiff([1, 2, 3, 0xFFFF_FFFF], Some("4294967295"), true);
+    let (bytes, _, messages) = returned(&ids);
+    assert_eq!(bytes, ids);
+    assert!(messages.iter().all(|m| !m.contains("couldn't be split")), "{messages:?}");
     // A file with no GeoTIFF tags has only a stand-in place: never written out as coordinates.
     let tagless = {
         let mut out = std::io::Cursor::new(Vec::new());

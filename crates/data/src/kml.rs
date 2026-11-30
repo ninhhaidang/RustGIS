@@ -373,7 +373,12 @@ impl GeometryLosses {
         // Each is a part left out of a kept placemark's geometry.
         for (count, one, many, code) in [
             (self.unreadable.get(), "unreadable KML coordinate tuple", "unreadable KML coordinate tuples", DroppedGeometry),
-            (self.holes, "unreadable KML polygon hole", "unreadable KML polygon holes", DroppedRing),
+            (
+                self.holes,
+                "KML polygon hole with fewer than three usable coordinates",
+                "KML polygon holes with fewer than three usable coordinates",
+                DroppedRing,
+            ),
             (
                 self.short_lines,
                 "KML line part with fewer than two usable coordinates",
@@ -884,7 +889,7 @@ mod tests {
                 layers[0].report.messages.texts().collect::<Vec<_>>(),
                 [
                     "a: 2 unreadable KML coordinate tuples were left out",
-                    "a: 1 unreadable KML polygon hole was left out",
+                    "a: 1 KML polygon hole with fewer than three usable coordinates was left out",
                     "a: 2 KML polygons without a usable outer ring were left out"
                 ]
             );
@@ -982,7 +987,7 @@ mod tests {
                 messages,
                 [
                     "a: 2 unreadable KML coordinate tuples were left out",
-                    "a: 1 unreadable KML polygon hole was left out",
+                    "a: 1 KML polygon hole with fewer than three usable coordinates was left out",
                     "a: 1 KML line part with fewer than two usable coordinates was left out",
                     "a: 2 excess KML Point coordinate tuples were left out"
                 ]

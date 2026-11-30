@@ -2079,11 +2079,11 @@ pub fn assemble(store: &Store, plan: &Plan, chunks: &HashMap<String, Vec<u8>>, n
         let assumed = assumed.map(|a| crate::loss::Note::loss(crate::loss::LossCode::AssumedCrs, a));
         (
             Some(if actual.is_geographic() { actual } else { Crs::LonLat }),
-            note.into_iter().map(crate::loss::Note::plain).chain(assumed).collect(),
+            note.into_iter().map(super::wkt::approximated_note).chain(assumed).collect(),
         )
     } else {
         match found {
-            Some((crs, note)) => (Some(crs), note.into_iter().map(crate::loss::Note::plain).collect()),
+            Some((crs, note)) => (Some(crs), note.into_iter().map(super::wkt::approximated_note).collect()),
             None => (crs, crs.and_then(super::planetary::note_of).into_iter().map(crate::loss::Note::plain).collect()),
         }
     };
@@ -3606,7 +3606,9 @@ mod tests {
             let want = Crs::parse(def).unwrap();
             let r = read(serde_json::json!({"proj4": def}), &lons);
             assert!(r.crs == want && want.is_geographic(), "{def}: {:?}", r.crs);
-            assert_eq!(r.lost, if said { vec![NO_DATUM_SHIFT.to_string()] } else { Vec::new() }, "{def}");
+            assert_eq!(r.lost.texts().collect::<Vec<_>>(), if said { vec![NO_DATUM_SHIFT] } else { Vec::new() }, "{def}");
+            // Coded, so `--strict` and the Assistant see it.
+            assert!(r.lost.iter().all(|n| n.loss == Some(crate::loss::LossCode::ApproximatedDatum)), "{def}: {:?}", r.lost);
         }
         // An EPSG code is the system itself, and says what the same system's WKT says: nothing for
         // WGS 84 or ED50.

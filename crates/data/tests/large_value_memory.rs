@@ -29,13 +29,21 @@ fn peak_bytes() -> u64 {
     line.trim().trim_end_matches("kB").trim().parse::<u64>().unwrap() * 1024
 }
 
-/// How far `run` takes the peak past what is held as it starts.
-fn growth(run: impl FnOnce()) -> u64 {
+/// How far `run` takes the peak past what is held as it starts; `None` (`run` still run) where
+/// the peak can't be set back, a host whose `/proc` is read-only or has no page monitor (some
+/// containers), so a host problem doesn't read as a failure of what is measured.
+fn growth(run: impl FnOnce()) -> Option<u64> {
     // Linux sets the peak back to what is held now.
-    std::fs::write("/proc/self/clear_refs", "5").unwrap();
+    if let Err(e) = std::fs::write("/proc/self/clear_refs", "5") {
+        // On CI the peak is measured, never skipped.
+        assert!(std::env::var_os("CI").is_none(), "the peak can't be set back on CI ({e})");
+        eprintln!("the peak can't be set back on this host ({e}), so it isn't measured");
+        run();
+        return None;
+    }
     let before = peak_bytes();
     run();
-    peak_bytes().saturating_sub(before)
+    Some(peak_bytes().saturating_sub(before))
 }
 
 /// [`ROWS`] short lines with a wide table, then one line of `ITEM` bytes of points.
@@ -70,8 +78,8 @@ fn a_large_value_or_shape_is_not_copied_for_a_download() {
     let number = || format!("+0.{}1", "0".repeat(ITEM));
     let vertices = || (0..ITEM / 16).map(|i| Coord::new((i % 360) as f64 - 180.0, 1.5)).collect::<Vec<_>>();
     let mut over = Vec::new();
-    let mut check = |name: &str, grew: u64| {
-        if grew >= MOST {
+    let mut check = |name: &str, grew: Option<u64>| {
+        if let Some(grew) = grew.filter(|g| *g >= MOST) {
             over.push(format!("{name}: the peak grew {} MiB", grew >> 20));
         }
     };
@@ -155,7 +163,7 @@ fn a_large_value_or_shape_is_not_copied_for_a_download() {
         assert!(rustgis_data::io::write_bytes_noted_within(&ds, "shp", Crs::LonLat, "t", &limit).is_err());
     });
     assert!(limit.passed());
-    if grew >= TABLE as u64 + MOST {
+    if let Some(grew) = grew.filter(|g| *g >= TABLE as u64 + MOST) {
         over.push(format!("Shapefile line after a table: the peak grew {} MiB", grew >> 20));
     }
 

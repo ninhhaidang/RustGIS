@@ -603,7 +603,7 @@ pub trait FeatureSource: Send + Sync {
     /// ([`Request::own`]) tests its features against that box (a file read in place, PostGIS), so
     /// a map in that system keeps its window in map units for it. A complete visit does so only
     /// where the source says so through [`FeatureSource::visit_request_chunks`]. A source that reads by the longitude/latitude extent
-    /// whatever it is given (another database, a service, a converted copy) says no: its window is
+    /// whatever it is given (another database, a service) says no: its window is
     /// kept in longitude/latitude, as it reads.
     fn reads_own_box(&self) -> bool {
         false

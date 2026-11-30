@@ -87,7 +87,7 @@ loss_codes! {
         "dropped.value",
         Dropped,
         "A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number.",
-        "Correct the value or use a destination field that can hold it.",
+        "Correct the value in the source, or, on export, use a destination field that can hold it.",
     ),
     DroppedCalculationResult => (
         "dropped.calculation-result",
@@ -105,7 +105,7 @@ loss_codes! {
         "dropped.crs-name",
         Dropped,
         "A coordinate system's name or definition could not be written with the data, so the file holds the coordinates without it.",
-        "Keep the source file's coordinate system definition with the export, or export in WGS 84, which every format can name."
+        "On reading, give the coordinate system in a form RustGIS reads (\"crs\" when adding the data, or Define Projection); on export, keep the source's coordinate system definition with it, or export in WGS 84, which every format can name."
     ),
     DroppedEpoch => (
         "dropped.epoch",
@@ -123,13 +123,13 @@ loss_codes! {
         "dropped.geometry",
         Dropped,
         "A feature's geometry could not be read or written. The feature was kept without its place, or the place was left out.",
-        "Correct the geometry in the source, or give the coordinate system its coordinates are in."
+        "Correct the geometry in the source; when the notice names a coordinate system, give the one its coordinates are in."
     ),
     DroppedOverLimit => (
         "dropped.over-limit",
         Dropped,
         "RustGIS read only part of the data because it is past a size limit.",
-        "Read less at once, such as by filtering or clipping the source first."
+        "Read less at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it."
     ),
     ChangedTruncated => (
         "changed.truncated",
@@ -147,7 +147,7 @@ loss_codes! {
         "changed.cut",
         Changed,
         "Text was cut short to fit a format or a limit.",
-        "Shorten the text to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage."
+        "Shorten the text or name in the source; on export, to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage."
     ),
     ChangedBody => (
         "changed.body",
@@ -159,7 +159,7 @@ loss_codes! {
         "changed.encoding",
         Changed,
         "Text that is not valid in the encoding it was read with was read with a replacement character in its place.",
-        "Put a .cpg file naming the file's own encoding beside it."
+        "Give the source's encoding in a form RustGIS reads: a .cpg beside a Shapefile or dBASE file, a DXF saved as UTF-8 or with its $DWGCODEPAGE, or a service that sends UTF-8."
     ),
     ChangedRounded => (
         "changed.rounded",
@@ -177,7 +177,7 @@ loss_codes! {
         "approximated.datum",
         Approximated,
         "A datum RustGIS does not shift was treated as WGS 84, so places may be a little off.",
-        "Export in the layer's own coordinate system, or give that system with a known transformation to WGS 84."
+        "On reading, give the coordinate system with a known transformation to WGS 84; on export, export in the layer's own coordinate system."
     ),
     ApproximatedCurve => (
         "approximated.curve",

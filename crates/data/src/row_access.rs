@@ -144,10 +144,17 @@ impl Features {
             }
             return Ok(());
         }
+        // The first row's check comes before the hook that frees older Undo steps, so a cancel
+        // there leaves them, as an edit that fails before writing does; the loop skips it.
+        if !self.rows.is_empty() {
+            step()?;
+        }
         self.before_copy();
         let mut copy = Vec::with_capacity(self.rows.len());
-        for f in self.rows.iter() {
-            step()?;
+        for (i, f) in self.rows.iter().enumerate() {
+            if i > 0 {
+                step()?;
+            }
             let mut attrs = Vec::with_capacity(f.attrs.len().saturating_add(n));
             attrs.extend_from_slice(&f.attrs);
             attrs.extend(added.clone());
@@ -375,6 +382,25 @@ mod tests {
         assert_eq!(old, Ok(vec![Value::Int(1), Value::Int(2), Value::Null]));
         ds.features.remove_column(0);
         assert_eq!(ds.features.row(2).map(|r| r.values().cloned().collect::<Vec<_>>()), Some(vec![Value::Int(9), Value::Null]));
+    }
+
+    /// A cancel at the first check of shared rows leaves the hook unfired (older Undo steps
+    /// kept) and the rows as they were; one at the second fires it, the copy under way.
+    #[test]
+    fn a_column_cancelled_at_once_keeps_older_undo_steps() {
+        let ds = layer();
+        for (cancel_at, fires) in [(1, false), (2, true)] {
+            let mut copy = ds.features.clone();
+            let mut asked = 0;
+            let step = || {
+                asked += 1;
+                if asked == cancel_at { Err("cancelled") } else { Ok(()) }
+            };
+            let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_add_columns(1, Value::Int(0), step));
+            assert_eq!(done, Err("cancelled"));
+            assert_eq!(fired, fires, "cancelled at check {cancel_at}");
+            assert!(copy.shares(&ds.features));
+        }
     }
 
     #[test]

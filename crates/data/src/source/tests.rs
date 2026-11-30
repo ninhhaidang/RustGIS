@@ -1083,7 +1083,8 @@ fn geoparquet_refuses_dictionary_counts_its_page_cannot_hold() {
     let md = md.into_builder().set_row_groups(groups).build();
     ::parquet::file::metadata::ParquetMetaDataWriter::new(&mut bytes, &md).finish().unwrap();
     let error = crate::io::read_layers("x.parquet", &bytes).err().unwrap().to_string();
-    assert!(error.contains("dictionary page says it holds 2000000000 values"), "{error}");
+    // The refusal names the column, so a file of several is told apart.
+    assert!(error.contains("column geometry: a dictionary page says it holds 2000000000 values"), "{error}");
 }
 
 #[test]
@@ -3148,7 +3149,7 @@ fn geojson_crs_is_read_only_from_the_feature_collection() {
 }
 
 #[test]
-fn geojson_features_that_cant_be_converted_are_skipped_and_counted() {
+fn geojson_features_that_cant_be_converted_are_kept_and_said() {
     // A coordinate the declared system can't convert (UTM 1e9 m east), or converts to beyond
     // longitude/latitude (Web Mercator 1e9 m east is longitude 8983°): the feature is kept as the
     // file holds it, said, and doesn't draw; nothing was lost, so a projection can still be
@@ -5646,6 +5647,31 @@ fn parquet_geometry_column_is_charged_with_the_fields() {
     assert_eq!(source.read(&whole).unwrap().features.len(), 20);
 }
 
+/// The rows a read keeps count against the budget across row groups too: groups that each fit
+/// it, together over it, are refused with a way out; a budget they fit in reads them all.
+#[test]
+fn parquet_read_holds_the_rows_it_keeps_to_the_budget() {
+    let p = dir().join("decoded-total.parquet");
+    let mut ds = Dataset::new("pts", GeometryType::Point, vec![Field::new("label", FieldType::Text)]);
+    for i in 0..20 {
+        ds.push(Some(Geometry::Point(Coord::new(-81.0, 0.0))), vec![Value::Text(format!("{}{i:02}", "x".repeat(1024)))]);
+    }
+    // Ten row groups of two rows, about 2 KiB of text each.
+    write_encoded_parquet_fixture(&ds, &p, 2, false, FixturePages::default());
+    let whole = Request { extent: None, limit: 100, own: None };
+    let source = parquet::ParquetSource::open_path(&p, "pts").unwrap().with_decoded_bytes(8 << 10);
+    // A whole read, and one of an extent whose rows are tested before their attributes are read.
+    let bounded = Request { extent: Some(Extent::new(-84.0, -1.0, -78.0, 1.0)), limit: 100, own: None };
+    for req in [&whole, &bounded] {
+        let error = source.read(req).unwrap_err().to_string();
+        assert!(error.contains("features kept up to row group") && error.contains("choose a smaller view or a lower limit"), "{error}");
+    }
+    let source = parquet::ParquetSource::open_path(&p, "pts").unwrap().with_decoded_bytes(64 << 10);
+    for req in [&whole, &bounded] {
+        assert_eq!(source.read(req).unwrap().features.len(), 20);
+    }
+}
+
 /// A read takes only some rows of a column chunk far bigger than the budget: it is the rows taken
 /// and the size of a page that count, not the chunk's, so a view or a sample still reads (#2913).
 #[test]
@@ -6651,7 +6677,7 @@ fn geopackage_index_holds_each_placed_feature_and_repeats() {
 
 /// The spatial index of a GeoPackage lists exactly the features with a place, for a layer with
 /// none, one of only null and empty geometries, a table added to a file that has another, and one
-/// replaced there (and a point layer that turns out to hold multipoints, which restarts the export).
+/// replaced there (and a point layer that holds multipoints).
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn geopackage_index_lists_only_features_with_a_place() {

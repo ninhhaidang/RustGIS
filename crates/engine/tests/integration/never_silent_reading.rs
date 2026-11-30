@@ -335,7 +335,7 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
                 "a.kml",
                 kml(&[&kml_polygon("1,1 2,1 2,2 1,1")]),
                 kml(&[&kml_polygon("1,1 x,y")]),
-                Imported("1 unreadable KML polygon hole was left out"),
+                Imported("1 KML polygon hole with fewer than three usable coordinates was left out"),
             )
         },
         case(

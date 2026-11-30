@@ -283,13 +283,15 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
     let (x1, y1) = ((x0 + factor).min(w), (y0 + factor).min(h));
     // With an alpha band, alpha says which pixels have no value: a colour channel that equals the
     // no-data value (a black red channel, with no-data 0) is a real colour.
-    let valid = |v: f32| if plan.alpha.is_some() { v.is_finite() } else { r.is_valid(v) };
+    // The alpha sample itself is valid as the raster says: an alpha equal to the no-data value
+    // is drawn see-through on the map, so it becomes NaN here and is written as 0.
+    let valid_in = |s: usize, v: f32| if plan.alpha.is_some_and(|a| a != s) { v.is_finite() } else { r.is_valid(v) };
     if factor == 1 || plan.categorical {
         // Classes are never averaged: an overview takes the pixel in the middle of its block.
         let (x, y) = (x0 + (x1 - x0) / 2, y0 + (y1 - y0) / 2);
-        for (o, &b) in out.iter_mut().zip(&plan.bands) {
+        for (s, (o, &b)) in out.iter_mut().zip(&plan.bands).enumerate() {
             let v = r.bands.get(b).and_then(|band| band.data.get(y * w + x)).copied().unwrap_or(f32::NAN);
-            *o = if valid(v) { v } else { f32::NAN };
+            *o = if valid_in(s, v) { v } else { f32::NAN };
         }
         return;
     }
@@ -306,11 +308,15 @@ fn block(r: &Raster, plan: &Plan, factor: usize, ox: usize, oy: usize, out: &mut
                 continue;
             };
             for (i, &v) in row.iter().enumerate() {
-                if !valid(v) {
+                // An alpha with no value is see-through: it counts as 0 and stays in the mean, so
+                // a block half of it comes out half opaque, not opaque.
+                let is_alpha = plan.alpha == Some(s);
+                let v = if is_alpha && !r.is_valid(v) { 0.0 } else { v };
+                if !is_alpha && !valid_in(s, v) {
                     continue;
                 }
                 let k = match arow {
-                    Some(a) => a.get(i).copied().filter(|a| valid(*a)).map_or(0.0, f64::from),
+                    Some(a) => a.get(i).copied().filter(|a| r.is_valid(*a)).map_or(0.0, f64::from),
                     None => 1.0,
                 };
                 sum += f64::from(v) * k;
@@ -341,15 +347,15 @@ fn tile_samples(r: &Raster, plan: &Plan, lv: &Level, tx: u32, ty: u32) -> Vec<u8
             } else {
                 px.fill(f32::NAN);
             }
-            // A colour with no value is see-through, never a black pixel that reads as real.
+            // A colour with no value is see-through, never a black pixel that reads as real; so is
+            // an alpha with no value (NaN from [`block`], as the alpha equals the no-data value).
             if let Some(a) = plan.alpha
-                && px.iter().enumerate().any(|(i, v)| i != a && v.is_nan())
+                && px.iter().any(|v| v.is_nan())
                 && let Some(alpha) = px.get_mut(a)
             {
                 *alpha = 0.0;
             }
             // A float file's alpha is opaque at 1: an integer raster's is divided by its opaque value.
-            // (No no-data tag goes with an alpha band, so none of its cells is a no-data one.)
             if plan.sample == Sample::Float
                 && let Some(alpha) = plan.alpha.and_then(|a| px.get_mut(a))
             {
@@ -1717,6 +1723,35 @@ mod tests {
     fn utm(w: u32, h: u32, bands: Vec<Vec<f32>>, color: ColorHint, data_type: &str, nodata: Option<f64>) -> Raster {
         let gt = GeoTransform { origin_x: 500_000.0, origin_y: 4_000_000.0, pixel_width: 30.0, pixel_height: -30.0 };
         Raster::new("t", w, h, bands, gt, Crs::from_epsg(32617).unwrap(), nodata, color, data_type).unwrap()
+    }
+
+    /// An alpha cell equal to the no-data value is drawn see-through on the map, so the COG
+    /// writes it with alpha 0; the other cells keep their opacity.
+    #[test]
+    fn an_alpha_cell_holding_no_data_is_written_see_through() {
+        let bands = vec![vec![100.0, -200.0, 300.0], vec![5.0; 3], vec![6.0; 3], vec![32767.0, 16384.0, 32766.0]];
+        let r = utm(3, 1, bands, ColorHint::Rgb { alpha: true }, "Int16", Some(32767.0));
+        let back = geotiff::read(Cursor::new(write(&r, 0).unwrap()), "back").unwrap();
+        let opacity = |r: &Raster, i: usize| {
+            let a = r.bands[3].data[i];
+            if r.is_valid(a) { ((a / crate::raster::alpha_max(&r.data_type)).clamp(0.0, 1.0) * 255.0).round() } else { 0.0 }
+        };
+        assert_eq!(opacity(&back, 0), 0.0, "{:?}", back.bands[3].data);
+        assert_eq!((opacity(&back, 1), opacity(&back, 2)), (opacity(&r, 1), opacity(&r, 2)), "{:?}", back.bands[3].data);
+        assert!(opacity(&back, 2) > 250.0);
+    }
+
+    /// An overview's alpha counts a cell whose alpha is the no-data value as see-through (0): a
+    /// block half of them is half opaque, not opaque.
+    #[test]
+    fn an_overview_counts_a_no_data_alpha_as_see_through() {
+        let bands = vec![vec![10.0; 4], vec![20.0; 4], vec![30.0; 4], vec![0.0, 255.0, 0.0, 255.0]];
+        let r = utm(2, 2, bands, ColorHint::Rgb { alpha: true }, "UInt8", Some(0.0));
+        let p = plan(&r, 0).unwrap();
+        assert_eq!(p.alpha, Some(3));
+        let mut out = vec![0.0; p.bands.len()];
+        block(&r, &p, 2, 0, 0, &mut out);
+        assert!((out[3] - 127.5).abs() < 1.0, "{out:?}");
     }
 
     /// An overview's pixel is the mean of the pixels with a value it covers: none, NaN or infinite

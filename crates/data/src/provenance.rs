@@ -146,7 +146,9 @@ fn folder(root: &Path) {
         let mut entries = match std::fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(e) => {
-                gap(format!("a folder inside couldn't be listed ({e}); its files aren't named"));
+                // The input itself, or a folder inside it.
+                let which = if depth == 0 { "the folder" } else { "a folder inside" };
+                gap(format!("{which} couldn't be listed ({e}); its files aren't named"));
                 continue;
             }
         };
@@ -475,6 +477,18 @@ mod tests {
         assert!(current().is_empty());
         let other = Capture::start();
         assert!(other.inputs().is_empty());
+    }
+
+    /// A folder input that can't be listed itself is marked as the folder, not a folder inside.
+    #[test]
+    fn a_folder_input_that_cant_be_listed_says_it_is_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let scope = Capture::start();
+        // Gone by the time it is walked: the folder given, not one inside, couldn't be listed.
+        folder(&dir.path().join("gone.gdb"));
+        let inputs = scope.inputs();
+        let mark = inputs.iter().find_map(|i| i.incomplete.as_deref()).unwrap_or_default().to_string();
+        assert!(mark.starts_with("the folder couldn't be listed ("), "{inputs:?}");
     }
 
     /// A folder another program opens lists the files inside it, in name order and without a
