@@ -1290,11 +1290,14 @@ const UNIQUE_KEEP_ORDER: &str = "unique-keep-order";
 
 /// Whether saved JSON holds a Unique Values renderer that keeps its class order, wherever it is
 /// (a style's, a layer's, a map's or a project's), in JSON text a string carries too (a saved
-/// step's inline project).
+/// step's inline project). A saved step in it (a task's, a model's or the history's: its command
+/// and `params`) is read as the command reads it, so its base64 `data` counts too.
 fn holds_kept_class_order(v: &Value) -> bool {
     match v {
         Value::Object(o) => {
+            let step = ["command", "tool", "id"].iter().find_map(|k| o.get(*k).and_then(Value::as_str)).zip(o.get("params"));
             o.get("Unique").and_then(|u| u.get("keep_order")).and_then(Value::as_bool).unwrap_or(false)
+                || step.is_some_and(|(id, params)| command_adds_kept_class_order(id, params))
                 || o.values().any(holds_kept_class_order)
         }
         Value::Array(a) => a.iter().any(holds_kept_class_order),
@@ -2128,6 +2131,20 @@ mod tests {
         let mut outer: Value = serde_json::from_str(&sorted).unwrap();
         outer["tasks"] = json!([{"name": "Open", "steps": [{"title": "Open", "command": "project.openText", "params": {"text": text}}]}]);
         assert_eq!(needs("project.openText", &outer.to_string()), ["unique-keep-order"]);
+        // So does one whose own saved step adds a style from base64 `data` (#3385 review).
+        let style_data = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(kept_order_style())
+        };
+        let step = |params: Value| json!([{"name": "Add", "steps": [{"title": "Add", "command": "style.add", "params": params}]}]);
+        outer["tasks"] = step(json!({"data": style_data}));
+        assert_eq!(needs("project.openText", &outer.to_string()), ["unique-keep-order"]);
+        let sorted_data = {
+            use base64::Engine;
+            base64::engine::general_purpose::STANDARD.encode(kept_order_style().replace("\"keep_order\":true", "\"keep_order\":false"))
+        };
+        outer["tasks"] = step(json!({"data": sorted_data}));
+        assert!(needs("project.openText", &outer.to_string()).is_empty());
     }
 
     /// `report.existingTemplate` imports a layout file as `layout.import` does, so a step of it
