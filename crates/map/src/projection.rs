@@ -734,6 +734,12 @@ impl Projector {
         self.engine.to_lonlat(m).filter(|c| c.y.abs() <= 90.0 + 1e-9)
     }
 
+    /// Which way its map coordinates point
+    /// ([`rustgis_data::raster::Transformer::axis_directions`]): east, then north, for most.
+    pub fn axis_directions(&self) -> [(f64, f64); 2] {
+        self.engine.axis_directions()
+    }
+
     pub fn to_meter(&self) -> f64 {
         self.to_meter
     }

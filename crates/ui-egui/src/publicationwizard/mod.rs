@@ -16,7 +16,7 @@ use crate::{RustGisApp, i18n, theme::Tokens};
 use accent::accent_step;
 use arrange::{Arrangement, arrange_step};
 use elements::{Elements, elements_step};
-use map::{Area, area_extent, map_step};
+use map::{Area, Coords, area_extent, map_step};
 use review::review_step;
 use rustgis_engine::Session;
 use rustgis_engine::cmd::layout::{
@@ -110,9 +110,10 @@ pub struct Draft {
     pub size: String,
     pub orientation: Orientation,
     pub area: Area,
-    /// West, south, east and north as typed for [`Area::Coordinates`], filled from the view when
-    /// it is first picked and kept while another choice is.
-    pub coords: Option<[f64; 4]>,
+    /// West, south, east and north for [`Area::Coordinates`], with the code of the map's system
+    /// they are in (none: degrees): filled from the view when it is first picked, kept while
+    /// another choice is, and converted by the map step when the map's system changes.
+    pub coords: Option<Coords>,
     /// The layout's name; empty leaves it to the command.
     pub name: String,
     pub style: String,
@@ -511,8 +512,10 @@ const LIST_WIDTH: f32 = 110.0;
 
 /// The steps of this draft, each clickable to go to it, in `height`: a shorter window scrolls
 /// them, bringing the current one into view once when it changes, not each frame, so the list can
-/// be scrolled by hand.
-fn step_list(ui: &mut egui::Ui, d: &mut Draft, height: f32) {
+/// be scrolled by hand. Answers the step clicked, for the caller to go to once the step shown is
+/// drawn: a value being typed in it is read in the click's frame.
+fn step_list(ui: &mut egui::Ui, d: &mut Draft, height: f32) -> Option<Step> {
+    let mut picked = None;
     ui.vertical(|ui| {
         ui.set_width(LIST_WIDTH);
         egui::ScrollArea::vertical().id_salt("publication_wizard_steps").max_height(height).auto_shrink([false, false]).show(ui, |ui| {
@@ -525,11 +528,12 @@ fn step_list(ui: &mut egui::Ui, d: &mut Draft, height: f32) {
                     item.scroll_to_me(None);
                 }
                 if item.clicked() {
-                    d.go(step);
+                    picked = Some(step);
                 }
             }
         });
     });
+    picked
 }
 
 /// Shows the wizard while it is open; Create runs `layout.publication` as the menu does, and the
@@ -545,6 +549,8 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     let t = Tokens::get(ctx);
     let (mut open, mut close, mut create) = (true, false, false);
+    // What the map step's conversion of the coordinates lost, said once.
+    let mut lost = Vec::new();
     // Narrower on a screen too narrow for it, as the other dialogs are.
     let frame = egui::Frame::window(&ctx.global_style());
     let screen = ctx.content_rect();
@@ -583,8 +589,9 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
             let body = egui::vec2(ui.available_width(), (ui.available_height() - footer).max(0.0));
             ui.allocate_ui_with_layout(body, egui::Layout::left_to_right(egui::Align::Min), |ui| {
                 ui.set_min_size(body);
+                let mut picked = None;
                 if list {
-                    step_list(ui, &mut d, body.y);
+                    picked = step_list(ui, &mut d, body.y);
                     ui.separator();
                 }
                 ui.vertical(|ui| {
@@ -594,7 +601,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                         .auto_shrink([false, false])
                         .show(ui, |ui| match d.step {
                             Step::Size => size_step(ui, &mut d),
-                            Step::Map => map_step(ui, &app.session, &mut d),
+                            Step::Map => lost = map_step(ui, &app.session, &mut d),
                             Step::Style => style_step(ui, &mut d, t.accent),
                             Step::Elements => elements_step(ui, &app.session, &mut d),
                             Step::Placement => arrange_step(ui, &app.session, &mut d),
@@ -605,6 +612,9 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                             Step::Review => review_step(ui, &app.session, &d),
                         });
                 });
+                if let Some(step) = picked {
+                    d.go(step);
+                }
             });
             ui.separator();
             ui.horizontal(|ui| {
@@ -627,14 +637,20 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
             });
         });
+    for lost in lost {
+        app.session.warn(lost);
+    }
     // A layout the command refuses is said (a map with no extent), and the wizard stays.
     if create {
         let held = d.arrangement.held(&app.session).map_err(String::from);
-        match held.and_then(|_| area_extent(&app.session, &d.area, d.coords)) {
+        match held.and_then(|_| area_extent(&app.session, &d.area, d.coords.as_ref())) {
             Ok(extent) => {
                 let mut params = d.sent(&app.session);
-                if let Some(extent) = extent {
-                    params["extent"] = json!(extent);
+                if let Some(Coords { sides, crs }) = extent {
+                    params["extent"] = json!(sides);
+                    if let Some(crs) = crs {
+                        params["crs"] = json!(crs);
+                    }
                 }
                 if crate::ribbon::make_publication(app, params) {
                     close = true;

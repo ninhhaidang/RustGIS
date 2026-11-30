@@ -15,7 +15,7 @@ pub(super) fn review_step(ui: &mut egui::Ui, s: &Session, d: &Draft) {
             ui.end_row();
         };
         row(tl!("Size"), size_label(&d.size));
-        row(tl!("Map extent"), area_label(s, &d.area, d.coords));
+        row(tl!("Map extent"), area_label(s, &d.area, d.coords.as_ref()));
         row(tl!("Name"), name_label(s, &d.name));
         if d.figure() {
             row(tl!("Elements"), elements_value(s, d));
