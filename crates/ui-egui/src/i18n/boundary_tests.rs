@@ -1,7 +1,7 @@
 //! Right-to-left display text paints rewritten, and leaves the screen in logical order.
 
 use egui::OutputCommand;
-use rustgis_engine::data::display_marks::{MARKS, RUN_END, logical};
+use rustgis_engine::data::display_marks::{MARKS, RUN_END, logical, unmarked};
 use serde_json::json;
 
 use super::*;
@@ -230,4 +230,93 @@ fn a_dialog_error_is_painted_in_display_form() {
     set_current(Lang::EN);
     assert_eq!(service.as_deref(), Some(shown.as_str()));
     assert_eq!(plugin, shown);
+}
+
+/// Pairs of marks that data holds, none of them around what the display code makes.
+const FAKES: [&str; 3] = [
+    // A line pair around text that starts left-to-right.
+    "\u{2063}abc (d)\u{2062}",
+    // A run with no line around it.
+    "x \u{2064}ab\u{2061} y",
+    // A line pair around a run of one character, which is never marked.
+    "\u{2063}سلام \u{2064}a\u{2061}\u{2062}",
+];
+
+#[test]
+fn a_pair_of_marks_in_data_is_left_as_it_is() {
+    for data in FAKES {
+        assert_eq!(logical(data), None, "{data:?}");
+        assert_eq!(unmarked(data), None, "{data:?}");
+    }
+}
+
+#[test]
+fn only_a_real_display_form_is_put_back_beside_pairs_in_data() {
+    set_current(fa());
+    let (shown, text) = message();
+    set_current(Lang::EN);
+    for fake in FAKES {
+        assert_eq!(logical(&format!("{fake} {shown}")), Some(format!("{fake} {text}")));
+        assert_eq!(logical(&format!("{shown}\n{fake}\nplain")), Some(format!("{text}\n{fake}\nplain")));
+        let painted = shown.replace(MARKS, "");
+        assert_eq!(unmarked(&format!("{shown} {fake}")), Some(format!("{painted} {fake}")));
+    }
+}
+
+/// A line that already holds a mark isn't rewritten, so it leaves the screen as it was made.
+#[test]
+fn a_message_around_data_with_marks_keeps_them() {
+    set_current(fa());
+    let args = &[("names", "a\u{2064}bc\u{2061}")];
+    let (shown, text) = (fmt(TEMPLATE, args), fmt_raw(TEMPLATE, args));
+    set_current(Lang::EN);
+    assert_eq!(shown, text);
+    assert_eq!(outgoing(&shown), text);
+}
+
+#[test]
+fn a_command_and_a_notice_keep_a_pair_that_data_holds() {
+    let mut app = persian();
+    for (i, fake) in FAKES.into_iter().enumerate() {
+        let name = format!("{i} {fake}");
+        app.run("gp.bufferPoint", json!({"lon": 8.5, "lat": 47.4, "distance": 500.0, "units": "Meters", "name": name})).unwrap();
+        assert!(app.session.map().layers.iter().any(|l| l.name == name), "no layer named {name:?}");
+        app.session.notify(fake, false);
+        assert_eq!(app.session.notices.last().unwrap().text, fake);
+        app.session.notify_redacted(rustgis_engine::Session::redacted(fake), true);
+        assert_eq!(app.session.notices.last().unwrap().text, fake);
+    }
+    set_current(Lang::EN);
+}
+
+/// The limit: data that is exactly a display form this code makes can't be told from one.
+#[test]
+fn data_identical_to_a_display_form_is_read_as_one() {
+    let text = "سلام abc";
+    assert_eq!(logical(&rtl::visual(text)).as_deref(), Some(text));
+}
+
+/// A message put around a display form (a `tl!` or `fmt` result as an argument) is shaped as
+/// one made of the logical parts; beside data with marks, the line stays as it was made.
+#[test]
+fn a_message_around_a_display_form_is_shaped_as_one() {
+    set_current(fa());
+    let (shown, text) = message();
+    let around = |names: &str| fmt(TEMPLATE, &[("names", names)]);
+    let (nested, whole) = (around(&shown), around(&text));
+    let logical_whole = fmt_raw(TEMPLATE, &[("names", &text)]);
+    let data = format!("{shown} {}", FAKES[0]);
+    let (kept, raw) = (around(&data), fmt_raw(TEMPLATE, &[("names", &data)]));
+    set_current(Lang::EN);
+    assert_eq!(nested, whole);
+    assert_eq!(logical(&nested), Some(logical_whole));
+    assert_eq!(kept, raw);
+}
+
+/// A long line of brackets, as data may hold, comes back whole. A smoke test for a quadratic
+/// walk, which would take minutes here: it has no time bound.
+#[test]
+fn a_long_line_of_brackets_is_read_in_one_walk() {
+    let text = format!("سلام {}{}{}", "(".repeat(100_000), "]".repeat(100_000), "a)".repeat(100_000));
+    assert_eq!(logical(&rtl::visual(&text)), Some(text));
 }

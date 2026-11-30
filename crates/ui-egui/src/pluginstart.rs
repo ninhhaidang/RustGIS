@@ -277,12 +277,16 @@ mod tests {
     /// A queued plugin command's parameters lose the display marks, as any command's do.
     #[test]
     fn a_queued_command_keeps_no_display_mark() {
-        use rustgis_engine::data::display_marks::{LINE_END, LINE_START};
         let mut h = launch("ui-pinned-marks");
-        let shown = format!("{LINE_START}Streams{LINE_END}");
+        // No Persian font is needed to read the layer's name.
+        h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+        let shown = crate::i18n::display("رود Streams");
         h.state_mut().run_by_user("plugin:ui-pinned-marks/f", rename("Rivers", &shown)).unwrap();
         h.run();
-        assert!(h.state().session.map().layer_by_name("Streams").is_some());
+        // Kept as painted, without the marks: storing names in logical order is #3329.
+        let kept = shown.replace(rustgis_engine::data::display_marks::MARKS, "");
+        assert_ne!(kept, shown);
+        assert!(h.state().session.map().layer_by_name(&kept).is_some());
         plugins::unload("ui-pinned-marks");
     }
 

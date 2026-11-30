@@ -10,14 +10,13 @@
 //! and the right-to-left text in it reads backwards, so the catalogs of such
 //! languages start their lines with right-to-left text (see `fa.tsv`).
 //!
-//! [`visual`] rewrites a back-to-front line into the form that reads correctly
-//! once laid out: each left-to-right run is reversed ahead of time, and every
-//! bracket is mirrored, for the shaper mirrors every bracket of a back-to-front
-//! line, those inside a left-to-right run too. Joining, which the shaper does on
-//! the text as given, is untouched: right-to-left text keeps its written
-//! order. Each line is rewritten on its own strength, and a line that starts
-//! left-to-right, or a string with no right-to-left text at all, comes back
-//! unchanged.
+//! [`visual`] (in `rustgis-data`, beside the marks it writes) rewrites a back-to-front
+//! line into the form that reads correctly once laid out: each left-to-right run is reversed
+//! ahead of time, and every bracket is mirrored, for the shaper mirrors every bracket of a
+//! back-to-front line, those inside a left-to-right run too. Joining, which the shaper does on
+//! the text as given, is untouched: right-to-left text keeps its written order. Each line is
+//! rewritten on its own strength, and a line that starts left-to-right, or a string with no
+//! right-to-left text at all, comes back unchanged.
 //!
 //! [`fit`] breaks a long line into lines whose display form fits a width, so
 //! the toolkit's own wrapping never has to: it fills rows from the start of a
@@ -34,210 +33,8 @@
 //! What is rewritten is marked ([`rustgis_engine::data::display_marks`]), so text that leaves
 //! the screen can be put back in logical order.
 
-use rustgis_engine::data::display_marks::{LINE_END, LINE_START, RUN_END, RUN_START, mirror};
-
-/// A character of a script written right to left (Arabic, Persian, Hebrew). Digits
-/// read left to right, and the comma, semicolon and question mark take the line's
-/// direction, so none of them are script letters here.
-fn rtl_script(c: char) -> bool {
-    if matches!(c as u32, 0x0660..=0x066C | 0x06F0..=0x06F9 | 0x060C | 0x061B | 0x061F) {
-        return false;
-    }
-    matches!(c as u32,
-        0x0590..=0x05FF       // Hebrew
-        | 0x0600..=0x06FF     // Arabic
-        | 0x0750..=0x077F
-        | 0x08A0..=0x08FF
-        | 0xFB1D..=0xFDFF     // presentation forms
-        | 0xFE70..=0xFEFF)
-}
-
-/// A character of a left-to-right run: a letter or number of any script but a
-/// right-to-left one (Latin, Cyrillic, Greek, CJK, accented letters, superscripts),
-/// or a Persian or Arabic digit.
-fn ltr(c: char) -> bool {
-    c.is_alphanumeric() && !rtl_script(c)
-}
-
-/// A digit of either script: what the degree sign attaches to.
-fn digit(c: char) -> bool {
-    c.is_ascii_digit() || matches!(c as u32, 0x0660..=0x0669 | 0x06F0..=0x06F9)
-}
-
-/// A left-to-right letter: what brackets pair onto (they close around letters, not
-/// numbers).
-fn letter(c: char) -> bool {
-    c.is_alphabetic() && !rtl_script(c)
-}
-
-/// What the toolkit's direction guess makes of a character: `Some(true)` — of a
-/// right-to-left script, the line start that is laid out back to front (the digits
-/// of the Arabic block included, for their script is Arabic); `Some(false)` — of a
-/// left-to-right script (Latin, Cyrillic, Greek, CJK…); `None` — of no script of
-/// its own (digits, punctuation, marks, controls), which the guess skips.
-fn strong(c: char) -> Option<bool> {
-    if rtl_script(c) || matches!(c as u32, 0x0660..=0x0669 | 0x06F0..=0x06F9) {
-        Some(true)
-    } else if c.is_alphabetic() {
-        Some(false)
-    } else {
-        None
-    }
-}
-
-fn opening(c: char) -> bool {
-    matches!(c, '(' | '[' | '{' | '«' | '‹')
-}
-
-fn closing(c: char) -> bool {
-    matches!(c, ')' | ']' | '}' | '»' | '›')
-}
-
-/// Whether any right-to-left text is in `s`: a cheap check before any work.
-#[must_use]
-pub fn has_rtl(s: &str) -> bool {
-    s.chars().any(rtl_script)
-}
-
-/// Whether `s` starts, past characters of no script of their own, with one of a
-/// right-to-left script: the lines the toolkit lays out back to front. A string
-/// of no strong character at all is laid out front to back.
-fn back_to_front(s: &str) -> bool {
-    s.chars().find_map(strong) == Some(true)
-}
-
-/// `s` in the form that reads correctly when laid out back to front: each
-/// left-to-right run reversed (the line's own reversal puts it back), and every bracket
-/// mirrored (the shaper mirrors them all back). Everything else is untouched, so the shaper still
-/// joins the right-to-left text as written. Every line is rewritten on its own
-/// strength; a line that starts left-to-right, and a string with no right-to-left
-/// text, come back unchanged.
-#[must_use]
-pub fn visual(s: &str) -> String {
-    if !has_rtl(s) {
-        return s.to_owned();
-    }
-    s.split('\n').map(visual_line).collect::<Vec<_>>().join("\n")
-}
-
-/// One line of [`visual`]: rewritten only when it starts back to front.
-fn visual_line(line: &str) -> String {
-    if !back_to_front(line) {
-        return line.to_owned();
-    }
-    let chars: Vec<char> = line.chars().collect();
-    // The nearest run character before and after each position (1 left-to-right,
-    // 2 right-to-left): a neutral between two runs takes the side of both.
-    let mut before = vec![0u8; chars.len()];
-    let mut seen = 0u8;
-    for (i, c) in chars.iter().enumerate() {
-        before[i] = seen;
-        if ltr(*c) {
-            seen = 1;
-        } else if rtl_script(*c) {
-            seen = 2;
-        }
-    }
-    let mut after = vec![0u8; chars.len()];
-    let mut next = 0u8;
-    for i in (0..chars.len()).rev() {
-        after[i] = next;
-        if ltr(chars[i]) {
-            next = 1;
-        } else if rtl_script(chars[i]) {
-            next = 2;
-        }
-    }
-    // The nearest Latin letter before and after: a bracket joins a run when it opens
-    // or closes onto a letter, not onto a number (Unicode 'paired brackets').
-    let mut letter_before = vec![0u8; chars.len()];
-    let mut word_seen = 0u8;
-    for (i, c) in chars.iter().enumerate() {
-        letter_before[i] = word_seen;
-        if letter(*c) {
-            word_seen = 1;
-        } else if rtl_script(*c) {
-            word_seen = 2;
-        }
-    }
-    let mut letter_after = vec![0u8; chars.len()];
-    let mut word_next = 0u8;
-    for i in (0..chars.len()).rev() {
-        letter_after[i] = word_next;
-        if letter(chars[i]) {
-            word_next = 1;
-        } else if rtl_script(chars[i]) {
-            word_next = 2;
-        }
-    }
-    // Paired brackets are resolved as one (Unicode BD16, N0): a pair joins the run
-    // only when both of its brackets would, and nothing right-to-left is inside, so
-    // its two brackets never land in different runs.
-    let mut partner: Vec<Option<usize>> = vec![None; chars.len()];
-    let mut open: Vec<usize> = Vec::new();
-    for (i, c) in chars.iter().enumerate() {
-        if opening(*c) {
-            open.push(i);
-        } else if closing(*c)
-            && let Some(at) = open.iter().rposition(|o| chars.get(*o).copied().map(mirror) == Some(*c))
-        {
-            let o = open[at];
-            open.truncate(at);
-            partner[o] = Some(i);
-            partner[i] = Some(o);
-        }
-    }
-    let alone = |i: usize| {
-        if opening(chars[i]) { letter_after[i] == 1 } else { letter_before[i] == 1 }
-    };
-    let in_run = |i: usize| {
-        let c = chars[i];
-        if ltr(c) {
-            return true;
-        }
-        if rtl_script(c) {
-            return false;
-        }
-        if c == '°' {
-            // A European terminator: of the run when a digit is next to it, of
-            // the line's flow otherwise.
-            return (0 < i && digit(chars[i - 1])) || (i + 1 < chars.len() && digit(chars[i + 1]));
-        }
-        if opening(c) || closing(c) {
-            match partner[i] {
-                Some(j) => {
-                    let (o, e) = (i.min(j), i.max(j));
-                    alone(o) && alone(e) && !chars[o..e].iter().copied().any(rtl_script)
-                }
-                None => alone(i),
-            }
-        } else {
-            before[i] == 1 && after[i] == 1
-        }
-    };
-    let mut out = String::with_capacity(line.len());
-    let mut run: Vec<char> = Vec::new();
-    // A run of one character reads the same either way: it takes no marks.
-    let flush = |out: &mut String, run: &mut Vec<char>| {
-        let marked = run.len() > 1;
-        out.extend(marked.then_some(RUN_START));
-        out.extend(run.drain(..).rev().map(mirror));
-        out.extend(marked.then_some(RUN_END));
-    };
-    for (i, c) in chars.iter().enumerate() {
-        if in_run(i) {
-            run.push(*c);
-        } else {
-            flush(&mut out, &mut run);
-            out.push(mirror(*c));
-        }
-    }
-    flush(&mut out, &mut run);
-    if out == line {
-        return out;
-    }
-    format!("{LINE_START}{out}{LINE_END}")
-}
+use rustgis_engine::data::display_marks::{back_to_front, strong, visual_line};
+pub use rustgis_engine::data::display_marks::{has_rtl, visual};
 
 /// `s` broken into lines whose display form is no wider than `max_width`, so the
 /// toolkit's own wrapping never has to: it fills rows from the start of a
@@ -246,8 +43,8 @@ fn visual_line(line: &str) -> String {
 /// is laid out front to back, and the right-to-left words in it would read
 /// backwards, so it ends before the first word with right-to-left text; a row with
 /// no right-to-left text at all reads correctly front to back on its own. `width`
-/// measures a line's display form, marks included (they have no width). Strings with no right-to-left text come back
-/// unchanged.
+/// measures a line's display form, marks included (they have no width). Strings with no
+/// right-to-left text come back unchanged.
 #[must_use]
 pub fn fit(s: &str, max_width: f32, width: &dyn Fn(&str) -> f32) -> String {
     if !has_rtl(s) || !max_width.is_finite() || max_width <= 0.0 {
@@ -382,6 +179,14 @@ mod tests {
         assert_eq!(fit("پنل خوب Symbology است", 8.0, &chars), "پنل خوب\nSymbology\nاست");
         // Text with no right-to-left letters is left to the toolkit.
         assert_eq!(fit("hello world", 2.0, &chars), "hello world");
+    }
+
+    #[test]
+    fn a_row_of_digits_alone_is_put_in_display_form() {
+        let chars = |s: &str| s.chars().count() as f32;
+        // Persian and Arabic digits are laid out back to front, with no letter beside them.
+        assert_eq!(fit("سلام ۱۲۳", 4.0, &chars), "سلام\n۳۲۱");
+        assert_eq!(fit("سلام ١٢٣", 4.0, &chars), "سلام\n٣٢١");
     }
 
     #[test]
