@@ -140,6 +140,9 @@ pub(crate) fn draw(
 const WINDOW_GRID: usize = 17;
 /// Why a part in view was drawn from a coarser level than it needs.
 const TOO_LARGE: &str = "the view is too large a part of the image to read at the resolution it needs";
+/// Why a generalised relief's part in view was read with less of its reach than it smooths.
+const GENERALISE_CUT: &str = "its generalisation reaches farther past the view than can be read at the resolution it needs, so \
+     near the view's edges it is smoothed from fewer cells: a smaller generalisation or a smaller view draws it whole";
 /// Why a turned layer is drawn from its overview.
 const TURNED: &str = "turned, it is drawn from its overview, not at the resolution the view needs";
 
@@ -232,31 +235,49 @@ pub(crate) fn draw_in_place(
     // A pixel past each side for bilinear sampling, or the cells flat ground's detail averages
     // (#3143), or a generalised relief smooths (#3145), so the part's edge is drawn as the whole
     // image's.
+    let least = match style.renderer {
+        RasterRenderer::ShadedRelief { flats: Some(f), .. } if f.amount > 0.0 => f.size.min(Flats::MAX_SIZE) + 1,
+        _ => 1,
+    };
     let pad = |l: &rustgis_data::raster::cog::Level| {
-        let flats = match style.renderer {
-            RasterRenderer::ShadedRelief { flats: Some(f), .. } if f.amount > 0.0 => f.size.min(Flats::MAX_SIZE) + 1,
-            _ => 1,
-        };
-        let Some(generalize) = generalisation(&style.renderer) else { return flats };
+        let Some(generalize) = generalisation(&style.renderer) else { return least };
         let scale = (f64::from(r.width) / f64::from(l.width.max(1)), f64::from(r.height) / f64::from(l.height.max(1)));
         let sy = generalise_sigma(generalize, r, scale, 0.0).1;
         // Along the rows, at the rows nearest a pole the part reaches, as the smoothing reads them.
         let sx = |row: f64| generalise_sigma(generalize, r, scale, row.clamp(0.0, f64::from(r.height))).0;
         let past = generalised_reach(sx(want.rows.0).max(sx(want.rows.1)), sy).1 as f64 * scale.1;
         let (reach_x, reach_y) = generalised_reach(sx(want.rows.0 - past).max(sx(want.rows.1 + past)), sy);
-        flats.max(u32::try_from(reach_x.max(reach_y)).unwrap_or(u32::MAX))
+        least.max(u32::try_from(reach_x.max(reach_y)).unwrap_or(u32::MAX))
     };
-    let mut window = None;
+    let (mut window, mut cut) = (None, false);
     while let Some(l) = levels.get(level) {
-        let pad = pad(l);
-        // The part in view, in the level's pixels, `pad` past each side.
+        // The part in view, in the level's pixels, `pad` past each side, when it fits.
         let (sx, sy) = (f64::from(l.width) / f64::from(r.width.max(1)), f64::from(l.height) / f64::from(r.height.max(1)));
         let edge = |v: f64, k: f64, max: u32| ((v * k).floor() as i64).clamp(0, i64::from(max)) as u32;
-        let cols: Vec<(u32, u32)> = strips.iter().map(|c| padded((edge(c.0, sx, l.width), edge(c.1, sx, l.width)), pad, l.width)).collect();
-        let rows = padded((edge(want.rows.0, sy, l.height), edge(want.rows.1, sy, l.height)), pad, l.height);
-        if cols.iter().all(|cols| rustgis_tiles::cog::raster::fits(address, level, *cols, rows, &read)) {
+        let part = |pad: u32| {
+            let cols: Vec<(u32, u32)> =
+                strips.iter().map(|c| padded((edge(c.0, sx, l.width), edge(c.1, sx, l.width)), pad, l.width)).collect();
+            let rows = padded((edge(want.rows.0, sy, l.height), edge(want.rows.1, sy, l.height)), pad, l.height);
+            cols.iter().all(|cols| rustgis_tiles::cog::raster::fits(address, level, *cols, rows, &read)).then_some((cols, rows))
+        };
+        let full = pad(l);
+        if let Some((cols, rows)) = part(full) {
             window = Some((level, cols, rows));
             break;
+        }
+        // A generalisation reaching farther past the view than the tiles kept hold at the level
+        // the view needs (#3145) is read there with as much of its reach as fits, the most that
+        // does, rather than the view from a coarser level: said.
+        if level == needed && full > least && part(least).is_some() {
+            let (mut fits, mut over) = (least, full);
+            while over - fits > 1 {
+                let mid = fits + (over - fits) / 2;
+                if part(mid).is_some() { fits = mid } else { over = mid }
+            }
+            if let Some((cols, rows)) = part(fits) {
+                (window, cut) = (Some((level, cols, rows)), true);
+                break;
+            }
         }
         // Too large a part for the tiles kept (a view far wider than the screen, a file of many
         // bands stored together): a coarser level.
@@ -332,6 +353,7 @@ pub(crate) fn draw_in_place(
         // Read coarser than the view needs (too large a part for the tiles kept): the map shows
         // it, an export refuses it.
         (false, false) if level > needed => Err(TOO_LARGE.into()),
+        (false, false) if cut => Err(GENERALISE_CUT.into()),
         (false, false) => Ok(false),
     }
 }

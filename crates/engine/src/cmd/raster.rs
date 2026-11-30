@@ -1205,6 +1205,43 @@ fn relief_aerial(v: Option<f64>) -> Result<f64, String> {
     }
 }
 
+/// A Shaded Relief's generalisation outside 0 to [`GENERALIZE_MAX`] in the layers `which` picks of
+/// the maps `range` (a file written by hand, #3434 review) set to the nearest `raster.symbology`
+/// takes, as it is drawn: past the widest, the widest; below 0 or not a number, none. Said, with
+/// the layers, their maps and how many, as a project opens, maps are imported, layer files are
+/// added and an offline area's map opens.
+pub(crate) fn say_generalize_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: impl Fn(&rustgis_map::Layer) -> bool) {
+    let mut set = Vec::new();
+    for m in s.project.maps.get_mut(range).unwrap_or_default() {
+        let map = m.name.clone();
+        for l in m.layers.iter_mut().filter(|l| which(l)) {
+            let name = l.name.clone();
+            if let Some(RasterRenderer::ShadedRelief { generalize, .. }) = l.raster.as_mut().map(|r| &mut r.style.renderer)
+                && !(0.0..=GENERALIZE_MAX).contains(generalize)
+            {
+                let to = if *generalize > GENERALIZE_MAX { GENERALIZE_MAX } else { 0.0 };
+                set.push(format!("{name} in {map} ({generalize} m, now {to} m)"));
+                *generalize = to;
+            }
+        }
+    }
+    match set.as_slice() {
+        [] => {}
+        [one] => s.notify(
+            format!("{one}: its Shaded Relief's generalisation was outside 0 to {GENERALIZE_MAX} m, so it is set to the nearest it can be"),
+            false,
+        ),
+        _ => s.notify(
+            format!(
+                "{} Shaded Reliefs had a generalisation outside 0 to {GENERALIZE_MAX} m, so each is set to the nearest it can be: {}",
+                set.len(),
+                set.join(", ")
+            ),
+            false,
+        ),
+    }
+}
+
 /// A Shaded Relief's `"generalize"` (see `raster.symbology`), `v` being the number of metres given,
 /// if it is one: refused by name outside 0 to [`GENERALIZE_MAX`], never brought into it.
 pub(crate) fn relief_generalize(v: Option<f64>) -> Result<f64, String> {

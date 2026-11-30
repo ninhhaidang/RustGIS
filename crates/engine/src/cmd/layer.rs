@@ -4794,6 +4794,8 @@ pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) {
     super::connections::restore_active(s);
     s.wait_in_place_reads();
     super::project::say_conversion_fallbacks(s);
+    let active = s.project.active_map;
+    super::raster::say_generalize_out_of_range(s, active..active + 1, |l| ids.contains(&l.id));
     // Only the databases the added layers read can change here.
     let m = s.map();
     let keys: Vec<_> = ids.iter().filter_map(|id| m.layer(*id)?.source.as_ref()).flat_map(super::connections::layer_keys).collect();

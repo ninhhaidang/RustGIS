@@ -432,6 +432,9 @@ pub fn commands() -> Vec<C> {
                 }
                 s.project.maps.push(m);
                 s.project.active_map = s.project.maps.len() - 1;
+                // Nor their generalisations out of range (#3145), which are set and said here.
+                let opened = s.project.active_map;
+                super::raster::say_generalize_out_of_range(s, opened..opened + 1, |_| true);
             }
             s.active_layer = s.map().layers.first().map(|l| l.id);
             s.zoom_to(&extent);
