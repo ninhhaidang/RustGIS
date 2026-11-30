@@ -345,10 +345,10 @@ pub(crate) fn text_block_settings(p: &Value, current: (TextVAlign, f64, TextCase
     Ok((valign, spacing, case))
 }
 
-/// What a `font` given for an element that isn't a text is told.
-pub(in crate::cmd::layout) const ONLY_TEXT_FONT: &str = "only text elements take a font or a fallback";
+/// What a `font` given for an element that draws no text of a chosen family is told.
+pub(in crate::cmd::layout) const ONLY_TEXT_FONT: &str = "only text elements and north arrows take a font or a fallback";
 
-/// Whether `p` gives a `font` or a `fallback`, which only text elements take.
+/// Whether `p` gives a `font` or a `fallback`, which only text elements and north arrows take.
 pub(in crate::cmd::layout) fn gives_font(p: &Value) -> bool {
     ["font", "fallback"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()))
 }

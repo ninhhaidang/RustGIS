@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// A north arrow's rows in the grid.
 pub(super) fn north_arrow_rows(app: &mut RustGisApp, ui: &mut Ui, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::NorthArrow { style, fill, outline, .. } = &e.kind else { return };
+    let ElementKind::NorthArrow { style, fill, outline, font, font_name, .. } = &e.kind else { return };
     let id = e.id;
     let input_label = ui.label(tl!("Style"));
     egui::ComboBox::from_id_salt(("arrow_style", id))
@@ -31,5 +31,15 @@ pub(super) fn north_arrow_rows(app: &mut RustGisApp, ui: &mut Ui, e: &Element, u
             update(app, json!({key: crate::theme::rgba(c).hex()}));
         }
         ui.end_row();
+    }
+    // The N's font, chosen as a text's is.
+    let (mut family, mut named) = (*font, font_name.clone());
+    if crate::textform::font_rows(ui, egui::Id::unique(("arrow_font", id)), &mut family, &mut named, true) {
+        // A named family with its fallback, else the generic one.
+        let change = match &named {
+            Some(n) => json!({"font": n, "fallback": family.code()}),
+            None => json!({"font": family.code()}),
+        };
+        update(app, change);
     }
 }

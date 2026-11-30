@@ -6349,7 +6349,16 @@ fn north_arrow_styles_differ_and_take_their_colours() {
         let mut pm = Pixmap::new(80, 120).unwrap();
         pm.fill(tiny_skia::Color::WHITE);
         crate::canvas::with_canvas(&mut pm, |c| {
-            north_arrow(c, Rect::from_xywh(0.0, 0.0, 80.0, 120.0).unwrap(), style, fill, Rgba::rgb(0x22, 0x22, 0x22), 1.0, 0.0)
+            north_arrow(
+                c,
+                Rect::from_xywh(0.0, 0.0, 80.0, 120.0).unwrap(),
+                style,
+                fill,
+                Rgba::rgb(0x22, 0x22, 0x22),
+                crate::text::Face { bold: true, ..Default::default() },
+                1.0,
+                0.0,
+            )
         });
         pm
     };
@@ -6373,7 +6382,16 @@ fn a_north_arrow_turns_with_its_frame() {
         pm.fill(tiny_skia::Color::WHITE);
         let r = Rect::from_xywh(0.0, 0.0, 80.0, 120.0).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| {
-            north_arrow(c, r, ArrowStyle::Triangle, Rgba::rgb(0xFF, 0, 0), Rgba::rgb(0x22, 0x22, 0x22), 1.0, bearing)
+            north_arrow(
+                c,
+                r,
+                ArrowStyle::Triangle,
+                Rgba::rgb(0xFF, 0, 0),
+                Rgba::rgb(0x22, 0x22, 0x22),
+                crate::text::Face { bold: true, ..Default::default() },
+                1.0,
+                bearing,
+            )
         });
         let pts: Vec<(f64, f64)> = (0..120)
             .flat_map(|y| (0..80).map(move |x| (x, y)))

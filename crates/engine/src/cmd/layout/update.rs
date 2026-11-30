@@ -39,8 +39,8 @@ fn changed_indicators(kind: &ElementKind, v: &Value) -> Result<Vec<ExtentIndicat
 /// or when `p` has none. A bad value is an error, leaving nothing changed.
 pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<Option<ElementKind>, String> {
     match kind {
-        ElementKind::NorthArrow { frame, style, fill, outline } => {
-            if ["style", "fill", "outline"].iter().all(|k| p.get(k).is_none()) {
+        ElementKind::NorthArrow { frame, style, fill, outline, font, font_name } => {
+            if ["style", "fill", "outline", "font", "fallback"].iter().all(|k| p.get(k).is_none()) {
                 return Ok(None);
             }
             let style = match given_name(p, "style", "classic, compass, triangle or star")? {
@@ -48,11 +48,14 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                     .ok_or_else(|| format!("unknown north arrow style '{v}' (classic, compass, triangle or star)"))?,
                 None => *style,
             };
+            let (font, font_name) = text_font(p, (*font, font_name.clone()))?;
             Ok(Some(ElementKind::NorthArrow {
                 frame: *frame,
                 style,
                 fill: color(p, "fill", *fill)?,
                 outline: color(p, "outline", *outline)?,
+                font,
+                font_name,
             }))
         }
         ElementKind::ScaleBar {
@@ -395,6 +398,8 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::Text { italic, align, letter_spacing, font, font_name, .. }) => {
             Some((text_style(p, *italic, *align, *letter_spacing)?, text_font(p, (*font, font_name.clone()))?))
         }
+        // A north arrow's are read with its look, by `restyle`.
+        Some(ElementKind::NorthArrow { .. }) => None,
         _ if gives_font(p) => return Err(ONLY_TEXT_FONT.into()),
         _ => None,
     };
@@ -423,12 +428,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::Text { bold, .. }) => b(p, "bold").unwrap_or(*bold),
         _ => false,
     };
-    let font_told = match &new_text_style {
-        Some(((italic, _, _), (f, n))) if gives_font(p) => {
-            font_warning(*f, n.as_deref(), p.get("fallback").is_some_and(|v| !v.is_null()), (bold_now, *italic))
-        }
+    // The family asked for: a text's, or a north arrow's, whose `N` is bold.
+    let asked = match (&new_text_style, &restyled) {
+        (Some(((italic, _, _), (f, n))), _) => Some((*f, n.as_deref(), (bold_now, *italic))),
+        (None, Some(ElementKind::NorthArrow { font, font_name, .. })) => Some((*font, font_name.as_deref(), (true, false))),
         _ => None,
     };
+    let font_told = asked
+        .filter(|_| gives_font(p))
+        .and_then(|(f, n, style)| font_warning(f, n, p.get("fallback").is_some_and(|v| !v.is_null()), style));
     if p.get("radius").is_some_and(|v| !v.is_null())
         && !matches!(s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind), Some(ElementKind::Rectangle { .. }))
     {

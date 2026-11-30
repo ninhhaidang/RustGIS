@@ -1460,6 +1460,48 @@ fn a_text_element_takes_italic_alignment_and_spacing() {
     assert_eq!(said, !rustgis_engine::render::fonts::serif_available());
 }
 
+/// A north arrow's Font in the Format pane (#3467): Serif picked from the list is stored as one
+/// undoable step.
+#[test]
+fn a_north_arrows_font_is_picked_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, FontFamily};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Compass"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let arrow = app.session.project.layouts[li].elements.iter().find(|e| e.name == "North Arrow").unwrap().id;
+    app.layout.selected = Some(arrow);
+    let family = move |app: &RustGisApp| match &app.session.project.layouts[li].element(arrow).unwrap().kind {
+        ElementKind::NorthArrow { font, .. } => *font,
+        other => panic!("{other:?}"),
+    };
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert_eq!(family(h.state()), FontFamily::Sans);
+    h.get_by_role_and_label(Role::ComboBox, "Font").click();
+    h.run_steps(2);
+    h.get_by_label("Serif").click();
+    h.run_steps(3);
+    assert_eq!(family(h.state()), FontFamily::Serif);
+    // Said where no serif is installed, and only there.
+    let said = h.query_by_label_contains("No serif font is installed").is_some();
+    assert_eq!(said, !rustgis_engine::render::fonts::serif_available());
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(family(h.state()), FontFamily::Sans, "one step undoes it");
+}
+
 /// A text element's "Wrap to the box" (#2346): off as it is added, on when ticked, as one
 /// undoable step, and off again.
 #[test]

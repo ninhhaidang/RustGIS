@@ -112,6 +112,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-chart-outline",
     "layout-table-look",
     "layout-colorbar-labels",
+    "layout-north-arrow-font",
     "field-generation",
     "field-package",
     FIELD_CONFLICTS,

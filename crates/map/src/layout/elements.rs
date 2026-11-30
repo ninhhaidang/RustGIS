@@ -61,6 +61,12 @@ pub enum ElementKind {
         /// The outline and the `N`.
         #[serde(default = "ink")]
         outline: Rgba,
+        /// The `N`'s family, as a text's `font`; left out when sans.
+        #[serde(default, skip_serializing_if = "is_sans")]
+        font: FontFamily,
+        /// An installed family for the `N`, as a text's `font_name`.
+        #[serde(default, deserialize_with = "crate::symbology::de_font", skip_serializing_if = "Option::is_none")]
+        font_name: Option<String>,
     },
     ScaleBar {
         frame: u32,
@@ -463,7 +469,14 @@ impl ElementKind {
 
     /// A north arrow for `frame`, in the default style.
     pub fn north_arrow(frame: u32) -> ElementKind {
-        ElementKind::NorthArrow { frame, style: ArrowStyle::default(), fill: ink(), outline: ink() }
+        ElementKind::NorthArrow {
+            frame,
+            style: ArrowStyle::default(),
+            fill: ink(),
+            outline: ink(),
+            font: FontFamily::Sans,
+            font_name: None,
+        }
     }
 
     /// A scale bar for `frame`, in the default style.
@@ -743,6 +756,20 @@ impl ElementKind {
     /// older reader would draw it without and save it again without.
     pub fn colorbar_uses_labels(&self) -> bool {
         matches!(self, ElementKind::Colorbar { text_size, decimals, .. } if !is_colorbar_text_pt(text_size) || decimals.is_some())
+    }
+
+    /// The installed family a text or a north arrow's `N` is set in by name.
+    pub fn named_font(&self) -> Option<&str> {
+        match self {
+            ElementKind::Text { font_name, .. } | ElementKind::NorthArrow { font_name, .. } => font_name.as_deref(),
+            _ => None,
+        }
+    }
+
+    /// Whether this is a north arrow with a font of its own (#3467): an older reader would draw
+    /// its `N` in the sans and save it again without.
+    pub fn north_arrow_uses_font(&self) -> bool {
+        matches!(self, ElementKind::NorthArrow { font, font_name, .. } if !is_sans(font) || font_name.is_some())
     }
 
     /// Whether a chart uses what a chart had none of before (grouping, its statistic, its order,
