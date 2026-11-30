@@ -355,6 +355,11 @@ impl FeatureSource for GpkgMemSource {
         &self.info
     }
 
+    /// The immutable upload's exact count shows when a window contains the whole table in order.
+    fn window_row_order(&self, batch: &Batch) -> Option<super::WindowRowOrder> {
+        (batch.complete && self.info.count == Some(batch.features.len() as u64)).then_some(super::WindowRowOrder::WholeLayer)
+    }
+
     fn reads_own_box(&self) -> bool {
         true
     }

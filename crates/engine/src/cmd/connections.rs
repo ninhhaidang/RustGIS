@@ -647,7 +647,7 @@ fn reopen(s: &mut Session, c: &Connection, saved: bool, session: bool, mode: Reo
         if matches!(mode, ReopenMode::Login { .. }) {
             src.allow_reconnect();
         }
-        src.error = None;
+        src.clear_error();
         match src.open() {
             Ok(()) => result.opened += 1,
             Err(e) => {

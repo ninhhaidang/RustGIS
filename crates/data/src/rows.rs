@@ -28,6 +28,11 @@ impl Query {
         self.expr.as_ref().is_none_or(|expr| query::matches(expr, dataset, row, env))
     }
 
+    /// Tests a row in a window, with its offset from the corresponding whole-layer position.
+    pub fn matches_at(&self, dataset: &Dataset, row: usize, env: &query::Env, offset: usize) -> bool {
+        self.expr.as_ref().is_none_or(|expr| query::matches_at(expr, dataset, row, env, offset))
+    }
+
     /// Match a chunk row with the default expression environment. `offset` counts source rows
     /// preceding this chunk, including rows earlier chunks excluded; callers own that count.
     pub fn matches_in_chunk(&self, dataset: &Dataset, row: usize, offset: usize) -> bool {

@@ -76,6 +76,11 @@ impl FeatureSource for LidarSource {
         self.crs
     }
 
+    /// Point ids are zero-based file offsets. They are dense when the reader retained every point.
+    fn window_row_order(&self, _: &Batch) -> Option<super::WindowRowOrder> {
+        (self.info.count == Some(self.features.len() as u64)).then_some(super::WindowRowOrder::IdsStartingAt(0))
+    }
+
     /// A box in the file's own system is tested against the points as they are.
     fn reads_own_box(&self) -> bool {
         true

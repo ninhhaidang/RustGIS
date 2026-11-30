@@ -323,6 +323,12 @@ impl FeatureSource for GeoJsonSource {
         &self.info
     }
 
+    /// The unchanged file's open-time scan excluded unreadable features before numbering places.
+    fn window_row_order(&self, batch: &Batch) -> Option<super::WindowRowOrder> {
+        let metadata = std::fs::metadata(&self.path).ok()?;
+        (batch.skipped == 0 && self.version == FileVersion::of(&metadata)).then_some(super::WindowRowOrder::IdsStartingAt(1))
+    }
+
     fn reads_own_box(&self) -> bool {
         true
     }

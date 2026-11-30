@@ -15,7 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::projection::Flat;
-use rustgis_data::source::{Batch, FeatureSource, Request, SourceInfo};
+use rustgis_data::source::{Batch, FeatureSource, Request, SourceInfo, WindowRowOrder};
 use rustgis_geom::{Coord, Extent};
 use serde::{Deserialize, Serialize};
 
@@ -182,6 +182,12 @@ pub struct SourceLayer {
     read_note_kinds: Vec<String>,
     #[serde(skip)]
     window: Option<Window>,
+    /// How positions in the current window relate to positions in the layer.
+    #[serde(skip)]
+    pub(crate) row_order: Option<WindowRowOrder>,
+    /// The window's numbering refusal outlives a temporary read or traversal error.
+    #[serde(skip)]
+    row_order_refused: bool,
     /// Whole-source thinning decisions shared by render snapshots, independent of view rows.
     #[serde(skip)]
     render_lod: Arc<Mutex<render_lod::Decisions>>,
@@ -911,6 +917,8 @@ impl SourceLayer {
             byte_budget: _,
             estimated_row_bytes: _,
             full_read: _,
+            row_order: _,
+            row_order_refused: _,
             saved_selection: _,
             grids: _,
             window_fields: _,
@@ -1111,11 +1119,18 @@ impl SourceLayer {
         })
     }
 
-    /// Clears a recovered failure and its notice marker, even between notice passes.
+    /// Clears a recovered failure, retaining any unresolved window-numbering refusal.
     pub fn clear_error(&mut self) {
         self.schema_refused = false;
-        self.error = None;
+        self.error = self.row_order_refused.then(|| window::ROW_ORDER_REFUSAL.to_string());
         self.error_said = None;
+    }
+
+    /// A whole-source draw can succeed while the window still cannot number its rows.
+    pub fn clear_whole_draw_error(&mut self) {
+        if !self.row_order_refused || self.error.as_deref() != Some(window::ROW_ORDER_REFUSAL) {
+            self.clear_error();
+        }
     }
 
     /// Takes each persistent read failure once, so redraws do not repeat its notice. A successful
@@ -2046,13 +2061,15 @@ impl SourceLayer {
         let text = text.map(str::trim).filter(|t| !t.is_empty());
         let page = env.page.as_ref().filter(|_| text.is_some_and(rustgis_data::query::reads_series_page));
         if self.query.as_ref().map(|q| (q.text.as_str(), q.fields.as_slice(), q.env.page.as_ref())) != text.map(|t| (t, fields, page)) {
+            let reread = self.handle.as_ref().is_some_and(|h| h.visits_chunks())
+                || [text, self.query.as_ref().map(|q| q.text.as_str())].into_iter().flatten().any(rustgis_data::query::reads_row_number);
             self.query = text.map(|t| Query {
                 text: t.to_string(),
                 fields: fields.to_vec(),
                 env: rustgis_data::query::Env { page: page.cloned(), ..Default::default() },
             });
-            // A source that can't be walked reads the same rows whatever the query.
-            if self.handle.as_ref().is_some_and(|h| h.visits_chunks()) {
+            // Row numbering also needs a fresh window to verify its order or report a refusal.
+            if reread {
                 self.reread();
             }
         }
@@ -2060,6 +2077,11 @@ impl SourceLayer {
 
     /// Drops disposable view rows while retaining decisions about the unchanged full source.
     pub(crate) fn reset_window(&mut self) {
+        self.row_order = None;
+        self.row_order_refused = false;
+        if self.error.as_deref() == Some(window::ROW_ORDER_REFUSAL) {
+            self.clear_error();
+        }
         self.window = None;
         self.pending = None;
         self.ready_cache = None;
@@ -2246,14 +2268,21 @@ impl SourceLayer {
                     let (extent, own) = (p.extent, p.own);
                     let (kept, filtered, whole) = (b.features.len(), cache.filtered, cache.whole);
                     let w = Window { extent, complete: b.complete, whole, matched: b.matched, kept, filtered, own };
+                    self.row_order = cache.row_order;
+                    self.row_order_refused = cache.row_order_refused;
                     self.ready_cache = Some(cache);
                     self.window = Some(w);
-                    self.clear_error();
+                    if self.row_order_refused {
+                        self.error = Some(window::ROW_ORDER_REFUSAL.into());
+                    } else {
+                        self.clear_error();
+                    }
                     return Polled::Done(w, Box::new(b));
                 }
                 Some(Err(e)) => {
                     self.pending = None;
                     self.ready_cache = None;
+                    self.row_order = None;
                     self.saved_selection.clear();
                     self.error = Some(e.clone());
                     // Not read again until the view moves past it.
@@ -2408,6 +2437,8 @@ impl SourceLayer {
             byte_budget: _,
             estimated_row_bytes: _,
             full_read: _,
+            row_order: _,
+            row_order_refused: _,
             saved_selection: _,
             grids: _,
             window_fields: _,
@@ -2499,6 +2530,52 @@ impl SourceLayer {
 
 #[cfg(test)]
 mod tests {
+    /// A failed window read followed by successful whole drawing cannot erase its numbering refusal.
+    #[test]
+    fn row_number_refusal_survives_a_failed_read_and_recovered_draw() {
+        use super::{Pending, Polled, SourceLayer, window};
+        use rustgis_data::source::Request;
+        use rustgis_data::{Dataset, Geometry, GeometryType};
+        use rustgis_geom::Coord;
+        use std::sync::{Arc, Mutex};
+
+        let mut ds = Dataset::new("sites", GeometryType::Point, Vec::new());
+        for x in [-20.0, 20.0] {
+            ds.push(Some(Geometry::Point(Coord::new(x, 0.0))), Vec::new());
+        }
+        let bytes = Arc::new(rustgis_data::source::fgb::write(&ds).unwrap());
+        let handle = rustgis_data::source::open_shared("sites.fgb", bytes.clone(), None).unwrap();
+        let all = handle.read(&Request { extent: None, own: None, limit: 2 }).unwrap();
+        let first = all.features.first().unwrap().geometry.as_ref().unwrap().extent().padded(0.0, 0.1);
+        let second = all.features.last().unwrap().geometry.as_ref().unwrap().extent().padded(0.0, 0.1);
+        let mut source = SourceLayer::from_bytes("sites.fgb", bytes, None, handle);
+        source.set_query(Some("@row_number = 1"), &[], &Default::default());
+        source.start(second, true);
+        assert!(matches!(source.poll(true), Polled::Done(..)));
+        assert_eq!(source.error_unsaid().as_deref(), Some(window::ROW_ORDER_REFUSAL));
+
+        // Land a worker's I/O failure through the same poll path as a real failed read.
+        source.pending = Some(Arc::new(Pending {
+            extent: second,
+            own: None,
+            result: Mutex::new(Some(Err("temporary source failure".into()))),
+            still: None,
+        }));
+        assert!(matches!(source.poll(true), Polled::Failed(_)));
+        assert_eq!(source.error_unsaid().as_deref(), Some("temporary source failure"));
+        source.clear_whole_draw_error();
+        assert_eq!(source.error_unsaid().as_deref(), Some(window::ROW_ORDER_REFUSAL));
+        source.clear_whole_draw_error();
+        assert_eq!(source.error_unsaid(), None, "a repeated draw must not repeat the refusal notice");
+
+        source.start(first, true);
+        assert!(matches!(source.poll(true), Polled::Done(..)));
+        assert!(source.read_error().is_none(), "a proven window recovers the refusal");
+        source.error = Some("ordinary traversal failure".into());
+        source.clear_whole_draw_error();
+        assert!(source.read_error().is_none(), "ordinary recovered failures still clear");
+    }
+
     #[test]
     fn whole_layer_report_keeps_effective_conversion_notes_and_dimensions() {
         use rustgis_data::{Dataset, GeometryType};

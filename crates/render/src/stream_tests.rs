@@ -2375,3 +2375,83 @@ fn streamed_row_number_keeps_layer_position_across_chunks() {
         assert!(got.pixmap.data() == expected.pixmap.data(), "{name}: streamed pixels differed from whole layer");
     }
 }
+
+/// Complete Shapefile drawings must not clear the interaction window's numbering refusal.
+#[test]
+fn streamed_row_number_refusal_survives_whole_draw() {
+    rustgis_data::source::shp::use_temporary_index_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("sites.shp");
+    let mut ds = Dataset::new("sites", GeometryType::Point, vec![]);
+    for x in [-20.0, 20.0] {
+        ds.push(Some(Geometry::Point(Coord::new(x, 0.0))), vec![]);
+    }
+    rustgis_data::io::write_path(&ds, &path).unwrap();
+    for pitch in [0.0, 0.4] {
+        let source = rustgis_data::source::open_path(&path, None).unwrap();
+        let mut map = Map::new("refused interaction window");
+        map.basemap = rustgis_map::Basemap::Blank;
+        let id = map.add_streamed("Sites", SourceLayer::from_path(path.to_string_lossy(), None, source));
+        map.layer_mut(id).unwrap().definition_query = Some("@row_number = 1".into());
+        let mut camera = Camera::new(rustgis_geom::lonlat_to_merc(Coord::new(20.0, 0.0)), 30.0);
+        camera.pitch = pitch;
+        let view = View { width: 240.0, height: 120.0, pixels_per_point: 1.0, camera, sky: false };
+        settle(&mut map, &view);
+        let layer = map.layer_mut(id).unwrap();
+        assert_eq!(layer.dataset.features.len(), 1);
+        layer.selection = vec![0];
+        let error = layer.source.as_ref().unwrap().read_error().unwrap();
+        assert!(error.contains("Use Load All Features"), "{error}");
+        assert!(render_with_backend(&mut map, &view, true, Backend::Cpu).is_some());
+        let layer = map.layer(id).unwrap();
+        assert_eq!(layer.source.as_ref().unwrap().read_error(), Some(error));
+        assert_eq!(layer.selection, vec![0]);
+        assert_eq!(layer.query_rows(&layer.dataset), Some(vec![false]));
+    }
+}
+
+/// A map export must report an unnumbered window rather than write a picture missing its layer.
+#[test]
+fn streamed_row_number_refusal_reaches_map_export() {
+    for pitch in [0.0, 35.0] {
+        row_number_export_refusal(pitch, false);
+    }
+}
+
+/// A complete point layer must not strip a refused window's source from the tilted snapshot.
+#[test]
+fn streamed_row_number_refusal_survives_tilted_snapshot() {
+    row_number_export_refusal(35.0, true);
+}
+
+/// Exercises exports with one window source, or with an additional complete depth snapshot.
+fn row_number_export_refusal(pitch: f64, mixed: bool) {
+    let mut ds = Dataset::new("sites", GeometryType::Point, vec![]);
+    for x in [-20.0, 20.0] {
+        ds.push(Some(Geometry::Point(Coord::new(x, 0.0))), vec![]);
+    }
+    let bytes = std::sync::Arc::new(rustgis_data::source::fgb::write(&ds).unwrap());
+    let source = rustgis_data::source::open_shared("sites.fgb", bytes.clone(), None).unwrap();
+    let mut map = Map::new("refused window");
+    map.basemap = rustgis_map::Basemap::Blank;
+    let id = map.add_streamed("Sites", SourceLayer::from_bytes("sites.fgb", bytes, None, source));
+    let layer = map.layer_mut(id).unwrap();
+    layer.definition_query = Some("@row_number = 1".into());
+    let whole = layer.load_all().unwrap();
+    let second = whole.features.last().unwrap().geometry.as_ref().unwrap().extent().center();
+    if mixed {
+        let other = map.add_dataset(whole.clone());
+        *map.layer_mut(other).unwrap() = streamed(map.layer(other).unwrap(), 1);
+    }
+    let view = View {
+        width: 240.0,
+        height: 120.0,
+        pixels_per_point: 1.0,
+        camera: Camera { pitch, ..Camera::new(rustgis_geom::lonlat_to_merc(second), 30.0) },
+        sky: false,
+    };
+    let why = render_png(&mut map, &view).unwrap_err();
+    assert!(why.contains("Sites") && why.contains("@row_number") && why.contains("Use Load All Features"), "{why}");
+    map.layer_mut(id).unwrap().definition_query = None;
+    assert!(render_png(&mut map, &view).is_ok(), "clearing the query must recover the export");
+}

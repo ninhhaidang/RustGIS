@@ -522,6 +522,20 @@ pub fn rounded_dates_note(fields: &[crate::Field], counts: &[usize]) -> Option<c
     Some(crate::loss::Note::loss(crate::loss::LossCode::ChangedRounded, text))
 }
 
+/// What a read proves about its window's positions in the layer.
+#[derive(Clone, Copy)]
+pub enum WindowRowOrder {
+    /// The read returned every feature in layer order.
+    WholeLayer,
+    /// IDs are increasing and are the zero-based layer positions plus this first ID.
+    IdsStartingAt(u64),
+}
+
+/// A view containing the file prefix can prove its record ids are dense row numbers.
+fn dense_one_based_prefix(rows: &[Feature]) -> Option<WindowRowOrder> {
+    rows.iter().enumerate().all(|(i, row)| row.id == i as u64 + 1).then_some(WindowRowOrder::IdsStartingAt(1))
+}
+
 /// A vector data source read in place.
 pub trait FeatureSource: Send + Sync {
     /// Whether the map draws the source by complete traversal ([`FeatureSource::visit_chunks`])
@@ -615,6 +629,12 @@ pub trait FeatureSource: Send + Sync {
     fn reads_own_box(&self) -> bool {
         false
     }
+    /// The window's ordering, when it proves the positions of its rows in the whole layer.
+    /// Physical record positions alone are insufficient when earlier records can be skipped.
+    fn window_row_order(&self, _batch: &Batch) -> Option<WindowRowOrder> {
+        None
+    }
+
     /// The encoding the source's text values are read in, for the notice of those that aren't
     /// valid in it ([`not_utf8_note`]).
     fn text_encoding(&self) -> &'static str {
@@ -922,6 +942,10 @@ impl FeatureSource for Fetching {
 
     fn holds_more_than(&self, n: u64) -> Option<bool> {
         self.0.holds_more_than(n)
+    }
+
+    fn window_row_order(&self, batch: &Batch) -> Option<WindowRowOrder> {
+        self.0.window_row_order(batch)
     }
 
     fn says_unplaced_at_open(&self) -> bool {

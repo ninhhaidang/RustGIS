@@ -139,7 +139,7 @@ fn read_whole(
         return None;
     }
     if let Some(source) = &mut layer.source {
-        source.clear_error();
+        source.clear_whole_draw_error();
     }
     Some(())
 }

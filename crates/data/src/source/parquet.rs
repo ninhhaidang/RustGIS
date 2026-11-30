@@ -633,6 +633,11 @@ impl FeatureSource for ParquetSource {
         (lo.is_finite() && hi.is_finite() && lo <= hi).then_some((lo, hi))
     }
 
+    /// A read assigns physical record ids even when records are skipped.
+    fn window_row_order(&self, batch: &Batch) -> Option<super::WindowRowOrder> {
+        super::dense_one_based_prefix(&batch.features)
+    }
+
     fn reads_own_box(&self) -> bool {
         true
     }
