@@ -628,6 +628,17 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     that order, and the others after them as the map draws them, a layer added to the map later
     among those. The map is not changed. `[]` returns to the map's order. A renamed layer keeps
     its place.
+  - **Column breaks** (`"columnBreaks"`): a legend shares its rows out among its columns by
+    itself, unless it is told which layers start one:
+    `layout.update {"element": 3, "columnBreaks": ["Rivers", "Roads"]}` draws what is listed before
+    Rivers in the first column, from Rivers in the second and from Roads in the third, up to six
+    columns. Layers are named as in `"layerOrder"`, and the columns follow the order the legend
+    lists them in. The first layer listed starts the first column anyway, and a layer the legend
+    doesn't list starts none; of layers sharing a name, only the first listed starts one. The
+    breaks set the columns, so `"columns"` above 1 and the fits that add columns are refused beside
+    them (send `"columns": 1` and `"fit": "manual"` in the same call to a legend that has them);
+    `"fit": "adjustSize"` still shrinks the text. A column taller than the box loses its last rows,
+    which is said. `[]` takes the breaks off. A renamed layer keeps its column.
   - **Labels**: a legend can show a layer under a label instead of its name, so a layer named for
     a plugin or a script (`BrasilData: Setores censitários 2022 (MG)`, `setores_mg_2022_clip`)
     reads well on the page while it keeps its name everywhere else. Scripts give

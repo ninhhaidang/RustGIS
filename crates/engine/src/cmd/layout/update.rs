@@ -463,6 +463,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             _ => None,
         }
     };
+    // And the layers it starts its columns at (#3445).
+    let new_breaks = {
+        let l = s.project.layouts.get(li).ok_or("no layout")?;
+        match l.element(id).map(|e| &e.kind) {
+            Some(ElementKind::Legend { frame, .. }) => legend_column_breaks(s, l, *frame, p)?,
+            _ if p.get("columnBreaks").is_some_and(|v| !v.is_null()) => return Err(ONLY_LEGEND_BREAKS.into()),
+            _ => None,
+        }
+    };
     // And its labels, put in over those it has.
     let new_labels = {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
@@ -547,6 +556,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     if new_columns.is_some() && !is_legend {
         return Err(ONLY_LEGEND_COLUMNS.into());
+    }
+    if let Some(ElementKind::Legend { column_breaks, columns, fit, .. }) = kind_of {
+        columns_set_by_breaks(
+            (new_breaks.as_deref().unwrap_or(column_breaks), new_breaks.is_some()),
+            (new_columns.unwrap_or(*columns), new_columns.is_some()),
+            (new_fit.unwrap_or(*fit), new_fit.is_some()),
+        )?;
     }
     // A picture's new image, or its file read again, before anything changes; refused before any
     // file is read on another element.
@@ -677,6 +693,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             show_no_data,
             exclude,
             layer_order,
+            column_breaks,
             columns,
             labels,
             text_size,
@@ -705,6 +722,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(names) = new_order {
                 *layer_order = names;
+            }
+            if let Some(names) = new_breaks {
+                *column_breaks = names;
             }
             if let Some(v) = new_fit {
                 *fit = v;

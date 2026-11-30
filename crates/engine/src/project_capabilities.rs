@@ -184,6 +184,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-nested-sizes", command_uses_legend_nested_sizes),
     ("layout-extent-indicators", command_uses_extent_indicators),
     ("layout-legend-order", command_uses_legend_order),
+    ("layout-legend-column-breaks", command_uses_legend_column_breaks),
     ("layout-picture-source", command_uses_picture_source),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
@@ -665,6 +666,25 @@ fn command_uses_legend_order(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a legend with its own order of layers.
 fn legend_orders_layers(e: &rustgis_map::layout::Element) -> bool {
     matches!(&e.kind, rustgis_map::layout::ElementKind::Legend { layer_order, .. } if !layer_order.is_empty())
+}
+
+/// A layout command that gives a legend the layers its columns start at (#3445): an older reader
+/// ignores `columnBreaks`, and a legend saved with them, sharing its rows out itself. `null` and
+/// an empty list only take them off.
+fn command_uses_legend_column_breaks(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => {
+            params.get("columnBreaks").and_then(Value::as_array).is_some_and(|names| !names.is_empty())
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"column_breaks\""], legend_breaks_columns),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_column_breaks)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a legend that says where its columns start.
+fn legend_breaks_columns(e: &rustgis_map::layout::Element) -> bool {
+    matches!(&e.kind, rustgis_map::layout::ElementKind::Legend { column_breaks, .. } if !column_breaks.is_empty())
 }
 
 /// A layout command that makes a legend show feature counts (#3237): an older reader ignores
@@ -1745,6 +1765,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_nested_sizes_features), "layout-legend-nested-sizes"),
         (elements().any(extent_indicators_features), "layout-extent-indicators"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
+        (elements().any(legend_breaks_columns), "layout-legend-column-breaks"),
         (elements().any(pictures_with_files), "layout-picture-source"),
         (elements().any(bar_details), "layout-scale-bar-details"),
         (layouts.iter().any(|l| l.paper.is_some()), "layout-page-color"),
@@ -2146,6 +2167,7 @@ mod tests {
             (&["layout-extent-indicators"], "layout.addElement", json!({"kind": "extentIndicator", "frame": 1, "of": 2})),
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
+            (&["layout-legend-column-breaks"], "layout.update", json!({"element": 1, "columnBreaks": ["a"]})),
             (&["layout-picture-source"], "layout.update", json!({"element": 1, "path": "logo.png"})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),

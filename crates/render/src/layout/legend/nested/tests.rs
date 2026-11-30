@@ -29,6 +29,7 @@ fn options(sizes: LegendSizes) -> LegendOptions<'static> {
         names: false,
         exclude: &[],
         layer_order: &[],
+        column_breaks: &[],
         labels: &LABELS,
         class_labels: &CLASSES,
         counts: None,

@@ -169,6 +169,7 @@ impl PublicationLegend {
                     text_size: text_pt,
                     exclude: &exclude,
                     layer_order: &[],
+                    column_breaks: &[],
                     labels: &labels,
                     class_labels: &rustgis_map::layout::ClassLabels::NONE,
                     show_counts: false,

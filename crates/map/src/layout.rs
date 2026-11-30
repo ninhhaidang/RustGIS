@@ -638,6 +638,7 @@ impl Layout {
                 ElementKind::Legend {
                     exclude,
                     layer_order,
+                    column_breaks,
                     columns,
                     labels,
                     text_size,
@@ -670,6 +671,13 @@ impl Layout {
                     layer_order.retain(|name| named.insert(name.to_ascii_lowercase()));
                     layer_order.truncate(MAX_LEGEND_EXCLUDED);
                     cut |= layer_order.len() < ordered;
+                    // The names that start a column the same way, no more than the columns after
+                    // the first.
+                    let broken = column_breaks.len();
+                    let mut breaking = std::collections::HashSet::new();
+                    column_breaks.retain(|name| breaking.insert(name.to_ascii_lowercase()));
+                    column_breaks.truncate(MAX_LEGEND_COLUMNS - 1);
+                    cut |= column_breaks.len() < broken;
                     *columns = legend_columns_in_range(*columns);
                     // The same for the names labelled; a label is cut to its length, and a blank
                     // one shows the name, as it would without.

@@ -351,6 +351,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind != "legend" && gives(p, "layerOrder") {
         return Err(ONLY_LEGEND_ORDER.into());
     }
+    if kind != "legend" && gives(p, "columnBreaks") {
+        return Err(ONLY_LEGEND_BREAKS.into());
+    }
     if kind != "legend" && p.get("columns").is_some_and(|v| !v.is_null()) {
         return Err(ONLY_LEGEND_COLUMNS.into());
     }
@@ -481,6 +484,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let exclude = legend_exclude(s, l, frame, p)?.unwrap_or_default();
             let layer_order = legend_layer_order(s, l, frame, p)?.unwrap_or_default();
             let columns = legend_columns_param(p)?.unwrap_or(1);
+            let column_breaks = legend_column_breaks(s, l, frame, p)?.unwrap_or_default();
             let labels = match legend_labels(s, l, frame, p)? {
                 Some(given) => with_labels(&BTreeMap::new(), given)?,
                 None => BTreeMap::new(),
@@ -496,6 +500,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let show_counts = legend_counts_param(p)?.map_or(FeatureCounts::Hidden, FeatureCounts::from_shown);
             let subtitle = legend_subtitle_param(p)?.unwrap_or_default();
             let sizes = legend_sizes_param(p)?.unwrap_or_default();
+            columns_set_by_breaks((&column_breaks, true), (columns, true), (fit, true))?;
             (
                 "Legend",
                 place(p, l, (pw - 70.0, 45.0, 60.0, 80.0))?,
@@ -507,6 +512,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     show_no_data,
                     exclude,
                     layer_order,
+                    column_breaks,
                     columns,
                     labels,
                     color: ink,
@@ -1131,6 +1137,7 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "showNoData",
     "exclude",
     "layerOrder",
+    "columnBreaks",
     "columns",
     "labels",
     "classLabels",

@@ -390,6 +390,13 @@ draws them and saving the legend again without its order (#3279). Saved `layout.
 list need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a legend
 requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend that says where its columns start (`column_breaks` on a legend element)
+require `layout-legend-column-breaks`, so an older reader refuses them instead of sharing the rows
+out itself and saving the legend again without its breaks (#3445). Saved `layout.addElement` and
+`layout.update` commands whose `columnBreaks` names a layer require it too; `null` and an empty
+list need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a legend
+requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a layout picture that remembers the file it was read from (`source` on a picture
 element) require `layout-picture-source`, so an older reader refuses them instead of drawing the
 word Picture for a picture with no image and saving it again without its file. A saved
