@@ -818,6 +818,10 @@ pub type Queried = (Vec<crate::Field>, Batch);
 fn query_now(file: &std::sync::Arc<remote::Remote>, columns: &[String], req: &Request) -> Result<Queried> {
     let cols: Vec<&str> = columns.iter().map(String::as_str).collect();
     let src = parquet::ParquetSource::open_remote(file.clone(), &url_name(file.url()))?.with_columns(&cols).exact();
+    // A caller takes the rows' places for longitude/latitude, and has no notices.
+    if let Some(why) = src.refusal() {
+        return Err(DataError::Format(format!("GeoParquet: {why}")));
+    }
     let batch = src.read(req)?;
     Ok((src.info().fields.clone(), batch))
 }

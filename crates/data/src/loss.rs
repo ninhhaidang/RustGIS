@@ -107,6 +107,12 @@ loss_codes! {
         "A coordinate system's name or definition could not be written with the data, so the file holds the coordinates without it.",
         "Keep the source file's coordinate system definition with the export, or export in WGS 84, which every format can name."
     ),
+    DroppedEpoch => (
+        "dropped.epoch",
+        Dropped,
+        "The date the coordinates are valid at (the coordinate epoch) was not kept, so positions are read as if the coordinate system did not change over time.",
+        "Keep the source file where the epoch matters, or convert the coordinates to a system that does not move with the ground before adding them."
+    ),
     DroppedFeature => (
         "dropped.feature",
         Dropped,
@@ -176,7 +182,7 @@ loss_codes! {
     ApproximatedCurve => (
         "approximated.curve",
         Approximated,
-        "Curves, circles or rotated boxes were drawn or written as straight segments.",
+        "Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.",
         "Keep the source file where exact curves matter: RustGIS draws curves as straight segments."
     ),
     AssumedNullMarker => (

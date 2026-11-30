@@ -1,0 +1,897 @@
+//! What a Parquet file declares about its geometry: the column holding it, its coordinate system,
+//! its edges and its epoch. From the column's native type (`GEOMETRY` or `GEOGRAPHY`), which is the
+//! source of truth when there is one, and from the `geo` metadata of GeoParquet
+//! (<https://github.com/opengeospatial/geoparquet/blob/v2.0.0/format-specs/geoparquet.md>,
+//! <https://github.com/apache/parquet-format/blob/apache-parquet-format-2.12.0/Geospatial.md>).
+
+use super::{DataError, ParquetMetaData, Physical, Reproject, Result, crs_code, is_crs84};
+use crate::loss::{LossCode, Note, Notes};
+use crate::raster::Crs;
+use crate::raster::planetary::{self, Declared};
+use crate::raster::wkt::clip;
+use parquet::basic::LogicalType;
+use serde_json::{Value, json};
+
+/// The names taken for a geometry column's when nothing says which column it is.
+const USUAL_NAMES: [&str; 5] = ["geometry", "geom", "wkb_geometry", "the_geom", "wkb"];
+
+/// The metadata's major versions read: before 1.0, 1.x and 2.x.
+const MAJOR_VERSIONS: std::ops::RangeInclusive<u32> = 0..=2;
+
+/// The longest authority, or code, of a native type's `authority:code`.
+const MAX_NAME: usize = 64;
+
+/// The longest PROJJSON, in bytes, read to compare two definitions by their parameters.
+const MAX_DEFINITION: usize = 64 << 10;
+
+/// A column's native type.
+struct Native {
+    /// Its `crs` as written; absent means OGC:CRS84.
+    crs: Option<String>,
+    /// A `GEOGRAPHY`'s edges; `None` for a `GEOMETRY`, whose edges are straight.
+    edges: Option<String>,
+}
+
+/// The geometry column of a file and what the file declares about it.
+pub(super) struct Column {
+    pub name: String,
+    /// Its leaf column index.
+    pub leaf: usize,
+    /// The `geo` metadata, when the file has some that can be read.
+    geo: Option<Value>,
+    native: Option<Native>,
+    /// The coordinate system, resolved.
+    pub reproject: Reproject,
+    /// What was assumed, dropped or left unused. The columns left out aren't among them.
+    pub notes: Notes,
+    /// A `bbox` struct that nothing declares is this column's: the metadata names the column, or
+    /// it has a usual name and no other is before it, or it is the only geometry column.
+    pub plain_bbox: bool,
+    /// The file says that its coordinate system is unknown ([`unknown_note`]).
+    pub unknown_crs: bool,
+}
+
+impl Column {
+    /// Finds the geometry column and its coordinate system. The column is the `geo` metadata's
+    /// primary one, else one with a native type (one of the usual names first, else the first in
+    /// the file, saying which when there are several), else a binary one with a usual name.
+    pub(super) fn find(md: &ParquetMetaData) -> Result<Column> {
+        let schema = md.file_metadata().schema_descr();
+        let mut notes = Notes::new();
+        let geo_text = key(md, "geo");
+        let geo = geo_text.and_then(|v| serde_json::from_str::<Value>(v).ok()).filter(Value::is_object);
+        if let Some(geo) = &geo {
+            check_version(geo)?;
+        }
+        // The top-level columns, which may hold the geometry, with their leaf index.
+        let columns: Vec<(usize, &str)> = (0..schema.num_columns())
+            .filter_map(|i| {
+                let c = schema.columns().get(i)?;
+                (c.path().parts().len() == 1 && c.max_rep_level() == 0).then(|| (i, c.name()))
+            })
+            .collect();
+        let binary = |i: usize| schema.column(i).physical_type() == Physical::BYTE_ARRAY;
+        let (leaf, name, plain_bbox) = match geo.as_ref().and_then(|g| g.get("primary_column")).and_then(Value::as_str) {
+            Some(primary) => {
+                let (leaf, name) = columns
+                    .iter()
+                    .copied()
+                    .find(|(_, c)| *c == primary)
+                    .ok_or_else(|| DataError::Format(format!("no column '{primary}'")))?;
+                (leaf, name, true)
+            }
+            None => {
+                let natives: Vec<(usize, &str)> =
+                    columns.iter().copied().filter(|&(i, _)| binary(i) && native(schema.column(i).logical_type_ref()).is_some()).collect();
+                let named: Vec<(usize, &str)> = columns.iter().copied().filter(|&(i, _)| binary(i)).collect();
+                let found = usual(&natives)
+                    .or_else(|| natives.first().copied())
+                    .or_else(|| usual(&named))
+                    .ok_or_else(|| DataError::Format("not a GeoParquet file: no geometry column".into()))?;
+                if natives.len() > 1 {
+                    notes.push(format!(
+                        "it has {} geometry columns and nothing says which is the main one: '{}' is read",
+                        natives.len(),
+                        clip(found.1)
+                    ));
+                }
+                let plain_bbox = usual(&named).map_or(natives.len() == 1, |usual| usual == found);
+                (found.0, found.1, plain_bbox)
+            }
+        };
+        let native = native(schema.column(leaf).logical_type_ref());
+        let name = name.to_string();
+        let mut column =
+            Column { name, leaf, geo, native, reproject: Reproject { crs: Crs::LonLat, t: None }, notes, plain_bbox, unknown_crs: false };
+        let encoding = column.meta().and_then(|c| c.get("encoding")).and_then(Value::as_str).unwrap_or("WKB");
+        if !encoding.eq_ignore_ascii_case("wkb") {
+            return Err(DataError::Unsupported(format!("GeoParquet geometry encoding '{}' (only WKB is read)", clip(encoding))));
+        }
+        if !binary(leaf) {
+            return Err(DataError::Format(format!("geometry column '{}' is not binary", column.name)));
+        }
+        let unread_geo = geo_text.is_some() && column.geo.is_none();
+        let crs = column.crs(md);
+        column.reproject = match crs {
+            // Without the type, the system is only in the metadata that can't be read.
+            Said::Default if unread_geo && column.native.is_none() => {
+                column.notes.push(Note::loss(
+                    LossCode::AssumedCrs,
+                    "its 'geo' metadata can't be read, so its coordinate system isn't known; read as longitude/latitude",
+                ));
+                Reproject::from_crs(Crs::LonLat, &mut column.notes)
+            }
+            crs => column.resolve(crs)?,
+        };
+        if unread_geo && column.native.is_some() {
+            column.notes.push("its 'geo' metadata can't be read, so only its geometry column's own type is used");
+        }
+        // An empty file loses nothing.
+        if md.file_metadata().num_rows() != 0 {
+            column.note_epoch();
+            column.note_edges(md);
+        }
+        Ok(column)
+    }
+
+    /// Whether every row group's statistics list its geometries' types, all of them points.
+    fn native_points(&self, md: &ParquetMetaData) -> bool {
+        // 1 is a point and 4 a multipoint.
+        self.native_types(md).all(|t| t.is_some_and(|t| t.iter().all(|t| matches!(t % 1000, 1 | 4))))
+    }
+
+    /// Whether the statistics of any row group list a type with Z or M values.
+    pub(super) fn native_zm(&self, md: &ParquetMetaData) -> bool {
+        self.native_types(md).flatten().flatten().any(|t| matches!(t / 1000, 1..=3))
+    }
+
+    /// The ISO WKB codes (thousands for Z and M) of the types in each row group, by its statistics;
+    /// `None` for one whose statistics don't say.
+    fn native_types<'a>(&'a self, md: &'a ParquetMetaData) -> impl Iterator<Item = Option<&'a Vec<i32>>> {
+        md.row_groups().iter().map(|g| {
+            let types = g.columns().get(self.leaf).and_then(|c| c.geo_statistics()).and_then(|s| s.geospatial_types());
+            types.filter(|t| !t.is_empty())
+        })
+    }
+
+    /// The notice for coordinates read as longitude/latitude that aren't, as a Shapefile's: the
+    /// file says they are, or it says nothing (no native type and no `geo` metadata).
+    pub(super) fn beyond_note(&self) -> Note {
+        let text = "coordinates are not longitude/latitude; RustGIS reads them as WGS 84 and they may draw out of place: load the layer and give its system with Define Projection";
+        if self.native.is_some() || self.meta().is_some() { Note::plain(text) } else { Note::loss(LossCode::AssumedCrs, text) }
+    }
+
+    /// The `geo` metadata's entry for this column.
+    pub(super) fn meta(&self) -> Option<&Value> {
+        self.columns().and_then(|c| c.get(&self.name))
+    }
+
+    /// The `geo` metadata's columns.
+    pub(super) fn columns(&self) -> Option<&Value> {
+        self.geo.as_ref()?.get("columns")
+    }
+
+    /// The coordinate system declared: the native type's when it has one, else the `geo`
+    /// metadata's. A system the type only names, which the metadata gives in full, is read from the
+    /// metadata; a type naming one RustGIS can't resolve is too. Says when they disagree.
+    fn crs(&mut self, md: &ParquetMetaData) -> Said {
+        let geo = self.meta().map(|meta| match meta.get("crs") {
+            None => Said::Default,
+            Some(Value::Null) => Said::Unknown,
+            Some(v) => Said::System(v.clone()),
+        });
+        let Some(native) = &self.native else { return geo.unwrap_or(Said::Default) };
+        let native = Said::native(native.crs.as_deref(), md);
+        let Some(geo) = geo else { return native };
+        // A type that only names a system leaves its definition to the metadata.
+        let only_named = match &native {
+            Said::Unresolved(_) => true,
+            Said::System(v) => v.as_object().is_some_and(|o| o.len() == 1),
+            Said::Default | Said::Unknown => false,
+        };
+        if native.same(&geo) {
+            let from_geo = native.usable().is_none() && (only_named || geo.usable().is_some());
+            return if from_geo { geo } else { native };
+        }
+        if matches!((&native, &geo), (Said::Unresolved(_), Said::System(_) | Said::Unknown)) {
+            self.notes.push(format!(
+                "its geometry column's type gives the coordinate system {}, which RustGIS can't read, and its 'geo' metadata {}: the metadata's is used",
+                native.name(),
+                geo.name()
+            ));
+            return geo;
+        }
+        let differ = if native.identity() == Identity::None || geo.identity() == Identity::None {
+            "coordinate systems that can't be told to be the same"
+        } else {
+            "different coordinate systems"
+        };
+        self.notes.push(format!(
+            "its geometry column's type and its 'geo' metadata give {differ} ({} and {}): the type's is used",
+            native.name(),
+            geo.name()
+        ));
+        native
+    }
+
+    /// How coordinates in the declared system are placed. Another body's system is said, or
+    /// refused when its coordinates aren't longitude/latitude.
+    fn resolve(&mut self, said: Said) -> Result<Reproject> {
+        let notes = &mut self.notes;
+        let crs = match said {
+            Said::Default => return Ok(Reproject::from_crs(Crs::LonLat, notes)),
+            Said::Unknown => {
+                // Said once its coordinates can be looked at ([`unknown_note`]).
+                self.unknown_crs = true;
+                return Ok(Reproject::from_crs(Crs::LonLat, notes));
+            }
+            Said::Unresolved(text) => {
+                notes.push(Note::loss(
+                    LossCode::AssumedCrs,
+                    format!("its geometry column's coordinate system '{text}' isn't one RustGIS can read; read as longitude/latitude"),
+                ));
+                return Ok(Reproject::from_crs(Crs::LonLat, notes));
+            }
+            Said::System(v) => v,
+        };
+        let code = crs_code(Some(&crs));
+        if code.is_none() {
+            match planetary::projjson(&crs) {
+                Some(Declared::Refused(e)) => return Err(DataError::Format(format!("its coordinate system: {e}"))),
+                Some(Declared::LonLat { note, .. }) => {
+                    notes.push(format!("its coordinate system: {note}"));
+                    return Ok(Reproject::from_crs(Crs::LonLat, notes));
+                }
+                None => {}
+            }
+            if let Some(esri) = esri(&crs) {
+                if esri.is_planetary() {
+                    let system = esri.label();
+                    if !esri.is_geographic() {
+                        let why = planetary::refused(&system, planetary::PROJECTED);
+                        return Err(DataError::Format(format!("its coordinate system: {why}")));
+                    }
+                    notes.push(format!("its coordinate system: {}", planetary::read_note(&system)));
+                }
+                return Ok(Reproject::from_crs(esri, notes));
+            }
+            if !is_crs84(&crs) {
+                // A coordinate system given without an EPSG code (and not OGC:CRS84) can't be converted.
+                notes.push(Note::loss(LossCode::AssumedCrs, "its coordinate system has no EPSG code; read as longitude/latitude"));
+            }
+        }
+        Ok(Reproject::from_epsg(code, notes))
+    }
+
+    /// Says that the coordinates' epoch isn't kept.
+    fn note_epoch(&mut self) {
+        let epoch = match self.meta().and_then(|m| m.get("epoch")) {
+            None | Some(Value::Null) => return,
+            Some(v) => clip(&v.to_string()),
+        };
+        self.notes.push(Note::loss(
+            LossCode::DroppedEpoch,
+            format!("its coordinate epoch ({epoch}) isn't kept: positions are read as if the system didn't change over time"),
+        ));
+    }
+
+    /// Says that edges other than straight lines are read as straight lines. Points have none.
+    fn note_edges(&mut self, md: &ParquetMetaData) {
+        let meta = self.meta();
+        let edges = match self.native.as_ref().and_then(|n| n.edges.clone()) {
+            Some(edges) => edges,
+            None => match meta.and_then(|m| m.get("edges")) {
+                None | Some(Value::Null) => return,
+                Some(Value::String(s)) if s.eq_ignore_ascii_case("planar") => return,
+                Some(Value::String(s)) => clip(s),
+                Some(v) => clip(&v.to_string()),
+            },
+        };
+        let mut types = meta.and_then(|m| m.get("geometry_types")).and_then(Value::as_array).into_iter().flatten().peekable();
+        let points =
+            types.peek().is_some() && types.all(|t| t.as_str().and_then(super::geometry_type_name) == Some(crate::GeometryType::Point));
+        if !points && !self.native_points(md) {
+            self.notes.push(Note::loss(
+                LossCode::ApproximatedCurve,
+                format!("its edges follow the Earth's curve ({edges}) and are read as straight lines between their vertices"),
+            ));
+        }
+    }
+}
+
+/// The notice for a file that declares its system unknown, which says so when its coordinates
+/// (`extent`, as the file holds them, empty when none are known) can't be degrees.
+pub(super) fn unknown_note(extent: &rustgis_geom::Extent) -> Note {
+    let what = if extent.beyond_lonlat() {
+        "the file says its coordinate system is unknown, and its coordinates are not longitude/latitude; RustGIS reads them as WGS 84 and they may draw out of place: load the layer and give its system with Define Projection"
+    } else if extent.is_empty() {
+        "the file says its coordinate system is unknown; read as longitude/latitude, though its coordinates couldn't be checked: if they aren't, load the layer and give its system with Define Projection"
+    } else {
+        "the file says its coordinate system is unknown; read as longitude/latitude"
+    };
+    Note::loss(LossCode::AssumedCrs, what)
+}
+
+/// A coordinate system as a file declares it.
+#[derive(PartialEq)]
+enum Said {
+    /// None given: OGC:CRS84.
+    Default,
+    /// Declared unknown: `crs: null` or `srid:0`.
+    Unknown,
+    /// PROJJSON, or its `id` alone for a system given by authority and code.
+    System(Value),
+    /// A native type's text that isn't any form RustGIS reads, or names nothing in the file.
+    Unresolved(String),
+}
+
+/// A system's identity, to compare two declarations of it by.
+#[derive(PartialEq)]
+enum Identity {
+    LonLat,
+    Unknown,
+    Epsg(u32),
+    /// Another authority's code.
+    Code(String),
+    /// Without a code, or not read.
+    None,
+}
+
+impl Said {
+    /// The system of a native type's `crs`: inline PROJJSON, `authority:code`, `srid:<id>` (an
+    /// EPSG code) or `projjson:<key>`, a key of the file's metadata.
+    fn native(text: Option<&str>, md: &ParquetMetaData) -> Said {
+        let Some(text) = text.map(str::trim) else { return Said::Default };
+        let unresolved = || Said::Unresolved(clip(text));
+        let definition = |v: &str| match serde_json::from_str::<Value>(v) {
+            // An object that defines no system, by its type, says nothing. Without a type, its code
+            // names one.
+            Ok(v) if v.get("type").map_or(id(&v).is_some(), |t| t.as_str().is_some_and(|t| t.ends_with("CRS"))) => Said::System(v),
+            _ => unresolved(),
+        };
+        if text.starts_with('{') {
+            return definition(text);
+        }
+        let Some((authority, code)) = text.split_once(':').map(|(a, c)| (a.trim(), c.trim())) else { return unresolved() };
+        if authority.eq_ignore_ascii_case("projjson") {
+            return key(md, code).map_or_else(unresolved, definition);
+        }
+        if authority.eq_ignore_ascii_case("srid") {
+            return match code.parse::<u32>() {
+                Ok(0) => Said::Unknown,
+                Ok(n) => Said::System(json!({"id": {"authority": "EPSG", "code": n}})),
+                Err(_) => unresolved(),
+            };
+        }
+        let name =
+            |s: &str| !s.is_empty() && s.len() <= MAX_NAME && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        if name(authority) && name(code) {
+            return Said::System(json!({"id": {"authority": authority, "code": code}}));
+        }
+        unresolved()
+    }
+
+    fn identity(&self) -> Identity {
+        let v = match self {
+            Said::Default => return Identity::LonLat,
+            Said::Unknown => return Identity::Unknown,
+            Said::Unresolved(_) => return Identity::None,
+            Said::System(v) => v,
+        };
+        match crs_code(Some(v)) {
+            Some(4326) => Identity::LonLat,
+            Some(code) => Identity::Epsg(code),
+            None if is_crs84(v) => Identity::LonLat,
+            None => id(v).map_or(Identity::None, |(a, c)| Identity::Code(format!("{a}:{c}").to_ascii_uppercase())),
+        }
+    }
+
+    /// Whether `other` declares the same system, in whatever form. A definition without a code is
+    /// told by its name and its parameters.
+    fn same(&self, other: &Said) -> bool {
+        let (a, b) = (self.identity(), other.identity());
+        if self == other {
+            return true;
+        }
+        if a != Identity::None && b != Identity::None {
+            return a == b;
+        }
+        match (self.definition(), other.definition()) {
+            (Some(a), Some(b)) => a == b,
+            _ => false,
+        }
+    }
+
+    /// The name and the parameters (as a PROJ definition) of the system, by its own definition or
+    /// its EPSG code's. `None` when there is none or it can't be read.
+    fn definition(&self) -> Option<(String, String)> {
+        let system = match self {
+            Said::System(v) if v.get("type").is_some() => {
+                let text = v.to_string();
+                if text.len() > MAX_DEFINITION {
+                    return None;
+                }
+                terrio_crs::SpatialRef::from_projjson(&text).ok()?
+            }
+            _ => match self.identity() {
+                Identity::LonLat => terrio_crs::SpatialRef::from_epsg(4326).ok()?,
+                Identity::Epsg(code) => terrio_crs::SpatialRef::from_epsg(code).ok()?,
+                Identity::Unknown | Identity::Code(_) | Identity::None => return None,
+            },
+        };
+        Some((system.name()?.to_ascii_lowercase(), system.to_proj4()?))
+    }
+
+    /// The system RustGIS reads it in, `None` for one it can't use.
+    fn usable(&self) -> Option<Crs> {
+        match self {
+            Said::System(v) => match crs_code(Some(v)) {
+                Some(code) => Crs::from_epsg(code),
+                None if is_crs84(v) => Some(Crs::LonLat),
+                None => esri(v),
+            },
+            Said::Default => Some(Crs::LonLat),
+            Said::Unknown | Said::Unresolved(_) => None,
+        }
+    }
+
+    /// The system as a notice names it.
+    fn name(&self) -> String {
+        match self {
+            Said::Default => "OGC:CRS84, the default".into(),
+            Said::Unknown => "unknown".into(),
+            Said::Unresolved(text) => format!("'{text}'"),
+            Said::System(v) => match (id(v), v.get("name").and_then(Value::as_str)) {
+                (Some((a, c)), _) => clip(&format!("{a}:{c}")),
+                (None, Some(name)) => clip(name),
+                (None, None) => "one with no code".into(),
+            },
+        }
+    }
+}
+
+/// The column with the first of the usual names, among columns with their leaf index.
+fn usual<'a>(among: &[(usize, &'a str)]) -> Option<(usize, &'a str)> {
+    USUAL_NAMES.iter().find_map(|n| among.iter().copied().find(|(_, c)| c == n))
+}
+
+/// A native geometry type's declaration, `None` for any other type.
+fn native(ty: Option<&LogicalType>) -> Option<Native> {
+    match ty? {
+        LogicalType::Geometry(g) => Some(Native { crs: g.crs.clone(), edges: None }),
+        LogicalType::Geography(g) => Some(Native {
+            crs: g.crs.clone(),
+            edges: Some(g.algorithm.unwrap_or_default().to_string().trim_start_matches('_').to_ascii_lowercase()),
+        }),
+        _ => None,
+    }
+}
+
+/// The value of a key of the file's metadata.
+fn key<'a>(md: &'a ParquetMetaData, key: &str) -> Option<&'a str> {
+    md.file_metadata().key_value_metadata()?.iter().find(|k| k.key == key)?.value.as_deref()
+}
+
+/// Refuses `geo` metadata of a major version RustGIS doesn't know, whose fields may mean
+/// something else. One without a version is read.
+fn check_version(geo: &Value) -> Result<()> {
+    let (version, text) = match geo.get("version") {
+        None | Some(Value::Null) => return Ok(()),
+        Some(Value::String(s)) => (s.clone(), true),
+        Some(v) => (v.to_string(), false),
+    };
+    let major = version.split('.').next().and_then(|m| m.trim().parse::<u32>().ok());
+    if text && major.is_some_and(|m| MAJOR_VERSIONS.contains(&m)) {
+        return Ok(());
+    }
+    Err(DataError::Unsupported(format!("GeoParquet version {} (versions up to 2.x are read)", clip(&version))))
+}
+
+/// A PROJJSON definition's authority and code.
+fn id(crs: &Value) -> Option<(&str, String)> {
+    let id = crs.get("id")?;
+    let code = match id.get("code")? {
+        Value::String(s) => s.clone(),
+        Value::Number(n) => n.to_string(),
+        _ => return None,
+    };
+    Some((id.get("authority")?.as_str()?, code))
+}
+
+/// The system of an `ESRI` code.
+fn esri(crs: &Value) -> Option<Crs> {
+    let (authority, code) = id(crs)?;
+    if !authority.eq_ignore_ascii_case("ESRI") {
+        return None;
+    }
+    crate::raster::crs::esri_crs(code.trim().parse().ok()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::{ParquetSource, projjson};
+    use super::*;
+    use crate::Geometry;
+    use crate::source::{FeatureSource, Request};
+    use parquet::basic::{EdgeInterpolationAlgorithm as Edges, Repetition};
+    use parquet::data_type::ByteArrayType;
+    use parquet::file::metadata::KeyValue;
+    use parquet::file::properties::WriterProperties;
+    use parquet::file::writer::SerializedFileWriter;
+    use rustgis_geom::Coord;
+    use std::sync::Arc;
+
+    const UTM: Coord = Coord::new(222146.7, 3893937.8);
+    const DEGREES: Coord = Coord::new(-90.0, 35.0);
+
+    /// A Parquet file of binary columns, each with a logical type and one row, a point at `at`, and
+    /// the file's metadata.
+    fn file(columns: &[(&str, Option<LogicalType>)], at: Coord, metadata: &[(&str, String)]) -> Vec<u8> {
+        file_of(columns, at, metadata, false)
+    }
+
+    /// As [`file`], of a line from `at` when `line`.
+    fn file_of(columns: &[(&str, Option<LogicalType>)], at: Coord, metadata: &[(&str, String)], line: bool) -> Vec<u8> {
+        let fields = columns
+            .iter()
+            .map(|(name, ty)| {
+                let ty = parquet::schema::types::Type::primitive_type_builder(name, Physical::BYTE_ARRAY)
+                    .with_repetition(Repetition::REQUIRED)
+                    .with_logical_type(ty.clone());
+                Arc::new(ty.build().unwrap())
+            })
+            .collect();
+        let schema = Arc::new(parquet::schema::types::Type::group_type_builder("schema").with_fields(fields).build().unwrap());
+        let kv = metadata.iter().map(|(k, v)| KeyValue::new(k.to_string(), v.clone())).collect();
+        let props = Arc::new(WriterProperties::builder().set_key_value_metadata(Some(kv)).build());
+        let end = Coord::new(at.x + 1.0, at.y + 1.0);
+        let geometry = if line { Geometry::Line(vec![vec![at, end]]) } else { Geometry::Point(at) };
+        let mut writer = SerializedFileWriter::new(Vec::new(), schema, props).unwrap();
+        let mut group = writer.next_row_group().unwrap();
+        while let Some(mut column) = group.next_column().unwrap() {
+            let wkb = crate::wkb::encode(&geometry);
+            column.typed::<ByteArrayType>().write_batch(&[wkb.into()], None, None).unwrap();
+            column.close().unwrap();
+        }
+        group.close().unwrap();
+        writer.into_inner().unwrap()
+    }
+
+    fn geometry(crs: Option<&str>) -> Option<LogicalType> {
+        Some(LogicalType::geometry(crs.map(str::to_string)))
+    }
+
+    /// `geo` metadata with the column's `more` members beside its encoding and types.
+    fn geo(version: &str, more: Value) -> (&'static str, String) {
+        let mut column = json!({"encoding": "WKB", "geometry_types": ["LineString"]});
+        column.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        ("geo", json!({"version": version, "primary_column": "geometry", "columns": {"geometry": column}}).to_string())
+    }
+
+    fn open(columns: &[(&str, Option<LogicalType>)], at: Coord, metadata: &[(&str, String)]) -> ParquetSource {
+        ParquetSource::open_bytes(file(columns, at, metadata), "t").unwrap()
+    }
+
+    /// The notes, each with its loss code.
+    fn notes(s: &ParquetSource) -> Vec<(Option<LossCode>, String)> {
+        s.info().notes.iter().map(|n| (n.loss, n.text.clone())).collect()
+    }
+
+    fn utm16() -> Value {
+        projjson(Crs::from_epsg(26916).unwrap()).unwrap()
+    }
+
+    #[test]
+    fn the_native_type_gives_the_system_in_every_form() {
+        let inline = utm16().to_string();
+        let key = ("my_crs", inline.clone());
+        for (crs, at, epsg) in [
+            (None, DEGREES, 4326),
+            (Some("OGC:CRS84"), DEGREES, 4326),
+            (Some("EPSG:4326"), DEGREES, 4326),
+            (Some("srid:4326"), DEGREES, 4326),
+            (Some("OGC:CRS83"), DEGREES, 4269),
+            (Some("ogc:crs27"), DEGREES, 4267),
+            (Some(inline.as_str()), UTM, 26916),
+            (Some("EPSG:26916"), UTM, 26916),
+            (Some("epsg:26916"), UTM, 26916),
+            (Some("srid:26916"), UTM, 26916),
+            (Some("projjson:my_crs"), UTM, 26916),
+            (Some("ESRI:102033"), Coord::new(0.0, 0.0), 0),
+        ] {
+            for name in ["geometry", "shape"] {
+                let s = open(&[(name, geometry(crs))], at, std::slice::from_ref(&key));
+                let expected = if epsg == 0 { crate::raster::crs::esri_crs(102033).unwrap() } else { Crs::from_epsg(epsg).unwrap() };
+                assert_eq!(s.coord_crs(), expected, "{crs:?}");
+                assert_eq!(s.info().coordinate_system().unwrap_or(Crs::LonLat), expected, "{crs:?}: as the layer keeps it");
+                assert_eq!(notes(&s), [], "{crs:?}");
+                let batch = s.read(&Request { extent: None, limit: 10, own: None }).unwrap();
+                assert_eq!(batch.features[0].geometry, Some(Geometry::Point(at)));
+            }
+        }
+    }
+
+    #[test]
+    fn an_unresolvable_native_system_is_assumed_with_a_notice() {
+        let long = format!("EPSG:{}", "9".repeat(100_000));
+        let deep = format!("{{\"a\":{}", "[".repeat(100_000));
+        for crs in [
+            "",
+            "nonsense",
+            "projjson:missing",
+            "projjson:bad",
+            "srid:x",
+            "srid:-1",
+            "srid:99999999999",
+            "{not json",
+            "EPSG:0",
+            "EPSG:",
+            ":1",
+            "EPSG:4979999",
+            "IGNF:ATI",
+            "é:é",
+            &long,
+            &deep,
+        ] {
+            let s = open(&[("geometry", geometry(Some(crs)))], DEGREES, &[("bad", "[1]".into())]);
+            assert_eq!(s.coord_crs(), Crs::LonLat);
+            let said = notes(&s);
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert_eq!(said[0].0, Some(LossCode::AssumedCrs), "{said:?}");
+            assert!(said[0].1.len() < 400, "a file's text is clipped");
+        }
+    }
+
+    #[test]
+    fn another_bodys_native_system_is_refused_or_said() {
+        let e = ParquetSource::open_bytes(file(&[("geometry", geometry(Some("IAU_2015:49910")))], UTM, &[]), "t").err().unwrap();
+        assert!(e.to_string().contains("another body"), "{e}");
+        let s = open(&[("geometry", geometry(Some("IAU_2015:49900")))], DEGREES, &[]);
+        assert!(notes(&s)[0].1.contains("another body"), "{:?}", notes(&s));
+    }
+
+    #[test]
+    fn an_unknown_system_is_said_and_whether_it_can_be_degrees() {
+        for (columns, metadata) in [
+            ([("geometry", geometry(Some("srid:0")))], vec![]),
+            ([("geometry", None)], vec![geo("2.0.0", json!({"crs": null}))]),
+            ([("geometry", geometry(Some("srid:0")))], vec![geo("2.0.0", json!({"crs": null}))]),
+        ] {
+            let degrees = notes(&open(&columns, DEGREES, &metadata));
+            assert_eq!(degrees.len(), 1, "{degrees:?}");
+            assert_eq!(degrees[0].0, Some(LossCode::AssumedCrs));
+            assert_eq!(degrees[0].1, "the file says its coordinate system is unknown; read as longitude/latitude");
+            let metres = notes(&open(&columns, UTM, &metadata));
+            assert_eq!(metres.len(), 1, "{metres:?}");
+            assert_eq!(metres[0].0, Some(LossCode::AssumedCrs));
+            assert!(metres[0].1.contains("are not longitude/latitude") && metres[0].1.contains("Define Projection"), "{metres:?}");
+        }
+    }
+
+    /// An undeclared `bbox` struct belongs to a usual column, not to another one read in its place.
+    #[test]
+    fn a_plain_bbox_is_only_the_columns_it_can_belong_to() {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        let native = || geometry(None);
+        for (columns, metadata, plain) in [
+            (vec![("geometry", None)], vec![], true),
+            (vec![("shape", native())], vec![], true),
+            (vec![("a", native()), ("geometry", native())], vec![], true),
+            (vec![("geometry", None), ("shape", native())], vec![], false),
+            (vec![("a", native()), ("b", native())], vec![], false),
+            (vec![("geometry", None), ("shape", native())], vec![geo("1.0.0", json!({}))], true),
+        ] {
+            let reader = SerializedFileReader::new(bytes::Bytes::from(file(&columns, DEGREES, &metadata))).unwrap();
+            assert_eq!(Column::find(reader.metadata()).unwrap().plain_bbox, plain, "{columns:?}");
+        }
+    }
+
+    /// Coordinates that can't be degrees in a file that says they are, or that says nothing.
+    #[test]
+    fn coordinates_beyond_degrees_are_said() {
+        for (ty, metadata, loss) in [
+            (None, vec![], Some(LossCode::AssumedCrs)),
+            (geometry(None), vec![], None),
+            (geometry(Some("OGC:CRS84")), vec![], None),
+            (None, vec![geo("1.1.0", json!({}))], None),
+        ] {
+            let all = notes(&open(&[("geometry", ty.clone())], UTM, &metadata));
+            assert!(all.len() == 1 && all[0].0 == loss && all[0].1.contains("Define Projection"), "{ty:?}: {all:?}");
+            assert_eq!(notes(&open(&[("geometry", ty)], DEGREES, &metadata)), []);
+        }
+    }
+
+    #[test]
+    fn an_unknown_system_unchecked_says_so() {
+        let note = super::unknown_note(&rustgis_geom::Extent::EMPTY);
+        assert_eq!(note.loss, Some(LossCode::AssumedCrs));
+        assert!(note.contains("couldn't be checked") && note.contains("Define Projection"), "{note:?}");
+    }
+
+    #[test]
+    fn the_native_type_wins_over_the_metadata_with_a_notice() {
+        let crs84 = json!({"type": "GeographicCRS", "name": "WGS 84 longitude-latitude", "id": {"authority": "OGC", "code": "CRS84"}});
+        let wgs84 = json!({"type": "GeographicCRS", "name": "WGS 84", "id": {"authority": "EPSG", "code": 4326}});
+        let mut no_code = utm16();
+        no_code.as_object_mut().unwrap().remove("id");
+        // Its name on another system: a false easting of 400 km.
+        let mut moved = no_code.clone();
+        let parameters = moved.pointer_mut("/conversion/parameters").and_then(Value::as_array_mut).unwrap();
+        parameters.iter_mut().find(|p| p["name"] == "False easting").unwrap()["value"] = json!(400000.0);
+        // The same system in another form says nothing.
+        for (native, meta) in [
+            (None, json!({})),
+            (None, json!({"crs": crs84})),
+            (Some("EPSG:4326"), json!({"crs": crs84})),
+            (Some("OGC:CRS84"), json!({"crs": wgs84})),
+            (Some("OGC:CRS84"), json!({})),
+            (Some("EPSG:26916"), json!({"crs": utm16()})),
+            (Some("EPSG:26916"), json!({"crs": no_code})),
+            (Some(no_code.to_string().as_str()), json!({"crs": utm16()})),
+            (Some("srid:26916"), json!({"crs": utm16()})),
+            (Some(utm16().to_string().as_str()), json!({"crs": utm16()})),
+        ] {
+            let s = open(&[("geometry", geometry(native))], DEGREES, &[geo("2.0.0", meta.clone())]);
+            assert_eq!(notes(&s), [], "{native:?} and {meta}");
+            assert_eq!(s.coord_crs() == Crs::LonLat, !meta.to_string().contains("UTM"), "{native:?} and {meta}");
+        }
+        // Different ones: the type's, and both are named.
+        for (native, meta, epsg, said) in [
+            (Some("EPSG:26916"), json!({}), 26916, "EPSG:26916 and OGC:CRS84"),
+            (Some("EPSG:26916"), json!({"crs": crs84}), 26916, "EPSG:26916 and OGC:CRS84"),
+            (Some("EPSG:26916"), json!({"crs": null}), 26916, "EPSG:26916 and unknown"),
+            (Some("EPSG:32616"), json!({"crs": utm16()}), 32616, "EPSG:32616 and EPSG:26916"),
+            (Some("EPSG:26916"), json!({"crs": moved}), 26916, "EPSG:26916 and NAD83 / UTM zone 16N"),
+            (None, json!({"crs": utm16()}), 4326, "OGC:CRS84, the default and EPSG:26916"),
+        ] {
+            let s = open(&[("geometry", geometry(native))], DEGREES, &[geo("2.0.0", meta.clone())]);
+            assert_eq!(s.coord_crs(), Crs::from_epsg(epsg).unwrap());
+            let all = notes(&s);
+            assert!(all.len() == 1 && all[0].0.is_none() && all[0].1.contains(said) && all[0].1.contains("the type's is used"), "{all:?}");
+        }
+        // A type that names no system leaves it to the metadata.
+        let s = open(&[("geometry", geometry(Some("projjson:missing")))], UTM, &[geo("2.0.0", json!({"crs": utm16()}))]);
+        assert_eq!(s.coord_crs(), Crs::from_epsg(26916).unwrap());
+        assert!(notes(&s).len() == 1 && notes(&s)[0].1.contains("the metadata's is used"), "{:?}", notes(&s));
+        for empty in ["{}", "projjson:empty", r#"{"type":"Ellipsoid"}"#] {
+            let metadata = [geo("2.0.0", json!({"crs": utm16()})), ("empty", "{}".to_string())];
+            let s = open(&[("geometry", geometry(Some(empty)))], UTM, &metadata);
+            assert_eq!(s.coord_crs(), Crs::from_epsg(26916).unwrap(), "{empty}");
+            assert!(notes(&s).len() == 1 && notes(&s)[0].1.contains("the metadata's is used"), "{:?}", notes(&s));
+        }
+        // A projected definition's name doesn't make it longitude/latitude.
+        let mut named = no_code.clone();
+        named["name"] = json!("CRS84 / local grid");
+        let all = notes(&open(&[("geometry", geometry(Some(&named.to_string())))], DEGREES, &[]));
+        assert!(all.len() == 1 && all[0].0 == Some(LossCode::AssumedCrs), "{all:?}");
+        // So does one whose definition has no code, which is then assumed.
+        let s = open(&[("geometry", geometry(Some("projjson:missing")))], DEGREES, &[geo("2.0.0", json!({"crs": no_code}))]);
+        let all = notes(&s);
+        assert!(all.len() == 2 && all[0].1.contains("the metadata's is used") && all[1].0 == Some(LossCode::AssumedCrs), "{all:?}");
+        // And the metadata's unknown.
+        let s = open(&[("geometry", geometry(Some("projjson:missing")))], UTM, &[geo("2.0.0", json!({"crs": null}))]);
+        let all = notes(&s);
+        assert!(all.len() == 2 && all[0].1.contains("the metadata's is used") && all[1].1.contains("Define Projection"), "{all:?}");
+        // Another body's system isn't taken for the Earth's by a definition that can't be compared.
+        let bytes = file(&[("geometry", geometry(Some("IAU_2015:49910")))], UTM, &[geo("2.0.0", json!({"crs": no_code}))]);
+        assert!(ParquetSource::open_bytes(bytes, "t").err().unwrap().to_string().contains("another body"));
+        // Coordinates that can't be degrees say the way out when their system is assumed.
+        for (at, said) in [(UTM, true), (DEGREES, false)] {
+            let all = notes(&open(&[("geometry", geometry(Some("IGNF:ATI")))], at, &[]));
+            assert!(all.len() == 1 && all[0].0 == Some(LossCode::AssumedCrs) && all[0].1.contains("Define Projection") == said, "{all:?}");
+        }
+        // One that names another system, though RustGIS can't use it, doesn't.
+        for crs in ["IGNF:ATI", "EPSG:4979999"] {
+            let s = open(&[("geometry", geometry(Some(crs)))], DEGREES, &[geo("2.0.0", json!({"crs": utm16()}))]);
+            let all = notes(&s);
+            assert_eq!(s.coord_crs(), Crs::LonLat);
+            assert!(all.len() == 2 && all[0].1.contains("the type's is used") && all[1].0 == Some(LossCode::AssumedCrs), "{all:?}");
+        }
+        // A file without the type is read by its metadata, as before.
+        let s = open(&[("geometry", None)], UTM, &[geo("1.1.0", json!({"crs": utm16()}))]);
+        assert_eq!((s.coord_crs(), notes(&s)), (Crs::from_epsg(26916).unwrap(), vec![]));
+    }
+
+    #[test]
+    fn the_geometry_column_is_the_primary_then_a_native_then_a_usual_name() {
+        let utm = || geometry(Some("EPSG:26916"));
+        let left = |n: &str, kind: &str| format!("1 column of a type RustGIS has no field for was left out: {n} ({kind})");
+        // A native type over a usual name without one.
+        let s = open(&[("geom", None), ("shape", utm())], UTM, &[]);
+        assert_eq!(s.coord_crs(), Crs::from_epsg(26916).unwrap());
+        assert_eq!(notes(&s), [(None, left("geom", "binary"))]);
+        // Several: a usual name, else the first, saying which.
+        for (names, read, other) in [(["a", "geom"], "geom", "a"), (["b", "a"], "b", "a")] {
+            let columns = names.map(|n| (n, if n == read { utm() } else { geometry(None) }));
+            let s = open(&columns, UTM, &[]);
+            assert_eq!(s.coord_crs(), Crs::from_epsg(26916).unwrap(), "{names:?}");
+            let which = format!("it has 2 geometry columns and nothing says which is the main one: '{read}' is read");
+            assert_eq!(notes(&s), [(None, which), (None, left(other, "geometry"))]);
+        }
+        // The metadata's primary column, whatever the others are.
+        let s = open(&[("a", utm()), ("geometry", None)], DEGREES, &[geo("1.0.0", json!({}))]);
+        assert_eq!((s.coord_crs(), notes(&s)), (Crs::LonLat, vec![(None, left("a", "geometry"))]));
+        // A usual name alone, and none.
+        assert_eq!(notes(&open(&[("the_geom", None)], DEGREES, &[])), []);
+        assert!(ParquetSource::open_bytes(file(&[("shape", None)], DEGREES, &[]), "t").is_err());
+    }
+
+    #[test]
+    fn curved_edges_are_said_unless_the_layer_is_points() {
+        let open = |columns: &[(&str, Option<LogicalType>)], at, metadata: &[(&str, String)]| {
+            ParquetSource::open_bytes(file_of(columns, at, metadata, true), "t").unwrap()
+        };
+        let geography = |e| Some(LogicalType::geography(Some("OGC:CRS84".into()), e));
+        for (ty, name) in [
+            (geography(None), "spherical"),
+            (geography(Some(Edges::SPHERICAL)), "spherical"),
+            (geography(Some(Edges::VINCENTY)), "vincenty"),
+            (geography(Some(Edges::THOMAS)), "thomas"),
+            (geography(Some(Edges::ANDOYER)), "andoyer"),
+            (geography(Some(Edges::KARNEY)), "karney"),
+        ] {
+            let s = open(&[("geog", ty.clone())], DEGREES, &[]);
+            let said = notes(&s);
+            assert_eq!(s.coord_crs(), Crs::LonLat);
+            assert!(said.len() == 1 && said[0].0 == Some(LossCode::ApproximatedCurve) && said[0].1.contains(name), "{said:?}");
+        }
+        for edges in ["spherical", "vincenty", "thomas", "andoyer", "karney"] {
+            let said = notes(&open(&[("geometry", None)], DEGREES, &[geo("2.0.0", json!({"edges": edges}))]));
+            assert!(said.len() == 1 && said[0].0 == Some(LossCode::ApproximatedCurve) && said[0].1.contains(edges), "{said:?}");
+            let open = super::tests::open;
+            let points = json!({"edges": edges, "geometry_types": ["Point", "MultiPoint"]});
+            assert_eq!(notes(&open(&[("geometry", None)], DEGREES, &[geo("2.0.0", points)])), []);
+        }
+        assert_eq!(notes(&open(&[("geometry", None)], DEGREES, &[geo("2.0.0", json!({"edges": "planar"}))])), []);
+    }
+
+    /// The statistics of every row group say that a geography holds points alone.
+    #[test]
+    fn a_geography_of_points_by_its_statistics_has_no_edges() {
+        use parquet::file::reader::{FileReader, SerializedFileReader};
+        let ty = Some(LogicalType::geography(None, None));
+        let bytes = bytes::Bytes::from(file(&[("geog", ty)], DEGREES, &[]));
+        let md = SerializedFileReader::new(bytes).unwrap().metadata().clone();
+        for (types, said) in [(None, 1), (Some(vec![]), 1), (Some(vec![1, 3004]), 0), (Some(vec![1001]), 0), (Some(vec![1, 2]), 1)] {
+            let group = md.row_group(0).clone();
+            let stats = parquet::geospatial::statistics::GeospatialStatistics::new(None, types.clone());
+            let chunk = group.column(0).clone().into_builder().set_geo_statistics(Box::new(stats)).build().unwrap();
+            let group = group.into_builder().set_column_metadata(vec![chunk]).build().unwrap();
+            let md = ParquetMetaData::new(md.file_metadata().clone(), vec![group]);
+            let column = Column::find(&md).unwrap();
+            assert_eq!(column.notes.iter().count(), said, "{types:?}");
+            assert_eq!(column.native_zm(&md), types.is_some_and(|t| t.iter().any(|t| *t > 1000)));
+        }
+    }
+
+    #[test]
+    fn an_epoch_is_said() {
+        let said = notes(&open(&[("geometry", None)], DEGREES, &[geo("2.0.0", json!({"epoch": 2021.5}))]));
+        assert!(said.len() == 1 && said[0].0 == Some(LossCode::DroppedEpoch) && said[0].1.contains("2021.5"), "{said:?}");
+        assert_eq!(notes(&open(&[("geometry", None)], DEGREES, &[geo("2.0.0", json!({"epoch": null}))])), []);
+    }
+
+    #[test]
+    fn unknown_major_versions_are_refused() {
+        for version in ["0.1.0", "0.4.0", "1.0.0-beta.1", "1.0.0", "1.1.0", "1.9.0", "2.0.0", "2.3.1", "2.0.0-dev"] {
+            assert_eq!(notes(&open(&[("geometry", None)], DEGREES, &[geo(version, json!({}))])), [], "{version}");
+        }
+        let number = ("geo", r#"{"version":2.5,"primary_column":"geometry","columns":{"geometry":{"encoding":"WKB"}}}"#.to_string());
+        assert!(ParquetSource::open_bytes(file(&[("geometry", None)], DEGREES, &[number]), "t").is_err());
+        for version in ["3.0.0", "10.0.0", "", "two", "-1.0"] {
+            let e = ParquetSource::open_bytes(file(&[("geometry", geometry(None))], DEGREES, &[geo(version, json!({}))]), "t").err();
+            assert!(e.is_some_and(|e| e.to_string().contains("GeoParquet version")), "{version}");
+        }
+    }
+
+    #[test]
+    fn metadata_that_cant_be_read_is_said() {
+        for bad in ["{", "[1]", "null"] {
+            let said = notes(&open(&[("geometry", None)], DEGREES, &[("geo", bad.into())]));
+            assert!(said.len() == 1 && said[0].0 == Some(LossCode::AssumedCrs), "{said:?}");
+            let s = open(&[("geometry", geometry(Some("EPSG:26916")))], UTM, &[("geo", bad.into())]);
+            assert_eq!(s.coord_crs(), Crs::from_epsg(26916).unwrap());
+            assert!(notes(&s).len() == 1 && notes(&s)[0].0.is_none(), "{:?}", notes(&s));
+        }
+    }
+}

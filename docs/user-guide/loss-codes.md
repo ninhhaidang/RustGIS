@@ -80,6 +80,14 @@ A coordinate system's name or definition could not be written with the data, so 
 
 **What to do:** Keep the source file's coordinate system definition with the export, or export in WGS 84, which every format can name.
 
+### `dropped.epoch` { #dropped.epoch }
+
+The date the coordinates are valid at (the coordinate epoch) was not kept, so positions are read as if the coordinate system did not change over time.
+
+**Where you see it:** adding a GeoParquet file that gives an epoch. Reading one for a catalog search or as embeddings is refused instead.
+
+**What to do:** Keep the source file where the epoch matters, or convert the coordinates to a system that does not move with the ground before adding them.
+
 ### `dropped.feature` { #dropped.feature }
 
 Whole features, rows or items were left out because they could not be read or are not supported.
@@ -178,9 +186,9 @@ A datum RustGIS does not shift was treated as WGS 84, so places may be a little 
 
 ### `approximated.curve` { #approximated.curve }
 
-Curves, circles or rotated boxes were drawn or written as straight segments.
+Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.
 
-**Where you see it:** reading GML or File Geodatabase data; the Buffer tool; exporting circles and rotated boxes drawn in the session.
+**Where you see it:** reading GML or File Geodatabase data, or a GeoParquet file with curved edges; the Buffer tool; exporting circles and rotated boxes drawn in the session.
 
 **What to do:** Keep the source file where exact curves matter: RustGIS draws curves as straight segments.
 
@@ -202,7 +210,7 @@ data.
 
 The file does not say which coordinate system its coordinates are in, or says one RustGIS cannot use, so RustGIS read them as longitude and latitude (WGS 84).
 
-**Where you see it:** reading a Shapefile with an unusable .prj file, GeoPackage, PostGIS or SQL Server data, Zarr stores and point-cloud files.
+**Where you see it:** reading a Shapefile with an unusable .prj file, GeoPackage, GeoParquet, PostGIS or SQL Server data, Zarr stores and point-cloud files.
 
 **What to do:** Give the coordinate system the coordinates are in ("crs" when adding the data, or Define Projection).
 
