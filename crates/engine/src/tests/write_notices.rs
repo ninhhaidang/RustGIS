@@ -578,3 +578,574 @@ fn write_notices_keep_table_and_null_losses_in_refused_receipts() {
         }
     }
 }
+
+/// Replacing a Shapefile reports the columns with different physical declarations once.
+#[test]
+fn export_declarations_on_shapefile_overwrite() {
+    let dir = Files::new();
+    let path = dir.path().join("places.shp");
+    let params = json!({"layer": "Places", "path": path});
+    let mut s = places();
+    let layer = s.map_mut().layers.first_mut().unwrap();
+    layer.dataset.fields[0].name = "café".into();
+    let code = layer.dataset.ensure_field("code", FieldType::Integer);
+    layer.dataset.features[0].attrs[code] = Cell::Int(7);
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("column declaration")));
+
+    // Make an existing target with narrower columns and a legacy encoding for the name.
+    let dbf = path.with_extension("dbf");
+    let mut bytes = std::fs::read(&dbf).unwrap();
+    let header = usize::from(u16::from_le_bytes(bytes[8..10].try_into().unwrap()));
+    assert_eq!((bytes[48], bytes[80]), (4, 18));
+    bytes[80] = 5;
+    bytes[10..12].copy_from_slice(&8u16.to_le_bytes());
+    bytes[48] = 2;
+    bytes[32..43].fill(0);
+    bytes[32..36].copy_from_slice(b"caf\xe9");
+    bytes.truncate(header);
+    bytes.extend_from_slice(b" ke    7\x1a");
+    std::fs::write(&dbf, bytes).unwrap();
+    std::fs::write(path.with_extension("cpg"), "Windows-1252").unwrap();
+    let (existing, _) = rustgis_data::io::read_path(&path).unwrap();
+    assert_eq!(existing.fields[0].name, "café");
+    assert_eq!(existing.value(0, 1), &Cell::Int(7));
+
+    s.log.set_on(true);
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    let entry = s.log.entries().last().unwrap();
+    assert_eq!(entry.command, "share.exportLayer");
+    assert!(entry.inputs.is_empty(), "{entry:?}");
+    let notes: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("column declaration")).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, format!("{}: changed 2 column declarations (café, code)", path.display()));
+    assert_eq!(notes[0].translated(|key, _| key.to_string()), Some("{target}: changed {count} column declarations ({columns})".into()));
+
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    assert!(declaration_notices(&s, mark).is_empty());
+
+    std::fs::write(&dbf, b"not a DBF header").unwrap();
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    assert_eq!(declaration_notices(&s, mark), [unavailable_declarations(&path)]);
+    assert_eq!(rustgis_data::io::read_path(&path).unwrap().0.value(0, 1), &Cell::Int(7));
+}
+
+/// Existing ZIP members are not compared: the successful overwrite explicitly reports that gap.
+#[test]
+fn export_declarations_report_uncompared_zip_overwrite() {
+    let dir = Files::new();
+    let path = dir.path().join("places.zip");
+    let mut s = places();
+    let contents = || {
+        rustgis_data::zip::read(&std::fs::read(&path).unwrap())
+            .unwrap()
+            .into_iter()
+            .map(|(name, mut bytes)| {
+                if name.ends_with(".dbf") {
+                    bytes[1..4].fill(0); // The writer stamps its current day.
+                }
+                (name, bytes)
+            })
+            .collect::<Vec<_>>()
+    };
+    let params = json!({"layer":"Places", "path":path});
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    assert!(declaration_notices(&s, mark).is_empty());
+    let original = contents();
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    assert_eq!(declaration_notices(&s, mark), [unavailable_declarations(&path)]);
+    assert_eq!(contents(), original);
+}
+
+/// Replacing a GeoPackage feature table compares the declared types of matching columns.
+#[test]
+fn export_declarations_on_geopackage_replace() {
+    let dir = Files::new();
+    let path = dir.path().join("places.gpkg");
+    let mut s = places();
+    let layer = s.map_mut().layers.first_mut().unwrap();
+    layer.dataset.fields[0].name = "label".into();
+    let code = layer.dataset.ensure_field("code", FieldType::Integer);
+    layer.dataset.features[0].attrs[code] = Cell::Int(7);
+    s.run("share.exportLayer", &json!({"layer": "Places", "path": path})).unwrap();
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "ALTER TABLE Places DROP COLUMN label;
+             ALTER TABLE Places DROP COLUMN code;
+             ALTER TABLE Places ADD COLUMN label TEXT(10) DEFAULT 'kept';
+             ALTER TABLE Places ADD COLUMN code MEDIUMINT DEFAULT 7;",
+        )
+        .unwrap();
+    }
+
+    // Use a different GeoPackage as the streamed source so the command keeps chunked export.
+    let source = dir.path().join("source.gpkg");
+    s.run("share.exportLayer", &json!({"layer": "Places", "path": source})).unwrap();
+    s.run("layer.addData", &json!({"name": "Streamed", "path": source, "layer": "Places", "stream": true})).unwrap();
+    assert!(s.map().layer_by_name("Streamed").unwrap().is_streamed());
+
+    let params = json!({"layer": "Streamed", "path": path, "mode": "replaceTable", "tableName": "Places"});
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    let notes: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("column declaration")).collect();
+    assert_eq!(notes.len(), 1);
+    assert_eq!(notes[0].text, format!("{} (Places): changed 2 column declarations (label, code)", path.display()));
+    assert_eq!(notes[0].translated(|key, _| key.to_string()), Some("{target}: changed {count} column declarations ({columns})".into()));
+
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &json!({"layer": "Places", "path": path, "mode": "replaceTable"})).unwrap();
+    assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("column declaration")));
+}
+
+fn declaration_notices(s: &Session, mark: u64) -> Vec<&str> {
+    s.notices_since(mark).iter().map(|n| n.text.as_str()).filter(|text| text.contains("column declaration")).collect()
+}
+
+fn unavailable_declarations(path: &std::path::Path) -> String {
+    format!("{}: could not compare the old column declarations", path.display())
+}
+
+/// Each descriptor component is compared independently, including a type or decimals change
+/// with the same width. A rejected delivery still says what the completed write changed.
+#[test]
+fn export_declarations_report_type_and_decimals_even_if_delivery_is_refused() {
+    use crate::{
+        analysis::control::Control,
+        cmd::exports,
+        policy::{AgentAccess, Effects, Revocation, Scope},
+    };
+
+    struct Live;
+    impl Revocation for Live {
+        fn allows(&self, _: Effects) -> bool {
+            true
+        }
+    }
+
+    for (offset, value, refused) in [(43, b'F', false), (49, 14, true)] {
+        let dir = Files::new();
+        let path = dir.path().join("places.shp");
+        let dbf = path.with_extension("dbf");
+        let mut s = places();
+        let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
+        ds.fields[0] = Field::new("label", FieldType::Double);
+        ds.features[0].attrs[0] = Cell::Float(1.25);
+        let params = json!({"layer":"Places","path":path});
+        s.run("share.exportLayer", &params).unwrap();
+        let expected = std::fs::read(&dbf).unwrap();
+        let mut old = expected.clone();
+        assert_ne!(old[offset], value);
+        old[offset] = value;
+        std::fs::write(&dbf, old).unwrap();
+
+        let scope = Scope::agent(AgentAccess::Allow, false, "declaration-receipt", None, std::sync::Arc::new(Live));
+        let run = s.with_scope(scope, |s| exports::export_start(s, "share.exportLayer", &params)).unwrap().unwrap();
+        let started = run.started();
+        let wrote = run.run(&Control::stoppable()).unwrap();
+        if refused {
+            s.run("project.new", &json!({})).unwrap();
+        }
+        let mark = s.notice_mark();
+        let result = exports::export_land(&mut s, started, Ok(wrote));
+        let notice = format!("{}: changed 1 column declaration (label)", path.display());
+        let seen = declaration_notices(&s, mark);
+        if refused {
+            let error = result.unwrap_err();
+            assert!(error.contains("completion was refused"), "{error}");
+            assert_eq!(error.matches(&notice).count(), 1, "{error}");
+            assert_eq!(seen.iter().filter(|text| text.contains(&notice)).count(), 1, "{seen:?}");
+        } else {
+            result.unwrap();
+            assert_eq!(seen, [notice]);
+        }
+        let actual = std::fs::read(&dbf).unwrap();
+        assert_eq!((&actual[..1], &actual[4..]), (&expected[..1], &expected[4..]));
+    }
+}
+
+#[test]
+fn export_declarations_match_exact_names_before_unambiguous_shortened_names() {
+    let dir = Files::new();
+    let path = dir.path().join("places.shp");
+    let dbf = path.with_extension("dbf");
+    let params = json!({"layer":"Places","path":path});
+    let mut s = places();
+    let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
+    ds.fields[0].name = "ABCDEFGHI".into();
+    let padded = ds.ensure_field("ABCDEFGHI JK", FieldType::Text);
+    ds.features[0].attrs[padded] = Cell::Text("kept".into());
+    let legacy = ds.ensure_field("ééééé", FieldType::Text);
+    ds.features[0].attrs[legacy] = Cell::Text("kept".into());
+    s.run("share.exportLayer", &params).unwrap();
+    let mut old = std::fs::read(&dbf).unwrap();
+    assert_eq!(&old[64..74], b"ABCDEFGHI ");
+    // Both new ASCII names have their own old column. Only the second one's type changed.
+    old[75] = b'N';
+    // This name expands beyond 10 bytes when the writer switches from Windows-1252 to UTF-8.
+    old[96..107].copy_from_slice(b"\xe9\xe9\xe9\xe9\xe9\xe9\0\0\0\0\0");
+    old[107] = b'N';
+    std::fs::write(&dbf, old).unwrap();
+    std::fs::write(path.with_extension("cpg"), "Windows-1252").unwrap();
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    assert_eq!(declaration_notices(&s, mark), [format!("{}: changed 2 column declarations (ABCDEFGHI , ééééé)", path.display())]);
+
+    let mut old = std::fs::read(&dbf).unwrap();
+    // The second old descriptor now repeats the first name in lower case, with another type.
+    // The first descriptor still matches exactly. The new padded name has no old counterpart.
+    old[64..75].copy_from_slice(b"abcdefghi\0\0");
+    old[75] = b'N';
+    std::fs::write(&dbf, old).unwrap();
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &params).unwrap();
+    assert!(declaration_notices(&s, mark).is_empty());
+
+    // Legacy descriptors can hold eleven bytes without a NUL. Reordering the original
+    // fields changes the writer's shortened aliases, but neither field's declaration.
+    for reversed in [false, true] {
+        let mut s = places();
+        let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
+        ds.fields[0].name = "ABCDEFGHIJK".into();
+        let number = ds.ensure_field("ABCDEFGHIJL", FieldType::Integer);
+        ds.features[0].attrs[number] = Cell::Int(7);
+        s.run("share.exportLayer", &params).unwrap();
+        let mut old = std::fs::read(&dbf).unwrap();
+        old[32..43].copy_from_slice(b"ABCDEFGHIJK");
+        old[64..75].copy_from_slice(b"ABCDEFGHIJL");
+        std::fs::write(&dbf, old).unwrap();
+        if reversed {
+            let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
+            ds.fields.swap(0, 1);
+            ds.features[0].attrs.swap(0, 1);
+        }
+        let mark = s.notice_mark();
+        s.run("share.exportLayer", &params).unwrap();
+        assert!(declaration_notices(&s, mark).is_empty(), "reversed={reversed}: {:?}", declaration_notices(&s, mark));
+    }
+}
+
+/// Covers independently readable declarations, legacy headers, and names the writer numbers.
+/// Each row goes through the actual export command and checks the complete declaration notice.
+#[test]
+fn export_declarations_compare_old_metadata_independently() {
+    use std::fs;
+
+    fn descriptor(name: &[u8], ty: u8, width: u16) -> [u8; 32] {
+        let mut descriptor = [0; 32];
+        descriptor[..name.len()].copy_from_slice(name);
+        descriptor[11] = ty;
+        descriptor[16..18].copy_from_slice(&width.to_le_bytes());
+        descriptor
+    }
+
+    let dir = Files::new();
+    let changed = "changed 1 column declaration (label)";
+    let unavailable = "could not compare the old column declarations";
+    let partial = "changed 1 column declaration (label). Could not compare 1 declaration";
+    let long_twins: &[&[u8]] = &[b"ABCDEFGHIJK", b"ABCDEFGHIJL"];
+    let case_twins: &[&[u8]] = &[b"name", b"NAME"];
+    let cpg = Some(b"UTF-8".as_slice());
+    let number = "changed 2 column declarations (ABCDEFGHIJ, ABCDEFGH_1)";
+    let cases = [
+        ("ASCII with unsupported LDID", None, 0xff, Some(changed)),
+        ("ASCII with junk CPG", Some(b"OEM".as_slice()), 0xff, Some(changed)),
+        ("unchanged ASCII with junk CPG", Some(b"OEM".as_slice()), 0xff, None),
+        ("absent DBF", cpg, 0, None),
+        ("uppercase DBF", cpg, 0, Some(changed)),
+        ("no terminator", cpg, 0, Some(changed)),
+        ("record width mismatch", cpg, 0, Some(changed)),
+        ("Clipper width with matching low byte", cpg, 0, Some(changed)),
+        ("truncated descriptor", cpg, 0, Some(unavailable)),
+        ("header ends within descriptor", cpg, 0, Some(unavailable)),
+        ("malformed UTF-8", cpg, 0, Some(partial)),
+        ("non-ASCII with unsupported LDID", None, 0xff, Some(partial)),
+        ("numbered after cutting", cpg, 0, Some(number)),
+        ("numbered case twins", cpg, 0, Some("changed 2 column declarations (name, NAME_1)")),
+        ("ambiguous cut", cpg, 0, Some(partial)),
+        ("alias already matched exactly", cpg, 0, Some("changed 2 column declarations (ABCDEFGHIJ, ABCDEFGH_1)")),
+        ("ambiguous written name", cpg, 0, Some("could not compare 2 column declarations")),
+        ("retained after rollback", cpg, 0, Some(changed)),
+        #[cfg(unix)]
+        ("dangling DBF", cpg, 0, None),
+        #[cfg(unix)]
+        ("dangling CPG", None, 3, Some(partial)),
+        #[cfg(unix)]
+        ("geometry symlink loop", cpg, 0, Some(changed)),
+        #[cfg(unix)]
+        ("unreadable CPG", None, 3, Some(partial)),
+    ];
+
+    for (i, (case, cpg, ldid, expected)) in cases.into_iter().enumerate() {
+        let path = dir.path().join(format!("p{i}.shp"));
+        let dbf = path.with_extension("dbf");
+        let codepage = path.with_extension("cpg");
+        let params = json!({"layer":"Places","path":path});
+        let mut s = places();
+        let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
+        ds.fields[0].name = "label".into();
+        let (names, fields, width) = match case {
+            "numbered after cutting" => (long_twins, &["ABCDEFGHIJK", "ABCDEFGHIJL"][..], 4),
+            "numbered case twins" => (case_twins, &["name", "NAME"][..], 4),
+            "ambiguous cut" => (long_twins, &["ABCDEFGHIJ"][..], 20),
+            "alias already matched exactly" => {
+                (&[b"ABCDEFGHIJK".as_slice(), b"ABCDEFGHIJ".as_slice()][..], &["ABCDEFGHIJK", "ABCDEFGHIJ"][..], 4)
+            }
+            "ambiguous written name" => (&[b"name".as_slice()][..], &["name\0aa", "name\0bb"][..], 4),
+            "non-ASCII with unsupported LDID" => (&["café".as_bytes()][..], &["café"][..], 20),
+            "malformed UTF-8" | "dangling CPG" | "unreadable CPG" => (&[b"caf\xe9".as_slice()][..], &["café"][..], 20),
+            "Clipper width with matching low byte" => (&[][..], &[][..], 260),
+            "unchanged ASCII with junk CPG" => (&[][..], &[][..], 4),
+            _ => (&[][..], &[][..], 20),
+        };
+        for name in fields {
+            let slot = ds.fields.len();
+            ds.fields.push(Field::new(*name, FieldType::Text));
+            ds.features[0].attrs.resize(slot + 1, Cell::Text("kept".into()));
+        }
+        s.run("share.exportLayer", &params).unwrap();
+        let mut old = fs::read(&dbf).unwrap()[..32].to_vec();
+        old[29] = ldid;
+        old.extend_from_slice(&descriptor(b"label", b'C', width));
+        for name in names {
+            old.extend_from_slice(&descriptor(name, b'C', 9));
+        }
+        if case != "no terminator" {
+            old.push(0x0d);
+        }
+        let header_len = u16::try_from(old.len()).unwrap();
+        old[8..10].copy_from_slice(&header_len.to_le_bytes());
+        let record_len = 1 + width + 9 * names.len() as u16 + u16::from(case == "record width mismatch");
+        old[10..12].copy_from_slice(&record_len.to_le_bytes());
+        if case == "truncated descriptor" {
+            old.truncate(48);
+        }
+        if case == "header ends within descriptor" {
+            old[8..10].copy_from_slice(&48u16.to_le_bytes());
+        }
+        fs::write(&dbf, old).unwrap();
+        fs::remove_file(&codepage).unwrap();
+        if let Some(cpg) = cpg {
+            fs::write(&codepage, cpg).unwrap();
+        }
+        match case {
+            "uppercase DBF" => fs::rename(&dbf, path.with_extension("DBF")).unwrap(),
+            "absent DBF" => fs::remove_file(&dbf).unwrap(),
+            #[cfg(unix)]
+            "dangling DBF" => {
+                fs::remove_file(&dbf).unwrap();
+                std::os::unix::fs::symlink("missing", &dbf).unwrap();
+            }
+            #[cfg(unix)]
+            "dangling CPG" => std::os::unix::fs::symlink("missing", &codepage).unwrap(),
+            #[cfg(unix)]
+            "geometry symlink loop" => {
+                fs::remove_file(&path).unwrap();
+                std::os::unix::fs::symlink(path.file_name().unwrap(), &path).unwrap();
+            }
+            #[cfg(unix)]
+            "unreadable CPG" => {
+                use std::os::unix::fs::PermissionsExt;
+                fs::write(&codepage, b"1252").unwrap();
+                fs::set_permissions(&codepage, fs::Permissions::from_mode(0o000)).unwrap();
+                if fs::File::open(&codepage).is_ok() {
+                    eprintln!("skipping unreadable CPG case: this runner can read a mode-000 file");
+                    continue;
+                }
+            }
+            _ => {}
+        }
+        let mark = s.notice_mark();
+        if case == "retained after rollback" {
+            let script = format!("share.exportLayer {params}\nlayer.remove {{\"layer\":\"missing\"}}");
+            assert!(s.run("script.run", &json!({"script":script})).is_err());
+        } else {
+            s.run("share.exportLayer", &params).unwrap();
+        }
+        let expected: Vec<_> = expected.into_iter().map(|message| format!("{}: {message}", path.display())).collect();
+        assert_eq!(declaration_notices(&s, mark), expected, "{case}");
+    }
+}
+
+/// Runs the export in a child process so a regression can be stopped and reaped even if it
+/// blocks in open or read.
+#[cfg(unix)]
+#[test]
+fn export_declarations_do_not_open_non_regular_sidecars_for_io() {
+    const SCENARIO: &str = "RUSTGIS_TEST_OVERWRITE_FIFO";
+    let path = if let Some(path) = std::env::var_os(SCENARIO) {
+        std::path::PathBuf::from(path)
+    } else {
+        let dir = Files::new();
+        let path = dir.path().join("places.shp");
+        let name = concat!(module_path!(), "::export_declarations_do_not_open_non_regular_sidecars_for_io");
+        let name = name.split_once("::").unwrap().1;
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", name, "--nocapture"])
+            .env(SCENARIO, &path)
+            .spawn()
+            .unwrap();
+        let start = std::time::Instant::now();
+        loop {
+            if let Some(status) = child.try_wait().unwrap() {
+                assert!(status.success(), "FIFO export child: {status}");
+                assert!(path.is_file(), "the child did not run the export");
+                return;
+            }
+            if start.elapsed() >= std::time::Duration::from_secs(60) {
+                let _ = child.kill();
+                child.wait().unwrap();
+                panic!("export blocked on a FIFO");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: poll child exit until the blocked-export deadline
+        }
+    };
+    for extension in ["CpG", "dbf"] {
+        let params = json!({"layer":"Places","path":path});
+        let mut s = places();
+        s.map_mut().layers.first_mut().unwrap().dataset.fields[0].name = "café".into();
+        s.run("share.exportLayer", &params).unwrap();
+        std::fs::remove_file(path.with_extension(extension.to_ascii_lowercase())).unwrap();
+        let sidecar = path.with_extension(extension);
+        assert!(std::process::Command::new("mkfifo").arg(&sidecar).status().unwrap().success());
+
+        let mark = s.notice_mark();
+        s.run("share.exportLayer", &params).unwrap();
+        let expected = if extension == "dbf" {
+            unavailable_declarations(&path)
+        } else {
+            format!("{}: could not compare 1 column declaration", path.display())
+        };
+        assert_eq!(declaration_notices(&s, mark), [expected]);
+        assert!(path.with_extension("dbf").is_file());
+        assert!(
+            std::fs::read_dir(path.parent().unwrap()).unwrap().all(|entry| !entry.unwrap().file_name().to_string_lossy().starts_with('.'))
+        );
+    }
+}
+
+#[test]
+fn export_declarations_are_quiet_on_failed_or_cancelled_overwrite() {
+    use crate::{analysis::control::Control, cmd::exports};
+
+    let dir = Files::new();
+    let path = dir.path().join("places.shp");
+    let params = json!({"layer":"Places","path":path});
+    let mut s = places();
+    s.run("share.exportLayer", &params).unwrap();
+    let dbf = path.with_extension("dbf");
+    let mut old = std::fs::read(&dbf).unwrap();
+    old[43] = b'N';
+
+    // Count the write's cancellation checks, then stop it at the last one during placement.
+    let control = Control::cancelled_at_look(u64::MAX);
+    exports::export_start(&mut s, "share.exportLayer", &params).unwrap().run(&control).unwrap();
+    assert!(control.looked() > 1);
+    std::fs::write(&dbf, &old).unwrap();
+    let run = exports::export_start(&mut s, "share.exportLayer", &params).unwrap();
+    let started = run.started();
+    let done = run.run(&Control::cancelled_at_look(control.looked()));
+    let mark = s.notice_mark();
+    assert!(exports::export_land(&mut s, started, done).unwrap_err().contains("cancelled"));
+    assert!(declaration_notices(&s, mark).is_empty());
+    assert_eq!(std::fs::read(&dbf).unwrap(), old);
+
+    s.map_mut().layers.first_mut().unwrap().dataset = Dataset::new("Places", GeometryType::None, vec![]);
+    let mark = s.notice_mark();
+    assert!(s.run("share.exportLayer", &params).unwrap_err().contains("without geometry as a Shapefile"));
+    assert!(declaration_notices(&s, mark).is_empty());
+    assert_eq!(std::fs::read(&dbf).unwrap(), old);
+}
+
+#[test]
+fn export_declarations_cover_table_replacements() {
+    let dir = Files::new();
+    let mut s = places();
+    // A project file can hold a table with geometry. Exercise that command entry point.
+    let dataset = s.map().layer_by_name("Places").unwrap().dataset.clone();
+    let mut snapshot = serde_json::to_value(&s.project).unwrap();
+    snapshot["tables"] = json!([{"id":1, "name":"spatial", "geometry_type":dataset.geometry_type,
+        "fields":dataset.fields, "features":dataset.features}]);
+    s.run("project.openText", &json!({"text":snapshot.to_string()})).unwrap();
+    let path = dir.path().join("places.shp");
+    let params = json!({"table":"spatial","path":path});
+    s.run("share.exportTable", &params).unwrap();
+    let dbf = path.with_extension("dbf");
+    let mut old = std::fs::read(&dbf).unwrap();
+    old[43] = b'N';
+    std::fs::write(&dbf, old).unwrap();
+    let mark = s.notice_mark();
+    s.run("share.exportTable", &params).unwrap();
+    assert_eq!(declaration_notices(&s, mark), [format!("{}: changed 1 column declaration (long_attri)", path.display())]);
+
+    s.run("layer.addDataText", &json!({"fileName":"ranks.csv","text":"label\nfirst\nsecond\n"})).unwrap();
+    let path = dir.path().join("ranks.gpkg");
+    let mark = s.notice_mark();
+    s.run("share.exportTable", &json!({"table":"ranks","path":path})).unwrap();
+    s.run("share.exportTable", &json!({"table":"ranks","path":path,"mode":"addTable","tableName":"other"})).unwrap();
+    assert!(declaration_notices(&s, mark).is_empty());
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch("ALTER TABLE ranks DROP COLUMN label; ALTER TABLE ranks ADD COLUMN label TEXT(10);").unwrap();
+    }
+    let params = json!({"table":"ranks","path":path,"mode":"replaceTable"});
+    let mark = s.notice_mark();
+    s.run("share.exportTable", &params).unwrap();
+    assert_eq!(declaration_notices(&s, mark), [format!("{} (ranks): changed 1 column declaration (label)", path.display())]);
+    for (declaration, expected) in [
+        ("'\"label\" BLOB' || CAST(x'FF' AS TEXT)", "could not compare 1 column declaration"),
+        (
+            "'\"label\" TEXT(10), \"bad' || CAST(x'FF' AS TEXT) || '\" TEXT, \"bad_type\" BLOB' || CAST(x'FF' AS TEXT)",
+            "changed 1 column declaration (label). Could not compare 2 declarations",
+        ),
+    ] {
+        // SQLite can read the schema and replace this table even when some text isn't UTF-8.
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(&format!(
+            "PRAGMA writable_schema=ON;
+             UPDATE sqlite_schema SET sql=replace(sql, '\"label\" TEXT', {declaration}) WHERE name='ranks';"
+        ))
+        .unwrap();
+        drop(db);
+        let mark = s.notice_mark();
+        s.run("share.exportTable", &params).unwrap();
+        assert_eq!(declaration_notices(&s, mark), [format!("{} (ranks): {expected}", path.display())]);
+    }
+    let db = rusqlite::Connection::open(&path).unwrap();
+    assert_eq!(db.query_row("SELECT label FROM ranks ORDER BY fid LIMIT 1", [], |r| r.get::<_, String>(0)).unwrap(), "first");
+    assert_eq!(db.query_row("SELECT count(*) FROM other", [], |r| r.get::<_, u32>(0)).unwrap(), 2);
+}
+
+#[test]
+fn export_declarations_count_all_changed_columns_of_a_wide_table() {
+    let dir = Files::new();
+    let path = dir.path().join("wide.gpkg");
+    let mut s = places();
+    let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
+    ds.fields[0].name = "label".into();
+    for i in 0..240 {
+        ds.ensure_field(&format!("col_{i:03}_{}", "x".repeat(65)), FieldType::Text);
+    }
+    s.run("share.exportLayer", &json!({"layer":"Places","path":path})).unwrap();
+    {
+        let db = rusqlite::Connection::open(&path).unwrap();
+        db.execute_batch(
+            "PRAGMA writable_schema=ON;
+             UPDATE sqlite_schema SET sql=replace(sql,' TEXT',' TEXT(10)') WHERE name='Places';",
+        )
+        .unwrap();
+    }
+    let mark = s.notice_mark();
+    s.run("share.exportLayer", &json!({"layer":"Places","path":path,"mode":"replaceTable"})).unwrap();
+    let names = (0..4).map(|i| format!("col_{i:03}_{}…", "x".repeat(32))).collect::<Vec<_>>().join(", ");
+    let expected = format!("{} (Places): changed 241 column declarations (label, {names} and 236 more)", path.display());
+    assert_eq!(declaration_notices(&s, mark), [expected.as_str()]);
+    let notice = s.notices_since(mark).iter().find(|n| n.text == expected).unwrap();
+    assert_eq!(notice.translated(|key, _| key.to_owned()), Some("{target}: changed {count} column declarations ({columns})".into()));
+}

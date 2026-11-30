@@ -176,14 +176,15 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
         notes.extend(rustgis_data::io::export_losses_notes(&ds, &ext, name_field, &path).map_err(|e| e.to_string())?);
         let crs = rustgis_data::raster::Crs::LonLat;
         let mut held = None;
-        let (left_out, table, placed) = if let Some(room) = download {
+        let written = if let Some(room) = download {
             let (bytes, left_out, notes, _) =
                 room.encode(&path, |limit| rustgis_data::io::write_bytes_noted_within(&ds, &ext, crs, &path, limit))?;
             held = Some(std::sync::Arc::new(bytes));
-            (left_out, None, notes)
+            super::PathWritten { left_out, table: None, notes, declaration_changes: super::DeclarationChanges::Unchanged }
         } else {
-            rustgis_data::io::write_path_to(&ds, Path::new(&path), crs, &gpkg).map_err(|e| e.to_string())?
+            rustgis_data::io::write_path_compared(&ds, Path::new(&path), crs, &gpkg).map_err(|e| e.to_string())?
         };
+        let super::PathWritten { left_out, table, notes: placed, declaration_changes } = written;
         // Old parts of a Shapefile written over that couldn't be removed.
         notes.extend(placed);
         if let Some(note) = rustgis_data::io::left_out_note(&path, &ext, left_out) {
@@ -195,7 +196,10 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
                 [("path", path.clone().into()), ("count", omitted.to_string().into())],
             )
         });
-        let mut refused_notes = table.as_ref().map(|t| super::table_write_notes(&path, &gpkg, &default, t)).unwrap_or_default();
+        let mut refused_notes =
+            table.iter().flat_map(|t| super::table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Vec<_>>();
+        let declaration_note = super::declaration_change_note(&path, None, &declaration_changes);
+        refused_notes.extend(declaration_note.iter().map(super::NoticeText::english));
         if let Some(note) = super::null_numbers_note(&path, null_numbers) {
             refused_notes.push(note.english());
         }
@@ -217,6 +221,7 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
                     s.notify_text(note, false);
                     s.retain_written_notices(mark);
                 }
+                super::report_declaration_change(s, declaration_note);
                 super::notify_null_numbers(s, &path, null_numbers);
                 super::report_table(s, &path, &gpkg, &default, table, out);
                 Ok(())

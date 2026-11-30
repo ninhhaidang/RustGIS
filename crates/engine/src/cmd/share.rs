@@ -8,14 +8,14 @@ pub(super) use table::table_work;
 use std::path::Path;
 
 use rustgis_data::capped::Limit;
-use rustgis_data::io::{GpkgMode, GpkgTable, GpkgWritten};
+use rustgis_data::io::{DeclarationChanges, GpkgMode, GpkgTable, GpkgWritten, PathWritten};
 use rustgis_data::raster::Crs;
 use rustgis_render::View;
 use serde_json::{Value, json};
 
 use super::exports::{Room, Work, Wrote};
 use super::{f, need_layer, ps};
-use crate::{CommandSpec as C, Session};
+use crate::{CommandSpec as C, Session, notice_text::NoticeText};
 
 /// The map export binds exactly the map and tile routes the worker will copy.
 fn map_inputs(s: &super::InputContext<'_>, _: &Value) -> Result<super::Inputs, String> {
@@ -65,8 +65,66 @@ pub fn gpkg_table(p: &Value, ext: &str) -> Result<GpkgTable, String> {
     Ok(GpkgTable { mode, name })
 }
 
+/// A committed overwrite's declaration changes. File and column names stay literal when
+/// the front end formats the notice.
+fn declaration_change_note(path: &str, table: Option<&str>, changes: &DeclarationChanges) -> Option<NoticeText> {
+    let clean = |name: &str| -> NoticeText { name.chars().map(rustgis_data::io::dbf_notice_char).collect::<String>().into() };
+    let target = match table {
+        Some(table) => {
+            NoticeText::format("{path} ({table})", [("path", clean(path)), ("table", rustgis_data::io::dbf_notice_name(table).into())])
+        }
+        None => clean(path),
+    };
+    let (columns, unresolved) = match changes {
+        DeclarationChanges::Unchanged => return None,
+        DeclarationChanges::Unavailable => {
+            return Some(NoticeText::format("{target}: could not compare the old column declarations", [("target", target)]));
+        }
+        DeclarationChanges::Compared { columns, unresolved } => (columns, *unresolved),
+    };
+    if columns.is_empty() {
+        let key = if unresolved == 1 {
+            "{target}: could not compare {count} column declaration"
+        } else {
+            "{target}: could not compare {count} column declarations"
+        };
+        return Some(NoticeText::format(key, [("target", target), ("count", unresolved.to_string().into())]));
+    }
+    let key = if columns.len() == 1 {
+        "{target}: changed {count} column declaration ({columns})"
+    } else {
+        "{target}: changed {count} column declarations ({columns})"
+    };
+    const SHOWN: usize = 5;
+    let mut listed = NoticeText::list(columns.iter().take(SHOWN).map(|name| rustgis_data::io::dbf_notice_name(name).into()));
+    if columns.len() > SHOWN {
+        listed =
+            NoticeText::format("{columns} and {count} more", [("columns", listed), ("count", (columns.len() - SHOWN).to_string().into())]);
+    }
+    let changed = NoticeText::format(key, [("target", target), ("count", columns.len().to_string().into()), ("columns", listed)]);
+    if unresolved == 0 {
+        Some(changed)
+    } else {
+        let key = if unresolved == 1 {
+            "{changed}. Could not compare {count} declaration"
+        } else {
+            "{changed}. Could not compare {count} declarations"
+        };
+        Some(NoticeText::format(key, [("changed", changed), ("count", unresolved.to_string().into())]))
+    }
+}
+
+/// Keeps a committed write's declaration notice through later workflow rollback.
+fn report_declaration_change(s: &mut Session, note: Option<NoticeText>) {
+    if let Some(note) = note {
+        let mark = s.notice_mark();
+        s.notify_text(note, false);
+        s.retain_written_notices(mark);
+    }
+}
+
 /// File-only GeoPackage diagnostics, available even if delivery cannot refresh live layers.
-fn table_write_notes(path: &str, gpkg: &GpkgTable, default: &str, table: &GpkgWritten) -> Vec<String> {
+fn table_write_notes(path: &str, gpkg: &GpkgTable, default: &str, table: &GpkgWritten) -> Vec<NoticeText> {
     let mut notes = Vec::new();
     // A new file's table is said only when it isn't the name asked for, or by default the
     // layer's (a reserved name is prefixed, control characters and edge spaces dropped); one
@@ -84,7 +142,7 @@ fn table_write_notes(path: &str, gpkg: &GpkgTable, default: &str, table: &GpkgWr
                 table.table
             )
         };
-        notes.push(note);
+        notes.push(note.into());
     }
     if gpkg.mode != GpkgMode::NewFile {
         let note = if table.replaced {
@@ -95,26 +153,33 @@ fn table_write_notes(path: &str, gpkg: &GpkgTable, default: &str, table: &GpkgWr
         } else {
             format!("{path}: added the table {}", table.table)
         };
-        notes.push(note);
+        notes.push(note.into());
         if !table.dependents.is_empty() {
             let n = table.dependents.len();
-            notes.push(format!(
-                "{path}: {n} view{} or trigger{} naming {} may no longer work if a column it uses is gone: {}",
-                if n == 1 { "" } else { "s" },
-                if n == 1 { "" } else { "s" },
-                table.table,
-                table.dependents.join(", ")
-            ));
+            notes.push(
+                format!(
+                    "{path}: {n} view{} or trigger{} naming {} may no longer work if a column it uses is gone: {}",
+                    if n == 1 { "" } else { "s" },
+                    if n == 1 { "" } else { "s" },
+                    table.table,
+                    table.dependents.join(", ")
+                )
+                .into(),
+            );
         }
     }
+    notes.extend(declaration_change_note(path, Some(&table.table), &table.declaration_changes));
     notes
 }
 
+/// Reports the committed table and refreshes live sources that read a table it replaced.
 fn report_table(s: &mut Session, path: &str, gpkg: &GpkgTable, default: &str, table: Option<GpkgWritten>, out: &mut Value) {
     let Some(table) = table else { return };
+    let mark = s.notice_mark();
     for note in table_write_notes(path, gpkg, default, &table) {
-        s.notify_written(note);
+        s.notify_text(note, false);
     }
+    s.retain_written_notices(mark);
     if gpkg.mode != GpkgMode::NewFile {
         let (reread, failed) =
             if table.replaced { super::gpkg::reset_sources(s, Path::new(path), &table.table, true) } else { (0, Vec::new()) };
@@ -771,6 +836,7 @@ fn write_layer(
     // first geometry's, which the chunks written say.
     let mut csv_points = ds.geometry_type == rustgis_data::GeometryType::Point;
     let mut lonlat_extent = None;
+    let mut declaration_changes = DeclarationChanges::Unchanged;
     let (written, left_out, skipped, table, unfit, null_numbers, moved, format_notes, dates) = match &chunks {
         Some((src, layer)) => {
             let (e, table) = rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, query)
@@ -818,17 +884,19 @@ fn write_layer(
                 .map_err(|e| e.to_string())?;
             // The layer's box in longitude/latitude comes back with the write, taken from the places
             // converted for the file when it is written there, so each is converted once.
-            let (left_out, table, placed, lonlat) = if let Some(room) = download {
+            let (written, lonlat) = if let Some(room) = download {
                 let (bytes, left_out, notes, lonlat) =
                     room.encode(path, |limit| rustgis_data::io::write_bytes_noted_within(ds, &ext, crs, path, limit))?;
                 held = Some(std::sync::Arc::new(bytes));
-                (left_out, None, notes, lonlat)
+                (PathWritten { left_out, table: None, notes, declaration_changes: DeclarationChanges::Unchanged }, lonlat)
             } else {
                 rustgis_data::io::write_path_placed(ds, Path::new(&path), crs, &gpkg).map_err(|e| e.to_string())?
             };
             lonlat_extent = Some(lonlat);
+            let PathWritten { left_out, table, notes, declaration_changes: changes } = written;
+            declaration_changes = changes;
             // Old parts of a Shapefile written over that couldn't be removed.
-            format_notes.extend(placed);
+            format_notes.extend(notes);
             let unfit = if parquet { rustgis_data::source::parquet::values_note(ds, path) } else { None };
             let null_numbers = rustgis_data::export::numbers_written_as_null(&ds.features, &ds.fields, &ext);
             let mut dates = read_notes(path, &ds.name, &unreadable);
@@ -884,7 +952,10 @@ fn write_layer(
     let written_path = Some(path.to_string());
     let path = path.to_string();
     let default = ds.name.clone();
-    let mut refused_notes = table.as_ref().map(|t| table_write_notes(&path, &gpkg, &default, t)).unwrap_or_default();
+    let mut refused_notes =
+        table.iter().flat_map(|t| table_write_notes(&path, &gpkg, &default, t)).map(|note| note.english()).collect::<Vec<_>>();
+    let declaration_note = declaration_change_note(&path, None, &declaration_changes);
+    refused_notes.extend(declaration_note.iter().map(NoticeText::english));
     if let Some(note) = null_numbers_note(&path, null_numbers) {
         refused_notes.push(note.english());
     }
@@ -892,9 +963,10 @@ fn write_layer(
     if let Some(note) = &query_note {
         refused_notes.push(note.english());
     }
-    let then: Option<super::exports::Then> = if table.is_some() || null_numbers > 0 || query_note.is_some() {
+    let then: Option<super::exports::Then> = if table.is_some() || null_numbers > 0 || query_note.is_some() || declaration_note.is_some() {
         Some(Box::new(move |s: &mut Session, out: &mut Value| {
             notify_written_query(s, query_note);
+            report_declaration_change(s, declaration_note);
             notify_null_numbers(s, &path, null_numbers);
             if let Some(t) = table {
                 report_table(s, &path, &gpkg, &default, Some(t), out);
@@ -939,7 +1011,6 @@ pub(crate) fn query_export_note(
     layer: &str,
     report: &rustgis_data::export::QueryReport,
 ) -> Option<crate::notice_text::NoticeText> {
-    use crate::notice_text::NoticeText;
     if let Some(error) = &report.parse_error {
         return Some(NoticeText::format(
             "{path}: the definition query on {layer} could not be read ({error}) and was skipped during export",

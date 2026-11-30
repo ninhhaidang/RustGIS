@@ -1405,13 +1405,42 @@ pub struct GpkgWritten {
     pub table: String,
     pub replaced: bool,
     pub dependents: Vec<String>,
+    pub declaration_changes: DeclarationChanges,
+}
+
+/// The result of comparing the declarations of a file or table it replaced.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum DeclarationChanges {
+    /// No previous declarations to compare, or no changes among matching columns.
+    #[default]
+    Unchanged,
+    /// Matching columns whose declarations differ, in output column order.
+    Compared { columns: Vec<String>, unresolved: usize },
+    /// The comparison could not read the declarations.
+    Unavailable,
+}
+
+impl DeclarationChanges {
+    /// An empty comparison needs no notice.
+    pub(crate) fn compared(columns: Vec<String>, unresolved: usize) -> Self {
+        if columns.is_empty() && unresolved == 0 { Self::Unchanged } else { Self::Compared { columns, unresolved } }
+    }
+}
+
+/// The result of a file export that can compare Shapefile declarations.
+pub struct PathWritten {
+    pub left_out: usize,
+    pub table: Option<GpkgWritten>,
+    pub notes: Vec<crate::loss::Note>,
+    /// Changes to the declarations of a Shapefile this export overwrote.
+    pub declaration_changes: DeclarationChanges,
 }
 
 /// As [`write_path`], in the coordinate system `crs` (a GeoPackage, Shapefile or FlatGeobuf; see
 /// [`write_bytes_in`]). Refused on a place `crs` can't hold, naming its feature, as it gives no
 /// notes to say it; [`write_path_to`] writes the feature without its geometry instead, and says so.
 pub fn write_path_in(ds: &Dataset, path: &Path, crs: Crs) -> Result<usize> {
-    write_path_as(ds, path, crs, &GpkgTable::default(), false).map(|(left_out, _, _, _)| left_out)
+    write_path_as(ds, path, crs, &GpkgTable::default(), false, false).map(|(written, _)| written.left_out)
 }
 
 /// As [`write_path_in`], a GeoPackage's table placed as `gpkg` says (other formats ignore it):
@@ -1425,20 +1454,20 @@ pub fn write_path_to(
     crs: Crs,
     gpkg: &GpkgTable,
 ) -> Result<(usize, Option<GpkgWritten>, Vec<crate::loss::Note>)> {
-    write_path_as(ds, path, crs, gpkg, true).map(|(left_out, table, notes, _)| (left_out, table, notes))
+    write_path_as(ds, path, crs, gpkg, true, false).map(|(written, _)| (written.left_out, written.table, written.notes))
 }
 
-/// [`write_path_to`], also giving the dataset's [`Dataset::lonlat_extent`]: taken from the
+/// As [`write_path_to`], also reporting declaration changes when a Shapefile is overwritten.
+pub fn write_path_compared(ds: &Dataset, path: &Path, crs: Crs, gpkg: &GpkgTable) -> Result<PathWritten> {
+    write_path_as(ds, path, crs, gpkg, true, true).map(|(written, _)| written)
+}
+
+/// [`write_path_compared`], also giving the dataset's [`Dataset::lonlat_extent`]: taken from the
 /// places converted for the file when it is written in longitude/latitude from another system,
 /// so each is converted once, and otherwise from the dataset after the write.
-pub fn write_path_placed(
-    ds: &Dataset,
-    path: &Path,
-    crs: Crs,
-    gpkg: &GpkgTable,
-) -> Result<(usize, Option<GpkgWritten>, Vec<crate::loss::Note>, rustgis_geom::Extent)> {
-    let (left_out, table, notes, placed) = write_path_as(ds, path, crs, gpkg, true)?;
-    Ok((left_out, table, notes, lonlat_extent_placed(ds, crs, placed)))
+pub fn write_path_placed(ds: &Dataset, path: &Path, crs: Crs, gpkg: &GpkgTable) -> Result<(PathWritten, rustgis_geom::Extent)> {
+    let (written, placed) = write_path_as(ds, path, crs, gpkg, true, true)?;
+    Ok((written, lonlat_extent_placed(ds, crs, placed)))
 }
 
 /// [`write_path_to`], leaving out a geometry `crs` can't hold (`leaving_out`, said in the notes)
@@ -1450,7 +1479,8 @@ fn write_path_as(
     crs: Crs,
     gpkg: &GpkgTable,
     leaving_out: bool,
-) -> Result<(usize, Option<GpkgWritten>, Vec<crate::loss::Note>, Option<rustgis_geom::Extent>)> {
+    compare: bool,
+) -> Result<(PathWritten, Option<rustgis_geom::Extent>)> {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     if crs != Crs::LonLat && PROJECTED_FORMATS.contains(&ext.as_str()) {
         check_projected(&ext, crs)?;
@@ -1476,7 +1506,15 @@ fn write_path_as(
                 // Every feature is written: a layer of several kinds of geometry gets a GEOMETRY
                 // column, and one that declares no type takes its geometry's.
                 let table = crate::source::gpkg::write_table_in(ds, path, crs, gpkg)?;
-                Ok((0, Some(table), unplaced.into_iter().collect(), placed))
+                Ok((
+                    PathWritten {
+                        left_out: 0,
+                        table: Some(table),
+                        notes: unplaced.into_iter().collect(),
+                        declaration_changes: DeclarationChanges::Unchanged,
+                    },
+                    placed,
+                ))
             }
             #[cfg(target_arch = "wasm32")]
             {
@@ -1488,18 +1526,133 @@ fn write_path_as(
             crate::progress::begin(ds.features.len());
             let (parts, left_out) = shapefile_parts_in(ds, crs)?;
             let parts: Vec<(std::path::PathBuf, Vec<u8>)> = parts.into_iter().map(|(e, bytes)| (shapefile_part(path, e), bytes)).collect();
-            let kept = place_shapefile(path, &stage_shapefile(&parts)?)?;
-            Ok((left_out, None, unplaced.into_iter().chain(kept_backups_note(path, &kept).map(crate::loss::Note::plain)).collect(), placed))
+            let staged = stage_shapefile(&parts)?;
+            let declaration_changes =
+                if compare { shapefile_declaration_changes(path, &parts, &ds.fields) } else { DeclarationChanges::Unchanged };
+            let kept = place_shapefile(path, &staged)?;
+            let notes = unplaced.into_iter().chain(kept_backups_note(path, &kept).map(crate::loss::Note::plain)).collect();
+            Ok((PathWritten { left_out, table: None, notes, declaration_changes }, placed))
         }
         _ if crs != Crs::LonLat && !holds_a_system(&ext) => {
             Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())))
         }
         _ => {
             let (bytes, left_out) = projected_bytes(ds, &ext, crs)?;
+            let declaration_changes = if compare && ext == "zip" && path.try_exists().unwrap_or(true) {
+                DeclarationChanges::Unavailable
+            } else {
+                DeclarationChanges::Unchanged
+            };
             write_atomic(path, &bytes)?;
-            Ok((left_out, None, unplaced.into_iter().collect(), placed))
+            Ok((PathWritten { left_out, table: None, notes: unplaced.into_iter().collect(), declaration_changes }, placed))
         }
     }
+}
+
+/// Compares the old attributes independently of the state of the geometry file.
+fn shapefile_declaration_changes(path: &Path, parts: &[(std::path::PathBuf, Vec<u8>)], fields: &[Field]) -> DeclarationChanges {
+    let Some(after) = parts
+        .iter()
+        .find(|(part, _)| part.extension().is_some_and(|e| e == "dbf"))
+        .and_then(|(_, bytes)| crate::dbf::written_declarations(bytes, fields.len()))
+    else {
+        return DeclarationChanges::Unavailable;
+    };
+    match crate::dbf::read_declarations(&dbf_sidecar(path)) {
+        Ok((before, ldid)) => compare_dbf_declarations(&before, &after, fields, crate::dbf::declaration_names(path, &before, ldid)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => DeclarationChanges::Unchanged,
+        Err(_) => DeclarationChanges::Unavailable,
+    }
+}
+
+/// Matches original export names first, then stored output names and unambiguous writer aliases.
+/// Original names pair legacy eleven-byte descriptors correctly after field reordering.
+/// Without those matches, `abcdefghijk` and `abcdefghijl` can match `abcdefghij` and `abcdefgh_1`
+/// together; with just one output name present, that collision group stays unresolved.
+fn compare_dbf_declarations(
+    before: &[crate::dbf::Column],
+    after: &[crate::dbf::Column],
+    fields: &[Field],
+    decoded: Vec<Option<String>>,
+) -> DeclarationChanges {
+    use std::collections::{HashMap, HashSet};
+
+    let mut unresolved = decoded.iter().filter(|name| name.is_none()).count();
+    let mut exact = HashMap::new();
+    let mut stored = HashMap::new();
+    for (i, name) in decoded.iter().enumerate() {
+        if let Some(name) = name {
+            exact.entry(name.to_ascii_lowercase()).or_insert(i);
+            stored.entry(name.as_str()).or_insert(i);
+        }
+    }
+    // Original export names survive field reordering; numbered writer aliases do not.
+    let original: Vec<_> =
+        fields.iter().map(|f| stored.get(f.name.as_str()).or_else(|| exact.get(&f.name.to_ascii_lowercase())).copied()).collect();
+    let mut claimed = HashMap::new();
+    for &old in original.iter().flatten() {
+        *claimed.entry(old).or_insert(0) += 1;
+    }
+    let mut writer = DbfNames::default();
+    // An undecodable name may reserve a writer collision number. Only exact matches remain
+    // trustworthy when the complete old numbering sequence cannot be reconstructed.
+    let generated: Vec<_> = if decoded.iter().any(Option::is_none) {
+        vec![None; decoded.len()]
+    } else {
+        decoded.iter().map(|name| name.as_deref().map(|name| writer.assign(name).to_ascii_lowercase())).collect()
+    };
+    let names: Vec<_> = after.iter().map(|c| std::str::from_utf8(&c.name).ok()).collect();
+    let keys: Vec<_> = names.iter().map(|name| name.map(str::to_ascii_lowercase)).collect();
+    let mut written = HashMap::new();
+    for key in keys.iter().flatten() {
+        *written.entry(key.as_str()).or_insert(0) += 1;
+    }
+
+    let mut aliases = HashMap::new();
+    let mut incomplete = HashSet::new();
+    let mut used_by_exact_match = HashSet::new();
+    for (i, (name, generated)) in decoded.iter().zip(&generated).enumerate() {
+        let (Some(name), Some(generated)) = (name, generated) else { continue };
+        let key = name.to_ascii_lowercase();
+        if exact.get(&key) == Some(&i) && written.get(key.as_str()) == Some(&1) {
+            // A generated alias cannot consume a descriptor already matched under its stored name.
+            used_by_exact_match.insert(generated.as_str());
+            continue;
+        }
+        let group = dbf_name_base(name).to_ascii_lowercase();
+        if written.get(generated.as_str()) != Some(&1) || exact.contains_key(generated) && generated != &key {
+            incomplete.insert(group.clone());
+        }
+        aliases.insert(generated.as_str(), (i, group));
+    }
+
+    let mut changed = Vec::new();
+    for (at, ((column, name), key)) in after.iter().zip(names).zip(&keys).enumerate() {
+        let (Some(name), Some(key)) = (name, key) else {
+            unresolved += 1;
+            continue;
+        };
+        let key = key.as_str();
+        let direct = original.get(at).copied().flatten();
+        let old = direct.filter(|i| claimed.get(i) == Some(&1)).or_else(|| {
+            exact
+                .get(key)
+                .copied()
+                .or_else(|| {
+                    let (i, group) = aliases.get(key)?;
+                    (!incomplete.contains(group)).then_some(*i)
+                })
+                .filter(|i| !claimed.contains_key(i))
+        });
+        if let Some(old) = old.and_then(|i| before.get(i)).filter(|_| written.get(key) == Some(&1)) {
+            if !column.same_declaration(old) {
+                changed.push(name.to_owned());
+            }
+        } else if direct.is_some() || exact.contains_key(key) || aliases.contains_key(key) || used_by_exact_match.contains(key) {
+            unresolved += 1;
+        }
+    }
+    DeclarationChanges::compared(changed, unresolved)
 }
 
 /// The path of the part with extension `ext` of the Shapefile at `path`: the `.shp` keeps the
@@ -5615,7 +5768,7 @@ pub fn dbf_notice_char(c: char) -> char {
 
 /// A field name as a notice shows it: cut after 40 bytes, with controls and directional marks
 /// flattened. [`notice_name_ends`] cuts in the middle instead.
-pub(crate) fn dbf_notice_name(name: &str) -> String {
+pub fn dbf_notice_name(name: &str) -> String {
     let mut out = String::new();
     for c in name.chars().map(dbf_notice_char) {
         if out.len() + c.len_utf8() > 40 {
@@ -5738,27 +5891,43 @@ pub(crate) fn shapefile_column_names(fields: &[Field]) -> Vec<String> {
     dbf_names(fields)
 }
 
+/// The part of a field name that fits the writer's dBase field name limit.
+fn dbf_name_base(name: &str) -> &str {
+    let base = cut(name.trim(), 10);
+    if base.is_empty() { "FIELD" } else { base }
+}
+
+#[derive(Default)]
+struct DbfNames {
+    taken: std::collections::HashSet<String>,
+    next_suffix: std::collections::HashMap<String, usize>,
+}
+
+impl DbfNames {
+    /// Assigns the first available name, case-insensitively, in field order.
+    fn assign(&mut self, name: &str) -> String {
+        let base = dbf_name_base(name);
+        let key = base.to_ascii_lowercase();
+        if self.taken.insert(key.clone()) {
+            return base.to_owned();
+        }
+        let next = self.next_suffix.entry(key).or_insert(1);
+        for i in *next..100_000 {
+            let tag = format!("_{i}");
+            let name = format!("{}{tag}", cut(base, 10 - tag.len()));
+            if self.taken.insert(name.to_ascii_lowercase()) {
+                *next = i + 1;
+                return name;
+            }
+        }
+        base.to_owned()
+    }
+}
+
 /// dBase field names (at most 10 bytes, unique without regard to case) for the fields.
 fn dbf_names(fields: &[Field]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::with_capacity(fields.len());
-    for f in fields {
-        let base = cut(f.name.trim(), 10);
-        let base = if base.is_empty() { "FIELD" } else { base };
-        let taken = |n: &str, out: &[String]| out.iter().any(|o| o.eq_ignore_ascii_case(n));
-        let name = if !taken(base, &out) {
-            base.to_string()
-        } else {
-            (1..100_000)
-                .map(|i| {
-                    let tag = format!("_{i}");
-                    format!("{}{tag}", cut(base, 10 - tag.len()))
-                })
-                .find(|n| !taken(n, &out))
-                .unwrap_or_else(|| base.to_string())
-        };
-        out.push(name);
-    }
-    out
+    let mut names = DbfNames::default();
+    fields.iter().map(|field| names.assign(&field.name)).collect()
 }
 
 /// Decimals of the `.dbf` field for Double field `k`: as many as fit dBase's 24 characters beside
