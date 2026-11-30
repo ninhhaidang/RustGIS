@@ -33,21 +33,22 @@ Map operations are commands you can script from the command line, Python or the 
     GeoJSON, Shapefile, GeoPackage, GeoParquet, GeoTIFF, LiDAR and Zarr; on the desktop, File
     Geodatabases and live PostGIS, MySQL, MariaDB and SQL Server; STAC catalogs, Overture Maps and
     open-data portals; saved connections and QGIS projects. Each layer keeps its own coordinate
-    system.
+    system, and whatever a read leaves out or assumes is said with a [loss code](user-guide/loss-codes.md).
     [Data](user-guide/data.md) · [Web Data](user-guide/web-data.md) · [Formats](user-guide/data-formats.md)
 
 -   **Cartography and 3D**
 
     Graduated colours, symbols and labels by expression, picture markers, diagrams, curved labels,
-    layouts with charts as vector PDF and SVG, and map series; a 3D globe, terrain and extrusions,
-    and maps of the Moon, Mars and other worlds.
+    shaded relief with cast shadows and aerial perspective; a Publication Layout Wizard, and
+    layouts with charts, profiles and legends as vector PDF and SVG, and map series; a 3D globe,
+    terrain and extrusions, and maps of the Moon, Mars and other worlds.
     [Cartography](user-guide/cartography.md) · [Maps](user-guide/maps.md) · [Layouts](user-guide/layouts.md)
 
 -   **Analysis**
 
     Overlay and proximity tools, run in the background on several cores on the desktop; batch runs,
     ModelBuilder, SQL selection, network service areas, imagery tools, kriging, zonal statistics,
-    data-cube trends, and over 1,000 tools through the optional GeoLibre/Whitebox suite.
+    data-cube trends, texture shading and elevation model checks, and over 1,000 tools through the optional GeoLibre/Whitebox suite.
     [Analysis](user-guide/analysis.md) · [Expressions](user-guide/expressions.md)
 
 -   **Editing**
