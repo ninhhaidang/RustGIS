@@ -294,16 +294,25 @@ fn uninstall_geolibre_language(_s: &mut Session, p: &Value) -> CmdResult {
 }
 
 /// Downloads and installs the pinned GeoLibre runner release for this platform; returns the
-/// program's path. `progress` gets the bytes received and the expected total. Blocks: the app
-/// calls it from a background thread, then picks the runner with `gp.setGeolibre`. Native only.
+/// program's path. `progress` gets the bytes received and the expected total. This blocking path
+/// serves `gp.installGeolibre` and scripts; the desktop card uses [`install_geolibre_cancellable`]
+/// on a background thread. Native only.
 pub fn install_geolibre(progress: &dyn Fn(u64, Option<u64>)) -> Result<String, String> {
+    install_geolibre_cancellable(progress, &std::sync::atomic::AtomicBool::new(false))
+}
+
+/// The desktop card's background install path: checks Cancel between download chunks, before
+/// extraction and before publication. A blocked HTTP read finishes or times out first. Checksum
+/// verification, extraction, runner lookup and version probing have no internal Cancel checks;
+/// cancellation waits for those steps to finish.
+pub fn install_geolibre_cancellable(progress: &dyn Fn(u64, Option<u64>), cancel: &std::sync::atomic::AtomicBool) -> Result<String, String> {
     #[cfg(all(feature = "geolibre", not(target_arch = "wasm32")))]
     {
-        rustgis_geolibre::install::install(progress).map(|p| p.display().to_string())
+        rustgis_geolibre::install::install_cancellable(progress, cancel).map(|p| p.display().to_string())
     }
     #[cfg(not(all(feature = "geolibre", not(target_arch = "wasm32"))))]
     {
-        let _ = progress;
+        let _ = (progress, cancel);
         Err("this build can't install the GeoLibre runner".into())
     }
 }
