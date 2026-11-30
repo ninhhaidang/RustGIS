@@ -210,6 +210,14 @@ pub enum LegendSizes {
 impl LegendSizes {
     pub const ALL: [LegendSizes; 2] = [LegendSizes::Rows, LegendSizes::Nested];
 
+    /// What the Format pane calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            LegendSizes::Rows | LegendSizes::Invalid => "One row each",
+            LegendSizes::Nested => "Nested on one base",
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             LegendSizes::Rows | LegendSizes::Invalid => "rows",

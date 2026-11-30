@@ -2842,6 +2842,76 @@ fn a_legends_fit_and_layer_names_are_one_undo_step_each() {
     assert_eq!(set(h.state()), (LegendFit::AdjustColumnsAndSize, LayerNames::Hidden, 1), "one step undoes the columns alone");
 }
 
+/// A legend's Sizes in the Format pane: the value the legend has, set by a command or read from a
+/// file, shown without sending anything, each change one undo step and picking the current one none.
+#[test]
+fn a_legends_sizes_are_picked_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, LegendSizes};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Key", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let legend = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    app.run("layout.update", json!({"element": legend, "sizes": "nested"})).unwrap();
+    app.layout.selected = Some(legend);
+    let set = |app: &RustGisApp| match &app.session.project.layouts[li].element(legend).unwrap().kind {
+        ElementKind::Legend { sizes, .. } => *sizes,
+        other => panic!("{other:?}"),
+    };
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    let depth = h.state().session.undo_depth();
+    h.run_steps(3);
+    let shown = |h: &egui_kittest::Harness<'_, RustGisApp>| h.get_by_role_and_label(Role::ComboBox, "Sizes").value();
+    assert_eq!(h.state().session.undo_depth(), depth, "opening the pane changed nothing");
+    assert_eq!(shown(&h).as_deref(), Some("Nested on one base"));
+    let pick = |h: &mut egui_kittest::Harness<'_, RustGisApp>, item: &str| {
+        h.get_by_role_and_label(Role::ComboBox, "Sizes").click();
+        h.run_steps(2);
+        // The item, not the combo box showing the same words.
+        h.get_by_role_and_label(Role::Button, item).click();
+        h.run_steps(3);
+    };
+    pick(&mut h, "Nested on one base");
+    assert_eq!(h.state().session.undo_depth(), depth, "the sizes already set are no step");
+    pick(&mut h, "One row each");
+    assert_eq!(set(h.state()), LegendSizes::Rows);
+    assert_eq!(h.state().session.undo_depth(), depth + 1, "one step");
+    assert_eq!(shown(&h).as_deref(), Some("One row each"));
+    pick(&mut h, "One row each");
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    pick(&mut h, "Nested on one base");
+    assert_eq!(set(h.state()), LegendSizes::Nested);
+    assert_eq!(h.state().session.undo_depth(), depth + 2);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(set(h.state()), LegendSizes::Rows);
+    assert_eq!(shown(&h).as_deref(), Some("One row each"));
+    // A file's value that is not a name shows as the default, and picking the default sends nothing.
+    for e in &mut h.state_mut().session.project.layouts[li].elements {
+        if let ElementKind::Legend { sizes, .. } = &mut e.kind {
+            *sizes = LegendSizes::Invalid;
+        }
+    }
+    let depth = h.state().session.undo_depth();
+    h.run_steps(3);
+    assert_eq!(shown(&h).as_deref(), Some("One row each"));
+    pick(&mut h, "One row each");
+    assert_eq!(h.state().session.undo_depth(), depth);
+    assert_eq!(set(h.state()), LegendSizes::Invalid);
+}
+
 /// The layout view with the Format pane beside it, as the app draws them: after following
 /// what agents ran (`RustGisApp::logic`), and saving drafts at the end.
 fn with_format(app: &mut RustGisApp, ui: &mut egui::Ui) {

@@ -513,7 +513,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     line. The rows start under it, so a box holds one row less, which the fit and its warnings
     count; a fit shrinks the rows, not the subtitle. Like the title, a line wider than the box
     runs past it. `""` takes it away.
-  - **Sizes** (`"sizes"`, set with a command): how the legend draws the rows that show a point
+  - **Sizes** (`"sizes"`, picked in the Format pane or set with a command): how the legend draws the rows that show a point
     layer's marker sizes, those of Proportional Symbols and those a layer sized by a field lists
     after its classes. `"rows"`, the default, gives each its own row. `"nested"` draws a layer's
     as one block: the markers one inside another, the largest first, on a common base, each with a

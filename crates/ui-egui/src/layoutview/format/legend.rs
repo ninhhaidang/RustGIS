@@ -5,7 +5,7 @@ use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::Drawn;
-use rustgis_engine::map::layout::{Element, ElementKind, Layout, LegendFit, MAX_LEGEND_COLUMNS};
+use rustgis_engine::map::layout::{Element, ElementKind, Layout, LegendFit, LegendSizes, MAX_LEGEND_COLUMNS};
 use rustgis_engine::render::layout::{class_row_labels, has_class_rows, legend_lists, legend_place};
 use serde_json::{Value, json};
 
@@ -22,6 +22,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         fit,
         show_layer_names,
         show_counts,
+        sizes,
         ..
     } = &e.kind
     else {
@@ -107,6 +108,21 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     {
         update(app, json!({"showCounts": counts}));
     }
+    ui.end_row();
+    let input_label = ui.label(tl!("Sizes"));
+    let current = sizes.kept();
+    egui::ComboBox::from_id_salt(("legend_sizes", id))
+        .selected_text(tl!(current.label()))
+        .show_ui(ui, |ui| {
+            for v in LegendSizes::ALL {
+                if ui.selectable_label(current == v, tl!(v.label())).clicked() && current != v {
+                    update(app, json!({"sizes": v.code()}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("How a point layer's marker sizes are drawn: a row each, or one inside another on a common base"));
     ui.end_row();
     // Its names' and labels' points; the title, rows and swatches follow (#2581).
     if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
