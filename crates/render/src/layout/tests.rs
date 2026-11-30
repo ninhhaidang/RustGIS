@@ -3662,6 +3662,27 @@ fn dashed_lines_and_outlines_have_gaps() {
     assert!(round(&png(oval(dash))) >= 20, "{}", round(&png(oval(dash))));
 }
 
+/// A layout element's dash pattern under a pixel a round is drawn solid and said once with the
+/// page; a pattern that can be drawn says nothing.
+#[test]
+fn a_layout_dash_drawn_solid_is_said() {
+    let rect = |steps: &[f32]| ElementKind::Rectangle {
+        fill: Rgba::new(0, 0, 0, 0),
+        outline: Rgba::rgb(0, 0, 0),
+        width: 2.0,
+        radius: 0.0,
+        dash: rustgis_map::symbology::Dash::new(steps),
+    };
+    let dashes =
+        |said: &crate::ShadowsSaid| said.notices.iter().filter(|n| n.contains("dashed line(s) drawn solid")).cloned().collect::<Vec<_>>();
+    let (_, said) = crate::shadows_said(|| render(&shape_page(rect(&[0.1, 0.1])), &mut [], 96.0, &PageInfo::default()).unwrap());
+    let solid = dashes(&said);
+    assert_eq!(solid.len(), 1, "{said:?}");
+    assert!(solid[0].contains(": 1 dashed line(s)"), "{solid:?}");
+    let (_, said) = crate::shadows_said(|| render(&shape_page(rect(&[6.0, 6.0])), &mut [], 96.0, &PageInfo::default()).unwrap());
+    assert!(dashes(&said).is_empty(), "{said:?}");
+}
+
 /// A dashed box round a turned text, on one page (#1763): the picture has the box's gaps and
 /// the text running down the page inside it; the recorded page (the PDF's) keeps the dashes as
 /// pieces and the text as glyphs; the SVG writes the dash array and the turn.

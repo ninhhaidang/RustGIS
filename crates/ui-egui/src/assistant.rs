@@ -296,7 +296,7 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     app.assistant.remember_key = provider::remembers_keys(pref(app, provider::REMEMBER_KEY_PREF).as_deref());
     let provider = pref(app, provider::PROVIDER_PREF)
         .or_else(|| std::env::var("RUSTGIS_ASSISTANT_PROVIDER").ok())
-        // One saved before the web app stopped offering it (Ollama Cloud) falls back there.
+        // One the web app can't use (Ollama Cloud, or a ChatGPT sign-in) falls back there.
         .filter(|p| provider::usable_choice(p, cfg!(target_arch = "wasm32")))
         // The first provider with a key in the environment (a ChatGPT sign-in and Ollama Cloud are
         // chosen, not assumed).

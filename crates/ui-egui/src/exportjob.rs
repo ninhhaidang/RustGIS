@@ -48,10 +48,7 @@ pub fn idle(app: &RustGisApp) -> Result<(), String> {
     // A read or table edit on its own thread changes the data only when it lands: an export now
     // would write the data without it.
     if let Some(read) = crate::readjob::under_way(app) {
-        return Err(crate::i18n::fmt(
-            "{read} is still running: wait for it, or cancel it, then export, so the file holds what it changes.",
-            &[("read", tl_raw!(read))],
-        ));
+        return Err(crate::i18n::fmt("{read} is queued or running: wait for it, or cancel it, then export.", &[("read", tl_raw!(read))]));
     }
     Ok(())
 }
@@ -209,7 +206,7 @@ mod tests {
         app.run("edit.setValue", json!({"table": "ranks", "row": 0, "field": "score", "value": 5})).unwrap();
         assert_eq!(crate::readjob::under_way(&app), Some("Edit Attribute"), "the edit runs on the reads worker");
         let refused = app.run("share.exportTable", export.clone()).unwrap_err();
-        assert!(refused.starts_with("Edit Attribute is still running"), "{refused}");
+        assert!(refused.starts_with("Edit Attribute is queued or running"), "{refused}");
         assert!(app.export_job.is_none() && !path.exists());
         let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
         while crate::readjob::land(&mut app) {

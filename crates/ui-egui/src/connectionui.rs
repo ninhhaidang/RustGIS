@@ -445,9 +445,17 @@ pub(crate) fn parse_mssql(address: &str) -> Option<Mssql> {
 
 /// The address the geodatabase form makes, or why it can't.
 fn form_address(st: &State) -> Result<String, String> {
-    use rustgis_engine::data::source::sdefile::{SdeConnection, mssql_address};
+    use rustgis_engine::data::{
+        address::percent_decode,
+        source::sdefile::{SdeConnection, mssql_address},
+    };
     if st.server.trim().is_empty() {
         return Err(tl!("Type the server").into());
+    }
+    // `host\instance,port`: a backslash with nothing after it would connect on the default route.
+    let host_instance = st.server.split(',').next().unwrap_or("");
+    if host_instance.rsplit_once('\\').is_some_and(|(_, instance)| instance.trim().is_empty()) {
+        return Err(tl!("The instance after the backslash is empty: name it, or take the backslash out").into());
     }
     let windows = st.sign_in == "windows";
     // No user is Windows sign-in to the engine: a database user must be named.
@@ -470,8 +478,28 @@ fn form_address(st: &State) -> Result<String, String> {
     if keys().any(|k| k == "instance") {
         return Err(tl!("Put the instance in Server, not in Options").into());
     }
-    if keys().any(|k| k == "trust-server-certificate" || k == "trustservercertificate") {
-        return Err(tl!("Tick Trust the server's certificate instead of typing it in Options").into());
+    // A certificate key in Options is refused whatever the box says (ticking the box doesn't
+    // remove it), so each message says to delete the entry: read as `parse_mssql` reads it, a
+    // value turning trust on is the box ticked, one turning it off the box left as it is, and any
+    // other value is one SQL Server doesn't take.
+    for kv in options.split('&') {
+        let (key, value) = kv.split_once('=').unwrap_or((kv, ""));
+        let key = key.trim().to_ascii_lowercase().replace('_', "-");
+        if key != "trust-server-certificate" && key != "trustservercertificate" {
+            continue;
+        }
+        return Err(match percent_decode(value.trim()).to_ascii_lowercase().as_str() {
+            "true" | "yes" | "1" => {
+                tl!("Delete the certificate option from Options and tick Trust the server's certificate instead").into()
+            }
+            "false" | "no" | "0" => {
+                tl!("Delete the certificate option from Options: leaving Trust the server's certificate unticked does the same").into()
+            }
+            _ => tl!(
+                "The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it"
+            )
+            .into(),
+        });
     }
     for option in [options, if st.trust_cert { "trust-server-certificate=true" } else { "" }] {
         if !option.is_empty() {
@@ -538,7 +566,11 @@ pub(crate) fn use_form(st: &mut State, server: Option<&str>, database: Option<&s
             Ok(_) => {}
         }
         st.sign_in = std::mem::take(&mut filled.sign_in);
-        st.user = std::mem::take(&mut filled.user);
+        // An address without a user (Windows sign-in) keeps the hidden User box's text; it is
+        // never sent for Windows sign-in.
+        if !filled.user.is_empty() {
+            st.user = std::mem::take(&mut filled.user);
+        }
         st.server = std::mem::take(&mut filled.server);
         st.database = std::mem::take(&mut filled.database);
         st.trust_cert = filled.trust_cert;
@@ -688,6 +720,12 @@ pub(crate) fn fill_from_sde(app: &mut RustGisApp, path: &str) -> Result<(), Stri
         st.trust_cert = false;
         st.form_options.clear();
     }
+    // A password typed for the same server and user is still the one to send.
+    let same = !windows
+        && !st.server.trim().is_empty()
+        && st.server.trim().eq_ignore_ascii_case(text("server").trim())
+        && st.sign_in != "windows"
+        && st.user.trim() == text("user").trim();
     st.server = text("server");
     st.database = text("database");
     st.sign_in = if windows { "windows" } else { "sql" }.into();
@@ -696,12 +734,17 @@ pub(crate) fn fill_from_sde(app: &mut RustGisApp, path: &str) -> Result<(), Stri
     if st.id.is_none() && !st.typed_name {
         st.name = std::path::Path::new(path).file_stem().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     }
-    st.password.clear();
-    st.remember = false;
+    if !same {
+        st.password.clear();
+        st.remember = false;
+    }
+    let kept = same && !st.password.is_empty();
     st.test = None;
     app.dialogs.error = None;
     let next = if windows {
         tl!("This file signs in as the Windows user: Save, or Test to check the connection.")
+    } else if kept {
+        tl!("The password typed is kept: Save, or Test to check the connection.")
     } else if app.ui.connection.user.is_empty() {
         tl!("Type the user and the password, then Save.")
     } else {
@@ -2320,6 +2363,39 @@ mod tests {
         }
         let fine = State { form_options: "encrypt=strict&connect-timeout=30".into(), ..gdb_form("sql") };
         assert!(form_error(&fine).is_none());
+        // A certificate value the engine takes belongs in the box; any other is a typo to fix,
+        // which ticking the box wouldn't clear.
+        let typo = State { form_options: "trust-server-certificate=maybe".into(), ..gdb_form("sql") };
+        assert_eq!(
+            form_error(&typo).as_deref(),
+            Some(
+                "The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it"
+            )
+        );
+        let typed = State { form_options: "trust-server-certificate=true".into(), ..gdb_form("sql") };
+        assert_eq!(
+            form_error(&typed).as_deref(),
+            Some("Delete the certificate option from Options and tick Trust the server's certificate instead")
+        );
+        // Ticking the box doesn't clear the entry, so the message still says to delete it.
+        let ticked = State { trust_cert: true, form_options: "trust-server-certificate=true".into(), ..gdb_form("sql") };
+        assert!(form_error(&ticked).is_some_and(|e| e.starts_with("Delete the certificate option")));
+        // A value turning trust off is the box left unticked, not ticked.
+        let off = State { form_options: "TrustServerCertificate=no".into(), ..gdb_form("sql") };
+        assert_eq!(
+            form_error(&off).as_deref(),
+            Some("Delete the certificate option from Options: leaving Trust the server's certificate unticked does the same")
+        );
+        // An empty instance after the backslash would connect on the default route.
+        for server in ["gis-db\\", "gis-db\\,1433", "gis-db\\ "] {
+            let empty = State { server: server.into(), ..gdb_form("sql") };
+            assert_eq!(
+                form_error(&empty).as_deref(),
+                Some("The instance after the backslash is empty: name it, or take the backslash out"),
+                "{server}"
+            );
+        }
+        assert!(form_error(&State { server: "gis-db\\GIS,1433".into(), ..gdb_form("sql") }).is_none());
         // Address mode is never checked against the form.
         st.form = false;
         assert!(form_error(&st).is_none());
@@ -2465,6 +2541,51 @@ mod tests {
         assert!(app.ui.connection.trust_cert);
         assert_eq!(app.ui.connection.form_options, "encrypt=strict");
         assert!(!app.dialogs.info.as_deref().unwrap_or("").contains("previous server"));
+    }
+
+    #[test]
+    fn form_keys_outside_a_sql_server_form_are_refused() {
+        let mut app = RustGisApp::with_sample();
+        for p in [
+            json!({"kind": "sqlserver", "sdeFile": "x.sde"}),
+            json!({"kind": "postgres", "form": true}),
+            json!({"kind": "sqlserver", "server": "gis-db"}),
+        ] {
+            let e = app.run("ui.connection", p.clone()).unwrap_err();
+            assert!(e.contains("SQL Server geodatabase form"), "{p}: {e}");
+        }
+        app.run("ui.connection", json!({"kind": "sqlserver", "form": true, "server": "gis-db"})).unwrap();
+        assert!(app.ui.connection.form);
+        assert_eq!(app.ui.connection.server, "gis-db");
+    }
+
+    #[test]
+    fn a_sde_file_for_the_same_server_and_user_keeps_a_typed_password() {
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.connection", json!({"kind": "sqlserver", "form": true, "sdeFile": sde_fixture("sqlserver-dbauth-nosave.sde")}))
+            .unwrap();
+        app.ui.connection.password = "typed".into();
+        fill_from_sde(&mut app, &sde_fixture("sqlserver-dbauth-nosave.sde")).unwrap();
+        assert_eq!(app.ui.connection.password, "typed");
+        let info = app.dialogs.info.clone().unwrap_or_default();
+        assert!(!info.contains("the password, then Save"), "{info}");
+        // One for another server clears it.
+        app.ui.connection.server = "elsewhere".into();
+        fill_from_sde(&mut app, &sde_fixture("sqlserver-dbauth-nosave.sde")).unwrap();
+        assert!(app.ui.connection.password.is_empty());
+        assert!(app.dialogs.info.as_deref().is_some_and(|i| i.contains("the password, then Save")), "{:?}", app.dialogs.info);
+    }
+
+    #[test]
+    fn windows_sign_in_keeps_the_typed_user_through_the_address() {
+        let mut st = State { user: "sde".into(), ..gdb_form("windows") };
+        swap_form(&mut st).unwrap();
+        assert!(!st.form);
+        swap_form(&mut st).unwrap();
+        assert!(st.form);
+        assert_eq!((st.sign_in.as_str(), st.user.as_str()), ("windows", "sde"));
+        // Still never sent for Windows sign-in.
+        assert!(!form_address(&st).unwrap().contains("sde@"));
     }
 
     #[test]

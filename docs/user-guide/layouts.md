@@ -66,7 +66,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     the area stays as made); an area crossing ±180° isn't taken (a view that crosses it is cut
     there, as with View), and the choice is off for a map on the globe. The
     **elements** are what is drawn around the map: the locator (the default, named as what it will
-    be, a globe, an inset, both or none), the north arrow (auto, always or none) and its style, the
+    be, a globe, an inset, an inset and a globe, or none), the north arrow (auto, always or none) and its style, the
     legend or not and its title, the colorbar, the scale bar with its units and style, and the frame
     grid or not (without it the default reference leaves the graticule out; the map's own graticule
     is still drawn when on). **Advanced**, closed at first, holds the finer settings, its header

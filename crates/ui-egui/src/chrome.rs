@@ -1987,8 +1987,10 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
         // Enter and the number keys pass over them.
         let shown: Vec<_> = hits.iter().take(40).map(|h| (h, search_disabled(app, &h.0))).collect();
         let runnable = shown.iter().filter(|(_, why)| why.is_none()).count();
+        // A new query or a palette opened again starts from the first row, scrolled to.
+        let reset = !matches!(&cursor, Some(c) if c.query == q && c.pass + 1 >= pass);
         let row = match &cursor {
-            Some(c) if c.query == q && c.pass + 1 >= pass => c.row,
+            Some(c) if !reset => c.row,
             _ => 0,
         };
         let row = step_row(row, runnable, down, up);
@@ -2044,7 +2046,7 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
                     if !resp.hovered() {
                         ui.painter().set(under, egui::Shape::rect_filled(resp.rect, CornerRadius::same(5), t.selection));
                     }
-                    if down || up {
+                    if down || up || reset {
                         resp.scroll_to_me(None);
                     }
                 }
@@ -2109,6 +2111,8 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
     } else {
         ctx.memory_mut(|m| m.surrender_focus(edit_id));
         app.ui.command_search_composing = false;
+        // Opened again, even on the next pass, it starts from the first row.
+        ctx.data_mut(|d| d.remove::<SearchCursor>(cursor_id));
     }
 }
 
@@ -2425,6 +2429,34 @@ mod tests {
             assert!(h.state().ui.command_search.is_none(), "{keys:?}: Enter closes the palette");
             assert_eq!(h.state().ui.right, Some(pane), "{keys:?}");
         }
+    }
+
+    /// Command Search closed with a row picked and opened again on the next pass starts from the
+    /// first row: Enter runs it, not the row picked before.
+    #[test]
+    fn command_search_opened_again_starts_from_the_first_row() {
+        use crate::RightPane;
+        let mut app = RustGisApp::with_sample();
+        app.session.run("layer.select", &json!({"layer": "Cities"})).unwrap();
+        app.ui.command_search = Some("ui.pane.la".into());
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(vec2(800.0, 600.0))
+            .build_ui_state(|ui, app: &mut RustGisApp| command_search(app, ui.ctx()), app);
+        h.run();
+        h.key_press(Key::ArrowDown);
+        h.run();
+        h.key_press(Key::Escape);
+        h.step();
+        assert!(h.state().ui.command_search.is_none(), "Escape closes the palette");
+        // The picked row is forgotten as it closes: a palette opened again in the very next pass
+        // (a harness step runs two) would otherwise take it back.
+        let kept: Option<SearchCursor> = h.ctx.data(|d| d.get_temp(egui::Id::unique("command_search_cursor")));
+        assert!(kept.is_none(), "the picked row is kept after closing: {:?}", kept.map(|c| c.row));
+        h.state_mut().ui.command_search = Some("ui.pane.la".into());
+        h.key_press(Key::Enter);
+        h.step();
+        h.run();
+        assert_eq!(h.state().ui.right, Some(RightPane::Labeling), "the first row runs");
     }
 
     /// Ctrl (⌘) with a digit runs that row of Command Search; one past the list does nothing.

@@ -69,6 +69,7 @@ pub struct Confirm {
 /// Installed tab with why, until it loads or the user removes it.
 struct Unloaded {
     saved: Saved,
+    /// Why, in logical order: shaped once by the message it goes into, or when painted alone.
     reason: String,
 }
 
@@ -401,14 +402,14 @@ fn start_restore(app: &mut RustGisApp, s: Saved, ctx: Option<egui::Context>, ret
         use base64::Engine;
         let got = base64::engine::general_purpose::STANDARD
             .decode(data)
-            .map_err(|e| crate::i18n::fmt("its copy kept in the browser is damaged: {error}", &[("error", &e.to_string())]));
+            .map_err(|e| crate::i18n::fmt_raw("its copy kept in the browser is damaged: {error}", &[("error", &e.to_string())]));
         finish_restore(app, s, got, retry);
     } else if let Some(url) = s.url.clone() {
         let slot = fetch(app, &url, rp::package::MAX_PACKAGE, ctx);
         app.plugins.jobs.push(Job::Restore { saved: s, slot, retry });
     } else {
         // Not made by an install: a record edited by hand.
-        let reason = tl!("the browser kept neither a copy of it nor where to download it").to_string();
+        let reason = tl_raw!("the browser kept neither a copy of it nor where to download it").to_string();
         finish_restore(app, s, Err(reason), retry);
     }
 }
@@ -419,7 +420,7 @@ fn finish_restore(app: &mut RustGisApp, s: Saved, got: Result<Vec<u8>, String>, 
     let r = got.and_then(|bytes| {
         let sha = rp::package::sha256_hex(&bytes);
         if !sha.eq_ignore_ascii_case(&s.sha256) {
-            return Err(tl!("it changed since it was installed: install it again from the Plugin Manager").to_string());
+            return Err(tl_raw!("it changed since it was installed: install it again from the Plugin Manager").to_string());
         }
         rustgis_engine::cmd::plugins::install_bytes(&bytes)
     });
@@ -889,7 +890,7 @@ fn installed_tab(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
                 });
             });
             chip(ui, t, tl!("Not loaded"), t.red);
-            ui.label(egui::RichText::new(reason).size(11.5).color(t.text_dim));
+            ui.label(egui::RichText::new(crate::i18n::shaped(reason)).size(11.5).color(t.text_dim));
         });
     }
     match act {
@@ -1592,6 +1593,16 @@ mod tests {
         h.run();
         assert!(h.query_by_label("Remove").is_some());
         assert!(h.query_by_label("Retry").is_none());
+    }
+
+    /// Why a plugin wasn't loaded is kept in logical order, so the message it goes into shapes
+    /// it once.
+    #[test]
+    fn an_unloaded_plugin_s_reason_is_kept_in_logical_order() {
+        let mut app = RustGisApp::with_sample();
+        start_restore(&mut app, Saved { url: None, data: None, ..record("bare", "0") }, None, false);
+        let reason = app.plugins.unloaded.first().map(|u| u.reason.clone());
+        assert_eq!(reason.as_deref(), Some(tl_raw!("the browser kept neither a copy of it nor where to download it")));
     }
 
     /// Removing an unloaded plugin erases what it kept, and when that fails it stays listed (#1261).

@@ -2852,7 +2852,11 @@ impl RustGisApp {
             };
         }
         match name.strip_prefix(DELIMITED_PICK) {
-            // A cancelled picker opens nothing; its request's options end with it.
+            // A cancelled picker opens nothing; its request's options end with it. No shell sends
+            // a bare `DELIMITED_PICK` now (the web's `read_together` and the phone's `waits` answer
+            // only DXF and marker requests), but without this arm an empty name would fall through
+            // to `open_bytes_with("")`. It clears `pending_csv` whatever it holds, so a shell that
+            // sends it must not race a newer Add Delimited Text request.
             Some("") => {
                 self.ui.pending_csv = None;
                 Ok(Value::Null)
@@ -3610,8 +3614,7 @@ impl RustGisApp {
             }
             let opening_file = self.ui.opening_file;
             // A downloaded project is read, once answered, as received from where it came from.
-            let reach = self.session.receiving(None);
-            self.session.receiving(reach);
+            let reach = self.session.received_reach();
             saveprompt::ask(self, saveprompt::Discard::Replace(id.to_string(), params, opening_file, reach));
             return Ok(Value::Null);
         }
@@ -5083,6 +5086,20 @@ impl RustGisApp {
             // frame; it's added when it lands. A PMTiles archive is a tile layer, never downloaded.
             "ui.addUrl" => return self.add_url(p, None, None),
             "ui.connection" => {
+                // The form's keys are for a SQL Server geodatabase form only: given anywhere else
+                // they would be ignored without a word.
+                let form = p.get("form").and_then(Value::as_bool) == Some(true);
+                let kind = match p.get("id").and_then(Value::as_str) {
+                    Some(id) => self.session.connections.find(id).map(|c| c.kind.clone()),
+                    None => Some(p.get("kind").and_then(Value::as_str).unwrap_or("service").to_owned()),
+                };
+                let form_keys = ["sdeFile", "server", "database"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+                if (form_keys && !form) || (form && kind.as_deref().is_some_and(|k| k != "sqlserver")) {
+                    return Err(tl!(
+                        "form, server, database and sdeFile are for a SQL Server geodatabase form: give \"kind\": \"sqlserver\" and \"form\": true"
+                    )
+                    .into());
+                }
                 if let Some(id) = p.get("id").and_then(Value::as_str) {
                     connectionui::open_edit(self, id)?;
                 } else {
@@ -7723,8 +7740,11 @@ impl RustGisApp {
                 if let Some(id) = name.strip_prefix(DXF_PICK).and_then(|p| p.split_once(':')).and_then(|(id, _)| id.parse::<u64>().ok()) {
                     self.ui.pending_dxf.remove(&id);
                 }
-                // So does the request a held answer was for: its options or command aren't left
-                // for a later, unrelated file to be opened with.
+                // So does an Add Delimited Text answer's request (its options aren't left for a
+                // later, unrelated file), and a plain file's (its command isn't). The other held
+                // kinds keep theirs: SCRIPT, SHAPEFILE, MARKER, ASSISTANT, TOOL_FILE and SHORTCUT
+                // answers end no request, `pending_shapefile` is read without being taken, and
+                // marker ids are checked when an answer lands.
                 if name.starts_with(DELIMITED_PICK) {
                     self.ui.pending_csv = None;
                 } else if !name.starts_with('\u{1}') {
@@ -10999,9 +11019,14 @@ mod peer_output_tests {
         h.step();
         assert_eq!(h.state().ui.pending_open, None);
         h.state_mut().ui.pending_csv = Some(json!({"x": "lon", "y": "lat"}));
+        let mark = h.state().session.notice_mark();
         inbox.lock().unwrap().push((format!("{DELIMITED_PICK}places.csv"), b"lon,lat\n1,2\n".to_vec()));
         h.step();
         assert!(h.state().ui.pending_csv.is_none(), "a held Add Delimited Text answer ends its request");
+        // Held, not opened: no dialog, and said.
+        assert!(h.state().dialogs.open.is_none(), "{:?}", h.state().dialogs.open);
+        let notices = h.state().session.notices_since(mark);
+        assert!(notices.iter().any(|n| n.text.contains("Another file wasn't opened")), "got: {notices:?}");
         assert_eq!(h.state().session.map().layers.len(), layers, "nothing is added to the project about to be replaced");
         assert_eq!(h.state().session.map().name, "Unsaved Map");
     }

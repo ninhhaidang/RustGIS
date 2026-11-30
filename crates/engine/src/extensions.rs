@@ -211,6 +211,8 @@ impl State {
                         "name": e.name,
                         "description": e.description,
                         "tab": e.tab,
+                        // Where its buttons are when it has no tab of its own.
+                        "place": e.place,
                         "enabled": self.is_on(e.id),
                         "default": e.default_on,
                         "chosen": self.chosen.get(e.id),
@@ -244,6 +246,18 @@ mod tests {
                 assert_eq!(owner(c).map(|o| o.id), Some(e.id), "{c} is owned twice");
             }
         }
+    }
+
+    #[test]
+    fn the_list_says_where_an_extension_without_a_tab_is() {
+        let list = State::default().list();
+        let entry = |id: &str| list.as_array().and_then(|l| l.iter().find(|e| e["id"] == id)).cloned().unwrap_or_default();
+        let assistant = entry("assistant");
+        assert_eq!(assistant["place"], "Analyze › AI");
+        assert!(assistant["tab"].is_null());
+        let imagery = entry("imagery");
+        assert!(imagery["place"].is_null());
+        assert!(!imagery["tab"].is_null());
     }
 
     #[test]

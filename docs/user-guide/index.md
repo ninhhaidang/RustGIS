@@ -588,8 +588,8 @@ back its typing, not the project's last change.
 scrolled in. Click a layer in the Layers pane and ++delete++ removes it (Undo brings it back),
 whatever is selected on the map; click or scroll the map and it deletes the selected features
 again. When ++delete++ has nothing to act on, a notice says why. In the
-[attribute table](analysis.md#the-attribute-table) the arrow keys move between cells; on the map
-they pan it, and in a layout they nudge the selected element.
+[attribute table](analysis.md#the-attribute-table) the arrow keys move between cells (and
+++shift++ with an arrow does nothing there); on the map they pan it, and in a layout they nudge the selected element.
 
 Copy and Paste follow it too. In the Layers pane they copy and paste the selected layers, as **Copy
 Layer** and **Paste Layer** in a layer's menu do: the copies go above the active layer, or at the

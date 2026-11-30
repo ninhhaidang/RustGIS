@@ -1,6 +1,7 @@
 //! The wizard's map step.
 use super::*;
 use crate::dialogs::MapOwner;
+use rustgis_engine::cmd::layout::PUBLICATION_NAME;
 use rustgis_engine::cmd::workspace::view_extent;
 use rustgis_engine::map::Layer;
 
@@ -19,9 +20,6 @@ pub enum Area {
     /// takes none.
     Coordinates,
 }
-
-/// The name `layout.publication` gives when none is: data, not translated.
-const DEFAULT_NAME: &str = "Publication";
 
 /// What a side with no length (a point, a straight line) is widened to, in degrees; on the ±180 or
 /// ±90 edge half of it is cut off again.
@@ -182,7 +180,7 @@ pub(super) fn map_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
             ui.end_row();
         }
         let label = ui.label(tl!("Name"));
-        ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(DEFAULT_NAME).desired_width(field_width(ui))).labelled_by(label.id);
+        ui.add(egui::TextEdit::singleline(&mut d.name).hint_text(PUBLICATION_NAME).desired_width(field_width(ui))).labelled_by(label.id);
         ui.end_row();
     });
 }
@@ -190,7 +188,7 @@ pub(super) fn map_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) {
 /// How the review names the layout: as typed, or as the command names one given no name, saying
 /// when it numbers it because a layout has that name.
 pub(super) fn name_label(s: &Session, name: &str) -> String {
-    let name = Some(name.trim()).filter(|n| !n.is_empty()).unwrap_or(DEFAULT_NAME);
+    let name = Some(name.trim()).filter(|n| !n.is_empty()).unwrap_or(PUBLICATION_NAME);
     if s.project.layouts.iter().any(|l| l.name.eq_ignore_ascii_case(name)) {
         i18n::fmt("{name} (numbered: a layout has that name)", &[("name", name)])
     } else {

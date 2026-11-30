@@ -73,7 +73,7 @@ with the Pan tool, to turn the map about the centre of the view (to the right tu
 and to tilt it (up tilts it further), as in MapLibre; or hold ++shift++ and press ++arrow-left++ or ++arrow-right++ to turn it, ++arrow-up++ or ++arrow-down++
 to tilt it (after a click or a scroll in the
 [attribute table](analysis.md#the-attribute-table), the arrow keys move between its cells
-instead). The north arrow turns with the map to point north and leans back as it tilts; click
+instead, and ++shift++ with an arrow does nothing there). The north arrow turns with the map to point north and leans back as it tilts; click
 it to face north and look straight down again. The bearing (the compass direction the top of the
 view faces, in degrees clockwise from north) and the pitch (the tilt from looking straight down,
 0 to 85 degrees) work as in MapLibre. They are saved with the project, its bookmarks and bookmark
@@ -424,18 +424,18 @@ and longitude. Scripts set the format with `ui.coordinateFormat={"format":"utm"}
 doesn't know, say from a newer RustGIS, reads in map coordinates with a notice, and stays saved
 until you pick a format.
 
-`map.convertPosition` gives a place in all of these forms at once, without moving the map, for
-scripts, Python and the AI Assistant. It takes the place as `map.goToXY` does: `lon` and `lat`
-(numbers, or degrees, minutes and seconds), or a `position` written in any form the search box
-reads, and says what it assumed the same way. It answers with `lon` and `lat`, `decimal` and
-`dms` as the readout writes them, `grid` (`utm`, or `ups` in the polar areas), the reference in
-`utm` or `ups` (whichever `grid` names; the other is `null`), the UTM `zone` and latitude `band`
-(`null` in UPS), `hemisphere`, `easting` and `northing` in meters, and `mgrs` spaced as the
-readout writes it and `mgrsCompact` in one word. `digits` (0 to 5, 5 by default) sets the MGRS
-precision, from 100 km to 1 m. As in the readouts, the `utm` and `ups` text round to the meter
-while MGRS truncates, so the two can differ by a meter; `easting` and `northing` give the place
-to the millimeter (truncated). Every key is always there, `null` where it has no value; on
-another body's map the grids are `null`, and `note` says why.
+`map.convertPosition` gives a place in all of these forms but map and layer coordinates at once,
+without moving the map, for scripts, Python and the AI Assistant. It takes the place as `map.goToXY`
+does: `lon` and `lat` (numbers, or degrees, minutes and seconds), or a `position` written in any
+form the search box reads, and says what it assumed the same way. It answers with `lon` and `lat`,
+`decimal` and `dms` as the readout writes them, `grid` (`utm`, or `ups` in the polar areas), the
+reference in `utm` or `ups` (whichever `grid` names; the other is `null`), the UTM `zone` and
+latitude `band` (`null` in UPS), `hemisphere`, `easting` and `northing` in meters, and `mgrs` spaced
+as the readout writes it and `mgrsCompact` in one word. `digits` (0 to 5, 5 by default) sets the
+MGRS precision, from 100 km to 1 m. As in the readouts, the `utm` and `ups` text round to the meter
+while MGRS truncates, so the two can differ by a meter; `easting` and `northing` give the place to
+the millimeter (truncated). Every key is always there, `null` where it has no value; on another
+body's map the grids are `null`, and `note` says why.
 
 ```
 rustgis-cli run --cmd 'map.convertPosition={"position":"18TWL8395907350"}'

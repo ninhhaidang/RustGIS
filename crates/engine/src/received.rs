@@ -38,6 +38,14 @@ impl Session {
     pub fn receiving(&mut self, reach: Option<Reach>) -> Option<Reach> {
         std::mem::replace(&mut self.received, reach)
     }
+
+    /// The reach the files opened next are read as from, as `receiving` last set it.
+    ///
+    /// Returns:
+    ///     The reach set, or `None` when files are read as this computer's own.
+    pub fn received_reach(&self) -> Option<Reach> {
+        self.received
+    }
 }
 
 /// What a file names on this computer or the local network, gathered as it is read

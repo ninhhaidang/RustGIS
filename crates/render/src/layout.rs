@@ -786,9 +786,14 @@ fn draw_page(
 
 /// `stroke` dashed along `path` by an element's pattern (points, at `ppp` pixels a point), as a
 /// line layer's stroke is ([`crate::dash_steps`]): solid when it has none, or when the pattern is
-/// under a pixel a round or would cut the path into too many dashes.
+/// under a pixel a round or would cut the path into too many dashes, which is counted as a line
+/// layer's is ([`crate::approximations::dashes_drawn_solid`]) and said with the page.
 fn dashed(stroke: Stroke, dash: Option<&rustgis_map::symbology::Dash>, ppp: f64, path: &tiny_skia::Path) -> Stroke {
+    let asked = dash.is_some();
     let dash = dash.and_then(|d| crate::dash_steps(d, ppp as f32, path)).and_then(|steps| tiny_skia::StrokeDash::new(steps, 0.0));
+    if asked && dash.is_none() {
+        crate::approximations::dashes_drawn_solid();
+    }
     Stroke { dash, ..stroke }
 }
 

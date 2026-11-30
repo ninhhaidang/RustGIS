@@ -63,6 +63,10 @@ pub const PUBLICATION_DEFAULT_CREDIT: &str = "Made with RustGIS · {date}";
 /// give them.
 pub const PUBLICATION_HEADINGS: [&str; 2] = ["Sources", "Cartographic reference"];
 
+/// The publication's layout name when `"name"` doesn't give one (numbered when a layout already
+/// has it): data, not translated.
+pub const PUBLICATION_NAME: &str = "Publication";
+
 /// The cartographic reference's lines when `"reference"` isn't given, with a graticule or without
 /// one (`{projection}`, `{datum}` and `{grid}` are filled with the sheet's).
 pub fn publication_default_reference(graticule: bool) -> [&'static str; 2] {

@@ -39,6 +39,9 @@ pub struct State {
     /// Each successful catalogue is authoritative only for its own level.
     availability: [Option<std::collections::BTreeMap<String, Option<u64>>>; 6],
     availability_errors: [Option<String>; 6],
+    /// Unit counts the catalogues landed so far couldn't be read, by level: said in one notice
+    /// once no level is still being read.
+    unread_counts: std::collections::BTreeMap<usize, usize>,
     level_waiting: Vec<(usize, Answer)>,
     pub level: String,
     waiting: Option<(Asked, Answer)>,
@@ -60,6 +63,7 @@ impl Default for State {
             country_search: Default::default(),
             availability: Default::default(),
             availability_errors: Default::default(),
+            unread_counts: Default::default(),
             level_waiting: Vec::new(),
             level: "ADM1".into(),
             waiting: None,
@@ -95,9 +99,12 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             (app.ui.portals.availability.get_mut(*level), app.ui.portals.availability_errors.get_mut(*level))
         {
             match result {
-                Ok(available) => {
+                Ok((available, unreadable)) => {
                     *catalogue = Some(available);
                     *error = None;
+                    if unreadable > 0 {
+                        app.ui.portals.unread_counts.insert(*level, unreadable);
+                    }
                 }
                 Err(reason) => {
                     *catalogue = None;
@@ -107,6 +114,24 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         }
         false
     });
+    // One notice for every catalogue's unreadable counts, once none is still being read.
+    if app.ui.portals.level_waiting.is_empty() && !app.ui.portals.unread_counts.is_empty() {
+        let unread = std::mem::take(&mut app.ui.portals.unread_counts);
+        let n: usize = unread.values().sum();
+        let levels = unread.keys().map(|l| format!("ADM{l}")).collect::<Vec<_>>().join(", ");
+        let text = if n == 1 {
+            crate::i18n::fmt(
+                "geoBoundaries {levels}: 1 country's unit count couldn't be read (not a non-negative whole number), so its level is offered without a count",
+                &[("levels", &levels)],
+            )
+        } else {
+            crate::i18n::fmt(
+                "geoBoundaries {levels}: {n} countries' unit counts couldn't be read (not a non-negative whole number), so their levels are offered without a count",
+                &[("levels", &levels), ("n", &n.to_string())],
+            )
+        };
+        app.session.notify(text, false);
+    }
     let Some((_, slot)) = &app.ui.portals.waiting else { return };
     let Some(r) = slot.lock().unwrap_or_else(|e| e.into_inner()).take() else {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -135,9 +160,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
             app.ui.portals.countries_error = match r.and_then(|b| boundaries::parse_countries(&b)) {
                 Ok(c) if c.is_empty() => Some(tl!("geoBoundaries listed no countries: type a country's code").to_string()),
                 Ok(c) => {
-                    app.ui.portals.country_search =
-                        c.iter().map(|(iso, name)| (iso.clone(), (name.clone(), format!("{name} {iso}").to_lowercase()))).collect();
-                    app.ui.portals.countries = c;
+                    set_countries(&mut app.ui.portals, c);
                     None
                 }
                 Err(e) => Some(crate::i18n::fmt("The country list couldn't be read ({e}): type a country's code", &[("e", &e)])),
@@ -290,12 +313,7 @@ pub fn boundaries(app: &mut RustGisApp, ui: &mut egui::Ui) {
                         .labelled_by(input_label.id);
                     let needle = st.country_filter.trim().to_lowercase();
                     for (iso, name) in &st.countries {
-                        let cached = st.country_search.get(iso).filter(|(original, _)| original == name);
-                        let matches = cached.map_or_else(
-                            || format!("{name} {iso}").to_lowercase().contains(&needle),
-                            |(_, search)| search.contains(&needle),
-                        );
-                        if !matches {
+                        if !country_matches(st, iso, name, &needle) {
                             continue;
                         }
                         if ui.selectable_value(&mut st.country, iso.clone(), format!("{name} ({iso})")).clicked() {
@@ -376,6 +394,34 @@ pub fn boundaries(app: &mut RustGisApp, ui: &mut egui::Ui) {
     status(app, ui);
 }
 
+/// Takes geoBoundaries' country list, with each country's search text made once.
+///
+/// Args:
+///     st: The dialog's state.
+///     countries: Each country's code and name.
+fn set_countries(st: &mut State, countries: Vec<(String, String)>) {
+    st.country_search = countries.iter().map(|(iso, name)| (iso.clone(), (name.clone(), format!("{name} {iso}").to_lowercase()))).collect();
+    st.countries = countries;
+}
+
+/// Whether the country `iso` named `name` matches the search `needle` (lower case): by the text
+/// cached for it while its name is still the one received, else made now.
+///
+/// Args:
+///     st: The dialog's state.
+///     iso: The country's code.
+///     name: The country's name as listed.
+///     needle: The search typed, in lower case.
+///
+/// Returns:
+///     True when the name or code holds the search.
+fn country_matches(st: &State, iso: &str, name: &str, needle: &str) -> bool {
+    match st.country_search.get(iso).filter(|(original, _)| original == name) {
+        Some((_, search)) => search.contains(needle),
+        None => format!("{name} {iso}").to_lowercase().contains(needle),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -407,7 +453,7 @@ mod tests {
         assert!(h.get_by_label("ADM3 — third-level divisions").accesskit_node().is_disabled());
         h.get_by_label("ADM1 — 26 units").click();
         h.run();
-        h.state_mut().ui.portals.countries = vec![("PER".into(), "Peru".into()), ("POL".into(), "Poland".into())];
+        set_countries(&mut h.state_mut().ui.portals, vec![("PER".into(), "Peru".into()), ("POL".into(), "Poland".into())]);
         h.step();
         h.get_by_label("Country").click();
         h.run();
@@ -423,6 +469,58 @@ mod tests {
         assert!(h.get_by_label("Add").accesskit_node().is_disabled());
     }
 
+    /// The country filter reads the search text cached with the list, and makes it anew for a
+    /// name changed since.
+    #[test]
+    fn the_country_filter_reads_the_cached_search_text() {
+        let mut st = State::default();
+        set_countries(&mut st, vec![("PER".into(), "Peru".into()), ("POL".into(), "Poland".into())]);
+        assert!(country_matches(&st, "PER", "Peru", "per"));
+        assert!(!country_matches(&st, "POL", "Poland", "per"));
+        assert!(country_matches(&st, "POL", "Poland", "pol"));
+        // A name changed without the cache: the cached text is for the old name, so not read.
+        st.countries[1].1 = "Polska".into();
+        assert!(country_matches(&st, "POL", "Polska", "polska"));
+        assert!(!country_matches(&st, "POL", "Polska", "poland"));
+    }
+
+    /// Counts a catalogue gives that can't be read are said, one notice for the level.
+    #[test]
+    fn unreadable_unit_counts_are_said() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let answer = |result| std::sync::Arc::new(std::sync::Mutex::new(Some(result)));
+        let list =
+            br#"[{"boundaryISO":"PER","admUnitCount":"x"},{"boundaryISO":"CHE","admUnitCount":-3},{"boundaryISO":"KEN","admUnitCount":4}]"#;
+        app.ui.portals.level_waiting = vec![(1, answer(Ok((list.to_vec(), Reach::Public))))];
+        let mark = app.session.notice_mark();
+        poll(&mut app, &egui::Context::default());
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("geoBoundaries ADM1: 2 countries' unit counts couldn't be read"), "{said:?}");
+        assert_eq!(app.ui.portals.availability[1].as_ref().and_then(|a| a.get("PER")), Some(&None), "still offered");
+        // One is said in the singular.
+        let list = br#"[{"boundaryISO":"PER","admUnitCount":"x"}]"#;
+        app.ui.portals.level_waiting = vec![(2, answer(Ok((list.to_vec(), Reach::Public))))];
+        let mark = app.session.notice_mark();
+        poll(&mut app, &egui::Context::default());
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert!(said.first().is_some_and(|s| s.starts_with("geoBoundaries ADM2: 1 country's unit count couldn't be read")), "{said:?}");
+        // Several levels with unreadable counts are said in one notice, once none is still read.
+        let pending = std::sync::Arc::new(std::sync::Mutex::new(None));
+        app.ui.portals.level_waiting =
+            vec![(3, answer(Ok((list.to_vec(), Reach::Public)))), (4, answer(Ok((list.to_vec(), Reach::Public)))), (5, pending.clone())];
+        let mark = app.session.notice_mark();
+        poll(&mut app, &egui::Context::default());
+        assert!(app.session.notices_since(mark).is_empty(), "one level is still being read");
+        if let Ok(mut slot) = pending.lock() {
+            *slot = Some(Ok((b"[]".to_vec(), Reach::Public)));
+        }
+        poll(&mut app, &egui::Context::default());
+        let said: Vec<String> = app.session.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        assert_eq!(said.len(), 1, "{said:?}");
+        assert!(said[0].starts_with("geoBoundaries ADM3, ADM4: 2 countries' unit counts couldn't be read"), "{said:?}");
+    }
+
     /// Availability lands even with no dialog open and a failed level never disables choices.
     #[test]
     fn availability_lands_independently_of_boundary_downloads() {
@@ -435,7 +533,9 @@ mod tests {
             (4, answer(Err("offline".to_string()))),
             (5, answer(Ok((b"{}".to_vec(), Reach::Public)))),
         ];
+        let mark = app.session.notice_mark();
         poll(&mut app, &egui::Context::default());
+        assert!(app.session.notices_since(mark).is_empty(), "clean counts say nothing");
         assert_eq!(app.ui.portals.availability[2].as_ref().unwrap().get("PER"), Some(&Some(196)));
         assert!(!app.ui.portals.availability[3].as_ref().unwrap().contains_key("PER"));
         assert!(app.ui.portals.availability[4].is_none());

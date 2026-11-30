@@ -98,10 +98,8 @@ impl Form {
         };
         self.choose(&field.name);
         // Where the field came from: a value picked goes there (a clause with a gap in it is
-        // filled, not added to).
-        if self.cursor.as_ref().is_none_or(|(was, held)| *was != at || held != text) {
-            self.cursor = Some((at, text.to_string()));
-        }
+        // filled, not added to). `accept` checks the text is still as it was.
+        self.cursor = Some((at, text.to_string()));
     }
 
     /// The values of field `field` of `ds`, as written, and where they were read from. Read as
@@ -112,9 +110,12 @@ impl Form {
     fn list(&mut self, ds: &Dataset, field: usize, frame: u64) -> (Rc<[String]>, ValuesRead) {
         let open = self.drawn.is_some_and(|was| was + 1 >= frame);
         self.drawn = Some(frame);
+        // The rows' and fields' keys, made once: to check what is held, and for a new read.
+        let keys = || (ds.features.allocation_key(), fields_key(ds));
+        let mut made = None;
         if !open {
-            let (rows, fields) = (ds.features.allocation_key(), fields_key(ds));
-            let held = |r: &Read| r.fields == fields && r.rows.ptr_eq(&rows) && r.from.view == ds.windowed;
+            let (rows, fields) = made.get_or_insert_with(keys);
+            let held = |r: &Read| r.fields == *fields && r.rows.ptr_eq(rows) && r.from.view == ds.windowed;
             if !self.read.as_ref().is_some_and(held) {
                 self.read = None;
             }
@@ -129,7 +130,8 @@ impl Form {
             let got = query::field_values(ds, field, query::VALUES_READ);
             let from = ValuesRead::of(&got, ds);
             let written = got.values.into_iter().map(|v| v.written).collect();
-            Read { rows: ds.features.allocation_key(), fields: fields_key(ds), from, written }
+            let (rows, fields) = made.take().unwrap_or_else(keys);
+            Read { rows, fields, from, written }
         });
         let name = ds.fields.get(field).map(|f| f.name.as_str()).unwrap_or_default();
         self.said = read.written.is_empty().then(|| {

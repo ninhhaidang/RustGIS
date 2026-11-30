@@ -167,7 +167,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
                 notes.push((
                     warn,
                     format!(
-                        "{path}: the walls are too tall for their textures at this size, so their pictures are squeezed up and down to {:.0}% and their patterns flatter than on the map: give a smaller texture",
+                        "{path}: the walls are too tall for their textures at this size, so their pictures are squeezed to as little as {:.0}% of their height and their patterns look flatter than on the map: give a smaller texture",
                         flat.squeeze * 100.0
                     ),
                 ));

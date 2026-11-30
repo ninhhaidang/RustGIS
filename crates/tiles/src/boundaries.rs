@@ -48,21 +48,36 @@ fn catalogue_url(level: &str) -> String {
     format!("{API}/ALL/{level}/")
 }
 
-/// Available countries at one level, with a unit count when the service supplies one.
+/// Available countries at one level, with a unit count when the service supplies one, and how
+/// many counts given couldn't be read.
 /// Reject the entire catalogue on any malformed country entry: skipping it would incorrectly
 /// mark that country's level unavailable. The caller offers unknown levels and explains why.
-pub fn parse_availability(bytes: &[u8]) -> Result<std::collections::BTreeMap<String, Option<u64>>, String> {
+/// A count that isn't a non-negative whole number (as a number, `26.0` included, or as text) is
+/// treated as absent: the level is still offered, without a count, and the count is in the
+/// number returned for the caller to say. A missing or null count is none to read.
+pub fn parse_availability(bytes: &[u8]) -> Result<(std::collections::BTreeMap<String, Option<u64>>, usize), String> {
     let v: Value = serde_json::from_slice(bytes).map_err(|_| "the geoBoundaries list isn't JSON".to_string())?;
-    v.as_array()
+    let mut unreadable = 0usize;
+    let available = v
+        .as_array()
         .ok_or_else(|| "the geoBoundaries list isn't a list".to_string())?
         .iter()
         .map(|entry| {
             let iso = country(entry.get("boundaryISO").and_then(Value::as_str).ok_or("missing country code")?)
                 .map_err(|_| "the geoBoundaries list has an invalid country code")?;
-            let count = entry.get("admUnitCount").and_then(|n| n.as_u64().or_else(|| n.as_str()?.parse().ok()));
+            let given = entry.get("admUnitCount").filter(|n| !n.is_null());
+            let count = given.and_then(|n| {
+                n.as_u64()
+                    .or_else(|| n.as_f64().filter(|f| f.fract() == 0.0 && (0.0..u64::MAX as f64).contains(f)).map(|f| f as u64))
+                    .or_else(|| n.as_str()?.trim().parse().ok())
+            });
+            if given.is_some() && count.is_none() {
+                unreadable += 1;
+            }
             Ok((iso, count))
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    Ok((available, unreadable))
 }
 
 /// A country's level, as the API describes it.
@@ -131,11 +146,22 @@ mod tests {
     #[test]
     fn availability_keeps_counts_and_rejects_unreadable_catalogues() {
         let list = br#"[{"boundaryISO":"PER","admUnitCount":"196"},{"boundaryISO":"CHE","admUnitCount":26},{"boundaryISO":"KEN"}]"#;
-        let parsed = parse_availability(list).unwrap();
+        let (parsed, unreadable) = parse_availability(list).unwrap();
+        assert_eq!(unreadable, 0, "every count given is read");
         assert_eq!(parsed.get("PER"), Some(&Some(196)));
         assert_eq!(parsed.get("CHE"), Some(&Some(26)));
         assert_eq!(parsed.get("KEN"), Some(&None));
         assert!(!parsed.contains_key("NZL"));
+        // A whole number written as a float is a count; a negative or unreadable one is none,
+        // and the country is still listed.
+        let odd = br#"[{"boundaryISO":"CHE","admUnitCount":26.0},{"boundaryISO":"PER","admUnitCount":-3},{"boundaryISO":"KEN","admUnitCount":"x"},{"boundaryISO":"NZL","admUnitCount":2.5},{"boundaryISO":"FJI","admUnitCount":18446744073709551616.0}]"#;
+        let (parsed, unreadable) = parse_availability(odd).unwrap();
+        assert_eq!(unreadable, 4, "-3, x, 2.5 and 2^64 are counted as unreadable");
+        assert_eq!(parsed.get("CHE"), Some(&Some(26)));
+        assert_eq!(parsed.get("PER"), Some(&None));
+        assert_eq!(parsed.get("KEN"), Some(&None));
+        assert_eq!(parsed.get("NZL"), Some(&None));
+        assert_eq!(parsed.get("FJI"), Some(&None), "2^64 is past u64");
         assert!(parse_availability(b"{}").is_err());
         assert!(parse_availability(br#"[{"boundaryName":"Peru"}]"#).is_err());
         assert!(parse_availability(br#"[{"boundaryISO":"?"}]"#).is_err());

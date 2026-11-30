@@ -4584,9 +4584,10 @@ impl RasterMaskForm {
     }
 }
 
-/// Where [`raster_mask_form`] keeps the draft of layer `layer` on map `map` (its
-/// `instance_id`): a layer's id is its map's own, so another map's layer of that id has its own.
-fn raster_mask_form_id(map: u64, layer: u32) -> egui::Id {
+/// Where [`raster_mask_form`] keeps the draft of layer `layer` on map `map` (each by its
+/// `instance_id`): a layer's map-local id is reused after a removal, so a layer added later never
+/// picks up a removed one's draft, and another map's layer has its own.
+fn raster_mask_form_id(map: u64, layer: u64) -> egui::Id {
     egui::Id::unique(("raster_mask_form", map, layer))
 }
 
@@ -4615,7 +4616,7 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
         ui.label(egui::RichText::new(tl!("Add a raster to mask by its values.")).small().weak());
         return;
     }
-    let id = raster_mask_form_id(app.session.map().instance_id(), layer.id);
+    let id = raster_mask_form_id(app.session.map().instance_id(), layer.instance_id());
     let kept = ui.data(|d| d.get_temp::<(RasterMaskForm, Option<ValueMask>)>(id));
     let (mut f, started) = raster_mask_draft(kept, layer.raster_mask.as_ref(), &rasters[0]);
     ui.label(egui::RichText::new(tl!("Where a raster's values are in a range:")).small().weak());

@@ -4,8 +4,8 @@
 
 **Home › Select** picks features by clicking or dragging a box. Open **Select options** to choose
 **Select by Polygon** (click vertices; click the first vertex or double-click to finish), **Select by
-Lasso** (drag a freehand outline), or **Select by Radius**. For a radius, enter a distance and click
-its centre, or drag from the centre to an edge. A drag replaces the box's value; click another
+Lasso** (drag a freehand outline), or **Select by Radius**. For a radius, enter a distance (up to
+5,000 km) and click its centre, or drag from the centre to an edge. A drag replaces the box's value; click another
 centre to reuse that distance or edit the box to correct it. Bare numbers use metres or feet,
 following the measurement setting; `m`, `km`, `ft` and `mi` suffixes select units explicitly.
 Use a decimal point and no thousands separators. Shift adds to the selection; Ctrl/Cmd removes;

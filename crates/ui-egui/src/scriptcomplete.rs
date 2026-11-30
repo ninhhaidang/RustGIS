@@ -1848,7 +1848,8 @@ mod tests {
         type_in(&mut h, "labels.sty");
         let (label, said) = read(&h).expect("a row named");
         assert_eq!(label, "labels.style");
-        assert_eq!(said, super::help(&h.state().session, "labels.style").unwrap().spoken());
+        // A built-in command's description is its translated label and nothing more.
+        assert_eq!(said, tl!("Text Symbol"));
         h.key_press(egui::Key::Escape);
         h.run();
         assert_eq!(read(&h), None, "closed: no row named");
@@ -1856,7 +1857,14 @@ mod tests {
         type_in(&mut h, r#"select.byAttributes {"layer": "Countries", "where": "\"pop_"#);
         let (label, said) = read(&h).expect("a row named");
         assert_eq!(label, "pop_est");
-        assert!(!said.is_empty(), "the field's type");
+        let field_type = h
+            .state()
+            .session
+            .map()
+            .layer_by_name("Countries")
+            .and_then(|l| l.dataset.fields.iter().find(|f| f.name == "pop_est").map(|f| f.ty))
+            .expect("the sample's Countries has pop_est");
+        assert_eq!(said, tl!(field_type.label()), "the field's type");
     }
 
     /// The key of what a list's rows say (`rows_key`): a layer list's moves with a layer's count

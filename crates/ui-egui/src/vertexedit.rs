@@ -273,6 +273,13 @@ fn own_placing(app: &RustGisApp, id: u32) -> bool {
     !on_globe(app) && m.layer(id).and_then(|l| Placing::of(&flat, false, l)).is_some_and(|p| p.is_identity())
 }
 
+/// The layers whose selected features Edit Vertices handles: visible feature layers with a
+/// selection, held in memory. `targets`, `unplaced_targets` and `unplaced_signature` all read
+/// them from here, so the unplaced count matches the handles.
+fn edited_layers(m: &rustgis_engine::map::Map) -> impl Iterator<Item = &rustgis_engine::map::Layer> {
+    m.layers.iter().filter(|l| m.shows(l) && !l.selection.is_empty() && !l.is_raster() && !l.graphics && !l.is_streamed())
+}
+
 /// The features whose vertices the tool edits: the selected features of visible feature layers
 /// held in memory (a layer read in place from its file can't be edited), when editing is on, in
 /// view coordinates ([`Placing`]).
@@ -283,7 +290,7 @@ fn targets(app: &RustGisApp) -> Vec<(u32, usize, Cow<'_, Geometry>)> {
     }
     let (flat, globe) = (m.flat(), on_globe(app));
     let mut out = Vec::new();
-    for l in m.layers.iter().filter(|l| m.shows(l) && !l.selection.is_empty() && !l.is_raster() && !l.graphics && !l.is_streamed()) {
+    for l in edited_layers(m) {
         let Some(placing) = Placing::of(&flat, globe, l) else { continue };
         for r in &l.selection {
             if out.len() >= MAX_FEATURES {
@@ -325,7 +332,7 @@ fn unplaced_targets(app: &RustGisApp) -> Unplaced {
     let mut found = Unplaced { rows: Vec::new(), more: false, visited: Vec::new() };
     let mut placed = 0usize;
     let (flat, globe) = (m.flat(), on_globe(app));
-    for l in m.layers.iter().filter(|l| m.shows(l) && !l.selection.is_empty() && !l.is_raster() && !l.graphics && !l.is_streamed()) {
+    for l in edited_layers(m) {
         let placing = Placing::of(&flat, globe, l);
         let mut visited = 0;
         for r in &l.selection {
@@ -364,7 +371,7 @@ fn unplaced_signature(app: &RustGisApp) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     app.session.project.active_map.hash(&mut h);
     m.projection.hash(&mut h);
-    for l in m.layers.iter().filter(|l| m.shows(l) && !l.selection.is_empty() && !l.is_raster() && !l.graphics && !l.is_streamed()) {
+    for l in edited_layers(m) {
         let rows = l.dataset.features.allocation_key().as_ptr() as usize;
         let revisions = (l.instance_id(), l.replacement_revision(), l.geometry_rev, rows);
         let visited = app.map.vertex_unplaced_visited.iter().find(|(id, _)| *id == l.instance_id()).map_or(0, |(_, n)| *n);

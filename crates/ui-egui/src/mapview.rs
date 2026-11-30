@@ -309,6 +309,10 @@ pub struct MapView {
     selection_gesture: Option<SelectionGesture>,
     radius_preview: Option<(Coord, f64, Vec<Option<Pos2>>)>,
     radius_text: String,
+    /// The selection mode and input time of the last click that selected with a typed radius: the
+    /// second click of a double-click right after it selects again only with another mode (Shift
+    /// then Ctrl, say).
+    radius_click: Option<(&'static str, f64)>,
     radius_imperial: bool,
     /// A finished measurement stays on screen until the next click.
     sketch_done: bool,
@@ -464,6 +468,7 @@ impl Default for MapView {
             selection_gesture: None,
             radius_preview: None,
             radius_text: String::new(),
+            radius_click: None,
             radius_imperial: false,
             sketch_done: false,
             split_mode: false,
@@ -1529,6 +1534,9 @@ fn main_view(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         && interacting
         && !hold
         && !app.map.motion_dropped
+        // The frame that just came back was declined by the GPU: a new GPU job now would only be
+        // declined again and thrown away.
+        && !declined_now
         && (motion.is_some() || gpu_vector)
         // The scene on screen follows the camera while its successor is drawn.
         && (!gpu_vector || (cam_only && app.map.gpu_frame.as_ref().is_some_and(|f| !f.has_images && f.follows(&cam))))
@@ -2757,7 +2765,19 @@ fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect
         }
         return;
     }
-    if tool == Tool::SelectRadius && resp.clicked() && !app.map.radius_text.trim().is_empty() {
+    // A double-click's second click selects again only when its mode changed (egui's double-click
+    // doesn't look at the modifiers); with the same mode it would add a second, identical step.
+    // Only a radius click within the double-click delay counts, so a mode kept from an older click
+    // (another tool, a refused radius) never skips one.
+    let mode = selection_mode(ui);
+    let now = ui.input(|i| i.time);
+    // egui times a double-click from the first release to the second press; twice its delay
+    // covers the second click's own length.
+    let window = 2.0 * ui.ctx().options(|o| o.input_options.max_double_click_delay);
+    let repeated = resp.double_clicked() && app.map.radius_click.is_some_and(|(was, at)| was == mode && now - at <= window);
+    if tool == Tool::SelectRadius && resp.clicked() && !repeated && !app.map.radius_text.trim().is_empty() {
+        // Kept only once the selection is sent below: a refused radius leaves none.
+        app.map.radius_click = None;
         let result = (|| {
             let radius = crate::measure_units::parse_distance(&app.map.radius_text, app.ui.measurement_imperial)?;
             let Some(radius) = radius else {
@@ -2770,7 +2790,8 @@ fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect
             let center = selection_coord(app, rect, point, &Flat::of(&app.session.map().projection))?;
             radius_outline(app, rect, center, radius)?;
             // The app dispatcher reports command failures; only pre-dispatch errors escape here.
-            let _ = app.run("select.byRadius", json!({"lon":center.x,"lat":center.y,"radius":radius,"mode":selection_mode(ui)}));
+            let _ = app.run("select.byRadius", json!({"lon":center.x,"lat":center.y,"radius":radius,"mode":mode}));
+            app.map.radius_click = Some((mode, now));
             Ok(())
         })();
         app.map.cancel_sketch();
@@ -2778,6 +2799,10 @@ fn selection_interact(app: &mut RustGisApp, ui: &Ui, resp: &egui::Response, rect
             app.session.notify(error, true);
         }
         return;
+    }
+    // The mode kept is only ever the last click's that selected by radius.
+    if resp.clicked() {
+        app.map.radius_click = None;
     }
     // Both drag tools consume ordinary clicks and double-clicks without identifying or zooming.
     if resp.double_clicked() {
@@ -3015,6 +3040,11 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         app.map.kept_lonlat = Some((c, app.session.map().instance_id(), app.session.opened));
     }
     let tool = app.session.tool;
+    // A radius click's mode is for the next click of a typed-radius double-click only: any other
+    // tool ends it (a click the radius branch doesn't take ends it there).
+    if tool != Tool::SelectRadius {
+        app.map.radius_click = None;
+    }
     if resp.secondary_clicked()
         && let Some(c) = resp.interact_pointer_pos().and_then(|p| screen_to_lonlat(app, rect, p))
     {
@@ -4852,8 +4882,9 @@ fn view_tab_w(ui: &Ui, name: &str) -> f32 {
     crate::widgets::text_w(ui, name, regular(12.0)) + 46.0 + TAB_CLOSE_W
 }
 
-/// The next view tab's place in the row, `w` wide, below the strip's top margin.
-fn next_view_tab(ui: &mut Ui, w: f32) -> Rect {
+/// Takes the next view tab's room in the row, `w` wide, and returns its rectangle below the
+/// strip's top margin.
+fn alloc_view_tab(ui: &mut Ui, w: f32) -> Rect {
     let (r, _) = ui.allocate_exact_size(vec2(w, 30.0), Sense::hover());
     Rect::from_min_max(pos2(r.min.x, r.min.y + 4.0), r.max)
 }
@@ -4927,7 +4958,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
     let mut close: Option<Deletion> = None;
     let mut map_tabs = Vec::with_capacity(names.len());
     for (i, n) in names.iter().enumerate() {
-        let tr = next_view_tab(ui, view_tab_w(ui, n));
+        let tr = alloc_view_tab(ui, view_tab_w(ui, n));
         let resp = ui.interact(tr, egui::Id::unique(("maptab", i)), crate::widgets::reorder_sense(ui, true));
         // Painted, so named for screen readers (and tests).
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n));
@@ -4978,7 +5009,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
     let layouts: Vec<String> = app.session.project.layouts.iter().map(|l| l.name.clone()).collect();
     let mut layout_tabs = Vec::with_capacity(layouts.len());
     for (i, n) in layouts.iter().enumerate() {
-        let tr = next_view_tab(ui, view_tab_w(ui, n));
+        let tr = alloc_view_tab(ui, view_tab_w(ui, n));
         let resp = ui.interact(tr, egui::Id::unique(("layouttab", i)), crate::widgets::reorder_sense(ui, true));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n));
         let dragging = drag_tab(ui, &resp, true, n);
@@ -5027,7 +5058,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
     }
     // ModelBuilder, after the layouts.
     if let Some(n) = model_tab_name(app) {
-        let tr = next_view_tab(ui, view_tab_w(ui, &n));
+        let tr = alloc_view_tab(ui, view_tab_w(ui, &n));
         let resp = ui.interact(tr, egui::Id::unique("modeltab"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &n));
         let is = app.mb.shown();
@@ -6660,6 +6691,77 @@ mod tests {
         assert_eq!(errors.len(), 1, "a command refusal must produce one error notice");
         assert!(errors[0].text.contains("select.byRadius"), "the notice names the refused command");
         assert!(selection_rows(&h).is_empty());
+    }
+
+    /// A double-click with a typed radius selects once: the second click of the pair is the
+    /// double-click, which the tool takes without selecting again.
+    #[test]
+    fn typed_radius_double_click_selects_once() {
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        h.state_mut().map.radius_text = "1000".into();
+        h.run();
+        let depth = h.state().session.undo_depth();
+        selection_click(&mut h, [0.5, 0.5]);
+        selection_click(&mut h, [0.5, 0.5]);
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "one selection step for the pair");
+    }
+
+    /// A click whose radius was refused keeps no mode: a quick same-mode click after the radius is
+    /// fixed still selects.
+    #[test]
+    fn typed_radius_refused_click_keeps_no_mode() {
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        h.state_mut().map.radius_text = "99999 km".into();
+        h.run();
+        let at = selection_screen(&h, [0.5, 0.5]);
+        selection_pointer(&mut h, at, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+        assert!(selection_rows(&h).is_empty(), "over 5,000 km is refused");
+        h.state_mut().map.radius_text = "1000".into();
+        selection_pointer(&mut h, at, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+        assert_eq!(selection_rows(&h), vec![0]);
+    }
+
+    /// Another tool in between ends a radius click's mode: a quick same-mode radius click after
+    /// switching back still selects.
+    #[test]
+    fn typed_radius_mode_ends_with_another_tool() {
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        h.state_mut().map.radius_text = "1000".into();
+        h.run();
+        let at = selection_screen(&h, [0.5, 0.5]);
+        selection_pointer(&mut h, at, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+        assert_eq!(selection_rows(&h), vec![0]);
+        h.state_mut().run("select.clear", json!({})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool":"explore"})).unwrap();
+        h.step();
+        assert!(h.state().map.radius_click.is_none(), "another tool ends it");
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        selection_pointer(&mut h, at, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+        assert_eq!(selection_rows(&h), vec![0], "the quick click after switching back selects");
+    }
+
+    /// A quick second click with another mode (Ctrl to remove) is its own selection, though egui
+    /// reads the pair as a double-click.
+    #[test]
+    fn typed_radius_quick_click_with_another_mode_selects_again() {
+        let mut h = selection_harness();
+        h.state_mut().run("tool.set", json!({"tool":"selectRadius"})).unwrap();
+        h.state_mut().map.radius_text = "1000".into();
+        h.run();
+        let at = selection_screen(&h, [0.5, 0.5]);
+        selection_pointer(&mut h, at, Some(true), egui::Modifiers::NONE);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::NONE);
+        assert_eq!(selection_rows(&h), vec![0]);
+        selection_pointer(&mut h, at, Some(true), egui::Modifiers::COMMAND);
+        selection_pointer(&mut h, at, Some(false), egui::Modifiers::COMMAND);
+        assert!(selection_rows(&h).is_empty(), "the Ctrl click removed it: {:?}", selection_rows(&h));
     }
 
     /// A circle near a local projection's boundary has valid extrema but an invalid arc.

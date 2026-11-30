@@ -34,7 +34,8 @@ pub fn load(app: &mut RustGisApp) {
 /// Whether command `id` belongs to an extension that is off: no button, menu item or search
 /// row offers it.
 pub(crate) fn hidden(app: &RustGisApp, id: &str) -> bool {
-    app.session.extensions().blocks(id).is_some()
+    // As `blocks` answers, without making its message: this runs once per row.
+    extensions::owner(id).is_some_and(|e| !app.session.extensions().is_on(e.id))
 }
 
 /// Closes the panes of extensions that are off: one open as it was turned off, or brought back
