@@ -434,7 +434,22 @@ pub fn commands() -> Vec<C> {
         ),
         // Labels moved by hand (the Move Label tool, as QGIS's): kept by their feature's id.
         C::new("labels.move", "Move Label", "Labeling › Label Placement", |s, p| {
-            let feature = p.get("feature").and_then(Value::as_u64).ok_or("feature is a feature's id")?;
+            // By its id (what a move is kept by) or its row (as read_features gives it, #3391).
+            let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+            let by_id = given("feature").map(|v| v.as_u64().ok_or("feature is a feature's id")).transpose()?;
+            let row = given("row")
+                .map(|v| v.as_u64().and_then(|r| usize::try_from(r).ok()).ok_or("row is a row number, as read_features gives it"))
+                .transpose()?;
+            let feature = match (by_id, row) {
+                (Some(_), Some(_)) => return Err("give feature (a feature's id) or row, not both".into()),
+                (None, None) => return Err("feature is a feature's id, or row a row number (as read_features gives it)".into()),
+                (Some(f), None) => f,
+                (None, Some(r)) => s
+                    .layer_id(p)
+                    .ok()
+                    .and_then(|id| s.map().layer(id)?.dataset.features.row(r).map(|f| f.id()))
+                    .ok_or_else(|| format!("row {r} is not one of the layer's loaded rows"))?,
+            };
             let to = match p.get("to") {
                 None => return Err("to is [x, y] (longitude, latitude), or null to put it back".into()),
                 Some(Value::Null) => None,
@@ -457,7 +472,7 @@ pub fn commands() -> Vec<C> {
                 .filter(|l| l.labels.in_order().any(|c| c.moved.len() >= rustgis_map::symbology::MAX_MOVED_LABELS))
                 .map(|l| l.dataset.features.iter().map(|f| f.id).collect());
             let mut pruned = 0usize;
-            let r = with_labels(s, p, |labels| {
+            with_labels(s, p, |labels| {
                 let c = class_in(labels, p)?;
                 if let Some(live) = &live
                     && c.moved.len() >= rustgis_map::symbology::MAX_MOVED_LABELS
@@ -489,13 +504,17 @@ pub fn commands() -> Vec<C> {
                     false,
                 );
             }
+            let (label, hidden) = moved_label(s, p, feature);
+            if let Some(said) = hidden.filter(|_| to.is_some()) {
+                s.notify(said, false);
+            }
             // Locked, the labels are locked again where they are placed next (`with_labels`: the
             // moves changed), as the one moved may not have been placed when the lock was taken.
-            Ok(r)
+            Ok(json!({"feature": feature, "label": label}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .inputs(super::Inputs::single_layer)
         .when(need_feature_layer)
-        .params(r#"{"layer"?, "class"?: name (none: the Default class), "feature": the feature's id, "to": [x, y] (longitude, latitude: where the label's text is centred) | null (back where its class puts it)}"#),
+        .params(r#"{"layer"?, "class"?: name (none: the Default class), "feature"?: the feature's id (read_features's _id), "row"?: its row (read_features's _row; one of feature or row), "to": [x, y] (longitude, latitude: where the label's text is centred) | null (back where its class puts it); answers with the feature's id and its label's text (its class's text expression, else its field), and says when the definition query or the class's where leaves the feature out}"#),
         C::new("labels.resetMoved", "Reset Moved", "Labeling › Label Placement", |s, p| {
             let all = match p.get("all") {
                 None | Some(Value::Null) => false,
@@ -725,6 +744,46 @@ pub(crate) fn with_class(s: &mut Session, p: &Value, f: impl FnOnce(&mut LabelCl
         f(class_in(labels, p)?);
         Ok(())
     })
+}
+
+/// For a label moved (#3391): its text, as its class's text expression or field gives it (null
+/// where the feature isn't loaded or has none), and a notice when the map doesn't draw it there.
+fn moved_label(s: &Session, p: &Value, feature: u64) -> (Option<String>, Option<String>) {
+    let Some(l) = s.layer_id(p).ok().and_then(|id| s.map().layer(id)) else { return (None, None) };
+    let ds = &l.dataset;
+    let Some(row) = ds.features.rows().position(|f| f.id() == feature) else { return (None, None) };
+    let class = match class_param(p, "class") {
+        Ok(Some(n)) => l.labels.class(n),
+        _ => Some(&l.labels.default),
+    };
+    // As the map draws it (and `convert` takes it): a text expression first, else the field.
+    let by_text = class.and_then(|c| rustgis_map::label_by::LabelExprs::new(&c.by, ds, Some(s.map().scale()))).filter(|e| e.has_text());
+    let label = match by_text.and_then(|e| e.text(ds, row)) {
+        Some(text) => text,
+        None => class
+            .and_then(|c| ds.fields.iter().position(|f| f.name == c.field))
+            .map(|fi| ds.features.value(row, fi))
+            .filter(|v| !v.is_null())
+            .map(ToString::to_string),
+    };
+    let env = rustgis_data::query::Env::default();
+    // A definition query that doesn't read draws every feature (`Layer::query_rows`).
+    let query = rustgis_data::rows::Query::compile(l.definition_query.as_deref(), ds).ok();
+    let why = if query.is_some_and(|q| q.is_filtered() && !q.matches(ds, row, &env)) {
+        Some(format!("feature {feature} isn't drawn (the definition query leaves it out); its label is moved but won't show"))
+    } else {
+        // The class's where hides its label only: the feature, and other classes' labels, still draw.
+        let hidden = |why: String| format!("the label of feature {feature} won't show ({why}); it is moved all the same");
+        class.and_then(|c| match c.query(ds) {
+            None => Some(hidden(format!("label class {}'s where doesn't read", c.name))),
+            // At the map's scale, as `LabelMatcher` reads it (`@map_scale`).
+            Some(Some(e)) if !rustgis_data::query::matches(&e, ds, row, &env.at_scale(Some(s.map().scale()))) => {
+                Some(hidden(format!("label class {}'s where leaves it out", c.name)))
+            }
+            Some(_) => None,
+        })
+    };
+    (label, why)
 }
 
 /// The label class `p` names (`"class"`; Default when none).

@@ -724,6 +724,10 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   anything else pans the map; Esc leaves the tool
   (`labels.move={"layer": "Cities", "feature": 12, "to": [2.5, 49.1]}`; `"to": null` puts it back;
   `labels.resetMoved={"layer": "Cities", "all": true}`).
+  The command names the feature by its id (`_id` in the assistant's `read_features`) or by its
+  row (`"row": 230`, the `_row` it gives), not both, and answers with the id and the label's text
+  (`{"feature": 231, "label": "Bogota"}`), so a wrong feature shows at once; a feature the
+  definition query or the class's `where` leaves out is said to have a label that won't show.
   Deleting a feature removes its saved move; Undo restores it. Service refresh and Repair Data Source reset saved
   moves and old label locks because replacement data can reuse feature ids, with a counted notice
   and undo restoration. Opening a project, importing a map or styles, or adding a layer file

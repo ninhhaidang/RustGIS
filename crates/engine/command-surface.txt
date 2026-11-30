@@ -206,7 +206,7 @@ labels.enable layer? on?
 labels.field layer? class? field
 labels.fonts search?
 labels.lock on?
-labels.move layer? class? feature to
+labels.move layer? class? feature? row? to
 labels.pause on?
 labels.placement layer? class? position? to? side? offset? repeat? lineOffset? otherPositions? fit? abbreviations? showAll? weight? clearance? removeDuplicates? callout? guide?
 labels.resetMoved layer? class? all?
