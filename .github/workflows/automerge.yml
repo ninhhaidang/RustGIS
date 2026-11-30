@@ -18,6 +18,10 @@ on:
 
 permissions: {}
 
+env:
+  # The body of the approval automerge posts, by which it later finds the approvals it may dismiss.
+  APPROVAL_BODY: Approved via automerge.
+
 # `automerge` label and unlabel runs share a queue, so a pending revoke run isn't replaced; GitHub
 # doesn't guarantee their order, so each run checks the label as it is now rather than relying on
 # it. `synchronize` and unrelated labels get their own groups.
@@ -45,9 +49,13 @@ jobs:
           # anyway, so each call is attempted and its own failure ignored.
           refuse() {
             echo "::error::$1"
-            gh pr merge "$PR" --disable-auto || true
+            # Disabled when armed (or when that can't be read); a failure to disable is said.
+            armed=$(gh pr view "$PR" --json autoMergeRequest --jq '.autoMergeRequest != null') || armed=unknown
+            if [ "$armed" != false ]; then
+              gh pr merge "$PR" --disable-auto || echo "::error::auto-merge may still be armed: disabling it failed"
+            fi
             if me=$(gh api user --jq .login) && ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews?per_page=100" \
-                | jq -r --arg owner "$me" '.[] | select((.user.login // "") == $owner and .state == "APPROVED" and (.body // "") == "Approved via automerge.") | .id'); then
+                | jq -r --arg owner "$me" --arg body "$APPROVAL_BODY" '.[] | select((.user.login // "") == $owner and .state == "APPROVED" and (.body // "") == $body) | .id'); then
               for review_id in $ids; do
                 gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews/$review_id/dismissals" \
                   -f message="automerge label refused" --silent || true
@@ -79,7 +87,7 @@ jobs:
           # The token owner can't approve their own pull requests, and needn't: they bypass the review.
           if [ "$AUTHOR" != "$owner" ]; then
             gh api "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews" -f commit_id="$SHA" -f event=APPROVE \
-              -f body="Approved via automerge." --silent || { gh pr merge "$PR" --disable-auto; exit 1; }
+              -f body="$APPROVAL_BODY" --silent || { gh pr merge "$PR" --disable-auto; exit 1; }
           fi
 
   revoke:
@@ -121,7 +129,7 @@ jobs:
           # Dismiss on both actions, so a push doesn't depend on the label removal succeeding.
           # Reads in an if condition, where set -e doesn't stop the step; a failed read counts.
           if owner=$(gh api user --jq .login) && ids=$(gh api --paginate "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews?per_page=100" \
-              | jq -r --arg owner "$owner" '.[] | select((.user.login // "") == $owner and .state == "APPROVED" and (.body // "") == "Approved via automerge.") | .id'); then
+              | jq -r --arg owner "$owner" --arg body "$APPROVAL_BODY" '.[] | select((.user.login // "") == $owner and .state == "APPROVED" and (.body // "") == $body) | .id'); then
             for review_id in $ids; do
               gh api -X PUT "repos/$GITHUB_REPOSITORY/pulls/$NUMBER/reviews/$review_id/dismissals" \
                 -f message="Automerge label removed" --silent || failed=1

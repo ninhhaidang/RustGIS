@@ -948,12 +948,11 @@ impl Aggregate<'_> {
             // and its east corners near the west end: going east along an edge, the column drops by
             // half the image or more. The pixels between are the far side of the globe. Its
             // corners in the west go on past the east edge instead (by one turn of longitude, not
-            // always the image's width), and the pixels past it are the west's again. A westward cell
-            // that takes in the whole image (its span reaches from column 0 to the image's width, not a
-            // turn) is not across the seam, nor is a cell whose columns grow eastward as they do in
-            // an ordinary one. (An
-            // output that runs east to west, or a cell over half the globe wide in one, cannot be
-            // told from one across it and is read as before.)
+            // always the image's width), and the pixels past it are the west's again. A westward
+            // cell that takes in the whole image (its span reaches from column 0 to the image's
+            // width, not a turn) is not across the seam, nor is a cell whose columns grow eastward
+            // as they do in an ordinary one. (An output that runs east to west, or a cell over half
+            // the globe wide in one, cannot be told from one across it and is read as before.)
             let mut wrapped = false;
             let drop = |from: &(f64, f64), to: &(f64, f64)| from.0 - to.0;
             if let Some(turn) = self.wrap.filter(|turn| {
@@ -991,8 +990,8 @@ impl Aggregate<'_> {
             let (j0, j1) = (first(r0), past(r1, h));
             // The columns of the image the cell takes: its own, and for a wrapped one the west's
             // again, `turn` columns on.
-            let columns: Vec<(usize, usize, f64)> =
-                [0.0, turn].into_iter().take(if wrapped { 2 } else { 1 }).map(|off| (first(c0 - off), past(c1 - off, w), off)).collect();
+            let columns = [(first(c0), past(c1, w), 0.0), (first(c0 - turn), past(c1 - turn, w), turn)];
+            let columns = columns.get(..if wrapped { 2 } else { 1 }).unwrap_or_default();
             values.iter_mut().for_each(Vec::clear);
             weights.iter_mut().for_each(Vec::clear);
             // The mean is summed as the pixels come (no copy of the cell's values); mode keeps them.
@@ -1003,7 +1002,7 @@ impl Aggregate<'_> {
                 if pace.stop(columns.iter().map(|(a, b, _)| b.saturating_sub(*a)).sum()) {
                     return;
                 }
-                for &(i0, i1, off) in &columns {
+                for &(i0, i1, off) in columns {
                     for i in i0..i1 {
                         if !holds(&quad, (i as f64 + 0.5 + off, j as f64 + 0.5)) {
                             continue;
@@ -1879,11 +1878,12 @@ mod tests {
         }
     }
 
-    /// A source whose columns stop short of a whole turn (8 of 44° end at 172°) isn't wrapped: a
-    /// cell across ±180° keeps its corners' columns, and takes nothing from the far side for the part
-    /// of the globe the source doesn't cover.
+    /// A source whose columns stop a pixel or less short of a whole turn (8 of 44° end at 172°)
+    /// still wraps, one turn of longitude being a little more than the image's width. A cell
+    /// across ±180° centred in the part of the globe the source doesn't cover (172°..180°) holds
+    /// no pixel's centre (column 7's is at 150°, column 0's at -158°), so it is empty.
     #[test]
-    fn a_source_short_of_a_whole_turn_does_not_wrap() {
+    fn a_cell_centred_where_the_source_has_no_columns_is_empty() {
         let r = globe(352.0);
         // Longitudes folded into -180..180, as the output system centred on 180° gives them.
         let folded = |x: f64, y: f64| Some((((x + 180.0).rem_euclid(360.0)) / 44.0, (90.0 - y) / 90.0));

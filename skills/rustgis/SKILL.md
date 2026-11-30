@@ -36,6 +36,8 @@ private project if the relay is unavailable. Do not combine `--attach` with
    until started, and runs until the user clicks that status bar text or the
    app closes.
    Ticking the box is remembered: the relay then starts with the app.
+   Stopping the relay (clicking the status bar text) also forgets that
+   choice: tick the box again to keep it.
 3. Register the attached server in the agent, for example:
 
    ```sh

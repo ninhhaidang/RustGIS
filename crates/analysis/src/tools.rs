@@ -60,9 +60,9 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "splitLineAtVertices",
         name: "Split Line At Vertices",
         toolbox: "Data Management › Features",
-        summary: "Writes a separate two-vertex line for each consecutive vertex pair.",
+        summary: "Writes a separate two-vertex line for each consecutive vertex pair of a line layer.",
         params: &[
-            P { name: "input", label: "Input Features", kind: K::Layer, required: true, default: "", help: "" },
+            P { name: "input", label: "Input Line Features", kind: K::Layer, required: true, default: "", help: "" },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: split_line_at_vertices,
@@ -82,9 +82,9 @@ pub static TOOLS: &[ToolSpec] = &[
         id: "unsplitLine",
         name: "Unsplit Line",
         toolbox: "Data Management › Features",
-        summary: "Joins exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.",
+        summary: "Joins a line layer's lines at exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.",
         params: &[
-            P { name: "input", label: "Input Features", kind: K::Layer, required: true, default: "", help: "" },
+            P { name: "input", label: "Input Line Features", kind: K::Layer, required: true, default: "", help: "" },
             P { name: "output", label: "Output Name", kind: K::Text, required: false, default: "", help: "" },
         ],
         run: geometry::unsplit,
@@ -1727,8 +1727,10 @@ fn geo_union_all<'a>(polys: impl IntoIterator<Item = &'a geo::Polygon<f64>>) -> 
 /// missing and nearly coincident vertices there can leave wrong. At exactly zero (a collapsed
 /// ring, or lobes that cancel out) it keeps geo's direction, and the positive fill keeps only what
 /// it goes around counterclockwise. An exterior that encloses nothing is taken without its holes.
-/// A group uses Geo's union if any coordinate is outside the finite range ±2^500 (about
-/// ±3.27e150). The i_overlay 9 stopgap uses its serial build on desktop and in the browser. Its
+/// A group uses Geo's union if any coordinate of the rings the union reads is outside the finite
+/// range ±2^500 (about ±3.27e150); the holes of an exterior that encloses nothing are left out
+/// unread, unless any ring the union reads is out of range (Geo's union then reads every ring).
+/// The i_overlay 9 stopgap uses its serial build on desktop and in the browser. Its
 /// optional parallel build would require integrating the sort and split workers with RustGIS's
 /// thread setting. The union is one step with no Cancel check inside it.
 fn dissolve_union<'a, P>(polys: P) -> MultiPolygon<f64>
@@ -5081,8 +5083,9 @@ fn simplify_checked(g: &Geometry, tol_m: f64) -> Simplified {
     }
     if matches!(g, Geometry::Line(_) | Geometry::Polygon(_)) {
         let mut broken = false;
-        // Beyond 1e150 plane meters (a longitude past about 1e143°), the squares in a distance
-        // overflow; no place on Earth is within a hair of it.
+        // Beyond 1e150 plane units (in longitude/latitude, a longitude past about 9e144°; in a
+        // projected system, its own units), the squares in a distance overflow; no place on Earth
+        // is within a hair of it.
         const PLANE_LIMIT: f64 = 1e150;
         g.for_each_coord(|c| {
             let p = crate::convert::to_plane(c);
@@ -5353,9 +5356,10 @@ fn idw_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut pts: Vec<(Coord, f64)> = Vec::new();
     let mut left_out = PointsLeftOut::default();
     let picked = rows(inp, p, "input", ds);
+    let total = picked.len();
     // Cancel is looked at between features; one feature with millions of vertices is read through
     // `for_each_coord` without a look inside it.
-    for (n, r) in picked.iter().copied().enumerate() {
+    for (n, r) in picked.into_iter().enumerate() {
         if n % LOOK_EVERY == 0 {
             crate::control::check()?;
         }
@@ -5423,7 +5427,7 @@ fn idw_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let msg = format!("IDW Interpolation: {} × {} cells from {} points", r.width, r.height, pts.len());
     Ok(ToolResult {
         losses: left_out
-            .losses("IDW Interpolation", picked.len(), field, "a coordinate is not a finite number")
+            .losses("IDW Interpolation", total, field, "a coordinate is not a finite number")
             .into_iter()
             .chain(raster_losses(&r))
             .collect(),
@@ -5459,7 +5463,8 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
     let mut raw_pts: Vec<(Coord, f64)> = Vec::new();
     let mut left_out = PointsLeftOut::default();
     let picked = rows(inp, p, "input", ds);
-    for (n, r) in picked.iter().copied().enumerate() {
+    let total = picked.len();
+    for (n, r) in picked.into_iter().enumerate() {
         if n % LOOK_EVERY == 0 {
             crate::control::check()?;
         }
@@ -5582,7 +5587,7 @@ fn kriging_interpolation(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Strin
     let msg = format!("Ordinary Kriging ({}): {} × {} cells from {} points", model.as_str(), r.width, r.height, pts.len());
     Ok(ToolResult {
         losses: left_out
-            .losses("Ordinary Kriging", picked.len(), field, "a coordinate (or, for a line or polygon, its centre) is not a finite number")
+            .losses("Ordinary Kriging", total, field, "a coordinate (or, for a line or polygon, its centre) is not a finite number")
             .into_iter()
             .chain(raster_losses(&r))
             .collect(),
@@ -10274,6 +10279,20 @@ mod tests {
                     assert_eq!(dissolve_union([poly]), geo_union_all([poly]));
                 }
             }
+        });
+    }
+
+    /// The holes of an exterior that encloses nothing are never read, so one out of range there
+    /// doesn't send the group to Geo's union: the square beside it comes back alone.
+    #[test]
+    fn dissolve_union_leaves_unread_holes_out_of_the_range_check() {
+        finishes(|| {
+            let wide = geo::LineString::from(vec![(0.0, 0.0), (1e160, 1.0), (1.0, 1.0), (0.0, 1.0)]);
+            let collapsed = geo::Polygon::new(vec![(0.0, 0.0), (1.0, 0.0), (2.0, 0.0)].into(), vec![wide]);
+            let square = geo::Rect::new((5.0, 0.0), (6.0, 1.0)).to_polygon();
+            let union = dissolve_union([&collapsed, &square]);
+            assert_eq!(union, dissolve_union([&square]), "{union:?}");
+            assert_ne!(union, geo_union_all([&collapsed, &square]), "{union:?}");
         });
     }
 

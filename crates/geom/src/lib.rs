@@ -454,14 +454,25 @@ pub fn wgs84_direct(c: Coord, azimuth_deg: f64, dist_m: f64) -> (Coord, f64) {
 /// The distance (metres) between two nearby lon/lat points on the WGS 84 ellipsoid, for the many
 /// short steps of a long line (a route's): from the ellipsoid's radii of curvature along and across
 /// the meridian at the two points' mean latitude, within a millionth of [`wgs84_distance_m`] for a
-/// step of up to 0.05° in latitude and in longitude below 89°, and [`wgs84_distance_m`] itself for
+/// step of up to 0.05° in latitude and in longitude at or below 89°, and [`wgs84_distance_m`] itself for
 /// any other. It costs a few operations, where a geodesic solve costs about 20 times a haversine.
 /// NaN for a coordinate that isn't finite.
 pub fn wgs84_step_m(a: Coord, b: Coord) -> f64 {
     if !a.is_finite() || !b.is_finite() {
         return f64::NAN;
     }
-    let (dlat, dlon) = (b.y - a.y, wrap_lon(b.x - a.x));
+    // Across ±180° the eastern point is moved a turn before subtracting, so a tiny step keeps its
+    // length (`wrap_lon` of the rounded difference would round it to 180°'s precision); only
+    // longitudes further out than one turn are wrapped.
+    let dx = b.x - a.x;
+    let dlon = if dx > 180.0 {
+        (b.x - 360.0) - a.x
+    } else if dx < -180.0 {
+        (b.x + 360.0) - a.x
+    } else {
+        dx
+    };
+    let (dlat, dlon) = (b.y - a.y, if dlon.abs() > 180.0 { wrap_lon(dlon) } else { dlon });
     if dlat.abs() > 0.05 || dlon.abs() > 0.05 || a.y.abs().max(b.y.abs()) > 89.0 {
         return wgs84_distance_m(a, b);
     }
@@ -1580,13 +1591,14 @@ mod tests {
     }
 
     /// A short step measured from the ellipsoid's radii agrees with the geodesic solve to within a
-    /// millionth, at every latitude below 89° and across the antimeridian; a longer step, or one by
-    /// a pole, is the solve itself.
+    /// millionth, at every latitude up to 89° and across the antimeridian (the last degree swept
+    /// more finely, both sides of the equator); a longer step, or one past 89°, is the solve itself.
     #[test]
     fn wgs84_steps_agree_with_the_geodesic() {
         let mut worst: f64 = 0.0;
-        for lat in (-89..=88).map(f64::from) {
-            for (dx, dy) in [(0.05, 0.0), (0.0, 0.05), (0.05, 0.05), (-0.03, 0.01), (1e-5, -2e-5)] {
+        let near_the_poles = [88.5, 88.95, 89.0].into_iter().flat_map(|lat| [lat, -lat]);
+        for lat in (-89..=88).map(f64::from).chain(near_the_poles) {
+            for (dx, dy) in [(0.05, 0.0), (0.0, 0.05), (0.05, 0.05), (-0.03, 0.01), (1e-5, -2e-5), (1e-9, 0.0)] {
                 for lon in [-179.98, -12.0, 0.0, 179.99] {
                     let (a, b) = (Coord::new(lon, lat), Coord::new(lon + dx, lat + dy));
                     let exact = wgs84_distance_m(a, b);
@@ -1595,6 +1607,10 @@ mod tests {
             }
         }
         assert!(worst < 1e-6, "{worst}");
+        // A step of a few hundredths of a nanodegree across ±180° keeps its length.
+        let (a, b) = (Coord::new(180.0, 89.0), Coord::new(-179.999_999_999_999_97, 89.0));
+        let exact = wgs84_distance_m(a, b);
+        assert!(exact > 0.0 && ((wgs84_step_m(a, b) - exact) / exact).abs() < 1e-9, "{} {exact}", wgs84_step_m(a, b));
         let far = (Coord::new(10.0, 40.0), Coord::new(10.2, 40.0));
         assert_eq!(wgs84_step_m(far.0, far.1), wgs84_distance_m(far.0, far.1));
         let polar = (Coord::new(10.0, 89.5), Coord::new(10.01, 89.5));

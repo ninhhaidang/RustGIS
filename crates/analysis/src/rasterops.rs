@@ -74,8 +74,8 @@ const BYTE_COUNT_CHUNK: usize = 1 << 20;
 fn byte_stats(cells: &[f32]) -> Result<Option<BandStats>, String> {
     let chunks: Vec<&[f32]> = cells.chunks(BYTE_COUNT_CHUNK).collect();
     crate::control::begin(chunks.len());
-    // Two chunks, two million cells, before threads pay off; each thread takes one at a time, as
-    // there are few of them.
+    // Two chunks (more than a million cells) before threads pay off; each thread takes one at a
+    // time, as there are few of them.
     let threads = crate::parallel::threads_for_each(chunks.len(), 2, 0);
     let counted = crate::parallel::try_map_each_on(
         &chunks,

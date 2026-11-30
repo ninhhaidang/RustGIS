@@ -1089,7 +1089,8 @@ impl Edt {
             return &self.out;
         }
         let (v, z) = (&mut self.v, &mut self.z);
-        let at = |p: usize| f[p] + (p * p) as f64;
+        // Squared in f64: `p * p` in usize overflows past 65,536 on 32-bit targets (the browser).
+        let at = |p: usize| f.get(p).copied().unwrap_or(f64::INFINITY) + (p as f64) * (p as f64);
         let mut k = 0;
         z[0] = f64::NEG_INFINITY;
         for q in 1..n {
@@ -1112,7 +1113,7 @@ impl Edt {
             }
             let p = v[k];
             let dq = q as f64 - p as f64;
-            *out = dq * dq + f[p];
+            *out = dq * dq + f.get(p).copied().unwrap_or(f64::INFINITY);
         }
         &self.out
     }
@@ -1310,6 +1311,28 @@ mod spread_tests {
         assert!(spread(&Pixmap::new(9, 7).unwrap(), 3.0).iter().all(|&c| c == 0.0));
         let line = mask(32, 1);
         assert_eq!(spread(&line, 2.0).len(), 32);
+    }
+
+    /// A row longer than 65,536 pixels, whose last positions square past 32 bits, gives each
+    /// pixel its least squared distance to the seeds, as reading every seed directly does. On a
+    /// 64-bit host this checks the arithmetic only; the overflow it guards against is wasm32's
+    /// (`u32` squares past 65,535 overflow there, as `checked_mul` shows below).
+    #[test]
+    fn the_distance_transform_takes_rows_past_65536_pixels() {
+        let n = 70_000;
+        let seeds = [3usize, 40_000, 65_600, 69_998];
+        // Far from every seed, as `spread` marks the pixels the letters don't cover.
+        let mut f = vec![1e20; n];
+        for &p in &seeds {
+            f[p] = 0.0;
+        }
+        assert_eq!(65_536u32.checked_mul(65_536), None);
+        let mut edt = Edt::default();
+        let out = edt.run(&f).to_vec();
+        for q in (0..n).step_by(997).chain([65_535, 65_536, 65_537, n - 1]) {
+            let direct = seeds.iter().map(|&p| (q as f64 - p as f64).powi(2)).fold(f64::INFINITY, f64::min);
+            assert_eq!(out[q], direct, "q {q}");
+        }
     }
 
     /// A halo grown far past what a map needs is drawn at most MAX_HALO_PX wide: a pixel past that

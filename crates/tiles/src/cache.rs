@@ -2568,6 +2568,20 @@ fn premultiply(data: &mut [u8]) {
     }
 }
 
+/// Reads at most `max` decoded bytes from a response body, refusing a larger one ("larger than
+/// `max` bytes"): the wire bytes are bounded too, so a compressed answer can't expand past it. For
+/// the sign-in answers of Copernicus Data Space and ArcGIS portals.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_bounded(mut body: ureq::Body, max: usize) -> Result<Vec<u8>, String> {
+    use std::io::Read;
+    let mut buf = Vec::new();
+    body.with_config().limit(max as u64 + 2).reader().take(max as u64 + 1).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    if buf.len() > max {
+        return Err(format!("larger than {max} bytes"));
+    }
+    Ok(buf)
+}
+
 /// Builds a native agent with `config` whose DNS resolver rejects forbidden addresses (such as
 /// link-local and cloud metadata endpoints) while still allowing loopback and local-network hosts.
 #[cfg(not(target_arch = "wasm32"))]
@@ -2582,10 +2596,10 @@ mod native {
     //! A tile costs one or two round trips plus the server's own time (Esri's World Imagery
     //! Wayback answers every tile with a redirect first), and the connections stay open between
     //! tiles, so fetching is bound by latency: how many requests are under way at once. Each
-    //! server gets up to [`PER_HOST`] of them (OpenStreetMap's tile servers [`PER_HOST_OSM`],
-    //! each of CDSE's data servers [`crate::copernicus::PER_HOST`], the connections its quota gives
-    //! a general account), and the workers share one agent, so a server never sees more open
-    //! connections than that.
+    //! server gets up to [`crate::schedule::cap`] of them ([`PER_HOST`], OpenStreetMap's tile
+    //! servers [`crate::schedule::PER_HOST_OSM`], each of CDSE's data servers
+    //! [`crate::copernicus::PER_HOST`], the connections its quota gives a general account), and the
+    //! workers share one agent, so a server never sees more open connections than that.
 
     use std::collections::HashMap;
     use std::sync::{Condvar, Mutex, OnceLock};
@@ -2650,12 +2664,9 @@ mod native {
     }
 
     /// Fetches under way at once, over all servers: two servers at their cap.
-    const WORKERS: usize = 2 * PER_HOST;
+    pub(super) const WORKERS: usize = 2 * PER_HOST;
     /// Fetches under way at once from one server.
-    const PER_HOST: usize = 16;
-    /// From the OpenStreetMap Foundation's tile servers, which ask for restraint: what every
-    /// version of RustGIS before this one used in all.
-    const PER_HOST_OSM: usize = 8;
+    const PER_HOST: usize = crate::schedule::PER_HOST;
     /// Requests waiting beyond this many are dropped, oldest first: the view moved on.
     const QUEUE: usize = 512;
 
@@ -2699,18 +2710,11 @@ mod native {
         crate::schedule::server(rest.get(..end).unwrap_or(rest))
     }
 
-    /// How many fetches may be under way at once from `host`.
+    /// How many fetches may be under way at once from `host`: [`crate::schedule::cap`]'s, except
+    /// that local reads (`""`) may take every worker here ([`WORKERS`]), whatever the browser's
+    /// scheduler allows them ([`crate::schedule::LOCAL`]; today both are 32).
     pub(super) fn cap(host: &str) -> usize {
-        let name = host.split(':').next().unwrap_or(host);
-        if host.is_empty() {
-            WORKERS
-        } else if name == "tile.openstreetmap.org" || name.ends_with(".tile.openstreetmap.org") {
-            PER_HOST_OSM
-        } else if crate::copernicus::has_quota(name) {
-            crate::copernicus::PER_HOST
-        } else {
-            PER_HOST
-        }
+        if host.is_empty() { WORKERS } else { crate::schedule::cap(host) }
     }
 
     /// The newest waiting job whose server is below its cap.
@@ -4019,6 +4023,18 @@ mod native {
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
+    /// A sign-in answer of `max` bytes is read whole; one byte more is refused, as is an endless
+    /// one, which stops at `max + 1` bytes instead of growing.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn read_bounded_refuses_an_answer_past_its_limit() {
+        let body = |n: usize| ureq::Body::builder().data(vec![b'a'; n]);
+        assert_eq!(read_bounded(body(16), 16).unwrap(), vec![b'a'; 16]);
+        assert!(read_bounded(body(17), 16).unwrap_err().contains("larger than 16 bytes"));
+        let endless = ureq::Body::builder().reader(std::io::repeat(b'x'));
+        assert!(read_bounded(endless, 64).unwrap_err().contains("larger than 64 bytes"));
+    }
+
     #[test]
     fn policy_refusals_group_paths_without_evicting_other_diagnostics() {
         let _turn = turn();
@@ -7206,6 +7222,11 @@ Connection: close
         assert!(native::cap("tile.openstreetmap.org") < native::cap("example.org"));
         assert_eq!(native::cap("a.tile.openstreetmap.org"), native::cap("tile.openstreetmap.org"));
         assert!(native::cap("") >= native::cap("example.org"));
+        // One rule for servers, shared with the browser's scheduler; local reads take every worker.
+        for host in ["tile.openstreetmap.org", "b.tile.openstreetmap.org:443", "download.dataspace.copernicus.eu", "example.org"] {
+            assert_eq!(native::cap(host), crate::schedule::cap(host), "{host}");
+        }
+        assert_eq!(native::cap(""), native::WORKERS);
         // Copernicus Data Space's data servers get an account's quota; its catalog has none.
         for host in ["download", "zipper", "eodata"] {
             assert_eq!(native::cap(&format!("{host}.dataspace.copernicus.eu:443")), 4);

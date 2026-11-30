@@ -5,7 +5,9 @@
 //! not by any rule that a program could apply to every file, so this checks the classes the rule
 //! names: images, icons and fonts. A file is covered when a backticked path in `ATTRIBUTION.md`
 //! (one with a `/`) names it, names a directory above it (a trailing `/` is optional), or matches
-//! it as a pattern, in which `*` stands for any characters, `/` included. A bare file name (or a
+//! it as a pattern, in which `*` stands for any characters, `/` included. In a row that ends in `/`
+//! (a directory), a `*` stands for one level instead: `crates/*/fixtures/` covers
+//! `crates/x/fixtures/a/b.png`, not `crates/x/y/fixtures/a.png`. A bare file name (or a
 //! pattern with no `/`) covers only a file at the repository root, so a row can't cover a
 //! same-named file somewhere else.
 
@@ -28,18 +30,25 @@ fn wildcard(pattern: &str, text: &str) -> bool {
     at.ends_with(last)
 }
 
+/// Whether `file` lies below the directory `dir`, each `*` in `dir` matching within one level
+/// (`crates/*/fixtures` holds `crates/x/fixtures/a/b.png`, not `crates/x/y/fixtures/a.png`).
+fn below(dir: &str, file: &str) -> bool {
+    let (levels, parts): (Vec<&str>, Vec<&str>) = (dir.split('/').collect(), file.split('/').collect());
+    parts.len() > levels.len() && levels.iter().zip(&parts).all(|(level, part)| wildcard(level, part))
+}
+
 /// The paths and patterns `ATTRIBUTION.md` names: everything in backticks that has a `/` in it (the
 /// path of a file may hold spaces) or is a single word with a `.` or `*` (a file at the root), each with
-/// a trailing `/` taken off and whether it had a `/` at all.
-fn named(attribution: &str) -> Vec<(&str, bool)> {
+/// a trailing `/` taken off, whether it had a `/` at all, and whether it ended in one (a directory).
+fn named(attribution: &str) -> Vec<(&str, bool, bool)> {
     // Backticks pair up within a line, so a stray one can't shift the pairing of every later row.
     attribution
         .lines()
         .flat_map(|line| line.split('`').skip(1).step_by(2))
         .filter(|t| !t.contains(['\n', '\t']) && !t.starts_with('/'))
         .filter(|t| t.contains('/') || ((t.contains('.') || t.contains('*')) && !t.contains(' ')))
-        .map(|t| (t.trim_end_matches('/'), t.contains('/')))
-        .filter(|(t, _)| !t.is_empty())
+        .map(|t| (t.trim_end_matches('/'), t.contains('/'), t.ends_with('/')))
+        .filter(|(t, _, _)| !t.is_empty())
         .collect()
 }
 
@@ -51,8 +60,17 @@ fn uncovered<'a>(files: &[&'a str], attribution: &str) -> Vec<&'a str> {
         .copied()
         .filter(|f| is_asset(f))
         .filter(|f| {
-            !named.iter().any(|(n, path)| {
-                if *path { f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f) } else { !f.contains('/') && wildcard(n, f) }
+            !named.iter().any(|(n, path, dir)| {
+                // A directory row (`icons/`, `crates/*/fixtures/`) covers what is below it, its
+                // `*`s one level each; a path or pattern without the `/` (`assets/fonts/*.otf`)
+                // covers what it matches, and what is below it when it names a directory.
+                if *dir {
+                    below(n, f)
+                } else if *path {
+                    f == n || f.starts_with(&format!("{n}/")) || wildcard(n, f)
+                } else {
+                    !f.contains('/') && wildcard(n, f)
+                }
             })
         })
         .collect()
@@ -108,6 +126,7 @@ mod tests {
         | Test corpus (`crates/map/testdata/generated/`: styles and sample data) | us | MIT |\n\
         | Test images (`crates/x/tests/a.png`, `b.png`) | us | MIT |\n\
         | Root logo (`logo.svg`) | us | MIT |\n\
+        | Every crate's fixtures (`crates/*/fixtures/`) | us | MIT |\n\
         | Prose (`cargo xtask notices`, `tl!(\"x\")`, `/etc/hosts`) | n/a | n/a |\n";
 
     #[test]
@@ -120,6 +139,7 @@ mod tests {
             "icons/deep/b.png",
             "crates/map/testdata/generated/data/marker.png",
             "crates/x/tests/a.png",
+            "crates/x/fixtures/a/b.png",
         ];
         assert_eq!(uncovered(&files, TABLE), Vec::<&str>::new());
     }
@@ -148,6 +168,13 @@ mod tests {
             "iconsx/a.png",
         ];
         assert_eq!(uncovered(&files, TABLE), vec!["crates/map/testdata/generated-more/x.png", "iconsx/a.png"]);
+        // A file pattern names files, not what a directory of that name holds.
+        assert_eq!(uncovered(&["assets/fonts/x.otf/a.png"], TABLE), vec!["assets/fonts/x.otf/a.png"]);
+        // A directory row's `*` stands for one level, not for a path below another directory.
+        assert_eq!(uncovered(&["crates/x/y/fixtures/a.png"], TABLE), vec!["crates/x/y/fixtures/a.png"]);
+        let ending_in_a_star = "| All of a crate's top level (`crates/*/`) | us | MIT |\n";
+        assert_eq!(uncovered(&["crates/a/b.png", "crates/a/b/c.png"], ending_in_a_star), Vec::<&str>::new());
+        assert_eq!(uncovered(&["crates/a.png"], ending_in_a_star), vec!["crates/a.png"]);
     }
 
     #[test]

@@ -101,6 +101,10 @@ def compare(path, base_text, head_text):
     try:
         base = parse(base_text, path == ROWS_FILE)
     except ValueError as error:
+        # A deletion is approved as a deletion, whatever the base held: an approval for an
+        # unreadable base would otherwise approve a deletion it doesn't name.
+        if head_text is None:
+            return [(f"{path}: deleted, and its base can't be read ({error}) to count its limits", f"{path} deleted")]
         # The limits can't be compared, so a raise could hide behind this: it needs a maintainer's say,
         # for the head as it is (its digest is in the token), not for whatever is pushed next.
         digest = hashlib.sha256((head_text or "").encode("utf-8")).hexdigest()[:12]

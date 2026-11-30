@@ -59,6 +59,12 @@ class RatchetLimits(unittest.TestCase):
         self.assertEqual(len(self.problems(ROWS, None)), 1)
         self.assertEqual(self.problems(None, ROWS), [])
 
+    def test_a_deleted_file_with_an_unreadable_base_is_approved_as_a_deletion(self):
+        [token] = self.tokens("count = many\n", None)
+        self.assertTrue(token.endswith("deleted"), token)
+        [message] = self.problems("count = many\n", None)
+        self.assertIn("deleted", message)
+
     def test_the_first_line_of_a_name_is_the_limit_as_xtask_reads_it(self):
         self.assertEqual(MODULE.parse("count = 5\ncount = 9\n")["count"][0], 5)
         self.assertEqual(len(self.problems(ROWS, "count = 782\ncount = 999\n")), 0)

@@ -507,15 +507,9 @@ pub struct Classified {
 }
 
 /// Classifies every pixel: class numbers (1-based, `nodata` where a band has no data) and each
-/// pixel's probability of that class. Rows go on several threads when the work is large, except in
-/// the browser, which uses one (#1252).
-pub fn classify(r: &Raster, model: &Mlp, nodata: f32) -> Result<(Vec<f32>, Vec<f32>), String> {
-    let out = classify_on(r, model, nodata, None)?;
-    Ok((out.class, out.prob))
-}
-
-/// Like [`classify`], and also counts valid pixels whose values overflowed the network to
-/// non-finite probabilities and were left as `nodata`.
+/// pixel's probability of that class, and counts valid pixels whose values overflowed the network
+/// to non-finite probabilities and were left as `nodata`, for the caller to report. Rows go on
+/// several threads when the work is large, except in the browser, which uses one (#1252).
 pub fn classify_reporting(r: &Raster, model: &Mlp, nodata: f32) -> Result<Classified, String> {
     classify_on(r, model, nodata, None)
 }
@@ -661,8 +655,9 @@ mod tests {
             let bits = |v: &[f32]| v.iter().map(|x| x.to_bits()).collect::<Vec<_>>();
             assert_eq!((bits(&c), bits(&p)), (bits(&c1), bits(&p1)), "{threads} threads");
         }
-        // As many threads as pay off, which `classify` picks, give the same.
-        let (c, p) = classify(&r, &model, -1.0).unwrap();
+        // As many threads as pay off, which `classify_reporting` picks, give the same.
+        let Classified { class: c, prob: p, overflowed: ov } = classify_reporting(&r, &model, -1.0).unwrap();
+        assert_eq!(ov, 0);
         assert_eq!((c, p), (c1, p1));
     }
 
