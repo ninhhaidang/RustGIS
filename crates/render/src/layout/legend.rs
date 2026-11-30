@@ -982,23 +982,6 @@ pub fn class_row_labels(l: &rustgis_map::Layer) -> Vec<String> {
     entries.into_iter().map(|e| e.label).collect()
 }
 
-/// Whether [`class_row_labels`] lists any row for a layer, without making a classed layer's rows:
-/// asked for every row of a legend's Layers section on every frame (#3306), where making a Unique
-/// Values layer's would sort and merge all its classes. A raster's are made, few and from kept
-/// statistics.
-pub fn has_class_rows(l: &rustgis_map::Layer) -> bool {
-    if !legend_lists(l) {
-        return false;
-    }
-    if l.is_raster() {
-        return !every_class(l).is_empty();
-    }
-    // Every renderer but a single symbol lists a row, even with no class: Unique Values its
-    // fallback, Proportional its sizes, Graduated Colors its "No data".
-    let classed = !matches!(l.renderer, rustgis_map::Renderer::Single(_));
-    classed || !l.with_size_legend(Vec::new()).is_empty() || l.diagram.as_ref().is_some_and(|d| !d.categories.is_empty())
-}
-
 /// The rows of the legend of a frame's map. With `drawn` (from [`shown_legends`]) it shows what the
 /// frame draws: only the layers listed there, with their classes. Without, every class of every
 /// visible layer. `opts` leaves out `<all other values>` and the layers it names, either way, and

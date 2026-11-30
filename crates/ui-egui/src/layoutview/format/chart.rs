@@ -156,7 +156,7 @@ pub(super) fn chart_rows(
                 };
                 // Its own title being typed is dropped, so the field losing its
                 // focus, now or with the selection, doesn't bring it back.
-                app.layout.typing.remove(&(li, id, "title"));
+                app.layout.typing.remove(&(li, id, Field::Own("title")));
                 update(app, json!({"title": value}));
             }
         }

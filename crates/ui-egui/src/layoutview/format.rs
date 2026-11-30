@@ -30,6 +30,7 @@ use rustgis_engine::map::symbology::Dash;
 use scalebar::*;
 use serde_json::{Value, json};
 use shapes::*;
+use std::sync::Arc;
 use table::*;
 use text::*;
 
@@ -48,46 +49,92 @@ pub(super) fn orientation_row(ui: &mut Ui, current: Orientation) -> Option<&'sta
     picked
 }
 
+/// A field text is typed into.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub(super) enum Field {
+    /// One of the element's own, by its command key.
+    Own(&'static str),
+    /// A legend's own text for a layer, or for one of that layer's classes (#3436).
+    Label { layer: Arc<str>, class: Option<Arc<str>> },
+}
+
+impl From<&'static str> for Field {
+    fn from(key: &'static str) -> Self {
+        Field::Own(key)
+    }
+}
+
+/// A field's text, by the layout's place, the element and the field.
+pub(super) type DraftKey = (usize, u32, Field);
+
+/// The text a legend has of its own for a layer or a class of it; empty without one, or on any
+/// other element.
+pub(super) fn legend_text(kind: &ElementKind, layer: &str, class: Option<&str>) -> String {
+    let ElementKind::Legend { labels, class_labels, .. } = kind else { return String::new() };
+    let text = match class {
+        Some(class) => class_labels.of(layer).and_then(|own| own.get(class)),
+        // By its name in any case, as the legend draws it.
+        None => labels.get(layer).or_else(|| labels.iter().find(|(n, _)| n.eq_ignore_ascii_case(layer)).map(|(_, l)| l)),
+    };
+    text.cloned().unwrap_or_default()
+}
+
+/// The `layout.update` parameters giving `field` the text `text`.
+pub(super) fn field_change(field: &Field, text: String) -> Value {
+    match field {
+        // An emptied unit label gives the unit's abbreviation back.
+        Field::Own("unitLabel") if text.is_empty() => json!({"unitLabel": Value::Null}),
+        Field::Own(key) => json!({*key: text}),
+        Field::Label { layer, class: None } => json!({"labels": {&**layer: text}}),
+        Field::Label { layer, class: Some(class) } => json!({"classLabels": {&**layer: {&**class: text}}}),
+    }
+}
+
 /// A text a field sent to its element ([`send`]).
 pub(super) struct Sent {
     /// The value the element had: another one drops the text.
-    was: String,
+    pub(super) was: String,
     text: String,
-    /// Set when its field was drawn or saved this frame; [`super::save_drafts`] keeps the text
-    /// only for a drawn field of the element shown.
+    /// Set when its field was drawn or saved this frame. [`super::save_drafts`] keeps the text of
+    /// the element shown: an own field's while drawn, a legend label's while its value is `was`.
     pub(super) drawn: bool,
 }
 
 /// What a text field holding `current` shows: the text being typed, else the one it sent while the
 /// element still has the value it was typed over (so the command refused it, #3348), else `current`.
-pub(super) fn draft(app: &mut RustGisApp, key: (usize, u32, &'static str), current: &str) -> String {
+pub(super) fn draft(app: &mut RustGisApp, key: &DraftKey, current: &str) -> String {
     // A value set since, by this text or from elsewhere, drops what was sent.
-    if app.layout.sent.get(&key).is_some_and(|s| s.was != current) {
-        app.layout.sent.remove(&key);
+    if app.layout.sent.get(key).is_some_and(|s| s.was != current) {
+        app.layout.sent.remove(key);
     }
-    let kept = app.layout.sent.get_mut(&key).map(|s| {
+    let kept = app.layout.sent.get_mut(key).map(|s| {
         s.drawn = true;
         s.text.clone()
     });
-    app.layout.typing.remove(&key).or(kept).unwrap_or_else(|| current.to_string())
+    app.layout.typing.remove(key).or(kept).unwrap_or_else(|| current.to_string())
 }
 
 /// What a text field gives its element on losing focus: `text`, when it differs from `current`
 /// and wasn't sent already, kept for [`draft`] in case it is refused. A field is left more than
 /// once with the same refused text (egui says so again, the user clicks in and out): it is said
 /// once.
-pub(super) fn send(app: &mut RustGisApp, key: (usize, u32, &'static str), current: &str, text: String) -> Option<String> {
+pub(super) fn send(app: &mut RustGisApp, key: &DraftKey, current: &str, text: String) -> Option<String> {
     // A name is trimmed by its command: spaces alone around it change nothing. A blank element
     // name is ignored without a word, so it isn't kept either.
-    let name = key.2 == "name" || SECTION_NAMES.contains(&key.2);
-    if text == current || (name && text.trim() == current) || (key.2 == "name" && text.trim().is_empty()) {
-        app.layout.sent.remove(&key);
+    // A blank label where the legend has none of its own changes nothing either.
+    let unchanged = match &key.2 {
+        Field::Own("name") => text.trim() == current || text.trim().is_empty(),
+        Field::Own(f) => SECTION_NAMES.contains(f) && text.trim() == current,
+        Field::Label { .. } => current.is_empty() && text.trim().is_empty(),
+    };
+    if text == current || unchanged {
+        app.layout.sent.remove(key);
         return None;
     }
-    if app.layout.sent.get(&key).is_some_and(|s| s.was == current && s.text == text) {
+    if app.layout.sent.get(key).is_some_and(|s| s.was == current && s.text == text) {
         return None;
     }
-    app.layout.sent.insert(key, Sent { was: current.to_string(), text: text.clone(), drawn: true });
+    app.layout.sent.insert(key.clone(), Sent { was: current.to_string(), text: text.clone(), drawn: true });
     Some(text)
 }
 
@@ -114,7 +161,8 @@ pub(super) fn hinted_text_field(
     hint: Option<&str>,
     label_id: egui::Id,
 ) -> Option<String> {
-    let mut buf = draft(app, key, current);
+    let key = (key.0, key.1, Field::Own(key.2));
+    let mut buf = draft(app, &key, current);
     let mut edit = if multiline {
         egui::TextEdit::multiline(&mut buf).desired_rows(3).desired_width(240.0)
     } else {
@@ -125,7 +173,7 @@ pub(super) fn hinted_text_field(
     }
     let r = ui.add(edit).labelled_by(label_id);
     if r.lost_focus() {
-        return send(app, key, current, buf);
+        return send(app, &key, current, buf);
     }
     if r.has_focus() {
         app.layout.typing.insert(key, buf);
@@ -315,7 +363,7 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
         );
     });
     text_section(app, ui, layout, li, &e, &update);
-    legend_layers(app, ui, layout, &e, &update);
+    legend_layers(app, ui, layout, li, &e, &update);
     frame_sections(app, ui, layout, li, &e, &update);
     // Its background (#2257): a box behind its content, which a map frame, drawing its own paper,
     // doesn't take.

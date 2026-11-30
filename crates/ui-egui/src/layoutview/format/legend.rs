@@ -6,8 +6,10 @@ use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::Drawn;
 use rustgis_engine::map::layout::{Element, ElementKind, Layout, LegendFit, LegendSizes, MAX_LEGEND_COLUMNS};
-use rustgis_engine::render::layout::{class_row_labels, has_class_rows, legend_lists, legend_place};
+use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place};
 use serde_json::{Value, json};
+use std::collections::HashSet;
+use std::sync::Arc;
 
 /// A legend's rows in the grid.
 pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
@@ -136,6 +138,9 @@ const FILTER_OVER: usize = 8;
 /// The height its rows scroll in, in points.
 const LAYERS_HEIGHT: f32 = 320.0;
 
+/// The share of a label box's row its caption takes.
+const CAPTION_WIDTH: f32 = 0.4;
+
 /// `text` as the Layers filter compares it: lower case a character at a time, as
 /// `str::to_lowercase` turns a capital sigma into one letter or another by its place, and the final
 /// sigma as the other.
@@ -143,17 +148,47 @@ fn folded(text: &str) -> String {
     text.chars().flat_map(char::to_lowercase).map(|c| if c == 'ς' { 'σ' } else { c }).collect()
 }
 
+/// A box holding the legend's own text for a layer or one of its classes, `hint` (the text shown
+/// without one) while it's empty. What it sends is saved as any Format box's is (#3348).
+fn label_box(app: &mut RustGisApp, ui: &mut Ui, key: &DraftKey, current: &str, hint: &str, name: &str) -> Option<String> {
+    let mut buf = draft(app, key, current);
+    // No limit of its own: a text too long is refused and stays here, never cut.
+    let edit = egui::TextEdit::singleline(&mut buf).id_salt("label").hint_text(hint).desired_width(f32::INFINITY);
+    let r = ui.add(edit);
+    // Named for its layer and class, so the boxes tell apart to a screen reader.
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, name));
+    // The hint is gone once the box holds a text.
+    let r = r.on_hover_text(hint);
+    if r.lost_focus() {
+        return send(app, key, current, buf);
+    }
+    if r.has_focus() {
+        app.layout.typing.insert(key.clone(), buf);
+    }
+    None
+}
+
 /// The layers a legend lists, below the grid.
-pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
+pub(super) fn legend_layers(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    layout: &Layout,
+    li: usize,
+    e: &Element,
+    update: &dyn Fn(&mut RustGisApp, Value),
+) {
     let id = e.id;
+    // The label boxes drawn: text typed into any other is saved.
+    let mut drawn = HashSet::new();
     // The layers a legend lists: a checkbox for each vector layer of its frame's map, each raster
     // drawn by classes (#1679) and each WMS or WMTS layer with a legend, ticked when listed. Names
     // gone from the map drop out of the list as it's written back.
-    if let ElementKind::Legend { frame, exclude, layer_order, class_labels, .. } = &e.kind {
-        let map = layout.element(*frame).and_then(|f| match &f.kind {
-            ElementKind::MapFrame { map, .. } => app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)),
+    if let ElementKind::Legend { frame, exclude, layer_order, .. } = &e.kind {
+        let frame_map = layout.element(*frame).and_then(|f| match &f.kind {
+            ElementKind::MapFrame { map, .. } => Some(map),
             _ => None,
         });
+        let map = frame_map.and_then(|name| app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(name)));
         let names: Vec<String> = map
             .map(|m| {
                 // Once each: layers may share a name, and the legend leaves names out.
@@ -180,8 +215,9 @@ pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
         let kept: Vec<String> = exclude.iter().filter(|x| on_map(x)).cloned().collect();
         // The same for the names ordered that aren't listed here.
         let unlisted: Vec<&String> = layer_order.iter().filter(|x| on_map(x) && !names.iter().any(|n| n.eq_ignore_ascii_case(x))).collect();
-        // What a row or button asks for, sent once the map is no longer read.
+        // What a row or button asks for, sent once the map is no longer read, as a box's text is.
         let mut change = None;
+        let mut texts = Vec::new();
         // With none to list, still there to reset the legend's own order or the names left out.
         if !names.is_empty() || !layer_order.is_empty() || !kept.is_empty() {
             ui.add_space(4.0);
@@ -204,7 +240,8 @@ pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
                     ui.data_mut(|d| d.insert_temp(key, text));
                 }
                 // The places in `names` of the rows shown.
-                let shown: Vec<usize> = names.iter().enumerate().filter(|(_, n)| folded(n).contains(&needle)).map(|(i, _)| i).collect();
+                let found = |n: &str| folded(n).contains(&needle) || folded(&legend_text(&e.kind, n, None)).contains(&needle);
+                let shown: Vec<usize> = names.iter().enumerate().filter(|(_, n)| found(n)).map(|(i, _)| i).collect();
                 if !needle.is_empty() && shown.is_empty() {
                     ui.label(tl!("No layers match your search."));
                 }
@@ -244,16 +281,13 @@ pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
                             for (k, (i, n)) in shown.iter().filter_map(|&i| names.get(i).map(|n| (i, n))).enumerate() {
                                 let above = k.checked_sub(1).and_then(|k| shown.get(k)).copied();
                                 let below = shown.get(k + 1).copied();
-                                // The map's layers of this name: a web layer has no classes.
-                                let layers = || map.into_iter().flat_map(|m| &m.layers).filter(|l| l.name.eq_ignore_ascii_case(n));
-                                let classed = layers().any(has_class_rows);
                                 // Ids from the layer, not the row's place (`push_id` would mix it in), so
                                 // the keyboard's focus and the row's expansion move with its layer.
                                 let row_id = ui.make_persistent_id(n.to_ascii_lowercase());
                                 ui.scope_builder(egui::UiBuilder::new().scope_id(row_id), |ui| {
-                                    let mut classes = egui::collapsing_header::CollapsingState::load_with_default_open(
+                                    let mut labels = egui::collapsing_header::CollapsingState::load_with_default_open(
                                         ui.ctx(),
-                                        row_id.with("classes"),
+                                        row_id.with("labels"),
                                         false,
                                     );
                                     // The arrows on the right, the name in what they leave.
@@ -275,25 +309,23 @@ pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
                                         }
                                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                                            let open = classes.is_open();
+                                            let open = labels.is_open();
                                             let (glyph, hover, label) = if open {
-                                                ("▾", tl!("Hide classes"), crate::i18n::fmt("Hide the classes of {name}", &args))
+                                                ("▾", tl!("Hide labels"), crate::i18n::fmt("Hide the labels of {name}", &args))
                                             } else {
-                                                ("▸", tl!("Show classes"), crate::i18n::fmt("Show the classes of {name}", &args))
+                                                ("▸", tl!("Show labels"), crate::i18n::fmt("Show the labels of {name}", &args))
                                             };
-                                            // Drawn unseen without classes, so the checkboxes line up.
-                                            let toggle = ui.add_visible(classed, egui::Button::new(glyph).small().frame(false));
-                                            if classed {
-                                                toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
-                                                if toggle.on_hover_text(hover).clicked() {
-                                                    classes.toggle(ui);
-                                                }
+                                            let toggle = ui.add(egui::Button::new(glyph).small().frame(false));
+                                            toggle.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &label));
+                                            if toggle.on_hover_text(hover).clicked() {
+                                                labels.toggle(ui);
                                             }
                                             let mut listed = !left_out(n);
-                                            if ui
-                                                .checkbox(&mut listed, n.as_str())
-                                                .on_hover_text(tl!("List this layer in the legend"))
-                                                .changed()
+                                            // By the legend's own text for it, still naming its layer:
+                                            // to a screen reader, the keyboard and among equal texts.
+                                            let own = legend_text(&e.kind, n, None);
+                                            let text = if own.is_empty() || own == *n { n.clone() } else { format!("{own} ({n})") };
+                                            if ui.checkbox(&mut listed, text).on_hover_text(tl!("List this layer in the legend")).changed()
                                             {
                                                 let mut next: Vec<&String> = kept.iter().filter(|x| !x.eq_ignore_ascii_case(n)).collect();
                                                 if !listed {
@@ -303,17 +335,53 @@ pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
                                             }
                                         });
                                     });
-                                    if classed && classes.is_open() {
-                                        // As the legend labels them: its own text for a class, else the layer's.
-                                        let own = class_labels.of(n);
-                                        ui.indent("classes", |ui| {
-                                            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
-                                            for label in layers().flat_map(class_row_labels) {
-                                                ui.label(own.and_then(|o| o.get(&label)).unwrap_or(&label));
+                                    if labels.is_open() {
+                                        let args = [("name", n.as_str())];
+                                        let layer: Arc<str> = n.as_str().into();
+                                        // The classes of the map's layers of this name (a web layer
+                                        // has none), read before a box changes the app.
+                                        let classes: Vec<String> = frame_map
+                                            .and_then(|name| app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(name)))
+                                            .into_iter()
+                                            .flat_map(|m| &m.layers)
+                                            .filter(|l| l.name.eq_ignore_ascii_case(n))
+                                            .flat_map(class_row_labels)
+                                            .collect();
+                                        let mut entry = |ui: &mut Ui, class: Option<&str>, hint: &str, name: String| {
+                                            let field = Field::Label { layer: layer.clone(), class: class.map(Arc::from) };
+                                            let current = legend_text(&e.kind, n, class);
+                                            drawn.insert(field.clone());
+                                            let key = (li, id, field);
+                                            ui.horizontal(|ui| {
+                                                // Its caption, in a column of one width: a class's
+                                                // always, as a box holding any text shows no hint.
+                                                let column = vec2(ui.available_width() * CAPTION_WIDTH, ui.spacing().interact_size.y);
+                                                ui.allocate_ui_with_layout(
+                                                    column,
+                                                    egui::Layout::left_to_right(egui::Align::Center),
+                                                    |ui| {
+                                                        ui.set_min_width(column.x);
+                                                        ui.add(egui::Label::new(class.unwrap_or(tl!("Label"))).truncate());
+                                                    },
+                                                );
+                                                if let Some(text) = label_box(app, ui, &key, &current, hint, &name) {
+                                                    texts.push(field_change(&key.2, text));
+                                                }
+                                            });
+                                        };
+                                        ui.indent("labels", |ui| {
+                                            entry(ui, None, n, crate::i18n::fmt("Label of {name}", &args));
+                                            // One box a label: classes that share one share its text.
+                                            let mut seen = HashSet::new();
+                                            for class in classes.iter().filter(|c| seen.insert(c.as_str())) {
+                                                let args = [("class", class.as_str()), ("name", n.as_str())];
+                                                ui.push_id(class, |ui| {
+                                                    entry(ui, Some(class), class, crate::i18n::fmt("Label of {class} in {name}", &args));
+                                                });
                                             }
                                         });
                                     }
-                                    classes.store(ui.ctx());
+                                    labels.store(ui.ctx());
                                 });
                             }
                         });
@@ -333,8 +401,9 @@ pub(super) fn legend_layers(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
                 }
             });
         }
-        if let Some(change) = change {
+        for change in texts.into_iter().chain(change) {
             update(app, change);
         }
     }
+    super::super::save_hidden_labels(app, li, id, &drawn);
 }

@@ -62,11 +62,11 @@ fn section_rows(
             egui::Grid::new("section_place").num_columns(2).spacing(vec2(8.0, 6.0)).show(ui, |ui| {
                 let label = ui.label(tl!("Name"));
                 // Sections are capped at MAX_SECTIONS on load and on add: the clamp only guards the index.
-                let key = (li, id, SECTION_NAMES[i.min(MAX_SECTIONS - 1)]);
-                let mut name = draft(app, key, &s.name);
+                let key = (li, id, Field::Own(SECTION_NAMES[i.min(MAX_SECTIONS - 1)]));
+                let mut name = draft(app, &key, &s.name);
                 let r = ui.add(egui::TextEdit::singleline(&mut name).desired_width(60.0)).labelled_by(label.id);
                 if r.lost_focus() {
-                    if let Some(name) = send(app, key, &s.name, name) {
+                    if let Some(name) = send(app, &key, &s.name, name) {
                         set(app, json!({"section": {"newName": name}}));
                     }
                 } else if r.has_focus() {
@@ -355,9 +355,9 @@ fn grid_properties(app: &mut RustGisApp, ui: &mut Ui, grid: Option<&Grid>, li: u
 /// field is left; empty is the map's when projected, else the UTM zone at the frame's centre.
 fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, li: usize, id: u32, set: &dyn Fn(&mut RustGisApp, Value)) {
     let input_label = ui.label(tl!("Coordinate system"));
-    let key = (li, id, "crs");
+    let key = (li, id, Field::Own("crs"));
     let current = g.crs.clone().unwrap_or_default();
-    let mut buf = draft(app, key, &current);
+    let mut buf = draft(app, &key, &current);
     let (hint, help) = if g.mgrs {
         (
             tl!("The map's UTM zone, else the frame's"),
@@ -374,7 +374,7 @@ fn crs_row(app: &mut RustGisApp, ui: &mut Ui, g: &Grid, li: usize, id: u32, set:
     let r =
         ui.add(egui::TextEdit::singleline(&mut buf).hint_text(hint).desired_width(150.0)).labelled_by(input_label.id).on_hover_text(help);
     if r.lost_focus() {
-        if let Some(crs) = send(app, key, &current, buf.trim().to_string()) {
+        if let Some(crs) = send(app, &key, &current, buf.trim().to_string()) {
             set(app, json!({"crs": crs}));
         }
     } else if r.has_focus() {

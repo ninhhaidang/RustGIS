@@ -8,7 +8,7 @@ use crate::RustGisApp;
 use crate::theme::{Tokens, regular, semibold};
 use egui::{Align2, Color32, CornerRadius, Pos2, Rect, Sense, Stroke, Ui, pos2, vec2};
 use rustgis_engine::map::layout::{ElementKind, Layout, PT_PER_MM, frame_camera, line_length};
-use serde_json::{Value, json};
+use serde_json::json;
 
 mod actions;
 mod format;
@@ -175,13 +175,13 @@ pub struct LayoutView {
     sketch: Vec<(f64, f64)>,
     /// Text being typed into the element properties, by (layout, element, field): kept here so
     /// keystrokes survive the frame, and saved when the field loses focus or stops being shown.
-    typing: std::collections::HashMap<(usize, u32, &'static str), String>,
+    typing: std::collections::HashMap<format::DraftKey, String>,
     /// The layouts (their [`Layout::instance_id`]), in their order, when `typing` last followed
     /// them ([`follow_project`]).
     typing_order: Vec<u64>,
     /// Text a field sent to its element, by the same key: shown while the element still has the
     /// value it was typed over, so a refused text stays to be corrected (#3348).
-    sent: std::collections::HashMap<(usize, u32, &'static str), format::Sent>,
+    sent: std::collections::HashMap<format::DraftKey, format::Sent>,
     /// The layout shown, shared between frames until the project changes (layouts can hold
     /// megabytes of pictures, too much to copy every frame), keyed by layout and revision.
     shown: Option<(usize, u64, std::rc::Rc<Layout>)>,
@@ -267,7 +267,7 @@ pub(crate) fn follow_project(app: &mut RustGisApp) {
     if !app.layout.typing_order.iter().copied().eq(layouts.iter().map(Layout::instance_id)) {
         let was = std::mem::replace(&mut app.layout.typing_order, layouts.iter().map(Layout::instance_id).collect());
         let now = &app.layout.typing_order;
-        let follow = |(l, id, field): (usize, u32, &'static str)| Some((now.iter().position(|m| Some(m) == was.get(l))?, id, field));
+        let follow = |(l, id, field): format::DraftKey| Some((now.iter().position(|m| Some(m) == was.get(l))?, id, field));
         let typing = std::mem::take(&mut app.layout.typing);
         app.layout.typing = typing.into_iter().filter_map(|(key, text)| Some((follow(key)?, text))).collect();
         // What a field sent goes with it, so a refused text isn't sent as new.
@@ -725,7 +725,9 @@ pub fn page_info(app: &mut RustGisApp, li: usize) -> rustgis_engine::render::lay
 
 /// Saves the text typed into fields the Format pane didn't draw this frame: the selection or the
 /// layout changed, or the pane was closed or hidden, before the field could notice it lost focus.
-/// A text kept after a refusal is dropped with its field.
+/// A text kept after a refusal is dropped with its field. A legend's label box goes only with its
+/// legend, as its row can be closed or filtered out while the legend stays shown, and its text is
+/// kept while the legend's is still the one it was typed over, so an accepted one isn't (#3436).
 /// Runs once a frame, after the panes and the view.
 pub(crate) fn save_drafts(app: &mut RustGisApp) {
     follow_project(app);
@@ -733,34 +735,66 @@ pub(crate) fn save_drafts(app: &mut RustGisApp) {
     save_typed(app, shown);
     // What save_typed has no value for goes with an element no longer shown.
     app.layout.typing.retain(|(l, id, _), _| Some((*l, *id)) == shown);
-    // A refused text goes with the field that showed it: not drawn this frame (another element,
-    // mode or pane), it is dropped, never sent again, one just saved for such an element too.
-    app.layout.sent.retain(|(l, id, _), sent| std::mem::take(&mut sent.drawn) && Some((*l, *id)) == shown);
+    // A refused text goes with the field that showed it, a legend label's with its legend: then it
+    // is dropped, never sent again, one just saved for such an element too.
+    let layouts = &app.session.project.layouts;
+    app.layout.sent.retain(|(l, id, field), sent| {
+        let drawn = std::mem::take(&mut sent.drawn);
+        let kept = match field {
+            format::Field::Own(_) => drawn,
+            format::Field::Label { layer, class } => layouts
+                .get(*l)
+                .and_then(|x| x.element(*id))
+                .is_some_and(|e| format::legend_text(&e.kind, layer, class.as_deref()) == sent.was),
+        };
+        kept && Some((*l, *id)) == shown
+    });
 }
 
 /// Saves the text typed into the fields of every element but `shown` (all of them when `shown` is
 /// `None`), as far as their values are known here.
 fn save_typed(app: &mut RustGisApp, shown: Option<(usize, u32)>) {
-    let stale: Vec<_> = app.layout.typing.keys().filter(|(l, id, _)| Some((*l, *id)) != shown).copied().collect();
-    for key in stale {
-        let (l, id, field) = key;
-        let current = app.session.project.layouts.get(l).and_then(|x| x.element(id)).and_then(|e| match (field, &e.kind) {
-            ("name", _) => Some(e.name.clone()),
-            ("text", ElementKind::Text { text, .. }) => Some(text.clone()),
-            ("title", ElementKind::Legend { title, .. } | ElementKind::Colorbar { title, .. }) => Some(title.clone()),
-            ("subtitle", ElementKind::Legend { subtitle, .. }) => Some(subtitle.clone()),
-            ("title", ElementKind::Chart { title, .. }) => title.clone(),
-            ("unitLabel", ElementKind::ScaleBar { unit_label, .. }) => Some(unit_label.clone().unwrap_or_default()),
+    let stale = app.layout.typing.keys().filter(|(l, id, _)| Some((*l, *id)) != shown).cloned().collect();
+    save_fields(app, stale);
+}
+
+/// Saves the text typed into the label boxes of legend `id` that aren't in `drawn`: a row closed
+/// or filtered out takes its boxes while the legend stays shown (#3436).
+fn save_hidden_labels(app: &mut RustGisApp, li: usize, id: u32, drawn: &std::collections::HashSet<format::Field>) {
+    let hidden = app
+        .layout
+        .typing
+        .keys()
+        .filter(|(l, i, field)| (*l, *i) == (li, id) && matches!(field, format::Field::Label { .. }) && !drawn.contains(field))
+        .cloned()
+        .collect();
+    save_fields(app, hidden);
+}
+
+/// Saves the text typed into the fields `keys`, as far as their values are known here.
+fn save_fields(app: &mut RustGisApp, keys: Vec<format::DraftKey>) {
+    use format::Field;
+    for key in keys {
+        let (l, id, field) = &key;
+        let current = app.session.project.layouts.get(*l).and_then(|x| x.element(*id)).and_then(|e| match (field, &e.kind) {
+            (Field::Own("name"), _) => Some(e.name.clone()),
+            (Field::Own("text"), ElementKind::Text { text, .. }) => Some(text.clone()),
+            (Field::Own("title"), ElementKind::Legend { title, .. } | ElementKind::Colorbar { title, .. }) => Some(title.clone()),
+            (Field::Own("subtitle"), ElementKind::Legend { subtitle, .. }) => Some(subtitle.clone()),
+            (Field::Own("title"), ElementKind::Chart { title, .. }) => title.clone(),
+            (Field::Own("unitLabel"), ElementKind::ScaleBar { unit_label, .. }) => Some(unit_label.clone().unwrap_or_default()),
+            (Field::Label { layer, class }, kind @ ElementKind::Legend { .. }) => Some(format::legend_text(kind, layer, class.as_deref())),
             _ => None,
         });
         // A field with no value here (a section line's name, a grid's CRS, a chart's automatic
         // title) stays being typed.
         let Some(current) = current else { continue };
         let Some(text) = app.layout.typing.remove(&key) else { continue };
-        if let Some(text) = format::send(app, key, &current, text) {
-            // An emptied unit label gives the unit's abbreviation back, as the field does.
-            let value = if field == "unitLabel" && text.is_empty() { Value::Null } else { json!(text) };
-            let _ = app.run("layout.update", json!({"layout": l, "element": id, field: value}));
+        if let Some(text) = format::send(app, &key, &current, text) {
+            let mut p = format::field_change(&key.2, text);
+            p["layout"] = json!(key.0);
+            p["element"] = json!(key.1);
+            let _ = app.run("layout.update", p);
         }
     }
 }

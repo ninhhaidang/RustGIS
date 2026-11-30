@@ -157,10 +157,10 @@ pub(super) fn scale_bar_rows(
         // The label being typed is dropped, so the field losing its focus
         // doesn't write it back; hidden, it is the text kept, unless the command
         // would refuse it: that one is sent, to say why (once).
-        let key = (li, id, "unitLabel");
+        let key = (li, id, Field::Own("unitLabel"));
         let mut dropped = app.layout.typing.remove(&key);
         if let Some(long) = dropped.take_if(|t| t.chars().count() > MAX_UNIT_LABEL_CHARS)
-            && let Some(long) = send(app, key, unit_label.as_deref().unwrap_or(""), long)
+            && let Some(long) = send(app, &key, unit_label.as_deref().unwrap_or(""), long)
         {
             update(app, json!({"unitLabel": long}));
         }

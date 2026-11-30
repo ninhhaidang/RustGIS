@@ -1828,7 +1828,7 @@ fn a_scale_bar_takes_its_details_in_the_format_pane() {
     for (draft, expected) in [("Miles", Some("Miles")), ("", None)] {
         h.state_mut().layout.selected = Some(bar);
         h.run_steps(2);
-        h.state_mut().layout.typing.insert((li, bar, "unitLabel"), draft.into());
+        h.state_mut().layout.typing.insert((li, bar, "unitLabel".into()), draft.into());
         h.state_mut().layout.selected = None;
         h.run_steps(3);
         assert!(h.state().layout.typing.is_empty(), "{draft:?}");
@@ -2547,7 +2547,7 @@ fn legend_tree(extra: u32, params: serde_json::Value) -> (egui_kittest::Harness<
     );
     h.run_steps(3);
     // An order or a layer left out opens it already.
-    if h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Rivers").is_none() {
+    if h.query_by_role_and_label(egui::accesskit::Role::CheckBox, "Cities").is_none() {
         h.get_by_label("Layers").click();
         h.run_steps(10);
     }
@@ -2716,10 +2716,10 @@ fn a_legends_layers_reset_to_the_map() {
     }
 }
 
-/// A layer drawn by classes expands to the classes as the legend labels them, and stays expanded
-/// when moved; a layer drawn in one symbol has no arrow, nor a web layer (#3306).
+/// Every layer's row opens on its labels: the layer's own box and, drawn by classes, a box per
+/// class holding the legend's text; it stays open when moved (#3306, #3436).
 #[test]
-fn a_legends_layers_expand_to_their_classes() {
+fn a_legends_layers_expand_to_their_labels() {
     use egui_kittest::kittest::Queryable;
     let (mut h, ..) = legend_tree(0, json!({}));
     let mut web = rustgis_engine::map::TileLayer::new("Walls", rustgis_engine::map::TileKind::Raster, "https://h/{z}/{x}/{y}.png");
@@ -2729,22 +2729,31 @@ fn a_legends_layers_expand_to_their_classes() {
     let countries = h.state().session.map().layers.iter().find(|l| l.name == "Countries").unwrap();
     let classes = rustgis_engine::render::layout::class_row_labels(countries);
     assert!(classes.len() > 2, "{classes:?}");
-    assert!(h.query_by_label("Show the classes of Countries").is_some());
-    assert!(h.query_by_label("Show the classes of Cities").is_some(), "sized in proportion: it has rows");
-    for none in ["Rivers", "Lakes", "Walls"] {
-        assert!(h.query_by_label(&format!("Show the classes of {none}")).is_none(), "{none}");
+    for every in ["Countries", "Cities", "Rivers", "Lakes", "Walls"] {
+        assert!(h.query_by_label(&format!("Show the labels of {every}")).is_some(), "{every}");
     }
-    assert!(h.query_by_label(&classes[0]).is_none(), "closed at first");
+    let class_box = |c: &str| format!("Label of {c} in Countries");
+    assert!(h.query_by_label("Label of Countries").is_none(), "closed at first");
+    // A layer drawn in one symbol, and a web layer, have their own box alone.
+    for one in ["Rivers", "Walls"] {
+        h.get_by_label(&format!("Show the labels of {one}")).click();
+        h.run_steps(3);
+        assert!(h.query_by_label(&format!("Label of {one}")).is_some(), "{one}");
+        assert_eq!(h.query_all_by_label_contains(&format!(" in {one}")).count(), 0, "{one}");
+        h.get_by_label(&format!("Hide the labels of {one}")).click();
+        h.run_steps(3);
+    }
     let legend = h.state().layout.selected.unwrap();
     h.state_mut()
         .run("layout.update", json!({"element": legend, "classLabels": {"Countries": {classes[0].clone(): "Renamed here"}}}))
         .unwrap();
     h.run_steps(2);
-    h.get_by_label("Show the classes of Countries").click();
+    h.get_by_label("Show the labels of Countries").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Renamed here").is_some());
-    assert!(h.query_by_label(&classes[0]).is_none(), "the legend's text in its place");
-    let rows: Vec<f32> = classes[1..].iter().map(|c| h.get_by_label(c).rect().min.y).collect();
+    assert_eq!(box_text(&h, "Label of Countries"), "");
+    assert_eq!(box_text(&h, &class_box(&classes[0])), "Renamed here");
+    assert_eq!(box_text(&h, &class_box(&classes[1])), "", "the label the layer shows for it as its hint");
+    let rows: Vec<f32> = classes.iter().map(|c| h.get_by_label(&class_box(c)).rect().min.y).collect();
     assert!(rows.windows(2).all(|w| w[0] < w[1]), "in the legend's order: {classes:?}");
     let way = if h.query_by_label("Move Countries up").is_some_and(|n| !egui_kittest::kittest::NodeT::accesskit_node(&n).is_disabled()) {
         "up"
@@ -2753,11 +2762,296 @@ fn a_legends_layers_expand_to_their_classes() {
     };
     h.get_by_label(&format!("Move Countries {way}")).click();
     h.run_steps(3);
-    assert!(h.query_by_label("Hide the classes of Countries").is_some(), "still expanded in its new place");
-    assert!(h.query_by_label("Renamed here").is_some());
-    h.get_by_label("Hide the classes of Countries").click();
+    assert!(h.query_by_label("Hide the labels of Countries").is_some(), "still expanded in its new place");
+    assert_eq!(box_text(&h, &class_box(&classes[0])), "Renamed here");
+    h.get_by_label("Hide the labels of Countries").click();
     h.run_steps(3);
-    assert!(h.query_by_label("Renamed here").is_none());
+    assert!(h.query_by_label("Label of Countries").is_none());
+}
+
+/// What the box labelled `label` holds.
+fn box_text(h: &egui_kittest::Harness<'_, RustGisApp>, label: &str) -> String {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_label(label).value().unwrap_or_default()
+}
+
+/// Focuses the box labelled `label` and types `text` in place of what it holds, without leaving it.
+fn type_label(h: &mut egui_kittest::Harness<'_, RustGisApp>, label: &str, text: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_label(label).focus();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.key_press(Key::Backspace);
+    h.run_steps(2);
+    h.get_by_label(label).type_text(text);
+    h.run_steps(3);
+}
+
+fn leave_box(h: &mut egui_kittest::Harness<'_, RustGisApp>) {
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+}
+
+/// A legend's own texts, for layers and for Countries' classes.
+fn legend_texts(app: &RustGisApp, li: usize, legend: u32) -> (serde_json::Value, serde_json::Value) {
+    let kind = serde_json::to_value(&app.session.project.layouts[li].element(legend).unwrap().kind).unwrap();
+    (kind["Legend"]["labels"].clone(), kind["Legend"]["class_labels"]["Countries"].clone())
+}
+
+/// A legend with Countries' labels open.
+fn countries_open(extra: u32, params: serde_json::Value) -> (egui_kittest::Harness<'static, RustGisApp>, usize, u32) {
+    use egui_kittest::kittest::Queryable;
+    let (mut h, li, legend) = legend_tree(extra, params);
+    h.get_by_label("Show the labels of Countries").click();
+    h.run_steps(5);
+    (h, li, legend)
+}
+
+/// Leaving a layer's or a class's box sets the legend's own text in one undo step; emptied, it
+/// shows the original again; unchanged, it sends nothing (#3436).
+#[test]
+fn a_legends_labels_are_set_in_its_boxes() {
+    use egui_kittest::kittest::Queryable;
+    for (label, shown) in [("Label of Countries", "Países"), ("Label of Africa in Countries", "África")] {
+        let (mut h, li, legend) = countries_open(0, json!({"layerOrder": ["Countries"]}));
+        let before = legend_texts(h.state(), li, legend);
+        let (depth, symbology) = (h.state().session.undo_depth(), format!("{:?}", h.state().session.map().layers[0].renderer));
+        h.get_by_label(label).focus();
+        h.run_steps(2);
+        leave_box(&mut h);
+        assert_eq!(h.state().session.undo_depth(), depth, "{label}: unchanged");
+        type_label(&mut h, label, "   ");
+        leave_box(&mut h);
+        assert_eq!(h.state().session.undo_depth(), depth, "{label}: blank over none");
+        assert_eq!(box_text(&h, label), "", "{label}");
+
+        type_label(&mut h, label, shown);
+        assert_eq!(h.state().session.undo_depth(), depth, "{label}: nothing while typing");
+        leave_box(&mut h);
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "{label}");
+        assert_eq!(box_text(&h, label), shown);
+        let (layers, classes) = legend_texts(h.state(), li, legend);
+        if label == "Label of Countries" {
+            assert_eq!(layers, json!({"Countries": shown}));
+            let row = format!("{shown} (Countries)");
+            assert!(h.query_by_role_and_label(egui::accesskit::Role::CheckBox, &row).is_some(), "the row shows it");
+        } else {
+            assert_eq!(classes, json!({"Africa": shown}));
+        }
+        assert_eq!(format!("{:?}", h.state().session.map().layers[0].renderer), symbology, "the layer is left as it was");
+
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(box_text(&h, label), "", "{label}: undone");
+        assert_eq!(legend_texts(h.state(), li, legend), before);
+        h.state_mut().run("edit.redo", json!({})).unwrap();
+        h.run_steps(3);
+        for emptied in ["", "  "] {
+            type_label(&mut h, label, emptied);
+            leave_box(&mut h);
+            assert_eq!(legend_texts(h.state(), li, legend), before, "{label} {emptied:?}");
+            assert_eq!(box_text(&h, label), "");
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            h.run_steps(3);
+            assert_eq!(box_text(&h, label), shown);
+        }
+    }
+}
+
+/// Text typed into a label box is saved when the box stops being shown before it loses focus:
+/// another element picked, the pane closed, its row closed or filtered out, a command that draws
+/// the page first (#3436).
+#[test]
+fn a_legends_typed_label_is_saved_when_its_box_goes() {
+    use egui_kittest::kittest::Queryable;
+    for exit in ["element", "pane", "row", "filter", "section", "command"] {
+        for label in ["Label of Countries", "Label of Africa in Countries"] {
+            let (mut h, li, legend) = countries_open(8, json!({"layerOrder": ["Countries"]}));
+            let depth = h.state().session.undo_depth();
+            type_label(&mut h, label, "Typed");
+            match exit {
+                "element" => h.state_mut().layout.selected = None,
+                "pane" => h.state_mut().ui.right = None,
+                "row" => h.get_by_label("Hide the labels of Countries").click(),
+                "filter" => type_layer_filter(&mut h, "rivers"),
+                "section" => h.get_by_label("Layers").click(),
+                _ => super::commit_drafts(h.state_mut()),
+            }
+            h.run_steps(10);
+            let (layers, classes) = legend_texts(h.state(), li, legend);
+            let saved = if label == "Label of Countries" { &layers["Countries"] } else { &classes["Africa"] };
+            assert_eq!(saved, "Typed", "{exit}: {label}");
+            assert_eq!(h.state().session.undo_depth(), depth + 1, "{exit}: {label}");
+            // A box still focused after a command goes on being typed into.
+            assert!(exit == "command" || h.state().layout.typing.is_empty(), "{exit}: {label}");
+        }
+    }
+}
+
+/// A label the command refuses, too long or one too many, stays in its box to be corrected (#3436).
+#[test]
+fn a_legends_refused_label_stays_in_its_box() {
+    use rustgis_engine::map::layout::{MAX_LEGEND_LABEL_CHARS, MAX_LEGEND_LABELS};
+    let (mut h, li, legend) = countries_open(0, json!({"layerOrder": ["Countries"]}));
+    let long = "a".repeat(MAX_LEGEND_LABEL_CHARS + 1);
+    for label in ["Label of Countries", "Label of Africa in Countries"] {
+        let (before, mark) = (legend_texts(h.state(), li, legend), h.state().session.notice_mark());
+        let depth = h.state().session.undo_depth();
+        type_label(&mut h, label, &long);
+        leave_box(&mut h);
+        assert_eq!(legend_texts(h.state(), li, legend), before, "{label}: refused, never cut");
+        assert_eq!(box_text(&h, label), long, "{label}: kept to be corrected");
+        assert_eq!(h.state().session.undo_depth(), depth, "{label}");
+        assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.error).count(), 1, "{label}");
+    }
+    type_label(&mut h, "Label of Countries", &long[1..]);
+    leave_box(&mut h);
+    assert_eq!(legend_texts(h.state(), li, legend).0, json!({"Countries": &long[1..]}));
+    // A legend with all the labels it keeps refuses another layer's.
+    let element = h.state_mut().session.project.layouts[li].element_mut(legend).unwrap();
+    let ElementKind::Legend { labels, .. } = &mut element.kind else { panic!("a legend") };
+    *labels = (0..MAX_LEGEND_LABELS).map(|i| (format!("gone {i}"), "x".to_string())).collect();
+    // A command, so the view reads the layout again.
+    h.state_mut().run("layout.update", json!({"element": legend, "subtitle": "Full"})).unwrap();
+    h.run_steps(3);
+    assert_eq!(box_text(&h, "Label of Countries"), "");
+    let (depth, mark) = (h.state().session.undo_depth(), h.state().session.notice_mark());
+    type_label(&mut h, "Label of Countries", "One more");
+    leave_box(&mut h);
+    assert_eq!(h.state().session.undo_depth(), depth);
+    assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.error).count(), 1);
+    assert_eq!(box_text(&h, "Label of Countries"), "One more", "kept to be corrected");
+}
+
+/// A refused label stays to be corrected when its box is hidden while its legend stays shown, and
+/// is said once; a value set meanwhile takes its place (#3436).
+#[test]
+fn a_legends_refused_label_outlives_its_hidden_box() {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::MAX_LEGEND_LABEL_CHARS;
+    let long = "a".repeat(MAX_LEGEND_LABEL_CHARS + 1);
+    // Hidden with the text still being typed, or once it is refused.
+    for refused_first in [false, true] {
+        for exit in ["row", "filter", "section"] {
+            for label in ["Label of Countries", "Label of Africa in Countries"] {
+                let case = format!("{exit}, {label}, refused first: {refused_first}");
+                let (mut h, li, legend) = countries_open(8, json!({"layerOrder": ["Countries"]}));
+                let before = legend_texts(h.state(), li, legend);
+                let (depth, mark) = (h.state().session.undo_depth(), h.state().session.notice_mark());
+                type_label(&mut h, label, &long);
+                if refused_first {
+                    leave_box(&mut h);
+                }
+                for shown in [false, true] {
+                    match exit {
+                        "row" if shown => h.get_by_label("Show the labels of Countries").click(),
+                        "row" => h.get_by_label("Hide the labels of Countries").click(),
+                        "filter" => type_layer_filter(&mut h, if shown { "" } else { "rivers" }),
+                        _ => h.get_by_label("Layers").click(),
+                    }
+                    h.run_steps(10);
+                }
+                assert_eq!(box_text(&h, label), long, "{case}");
+                assert_eq!(legend_texts(h.state(), li, legend), before, "{case}");
+                assert_eq!(h.state().session.undo_depth(), depth, "{case}");
+                assert_eq!(h.state().session.notices_since(mark).iter().filter(|n| n.error).count(), 1, "{case}");
+            }
+        }
+    }
+    let (mut h, li, legend) = countries_open(0, json!({"layerOrder": ["Countries"]}));
+    type_label(&mut h, "Label of Countries", &long);
+    h.get_by_label("Hide the labels of Countries").click();
+    h.run_steps(5);
+    h.state_mut().run("layout.update", json!({"layout": li, "element": legend, "labels": {"Countries": "Elsewhere"}})).unwrap();
+    h.get_by_label("Show the labels of Countries").click();
+    h.run_steps(5);
+    assert_eq!(box_text(&h, "Label of Countries"), "Elsewhere");
+}
+
+/// A label the command takes leaves nothing kept, its box shown or hidden: undone, the box shows
+/// the legend's text again, and the same text can be set again (#3436).
+#[test]
+fn a_legends_accepted_label_is_not_kept() {
+    use egui_kittest::kittest::Queryable;
+    // Left in its box, or saved as its row closes.
+    for hidden_first in [false, true] {
+        for label in ["Label of Countries", "Label of Africa in Countries"] {
+            let case = format!("{label}, hidden first: {hidden_first}");
+            let (mut h, li, legend) = countries_open(0, json!({"layerOrder": ["Countries"]}));
+            let before = legend_texts(h.state(), li, legend);
+            type_label(&mut h, label, "Typed");
+            if !hidden_first {
+                leave_box(&mut h);
+            }
+            h.get_by_label("Hide the labels of Countries").click();
+            h.run_steps(5);
+            let set = legend_texts(h.state(), li, legend);
+            assert_ne!(set, before, "{case}");
+            assert!(h.state().layout.sent.is_empty(), "{case}");
+            h.state_mut().run("edit.undo", json!({})).unwrap();
+            h.get_by_label("Show the labels of Countries").click();
+            h.run_steps(5);
+            assert_eq!(box_text(&h, label), "", "{case}");
+            type_label(&mut h, label, "Typed");
+            leave_box(&mut h);
+            assert_eq!(legend_texts(h.state(), li, legend), set, "{case}");
+        }
+    }
+}
+
+/// A row with the legend's own text still names its layer, so two given one text tell apart, and a
+/// class box names its class beside it, empty, being typed, refused or filled (#3436).
+#[test]
+fn a_legends_own_texts_still_say_what_they_rename() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (h, ..) = countries_open(
+        0,
+        json!({"layerOrder": ["Countries"], "labels": {"Rivers": "Water", "Lakes": "Water", "Cities": "Cities"},
+               "classLabels": {"Countries": {"Africa": "Asia"}}}),
+    );
+    for row in ["Water (Rivers)", "Water (Lakes)", "Countries", "Cities"] {
+        assert!(h.query_by_role_and_label(Role::CheckBox, row).is_some(), "{row}");
+    }
+    let mut h = h;
+    let long = "a".repeat(rustgis_engine::map::layout::MAX_LEGEND_LABEL_CHARS + 1);
+    let beside = |h: &egui_kittest::Harness<'_, RustGisApp>, class: &str| {
+        let name = h.get_by_label(class).rect();
+        let held = h.get_by_label(&format!("Label of {class} in Countries")).rect();
+        assert!(name.max.x <= held.min.x && (name.center().y - held.center().y).abs() < 4.0, "{class}: {name:?} {held:?}");
+        held
+    };
+    // Filled, and empty.
+    let filled = beside(&h, "Africa");
+    let empty = beside(&h, "Europe");
+    // The boxes line up under the layer's, whatever their classes' names measure.
+    assert_eq!(filled.min.x, empty.min.x);
+    assert_eq!(h.get_by_label("Label of Countries").rect().min.x, empty.min.x);
+    // Being typed, the box stays where it was; refused, it still says its class.
+    type_label(&mut h, "Label of Europe in Countries", &long);
+    assert_eq!(beside(&h, "Europe").min.x, empty.min.x);
+    leave_box(&mut h);
+    beside(&h, "Europe");
+    assert_eq!(box_text(&h, "Label of Europe in Countries"), long);
+}
+
+/// The filter finds a layer by the legend's own text for it as by its name (#3436).
+#[test]
+fn a_legends_layer_filter_finds_its_own_text() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, li, legend) = legend_tree(8, json!({"labels": {"Rivers": "Waterways"}, "layerOrder": ["Rivers"]}));
+    for typed in ["waterw", "river"] {
+        type_layer_filter(&mut h, typed);
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Waterways (Rivers)").is_some(), "{typed}");
+        assert!(h.query_by_role_and_label(Role::CheckBox, "Cities").is_none(), "{typed}");
+    }
+    // The layer keeps its name for every legend and command, so its box sets `labels` under it.
+    h.get_by_label("Show the labels of Rivers").click();
+    h.run_steps(3);
+    type_label(&mut h, "Label of Rivers", "Streams");
+    leave_box(&mut h);
+    assert_eq!(legend_texts(h.state(), li, legend).0, json!({"Rivers": "Streams"}));
 }
 
 /// A hundred layers scroll in a box of their own, so what follows the list stays near (#3306).
@@ -2788,7 +3082,7 @@ fn a_legends_layer_filter_is_its_layouts_own() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::Queryable;
     let (mut h, _, legend) = legend_tree(8, json!({"layerOrder": ["Rivers", "Countries"]}));
-    h.get_by_label("Show the classes of Countries").click();
+    h.get_by_label("Show the labels of Countries").click();
     h.run_steps(3);
     layer_filter(&h).unwrap().focus();
     h.run_steps(2);
@@ -2803,7 +3097,7 @@ fn a_legends_layer_filter_is_its_layouts_own() {
     h.state_mut().layout.selected = Some(other);
     h.run_steps(10);
     assert!(h.query_by_role_and_label(Role::CheckBox, "Lakes").is_some());
-    assert!(h.query_by_label("Show the classes of Countries").is_some(), "and its classes closed");
+    assert!(h.query_by_label("Show the labels of Countries").is_some(), "and its labels closed");
 }
 
 /// The filter finds a name in any case, a Greek sigma too, whose lower case depends on its place
@@ -3272,7 +3566,7 @@ fn a_capture_keeps_the_text_being_typed() {
     app.run("layout.new", json!({"name": "Typing"})).unwrap();
     let li = app.session.active_layout.unwrap();
     let title = app.session.project.layouts[li].elements.iter().find(|e| e.name == "Title").unwrap().id;
-    app.layout.typing.insert((li, title, "text"), "Typed".into());
+    app.layout.typing.insert((li, title, "text".into()), "Typed".into());
     // The pane drew this field last frame and it still has focus.
     app.layout.drawn = Some((li, title));
     app.run("ui.captureLayout", json!(null)).unwrap();
@@ -3306,7 +3600,7 @@ fn a_draft_follows_its_layout_when_the_layouts_change_places() {
         let (title, before) = title_of(&app, "A");
         assert_eq!(title, title_of(&app, "C").0, "the same id in both layouts");
         super::follow_project(&mut app);
-        app.layout.typing.insert((place(&app, "A"), title, "text"), "Typed for A".into());
+        app.layout.typing.insert((place(&app, "A"), title, "text".into()), "Typed for A".into());
         let to_front = json!({"name": "C", "to": 0});
         if by_agent {
             app.session.run("layout.move", &to_front).unwrap();
@@ -3325,7 +3619,7 @@ fn a_draft_follows_its_layout_when_the_layouts_change_places() {
     }
     let (title, before) = title_of(&app, "B");
     super::follow_project(&mut app);
-    app.layout.typing.insert((place(&app, "A"), title, "text"), "Typed for A".into());
+    app.layout.typing.insert((place(&app, "A"), title, "text".into()), "Typed for A".into());
     app.session.run("layout.remove", &json!({"name": "A"})).unwrap();
     super::save_drafts(&mut app);
     assert_eq!(title_of(&app, "B").1, before);
@@ -3335,7 +3629,7 @@ fn a_draft_follows_its_layout_when_the_layouts_change_places() {
     app.run("layout.new", json!({"name": "C"})).unwrap();
     let (_, before_c) = title_of(&app, "C");
     super::follow_project(&mut app);
-    app.layout.typing.insert((place(&app, "B"), title, "text"), "Typed for B".into());
+    app.layout.typing.insert((place(&app, "B"), title, "text".into()), "Typed for B".into());
     app.session.run("layout.remove", &json!({"name": "B"})).unwrap();
     app.session.run("layout.new", &json!({"name": "D"})).unwrap();
     super::save_drafts(&mut app);
@@ -3346,7 +3640,7 @@ fn a_draft_follows_its_layout_when_the_layouts_change_places() {
     for name in ["F", "E"] {
         app.run("layout.new", json!({"name": "E"})).unwrap();
         super::follow_project(&mut app);
-        app.layout.typing.insert((place(&app, "E"), title, "text"), "Typed for E".into());
+        app.layout.typing.insert((place(&app, "E"), title, "text".into()), "Typed for E".into());
         app.session.run("layout.remove", &json!({"name": "E"})).unwrap();
         app.session.run("layout.new", &json!({"name": name})).unwrap();
         super::save_drafts(&mut app);
@@ -3356,21 +3650,21 @@ fn a_draft_follows_its_layout_when_the_layouts_change_places() {
     }
     // Renamed, by an agent between frames: the draft stays with it.
     super::follow_project(&mut app);
-    app.layout.typing.insert((place(&app, "C"), title, "text"), "Typed for C".into());
+    app.layout.typing.insert((place(&app, "C"), title, "text".into()), "Typed for C".into());
     app.session.run("layout.rename", &json!({"name": "C", "newName": "X"})).unwrap();
     super::save_drafts(&mut app);
     assert_eq!(title_of(&app, "X").1, "Typed for C");
     // Renamed, and its old name given to another, in one go: the draft stays with its own
     // layout, not the one now called what it was.
     super::follow_project(&mut app);
-    app.layout.typing.insert((place(&app, "D"), title, "text"), "Typed for D".into());
+    app.layout.typing.insert((place(&app, "D"), title, "text".into()), "Typed for D".into());
     app.session.run("layout.rename", &json!({"name": "D", "newName": "Q"})).unwrap();
     app.session.run("layout.rename", &json!({"name": "X", "newName": "D"})).unwrap();
     super::save_drafts(&mut app);
     assert_eq!((title_of(&app, "Q").1, title_of(&app, "D").1), ("Typed for D".to_string(), "Typed for C".to_string()));
     // Copied: the draft is the original's, not the copy's.
     super::follow_project(&mut app);
-    app.layout.typing.insert((place(&app, "Q"), title, "text"), "Typed again".into());
+    app.layout.typing.insert((place(&app, "Q"), title, "text".into()), "Typed again".into());
     app.session.run("layout.duplicate", &json!({"name": "Q", "newName": "Q2"})).unwrap();
     super::save_drafts(&mut app);
     assert_eq!((title_of(&app, "Q").1, title_of(&app, "Q2").1), ("Typed again".to_string(), "Typed for D".to_string()));
