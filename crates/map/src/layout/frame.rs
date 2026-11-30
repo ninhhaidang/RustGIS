@@ -99,7 +99,15 @@ pub fn frame_camera(map: &Map, center: Coord, scale: f64, bearing: f64, pitch: f
     }
     let per = map.ground_per_unit(cam.center).max(1e-9);
     cam.res = scale * PAPER_M_PER_PT / per;
+    let res = cam.res;
     cam.clamp();
+    // A frame draws at the scale it has: [`crate::camera::MAX_RES`] is how far the map view zooms
+    // out, and a small frame of a wide area needs coarser (#3362). Cutting the frame's scale to it
+    // showed less than the frame was fitted to; limiting the fit instead would keep such a frame
+    // from ever holding the area.
+    if res.is_finite() {
+        cam.res = res.max(crate::camera::MIN_RES);
+    }
     cam
 }
 

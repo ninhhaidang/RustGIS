@@ -1130,6 +1130,28 @@ fn frame_camera_keeps_paper_scale() {
     assert_eq!(fit_scale(&map, &find, 100.0, 100.0).map(|(_, s)| s), Some(MIN_FRAME_SCALE));
 }
 
+/// A frame's camera keeps its scale past the map view's coarsest zoom (#3362), up to the coarsest
+/// a frame takes; the view itself stops there.
+#[test]
+fn frame_camera_keeps_a_scale_past_the_views_coarsest_zoom() {
+    use crate::camera::MAX_RES;
+    let map = Map::new("Map");
+    for (lat, scale) in [(0.0, 1e9), (0.0, MAX_FRAME_SCALE), (60.0, 3.5e8)] {
+        let cam = frame_camera(&map, Coord::new(0.0, lat), scale, 0.0, 0.0);
+        let ground = map.ground_res_at(&cam) / PAPER_M_PER_PT;
+        assert!(cam.res > MAX_RES, "{lat}° at 1:{scale}: {}", cam.res);
+        assert!((ground / scale - 1.0).abs() < 1e-9, "{lat}° at 1:{scale}: drawn at 1:{ground}");
+    }
+    for bad in [f64::NAN, f64::INFINITY] {
+        let res = frame_camera(&map, Coord::new(0.0, 0.0), bad, 0.0, 0.0).res;
+        assert!(res.is_finite() && res <= MAX_RES, "{bad}: {res}");
+    }
+    let mut view = map.camera;
+    view.res = 1e9;
+    view.clamp();
+    assert_eq!(view.res, MAX_RES);
+}
+
 #[test]
 fn automatic_scale_bars_count_in_what_the_plan_shows() {
     assert_eq!(ScaleUnits::Auto.resolve(5_000.0), (1000.0, "km"));

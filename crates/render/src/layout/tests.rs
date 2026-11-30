@@ -4698,7 +4698,9 @@ fn a_frame_partly_off_the_globe_is_outlined_without_a_chord() {
     };
     let source_scale = (1..400).map(|i| f64::from(i) * 1e6).find(|&s| disc(s) < 0.5 * sw - 3.0).unwrap();
     assert!(disc(source_scale) > 0.5 * sh + 2.0, "a disc {:.1} mm across", 2.0 * disc(source_scale));
-    let (at, scale) = (center, 2.0 * source_scale);
+    // About 1:604,000,000, what this locator drew when a frame stopped at the view's coarsest zoom
+    // (#3362): the rim gap below is measured in pixels of this disc.
+    let (at, scale) = (center, 1.9 * source_scale);
     let mut l = Layout::new("Layout", 100.0, 100.0);
     let source = l.add("Main", (55.0, 70.0, sw, sh), frame(center, source_scale, None));
     l.add("Locator", (5.0, 5.0, 50.0, 50.0), frame(at, scale, Some(source)));

@@ -362,8 +362,20 @@ pub(super) fn zoom_frame(app: &mut RustGisApp, layout: &Layout, li: usize, id: u
     // A turned or tilted frame zooms as the map view does, about the anchor.
     if cam.bearing != 0.0 || cam.pitch != 0.0 {
         let (w, h) = (e.w * PT_PER_MM, e.h * PT_PER_MM);
+        // Not [`Camera::zoom_at`]: it stops at the map view's zoom limits, a frame at its own
+        // (#3362).
+        let (sx, sy) = ((ax - e.x) * PT_PER_MM, (ay - e.y) * PT_PER_MM);
+        // Over the sky of a tilted frame, about the centre.
+        let (sx, sy) = if cam.try_to_map(sx, sy, w, h).is_some() { (sx, sy) } else { (w / 2.0, h / 2.0) };
+        let anchor = cam.to_map(sx, sy, w, h);
         let mut c = cam;
-        c.zoom_at(*scale / new_scale, (ax - e.x) * PT_PER_MM, (ay - e.y) * PT_PER_MM, w, h);
+        c.res *= new_scale / *scale;
+        let after = c.to_map(sx, sy, w, h);
+        c.center.x += anchor.x - after.x;
+        c.center.y += anchor.y - after.y;
+        // Keeps the centre within the map's bounds, as `zoom_at` does. It cuts the resolution too,
+        // which doesn't matter: only the centre is read below.
+        c.clamp();
         if let Some(ll) = m.to_lonlat(c.center) {
             let _ = app.run("layout.update", json!({"layout": li, "element": id, "scale": new_scale, "center": [ll.x, ll.y]}));
         }
