@@ -9044,3 +9044,29 @@ fn a_legend_counts_graduated_ranges_and_missing_values() {
     assert_eq!(said, [("Low", Some(2)), ("High", Some(1)), ("No data", Some(1))]);
     assert_eq!(total, 4);
 }
+
+/// What [`table_fit`] counts is what [`table`] paints, at either resolution (#3416).
+#[test]
+fn a_tables_fit_is_what_it_draws() {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, Value};
+    let fields = (1..=4).map(|i| Field::new(format!("f{i}"), FieldType::Integer)).collect();
+    let mut ds = Dataset::new("t", GeometryType::Point, fields);
+    for n in 0..20 {
+        ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Int(n); 4]);
+    }
+    for (ppp, header) in [(1.0_f32, true), (1.0, false), (3.125, true), (3.125, false)] {
+        let (w, h) = ((200.0 * ppp) as u32, (120.0 * ppp) as u32);
+        let r = Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap();
+        let look = TableLook { rows: 20, fields: &[], text_size: 8.0, header };
+        let fit = table_fit(r, look, ds.fields.len(), ds.features.len(), ppp);
+        assert_eq!((fit.cols, fit.rows), (2, if header { 6 } else { 7 }), "{ppp} {header}");
+        let mut c = Canvas::new(w, h).unwrap();
+        table(&mut c, r, &ds, look, None, f64::from(ppp));
+        // The white paper's right and bottom ends: two columns of 90, and its rows of 17.024.
+        let painted = c.pixmap().pixels().iter().enumerate().filter(|(_, p)| p.alpha() > 0);
+        let (right, bottom) = painted.fold((0, 0), |(x, y), (i, _)| (x.max(i as u32 % w + 1), y.max(i as u32 / w + 1)));
+        let lines = (fit.rows + usize::from(header)) as f32;
+        assert!((right as f32 - 180.0 * ppp).abs() <= 1.0, "{right}");
+        assert!((bottom as f32 - lines * 17.024 * ppp).abs() <= 1.0, "{bottom}");
+    }
+}

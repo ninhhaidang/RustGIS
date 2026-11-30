@@ -51,6 +51,7 @@ pub use scale_bar::*;
 pub use section::*;
 use swatch::*;
 use table::*;
+pub use table::{TableCut, table_cut_notice, tables_cut};
 pub use textbox::*;
 
 /// Page values for dynamic text.

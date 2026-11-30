@@ -100,7 +100,7 @@ pub fn pictures_not_drawn(layout: &Layout) -> Vec<PictureGap> {
 
 /// `s` as a notice shows it: its first [`NAME_CHARS`] characters, with "…" after them when it
 /// has more.
-fn notice_cut(s: &str) -> String {
+pub(super) fn notice_cut(s: &str) -> String {
     match s.char_indices().nth(NAME_CHARS) {
         Some((end, _)) => format!("{}…", s.get(..end).unwrap_or(s)),
         None => s.to_string(),

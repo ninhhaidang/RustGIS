@@ -101,7 +101,10 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
         })
     });
     let img = img?;
+    // After drawing: a layer read in place holds the rows its frame just read.
+    let mut cut = rustgis_render::layout::tables_cut(&layout, &s.project.maps, dpi);
     if let Some(r) = region {
+        cut.retain(|t| layout.element(t.id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
         unfitted.retain(|l| layout.element(l.id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
         charts.retain(|(id, _)| layout.element(*id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
     }
@@ -109,6 +112,9 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
         s.warn(note);
     }
     say_unfitted_legends(s, &unfitted);
+    if let Some(note) = rustgis_render::layout::table_cut_notice(&cut) {
+        s.warn(note);
+    }
     for note in chart_notice_lines(&layout, &charts) {
         s.warn(note);
     }
@@ -228,6 +234,8 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     let mut clipped = BTreeMap::new();
     let mut gaps = SectionGaps::new();
     let mut profiles = ProfileNotes::new();
+    // Each table cut on a page, as its first such page cut it.
+    let mut cut = BTreeMap::new();
     let render_pages = || -> Result<(Vec<rustgis_render::pdf::Page>, Option<Vec<u8>>), String> {
         let mut out = Vec::new();
         let mut png = None;
@@ -295,6 +303,12 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
                 let img = rustgis_render::layout::render(layout, &mut s.project.maps, dpi, &info)?;
                 png = Some(crate::cmd::exports::held_to(download, |limit| rustgis_render::png::within(&img, limit))?);
             }
+            // Counted once the page is drawn: a layer read in place holds that page's rows.
+            if let Some(layout) = s.project.layouts.get(li) {
+                for table in rustgis_render::layout::tables_cut(layout, &s.project.maps, dpi) {
+                    cut.entry(table.id).or_insert(table);
+                }
+            }
             // A cancelled export stops here, its layout put back below.
             rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
         }
@@ -329,6 +343,9 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         s.warn(note);
     }
     say_unfitted_legends(s, &unfitted);
+    if let Some(note) = rustgis_render::layout::table_cut_notice(&cut.into_values().collect::<Vec<_>>()) {
+        s.warn(note);
+    }
     for note in chart_notice_lines(&saved, &charts) {
         s.warn(note);
     }
@@ -573,6 +590,8 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     });
     let (text, pictured) = drawn?;
     let chart_notes = chart_notice_lines(layout, &charts);
+    // After drawing, as the other exports count.
+    let cut = rustgis_render::layout::table_cut_notice(&rustgis_render::layout::tables_cut(layout, &s.project.maps, dpi));
     for note in [note, rustgis_render::layout::sections_notice(&gaps, 1)].into_iter().flatten() {
         s.warn(note);
     }
@@ -581,6 +600,9 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
         s.warn(note);
     }
     say_unfitted_legends(s, &unfitted);
+    if let Some(note) = cut {
+        s.warn(note);
+    }
     for note in chart_notes {
         s.warn(note);
     }

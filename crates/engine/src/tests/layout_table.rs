@@ -1,4 +1,4 @@
-//! A layout table's fields, text size and header (#3409).
+//! A layout table's fields, text size and header (#3409), and what its box leaves out (#3416).
 
 use super::*;
 
@@ -197,4 +197,262 @@ fn undo_redo_and_a_reopened_project_keep_the_options() {
     assert!(requires.contains(&json!("layout-table-look")), "{requires:?}");
     let reopened = Project::from_json(&saved.to_string()).unwrap();
     assert_eq!(serde_json::to_value(&reopened.layouts).unwrap(), saved["layouts"]);
+}
+
+const ADVICE: &str = "make it larger, reduce its text size, or show fewer rows or fields";
+
+/// A layout "Tables" over a map with "Parcels" (4 fields, 20 rows) and "Few" (2 fields, 5 rows).
+/// At 8 points a column is 23.8 mm wide and a row 4.5 mm high.
+fn parcels() -> Session {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Data};
+    let mut s = Session::new(sample::world_project());
+    for (name, fields, rows) in [("Parcels", 4, 20), ("Few", 2, 5)] {
+        let fields: Vec<Field> = (1..=fields).map(|i| Field::new(format!("f{i}"), FieldType::Integer)).collect();
+        let width = fields.len();
+        let mut ds = Dataset::new(name, GeometryType::Point, fields);
+        for n in 0..rows {
+            ds.push(Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), vec![Data::Int(n); width]);
+        }
+        s.map_mut().add_dataset(ds);
+    }
+    s.run("layout.new", &json!({"name": "Tables"})).unwrap();
+    s
+}
+
+/// What running `command` with `p` says of tables cut by their boxes.
+fn cut_said(s: &mut Session, command: &str, p: Value) -> Vec<String> {
+    let mark = s.notice_mark();
+    s.run(command, &p).unwrap();
+    s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("box shows") || t.contains("show only part")).collect()
+}
+
+/// Adds a table of Parcels asking 20 rows in a box of `w` by `h` mm, with `extra` keys; its id
+/// and what adding it says.
+fn added(s: &mut Session, w: f64, h: f64, extra: Value) -> (u64, Vec<String>) {
+    let mut p = json!({"kind": "table", "layer": "Parcels", "rows": 20, "x": 10, "y": 10, "w": w, "h": h});
+    if let (Some(p), Some(e)) = (p.as_object_mut(), extra.as_object()) {
+        p.extend(e.clone());
+    }
+    let said = cut_said(s, "layout.addElement", p);
+    let id = s.project.layouts[0].elements.last().unwrap().id;
+    (u64::from(id), said)
+}
+
+/// What is said of the one table `id`, which shows `shown`.
+fn cut(s: &Session, id: u64, shown: &str) -> String {
+    let name = &s.project.layouts[0].element(id as u32).unwrap().name;
+    format!("Table \"{name}\" ({id}): its box shows {shown}; {ADVICE}")
+}
+
+/// A temporary directory of this thread's, removed however the test ends.
+struct Dir(std::path::PathBuf);
+
+impl Dir {
+    fn new(tag: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("rustgis-3416-{tag}-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Dir(dir)
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        std::fs::remove_dir_all(&self.0).ok();
+    }
+}
+
+/// What exporting the layout to a file of `ext` says of its tables.
+fn table_exported(s: &mut Session, ext: &str) -> Vec<String> {
+    let dir = Dir::new("export");
+    cut_said(s, "layout.export", json!({"path": dir.0.join(format!("page.{ext}")), "dpi": 36}))
+}
+
+/// What a report "R" drawing each of `layouts` as a page after its own says of tables, exported
+/// to a file of `ext`.
+fn reported(s: &mut Session, layouts: &[&str], ext: &str) -> Vec<String> {
+    s.run("report.new", &json!({"layer": "Few", "name": "R"})).unwrap();
+    for layout in layouts {
+        s.run("report.existingTemplate", &json!({"report": "R", "layout": layout, "end": true})).unwrap();
+    }
+    let dir = Dir::new("report");
+    cut_said(s, "report.export", json!({"report": "R", "path": dir.0.join(format!("r.{ext}")), "dpi": 36}))
+}
+
+/// `said` of the table `id`, as a report says it: naming its layout.
+fn in_layout(said: &str, id: u64, layout: &str) -> String {
+    said.replace(&format!("({id}):"), &format!("({id}) in \"{layout}\":"))
+}
+
+#[test]
+fn a_table_whose_box_holds_what_it_asks_for_says_nothing() {
+    let mut s = parcels();
+    let (id, said) = added(&mut s, 100.0, 100.0, json!({}));
+    assert!(said.is_empty(), "{said:?}");
+    assert!(cut_said(&mut s, "layout.update", json!({"element": id, "textSize": 7})).is_empty());
+    assert!(table_exported(&mut s, "png").is_empty());
+    // Rows the layer hasn't are not left out.
+    let (_, said) = added(&mut s, 100.0, 42.0, json!({"layer": "Few"}));
+    assert!(said.is_empty(), "{said:?}");
+}
+
+#[test]
+fn a_table_added_says_the_rows_and_columns_its_box_leaves_out() {
+    let mut s = parcels();
+    for (w, h, extra, shown) in [
+        (100.0, 42.0, json!({}), "8 of 20 rows"),
+        (60.0, 100.0, json!({}), "2 of 4 columns"),
+        (60.0, 100.0, json!({"fields": ["f4", "f3", "f2"]}), "2 of 3 columns"),
+        (60.0, 42.0, json!({}), "8 of 20 rows and 2 of 4 columns"),
+        (100.0, 42.0, json!({"header": false}), "9 of 20 rows"),
+        (100.0, 42.0, json!({"textSize": 14}), "4 of 20 rows and 2 of 4 columns"),
+        (100.0, 3.0, json!({}), "0 of 20 rows"),
+    ] {
+        let (id, said) = added(&mut s, w, h, extra.clone());
+        assert_eq!(said, [cut(&s, id, shown)], "{w}x{h} {extra}");
+    }
+}
+
+#[test]
+fn a_change_that_moves_what_fits_says_it_and_another_does_not() {
+    let mut s = parcels();
+    let (id, _) = added(&mut s, 100.0, 100.0, json!({"layer": "Few"}));
+    let update = |s: &mut Session, mut p: Value| {
+        p["element"] = json!(id);
+        cut_said(s, "layout.update", p)
+    };
+    assert_eq!(update(&mut s, json!({"h": 20})), [cut(&s, id, "3 of 5 rows")]);
+    assert_eq!(update(&mut s, json!({"w": 30})), [cut(&s, id, "3 of 5 rows and 1 of 2 columns")]);
+    for quiet in [json!({"color": "#112233"}), json!({"name": "Totals"}), json!({"x": 12, "y": 12})] {
+        assert!(update(&mut s, quiet.clone()).is_empty(), "{quiet}");
+    }
+    assert!(update(&mut s, json!({"w": 100, "h": 100})).is_empty());
+    assert_eq!(update(&mut s, json!({"w": 60, "layer": "Parcels"})), [cut(&s, id, "2 of 4 columns")]);
+    assert_eq!(update(&mut s, json!({"h": 42})), [cut(&s, id, "8 of 20 rows and 2 of 4 columns")]);
+    assert_eq!(update(&mut s, json!({"rows": 3})), [cut(&s, id, "2 of 4 columns")]);
+    assert!(update(&mut s, json!({"fields": ["f1"]})).is_empty());
+    assert_eq!(update(&mut s, json!({"textSize": 100})).len(), 1);
+    assert!(update(&mut s, json!({"textSize": 8})).is_empty());
+    assert_eq!(update(&mut s, json!({"h": 3, "header": true})), [cut(&s, id, "0 of 3 rows")]);
+}
+
+#[test]
+fn a_table_that_draws_nothing_of_its_box_says_nothing() {
+    let mut s = parcels();
+    // Off the page.
+    let (_, said) = added(&mut s, 60.0, 42.0, json!({"x": 2000}));
+    assert!(said.is_empty(), "{said:?}");
+    // Hidden.
+    let (id, _) = added(&mut s, 60.0, 42.0, json!({}));
+    s.run("layout.update", &json!({"element": id, "visible": false})).unwrap();
+    assert!(table_exported(&mut s, "png").is_empty());
+    // Shown again, it is cut.
+    s.run("layout.update", &json!({"element": id, "visible": true})).unwrap();
+    assert_eq!(table_exported(&mut s, "png").len(), 1);
+    // Its layer gone: a placeholder.
+    let layer = s.map().layer_by_name("Parcels").unwrap().id;
+    s.map_mut().layers.retain(|l| l.id != layer);
+    assert!(table_exported(&mut s, "png").is_empty());
+}
+
+#[test]
+fn an_export_says_the_tables_cut_in_one_notice() {
+    let mut s = parcels();
+    let (a, _) = added(&mut s, 100.0, 42.0, json!({}));
+    let one = cut(&s, a, "8 of 20 rows");
+    for ext in ["png", "pdf", "svg"] {
+        assert_eq!(table_exported(&mut s, ext), std::slice::from_ref(&one), "{ext}");
+    }
+    let (b, _) = added(&mut s, 60.0, 100.0, json!({"y": 100}));
+    let name = |id: u64| s.project.layouts[0].element(id as u32).unwrap().name.clone();
+    let both = format!(
+        "2 tables show only part of what they are asked to: \"{}\" ({a}) 8 of 20 rows; \"{}\" ({b}) 2 of 4 columns; make them larger, reduce their text size, or show fewer rows or fields",
+        name(a),
+        name(b)
+    );
+    for ext in ["png", "pdf", "svg"] {
+        assert_eq!(table_exported(&mut s, ext), std::slice::from_ref(&both), "{ext}");
+    }
+}
+
+#[test]
+fn a_region_says_the_tables_it_shows_alone() {
+    let mut s = parcels();
+    let (id, _) = added(&mut s, 100.0, 42.0, json!({}));
+    let one = cut(&s, id, "8 of 20 rows");
+    for (region, want) in [([0.0, 0.0, 50.0, 30.0], vec![one]), ([150.0, 150.0, 40.0, 40.0], vec![])] {
+        let mark = s.notice_mark();
+        crate::cmd::layout::layout_png(&mut s, 0, 36.0, Some(region)).unwrap();
+        let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("box shows")).collect();
+        assert_eq!(said, want, "{region:?}");
+    }
+}
+
+#[test]
+fn a_map_series_says_a_cut_table_once() {
+    let mut s = parcels();
+    let (id, _) = added(&mut s, 100.0, 42.0, json!({}));
+    s.run("layout.series", &json!({"layer": "Few", "nameField": "f1"})).unwrap();
+    assert_eq!(table_exported(&mut s, "pdf"), [cut(&s, id, "8 of 20 rows")]);
+}
+
+#[test]
+fn a_report_says_the_tables_cut_on_its_layout_pages() {
+    let mut s = parcels();
+    let (id, _) = added(&mut s, 100.0, 42.0, json!({}));
+    let said = reported(&mut s, &["Tables", "Tables"], "pdf");
+    assert_eq!(said, [format!("The report: {}", in_layout(&cut(&s, id, "8 of 20 rows"), id, "Tables"))]);
+}
+
+#[test]
+fn a_report_says_the_tables_cut_on_several_layouts_in_one_notice() {
+    let mut s = parcels();
+    let (first, _) = added(&mut s, 100.0, 42.0, json!({}));
+    s.run("layout.new", &json!({"name": "More"})).unwrap();
+    s.run("layout.addElement", &json!({"layout": 1, "kind": "table", "layer": "Parcels", "rows": 20, "w": 60, "h": 100})).unwrap();
+    let second = s.project.layouts[1].elements.last().unwrap().id;
+    let said = reported(&mut s, &["Tables", "More"], "pdf");
+    let name = |li: usize, id: u32| s.project.layouts[li].element(id).unwrap().name.clone();
+    let want = format!(
+        "The report: 2 tables show only part of what they are asked to: \"{}\" ({first}) in \"Tables\" 8 of 20 rows; \"{}\" ({second}) in \"More\" 2 of 4 columns; make them larger, reduce their text size, or show fewer rows or fields",
+        name(0, first as u32),
+        name(1, second)
+    );
+    assert_eq!(said, [want]);
+}
+
+/// Parcels read in place: its table lists the rows the page's frame read, so an export counts them
+/// once it has drawn.
+#[test]
+fn an_export_counts_a_layer_read_in_place_after_drawing_it() {
+    let features: Vec<Value> = (0..20)
+        .map(|n| json!({"type": "Feature", "properties": {"f1": n}, "geometry": {"type": "Point", "coordinates": [f64::from(n), 0.0]}}))
+        .collect();
+    let dir = Dir::new("streamed");
+    let data = dir.0.join("streamed.geojson");
+    std::fs::write(&data, json!({"type": "FeatureCollection", "features": features}).to_string()).unwrap();
+    for ext in ["png", "pdf", "svg", "report.pdf", "report.png", "region"] {
+        let mut s = parcels();
+        s.run("layer.addData", &json!({"path": data.display().to_string(), "stream": true, "name": "Streamed"})).unwrap();
+        // Nothing read yet, so nothing to count.
+        let (id, said) = added(&mut s, 100.0, 42.0, json!({"layer": "Streamed"}));
+        assert!(said.is_empty(), "{ext}: {said:?}");
+        let one = cut(&s, id, "8 of 20 rows");
+        let (said, want) = match ext {
+            "region" => {
+                let mark = s.notice_mark();
+                crate::cmd::layout::layout_png(&mut s, 0, 36.0, Some([0.0, 0.0, 50.0, 30.0])).unwrap();
+                let said = s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("box shows")).collect();
+                (said, one)
+            }
+            "report.pdf" => (reported(&mut s, &["Tables"], "pdf"), format!("The report: {}", in_layout(&one, id, "Tables"))),
+            "report.png" => {
+                s.run("report.new", &json!({"layer": "Few", "name": "R"})).unwrap();
+                s.run("report.existingTemplate", &json!({"report": "R", "layout": "Tables"})).unwrap();
+                let said = cut_said(&mut s, "report.export", json!({"report": "R", "path": dir.0.join("first.png"), "dpi": 36}));
+                (said, format!("The report: {}", in_layout(&one, id, "Tables")))
+            }
+            _ => (table_exported(&mut s, ext), one),
+        };
+        assert_eq!(said, [want], "{ext}");
+    }
 }
