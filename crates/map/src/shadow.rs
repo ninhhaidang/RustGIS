@@ -54,6 +54,9 @@ pub enum Unlit {
     NoMemory,
     /// A thread working it out failed (panicked).
     Failed,
+    /// A generalised relief's smoothing would hold `bytes`, past the `limit` it plans for (#3145,
+    /// see [`crate::generalize::smoothed`]).
+    TooLarge { bytes: usize, limit: usize },
 }
 
 /// The light left by cast shadows on each cell of `band` (`0` in shadow to `255` lit), row by row

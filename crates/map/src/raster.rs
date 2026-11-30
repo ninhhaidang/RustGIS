@@ -1053,7 +1053,12 @@ impl RasterLayer {
                 crate::shadow::MAX_BROWSER_CELLS
             ));
         }
-        let key = LightKey { band, grid, z_factor, mask: self.style.mask.clone() };
+        // Traced over the heights smoothed as the relief's light is (#3145), at the size drawn.
+        let generalize = match self.style.renderer {
+            RasterRenderer::ShadedRelief { generalize, .. } if generalize > 0.0 => generalize.min(GENERALIZE_MAX),
+            _ => 0.0,
+        };
+        let key = LightKey { band, grid, z_factor, mask: self.style.mask.clone(), generalize };
         let mut start = None;
         let work = {
             let Ok(mut jobs) = self.cast.0.lock() else { return CastShadows::None };
@@ -1106,7 +1111,13 @@ impl RasterLayer {
         };
         // Started without holding the lock: a thread the system refuses runs it here.
         if let Some((r, key)) = start {
-            start_light(r, key, work.clone());
+            // A generalised relief's shadows and sky each smooth its grid, at once when both are
+            // asked for: each plans for both.
+            let together = match self.style.renderer {
+                RasterRenderer::ShadedRelief { shadow, sky, .. } if shadow > 0.0 && sky > 0.0 => 2,
+                _ => 1,
+            };
+            start_light(r, key, work.clone(), together);
         }
         work.result(wait)
     }
@@ -1133,6 +1144,8 @@ struct LightKey {
     grid: Grid,
     z_factor: f64,
     mask: RasterMask,
+    /// The generalisation it is traced over the heights smoothed by, in metres (#3145); 0, none.
+    generalize: f64,
 }
 
 /// Which grid: the light cast shadows leave for a sun, or the sky seen.
@@ -1299,15 +1312,28 @@ pub fn hold_cast_shadows() -> std::sync::RwLockWriteGuard<'static, ()> {
 
 /// Works out a light grid: natively on a thread of its own (here if the system refuses one),
 /// in the browser here.
-fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>) {
+fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>, together: usize) {
     let run = move || {
         drop(LIGHT_HOLD.read().unwrap_or_else(|e| e.into_inner()));
         let threads = rustgis_data::threads::max();
-        let traced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match key.grid {
-            Grid::Shadows { azimuth, altitude, soft_edge } => {
-                crate::shadow::light(&r, key.band, &key.mask, azimuth, altitude, soft_edge, key.z_factor, threads, &work.stop)
+        let traced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            // A generalised relief's are traced over its smoothed heights, one band with no mask.
+            let smoothed = if key.generalize > 0.0 {
+                Some(crate::generalize::smoothed(&r, key.band, &key.mask, key.generalize, &work.stop, together)?)
+            } else {
+                None
+            };
+            let unmasked = RasterMask::default();
+            let (heights, band, mask) = match &smoothed {
+                Some(smoothed) => (smoothed, 0, &unmasked),
+                None => (r.as_ref(), key.band, &key.mask),
+            };
+            match key.grid {
+                Grid::Shadows { azimuth, altitude, soft_edge } => {
+                    crate::shadow::light(heights, band, mask, azimuth, altitude, soft_edge, key.z_factor, threads, &work.stop)
+                }
+                Grid::Sky => crate::shadow::sky(heights, band, mask, key.z_factor, threads, &work.stop),
             }
-            Grid::Sky => crate::shadow::sky(&r, key.band, &key.mask, key.z_factor, threads, &work.stop),
         }));
         let not_drawn = key.grid.not_drawn();
         match traced {
@@ -1320,6 +1346,12 @@ fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>) {
             Ok(out) => {
                 work.finish(out.map(Arc::new).map_err(|e| match e {
                     crate::shadow::Unlit::Failed => format!("{not_drawn}: working it out failed"),
+                    crate::shadow::Unlit::TooLarge { bytes, limit } => format!(
+                        "{not_drawn}: smoothing its heights for its generalisation needs {} MiB, more than the {} MiB planned \
+                         for it: clip the raster to the area drawn first",
+                        bytes >> 20,
+                        limit >> 20
+                    ),
                     _ => format!("{not_drawn}: there isn't the memory for it"),
                 }));
                 work.land();
@@ -1822,7 +1854,8 @@ pub enum RasterRenderer {
     /// from its slopes (the sun's, the fill light and rock) is worked out from its heights smoothed
     /// with a Gaussian of that size, so small landforms fade and large ones stay. The colour ramp
     /// keeps each cell's own height, and so does flat ground's detail (on the smoothed slope); cast
-    /// shadows and the sky read the heights as they are. 0, the default, lights as before.
+    /// shadows and the sky are traced over the whole grid smoothed alike (see
+    /// [`crate::generalize::smoothed`]). 0, the default, lights as before.
     ShadedRelief {
         band: usize,
         ramp: Option<Ramp>,
@@ -3906,6 +3939,76 @@ mod tests {
         let read: RasterRenderer = serde_json::from_str(set).unwrap();
         assert!(matches!(read, RasterRenderer::ShadedRelief { generalize: 120.0, .. }));
         assert_eq!(serde_json::to_string(&read).unwrap(), set);
+    }
+
+    /// `r`'s heights smoothed the slow way, as a generalised relief's are (#3145): each the mean of
+    /// the valid heights around it weighted by the three boxes' kernel of `sigma` cells.
+    fn smoothed_by_kernel(r: &Raster, sigma: f64) -> Raster {
+        let mut kernel = vec![1.0];
+        for rad in crate::generalize::box_radii(sigma) {
+            let width = 2 * rad + 1;
+            let mut next = vec![0.0; kernel.len() + width - 1];
+            for (i, k) in kernel.iter().enumerate() {
+                for slot in next.iter_mut().skip(i).take(width) {
+                    *slot += k / width as f64;
+                }
+            }
+            kernel = next;
+        }
+        let reach = (kernel.len() / 2) as i64;
+        let (w, h) = (i64::from(r.width), i64::from(r.height));
+        let data = (0..w * h)
+            .map(|i| {
+                let (c, row) = (i % w, i / w);
+                r.value(0, c, row).map_or(f32::NAN, |_| {
+                    let (mut sum, mut weight) = (0.0, 0.0);
+                    for dy in -reach..=reach {
+                        for dx in -reach..=reach {
+                            if let Some(v) = r.value(0, c + dx, row + dy) {
+                                let k = kernel[(dx + reach) as usize] * kernel[(dy + reach) as usize];
+                                (sum, weight) = (sum + k * f64::from(v), weight + k);
+                            }
+                        }
+                    }
+                    (sum / weight) as f32
+                })
+            })
+            .collect();
+        Raster::new("smoothed", r.width, r.height, vec![data], r.transform, r.crs, None, ColorHint::Gray, "Float32").unwrap()
+    }
+
+    /// A generalised relief (#3145) casts its shadows and sees its sky from its heights smoothed as
+    /// its light is: each grid is the one traced over the heights smoothed the slow way (within a
+    /// level, for the rounding of the heights kept); at 0, over the heights as they are; a tower's
+    /// sharp shadow becomes a hill's soft one.
+    #[test]
+    fn a_generalised_relief_casts_shadows_and_sees_its_sky_from_its_smoothed_heights() {
+        use std::sync::atomic::AtomicBool;
+        let grids = |metres: f64| {
+            let mut rl = tower(1.0);
+            if let RasterRenderer::ShadedRelief { generalize, sky, .. } = &mut rl.style.renderer {
+                (*generalize, *sky) = (metres, 1.0);
+            }
+            let CastShadows::Ready(shadow) = rl.cast_shadows(true, (0, 1), || {}) else { panic!("{metres}: shadows") };
+            let CastShadows::Ready(sky) = rl.sky_view(true, (0, 1), || {}) else { panic!("{metres}: sky") };
+            (shadow, sky)
+        };
+        let raw = tower(0.0).data.as_deref().cloned().unwrap();
+        let mask = RasterMask::default();
+        let traced = |r: &Raster| {
+            let stop = AtomicBool::new(false);
+            let shadow = crate::shadow::light(r, 0, &mask, 90.0, 30.0, crate::shadow::soft_edge(None), 1.0, 1, &stop).unwrap();
+            (shadow, crate::shadow::sky(r, 0, &mask, 1.0, 1, &stop).unwrap())
+        };
+        let near = |a: &[u8], b: &[u8]| a.len() == b.len() && a.iter().zip(b).all(|(x, y)| x.abs_diff(*y) <= 1);
+        let (shadow, sky) = grids(0.0);
+        let (want_shadow, want_sky) = traced(&raw);
+        assert!(*shadow == want_shadow && *sky == want_sky, "as they are");
+        let (shadow, sky) = grids(90.0);
+        let (want_shadow, want_sky) = traced(&smoothed_by_kernel(&raw, 3.0));
+        assert!(near(&shadow, &want_shadow), "shadows");
+        assert!(near(&sky, &want_sky), "sky");
+        assert_ne!(*shadow, traced(&raw).0, "the tower's shadow is softened");
     }
 
     /// A tower lit from the east, drawn as Shaded Relief with `shadow`.

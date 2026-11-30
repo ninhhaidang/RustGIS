@@ -10,6 +10,7 @@ pub mod design;
 pub mod diagram;
 pub mod effects;
 pub mod fills;
+pub mod generalize;
 pub mod geolibre;
 mod geometry_kinds;
 pub mod globe;
