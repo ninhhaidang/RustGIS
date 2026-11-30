@@ -100,10 +100,23 @@ fn a_report_image_says_the_text_of_its_first_page_alone() {
     assert_eq!(reported(&mut s, "png"), [of_page(&s, 0, id)]);
 }
 
+/// The one-digit/two-digit wrap boundary uses the built-in face in a fresh process: installed
+/// fonts can fit both in the box, which would test font discovery rather than page expansion.
 #[test]
 fn a_report_measures_each_layout_page_with_its_own_page_number() {
+    if std::env::var_os("RUSTGIS_REPORT_PAGE_NUMBER_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::layout_report_text::a_report_measures_each_layout_page_with_its_own_page_number", "--nocapture"])
+            .env("RUSTGIS_REPORT_PAGE_NUMBER_CHILD", "1")
+            .env("RUSTGIS_BUILTIN_FONTS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+        assert!(String::from_utf8_lossy(&output.stdout).contains("1 passed"), "the test didn't run in the child process");
+        return;
+    }
     let mut s = sheet();
-    // One line while the page number has one digit; two from page 10.
+    // Two lines, both drawn, while the page number has one digit; a third, cut off, from page 10.
     let id = text(&mut s, 0, &["{page}"; 8].join(" "), 18.0, 6.0);
     s.run("layout.update", &json!({"element": id, "wrap": true, "size": 10})).unwrap();
     report(&mut s, &["Sheet"]);

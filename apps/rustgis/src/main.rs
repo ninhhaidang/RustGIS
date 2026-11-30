@@ -789,12 +789,13 @@ fn main() -> eframe::Result {
         Ok(_) => Some("the settings folder can't lock files, so a second copy of RustGIS couldn't be told apart".into()),
         Err(no) => Some(no.why.clone()),
     };
-    // The keys the macOS menu bar keeps, before the stored shortcuts load: the keymap leaves them
-    // out and the shortcut editor refuses them.
+    // The macOS menu's keys, before stored shortcuts load: consumed keys stay out of the keymap;
+    // a forwarded key may keep its own command, and the editor refuses other commands on it.
     #[cfg(target_os = "macos")]
     let app = {
         let mut app = app;
         app.ui.reserved_shortcuts = menu::reserved();
+        app.ui.forwarded_shortcuts = menu::forwarded();
         app
     };
     let mut app = app.with_services(services);

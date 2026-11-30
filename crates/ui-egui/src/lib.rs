@@ -1063,8 +1063,12 @@ pub struct UiState {
     /// (#2390): on unless turned off.
     pub sharp_tiles: bool,
     /// Key combinations the native menu bar keeps for itself (macOS: Quit, Close Window, Hide…):
-    /// a shortcut on one would never reach the app, so the shortcut editor refuses them.
+    /// a shortcut on one would never reach the app, so the shortcut editor refuses them, except
+    /// their own commands in `forwarded_shortcuts`.
     pub reserved_shortcuts: Vec<egui::KeyboardShortcut>,
+    /// Native menu keys forwarded to the app: only their own command may use the chord. A
+    /// focused text field still takes the event before the command, as when the key is typed.
+    pub forwarded_shortcuts: Vec<(egui::KeyboardShortcut, &'static str)>,
     /// Files whose layers are being listed or chosen, the first one shown.
     pub choosing: Vec<layerchooser::Chooser>,
     /// The project last opened or saved on this computer, for Start With › Last Project.
@@ -1355,6 +1359,7 @@ impl Default for UiState {
             download_grids: false,
             sharp_tiles: true,
             reserved_shortcuts: Vec::new(),
+            forwarded_shortcuts: Vec::new(),
             choosing: Vec::new(),
             last_project: None,
             start_projection: String::new(),
@@ -2068,7 +2073,6 @@ impl RustGisApp {
         rustgis_engine::render::rustgis_tiles::earthdata::set_secret_store(services.secrets.clone());
         rustgis_engine::render::rustgis_tiles::copernicus::set_secret_store(services.secrets.clone());
         self.services = services;
-        shortcutui::load(&mut self);
         sourcespane::load_connections(&mut self);
         autosave::load(&mut self);
         if let Some(lang) = self.services.load_pref.as_ref().and_then(|load| load("language")) {
@@ -2076,6 +2080,7 @@ impl RustGisApp {
         }
         // Theme readers and startup notices keep translated text, so select the language before reading.
         i18n::set_current(self.chosen_lang());
+        shortcutui::load(&mut self);
         // After the language, so a notice about the saved value is in it.
         threadsui::load(&mut self);
         // A stored value that is neither `auto` nor a known worldview means `auto`; `china`, as

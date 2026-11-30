@@ -528,17 +528,23 @@ to open it in the editor. If saved preferences are unreadable or exceed the supp
 original value is preserved and edits apply only to the current session. **Reset All** explicitly
 replaces the saved shortcuts with the defaults.
 
+The macOS native menu keeps some keys, such as ⌘Q. Its forwarded ⌘A remains available for
+Select All, but cannot be assigned to another command.
+
 Use **Import…** and **Export…** in the editor to back up shortcuts or share them between desktop,
-macOS and browser sessions. Export writes `rustgis-shortcuts.json`, containing only differences
-from the current defaults. `Mod` means Ctrl, or ⌘ on macOS, so the same file works across platforms.
+macOS and browser sessions. Export writes `rustgis-shortcuts.json`, containing only differences from
+the current defaults. `Mod` means Ctrl, or ⌘ on macOS, so the same file works across platforms.
 Import merges with your current shortcuts: review the counts of bindings, conflicts and unknown
-commands, then choose **Import** or **Cancel**. The file wins on conflicting keys; unrelated
-bindings stay unchanged. Unknown command ids are retained and become usable when their plugin is
-installed. Import only files you trust: pressing an imported key runs its command with the supplied
-parameters, which can include file writes or preference changes. Inspect shared JSON before importing.
-Invalid files are rejected without changing shortcuts. Files are limited to 100,100
-bytes (including version metadata) and 1,000 records. Merged preference data must fit 100,000 bytes. If saved preferences
-are unreadable, use **Reset All** before importing so they are not silently overwritten.
+commands, plus any skipped native menu bindings and their keys, then choose **Import** or
+**Cancel**. Bindings that conflict with native menu keys are left out, preserving current bindings
+on those keys; the preview and confirmation report their count and keys. The file wins on other
+conflicting keys; unrelated bindings stay unchanged. Unknown command ids are retained and become
+usable when their plugin is installed. Import only files you trust: pressing an imported key runs
+its command with the supplied parameters, which can include file writes or preference changes.
+Inspect shared JSON before importing. Invalid files are rejected without changing shortcuts. Files
+are limited to 100,100 bytes (including version metadata) and 1,000 records. Merged preference data
+must fit 100,000 bytes. If saved preferences are unreadable, use **Reset All** before importing so
+they are not silently overwritten.
 
 The version 1 file format is:
 

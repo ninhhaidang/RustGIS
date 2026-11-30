@@ -50,29 +50,70 @@ pub(crate) fn save(app: &mut RustGisApp) {
     }
 }
 
+/// Load saved overrides, leaving native menu conflicts out while retaining permitted defaults.
+/// Explicit removals still apply; only a rejected assignment restores its displaced default.
 pub fn load(app: &mut RustGisApp) {
     if let Some(changes) = app.services.load_pref.as_ref().and_then(|load| load(PREF)) {
         app.ui.shortcut_preferences_blocked = !app.ui.keymap.apply_preferences(&changes);
     }
-    // A stored shortcut on a key the menu bar keeps would never run.
-    let kept: Vec<Chord> = app.ui.keymap.bindings.iter().map(|b| b.chord).filter(|c| reserved(app, *c)).collect();
-    app.ui.keymap.bindings.retain(|b| !kept.contains(&b.chord));
+    // A forwarded menu key reaches its own command; other bindings on menu keys cannot run.
+    let skipped: Vec<Chord> = app.ui.keymap.bindings.iter().filter(|b| reserved(app, b.chord, &b.command)).map(|b| b.chord).collect();
+    app.ui.keymap.bindings.retain(|b| !skipped.contains(&b.chord));
+    if !skipped.is_empty() {
+        let defaults = Keymap::new(&app.session.registry);
+        for &chord in &skipped {
+            if let Some(binding) = defaults.command_for(chord)
+                && !reserved(app, chord, &binding.command)
+            {
+                app.ui.keymap.assign(chord, &binding.command, binding.params.clone());
+            }
+        }
+    }
+    report_skipped(app, &skipped);
 }
 
-/// Whether the native menu bar keeps a key combination for itself.
-fn reserved(app: &RustGisApp, chord: Chord) -> bool {
-    app.ui.reserved_shortcuts.iter().any(|k| {
+/// A bounded native key list shared by the import preview and the completion notice.
+pub(crate) fn skipped_keys(skipped: &[Chord]) -> String {
+    let mut keys = skipped.iter().take(5).map(|c| c.text(cfg!(target_os = "macos"))).collect::<Vec<_>>().join(", ");
+    if skipped.len() > 5 {
+        keys.push_str(", …");
+    }
+    keys
+}
+
+/// One notice for menu conflicts left out of loaded preferences or a confirmed portable import.
+/// The total counts every skipped binding; the short key list says when more are left out.
+pub(crate) fn report_skipped(app: &mut RustGisApp, skipped: &[Chord]) {
+    if !skipped.is_empty() {
+        let keys = skipped_keys(skipped);
+        let message = if skipped.len() == 1 {
+            "{count} shortcut binding was not loaded because its key is kept by the native menu: {keys}"
+        } else {
+            "{count} shortcut bindings were not loaded because their keys are kept by the native menu: {keys}"
+        };
+        app.session.notify(crate::i18n::fmt(message, &[("count", &skipped.len().to_string()), ("keys", &keys)]), false);
+    }
+}
+
+/// Whether the native menu bar prevents this command from using a chord. A menu that forwards
+/// the chord to its own command keeps it from every other command, including imported bindings.
+pub(crate) fn reserved(app: &RustGisApp, chord: Chord, command: &str) -> bool {
+    let same = |k: &egui::KeyboardShortcut| {
         (k.modifiers.command || k.modifiers.mac_cmd) == chord.command
             && k.modifiers.alt == chord.alt
             && k.modifiers.shift == chord.shift
             && k.logical_key == chord.key
-    })
+    };
+    if let Some((_, own)) = app.ui.forwarded_shortcuts.iter().find(|(k, _)| same(k)) {
+        return *own != command;
+    }
+    app.ui.reserved_shortcuts.iter().any(same)
 }
 
 fn assign(app: &mut RustGisApp, editor: &mut Editor, chord: Chord, target: Target) {
     if keymap::is_clipboard(chord) {
         editor.notice_clipboard = true;
-    } else if reserved(app, chord) {
+    } else if reserved(app, chord, &target.command) {
         editor.notice_reserved = true;
     } else if app.ui.keymap.command_for(chord).is_some_and(|b| !b.runs(&target.command, &target.params)) {
         editor.pending = Some((chord, target));
@@ -309,6 +350,17 @@ pub fn show(app: &mut RustGisApp, ctx: &Context) {
                     ("unknown", &preview.summary.get("unknown_commands").unwrap_or(&Value::Null).to_string()),
                 ],
             ));
+            if !preview.skipped.is_empty() {
+                let message = if preview.skipped.len() == 1 {
+                    "Will skip {count} shortcut binding kept by the native menu: {keys}"
+                } else {
+                    "Will skip {count} shortcut bindings kept by the native menu: {keys}"
+                };
+                ui.label(crate::i18n::fmt(
+                    message,
+                    &[("count", &preview.skipped.len().to_string()), ("keys", &skipped_keys(&preview.skipped))],
+                ));
+            }
             ui.label(tl!("Imported bindings replace conflicting keys. Unknown commands are kept for later use."));
             if app.ui.shortcut_preferences_blocked {
                 ui.label(tl!("Reset unreadable saved shortcuts before importing."));
@@ -383,6 +435,17 @@ mod tests {
         load(&mut app);
         assert!(app.ui.keymap.command_for(quit).is_none());
         assert!(app.ui.keymap.command_for(Chord::parse("Mod+J").unwrap()).is_some());
+        // Select All's menu item forwards its key: its own command may be restored, not another.
+        let all = Chord::parse("Mod+A").unwrap();
+        app.ui.forwarded_shortcuts = vec![(egui::KeyboardShortcut::new(egui::Modifiers::COMMAND, egui::Key::A), "select.all")];
+        app.ui.keymap.remove(all);
+        editor.notice_reserved = false;
+        assign(&mut app, &mut editor, all, Target { command: "select.all".into(), params: Value::Null });
+        assert!(!editor.notice_reserved);
+        assert_eq!(app.ui.keymap.command_for(all).unwrap().command, "select.all");
+        assign(&mut app, &mut editor, all, Target { command: "select.clear".into(), params: Value::Null });
+        assert!(editor.notice_reserved);
+        assert_eq!(app.ui.keymap.command_for(all).unwrap().command, "select.all");
         // ⌃T (Ctrl without ⌘) isn't the bare T.
         assert!(app.shortcut_command(egui::KeyboardShortcut::new(egui::Modifiers::CTRL, egui::Key::T)).is_none());
     }

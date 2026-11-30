@@ -38,7 +38,7 @@ pub enum Action {
     Cut,
     Copy,
     Paste,
-    /// Selects all of a focused text field (⌘A, as egui reads it).
+    /// Presses ⌘A: a focused text field or select.all takes it.
     SelectAll,
     /// Closes the window: the save prompt asks first.
     CloseWindow,
@@ -427,7 +427,8 @@ pub fn clipboard_text() -> Option<String> {
 }
 
 /// The key combinations the menu bar keeps: its items' fixed ones and macOS's own (Hide, Hide
-/// Others, Minimize). A shortcut on one would never reach the app.
+/// Others, Minimize). A shortcut on one would never reach the app, except the menu's own
+/// commands whose keys it forwards ([`forwarded`]).
 pub fn reserved() -> Vec<KeyboardShortcut> {
     let cmd = |m: Modifiers, key: Key| KeyboardShortcut::new(Modifiers::COMMAND | m, key);
     let mut keys: Vec<KeyboardShortcut> = MENUS
@@ -440,6 +441,22 @@ pub fn reserved() -> Vec<KeyboardShortcut> {
         .collect();
     keys.extend([cmd(Modifiers::NONE, Key::H), cmd(Modifiers::ALT, Key::H), cmd(Modifiers::NONE, Key::M)]);
     keys
+}
+
+/// Fixed menu keys sent back as key events: they may keep their own command in the keymap,
+/// while a focused text field still takes them first. Other commands cannot take these keys.
+pub fn forwarded() -> Vec<(KeyboardShortcut, &'static str)> {
+    MENUS
+        .iter()
+        .flat_map(|(_, rows)| rows.iter())
+        .filter_map(|row| match *row {
+            Item(_, SelectAll, Some((key, shift))) => Some((
+                KeyboardShortcut::new(if shift { Modifiers::COMMAND | Modifiers::SHIFT } else { Modifiers::COMMAND }, key),
+                "select.all",
+            )),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether a native panel (a file dialog) has the keys rather than the app's window.
@@ -496,10 +513,14 @@ mod tests {
     use rustgis_engine::{Project, Session};
 
     /// Every item runs a command that exists, with parameters that parse; a fixed shortcut isn't
-    /// one the keymap gives another command; every shortcut shown has ⌘ and a key code.
+    /// one the keymap gives another command (Select All forwards its own); every shortcut shown
+    /// has ⌘ and a key code.
     #[test]
     fn items_name_commands_that_exist() {
         let mut app = RustGisApp::new(Session::new(Project::default()));
+        app.ui.reserved_shortcuts = reserved();
+        app.ui.forwarded_shortcuts = forwarded();
+        let mut app = app.with_services(Default::default());
         // Those that open a native file dialog, quit or go online aren't run here.
         const NOT_RUN: &[&str] = &["ui.open", "ui.save", "ui.saveAs", "ui.addData", "ui.quit", "ui.checkUpdate"];
         let mut seen = 0;
@@ -530,7 +551,13 @@ mod tests {
                 if let Some((key, shift)) = fixed {
                     let k = KeyboardShortcut::new(if shift { Modifiers::COMMAND | Modifiers::SHIFT } else { Modifiers::COMMAND }, key);
                     let taken = app.shortcut_command(k);
-                    assert!(taken.is_none(), "{label}: the keymap gives {key:?} to {taken:?}");
+                    if action == SelectAll {
+                        // The menu forwards ⌘A as a key event: the text field or select.all takes
+                        // it, just as when typed. This binding is intentional, not a collision.
+                        assert_eq!(taken.as_deref(), Some("select.all"), "{label}: its forwarded key");
+                    } else {
+                        assert!(taken.is_none(), "{label}: the keymap gives {key:?} to {taken:?}");
+                    }
                 }
             }
         }

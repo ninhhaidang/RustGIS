@@ -35,6 +35,7 @@ fn import_bindings<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<
 pub(crate) struct Preview {
     pub text: String,
     pub summary: Value,
+    pub skipped: Vec<Chord>,
 }
 
 /// Route picker and dropped shortcut bytes without allocating a base64 copy of oversized input.
@@ -87,8 +88,9 @@ fn input(p: &Value) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|e| e.to_string())
 }
 
-/// Validate every record before exposing a preview or changing the live map.
-fn merge(app: &RustGisApp, text: &str) -> Result<(Keymap, Value), String> {
+/// Validate every record before exposing a preview or changing the live map, then apply only
+/// bindings the native menu permits. A skipped assignment cannot displace a current binding.
+fn merge(app: &RustGisApp, text: &str) -> Result<(Keymap, Value, Vec<Chord>), String> {
     if text.len() > MAX_FILE_BYTES {
         return Err(tl!("Shortcut file exceeds the size limit.").into());
     }
@@ -101,19 +103,44 @@ fn merge(app: &RustGisApp, text: &str) -> Result<(Keymap, Value), String> {
         return Err(tl!("Unsupported shortcut file version.").into());
     }
     let changes = serde_json::to_string(&doc.bindings).map_err(|e| e.to_string())?;
+    {
+        let mut checked = app.ui.keymap.clone();
+        if !checked.apply_preferences(&changes) {
+            return Err(tl!("Shortcut file contains invalid or reserved bindings.").into());
+        }
+    }
+    // Validation above includes every record, even those this platform will leave out.
+    let mut skipped = Vec::new();
+    for change in &doc.bindings {
+        let chord = Chord::parse(&change.keys).ok_or(tl!("Invalid shortcut key."))?;
+        if !change.remove && shortcutui::reserved(app, chord, &change.command) {
+            skipped.push(chord);
+        }
+    }
+    let mut kept = Vec::new();
+    let mut assigned = std::collections::HashSet::new();
+    for change in &doc.bindings {
+        let chord = Chord::parse(&change.keys).ok_or(tl!("Invalid shortcut key."))?;
+        // A rejected rebind must not remove its displaced default. After an accepted assignment,
+        // a removal is explicit and stays in the file's order.
+        let blocked = if change.remove {
+            skipped.contains(&chord) && !assigned.contains(&chord)
+        } else {
+            shortcutui::reserved(app, chord, &change.command)
+        };
+        if !blocked {
+            if !change.remove {
+                assigned.insert(chord);
+            }
+            kept.push(change);
+        }
+    }
     let mut merged = app.ui.keymap.clone();
-    if !merged.apply_preferences(&changes) {
+    if !merged.apply_preferences(&serde_json::to_string(&kept).map_err(|e| e.to_string())?) {
         return Err(tl!("Shortcut file contains invalid or reserved bindings.").into());
     }
     if merged.preferences(&Keymap::new(&app.session.registry)).is_none() {
         return Err(tl!("Too many shortcut changes to save.").into());
-    }
-    let mut assigned = std::collections::HashSet::new();
-    for change in &doc.bindings {
-        let chord = Chord::parse(&change.keys).ok_or(tl!("Invalid shortcut key."))?;
-        if !change.remove {
-            assigned.insert(chord);
-        }
     }
     let unknown = assigned
         .iter()
@@ -130,7 +157,7 @@ fn merge(app: &RustGisApp, text: &str) -> Result<(Keymap, Value), String> {
                 .is_some_and(|new| app.ui.keymap.command_for(chord).is_some_and(|old| !old.runs(&new.command, &new.params)))
         })
         .count();
-    Ok((merged, json!({"bindings":doc.bindings.len(), "conflicts":conflicts, "unknown_commands":unknown})))
+    Ok((merged, json!({"bindings":kept.len(), "conflicts":conflicts, "unknown_commands":unknown, "skipped":skipped.len()}), skipped))
 }
 
 /// Include UI actions outside Command Search when recognizing portable command ids.
@@ -182,7 +209,7 @@ pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
                 return Ok(Value::Null);
             }
             let text = input(p)?;
-            let (merged, summary) = merge(app, &text)?;
+            let (merged, summary, skipped) = merge(app, &text)?;
             if p.get("confirm").and_then(Value::as_bool).unwrap_or(false) {
                 if app.ui.shortcut_preferences_blocked {
                     return Err(tl!("Reset unreadable saved shortcuts before importing.").into());
@@ -190,8 +217,9 @@ pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
                 app.ui.keymap = merged;
                 shortcutui::save(app);
                 app.ui.shortcut_editor.import = None;
+                shortcutui::report_skipped(app, &skipped);
             } else {
-                app.ui.shortcut_editor.import = Some(Preview { text, summary: summary.clone() });
+                app.ui.shortcut_editor.import = Some(Preview { text, summary: summary.clone(), skipped });
                 app.ui.shortcut_editor.open = true;
             }
             Ok(summary)
@@ -244,6 +272,9 @@ pub fn run(app: &mut RustGisApp, id: &str, p: &Value) -> Result<Value, String> {
                         return Err(tl!("Invalid shortcut binding.").into());
                     }
                 }
+            }
+            if next.bindings.iter().any(|b| shortcutui::reserved(app, b.chord, &b.command)) {
+                return Err(tl!("Invalid or reserved shortcut key.").into());
             }
             if next.preferences(&defaults).is_none() {
                 return Err(tl!("Too many shortcut changes to save.").into());

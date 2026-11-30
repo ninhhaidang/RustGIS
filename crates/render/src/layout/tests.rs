@@ -6192,7 +6192,7 @@ const PINNED_LEGEND_MEASURES: [u64; 18] = [
     0x0de9_b39c_7273_61da, // 14: no-data rows, two columns
     0x6de4_4bc0_7e82_51cc, // 15: across the right edge
     0xbf3a_eef4_592a_7206, // 16: shorter than its title
-    0x7249_b531_f330_3a30, // 17: nothing to list
+    0x4ad5_1f0c_6756_5855, // 17: nothing to list, zero heights canonicalized
     0x18ef_3e69_73a3_50c9, // 18: what the frame draws, no-data asked
 ];
 
@@ -6245,8 +6245,14 @@ fn legends_draw_as_before() {
         };
         let sizes =
             legend_sizes_with_no_data_mm(&mut maps[0], scale, *all_classes, *hide_other, (*show_no_data, *text_size), (exclude, labels));
-        // The first three only: these are the column counts main measures.
-        said.push_str(&format!("{:?}\n", sizes.map(|s| [s[0], s[1], s[2]])));
+        // The first three only: these are the column counts main measures. Adding positive zero
+        // canonicalizes signed zero, which empty sums/maxima can give different signs on different
+        // architectures, without rounding any other dimension or changing the drawing pins.
+        let sizes = sizes.map(|s| [s[0], s[1], s[2]].map(|(w, h)| (w + 0.0, h + 0.0)));
+        if page == 17 {
+            assert_eq!(sizes, Some([(0.0, 0.0); 3]), "the empty legend has no rows");
+        }
+        said.push_str(&format!("{sizes:?}\n"));
         measured.push((format!("page {page}"), fnv_bytes(said.as_bytes())));
     }
     let mut wrong = crate::layout::pin_mismatches("drawing", &drawn, &PINNED_LEGEND_PIXELS);
