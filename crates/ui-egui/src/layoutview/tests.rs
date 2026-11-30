@@ -4244,3 +4244,255 @@ fn a_chart_keeps_automatic_maximum_when_its_series_cannot_be_read() {
     h.run_steps(3);
     assert!(maximum(&h).is_some_and(|n| n > 100.0), "complete data supplies its actual reach");
 }
+
+/// With column breaks set, the Format pane's Columns box and the fits that add columns are
+/// disabled, as the command refuses them (#3445); the other fits stay pickable.
+#[test]
+fn a_legends_column_breaks_disable_columns_and_the_fits_that_add_them() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::ElementKind;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Key", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let legend = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    app.layout.selected = Some(legend);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    let disabled = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+        h.run_steps(3);
+        let columns = h.get_by_role_and_label(Role::SpinButton, "Columns").accesskit_node().is_disabled();
+        h.get_by_role_and_label(Role::ComboBox, "Fit").click();
+        h.run_steps(2);
+        let fits = ["Manual", "Shrink the text", "Add columns", "Add columns, then shrink the text"]
+            // The combo shows the current fit's text too: the last of the two is its row.
+            .map(|item| h.query_all_by_label(item).last().unwrap().accesskit_node().is_disabled());
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        (columns, fits)
+    };
+    assert_eq!(disabled(&mut h), (false, [false; 4]), "without breaks, as ever");
+    h.state_mut().run("layout.update", json!({"element": legend, "columnBreaks": ["Rivers"]})).unwrap();
+    let depth = h.state().session.undo_depth();
+    assert_eq!(disabled(&mut h), (true, [false, false, true, true]));
+    assert_eq!(h.state().session.undo_depth(), depth, "showing them sends nothing");
+    h.state_mut().run("layout.update", json!({"element": legend, "columnBreaks": []})).unwrap();
+    assert_eq!(disabled(&mut h), (false, [false; 4]), "the breaks taken off");
+}
+
+/// The sample's layers, as a legend draws them, with `more` copies of the first to reach past the
+/// column limit, and its legend selected in the Format pane with the Layers section open.
+fn a_legend_to_break(more: usize) -> (egui_kittest::Harness<'static, RustGisApp>, usize, u32, Vec<String>) {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::Drawn;
+    use rustgis_engine::map::layout::ElementKind;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Key", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let legend = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::Legend { .. })).unwrap().id;
+    for i in 0..more {
+        let mut layer = app.session.map().layers[0].clone();
+        layer.name = format!("Copy {i}");
+        app.session.map_mut().layers.push(layer);
+    }
+    let map = app.session.map();
+    let drawn: Vec<String> = map
+        .stack()
+        .into_iter()
+        .map(|d| match d {
+            Drawn::Layer(i) => map.layers[i].name.clone(),
+            Drawn::Tile(i) => map.tiles[i].name.clone(),
+        })
+        .collect();
+    app.layout.selected = Some(legend);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1400.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    h.get_by_label("Layers").click();
+    h.run_steps(10);
+    (h, li, legend, drawn)
+}
+
+/// A legend's column breaks, columns and fit.
+fn legend_breaks(
+    h: &egui_kittest::Harness<'_, RustGisApp>,
+    li: usize,
+    legend: u32,
+) -> (Vec<String>, usize, rustgis_engine::map::layout::LegendFit) {
+    match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        rustgis_engine::map::layout::ElementKind::Legend { column_breaks, columns, fit, .. } => (column_breaks.clone(), *columns, *fit),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The «starts a column» check of `name`: whether it's ticked, and whether it's disabled.
+fn break_check(h: &egui_kittest::Harness<'_, RustGisApp>, name: &str) -> (bool, bool) {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let label = format!("{name} starts a column");
+    let node = h.get_by_role_and_label(Role::CheckBox, &label);
+    let node = node.accesskit_node();
+    (node.toggled() == Some(Toggled::True), node.is_disabled())
+}
+
+fn press_break(h: &mut egui_kittest::Harness<'_, RustGisApp>, name: &str) {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(Role::CheckBox, &format!("{name} starts a column")).click();
+    h.run_steps(3);
+}
+
+/// Each layer's check in the Layers section starts a column at it, or stops, in one undo step, the
+/// breaks written in the order drawn (#3445). Opening and filtering send nothing.
+#[test]
+fn a_legends_layers_start_columns_from_the_format_pane() {
+    let (mut h, li, legend, drawn) = a_legend_to_break(0);
+    let depth = h.state().session.undo_depth();
+    for name in &drawn {
+        assert_eq!(break_check(&h, name), (false, name == &drawn[0]), "{name}");
+    }
+    assert_eq!(h.state().session.undo_depth(), depth, "opening sends nothing");
+    press_break(&mut h, &drawn[2]);
+    assert_eq!(legend_breaks(&h, li, legend).0, [drawn[2].clone()]);
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    press_break(&mut h, &drawn[1]);
+    assert_eq!(legend_breaks(&h, li, legend).0, drawn[1..3]);
+    assert_eq!(break_check(&h, &drawn[1]), (true, false));
+    press_break(&mut h, &drawn[1]);
+    assert_eq!(legend_breaks(&h, li, legend).0, [drawn[2].clone()]);
+    press_break(&mut h, &drawn[2]);
+    assert!(legend_breaks(&h, li, legend).0.is_empty());
+    assert_eq!(h.state().session.undo_depth(), depth + 4);
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    h.run_steps(3);
+    assert_eq!(break_check(&h, &drawn[2]), (true, false), "undone");
+}
+
+/// The first break takes the columns and a fit that adds them with it, in the one step.
+#[test]
+fn a_legends_first_break_takes_its_columns_and_fit_in_one_step() {
+    use rustgis_engine::map::layout::LegendFit;
+    for (fit, kept) in [("adjustColumns", LegendFit::Manual), ("adjustColumnsAndSize", LegendFit::AdjustSize)] {
+        let (mut h, li, legend, drawn) = a_legend_to_break(0);
+        h.state_mut().run("layout.update", json!({"element": legend, "columns": 3, "fit": fit})).unwrap();
+        h.run_steps(3);
+        let before = legend_breaks(&h, li, legend);
+        let depth = h.state().session.undo_depth();
+        press_break(&mut h, &drawn[1]);
+        assert_eq!(legend_breaks(&h, li, legend), (vec![drawn[1].clone()], 1, kept), "{fit}");
+        assert_eq!(h.state().session.undo_depth(), depth + 1, "{fit}");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(legend_breaks(&h, li, legend), before, "{fit}");
+    }
+}
+
+/// The unticked checks that can't start a column are disabled: a layer left out, the first listed,
+/// and the rest once five hold a break. A break goes with its layer as it moves, one already set can
+/// always come off, and Reset leaves them.
+#[test]
+fn a_legends_break_checks_are_disabled_where_no_column_can_start() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, li, legend, drawn) = a_legend_to_break(4);
+    assert!(drawn.len() >= 7, "{drawn:?}");
+    // The top layer left out: the next is the first listed.
+    h.get_by_role_and_label(Role::CheckBox, &drawn[0]).click();
+    h.run_steps(3);
+    assert_eq!(break_check(&h, &drawn[0]), (false, true), "left out");
+    assert_eq!(break_check(&h, &drawn[1]), (false, true), "first listed");
+    for name in &drawn[2..7] {
+        press_break(&mut h, name);
+    }
+    assert_eq!(legend_breaks(&h, li, legend).0, drawn[2..7]);
+    h.get_by_role_and_label(Role::CheckBox, &drawn[0]).click();
+    h.run_steps(3);
+    assert_eq!(break_check(&h, &drawn[1]), (false, true), "at the limit");
+    assert_eq!(break_check(&h, &drawn[2]), (true, false), "one set can be taken off");
+    // Moved to the top, a layer keeps its break and its check is disabled.
+    for _ in 0..2 {
+        h.get_by_label(&format!("Move {} up", drawn[2])).click();
+        h.run_steps(3);
+    }
+    assert_eq!(break_check(&h, &drawn[2]), (true, false), "first, its break kept");
+    // Left out, it keeps its break too, still to be taken off.
+    h.get_by_role_and_label(Role::CheckBox, &drawn[3]).click();
+    h.run_steps(3);
+    assert_eq!(break_check(&h, &drawn[3]), (true, false), "left out, its break kept");
+    h.get_by_label("Reset").click();
+    h.run_steps(3);
+    assert_eq!(legend_breaks(&h, li, legend).0.len(), 5, "Reset leaves the breaks");
+    for _ in 0..2 {
+        h.get_by_label(&format!("Move {} up", drawn[2])).click();
+        h.run_steps(3);
+    }
+    press_break(&mut h, &drawn[2]);
+    assert_eq!(legend_breaks(&h, li, legend).0, drawn[3..7]);
+    assert_eq!(break_check(&h, &drawn[2]), (false, true), "off, the first starts none again");
+}
+
+/// Under a filter, a check keeps the breaks of the rows hidden.
+#[test]
+fn a_legends_break_under_a_filter_keeps_the_hidden_ones() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, li, legend, drawn) = a_legend_to_break(8);
+    press_break(&mut h, &drawn[1]);
+    let depth = h.state().session.undo_depth();
+    let filter = h.get_by_role_and_label(Role::TextInput, "Filter layers");
+    filter.focus();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Filter layers").type_text(&drawn[2]);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::CheckBox, &format!("{} starts a column", drawn[1])).is_none());
+    assert_eq!(h.state().session.undo_depth(), depth, "filtering sends nothing");
+    press_break(&mut h, &drawn[2]);
+    assert_eq!(legend_breaks(&h, li, legend).0, drawn[1..3]);
+}
+
+/// Remove Column Breaks, beside the disabled Columns box, clears every break in one step, one on a
+/// layer with no row of its own too; without breaks there is no button.
+#[test]
+fn a_legends_column_breaks_are_all_removed_from_the_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (mut h, li, legend, drawn) = a_legend_to_break(0);
+    assert!(h.query_by_label("Remove Column Breaks").is_none(), "nothing to remove");
+    h.state_mut().run("layout.update", json!({"element": legend, "columnBreaks": ["Rivers"]})).unwrap();
+    // On the map still, but no longer listed, as a raster drawn on a ramp: no row for it.
+    h.state_mut().session.map_mut().layers.iter_mut().find(|l| l.name == "Rivers").unwrap().graphics = true;
+    h.run_steps(3);
+    assert!(drawn.iter().any(|n| n == "Rivers"));
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Rivers starts a column").is_none());
+    // In a row of its own: beside the box it widened the pane past its edge, 1200 here.
+    let button = h.get_by_label("Remove Column Breaks").rect();
+    let columns = h.get_by_role_and_label(Role::SpinButton, "Columns").rect();
+    assert!(button.max.x <= 1200.0 && button.min.y >= columns.max.y, "{button:?} {columns:?}");
+    let depth = h.state().session.undo_depth();
+    h.get_by_label("Remove Column Breaks").click();
+    h.run_steps(3);
+    assert!(legend_breaks(&h, li, legend).0.is_empty());
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    assert!(!h.get_by_role_and_label(Role::SpinButton, "Columns").accesskit_node().is_disabled());
+    assert!(h.query_by_label("Remove Column Breaks").is_none());
+}

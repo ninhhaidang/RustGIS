@@ -5,6 +5,7 @@ mod checklist;
 mod colorbar;
 mod frame;
 mod legend;
+mod legend_breaks;
 mod north;
 mod picture;
 mod scalebar;

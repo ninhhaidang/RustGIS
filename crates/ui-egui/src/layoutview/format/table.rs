@@ -52,6 +52,7 @@ pub(super) fn table_columns(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
             also: String::new(),
             ticked,
             movable: ticked,
+            mark: None,
         };
         // Without a choice, every field in the layer's order. A chosen one keeps the name the
         // table stores, as it is drawn: one the layer has lost stays listed.
@@ -97,6 +98,8 @@ pub(super) fn table_columns(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, 
         Pick::Swap(a, b) if a < next.len() && b < next.len() => next.swap(a, b),
         Pick::Swap(..) => return,
         Pick::Reset => next.clear(),
+        // A table's rows have no second check.
+        Pick::Mark(..) => return,
     }
     // Every field in the layer's order is no choice: the table saves none.
     if next.iter().copied().eq(all()) {

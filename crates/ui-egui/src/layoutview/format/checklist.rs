@@ -22,6 +22,18 @@ pub(super) struct Row {
     pub(super) ticked: bool,
     /// Whether ▲ and ▼ move it, past other movable rows.
     pub(super) movable: bool,
+    /// A second check beside the arrows, where the section has one.
+    pub(super) mark: Option<Mark>,
+}
+
+/// A row's second check. Its texts come translated.
+pub(super) struct Mark {
+    pub(super) on: bool,
+    /// What it's named for, apart from the row's own check.
+    pub(super) name: String,
+    pub(super) hover: &'static str,
+    /// Why it can't be changed, shown as its hover then.
+    pub(super) disabled: Option<String>,
 }
 
 /// What the section says and allows. Its texts come translated.
@@ -49,6 +61,8 @@ pub(super) enum Pick {
     Shown(Vec<usize>, bool),
     /// Two rows to change places, the upper first.
     Swap(usize, usize),
+    /// A row's second check ticked (true) or unticked.
+    Mark(usize, bool),
     Reset,
 }
 
@@ -150,6 +164,15 @@ pub(super) fn checklist(
                                 if arrow(ui, "▲", above.is_some(), tl!("Move up"), crate::i18n::fmt("Move {name} up", &args)) {
                                     swap = above.map(|j| (j, i));
                                 }
+                                if let Some(m) = &row.mark {
+                                    let (free, mut on) = (m.disabled.is_none(), m.on);
+                                    let r = ui.add_enabled(free, egui::Checkbox::new(&mut on, "↵"));
+                                    r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, free, m.on, &m.name));
+                                    if r.on_hover_text(m.hover).on_disabled_hover_text(m.disabled.as_deref().unwrap_or_default()).changed()
+                                    {
+                                        pick = Some(Pick::Mark(i, on));
+                                    }
+                                }
                                 ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                     ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
                                     if let Some(d) = &details {
@@ -226,7 +249,15 @@ mod tests {
             };
             let rows = || {
                 count.set(count.get() + 1);
-                vec![Row { name: "a".into(), key: "a".into(), text: "a".into(), also: String::new(), ticked: true, movable: true }]
+                vec![Row {
+                    name: "a".into(),
+                    key: "a".into(),
+                    text: "a".into(),
+                    also: String::new(),
+                    ticked: true,
+                    movable: true,
+                    mark: None,
+                }]
             };
             checklist(ui, &spec, rows, None);
         });
