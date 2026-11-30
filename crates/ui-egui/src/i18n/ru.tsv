@@ -96,6 +96,7 @@ A new GeoPackage	Новый GeoPackage
 A new table in a GeoPackage	Новая таблица в GeoPackage
 A node cannot connect to itself.	Узел не может соединяться сам с собой.
 A notebook of text and command cells.	Блокнот из текстовых и командных ячеек.
+a number is too large to read ({e})	число слишком велико для чтения ({e})
 A password or token in the address was left out of the saved connection definition.	Пароль или токен в адресе не включён в сохранённое определение подключения.
 A picture of the results is left out: {first}	Изображение результатов не включено: {first}
 A place or an address	Место или адрес
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	Добавить табли
 Add the current view as a keyframe.	Добавить текущий вид как ключевой кадр.
 Add the item's bands as one image, for the part of the map in view	Добавить каналы элемента одним изображением для видимой части карты
 Add The National Map Service	Добавить сервис The National Map
+Add this asset to the map	Добавить этот ресурс на карту
 Add this GeoTIFF to the map	Добавить этот GeoTIFF на карту
 Add this MCP server to your agent:	Добавьте этот MCP-сервер в своего агента:
 Add Tile Layer	Добавить слой тайлов
@@ -290,6 +292,7 @@ Add Tile Layer…	Добавить слой тайлов…
 Add To Current Selection	Добавить к текущей выборке
 Add to Favourites	Добавить в избранное
 Add to Map	Добавить на карту
+Add to map	Добавить на карту
 Add to Time Slider	Добавить на ползунок времени
 Add to: {layer}	Добавить в: {layer}
 Add two or more rasters	Добавьте два или более растра
@@ -454,6 +457,7 @@ Arrange	Упорядочить
 Arrange Element	Упорядочить элемент
 Arrow	Стрелка
 Arrowheads	Наконечники стрелок
+As listed	Как задано
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	Задайте вопрос о своих данных или опишите, что сделать с картой. Помощник выполняет команды RustGIS за вас; любое изменение можно отменить.
 Ask about the map, or tell it what to do…	Спросите о карте или скажите, что сделать…
 Ask about your data, or tell the assistant what to do with the map.	Спросите о своих данных или скажите помощнику, что сделать с картой.
@@ -464,6 +468,7 @@ Asking the catalog…	Запрос к каталогу…
 Asking the map service…	Запрос к картографическому сервису…
 Asking the NLDI…	Запрос к NLDI…
 Asset	Ресурс
+Assets	Ресурсы
 Assign Escape	Назначить Escape
 Assistant settings	Настройки помощника
 At both ends	На обоих концах
@@ -619,6 +624,7 @@ By Coordinates…	По координатам…
 By Expression	По выражению
 By label	По подписи
 By layer	По слою
+By name	По имени
 By Place or Address	По месту или адресу
 By Place or Address…	По месту или адресу…
 By radius	По радиусу
@@ -1007,8 +1013,10 @@ Copy details	Копировать подробности
 Copy diagnostics	Копировать диагностику
 Copy Group	Копировать группу
 Copy into the project	Копировать в проект
+Copy JSON	Копировать JSON
 Copy Layer	Копировать слой
 Copy Layers	Копировать слои
+Copy link	Копировать ссылку
 Copy Parameters	Копировать параметры
 Copy Path	Копировать путь
 Copy Run As Code	Копировать запуск как код
@@ -1768,6 +1776,7 @@ Follow the System	Как в системе
 Follow the time slider	Следовать за ползунком времени
 Font	Шрифт
 font URL has no file name	в URL шрифта нет имени файла
+Footprint	Контур
 for a store that doesn't say	для хранилища, где это не указано
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	Для ArcGIS Online ID клиента — это собственное приложение RustGIS. Для портала ArcGIS Enterprise зарегистрируйте на нём приложение OAuth (Content › New item › Developer credentials) с URL перенаправления {redirect} и укажите его ID клиента.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	Для img1.tiff предлагать img1.geojson. Место выберите в диалоге сохранения.
@@ -1780,6 +1789,7 @@ Forget Saved Password	Забыть сохранённый пароль
 Forget this plugin: the app stops trying to load it at start.	Забыть этот модуль: приложение перестанет пытаться загружать его при запуске.
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Забывает вход, удаляет вход, запомненный на этом компьютере, и очищает кэш загрузок.
 Format	Формат
+Formatted	Форматированный
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Найдены: {names}. Агент работает с этой картой через инструменты RustGIS и свои собственные (веб, скрипты, файлы) в отдельной папке, которая сохраняется в Документы › RustGIS › Agent work. Он спрашивает вас перед каждым действием.
 Fr	Пт
 Frame rate	Частота кадров
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	Гидрография
 Icechunk only, not read yet	Только Icechunk, пока не читается
+ID	ID
 Id: {id}	Id: {id}
 Identify	Идентифицировать
 Identify WMS Layer	Идентифицировать слой WMS
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	Он устан
 It's too large to keep in the browser: install it again on your next visit.	Модуль слишком велик для хранения в браузере: установите его заново при следующем посещении.
 Italic	Курсив
 Italy	Италия
+Item	Элемент
 Item Pop-ups	Всплывающие окна элементов
 Item {id}	Элемент {id}
 its copy kept in the browser is damaged: {error}	его копия, сохранённая в браузере, повреждена: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	Рисунок для журнала, 1 колонка (90 мм)
 Journal figure, 1.5 columns (140 mm)	Рисунок для журнала, 1,5 колонки (140 мм)
 Journal figure, 2 columns (190 mm)	Рисунок для журнала, 2 колонки (190 мм)
+JSON	JSON
 JSON value	Значение JSON
 Keep a history of every edit to the layer, to look back or restore.	Хранить историю всех правок слоя, чтобы просматривать или восстанавливать их.
 Keep an archive of edits	Хранить архив правок
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	Сохраняет части двух полигональных слоёв, покрытые только одним из них, с атрибутами этого слоя.
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	Хранит токен в системном хранилище учётных данных, чтобы он был доступен при следующем запуске RustGIS. Если флажок снят, ранее запомненный токен удаляется при сохранении другого.
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	Хранит имя пользователя и пароль в системном хранилище учётных данных, чтобы RustGIS входил сам при следующем запуске. Не для учётной записи с двухфакторной аутентификацией. Если флажок снят, ранее запомненный вход удаляется при входе.
+Kept in the order you give them, with ▲ and ▼	В заданном вами порядке, с помощью ▲ и ▼
 Kernel Density	Плотность ядра
 Kernel Type	Тип ядра
 Key	Key
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	Сочетания клавиш
 Keyboard shortcuts.	Сочетания клавиш.
 Keys are available for this session but were not remembered on this computer.	Ключи доступны в течение этого сеанса, но не запомнены на этом компьютере.
 Keys are kept for this session only: there is no credential store to remember them in here.	Ключи хранятся только в течение этого сеанса: здесь нет хранилища учётных данных, чтобы их запомнить.
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	Ключи перечислены в алфавитном порядке; у повторяющегося ключа остаётся последнее значение.
 Keys from	Ключи из
 Keys were saved for this connection, but there is no credential store here to read them from.	Для этого подключения были сохранены ключи, но здесь нет хранилища учётных данных, из которого их можно прочитать.
 Kilometers	Километры
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	Равноугольная коническая Ламб
 Lambert Cylindrical Equal Area	Равновеликая цилиндрическая Ламберта
 Landscape	Альбомная
 Language	Язык
+larger than {n} MB	больше {n} MB
 Largest first	Сначала крупные
 Lasso	Лассо
 Lasso (draw)	Лассо (рисование)
@@ -2386,6 +2402,7 @@ Link Cursors	Связать курсоры
 Link to the file	Связать с файлом
 Link Views	Связать виды
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	Связан с {path}: читается на месте, по одному виду за раз. Проект хранит расположение файла, а не его объекты: чтобы редактировать его или определить проекцию, сначала выполните «Загрузить все объекты».
+Links	Ссылки
 List	Список
 List a Dataset's Files	Список файлов набора данных
 List by data source	Список по источникам данных
@@ -2784,6 +2801,7 @@ Next Page	Следующая страница
 NLDI result cleared.	Результат NLDI очищен.
 NLDI returned no plottable navigation source.	NLDI не вернул навигационного источника, который можно построить.
 No	Нет
+No address: it can't be read or resolved against the document's address	Нет адреса: его нельзя прочитать или разрешить относительно адреса документа
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	На этом компьютере не найдено агентов с поддержкой ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose).
 No AlphaEarth layer on the map	На карте нет слоя AlphaEarth
 No bookmark matches the filter.	Нет закладок, соответствующих фильтру.
@@ -2839,7 +2857,6 @@ No products	Нет продуктов
 No project changes to undo or redo.	Нет изменений проекта для отмены или повтора.
 No project opened or saved yet	Проекты ещё не открывались и не сохранялись
 No project sources are waiting for an S3 connection.	Нет источников проекта, ожидающих подключения S3.
-No properties	Нет свойств
 No relationships (Data Design › Relationships)	Нет отношений (Структура данных › Отношения)
 No relationships yet	Отношений пока нет
 No reports yet. Publish › New Report lists the selected layer's records.	Отчётов пока нет. Публикация › Новый отчёт выводит записи выбранного слоя.
@@ -2890,6 +2907,7 @@ Not applied yet.	Ещё не применено.
 Not available for {platform}	Недоступно для {platform}
 Not bound	Не привязан
 Not for texts: a text is edited in the Format pane.	Не для текстов: текст редактируется на панели «Формат».
+not JSON: {e}	не JSON: {e}
 Not loaded	Не загружено
 not needed	не требуется
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	Не на телефоне: эти инструменты работают как отдельная программа, которую телефон запустить не может. Используйте их в RustGIS на компьютере.
@@ -2919,6 +2937,7 @@ Now: {crs}	Сейчас: {crs}
 Nugget	Самородок
 NULL	NULL
 Nulls	Пустые значения
+number out of range	число вне допустимого диапазона
 Observations (observer, date, species, count)	Наблюдения (наблюдатель, дата, вид, количество)
 observer height m	высота наблюдателя, м
 Ocean	Океан
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	Или выполните в Pow
 Or run, for Claude Code or Codex:	Или выполните для Claude Code или Codex:
 Order	Порядок
 ORDER BY	ORDER BY
+Order Classes	Порядок классов
 Ordinary Kriging	Обычный кригинг
 Orientation	Ориентация
 Origin	Начало
@@ -3083,6 +3103,7 @@ output layer name	имя выходного слоя
 Output Name	Имя результата
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	Более 1000 инструментов для растров, векторов, LiDAR, гидрологии и рельефа, работающих в браузере, после однократной загрузки около 25 МБ.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	Более 1000 инструментов для растров, векторов, LiDAR, гидрологии и рельефа в необязательной загрузке размером около 20 МБ.
+over the limit	превышен предел
 Overlapping	Пересекающиеся
 Overlay	Наложение
 overlay	наложение
@@ -3405,6 +3426,7 @@ Reading the catalog…	Чтение каталога…
 Reading the embeddings…	Чтение эмбеддингов…
 Reading the file's layers…	Чтение слоёв файла…
 Reading the installed fonts…	Чтение установленных шрифтов…
+Reading the item…	Чтение элемента…
 Reading the store… ({n} files to go)	Чтение хранилища… (осталось файлов: {n})
 Reading the tileset of {name}	Чтение набора тайлов {name}
 Reading the time series…	Чтение временного ряда…
@@ -3426,6 +3448,7 @@ Recover	Восстановить
 Recover unsaved work?	Восстановить несохранённую работу?
 Recovered unsaved work in {name}. Save to keep it.	Несохранённая работа восстановлена в {name}. Сохраните, чтобы её не потерять.
 Rectangle	Прямоугольник
+recursion limit	предел рекурсии
 Red	Красный
 Redo	Повторить
 Redo (Ctrl+Y)	Повторить (Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	Показывать вершины
 Show where this step's command is, to do it yourself	Показать, где находится команда этого шага, чтобы выполнить её самостоятельно
 Show {n} Steps	Показать шаги ({n})
 showing everything through {to}	показано всё до {to}
+Showing the first {shown} of {total} bytes; Copy takes all of it	Показаны первые {shown} из {total} байт; копируется всё целиком
 showing {date}	показано {date}
 showing {from} to {to}	показано с {from} по {to}
 Showing {n} datasets.	Показано наборов данных: {n}.
@@ -4129,6 +4153,7 @@ something assumed	что-то предположено
 Sort	Сортировка
 Sort by	Сортировать по
 Sort: {field}	Сортировка: {field}
+Sorted by name, or by number when the values are numbers	По имени или по числу, если значения — числа
 Source	Источник
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	буквы 100-километ
 The active project or map changed; reopen Define Projection for the intended layer.	Активный проект или карта изменились; снова откройте «Определить проекцию» для нужного слоя.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Активный проект или карта изменились; снова откройте диалог GeoPackage для нужного слоя.
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	Активный проект или карта изменились; снова откройте диалог PostGIS для нужного слоя.
+the address answered with a document that is not a single item (its type is not Feature)	по адресу получен документ, который не является одним элементом (его тип не Feature)
+the address answered with a document that is not this item (it has no id)	по адресу получен документ, который не является этим элементом (у него нет id)
+the address answered with a document that is not this item ({found})	по адресу получен документ, который не является этим элементом ({found})
+the address answered with an item of another collection ({found})	по адресу получен элемент другой коллекции ({found})
 The address fields are empty in every row.	Поля адреса пусты во всех строках.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	Другие параметры адреса в исходном виде, например encrypt=strict или ca=…: они остаются в адресе.
 The AI Assistant is off. Pictures not attached: {n}.	ИИ-помощник выключен. Не прикреплено изображений: {n}.
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	Кубы данных добавляет нас�
 The distance between lines, as a multiple of the usual	Расстояние между строками, кратное обычному
 The distance between two marks along the line	Расстояние между двумя знаками вдоль линии
 The distance to widen by is a number, 0 or more	Расстояние расширения — число, 0 или больше
+the document is more than {n} MB once laid out	после раскладки документ занимает больше {n} MB
+the document is nested too deeply to read ({e})	вложенность документа слишком глубока для чтения ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	Скачанные переводы не содержат ни одного из этих инструментов: возможно, они для другой версии GeoLibre.
 the Earthdata Login token	токен Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	Восточное и северное смещения в выбранной системе; либо вместо обоих ссылка UTM или MGRS или восточное и северное смещения с их системой.
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	проекционная систем
 The installed GeoLibre runner lists no tools.	Установленный модуль запуска GeoLibre не содержит инструментов.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	Установщик скачивается и проверяется. RustGIS закрывается, устанавливает обновление и открывается снова.
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	Цвета, отступы и размеры текста интерфейса: встроенная тема или файл из папки тем.
+the item's id or collection is too long to check against its document	id или коллекция элемента слишком длинные для сверки с его документом
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	Собственный документ элемента не прочитан: {e}. Вместо этого RustGIS прочитал вот что: первые 100 простых свойств, длинный текст обрезан.
 The job covers the map view	Задание охватывает вид карты
 The kept tool translations can't be read: {error}	Не удаётся прочитать сохранённые переводы инструментов: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	Ключ добавляется к каждому запросу по этому адресу как этот параметр. Он никогда не сохраняется в подключении или проекте.
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	Это изо
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	Это изображение не может быть маркером: RustGIS уже декодировал максимум изображений маркеров до перезапуска; перезапустите его, чтобы использовать другое
 This image is too large for a marker: at most about 1.5 MiB	Это изображение слишком велико для маркера: не более примерно 1,5 MiB
 This image is unavailable. Choose another image or No image.	Это изображение недоступно. Выберите другое изображение или «Без изображения».
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	У этого элемента нет собственного адреса для чтения, поэтому RustGIS прочитал вот что: первые 100 простых свойств, длинный текст обрезан.
 This item is from a local or private network, whose files Bands and Index don't read yet	Этот элемент из локальной или частной сети, файлы которой «Каналы» и «Индекс» пока не читают
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Собственный адрес этого элемента слишком длинный для чтения (более 2000 символов), поэтому RustGIS прочитал вот что: первые 100 простых свойств, длинный текст обрезан.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	В этом слое есть правки, которых ещё нет в его файле. «Опубликовать в источник» записывает их в файл.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	В этом слое есть правки, которых нет в его файле, а файл изменился на диске после чтения. «Опубликовать в источник» отказывается перезаписывать это изменение; «Экспорт объектов» сохраняет правки в новом файле.
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	В этом слое есть правки, которых нет в его файле. «Опубликовать в источник» не может записать их, пока файл не вернётся к прочитанному состоянию; «Экспорт объектов» сохраняет их в новом файле.
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM zone 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM zone 49N
 Volume	Объём
 Wait for the original image grid before drawing.	Дождитесь сетки исходного изображения перед рисованием.
+Wait for the request under way to finish, then add the asset	Дождитесь завершения текущего запроса, затем добавьте ресурс
 Wait for the run to finish	Дождитесь завершения запуска
 Wait for the Script pane's run to finish	Дождитесь завершения запуска на панели скриптов
 Waiting for the browser…	Ожидание браузера…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	Шире (±3 шага)
 Width	Толщина
 Width (mm)	Ширина (мм)
 Width (points)	Ширина (пункты)
+Will skip {count} shortcut binding kept by the native menu: {keys}	Будет пропущено назначений сочетаний клавиш, занятых системным меню: {count} ({keys})
+Will skip {count} shortcut bindings kept by the native menu: {keys}	Будет пропущено назначений сочетаний клавиш, занятых системным меню: {count} ({keys})
 Windows	Окна
 Winkel Tripel	Винкель-Трипель
 Wireframe	Каркас

@@ -96,6 +96,7 @@ A new GeoPackage	Un nuovo GeoPackage
 A new table in a GeoPackage	Una nuova tabella in un GeoPackage
 A node cannot connect to itself.	Un nodo non può collegarsi a se stesso.
 A notebook of text and command cells.	Un notebook di celle di testo e di comando.
+a number is too large to read ({e})	un numero è troppo grande per essere letto ({e})
 A password or token in the address was left out of the saved connection definition.	Una password o un token presente nell'indirizzo è stato escluso dalla definizione della connessione salvata.
 A picture of the results is left out: {first}	Un'immagine dei risultati è esclusa: {first}
 A place or an address	Un luogo o un indirizzo
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	Aggiungi la tabella degli a
 Add the current view as a keyframe.	Aggiungi la vista corrente come fotogramma chiave.
 Add the item's bands as one image, for the part of the map in view	Aggiungi le bande dell'item come un'unica immagine, per la parte di mappa visibile
 Add The National Map Service	Aggiungi servizio The National Map
+Add this asset to the map	Aggiungi questo asset alla mappa
 Add this GeoTIFF to the map	Aggiungi questo GeoTIFF alla mappa
 Add this MCP server to your agent:	Aggiungi questo server MCP al tuo agente:
 Add Tile Layer	Aggiungi layer di tile
@@ -290,6 +292,7 @@ Add Tile Layer…	Aggiungi layer di tile…
 Add To Current Selection	Aggiungi alla selezione corrente
 Add to Favourites	Aggiungi ai preferiti
 Add to Map	Aggiungi alla mappa
+Add to map	Aggiungi alla mappa
 Add to Time Slider	Aggiungi al cursore temporale
 Add to: {layer}	Aggiungi a: {layer}
 Add two or more rasters	Aggiungi due o più raster
@@ -454,6 +457,7 @@ Arrange	Disponi
 Arrange Element	Disponi elemento
 Arrow	Freccia
 Arrowheads	Punte di freccia
+As listed	Come elencate
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	Fai una domanda sui tuoi dati, o descrivi cosa fare con la mappa. L'assistente esegue i comandi di RustGIS per te; ogni modifica può essere annullata.
 Ask about the map, or tell it what to do…	Chiedi qualcosa sulla mappa, o digli cosa fare…
 Ask about your data, or tell the assistant what to do with the map.	Chiedi qualcosa sui tuoi dati, o di' all'assistente cosa fare con la mappa.
@@ -464,6 +468,7 @@ Asking the catalog…	Interrogazione del catalogo…
 Asking the map service…	Interrogazione del servizio di mappe…
 Asking the NLDI…	Interrogazione dell'NLDI…
 Asset	Asset
+Assets	Asset
 Assign Escape	Assegna Escape
 Assistant settings	Impostazioni dell'assistente
 At both ends	A entrambe le estremità
@@ -619,6 +624,7 @@ By Coordinates…	Per coordinate…
 By Expression	Per espressione
 By label	Per etichetta
 By layer	Per layer
+By name	Per nome
 By Place or Address	Per luogo o indirizzo
 By Place or Address…	Per luogo o indirizzo…
 By radius	Per raggio
@@ -1007,8 +1013,10 @@ Copy details	Copia dettagli
 Copy diagnostics	Copia diagnostica
 Copy Group	Copia gruppo
 Copy into the project	Copia nel progetto
+Copy JSON	Copia JSON
 Copy Layer	Copia layer
 Copy Layers	Copia layer
+Copy link	Copia link
 Copy Parameters	Copia parametri
 Copy Path	Copia percorso
 Copy Run As Code	Copia esecuzione come codice
@@ -1768,6 +1776,7 @@ Follow the System	Segui il sistema
 Follow the time slider	Segui il cursore temporale
 Font	Carattere
 font URL has no file name	l'URL del carattere non ha un nome di file
+Footprint	Impronta
 for a store that doesn't say	per un archivio che non lo indica
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	Per ArcGIS Online, l'ID client è l'app di RustGIS. Per un portale ArcGIS Enterprise, registra su di esso un'app OAuth (Contenuto › Nuovo elemento › Credenziali sviluppatore) il cui URL di reindirizzamento sia {redirect} e indica il suo ID client.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	Per img1.tiff, suggerisci img1.geojson. Scegli la posizione nella finestra di salvataggio.
@@ -1780,6 +1789,7 @@ Forget Saved Password	Dimentica password salvata
 Forget this plugin: the app stops trying to load it at start.	Dimentica questo plugin: l'app smette di tentare di caricarlo all'avvio.
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Dimentica l'accesso, elimina quello ricordato su questo computer e svuota la cache dei download.
 Format	Formato
+Formatted	Formattato
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Trovati: {names}. Un agente lavora su questa mappa con gli strumenti di RustGIS e con i propri (web, script, file), in una cartella sua conservata in Documenti › RustGIS › Agent work. Ti chiede prima di ogni azione.
 Fr	Ve
 Frame rate	Frequenza dei fotogrammi
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	Idrografia
 Icechunk only, not read yet	Solo Icechunk, non ancora letto
+ID	ID
 Id: {id}	Id: {id}
 Identify	Identifica
 Identify WMS Layer	Identifica layer WMS
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	È installato m
 It's too large to keep in the browser: install it again on your next visit.	È troppo grande per essere conservato nel browser: installalo di nuovo alla prossima visita.
 Italic	Corsivo
 Italy	Italia
+Item	Item
 Item Pop-ups	Pop-up degli elementi
 Item {id}	Item {id}
 its copy kept in the browser is damaged: {error}	la sua copia conservata nel browser è danneggiata: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	Figura per rivista, 1 colonna (90 mm)
 Journal figure, 1.5 columns (140 mm)	Figura per rivista, 1,5 colonne (140 mm)
 Journal figure, 2 columns (190 mm)	Figura per rivista, 2 colonne (190 mm)
+JSON	JSON
 JSON value	Valore JSON
 Keep a history of every edit to the layer, to look back or restore.	Conserva una cronologia di ogni modifica al layer, per consultarla o ripristinarla.
 Keep an archive of edits	Conserva un archivio delle modifiche
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	Conserva le parti di due layer di poligoni coperte da uno solo di essi, con gli attributi di quel layer.
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	Conserva il token nell'archivio delle credenziali del sistema, così è disponibile al riavvio di RustGIS. Se deselezionato, un token ricordato in precedenza viene eliminato quando ne salvi un altro.
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	Conserva il nome utente e la password nell'archivio delle credenziali del sistema, così RustGIS accede da solo al riavvio. Non per un account con autenticazione a due fattori. Se deselezionato, un accesso ricordato in precedenza viene eliminato quando accedi.
+Kept in the order you give them, with ▲ and ▼	Mantenute nell'ordine che scegli, con ▲ e ▼
 Kernel Density	Densità kernel
 Kernel Type	Tipo di kernel
 Key	Key
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	Scorciatoie da tastiera
 Keyboard shortcuts.	Scorciatoie da tastiera.
 Keys are available for this session but were not remembered on this computer.	Le chiavi sono disponibili per questa sessione ma non sono state ricordate su questo computer.
 Keys are kept for this session only: there is no credential store to remember them in here.	Le chiavi vengono conservate solo per questa sessione: qui non c'è un archivio credenziali in cui ricordarle.
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	Le chiavi sono elencate in ordine alfabetico e una chiave ripetuta mantiene il suo ultimo valore.
 Keys from	Chiavi da
 Keys were saved for this connection, but there is no credential store here to read them from.	Sono state salvate chiavi per questa connessione, ma qui non c'è un archivio credenziali da cui leggerle.
 Kilometers	Chilometri
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	Conica conforme di Lambert
 Lambert Cylindrical Equal Area	Cilindrica equivalente di Lambert
 Landscape	Orizzontale
 Language	Lingua
+larger than {n} MB	più grande di {n} MB
 Largest first	Prima i più grandi
 Lasso	Lazo
 Lasso (draw)	Lazo (disegno)
@@ -2386,6 +2402,7 @@ Link Cursors	Collega cursori
 Link to the file	Collega al file
 Link Views	Collega viste
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	Collegato a {path}: letto sul posto, una vista alla volta. Il progetto conserva dove si trova il file, non i suoi elementi: per modificarlo o definirne la proiezione, usa prima Carica tutti gli elementi.
+Links	Link
 List	Elenca
 List a Dataset's Files	Elenca i file di un dataset
 List by data source	Elenca per origine dati
@@ -2784,6 +2801,7 @@ Next Page	Pagina successiva
 NLDI result cleared.	Risultato NLDI cancellato.
 NLDI returned no plottable navigation source.	L'NLDI non ha restituito alcuna sorgente di navigazione tracciabile.
 No	No
+No address: it can't be read or resolved against the document's address	Nessun indirizzo: non può essere letto né risolto rispetto all'indirizzo del documento
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	Su questo computer non sono stati trovati agenti che parlano ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose).
 No AlphaEarth layer on the map	Nessun layer AlphaEarth sulla mappa
 No bookmark matches the filter.	Nessun segnalibro corrisponde al filtro.
@@ -2839,7 +2857,6 @@ No products	Nessun prodotto
 No project changes to undo or redo.	Nessuna modifica del progetto da annullare o ripetere.
 No project opened or saved yet	Nessun progetto ancora aperto o salvato
 No project sources are waiting for an S3 connection.	Nessuna origine del progetto è in attesa di una connessione S3.
-No properties	Nessuna proprietà
 No relationships (Data Design › Relationships)	Nessuna relazione (Progettazione dati › Relazioni)
 No relationships yet	Ancora nessuna relazione
 No reports yet. Publish › New Report lists the selected layer's records.	Ancora nessun report. Pubblica › Nuovo report elenca i record del layer selezionato.
@@ -2890,6 +2907,7 @@ Not applied yet.	Non ancora applicato.
 Not available for {platform}	Non disponibile per {platform}
 Not bound	Non collegato
 Not for texts: a text is edited in the Format pane.	Non per i testi: un testo si modifica nel pannello Formato.
+not JSON: {e}	non è JSON: {e}
 Not loaded	Non caricato
 not needed	non necessaria
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	Non su un telefono: questi strumenti vengono eseguiti come un programma a sé, che un telefono non può eseguire. Usali in RustGIS su un computer.
@@ -2919,6 +2937,7 @@ Now: {crs}	Ora: {crs}
 Nugget	Effetto pepita
 NULL	NULL
 Nulls	Valori nulli
+number out of range	numero fuori intervallo
 Observations (observer, date, species, count)	Osservazioni (osservatore, data, specie, conteggio)
 observer height m	altezza osservatore m
 Ocean	Oceano
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	Oppure esegui in PowerShell, per
 Or run, for Claude Code or Codex:	Oppure esegui, per Claude Code o Codex:
 Order	Ordine
 ORDER BY	ORDER BY
+Order Classes	Ordina classi
 Ordinary Kriging	Kriging ordinario
 Orientation	Orientamento
 Origin	Origine
@@ -3083,6 +3103,7 @@ output layer name	nome del layer di output
 Output Name	Nome output
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	Oltre 1.000 strumenti raster, vettoriali, LiDAR, idrologici e del terreno che funzionano nel browser, con un unico download di circa 25 MB.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	Oltre 1.000 strumenti raster, vettoriali, LiDAR, idrologici e del terreno, in un download facoltativo di circa 20 MB.
+over the limit	oltre il limite
 Overlapping	Sovrapposte
 Overlay	Sovrapposizione
 overlay	sovrapposizione
@@ -3405,6 +3426,7 @@ Reading the catalog…	Lettura del catalogo…
 Reading the embeddings…	Lettura degli embedding…
 Reading the file's layers…	Lettura dei layer del file…
 Reading the installed fonts…	Lettura dei caratteri installati…
+Reading the item…	Lettura dell'item…
 Reading the store… ({n} files to go)	Lettura dell'archivio… (mancano {n} file)
 Reading the tileset of {name}	Lettura del tileset di {name}
 Reading the time series…	Lettura della serie temporale…
@@ -3426,6 +3448,7 @@ Recover	Recupera
 Recover unsaved work?	Recuperare il lavoro non salvato?
 Recovered unsaved work in {name}. Save to keep it.	Lavoro non salvato recuperato in {name}. Salva per conservarlo.
 Rectangle	Rettangolo
+recursion limit	limite di ricorsione
 Red	Rosso
 Redo	Ripeti
 Redo (Ctrl+Y)	Ripeti (Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	Mostra vertici
 Show where this step's command is, to do it yourself	Mostra dove si trova il comando di questo passaggio, per eseguirlo da te
 Show {n} Steps	Mostra {n} passaggi
 showing everything through {to}	mostra tutto fino a {to}
+Showing the first {shown} of {total} bytes; Copy takes all of it	Sono mostrati i primi {shown} di {total} byte; Copia prende tutto
 showing {date}	mostra {date}
 showing {from} to {to}	mostra da {from} a {to}
 Showing {n} datasets.	Visualizzazione di {n} dataset.
@@ -4129,6 +4153,7 @@ something assumed	qualcosa di presunto
 Sort	Ordina
 Sort by	Ordina per
 Sort: {field}	Ordinamento: {field}
+Sorted by name, or by number when the values are numbers	Ordinate per nome, o per numero quando i valori sono numeri
 Source	Origine
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	le lettere del quadrato di 10
 The active project or map changed; reopen Define Projection for the intended layer.	Il progetto o la mappa attivi sono cambiati; riapri Definisci proiezione per il layer desiderato.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Il progetto o la mappa attivi sono cambiati; riapri la finestra di GeoPackage per il layer desiderato.
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	Il progetto o la mappa attiva è cambiato; riapri la finestra di dialogo PostGIS per il layer desiderato.
+the address answered with a document that is not a single item (its type is not Feature)	l'indirizzo ha risposto con un documento che non è un singolo item (il suo tipo non è Feature)
+the address answered with a document that is not this item (it has no id)	l'indirizzo ha risposto con un documento che non è questo item (non ha un id)
+the address answered with a document that is not this item ({found})	l'indirizzo ha risposto con un documento che non è questo item ({found})
+the address answered with an item of another collection ({found})	l'indirizzo ha risposto con un item di un'altra collezione ({found})
 The address fields are empty in every row.	I campi dell'indirizzo sono vuoti in tutte le righe.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	Le altre opzioni dell'indirizzo, così come sono scritte, ad esempio encrypt=strict o ca=…: restano nell'indirizzo.
 The AI Assistant is off. Pictures not attached: {n}.	L'Assistente IA è disattivato. Immagini non allegate: {n}.
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	L'applicazione desktop aggiunge cubi di dati
 The distance between lines, as a multiple of the usual	La distanza tra le righe, come multiplo di quella normale
 The distance between two marks along the line	La distanza tra due segni lungo la linea
 The distance to widen by is a number, 0 or more	La distanza di allargamento è un numero, 0 o superiore
+the document is more than {n} MB once laid out	il documento supera {n} MB una volta impaginato
+the document is nested too deeply to read ({e})	il documento è annidato troppo in profondità per essere letto ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	Le traduzioni scaricate non nominano nessuno di questi strumenti: potrebbero essere per un'altra versione di GeoLibre.
 the Earthdata Login token	il token Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	La coordinata est e la coordinata nord nel sistema scelto; oppure un riferimento UTM o MGRS, o una coordinata est e una nord con il loro sistema, al posto di entrambe.
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	il sistema proiettato delle immagini,
 The installed GeoLibre runner lists no tools.	L'esecutore GeoLibre installato non elenca alcuno strumento.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	Il programma di installazione viene scaricato e verificato. RustGIS si chiude, installa l'aggiornamento e si riapre.
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	I colori, le spaziature e le dimensioni del testo dell'interfaccia: un tema integrato o un file della cartella dei temi.
+the item's id or collection is too long to check against its document	l'id o la collezione dell'item sono troppo lunghi per essere confrontati con il suo documento
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	Il documento proprio dell'item non è stato letto: {e}. Ecco invece ciò che RustGIS ne ha letto: le prime 100 proprietà semplici, con i testi lunghi tagliati.
 The job covers the map view	Il lavoro copre la vista della mappa
 The kept tool translations can't be read: {error}	Le traduzioni degli strumenti conservate non possono essere lette: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	La chiave viene aggiunta a ogni richiesta a questo indirizzo come questo parametro. Non viene mai salvata nella connessione o nel progetto.
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	Questa immagi
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	Questa immagine non può essere un marcatore: RustGIS ha già decodificato tutte le immagini di marcatore consentite fino al riavvio; riavvialo per usarne un'altra
 This image is too large for a marker: at most about 1.5 MiB	Questa immagine è troppo grande per un marcatore: al massimo circa 1,5 MiB
 This image is unavailable. Choose another image or No image.	Questa immagine non è disponibile. Scegli un'altra immagine o Nessuna immagine.
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Questo item non ha un proprio indirizzo da leggere, quindi ecco ciò che RustGIS ne ha letto: le prime 100 proprietà semplici, con i testi lunghi tagliati.
 This item is from a local or private network, whose files Bands and Index don't read yet	Questo item proviene da una rete locale o privata, i cui file Bande e Indice non leggono ancora
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	L'indirizzo proprio di questo item è troppo lungo per essere letto (oltre 2.000 caratteri), quindi ecco ciò che RustGIS ne ha letto: le prime 100 proprietà semplici, con i testi lunghi tagliati.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	Questo layer ha modifiche che il suo file non ha ancora. Pubblica nella sorgente le scrive nel file.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	Questo layer ha modifiche che il suo file non ha, e il file è cambiato su disco da quando è stato letto. Pubblica nella sorgente si rifiuta invece di sovrascrivere quella modifica; Esporta elementi conserva le modifiche in un nuovo file.
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	Questo layer ha modifiche che il suo file non ha. Pubblica nella sorgente non può scriverle finché il file non torna com'era quando è stato letto; Esporta elementi le conserva in un nuovo file.
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM zone 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM zone 49N
 Volume	Volume
 Wait for the original image grid before drawing.	Attendi la griglia dell'immagine originale prima di disegnare.
+Wait for the request under way to finish, then add the asset	Attendi che la richiesta in corso finisca, poi aggiungi l'asset
 Wait for the run to finish	Attendi la fine dell'esecuzione
 Wait for the Script pane's run to finish	Attendi che finisca l'esecuzione del pannello Script
 Waiting for the browser…	In attesa del browser…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	Più ampio (±3 passi)
 Width	Spessore
 Width (mm)	Larghezza (mm)
 Width (points)	Larghezza (punti)
+Will skip {count} shortcut binding kept by the native menu: {keys}	Verrà saltata {count} associazione di scorciatoia riservata al menu nativo: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	Verranno saltate {count} associazioni di scorciatoie riservate al menu nativo: {keys}
 Windows	Finestre
 Winkel Tripel	Winkel Tripel
 Wireframe	Wireframe

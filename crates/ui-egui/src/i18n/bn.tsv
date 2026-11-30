@@ -96,6 +96,7 @@ A new GeoPackage	একটি নতুন GeoPackage
 A new table in a GeoPackage	একটি GeoPackage-এ নতুন টেবিল
 A node cannot connect to itself.	একটি node নিজেই নিজের সঙ্গে সংযুক্ত হতে পারে না।
 A notebook of text and command cells.	টেক্সট ও কমান্ড সেলসহ একটি notebook।
+a number is too large to read ({e})	একটি সংখ্যা পড়ার জন্য খুব বড় ({e})
 A password or token in the address was left out of the saved connection definition.	ঠিকানার পাসওয়ার্ড বা token সংরক্ষিত সংযোগের সংজ্ঞা থেকে বাদ দেওয়া হয়েছে।
 A picture of the results is left out: {first}	ফলাফলের একটি ছবি বাদ পড়েছে: {first}
 A place or an address	একটি স্থান বা ঠিকানা
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	map frame-এ একটি 
 Add the current view as a keyframe.	বর্তমান view-কে keyframe হিসেবে যোগ করুন।
 Add the item's bands as one image, for the part of the map in view	দৃশ্যমান মানচিত্রের অংশের জন্য আইটেমের ব্যান্ডগুলো একটি ছবি হিসেবে যোগ করুন
 Add The National Map Service	The National Map Service যোগ করুন
+Add this asset to the map	এই asset মানচিত্রে যোগ করুন
 Add this GeoTIFF to the map	এই GeoTIFF মানচিত্রে যোগ করুন
 Add this MCP server to your agent:	আপনার agent-এ এই MCP server যোগ করুন:
 Add Tile Layer	Tile layer যোগ করুন
@@ -290,6 +292,7 @@ Add Tile Layer…	Tile layer যোগ করুন…
 Add To Current Selection	বর্তমান নির্বাচনে যোগ করুন
 Add to Favourites	প্রিয়তে যোগ করুন
 Add to Map	মানচিত্রে যোগ করুন
+Add to map	মানচিত্রে যোগ করুন
 Add to Time Slider	Time slider-এ যোগ করুন
 Add to: {layer}	যেখানে যোগ হবে: {layer}
 Add two or more rasters	দুই বা ততোধিক রাস্টার যোগ করুন
@@ -454,6 +457,7 @@ Arrange	সাজান
 Arrange Element	Element সাজান
 Arrow	তীর
 Arrowheads	তীরের মাথা
+As listed	তালিকার ক্রমে
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	আপনার ডেটা সম্পর্কে প্রশ্ন করুন, অথবা মানচিত্রে কী করতে হবে তা বলুন। Assistant আপনার হয়ে RustGIS কমান্ড চালায়; প্রতিটি পরিবর্তন ফিরিয়ে নেওয়া যায়।
 Ask about the map, or tell it what to do…	মানচিত্র সম্পর্কে জিজ্ঞেস করুন, অথবা কী করতে হবে বলুন…
 Ask about your data, or tell the assistant what to do with the map.	আপনার ডেটা সম্পর্কে জিজ্ঞেস করুন, অথবা মানচিত্রে কী করতে হবে assistant-কে বলুন।
@@ -464,6 +468,7 @@ Asking the catalog…	ক্যাটালগে খোঁজা হচ্ছ�
 Asking the map service…	Map service-কে জিজ্ঞাসা করা হচ্ছে…
 Asking the NLDI…	NLDI-কে জিজ্ঞেস করা হচ্ছে…
 Asset	Asset
+Assets	Asset-সমূহ
 Assign Escape	Escape নির্ধারণ করুন
 Assistant settings	Assistant-এর সেটিংস
 At both ends	দুই প্রান্তে
@@ -619,6 +624,7 @@ By Coordinates…	স্থানাঙ্ক দিয়ে…
 By Expression	এক্সপ্রেশন দিয়ে
 By label	লেবেল অনুযায়ী
 By layer	Layer অনুযায়ী
+By name	নাম অনুসারে
 By Place or Address	স্থান বা ঠিকানা দিয়ে
 By Place or Address…	স্থান বা ঠিকানা দিয়ে…
 By radius	ব্যাসার্ধ অনুযায়ী
@@ -1007,8 +1013,10 @@ Copy details	বিবরণ কপি করুন
 Copy diagnostics	ডায়াগনস্টিক কপি করুন
 Copy Group	Group কপি করুন
 Copy into the project	প্রজেক্টে কপি করুন
+Copy JSON	JSON কপি করুন
 Copy Layer	Layer কপি করুন
 Copy Layers	Layer-গুলো কপি করুন
+Copy link	লিংক কপি করুন
 Copy Parameters	প্যারামিটার কপি করুন
 Copy Path	Path কপি করুন
 Copy Run As Code	Run as code কপি করুন
@@ -1768,6 +1776,7 @@ Follow the System	সিস্টেম অনুসরণ করুন
 Follow the time slider	Time slider অনুসরণ করুন
 Font	ফন্ট
 font URL has no file name	ফন্টের URL-এ কোনো ফাইলের নাম নেই
+Footprint	ফুটপ্রিন্ট
 for a store that doesn't say	যে store এটি উল্লেখ করে না তার জন্য
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	ArcGIS Online-এর জন্য client ID হলো RustGIS-এর নিজস্ব app। ArcGIS Enterprise পোর্টালের জন্য সেখানে একটি OAuth app নিবন্ধন করুন (Content › New item › Developer credentials), যার redirect URL হবে {redirect}, এবং তার client ID দিন।
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	img1.tiff-এর জন্য img1.geojson প্রস্তাব করুন। সংরক্ষণ ডায়ালগে অবস্থান বেছে নিন।
@@ -1780,6 +1789,7 @@ Forget Saved Password	সংরক্ষিত পাসওয়ার্ড �
 Forget this plugin: the app stops trying to load it at start.	এই প্লাগইন ভুলে যান: অ্যাপ শুরুতে আর এটি লোড করার চেষ্টা করবে না।
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	সাইন ইন ভুলে যায়, এই কম্পিউটারে মনে রাখা সাইন ইন মুছে দেয় এবং ডাউনলোড ক্যাশ খালি করে।
 Format	ফরম্যাট
+Formatted	সাজানো
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	পাওয়া গেছে: {names}। একটি agent RustGIS-এর tool ব্যবহার করে এই মানচিত্রে কাজ করে এবং নিজের web, script ও file নিজস্ব folder-এ রাখে, যা Documents › RustGIS › Agent work-এ থাকে। প্রতিটি action-এর আগে এটি আপনাকে জিজ্ঞেস করে।
 Fr	শু
 Frame rate	ফ্রেম রেট
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	হাইড্রোগ্রাফি
 Icechunk only, not read yet	শুধু Icechunk, এখনো পড়া হয়নি
+ID	ID
 Id: {id}	ID: {id}
 Identify	শনাক্ত করুন
 Identify WMS Layer	WMS layer শনাক্ত করুন
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	এটি ই�
 It's too large to keep in the browser: install it again on your next visit.	এটি browser-এ রাখার জন্য অনেক বড়: পরেরবার আসলে আবার ইনস্টল করুন।
 Italic	ইটালিক
 Italy	ইতালি
+Item	আইটেম
 Item Pop-ups	Item pop-up
 Item {id}	আইটেম {id}
 its copy kept in the browser is damaged: {error}	ব্রাউজারে রাখা এর কপি ক্ষতিগ্রস্ত: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	জার্নাল চিত্র, ১ কলাম (৯০ mm)
 Journal figure, 1.5 columns (140 mm)	জার্নাল চিত্র, ১.৫ কলাম (১৪০ mm)
 Journal figure, 2 columns (190 mm)	জার্নাল চিত্র, ২ কলাম (১৯০ mm)
+JSON	JSON
 JSON value	JSON মান
 Keep a history of every edit to the layer, to look back or restore.	পরে পর্যালোচনা বা পুনরুদ্ধারের জন্য layer-এর প্রতিটি edit-এর ইতিহাস রাখুন।
 Keep an archive of edits	Edit-এর archive রাখুন
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	দুটি polygon layer-এর যে অংশ শুধু একটি ঢাকে সেগুলো রাখে, সেই layer-এর attribute সহ।
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	Token সিস্টেমের credential store-এ রাখে, যাতে RustGIS আবার শুরু হলে এটি থাকে। টিক না দিলে, আগে মনে রাখা token অন্যটি সংরক্ষণ করলে মুছে যায়।
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	ব্যবহারকারীর নাম ও পাসওয়ার্ড সিস্টেমের credential store-এ রাখে, যাতে RustGIS আবার চালু হলে নিজেই সাইন ইন করে। দুই-ধাপ যাচাইকরণসহ অ্যাকাউন্টের জন্য নয়। টিক না দিলে, সাইন ইন করার সময় আগে মনে রাখা সাইন ইন মুছে যায়।
+Kept in the order you give them, with ▲ and ▼	▲ ও ▼ দিয়ে আপনার দেওয়া ক্রমে রাখা হয়
 Kernel Density	কার্নেল ঘনত্ব
 Kernel Type	কার্নেলের ধরন
 Key	কী
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	কীবোর্ড শর্টকাট
 Keyboard shortcuts.	কীবোর্ড শর্টকাট।
 Keys are available for this session but were not remembered on this computer.	Key এই সেশনে পাওয়া যাচ্ছে, কিন্তু এই কম্পিউটারে মনে রাখা হয়নি।
 Keys are kept for this session only: there is no credential store to remember them in here.	Key শুধু এই সেশনের জন্য রাখা হয়: এখানে মনে রাখার মতো কোনো credential store নেই।
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	কী-গুলো বর্ণানুক্রমে তালিকাভুক্ত, এবং পুনরাবৃত্ত কী তার শেষ মানটি রাখে।
 Keys from	যেখান থেকে key
 Keys were saved for this connection, but there is no credential store here to read them from.	এই সংযোগের জন্য key সংরক্ষিত হয়েছিল, কিন্তু এখানে সেগুলো পড়ার মতো কোনো credential store নেই।
 Kilometers	কিলোমিটার
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	Lambert Conformal Conic
 Lambert Cylindrical Equal Area	Lambert Cylindrical Equal Area
 Landscape	আড়াআড়ি
 Language	ভাষা
+larger than {n} MB	{n} MB-এর চেয়ে বড়
 Largest first	বড়টি আগে
 Lasso	ল্যাসো
 Lasso (draw)	ল্যাসো (আঁকা)
@@ -2386,6 +2402,7 @@ Link Cursors	কার্সর লিংক করুন
 Link to the file	ফাইলের সাথে লিংক করুন
 Link Views	View লিংক করুন
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	{path}-এর সাথে লিংক করা: একই জায়গায় পড়া হয়, একবারে একটি দৃশ্য। প্রজেক্ট ফাইলটি কোথায় আছে তা রাখে, এর ফিচার নয়: সম্পাদনা করতে বা এর প্রজেকশন নির্ধারণ করতে আগে সব ফিচার লোড করুন।
+Links	লিংকসমূহ
 List	তালিকা করুন
 List a Dataset's Files	একটি dataset-এর file তালিকাভুক্ত করুন
 List by data source	data source অনুযায়ী তালিকা
@@ -2784,6 +2801,7 @@ Next Page	পরবর্তী পৃষ্ঠা
 NLDI result cleared.	NLDI ফলাফল মুছে ফেলা হয়েছে।
 NLDI returned no plottable navigation source.	NLDI কোনো plot করা যায় এমন navigation source ফেরত দেয়নি।
 No	না
+No address: it can't be read or resolved against the document's address	কোনো ঠিকানা নেই: এটি পড়া যায় না বা নথির ঠিকানার সাপেক্ষে নির্ণয় করা যায় না
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	এই কম্পিউটারে ACP-সমর্থিত কোনো agent (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) পাওয়া যায়নি।
 No AlphaEarth layer on the map	মানচিত্রে কোনো AlphaEarth layer নেই
 No bookmark matches the filter.	কোনো bookmark filter-এর সঙ্গে মেলে না।
@@ -2839,7 +2857,6 @@ No products	কোনো পণ্য নেই
 No project changes to undo or redo.	পূর্বাবস্থায় ফেরানো বা আবার করার মতো কোনো প্রজেক্ট পরিবর্তন নেই।
 No project opened or saved yet	এখনও কোনো project খোলা বা সংরক্ষিত হয়নি
 No project sources are waiting for an S3 connection.	কোনো প্রজেক্ট source S3 সংযোগের অপেক্ষায় নেই।
-No properties	কোনো property নেই
 No relationships (Data Design › Relationships)	কোনো relationship নেই (Data Design › Relationships)
 No relationships yet	এখনও কোনো relationship নেই
 No reports yet. Publish › New Report lists the selected layer's records.	এখনও কোনো report নেই। Publish › New Report নির্বাচিত layer-এর record-গুলো তালিকাভুক্ত করে।
@@ -2890,6 +2907,7 @@ Not applied yet.	এখনও প্রয়োগ করা হয়নি।
 Not available for {platform}	{platform}-এর জন্য উপলব্ধ নয়
 Not bound	যুক্ত নয়
 Not for texts: a text is edited in the Format pane.	টেক্সটের জন্য নয়: Format pane-এ টেক্সট সম্পাদনা করা হয়।
+not JSON: {e}	JSON নয়: {e}
 Not loaded	লোড হয়নি
 not needed	প্রয়োজন নেই
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	ফোনে নয়: এই টুলগুলো নিজস্ব একটি প্রোগ্রাম হিসেবে চলে, যা ফোন চালাতে পারে না। কম্পিউটারে RustGIS-এ এগুলো ব্যবহার করুন।
@@ -2919,6 +2937,7 @@ Now: {crs}	এখন: {crs}
 Nugget	Nugget
 NULL	NULL
 Nulls	Null মান
+number out of range	সংখ্যা সীমার বাইরে
 Observations (observer, date, species, count)	পর্যবেক্ষণ (পর্যবেক্ষক, তারিখ, প্রজাতি, সংখ্যা)
 observer height m	পর্যবেক্ষকের উচ্চতা m
 Ocean	মহাসাগর
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	অথবা Claude Code বা 
 Or run, for Claude Code or Codex:	অথবা Claude Code বা Codex-এর জন্য চালান:
 Order	ক্রম
 ORDER BY	ORDER BY
+Order Classes	শ্রেণির ক্রম
 Ordinary Kriging	অর্ডিনারি ক্রিগিং
 Orientation	অভিমুখ
 Origin	উৎপত্তি
@@ -3083,6 +3103,7 @@ output layer name	output layer-এর নাম
 Output Name	Output-এর নাম
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	প্রায় 25 MB-এর একবারের ডাউনলোডে browser-এ চলে এমন ১,০০০-এর বেশি raster, vector, LiDAR, hydrology ও terrain tool।
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	প্রায় 20 MB-এর ঐচ্ছিক ডাউনলোডে ১,০০০-এর বেশি raster, vector, LiDAR, hydrology ও terrain tool।
+over the limit	সীমার বেশি
 Overlapping	একটির ওপর আরেকটি পড়া
 Overlay	ওভারলে
 overlay	ওভারলে
@@ -3405,6 +3426,7 @@ Reading the catalog…	Catalog পড়া হচ্ছে…
 Reading the embeddings…	Embedding পড়া হচ্ছে…
 Reading the file's layers…	ফাইলের layer পড়া হচ্ছে…
 Reading the installed fonts…	ইনস্টল করা ফন্ট পড়া হচ্ছে…
+Reading the item…	আইটেম পড়া হচ্ছে…
 Reading the store… ({n} files to go)	Store পড়া হচ্ছে… (আরও {n}টি file বাকি)
 Reading the tileset of {name}	{name}-এর tileset পড়া হচ্ছে
 Reading the time series…	টাইম সিরিজ পড়া হচ্ছে…
@@ -3426,6 +3448,7 @@ Recover	পুনরুদ্ধার করুন
 Recover unsaved work?	অসংরক্ষিত কাজ পুনরুদ্ধার করবেন?
 Recovered unsaved work in {name}. Save to keep it.	{name}-এ অসংরক্ষিত কাজ পুনরুদ্ধার হয়েছে। রাখতে সংরক্ষণ করুন।
 Rectangle	আয়তক্ষেত্র
+recursion limit	রিকার্শন সীমা
 Red	লাল
 Redo	আবার করুন
 Redo (Ctrl+Y)	আবার করুন (Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	Vertex দেখান
 Show where this step's command is, to do it yourself	এই ধাপের command কোথায় আছে দেখান, যাতে আপনি নিজে করতে পারেন
 Show {n} Steps	{n}টি ধাপ দেখান
 showing everything through {to}	{to} পর্যন্ত সব দেখানো হচ্ছে
+Showing the first {shown} of {total} bytes; Copy takes all of it	{total} বাইটের প্রথম {shown} বাইট দেখানো হচ্ছে; কপি করলে পুরোটাই নেওয়া হয়
 showing {date}	{date} দেখানো হচ্ছে
 showing {from} to {to}	{from} থেকে {to} পর্যন্ত দেখানো হচ্ছে
 Showing {n} datasets.	{n}টি dataset দেখানো হচ্ছে।
@@ -4129,6 +4153,7 @@ something assumed	কিছু ধরে নেওয়া হয়েছে
 Sort	সাজান
 Sort by	সাজানোর ভিত্তি
 Sort: {field}	সাজানো: {field}
+Sorted by name, or by number when the values are numbers	নাম অনুসারে সাজানো, অথবা মানগুলো সংখ্যা হলে সংখ্যা অনুসারে
 Source	উৎস
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	এই জোনে 100 km �
 The active project or map changed; reopen Define Projection for the intended layer.	সক্রিয় প্রজেক্ট বা মানচিত্র বদলে গেছে; কাঙ্ক্ষিত layer-এর জন্য অভিক্ষেপ নির্ধারণ আবার খুলুন।
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	সক্রিয় প্রজেক্ট বা মানচিত্র বদলে গেছে; কাঙ্ক্ষিত layer-এর জন্য GeoPackage dialog আবার খুলুন।
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	সক্রিয় প্রজেক্ট বা মানচিত্র বদলেছে; কাঙ্ক্ষিত লেয়ারের জন্য PostGIS ডায়ালগ আবার খুলুন।
+the address answered with a document that is not a single item (its type is not Feature)	ঠিকানাটি এমন একটি নথি ফেরত দিয়েছে যা একক আইটেম নয় (এর ধরন Feature নয়)
+the address answered with a document that is not this item (it has no id)	ঠিকানাটি এমন একটি নথি ফেরত দিয়েছে যা এই আইটেম নয় (এর কোনো id নেই)
+the address answered with a document that is not this item ({found})	ঠিকানাটি এমন একটি নথি ফেরত দিয়েছে যা এই আইটেম নয় ({found})
+the address answered with an item of another collection ({found})	ঠিকানাটি অন্য সংগ্রহের একটি আইটেম ফেরত দিয়েছে ({found})
 The address fields are empty in every row.	প্রতিটি সারিতে ঠিকানার field ফাঁকা।
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	ঠিকানার অন্যান্য বিকল্প, যেমন লেখা আছে, যেমন encrypt=strict বা ca=…: এগুলো ঠিকানাতেই থাকে।
 The AI Assistant is off. Pictures not attached: {n}.	AI সহকারী বন্ধ। যুক্ত না করা ছবি: {n}।
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	Desktop app data cube যোগ করে
 The distance between lines, as a multiple of the usual	লাইনের মধ্যে দূরত্ব, স্বাভাবিকের গুণিতক হিসেবে
 The distance between two marks along the line	রেখা বরাবর দুটি মার্কের মধ্যে দূরত্ব
 The distance to widen by is a number, 0 or more	যতটা প্রশস্ত করা হবে সেই দূরত্ব একটি সংখ্যা, 0 বা তার বেশি
+the document is more than {n} MB once laid out	সাজানোর পর নথিটি {n} MB-এর বেশি
+the document is nested too deeply to read ({e})	নথিটি পড়ার জন্য খুব গভীরভাবে নেস্টেড ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	ডাউনলোড করা অনুবাদে এই টুলগুলোর কোনোটির নাম নেই: এগুলো হয়তো অন্য GeoLibre সংস্করণের।
 the Earthdata Login token	Earthdata Login টোকেন
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	বেছে নেওয়া পদ্ধতিতে easting ও northing; অথবা দুটির বদলে একটি UTM বা MGRS রেফারেন্স, কিংবা পদ্ধতিসহ একটি easting ও northing।
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	ছবিগুলোর projected �
 The installed GeoLibre runner lists no tools.	ইনস্টল করা GeoLibre runner কোনো tool তালিকাভুক্ত করেনি।
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	ইনস্টলার ডাউনলোড ও যাচাই করা হয়েছে। RustGIS বন্ধ হবে, আপডেট ইনস্টল করবে এবং আবার খুলবে।
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	ইন্টারফেসের রং, ফাঁকা জায়গা ও টেক্সটের আকার: একটি বিল্ট-ইন থিম বা themes ফোল্ডারের একটি ফাইল।
+the item's id or collection is too long to check against its document	আইটেমের id বা সংগ্রহ এর নথির সাথে মিলিয়ে দেখার জন্য খুব দীর্ঘ
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	আইটেমের নিজস্ব নথি পড়া হয়নি: {e}। এর বদলে RustGIS এর যা পড়েছে তা এই: প্রথম 100টি সাধারণ বৈশিষ্ট্য, দীর্ঘ লেখা ছেঁটে।
 The job covers the map view	Job map view জুড়ে রয়েছে
 The kept tool translations can't be read: {error}	রাখা টুলের অনুবাদ পড়া যায় না: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	এই ঠিকানায় প্রতিটি অনুরোধে key-টি এই parameter হিসেবে যোগ করা হয়। এটি কখনো সংযোগ বা প্রজেক্টে সংরক্ষিত হয় না।
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	এই ছব
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	এই ছবি মার্কার হতে পারে না: পুনরায় চালু না হওয়া পর্যন্ত RustGIS যত মার্কার ছবি ডিকোড করে, তত ইতিমধ্যে করেছে; অন্য ছবি ব্যবহার করতে এটি পুনরায় চালু করুন
 This image is too large for a marker: at most about 1.5 MiB	এই ছবি মার্কারের জন্য খুব বড়: সর্বোচ্চ প্রায় 1.5 MiB
 This image is unavailable. Choose another image or No image.	এই ছবি পাওয়া যাচ্ছে না। অন্য একটি ছবি বা কোনো ছবি নেই বেছে নিন।
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	এই আইটেমের পড়ার মতো নিজস্ব কোনো ঠিকানা নেই, তাই RustGIS এর যা পড়েছে তা এই: প্রথম 100টি সাধারণ বৈশিষ্ট্য, দীর্ঘ লেখা ছেঁটে।
 This item is from a local or private network, whose files Bands and Index don't read yet	এই আইটেম একটি লোকাল বা প্রাইভেট নেটওয়ার্কের, যার ফাইল ব্যান্ড ও ইনডেক্স এখনো পড়ে না
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	এই আইটেমের নিজস্ব ঠিকানা পড়ার জন্য খুব দীর্ঘ (2,000 অক্ষরের বেশি), তাই RustGIS এর যা পড়েছে তা এই: প্রথম 100টি সাধারণ বৈশিষ্ট্য, দীর্ঘ লেখা ছেঁটে।
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	এই লেয়ারে এমন সম্পাদনা আছে যা এর ফাইলে এখনো নেই। উৎসে প্রকাশ করুন সেগুলো ফাইলে লেখে।
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	এই লেয়ারে এমন সম্পাদনা আছে যা এর ফাইলে নেই, এবং পড়ার পর ফাইলটি ডিস্কে পরিবর্তিত হয়েছে। উৎসে প্রকাশ করুন সেই পরিবর্তন মুছে লেখার বদলে প্রত্যাখ্যান করে; ফিচার রপ্তানি সম্পাদনাগুলো একটি নতুন ফাইলে রাখে।
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	এই লেয়ারে এমন সম্পাদনা আছে যা এর ফাইলে নেই। ফাইলটি পড়ার সময়ের অবস্থায় না ফেরা পর্যন্ত উৎসে প্রকাশ করুন সেগুলো লিখতে পারে না; ফিচার রপ্তানি সেগুলো একটি নতুন ফাইলে রাখে।
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM zone 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM zone 49N
 Volume	আয়তন
 Wait for the original image grid before drawing.	আঁকার আগে মূল ছবির গ্রিডের জন্য অপেক্ষা করুন।
+Wait for the request under way to finish, then add the asset	চলমান অনুরোধ শেষ হওয়া পর্যন্ত অপেক্ষা করুন, তারপর asset যোগ করুন
 Wait for the run to finish	রান শেষ হওয়া পর্যন্ত অপেক্ষা করুন
 Wait for the Script pane's run to finish	Script pane-এর রান শেষ হওয়া পর্যন্ত অপেক্ষা করুন
 Waiting for the browser…	Browser-এর জন্য অপেক্ষা করা হচ্ছে…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	আরও প্রশস্ত (±৩ ধাপ)
 Width	প্রস্থ
 Width (mm)	প্রস্থ (mm)
 Width (points)	প্রস্থ (points)
+Will skip {count} shortcut binding kept by the native menu: {keys}	নেটিভ মেনুর রাখা {count}টি শর্টকাট বাইন্ডিং বাদ দেওয়া হবে: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	নেটিভ মেনুর রাখা {count}টি শর্টকাট বাইন্ডিং বাদ দেওয়া হবে: {keys}
 Windows	উইন্ডোসমূহ
 Winkel Tripel	Winkel Tripel
 Wireframe	ওয়্যারফ্রেম

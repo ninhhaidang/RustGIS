@@ -96,6 +96,7 @@ A new GeoPackage	GeoPackage baru
 A new table in a GeoPackage	Tabel baru dalam GeoPackage
 A node cannot connect to itself.	Node tidak dapat terhubung ke dirinya sendiri.
 A notebook of text and command cells.	Buku catatan berisi sel teks dan sel perintah.
+a number is too large to read ({e})	angka terlalu besar untuk dibaca ({e})
 A password or token in the address was left out of the saved connection definition.	Kata sandi atau token di alamat tidak disertakan dalam definisi koneksi yang disimpan.
 A picture of the results is left out: {first}	Gambar hasil tidak disertakan: {first}
 A place or an address	Tempat atau alamat
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	Tambahkan tabel atribut dar
 Add the current view as a keyframe.	Tambahkan tampilan saat ini sebagai keyframe.
 Add the item's bands as one image, for the part of the map in view	Tambahkan band item sebagai satu gambar, untuk bagian peta yang terlihat
 Add The National Map Service	Tambah Layanan The National Map
+Add this asset to the map	Tambahkan aset ini ke peta
 Add this GeoTIFF to the map	Tambahkan GeoTIFF ini ke peta
 Add this MCP server to your agent:	Tambahkan server MCP ini ke agen Anda:
 Add Tile Layer	Tambah Layer Ubin
@@ -290,6 +292,7 @@ Add Tile Layer…	Tambah Layer Ubin…
 Add To Current Selection	Tambah ke Seleksi Saat Ini
 Add to Favourites	Tambah ke Favorit
 Add to Map	Tambah ke Peta
+Add to map	Tambah ke peta
 Add to Time Slider	Tambah ke Penggeser Waktu
 Add to: {layer}	Tambahkan ke: {layer}
 Add two or more rasters	Tambahkan dua raster atau lebih
@@ -454,6 +457,7 @@ Arrange	Atur
 Arrange Element	Atur Elemen
 Arrow	Panah
 Arrowheads	Kepala panah
+As listed	Sesuai daftar
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	Ajukan pertanyaan tentang data Anda, atau jelaskan apa yang harus dilakukan pada peta. Asisten menjalankan perintah RustGIS untuk Anda; setiap perubahan dapat diurungkan.
 Ask about the map, or tell it what to do…	Tanyakan tentang peta, atau beri tahu apa yang harus dilakukan…
 Ask about your data, or tell the assistant what to do with the map.	Tanyakan tentang data Anda, atau beri tahu asisten apa yang harus dilakukan pada peta.
@@ -464,6 +468,7 @@ Asking the catalog…	Menanyakan ke katalog…
 Asking the map service…	Menanyakan layanan peta…
 Asking the NLDI…	Menanyakan ke NLDI…
 Asset	Aset
+Assets	Aset
 Assign Escape	Tetapkan Escape
 Assistant settings	Pengaturan asisten
 At both ends	Di kedua ujung
@@ -619,6 +624,7 @@ By Coordinates…	Menurut Koordinat…
 By Expression	Menurut Ekspresi
 By label	Menurut label
 By layer	Per layer
+By name	Menurut nama
 By Place or Address	Menurut Tempat atau Alamat
 By Place or Address…	Menurut Tempat atau Alamat…
 By radius	Menurut jari-jari
@@ -1007,8 +1013,10 @@ Copy details	Salin detail
 Copy diagnostics	Salin diagnostik
 Copy Group	Salin Grup
 Copy into the project	Salin ke dalam proyek
+Copy JSON	Salin JSON
 Copy Layer	Salin Layer
 Copy Layers	Salin Layer
+Copy link	Salin tautan
 Copy Parameters	Salin Parameter
 Copy Path	Salin Path
 Copy Run As Code	Salin Jalankan sebagai Kode
@@ -1768,6 +1776,7 @@ Follow the System	Ikuti Sistem
 Follow the time slider	Ikuti penggeser waktu
 Font	Fon
 font URL has no file name	URL font tidak memiliki nama file
+Footprint	Jejak
 for a store that doesn't say	untuk penyimpanan yang tidak menyebutkannya
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	Untuk ArcGIS Online, ID klien adalah aplikasi milik RustGIS. Untuk portal ArcGIS Enterprise, daftarkan aplikasi OAuth di portal tersebut (Content › New item › Developer credentials) dengan URL pengalihan {redirect}, lalu berikan ID kliennya.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	Untuk img1.tiff, sarankan img1.geojson. Pilih lokasinya di dialog simpan.
@@ -1780,6 +1789,7 @@ Forget Saved Password	Lupakan Kata Sandi Tersimpan
 Forget this plugin: the app stops trying to load it at start.	Lupakan plugin ini: aplikasi berhenti mencoba memuatnya saat mulai.
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Melupakan proses masuk, menghapus yang diingat di komputer ini, dan mengosongkan cache unduhan.
 Format	Format
+Formatted	Terformat
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Ditemukan: {names}. Agen bekerja pada peta ini dengan alat RustGIS dan alatnya sendiri (web, skrip, file), di folder miliknya yang disimpan di Dokumen › RustGIS › Agent work. Agen meminta izin Anda sebelum setiap tindakan.
 Fr	Jm
 Frame rate	Laju bingkai
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	Hidrografi
 Icechunk only, not read yet	Hanya Icechunk, belum dapat dibaca
+ID	ID
 Id: {id}	Id: {id}
 Identify	Identifikasi
 Identify WMS Layer	Identifikasi Layer WMS
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	Sudah terpasang
 It's too large to keep in the browser: install it again on your next visit.	Plugin terlalu besar untuk disimpan di peramban: pasang ulang saat kunjungan berikutnya.
 Italic	Miring
 Italy	Italia
+Item	Item
 Item Pop-ups	Pop-up Item
 Item {id}	Item {id}
 its copy kept in the browser is damaged: {error}	salinannya yang disimpan di browser rusak: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	Gambar jurnal, 1 kolom (90 mm)
 Journal figure, 1.5 columns (140 mm)	Gambar jurnal, 1,5 kolom (140 mm)
 Journal figure, 2 columns (190 mm)	Gambar jurnal, 2 kolom (190 mm)
+JSON	JSON
 JSON value	Nilai JSON
 Keep a history of every edit to the layer, to look back or restore.	Simpan riwayat setiap suntingan pada layer, untuk ditinjau atau dipulihkan.
 Keep an archive of edits	Simpan arsip suntingan
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	Menyimpan bagian dua layer poligon yang hanya dicakup salah satunya, dengan atribut layer tersebut.
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	Menyimpan token di penyimpanan kredensial sistem, sehingga tetap ada saat RustGIS dimulai lagi. Jika tidak dicentang, token yang diingat sebelumnya dihapus saat Anda menyimpan token lain.
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	Menyimpan nama pengguna dan kata sandi di penyimpanan kredensial sistem, sehingga RustGIS otomatis masuk saat dijalankan lagi. Bukan untuk akun dengan autentikasi dua faktor. Jika tidak dicentang, proses masuk yang diingat sebelumnya dihapus saat Anda masuk.
+Kept in the order you give them, with ▲ and ▼	Disimpan dalam urutan yang Anda berikan, dengan ▲ dan ▼
 Kernel Density	Kepadatan Kernel
 Kernel Type	Jenis Kernel
 Key	Key
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	Pintasan keyboard
 Keyboard shortcuts.	Pintasan keyboard.
 Keys are available for this session but were not remembered on this computer.	Kunci tersedia untuk sesi ini tetapi tidak diingat di komputer ini.
 Keys are kept for this session only: there is no credential store to remember them in here.	Kunci hanya disimpan untuk sesi ini: di sini tidak ada penyimpanan kredensial untuk mengingatnya.
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	Kunci diurutkan menurut abjad, dan kunci yang berulang menyimpan nilai terakhirnya.
 Keys from	Kunci dari
 Keys were saved for this connection, but there is no credential store here to read them from.	Kunci telah disimpan untuk koneksi ini, tetapi di sini tidak ada penyimpanan kredensial untuk membacanya.
 Kilometers	Kilometer
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	Kerucut Konformal Lambert
 Lambert Cylindrical Equal Area	Silinder Luas Sama Lambert
 Landscape	Lanskap
 Language	Bahasa
+larger than {n} MB	lebih besar dari {n} MB
 Largest first	Terbesar dulu
 Lasso	Laso
 Lasso (draw)	Laso (gambar)
@@ -2386,6 +2402,7 @@ Link Cursors	Tautkan Kursor
 Link to the file	Tautkan ke file
 Link Views	Tautkan Tampilan
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	Ditautkan ke {path}: dibaca di tempat, satu tampilan setiap kali. Proyek menyimpan lokasi file, bukan fiturnya: untuk mengeditnya atau menentukan proyeksinya, jalankan Muat semua fitur terlebih dahulu.
+Links	Tautan
 List	Daftar
 List a Dataset's Files	Daftar File Dataset
 List by data source	Daftar menurut sumber data
@@ -2784,6 +2801,7 @@ Next Page	Halaman Berikutnya
 NLDI result cleared.	Hasil NLDI dihapus.
 NLDI returned no plottable navigation source.	NLDI tidak mengembalikan sumber navigasi yang dapat diplot.
 No	Tidak
+No address: it can't be read or resolved against the document's address	Tidak ada alamat: tidak dapat dibaca atau diselesaikan terhadap alamat dokumen
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	Tidak ditemukan agen yang mendukung ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) di komputer ini.
 No AlphaEarth layer on the map	Tidak ada layer AlphaEarth di peta
 No bookmark matches the filter.	Tidak ada penanda yang cocok dengan filter.
@@ -2839,7 +2857,6 @@ No products	Tidak ada produk
 No project changes to undo or redo.	Tidak ada perubahan proyek untuk diurungkan atau diulangi.
 No project opened or saved yet	Belum ada proyek yang dibuka atau disimpan
 No project sources are waiting for an S3 connection.	Tidak ada sumber proyek yang menunggu koneksi S3.
-No properties	Tidak ada properti
 No relationships (Data Design › Relationships)	Tidak ada relasi (Desain Data › Relasi)
 No relationships yet	Belum ada relasi
 No reports yet. Publish › New Report lists the selected layer's records.	Belum ada laporan. Publikasi › Laporan Baru mencantumkan rekaman layer terpilih.
@@ -2890,6 +2907,7 @@ Not applied yet.	Belum diterapkan.
 Not available for {platform}	Tidak tersedia untuk {platform}
 Not bound	Tidak terikat
 Not for texts: a text is edited in the Format pane.	Bukan untuk teks: teks diedit di panel Format.
+not JSON: {e}	bukan JSON: {e}
 Not loaded	Tidak dimuat
 not needed	tidak diperlukan
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	Tidak di ponsel: alat-alat ini berjalan sebagai program tersendiri, yang tidak dapat dijalankan ponsel. Gunakan di RustGIS pada komputer.
@@ -2919,6 +2937,7 @@ Now: {crs}	Sekarang: {crs}
 Nugget	Nugget
 NULL	NULL
 Nulls	Null
+number out of range	angka di luar rentang
 Observations (observer, date, species, count)	Observasi (pengamat, tanggal, spesies, jumlah)
 observer height m	tinggi pengamat m
 Ocean	Samudra
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	Atau jalankan di PowerShell, unt
 Or run, for Claude Code or Codex:	Atau jalankan, untuk Claude Code atau Codex:
 Order	Urutan
 ORDER BY	ORDER BY
+Order Classes	Urutkan Kelas
 Ordinary Kriging	Ordinary Kriging
 Orientation	Orientasi
 Origin	Asal
@@ -3083,6 +3103,7 @@ output layer name	nama layer keluaran
 Output Name	Nama Keluaran
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	Lebih dari 1.000 alat raster, vektor, LiDAR, hidrologi, dan medan yang berjalan di peramban, dengan unduhan sekali sekitar 25 MB.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	Lebih dari 1.000 alat raster, vektor, LiDAR, hidrologi, dan medan, dari unduhan opsional sekitar 20 MB.
+over the limit	melebihi batas
 Overlapping	Tumpang tindih
 Overlay	Overlay
 overlay	overlay
@@ -3405,6 +3426,7 @@ Reading the catalog…	Membaca katalog…
 Reading the embeddings…	Membaca embedding…
 Reading the file's layers…	Membaca layer file…
 Reading the installed fonts…	Membaca fon yang terpasang…
+Reading the item…	Membaca item…
 Reading the store… ({n} files to go)	Membaca penyimpanan… ({n} file lagi)
 Reading the tileset of {name}	Membaca tileset dari {name}
 Reading the time series…	Membaca deret waktu…
@@ -3426,6 +3448,7 @@ Recover	Pulihkan
 Recover unsaved work?	Pulihkan pekerjaan yang belum disimpan?
 Recovered unsaved work in {name}. Save to keep it.	Pekerjaan yang belum disimpan dipulihkan di {name}. Simpan untuk mempertahankannya.
 Rectangle	Persegi Panjang
+recursion limit	batas rekursi
 Red	Merah
 Redo	Ulangi
 Redo (Ctrl+Y)	Ulangi (Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	Tampilkan verteks
 Show where this step's command is, to do it yourself	Tunjukkan letak perintah langkah ini, agar Anda melakukannya sendiri
 Show {n} Steps	Tampilkan {n} Langkah
 showing everything through {to}	menampilkan semuanya hingga {to}
+Showing the first {shown} of {total} bytes; Copy takes all of it	Menampilkan {shown} byte pertama dari {total} byte; Salin mengambil semuanya
 showing {date}	menampilkan {date}
 showing {from} to {to}	menampilkan {from} hingga {to}
 Showing {n} datasets.	Menampilkan {n} dataset.
@@ -4129,6 +4153,7 @@ something assumed	sesuatu diasumsikan
 Sort	Urutkan
 Sort by	Urutkan menurut
 Sort: {field}	Urutkan: {field}
+Sorted by name, or by number when the values are numbers	Diurutkan menurut nama, atau menurut angka jika nilainya berupa angka
 Source	Sumber
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	huruf kotak 100 km tidak digu
 The active project or map changed; reopen Define Projection for the intended layer.	Proyek atau peta aktif berubah; buka kembali Tentukan Proyeksi untuk layer yang dimaksud.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Proyek atau peta aktif berubah; buka kembali dialog GeoPackage untuk layer yang dimaksud.
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	Proyek atau peta aktif berubah; buka kembali dialog PostGIS untuk layer yang dimaksud.
+the address answered with a document that is not a single item (its type is not Feature)	alamat menjawab dengan dokumen yang bukan satu item (tipenya bukan Feature)
+the address answered with a document that is not this item (it has no id)	alamat menjawab dengan dokumen yang bukan item ini (tidak memiliki id)
+the address answered with a document that is not this item ({found})	alamat menjawab dengan dokumen yang bukan item ini ({found})
+the address answered with an item of another collection ({found})	alamat menjawab dengan item dari koleksi lain ({found})
 The address fields are empty in every row.	Kolom alamat kosong di setiap baris.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	Opsi lain dari alamat, sebagaimana tertulis, seperti encrypt=strict atau ca=…: opsi tersebut tetap di alamat.
 The AI Assistant is off. Pictures not attached: {n}.	Asisten AI nonaktif. Gambar yang tidak dilampirkan: {n}.
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	Aplikasi desktop menambahkan kubus data
 The distance between lines, as a multiple of the usual	Jarak antarbaris, sebagai kelipatan jarak biasa
 The distance between two marks along the line	Jarak antara dua tanda di sepanjang garis
 The distance to widen by is a number, 0 or more	Jarak pelebaran berupa angka, 0 atau lebih
+the document is more than {n} MB once laid out	dokumen lebih dari {n} MB setelah ditata
+the document is nested too deeply to read ({e})	dokumen bersarang terlalu dalam untuk dibaca ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	Terjemahan yang diunduh tidak menyebut satu pun alat ini: mungkin untuk versi GeoLibre lain.
 the Earthdata Login token	token Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	Easting dan northing dalam sistem yang dipilih; atau referensi UTM atau MGRS, atau easting dan northing beserta sistemnya, sebagai pengganti keduanya.
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	sistem terproyeksi citra, jika tidak 
 The installed GeoLibre runner lists no tools.	Runner GeoLibre yang terpasang tidak mencantumkan alat apa pun.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	Penginstal diunduh dan diperiksa. RustGIS ditutup, memasang pembaruan, lalu terbuka lagi.
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	Warna, jarak, dan ukuran teks antarmuka: tema bawaan atau file dari folder tema.
+the item's id or collection is too long to check against its document	id atau koleksi item terlalu panjang untuk dicocokkan dengan dokumennya
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	Dokumen milik item ini tidak dibaca: {e}. Sebagai gantinya, inilah yang dibaca RustGIS darinya: 100 properti biasa pertama, teks panjang dipotong.
 The job covers the map view	Pekerjaan mencakup tampilan peta
 The kept tool translations can't be read: {error}	Terjemahan alat yang disimpan tidak dapat dibaca: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	Kunci ditambahkan ke setiap permintaan ke alamat ini sebagai parameter ini. Kunci tidak pernah disimpan di koneksi atau proyek.
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	Gambar ini ti
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	Gambar ini tidak dapat menjadi marker: RustGIS sudah mendekode gambar marker sebanyak batasnya hingga dimulai ulang; mulai ulang RustGIS untuk memakai gambar lain
 This image is too large for a marker: at most about 1.5 MiB	Gambar ini terlalu besar untuk marker: paling banyak sekitar 1,5 MiB
 This image is unavailable. Choose another image or No image.	Gambar ini tidak tersedia. Pilih gambar lain atau Tanpa gambar.
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Item ini tidak memiliki alamat sendiri untuk dibaca, jadi inilah yang dibaca RustGIS darinya: 100 properti biasa pertama, teks panjang dipotong.
 This item is from a local or private network, whose files Bands and Index don't read yet	Item ini berasal dari jaringan lokal atau privat, yang file-filenya belum dapat dibaca oleh Band dan Indeks
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Alamat item ini terlalu panjang untuk dibaca (lebih dari 2.000 karakter), jadi inilah yang dibaca RustGIS darinya: 100 properti biasa pertama, teks panjang dipotong.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	Layer ini memiliki suntingan yang belum ada di filenya. Publikasi ke Sumber menuliskannya ke file.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	Layer ini memiliki suntingan yang tidak ada di filenya, dan file berubah di disk sejak dibaca. Publikasi ke Sumber menolak alih-alih menimpa perubahan itu; Ekspor Fitur menyimpan suntingan di file baru.
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	Layer ini memiliki suntingan yang tidak ada di filenya. Publikasi ke Sumber tidak dapat menuliskannya sampai file kembali seperti saat dibaca; Ekspor Fitur menyimpannya di file baru.
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM zone 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM zone 49N
 Volume	Volume
 Wait for the original image grid before drawing.	Tunggu grid gambar asli sebelum menggambar.
+Wait for the request under way to finish, then add the asset	Tunggu hingga permintaan yang sedang berjalan selesai, lalu tambahkan aset
 Wait for the run to finish	Tunggu hingga eksekusi selesai
 Wait for the Script pane's run to finish	Tunggu hingga proses di panel Skrip selesai
 Waiting for the browser…	Menunggu peramban…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	Lebih lebar (±3 langkah)
 Width	Lebar
 Width (mm)	Lebar (mm)
 Width (points)	Lebar (poin)
+Will skip {count} shortcut binding kept by the native menu: {keys}	Akan melewati {count} penetapan pintasan yang dipegang oleh menu bawaan: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	Akan melewati {count} penetapan pintasan yang dipegang oleh menu bawaan: {keys}
 Windows	Jendela
 Winkel Tripel	Winkel Tripel
 Wireframe	Wireframe

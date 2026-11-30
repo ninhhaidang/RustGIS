@@ -99,6 +99,7 @@ A new GeoPackage	新的 GeoPackage
 A new table in a GeoPackage	GeoPackage 中的新表
 A node cannot connect to itself.	節點不能連接到自身。
 A notebook of text and command cells.	由文字儲存格和命令儲存格組成的筆記本。
+a number is too large to read ({e})	數字過大，無法讀取（{e}）
 A password or token in the address was left out of the saved connection definition.	網址中的密碼或權杖未寫入儲存的連線定義。
 A picture of the results is left out: {first}	結果圖片已省略：{first}
 A place or an address	地點或地址
@@ -289,6 +290,7 @@ Add the attribute table of a layer in the map frame.	新增地圖框中某個圖
 Add the current view as a keyframe.	將目前檢視新增為關鍵影格。
 Add the item's bands as one image, for the part of the map in view	為地圖目前檢視的範圍，將此項目的波段新增為一幅影像
 Add The National Map Service	新增 The National Map 服務
+Add this asset to the map	將此資產新增到地圖
 Add this GeoTIFF to the map	將此 GeoTIFF 新增到地圖
 Add this MCP server to your agent:	將此 MCP 伺服器新增到您的代理程式：
 Add Tile Layer	新增圖磚圖層
@@ -296,6 +298,7 @@ Add Tile Layer…	新增圖磚圖層…
 Add To Current Selection	新增至目前選取
 Add to Favourites	新增到我的最愛
 Add to Map	新增到地圖
+Add to map	新增到地圖
 Add to Time Slider	新增到時間滑桿
 Add to: {layer}	新增至：{layer}
 Add two or more rasters	請新增兩個以上的網格
@@ -461,6 +464,7 @@ Arrange	排列
 Arrange Element	排列元素
 Arrow	箭頭
 Arrowheads	箭頭樣式
+As listed	依清單
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	提出有關資料的問題，或描述要對地圖進行的操作。助理會為您執行 RustGIS 命令；每項變更都可以復原。
 Ask about the map, or tell it what to do…	詢問有關地圖的問題，或告訴它要做什麼…
 Ask about your data, or tell the assistant what to do with the map.	詢問有關資料的問題，或告訴助理要對地圖做什麼。
@@ -472,6 +476,7 @@ Asking the map service…	正在詢問地圖服務…
 Asking the NLDI…	正在查詢 NLDI…
 Asset	資產
 asset	資產
+Assets	資產
 Assign Escape	指派 Escape
 Assistant settings	助理設定
 At both ends	兩端
@@ -628,6 +633,7 @@ By Coordinates…	依坐標…
 By Expression	依運算式
 By label	依標註
 By layer	依圖層
+By name	依名稱
 By Place or Address	依地點或地址
 By Place or Address…	依地點或地址…
 By radius	依半徑
@@ -1022,8 +1028,10 @@ Copy details	複製詳細資訊
 Copy diagnostics	複製診斷資訊
 Copy Group	複製群組
 Copy into the project	複製到專案中
+Copy JSON	複製 JSON
 Copy Layer	複製圖層
 Copy Layers	複製圖層
+Copy link	複製連結
 Copy Parameters	複製參數
 Copy Path	複製路徑
 Copy Run As Code	將執行複製為程式碼
@@ -1796,6 +1804,7 @@ Follow the System	跟隨系統
 Follow the time slider	跟隨時間滑桿
 Font	字型
 font URL has no file name	字型 URL 中沒有檔案名稱
+Footprint	覆蓋範圍
 for a store that doesn't say	用於未註明的儲存
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	對於 ArcGIS Online，用戶端 ID 是 RustGIS 內建的應用程式。對於 ArcGIS Enterprise 入口網站，請在入口網站上註冊一個 OAuth 應用程式（內容 › 新增項目 › 開發者憑證），其重新導向網址為 {redirect}，並填寫其用戶端 ID。
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	對於 img1.tiff，建議使用 img1.geojson。請在儲存對話框中選擇位置。
@@ -1808,6 +1817,7 @@ Forget Saved Password	清除已儲存的密碼
 Forget this plugin: the app stops trying to load it at start.	移除此外掛：應用程式啟動時將不再嘗試載入它。
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	忘記登入，刪除此電腦上記住的登入，並清空下載快取。
 Format	格式
+Formatted	格式化
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	已找到：{names}。代理程式透過 RustGIS 的工具和它自己的工具（網路、指令碼、檔案）處理這張地圖，在它自己的資料夾中工作，該資料夾儲存在 文件 › RustGIS › Agent work 中。每次操作前都會徵求您的同意。
 Fr	五
 Frame rate	影格率
@@ -2041,6 +2051,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	水文
 Icechunk only, not read yet	僅 Icechunk，尚不能讀取
+ID	ID
 Id: {id}	ID：{id}
 Identify	識別
 Identify WMS Layer	識別 WMS 圖層
@@ -2228,6 +2239,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	已安裝但已
 It's too large to keep in the browser: install it again on your next visit.	外掛太大，無法儲存在瀏覽器中：請在下次造訪時重新安裝。
 Italic	斜體
 Italy	義大利
+Item	項目
 item	項目
 Item Pop-ups	項目彈出視窗
 Item {id}	項目 {id}
@@ -2262,6 +2274,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	期刊插圖，單欄（90 mm）
 Journal figure, 1.5 columns (140 mm)	期刊插圖，1.5 欄（140 mm）
 Journal figure, 2 columns (190 mm)	期刊插圖，雙欄（190 mm）
+JSON	JSON
 JSON value	JSON 值
 Keep a history of every edit to the layer, to look back or restore.	保留圖層每次編輯的歷史記錄，以便回顧或還原。
 Keep an archive of edits	保留編輯封存
@@ -2281,6 +2294,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	保留兩個多邊形圖層中僅一方覆蓋的部分，並帶有該圖層的屬性。
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	將權杖儲存在系統認證存放區中，以便 RustGIS 再次啟動時仍可使用。取消勾選後，儲存其他權杖時會刪除之前記住的權杖。
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	將使用者名稱和密碼保存在系統的認證存放區中，讓 RustGIS 再次啟動時自動登入。不適用於啟用雙重驗證的帳戶。未勾選時，登入會刪除先前記住的登入。
+Kept in the order you give them, with ▲ and ▼	保持您以 ▲ 和 ▼ 指定的順序
 Kernel Density	核密度
 Kernel Type	核類型
 Key	Key
@@ -2290,6 +2304,7 @@ Keyboard shortcuts	鍵盤快速鍵
 Keyboard shortcuts.	鍵盤快速鍵。
 Keys are available for this session but were not remembered on this computer.	金鑰在本次工作階段中可用，但未在此電腦上記住。
 Keys are kept for this session only: there is no credential store to remember them in here.	金鑰僅在本次工作階段中保留：此處沒有可用於記住金鑰的認證存放區。
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	索引鍵依字母順序列出，重複的索引鍵保留其最後一個值。
 Keys from	金鑰來源
 Keys were saved for this connection, but there is no credential store here to read them from.	已為此連線儲存了金鑰，但此處沒有可讀取金鑰的認證存放區。
 Kilometers	公里
@@ -2322,6 +2337,7 @@ Lambert Conformal Conic	蘭伯特等角圓錐投影
 Lambert Cylindrical Equal Area	蘭伯特等積圓柱投影
 Landscape	橫向
 Language	語言
+larger than {n} MB	大於 {n} MB
 Largest first	由大到小
 Lasso	套索
 Lasso (draw)	套索（繪製）
@@ -2422,6 +2438,7 @@ Link Cursors	連結游標
 Link to the file	連結到檔案
 Link Views	連結檢視
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	已連結到 {path}：就地讀取，每次一個畫面範圍。專案保存檔案的位置而不是其圖徵：若要編輯或定義其投影，請先執行「載入所有圖徵」。
+Links	連結
 List	列出
 List a Dataset's Files	列出資料集的檔案
 List by data source	依資料來源列出
@@ -2822,6 +2839,7 @@ Next Page	下一頁
 NLDI result cleared.	已清除 NLDI 結果。
 NLDI returned no plottable navigation source.	NLDI 未傳回可繪製的導覽來源。
 No	否
+No address: it can't be read or resolved against the document's address	無位址：無法讀取，也無法依據文件的位址解析
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	在這台電腦上沒有找到支援 ACP 的代理程式（Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode、goose）。
 No AlphaEarth layer on the map	地圖上沒有 AlphaEarth 圖層
 No bookmark matches the filter.	沒有符合篩選條件的書籤。
@@ -2879,7 +2897,6 @@ No products	無產品
 No project changes to undo or redo.	沒有可復原或重做的專案變更。
 No project opened or saved yet	尚未開啟或儲存過專案
 No project sources are waiting for an S3 connection.	沒有等待 S3 連線的專案資料來源。
-No properties	無屬性
 No relationships (Data Design › Relationships)	無關係（資料設計 › 關係）
 No relationships yet	暫無關係
 No reports yet. Publish › New Report lists the selected layer's records.	暫無報表。「發布 › 新增報表」會列出所選圖層的記錄。
@@ -2932,6 +2949,7 @@ Not applied yet.	尚未套用。
 Not available for {platform}	不適用於 {platform}
 Not bound	未繫結
 Not for texts: a text is edited in the Format pane.	不適用於文字：文字在格式窗格中編輯。
+not JSON: {e}	不是 JSON：{e}
 Not loaded	未載入
 not needed	無需填寫
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	不適用於手機：這些工具以獨立程式執行，而手機無法執行該程式。請在電腦上的 RustGIS 中使用它們。
@@ -2962,6 +2980,7 @@ Nugget	區塊內變異
 NULL	NULL
 Nulls	空值
 number	數字
+number out of range	數字超出範圍
 Observations (observer, date, species, count)	觀測（觀測者、日期、物種、數量）
 observer height m	觀察者高度 m
 Ocean	海洋
@@ -3093,6 +3112,7 @@ Or run in PowerShell, for Claude Code or Codex:	或在 PowerShell 中執行（�
 Or run, for Claude Code or Codex:	或者，對於 Claude Code 或 Codex，執行：
 Order	順序
 ORDER BY	ORDER BY
+Order Classes	排列分類
 Ordinary Kriging	普通克利金
 Orientation	方向
 Origin	起點
@@ -3126,6 +3146,7 @@ output layer name	輸出圖層名稱
 Output Name	輸出名稱
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	1000 多個在瀏覽器中執行的網格、向量、光達、水文和地形工具，只需一次約 25 MB 的下載。
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	1000 多個網格、向量、光達、水文和地形工具，約 20 MB 的選用下載。
+over the limit	超出限制
 Overlapping	重疊
 Overlay	套疊
 overlay	套疊
@@ -3448,6 +3469,7 @@ Reading the catalog…	正在讀取目錄…
 Reading the embeddings…	正在讀取嵌入向量…
 Reading the file's layers…	正在讀取檔案的圖層…
 Reading the installed fonts…	正在讀取已安裝的字型…
+Reading the item…	正在讀取項目…
 Reading the store… ({n} files to go)	正在讀取存放區…（還剩 {n} 個檔案）
 Reading the tileset of {name}	正在讀取 {name} 的圖磚集
 Reading the time series…	正在讀取時間序列…
@@ -3470,6 +3492,7 @@ Recover	復原
 Recover unsaved work?	復原未儲存的工作？
 Recovered unsaved work in {name}. Save to keep it.	已復原 {name} 中未儲存的工作。請儲存以保留。
 Rectangle	矩形
+recursion limit	超出遞迴限制
 Red	紅
 Redo	重做
 Redo (Ctrl+Y)	重做（Ctrl+Y）
@@ -4096,6 +4119,7 @@ Show vertices	顯示頂點
 Show where this step's command is, to do it yourself	顯示此步驟的命令所在位置，以便自行操作
 Show {n} Steps	顯示 {n} 個步驟
 showing everything through {to}	顯示截至 {to} 的全部內容
+Showing the first {shown} of {total} bytes; Copy takes all of it	顯示 {total} 位元組中的前 {shown} 位元組；複製時會複製全部內容
 showing {date}	顯示 {date}
 showing {from} to {to}	顯示 {from} 至 {to}
 Showing {n} datasets.	顯示 {n} 個資料集。
@@ -4178,6 +4202,7 @@ something assumed	有內容被假定
 Sort	排序
 Sort by	排序方式
 Sort: {field}	排序：{field}
+Sorted by name, or by number when the values are numbers	依名稱排序；值為數字時依數值排序
 Source	來源
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4433,6 +4458,10 @@ the 100 km square letters aren't used in this zone	此分帶中不使用 100 km 
 The active project or map changed; reopen Define Projection for the intended layer.	目前專案或地圖已變更；請為目標圖層重新開啟「定義投影」。
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	目前專案或地圖已變更；請為目標圖層重新開啟 GeoPackage 對話方塊。
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	作用中的專案或地圖已變更；請為目標圖層重新開啟 PostGIS 對話方塊。
+the address answered with a document that is not a single item (its type is not Feature)	該位址傳回的文件不是單一項目（其類型不是 Feature）
+the address answered with a document that is not this item (it has no id)	該位址傳回的文件不是此項目（它沒有 id）
+the address answered with a document that is not this item ({found})	該位址傳回的文件不是此項目（{found}）
+the address answered with an item of another collection ({found})	該位址傳回的是另一個集合的項目（{found}）
 The address fields are empty in every row.	所有列的地址欄位均為空。
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	位址的其他選項，依原樣書寫，如 encrypt=strict 或 ca=…：它們保留在位址中。
 The AI Assistant is off. Pictures not attached: {n}.	AI 助理已關閉。未附加的圖片：{n}。
@@ -4476,6 +4505,8 @@ The desktop app adds data cubes	桌面應用程式可新增資料立方體
 The distance between lines, as a multiple of the usual	行與行之間的距離，以一般行距的倍數表示
 The distance between two marks along the line	沿線兩個標記之間的距離
 The distance to widen by is a number, 0 or more	擴展距離是一個數字，大於或等於 0
+the document is more than {n} MB once laid out	文件展開後超過 {n} MB
+the document is nested too deeply to read ({e})	文件巢狀層級過深，無法讀取（{e}）
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	下載的翻譯未包含這些工具的名稱：可能是其他 GeoLibre 版本的翻譯。
 the Earthdata Login token	Earthdata Login 權杖
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	所選坐標系統中的東距和北距；或者以 UTM 或 MGRS 參考，或附坐標系統的東距和北距，代替兩者。
@@ -4504,6 +4535,8 @@ the images' projected system, else degrees	影像的投影坐標系統，否則�
 The installed GeoLibre runner lists no tools.	已安裝的 GeoLibre 執行器未列出任何工具。
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	已下載並驗證安裝程式。RustGIS 將關閉、安裝更新並重新開啟。
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	介面顏色、間距和文字大小：內建主題或 themes 資料夾中的檔案。
+the item's id or collection is too long to check against its document	項目的 id 或集合過長，無法與其文件核對
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	未讀取該項目本身的文件：{e}。以下是 RustGIS 改為讀取的內容：前 100 個一般屬性，長文字已截斷。
 The job covers the map view	作業覆蓋地圖檢視
 The kept tool translations can't be read: {error}	無法讀取保留的工具翻譯：{error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	金鑰會作為此參數加入發往此網址的每個要求中。它從不儲存在連線或專案中。
@@ -4773,7 +4806,9 @@ This image can't be a marker: RustGIS has decoded as many marker images as it do
 This image is too large for a marker: at most about 1.5 MiB	此影像過大，無法作為標記：最多約 1.5 MiB
 This image is unavailable. Choose another image or No image.	此影像無法使用。請選擇其他影像或「無影像」。
 this is not a file	這不是檔案
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	此項目沒有可讀取的自身位址，因此以下是 RustGIS 讀取的內容：前 100 個一般屬性，長文字已截斷。
 This item is from a local or private network, whose files Bands and Index don't read yet	此項目來自本機或私人網路，「波段」和「指數」尚無法讀取其檔案
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	此項目本身的位址過長，無法讀取（超過 2,000 個字元），因此以下是 RustGIS 讀取的內容：前 100 個一般屬性，長文字已截斷。
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	此圖層有其檔案中尚未有的編輯。「發布至來源」會將它們寫入檔案。
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	此圖層有其檔案中沒有的編輯，且檔案自讀取後已在磁碟上變更。「發布至來源」會拒絕寫入而非覆寫該變更；「匯出圖徵」會將編輯保存在新檔案中。
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	此圖層有其檔案中沒有的編輯。在檔案恢復為讀取時的狀態之前，「發布至來源」無法寫入它們；「匯出圖徵」會將它們保存在新檔案中。
@@ -5119,6 +5154,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM 48N 帶
 VN-2000 / UTM zone 49N	VN-2000 / UTM 49N 帶
 Volume	體積
 Wait for the original image grid before drawing.	繪製前請等待原始影像網格。
+Wait for the request under way to finish, then add the asset	請等待進行中的要求完成，然後再新增資產
 Wait for the run to finish	等待執行完成
 Wait for the Script pane's run to finish	請等待指令碼窗格的執行完成
 Waiting for the browser…	正在等待瀏覽器…
@@ -5206,6 +5242,8 @@ Wider (±3 steps)	更寬（±3 步）
 Width	寬度
 Width (mm)	寬度（mm）
 Width (points)	寬度（點）
+Will skip {count} shortcut binding kept by the native menu: {keys}	將略過 {count} 個由系統選單保留的快速鍵繫結：{keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	將略過 {count} 個由系統選單保留的快速鍵繫結：{keys}
 Windows	視窗
 Winkel Tripel	溫克爾三重投影
 Wireframe	線框

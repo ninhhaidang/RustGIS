@@ -96,6 +96,7 @@ A new GeoPackage	Ένα νέο GeoPackage
 A new table in a GeoPackage	Ένας νέος πίνακας σε GeoPackage
 A node cannot connect to itself.	Ένας κόμβος δεν μπορεί να συνδεθεί με τον εαυτό του.
 A notebook of text and command cells.	Ένα σημειωματάριο με κελιά κειμένου και εντολών.
+a number is too large to read ({e})	ένας αριθμός είναι πολύ μεγάλος για ανάγνωση ({e})
 A password or token in the address was left out of the saved connection definition.	Ένας κωδικός πρόσβασης ή ένα token της διεύθυνσης παραλείφθηκε από τον αποθηκευμένο ορισμό της σύνδεσης.
 A picture of the results is left out: {first}	Παραλείφθηκε μια εικόνα των αποτελεσμάτων: {first}
 A place or an address	Μια τοποθεσία ή μια διεύθυνση
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	Προσθέστε τον �
 Add the current view as a keyframe.	Προσθέστε την τρέχουσα προβολή ως καρέ-κλειδί.
 Add the item's bands as one image, for the part of the map in view	Προσθήκη των καναλιών του στοιχείου ως μία εικόνα, για το τμήμα του χάρτη που φαίνεται
 Add The National Map Service	Προσθήκη υπηρεσίας The National Map
+Add this asset to the map	Προσθήκη αυτού του πόρου στον χάρτη
 Add this GeoTIFF to the map	Προσθήκη αυτού του GeoTIFF στον χάρτη
 Add this MCP server to your agent:	Προσθέστε αυτόν τον διακομιστή MCP στον πράκτορά σας:
 Add Tile Layer	Προσθήκη επιπέδου tiles
@@ -290,6 +292,7 @@ Add Tile Layer…	Προσθήκη επιπέδου tiles…
 Add To Current Selection	Προσθήκη στην τρέχουσα επιλογή
 Add to Favourites	Προσθήκη στα αγαπημένα
 Add to Map	Προσθήκη στον χάρτη
+Add to map	Προσθήκη στον χάρτη
 Add to Time Slider	Προσθήκη στο ρυθμιστικό χρόνου
 Add to: {layer}	Προσθήκη σε: {layer}
 Add two or more rasters	Προσθέστε δύο ή περισσότερα raster
@@ -454,6 +457,7 @@ Arrange	Τακτοποίηση
 Arrange Element	Διάταξη στοιχείου
 Arrow	Βέλος
 Arrowheads	Αιχμές βελών
+As listed	Όπως δίνονται
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	Κάντε μια ερώτηση για τα δεδομένα σας ή περιγράψτε τι να γίνει με τον χάρτη. Ο βοηθός εκτελεί εντολές του RustGIS για εσάς και κάθε αλλαγή μπορεί να αναιρεθεί.
 Ask about the map, or tell it what to do…	Ρωτήστε για τον χάρτη ή πείτε τι να γίνει…
 Ask about your data, or tell the assistant what to do with the map.	Ρωτήστε για τα δεδομένα σας ή πείτε στον βοηθό τι να κάνει με τον χάρτη.
@@ -464,6 +468,7 @@ Asking the catalog…	Ερώτημα στον κατάλογο…
 Asking the map service…	Ερώτημα στην υπηρεσία χάρτη…
 Asking the NLDI…	Ερώτημα στο NLDI…
 Asset	Asset
+Assets	Πόροι
 Assign Escape	Ανάθεση Escape
 Assistant settings	Ρυθμίσεις βοηθού
 At both ends	Και στα δύο άκρα
@@ -619,6 +624,7 @@ By Coordinates…	Με συντεταγμένες…
 By Expression	Με έκφραση
 By label	Κατά ετικέτα
 By layer	Ανά επίπεδο
+By name	Κατά όνομα
 By Place or Address	Με τοποθεσία ή διεύθυνση
 By Place or Address…	Με τοποθεσία ή διεύθυνση…
 By radius	Κατά ακτίνα
@@ -1007,8 +1013,10 @@ Copy details	Αντιγραφή λεπτομερειών
 Copy diagnostics	Αντιγραφή διαγνωστικών
 Copy Group	Αντιγραφή ομάδας
 Copy into the project	Αντιγραφή στο έργο
+Copy JSON	Αντιγραφή JSON
 Copy Layer	Αντιγραφή επιπέδου
 Copy Layers	Αντιγραφή επιπέδων
+Copy link	Αντιγραφή συνδέσμου
 Copy Parameters	Αντιγραφή παραμέτρων
 Copy Path	Αντιγραφή διαδρομής
 Copy Run As Code	Αντιγραφή εκτέλεσης ως κώδικα
@@ -1767,6 +1775,7 @@ Follow the System	Σύμφωνα με το σύστημα
 Follow the time slider	Ακολούθηση του ρυθμιστικού χρόνου
 Font	Γραμματοσειρά
 font URL has no file name	το URL της γραμματοσειράς δεν έχει όνομα αρχείου
+Footprint	Αποτύπωμα
 for a store that doesn't say	για αποθήκη που δεν το ορίζει
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	Για το ArcGIS Online, το client ID είναι η εφαρμογή του ίδιου του RustGIS. Για πύλη ArcGIS Enterprise, καταχωρίστε σε αυτήν μια εφαρμογή OAuth (Content › New item › Developer credentials) με URL ανακατεύθυνσης {redirect} και δώστε το client ID της.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	Για το img1.tiff, πρόταση img1.geojson. Επιλέξτε τη θέση στο παράθυρο αποθήκευσης.
@@ -1779,6 +1788,7 @@ Forget Saved Password	Διαγραφή αποθηκευμένου κωδικού
 Forget this plugin: the app stops trying to load it at start.	Λήθη αυτού του πρόσθετου: η εφαρμογή σταματά να προσπαθεί να το φορτώσει κατά την εκκίνηση.
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Ξεχνά τη σύνδεση, διαγράφει αυτήν που έχει απομνημονευτεί σε αυτόν τον υπολογιστή και αδειάζει την cache λήψεων.
 Format	Μορφή
+Formatted	Μορφοποιημένο
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Βρέθηκαν: {names}. Ένας πράκτορας εργάζεται σε αυτόν τον χάρτη μέσω των εργαλείων του RustGIS και με τα δικά του (web, σενάρια, αρχεία), σε δικό του φάκελο στο Έγγραφα › RustGIS › Agent work. Σας ρωτά πριν από κάθε ενέργεια.
 Fr	Πα
 Frame rate	Ρυθμός καρέ
@@ -2011,6 +2021,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	Υδρογραφία
 Icechunk only, not read yet	Μόνο Icechunk, δεν διαβάζεται ακόμη
+ID	ID
 Id: {id}	Αναγνωριστικό: {id}
 Identify	Αναγνώριση
 Identify WMS Layer	Αναγνώριση επιπέδου WMS
@@ -2194,6 +2205,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	Είναι εγ
 It's too large to keep in the browser: install it again on your next visit.	Είναι πολύ μεγάλο για να διατηρηθεί στο πρόγραμμα περιήγησης: εγκαταστήστε το ξανά στην επόμενη επίσκεψή σας.
 Italic	Πλάγια
 Italy	Ιταλία
+Item	Στοιχείο
 Item Pop-ups	Αναδυόμενα παράθυρα στοιχείων
 Item {id}	Στοιχείο {id}
 its copy kept in the browser is damaged: {error}	το αντίγραφό του που διατηρείται στο πρόγραμμα περιήγησης είναι κατεστραμμένο: {error}
@@ -2227,6 +2239,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	Εικόνα περιοδικού, 1 στήλη (90 mm)
 Journal figure, 1.5 columns (140 mm)	Εικόνα περιοδικού, 1,5 στήλη (140 mm)
 Journal figure, 2 columns (190 mm)	Εικόνα περιοδικού, 2 στήλες (190 mm)
+JSON	JSON
 JSON value	Τιμή JSON
 Keep a history of every edit to the layer, to look back or restore.	Διατήρηση ιστορικού κάθε αλλαγής του επιπέδου, για ανασκόπηση ή επαναφορά.
 Keep an archive of edits	Διατήρηση αρχειοθήκης αλλαγών
@@ -2246,6 +2259,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	Διατηρεί τα τμήματα δύο πολυγωνικών επιπέδων που καλύπτει μόνο το ένα από αυτά, με τα γνωρίσματα εκείνου του επιπέδου.
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	Διατηρεί το token στο χώρο αποθήκευσης διαπιστευτηρίων του συστήματος, ώστε να υπάρχει όταν το RustGIS ξεκινήσει ξανά. Αν δεν είναι επιλεγμένο, ένα token που είχε απομνημονευτεί διαγράφεται όταν αποθηκεύσετε άλλο.
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	Κρατά το όνομα χρήστη και τον κωδικό πρόσβασης στην αποθήκη διαπιστευτηρίων του συστήματος, ώστε το RustGIS να συνδέεται μόνο του όταν ξεκινά ξανά. Όχι για λογαριασμό με έλεγχο ταυτότητας δύο παραγόντων. Αν δεν είναι επιλεγμένο, μια σύνδεση που είχε απομνημονευτεί διαγράφεται όταν συνδεθείτε.
+Kept in the order you give them, with ▲ and ▼	Με τη σειρά που ορίζετε, με ▲ και ▼
 Kernel Density	Πυκνότητα πυρήνα
 Kernel Type	Τύπος πυρήνα
 Key	Κλειδί
@@ -2255,6 +2269,7 @@ Keyboard shortcuts	Συντομεύσεις πληκτρολογίου
 Keyboard shortcuts.	Συντομεύσεις πληκτρολογίου.
 Keys are available for this session but were not remembered on this computer.	Τα κλειδιά είναι διαθέσιμα για αυτή την περίοδο λειτουργίας, αλλά δεν απομνημονεύτηκαν σε αυτόν τον υπολογιστή.
 Keys are kept for this session only: there is no credential store to remember them in here.	Τα κλειδιά διατηρούνται μόνο για αυτή την περίοδο λειτουργίας: εδώ δεν υπάρχει χώρος αποθήκευσης διαπιστευτηρίων για να απομνημονευτούν.
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	Τα κλειδιά παρατίθενται με αλφαβητική σειρά και ένα επαναλαμβανόμενο κλειδί κρατά την τελευταία του τιμή.
 Keys from	Κλειδιά από
 Keys were saved for this connection, but there is no credential store here to read them from.	Αποθηκεύτηκαν κλειδιά για αυτή τη σύνδεση, αλλά εδώ δεν υπάρχει χώρος αποθήκευσης διαπιστευτηρίων από τον οποίο να διαβαστούν.
 Kilometers	Χιλιόμετρα
@@ -2287,6 +2302,7 @@ Lambert Conformal Conic	Σύμμορφη κωνική Lambert
 Lambert Cylindrical Equal Area	Ισοδύναμη κυλινδρική Lambert
 Landscape	Οριζόντιος
 Language	Γλώσσα
+larger than {n} MB	μεγαλύτερο από {n} MB
 Largest first	Τα μεγαλύτερα πρώτα
 Lasso	Λάσο
 Lasso (draw)	Λάσο (σχεδίαση)
@@ -2385,6 +2401,7 @@ Link Cursors	Σύνδεση δρομέων
 Link to the file	Σύνδεση με το αρχείο
 Link Views	Σύνδεση προβολών
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	Συνδεδεμένο με {path}: διαβάζεται επιτόπου, μία προβολή κάθε φορά. Το έργο κρατά τη θέση του αρχείου, όχι τις οντότητές του: για να το επεξεργαστείτε ή να ορίσετε την προβολή του, εκτελέστε πρώτα «Φόρτωση όλων των οντοτήτων».
+Links	Σύνδεσμοι
 List	Εμφάνιση λίστας
 List a Dataset's Files	Λίστα αρχείων συνόλου δεδομένων
 List by data source	Λίστα ανά πηγή δεδομένων
@@ -2783,6 +2800,7 @@ Next Page	Επόμενη σελίδα
 NLDI result cleared.	Το αποτέλεσμα NLDI απαλείφθηκε.
 NLDI returned no plottable navigation source.	Το NLDI δεν επέστρεψε πηγή πλοήγησης που μπορεί να σχεδιαστεί.
 No	Όχι
+No address: it can't be read or resolved against the document's address	Χωρίς διεύθυνση: δεν μπορεί να διαβαστεί ή να επιλυθεί ως προς τη διεύθυνση του εγγράφου
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	Δεν βρέθηκαν σε αυτόν τον υπολογιστή πράκτορες που υποστηρίζουν ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose).
 No AlphaEarth layer on the map	Δεν υπάρχει επίπεδο AlphaEarth στον χάρτη
 No bookmark matches the filter.	Κανένας σελιδοδείκτης δεν ταιριάζει με το φίλτρο.
@@ -2838,7 +2856,6 @@ No products	Δεν υπάρχουν προϊόντα
 No project changes to undo or redo.	Δεν υπάρχουν αλλαγές του έργου για αναίρεση ή επανάληψη.
 No project opened or saved yet	Δεν έχει ανοιχτεί ή αποθηκευτεί ακόμη έργο
 No project sources are waiting for an S3 connection.	Καμία πηγή του έργου δεν περιμένει σύνδεση S3.
-No properties	Χωρίς ιδιότητες
 No relationships (Data Design › Relationships)	Δεν υπάρχουν σχέσεις (Σχεδιασμός δεδομένων › Σχέσεις)
 No relationships yet	Δεν υπάρχουν ακόμη σχέσεις
 No reports yet. Publish › New Report lists the selected layer's records.	Δεν υπάρχουν ακόμη αναφορές. Η εντολή Δημοσίευση › Νέα αναφορά παραθέτει τις εγγραφές του επιλεγμένου επιπέδου.
@@ -2889,6 +2906,7 @@ Not applied yet.	Δεν έχει εφαρμοστεί ακόμη.
 Not available for {platform}	Μη διαθέσιμο για {platform}
 Not bound	Μη συνδεδεμένο
 Not for texts: a text is edited in the Format pane.	Όχι για κείμενα: τα κείμενα επεξεργάζονται στο πλαίσιο μορφοποίησης.
+not JSON: {e}	δεν είναι JSON: {e}
 Not loaded	Δεν φορτώθηκε
 not needed	δεν απαιτείται
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	Όχι σε τηλέφωνο: αυτά τα εργαλεία εκτελούνται ως ξεχωριστό πρόγραμμα, που ένα τηλέφωνο δεν μπορεί να εκτελέσει. Χρησιμοποιήστε τα στο RustGIS σε υπολογιστή.
@@ -2918,6 +2936,7 @@ Now: {crs}	Τώρα: {crs}
 Nugget	Nugget
 NULL	NULL
 Nulls	Τιμές NULL
+number out of range	αριθμός εκτός εύρους
 Observations (observer, date, species, count)	Παρατηρήσεις (παρατηρητής, ημερομηνία, είδος, πλήθος)
 observer height m	ύψος παρατηρητή m
 Ocean	Ωκεανός
@@ -3049,6 +3068,7 @@ Or run in PowerShell, for Claude Code or Codex:	Ή εκτελέστε στο Pow
 Or run, for Claude Code or Codex:	Ή εκτελέστε, για Claude Code ή Codex:
 Order	Σειρά
 ORDER BY	ORDER BY
+Order Classes	Σειρά κλάσεων
 Ordinary Kriging	Κανονικό kriging
 Orientation	Προσανατολισμός
 Origin	Προέλευση
@@ -3082,6 +3102,7 @@ output layer name	όνομα επιπέδου εξόδου
 Output Name	Όνομα εξόδου
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	Πάνω από 1.000 εργαλεία raster, vector, LiDAR, υδρολογίας και ανάγλυφου που εκτελούνται στο πρόγραμμα περιήγησης, με μία μόνο λήψη περίπου 25 MB.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	Πάνω από 1.000 εργαλεία raster, vector, LiDAR, υδρολογίας και ανάγλυφου, με προαιρετική λήψη περίπου 20 MB.
+over the limit	πάνω από το όριο
 Overlapping	Επικαλυπτόμενα
 Overlay	Επικάλυψη
 overlay	επικάλυψη
@@ -3404,6 +3425,7 @@ Reading the catalog…	Ανάγνωση του καταλόγου…
 Reading the embeddings…	Ανάγνωση των embeddings…
 Reading the file's layers…	Ανάγνωση των επιπέδων του αρχείου…
 Reading the installed fonts…	Ανάγνωση των εγκατεστημένων γραμματοσειρών…
+Reading the item…	Ανάγνωση του στοιχείου…
 Reading the store… ({n} files to go)	Ανάγνωση της αποθήκης… (απομένουν {n} αρχεία)
 Reading the tileset of {name}	Ανάγνωση του tileset του {name}
 Reading the time series…	Ανάγνωση της χρονικής σειράς…
@@ -3425,6 +3447,7 @@ Recover	Ανάκτηση
 Recover unsaved work?	Ανάκτηση μη αποθηκευμένης εργασίας;
 Recovered unsaved work in {name}. Save to keep it.	Ανακτήθηκε μη αποθηκευμένη εργασία στο {name}. Αποθηκεύστε για να τη διατηρήσετε.
 Rectangle	Ορθογώνιο
+recursion limit	όριο αναδρομής
 Red	Κόκκινο
 Redo	Επανάληψη
 Redo (Ctrl+Y)	Επανάληψη (Ctrl+Y)
@@ -4047,6 +4070,7 @@ Show vertices	Εμφάνιση κορυφών
 Show where this step's command is, to do it yourself	Εμφάνιση του σημείου όπου βρίσκεται η εντολή αυτού του βήματος, για να το κάνετε μόνοι σας
 Show {n} Steps	Εμφάνιση {n} βημάτων
 showing everything through {to}	εμφανίζονται όλα έως {to}
+Showing the first {shown} of {total} bytes; Copy takes all of it	Εμφανίζονται τα πρώτα {shown} από {total} byte· η Αντιγραφή τα παίρνει όλα
 showing {date}	εμφανίζεται {date}
 showing {from} to {to}	εμφανίζονται {from} έως {to}
 Showing {n} datasets.	Εμφανίζονται {n} σύνολα δεδομένων.
@@ -4128,6 +4152,7 @@ something assumed	κάτι υποτέθηκε
 Sort	Ταξινόμηση
 Sort by	Ταξινόμηση κατά
 Sort: {field}	Ταξινόμηση: {field}
+Sorted by name, or by number when the values are numbers	Ταξινόμηση κατά όνομα ή κατά αριθμό όταν οι τιμές είναι αριθμοί
 Source	Πηγή
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4381,6 +4406,10 @@ the 100 km square letters aren't used in this zone	τα γράμματα τετ�
 The active project or map changed; reopen Define Projection for the intended layer.	Το ενεργό έργο ή ο χάρτης άλλαξε. Ανοίξτε ξανά το «Ορισμός προβολής» για το επιθυμητό επίπεδο.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Το ενεργό έργο ή ο χάρτης άλλαξε· ανοίξτε ξανά το παράθυρο GeoPackage για το επιθυμητό επίπεδο.
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	Το ενεργό έργο ή ο χάρτης άλλαξε· ανοίξτε ξανά το παράθυρο PostGIS για το επιθυμητό επίπεδο.
+the address answered with a document that is not a single item (its type is not Feature)	η διεύθυνση απάντησε με έγγραφο που δεν είναι ένα μεμονωμένο στοιχείο (ο τύπος του δεν είναι Feature)
+the address answered with a document that is not this item (it has no id)	η διεύθυνση απάντησε με έγγραφο που δεν είναι αυτό το στοιχείο (δεν έχει id)
+the address answered with a document that is not this item ({found})	η διεύθυνση απάντησε με έγγραφο που δεν είναι αυτό το στοιχείο ({found})
+the address answered with an item of another collection ({found})	η διεύθυνση απάντησε με στοιχείο άλλης συλλογής ({found})
 The address fields are empty in every row.	Τα πεδία διεύθυνσης είναι κενά σε κάθε γραμμή.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	Οι άλλες επιλογές της διεύθυνσης, όπως είναι γραμμένες, π.χ. encrypt=strict ή ca=…: παραμένουν στη διεύθυνση.
 The AI Assistant is off. Pictures not attached: {n}.	Ο Βοηθός AI είναι απενεργοποιημένος. Εικόνες που δεν επισυνάφθηκαν: {n}.
@@ -4423,6 +4452,8 @@ The desktop app adds data cubes	Η εφαρμογή επιφάνειας εργ�
 The distance between lines, as a multiple of the usual	Η απόσταση μεταξύ των γραμμών, ως πολλαπλάσιο της συνηθισμένης
 The distance between two marks along the line	Η απόσταση μεταξύ δύο σημάνσεων κατά μήκος της γραμμής
 The distance to widen by is a number, 0 or more	Η απόσταση διεύρυνσης είναι αριθμός, 0 ή μεγαλύτερος
+the document is more than {n} MB once laid out	το έγγραφο ξεπερνά τα {n} MB όταν αναπτυχθεί
+the document is nested too deeply to read ({e})	το έγγραφο έχει υπερβολικά βαθιά ένθεση για ανάγνωση ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	Οι μεταφράσεις που λήφθηκαν δεν ονομάζουν κανένα από αυτά τα εργαλεία: ίσως είναι για άλλη έκδοση του GeoLibre.
 the Earthdata Login token	το token του Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	Το easting και το northing στο επιλεγμένο σύστημα· ή μια αναφορά UTM ή MGRS, ή ένα easting και ένα northing με το σύστημά τους, στη θέση και των δύο.
@@ -4451,6 +4482,8 @@ the images' projected system, else degrees	το προβολικό σύστημ�
 The installed GeoLibre runner lists no tools.	Ο εγκατεστημένος εκτελεστής GeoLibre δεν παραθέτει κανένα εργαλείο.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	Το πρόγραμμα εγκατάστασης λαμβάνεται και ελέγχεται. Το RustGIS κλείνει, εγκαθιστά την ενημέρωση και ανοίγει ξανά.
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	Τα χρώματα, οι αποστάσεις και τα μεγέθη κειμένου της διεπαφής: ένα ενσωματωμένο θέμα ή ένα αρχείο από τον φάκελο θεμάτων.
+the item's id or collection is too long to check against its document	το id ή η συλλογή του στοιχείου είναι πολύ μεγάλα για έλεγχο ως προς το έγγραφό του
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	Το έγγραφο του ίδιου του στοιχείου δεν διαβάστηκε: {e}. Αντί γι’ αυτό, το RustGIS διάβασε τα εξής: τις πρώτες 100 απλές ιδιότητες, με περικομμένο το μεγάλο κείμενο.
 The job covers the map view	Η διεργασία καλύπτει την προβολή χάρτη
 The kept tool translations can't be read: {error}	Οι διατηρημένες μεταφράσεις εργαλείων δεν μπορούν να διαβαστούν: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	Το κλειδί προστίθεται σε κάθε αίτημα προς αυτή τη διεύθυνση ως αυτή η παράμετρος. Δεν αποθηκεύεται ποτέ στη σύνδεση ή στο έργο.
@@ -4717,7 +4750,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	Αυτή η �
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	Αυτή η εικόνα δεν μπορεί να γίνει δείκτης: το RustGIS έχει αποκωδικοποιήσει όσες εικόνες δεικτών επιτρέπεται μέχρι την επανεκκίνησή του· επανεκκινήστε το για να χρησιμοποιήσετε άλλη
 This image is too large for a marker: at most about 1.5 MiB	Αυτή η εικόνα είναι πολύ μεγάλη για δείκτη: το πολύ περίπου 1,5 MiB
 This image is unavailable. Choose another image or No image.	Αυτή η εικόνα δεν είναι διαθέσιμη. Επιλέξτε άλλη εικόνα ή Χωρίς εικόνα.
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Αυτό το στοιχείο δεν έχει δική του διεύθυνση για ανάγνωση, οπότε το RustGIS διάβασε τα εξής: τις πρώτες 100 απλές ιδιότητες, με περικομμένο το μεγάλο κείμενο.
 This item is from a local or private network, whose files Bands and Index don't read yet	Αυτό το στοιχείο προέρχεται από τοπικό ή ιδιωτικό δίκτυο, τα αρχεία του οποίου τα Κανάλια και ο Δείκτης δεν διαβάζουν ακόμη
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Η διεύθυνση αυτού του στοιχείου είναι πολύ μεγάλη για ανάγνωση (πάνω από 2.000 χαρακτήρες), οπότε το RustGIS διάβασε τα εξής: τις πρώτες 100 απλές ιδιότητες, με περικομμένο το μεγάλο κείμενο.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	Αυτό το επίπεδο έχει αλλαγές που δεν έχει ακόμη το αρχείο του. Η Δημοσίευση στην πηγή τις γράφει στο αρχείο.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	Αυτό το επίπεδο έχει αλλαγές που δεν έχει το αρχείο του, και το αρχείο άλλαξε στον δίσκο από τότε που διαβάστηκε. Η Δημοσίευση στην πηγή αρνείται αντί να αντικαταστήσει αυτή την αλλαγή· η Εξαγωγή οντοτήτων κρατά τις αλλαγές σε νέο αρχείο.
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	Αυτό το επίπεδο έχει αλλαγές που δεν έχει το αρχείο του. Η Δημοσίευση στην πηγή δεν μπορεί να τις γράψει μέχρι το αρχείο να επανέλθει όπως διαβάστηκε· η Εξαγωγή οντοτήτων τις κρατά σε νέο αρχείο.
@@ -5054,6 +5089,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM ζώνη 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM ζώνη 49N
 Volume	Όγκος
 Wait for the original image grid before drawing.	Περιμένετε το πλέγμα της αρχικής εικόνας πριν σχεδιάσετε.
+Wait for the request under way to finish, then add the asset	Περιμένετε να ολοκληρωθεί το τρέχον αίτημα και μετά προσθέστε τον πόρο
 Wait for the run to finish	Περιμένετε να ολοκληρωθεί η εκτέλεση
 Wait for the Script pane's run to finish	Περιμένετε να ολοκληρωθεί η εκτέλεση του πλαισίου Σεναρίου
 Waiting for the browser…	Αναμονή για το πρόγραμμα περιήγησης…
@@ -5141,6 +5177,8 @@ Wider (±3 steps)	Ευρύτερο (±3 βήματα)
 Width	Πλάτος
 Width (mm)	Πλάτος (mm)
 Width (points)	Πλάτος (στιγμές)
+Will skip {count} shortcut binding kept by the native menu: {keys}	Θα παραλειφθεί {count} σύνδεση συντόμευσης που κρατά το μενού του συστήματος: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	Θα παραλειφθούν {count} συνδέσεις συντομεύσεων που κρατά το μενού του συστήματος: {keys}
 Windows	Παράθυρα
 Winkel Tripel	Winkel Tripel
 Wireframe	Συρμάτινο πλέγμα

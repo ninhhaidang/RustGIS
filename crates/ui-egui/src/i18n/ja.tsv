@@ -96,6 +96,7 @@ A new GeoPackage	新しい GeoPackage
 A new table in a GeoPackage	GeoPackage 内の新しいテーブル
 A node cannot connect to itself.	ノードを自分自身に接続することはできません。
 A notebook of text and command cells.	テキスト セルとコマンド セルからなるノートブック。
+a number is too large to read ({e})	数値が大きすぎて読み込めません ({e})
 A password or token in the address was left out of the saved connection definition.	アドレス内のパスワードまたはトークンは、保存された接続定義から除外されました。
 A picture of the results is left out: {first}	結果の画像は含まれていません: {first}
 A place or an address	場所または住所
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	マップ フレーム内�
 Add the current view as a keyframe.	現在のビューをキーフレームとして追加します。
 Add the item's bands as one image, for the part of the map in view	アイテムのバンドを 1 つの画像として、表示中のマップ範囲に追加します
 Add The National Map Service	The National Map サービスの追加
+Add this asset to the map	このアセットをマップに追加
 Add this GeoTIFF to the map	この GeoTIFF をマップに追加
 Add this MCP server to your agent:	この MCP サーバーをエージェントに追加してください:
 Add Tile Layer	タイル レイヤーの追加
@@ -290,6 +292,7 @@ Add Tile Layer…	タイル レイヤーの追加…
 Add To Current Selection	現在の選択に追加
 Add to Favourites	お気に入りに追加
 Add to Map	マップに追加
+Add to map	マップに追加
 Add to Time Slider	タイム スライダーに追加
 Add to: {layer}	追加先: {layer}
 Add two or more rasters	2 つ以上のラスターを追加してください
@@ -454,6 +457,7 @@ Arrange	配置
 Arrange Element	エレメントの配置
 Arrow	矢印
 Arrowheads	矢じり
+As listed	一覧の順
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	データについて質問するか、マップで行いたいことを説明してください。アシスタントが RustGIS のコマンドを代わりに実行します。変更はすべて元に戻せます。
 Ask about the map, or tell it what to do…	マップについて質問するか、操作を指示してください…
 Ask about your data, or tell the assistant what to do with the map.	データについて質問するか、マップで行うことをアシスタントに指示してください。
@@ -464,6 +468,7 @@ Asking the catalog…	カタログに問い合わせています…
 Asking the map service…	マップ サービスに問い合わせています…
 Asking the NLDI…	NLDI に問い合わせています…
 Asset	アセット
+Assets	アセット
 Assign Escape	Escape を割り当て
 Assistant settings	アシスタントの設定
 At both ends	両端
@@ -619,6 +624,7 @@ By Coordinates…	座標で…
 By Expression	式で
 By label	ラベル順
 By layer	レイヤー別
+By name	名前順
 By Place or Address	場所または住所で
 By Place or Address…	場所または住所で…
 By radius	半径で
@@ -1007,8 +1013,10 @@ Copy details	詳細をコピー
 Copy diagnostics	診断情報をコピー
 Copy Group	グループのコピー
 Copy into the project	プロジェクトにコピー
+Copy JSON	JSON をコピー
 Copy Layer	レイヤーのコピー
 Copy Layers	レイヤーのコピー
+Copy link	リンクをコピー
 Copy Parameters	パラメーターをコピー
 Copy Path	パスのコピー
 Copy Run As Code	実行をコードとしてコピー
@@ -1768,6 +1776,7 @@ Follow the System	システムに従う
 Follow the time slider	タイム スライダーに追従
 Font	フォント
 font URL has no file name	フォントの URL にファイル名がありません
+Footprint	フットプリント
 for a store that doesn't say	指定のないストアの場合
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	ArcGIS Online の場合、クライアント ID は RustGIS 独自のアプリです。ArcGIS Enterprise ポータルの場合は、ポータルに OAuth アプリを登録し (コンテンツ › 新しいアイテム › 開発者資格情報)、リダイレクト URL を {redirect} にして、そのクライアント ID を入力してください。
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	img1.tiff の場合、img1.geojson を提案します。保存先は保存ダイアログで選択してください。
@@ -1780,6 +1789,7 @@ Forget Saved Password	保存したパスワードを削除
 Forget this plugin: the app stops trying to load it at start.	このプラグインを登録解除します: 起動時に読み込みを試みなくなります。
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	サインインを解除し、このコンピューターに保存されたサインインを削除して、ダウンロード キャッシュを空にします。
 Format	形式
+Formatted	整形
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	見つかったエージェント: {names}。エージェントは RustGIS のツールと自身のツール (Web、スクリプト、ファイル) を使ってこの地図を操作し、専用フォルダー (ドキュメント › RustGIS › Agent work に保存) で作業します。操作のたびに確認を求めます。
 Fr	金
 Frame rate	フレーム レート
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	水系
 Icechunk only, not read yet	Icechunk のみ (まだ読み込めません)
+ID	ID
 Id: {id}	ID: {id}
 Identify	個別属性
 Identify WMS Layer	WMS レイヤーの個別属性
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	インストー
 It's too large to keep in the browser: install it again on your next visit.	ブラウザーに保存するには大きすぎます。次回のアクセス時に再インストールしてください。
 Italic	斜体
 Italy	イタリア
+Item	アイテム
 Item Pop-ups	アイテムのポップアップ
 Item {id}	アイテム {id}
 its copy kept in the browser is damaged: {error}	ブラウザーに保存されたコピーが破損しています: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	学術誌の図、1 段 (90 mm)
 Journal figure, 1.5 columns (140 mm)	学術誌の図、1.5 段 (140 mm)
 Journal figure, 2 columns (190 mm)	学術誌の図、2 段 (190 mm)
+JSON	JSON
 JSON value	JSON 値
 Keep a history of every edit to the layer, to look back or restore.	レイヤーへのすべての編集の履歴を保持し、振り返りや復元に使用します。
 Keep an archive of edits	編集のアーカイブを保持
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	2 つのポリゴン レイヤーのうち一方のみが覆う部分を、そのレイヤーの属性とともに保持します。
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	トークンをシステムの資格情報ストアに保持し、RustGIS の次回起動時にも使えるようにします。チェックを外すと、以前に保存したトークンは別のトークンの保存時に削除されます。
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	ユーザー名とパスワードをシステムの資格情報ストアに保持し、RustGIS の次回起動時に自動でサインインします。2 要素認証のアカウントには使用できません。オフにすると、以前に保存したサインインはサインイン時に削除されます。
+Kept in the order you give them, with ▲ and ▼	▲ と ▼ で指定した順序を保持します
 Kernel Density	カーネル密度
 Kernel Type	カーネルの種類
 Key	Key
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	キーボード ショートカット
 Keyboard shortcuts.	キーボード ショートカット。
 Keys are available for this session but were not remembered on this computer.	キーはこのセッションでは使用できますが、このコンピューターには保存されていません。
 Keys are kept for this session only: there is no credential store to remember them in here.	キーはこのセッションの間だけ保持されます。ここにはキーを保存する資格情報ストアがありません。
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	キーはアルファベット順に表示され、重複したキーは最後の値が保持されます。
 Keys from	キーの取得元
 Keys were saved for this connection, but there is no credential store here to read them from.	この接続のキーは保存されていますが、ここにはキーを読み取る資格情報ストアがありません。
 Kilometers	キロメートル
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	ランベルト正角円錐図法
 Lambert Cylindrical Equal Area	ランベルト正積円筒図法
 Landscape	横向き
 Language	言語
+larger than {n} MB	{n} MB を超えています
 Largest first	大きい順
 Lasso	投げ縄
 Lasso (draw)	投げ縄 (描画)
@@ -2386,6 +2402,7 @@ Link Cursors	カーソルのリンク
 Link to the file	ファイルにリンク
 Link Views	ビューのリンク
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	{path} にリンク: その場で、一度に 1 画面分ずつ読み込みます。プロジェクトはフィーチャではなくファイルの場所を保持します: 編集したり投影法を定義したりするには、先に [すべてのフィーチャを読み込む] を実行してください。
+Links	リンク
 List	一覧
 List a Dataset's Files	データセットのファイルを一覧表示
 List by data source	データ ソース別に表示
@@ -2784,6 +2801,7 @@ Next Page	次のページ
 NLDI result cleared.	NLDI の結果をクリアしました。
 NLDI returned no plottable navigation source.	NLDI から描画可能なナビゲーション ソースが返されませんでした。
 No	いいえ
+No address: it can't be read or resolved against the document's address	アドレスがありません: 読み込むことも、ドキュメントのアドレスを基準に解決することもできません
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	ACP に対応したエージェント (Claude Code、Codex、Gemini CLI、GitHub Copilot CLI、Cursor、OpenCode、goose) がこのコンピューターに見つかりません。
 No AlphaEarth layer on the map	マップに AlphaEarth レイヤーがありません
 No bookmark matches the filter.	フィルターに一致するブックマークはありません。
@@ -2839,7 +2857,6 @@ No products	プロダクトはありません
 No project changes to undo or redo.	元に戻す、またはやり直すプロジェクトの変更はありません。
 No project opened or saved yet	まだ開いたり保存したりしたプロジェクトはありません
 No project sources are waiting for an S3 connection.	S3 接続を待っているプロジェクト ソースはありません。
-No properties	プロパティなし
 No relationships (Data Design › Relationships)	リレーションシップはありません (データ設計 › リレーションシップ)
 No relationships yet	リレーションシップはまだありません
 No reports yet. Publish › New Report lists the selected layer's records.	レポートはまだありません。[公開] › [新しいレポート] で選択したレイヤーのレコードを一覧表示します。
@@ -2890,6 +2907,7 @@ Not applied yet.	まだ適用されていません。
 Not available for {platform}	{platform} では利用できません
 Not bound	バインドなし
 Not for texts: a text is edited in the Format pane.	テキストには使用できません: テキストは書式ウィンドウで編集します。
+not JSON: {e}	JSON ではありません: {e}
 Not loaded	未読み込み
 not needed	不要
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	スマートフォンでは使えません: これらのツールは独立したプログラムとして動作し、スマートフォンでは実行できません。コンピューター上の RustGIS で使用してください。
@@ -2919,6 +2937,7 @@ Now: {crs}	現在: {crs}
 Nugget	ナゲット
 NULL	NULL
 Nulls	Null
+number out of range	数値が範囲外です
 Observations (observer, date, species, count)	観測 (観測者、日付、種、個体数)
 observer height m	観測点の高さ m
 Ocean	海洋
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	または PowerShell で実行 (
 Or run, for Claude Code or Codex:	または、Claude Code か Codex では次を実行します:
 Order	順序
 ORDER BY	ORDER BY
+Order Classes	クラスの並べ替え
 Ordinary Kriging	普通クリギング
 Orientation	向き
 Origin	出発地
@@ -3083,6 +3103,7 @@ output layer name	出力レイヤー名
 Output Name	出力名
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	ブラウザーで動く、ラスター、ベクター、LiDAR、水文、地形の 1,000 以上のツール (初回のみ約 25 MB をダウンロード)。
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	ラスター、ベクター、LiDAR、水文、地形の 1,000 以上のツール (約 20 MB のオプションのダウンロード)。
+over the limit	上限を超えています
 Overlapping	重なり
 Overlay	オーバーレイ
 overlay	オーバーレイ
@@ -3405,6 +3426,7 @@ Reading the catalog…	カタログを読み込んでいます…
 Reading the embeddings…	埋め込みを読み込んでいます…
 Reading the file's layers…	ファイルのレイヤーを読み込んでいます…
 Reading the installed fonts…	インストール済みフォントを読み込んでいます…
+Reading the item…	アイテムを読み込んでいます…
 Reading the store… ({n} files to go)	ストアを読み込んでいます… (残り {n} ファイル)
 Reading the tileset of {name}	{name} のタイルセットを読み込み中
 Reading the time series…	時系列を読み込んでいます…
@@ -3426,6 +3448,7 @@ Recover	復元
 Recover unsaved work?	未保存の作業を復元しますか?
 Recovered unsaved work in {name}. Save to keep it.	{name} の未保存の作業を復元しました。保持するには保存してください。
 Rectangle	四角形
+recursion limit	再帰の上限に達しました
 Red	赤
 Redo	やり直し
 Redo (Ctrl+Y)	やり直し (Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	頂点を表示
 Show where this step's command is, to do it yourself	このステップのコマンドの場所を表示して、自分で実行する
 Show {n} Steps	{n} 個のステップを表示
 showing everything through {to}	{to} までのすべてを表示
+Showing the first {shown} of {total} bytes; Copy takes all of it	{total} バイト中の最初の {shown} バイトを表示中。コピーではすべてがコピーされます
 showing {date}	{date} を表示
 showing {from} to {to}	{from} から {to} を表示
 Showing {n} datasets.	{n} 件のデータセットを表示しています。
@@ -4129,6 +4153,7 @@ something assumed	何かを仮定
 Sort	並べ替え
 Sort by	並べ替え
 Sort: {field}	並べ替え: {field}
+Sorted by name, or by number when the values are numbers	名前順。値が数値の場合は数値順に並べ替えます
 Source	ソース
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	このゾーンでは 100 km 
 The active project or map changed; reopen Define Projection for the intended layer.	アクティブなプロジェクトまたはマップが変更されました。対象のレイヤーで「投影法を定義」を開き直してください。
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	アクティブなプロジェクトまたはマップが変更されました。対象のレイヤーで GeoPackage ダイアログを開き直してください。
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	アクティブなプロジェクトまたはマップが変更されました。目的のレイヤーで PostGIS ダイアログを開き直してください。
+the address answered with a document that is not a single item (its type is not Feature)	アドレスから返されたドキュメントが単一のアイテムではありません (タイプが Feature ではありません)
+the address answered with a document that is not this item (it has no id)	アドレスから返されたドキュメントがこのアイテムではありません (id がありません)
+the address answered with a document that is not this item ({found})	アドレスから返されたドキュメントがこのアイテムではありません ({found})
+the address answered with an item of another collection ({found})	アドレスから返されたのは別のコレクションのアイテムです ({found})
 The address fields are empty in every row.	すべての行で住所フィールドが空です。
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	アドレスのその他のオプション (encrypt=strict や ca=… など、記述どおり): アドレス内に残ります。
 The AI Assistant is off. Pictures not attached: {n}.	AI アシスタントはオフです。添付されなかった画像: {n}。
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	データ キューブはデスクトップ ア�
 The distance between lines, as a multiple of the usual	行の間隔 (通常の何倍か)
 The distance between two marks along the line	ライン上の 2 つのマークの間隔
 The distance to widen by is a number, 0 or more	広げる距離は 0 以上の数値です
+the document is more than {n} MB once laid out	ドキュメントを展開すると {n} MB を超えます
+the document is nested too deeply to read ({e})	ドキュメントの入れ子が深すぎて読み込めません ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	ダウンロードした翻訳にはこれらのツールの名前が含まれていません: 別の GeoLibre バージョン用の可能性があります。
 the Earthdata Login token	Earthdata Login トークン
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	選択した座標系での東距と北距。または両方の代わりに、UTM や MGRS の参照、あるいは座標系付きの東距と北距。
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	画像の投影座標系。それ以�
 The installed GeoLibre runner lists no tools.	インストール済みの GeoLibre ランナーにツールがありません。
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	インストーラーをダウンロードして検証しました。RustGIS が終了して更新をインストールし、再度起動します。
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	インターフェイスの色、間隔、文字サイズ: 組み込みテーマまたは themes フォルダーのファイル。
+the item's id or collection is too long to check against its document	アイテムの id またはコレクションが長すぎて、ドキュメントと照合できません
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	アイテム自身のドキュメントは読み込まれませんでした: {e}。代わりに RustGIS が読み込んだ内容です: 最初の 100 個の通常のプロパティ (長いテキストは切り詰め)。
 The job covers the map view	ジョブはマップ ビューを対象とします
 The kept tool translations can't be read: {error}	保持されているツールの翻訳を読み込めません: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	キーは、このアドレスへの各リクエストにこのパラメーターとして追加されます。接続やプロジェクトには保存されません。
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	この画像�
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	この画像はマーカーにできません: RustGIS は再起動までにデコードできる上限数のマーカー画像をデコード済みです。別の画像を使うには再起動してください
 This image is too large for a marker: at most about 1.5 MiB	この画像はマーカーには大きすぎます: 最大約 1.5 MiB
 This image is unavailable. Choose another image or No image.	この画像は使用できません。別の画像または [画像なし] を選択してください。
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	このアイテムには読み込むための自身のアドレスがないため、RustGIS が読み込んだ内容を表示しています: 最初の 100 個の通常のプロパティ (長いテキストは切り詰め)。
 This item is from a local or private network, whose files Bands and Index don't read yet	このアイテムはローカルまたはプライベート ネットワークのもので、そのファイルはまだ [バンド] と [指数] で読み込めません
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	このアイテム自身のアドレスが長すぎて読み込めないため (2,000 文字超)、RustGIS が読み込んだ内容を表示しています: 最初の 100 個の通常のプロパティ (長いテキストは切り詰め)。
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	このレイヤーには、ファイルにまだない編集があります。[ソースに公開] でファイルに書き込みます。
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	このレイヤーにはファイルにない編集があり、ファイルは読み込み後にディスク上で変更されています。[ソースに公開] はその変更を上書きせずに拒否します。[フィーチャのエクスポート] では編集を新しいファイルに保持できます。
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	このレイヤーにはファイルにない編集があります。ファイルが読み込み時の状態に戻るまで [ソースに公開] では書き込めません。[フィーチャのエクスポート] では新しいファイルに保持できます。
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM ゾーン 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM ゾーン 49N
 Volume	体積
 Wait for the original image grid before drawing.	描画する前に、元画像のグリッドの読み込みを待ってください。
+Wait for the request under way to finish, then add the asset	実行中のリクエストが完了するのを待ってから、アセットを追加してください
 Wait for the run to finish	実行が完了するまで待機
 Wait for the Script pane's run to finish	スクリプト ウィンドウの実行が終わるまでお待ちください
 Waiting for the browser…	ブラウザーを待っています…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	より広い (±3 ステップ)
 Width	幅
 Width (mm)	幅 (mm)
 Width (points)	幅 (ポイント)
+Will skip {count} shortcut binding kept by the native menu: {keys}	ネイティブ メニューが使用している {count} 件のショートカットの割り当てをスキップします: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	ネイティブ メニューが使用している {count} 件のショートカットの割り当てをスキップします: {keys}
 Windows	ウィンドウ
 Winkel Tripel	ヴィンケル図法
 Wireframe	ワイヤーフレーム

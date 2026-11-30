@@ -96,6 +96,7 @@ A new GeoPackage	새 GeoPackage
 A new table in a GeoPackage	GeoPackage의 새 테이블
 A node cannot connect to itself.	노드는 자기 자신에 연결할 수 없습니다.
 A notebook of text and command cells.	텍스트 셀과 명령 셀로 이루어진 노트북.
+a number is too large to read ({e})	숫자가 너무 커서 읽을 수 없습니다({e})
 A password or token in the address was left out of the saved connection definition.	주소에 포함된 비밀번호 또는 토큰은 저장된 연결 정의에서 제외되었습니다.
 A picture of the results is left out: {first}	결과 그림이 제외되었습니다: {first}
 A place or an address	장소 또는 주소
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	맵 프레임에 레이어�
 Add the current view as a keyframe.	현재 뷰를 키프레임으로 추가합니다.
 Add the item's bands as one image, for the part of the map in view	항목의 밴드를 하나의 이미지로 지도에서 보이는 부분에 추가
 Add The National Map Service	The National Map 서비스 추가
+Add this asset to the map	이 에셋을 지도에 추가
 Add this GeoTIFF to the map	이 GeoTIFF를 지도에 추가
 Add this MCP server to your agent:	이 MCP 서버를 에이전트에 추가하세요:
 Add Tile Layer	타일 레이어 추가
@@ -290,6 +292,7 @@ Add Tile Layer…	타일 레이어 추가…
 Add To Current Selection	현재 선택에 추가
 Add to Favourites	즐겨찾기에 추가
 Add to Map	지도에 추가
+Add to map	지도에 추가
 Add to Time Slider	시간 슬라이더에 추가
 Add to: {layer}	추가 대상: {layer}
 Add two or more rasters	래스터를 두 개 이상 추가하세요
@@ -454,6 +457,7 @@ Arrange	정렬
 Arrange Element	요소 정렬
 Arrow	화살표
 Arrowheads	화살촉
+As listed	나열된 순서
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	데이터에 대해 질문하거나 지도로 할 일을 설명하세요. 어시스턴트가 RustGIS 명령을 대신 실행하며, 모든 변경은 실행 취소할 수 있습니다.
 Ask about the map, or tell it what to do…	지도에 대해 묻거나 할 일을 알려 주세요…
 Ask about your data, or tell the assistant what to do with the map.	데이터에 대해 묻거나 지도로 할 일을 어시스턴트에게 알려 주세요.
@@ -464,6 +468,7 @@ Asking the catalog…	카탈로그에 요청하는 중…
 Asking the map service…	지도 서비스에 묻는 중…
 Asking the NLDI…	NLDI에 문의하는 중…
 Asset	에셋
+Assets	에셋
 Assign Escape	Escape 지정
 Assistant settings	어시스턴트 설정
 At both ends	양쪽 끝
@@ -619,6 +624,7 @@ By Coordinates…	좌표로…
 By Expression	표현식으로
 By label	라벨순
 By layer	레이어별
+By name	이름순
 By Place or Address	장소 또는 주소로
 By Place or Address…	장소 또는 주소로…
 By radius	반지름 기준
@@ -1007,8 +1013,10 @@ Copy details	세부 정보 복사
 Copy diagnostics	진단 정보 복사
 Copy Group	그룹 복사
 Copy into the project	프로젝트로 복사
+Copy JSON	JSON 복사
 Copy Layer	레이어 복사
 Copy Layers	레이어 복사
+Copy link	링크 복사
 Copy Parameters	매개변수 복사
 Copy Path	경로 복사
 Copy Run As Code	실행을 코드로 복사
@@ -1768,6 +1776,7 @@ Follow the System	시스템 설정 따르기
 Follow the time slider	시간 슬라이더 따르기
 Font	글꼴
 font URL has no file name	글꼴 URL에 파일 이름이 없습니다
+Footprint	범위 도형
 for a store that doesn't say	지정하지 않은 저장소의 경우
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	ArcGIS Online의 경우 클라이언트 ID는 RustGIS 자체 앱입니다. ArcGIS Enterprise 포털의 경우 포털에 OAuth 앱을 등록하고(콘텐츠 › 새 항목 › 개발자 자격 증명) 리디렉션 URL을 {redirect}로 지정한 뒤 해당 클라이언트 ID를 입력하세요.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	img1.tiff이면 img1.geojson을 제안합니다. 위치는 저장 대화 상자에서 선택하세요.
@@ -1780,6 +1789,7 @@ Forget Saved Password	저장된 비밀번호 삭제
 Forget this plugin: the app stops trying to load it at start.	이 플러그인 등록 해제: 앱이 시작할 때 더 이상 불러오지 않습니다.
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	로그인을 해제하고, 이 컴퓨터에 기억된 로그인을 삭제하며, 다운로드 캐시를 비웁니다.
 Format	형식
+Formatted	서식 지정
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	찾음: {names}. 에이전트는 RustGIS의 도구와 자체 도구(웹, 스크립트, 파일)로 이 지도에서 작업하며, 문서 › RustGIS › Agent work에 보관되는 전용 폴더를 사용합니다. 작업마다 먼저 확인을 요청합니다.
 Fr	금
 Frame rate	프레임 속도
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	수계
 Icechunk only, not read yet	Icechunk만, 아직 읽을 수 없음
+ID	ID
 Id: {id}	ID: {id}
 Identify	식별
 Identify WMS Layer	WMS 레이어 식별
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	설치되었지
 It's too large to keep in the browser: install it again on your next visit.	브라우저에 보관하기에는 너무 큽니다. 다음 방문 시 다시 설치하세요.
 Italic	기울임꼴
 Italy	이탈리아
+Item	항목
 Item Pop-ups	항목 팝업
 Item {id}	항목 {id}
 its copy kept in the browser is damaged: {error}	브라우저에 보관된 사본이 손상되었습니다: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	학술지 그림, 1단(90 mm)
 Journal figure, 1.5 columns (140 mm)	학술지 그림, 1.5단(140 mm)
 Journal figure, 2 columns (190 mm)	학술지 그림, 2단(190 mm)
+JSON	JSON
 JSON value	JSON 값
 Keep a history of every edit to the layer, to look back or restore.	레이어의 모든 편집 기록을 보관하여 되돌아보거나 복원합니다.
 Keep an archive of edits	편집 아카이브 보관
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	두 폴리곤 레이어 중 한쪽만 덮는 부분을 해당 레이어의 속성과 함께 유지합니다.
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	토큰을 시스템의 자격 증명 저장소에 보관하여 RustGIS를 다시 시작해도 사용할 수 있게 합니다. 선택을 해제하면 이전에 기억한 토큰은 다른 토큰을 저장할 때 삭제됩니다.
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	사용자 이름과 비밀번호를 시스템 자격 증명 저장소에 보관해 RustGIS가 다시 시작될 때 자동으로 로그인합니다. 2단계 인증을 사용하는 계정에는 사용할 수 없습니다. 선택을 해제하면 이전에 기억된 로그인은 로그인할 때 삭제됩니다.
+Kept in the order you give them, with ▲ and ▼	▲ 및 ▼로 지정한 순서대로 유지됩니다
 Kernel Density	커널 밀도
 Kernel Type	커널 유형
 Key	Key
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	키보드 단축키
 Keyboard shortcuts.	키보드 단축키.
 Keys are available for this session but were not remembered on this computer.	키는 이 세션에서 사용할 수 있지만 이 컴퓨터에 기억되지 않았습니다.
 Keys are kept for this session only: there is no credential store to remember them in here.	키는 이 세션 동안만 유지됩니다. 여기에는 키를 기억할 자격 증명 저장소가 없습니다.
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	키는 알파벳순으로 나열되며, 반복된 키는 마지막 값을 유지합니다.
 Keys from	키 출처
 Keys were saved for this connection, but there is no credential store here to read them from.	이 연결의 키가 저장되어 있지만 여기에는 키를 읽어올 자격 증명 저장소가 없습니다.
 Kilometers	킬로미터
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	램버트 정각 원추도법
 Lambert Cylindrical Equal Area	램버트 원통 정적도법
 Landscape	가로
 Language	언어
+larger than {n} MB	{n} MB보다 큼
 Largest first	큰 것부터
 Lasso	올가미
 Lasso (draw)	올가미(그리기)
@@ -2386,6 +2402,7 @@ Link Cursors	커서 연결
 Link to the file	파일에 연결
 Link Views	뷰 연결
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	{path}에 연결됨: 제자리에서 한 번에 한 화면씩 읽습니다. 프로젝트는 피처가 아니라 파일 위치를 유지합니다. 편집하거나 투영을 정의하려면 먼저 모든 피처 불러오기를 실행하세요.
+Links	링크
 List	목록
 List a Dataset's Files	데이터 세트 파일 목록
 List by data source	데이터 원본별 목록
@@ -2784,6 +2801,7 @@ Next Page	다음 페이지
 NLDI result cleared.	NLDI 결과를 지웠습니다.
 NLDI returned no plottable navigation source.	NLDI가 그릴 수 있는 탐색 소스를 반환하지 않았습니다.
 No	아니요
+No address: it can't be read or resolved against the document's address	주소 없음: 읽거나 문서 주소를 기준으로 확인할 수 없습니다
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	이 컴퓨터에서 ACP를 지원하는 에이전트(Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose)를 찾지 못했습니다.
 No AlphaEarth layer on the map	지도에 AlphaEarth 레이어가 없습니다
 No bookmark matches the filter.	필터와 일치하는 북마크가 없습니다.
@@ -2839,7 +2857,6 @@ No products	제품이 없습니다
 No project changes to undo or redo.	실행 취소하거나 다시 실행할 프로젝트 변경 사항이 없습니다.
 No project opened or saved yet	아직 열거나 저장한 프로젝트가 없습니다
 No project sources are waiting for an S3 connection.	S3 연결을 기다리는 프로젝트 소스가 없습니다.
-No properties	속성 없음
 No relationships (Data Design › Relationships)	관계 없음(데이터 디자인 › 관계)
 No relationships yet	아직 관계가 없습니다
 No reports yet. Publish › New Report lists the selected layer's records.	아직 보고서가 없습니다. 게시 › 새 보고서로 선택한 레이어의 레코드를 나열합니다.
@@ -2890,6 +2907,7 @@ Not applied yet.	아직 적용되지 않았습니다.
 Not available for {platform}	{platform}에서는 사용할 수 없음
 Not bound	연결 안 됨
 Not for texts: a text is edited in the Format pane.	텍스트에는 사용할 수 없음: 텍스트는 서식 창에서 편집합니다.
+not JSON: {e}	JSON이 아님: {e}
 Not loaded	불러오지 않음
 not needed	필요 없음
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	휴대폰에서는 안 됩니다: 이 도구들은 휴대폰에서 실행할 수 없는 별도 프로그램으로 실행됩니다. 컴퓨터의 RustGIS에서 사용하세요.
@@ -2919,6 +2937,7 @@ Now: {crs}	현재: {crs}
 Nugget	너깃
 NULL	NULL
 Nulls	Null 값
+number out of range	범위를 벗어난 숫자
 Observations (observer, date, species, count)	관측(관찰자, 날짜, 종, 개수)
 observer height m	관찰자 높이 m
 Ocean	바다
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	또는 PowerShell에서 실행(C
 Or run, for Claude Code or Codex:	또는 Claude Code나 Codex에서는 다음을 실행하세요:
 Order	순서
 ORDER BY	ORDER BY
+Order Classes	클래스 순서 지정
 Ordinary Kriging	정규 크리깅
 Orientation	방향
 Origin	출발지
@@ -3083,6 +3103,7 @@ output layer name	출력 레이어 이름
 Output Name	출력 이름
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	브라우저에서 실행되는 래스터, 벡터, LiDAR, 수문, 지형 도구 1,000개 이상 (최초 1회 약 25MB 다운로드).
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	래스터, 벡터, LiDAR, 수문, 지형 도구 1,000개 이상 (약 20MB의 선택적 다운로드).
+over the limit	한도 초과
 Overlapping	겹침
 Overlay	중첩
 overlay	중첩
@@ -3405,6 +3426,7 @@ Reading the catalog…	카탈로그를 읽는 중…
 Reading the embeddings…	임베딩을 읽는 중…
 Reading the file's layers…	파일의 레이어를 읽는 중…
 Reading the installed fonts…	설치된 글꼴을 읽는 중…
+Reading the item…	항목을 읽는 중…
 Reading the store… ({n} files to go)	저장소를 읽는 중… (남은 파일 {n}개)
 Reading the tileset of {name}	{name}의 타일셋 읽는 중
 Reading the time series…	시계열을 읽는 중…
@@ -3426,6 +3448,7 @@ Recover	복구
 Recover unsaved work?	저장하지 않은 작업을 복구할까요?
 Recovered unsaved work in {name}. Save to keep it.	{name}의 저장하지 않은 작업을 복구했습니다. 유지하려면 저장하세요.
 Rectangle	사각형
+recursion limit	재귀 한도
 Red	빨강
 Redo	다시 실행
 Redo (Ctrl+Y)	다시 실행(Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	버텍스 표시
 Show where this step's command is, to do it yourself	이 단계의 명령 위치를 표시하여 직접 실행
 Show {n} Steps	{n}단계 표시
 showing everything through {to}	{to}까지 모두 표시
+Showing the first {shown} of {total} bytes; Copy takes all of it	{total}바이트 중 처음 {shown}바이트를 표시합니다. 복사하면 전체가 복사됩니다
 showing {date}	{date} 표시
 showing {from} to {to}	{from}부터 {to}까지 표시
 Showing {n} datasets.	데이터 세트 {n}개를 표시합니다.
@@ -4129,6 +4153,7 @@ something assumed	무언가 가정됨
 Sort	정렬
 Sort by	정렬 기준
 Sort: {field}	정렬: {field}
+Sorted by name, or by number when the values are numbers	이름순으로 정렬하며, 값이 숫자이면 숫자순으로 정렬합니다
 Source	소스
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	이 구역에서는 100 km �
 The active project or map changed; reopen Define Projection for the intended layer.	활성 프로젝트 또는 지도가 변경되었습니다. 대상 레이어에 대해 '투영 정의'를 다시 여세요.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	활성 프로젝트 또는 지도가 변경되었습니다. 대상 레이어에 대해 GeoPackage 대화 상자를 다시 여세요.
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	활성 프로젝트나 지도가 변경되었습니다. 원하는 레이어에 대해 PostGIS 대화 상자를 다시 여세요.
+the address answered with a document that is not a single item (its type is not Feature)	주소가 단일 항목이 아닌 문서로 응답했습니다(유형이 Feature가 아님)
+the address answered with a document that is not this item (it has no id)	주소가 이 항목이 아닌 문서로 응답했습니다(id가 없음)
+the address answered with a document that is not this item ({found})	주소가 이 항목이 아닌 문서로 응답했습니다({found})
+the address answered with an item of another collection ({found})	주소가 다른 컬렉션의 항목으로 응답했습니다({found})
 The address fields are empty in every row.	모든 행에서 주소 필드가 비어 있습니다.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	주소의 기타 옵션(작성된 그대로, 예: encrypt=strict 또는 ca=…): 주소에 그대로 남습니다.
 The AI Assistant is off. Pictures not attached: {n}.	AI 어시스턴트가 꺼져 있습니다. 첨부되지 않은 그림: {n}개.
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	데이터 큐브는 데스크톱 앱에서 추�
 The distance between lines, as a multiple of the usual	줄 사이 간격(보통 간격의 배수)
 The distance between two marks along the line	라인을 따른 두 마크 사이의 거리
 The distance to widen by is a number, 0 or more	넓힐 거리는 0 이상의 숫자입니다
+the document is more than {n} MB once laid out	문서를 펼치면 {n} MB를 넘습니다
+the document is nested too deeply to read ({e})	문서가 너무 깊이 중첩되어 읽을 수 없습니다({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	다운로드한 번역에 이 도구들의 이름이 없습니다. 다른 GeoLibre 버전용일 수 있습니다.
 the Earthdata Login token	Earthdata Login 토큰
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	선택한 좌표계의 동향 좌표와 북향 좌표. 또는 둘 대신 UTM이나 MGRS 참조, 또는 좌표계가 포함된 동향 좌표와 북향 좌표.
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	영상의 투영 좌표계, 그렇지
 The installed GeoLibre runner lists no tools.	설치된 GeoLibre 실행기에 도구가 없습니다.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	설치 프로그램을 다운로드하고 확인했습니다. RustGIS가 닫히고 업데이트를 설치한 후 다시 열립니다.
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	인터페이스 색상, 간격, 글자 크기: 기본 제공 테마 또는 themes 폴더의 파일.
+the item's id or collection is too long to check against its document	항목의 id 또는 컬렉션이 너무 길어 문서와 대조할 수 없습니다
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	항목 자체 문서를 읽지 못했습니다: {e}. 대신 RustGIS가 읽은 내용입니다: 처음 100개의 일반 속성이며, 긴 텍스트는 잘렸습니다.
 The job covers the map view	작업 범위는 지도 뷰입니다
 The kept tool translations can't be read: {error}	보관된 도구 번역을 읽을 수 없습니다: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	키는 이 주소로 보내는 각 요청에 이 매개변수로 추가됩니다. 연결이나 프로젝트에 저장되지 않습니다.
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	이 이미지
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	이 이미지는 마커가 될 수 없습니다. RustGIS가 다시 시작하기 전까지 디코딩할 수 있는 마커 이미지 수에 도달했습니다. 다른 이미지를 사용하려면 다시 시작하세요
 This image is too large for a marker: at most about 1.5 MiB	이 이미지는 마커로 쓰기에 너무 큽니다: 최대 약 1.5 MiB
 This image is unavailable. Choose another image or No image.	이 이미지를 사용할 수 없습니다. 다른 이미지나 이미지 없음을 선택하세요.
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	이 항목에는 읽을 자체 주소가 없으므로 RustGIS가 읽은 내용입니다: 처음 100개의 일반 속성이며, 긴 텍스트는 잘렸습니다.
 This item is from a local or private network, whose files Bands and Index don't read yet	이 항목은 로컬 또는 사설 네트워크에 있으며, 밴드와 지수는 아직 그 파일을 읽지 못합니다
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	이 항목의 자체 주소가 너무 길어(2,000자 초과) 읽을 수 없으므로 RustGIS가 읽은 내용입니다: 처음 100개의 일반 속성이며, 긴 텍스트는 잘렸습니다.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	이 레이어에는 파일에 아직 없는 편집 내용이 있습니다. 원본에 게시가 이를 파일에 씁니다.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	이 레이어에는 파일에 없는 편집 내용이 있고, 파일을 읽은 뒤 디스크에서 파일이 변경되었습니다. 원본에 게시는 그 변경을 덮어쓰지 않도록 거부합니다. 피처 내보내기는 편집 내용을 새 파일에 보관합니다.
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	이 레이어에는 파일에 없는 편집 내용이 있습니다. 파일이 읽었을 때 상태로 돌아오기 전까지 원본에 게시는 이를 쓸 수 없습니다. 피처 내보내기는 새 파일에 보관합니다.
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM 48N 구역
 VN-2000 / UTM zone 49N	VN-2000 / UTM 49N 구역
 Volume	부피
 Wait for the original image grid before drawing.	그리기 전에 원본 이미지 격자를 기다리세요.
+Wait for the request under way to finish, then add the asset	진행 중인 요청이 끝날 때까지 기다린 후 에셋을 추가하세요
 Wait for the run to finish	실행이 끝날 때까지 대기
 Wait for the Script pane's run to finish	스크립트 창의 실행이 끝날 때까지 기다리세요
 Waiting for the browser…	브라우저를 기다리는 중…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	더 넓게(±3단계)
 Width	두께
 Width (mm)	너비(mm)
 Width (points)	너비(포인트)
+Will skip {count} shortcut binding kept by the native menu: {keys}	네이티브 메뉴가 유지하는 단축키 할당 {count}개를 건너뜁니다: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	네이티브 메뉴가 유지하는 단축키 할당 {count}개를 건너뜁니다: {keys}
 Windows	창
 Winkel Tripel	빙켈 트리펠 도법
 Wireframe	와이어프레임

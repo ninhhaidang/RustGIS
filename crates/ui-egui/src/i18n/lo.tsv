@@ -96,6 +96,7 @@ A new GeoPackage	GeoPackage ໃໝ່
 A new table in a GeoPackage	ຕາຕະລາງໃໝ່ໃນ GeoPackage
 A node cannot connect to itself.	ໂນດບໍ່ສາມາດເຊື່ອມຕໍ່ຫາຕົວມັນເອງໄດ້.
 A notebook of text and command cells.	ປຶ້ມບັນທຶກໂນ້ດບຸກທີ່ປະກອບດ້ວຍຫ້ອງຂໍ້ຄວາມ ແລະ ຫ້ອງຄຳສັ່ງ.
+a number is too large to read ({e})	ຕົວເລກໃຫຍ່ເກີນໄປທີ່ຈະອ່ານ ({e})
 A password or token in the address was left out of the saved connection definition.	ລະຫັດຜ່ານ ຫຼື ໂທເຄັນໃນທີ່ຢູ່ຖືກຍົກເວັ້ນອອກຈາກການບັນທຶກການເຊື່ອມຕໍ່.
 A picture of the results is left out: {first}	ຮູບພາບຂອງຜົນລັບຖືກປະອອກ: {first}
 A place or an address	ສະຖານທີ່ ຫຼື ທີ່ຢູ່
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	ເພີ່ມຕາຕະ
 Add the current view as a keyframe.	ເພີ່ມມຸມມອງປະຈຸບັນເປັນຄີເຟຣມ.
 Add the item's bands as one image, for the part of the map in view	ເພີ່ມແຖບຄື້ນຂອງລາຍການເປັນຮູບພາບດຽວ, ສຳລັບສ່ວນຂອງແຜນທີ່ທີ່ຢູ່ໃນມຸມມອງ
 Add The National Map Service	ເພີ່ມບໍລິການ The National Map
+Add this asset to the map	ເພີ່ມແຫຼ່ງຂໍ້ມູນນີ້ໃສ່ແຜນທີ່
 Add this GeoTIFF to the map	ເພີ່ມ GeoTIFF ນີ້ໃສ່ແຜນທີ່
 Add this MCP server to your agent:	ເພີ່ມເຊີເວີ MCP ນີ້ໃສ່ເອເຈັນຂອງທ່ານ:
 Add Tile Layer	ເພີ່ມຊັ້ນຂໍ້ມູນໄທລ໌
@@ -290,6 +292,7 @@ Add Tile Layer…	ເພີ່ມຊັ້ນຂໍ້ມູນໄທລ໌…
 Add To Current Selection	ເພີ່ມໃສ່ການເລືອກປະຈຸບັນ
 Add to Favourites	ເພີ່ມໃສ່ລາຍການໂປດ
 Add to Map	ເພີ່ມໃສ່ແຜນທີ່
+Add to map	ເພີ່ມໃສ່ແຜນທີ່
 Add to Time Slider	ເພີ່ມໃສ່ແຖບເລື່ອນເວລາ
 Add to: {layer}	ເພີ່ມໃສ່: {layer}
 Add two or more rasters	ເພີ່ມແຣັສເຕີສອງອັນຂຶ້ນໄປ
@@ -454,6 +457,7 @@ Arrange	ຈັດລຽງ
 Arrange Element	ຈັດລຽງອົງປະກອບ
 Arrow	ລູກສອນ
 Arrowheads	ຫົວລູກສອນ
+As listed	ຕາມລາຍການ
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	ຖາມຄຳຖາມກ່ຽວກັບຂໍ້ມູນຂອງທ່ານ ຫຼື ອະທິບາຍສິ່ງທີ່ຕ້ອງການເຮັດກັບແຜນທີ່. ຜູ້ຊ່ວຍຈະສັ່ງຄຳສັ່ງ RustGIS ໃຫ້ທ່ານ; ທຸກການປ່ຽນແປງສາມາດຍົກເລີກ (undo) ໄດ້.
 Ask about the map, or tell it what to do…	ຖາມກ່ຽວກັບແຜນທີ່ ຫຼື ບອກສິ່ງທີ່ຕ້ອງການໃຫ້ເຮັດ…
 Ask about your data, or tell the assistant what to do with the map.	ຖາມກ່ຽວກັບຂໍ້ມູນ ຫຼື ບອກຜູ້ຊ່ວຍສິ່ງທີ່ຕ້ອງການໃຫ້ເຮັດກັບແຜນທີ່.
@@ -464,6 +468,7 @@ Asking the catalog…	ກຳລັງສອບຖາມສາລະບົບ…
 Asking the map service…	ກຳລັງສອບຖາມບໍລິການແຜນທີ່…
 Asking the NLDI…	ກຳລັງສອບຖາມ NLDI…
 Asset	ແຫຼ່ງຂໍ້ມູນ
+Assets	ແຫຼ່ງຂໍ້ມູນ
 Assign Escape	ກຳນົດປຸ່ມ Escape
 Assistant settings	ການຕັ້ງຄ່າຜູ້ຊ່ວຍ
 At both ends	ຢູ່ທັງສອງສົ້ນ
@@ -619,6 +624,7 @@ By Coordinates…	ຕາມພິກັດ…
 By Expression	ຕາມນິພົດ
 By label	ຕາມປ້າຍກຳກັບ
 By layer	ຕາມຊັ້ນຂໍ້ມູນ
+By name	ຕາມຊື່
 By Place or Address	ຕາມສະຖານທີ່ ຫຼື ທີ່ຢູ່
 By Place or Address…	ຕາມສະຖານທີ່ ຫຼື ທີ່ຢູ່…
 By radius	ຕາມລັດສະໝີ
@@ -1007,8 +1013,10 @@ Copy details	ສຳເນົາລາຍລະອຽດ
 Copy diagnostics	ສຳເນົາຂໍ້ມູນການກວດວິນິດໄສ
 Copy Group	ສຳເນົາກຸ່ມ
 Copy into the project	ສຳເນົາເຂົ້າໃນໂຄງການ
+Copy JSON	ສຳເນົາ JSON
 Copy Layer	ສຳເນົາຊັ້ນຂໍ້ມູນ
 Copy Layers	ສຳເນົາບັນດາຊັ້ນຂໍ້ມູນ
+Copy link	ສຳເນົາລິ້ງ
 Copy Parameters	ສຳເນົາພາຣາມິເຕີ
 Copy Path	ສຳເນົາເສັ້ນທາງໄຟລ໌
 Copy Run As Code	ສຳເນົາການເຮັດວຽກເປັນໂຄດ
@@ -1768,6 +1776,7 @@ Follow the System	ຕາມລະບົບ
 Follow the time slider	ປ່ຽນຕາມແຖບເລື່ອນເວລາ
 Font	ຟອນ
 font URL has no file name	URL ຂອງຟອນບໍ່ມີຊື່ໄຟລ໌
+Footprint	ຂອບເຂດ
 for a store that doesn't say	ສຳລັບບ່ອນເກັບຂໍ້ມູນທີ່ບໍ່ໄດ້ລະບຸ
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	ສຳລັບ ArcGIS Online, ລະຫັດ client ID ແມ່ນແອັບຂອງ RustGIS ເອງ. ສຳລັບ ArcGIS Enterprise portal, ໃຫ້ລົງທະບຽນແອັບ OAuth ໃນລະບົບ (ເນື້ອຫາ › ລາຍການໃໝ່ › ຂໍ້ມູນປະຈຳຕົວນັກພັດທະນາ) ທີ່ກຳນົດ redirect URL ເປັນ {redirect}, ແລ້ວປ້ອນ client ID ນັ້ນ.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	ສຳລັບ img1.tiff, ແນະນຳ img1.geojson. ເລືອກບ່ອນໃນກ່ອງບັນທຶກ.
@@ -1780,6 +1789,7 @@ Forget Saved Password	ລຶບລະຫັດຜ່ານທີ່ບັນທ�
 Forget this plugin: the app stops trying to load it at start.	ລືມປລັກອິນນີ້: ແອັບຈະເຊົາພະຍາຍາມໂຫຼດມັນຕອນເລີ່ມຕົ້ນ.
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	ລືມການເຂົ້າສູ່ລະບົບ, ລຶບອັນທີ່ຈົດຈຳໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້ ແລະ ລ້າງແຄຊການດາວໂຫຼດ.
 Format	ຮູບແບບ
+Formatted	ຈັດຮູບແບບ
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	ພົບ: {names}. ເອເຈັນເຮັດວຽກເທິງແຜນທີ່ນີ້ຜ່ານເຄື່ອງມືຂອງ RustGIS ແລະ ເຄື່ອງມືຂອງມັນເອງ (ເວັບ, ສະຄຣິບ, ໄຟລ໌) ໃນໂຟນເດີສະເພາະ ເຊິ່ງເກັບໄວ້ທີ່ ເອກະສານ › RustGIS › Agent work. ມັນຈະຖາມທ່ານກ່ອນທຸກການກະທຳ.
 Fr	ສຸ
 Frame rate	ອັດຕາເຟຣມ (Frame rate)
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	ລະບົບອຸທົກກະສາດ
 Icechunk only, not read yet	ສະເພາະ Icechunk, ຍັງບໍ່ໄດ້ອ່ານ
+ID	ID
 Id: {id}	ໄອດີ: {id}
 Identify	ລະບຸລາຍລະອຽດ
 Identify WMS Layer	ລະບຸຊັ້ນຂໍ້ມູນ WMS
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	ມັນຖື
 It's too large to keep in the browser: install it again on your next visit.	ມັນມີຂະໜາດໃຫຍ່ເກີນໄປທີ່ຈະເກັບໄວ້ໃນບຣາວເຊີ: ໃຫ້ຕິດຕັ້ງໃໝ່ໃນການເຂົ້າຊົມຄັ້ງຕໍ່ໄປ.
 Italic	ໂຕເນີ້ງ
 Italy	ອີຕາລີ
+Item	ລາຍການ
 Item Pop-ups	ປັອບອັບລາຍການ
 Item {id}	ລາຍການ {id}
 its copy kept in the browser is damaged: {error}	ສຳເນົາທີ່ເກັບໄວ້ໃນບຣາວເຊີເສຍຫາຍ: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	ຮູບປະກອບວາລະສານ, 1 ຖັນ (90 ມມ)
 Journal figure, 1.5 columns (140 mm)	ຮູບປະກອບວາລະສານ, 1.5 ຖັນ (140 ມມ)
 Journal figure, 2 columns (190 mm)	ຮູບປະກອບວາລະສານ, 2 ຖັນ (190 ມມ)
+JSON	JSON
 JSON value	ຄ່າ JSON
 Keep a history of every edit to the layer, to look back or restore.	ເກັບຮັກສາປະຫວັດການແກ້ໄຂທຸກຢ່າງຂອງຊັ້ນຂໍ້ມູນ ເພື່ອກວດເບິ່ງຄືນ ຫຼື ກູ້ຄືນ.
 Keep an archive of edits	ເກັບຄັງເອກະສານການແກ້ໄຂ
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	ຮັກສາພາກສ່ວນຂອງສອງຊັ້ນຂໍ້ມູນຮູບຫຼາຍແຈທີ່ມີພຽງຊັ້ນດຽວກວມເອົາ ພ້ອມກັບຄຸນລັກສະນະຂອງຊັ້ນຂໍ້ມູນນັ້ນ.
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	ເກັບໂທເຄັນໄວ້ໃນບ່ອນເກັບຂໍ້ມູນປະຈຳຕົວຂອງລະບົບ ເພື່ອໃຫ້ພ້ອມໃຊ້ເມື່ອ RustGIS ເລີ່ມຕົ້ນໃໝ່. ຖ້າບໍ່ເລືອກ, ໂທເຄັນທີ່ຈື່ໄວ້ກ່ອນໜ້າຈະຖືກລຶບອອກເມື່ອທ່ານບັນທຶກອັນໃໝ່.
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	ເກັບຊື່ຜູ້ໃຊ້ ແລະ ລະຫັດຜ່ານໄວ້ໃນບ່ອນເກັບຂໍ້ມູນປະຈຳຕົວຂອງລະບົບ, ເພື່ອໃຫ້ RustGIS ເຂົ້າສູ່ລະບົບເອງເມື່ອເລີ່ມອີກຄັ້ງ. ບໍ່ແມ່ນສຳລັບບັນຊີທີ່ມີການຢືນຢັນຕົວຕົນສອງຂັ້ນຕອນ. ຖ້າບໍ່ໝາຍ, ການເຂົ້າສູ່ລະບົບທີ່ຈົດຈຳໄວ້ກ່ອນຈະຖືກລຶບເມື່ອທ່ານເຂົ້າສູ່ລະບົບ.
+Kept in the order you give them, with ▲ and ▼	ຄົງໄວ້ຕາມລຳດັບທີ່ທ່ານກຳນົດ, ດ້ວຍ ▲ ແລະ ▼
 Kernel Density	ຄວາມໜາແໜ້ນເຄີເນວ
 Kernel Type	ປະເພດເຄີເນວ
 Key	ຄີ
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	ປຸ່ມລັດແປ້ນພິມ
 Keyboard shortcuts.	ປຸ່ມລັດແປ້ນພິມ.
 Keys are available for this session but were not remembered on this computer.	ຄີພ້ອມໃຊ້ງານສຳລັບເຊສຊັນນີ້ ແຕ່ບໍ່ໄດ້ຖືກຈົດຈຳໄວ້ໃນຄອມພິວເຕີເຄື່ອງນີ້.
 Keys are kept for this session only: there is no credential store to remember them in here.	ຄີຖືກເກັບໄວ້ສະເພາະເຊສຊັນນີ້ເທົ່ານັ້ນ: ບໍ່ມີບ່ອນເກັບຂໍ້ມູນປະຈຳຕົວທີ່ຈະຈື່ພວກມັນໄວ້ໃນນີ້.
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	ຄີຖືກລຽງຕາມລຳດັບຕົວອັກສອນ, ແລະ ຄີທີ່ຊ້ຳກັນຈະເກັບຄ່າສຸດທ້າຍໄວ້.
 Keys from	ຄີຈາກ
 Keys were saved for this connection, but there is no credential store here to read them from.	ຄີຖືກບັນທຶກໄວ້ສຳລັບການເຊື່ອມຕໍ່ນີ້ແລ້ວ, ແຕ່ບໍ່ມີບ່ອນເກັບຂໍ້ມູນປະຈຳຕົວໃນນີ້ທີ່ຈະອ່ານພວກມັນໄດ້.
 Kilometers	ກິໂລແມັດ
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	ແຜ່ນດິນຮູບຈວຍມາດຕະ�
 Lambert Cylindrical Equal Area	ແຜ່ນດິນຮູບທໍ່ກົມເທົ່າພື້ນທີ່ແລມເບີດ
 Landscape	ລວງນອນ
 Language	ພາສາ
+larger than {n} MB	ໃຫຍ່ກວ່າ {n} MB
 Largest first	ໃຫຍ່ສຸດກ່ອນ
 Lasso	ບ້ວງສວມ
 Lasso (draw)	ບ້ວງສວມ (ວາດ)
@@ -2386,6 +2402,7 @@ Link Cursors	ເຊື່ອມຕໍ່ຕົວກະພິບ
 Link to the file	ເຊື່ອມໂຍງກັບໄຟລ໌
 Link Views	ເຊື່ອມຕໍ່ມຸມມອງ
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	ເຊື່ອມໂຍງກັບ {path}: ອ່ານຢູ່ກັບທີ່, ເທື່ອລະມຸມມອງ. ໂຄງການເກັບບ່ອນຢູ່ຂອງໄຟລ໌, ບໍ່ແມ່ນຟີເຈີຂອງມັນ: ເພື່ອແກ້ໄຂ ຫຼື ກຳນົດການຄາດພາບຂອງມັນ, ໃຫ້ ໂຫຼດຟີເຈີທັງໝົດ ກ່ອນ.
+Links	ລິ້ງ
 List	ລາຍການ
 List a Dataset's Files	ສະແດງລາຍການໄຟລ໌ຂອງຊຸດຂໍ້ມູນ
 List by data source	ສະແດງລາຍການຕາມແຫຼ່ງຂໍ້ມູນ
@@ -2784,6 +2801,7 @@ Next Page	ໜ້າຕໍ່ໄປ
 NLDI result cleared.	ລຶບລ້າງຜົນຮັບ NLDI ແລ້ວ.
 NLDI returned no plottable navigation source.	NLDI ບໍ່ໄດ້ສົ່ງຄືນແຫຼ່ງຂໍ້ມູນການນຳທາງທີ່ສາມາດສະແດງຜົນໄດ້.
 No	ບໍ່
+No address: it can't be read or resolved against the document's address	ບໍ່ມີທີ່ຢູ່: ບໍ່ສາມາດອ່ານ ຫຼື ແປງທຽບກັບທີ່ຢູ່ຂອງເອກະສານໄດ້
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	ບໍ່ພົບຕົວແທນທີ່ຮອງຮັບ ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) ໃນຄອມພິວເຕີເຄື່ອງນີ້.
 No AlphaEarth layer on the map	ບໍ່ມີຊັ້ນຂໍ້ມູນ AlphaEarth ໃນແຜນທີ່
 No bookmark matches the filter.	ບໍ່ມີບຸກມາກທີ່ກົງກັບຕົວກັ່ນຕອງ.
@@ -2839,7 +2857,6 @@ No products	ບໍ່ມີຜະລິດຕະພັນ
 No project changes to undo or redo.	ບໍ່ມີການປ່ຽນແປງໂຄງການໃຫ້ກັບຄືນ ຫຼື ເຮັດຄືນ.
 No project opened or saved yet	ຍັງບໍ່ມີໂຄງການທີ່ເປີດ ຫຼື ບັນທຶກເທື່ອ
 No project sources are waiting for an S3 connection.	ບໍ່ມີແຫຼ່ງຂໍ້ມູນໂຄງການໃດທີ່ກຳລັງລໍຖ້າການເຊື່ອມຕໍ່ S3.
-No properties	ບໍ່ມີຄຸນສົມບັດ
 No relationships (Data Design › Relationships)	ບໍ່ມີຄວາມສຳພັນ (ການອອກແບບຂໍ້ມູນ › ຄວາມສຳພັນ)
 No relationships yet	ຍັງບໍ່ມີຄວາມສຳພັນເທື່ອ
 No reports yet. Publish › New Report lists the selected layer's records.	ຍັງບໍ່ມີນິພົນເທື່ອ. ໄປທີ່ ເຜີຍແຜ່ › ນິພົນໃໝ່ ເພື່ອສະແດງລາຍການບັນທຶກຂອງຊັ້ນຂໍ້ມູນທີ່ເລືອກ.
@@ -2890,6 +2907,7 @@ Not applied yet.	ຍັງບໍ່ທັນນຳໃຊ້ເທື່ອ.
 Not available for {platform}	ບໍ່ມີສຳລັບ {platform}
 Not bound	ບໍ່ໄດ້ຜູກ
 Not for texts: a text is edited in the Format pane.	ບໍ່ສາມາດໃຊ້ກັບຂໍ້ຄວາມ: ຂໍ້ຄວາມຕ້ອງແກ້ໄຂໃນຊ່ອງຮູບແບບ.
+not JSON: {e}	ບໍ່ແມ່ນ JSON: {e}
 Not loaded	ບໍ່ໄດ້ໂຫຼດ
 not needed	ບໍ່ຈຳເປັນ
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	ບໍ່ແມ່ນໃນໂທລະສັບ: ເຄື່ອງມືເຫຼົ່ານີ້ເຮັດວຽກເປັນໂປຣແກຣມຂອງມັນເອງ ເຊິ່ງໂທລະສັບບໍ່ສາມາດເຮັດວຽກໄດ້. ໃຊ້ພວກມັນໃນ RustGIS ເທິງຄອມພິວເຕີ.
@@ -2919,6 +2937,7 @@ Now: {crs}	ຕອນນີ້: {crs}
 Nugget	ຄ່າຕົກຄ້າງ (Nugget)
 NULL	NULL
 Nulls	ຄ່າວ່າງ (Null)
+number out of range	ຕົວເລກຢູ່ນອກຂອບເຂດ
 Observations (observer, date, species, count)	ການສັງເກດ (ຜູ້ສັງເກດ, ວັນທີ, ຊະນິດພັນ, ຈຳນວນ)
 observer height m	ຄວາມສູງຜູ້ສັງເກດ ມ
 Ocean	ມະຫາສະໝຸດ
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	ຫຼື ສັ່ງດຳເ�
 Or run, for Claude Code or Codex:	ຫຼື ສັ່ງດຳເນີນການ ສຳລັບ Claude Code ຫຼື Codex:
 Order	ລຳດັບ
 ORDER BY	ORDER BY
+Order Classes	ຈັດລຳດັບຊັ້ນ
 Ordinary Kriging	Ordinary Kriging
 Orientation	ການວາງທິດທາງ
 Origin	ຈຸດເລີ່ມຕົ້ນ
@@ -3083,6 +3103,7 @@ output layer name	ຊື່ຊັ້ນຂໍ້ມູນຂາອອກ
 Output Name	ຊື່ຜົນຮັບ
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	ເຄື່ອງມືແຣັສເຕີ, ແວັກເຕີ, LiDAR, ອຸທົກກະສາດ ແລະ ພູມສັນຖານ ຫຼາຍກວ່າ 1,000 ເຄື່ອງມື ທີ່ເຮັດວຽກເທິງບຣາວເຊີ, ຈາກການດາວໂຫຼດພຽງຄັ້ງດຽວປະມານ 25 MB.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	ເຄື່ອງມືແຣັສເຕີ, ແວັກເຕີ, LiDAR, ອຸທົກກະສາດ ແລະ ພູມສັນຖານ ຫຼາຍກວ່າ 1,000 ເຄື່ອງມື ຈາກການເລືອກດາວໂຫຼດປະມານ 20 MB.
+over the limit	ເກີນຂີດຈຳກັດ
 Overlapping	ຊ້ອນທັບກັນ
 Overlay	ຊ້ອນທັບ
 overlay	ຊ້ອນທັບ
@@ -3405,6 +3426,7 @@ Reading the catalog…	ກຳລັງອ່ານແຄັດຕາລັອກ
 Reading the embeddings…	ກຳລັງອ່ານຕົວຝັງແວັກເຕີ (Embeddings)…
 Reading the file's layers…	ກຳລັງອ່ານຊັ້ນຂໍ້ມູນຂອງໄຟລ໌…
 Reading the installed fonts…	ກຳລັງອ່ານຟອນຕ໌ທີ່ຕິດຕັ້ງແລ້ວ…
+Reading the item…	ກຳລັງອ່ານລາຍການ…
 Reading the store… ({n} files to go)	ກຳລັງອ່ານຄັງເກັບ… (ເຫຼືອອີກ {n} ໄຟລ໌)
 Reading the tileset of {name}	ກຳລັງອ່ານຊຸດໄທລ໌ຂອງ {name}
 Reading the time series…	ກຳລັງອ່ານອະນຸກົມເວລາ…
@@ -3426,6 +3448,7 @@ Recover	ກູ້ຄືນ
 Recover unsaved work?	ກູ້ຄືນວຽກທີ່ຍັງບໍ່ໄດ້ບັນທຶກ ຫຼື ບໍ່?
 Recovered unsaved work in {name}. Save to keep it.	ກູ້ຄືນວຽກທີ່ຍັງບໍ່ໄດ້ບັນທຶກໃນ {name} ແລ້ວ. ໃຫ້ບັນທຶກເພື່ອເກັບຮັກສາໄວ້.
 Rectangle	ຮູບສີ່ແຈສາກ
+recursion limit	ຂີດຈຳກັດການເອີ້ນຊ້ຳ
 Red	ແດງ
 Redo	ເຮັດຄືນ
 Redo (Ctrl+Y)	ເຮັດຄືນ (Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	ສະແດງຈຸດຍອດ
 Show where this step's command is, to do it yourself	ສະແດງບ່ອນຢູ່ຂອງຄຳສັ່ງຂັ້ນຕອນນີ້ ເພື່ອປະຕິບັດດ້ວຍຕົນເອງ
 Show {n} Steps	ສະແດງ {n} ຂັ້ນຕອນ
 showing everything through {to}	ກຳລັງສະແດງທຸກຢ່າງຈົນຮອດ {to}
+Showing the first {shown} of {total} bytes; Copy takes all of it	ສະແດງ {shown} ໄບຕ໌ທຳອິດຈາກ {total} ໄບຕ໌; ສຳເນົາຈະເອົາທັງໝົດ
 showing {date}	ກຳລັງສະແດງ {date}
 showing {from} to {to}	ກຳລັງສະແດງ {from} ຫາ {to}
 Showing {n} datasets.	ກຳລັງສະແດງ {n} ຊຸດຂໍ້ມູນ.
@@ -4129,6 +4153,7 @@ something assumed	ມີການສົມມຸດ
 Sort	ຮຽງລຳດັບ
 Sort by	ຮຽງຕາມ
 Sort: {field}	ຮຽງລຳດັບ: {field}
+Sorted by name, or by number when the values are numbers	ຮຽງຕາມຊື່, ຫຼື ຕາມຕົວເລກເມື່ອຄ່າເປັນຕົວເລກ
 Source	ຕົ້ນທາງ
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	ຕົວອັກສອນ�
 The active project or map changed; reopen Define Projection for the intended layer.	ໂຄງການ ຫຼື ແຜນທີ່ທີ່ໃຊ້ງານຢູ່ມີການປ່ຽນແປງ; ກະລຸນາເປີດ 'ກຳນົດເສັ້ນໂຄງ' ຄືນໃໝ່ສຳລັບຊັ້ນຂໍ້ມູນທີ່ຕ້ອງການ.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	ໂຄງການ ຫຼື ແຜນທີ່ທີ່ໃຊ້ງານຢູ່ມີການປ່ຽນແປງ; ກະລຸນາເປີດກ່ອງຂໍ້ຄວາມ GeoPackage ຄືນໃໝ່ສຳລັບຊັ້ນຂໍ້ມູນທີ່ຕ້ອງການ.
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	ໂຄງການ ຫຼື ແຜນທີ່ທີ່ໃຊ້ງານຢູ່ປ່ຽນໄປ; ເປີດກ່ອງໂຕ້ຕອບ PostGIS ຄືນໃໝ່ສຳລັບຊັ້ນຂໍ້ມູນທີ່ຕ້ອງການ.
+the address answered with a document that is not a single item (its type is not Feature)	ທີ່ຢູ່ຕອບກັບດ້ວຍເອກະສານທີ່ບໍ່ແມ່ນລາຍການດຽວ (ປະເພດຂອງມັນບໍ່ແມ່ນ Feature)
+the address answered with a document that is not this item (it has no id)	ທີ່ຢູ່ຕອບກັບດ້ວຍເອກະສານທີ່ບໍ່ແມ່ນລາຍການນີ້ (ມັນບໍ່ມີ id)
+the address answered with a document that is not this item ({found})	ທີ່ຢູ່ຕອບກັບດ້ວຍເອກະສານທີ່ບໍ່ແມ່ນລາຍການນີ້ ({found})
+the address answered with an item of another collection ({found})	ທີ່ຢູ່ຕອບກັບດ້ວຍລາຍການຂອງຊຸດຂໍ້ມູນອື່ນ ({found})
 The address fields are empty in every row.	ຟິວທີ່ຢູ່ຫວ່າງເປົ່າໃນທຸກໆແຖວ.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	ຕົວເລືອກອື່ນຂອງທີ່ຢູ່, ຕາມທີ່ຂຽນໄວ້, ເຊັ່ນ encrypt=strict ຫຼື ca=…: ພວກມັນຍັງຄົງຢູ່ໃນທີ່ຢູ່.
 The AI Assistant is off. Pictures not attached: {n}.	AI ຜູ້ຊ່ວຍປິດຢູ່. ຮູບພາບທີ່ບໍ່ໄດ້ແນບ: {n}.
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	ແອັບເດັສທັອບສາມາ
 The distance between lines, as a multiple of the usual	ໄລຍະຫ່າງລະຫວ່າງແຖວ, ເປັນຈຳນວນເທົ່າຂອງໄລຍະປົກກະຕິ
 The distance between two marks along the line	ໄລຍະຫ່າງລະຫວ່າງສອງເຄື່ອງໝາຍຕາມລວງເສັ້ນ
 The distance to widen by is a number, 0 or more	ໄລຍະທີ່ຈະຂະຫຍາຍແມ່ນຕົວເລກ, 0 ຫຼື ຫຼາຍກວ່າ
+the document is more than {n} MB once laid out	ເອກະສານມີຂະໜາດເກີນ {n} MB ເມື່ອຈັດວາງແລ້ວ
+the document is nested too deeply to read ({e})	ເອກະສານຊ້ອນກັນເລິກເກີນໄປທີ່ຈະອ່ານ ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	ຄຳແປທີ່ດາວໂຫຼດມາບໍ່ມີຊື່ເຄື່ອງມືເຫຼົ່ານີ້ເລີຍ: ອາດເປັນສຳລັບ GeoLibre ລຸ້ນອື່ນ.
 the Earthdata Login token	ໂທເຄັນ Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	ຄ່າ easting ແລະ northing ໃນລະບົບທີ່ເລືອກ; ຫຼື ການອ້າງອີງ UTM ຫຼື MGRS, ຫຼື ຄ່າ easting ແລະ northing ພ້ອມລະບົບຂອງມັນ, ແທນທັງສອງຢ່າງ.
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	ລະບົບສາຍແຜນທ�
 The installed GeoLibre runner lists no tools.	ຕົວດຳເນີນການ GeoLibre ທີ່ຕິດຕັ້ງໄວ້ບໍ່ມີລາຍການເຄື່ອງມື.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	ຕົວຕິດຕັ້ງຖືກດາວໂຫຼດ ແລະ ກວດສອບແລ້ວ. RustGIS ຈະປິດ, ຕິດຕັ້ງການອັບເດດ ແລະ ເປີດຄືນໃໝ່.
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	ສີ, ໄລຍະຫ່າງ ແລະ ຂະໜາດຕົວອັກສອນຂອງສ່ວນຕິດຕໍ່: ຮູບແບບສີສັນທີ່ມີໃນຕົວ ຫຼື ໄຟລ໌ຈາກໂຟນເດີ themes.
+the item's id or collection is too long to check against its document	id ຫຼື ຊຸດຂໍ້ມູນຂອງລາຍການຍາວເກີນໄປທີ່ຈະກວດທຽບກັບເອກະສານຂອງມັນ
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	ບໍ່ໄດ້ອ່ານເອກະສານຂອງລາຍການເອງ: {e}. ນີ້ແມ່ນສິ່ງທີ່ RustGIS ອ່ານໄດ້ແທນ: 100 ຄຸນສົມບັດທຳມະດາທຳອິດ, ຂໍ້ຄວາມຍາວຖືກຕັດ.
 The job covers the map view	ວຽກກວມເອົາມຸມມອງແຜນທີ່
 The kept tool translations can't be read: {error}	ບໍ່ສາມາດອ່ານຄຳແປເຄື່ອງມືທີ່ເກັບໄວ້: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	ຄີຖືກເພີ່ມໃສ່ທຸກຄຳຮ້ອງຂໍໄປຍັງທີ່ຢູ່ນີ້ເປັນພາລາມິເຕີນີ້. ມັນບໍ່ເຄີຍຖືກບັນທຶກໃນການເຊື່ອມຕໍ່ ຫຼື ໂຄງການ.
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	ຮູບພ�
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	ຮູບພາບນີ້ເປັນສັນຍະລັກຈຸດບໍ່ໄດ້: RustGIS ຖອດລະຫັດຮູບສັນຍະລັກຈຸດຄົບຈຳນວນທີ່ມັນເຮັດໄດ້ຈົນກວ່າຈະເປີດໃໝ່ແລ້ວ; ເປີດມັນໃໝ່ເພື່ອໃຊ້ຮູບອື່ນ
 This image is too large for a marker: at most about 1.5 MiB	ຮູບພາບນີ້ໃຫຍ່ເກີນໄປສຳລັບສັນຍະລັກຈຸດ: ສູງສຸດປະມານ 1.5 MiB
 This image is unavailable. Choose another image or No image.	ຮູບພາບນີ້ບໍ່ມີ. ເລືອກຮູບພາບອື່ນ ຫຼື ບໍ່ມີຮູບພາບ.
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	ລາຍການນີ້ບໍ່ມີທີ່ຢູ່ຂອງຕົນເອງໃຫ້ອ່ານ, ດັ່ງນັ້ນນີ້ແມ່ນສິ່ງທີ່ RustGIS ອ່ານໄດ້: 100 ຄຸນສົມບັດທຳມະດາທຳອິດ, ຂໍ້ຄວາມຍາວຖືກຕັດ.
 This item is from a local or private network, whose files Bands and Index don't read yet	ລາຍການນີ້ມາຈາກເຄືອຂ່າຍໃນເຄື່ອງ ຫຼື ສ່ວນຕົວ, ເຊິ່ງ ແຖບຄື້ນ ແລະ ດັດຊະນີ ຍັງອ່ານໄຟລ໌ບໍ່ໄດ້
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	ທີ່ຢູ່ຂອງລາຍການນີ້ຍາວເກີນໄປທີ່ຈະອ່ານ (ເກີນ 2,000 ຕົວອັກສອນ), ດັ່ງນັ້ນນີ້ແມ່ນສິ່ງທີ່ RustGIS ອ່ານໄດ້: 100 ຄຸນສົມບັດທຳມະດາທຳອິດ, ຂໍ້ຄວາມຍາວຖືກຕັດ.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	ຊັ້ນຂໍ້ມູນນີ້ມີການແກ້ໄຂທີ່ໄຟລ໌ຂອງມັນຍັງບໍ່ມີ. ເຜີຍແຜ່ໄປຍັງຕົ້ນທາງ ຂຽນພວກມັນລົງໄຟລ໌.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	ຊັ້ນຂໍ້ມູນນີ້ມີການແກ້ໄຂທີ່ໄຟລ໌ຂອງມັນບໍ່ມີ, ແລະ ໄຟລ໌ປ່ຽນແປງໃນດິສກ໌ຫຼັງຈາກຖືກອ່ານ. ເຜີຍແຜ່ໄປຍັງຕົ້ນທາງ ປະຕິເສດແທນທີ່ຈະຂຽນທັບການປ່ຽນແປງນັ້ນ; ສົ່ງອອກຟີເຈີ ເກັບການແກ້ໄຂໄວ້ໃນໄຟລ໌ໃໝ່.
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	ຊັ້ນຂໍ້ມູນນີ້ມີການແກ້ໄຂທີ່ໄຟລ໌ຂອງມັນບໍ່ມີ. ເຜີຍແຜ່ໄປຍັງຕົ້ນທາງ ບໍ່ສາມາດຂຽນພວກມັນໄດ້ຈົນກວ່າໄຟລ໌ຈະກັບຄືນເປັນຄືຕອນທີ່ຖືກອ່ານ; ສົ່ງອອກຟີເຈີ ເກັບພວກມັນໄວ້ໃນໄຟລ໌ໃໝ່.
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM ເຂດ 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM ເຂດ 49N
 Volume	ບໍລິມາດ
 Wait for the original image grid before drawing.	ລໍຖ້າຕາໜ່າງຮູບພາບຕົ້ນສະບັບກ່ອນແຕ້ມ.
+Wait for the request under way to finish, then add the asset	ລໍຖ້າໃຫ້ຄຳຮ້ອງທີ່ກຳລັງດຳເນີນຢູ່ສຳເລັດ, ແລ້ວຈຶ່ງເພີ່ມແຫຼ່ງຂໍ້ມູນ
 Wait for the run to finish	ລໍຖ້າໃຫ້ການເຮັດວຽກສຳເລັດ
 Wait for the Script pane's run to finish	ລໍຖ້າໃຫ້ການເຮັດວຽກຂອງໜ້າຕ່າງສະຄຣິບສຳເລັດ
 Waiting for the browser…	ກຳລັງລໍຖ້າບຣາວເຊີ…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	ກວ້າງກວ່າ (±3 ຂັ້ນຕອນ)
 Width	ຄວາມກວ້າງ
 Width (mm)	ຄວາມກວ້າງ (ມມ)
 Width (points)	ຄວາມກວ້າງ (points)
+Will skip {count} shortcut binding kept by the native menu: {keys}	ຈະຂ້າມການກຳນົດປຸ່ມລັດ {count} ລາຍການທີ່ເມນູຂອງລະບົບໃຊ້ຢູ່: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	ຈະຂ້າມການກຳນົດປຸ່ມລັດ {count} ລາຍການທີ່ເມນູຂອງລະບົບໃຊ້ຢູ່: {keys}
 Windows	ປ່ອງຢ້ຽມ
 Winkel Tripel	Winkel Tripel
 Wireframe	ໂຄງລວດ (Wireframe)

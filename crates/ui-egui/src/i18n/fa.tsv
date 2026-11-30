@@ -96,6 +96,7 @@ A new GeoPackage	یک GeoPackage جدید
 A new table in a GeoPackage	یک جدول جدید در یک GeoPackage
 A node cannot connect to itself.	یک گره نمی‌تواند به خودش متصل شود.
 A notebook of text and command cells.	یک دفترچه متنی از سلول‌های متن و دستور.
+a number is too large to read ({e})	عددی برای خواندن بیش از حد بزرگ است ({e})
 A password or token in the address was left out of the saved connection definition.	رمز یا توکن موجود در نشانی از تعریف اتصال ذخیره‌شده کنار گذاشته شد.
 A picture of the results is left out: {first}	تصویری از نتایج کنار گذاشته شد: {first}
 A place or an address	یک مکان یا آدرس
@@ -283,6 +284,7 @@ Add the attribute table of a layer in the map frame.	افزودن جدول وی�
 Add the current view as a keyframe.	افزودن نمای فعلی به عنوان کلیدفریم.
 Add the item's bands as one image, for the part of the map in view	افزودن باندهای آیتم به‌صورت یک تصویر، برای بخشی از نقشه که در نما است
 Add The National Map Service	افزودن سرویس نقشه ملی
+Add this asset to the map	افزودن این دارایی به نقشه
 Add this GeoTIFF to the map	افزودن این GeoTIFF به نقشه
 Add this MCP server to your agent:	این سرور MCP را به ایجنت خود اضافه کنید:
 Add Tile Layer	افزودن لایه کاشی
@@ -290,6 +292,7 @@ Add Tile Layer…	افزودن لایه کاشی…
 Add To Current Selection	افزودن به انتخاب فعلی
 Add to Favourites	افزودن به علاقه‌مندی‌ها
 Add to Map	افزودن به نقشه
+Add to map	افزودن به نقشه
 Add to Time Slider	افزودن به لغزنده زمان
 Add to: {layer}	افزودن به: {layer}
 Add two or more rasters	دو رستر یا بیشتر اضافه کنید
@@ -454,6 +457,7 @@ Arrange	چینش
 Arrange Element	چینش عنصر
 Arrow	فلش
 Arrowheads	نوک فلش‌ها
+As listed	به ترتیب فهرست
 Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	در مورد داده‌های خود سوال بپرسید یا توضیح دهید که می‌خواهید با نقشه چه کنید. دستیار RustGIS دستورات را برای شما اجرا می‌کند؛ هر تغییری قابل بازگشت است.
 Ask about the map, or tell it what to do…	در مورد نقشه بپرسید یا بگویید که می‌خواهید چه کاری انجام دهد…
 Ask about your data, or tell the assistant what to do with the map.	در مورد داده‌های خود سوال بپرسید یا به دستیار بگویید که می‌خواهید با نقشه چه کاری انجام دهد.
@@ -464,6 +468,7 @@ Asking the catalog…	در حال پرسیدن از فهرست…
 Asking the map service…	در حال پرسش از سرویس نقشه…
 Asking the NLDI…	در حال پرسیدن از NLDI…
 Asset	دارایی
+Assets	دارایی‌ها
 Assign Escape	اختصاص Escape
 Assistant settings	تنظیمات دستیار
 At both ends	در هر دو سر
@@ -619,6 +624,7 @@ By Coordinates…	با مختصات…
 By Expression	با عبارت
 By label	بر اساس برچسب
 By layer	بر اساس لایه
+By name	بر اساس نام
 By Place or Address	با مکان یا نشانی
 By Place or Address…	با مکان یا نشانی…
 By radius	بر اساس شعاع
@@ -1007,8 +1013,10 @@ Copy details	کپی جزئیات
 Copy diagnostics	کپی اطلاعات عیب‌یابی
 Copy Group	کپی گروه
 Copy into the project	کپی در پروژه
+Copy JSON	کپی JSON
 Copy Layer	کپی لایه
 Copy Layers	کپی لایه‌ها
+Copy link	کپی پیوند
 Copy Parameters	کپی پارامترها
 Copy Path	کپی مسیر
 Copy Run As Code	کپی اجرا به‌عنوان کد
@@ -1768,6 +1776,7 @@ Follow the System	پیروی از سیستم
 Follow the time slider	دنبال‌کردن لغزنده زمان
 Font	فونت
 font URL has no file name	URL فونت نام فایل ندارد
+Footprint	ردپا
 for a store that doesn't say	برای فروشگاهی که نامش را ننوشته
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	برای ArcGIS Online، شناسه کلاینت همان برنامه خود RustGIS است. برای یک پورتال ArcGIS Enterprise، یک برنامه OAuth روی آن ثبت کنید (Content › New item › Developer credentials) که نشانی بازگشت آن {redirect} باشد و شناسه کلاینت آن را وارد کنید.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	برای img1.tiff، img1.geojson را پیشنهاد کن. مکان را در پنجره ذخیره انتخاب کنید.
@@ -1780,6 +1789,7 @@ Forget Saved Password	فراموش‌کردن رمز ذخیره‌شده
 Forget this plugin: the app stops trying to load it at start.	فراموش‌کردن این افزونه: برنامه دیگر هنگام شروع برای بارگذاری آن تلاش نمی‌کند.
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	ورود را فراموش می‌کند، ورود به خاطر سپرده‌شده روی این رایانه را حذف می‌کند و حافظه نهان دانلود را خالی می‌کند.
 Format	فرمت
+Formatted	قالب‌بندی‌شده
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	پیدا شد: {names}. ایجنتی از طریق ابزارهای RustGIS روی این نقشه کار می‌کند و از ابزارهای خودش (وب، اسکریپت، فایل) در پوشه مخصوص به خود استفاده می‌کند که در Documents › RustGIS › Agent work نگه‌داری می‌شود. پیش از هر اقدام از شما می‌پرسد.
 Fr	جم
 Frame rate	نرخ فریم
@@ -2012,6 +2022,7 @@ Hugging Face	Hugging Face
 Hugging Face…	Hugging Face…
 Hydrography	هیدروگرافی
 Icechunk only, not read yet	فقط Icechunk، هنوز خوانده نشده
+ID	شناسه
 Id: {id}	شناسه: {id}
 Identify	شناسایی
 Identify WMS Layer	شناسایی لایه WMS
@@ -2195,6 +2206,7 @@ It's installed but turned off: turn it on in the Plugin Manager.	نصب شده �
 It's too large to keep in the browser: install it again on your next visit.	برای نگه‌داشتن در مرورگر خیلی بزرگ است: در بازدید بعدی دوباره نصبش کنید.
 Italic	ایتالیک
 Italy	ایتالیا
+Item	آیتم
 Item Pop-ups	پاپ‌آپ‌های آیتم
 Item {id}	آیتم {id}
 its copy kept in the browser is damaged: {error}	نسخه نگه‌داشته‌شده آن در مرورگر آسیب دیده است: {error}
@@ -2228,6 +2240,7 @@ Joins exact endpoint matches through degree-two nodes when all attributes agree.
 Journal figure, 1 column (90 mm)	شکل مجله، 1 ستون (90 mm)
 Journal figure, 1.5 columns (140 mm)	شکل مجله، 1.5 ستون (140 mm)
 Journal figure, 2 columns (190 mm)	شکل مجله، 2 ستون (190 mm)
+JSON	JSON
 JSON value	مقدار JSON
 Keep a history of every edit to the layer, to look back or restore.	تاریخچه هر ویرایش روی لایه نگه می‌دارد، برای مرور یا بازگردانی.
 Keep an archive of edits	بایگانی ویرایش‌ها را نگه دار
@@ -2247,6 +2260,7 @@ Keeps the access key ID and secret access key in this computer's credential stor
 Keeps the parts of two polygon layers that only one of them covers, with that layer's attributes.	بخش‌هایی از دو لایه چندضلعی را نگه می‌دارد که فقط یکی از آن‌ها می‌پوشاند، با ویژگی‌های همان لایه.
 Keeps the token in the system's credential store, so it is there when RustGIS starts again. Unticked, a token remembered before is deleted when you save another.	توکن را در مخزن اعتبارنامه‌های سیستم نگه می‌دارد تا هنگام اجرای دوباره RustGIS در دسترس باشد. اگر تیک نخورد، توکنی که قبلاً به خاطر سپرده شده با ذخیره‌ی توکن دیگر حذف می‌شود.
 Keeps the username and password in the system's credential store, so RustGIS signs in by itself when it starts again. Not for an account with two-factor authentication. Unticked, a sign-in remembered before is deleted when you sign in.	نام کاربری و رمز را در انبار اعتبارنامه سیستم نگه می‌دارد تا RustGIS هنگام اجرای دوباره خودش وارد شود. برای حساب دارای احراز هویت دومرحله‌ای نیست. اگر تیک نخورد، ورودی که پیش‌تر به خاطر سپرده شده هنگام ورود حذف می‌شود.
+Kept in the order you give them, with ▲ and ▼	به ترتیبی که می‌دهید نگه داشته می‌شوند، با ▲ و ▼
 Kernel Density	تراکم کرنل
 Kernel Type	نوع کرنل
 Key	Key
@@ -2256,6 +2270,7 @@ Keyboard shortcuts	میان‌برهای صفحه‌کلید
 Keyboard shortcuts.	میان‌برهای صفحه‌کلید.
 Keys are available for this session but were not remembered on this computer.	کلیدها برای همین نشست در دسترس‌اند اما روی این رایانه به خاطر سپرده نشدند.
 Keys are kept for this session only: there is no credential store to remember them in here.	کلیدها فقط برای همین نشست نگه داشته می‌شوند: اینجا انبار اعتبارنامه‌ای برای به خاطر سپردنشان وجود ندارد.
+Keys are listed in alphabetical order, and a repeated key keeps its last value.	کلیدها به ترتیب الفبایی فهرست می‌شوند و کلید تکراری آخرین مقدارش را نگه می‌دارد.
 Keys from	کلیدها از
 Keys were saved for this connection, but there is no credential store here to read them from.	کلیدها برای این اتصال ذخیره شده‌اند، اما اینجا انبار اعتبارنامه‌ای برای خواندنشان وجود ندارد.
 Kilometers	کیلومتر
@@ -2288,6 +2303,7 @@ Lambert Conformal Conic	لامبرت هم‌شکل مخروطی
 Lambert Cylindrical Equal Area	لامبرت استوانه‌ای هم‌مساحت
 Landscape	افقی (Landscape)
 Language	زبان
+larger than {n} MB	بزرگ‌تر از {n} MB
 Largest first	بزرگ‌ترین اول
 Lasso	لاسو
 Lasso (draw)	لاسو (رسم)
@@ -2386,6 +2402,7 @@ Link Cursors	پیوند مکان‌نماها
 Link to the file	پیوند به فایل
 Link Views	پیوند نماها
 Linked to {path}: read in place, a view at a time. The project keeps where the file is, not its features: to edit it or define its projection, Load All Features first.	پیوندشده به {path}: در محل، هر بار یک نما خوانده می‌شود. پروژه محل فایل را نگه می‌دارد، نه عناصرش را: برای ویرایش یا تعریف تصویر آن، ابتدا «بارگذاری همه عناصر» را بزنید.
+Links	پیوندها
 List	فهرست
 List a Dataset's Files	فهرست فایل‌های یک مجموعه داده
 List by data source	فهرست بر اساس منبع داده
@@ -2784,6 +2801,7 @@ Next Page	صفحه بعد
 NLDI result cleared.	نتیجه NLDI پاک شد.
 NLDI returned no plottable navigation source.	هیچ منبع ناوبری قابل رسمی از NLDI برنگشت.
 No	No
+No address: it can't be read or resolved against the document's address	بدون نشانی: نه خوانده می‌شود و نه نسبت به نشانی سند قابل تعیین است
 No agents that speak ACP (Claude Code, Codex, Gemini CLI, GitHub Copilot CLI, Cursor, OpenCode, goose) were found on this computer.	هیچ ایجنتی که ACP بفهمد (Claude Code، Codex، Gemini CLI، GitHub Copilot CLI، Cursor، OpenCode، goose) روی این رایانه پیدا نشد.
 No AlphaEarth layer on the map	هیچ لایه AlphaEarth روی نقشه نیست
 No bookmark matches the filter.	هیچ نشانکی با پالایش مطابقت ندارد.
@@ -2839,7 +2857,6 @@ No products	بدون محصول
 No project changes to undo or redo.	هیچ تغییر پروژه‌ای برای واگرد یا بازانجام نیست.
 No project opened or saved yet	هنوز پروژه‌ای باز یا ذخیره نشده است
 No project sources are waiting for an S3 connection.	هیچ منبع پروژه‌ای منتظر اتصال S3 نیست.
-No properties	بدون ویژگی
 No relationships (Data Design › Relationships)	بدون رابطه (طراحی داده › رابطه‌ها)
 No relationships yet	هنوز رابطه‌ای نیست
 No reports yet. Publish › New Report lists the selected layer's records.	هنوز Reportی نیست. انتشار › Report جدید رکوردهای لایه انتخاب‌شده را فهرست می‌کند.
@@ -2890,6 +2907,7 @@ Not applied yet.	هنوز اعمال نشده است.
 Not available for {platform}	برای {platform} در دسترس نیست
 Not bound	پیوند نخورده
 Not for texts: a text is edited in the Format pane.	برای متن‌ها نیست: متن در پنل Format ویرایش می‌شود.
+not JSON: {e}	JSON نیست: {e}
 Not loaded	بارگذاری نشده
 not needed	لازم نیست
 Not on a phone: these tools run as a program of their own, which a phone can't run. Use them in RustGIS on a computer.	نه روی تلفن: این ابزارها به صورت برنامه‌ای مستقل اجرا می‌شوند که تلفن نمی‌تواند اجرا کند. از آن‌ها در RustGIS روی رایانه استفاده کنید.
@@ -2919,6 +2937,7 @@ Now: {crs}	اکنون: {crs}
 Nugget	اثر قطعه‌ای (Nugget)
 NULL	NULL
 Nulls	تهی‌ها
+number out of range	عدد خارج از محدوده
 Observations (observer, date, species, count)	مشاهدات (ناظر، تاریخ، گونه، تعداد)
 observer height m	ارتفاع ناظر m
 Ocean	اقیانوس
@@ -3050,6 +3069,7 @@ Or run in PowerShell, for Claude Code or Codex:	یا در PowerShell اجرا ک
 Or run, for Claude Code or Codex:	یا برای Claude Code یا Codex اجرا کنید:
 Order	ترتیب
 ORDER BY	ORDER BY
+Order Classes	ترتیب کلاس‌ها
 Ordinary Kriging	کریجینگ معمولی
 Orientation	جهت‌گیری
 Origin	مبدأ
@@ -3083,6 +3103,7 @@ output layer name	نام لایه خروجی
 Output Name	نام خروجی
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools that run in the browser, from a one-time download of about 25 MB.	بیش از 1000 ابزار رستر، بردار، لیدار، هیدرولوژی و زمین که در مرورگر اجرا می‌شوند، با یک دانلود یک‌باره حدود 25 مگابایتی.
 Over 1,000 raster, vector, LiDAR, hydrology and terrain tools, from an optional download of about 20 MB.	بیش از 1000 ابزار رستر، بردار، لیدار، هیدرولوژی و زمین، با دانلود اختیاری حدود 20 مگابایتی.
+over the limit	بیش از حد مجاز
 Overlapping	هم‌پوشان
 Overlay	رویه‌ی
 overlay	روی‌گذاری
@@ -3405,6 +3426,7 @@ Reading the catalog…	در حال خواندن فهرست…
 Reading the embeddings…	در حال خواندن Embeddings…
 Reading the file's layers…	در حال خواندن لایه‌های فایل…
 Reading the installed fonts…	در حال خواندن فونت‌های نصب‌شده…
+Reading the item…	در حال خواندن آیتم…
 Reading the store… ({n} files to go)	در حال خواندن مخزن… ({n} فایل باقی مانده)
 Reading the tileset of {name}	در حال خواندن مجموعه کاشی‌های {name}
 Reading the time series…	در حال خواندن سری زمانی…
@@ -3426,6 +3448,7 @@ Recover	بازیابی
 Recover unsaved work?	کار ذخیره‌نشده بازیابی شود؟
 Recovered unsaved work in {name}. Save to keep it.	کار ذخیره‌نشده در {name} بازیابی شد. برای نگه‌داشتن آن ذخیره کنید.
 Rectangle	مستطیل
+recursion limit	حد بازگشت
 Red	قرمز
 Redo	بازانجام
 Redo (Ctrl+Y)	بازانجام (Ctrl+Y)
@@ -4048,6 +4071,7 @@ Show vertices	نمایش رأس‌ها
 Show where this step's command is, to do it yourself	نمایش جای دستور این گام، تا خودتان انجامش دهید
 Show {n} Steps	نمایش {n} گام
 showing everything through {to}	نمایش همه‌چیز تا {to}
+Showing the first {shown} of {total} bytes; Copy takes all of it	نمایش {shown} بایت نخست از {total} بایت؛ «کپی» همه آن را برمی‌دارد
 showing {date}	نمایش {date}
 showing {from} to {to}	نمایش {from} تا {to}
 Showing {n} datasets.	نمایش {n} مجموعه داده.
@@ -4129,6 +4153,7 @@ something assumed	چیزی فرض شد
 Sort	مرتب‌سازی
 Sort by	مرتب‌سازی بر اساس
 Sort: {field}	مرتب‌سازی: {field}
+Sorted by name, or by number when the values are numbers	مرتب‌شده بر اساس نام، یا بر اساس عدد وقتی مقادیر عدد هستند
 Source	منبع
 Source Cooperative	Source Cooperative
 Source Cooperative…	Source Cooperative…
@@ -4382,6 +4407,10 @@ the 100 km square letters aren't used in this zone	حروف مربع 100 کیل�
 The active project or map changed; reopen Define Projection for the intended layer.	پروژه یا نقشه فعال تغییر کرد؛ «تعریف تصویر نقشه» را برای لایه موردنظر دوباره باز کنید.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	پروژه یا نقشه فعال تغییر کرد؛ پنجره GeoPackage را برای لایه موردنظر دوباره باز کنید.
 The active project or map changed; reopen the PostGIS dialog for the intended layer.	پروژه یا نقشه فعال تغییر کرد؛ پنجره PostGIS را برای لایه مورد نظر دوباره باز کنید.
+the address answered with a document that is not a single item (its type is not Feature)	نشانی با سندی پاسخ داد که یک آیتم واحد نیست (نوع آن Feature نیست)
+the address answered with a document that is not this item (it has no id)	نشانی با سندی پاسخ داد که این آیتم نیست (id ندارد)
+the address answered with a document that is not this item ({found})	نشانی با سندی پاسخ داد که این آیتم نیست ({found})
+the address answered with an item of another collection ({found})	نشانی با آیتمی از مجموعه‌ای دیگر پاسخ داد ({found})
 The address fields are empty in every row.	فیلدهای نشانی در همه ردیف‌ها خالی‌اند.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	گزینه‌های دیگر نشانی، همان‌طور که نوشته شده‌اند، مانند encrypt=strict یا ca=…: در نشانی می‌مانند.
 The AI Assistant is off. Pictures not attached: {n}.	دستیار هوش مصنوعی خاموش است. تصاویر پیوست‌نشده: {n}.
@@ -4424,6 +4453,8 @@ The desktop app adds data cubes	برنامه دسکتاپ مکعب‌های دا
 The distance between lines, as a multiple of the usual	فاصله میان خطوط، به‌صورت ضریبی از فاصله معمول
 The distance between two marks along the line	فاصله بین دو نشان در امتداد خط
 The distance to widen by is a number, 0 or more	فاصله پهن‌کردن یک عدد است، 0 یا بیشتر
+the document is more than {n} MB once laid out	سند پس از چیده شدن بیش از {n} MB است
+the document is nested too deeply to read ({e})	سند برای خواندن بیش از حد تودرتو است ({e})
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	ترجمه‌های دانلودشده نام هیچ‌یک از این ابزارها را ندارند: ممکن است برای نسخه دیگری از GeoLibre باشند.
 the Earthdata Login token	توکن Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	مقدار شرقی و شمالی در سیستم انتخاب‌شده؛ یا به‌جای هر دو، یک مرجع UTM یا MGRS، یا یک مقدار شرقی و شمالی همراه با سیستمشان.
@@ -4452,6 +4483,8 @@ the images' projected system, else degrees	سیستم تصویرشده تصاو�
 The installed GeoLibre runner lists no tools.	اجراکننده نصب‌شده GeoLibre هیچ ابزاری فهرست نمی‌کند.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	نصب‌کننده بارگیری و بررسی شده است. RustGIS بسته می‌شود، به‌روزرسانی را نصب می‌کند و دوباره باز می‌شود.
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	رنگ‌ها، فاصله‌ها و اندازه متن‌های رابط کاربری: یک پوسته داخلی یا فایلی از پوشه پوسته‌ها.
+the item's id or collection is too long to check against its document	شناسه یا مجموعه آیتم برای مقایسه با سندش بیش از حد طولانی است
+The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	سند خود آیتم خوانده نشد: {e}. این چیزی است که RustGIS به جای آن از آن خواند: 100 ویژگی ساده نخست، با متن‌های طولانی کوتاه‌شده.
 The job covers the map view	کار، نمای نقشه را پوشش می‌دهد
 The kept tool translations can't be read: {error}	ترجمه‌های نگه‌داشته‌شده ابزار خوانده نمی‌شوند: {error}
 The key is added to each request to this address as this parameter. It is never saved in the connection or project.	کلید به عنوان این پارامتر به هر درخواست به این نشانی افزوده می‌شود. هرگز در اتصال یا پروژه ذخیره نمی‌شود.
@@ -4718,7 +4751,9 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	این تصو
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	این تصویر نمی‌تواند نشانه باشد: RustGIS به حداکثر تعداد تصویر نشانه‌ای که تا راه‌اندازی دوباره رمزگشایی می‌کند رسیده است؛ برای استفاده از تصویر دیگر، آن را دوباره راه‌اندازی کنید
 This image is too large for a marker: at most about 1.5 MiB	این تصویر برای نشانه بیش از حد بزرگ است: حداکثر حدود 1.5 MiB
 This image is unavailable. Choose another image or No image.	این تصویر در دسترس نیست. تصویر دیگری یا «بدون تصویر» را انتخاب کنید.
+This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	این آیتم نشانی خودش را برای خواندن ندارد، پس این چیزی است که RustGIS از آن خواند: 100 ویژگی ساده نخست، با متن‌های طولانی کوتاه‌شده.
 This item is from a local or private network, whose files Bands and Index don't read yet	این آیتم از یک شبکه محلی یا خصوصی است که «باندها» و «شاخص» هنوز فایل‌هایش را نمی‌خوانند
+This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	نشانی خود این آیتم برای خواندن بیش از حد طولانی است (بیش از 2,000 نویسه)، پس این چیزی است که RustGIS از آن خواند: 100 ویژگی ساده نخست، با متن‌های طولانی کوتاه‌شده.
 This layer has edits its file doesn't have yet. Publish to Source writes them to the file.	این لایه ویرایش‌هایی دارد که فایلش هنوز ندارد. «انتشار در منبع» آن‌ها را در فایل می‌نویسد.
 This layer has edits its file doesn't have, and the file changed on disk since it was read. Publish to Source refuses rather than overwrite that change; Export Features keeps the edits in a new file.	این لایه ویرایش‌هایی دارد که فایلش ندارد، و فایل پس از خوانده‌شدن روی دیسک تغییر کرده است. «انتشار در منبع» به جای بازنویسی آن تغییر، رد می‌کند؛ «برون‌بری عناصر» ویرایش‌ها را در فایلی جدید نگه می‌دارد.
 This layer has edits its file doesn't have. Publish to Source can't write them until the file is back as it was read; Export Features keeps them in a new file.	این لایه ویرایش‌هایی دارد که فایلش ندارد. «انتشار در منبع» تا وقتی فایل به حالتی که خوانده شده بود برنگردد نمی‌تواند آن‌ها را بنویسد؛ «برون‌بری عناصر» آن‌ها را در فایلی جدید نگه می‌دارد.
@@ -5055,6 +5090,7 @@ VN-2000 / UTM zone 48N	VN-2000 / UTM zone 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM zone 49N
 Volume	حجم
 Wait for the original image grid before drawing.	پیش از رسم، منتظر شبکه تصویر اصلی بمانید.
+Wait for the request under way to finish, then add the asset	صبر کنید درخواست در جریان تمام شود، سپس دارایی را بیفزایید
 Wait for the run to finish	منتظر پایان اجرا بمانید
 Wait for the Script pane's run to finish	صبر کنید تا اجرای پنل Script تمام شود
 Waiting for the browser…	در انتظار مرورگر…
@@ -5142,6 +5178,8 @@ Wider (±3 steps)	پهن‌تر (±3 گام)
 Width	عرض
 Width (mm)	عرض (mm)
 Width (points)	عرض (پوینت)
+Will skip {count} shortcut binding kept by the native menu: {keys}	{count} پیوند میان‌بر که منوی بومی نگه داشته است نادیده گرفته می‌شود: {keys}
+Will skip {count} shortcut bindings kept by the native menu: {keys}	{count} پیوند میان‌بر که منوی بومی نگه داشته است نادیده گرفته می‌شوند: {keys}
 Windows	پنجره‌ها
 Winkel Tripel	وینکل تریپل
 Wireframe	فریم‌وار
