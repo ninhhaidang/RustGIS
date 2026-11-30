@@ -62,7 +62,7 @@ A calculation gave no result for some rows, so the field was left empty there. T
 
 **Where you see it:** Calculate Field; Calculate Geometry Attributes; table statistics; Profile Along Selected Lines.
 
-**What to do:** Correct the expression or check the input rows named in the notice.
+**What to do:** Check the rows the notice names (or its expression, for a calculated field).
 
 ### `dropped.zm` { #dropped.zm }
 

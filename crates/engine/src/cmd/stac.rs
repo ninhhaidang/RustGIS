@@ -893,7 +893,8 @@ pub fn piece_rows(width: u32, height: u32, dates: usize, tile_height: u32, max: 
 }
 
 /// Prepares a STAC collection's band as a cube: the search (as `stac.addCube` makes it), the
-/// overview level for `cellSize`, the area's grid, and the pieces it is read in.
+/// overview level for `cellSize`, the area's grid, and the pieces it is read in. Reading the
+/// first file's header (and up to [`COVER_PROBES`] more) is a step Cancel doesn't interrupt.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     use crate::render::rustgis_tiles::cog;
@@ -961,7 +962,7 @@ pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     }
     // The first file's header gives the coordinate system, the grid and its overviews.
     let first = by_day.values().flatten().next().map(|(h, ..)| h.clone()).ok_or("no file to read")?;
-    let info = values_header(&first)?;
+    let info = values_header(&first, &uncancelled())?;
     let layout = &info.layout;
     if layout.transform.pixel_height > 0.0 {
         return Err(crate::sources::message_with_address(&first, "stored bottom up, which a trend doesn't read yet"));
@@ -1071,7 +1072,7 @@ pub fn stac_cube(s: &mut Session, p: &Value) -> Result<StacCube, String> {
     let mut probed = 0;
     while !covered && probed < COVER_PROBES {
         let Some(h) = others.next() else { break };
-        covered = covers(&*values_header(h)?);
+        covered = covers(&*values_header(h, &uncancelled())?);
         probed += 1;
     }
     // Tiles beyond the probes are left to the reading, which leaves what none covers empty.
@@ -1182,10 +1183,22 @@ fn mask_values(
 
 /// A file's header for reading its values (a cube's windows, its range's sample): a GeoTIFF in
 /// strips too, whose windows are read strip by strip (#2592). Cached per address, as
-/// [`info_blocking`](crate::render::rustgis_tiles::cog::info_blocking) caches it.
+/// [`info_blocking`](crate::render::rustgis_tiles::cog::info_blocking) caches it. A wait for the
+/// header stops when `cancel` is set; a caller with no Cancel to hand passes a fresh flag and says
+/// so in its doc comment.
 #[cfg(not(target_arch = "wasm32"))]
-fn values_header(href: &str) -> Result<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, String> {
-    crate::render::rustgis_tiles::cog::window_info_until(href, &std::sync::atomic::AtomicBool::new(false))
+fn values_header(
+    href: &str,
+    cancel: &std::sync::atomic::AtomicBool,
+) -> Result<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, String> {
+    crate::render::rustgis_tiles::cog::window_info_until(href, cancel)
+}
+
+/// The flag given [`values_header`] by a caller with no Cancel to hand: the first read of a
+/// file's header is one step Cancel doesn't interrupt there.
+#[cfg(not(target_arch = "wasm32"))]
+fn uncancelled() -> std::sync::atomic::AtomicBool {
+    std::sync::atomic::AtomicBool::new(false)
 }
 
 /// The level of a file whose pixels are nearest `size` across, by ratio.
@@ -1199,7 +1212,8 @@ fn level_near(layout: &rustgis_data::raster::cog::Layout, size: f64) -> usize {
 impl StacCube {
     /// Where a band window's pixels (as [`mask_window`](Self::mask_window) takes them) fall in
     /// the mask file `href`: its header, the level read, and each column's and row's pixel of it
-    /// (`None` off the file). Only the header is read, cached per address.
+    /// (`None` off the file). Only the header is read, cached per address; its first read is a
+    /// step Cancel doesn't interrupt.
     fn mask_place(
         &self,
         href: &str,
@@ -1208,7 +1222,7 @@ impl StacCube {
         rows: (u32, u32),
     ) -> Result<MaskPlace, String> {
         use super::cube_mask::nearest;
-        let info = values_header(href)?;
+        let info = values_header(href, &uncancelled())?;
         if info.layout.crs != self.crs {
             return Err(crate::sources::message_with_address(href, "a mask in another coordinate system than its band"));
         }
@@ -1341,7 +1355,10 @@ impl super::cube::TimeCube for StacCube {
         let (sx, sy) = ((x1 - x0) / f64::from(gw), (y1 - y0).abs() / f64::from(gh));
         let mut clear = vec![false; gw as usize * gh as usize];
         for (href, stored) in files.iter().filter_map(|f| f.3.as_ref()) {
-            let info = values_header(href)?;
+            let info = match values_header(href, cancel) {
+                Err(_) if cancel.load(Relaxed) => return Err("cancelled".into()),
+                header => header?,
+            };
             if info.layout.crs != self.crs {
                 return Err(crate::sources::message_with_address(href, "a mask in another coordinate system than its band"));
             }
@@ -1409,7 +1426,8 @@ impl super::cube::TimeCube for StacCube {
 #[cfg(not(target_arch = "wasm32"))]
 impl StacCube {
     /// [`TimeCube::slice_of`](super::cube::TimeCube::slice_of), or with `decided`
-    /// [`TimeCube::first_slice_of`](super::cube::TimeCube::first_slice_of).
+    /// [`TimeCube::first_slice_of`](super::cube::TimeCube::first_slice_of). The first read of a
+    /// file's header is a step Cancel doesn't interrupt.
     fn read_slice(
         &self,
         i: usize,
@@ -1437,7 +1455,7 @@ impl StacCube {
         for (href, scale, fill, mask, more) in files {
             // Cached per address for the process (`with_info`, a failure too, for a while), so a
             // file's header is fetched once however many pieces and dates read it.
-            let info = values_header(href)?;
+            let info = values_header(href, &uncancelled())?;
             if info.layout.crs != self.crs {
                 return Err(crate::sources::message_with_address(href, "in another coordinate system than the first file"));
             }
@@ -1524,7 +1542,7 @@ impl StacCube {
                 let read = if b == 0 {
                     cog::read_values_blocking(&info, href, self.level, 0, cols, rows)?
                 } else {
-                    let bi = values_header(bh)?;
+                    let bi = values_header(bh, &uncancelled())?;
                     let same = bi.layout.crs == self.crs
                         && bi.layout.levels.get(self.level).is_some_and(|l| {
                             (l.width, l.height) == (lv.width, lv.height) && offset_in(&grid, &bi.layout.transform_of(l)) == Some((dx, dy))
@@ -1947,7 +1965,8 @@ const SAMPLE_SIDE: u32 = 512;
 /// panel sets one: the newest file of up to four of its tiles (spread over them), each read at its
 /// finest overview no larger than 512 pixels a side (the middle of its coarsest one otherwise),
 /// its values scaled as its metadata says, its codes for no value left out, and the 2nd to 98th
-/// percentiles of them all ([`cubes::percentile_range`]).
+/// percentiles of them all ([`cubes::percentile_range`]). The first read of a file's header is a
+/// step Cancel doesn't interrupt.
 #[cfg(not(target_arch = "wasm32"))]
 fn sample_range(
     tiles: &std::collections::BTreeMap<String, std::collections::BTreeMap<i64, String>>,
@@ -1963,7 +1982,7 @@ fn sample_range(
     let mut values = Vec::new();
     for href in picked {
         let fetch_href = crate::service_logins::fetch_url(anonymous, href);
-        let info = values_header(&fetch_href)?;
+        let info = values_header(&fetch_href, &uncancelled())?;
         let l = &info.layout;
         if l.palette.is_some() {
             return Ok(Sample::Classes);

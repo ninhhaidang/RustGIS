@@ -388,6 +388,13 @@ const CJK_PENDING: &str = "CJK font folder scan is still running; try exporting 
 /// What is said of an export during which that scan started.
 const CJK_STARTED: &str = "CJK font folder scan started during this export; re-run it once the scan finishes if CJK text is missing.";
 
+/// `build`'s result, and whether a CJK font folder scan started while it ran: watched only for a
+/// `command` that draws with installed fonts ([`uses_fonts`]). The caller says [`CJK_STARTED`]
+/// when one did.
+fn built_with_fonts<T>(command: &str, build: impl FnOnce() -> T) -> (T, bool) {
+    if uses_fonts(command) { rustgis_render::fonts::track_pending_cjk(build) } else { (build(), false) }
+}
+
 #[cfg(test)]
 thread_local! {
     static TEST_CJK_SCAN_PENDING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -421,12 +428,8 @@ pub(crate) fn write_here(s: &mut Session, p: &Value, command: &str) -> CmdResult
     let control = if s.stoppable { rustgis_analysis::control::Control::stoppable() } else { rustgis_analysis::control::Control::new() };
     let (mut wrote, pending_cjk) = crate::render::rustgis_tiles::cache::with_still(still, || {
         let work = start(s, &p)?;
-        if uses_fonts(command) {
-            let (res, hit) = rustgis_render::fonts::track_pending_cjk(|| written_under(name, &control, work));
-            Ok::<_, String>((res?, hit))
-        } else {
-            Ok((written_under(name, &control, work)?, false))
-        }
+        let (res, hit) = built_with_fonts(command, || written_under(name, &control, work));
+        Ok::<_, String>((res?, hit))
     })?;
     if pending_cjk {
         wrote.diagnostics.push((rustgis_data::diagnostics::Severity::Warning, CJK_STARTED.into()));
@@ -484,8 +487,7 @@ pub(crate) fn file_command(
     let mark = s.notice_mark();
     let path = super::ps(p, "path").ok_or("path is required")?;
     let out = Output { path, room: None };
-    let (made, pending_cjk) =
-        if uses_fonts(command) { rustgis_render::fonts::track_pending_cjk(|| build(s, out)) } else { (build(s, out), false) };
+    let (made, pending_cjk) = built_with_fonts(command, || build(s, out));
     let made = made?;
     rustgis_data::io::write_atomic(std::path::Path::new(path), &made.bytes).map_err(|e| format!("{path}: {e}"))?;
     for note in made.notes {
@@ -523,8 +525,7 @@ pub(crate) fn download_command(
     let out = Output { path: &name, room: s.download_room()? };
     // What making the file says waits with it.
     let (made, held) = s.holding_notices(|s| {
-        let (made, pending_cjk) =
-            if uses_fonts(command) { rustgis_render::fonts::track_pending_cjk(|| build(s, out)) } else { (build(s, out), false) };
+        let (made, pending_cjk) = built_with_fonts(command, || build(s, out));
         let mut made = made?;
         for note in std::mem::take(&mut made.notes) {
             s.say(note);

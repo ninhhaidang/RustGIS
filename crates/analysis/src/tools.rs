@@ -17590,7 +17590,7 @@ mod tests {
         assert!(!one.messages.iter().any(|m| m.contains("uses the raster projection")));
         assert!(said(&one).iter().any(|m| m == "2 zone feature(s) had no polygon with an area and were excluded"), "{:?}", said(&one));
         assert!(
-            said(&one).iter().any(|m| m == "DroppedGeometry: 1 zone feature(s) had invalid polygon geometry and were excluded"),
+            said(&one).iter().any(|m| m == "DroppedFeature: 1 zone feature(s) had invalid polygon geometry and were excluded"),
             "{:?}",
             said(&one)
         );

@@ -148,13 +148,14 @@ fn whole_numbers_added_with_decimals_past_2_53_say_how_many_are_rounded() {
     let mut s = layer_of("w", fields.clone(), vec![vec![V::Int(5)], vec![V::Float(0.5)], vec![V::Int(1 << 54)]]);
     let mark = s.notice_mark();
     assert_eq!(stats(&mut s, json!({"layer": "w", "field": "x"}))["sum"], ((1_i64 << 54) + 4) as f64);
-    let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.contains("are rounded"), n.loss())).collect();
+    let said: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.contains("the sum of 'x' is rounded"), n.loss())).collect();
     assert_eq!(said, [(true, Some(rustgis_data::loss::LossCode::ChangedRounded))]);
     let mut s = layer_of("w", fields.clone(), vec![vec![V::Float(0.0)], vec![V::Int(1 << 54)]]);
     let mark = s.notice_mark();
     stats(&mut s, json!({"layer": "w", "field": "x"}));
     assert!(s.notices_since(mark).is_empty(), "an exact sum says nothing");
-    // Decimals alone round a sum only as decimals do, which isn't said: the big ones cancel.
+    // Big whole numbers that cancel leave a sum of decimals rounded only as decimals round, which
+    // isn't said.
     let cancel = vec![vec![V::Int(1 << 54)], vec![V::Int(-(1 << 54))], vec![V::Float(0.1)], vec![V::Float(0.2)]];
     let mut s = layer_of("w", fields.clone(), cancel);
     let mark = s.notice_mark();

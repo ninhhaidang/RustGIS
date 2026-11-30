@@ -129,11 +129,21 @@ fn points(p: &Value, plane: &Plane) -> Result<(Vec<Coord>, usize), String> {
     Ok(plane.clamped(given))
 }
 
-/// Says that `n` points of a graphic were placed at 85°, where a Web Mercator map stops.
-fn say_clamped(s: &mut Session, n: usize) {
-    if n > 0 {
-        s.notify(format!("{n} point(s) of the graphic past 85° latitude were placed at 85°: a Web Mercator map can't show a pole"), false);
+/// Says that `n` points of a graphic (those given, or of the ring or curve built through them)
+/// were placed at ±85°: built in Web Mercator (the default plane), which can't show a pole, or on a
+/// view of a map that stops there ([`Plane::lat_max`]).
+fn say_clamped(s: &mut Session, n: usize, plane: &Plane) {
+    if n == 0 {
+        return;
     }
+    let why = match plane {
+        Plane::Mercator => {
+            "built in Web Mercator, which can't show a pole (\"frame\": \"view\" keeps them where given on a map that shows one)"
+        }
+        Plane::View { .. } => "built on the map's view, which stops there",
+    };
+    let m = plane.lat_max();
+    s.notify(format!("{n} point(s) of the graphic beyond ±{m}° latitude were placed at ±{m}°: {why}"), false);
 }
 
 fn need(pts: &[Coord], n: usize, shape: &str) -> Result<(), String> {
@@ -230,13 +240,28 @@ impl Plane {
         pts.iter().map(|c| self.to(*c).ok_or_else(|| format!("a point of the {shape} isn't on the map"))).collect()
     }
 
-    fn all_back(&self, pts: impl IntoIterator<Item = Coord>, shape: &str) -> Result<Vec<Coord>, String> {
-        pts.into_iter().map(|v| self.back(v).ok_or_else(|| format!("the {shape} reaches past the map's projection"))).collect()
+    /// `pts` in the plane read back in longitude/latitude, kept within [`Plane::lat_max`] as the
+    /// points given are (a ring round a point near 85° can reach past it), and how many were moved
+    /// further than a round trip's rounding (a corner given at 85° may read back a hair past it).
+    fn all_back(&self, pts: impl IntoIterator<Item = Coord>, shape: &str) -> Result<(Vec<Coord>, usize), String> {
+        let m = self.lat_max();
+        let mut moved = 0;
+        let back = pts
+            .into_iter()
+            .map(|v| {
+                let c = self.back(v).ok_or_else(|| format!("the {shape} reaches past the map's projection"))?;
+                let y = c.y.clamp(-m, m);
+                moved += usize::from((y - c.y).abs() > 1e-9);
+                Ok(Coord::new(c.x, y))
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok((back, moved))
     }
 }
 
-/// A smooth curve through the points (Catmull-Rom), in the plane.
-fn curve(pts: &[Coord], plane: &Plane) -> Result<Vec<Coord>, String> {
+/// A smooth curve through the points (Catmull-Rom), in the plane, and how many of its points
+/// were moved within its latitude ([`Plane::all_back`]).
+fn curve(pts: &[Coord], plane: &Plane) -> Result<(Vec<Coord>, usize), String> {
     let m = plane.all_to(pts, "curve")?;
     let n = m.len();
     let at = |i: isize| m.get(i.clamp(0, n as isize - 1) as usize).copied().unwrap_or_default();
@@ -258,15 +283,17 @@ fn curve(pts: &[Coord], plane: &Plane) -> Result<Vec<Coord>, String> {
     plane.all_back(out, "curve")
 }
 
-/// An ellipse inscribed in the box between two corners in the plane, drawn round there.
-fn ellipse(a: Coord, b: Coord, plane: &Plane, shape: &str) -> Result<Vec<Coord>, String> {
+/// An ellipse inscribed in the box between two corners in the plane, drawn round there, and how
+/// many of its points were moved within its latitude ([`Plane::all_back`]).
+fn ellipse(a: Coord, b: Coord, plane: &Plane, shape: &str) -> Result<(Vec<Coord>, usize), String> {
     let (cx, cy) = ((a.x + b.x) / 2.0, (a.y + b.y) / 2.0);
     let (rx, ry) = ((a.x - b.x).abs() / 2.0, (a.y - b.y).abs() / 2.0);
     let around = (0..72).map(|i| {
         let t = i as f64 / 72.0 * std::f64::consts::TAU;
         Coord::new(cx + rx * t.cos(), cy + ry * t.sin())
     });
-    Ok(ring(plane.all_back(around, shape)?))
+    let (pts, moved) = plane.all_back(around, shape)?;
+    Ok((ring(pts), moved))
 }
 
 /// Two corners in the plane, refused when they share a side.
@@ -284,7 +311,18 @@ fn corners(pts: &[Coord], plane: &Plane, shape: &str) -> Result<(Coord, Coord), 
 /// A picture is a box of longitudes and latitudes in every plane: it is drawn upright on the
 /// map over its box there.
 pub fn geometry(shape: &str, pts: Vec<Coord>, plane: &Plane) -> Result<Geometry, String> {
-    Ok(match shape {
+    built(shape, pts, plane).map(|(g, _)| g)
+}
+
+/// [`geometry`], and how many points of the ring or curve built were moved within the plane's
+/// latitude ([`Plane::all_back`]), to say with those given.
+fn built(shape: &str, pts: Vec<Coord>, plane: &Plane) -> Result<(Geometry, usize), String> {
+    let mut moved = 0;
+    let mut count = |(pts, n): (Vec<Coord>, usize)| {
+        moved += n;
+        pts
+    };
+    let g = match shape {
         "point" | "text" => Geometry::Point(*pts.first().ok_or("a point needs a location")?),
         "line" | "freehand" => {
             need(&pts, 2, shape)?;
@@ -292,7 +330,7 @@ pub fn geometry(shape: &str, pts: Vec<Coord>, plane: &Plane) -> Result<Geometry,
         }
         "curve" => {
             need(&pts, 2, shape)?;
-            Geometry::Line(vec![curve(&pts, plane)?])
+            Geometry::Line(vec![count(curve(&pts, plane)?)])
         }
         "polygon" | "lasso" => {
             need(&pts, 3, shape)?;
@@ -302,7 +340,7 @@ pub fn geometry(shape: &str, pts: Vec<Coord>, plane: &Plane) -> Result<Geometry,
             let (a, b) = corners(&pts, plane, shape)?;
             let (x0, x1, y0, y1) = (a.x.min(b.x), a.x.max(b.x), a.y.min(b.y), a.y.max(b.y));
             let around = [Coord::new(x0, y0), Coord::new(x1, y0), Coord::new(x1, y1), Coord::new(x0, y1)];
-            Geometry::Polygon(vec![vec![ring(plane.all_back(around, shape)?)]])
+            Geometry::Polygon(vec![vec![ring(count(plane.all_back(around, shape)?))]])
         }
         "rectangle" | "picture" => {
             let (a, b) = ends(&pts, shape)?;
@@ -325,14 +363,15 @@ pub fn geometry(shape: &str, pts: Vec<Coord>, plane: &Plane) -> Result<Geometry,
             if r <= 0.0 {
                 return Err("a circle needs a radius".into());
             }
-            Geometry::Polygon(vec![vec![ellipse(Coord::new(c.x - r, c.y - r), Coord::new(c.x + r, c.y + r), plane, shape)?]])
+            Geometry::Polygon(vec![vec![count(ellipse(Coord::new(c.x - r, c.y - r), Coord::new(c.x + r, c.y + r), plane, shape)?)]])
         }
         "ellipse" => {
             let (a, b) = corners(&pts, plane, shape)?;
-            Geometry::Polygon(vec![vec![ellipse(a, b, plane, shape)?]])
+            Geometry::Polygon(vec![vec![count(ellipse(a, b, plane, shape)?)]])
         }
         other => return Err(format!("unknown shape '{other}'")),
-    })
+    };
+    Ok((g, moved))
 }
 
 /// The outline a shape dragged between `pts` takes on the map (`"frame": "view"`), in
@@ -399,11 +438,15 @@ fn color(p: &Value, k: &str) -> Result<Option<String>, String> {
     }
 }
 
-/// The picture's bytes as base64, from `image` or a file `path`.
+/// The picture's bytes as base64, from `image` or a file `path`. A path that is an address is
+/// refused before anything is read, and a file that can't be read is named by its name only, as
+/// the layout commands name it: the path given could hold folders or a login, which would reach
+/// the refusal, the notice and the Assistant's tool result.
 pub(crate) fn picture(p: &Value) -> Result<String, String> {
     match (ps(p, "image"), ps(p, "path")) {
         (Some(b), _) => checked_picture(b.trim().to_string()),
-        (None, Some(path)) => picture_file(path, path),
+        (None, Some(path)) if rustgis_map::layout::picture_path_is_address(path) => Err(super::layout::PICTURE_ADDRESS.into()),
+        (None, Some(path)) => picture_file(path, super::layout::picture_named(path)),
         (None, None) => Err("a picture needs an image or a path".into()),
     }
 }
@@ -493,8 +536,9 @@ fn add(s: &mut Session, p: &Value) -> CmdResult {
         return Err(format!("unknown shape '{shape}'"));
     }
     let plane = Plane::of(s, p)?;
-    let (pts, clamped) = points(p, &plane)?;
-    let g = geometry(&shape, pts, &plane)?;
+    let (pts, given) = points(p, &plane)?;
+    let (g, of_ring) = built(&shape, pts, &plane)?;
+    let clamped = given + of_ring;
     let text = ps(p, "text").map(|t| super::within("text", "a graphic's text", t, 2000)).transpose()?;
     if shape == "text" && text.as_deref().is_none_or(|t| t.trim().is_empty()) {
         return Err("text is required".into());
@@ -536,7 +580,7 @@ fn add(s: &mut Session, p: &Value) -> CmdResult {
         }
     }
     l.touch_geometry();
-    say_clamped(s, clamped);
+    say_clamped(s, clamped, &plane);
     Ok(json!({"layer": id, "row": row, "shape": shape}))
 }
 
@@ -573,11 +617,11 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
             // As the map shows it: a point at 88° on a polar map stays there.
             let plane = Plane::view(s);
             let (pts, clamped) = points(p, &plane)?;
-            Some((geometry(&kind, pts, &plane)?, clamped))
+            Some((geometry(&kind, pts, &plane)?, clamped, plane))
         }
         None => None,
     };
-    if let Some((g, clamped)) = placed {
+    if let Some((g, clamped, plane)) = placed {
         let held = super::design::held_places(s, id, &[], &[&g]);
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         // Placed in longitude/latitude, written in the layer's own coordinates.
@@ -586,7 +630,7 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
             ft.geometry = Some(g);
         }
         l.touch_geometry();
-        say_clamped(s, clamped);
+        say_clamped(s, clamped, &plane);
         // A null is no style, as `restyle` reads it: placed with only nulls, it is just placed.
         let styled = ["text", "fill", "outline", "width", "size", "fontSize", "bold", "italic", "align", "letterSpacing"]
             .iter()

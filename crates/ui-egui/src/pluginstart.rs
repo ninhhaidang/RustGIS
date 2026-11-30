@@ -206,6 +206,8 @@ mod tests {
     }
 
     /// Queued plugins leave owned URL requests to the app; string zoom options survive delivery.
+    // The engine's hook letting plugins reach the test server exists only in debug test builds.
+    #[cfg(debug_assertions)]
     #[test]
     fn queued_plugin_downloads_keep_their_claim_and_zoom() {
         // The plugin's downloads come from this computer (a test server or address).

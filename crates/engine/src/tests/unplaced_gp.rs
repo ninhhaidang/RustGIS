@@ -73,7 +73,7 @@ fn run(s: &mut Session, cmd: &str, p: serde_json::Value) -> (serde_json::Value, 
     assert!(
         s.notices_since(mark)
             .iter()
-            .filter(|n| n.text.contains("can't be given in") && !n.text.contains("so the tool reads them"))
+            .filter(|n| n.text.contains("can't be given in") && !n.text.contains("so any of them the tool reads have no geometry"))
             .all(|n| n.loss().is_some()),
         "{cmd}: {said:?}"
     );
@@ -104,7 +104,11 @@ fn a_tool_reads_a_feature_it_cant_place_without_its_geometry_and_says_so() {
         let said = tool_said(&out, notes);
         if far {
             assert_eq!(said.len(), 1, "{said:?}");
-            assert!(said[0].contains("1 feature(s) of 'lines' (1)") && said[0].contains("without their geometry"), "{}", said[0]);
+            assert!(
+                said[0].contains("1 feature(s) of 'lines' (1)") && said[0].contains("so any of them the tool reads have no geometry"),
+                "{}",
+                said[0]
+            );
         } else {
             assert!(said.is_empty(), "{said:?}");
         }

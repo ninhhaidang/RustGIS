@@ -141,10 +141,9 @@ struct Numbers {
     count: usize,
     nulls: usize,
     skipped: usize,
-    /// How many of `count` are whole numbers, and how many of those are past 2^53.
+    /// How many of `count` are whole numbers.
     ints: usize,
-    big: usize,
-    /// Of those, the ones a decimal can't hold, so rounded however the others add up.
+    /// Of those, the ones past 2^53 a decimal can't hold, so rounded however the others add up.
     inexact: usize,
     sum: f64,
     wide_sum: WideSum,
@@ -175,9 +174,9 @@ impl Numbers {
         }
     }
 
-    /// Whether the sum the answer gives is off by half a unit or more: rounded at the scale of the
-    /// whole numbers past 2^53, as decimals alone never round a sum this far (0.1 + 0.2 isn't).
-    /// The sum given is the running one, or the exact one where that overflowed.
+    /// Whether the sum the answer gives is off by half a unit or more, as a decimal holds no
+    /// fraction past 2^53. Decimals alone can be off this much too; 0.1 + 0.2 is off by far less,
+    /// so it isn't said. The sum given is the running one, or the exact one where that overflowed.
     fn sum_rounded(&self) -> bool {
         let given = if self.sum.is_finite() { self.sum } else { self.wide_sum.total() };
         given.is_finite() && self.wide_sum.off_by(given).abs() >= 0.5
@@ -187,7 +186,6 @@ impl Numbers {
         self.add_float(i as f64);
         self.ints += 1;
         if i.unsigned_abs() > EXACT_IN_F64 {
-            self.big += 1;
             // One a decimal still holds exactly (2^54) is rounded only as the sum adds it up.
             self.inexact += usize::from((i as f64) as i128 != i128::from(i));
         }
@@ -288,7 +286,7 @@ fn resolve(s: &Session, p: &Value) -> Result<Target, String> {
 struct Done {
     answer: Value,
     /// What the count left out or rounded, each with its code: every one is a real loss.
-    notices: Vec<rustgis_data::loss::Note>,
+    notices: Vec<Note>,
 }
 
 /// Counts column `t.column` of `ds` over its rows, looking at Cancel as it goes (see
@@ -382,7 +380,7 @@ fn gather(ds: &Dataset, t: &Target) -> Result<Done, String> {
             notices.push(Note::loss(
                 LossCode::ChangedRounded,
                 format!(
-                    "{}: the sum and mean of '{}' are rounded by half a unit or more, as a decimal number holds no fraction past 2^53",
+                    "{}: the sum of '{}' is rounded by half a unit or more, as a decimal number holds no fraction past 2^53",
                     t.layer, f.name
                 ),
             ));

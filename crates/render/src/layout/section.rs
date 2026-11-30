@@ -151,6 +151,10 @@ pub fn sections_not_drawn(layout: &Layout, maps: &[Map]) -> Vec<SectionGap> {
     let mut gaps = Vec::new();
     for e in layout.elements.iter().filter(|e| e.visible) {
         let ElementKind::MapFrame { map, center, scale, bearing, pitch, shape, sections, .. } = &e.kind else { continue };
+        // Most frames have none: no map to look up, no camera to build.
+        if sections.is_empty() {
+            continue;
+        }
         let shown = map_index(maps, map).and_then(|i| maps.get(i)).map(|m| (m, frame_camera(m, *center, *scale, *bearing, *pitch)));
         let size = (e.w * PT_PER_MM, e.h * PT_PER_MM);
         gaps.extend(sections.iter().filter_map(|s| {

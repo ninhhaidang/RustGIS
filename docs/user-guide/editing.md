@@ -7,8 +7,10 @@ Turn editing on (also offered in the dialog), enter X and Y, optionally a name, 
 **Add Point** or press ++enter++. Leave the coordinate system blank for longitude/latitude
 in decimal degrees or degrees, minutes and seconds, or enter a system such as `EPSG:3857`
 for numeric eastings and northings. Enter `map` to use the map's current flat projection,
-or a layer's name to use that layer's coordinate system. Otherwise, changing the map's
-display projection does not change the entered coordinates' meaning.
+or a layer's name to use that layer's coordinate system. A layer name is looked up before a
+system code, so a layer named `EPSG:3857` makes `EPSG:3857` mean that layer's system; rename
+such a layer to enter the code. Otherwise, changing the map's display projection does not
+change the entered coordinates' meaning.
 The dialog stays open and clears X, Y and Name after success; ++esc++ closes it when
 its fields have focus or no other work owns the key. On the map, Escape still cancels a sketch.
 
@@ -20,25 +22,25 @@ an existing layer has no such field. Each addition, including a new layer, is on
 The same operation is available through Command Search and `edit.addPoint`, for example:
 `edit.addPoint {"x":14.3,"y":-41.2,"name":"Survey"}`.
 
-**Edit › Create** draws new points, lines and polygons into the layer selected in Layers:
-click once for a point, or click each vertex and double-click to finish a line or polygon
-(++esc++ cancels). **Delete** (++delete++) removes the selected features across the map's layers.
-Edit attributes in the attribute table (++ctrl+t++): double-click a cell
-to change it. **Data › Data Design** (and **Data › Fields**) adds and deletes fields and calculates a
-field from an expression; **Calculate Geometry** (in the attribute table's toolbar) fills a new or
-existing numeric field with each feature's area, perimeter, length or X/Y coordinate, in the units
-you choose, for all features or the selected ones. Length and perimeter include feet and miles;
-area includes square feet (`ft2`), acres (`ac`) and square miles (`mi2`). An unrecognized
-`edit.calculateGeometry` unit is refused with the valid unit keys for the chosen property. A feature
-with a place that can't be given in longitude/latitude (one far past where its layer's own system
-reaches) is left empty, and a notice counts them.
-Every edit is one undo step. Areas, perimeters and lengths measure on the WGS 84 ellipsoid, the same measure as the network tools and the Measure panel (Spatial Join still
-measures on the sphere). A ring with a full-turn edge, -180° to 180° along a parallel that the
-ring reaches down one meridian and leaves back up the other (a globe-wide band, or a cap closed
-along the pole), counts that whole parallel, as long as the ring's turns leave it closed around
-the globe; an edge from 180° to -180° anywhere else is a seam along the antimeridian (a polygon
-split there), so a 1° cell written that way is the cell. A ring winding around a pole is measured as the region it
-traces, where [Geoprocessing](analysis.md#geoprocessing-tools) gives the smaller polar cap.
+**Edit › Create** draws new points, lines and polygons into the layer selected in Layers: click once
+for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels).
+**Delete** (++delete++) removes the selected features across the map's layers. Edit attributes in
+the attribute table (++ctrl+t++): double-click a cell to change it. **Data › Data Design** (and
+**Data › Fields**) adds and deletes fields and calculates a field from an expression; **Calculate
+Geometry** (in the attribute table's toolbar) fills a new or existing numeric field with each
+feature's area, perimeter, length or X/Y coordinate, in the units you choose, for all features or
+the selected ones. Length and perimeter include feet and miles; area includes square feet (`ft2`),
+acres (`ac`) and square miles (`mi2`). An unrecognized `edit.calculateGeometry` unit is refused with
+the valid unit keys for the chosen property. A feature with a place that can't be given in
+longitude/latitude (one far past where its layer's own system reaches) is left empty, and a notice
+counts them. Every edit is one undo step. Areas, perimeters and lengths measure on the WGS 84
+ellipsoid, the same measure as the network tools and the Measure panel (Spatial Join still measures
+on the sphere). A ring with a full-turn edge, -180° to 180° along a parallel that the ring reaches
+down one meridian and leaves back up the other (a globe-wide band, or a cap closed along the pole),
+counts that whole parallel, as long as the ring's turns leave it closed around the globe; an edge
+from 180° to -180° anywhere else is a seam along the antimeridian (a polygon split there), so a 1°
+cell written that way is the cell. A ring winding around a pole is measured as the region it traces,
+where [Geoprocessing](analysis.md#geoprocessing-tools) gives the smaller polar cap.
 
 Undo (++ctrl+z++) and Redo (++ctrl+y++ or ++ctrl+shift+z++) restore project changes, not just
 feature edits; use ++cmd++ instead of ++ctrl++ on macOS. While typing in a text field, those
@@ -81,61 +83,57 @@ of the live map's measurement units. The entered numbers are interpreted in the 
 you click **Move**, **Constant** or **Apply elevation**. The current elevation stays in effect while
 you edit the value or choose units; click **Apply elevation** to apply the new inputs.
 
-- **Modify**: move the selected features by distances east and north, rotate them, scale them,
-  merge them (polygons are unioned), explode multipart features, split a line where you click,
-  and flip line direction. A single point turns and scales on itself, so Rotate and Scale leave
-  points (text graphics included) as they are: with only points selected they change nothing,
-  say so, and add no undo step. Edit › Tools lists every editing tool.
-  In a layer held in a projected system (UTM, a national grid; not Web Mercator, another world
-  projection or a geographic system), Move, Rotate and Scale work in the layer's own coordinates,
-  as the analysis tools do: Move steps the distances east and north along its grid, measured flat
-  in its unit (so in UTM a kilometre on the grid is between about 0.999 and 1.0004 km on the
-  ground, and its north is grid north; Ground to grid below corrects ground distances and
-  directions to it), following the system's axes when they point west, south or north first; Rotate turns clockwise
-  with grid north up, and Scale scales, about the middle of the feature's extent there. A Move
-  whose selection spans layers in more than one system (or some in one and some in
-  longitude/latitude; graphics don't count) moves them all as below, so places they share stay
-  together, and says so. Rotate and Scale turn each feature about its own middle anyway, so
-  they take each layer's own grid even then. The rest of this paragraph, about Web Mercator and
-  the ground, is for the other layers.
-  A selected feature with a place that can't be given in longitude/latitude (one far past where
-  its layer's own system reaches) is left as it is by Move, Rotate and Scale, Split and Cut
-  Polygon (in a layer edited in its own grid, each of these changes it with the rest), and a
-  notice counts them by layer; Flip Line flips it in the layer's own coordinates. An edit of that
-  one feature (a vertex, a shape conversion; Reshape, Trace or Merge with it, outside a layer
-  edited in its own grid) is refused, naming the layer and the feature; Set Geometry gives it a
-  new shape, and Delete removes it.
-  Beyond 85.05°, where Web Mercator stops, Move, Rotate and Scale work on the ground: a feature
-  that reaches beyond it, or that the edit would take beyond it, moves rigidly, together with the
-  selected features sharing a vertex with it (their center goes the distance and direction asked,
-  along the ground and across a pole if that's the way, and the rest turn with the world around
-  it), and turns or scales about its own center. Within ±85.05° an edit is made in Web Mercator, as
-  before (where a long move north covers less ground than asked, and Rotate and Scale turn about
-  the middle of the feature's extent), so an edit that just stays within 85.05° and one that just
-  passes it can land far apart. Only the vertices move rigidly: edges stay straight in longitude
-  and latitude between them, so long edges bend, the more so the nearer the pole one end is than
-  the other, and far less for moves north–south than east–west: an edge from 87° to 89° bends
-  333 m for each kilometer moved east; one from 89.5° to 89.99° bends much more. Add vertices along them first to keep their shape. A moved
-  feature's longitudes run on from where they were written, past ±180° if it crosses there (to
-  188°, say, rather than −172°), as within ±85.05°; one carried more than halfway around a pole
-  is written within half a turn of where it was.
-  Rotate and Scale use each feature's own center, so selected neighbors sharing a corner can
-  separate at that corner.
-  Right by a pole a move's directions turn quickly with its center's place: a center at
-  the pole takes "east" from the prime meridian (toward 90°E), one a meter away from its own
-  longitude. The whole edit is refused, and nothing changes, when a selected line or polygon
-  edited on the ground reaches a pole (so moving every feature of a world layer fails while
-  Antarctica is selected), spans 180° of longitude or more in one edge, or would be carried onto
-  or around a pole, or when the edit would move a feature more than 10,000 km on the ground or
-  carry a vertex more than 10,000 km from the center it's edited about. A move of no distance
-  leaves features beyond 85.05° as they are. Moving neighbors one at a time, one within ±85.05°
-  and one beyond, can leave their shared corners apart, by about the distance moved times
+- **Modify**: move the selected features by distances east and north, rotate them, scale them, merge
+  them (polygons are unioned), explode multipart features, split a line where you click, and flip
+  line direction. A single point turns and scales on itself, so Rotate and Scale leave points (text
+  graphics included) as they are: with only points selected they change nothing, say so, and add no
+  undo step. Edit › Tools lists every editing tool. In a layer held in a projected system (UTM, a
+  national grid; not Web Mercator, another world projection or a geographic system), Move, Rotate
+  and Scale work in the layer's own coordinates, as the analysis tools do: Move steps the distances
+  east and north along its grid, measured flat in its unit (so in UTM a kilometre on the grid is
+  between about 0.999 and 1.0004 km on the ground, and its north is grid north; Ground to grid below
+  corrects ground distances and directions to it), following the system's axes when they point west,
+  south or north first; Rotate turns clockwise with grid north up, and Scale scales, about the
+  middle of the feature's extent there. A Move whose selection spans layers in more than one system
+  (or some in one and some in longitude/latitude; graphics don't count) moves them all as below, so
+  places they share stay together, and says so. Rotate and Scale turn each feature about its own
+  middle anyway, so they take each layer's own grid even then. The rest of this paragraph, about Web
+  Mercator and the ground, is for the other layers. A selected feature with a place that can't be
+  given in longitude/latitude (one far past where its layer's own system reaches) is left as it is
+  by Move, Rotate and Scale, Split and Cut Polygon (in a layer edited in its own grid, each of these
+  changes it with the rest), and a notice counts them by layer; Flip Line flips it in the layer's
+  own coordinates. An edit of that one feature (a vertex, a shape conversion; Reshape, Trace or
+  Merge with it, outside a layer edited in its own grid) is refused, naming the layer and the
+  feature; Set Geometry gives it a new shape, and Delete removes it. Beyond 85.05°, where Web
+  Mercator stops, Move, Rotate and Scale work on the ground: a feature that reaches beyond it, or
+  that the edit would take beyond it, moves rigidly, together with the selected features sharing a
+  vertex with it (their center goes the distance and direction asked, along the ground and across a
+  pole if that's the way, and the rest turn with the world around it), and turns or scales about its
+  own center. Within ±85.05° an edit is made in Web Mercator, as before (where a long move north
+  covers less ground than asked, and Rotate and Scale turn about the middle of the feature's
+  extent), so an edit that just stays within 85.05° and one that just passes it can land far apart.
+  Only the vertices move rigidly: edges stay straight in longitude and latitude between them, so
+  long edges bend, the more so the nearer the pole one end is than the other, and far less for moves
+  north–south than east–west: an edge from 87° to 89° bends 333 m for each kilometer moved east; one
+  from 89.5° to 89.99° bends much more. Add vertices along them first to keep their shape. A moved
+  feature's longitudes run on from where they were written, past ±180° if it crosses there (to 188°,
+  say, rather than −172°), as within ±85.05°; one carried more than halfway around a pole is written
+  within half a turn of where it was. Rotate and Scale use each feature's own center, so selected
+  neighbors sharing a corner can separate at that corner. Right by a pole a move's directions turn
+  quickly with its center's place: a center at the pole takes "east" from the prime meridian (toward
+  90°E), one a meter away from its own longitude. The whole edit is refused, and nothing changes,
+  when a selected line or polygon edited on the ground reaches a pole (so moving every feature of a
+  world layer fails while Antarctica is selected), spans 180° of longitude or more in one edge, or
+  would be carried onto or around a pole, or when the edit would move a feature more than 10,000 km
+  on the ground or carry a vertex more than 10,000 km from the center it's edited about. A move of
+  no distance leaves features beyond 85.05° as they are. Moving neighbors one at a time, one within
+  ±85.05° and one beyond, can leave their shared corners apart, by about the distance moved times
   2·sin(Δλ/2), Δλ being the corner's longitude from the center of the one moved on the ground (a
   tenth of it 6° away, half of it 30° away): select them together. Split cuts beyond 85.05° where
   it's asked: where the point or the line reaches beyond it, at the line's point nearest on the
-  ground (once a split has worked out a million distances along segments near the point, a
-  segment counts as near as the nearest point found on it so far, its nearer end at first, and the
-  split says how many lines it cut that way, or left whole when that point was an end).
+  ground (once a split has worked out a million distances along segments near the point, a segment
+  counts as near as the nearest point found on it so far, its nearer end at first, and the split
+  says how many lines it cut that way, or left whole when that point was an end).
 - **On a layer's own segments:** in a layer held in a projected system (as for Move above),
   Cut Polygon, Reshape, Split, Merge and Trace work on its segments as they run straight in its
   own coordinates. The line drawn (or the point Split is given) is converted into them, a point
@@ -154,50 +152,50 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
   succeeds, a notice says how many selected features the line didn't cut (`missed` in the
   result). A line that cuts none of them gives an error instead.
   `edit.cutPolygon={"line": {"type": "LineString", "coordinates": [[0.3, -1], [0.3, 2]]}}`.
-- **Reshape** (Edit › Tools, or the Editing pane): select one line or polygon, then draw a line
-  that leaves its edge and comes back to it. For a polygon, the stretch of boundary between the
-  line's first and last crossings is replaced by the line, keeping whichever of the two possible
-  shapes is larger. A hole left wholly outside the new boundary goes with the part reshaped away,
-  and a notice says how many (`holesRemoved` in the result). A reshape that would make the
-  boundary cross itself, or a hole cross its outer ring, is refused. For a line, the stretch between two crossings is replaced. A drawn
-  line that crosses only once replaces the shorter end, so start on the line and draw out to
-  extend or redirect an end (`edit.reshape={"line": …}`).
-- **Trace** (Edit › Features): while drawing a feature, a cut or a reshape, click a point on a
-  line or polygon edge, then another point on the same edge. The sketch follows the edge between
-  them, going the shorter way round a ring; click a point partway to go the other way. Turn on
-  snapping so clicks land exactly on the edge. From scripts,
-  `edit.trace={"from": [lon, lat], "to": [lon, lat]}` returns the path along the nearest edge
-  passing within the snapping tolerance of both points (`"layer"` keeps the search to one layer;
-  add `"row"` to trace a given feature), and how far each point was from the edge (`fromOffM`, `toOffM`, in Web Mercator metres, which
-  run longer than ground metres away from the equator; for a layer held in a projected system,
-  in metres of its grid).
-- **Edit Vertices** (Edit › Features): reshape the selected features on the map. Their vertices
-  show as square handles and each edge has a round midpoint handle. Drag a vertex to move it;
-  drag a midpoint, or click an edge, to insert a vertex; click a vertex and press ++delete++ to
-  remove it (a line keeps at least two vertices, a polygon ring three). The handles sit where
-  the map draws the vertices. On a map in the layer's own coordinate system they are its stored
-  coordinates: a vertex you drag is written where you let go, in the layer's coordinates, and
-  every other vertex stays exactly as stored. On another map, a selected feature with a place
-  that can't be given in longitude/latitude (see [Places with no longitude/latitude](data-formats.md#places-with-no-longitudelatitude))
-  gets no handles, and a notice says so once, naming it or counting them; on a map in its
-  layer's own system it gets its handles. Clicking elsewhere
-  selects the feature there (++shift++ adds it). Multipart features and polygon holes work the
-  same way, dragged vertices snap when snapping is on, and each move, insertion or deletion is
-  one undo step. ++esc++ finishes. From scripts and the command line, `edit.vertex` does the
-  same to one vertex, given in longitude/latitude (`lon`, `lat`) or in the layer's own
-  coordinates (`x`, `y`), and `edit.setGeometry` (Set Geometry) replaces a feature's whole shape.
+- **Reshape** (Edit › Tools, or the Editing pane): select one line or polygon, then draw a line that
+  leaves its edge and comes back to it. For a polygon, the stretch of boundary between the line's
+  first and last crossings is replaced by the line, keeping whichever of the two possible shapes is
+  larger. A hole left wholly outside the new boundary goes with the part reshaped away, and a notice
+  says how many (`holesRemoved` in the result). A reshape that would make the boundary cross itself,
+  or a hole cross its outer ring, is refused. For a line, the stretch between two crossings is
+  replaced. A drawn line that crosses only once replaces the shorter end, so start on the line and
+  draw out to extend or redirect an end (`edit.reshape={"line": …}`).
+- **Trace** (Edit › Features): while drawing a feature, a cut or a reshape, click a point on a line
+  or polygon edge, then another point on the same edge. The sketch follows the edge between them,
+  going the shorter way round a ring; click a point partway to go the other way. Turn on snapping so
+  clicks land exactly on the edge. From scripts, `edit.trace={"from": [lon, lat], "to": [lon, lat]}`
+  returns the path along the nearest edge passing within the snapping tolerance of both points
+  (`"layer"` keeps the search to one layer; add `"row"` to trace a given feature), and how far each
+  point was from the edge (`fromOffM`, `toOffM`, in Web Mercator metres, which run longer than
+  ground metres away from the equator; for a layer held in a projected system, in metres of its
+  grid).
+- **Edit Vertices** (Edit › Features): reshape the selected features on the map. Their vertices show
+  as square handles and each edge has a round midpoint handle. Drag a vertex to move it; drag a
+  midpoint, or click an edge, to insert a vertex; click a vertex and press ++delete++ to remove it
+  (a line keeps at least two vertices, a polygon ring three). The handles sit where the map draws
+  the vertices. On a map in the layer's own coordinate system they are its stored coordinates: a
+  vertex you drag is written where you let go, in the layer's coordinates, and every other vertex
+  stays exactly as stored. On another map, a selected feature with a place that can't be given in
+  longitude/latitude (see [Places with no
+  longitude/latitude](data-formats.md#places-with-no-longitudelatitude)) gets no handles, and a
+  notice says so once, naming it or counting them; on a map in its layer's own system it gets its
+  handles. Clicking elsewhere selects the feature there (++shift++ adds it). Multipart features and
+  polygon holes work the same way, dragged vertices snap when snapping is on, and each move,
+  insertion or deletion is one undo step. ++esc++ finishes. From scripts and the command line,
+  `edit.vertex` does the same to one vertex, given in longitude/latitude (`lon`, `lat`) or in the
+  layer's own coordinates (`x`, `y`), and `edit.setGeometry` (Set Geometry) replaces a feature's
+  whole shape.
 - **Feature templates**: named default values for new features, made from a selected feature;
   the Create tool uses the chosen template.
 - **Snapping** (**Edit › Snapping**): new and dragged vertices snap to nearby vertices, edges and
-  line ends of visible feature layers at the current scale (magenta marker; graphics and rasters
-  are not targets). Vertices and ends take priority over edges within the tolerance. Snapping
-  starts off; its vertex, edge and end options start on. Both Point features and individual
-  MultiPoint members use the vertex option; they supply neither edges nor line ends. Dragging
-  a Point or MultiPoint member excludes its entire source feature. The tolerance is how near, in screen
-  pixels, a vertex must come to snap (10 by default, 1 to 100):
-  `edit.snapping={"on": true, "tolerancePx": 12, "edge": false}` (without `"on"` it toggles
-  snapping, even when other options are supplied). `edit.snap={"lon":12.5,"lat":41.9}` queries
-  the current snap target without editing a feature.
+  line ends of visible feature layers at the current scale (magenta marker; graphics and rasters are
+  not targets). Vertices and ends take priority over edges within the tolerance. Snapping starts
+  off; its vertex, edge and end options start on. Both Point features and individual MultiPoint
+  members use the vertex option; they supply neither edges nor line ends. Dragging a Point or
+  MultiPoint member excludes its entire source feature. The tolerance is how near, in screen pixels,
+  a vertex must come to snap (10 by default, 1 to 100): `edit.snapping={"on": true, "tolerancePx":
+  12, "edge": false}` (without `"on"` it toggles snapping, even when other options are supplied).
+  `edit.snap={"lon":12.5,"lat":41.9}` queries the current snap target without editing a feature.
 - **Settings**: **Show Vertices** marks the vertices of the selected features even when Edit
   Vertices isn't on (`edit.settings={"showVertices": true}`).
 - **Elevation**: new features get a `z` attribute, constant or sampled from a raster surface at
@@ -256,37 +254,37 @@ image coordinates may appear elliptical on the map; a rectangle may appear skewe
 not resampled by this choice, and shapes are not clipped to its boundary.
 
 Choose **Web Mercator grid metres** explicitly to draw in map coordinates instead; those are not
-ground-distance metres. Choosing **No image** restores that grid. When the target layer is held
-in a projected system with an EPSG code (UTM, a national grid; not Web Mercator, another world
-projection or a geographic system), that choice is the **Layer's own grid** instead: one grid
-unit per unit of the layer's system, y down (a grid x is the system's x and a grid y minus its y,
-whichever way its axes point), and a shape built
-in it is written in the layer's own coordinates as built, with no conversion. Web Mercator grid
-metres are then not offered for new shapes; a command takes them with `"frame": {"epsg": 3857}`. Under Edit, the same choices
-are in Editing → New shape grid when a circle or rotated box tool is active. Grid changes affect
-new shapes; existing shapes retain their own construction grid when moved, resized or rotated.
-Undo/Redo retain those constructions within the session.
+ground-distance metres. Choosing **No image** restores that grid. When the target layer is held in a
+projected system with an EPSG code (UTM, a national grid; not Web Mercator, another world projection
+or a geographic system), that choice is the **Layer's own grid** instead: one grid unit per unit of
+the layer's system, y down (a grid x is the system's x and a grid y minus its y, whichever way its
+axes point), and a shape built in it is written in the layer's own coordinates as built, with no
+conversion. Web Mercator grid metres are then not offered for new shapes; a command takes them with
+`"frame": {"epsg": 3857}`. Under Edit, the same choices are in Editing → New shape grid when a
+circle or rotated box tool is active. Grid changes affect new shapes; existing shapes retain their
+own construction grid when moved, resized or rotated. Undo/Redo retain those constructions within
+the session.
 
-On desktop, header reads run in the background with progress and Cancel. Changing images,
-switching to Web Mercator (or the layer's own grid) or using **Cancel Grid Read** stops only that lookup and preserves
-unrelated queued work. The status-bar Cancel retains its queue-wide behaviour. Pixel-based
+On desktop, header reads run in the background with progress and Cancel. Changing images, switching
+to Web Mercator (or the layer's own grid) or using **Cancel Grid Read** stops only that lookup and
+preserves unrelated queued work. The status-bar Cancel retains its queue-wide behaviour. Pixel-based
 drawing waits for a valid grid; a failed or cancelled read never silently substitutes map metres.
 After changing a source file externally, reload the image layer first, then use **Reload Grid**.
 Original-pixel drawing and conversion share the same [source checks](#image-source-checks).
 Removing/replacing an image invalidates its cached grid. Local and embedded GeoTIFFs are supported;
 download remote originals first. In the browser, upload the original GeoTIFF. Other local formats
-(including PNG, JPEG, ASCII grids and GDAL-converted images) are refused with guidance to export
-the image as a GeoTIFF and add that file; reloading the unsupported source cannot supply its grid.
-Construction grids require a supported EPSG coordinate system. Unsupported or custom systems
-are refused during the grid read; choose a supported image or **Web Mercator grid metres** (the **Layer's own grid** on a layer that has one).
-Changing projects or maps clears the old image binding, keeps pixel mode selected and reports a
-warning. Drawing stays blocked until you choose an image again or explicitly choose Web Mercator
-grid metres (or the layer's own grid); opening the pane does not clear the warning.
-An image removed from the map keeps its last name as **Unavailable image**. Pixel drawing stays
-blocked and **Reload Grid** is disabled until the image is restored or another image is chosen.
-Choose **No image** to return explicitly to Web Mercator grid metres (or the layer's own grid).
-**Original Image Grid** in Command Search reports the active image's original dimensions and
-EPSG coordinate system in a notice, while keeping the Annotate pane open.
+(including PNG, JPEG, ASCII grids and GDAL-converted images) are refused with guidance to export the
+image as a GeoTIFF and add that file; reloading the unsupported source cannot supply its grid.
+Construction grids require a supported EPSG coordinate system. Unsupported or custom systems are
+refused during the grid read; choose a supported image or **Web Mercator grid metres** (the
+**Layer's own grid** on a layer that has one). Changing projects or maps clears the old image
+binding, keeps pixel mode selected and reports a warning. Drawing stays blocked until you choose an
+image again or explicitly choose Web Mercator grid metres (or the layer's own grid); opening the
+pane does not clear the warning. An image removed from the map keeps its last name as **Unavailable
+image**. Pixel drawing stays blocked and **Reload Grid** is disabled until the image is restored or
+another image is chosen. Choose **No image** to return explicitly to Web Mercator grid metres (or
+the layer's own grid). **Original Image Grid** in Command Search reports the active image's original
+dimensions and EPSG coordinate system in a notice, while keeping the Annotate pane open.
 
 Space or middle-drag pans; releasing Space keeps the drawing tool. Use the selected object's
 existing handles, Undo/Redo, and **Export GeoJSON…**. **Shape details** is collapsed by default;
@@ -366,31 +364,32 @@ rules continue to apply. Box tools do not create annotation or class fields.
   completed move, resize, rotation or deletion is undoable. ++esc++ cancels a held gesture;
   press it again to leave the tool.
 
-The interactive tool starts in the layer's own grid when it has one (see
-[Annotating an image](#annotating-an-image)), and otherwise in Web Mercator grid metres, **not
-ground metres**; angles run clockwise from grid east. `edit.addBox` without `box.frame` uses
-Web Mercator grid metres, as before; `"frame": {"epsg": 32632}` builds in that system's own grid
-(the layer's own when it is held in it). Activating the interactive tool, including through `tool.set`, requires
-an untilted, non-globe Earth view. The geometry commands (`edit.addBox`, `edit.updateBox` and
-`edit.deleteBox`) work independently of the map's projection and pitch, using the construction
-grid on an Earth map. Boxes crossing the antimeridian, the polar editing limit, and unsupported
-projection or datum transformations are refused. The grid is frozen for an existing box.
-Scripts can supply an original image grid
-from `raster::geotiff::read_image_grid` through `rustgis_engine::box_edit::Frame::from_grid`;
-then the box dimensions and centre are original image pixels, including for rotated/skewed
-GeoTIFFs. This does not bind a layer to an image or save image metadata.
+The interactive tool starts in the layer's own grid when it has one (see [Annotating an
+image](#annotating-an-image)), and otherwise in Web Mercator grid metres, **not ground metres**;
+angles run clockwise from grid east. `edit.addBox` without `box.frame` uses Web Mercator grid
+metres, as before; `"frame": {"epsg": 32632}` builds in that system's own grid (the layer's own when
+it is held in it). Activating the interactive tool, including through `tool.set`, requires an
+untilted, non-globe Earth view. The geometry commands (`edit.addBox`, `edit.updateBox` and
+`edit.deleteBox`) work independently of the map's projection and pitch, using the construction grid
+on an Earth map. Boxes crossing the antimeridian, the polar editing limit, and unsupported
+projection or datum transformations are refused. The grid is frozen for an existing box. Scripts can
+supply an original image grid from `raster::geotiff::read_image_grid` through
+`rustgis_engine::box_edit::Frame::from_grid`; then the box dimensions and centre are original image
+pixels, including for rotated/skewed GeoTIFFs. This does not bind a layer to an image or save image
+metadata.
 
-Construction is kept only in the current session. An independent vertex edit disables the
-box handles rather than silently fitting a new box; undo restores them. Saving/reopening or
-sharing GeoJSON leaves **ordinary polygons** and ordinary feature properties. In-session edits
-preserve feature identity; import uses the normal GeoJSON reader. Copy/paste transfers ordinary polygon geometry and attributes, not construction parameters;
-the original keeps its constrained handles. There is no automatic recognition of imported polygons. Use **Edit Vertices** to edit those polygons.
-**Export Features** (`share.exportLayer`) includes one counted note explaining that box
-construction does not round-trip. Explicit project saves/downloads, map/layer files, project
-and map packages, data conversions and feature-bearing web shares report the same loss.
-Source polygons contain four transformed corners joined by straight edges; curved grid edges
-are approximated. The target format may further approximate or omit geometry: CSV writes
-representative points and GPX does not retain polygon areas, with their own format-specific notes.
+Construction is kept only in the current session. An independent vertex edit disables the box
+handles rather than silently fitting a new box; undo restores them. Saving/reopening or sharing
+GeoJSON leaves **ordinary polygons** and ordinary feature properties. In-session edits preserve
+feature identity; import uses the normal GeoJSON reader. Copy/paste transfers ordinary polygon
+geometry and attributes, not construction parameters; the original keeps its constrained handles.
+There is no automatic recognition of imported polygons. Use **Edit Vertices** to edit those
+polygons. **Export Features** (`share.exportLayer`) includes one counted note explaining that box
+construction does not round-trip. Explicit project saves/downloads, map/layer files, project and map
+packages, data conversions and feature-bearing web shares report the same loss. Source polygons
+contain four transformed corners joined by straight edges; curved grid edges are approximated. The
+target format may further approximate or omit geometry: CSV writes representative points and GPX
+does not retain polygon areas, with their own format-specific notes.
 
 Commands use the same editing and undo paths. The follow-up examples assume `edit.addBox`
 returned `{"row":0,...}`; replace `0` with the returned row when the layer already has features.
@@ -404,13 +403,13 @@ edit.deleteBox={"layer":"Training polygons","row":0}
 ```
 
 `attributes` names must already exist in the layer. `edit.updateBox` and `edit.deleteBox` also
-accept `featureId` to refuse a stale row. `edit.boxInfo` returns the current construction;
-updates keep its frame when `box.frame` is omitted, and preserve the feature's identity/attributes.
+accept `featureId` to refuse a stale row. `edit.boxInfo` returns the current construction; updates
+keep its frame when `box.frame` is omitted, and preserve the feature's identity/attributes.
 `edit.updateBox` changes only the shape and rejects an `attributes` parameter; use `edit.setValue`
-to change attribute values.
-An optional `box.frame` holds `epsg`, original `width`/`height` and the full GDAL-order `affine` array. Only recognised EPSG
-frames with supported datum transformations are accepted. These parameters are command input,
-not GeoJSON properties or a new saved-file representation.
+to change attribute values. An optional `box.frame` holds `epsg`, original `width`/`height` and the
+full GDAL-order `affine` array. Only recognised EPSG frames with supported datum transformations are
+accepted. These parameters are command input, not GeoJSON properties or a new saved-file
+representation.
 
 ### Circles
 
@@ -418,8 +417,8 @@ On a loaded polygon layer, turn **Edit › Edit** on and choose **Edit › Featu
 This creates ordinary feature polygons, independently of the annotation workflow or graphics.
 The existing **Editing** pane opens with centre X/Y, radius and polygon tolerance controls.
 
-- Drag from the centre to the edge to create a circle. Drag inside an existing circle to select and move
-  it, or drag its round radius handle to resize with the centre fixed.
+- Drag from the centre to the edge to create a circle. Drag inside an existing circle to select and
+  move it, or drag its round radius handle to resize with the centre fixed.
 - Click to select, ++alt++-click to cycle overlaps, ++shift++-click to extend the selection.
   ++ctrl++/++cmd++-drag forces a new circle over existing features.
 - Hold ++space++ and drag, or middle-drag, to pan; releasing ++space++ keeps Circle active.
@@ -427,21 +426,21 @@ The existing **Editing** pane opens with centre X/Y, radius and polygon toleranc
 - Each completed gesture is one undo step. ++esc++ cancels the preview before another press
   leaves the tool. Templates, ordinary attributes and edit rules work as for other features.
 
-The interactive tool uses the same flat Earth view and frozen construction grids as Rotated
-Box: the layer's own grid when it has one, else **Web Mercator grid metres, not ground
-metres**; `edit.addCircle` without `circle.frame` uses Web Mercator grid metres, as before. Scripts may
-supply `circle.frame` from an original GeoTIFF grid via `box_edit::Frame::from_grid`; centre,
-radius and tolerance then use original image pixels, including rotated or skewed grids.
-A pixel circle may look elliptical on the map. Geometry commands remain view-independent.
-Antimeridian crossings, polar editing limits and unsupported transformations are refused.
+The interactive tool uses the same flat Earth view and frozen construction grids as Rotated Box: the
+layer's own grid when it has one, else **Web Mercator grid metres, not ground metres**;
+`edit.addCircle` without `circle.frame` uses Web Mercator grid metres, as before. Scripts may supply
+`circle.frame` from an original GeoTIFF grid via `box_edit::Frame::from_grid`; centre, radius and
+tolerance then use original image pixels, including rotated or skewed grids. A pixel circle may look
+elliptical on the map. Geometry commands remain view-independent. Antimeridian crossings, polar
+editing limits and unsupported transformations are refused.
 
 The exact centre/radius are session-only. Geometry is regenerated with 32–2048 straight edges;
-`tolerance` (command default **0.25 grid units**) bounds the local-circle sagitta **before projection**,
-not error in geographic coordinates or ground distance. New mouse-drawn circles choose the
-larger of 0.25 grid units and radius/10000; this value is shown in the pane and preserved by
-moves and resizes. Requests needing more than 2048 edges
-are refused; increase tolerance or reduce radius. Commands report the edge count and approximation.
-Changing a radius does not repeatedly rescale old vertices.
+`tolerance` (command default **0.25 grid units**) bounds the local-circle sagitta **before
+projection**, not error in geographic coordinates or ground distance. New mouse-drawn circles choose
+the larger of 0.25 grid units and radius/10000; this value is shown in the pane and preserved by
+moves and resizes. Requests needing more than 2048 edges are refused; increase tolerance or reduce
+radius. Commands report the edge count and approximation. Changing a radius does not repeatedly
+rescale old vertices.
 
 Exported GeoJSON holds only ordinary polygons and feature properties. **Export Features**
 reports a counted circle-construction/approximation note, separately from any box or format
@@ -490,12 +489,12 @@ rolls back the whole edit. A successful command is one undo step. As with `edit.
 same-position command still runs the rules and records an edit, even if `modified` is zero.
 Undo retains cumulative edit counts. Streamed layers require **Load All Features** first.
 
-This moves coincident **vertices**, not every shared boundary. For a boundary stored as P–Q
-on one polygon and P–R–Q on its neighbour, moving Q moves the two stored Q vertices but leaves
-R in place. It does not remap intermediate vertices, insert missing ones or refuse the edit
-because vertex densities differ; the two boundaries can separate. There is no tolerance or
-nearby-coordinate matching. Use the `mustNotOverlap` and `mustNotHaveGaps` topology rules, then
-**Edit › Manage Edits › Topology › Error Inspector (validate)** (`topology.validate`) to inspect a coverage.
+This moves coincident **vertices**, not every shared boundary. For a boundary stored as P–Q on one
+polygon and P–R–Q on its neighbour, moving Q moves the two stored Q vertices but leaves R in place.
+It does not remap intermediate vertices, insert missing ones or refuse the edit because vertex
+densities differ; the two boundaries can separate. There is no tolerance or nearby-coordinate
+matching. Use the `mustNotOverlap` and `mustNotHaveGaps` topology rules, then **Edit › Manage Edits
+› Topology › Error Inspector (validate)** (`topology.validate`) to inspect a coverage.
 
 ### Distance units in commands
 
@@ -525,14 +524,14 @@ attribute edits, Calculate Field):
 
 ## Clipboard and pop-ups
 
-Copy (++ctrl+c++) and Cut (++ctrl+x++) take selected features from one layer: the active layer
-if it has a selection, otherwise the first layer with selected features. Paste (++ctrl+v++)
-adds them to the layer selected in Layers, matching fields by name and converting values to the
-destination field types; unmatched fields stay empty. Geometry types must match. A feature with a
-place the destination layer's coordinate system can't hold is left out, and a notice counts them.
-**Paste Special** adds them as a new layer instead. Copied features also go on the system clipboard as GeoJSON, so
-they can be pasted into another RustGIS window or a text editor, and GeoJSON copied elsewhere
-pastes into RustGIS. **Copy Path** copies the selected layer's data source path.
+Copy (++ctrl+c++) and Cut (++ctrl+x++) take selected features from one layer: the active layer if it
+has a selection, otherwise the first layer with selected features. Paste (++ctrl+v++) adds them to
+the layer selected in Layers, matching fields by name and converting values to the destination field
+types; unmatched fields stay empty. Geometry types must match. A feature with a place the
+destination layer's coordinate system can't hold is left out, and a notice counts them. **Paste
+Special** adds them as a new layer instead. Copied features also go on the system clipboard as
+GeoJSON, so they can be pasted into another RustGIS window or a text editor, and GeoJSON copied
+elsewhere pastes into RustGIS. **Copy Path** copies the selected layer's data source path.
 
 Whole-layer copying is separate: use **Copy Layer** or **Copy Group** and **Paste Layer** in the
 Layers pane's context menus to preserve symbology and other layer settings, including when
@@ -566,41 +565,41 @@ such as `image_page_url` or `image_credit` stay links or text in the list.
 A picture from RustGIS's own asset server (`https://assets.rustgis.app/…`) is fetched as the pop-up
 opens. A picture from any other server isn't: the pop-up shows **Show Picture** and the server's
 name, and fetches nothing until you click it, because the request tells that server that someone
-opened the data (see [Privacy](../privacy.md)). A spinner shows while a picture is fetched. PNG, JPEG,
-WebP and GIF pictures of up to 4 MB and 2048 × 2048 pixels are shown (on every platform; any other
-format, such as BMP or TIFF, shows "Picture unavailable: … pictures aren't supported"); the last 16 addresses' pictures are kept for the
-session, so opening the pop-up again shows the picture without asking again; they are forgotten with
-the web layers' cached tiles (signing out of ArcGIS, a login that ends, **Reload Web Layers**). When
-one can't be shown, the pop-up says why ("Picture unavailable: …": the server's answer, a network
-error, a server that stops sending it, not a picture, a picture format that isn't supported, too
-large) and doesn't ask again; its address stays a link. A plain `http://` picture, or one on this
-computer or the local network, is never fetched. In the web app the picture's server must allow it
-to be read from another site (CORS); many photo sites do, some don't. It must also give the picture
-at that address: the web app refuses a redirect, as it does for every download.
+opened the data (see [Privacy](../privacy.md)). A spinner shows while a picture is fetched. PNG,
+JPEG, WebP and GIF pictures of up to 4 MB and 2048 × 2048 pixels are shown (on every platform; any
+other format, such as BMP or TIFF, shows "Picture unavailable: … pictures aren't supported"); the
+last 16 addresses' pictures are kept for the session, so opening the pop-up again shows the picture
+without asking again; they are forgotten with the web layers' cached tiles (signing out of ArcGIS, a
+login that ends, **Reload Web Layers**). When one can't be shown, the pop-up says why ("Picture
+unavailable: …": the server's answer, a network error, a server that stops sending it, not a
+picture, a picture format that isn't supported, too large) and doesn't ask again; its address stays
+a link. A plain `http://` picture, or one on this computer or the local network, is never fetched.
+In the web app the picture's server must allow it to be read from another site (CORS); many photo
+sites do, some don't. It must also give the picture at that address: the web app refuses a redirect,
+as it does for every download.
 
 The topmost and visible modes also identify the features of vector tile layers under the click:
 PMTiles and MBTiles archives and vector tiles added as data (not catalog basemaps or MapLibre
 styles), beneath the map's own layers. Each shows its tile layer and source layer (`firenze ›
 buildings`) and its attributes; tile features can't be selected or zoomed to.
 
-They ask WMS layers too (WMS tile layers that are shown and, as far as their service's
-capabilities say, queryable): RustGIS sends the service a standard GetFeatureInfo request for the
-point (WMS 1.3.0 or 1.1.1, as in the layer's address), asking for GeoJSON when it offers it, else
-GML, other XML, plain text or HTML. While it asks, the pop-up says "Asking the map service…".
-When something else is under the click, it waits up to 4 seconds for every layer asked to answer,
-then shows the features found and answered together, in drawing order; answers that come later
-join it as they arrive. When nothing else is, it waits until an answer has features, and closes
-once every layer asked has answered (or failed) without any.
-When the service answers with an error in that format (swisstopo's MapServer can't write some of
-its layers as GeoJSON, but answers them in GML), RustGIS asks again in the next format it offers,
-and keeps asking that layer in it for the rest of the session.
-Topmost asks only the highest WMS layer that can be asked at the point (one that covers it and is
-queryable), and only when it is drawn over the feature found, or nothing was found; its features
-then take that feature's place. A project doesn't save the request: a WMS layer from a project reads its service's
-capabilities again on its first click (once for all the map's layers from that service), so until
-then Topmost takes it as one that can be asked.
-`identify` lists the requests in `featureInfo`, and `identify.featureInfo` reads an answer (or, on
-the command line, asks the service and waits).
+They ask WMS layers too (WMS tile layers that are shown and, as far as their service's capabilities
+say, queryable): RustGIS sends the service a standard GetFeatureInfo request for the point (WMS
+1.3.0 or 1.1.1, as in the layer's address), asking for GeoJSON when it offers it, else GML, other
+XML, plain text or HTML. While it asks, the pop-up says "Asking the map service…". When something
+else is under the click, it waits up to 4 seconds for every layer asked to answer, then shows the
+features found and answered together, in drawing order; answers that come later join it as they
+arrive. When nothing else is, it waits until an answer has features, and closes once every layer
+asked has answered (or failed) without any. When the service answers with an error in that format
+(swisstopo's MapServer can't write some of its layers as GeoJSON, but answers them in GML), RustGIS
+asks again in the next format it offers, and keeps asking that layer in it for the rest of the
+session. Topmost asks only the highest WMS layer that can be asked at the point (one that covers it
+and is queryable), and only when it is drawn over the feature found, or nothing was found; its
+features then take that feature's place. A project doesn't save the request: a WMS layer from a
+project reads its service's capabilities again on its first click (once for all the map's layers
+from that service), so until then Topmost takes it as one that can be asked. `identify` lists the
+requests in `featureInfo`, and `identify.featureInfo` reads an answer (or, on the command line, asks
+the service and waits).
 
 A tile layer's row in Layers can be clicked to select it, as a map layer's can (`map.selectTiles`;
 no map layer is active then, and clicking one ends it). With **Selected in Layers**, a click on
@@ -622,17 +621,17 @@ space preserves the selection but offers no conversion target. Circle and Rotate
 clear the selection on empty space, ready to draw another shape. Drawing and measurement tools
 keep their current selection when opening the map menu.
 
-1. Choose Circle or Rotated Box and a construction grid. The shape defaults to the active
-   Circle or Rotated Box tool when opening conversion; other tools default to Circle. The default is the layer's own grid when
-   it has one (as for drawing), else **Web Mercator grid metres**, not ground metres, also for
-   `edit.previewShapeConversion` without `frame` (`"frame": {"epsg": 3857}` asks for Web
-   Mercator there). Choose an open GeoTIFF to fit in its **original image pixels**,
-   preserving the source affine transform, including rotation and shear, rather than using a
-   display overview. Local GeoTIFFs and embedded/browser-uploaded GeoTIFFs are supported; remote
-   original grids must be downloaded and added first. An unreadable or unsupported source gives
-   an error, without falling back to a different grid.
-   The same [image source checks](#image-source-checks) apply. If asked to reload, use
-   **Reload Data** on the image, then retry **Preview Conversion** or **Convert Now**.
+1. Choose Circle or Rotated Box and a construction grid. The shape defaults to the active Circle or
+   Rotated Box tool when opening conversion; other tools default to Circle. The default is the
+   layer's own grid when it has one (as for drawing), else **Web Mercator grid metres**, not ground
+   metres, also for `edit.previewShapeConversion` without `frame` (`"frame": {"epsg": 3857}` asks
+   for Web Mercator there). Choose an open GeoTIFF to fit in its **original image pixels**,
+   preserving the source affine transform, including rotation and shear, rather than using a display
+   overview. Local GeoTIFFs and embedded/browser-uploaded GeoTIFFs are supported; remote original
+   grids must be downloaded and added first. An unreadable or unsupported source gives an error,
+   without falling back to a different grid. The same [image source checks](#image-source-checks)
+   apply. If asked to reload, use **Reload Data** on the image, then retry **Preview Conversion** or
+   **Convert Now**.
 2. For a quick conversion, click **Convert Now** to fit and apply using the chosen shape and
    grid, without a preview or another confirmation. Alternatively, click **Preview Conversion**
    to show an orange outline without changing the feature or undo history, review or adjust the
@@ -678,10 +677,10 @@ edit.previewShapeConversion={"layer":"Annotations","row":0,"kind":"rotatedBox","
 
 Pass that command's complete answer as `preview` to
 `edit.applyShapeConversion={"preview":…,"confirm":true}` in the **same live session**. Preview is
-read-only and does not grant consent to Apply. Preview tokens cannot be reused after reopening
-a project; saved workflows must obtain a fresh preview. Omit `image` to use Web Mercator, or supply `frame`
-with the same EPSG, dimensions and affine fields accepted by `edit.addBox` (image and frame are
-mutually exclusive). Preview may read a source file and therefore declares the Files permission.
-Synchronous API callers must invoke fitting off their own UI thread. On the phone the commands
-are usable through its existing command interface; the desktop-style right-click menu is not a
-new touch-bar destination.
+read-only and does not grant consent to Apply. Preview tokens cannot be reused after reopening a
+project; saved workflows must obtain a fresh preview. Omit `image` and `frame` to use the layer's
+own grid when it has one, else Web Mercator, or supply `frame` with the same EPSG, dimensions and
+affine fields accepted by `edit.addBox` (image and frame are mutually exclusive). Preview may read a
+source file and therefore declares the Files permission. Synchronous API callers must invoke fitting
+off their own UI thread. On the phone the commands are usable through its existing command
+interface; the desktop-style right-click menu is not a new touch-bar destination.

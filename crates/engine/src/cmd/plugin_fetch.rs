@@ -183,8 +183,8 @@ pub fn checked(url: &str) -> Result<String, String> {
 const INTERNET_ONLY: &str = "plugins fetch only from the internet, not this computer or the local network";
 
 impl Session {
-    /// The widest reach a service or catalogue the caller names (`url`, the address discovery
-    /// starts from) is read within. A plugin reaches only the internet, as its own `host.fetch`
+    /// How far discovery may reach from a service or catalogue the caller names (`url`, the
+    /// address discovery starts from). A plugin reaches only the internet, as its own `host.fetch`
     /// does: under its authority an address on this computer or the local network is refused,
     /// and one on the internet starts discovery within the internet, so the documents read from
     /// it, the text the plugin supplies for it and everything they name are held there too. Any

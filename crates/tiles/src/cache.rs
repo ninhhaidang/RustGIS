@@ -1189,8 +1189,8 @@ fn forgotten_as(url: &str) -> &str {
 
 /// Forgets every resource of `resources` ([`forgotten_as`]) as [`forget`] does, and every cached
 /// answer whose canonical resource is one of `bases`. The cached answers are gone through once for
-/// all of them; the archives, COG tiles and remote files of each resource are forgotten one
-/// resource at a time, each going through its own cache. Reads under way are kept, and [`request`]
+/// all of them, and so are the archives, COG tiles and remote files, each cache once. Reads under
+/// way are kept, and [`request`]
 /// and [`peek_from`] refuse what they complete under a wider reach.
 fn forget_resources(resources: &std::collections::HashSet<String>, bases: &std::collections::HashSet<String>) {
     // First: a tile answered from here on is dropped, and one answered before goes with the rest.
@@ -1207,11 +1207,9 @@ fn forget_resources(resources: &std::collections::HashSet<String>, bases: &std::
     });
     c.bytes = c.slots.values().map(Slot::bytes).sum();
     drop(c);
-    for url in resources {
-        crate::pmtiles::forget_archive(url);
-        crate::cog::forget_file(url);
-        rustgis_data::source::remote::forget_file(url);
-    }
+    crate::pmtiles::forget_archives(resources);
+    crate::cog::forget_files(resources);
+    rustgis_data::source::remote::forget_files(resources);
     // Map tiles made from a service's pictures, kept only while one is missing or on its way,
     // and their plans: all are made again (those kept in the cache stay till `clear`).
     crate::warp::forget();

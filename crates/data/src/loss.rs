@@ -93,7 +93,7 @@ loss_codes! {
         "dropped.calculation-result",
         Dropped,
         "A calculation gave no result for some rows, so the field was left empty there. The input may have no place that can be given in longitude and latitude, or the result may be too large to hold.",
-        "Correct the expression or check the input rows named in the notice."
+        "Check the rows the notice names (or its expression, for a calculated field)."
     ),
     DroppedZm => (
         "dropped.zm",

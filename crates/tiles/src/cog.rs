@@ -348,6 +348,16 @@ pub(crate) fn forget_file(url: &str) {
     forget_file_in(&mut tiles().lock().unwrap_or_else(|e| e.into_inner()), url);
 }
 
+/// [`forget_file`] for every file of `urls`, going through each cache once for them all.
+pub(crate) fn forget_files(urls: &std::collections::HashSet<String>) {
+    if urls.is_empty() {
+        return;
+    }
+    infos().lock().unwrap_or_else(|e| e.into_inner()).retain(|u, s| !urls.contains(u) || matches!(s, State::Loading(..)));
+    raster::forget_failed_where(|u| urls.contains(u));
+    forget_files_in(&mut tiles().lock().unwrap_or_else(|e| e.into_inner()), |u| urls.contains(u));
+}
+
 /// Forgets what was read of a GeoTIFF on this computer ([`is_local_file`]), so its header and
 /// tiles are read again from the file as it is now: it is added or reloaded after it may have
 /// been written again. Nothing for a web address, whose reads follow the tile cache's.
@@ -359,16 +369,21 @@ pub fn forget_local_file(url: &str) {
 
 /// Forgets a file's tiles kept (not those loading) from `t`.
 fn forget_file_in(t: &mut Tiles, url: &str) {
+    forget_files_in(t, |u| u == url);
+}
+
+/// Forgets the tiles kept (not those loading) from `t` of every file `of` picks.
+fn forget_files_in(t: &mut Tiles, of: impl Fn(&str) -> bool) {
     let mut freed = 0;
     t.map.retain(|(u, _, _), s| match s {
-        TileState::Ready(_, n, _, _) if u == url => {
+        TileState::Ready(_, n, _, _) if of(u) => {
             freed += *n;
             false
         }
         _ => true,
     });
     t.samples = t.samples.saturating_sub(freed);
-    t.order.retain(|_, (u, _, _)| u != url);
+    t.order.retain(|_, (u, _, _)| !of(u));
 }
 
 /// A file's info: `Ok(None)` while it is being read (asking for it starts the read).

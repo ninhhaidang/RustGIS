@@ -846,9 +846,6 @@ fn convert(v: Value, ty: FieldType) -> (Value, Cut, Option<f64>) {
             Ok(i) => (Value::Int(i), Cut::None, None),
             Err(_) => match (decimal_text(t.trim()), t.trim().parse::<f64>()) {
                 (Some((v, cut)), Ok(f)) => (v, cut, Some(f)),
-                // A word the decimal reader takes ("inf", "NaN") isn't a number written as text:
-                // null, and said so, as not a number.
-                // A fraction the decimal rounded away (`2.0000000000000000001e0`) is still one.
                 // A fraction the decimal rounded away (`2.0000000000000000001e0`) is still one, and
                 // digits past those it holds (`9007199254740993e0`) are rounded.
                 (None, Ok(f)) if f.is_finite() || t.bytes().any(|b| b.is_ascii_digit()) => match whole(f) {
@@ -856,6 +853,8 @@ fn convert(v: Value, ty: FieldType) -> (Value, Cut, Option<f64>) {
                     (v @ Value::Int(_), Cut::None, x) if !rustgis_data::io::double_holds(t.trim()) => (v, Cut::Rounded, x),
                     held => held,
                 },
+                // A word the decimal reader takes ("inf", "NaN") isn't a number written as text:
+                // null, and said so, as not a number.
                 (None, Ok(f)) if f.is_infinite() => (Value::Null, Cut::NotFinite, None),
                 (None, Ok(_)) => (Value::Null, Cut::NotANumber, None),
                 _ => (Value::parse(&t, ty), Cut::None, None),

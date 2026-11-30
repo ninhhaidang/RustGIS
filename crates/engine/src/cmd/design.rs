@@ -3172,6 +3172,12 @@ pub(crate) fn topology_ahead(s: &Session, p: &Json) -> Option<super::reads::Read
     }))
 }
 
+/// One issue as `topology.validate` answers it. `located` is false for an issue at a place that
+/// can't be given in longitude/latitude, whose `lon` and `lat` are then null.
+fn issue_json(e: &crate::TopologyIssue) -> Json {
+    json!({"rule": e.rule, "layer": e.layer, "rows": e.rows, "lon": e.lon, "lat": e.lat, "located": e.lon.is_finite() && e.lat.is_finite()})
+}
+
 /// Checks every topology rule; the errors are kept for the Error Inspector. The work grows with
 /// the layers, so the desktop app checks them on a thread of its own first ([`topology_ahead`]),
 /// with the status bar's progress and **Cancel**, and the command takes that check as it lands;
@@ -3180,12 +3186,6 @@ pub(crate) fn topology_ahead(s: &Session, p: &Json) -> Option<super::reads::Read
 /// command line call commands one at a time on the session and use each answer before the next,
 /// so they check where they ask, with the work limit of a run that can't be cancelled. A registered
 /// window owner refuses an unprepared nonempty check instead of computing it inline.
-/// One issue as `topology.validate` answers it. `located` is false for an issue at a place that
-/// can't be given in longitude/latitude, whose `lon` and `lat` are then null.
-fn issue_json(e: &crate::TopologyIssue) -> Json {
-    json!({"rule": e.rule, "layer": e.layer, "rows": e.rows, "lon": e.lon, "lat": e.lat, "located": e.lon.is_finite() && e.lat.is_finite()})
-}
-
 fn topology_validate(s: &mut Session, p: &Json) -> CmdResult {
     let tol = topology_tolerance(p);
     let inputs = topology_checks(s);

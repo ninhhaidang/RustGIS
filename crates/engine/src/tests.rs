@@ -13245,17 +13245,17 @@ fn layer_group_classes_says_when_it_cuts_the_label() {
     // 150 + ", " + 150.
     let said = group(&mut s, None);
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("102 were left out"), "{said:?}");
+    assert!(said[0].contains("102 characters were left out"), "{said:?}");
     let said = group(&mut s, Some("y".repeat(250)));
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("50 were left out"), "{said:?}");
+    assert!(said[0].contains("50 characters were left out"), "{said:?}");
     assert!(group(&mut s, Some(" short ".into())).is_empty());
     // Control characters at the ends are spaces, trimmed before anything is cut.
     assert!(group(&mut s, Some(format!("{}A", "\0".repeat(201)))).is_empty());
     // A space left at the cut goes too: the label is shorter than the most, and the count says so.
     let said = group(&mut s, Some(format!("{} z", "y".repeat(199))));
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("at most 200") && said[0].contains("2 were left out"), "{said:?}");
+    assert!(said[0].contains("at most 200") && said[0].contains("2 characters were left out"), "{said:?}");
 }
 
 /// A group made while No Fill hides the fills comes back from Restore Fill with one opacity.
@@ -23797,6 +23797,17 @@ fn a_plugin_cannot_discover_a_service_off_the_internet() {
         assert!(e.contains(url) && e.contains("plugins fetch only from the internet, not this computer or the local network"), "{op}: {e}");
     }
     assert!(s.map().layers.iter().all(|l| l.name != "Parcels" && l.name != "roads"), "nothing was added");
+    // A group the user imported from this computer: a plugin's refresh reads its service again,
+    // and is refused there too, the group left as it was.
+    let server = ogc_server::Server::group_fixture();
+    let root = server.root();
+    let group = s.run("service.import", &json!({"url": root})).unwrap()["group"].clone();
+    let layers = |s: &Session| s.map().layers.iter().map(|l| (l.id, l.name.clone())).collect::<Vec<_>>();
+    let before = layers(&s);
+    let e = forward(&mut s, id, "service.refresh", json!({"group": group})).unwrap_err();
+    let host = root.split("://").nth(1).and_then(|r| r.split('/').next()).unwrap_or_default().to_string();
+    assert!(e.contains(&host) && e.contains("plugins fetch only from the internet, not this computer or the local network"), "{e}");
+    assert_eq!(layers(&s), before, "the group's layers are unchanged");
     rustgis_plugins::unload(id);
 }
 
@@ -58355,6 +58366,8 @@ fn stl_point_cubes_stay_in_the_positive_octant() {
 
 #[test]
 fn stl_leaves_out_lines_and_skips_flat_triangles_and_says_so() {
+    // A side of 2^-24 degrees.
+    const E: f64 = 1.0 / 16_777_216.0;
     let mut s = mesh_session(json!([
         mesh_feature(square(0.0, false), 0.0),
         mesh_feature(json!({"type": "LineString", "coordinates": [[0.0, 0.02], [0.01, 0.02]]}), 5.0),
@@ -58369,9 +58382,16 @@ fn stl_leaves_out_lines_and_skips_flat_triangles_and_says_so() {
             json!({"type": "Polygon", "coordinates": [[[0.06, 0.0], [0.07, 0.0], [0.070_000_000_01, 0.0], [0.07, 0.01], [0.06, 0.01], [0.06, 0.0]]]}),
             30.0
         ),
+        // Flat, with a tiny area far from the origin: counted among those left out. This pins the
+        // area taken from the ring's first vertex; taken from the origin, the rounding of terms
+        // near 128 × 64 would swamp an area of 2^-48 and leave it uncounted.
+        mesh_feature(
+            json!({"type": "Polygon", "coordinates": [[[128.0, 64.0], [128.0 + E, 64.0], [128.0 + E, 64.0 + E], [128.0, 64.0 + E], [128.0, 64.0]]]}),
+            0.0
+        ),
     ]));
     let (_, bytes) = crate::cmd::items::item_bytes(&mut s, "stl", &json!({"heightField": "h"})).unwrap();
-    // The flat square and the flat point are left out, not written as two coincident caps; the
+    // The flat squares and the flat point are left out, not written as two coincident caps; the
     // point of 20 m makes a cube of 12, and the square's 1 µm edge, one point in 32-bit floats,
     // gives zero-area triangles (4 of its 16) that are skipped.
     let tris = stl_triangles(&bytes);
@@ -58379,7 +58399,7 @@ fn stl_leaves_out_lines_and_skips_flat_triangles_and_says_so() {
     let said = |part: &str| s.notices.iter().any(|n| n.text.contains(part));
     let lost =
         |part: &str| s.notices.iter().any(|n| n.text.contains(part) && n.loss() == Some(rustgis_data::loss::LossCode::DroppedFeature));
-    assert!(lost("Left out 2 polygon(s) and point(s) of zero height"));
+    assert!(lost("Left out 3 polygon(s) and point(s) of zero height"));
     assert!(lost("left out 1 polyline"));
     assert!(said("zero-area"));
     assert!(said("no units"));

@@ -94,8 +94,10 @@ impl Budget {
         self.room_said = false;
     }
 
-    /// Keep a contiguous history around the current state. Count a shared allocation only at its
-    /// highest-priority owner, so the estimate falls only once its last snapshot is evicted.
+    /// Keep a contiguous history around the current state. Count each step's rows and rasters
+    /// (pixels and embedded files); a shared allocation is counted only at its highest-priority
+    /// owner, and what the open project holds costs nothing, so the estimate falls only once its
+    /// last snapshot is evicted.
     pub(crate) fn trim(&mut self, live: &Project, undo: &mut Vec<Step>, redo: &mut Vec<Step>) -> Option<NoticeText> {
         let mut seen: HashSet<_> = rows(live).map(|features| features.allocation_key().as_ptr() as usize).collect();
         seen.extend(self.readers.allocations().iter().map(|key| key.as_ptr() as usize));

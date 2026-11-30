@@ -5811,7 +5811,8 @@ fn legend_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                 // The label typed, or the values joined while none is.
                 let typed: Option<String> = ui.data(|d| d.get_temp(label_key));
                 // Sent whole: the command cuts a long one and says so.
-                let mut label = typed.unwrap_or_else(|| ticked.join(", "));
+                let joined = ticked.join(", ");
+                let mut label = typed.unwrap_or_else(|| joined.clone());
                 ui.horizontal(|ui| {
                     ui.label(egui::RichText::new(tl!("Group as")).size(11.5).color(t.text));
                     // The button at the right, the label in the room left of it.
@@ -5827,8 +5828,13 @@ fn legend_list(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                                 Err(e) => app.session.notify(e, true),
                             }
                         }
-                        let edit = egui::TextEdit::singleline(&mut label).char_limit(MAX_LABEL).desired_width(ui.available_width());
-                        if ui.add(edit).on_hover_text(tl!("Legend label of the group")).changed() {
+                        // Emptied, the command labels the group with the values joined: shown as
+                        // the hint, so the box and the legend agree.
+                        let edit = egui::TextEdit::singleline(&mut label)
+                            .char_limit(MAX_LABEL)
+                            .hint_text(joined.as_str())
+                            .desired_width(ui.available_width());
+                        if ui.add(edit).on_hover_text(tl!("Legend label of the group (blank: the values joined)")).changed() {
                             ui.data_mut(|d| d.insert_temp(label_key, label));
                         }
                     });

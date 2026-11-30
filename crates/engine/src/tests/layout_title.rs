@@ -247,7 +247,7 @@ fn removing_the_last_map_frame_says_how_many_map_texts_draw_empty() {
     assert_eq!(map_notices(&mut s, "layout.removeElement", json!({"element": frames[0]})), Vec::<String>::new());
     assert_eq!(
         map_notices(&mut s, "layout.removeElement", json!({"element": frames[1]})),
-        ["Layout 'Sheet': 2 texts with {map} have no map frame showing a map to name, so {map} draws empty"]
+        ["Layout 'Sheet': 2 texts with {map} have no first map frame showing a map in the project, so {map} draws empty"]
     );
     // Said when it happens, not again.
     let title = id(&s, 0, "Title");
@@ -275,7 +275,7 @@ fn removing_the_map_a_layout_names_says_its_map_texts_draw_empty() {
     assert_eq!(map_notices(&mut s, "map.remove", json!({"name": "Spare"})), Vec::<String>::new());
     assert_eq!(
         map_notices(&mut s, "map.remove", json!({"name": "Detail"})),
-        ["Layout 'Sheet': 1 text with {map} has no map frame showing a map to name, so {map} draws empty"]
+        ["Layout 'Sheet': 1 text with {map} has no first map frame showing a map in the project, so {map} draws empty"]
     );
     assert_eq!(drawn_lines(&s, 0, "Title"), [""]);
     assert_eq!(s.map().name, first);
@@ -290,7 +290,7 @@ fn removing_a_map_two_layouts_name_says_so_once() {
     s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
     assert_eq!(
         map_notices(&mut s, "map.remove", json!({"name": "Detail"})),
-        ["2 layouts: 2 texts with {map} have no map frame showing a map to name, so {map} draws empty"]
+        ["2 layouts: 2 texts with {map} have no first map frame showing a map in the project, so {map} draws empty"]
     );
 }
 
@@ -306,7 +306,7 @@ fn removing_an_offline_area_and_its_map_says_the_map_texts_draw_empty() {
     s.project.offline_areas.push(serde_json::from_value(area).unwrap());
     assert_eq!(
         map_notices(&mut s, "offline.remove", json!({"name": "Crew"})),
-        ["Layout 'Sheet': 1 text with {map} has no map frame showing a map to name, so {map} draws empty"]
+        ["Layout 'Sheet': 1 text with {map} has no first map frame showing a map in the project, so {map} draws empty"]
     );
 }
 
@@ -337,4 +337,36 @@ fn reordering_or_removing_frames_says_when_map_texts_name_another_map() {
         map_notices(&mut s, "layout.removeElement", json!({"element": world_frame})),
         ["Layout 'Sheet': its first map frame, the lowest in the drawing order, now shows 'Detail', so 1 text with {map} names it"]
     );
+}
+
+/// With the first frame's map gone, a second frame still showing a map doesn't name it: the
+/// notice says the *first* frame shows none, not that the layout needs another frame.
+#[test]
+fn removing_the_first_frames_map_names_the_first_frame_though_another_shows_a_map() {
+    let mut s = world();
+    let first = s.map().name.clone();
+    s.run("map.new", &json!({"name": "Detail"})).unwrap();
+    s.run("map.activate", &json!({"name": &first})).unwrap();
+    s.run("layout.new", &json!({"page": "a4", "template": "map", "name": "Sheet"})).unwrap();
+    s.run("layout.addFrame", &json!({"map": "Detail", "x": 10, "y": 10, "w": 40, "h": 30})).unwrap();
+    assert_eq!(
+        map_notices(&mut s, "map.remove", json!({"name": &first})),
+        ["Layout 'Sheet': 1 text with {map} has no first map frame showing a map in the project, so {map} draws empty"]
+    );
+}
+
+/// Removing an offline area whose map is the only one keeps it as "… (kept)", and the frame
+/// follows: the texts name it by its new name, said as a rename, not as another frame made first.
+#[test]
+fn removing_an_offline_area_that_keeps_its_map_says_the_map_was_renamed() {
+    let mut s = world();
+    let first = s.map().name.clone();
+    s.run("map.rename", &json!({"name": "Crew (offline)"})).unwrap();
+    s.run("layout.new", &json!({"page": "a4", "template": "map", "name": "Sheet"})).unwrap();
+    let extent = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+    let area = json!({"name": "Crew", "map": first, "extent": extent, "created": 0.0, "data": s.project.maps[0]});
+    s.project.offline_areas.push(serde_json::from_value(area).unwrap());
+    let said = map_notices(&mut s, "offline.remove", json!({"name": "Crew"}));
+    assert_eq!(said, ["Layout 'Sheet': its map is now named 'Crew (kept)', so 1 text with {map} names it"]);
+    assert_eq!(drawn_lines(&s, 0, "Title"), ["Crew (kept)"]);
 }

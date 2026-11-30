@@ -2265,7 +2265,7 @@ fn inputs_in(
         // Counted over each whole layer, before the run's rows are narrowed to a selection: some may
         // be rows the tool doesn't read, so it isn't a coded loss.
         said.push(rustgis_data::loss::Note::plain(format!(
-            "{name}: {n} feature(s) of {layers} have a place that can't be given in longitude/latitude, so the tool reads them without their geometry"
+            "{name}: {n} feature(s) of {layers} have a place that can't be given in longitude/latitude, so any of them the tool reads have no geometry"
         )));
     }
     if !bent.is_empty() {

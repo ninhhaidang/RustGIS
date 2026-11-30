@@ -665,6 +665,14 @@ pub fn forget_file(url: &str) {
     files().lock().unwrap_or_else(|e| e.into_inner()).retain(|r| r.url != url);
 }
 
+/// Forgets the fetched parts of every file of `urls`, going through the files once for them all.
+pub fn forget_files(urls: &std::collections::HashSet<String>) {
+    if urls.is_empty() {
+        return;
+    }
+    files().lock().unwrap_or_else(|e| e.into_inner()).retain(|r| !urls.contains(&r.url));
+}
+
 /// The error a read that needs bytes gives (it runs again once they are fetched).
 pub fn need() -> DataError {
     DataError::Format(NEED.into())
@@ -1003,6 +1011,19 @@ pub(crate) mod testing {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Forgetting files together drops each of them and keeps the others.
+    #[test]
+    fn forgetting_files_together_drops_each_and_keeps_the_rest() {
+        let urls = ["https://forget-files.test/a.fgb", "https://forget-files.test/b.fgb", "https://forget-files.test/c.fgb"];
+        for url in urls {
+            file(url);
+        }
+        forget_files(&std::collections::HashSet::from([urls[0].to_string(), urls[1].to_string()]));
+        let held: Vec<String> = files().lock().unwrap().iter().map(|r| r.url.clone()).filter(|u| u.contains("forget-files.test")).collect();
+        assert_eq!(held, [urls[2]]);
+        forget_file(urls[2]);
+    }
 
     #[test]
     fn held_ranges_and_late_publications_are_revoked() {

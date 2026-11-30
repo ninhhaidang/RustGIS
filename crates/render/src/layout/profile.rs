@@ -16,7 +16,7 @@ pub struct ProfileSamples {
     pub metres: Vec<f64>,
     /// The band's value at each sample; `None` where it has no data.
     pub values: Vec<Option<f64>>,
-    /// The section line's length in the raster's cells, when it is more than the samples read
+    /// About the section line's length in the raster's cells, when it is more than the samples read
     /// ([`MAX_PROFILE_SAMPLES`]).
     pub cells: Option<usize>,
 }
@@ -30,7 +30,7 @@ impl ProfileSamples {
     }
 }
 
-/// How many points of the line a profile probes to count the raster's cells it crosses.
+/// How many points of the line a profile probes to measure its length in the raster's cells.
 const CELL_PROBES: usize = 64;
 
 /// A profile's frame, section line and raster in `layout` over `maps`, and what it reads along
@@ -90,7 +90,7 @@ pub fn profile_samples(layout: &Layout, maps: &[Map], p: &Profile) -> Result<(Pr
         let (x, y) = swap((along, across));
         cam.try_to_map(x, y, fw, fh).and_then(|m| map.to_lonlat(m)).filter(|c| c.x.is_finite() && c.y.is_finite())
     };
-    // The cells the line crosses, counted along it in the raster's own grid.
+    // About the line's length in the raster's cells, measured along it in the raster's own grid.
     let cell = |c: Coord| r.transformer().from_lonlat(c).map(|w| r.transform.to_pixel(w));
     let probes: Vec<(f64, f64)> =
         (0..=CELL_PROBES).filter_map(|i| lonlat(a + (b - a) * i as f64 / CELL_PROBES as f64).and_then(cell)).collect();

@@ -27,6 +27,7 @@ use crate::{CmdResult, CommandSpec as C, Session};
 mod chart;
 use chart::*;
 mod elements;
+pub use elements::add_element_reads_frame;
 pub(crate) use elements::*;
 mod export;
 pub(in crate::cmd) use export::chart_notice_lines_in;
@@ -49,6 +50,7 @@ mod picture;
 pub(crate) use picture::gives_picture;
 pub(in crate::cmd) use picture::say_pictures_not_drawn;
 use picture::*;
+pub(in crate::cmd) use picture::{PICTURE_ADDRESS, picture_named};
 mod page;
 use page::*;
 mod profile;
@@ -194,7 +196,7 @@ pub fn commands() -> Vec<C> {
             concat!(
                 r##"{"layout"?, "##,
                 r##""kind": "northArrow"|"scaleBar"|"legend"|"colorbar"|"text"|"dynamicText"|"picture"|"table"|"chart"|"rectangle" (a neatline framing the page unless any of x, y, w, h is given)|"ellipse"|"circle"|"line"|"arrow"|"extentIndicator"|"grid"|"section" (a section line over a map frame, named at both ends, A and A', up to 26 a frame; as a grid or an extentIndicator, it adds no element: the reply's "element" is its frame, the one layout.update changes it on with "section", and "section" its name)|"profile" (a raster's profile along a section line of the frame, beside the frame on the side the line runs along, lined up with it: each sample is read at its point of the page line, through the frame's projection, so the curve is straight across from the place it comes from; its box is the frame's side, which it follows when the frame is moved or resized; a tilted frame, one on the globe, or a raster read in place draws none, which a notice and exports say), "##,
-                r##""frame"?: element id (default: the first map frame), "##,
+                r##""frame"?: element id (default: the first map frame; read by a northArrow, scaleBar, legend, colorbar, table, chart, grid, extentIndicator, section or profile; other kinds ignore it, and say so), "##,
                 r##""of"?: frame id (extentIndicator: the frame to outline, with "color" and "width" in points, default red and 2, or for a frame's first one the look it kept from indicators removed; a frame outlines up to 16 others, and giving one it outlines already restyles that outline), "##,
                 r##""text"? (a text's words; {count:Layer}, {sum:Layer:field}, {mean:Layer:field}, {min:Layer:field} and {max:Layer:field} show the layer's figure, as {scale} shows the scale: of the first map frame's map, over the features the layer's definition query keeps, with the layout's decimal mark; one with no figure shows as written and says why), "##,
                 r##""size"?, "##,

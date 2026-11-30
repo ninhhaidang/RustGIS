@@ -68,11 +68,10 @@ fn direct_of(r: &Raster, place: Place) -> Option<Reprojection> {
     map.to(r.crs).ok()
 }
 
-/// A whole geographic turn has exactly this many columns. Compare the grid's span rather
-/// than truncating `360 / pixel_width`: a regional grid can end partway through that column.
+/// A whole geographic turn has exactly this many columns ([`Raster::full_turn_width`], which the
+/// profiles' bilinear reads share).
 pub(crate) fn full_turn_width(r: &Raster) -> Option<i64> {
-    let span = f64::from(r.width) * r.transform.pixel_width.abs();
-    (r.transformer().is_geographic() && (span - 360.0).abs() <= 360.0 * 16.0 * f64::EPSILON).then_some(i64::from(r.width))
+    r.full_turn_width()
 }
 
 /// The value of `band` at a pixel, unless it is no data, masked or outside the grid.

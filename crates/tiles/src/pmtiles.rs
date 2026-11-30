@@ -592,14 +592,22 @@ pub(crate) fn forget() {
 }
 
 /// Forgets what was read of one archive (its header, and its directories), but not a read under
-/// way: a failed read is made again with whatever login now signs the archive's address.
+/// way: a failed read is made again with whatever login now signs the archive's address. The
+/// app forgets them together ([`forget_archives`]).
+#[cfg(test)]
 pub(crate) fn forget_archive(archive: &str) {
-    let mut all = archives().lock().unwrap_or_else(|e| e.into_inner());
-    if all.get(archive).is_some_and(|s| !matches!(s, State::Loading(_))) {
-        all.remove(archive);
+    forget_archives(&std::collections::HashSet::from([archive.to_string()]));
+}
+
+/// Forgets what was read of each archive of `archives_of` (its header, and its directories), but
+/// not a read under way, going through each cache once for them all: a failed read is made again
+/// with whatever login now signs the archive's address.
+pub(crate) fn forget_archives(archives_of: &std::collections::HashSet<String>) {
+    if archives_of.is_empty() {
+        return;
     }
-    drop(all);
-    leaves().lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, _), l| a != archive || matches!(l, Leaf::Loading(_)));
+    archives().lock().unwrap_or_else(|e| e.into_inner()).retain(|a, s| !archives_of.contains(a) || matches!(s, State::Loading(_)));
+    leaves().lock().unwrap_or_else(|e| e.into_inner()).retain(|(a, _), l| !archives_of.contains(a) || matches!(l, Leaf::Loading(_)));
 }
 
 /// Pending callbacks are returned for disposal outside the revision lock: dropping a tile's

@@ -117,8 +117,9 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
     }
     let mut losses = Vec::new();
     if unreadable > 0 {
+        // A whole feature left out, coded as the clip codes the same loss.
         losses.push(LossMessage {
-            code: LossCode::DroppedGeometry,
+            code: LossCode::DroppedFeature,
             text: format!("{unreadable} zone feature(s) had invalid polygon geometry and were excluded"),
         });
     }

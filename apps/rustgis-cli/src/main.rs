@@ -1190,16 +1190,7 @@ fn cli() -> ExitCode {
             Ok(())
         }
         "explain" => {
-            // The common options (`--threads 2`, `--use-saved-secrets`) are taken, and their values.
-            let mut words = Vec::new();
-            let mut rest = args.iter().skip(1);
-            while let Some(arg) = rest.next() {
-                if VALUE_FLAGS.contains(&arg.as_str()) {
-                    rest.next();
-                } else if !arg.starts_with("--") {
-                    words.push(arg.as_str());
-                }
-            }
+            let words = explain_words(&args)?;
             match words.as_slice() {
                 [] => explain(None),
                 [code] => explain(Some(code)),
@@ -1345,9 +1336,37 @@ fn cli() -> ExitCode {
     }
 }
 
+/// The words `explain` is given (`args` from the subcommand on): the common options
+/// (`--threads 2`, `--threads=2`, `--use-saved-secrets`, `--no-plugins`) are taken, and their
+/// values; any other option is refused, so a typo isn't passed over without a word.
+fn explain_words(args: &[String]) -> Result<Vec<&str>, String> {
+    const COMMON: &[&str] = &["--use-saved-secrets", "--no-plugins"];
+    let mut words = Vec::new();
+    let mut rest = args.iter().skip(1);
+    while let Some(arg) = rest.next() {
+        let joined = arg.split_once('=').is_some_and(|(flag, _)| VALUE_FLAGS.contains(&flag));
+        if VALUE_FLAGS.contains(&arg.as_str()) {
+            rest.next();
+        } else if !arg.starts_with("--") {
+            words.push(arg.as_str());
+        } else if !joined && !COMMON.contains(&arg.as_str()) {
+            return Err(format!("explain: unknown option {arg}"));
+        }
+    }
+    Ok(words)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn explain_refuses_an_unknown_option_and_takes_the_common_ones() {
+        let args = |a: &[&str]| a.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(explain_words(&args(&["explain", "--strcit", "dropped.value"])), Err("explain: unknown option --strcit".into()));
+        assert_eq!(explain_words(&args(&["explain", "--threads", "2", "dropped.value"])), Ok(vec!["dropped.value"]));
+        assert_eq!(explain_words(&args(&["explain", "--threads=2", "--use-saved-secrets", "--no-plugins"])), Ok(vec![]));
+    }
 
     #[test]
     fn ask_takes_up_to_four_pictures_and_says_what_it_refuses() {

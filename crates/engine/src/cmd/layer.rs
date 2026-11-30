@@ -4873,7 +4873,7 @@ fn read_sheet(p: &Value, file_name: &str, bytes: &[u8]) -> Result<(rustgis_data:
 /// given.
 pub(crate) fn csv_options(p: &Value) -> Result<Option<rustgis_data::io::CsvOptions>, String> {
     let text = |k: &str| ps(p, k).map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
-    let (x, y, wkt, crs, delimiter) = (text("x"), text("y"), text("wkt"), text("crs"), ps(p, "delimiter"));
+    let (x, y, wkt, crs, delimiter) = (text("x"), text("y"), text("wkt"), text("crs"), ps(p, "delimiter").filter(|d| !d.is_empty()));
     if x.is_none() && y.is_none() && wkt.is_none() && crs.is_none() && delimiter.is_none() {
         return Ok(None);
     }
@@ -4888,10 +4888,11 @@ fn zip_options(p: &Value, crs: Option<rustgis_data::raster::Crs>) -> Result<rust
     Ok(rustgis_data::io::CsvOptions { crs, ..csv_options(p)?.unwrap_or_default() })
 }
 
-/// A `delimiter` parameter: one character, or `\t`/`tab`.
+/// A `delimiter` parameter: one character, or `\t`/`tab`; blank (a form field left empty) is none
+/// given, the delimiter found from the file.
 fn parse_delimiter(d: Option<&str>) -> Result<Option<u8>, String> {
     match d {
-        None => Ok(None),
+        None | Some("") => Ok(None),
         Some("\\t" | "tab" | "\t") => Ok(Some(b'\t')),
         Some(d) if d.len() == 1 && d.is_ascii() && !d.starts_with(['"', '\n', '\r']) => Ok(d.bytes().next()),
         Some(d) => Err(format!("delimiter '{d}': give one character, such as ; or \\t")),
@@ -8626,7 +8627,7 @@ fn group_classes(s: &mut Session, p: &Value) -> CmdResult {
         );
     }
     if group.cut > 0 {
-        s.notify(format!("The group's label was cut to at most {MAX_LABEL} characters; {} were left out", group.cut), false);
+        s.notify(format!("The group's label was cut to at most {MAX_LABEL} characters; {} characters were left out", group.cut), false);
     }
     if group.relabelled > 0 {
         s.notify(

@@ -34,6 +34,9 @@ pub(crate) const BLOCK: (u32, u32) = (BLOCK_COLUMNS, cogwrite::TILE);
 /// layer reading a file in place holds of it (`rustgis_tiles::cog::raster::overview_level`), so
 /// it holds the same overview once the project is opened again.
 const OVERVIEW_SAMPLES: usize = if cfg!(test) { 1 << 16 } else { 2 << 20 };
+// Outside tests the writer keeps the overview the reader picks (the tests lower the writer's).
+#[cfg(not(test))]
+const _: () = assert!(OVERVIEW_SAMPLES == crate::render::rustgis_tiles::cog::raster::OVERVIEW_SAMPLES);
 
 /// The cells around a block a raster function reads with it (`function`): none for one that works
 /// cell by cell, one for one over a cell's eight neighbours. `None` for one that doesn't work in

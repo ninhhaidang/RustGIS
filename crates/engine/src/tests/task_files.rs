@@ -152,31 +152,80 @@ fn a_recorded_task_import_keeps_the_check_when_its_text_is_cleaned() {
     assert!(clean.is_none() && report.unchecked == 0);
 }
 
-/// A recorded `task.import` is cleaned through the typed task as it always was: a key the task
-/// doesn't have, with a credential in it, isn't kept beside the cleaned steps. Only `format` and
-/// `requires` are put back from the document.
+/// A recorded `task.import` whose step holds a credential is written again from the typed task,
+/// with the credential cleaned out; `format`, `requires` and the keys this RustGIS doesn't know
+/// (beside the steps and in a step) are put back. A stray key holding a credential withholds the
+/// whole text instead.
 #[test]
-fn a_recorded_task_import_keeps_only_its_envelope_beside_the_typed_clean() {
+fn a_recorded_task_import_keeps_its_envelope_and_newer_keys_beside_the_typed_clean() {
     const SECRET: &str = "RGSYNTH_stray_key_20261124";
     let mut task = bare();
     task["requires"] = json!(["label-weight"]);
     task["format"] = json!(crate::project::READ_FORMAT);
-    task["token"] = json!(SECRET);
-    task["extra"] = json!({"password": SECRET});
+    task["color"] = json!("#336699");
     // A credential in a step makes the document change, so it is written again from the typed task.
-    task["steps"] =
-        json!([{"title": "Add", "command": "layer.addUrl", "params": {"url": format!("https://h.invalid/a.geojson?token={SECRET}")}}]);
+    task["steps"] = json!([{"title": "Add", "command": "layer.addUrl", "icon": "globe", "params": {"url": format!("https://h.invalid/a.geojson?token={SECRET}")}}]);
     let (clean, report) = crate::roles::command("task.import", &json!({"text": task.to_string()}), 0);
     let cleaned = clean.expect("the credential is cleaned out of the text");
     let cleaned = cleaned["text"].as_str().unwrap();
     assert!(!cleaned.contains(SECRET), "{cleaned}");
-    assert_eq!(report.unchecked, 0);
+    assert_eq!((report.unchecked, report.withheld), (0, 0));
     let kept: Value = serde_json::from_str(cleaned).unwrap();
     let mut keys: Vec<&String> = kept.as_object().unwrap().keys().collect();
     keys.sort();
-    assert_eq!(keys, ["description", "format", "name", "requires", "steps"], "{cleaned}");
+    assert_eq!(keys, ["color", "description", "format", "name", "requires", "steps"], "{cleaned}");
     assert_eq!(kept["requires"], json!(["label-weight"]));
     assert_eq!(kept["format"], json!(crate::project::READ_FORMAT));
+    assert_eq!(kept["steps"][0]["icon"], json!("globe"), "{cleaned}");
+    // A stray key holding a credential, beside a step credential: withheld whole.
+    task["token"] = json!(SECRET);
+    let (clean, report) = crate::roles::command("task.import", &json!({"text": task.to_string()}), 0);
+    let cleaned = clean.expect("withheld");
+    assert!(!cleaned["text"].as_str().unwrap().contains(SECRET), "{cleaned}");
+    assert_eq!(report.withheld, 1);
+}
+
+/// A key the task doesn't have, in a document no step credential rewrites, is kept as written (a
+/// newer RustGIS may have added it), unless it holds a credential: a `token` beside the steps, or
+/// inside one, withholds the whole text, which replays as no task. A document of only the task's
+/// keys and its header is kept byte for byte.
+#[test]
+fn a_recorded_task_import_withholds_a_stray_key_holding_a_credential() {
+    const SECRET: &str = "RGSYNTH_stray_unchanged_20261129";
+    let mut top = bare();
+    top["requires"] = json!(["label-weight"]);
+    top["token"] = json!(SECRET);
+    let mut in_step = bare();
+    in_step["steps"][0]["token"] = json!(SECRET);
+    // An assignment in a stray key's text, nested, under a name that isn't a secret's.
+    let mut assigned = bare();
+    assigned["notes"] = json!({"lines": [format!("token={SECRET}")]});
+    // One past the first 65,536 words of a long text.
+    let mut late = bare();
+    late["notes"] = json!(format!("{} token={SECRET}", "word ".repeat(70_000)));
+    for task in [top, in_step, assigned, late] {
+        let (clean, report) = crate::roles::command("task.import", &json!({"text": task.to_string()}), 0);
+        let params = clean.unwrap_or_else(|| panic!("{task}: kept as written, stray key and all"));
+        let cleaned = params["text"].as_str().unwrap();
+        assert!(!cleaned.contains(SECRET), "{cleaned}");
+        assert_eq!(report.withheld, 1, "{task}");
+        let mut s = Session::new(Project::default());
+        assert!(import(&mut s, cleaned).is_err(), "{cleaned}");
+    }
+    // A key a newer RustGIS added, holding no credential: kept as written.
+    let mut newer = bare();
+    newer["steps"][0]["icon"] = json!("zoom");
+    newer["color"] = json!("#336699");
+    let (clean, report) = crate::roles::command("task.import", &json!({"text": newer.to_string()}), 0);
+    assert!(clean.is_none() && report.withheld == 0, "{clean:?}");
+    // Known keys only, with a header and without a description: no change.
+    let mut known = bare();
+    known["requires"] = json!(["label-weight"]);
+    known["format"] = json!(crate::project::READ_FORMAT);
+    known.as_object_mut().unwrap().remove("description");
+    known["steps"][0].as_object_mut().unwrap().remove("params");
+    let (clean, report) = crate::roles::command("task.import", &json!({"text": known.to_string()}), 0);
+    assert!(clean.is_none() && report.withheld == 0, "{clean:?}");
 }
 
 /// What a recorded `task.import` keeps of `requires` and `format` is only what carries no credential:

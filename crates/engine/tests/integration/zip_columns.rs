@@ -158,9 +158,12 @@ fn a_zips_picked_layer_keeps_the_zips_notices() {
 }
 
 #[test]
-fn a_zip_given_x_without_y_or_both_kinds_of_geometry_is_refused_or_said() {
+fn a_zip_given_x_without_y_or_wkt_with_xy_is_refused() {
     let bytes = members(false);
-    for p in [json!({"x": "LongitudeOR"}), json!({"x": "LongitudeOR", "y": "LatitudeOR", "wkt": "LongitudeOR"})] {
+    for (p, said) in [
+        (json!({"x": "LongitudeOR"}), "give both the x and the y column"),
+        (json!({"x": "LongitudeOR", "y": "LatitudeOR", "wkt": "LongitudeOR"}), "give x and y columns, or a WKT column, not both"),
+    ] {
         let mut s = Session::new(Project::default());
         let dir = unique_dir();
         std::fs::create_dir_all(&dir).unwrap();
@@ -170,8 +173,26 @@ fn a_zip_given_x_without_y_or_both_kinds_of_geometry_is_refused_or_said() {
         q["path"] = json!(path);
         let ran = s.run("layer.addData", &q);
         let _ = std::fs::remove_dir_all(&dir);
-        assert!(ran.is_err(), "{ran:?}");
+        assert!(ran.as_ref().is_err_and(|e| e.contains(said)), "{ran:?}");
     }
+}
+
+/// A blank `delimiter` (a form field left empty) is none given: the zip, and a CSV, read as they
+/// do without one, not refused as a delimiter that isn't one character.
+#[test]
+fn a_blank_delimiter_reads_as_none_given() {
+    let (s, _) = add("path", &members(false), json!({"x": "LongitudeOR", "y": "LatitudeOR", "delimiter": ""}));
+    let (without, _) = add("path", &members(false), columns());
+    assert_eq!(shape(&s), shape(&without));
+    let dir = unique_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("p.csv");
+    std::fs::write(&path, "id;lon;lat\n1;10;20\n2;11;21\n").unwrap();
+    let mut s = Session::new(Project::default());
+    let ran = s.run("layer.addData", &json!({"path": path, "delimiter": "", "x": "lon", "y": "lat"}));
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(ran.is_ok(), "{ran:?}");
+    assert_eq!(shape(&s).0, [("p".to_string(), 2)]);
 }
 
 #[test]

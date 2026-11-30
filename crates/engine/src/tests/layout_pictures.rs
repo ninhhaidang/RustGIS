@@ -559,10 +559,15 @@ fn a_refused_picture_file_is_named_by_its_name_never_the_path_given() {
             assert!(state(&s) == before, "{command} {path} changed the layout");
         }
     }
-    // Map graphics name the path given, as they always have.
+    // Map graphics name the file by its name too, never the folders or a login in the path given.
     let missing = at("missing.png");
     let e = s.run("graphics.add", &json!({"shape": "picture", "points": [[0, 0], [1, 1]], "path": missing})).unwrap_err();
-    assert_eq!(e, format!("{missing}: {}", system(&missing)));
+    assert_eq!(e, format!("missing.png: {}", system(&missing)));
+    for path in ["user:secret@example.invalid/x.png", "https://user:secret@example.invalid/x.png", "user:secret@example.invalid:/x.png"] {
+        let e = s.run("graphics.add", &json!({"shape": "picture", "points": [[0, 0], [1, 1]], "path": path})).unwrap_err();
+        assert!(!e.contains("secret") && !e.contains("example.invalid"), "{path}: {e}");
+        assert_eq!(e, "a picture is read from a file on this computer, not an address", "{path}");
+    }
 }
 
 /// A path the rule doesn't keep: the picture is read, its file not remembered, and that is said.

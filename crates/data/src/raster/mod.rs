@@ -1350,18 +1350,34 @@ impl Raster {
         if wrapped < w { wrapped } else { c }
     }
 
+    /// The width in columns of a geographic grid spanning exactly one turn of 360°, whose columns
+    /// go round (its last is next to its first); `None` for any other grid. Its span is compared,
+    /// rather than truncating `360 / pixel_width`: a regional grid can end partway through that
+    /// column. The map's relief and [`Raster::bilinear`] both read across the seam by it.
+    pub fn full_turn_width(&self) -> Option<i64> {
+        let span = f64::from(self.width) * self.transform.pixel_width.abs();
+        (self.transformer.is_geographic() && (span - 360.0).abs() <= 360.0 * 16.0 * f64::EPSILON).then_some(i64::from(self.width))
+    }
+
     /// The value of `band` at a longitude/latitude point, read bilinearly between the four cell
     /// centres around it, in the raster's own system: the nearest cell's where one of the four is
     /// no-data or off the grid, and `None` where that one is too. A grid stored from 0 to 360° is
-    /// read at a western longitude in its columns past 180° ([`Raster::wrap_col`]). The elevation profiles read
-    /// this (`profile.*`, and a layout's profiles beside a map frame, #2863).
+    /// read at a western longitude in its columns past 180° ([`Raster::wrap_col`]); a geographic
+    /// grid spanning exactly one turn is read across its seam, between its last column and its
+    /// first, as the map draws it. The elevation profiles read this (`profile.*`, and a layout's
+    /// profiles beside a map frame, #2863).
     pub fn bilinear(&self, band: usize, lonlat: Coord) -> Option<f64> {
         let w = self.transformer.from_lonlat(lonlat)?;
         let (x, y) = self.transform.to_pixel(w);
         let (x, y) = (self.wrap_col(x) - 0.5, y - 0.5);
         let (c0, r0) = (x.floor() as i64, y.floor() as i64);
         let (fx, fy) = (x - c0 as f64, y - r0 as f64);
-        let v = |c: i64, r: i64| self.value(band, c, r).map(f64::from);
+        // One turn wide: its columns go round.
+        let turn = self.full_turn_width();
+        let v = |c: i64, r: i64| {
+            let c = turn.map_or(c, |w| if c < 0 || c >= w { c.rem_euclid(w) } else { c });
+            self.value(band, c, r).map(f64::from)
+        };
         match (v(c0, r0), v(c0 + 1, r0), v(c0, r0 + 1), v(c0 + 1, r0 + 1)) {
             (Some(a), Some(b), Some(c), Some(d)) => {
                 Some(a * (1.0 - fx) * (1.0 - fy) + b * fx * (1.0 - fy) + c * (1.0 - fx) * fy + d * fx * fy)
@@ -2808,6 +2824,31 @@ pub(crate) mod tests {
         assert!(at(100.0).is_some_and(|v| (v - 200.0).abs() < 1e-6), "{:?}", at(100.0));
         assert!(at(-100.0).is_some_and(|v| (v - 520.0).abs() < 1e-6), "260°: {:?}", at(-100.0));
         assert!(at(-100.1).is_some_and(|v| (v - 519.8).abs() < 1e-6), "259.9°: {:?}", at(-100.1));
+    }
+
+    /// A grid one turn wide is read across its seam: between its last column's centre and 360°
+    /// (or its first column's centre and 0°), the blend of its last and first columns, not the
+    /// nearest cell's value.
+    #[test]
+    fn a_grid_one_turn_wide_is_read_bilinearly_across_its_seam() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 90.0, pixel_width: 90.0, pixel_height: -90.0 };
+        let row = [10.0, 20.0, 30.0, 40.0];
+        let data = row.iter().chain(&row).copied().collect();
+        let r = Raster::new("g", 4, 2, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let at = |lon: f64| r.bilinear(0, Coord::new(lon, 0.0));
+        // A quarter of a cell past the last column's centre (315°), and a quarter short of the
+        // first's (45°).
+        for (lon, blend) in [(-22.5, 32.5), (337.5, 32.5), (22.5, 17.5)] {
+            assert!(at(lon).is_some_and(|v| (v - blend).abs() < 1e-9), "{lon}: {:?}", at(lon));
+        }
+        // Inside, as before.
+        assert!(at(90.0).is_some_and(|v| (v - 15.0).abs() < 1e-9), "{:?}", at(90.0));
+        // A grid short of a turn keeps the nearest cell there.
+        let gt = GeoTransform { pixel_width: 80.0, ..gt };
+        let short =
+            Raster::new("s", 4, 2, vec![row.iter().chain(&row).copied().collect()], gt, Crs::LonLat, None, ColorHint::Gray, "Float32")
+                .unwrap();
+        assert_eq!(short.bilinear(0, Coord::new(5.0, 0.0)), Some(10.0));
     }
 
     #[test]

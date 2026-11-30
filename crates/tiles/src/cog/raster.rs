@@ -16,7 +16,7 @@ use web_time::Instant;
 use super::{AT_ONCE, BUDGET, Bands, Info, RETRY, TileState, fetch_all, get_tile, split, tiles, with_info};
 
 /// The most samples (every band) of the overview a layer holds.
-const OVERVIEW_SAMPLES: usize = if cfg!(target_arch = "wasm32") { 1 << 20 } else { 2 << 20 };
+pub const OVERVIEW_SAMPLES: usize = if cfg!(target_arch = "wasm32") { 1 << 20 } else { 2 << 20 };
 /// The most chunks read for it.
 const OVERVIEW_CHUNKS: usize = 512;
 /// The most chunks of the coarsest level, held when no level fits [`OVERVIEW_SAMPLES`] (a file
@@ -274,6 +274,11 @@ pub fn asked(file: &str, level: usize) -> usize {
 /// login or a connection changed (see [`crate::cache::forget`] and [`crate::cache::clear`]).
 pub(super) fn forget_failed(file: Option<&str>) {
     forget_failed_in(&mut failed().lock().unwrap_or_else(|e| e.into_inner()), file);
+}
+
+/// Forgets the failed tiles of every file `of` picks.
+pub(super) fn forget_failed_where(of: impl Fn(&str) -> bool) {
+    failed().lock().unwrap_or_else(|e| e.into_inner()).retain(|(u, _, _), _| !of(u));
 }
 
 fn forget_failed_in(f: &mut HashMap<(String, usize, u32), Instant>, file: Option<&str>) {

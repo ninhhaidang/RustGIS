@@ -2,37 +2,40 @@
 
 use super::*;
 
-/// For each layout, the map its `{map}` texts name: the one its first map frame shows, as the
-/// project names it; None when that frame or its map is gone.
-pub(crate) fn maps_layouts_name(project: &crate::project::Project) -> Vec<Option<String>> {
+/// For each layout, the map its `{map}` texts name: the id of its first map frame and the map it
+/// shows, as the project names it; None when that frame or its map is gone.
+pub(crate) fn maps_layouts_name(project: &crate::project::Project) -> Vec<Option<(u32, String)>> {
     let named = |l: &Layout| {
         let frame = l.first_frame().and_then(|id| l.element(id))?;
         let ElementKind::MapFrame { map, .. } = &frame.kind else { return None };
-        crate::render::layout::map_index(&project.maps, map).and_then(|i| project.maps.get(i)).map(|m| m.name.clone())
+        crate::render::layout::map_index(&project.maps, map).and_then(|i| project.maps.get(i)).map(|m| (frame.id, m.name.clone()))
     };
     project.layouts.iter().map(named).collect()
 }
 
 /// Says which `{map}` texts a change (`before` it, [`maps_layouts_name`], layouts in the same
 /// order) left naming another map or none: `{map}` follows the layout's first map frame, which
-/// is the lowest in the drawing order, so removing or reordering frames can change it. One
-/// notice for each, with the count.
-pub(crate) fn say_map_texts(s: &mut Session, before: &[Option<String>]) {
+/// is the lowest in the drawing order, so removing or reordering frames can change it, and
+/// renaming its map renames it. One notice for each, with the count.
+pub(crate) fn say_map_texts(s: &mut Session, before: &[Option<(u32, String)>]) {
     let after = maps_layouts_name(&s.project);
-    let (mut empty, mut moved) = (Vec::new(), Vec::new());
+    let (mut empty, mut moved, mut renamed) = (Vec::new(), Vec::new(), Vec::new());
     // The layouts whose first frame shows another map, or none: their texts' layer statistics
     // (#2853) are read from it.
     let mut figures = Vec::new();
     for (i, (l, (was, now))) in s.project.layouts.iter().zip(before.iter().zip(&after)).enumerate() {
-        let Some(was) = was else { continue };
-        if now.as_ref().is_none_or(|now| !now.eq_ignore_ascii_case(was)) {
+        let Some((was_frame, was)) = was else { continue };
+        if now.as_ref().is_none_or(|(_, now)| !now.eq_ignore_ascii_case(was)) {
             figures.push(i);
         }
         let n = l.elements.iter().filter(|e| matches!(&e.kind, ElementKind::Text { text, .. } if text.contains("{map}"))).count();
         match now {
             _ if n == 0 => {}
             None => empty.push((l.name.as_str(), n)),
-            Some(now) if !now.eq_ignore_ascii_case(was) => moved.push((l.name.as_str(), n, now.as_str())),
+            // The same frame showing another name: its map was renamed (a map's frame follows its
+            // renames, and no other map takes a name one has), not another frame made first.
+            Some((frame, now)) if !now.eq_ignore_ascii_case(was) && frame == was_frame => renamed.push((l.name.as_str(), n, now.as_str())),
+            Some((_, now)) if !now.eq_ignore_ascii_case(was) => moved.push((l.name.as_str(), n, now.as_str())),
             Some(_) => {}
         }
     }
@@ -46,8 +49,22 @@ pub(crate) fn say_map_texts(s: &mut Session, before: &[Option<String>]) {
     let mut said = Vec::new();
     if let Some(whose) = notice {
         let have = if n == 1 { "has" } else { "have" };
-        said.push(format!("{whose} {have} no map frame showing a map to name, so {{map}} draws empty"));
+        said.push(format!("{whose} {have} no first map frame showing a map in the project, so {{map}} draws empty"));
     }
+    let n: usize = renamed.iter().map(|(_, n, _)| n).sum();
+    let notice = match renamed.as_slice() {
+        [] => None,
+        [(name, _, map)] => {
+            Some(format!("Layout '{name}': its map is now named '{map}', so {} {} it", texts(n), if n == 1 { "names" } else { "name" }))
+        }
+        more => Some(format!(
+            "{} layouts: their map was renamed, so {} {} it by its new name",
+            more.len(),
+            texts(n),
+            if n == 1 { "names" } else { "name" }
+        )),
+    };
+    said.extend(notice);
     let n: usize = moved.iter().map(|(_, n, _)| n).sum();
     let notice = match moved.as_slice() {
         [] => None,

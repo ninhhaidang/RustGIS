@@ -418,7 +418,7 @@ fn document(kind: Document, v: &Value, depth: usize, report: &mut Report) -> Opt
     let Some(text) = v.as_str().filter(|s| s.len() as u64 <= crate::project::max_bytes()) else { return invalid(v, report) };
     // One this RustGIS wouldn't read, or would rewrite without what it doesn't know, stays as
     // written. Only project and map readers read format 2 and refuse a document for what it
-    // requires; for the others it is a format past `FORMAT` (also 2 now). A task's and a model's
+    // requires; for the others it is a format past `FORMAT`. A task's and a model's
     // readers do look at `requires`, so their cleaned copies keep it (`task_document` puts it and
     // `format` back; `model_document` keeps its envelope).
     if crate::project::kept_as_written(text, matches!(kind, Document::Project | Document::Map)) {
@@ -457,8 +457,8 @@ fn text_document<T: DeserializeOwned + Serialize + Durable>(text: &str, depth: u
     })
 }
 
-/// A task document is cleaned through the typed task, as it always was (a key the task doesn't
-/// have is not kept), and then `format` and `requires` are put back from the document: `task.import`
+/// A task document is cleaned through the typed task, as it always was, and then `format`,
+/// `requires` and the keys the task doesn't have are put back from the document: `task.import`
 /// reads them (it refuses a newer format and what `requires` lists that this RustGIS doesn't know),
 /// and the typed copy has neither. Neither is a place for a credential, so a document whose header
 /// holds one is withheld whole (`[parameters withheld]`, which no replay reads as a task), as a
@@ -471,18 +471,76 @@ fn task_document(text: &str, depth: usize) -> Result<(String, Report), String> {
         return Ok((WITHHELD.into(), report));
     }
     let (clean, report) = text_document::<crate::project::Task>(text, depth)?;
+    // Keys this RustGIS doesn't know (a newer one may have added them) are kept, written again or
+    // not, unless one of them holds a credential: then the document is withheld whole, as one
+    // whose header holds one is, since the typed task never looks there (a stray `token` beside
+    // the steps).
+    let typed =
+        serde_json::to_value(serde_json::from_str::<crate::project::Task>(text).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
+    let mut stray = Vec::new();
+    strays(&original, &typed, &header, &mut stray);
+    if stray.iter().any(holds_credential) {
+        return Ok((WITHHELD.into(), Report { withheld: report.withheld.saturating_add(1), ..report }));
+    }
     if clean == text {
         return Ok((clean, report));
     }
     let mut rewritten: Value = serde_json::from_str(&clean).map_err(|e| e.to_string())?;
-    if let (Some(from), Some(to)) = (original.as_object(), rewritten.as_object_mut()) {
-        for key in header {
-            if let Some(value) = from.get(key) {
-                to.insert(key.into(), value.clone());
-            }
+    put_back_strays(&original, &typed, &mut rewritten);
+    Ok((rewritten.to_string(), report))
+}
+
+/// Whether `v` or anything in it holds a credential: a secret-named key, an address or a PEM key
+/// ([`crate::sources::holds_secret`]), or a credential's name (`token=…`) anywhere in any of its
+/// strings, however long (unlike [`suspicious`], which reads a string's first 65,536 words).
+fn holds_credential(v: &Value) -> bool {
+    crate::sources::holds_secret(v)
+        || match v {
+            Value::String(s) => s
+                .split(|c: char| !(c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '%')))
+                .any(|word| !word.is_empty() && rustgis_data::address::secret_key(word)),
+            Value::Object(o) => o.values().any(holds_credential),
+            Value::Array(a) => a.iter().any(holds_credential),
+            _ => false,
+        }
+}
+
+/// Puts the keys of task document `original` that its typed copy `typed` doesn't have, beside the
+/// steps and in each step, back into `rewritten` (the typed copy cleaned). Those are the only
+/// places they can be: a step's `params` is kept whole by the typed task, and cleaned there.
+fn put_back_strays(original: &Value, typed: &Value, rewritten: &mut Value) {
+    fn missing(from: &Value, typed: &Value, to: &mut Value) {
+        let (Some(from), Some(typed), Some(to)) = (from.as_object(), typed.as_object(), to.as_object_mut()) else { return };
+        for (k, v) in from.iter().filter(|(k, _)| !typed.contains_key(*k)) {
+            to.entry(k.clone()).or_insert_with(|| v.clone());
         }
     }
-    Ok((rewritten.to_string(), report))
+    missing(original, typed, rewritten);
+    let steps = |v: &Value| v.get("steps").and_then(Value::as_array).cloned().unwrap_or_default();
+    let (from, kinds) = (steps(original), steps(typed));
+    if let Some(to) = rewritten.get_mut("steps").and_then(Value::as_array_mut) {
+        for ((from, typed), to) in from.iter().zip(&kinds).zip(to.iter_mut()) {
+            missing(from, typed, to);
+        }
+    }
+}
+
+/// Each key of `original` that `typed` (its typed copy, serialized) doesn't have, at every depth
+/// but for the top-level keys in `besides`, as an object of that key and its value (so a
+/// credential's key name counts), added to `out`.
+fn strays(original: &Value, typed: &Value, besides: &[&str], out: &mut Vec<Value>) {
+    match (original, typed) {
+        (Value::Object(o), Value::Object(t)) => {
+            for (k, v) in o.iter().filter(|(k, _)| !besides.contains(&k.as_str())) {
+                match t.get(k) {
+                    Some(tv) => strays(v, tv, &[], out),
+                    None => out.push(Value::Object(serde_json::Map::from_iter([(k.clone(), v.clone())]))),
+                }
+            }
+        }
+        (Value::Array(o), Value::Array(t)) => o.iter().zip(t).for_each(|(v, tv)| strays(v, tv, &[], out)),
+        _ => {}
+    }
 }
 
 /// Model import has two envelopes; keeps the envelope's other fields and cleans only its model.

@@ -185,7 +185,7 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
         let mut keep = placed.into_iter();
         src.features.retain_rows(|_| keep.next().unwrap_or(true));
         if src.features.is_empty() {
-            return Err(format!("Paste: the copied feature(s) have a place {} ({}) can't hold", l.name, own.label()));
+            return Err(format!("Paste: the copied feature(s) have a place that layer {} ({}) can't hold", l.name, own.label()));
         }
     }
     // Ids for every feature the layer takes (one of another shape is left out below), above every id

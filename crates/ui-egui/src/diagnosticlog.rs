@@ -125,10 +125,13 @@ fn run_heading(ui: &mut Ui, app: &mut RustGisApp, record: &Record, t: &Tokens) {
     ui.horizontal_wrapped(|ui| {
         ui.label(RichText::new(time(record.timestamp_ms)).small().monospace().color(t.text_dim));
         if let Some(steps) = steps {
-            let hover = if steps == 1 {
-                tl!("Takes back this command's changes").to_string()
-            } else {
-                crate::i18n::fmt("Takes back this command's changes and the {n} after it", &[("n", &(steps - 1).to_string())])
+            let hover = match steps {
+                1 => tl!("Takes back this command's changes").to_string(),
+                2 => tl!("Takes back this command's changes and those of the command after it").to_string(),
+                _ => crate::i18n::fmt(
+                    "Takes back this command's changes and those of the {n} commands after it",
+                    &[("n", &(steps - 1).to_string())],
+                ),
             };
             // One history jump at a time: Undo History's own, or another message's.
             let free = app.ui.history_jump.is_none();

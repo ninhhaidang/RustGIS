@@ -88,7 +88,7 @@ fn red_difference(a: &tiny_skia::Pixmap, b: &tiny_skia::Pixmap) -> f64 {
 }
 
 /// Added past the size held whole, the file is read in place: the layer holds the 512 overview,
-/// says so (and that geoprocessing tools read the file), and draws zoomed in as the file held whole
+/// says so (and that geoprocessing tools and the commands that make a raster read the file), and draws zoomed in as the file held whole
 /// does, its single-pixel checks and all; drawn from the overview it holds, the checks are gone.
 #[test]
 fn a_large_local_tiled_geotiff_draws_its_full_image_zoomed_in() {
@@ -114,6 +114,7 @@ fn a_large_local_tiled_geotiff_draws_its_full_image_zoomed_in() {
     assert!(
         notes.iter().any(|n| n.starts_with("checks: read in place: the map draws its 1024 × 1024 pixels")
             && n.contains("geoprocessing tools and the commands that make a raster read the file")
+            && n.contains("Polygons to Raster's template grid")
             && n.contains("read a 512 × 512 overview")),
         "{notes:?}"
     );
@@ -588,7 +589,8 @@ fn indices_over_a_file_too_large_to_read_whole_run_a_block_at_a_time() {
     let rl = raster(&s, "index");
     assert!(rl.tiled, "the result is read in place from its file");
     assert_eq!(rl.path.as_deref(), Some(file.display().to_string().as_str()));
-    // It holds the file's overview the reader picks, as when the project is opened again.
+    // It holds the overview the writer keeps (`in_blocks::OVERVIEW_SAMPLES`, lowered in tests; in a
+    // release build the reader picks the same one, both being `2 << 20`).
     assert_eq!(rl.data.as_ref().map(|r| (r.width, r.overview)), Some((500, Some((1000, 1000)))));
     same(&rustgis_data::raster::read_path(&file).unwrap(), "written");
     let notes = said(&s, mark);

@@ -316,8 +316,8 @@ impl Drop for RunReads {
 }
 
 /// Runs `work` (command `name`'s) so the raster layers read in place it reads are read from their
-/// file ([`Input::read`]), each file read once for the run, and adds to what is said once its
-/// raster is added each that was read from an overview, or with values rounded.
+/// file ([`Input::read`]), each file read once for the run, and, once its raster is added, says
+/// which of them were read from an overview or with values rounded.
 pub(crate) fn reading_files(name: &str, work: impl FnOnce() -> Result<Made, String>) -> Result<Made, String> {
     #[cfg(target_arch = "wasm32")]
     {
@@ -618,8 +618,9 @@ pub(crate) fn made_or_ran(s: &mut Session, p: &Value, command: &str) -> CmdResul
 
 #[cfg(not(target_arch = "wasm32"))]
 /// A command that makes a raster ([`IN_BACKGROUND`]), started to make it on another thread
-/// ([`RasterRun::run`]) while the session goes on: its inputs are read now (cheaply: the pixels
-/// are shared), and [`raster_land`] hands the raster to the command, which adds it with undo and
+/// ([`RasterRun::run`]) while the session goes on: its inputs are taken now (cheaply: the pixels
+/// are shared), and a layer read in place from a file is read on the run's thread as the work
+/// runs ([`reading_files`]); [`raster_land`] hands the raster to the command, which adds it with undo and
 /// history when run again with `ran` (#1291 step 3).
 pub struct RasterRun {
     pub id: u64,

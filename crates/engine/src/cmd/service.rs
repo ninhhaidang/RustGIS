@@ -2044,8 +2044,8 @@ pub(super) fn catalog_search_read(s: &mut Session, p: &Value, read: Option<Reach
     let request = records_request(s, p)?;
     // Where the answer was read: natively, where the fetch connected; otherwise what the app's
     // fetch recorded of it ([`cache::ceiling_for`]). The catalogue's own address is the caller's
-    // choice, unless a document read from the internet or a plugin named it
-    // ([`Session::named_reach`]).
+    // choice; a plugin's is held to the internet ([`Session::named_reach`]), and one a document
+    // read from the internet named is held there too.
     let within = s.named_reach(url)?.min(cache::ceiling_for(&request));
     // An answer supplied by anything but the app says nothing trustworthy about where it was read.
     let within = match read {

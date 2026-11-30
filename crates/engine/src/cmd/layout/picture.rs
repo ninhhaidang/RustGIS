@@ -11,7 +11,7 @@ pub(in crate::cmd::layout) const PICTURE_PATH: &str = "path is the path of a PNG
 pub(in crate::cmd::layout) const PICTURE_IMAGE: &str = "image is a PNG or JPEG image in base64";
 /// A `path` that is an address, which is never tried as a file nor fetched, and never repeated
 /// (it could carry a login).
-pub(in crate::cmd::layout) const PICTURE_ADDRESS: &str = "a picture is read from a file on this computer, not an address";
+pub(in crate::cmd) const PICTURE_ADDRESS: &str = "a picture is read from a file on this computer, not an address";
 /// A `path` given in the browser.
 pub(in crate::cmd::layout) const PICTURE_PATH_IN_BROWSER: &str =
     "a picture's path can't be read in the browser, which has no file paths: give its image";
@@ -82,6 +82,15 @@ fn picture_path_param_in(p: &Value, web: bool) -> Result<Option<&str>, String> {
     }
 }
 
+/// What a refusal calls the picture file at `path`: its name, never its folders or a login
+/// ([`rustgis_map::layout::picture_file_name`]), or [`PICTURE_FILE_UNNAMED`] when it has none, or
+/// one with a control or direction character, which would break or reorder the refusal.
+pub(in crate::cmd) fn picture_named(path: &str) -> &str {
+    rustgis_map::layout::picture_file_name(path)
+        .filter(|name| name.chars().all(|c| rustgis_data::io::dbf_notice_char(c) == c))
+        .unwrap_or(PICTURE_FILE_UNNAMED)
+}
+
 /// Whether a command gives a picture an `image` or a `path` (present and not null).
 pub(crate) fn gives_picture(p: &Value) -> bool {
     ["image", "path"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()))
@@ -118,11 +127,7 @@ pub(in crate::cmd::layout) fn picture_given(p: &Value) -> Result<Option<GivenPic
         },
         (Some(_), _) => return Err(PICTURE_IMAGE.into()),
         (None, Some(path)) => {
-            // A name with a control or direction character would break or reorder the refusal.
-            let named = rustgis_map::layout::picture_file_name(path)
-                .filter(|name| name.chars().all(|c| rustgis_data::io::dbf_notice_char(c) == c))
-                .unwrap_or(PICTURE_FILE_UNNAMED);
-            let image = crate::cmd::graphics::picture_file(path, named)?;
+            let image = crate::cmd::graphics::picture_file(path, picture_named(path))?;
             let kept = rustgis_map::layout::picture_source_kept(path);
             GivenPicture { image, source: kept.then(|| path.to_string()), unremembered: !kept, given_image: false }
         }
