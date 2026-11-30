@@ -3092,6 +3092,10 @@ fn a_legends_layer_filter_finds_its_own_text() {
         assert!(h.query_by_role_and_label(Role::CheckBox, "Waterways (Rivers)").is_some(), "{typed}");
         assert!(h.query_by_role_and_label(Role::CheckBox, "Cities").is_none(), "{typed}");
     }
+    // Its own text or its name, not the two as the row shows them.
+    type_layer_filter(&mut h, "(riv");
+    assert!(h.query_by_label("No layers match your search.").is_some());
+    type_layer_filter(&mut h, "river");
     // The layer keeps its name for every legend and command, so its box sets `labels` under it.
     h.get_by_label("Show the labels of Rivers").click();
     h.run_steps(3);

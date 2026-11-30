@@ -19,6 +19,8 @@ mod refused_tests;
 mod section;
 mod snap;
 #[cfg(test)]
+mod table_tests;
+#[cfg(test)]
 mod tests;
 
 pub(crate) use actions::locked_delete;

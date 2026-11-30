@@ -1,6 +1,7 @@
 //! The Format pane of the selected layout element; each element's own rows are in its file under `format/`.
 
 mod chart;
+mod checklist;
 mod colorbar;
 mod frame;
 mod legend;
@@ -364,6 +365,7 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
     });
     text_section(app, ui, layout, li, &e, &update);
     legend_layers(app, ui, layout, li, &e, &update);
+    table_columns(app, ui, layout, &e, &update);
     frame_sections(app, ui, layout, li, &e, &update);
     // Its background (#2257): a box behind its content, which a map frame, drawing its own paper,
     // doesn't take.

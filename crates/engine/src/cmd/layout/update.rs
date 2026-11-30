@@ -1002,10 +1002,12 @@ fn table_update(
     checked: Option<&(String, Option<String>)>,
 ) -> Result<Option<Vec<String>>, String> {
     let Some(l) = s.project.layouts.get(li) else { return Ok(None) };
-    let Some(ElementKind::Table { frame, .. }) = l.element(id).map(|e| &e.kind) else { return Ok(None) };
+    let Some(ElementKind::Table { frame, layer: shown, fields, .. }) = l.element(id).map(|e| &e.kind) else { return Ok(None) };
     let Some(names) = table_fields(p)? else { return Ok(None) };
     let Some((layer, _)) = checked else { return Err("fields need the table's layer".into()) };
-    Ok(Some(table_columns(frame_dataset(s, l, *frame, layer).ok_or("no such layer")?, &names)?))
+    // Another layer's fields aren't held for this one.
+    let held: &[String] = if layer.eq_ignore_ascii_case(shown) { fields } else { &[] };
+    Ok(Some(table_columns(frame_dataset(s, l, *frame, layer).ok_or("no such layer")?, &names, held)?))
 }
 
 /// Validates a table/chart's effective layer and field before mutation; input binding uses this same choice.

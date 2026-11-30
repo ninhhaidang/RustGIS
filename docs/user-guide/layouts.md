@@ -879,12 +879,18 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `layout.addElement` takes it too.
 - **Table frame**: a layer's attribute table. Its properties set the **Rows** (1 to 500), the
   **Text size** (4 to 100 points, 8 unless set; rows and columns follow it) and the **Header**, the
-  row of field names. It shows the layer's fields in their order, as many as its box holds;
-  `"fields"` picks which and their order, from a command:
+  row of field names. It shows the layer's fields in their order, as many as its box holds. The
+  **Columns** section below picks which and their order: tick or untick each field, and move a
+  ticked one with ▲ and ▼, each one undo step. Ticked fields are listed first, as drawn, and a
+  field ticked goes after them. **Select All** and **Select None** tick or untick every field
+  shown, one at least staying ticked, and **Reset** shows every field in the layer's order again.
+  Over eight fields **Filter fields** keeps those whose name contains the text, in any case; the
+  buttons and arrows then act on those. From a command, `"fields"` does the same:
   `layout.update={"element":6,"fields":["NAME","POP"],"textSize":10,"header":false}`. `"fields":[]`
   shows every field again, and another layer without fields of its own does too. A field removed or
   renamed afterwards keeps its column, headed by that name over a dash in every row, until the
-  layer has a field of exactly that name again, which the column then shows. When its box doesn't
+  layer has a field of exactly that name again, which the column then shows; a new list of
+  `"fields"` may still name it, spelled so. When its box doesn't
   hold the rows and columns it is asked to show, adding or changing the table says how many it
   shows, and so does an export or a report.
 - **Chart frame**: a bar chart of a layer of the frame's map. Its properties pick the **Layer**
