@@ -2162,6 +2162,7 @@ pub(crate) mod tests {
                 extent_color: INDICATOR_COLOR,
                 extent_width: INDICATOR_WIDTH,
                 more_extents: Vec::new(),
+                extent_numbers: false,
                 border_color: rustgis_map::layout::FRAME_BORDER_COLOR,
                 border_width: rustgis_map::layout::FRAME_BORDER_WIDTH,
                 bearing: 0.0,

@@ -477,12 +477,7 @@ pub(super) fn frame_viewport(
 /// doesn't, a globe frame's around a pole, which runs a whole turn, at ±180°.
 pub(super) fn ring_on_flat(map: &Map, mid: Option<Coord>, ring: &[Option<Coord>], from_globe: bool) -> Vec<Option<Coord>> {
     use rustgis_data::Geometry;
-    let (west, east) = ring.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(w, e), c| (w.min(c.x), e.max(c.x)));
-    let around_pole = from_globe && east - west >= 360.0 - 1e-6;
-    let shift = match (from_globe && !around_pole && west <= east, mid) {
-        (true, Some(mid)) => 360.0 * ((mid.x - (west + east) / 2.0) / 360.0).round(),
-        _ => 0.0,
-    };
+    let RingTurn { shift, around_pole, .. } = ring_turn(mid, ring, from_globe);
     let shifted = ring.iter().map(|c| c.map(|c| Coord::new(c.x + shift, c.y)));
     let flat = map.flat();
     let edge = match &flat {
@@ -501,6 +496,26 @@ pub(super) fn ring_on_flat(map: &Map, mid: Option<Coord>, ring: &[Option<Coord>]
         return shifted;
     };
     pieces.into_iter().flat_map(|p| p.into_iter().map(Some).chain([None])).collect()
+}
+
+/// How [`ring_on_flat`] takes a ring: the turn of longitude it moves it by to sit by the map's
+/// middle, whether it runs round a pole (which is not moved), and the middle of its longitudes,
+/// unless it does.
+struct RingTurn {
+    shift: f64,
+    around_pole: bool,
+    middle: Option<f64>,
+}
+
+fn ring_turn(mid: Option<Coord>, ring: &[Option<Coord>], from_globe: bool) -> RingTurn {
+    let (west, east) = ring.iter().flatten().fold((f64::INFINITY, f64::NEG_INFINITY), |(w, e), c| (w.min(c.x), e.max(c.x)));
+    let around_pole = from_globe && east - west >= 360.0 - 1e-6;
+    let middle = (!around_pole && west <= east).then_some((west + east) / 2.0);
+    let shift = match (middle.filter(|_| from_globe), mid) {
+        (Some(middle), Some(mid)) => 360.0 * ((mid.x - middle) / 360.0).round(),
+        _ => 0.0,
+    };
+    RingTurn { shift, around_pole, middle }
 }
 
 /// Strokes the ring `ring` (longitude, latitude) on a frame's map `width` points wide: another
@@ -569,4 +584,27 @@ pub(super) fn outline_lonlat(pm: &mut Canvas, map: &Map, view: &View, ring: &[Op
     if let Some(p) = pb.finish() {
         pm.stroke_path(&p, &paint(color, 1.0), &Stroke { width: width * ppp, ..Stroke::default() }, Transform::identity(), None);
     }
+}
+
+/// Where a frame's map shows `c` (longitude, latitude), the middle of the frame outlined by
+/// `ring`, in pixels of its drawing: moved and cut as [`outline_lonlat`] moves and cuts that ring,
+/// so it falls with the outline, on the piece holding it. `None` where the map can't show it.
+pub(super) fn place_lonlat(map: &Map, view: &View, c: Coord, ring: &[Option<Coord>], from_globe: bool) -> Option<(f32, f32)> {
+    let (x, y) = if map.projection.is_globe() {
+        rustgis_map::globe::Globe::new(&view.camera, view.width, view.height).forward(c)
+    } else {
+        let mid = map.to_lonlat(view.camera.center);
+        let RingTurn { shift, middle, .. } = ring_turn(mid, ring, from_globe);
+        // A globe frame's ring runs on from its first point, which can leave it a turn from its
+        // middle's longitude: the middle is brought to the ring's turn, then moved with it.
+        let own = middle.filter(|_| from_globe).map_or(0.0, |m| 360.0 * ((m - c.x) / 360.0).round());
+        let c = Coord::new(c.x + own + shift, c.y);
+        // Moved already, so only cut at the map's edge; as a ring of no length, since the cut
+        // takes lines.
+        let placed = ring_on_flat(map, mid, &[Some(c), Some(c)], false);
+        let c = placed.into_iter().flatten().next()?;
+        map.to_map(c).and_then(|m| view.camera.try_to_screen(m, view.width, view.height))
+    }?;
+    let ppp = view.pixels_per_point as f32;
+    Some((x as f32 * ppp, y as f32 * ppp))
 }

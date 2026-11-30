@@ -264,3 +264,88 @@ fn a_files_further_width_past_the_limit_is_said() {
     frame["kind"]["MapFrame"]["more_extents"][0]["width"] = json!(99);
     assert_eq!(said(&layout), (1, rustgis_map::layout::MAX_INDICATOR_WIDTH));
 }
+
+fn number(s: &mut Session, frame: u64, value: Value) -> Result<Value, String> {
+    s.run("layout.update", &json!({"element": frame, "extentNumbers": value})).map_err(|e| e.to_string())
+}
+
+/// What `frame` is saved with under `extent_numbers`.
+fn saved_numbers(s: &Session, frame: u64) -> Value {
+    serde_json::to_value(&s.project.layouts[0].element(frame as u32).unwrap().kind).unwrap()["MapFrame"]["extent_numbers"].clone()
+}
+
+fn requires_numbers(project: &Project) -> bool {
+    serde_json::to_value(project).unwrap()["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-extent-numbers")))
+}
+
+#[test]
+fn numbering_is_turned_on_and_off_and_undone() {
+    let (mut s, overview, of) = laid_out(2);
+    add(&mut s, overview, of[0]);
+    let depth = s.undo_depth();
+    number(&mut s, overview, json!(true)).unwrap();
+    assert_eq!(saved_numbers(&s, overview), true);
+    assert_eq!(s.undo_depth(), depth + 1);
+    // Left out as not set: it stays as it is.
+    number(&mut s, overview, Value::Null).unwrap();
+    assert_eq!(saved_numbers(&s, overview), true);
+    number(&mut s, overview, json!(false)).unwrap();
+    assert_eq!(saved_numbers(&s, overview), Value::Null, "off is left out of the file");
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(saved_numbers(&s, overview), true);
+}
+
+#[test]
+fn numbering_refuses_what_is_not_a_map_frame_or_a_switch() {
+    let (mut s, overview, of) = laid_out(1);
+    add(&mut s, overview, of[0]);
+    let legend = s.run("layout.addElement", &json!({"kind": "legend"})).unwrap()["element"].as_u64().unwrap();
+    for (element, value, said) in [
+        (legend, json!(true), "only map frames number their extent indicators"),
+        (overview, json!("yes"), "extentNumbers is true or false"),
+        (overview, json!(1), "extentNumbers is true or false"),
+    ] {
+        let before = serde_json::to_value(&s.project).unwrap();
+        let err = number(&mut s, element, value.clone()).expect_err(&value.to_string());
+        assert!(err.contains(said), "{value}: {err}");
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before, "{value}");
+    }
+}
+
+#[test]
+fn numbering_is_saved_with_its_capability_and_left_out_otherwise() {
+    let (mut s, overview, of) = laid_out(1);
+    add(&mut s, overview, of[0]);
+    assert!(!serde_json::to_string(&s.project).unwrap().contains("extent_numbers"));
+    assert!(!requires_numbers(&s.project));
+    number(&mut s, overview, json!(true)).unwrap();
+    assert!(requires_numbers(&s.project));
+    let text = serde_json::to_string(&s.project).unwrap();
+    let again: Project = serde_json::from_str(&text).unwrap();
+    assert_eq!(serde_json::to_string(&again).unwrap(), text);
+    // With its indicators removed the frame keeps the setting, for the next one added.
+    update(&mut s, overview, json!(false)).unwrap();
+    assert_eq!(saved_numbers(&s, overview), true);
+    assert!(requires_numbers(&s.project));
+}
+
+#[test]
+fn saved_commands_that_number_require_the_capability() {
+    let (mut s, overview, of) = laid_out(1);
+    add(&mut s, overview, of[0]);
+    number(&mut s, overview, json!(true)).unwrap();
+    let layout = serde_json::to_string(&s.project.layouts[0]).unwrap();
+    let requires = |id: &str, params: Value| {
+        let mut p = Project::default();
+        p.tasks.push(
+            serde_json::from_value(json!({"name": "t", "title": "t", "steps": [{"title": "s", "command": id, "params": params}]})).unwrap(),
+        );
+        requires_numbers(&p)
+    };
+    assert!(requires("layout.update", json!({"element": 1, "extentNumbers": true})));
+    assert!(requires("layout.import", json!({"text": layout})));
+    assert!(requires("script.run", json!({"script": "layout.update {\"element\": 1, \"extentNumbers\": true}"})));
+    assert!(!requires("layout.update", json!({"element": 1, "extentNumbers": false})));
+    assert!(!requires("layout.update", json!({"element": 1, "extentNumbers": null})));
+    assert!(!requires("layout.addElement", json!({"kind": "northArrow"})));
+}

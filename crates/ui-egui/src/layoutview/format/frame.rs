@@ -497,6 +497,10 @@ pub(super) fn frame_sections(
                     }
                 });
             }
+            let mut numbered = e.kind.numbers_extents();
+            if ui.checkbox(&mut numbered, tl!("Number them")).changed() {
+                update(app, json!({"extentNumbers": numbered}));
+            }
         });
     }
     // Its border along its shape (#2557): its colour and width, 0 for none.

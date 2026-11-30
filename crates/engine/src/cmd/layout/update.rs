@@ -260,7 +260,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     // `true` adds the default one, an object changes the options it names, and null (not set)
     // leaves it as it is.
     let held;
-    let (restyled, new_grid, new_indicator, new_border, new_sections) = {
+    let (restyled, new_grid, new_indicator, new_numbers, new_border, new_sections) = {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
         let kind = &l.element(id).ok_or_else(|| format!("no element {id}"))?.kind;
         // `"extentIndicator": false` takes the frame's indicators away; an object restyles or
@@ -270,6 +270,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             (ElementKind::MapFrame { .. }, Some(v @ Value::Object(_))) => Some(changed_indicators(kind, v)?),
             (ElementKind::MapFrame { .. }, Some(_)) => return Err("extentIndicator is an object, or false".into()),
             (_, Some(_)) => return Err("only map frames have an extent indicator".into()),
+            _ => None,
+        };
+        // Whether the frame numbers its extent indicators (#3394).
+        let numbers = match (kind, p.get("extentNumbers").filter(|v| !v.is_null())) {
+            (ElementKind::MapFrame { .. }, Some(Value::Bool(on))) => Some(*on),
+            (ElementKind::MapFrame { .. }, Some(_)) => return Err("extentNumbers is true or false".into()),
+            (_, Some(_)) => return Err("only map frames number their extent indicators".into()),
             _ => None,
         };
         // `"border": null` gives the frame the default border back; an object changes the colour
@@ -317,7 +324,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             said.extend(held_width(v, "border width", (0.0, rustgis_map::layout::MAX_FRAME_BORDER_WIDTH)));
         }
         held = said;
-        (restyle(kind, p)?, grid, indicator, border, sections)
+        (restyle(kind, p)?, grid, indicator, numbers, border, sections)
     };
     // A line turned to an "angle" or made a "length" long, about its centre: its new box,
     // direction and heads.
@@ -638,6 +645,11 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     if let Some(indicators) = new_indicator {
         e.kind.set_extent_indicators(indicators);
+    }
+    if let Some(on) = new_numbers
+        && let ElementKind::MapFrame { extent_numbers, .. } = &mut e.kind
+    {
+        *extent_numbers = on;
     }
     match &mut e.kind {
         ElementKind::Text {

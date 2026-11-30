@@ -2197,6 +2197,44 @@ fn an_overview_frame_removes_one_of_several_extent_indicators() {
     assert_eq!(h.get_all_by_label("Remove Extent Indicator").count(), 1);
 }
 
+/// A frame with an extent indicator has a "Number them" box (#3394), which numbers its outlines;
+/// without one it has none.
+#[test]
+fn an_overview_frame_numbers_its_extent_indicators() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Overview"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let main = app.session.project.layouts[li].first_frame().unwrap();
+    let inset = app.run("layout.addFrame", json!({"x": 200, "y": 150, "w": 60, "h": 40})).unwrap()["element"].as_u64().unwrap() as u32;
+    app.layout.selected = Some(inset);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1100.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Number them").is_none(), "nothing to number yet");
+    h.state_mut().run("layout.addElement", json!({"kind": "extentIndicator", "frame": inset, "of": main})).unwrap();
+    h.run_steps(3);
+    let numbered = |app: &RustGisApp| {
+        serde_json::to_value(&app.session.project.layouts[li].element(inset).unwrap().kind).unwrap()["MapFrame"]["extent_numbers"] == true
+    };
+    h.get_by_label("Number them").click();
+    h.run_steps(3);
+    assert!(numbered(h.state()));
+    h.get_by_label("Number them").click();
+    h.run_steps(3);
+    assert!(!numbered(h.state()), "and off again");
+}
+
 /// A frame's Section Lines section (#2863) adds one each way, renames it, says one isn't drawn
 /// when its place is outside the frame, and removes it.
 #[test]

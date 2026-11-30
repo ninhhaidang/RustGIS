@@ -33,6 +33,10 @@ pub enum ElementKind {
         /// is left out when empty, so a frame with one indicator keeps its bytes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         more_extents: Vec<ExtentIndicator>,
+        /// Whether each outline carries its place in that list (1, 2, 3…) at its centre (#3394).
+        /// Left out when not, so layouts saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        extent_numbers: bool,
         /// The outline drawn round the frame, along its shape: its colour and width (points), 0
         /// for none (#2557). Dark grey and 0.8 unless set, and left out then, so layouts saved
         /// before keep their bytes.
@@ -697,6 +701,11 @@ impl ElementKind {
     /// Whether it is a map frame that outlines more than one other frame (#3394).
     pub fn has_more_extents(&self) -> bool {
         matches!(self, ElementKind::MapFrame { more_extents, .. } if !more_extents.is_empty())
+    }
+
+    /// Whether it is a map frame that numbers its extent indicators (#3394).
+    pub fn numbers_extents(&self) -> bool {
+        matches!(self, ElementKind::MapFrame { extent_numbers: true, .. })
     }
 
     /// Whether it is a map frame with section lines (#2863).

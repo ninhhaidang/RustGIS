@@ -346,6 +346,16 @@ fn element_bounds(layout: &Layout, id: u32, dpi: f64) -> Option<Option<(tiny_ski
     Some(bounds.map(|b| (b, k, [x0 / k, y0 / k, (x1 - x0) / k, (y1 - y0) / k])))
 }
 
+/// Whether `at` is on a frame's drawing of `size` pixels, inside its shape's `mask` if it has one.
+fn on_frame(mask: Option<&Mask>, (w, h): (u32, u32), (x, y): (f32, f32)) -> bool {
+    let in_box = (0.0..w as f32).contains(&x) && (0.0..h as f32).contains(&y);
+    // The box first: only a place in it has an index in the mask.
+    in_box && mask.is_none_or(|m| m.data().get(y as usize * w as usize + x as usize).is_some_and(|&a| a >= 128))
+}
+
+/// The size of an extent indicator's number, in points (#3394).
+const EXTENT_NUMBER_SIZE: f32 = 10.0;
+
 /// Draws the selected region with the full layout's frame and dynamic-text context, recorded
 /// when `record` holds a list (see [`render_drawing`]), which gets the names of the frames
 /// drawn as pictures. `pending` records the frames and legends drawn without content still on
@@ -477,7 +487,8 @@ fn draw_page(
                     }
                 }
                 // The extent indicators, in order, a later one over an earlier one.
-                for i in e.kind.extent_indicators() {
+                let mut numbers = Vec::new();
+                for (n, i) in e.kind.extent_indicators().into_iter().enumerate() {
                     if let Some(other) = frame(i.of)
                         && let Some(om) = maps.get(other.1)
                     {
@@ -485,6 +496,14 @@ fn draw_page(
                         if let Some(map) = maps.get(mi) {
                             let from_globe = om.projection.is_globe();
                             outline_lonlat(&mut frame_pm, map, &view, &ring, from_globe, i.color, i.width as f32);
+                            // Its number's place, for an outline there is (a frame showing the
+                            // whole globe has none): the middle of what that frame shows.
+                            let middle = om.to_lonlat(other.2.center).filter(|_| ring.iter().any(Option::is_some));
+                            if e.kind.numbers_extents()
+                                && let Some(at) = middle.and_then(|c| place_lonlat(map, &view, c, &ring, from_globe))
+                            {
+                                numbers.push((n + 1, i.color, at));
+                            }
                         }
                     }
                 }
@@ -493,15 +512,33 @@ fn draw_page(
                 let r = Rect::from_xywh(x0, y0, ew.max(1.0), eh.max(1.0)).unwrap_or(r);
                 let path = shape_path(shape, r);
                 let up = (ppp / fppp) as f32;
-                // Shaped frames are clipped by a mask of the frame's own size.
-                if !matches!(shape, FrameShape::Rectangle)
-                    && !frame_pm.is_recording()
+                // A shaped frame's mask, of the frame's own size: it cuts a frame drawn as pixels,
+                // and says which numbers are on the frame.
+                let mask = if !matches!(shape, FrameShape::Rectangle)
+                    && (!frame_pm.is_recording() || !numbers.is_empty())
                     && let Some(p) =
                         path.as_ref().and_then(|p| p.clone().transform(Transform::from_translate(-x0, -y0).post_scale(1.0 / up, 1.0 / up)))
                     && let Some(mut m) = Mask::new(frame_pm.width(), frame_pm.height())
                 {
                     m.fill_path(&p, FillRule::Winding, true, Transform::identity());
-                    frame_pm.pixels().apply_mask(&m);
+                    Some(m)
+                } else {
+                    None
+                };
+                // Their numbers (#3394), over every outline so none crosses one: each in its
+                // outline's colour, where its middle is on this frame, inside its shape. A clear
+                // colour draws none, as it draws no outline, rather than a halo alone.
+                let (cw, ch) = (frame_pm.width(), frame_pm.height());
+                let size = EXTENT_NUMBER_SIZE * 1.33 * fppp as f32;
+                for (n, color, (nx, ny)) in numbers {
+                    if color.a() > 0 && on_frame(mask.as_ref(), (cw, ch), (nx, ny)) {
+                        text::text_at(&mut frame_pm, &n.to_string(), nx, ny, size, color, true, text::Align::Center, true);
+                    }
+                }
+                if !frame_pm.is_recording()
+                    && let Some(m) = &mask
+                {
+                    frame_pm.pixels().apply_mask(m);
                 }
                 let place = Transform::from_row(up, 0.0, 0.0, up, x0, y0);
                 if frame_pm.is_recording() {
@@ -1259,3 +1296,7 @@ pub(crate) fn pin_mismatches(what: &str, got: &[(String, u64)], pinned: &[u64]) 
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "layout/extent_tests.rs"]
+mod extent_tests;

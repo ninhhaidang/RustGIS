@@ -140,6 +140,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("legend-subtitle", include_str!("../../../../schema/fixtures/layout_legend_subtitle.rgis")),
         ("legend-nested-sizes", include_str!("../../../../schema/fixtures/layout_legend_nested_sizes.rgis")),
         ("extent-indicators", include_str!("../../../../schema/fixtures/layout_extent_indicators.rgis")),
+        ("extent-numbers", include_str!("../../../../schema/fixtures/layout_extent_numbers.rgis")),
         ("legend-order", include_str!("../../../../schema/fixtures/layout_legend_order.rgis")),
         ("legend-column-breaks", include_str!("../../../../schema/fixtures/layout_legend_column_breaks.rgis")),
         ("picture-source", include_str!("../../../../schema/fixtures/layout_picture_source.rgis")),
