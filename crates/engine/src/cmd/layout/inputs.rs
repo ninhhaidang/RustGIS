@@ -299,7 +299,10 @@ pub(in crate::cmd::layout) fn close_inputs(input: &crate::cmd::InputContext<'_>,
 /// Stored surround references consumed by rendering or validation, kept as private selector text.
 pub(in crate::cmd::layout) fn element_selectors(kind: &ElementKind) -> Option<Value> {
     Some(match kind {
-        ElementKind::MapFrame { map, extent_of, .. } => json!({"map":map,"extentOf":extent_of}),
+        ElementKind::MapFrame { map, .. } => {
+            let of: Vec<u32> = kind.extent_indicators().iter().map(|i| i.of).collect();
+            json!({"map":map,"extentOf":of})
+        }
         ElementKind::Table { frame, layer, .. } => json!({"frame":frame,"layer":layer}),
         ElementKind::Chart { frame, layer, field, label, group, stack, .. } => {
             json!({"frame":frame,"layer":layer,"field":field,"label":label,"group":group,"stack":stack})

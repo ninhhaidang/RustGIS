@@ -182,6 +182,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-counts", command_uses_legend_counts),
     ("layout-legend-subtitle", command_uses_legend_subtitle),
     ("layout-legend-nested-sizes", command_uses_legend_nested_sizes),
+    ("layout-extent-indicators", command_uses_extent_indicators),
     ("layout-legend-order", command_uses_legend_order),
     ("layout-picture-source", command_uses_picture_source),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
@@ -615,6 +616,27 @@ fn command_uses_legend_subtitle(id: &str, params: &Value) -> bool {
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_subtitle)),
         _ => false,
     }
+}
+
+/// A layout command that may give a frame more than one extent indicator, or names one of
+/// several (#3394): an older reader replaces the indicator on adding another, and ignores `of`
+/// and `remove`. A saved command can't tell what its frame outlines already, so every indicator
+/// added needs it.
+fn command_uses_extent_indicators(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" => params.get("kind").and_then(Value::as_str) == Some("extentIndicator"),
+        "layout.update" => params
+            .get("extentIndicator")
+            .is_some_and(|v| v.get("of").is_some_and(|of| !of.is_null()) || v.get("remove") == Some(&Value::Bool(true))),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"more_extents\""], extent_indicators_features),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_extent_indicators)),
+        _ => false,
+    }
+}
+
+/// Whether a layout element is a map frame that outlines more than one other frame.
+fn extent_indicators_features(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.has_more_extents()
 }
 
 /// A layout command that nests a legend's sizes (#3347): an older reader ignores `sizes`, and a
@@ -1637,6 +1659,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_counts_features), "layout-legend-counts"),
         (elements().any(legend_subtitle_features), "layout-legend-subtitle"),
         (elements().any(legend_nested_sizes_features), "layout-legend-nested-sizes"),
+        (elements().any(extent_indicators_features), "layout-extent-indicators"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(pictures_with_files), "layout-picture-source"),
         (elements().any(bar_details), "layout-scale-bar-details"),
@@ -2036,6 +2059,7 @@ mod tests {
             (&["layout-legend-class-labels"], "layout.update", json!({"element": 1, "classLabels": {"a": {"x": "X"}}})),
             (&["layout-legend-counts"], "layout.update", json!({"element": 1, "showCounts": true})),
             (&["layout-legend-nested-sizes"], "layout.update", json!({"element": 1, "sizes": "nested"})),
+            (&["layout-extent-indicators"], "layout.addElement", json!({"kind": "extentIndicator", "frame": 1, "of": 2})),
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
             (&["layout-picture-source"], "layout.update", json!({"element": 1, "path": "logo.png"})),

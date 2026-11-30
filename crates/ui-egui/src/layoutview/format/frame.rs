@@ -464,17 +464,38 @@ pub(super) fn frame_sections(
             },
         );
     }
-    // The extent indicator this frame draws (another frame's extent): its colour and width.
-    if let ElementKind::MapFrame { extent_of: Some(of), extent_color, extent_width, .. } = &e.kind {
-        let other = layout.element(*of).map_or_else(|| of.to_string(), |o| o.name.clone());
+    // The extent indicators this frame draws (other frames' extents): each one's colour and
+    // width. Several are told apart by `of`; a frame's only one is changed without it.
+    let indicators = e.kind.extent_indicators();
+    if !indicators.is_empty() {
+        let several = indicators.len() > 1;
+        let title = if several { tl!("Extent Indicators") } else { tl!("Extent Indicator") };
         ui.add_space(4.0);
-        egui::CollapsingHeader::new(tl!("Extent Indicator")).id_salt(("frame_indicator", id)).default_open(true).show(ui, |ui| {
-            ui.label(egui::RichText::new(crate::i18n::fmt("Outlines {frame}", &[("frame", &other)])).size(11.5));
-            let range = rustgis_engine::map::layout::MIN_INDICATOR_WIDTH..=rustgis_engine::map::layout::MAX_INDICATOR_WIDTH;
-            let line = Outline { key: "extentIndicator", drag: drag_key("extentWidth"), color: *extent_color, width: *extent_width, range };
-            outline_rows(app, ui, ("indicator_props", id), line, None, &update);
-            if ui.button(tl!("Remove Extent Indicator")).clicked() {
-                update(app, json!({"extentIndicator": false}));
+        egui::CollapsingHeader::new(title).id_salt(("frame_indicator", id)).default_open(true).show(ui, |ui| {
+            for i in &indicators {
+                let mut other = layout.element(i.of).map_or_else(|| i.of.to_string(), |o| o.name.clone());
+                if several {
+                    // Frames often share a name: the id tells the rows apart, as in the menu.
+                    other = format!("{other} ({})", i.of);
+                }
+                ui.label(egui::RichText::new(crate::i18n::fmt("Outlines {frame}", &[("frame", &other)])).size(11.5));
+                let of = i.of;
+                let one = |app: &mut RustGisApp, mut change: Value| {
+                    if several {
+                        change["extentIndicator"]["of"] = json!(of);
+                    }
+                    update(app, change);
+                };
+                let range = rustgis_engine::map::layout::MIN_INDICATOR_WIDTH..=rustgis_engine::map::layout::MAX_INDICATOR_WIDTH;
+                let drag = drag_key(&format!("extentWidth{of}"));
+                let line = Outline { key: "extentIndicator", drag, color: i.color, width: i.width, range };
+                outline_rows(app, ui, ("indicator_props", id, of), line, None, &one);
+                ui.push_id(of, |ui| {
+                    if ui.button(tl!("Remove Extent Indicator")).clicked() {
+                        let remove = if several { json!({"of": of, "remove": true}) } else { json!(false) };
+                        update(app, json!({"extentIndicator": remove}));
+                    }
+                });
             }
         });
     }

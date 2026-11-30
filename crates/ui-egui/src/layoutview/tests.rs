@@ -2112,6 +2112,45 @@ fn an_overview_frame_shows_its_extent_indicator() {
     assert!(h.query_by_label("Remove Extent Indicator").is_none(), "and its section with it");
 }
 
+/// With several extent indicators (#3394) each has its block, named with its frame's id, and its
+/// Remove button takes that one away.
+#[test]
+fn an_overview_frame_removes_one_of_several_extent_indicators() {
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Overview"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let main = app.session.project.layouts[li].first_frame().unwrap();
+    let mut frame = || app.run("layout.addFrame", json!({"x": 200, "y": 150, "w": 60, "h": 40})).unwrap()["element"].as_u64().unwrap();
+    let (inset, other) = (frame() as u32, frame() as u32);
+    for of in [main, other] {
+        app.run("layout.addElement", json!({"kind": "extentIndicator", "frame": inset, "of": of})).unwrap();
+    }
+    let rows = [main, other].map(|id| format!("Outlines {} ({id})", app.session.project.layouts[li].element(id).unwrap().name));
+    app.layout.selected = Some(inset);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1100.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    assert!(h.query_by_label("Extent Indicators").is_some());
+    assert!(rows.iter().all(|row| h.query_by_label(row).is_some()), "{rows:?}");
+    h.get_all_by_label("Remove Extent Indicator").nth(1).unwrap().click();
+    h.run_steps(3);
+    let left = h.state().session.project.layouts[li].element(inset).unwrap().kind.extent_indicators();
+    assert_eq!(left.iter().map(|i| i.of).collect::<Vec<_>>(), [main]);
+    assert!(h.query_by_label("Extent Indicator").is_some(), "one again");
+    assert_eq!(h.get_all_by_label("Remove Extent Indicator").count(), 1);
+}
+
 /// A frame's Section Lines section (#2863) adds one each way, renames it, says one isn't drawn
 /// when its place is outside the frame, and removes it.
 #[test]

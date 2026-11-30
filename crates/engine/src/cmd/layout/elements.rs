@@ -702,12 +702,11 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 return Err("of must be another map frame".into());
             }
             unlocked(l, frame)?;
-            let (color, width) = indicator_style(p, l.element(frame).map(|e| &e.kind))?;
+            let kind = &l.element(frame).ok_or_else(|| format!("no element {frame}"))?.kind;
+            let indicators = with_indicator(kind, of, p)?;
             let l = active(s, p)?;
-            if let Some(ElementKind::MapFrame { extent_of, extent_color, extent_width, .. }) = l.element_mut(frame).map(|e| &mut e.kind) {
-                *extent_of = Some(of);
-                *extent_color = color;
-                *extent_width = width;
+            if let Some(e) = l.element_mut(frame) {
+                e.kind.set_extent_indicators(indicators);
             }
             let range = (rustgis_map::layout::MIN_INDICATOR_WIDTH, rustgis_map::layout::MAX_INDICATOR_WIDTH);
             say_held(s, "Add Element", held_width(p, "extent indicator width", range).into_iter().collect());
@@ -834,14 +833,33 @@ pub(in crate::cmd::layout) fn ticks(p: &Value) -> Result<Option<usize>, String> 
 }
 
 /// An extent indicator's outline colour and width (points) from `color` and `width` in `p`, each
-/// keeping the frame's (`kind`) when not given; one given but not a colour or a number is an
-/// error, not left as it was.
-pub(in crate::cmd::layout) fn indicator_style(p: &Value, kind: Option<&ElementKind>) -> Result<(Rgba, f64), String> {
-    let current = match kind {
-        Some(ElementKind::MapFrame { extent_color, extent_width, .. }) => (*extent_color, *extent_width),
+/// keeping `current`'s when not given; one given but not a colour or a number is an error, not
+/// left as it was.
+pub(in crate::cmd::layout) fn indicator_style(p: &Value, current: (Rgba, f64)) -> Result<(Rgba, f64), String> {
+    outline_style(p, current, (rustgis_map::layout::MIN_INDICATOR_WIDTH, rustgis_map::layout::MAX_INDICATOR_WIDTH))
+}
+
+/// A map frame's extent indicators with `of` outlined as `p` says: restyled when outlined
+/// already, else added after the others (#3394).
+fn with_indicator(kind: &ElementKind, of: u32, p: &Value) -> Result<Vec<ExtentIndicator>, String> {
+    let mut list = kind.extent_indicators();
+    let at = list.iter().position(|i| i.of == of);
+    if at.is_none() && list.len() >= rustgis_map::layout::MAX_EXTENT_INDICATORS {
+        return Err(format!("a map frame outlines at most {} other frames", rustgis_map::layout::MAX_EXTENT_INDICATORS));
+    }
+    let current = match (at.and_then(|i| list.get(i)), kind) {
+        (Some(i), _) => (i.color, i.width),
+        // A frame's first keeps the look of one removed before it.
+        (None, ElementKind::MapFrame { extent_color, extent_width, .. }) if list.is_empty() => (*extent_color, *extent_width),
         _ => (rustgis_map::layout::INDICATOR_COLOR, rustgis_map::layout::INDICATOR_WIDTH),
     };
-    outline_style(p, current, (rustgis_map::layout::MIN_INDICATOR_WIDTH, rustgis_map::layout::MAX_INDICATOR_WIDTH))
+    let (color, width) = indicator_style(p, current)?;
+    let new = ExtentIndicator { of, color, width };
+    match at.and_then(|i| list.get_mut(i)) {
+        Some(i) => *i = new,
+        None => list.push(new),
+    }
+    Ok(list)
 }
 
 /// A map frame's border colour and width (points, 0 for none) from `color` and `width` in `p`,

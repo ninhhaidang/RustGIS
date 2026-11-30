@@ -365,6 +365,15 @@ commands with that value require it too; `"rows"` and `null` need nothing. A sav
 or `report.existingTemplate` carrying such a legend requires it as well, and a layout file
 (`.rgislayout`) with one lists it in its header.
 
+Projects with a map frame that outlines more than one other frame (`more_extents` on a map frame
+element) require `layout-extent-indicators`, so an older reader refuses them instead of drawing
+the first outline and saving the frame again without the others (#3394). Saved
+`layout.addElement` commands that add an extent indicator require it too, since an older reader
+replaces the frame's indicator instead of adding one, as do saved `layout.update` commands whose
+`extentIndicator` gives `of` or `"remove": true`; its colour, its width and `false` need nothing. A saved
+`layout.import` or `report.existingTemplate` carrying such a frame requires it as well, and a
+layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that shows feature counts (`show_counts` on a legend element) require
 `layout-legend-counts`, so an older reader refuses them instead of drawing no numbers and saving
 the legend again without the setting (#3237). Saved `layout.addElement` and `layout.update`

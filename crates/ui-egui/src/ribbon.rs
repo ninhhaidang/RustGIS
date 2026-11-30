@@ -3532,8 +3532,20 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
                 if others.is_empty() {
                     ui.label(egui::RichText::new(tl!("Add a second map frame first")).weak());
                 }
+                let outlined = frame.and_then(|f| layout.element(f)).map(|e| e.kind.extent_indicators()).unwrap_or_default();
                 for (id, name) in &others {
-                    if ui.button(format!("{name} ({id})")).clicked() {
+                    let label = format!("{name} ({id})");
+                    if outlined.iter().any(|i| i.of == *id) {
+                        // Ticked, and changed or removed in the Format pane.
+                        ui.add_enabled(false, egui::Checkbox::new(&mut true, label));
+                    } else if ui
+                        .add_enabled(outlined.len() < rustgis_engine::map::layout::MAX_EXTENT_INDICATORS, egui::Button::new(label))
+                        .on_disabled_hover_text(crate::i18n::fmt(
+                            "A map frame outlines at most {max} other frames",
+                            &[("max", &rustgis_engine::map::layout::MAX_EXTENT_INDICATORS.to_string())],
+                        ))
+                        .clicked()
+                    {
                         add(app, json!({"kind": "extentIndicator", "of": id}));
                         ui.close();
                     }
@@ -7168,6 +7180,43 @@ mod tests {
         h.run();
         assert!(h.query_by_label_contains("Map scale").is_some(), "the menu is open");
         assert!(h.query_by_label("Layer statistic").is_none(), "no frame, no layers");
+    }
+
+    /// Publish › Map Frames › Extent Indicator ticks the frames outlined already, and at the
+    /// limit takes no other (#3394).
+    #[test]
+    fn the_extent_indicator_menu_ticks_outlined_frames_and_stops_at_the_limit() {
+        use egui_kittest::kittest::NodeT;
+        use rustgis_engine::map::layout::MAX_EXTENT_INDICATORS;
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "Key"})).unwrap();
+        let li = app.session.active_layout.unwrap();
+        let overview = app.session.project.layouts[li].first_frame().unwrap();
+        let frames: Vec<u64> = (0..=MAX_EXTENT_INDICATORS)
+            .map(|_| app.run("layout.addFrame", json!({"x": 20, "y": 20, "w": 40, "h": 30})).unwrap()["element"].as_u64().unwrap())
+            .collect();
+        for of in &frames[..MAX_EXTENT_INDICATORS - 1] {
+            app.run("layout.addElement", json!({"kind": "extentIndicator", "frame": overview, "of": of})).unwrap();
+        }
+        app.layout.selected = Some(overview);
+        let label = |app: &RustGisApp, id: u64| format!("{} ({id})", app.session.project.layouts[li].element(id as u32).unwrap().name);
+        let outlined = label(&app, frames[0]);
+        let spare = [label(&app, frames[MAX_EXTENT_INDICATORS - 1]), label(&app, frames[MAX_EXTENT_INDICATORS])];
+        let mut h = tab_harness(app, layout_groups);
+        // Room for the whole menu: a click outside the window doesn't reach its item.
+        h.set_size(vec2(2400.0, 1400.0));
+        h.run();
+        h.get_by_label("Extent Indicator").click();
+        h.run();
+        assert!(h.get_by_label(&outlined).accesskit_node().is_disabled(), "outlined already");
+        assert!(!h.get_by_label(&spare[1]).accesskit_node().is_disabled(), "room for one more");
+        h.get_by_label(&spare[0]).click();
+        h.run();
+        h.get_by_label("Extent Indicator").click();
+        h.run();
+        let kind = &h.state().session.project.layouts[li].element(overview).unwrap().kind;
+        assert_eq!(kind.extent_indicators().len(), MAX_EXTENT_INDICATORS);
+        assert!(h.get_by_label(&spare[1]).accesskit_node().is_disabled(), "at the limit");
     }
 
     /// New Layout › Publication Layout › a sheet › a style makes that sheet in that style, titled

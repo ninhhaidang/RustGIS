@@ -42,6 +42,19 @@ pub const INDICATOR_WIDTH: f64 = 2.0;
 /// The narrowest and widest an extent indicator's outline may be (points); to hide it, remove it.
 pub const MIN_INDICATOR_WIDTH: f64 = 0.1;
 pub const MAX_INDICATOR_WIDTH: f64 = 20.0;
+/// The most frames one map frame outlines (#3394).
+pub const MAX_EXTENT_INDICATORS: usize = 16;
+
+/// The outline of another frame's extent in a map frame: which frame, and its colour and width
+/// (points).
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExtentIndicator {
+    pub of: u32,
+    #[serde(default = "indicator_color", skip_serializing_if = "is_indicator_color")]
+    pub color: Rgba,
+    #[serde(default = "indicator_width", skip_serializing_if = "is_indicator_width")]
+    pub width: f64,
+}
 
 /// A map frame's border until it is set (#2557): dark grey, 0.8 points.
 pub const FRAME_BORDER_COLOR: Rgba = Rgba::rgb(0x30, 0x30, 0x30);

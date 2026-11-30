@@ -428,7 +428,7 @@ fn draw_page(
             ((e.x * k - f64::from(bounds.x())) as f32, (e.y * k - f64::from(bounds.y())) as f32, (e.w * k) as f32, (e.h * k) as f32);
         let Some(r) = Rect::from_xywh(x, y, ew.max(1.0), eh.max(1.0)) else { continue };
         match &e.kind {
-            ElementKind::MapFrame { shape, grid, sections, extent_of, extent_color, extent_width, border_color, border_width, .. } => {
+            ElementKind::MapFrame { shape, grid, sections, border_color, border_width, .. } => {
                 let Some(&(_, mi, cam, fw, fh)) = frame(e.id) else {
                     placeholder(&mut pm, r, "Missing map", ppp);
                     continue;
@@ -466,13 +466,16 @@ fn draw_page(
                         list.push((e.id, e.name.clone()));
                     }
                 }
-                if let Some(other) = extent_of.and_then(frame)
-                    && let Some(om) = maps.get(other.1)
-                {
-                    let ring = frame_outline_lonlat(om, &other.2, other.3, other.4);
-                    if let Some(map) = maps.get(mi) {
-                        let from_globe = om.projection.is_globe();
-                        outline_lonlat(&mut frame_pm, map, &view, &ring, from_globe, *extent_color, *extent_width as f32);
+                // The extent indicators, in order, a later one over an earlier one.
+                for i in e.kind.extent_indicators() {
+                    if let Some(other) = frame(i.of)
+                        && let Some(om) = maps.get(other.1)
+                    {
+                        let ring = frame_outline_lonlat(om, &other.2, other.3, other.4);
+                        if let Some(map) = maps.get(mi) {
+                            let from_globe = om.projection.is_globe();
+                            outline_lonlat(&mut frame_pm, map, &view, &ring, from_globe, i.color, i.width as f32);
+                        }
                     }
                 }
                 // Whole pixels, so the clipped image and its outline line up.

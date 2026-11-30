@@ -306,11 +306,15 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   basemap with a paper colour) blends into it; **Default Border** brings the dark grey line back.
   Scripts set the same with `layout.update` and `"border": {"color": "#C8B89A", "width": 0}`
   (the keys not given keep theirs; `null` gives the default back).
-- **Extent indicators**: the **Extent Indicator** section of an overview frame's properties sets
-  the outline's **Color** and **Line width** (red and 2 pt to begin with), so it can sit quietly on a
-  muted page, and **Remove Extent Indicator** takes it away. Scripts set the same with `color`
-  and `width` on `layout.addElement` (`kind` `extentIndicator`), or `layout.update` with
-  `"extentIndicator": {"color": "#555555", "width": 1}` (`false` removes it). The outline breaks
+- **Extent indicators**: an overview frame outlines up to 16 other frames, one added at a time with
+  **Extent Indicator**, whose menu ticks the ones it outlines already. The **Extent Indicator**
+  section of its properties (**Extent Indicators** with more than one) sets each outline's
+  **Color** and **Line width** (red and 2 pt to begin with), so it can sit quietly on a muted page,
+  and **Remove Extent Indicator** takes that one away. Scripts set the same with `color` and `width`
+  on `layout.addElement` (`kind` `extentIndicator`, with `of` the frame to outline), or
+  `layout.update` with `"extentIndicator": {"color": "#555555", "width": 1}`. With several
+  indicators, `of` says which: `{"of": 3, "width": 1}`, or `{"of": 3, "remove": true}`; `false`
+  removes them all. An outline breaks
   where the other frame's edge leaves the Earth (off a globe's disc, or past the edge of its
   projection's world) and runs up to it there, and where the overview's own projection can't show
   the place. An outline across the overview map's edge (on a world projection, the meridian
