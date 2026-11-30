@@ -1563,6 +1563,13 @@ impl Project {
     /// with the part of the project it is about.
     pub(crate) fn normalize_opened(&mut self) -> Vec<(ReadPart, NoticeText)> {
         let mut notices = self.repair(true, "while opening the project");
+        // Frames centred where their map's projection can't show the centre (a pole on Web
+        // Mercator) are drawn centred elsewhere: one counted notice for them all, as
+        // `layout.import` says it (#2684). Said as the project opens only, not on each later
+        // repair (a map imported, a layer file added), which leaves the layouts as they were.
+        if let Some(said) = crate::cmd::layout::unplaced_in_layouts(&self.layouts, &self.maps, None) {
+            notices.push((ReadPart::Layouts, said.into()));
+        }
         // Pages naming a map the project doesn't have are drawn over the active map (#3191).
         use crate::cmd::presentation::{PagesOf, pages_without_their_map};
         notices.extend(pages_without_their_map(self, PagesOf::All).map(|notice| (ReadPart::Items, notice)));

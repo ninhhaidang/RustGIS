@@ -3345,7 +3345,8 @@ fn a_reliefs_aerial_perspective_lightens_its_page() {
 fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
     let n = 300usize;
-    // Hills 800 m high and about 60 km across, on cells of about 740 m: slopes of a few degrees.
+    // Hills about 800 m up and down (1,600 m peak to peak), crests about 42 and 33 km apart on
+    // cells of about 740 m: slopes up to about 6°.
     let heights: Vec<f32> = (0..n * n).map(|i| (((i % n) as f32 / 9.0).sin() + ((i / n) as f32 / 7.0).cos()) * 400.0).collect();
     let gt = GeoTransform { origin_x: -1.0, origin_y: 1.0, pixel_width: 2.0 / n as f64, pixel_height: -2.0 / n as f64 };
     let dem = Raster::new("dem", n as u32, n as u32, vec![heights], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
@@ -5158,7 +5159,8 @@ fn a_colorbars_long_title_leaves_its_bar_room_for_labels() {
     let scale = ColorScale::Ramp { lo: 0.0, hi: 10.0, colors: vec![Rgba::rgb(220, 30, 30), Rgba::rgb(30, 30, 220)] };
     let title = "Precipitação média mensal JAXA GSMaP (mm/mês), jan–mar 2025";
     let bar = Bar { title, orientation: Orientation::Horizontal, ticks: 3, side: TickSide::End, reverse: false, comma: false, ink: INK };
-    // 100 × 40 px: room for two lines of title, but then only 8 px of bar, with no labels.
+    // 100 × 40 px: one line of title, then the bar with its labels under it; a second line would
+    // take their room.
     let mut c = Canvas::new(300, 200).unwrap();
     colorbar(&mut c, Rect::from_xywh(10.0, 10.0, 100.0, 40.0).unwrap(), &scale, &bar, 1.0);
     let px = |x: u32, y: u32| c.pixmap().pixel(x, y);

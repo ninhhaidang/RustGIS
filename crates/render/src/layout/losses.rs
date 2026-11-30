@@ -27,7 +27,9 @@ pub struct TextLoss {
     /// text draws them. For a scale bar, its box is too small for its labels and bar
     /// ([`BarLayout::cramped`]): its bar drawn below it, or its end label past its side or over
     /// its first label. For a colorbar, also set, with no line counted, when its labels would
-    /// spill out of its box ([`colorbar_plan`]).
+    /// spill out of its box ([`colorbar_plan`]). For a profile, also set, with no line counted,
+    /// when its title is shortened or left out between its section's names
+    /// ([`profile_title_cut`]).
     pub below_box: bool,
     /// Some of them come past the 200 lines a text draws, whatever its box: only splitting the
     /// text draws them.
@@ -125,6 +127,20 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     past_limit: false,
                     off_page,
                     unit_label,
+                });
+            }
+            // A horizontal profile's title shortened, or left out, between its section's names
+            // (#3316).
+            if let ElementKind::Profile(p) = &e.kind {
+                return profile_title_cut(layout, maps, p, r, ppp).then(|| TextLoss {
+                    id: e.id,
+                    name: e.name.clone(),
+                    left_out: 0,
+                    at_least: false,
+                    below_box: true,
+                    past_limit: false,
+                    off_page: false,
+                    unit_label: None,
                 });
             }
             // A colorbar's labels left out for want of height, said with its title (#2638).
@@ -331,12 +347,16 @@ pub fn clipped_text_notice(layout: &Layout, clipped: &[(u32, String)]) -> Option
     // Colorbars alone: their titles already wrap, and a tick label isn't fixed by a line break
     // (#2638).
     let colorbars = clipped.iter().all(|(id, _)| matches!(layout.element(*id).map(|e| &e.kind), Some(ElementKind::Colorbar { .. })));
+    // Profiles alone: their titles are shortened to the room between their section's names (#3316).
+    let profiles = clipped.iter().all(|(id, _)| matches!(layout.element(*id).map(|e| &e.kind), Some(ElementKind::Profile(_))));
     let advice = if bars && clipped.len() == 1 {
         "move it inside the page or make its box larger, or reduce its text size"
     } else if bars {
         "move them inside the page or make their boxes larger, or reduce their text size"
     } else if colorbars {
         "make the colorbar larger or its title shorter, so its title lines and tick labels fit"
+    } else if profiles {
+        "make the profile longer or its title shorter, so its title fits between its section's names"
     } else if wraps.contains(&Some(false)) {
         "resize or move the text, reduce its size, add line breaks, or turn on Wrap to the box"
     } else if wraps.iter().all(|w| *w == Some(true)) {
@@ -359,11 +379,11 @@ pub fn scale_bar_fit_notices(losses: &[TextLoss]) -> Vec<String> {
         match (n, small) {
             (0, _) => None,
             (1, true) => Some(format!(
-                "Scale bar {names}: its box is too small for its labels at their size, so they or its bar run past it; make it larger or reduce its text size"
+                "Scale bar {names}: its box is too small for its labels at their size, so they crowd each other, run past it, or leave its bar below it; make it larger or reduce its text size"
             )),
             (1, false) => Some(format!("Scale bar {names}: a label runs off the page; move it inside the page or reduce its text size")),
             (_, true) => Some(format!(
-                "{n} scale bars ({names}): their boxes are too small for their labels at their size, so they or their bars run past them; make them larger or reduce their text size"
+                "{n} scale bars ({names}): their boxes are too small for their labels at their size, so they crowd each other, run past them, or leave their bars below them; make them larger or reduce their text size"
             )),
             (_, false) => {
                 Some(format!("{n} scale bars ({names}): a label runs off the page; move them inside the page or reduce their text size"))

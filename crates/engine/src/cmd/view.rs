@@ -87,6 +87,8 @@ pub fn commands() -> Vec<C> {
             // Planar navigation is on a flat map.
             if !fp && m.projection.is_globe() {
                 m.set_projection(rustgis_map::Projection::WebMercator);
+                // Frames on a pole the flat map can't show are said (#2711).
+                super::layout::say_unplaced_on_active_map(s);
             }
             Ok(json!({"mode": if fp { "firstPerson" } else { "planar" }}))
         }).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -101,8 +103,15 @@ pub fn commands() -> Vec<C> {
                 m => return Err(format!("unknown view '{m}'")),
             };
             let m = s.map_mut();
+            let before = m.projection.code();
             m.set_projection(next);
-            Ok(json!({"projection": m.projection.code(), "label": m.projection.label()}))
+            let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
+            // Frames centred where the new projection can't show the centre are said (#2711),
+            // when it changed.
+            if out["projection"].as_str() != Some(before.as_str()) {
+                super::layout::say_unplaced_on_active_map(s);
+            }
+            Ok(out)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r#"{"mode": "global" (a globe)|"local" (a flat view centred here)}"#),
         C::new("map.walk", "Walk", "Home › Navigate", walk).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"forward"?: steps, "right"?: steps, "up"?: steps (first-person navigation)}"#),
@@ -537,9 +546,14 @@ fn block_polygons(s: &Session, o: &serde_json::Map<String, Value>) -> Result<rus
 /// polygon.
 pub(crate) fn outline_simplified(layer: &str, o: &rustgis_render::terrain::Outline) -> Option<String> {
     let (spacing, coarsened) = o.spacing();
-    // Rings narrower than the spacing, with no area left once thinned (#2318).
-    let narrow =
-        (o.narrow() > 0).then(|| format!("{} ring(s) of '{layer}' narrower than {spacing:.0} m were left out of the block", o.narrow()));
+    // Rings narrower than the spacing, with no area left once thinned (#2318), and the holes of
+    // those outer rings, which go with them: counted together.
+    let narrow = (o.narrow() > 0).then(|| {
+        format!(
+            "{} ring(s) of '{layer}' were left out of the block: those narrower than {spacing:.0} m and the holes of outer rings left out",
+            o.narrow()
+        )
+    });
     let stray = (o.stray() > 0)
         .then(|| format!("{} hole(s) of '{layer}' lying outside their own polygon's outer ring were left out (not cut)", o.stray()));
     let merged = match o.dropped() {

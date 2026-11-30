@@ -4157,7 +4157,13 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
     order.sort_by_key(|i| map.layers.get(*i).map_or(0, |l| l.priority));
     let (cam, h) = (view.camera, view.height);
     // The pitch's cosine as the camera clamps it: down the view a ground unit is `lean * k * k` px.
-    let lean = cam.pitch.clamp(0.0, rustgis_map::camera::MAX_PITCH).to_radians().cos();
+    // A pitch the camera takes as looking straight down (too small, or not a finite number, from
+    // a hand-edited or old file) leans none, as `Camera::tilt` has it.
+    let lean = if cam.pitch.is_finite() && cam.pitch >= rustgis_map::camera::MIN_PITCH {
+        cam.pitch.clamp(0.0, rustgis_map::camera::MAX_PITCH).to_radians().cos()
+    } else {
+        1.0
+    };
     let ground = terrain::Ground::of(map, &view.camera);
     let mut out = Vec::new();
     for li in order {
@@ -6537,7 +6543,12 @@ fn render_frame(
                                 let first = locked_at.or_else(|| fitted.as_ref().and_then(|f| f.first().copied()));
                                 if try_others {
                                     let width = line_labels::curved_len(&advances, gap);
-                                    let positions = fitted.clone().map_or_else(|| positions(width), |f| line_labels::both_sides(f, off));
+                                    // Places offered at the class's own spacing: a stretched name
+                                    // falls back to it place by place (`Curves::place`), so the
+                                    // places near the ends a close-set one reaches stay offered.
+                                    let close_width = line_labels::curved_len(&advances, close_gap);
+                                    let positions =
+                                        fitted.clone().map_or_else(|| positions(close_width), |f| line_labels::both_sides(f, off));
                                     // A saved slot the curve cannot take has no truthful preview either (as for a
                                     // straight line): never draw one at the anchor or the middle.
                                     if lock.as_ref().and_then(|k| k.get(&key)).is_some_and(|won| usize::from(won.place) >= positions.len())
@@ -7070,6 +7081,8 @@ fn render_frame(
                 let mut boxes = Vec::new();
                 boxes.try_reserve_exact(n).ok().map(|()| boxes)
             });
+            // As many boxes as the source said it holds, not the room reserved (which may be more).
+            let limit = count.unwrap_or(0);
             // Records the read left out: one it couldn't read this time may read on another.
             let mut skipped = 0usize;
             // The view's own read isn't needed when a wider one is read to keep: its ids let go.
@@ -7104,7 +7117,7 @@ fn render_frame(
                                 && (e.is_empty()
                                     // Never more than it has room for: a source that gives more
                                     // than it said gets no index.
-                                    || (boxes.len() < boxes.capacity()
+                                    || (boxes.len() < limit
                                         && u32::try_from(row.id()).is_ok_and(|id| {
                                             boxes.push((id, f32_box(e)));
                                             true
@@ -12043,6 +12056,49 @@ mod tests {
         assert!(!tiled(&mut m, &view), "tilted: one mesh");
     }
 
+    /// A wide stroke past a tilted view's band's tiles, whose widening by depth brings it back over
+    /// the band's ground, is meshed for that band (one mesh), not left out with its line.
+    #[test]
+    fn a_tilted_bands_stroke_from_past_its_tiles_is_meshed_where_it_widens_over_its_ground() {
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        m.graticule = false;
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.5)), res: 2000.0, bearing: 0.0, pitch: 50.0 };
+        let view = View { width: 1200.0, height: 900.0, pixels_per_point: 1.0, camera, sky: false };
+        let bands = view.camera.tilt_bands(view.width, view.height);
+        let near = band_view(&view, &bands[0]);
+        let mpp = near.camera.res / near.pixels_per_point;
+        let side = mesh_tiles::tile_side(mpp).expect("tiles");
+        let area = cull_extent(&near, GPU_CULL_MARGIN);
+        let tiles = mesh_tiles::feature_area(&area, mpp).expect("tiles");
+        let grow = view.camera.res * bands[0].depth.1 / bands[0].camera.res;
+        // A level line half a tile past the band's tiles, up the view (north).
+        let y = tiles.max_y + side / 2.0;
+        let line = Geometry::Line(vec![vec![
+            rustgis_geom::merc_to_lonlat(Coord::new(area.min_x, y)),
+            rustgis_geom::merc_to_lonlat(Coord::new(area.max_x, y)),
+        ]]);
+        let mut d = Dataset::new("wide", GeometryType::Polyline, vec![]);
+        d.push(Some(line.clone()), vec![]);
+        let id = m.add_dataset(d);
+        // Widened at least `grow` times, it reaches well past the band's cull.
+        let symbol = |w: f32| Symbol { stroke_width: w, ..m.layers[0].symbol(0) };
+        let reach = |w: f32| mesh::stroke_reach(&line, &symbol(w), false, near.pixels_per_point as f32, mpp);
+        let w = (1..40_000).map(|w| w as f32 * 0.5).find(|w| reach(*w) * grow >= (y - area.max_y) * 1.2).expect("a width");
+        let wide = symbol(w);
+        if let Some(l) = m.layer_mut(id) {
+            l.renderer = rustgis_map::Renderer::Single(wide);
+        }
+        let Some(RenderOutput::Gpu(scene)) = render_backend(&mut m, &view, Backend::Gpu) else { panic!("a GPU scene") };
+        // The view is one band, so every mesh is that band's.
+        assert_eq!(bands.len(), 1, "{:?}", bands.iter().map(|b| b.depth).collect::<Vec<_>>());
+        let first = scene.cmds.iter().find_map(|c| match c {
+            gpu_scene::DrawCmd::Mesh { square, .. } => Some(square.is_none()),
+            _ => None,
+        });
+        assert_eq!(first, Some(true), "the band meshes the stroke, as one mesh");
+    }
+
     /// A turned or tilted view with a layer too dense to mesh is drawn on the CPU, as the CPU
     /// backend draws it, and the GPU frame tried first stops at that layer: the one above it is
     /// never meshed (#2540). Without it, the view stays a GPU scene.
@@ -12545,6 +12601,23 @@ mod tests {
         assert_eq!(rows(square, 10.0, 175.0), 0, "all of it under the edge: nothing");
         assert!(rows(Marker::Circle, 100.0, 175.0) > 20, "a large shape whose centre is past the margin and whose edge is in the view");
         assert_eq!(rows(Marker::Circle, 10.0, 175.0), 0, "a small one all under the edge: nothing");
+    }
+
+    /// A pitch that isn't a finite number (a hand-edited or old file) looks straight down, as the
+    /// camera has it: a marker beyond the view's edge isn't kept for a reach grown as at 85°.
+    #[test]
+    fn an_upright_marker_under_a_pitch_that_isnt_a_number_is_kept_as_looking_straight_down() {
+        // 60 px under the view's bottom edge, a 10-point circle reaching some 11 px round it.
+        let kept = |pitch: f64| {
+            let camera = Camera { center: Coord::new(0.0, 0.0), res: 1000.0, bearing: 0.0, pitch };
+            let view = View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
+            let (_, mut m) = upright_frame(&view, Coord::new(0.0, -160.0 * 1000.0), Marker::Circle, 10.0, 0.0, false);
+            upright_markers(&mut m, &view, 0.0).len()
+        };
+        assert_eq!(kept(0.0), 0);
+        for pitch in [f64::INFINITY, f64::NAN, f64::NEG_INFINITY] {
+            assert_eq!(kept(pitch), 0, "{pitch}");
+        }
     }
 
     /// A marker past the view's reach (the sky band, where `place` draws none) isn't kept for its
@@ -16807,6 +16880,48 @@ mod tests {
         );
         let torto = r.labels.iter().find(|l| l.text == "Rio Torto").expect("placed at its own spacing");
         assert!((covered(torto) - line_labels::curved_len(&advances("Rio Torto"), 0.0)).abs() < 1.0, "{}", covered(torto));
+    }
+
+    /// A stretched name (#2262) whose line's middle is taken by another label is still offered
+    /// the places nearer the ends a close-set one reaches, and goes there at its own spacing, as
+    /// the same name without `stretch` does.
+    #[test]
+    fn a_stretched_name_whose_middle_is_taken_goes_close_set_nearer_an_end() {
+        let deg = |points: f64| points / (111_320.0 / 1500.0);
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("rivers", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+        d.push(
+            Some(Geometry::Line(vec![vec![Coord::new(deg(-600.0), 0.0), Coord::new(deg(600.0), 0.0)]])),
+            vec![Value::Text("Rio Longo".into())],
+        );
+        let river = m.add_dataset(d);
+        let l = m.layer_mut(river).unwrap();
+        l.labels.enabled = true;
+        l.labels.default.field = "name".into();
+        l.labels.default.size = 12.0;
+        l.labels.default.placement = rustgis_map::LabelPlacement::Curved;
+        l.labels.default.other_positions = true;
+        // A wide label on the line's middle, covering about 500 points of it.
+        let mut d = Dataset::new("towns", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        d.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Text("MMMMMMMMMMMM".into())]);
+        let town = m.add_dataset(d);
+        let l = m.layer_mut(town).unwrap();
+        l.labels.enabled = true;
+        l.labels.default.field = "name".into();
+        l.labels.default.size = 36.0;
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 1600.0, height: 600.0, pixels_per_point: 1.0, camera, sky: false };
+        let r = render(&mut m, &view).unwrap();
+        let blocker = r.labels.iter().find(|l| l.text.starts_with('M')).expect("the town's label placed");
+        let plain = r.labels.iter().find(|l| l.text == "Rio Longo").unwrap_or_else(|| {
+            panic!("placed away from the middle without stretch: {:?}", r.labels.iter().map(|l| (&l.text, l.x, l.y)).collect::<Vec<_>>())
+        });
+        assert!((plain.x - blocker.x).abs() > 150.0, "{} {}", plain.x, blocker.x);
+        m.layer_mut(river).unwrap().labels.default.stretch = Some(0.7);
+        let r = render(&mut m, &view).unwrap();
+        let stretched = r.labels.iter().find(|l| l.text == "Rio Longo").expect("placed with stretch too");
+        assert!((stretched.x - blocker.x).abs() > 150.0, "{} {}", stretched.x, blocker.x);
     }
 
     #[test]

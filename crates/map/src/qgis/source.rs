@@ -580,9 +580,13 @@ fn is_pmtiles(url: &str) -> bool {
 
 /// The path of a `file:` address: `file:///abs/x` (`file:///C:/x` on Windows) or `file:./x`.
 /// `None` for any other address, and for a `file://` one with a host (`file://server/share/x`, a
-/// network share), which isn't a path here.
+/// network share), which isn't a path here; the host `localhost` is this computer (RFC 8089).
 fn file_url_path(url: &str) -> Option<&str> {
     let path = match url.strip_prefix("file://") {
+        // `file://localhost/x`: this computer, its path as `file:///x`.
+        Some(p) if p.get(..9).is_some_and(|h| h.eq_ignore_ascii_case("localhost")) && matches!(p.as_bytes().get(9), Some(b'/') | None) => {
+            p.get(9..).filter(|rest| !rest.is_empty()).unwrap_or("/")
+        }
         // `file://C:/x`: a drive, written with two slashes.
         Some(p) if p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && p.as_bytes().get(1) == Some(&b':') => p,
         Some(p) if !p.starts_with('/') => return None,
@@ -1973,6 +1977,24 @@ mod tests {
             ("file:///maps/t.mbtiles", "/maps/t.mbtiles"),
         ] {
             assert_eq!(archive_path(url, "/p"), path, "{url}");
+        }
+    }
+
+    /// `file://localhost/…` is this computer's file (RFC 8089), as `file:///…` is; another host is
+    /// a network share, not a path here.
+    #[test]
+    fn a_file_address_on_localhost_is_this_computers_path() {
+        for (url, path) in [
+            ("file://localhost/maps/t.mbtiles", "/maps/t.mbtiles"),
+            ("file://LocalHost/C:/maps/t.mbtiles", "C:/maps/t.mbtiles"),
+            ("file://localhost/maps/my%20tiles.mbtiles", "/maps/my tiles.mbtiles"),
+        ] {
+            assert_eq!(archive_path(url, "/p"), path, "{url}");
+            assert_eq!(file_address_path(url).as_deref(), Some(path), "{url}");
+        }
+        assert_eq!(file_url_path("file://localhost"), Some("/"));
+        for url in ["file://host/share/t.mbtiles", "file://localhostess/t.mbtiles"] {
+            assert_eq!(file_url_path(url), None, "{url}");
         }
     }
 }

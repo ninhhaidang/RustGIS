@@ -4,7 +4,7 @@ use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster};
 use rustgis_geom::Coord;
 
 /// A one-band grid in `crs` of `cols` × `rows` square cells of `cell`, its top-left corner at
-/// `(x0, y0)`, each cell `z` of its centre's x and y; why not, when it can't be made.
+/// `(x0, y0)`, each cell `z` of its centre's x and y, or the reason it can't be made.
 pub fn grid(
     crs: Crs,
     (x0, y0): (f64, f64),

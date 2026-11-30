@@ -22,7 +22,7 @@ pub fn scale_between(a: f64, b: f64, t: f64) -> f64 {
 /// The steepest pitch (degrees from looking straight down), as MapLibre allows.
 pub const MAX_PITCH: f64 = 85.0;
 /// Pitches below this (degrees) look straight down.
-const MIN_PITCH: f64 = 1e-6;
+pub const MIN_PITCH: f64 = 1e-6;
 /// The tangent of half the vertical field of view: MapLibre's 36.87°. The horizon comes into
 /// view above about 71.6° of pitch.
 pub const TAN_HALF_FOV: f64 = 1.0 / 3.0;

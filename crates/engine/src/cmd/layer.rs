@@ -8646,10 +8646,12 @@ fn order_classes(s: &mut Session, p: &Value) -> CmdResult {
         _ => Vec::new(),
     };
     if !missing.is_empty() {
-        s.notify(
-            format!("No class with the value(s) {}; skipped", missing.iter().map(|v| format!("'{v}'")).collect::<Vec<_>>().join(", ")),
-            false,
-        );
+        // Counted, the first five named: a long list of values says how many, not all of them.
+        let mut named = missing.iter().take(5).map(|v| format!("'{v}'")).collect::<Vec<_>>().join(", ");
+        if missing.len() > 5 {
+            named.push_str(&format!(" and {} more", missing.len() - 5));
+        }
+        s.notify(format!("{} value(s) with no class skipped: {named}", missing.len()), false);
     }
     Ok(json!({"classes": listed, "skipped": missing}))
 }

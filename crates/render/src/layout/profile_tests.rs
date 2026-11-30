@@ -462,3 +462,65 @@ fn a_profile_too_thin_for_its_axes_says_so() {
     let said = said(&l);
     assert!(said.len() == 1 && said[0].contains("not drawn") && said[0].contains("too thin"), "{said:?}");
 }
+
+/// A horizontal profile's title too long for the room between its section's names is shortened
+/// with an ellipsis, clear of the second name, and the page says it is cut; a title that fits is
+/// drawn whole and says nothing (#3316).
+#[test]
+fn a_horizontal_profiles_long_title_stops_short_of_its_second_name() {
+    let title = "Perfil topográfico da Serra da Mantiqueira, do Pico das Agulhas Negras à Pedra da Mina";
+    let n = 41;
+    let samples = ProfileSamples {
+        along: (0..n).map(|i| f64::from(i) * 3.0).collect(),
+        metres: (0..n).map(|i| f64::from(i) * 100.0).collect(),
+        values: (0..n).map(|i| Some(f64::from(i))).collect(),
+        cells: None,
+    };
+    let section = Section::new("A".into(), SectionLine::Horizontal(CENTER));
+    let ppp = 2.0;
+    let (w, h) = ((120.0 * ppp) as u32, (120.0 * ppp) as u32);
+    let drawn = |title: &str| {
+        let p = Profile { title: title.into(), ..Profile::new(1, "A".into(), "DEM".into(), ProfileSide::Bottom) };
+        let mut pm = Canvas::new(w, h).unwrap();
+        draw_profile(&mut pm, Rect::from_xywh(0.0, 0.0, w as f32, h as f32).unwrap(), &p, (&samples, &section), false, ppp);
+        pm.into_pixmap()
+    };
+    let (long, none) = (drawn(title), drawn(""));
+    // From the second name's start to the end, the head strip is as without a title.
+    let k = ppp as f32;
+    let second = w as f32 - 2.0 * k - text::measure("A'", PROFILE_NAME_PT * 1.33 * k / 1.33, true);
+    let head = (PROFILE_NAME_PT * 1.33 * k * 1.5) as u32;
+    for x in (second.floor() as u32).saturating_sub(1)..w {
+        for y in 0..head {
+            assert_eq!(long.pixel(x, y), none.pixel(x, y), "title ink at {x}, {y}, past the second name at {second}");
+        }
+    }
+    // The title is drawn, shortened, before it.
+    let differs = (0..second as u32).any(|x| (0..head).any(|y| long.pixel(x, y) != none.pixel(x, y)));
+    assert!(differs, "the shortened title is drawn");
+    let fit = profile_title_fit(title, ["A", "A'"], 0.0, w as f32, k).1.expect("some of it fits");
+    assert!(fit.ends_with('…') && fit.chars().count() < title.chars().count(), "{fit}");
+    // The page says it: cut on a narrow profile, whole on a wide one with a short title.
+    let maps = vec![utm_map(mantiqueira(|_, n| n).unwrap())];
+    let (mut l, id) = page(SectionLine::Horizontal(CENTER), ProfileSide::Bottom, (0.0, 0.0));
+    let info = PageInfo::default();
+    if let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) {
+        p.title = "Mantiqueira".into();
+    }
+    assert!(text_losses(&l, &maps, 96.0, &info).is_empty(), "{:?}", text_losses(&l, &maps, 96.0, &info));
+    if let Some(e) = l.element_mut(id) {
+        e.w = 40.0;
+        if let ElementKind::Profile(p) = &mut e.kind {
+            p.title = title.into();
+        }
+    }
+    let losses = text_losses(&l, &maps, 96.0, &info);
+    assert!(losses.iter().any(|loss| loss.id == id && loss.below_box && loss.left_out == 0), "{losses:?}");
+    let notice = clipped_text_notice(&l, &clipped_text(&l, &maps, 96.0, &info)).expect("said");
+    assert!(notice.contains("make the profile longer or its title shorter"), "{notice}");
+    // In a transparent ink it draws nothing, and nothing is said cut.
+    if let Some(ElementKind::Profile(p)) = l.element_mut(id).map(|e| &mut e.kind) {
+        p.color = Some(Rgba::new(0, 0, 0, 0));
+    }
+    assert!(text_losses(&l, &maps, 96.0, &info).is_empty(), "{:?}", text_losses(&l, &maps, 96.0, &info));
+}

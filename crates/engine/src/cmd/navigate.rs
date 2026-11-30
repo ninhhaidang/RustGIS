@@ -95,6 +95,7 @@ pub fn commands() -> Vec<C> {
                 }
             }
             let m = s.map_mut();
+            let before = m.projection.code();
             let next = if given.is_empty() {
                 match ps(p, "type") {
                     Some(t) => Projection::from_code(t)?,
@@ -106,6 +107,12 @@ pub fn commands() -> Vec<C> {
             };
             m.set_projection(next);
             let out = json!({"projection": m.projection.code(), "label": m.projection.label()});
+            // Frames on this map now centred where its projection can't show the centre (a pole
+            // on Web Mercator) are drawn centred elsewhere: one counted notice for them all (#2684).
+            // Said only when the projection changed: setting it again changes no frame.
+            if out["projection"].as_str() != Some(before.as_str()) {
+                super::layout::say_unplaced_on_active_map(s);
+            }
             if s.auto_cache {
                 super::workspace::fill_cache(s);
             }

@@ -495,6 +495,12 @@ pub(crate) fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, 
     f64::from(tessellation_width(width_px, map_per_px)) / 2.0 + widest
 }
 
+/// How many tiles past a band's tiles a stroke is looked for whose widening by depth brings it
+/// back over the band's ground ([`collect_layer`]): farther ones aren't looked at, so a tilted
+/// frame's cost follows the features near its view, not the whole layer. A stroke farther than
+/// this whose widened reach would still come back over the ground is not drawn on that band.
+const BAND_REACH_TILES: f64 = 8.0;
+
 /// How far any line or polygon of `layer` reaches on a tilted view's band (`tiling`), its widest
 /// stroke ([`rustgis_map::Renderer::widest_stroke`]) widened by depth as [`Tiling::widened`]
 /// widens each: a feature farther than that from the band's ground draws nothing on it. `None`
@@ -574,6 +580,9 @@ pub(crate) fn collect_layer(
     let side = crate::mesh_tiles::tile_side(map_per_px);
     let near = tiling.as_ref().and_then(|t| crate::mesh_tiles::feature_area(t.area, map_per_px));
     let mut farthest = 0f64;
+    // In a band: `near`, and the farthest past it a stroke is looked for ([`BAND_REACH_TILES`]).
+    let band_reach =
+        near.filter(|_| tiling.as_ref().is_some_and(|t| t.band.is_some())).zip(side).map(|(n, side)| (n, side * BAND_REACH_TILES));
     // A tilted view's band leaves out, before styling them, the lines and polygons whose widest
     // stroke can't reach its ground grown by its margin, as its tiles do ([`ground_reach`]): a far
     // band's tiles are many times the layer's size, so most of a layer on its tiles can be off
@@ -585,12 +594,35 @@ pub(crate) fn collect_layer(
         // backends keep the same features; the globe has none cached.
         let e = extents.get(row).copied().unwrap_or_else(|| g.extent());
         let marker = matches!(g, Geometry::Point(_) | Geometry::MultiPoint(_));
+        if rows.get(row) != Some(&true) {
+            continue;
+        }
         let seen = match &near {
             Some(near) if !marker => e.intersects(near),
             _ => visible(&e),
         };
-        if rows.get(row) != Some(&true) || !seen {
-            continue;
+        // In a tilted view's band, a stroke past `near` that the shader widens back over the
+        // band's ground is taken too, its reach counted (the band is then one mesh, below): left
+        // out, the ground near the far edge would lose its widened part.
+        // Only those within `BAND_REACH_TILES` tiles of `near` are looked at, so a tilted frame
+        // doesn't work out the symbol of every row of a large layer; a reach past that (or
+        // unbounded) counts as that far. A stroke farther out than that whose widening would
+        // still reach the band's ground isn't drawn on it: a known limit, for a stroke widened
+        // past 8 tiles, which only a very wide stroke at a steep pitch is.
+        let mut symbol = None;
+        if !seen {
+            let reaches_in = !marker
+                && tiling.as_ref().is_some_and(|t| {
+                    t.band.is_some() && band_reach.is_some_and(|(near, most)| e.padded(0.0, most).intersects(&near)) && {
+                        let s = layer.symbol(row);
+                        let reach = t.widened(stroke_reach(g, &s, wireframe, ppp, map_per_px));
+                        symbol = Some(s);
+                        reach > 0.0 && e.padded(0.0, band_reach.map_or(0.0, |(_, most)| reach.min(most))).intersects(t.area)
+                    }
+                });
+            if !reaches_in {
+                continue;
+            }
         }
         if !marker
             && let Some((band, r)) = off_ground
@@ -599,7 +631,7 @@ pub(crate) fn collect_layer(
             continue;
         }
         ext = ext.union(&e);
-        let s = layer.symbol(row);
+        let s = symbol.unwrap_or_else(|| layer.symbol(row));
         if marker {
             // A character or an image has no shape template: its layer draws on the CPU.
             if matches!(s.marker, Marker::Char(_) | Marker::Picture(_)) {
@@ -628,6 +660,8 @@ pub(crate) fn collect_layer(
     if ext.is_empty() {
         return Ok(0);
     }
+    // In a band, the one mesh takes those whose stroke the shader widens over it too.
+    let banded = tiling.as_ref().is_some_and(|t| t.band.is_some());
     let tiled = match tiling {
         _ if features.is_empty() => Some(Ok((Vec::new(), 0))),
         // A tilted view's band with a stroke reaching a tile or more past its feature is one mesh,
@@ -658,8 +692,15 @@ pub(crate) fn collect_layer(
         // No tiles at this scale, or too many: one mesh, its origin the centre of the drawn
         // features' extent.
         None => {
-            // Only those `visible` keeps: the ones past it were taken for the tiles.
-            let shown: Vec<&crate::mesh_tiles::Feature<'_>> = features.iter().filter(|f| visible(&f.extent)).collect();
+            // Those `visible` keeps (in a band, also those whose stroke reaches into view): the
+            // ones past them were taken for the tiles.
+            let shown: Vec<&crate::mesh_tiles::Feature<'_>> = features
+                .iter()
+                .filter(|f| {
+                    visible(&f.extent)
+                        || (banded && f.reach > 0.0 && visible(&f.extent.padded(0.0, f.reach.min(side.unwrap_or(0.0) * BAND_REACH_TILES))))
+                })
+                .collect();
             let at = shown.iter().fold(marked, |e, f| e.union(&f.extent));
             let origin = if at.is_empty() { [0.0, 0.0] } else { origin_for(&at, map_per_px)? };
             let (mut v, mut i) = (Vec::new(), Vec::new());

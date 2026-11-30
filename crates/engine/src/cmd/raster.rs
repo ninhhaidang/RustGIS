@@ -652,13 +652,8 @@ pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Opti
 }
 
 /// Draws a downloaded PDF's page, or reads a downloaded GRIB file, off the frame
-/// ([`download_page`]), for [`crate::Session::download_landed_page`].
-#[cfg(not(target_arch = "wasm32"))]
-pub fn read_download_page(name: &str, bytes: &[u8], page: Option<&str>, place: bool) -> Result<Raster, String> {
-    raster::read_bytes_page(name, bytes, page, place).map_err(|e| format!("{name}: {e}"))
-}
-
-/// Reads a download whose retry/landing state already shares its bytes, without copying a PDF.
+/// ([`download_page`]), for [`crate::Session::download_landed_page`]: from bytes its retry or
+/// landing state already shares, without copying a PDF.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_download_shared_page(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: Option<&str>, place: bool) -> Result<Raster, String> {
     raster::read_shared_page(name, bytes, page, place).map_err(|e| format!("{name}: {e}"))

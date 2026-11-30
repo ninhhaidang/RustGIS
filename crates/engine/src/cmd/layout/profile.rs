@@ -32,10 +32,6 @@ const ADD_PROFILE_KEYS: &[&str] = &["layout", "kind", "frame", "background"];
 /// gap and thickness ([`Profile::take_rect`]).
 const UPDATE_PROFILE_KEYS: &[&str] = &["layout", "element", "name", "visible", "locked", "background", "x", "y", "w", "h"];
 
-/// A profile's keys that null gives back their default: no fill, the samples' own ends, the dark
-/// grey ink.
-const PROFILE_NULL_KEYS: &[&str] = &["fill", "min", "max", "color", "background"];
-
 /// Whether element `id` of layout `li` is a profile.
 pub(in crate::cmd::layout) fn is_profile(s: &Session, li: usize, id: u32) -> bool {
     s.project.layouts.get(li).and_then(|l| l.element(id)).is_some_and(|e| e.kind.is_profile())
@@ -249,7 +245,9 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
     let ElementKind::Profile(current) = &e.kind else { return Err(format!("element {id} isn't a profile")) };
     let changes = p.as_object().is_some_and(|o| {
         o.iter().any(|(k, v)| {
-            (!v.is_null() || PROFILE_NULL_KEYS.contains(&k.as_str())) && !matches!(k.as_str(), "layout" | "element" | "locked")
+            // Null gives a key its default where the kind says so (no fill, the samples' own
+            // ends, the dark grey ink), and a background none.
+            (!v.is_null() || e.kind.null_resets(k) || k == "background") && !matches!(k.as_str(), "layout" | "element" | "locked")
         })
     });
     if changes && b(p, "locked") != Some(false) {

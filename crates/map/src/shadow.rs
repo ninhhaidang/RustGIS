@@ -32,7 +32,7 @@ pub const SOFT_EDGE_MIN: f64 = 0.5;
 pub const SOFT_EDGE_MAX: f64 = 15.0;
 
 /// The half disc a layer's shadow softness `setting` gives, in degrees: [`SOFT_EDGE`] with none
-/// (or one that isn't a number), and within [`SOFT_EDGE_MIN`] to [`SOFT_EDGE_MAX`] whatever a
+/// (or one that isn't a finite number), and within [`SOFT_EDGE_MIN`] to [`SOFT_EDGE_MAX`] whatever a
 /// file holds (`raster.symbology` refuses a value outside them).
 pub fn soft_edge(setting: Option<f64>) -> f64 {
     setting.filter(|v| v.is_finite()).map_or(SOFT_EDGE, |v| v.clamp(SOFT_EDGE_MIN, SOFT_EDGE_MAX))
@@ -505,7 +505,7 @@ mod tests {
         assert!(edges[0] < edges[1] && edges[1] < edges[2], "{edges:?}");
     }
 
-    /// No setting, or one that isn't a number, is the default; a file's value outside the range
+    /// No setting, or one that isn't a finite number, is the default; a file's value outside the range
     /// traces at its nearest bound, never a disc of no size or one past the zenith.
     #[test]
     fn a_softness_outside_the_range_traces_at_its_bound() {

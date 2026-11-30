@@ -297,9 +297,12 @@ fn nearest_edge(s: &mut Session, from: Coord, to: Coord, px: f64, only: Option<u
         let id = l.id;
         let drawn = l.drawn_rows(scale);
         l.projected_in(&flat, &key);
+        // The boxes `projected_in` keeps, row for row: no walk over every shape's vertices on
+        // each pointer move.
+        let boxes = l.projected_extents();
         for (row, g) in l.projected_cache().iter().enumerate() {
             let Some(g) = g.as_ref().filter(|_| drawn.get(row) == Some(&true)) else { continue };
-            let e = g.extent().padded(0.0, tol);
+            let e = boxes.get(row).copied().unwrap_or_else(|| g.extent()).padded(0.0, tol);
             if !e.contains(a) || !e.contains(b) {
                 continue;
             }

@@ -144,6 +144,11 @@ pub(crate) fn veil_panel(
 /// its labels.
 pub(in crate::cmd::layout) const COLORBAR_MM: f64 = 15.0;
 
+/// The most of its map frame's height a legend box over the map takes, as a share, unless it fits
+/// whole in the room the map leaves free; a colorbar's floor ([`COLORBAR_MM`]) beside tall rows may
+/// need more, and what is past it is said as cut off.
+pub(in crate::cmd::layout) const LEGEND_MAX_FRAME: f64 = 0.6;
+
 /// The height a publication gives its colorbar in a legend's box `ih` mm high inside, in mm,
 /// when its title needs `need` (#2493). Over the map it leaves the rows the room they were sized
 /// to (`rows`, with the gap above the colorbar), so a title past the box's cap is cut short

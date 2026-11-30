@@ -2,6 +2,17 @@
 
 use super::*;
 
+/// A colorbar's label size, in points (#2638).
+const LABEL_PT: f32 = 8.0;
+/// A label's line height, as a multiple of its size.
+const LABEL_LINE: f32 = 1.2;
+/// A tick's length past the bar, in pixels at 96 dpi.
+const TICK_PX: f32 = 2.5;
+/// The gap between a tick and its label, in pixels at 96 dpi.
+const GAP_PX: f32 = 1.5;
+/// The thinnest horizontal bar drawn with its labels, in pixels at 96 dpi.
+const MIN_BAR_PX: f32 = 3.0;
+
 /// How a colorbar is laid out.
 pub(super) struct Bar<'a> {
     pub(super) title: &'a str,
@@ -63,7 +74,7 @@ pub(super) struct ColorbarPlan {
 /// labels to stand past its ends, and each label drawn only if it clears the one before and stays
 /// inside the element.
 pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) -> ColorbarPlan {
-    let px = 8.0 * 1.33 * ppp;
+    let px = LABEL_PT * 1.33 * ppp;
     let width = |s: &str| text::measure(s, px / 1.33, false);
     let (mut top, bottom) = (r.y(), r.y() + r.height());
     let mut title = Vec::new();
@@ -111,8 +122,8 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
         return plan;
     }
     let labels: Vec<(f32, String)> = labels.into_iter().map(|(at, s)| (at, decimal(s, bar.comma))).collect();
-    let tick = 2.5 * ppp;
-    let gap = 1.5 * ppp;
+    let tick = TICK_PX * ppp;
+    let gap = GAP_PX * ppp;
     let (bx, by, bw, bh) = if vertical {
         let label_w = labels.iter().map(|(_, s)| width(s)).fold(0.0f32, f32::max);
         let bw = (r.width() - label_w - tick - gap).clamp(2.0 * ppp, (r.width() * 0.45).max(2.0 * ppp)).min(r.width());
@@ -123,8 +134,8 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
         let ends = labels.first().map(|(_, s)| width(s)).unwrap_or(0.0).max(labels.last().map(|(_, s)| width(s)).unwrap_or(0.0));
         let inset = (ends / 2.0).min(r.width() * 0.25);
         // Too short for its labels (left out below, and said), the bar fills the element.
-        let bh = match bottom - top - px * 1.2 - tick - gap {
-            h if h >= 3.0 * ppp => h,
+        let bh = match bottom - top - px * LABEL_LINE - tick - gap {
+            h if h >= MIN_BAR_PX * ppp => h,
             _ => bottom - top,
         };
         let by = if bar.side == TickSide::Start { bottom - bh } else { top };
@@ -175,7 +186,7 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
 pub(super) fn colorbar(pm: &mut Canvas, r: Rect, scale: &ColorScale, bar: &Bar, ppp: f64) {
     let ppp = ppp as f32;
     let dark = bar.ink;
-    let px = 8.0 * 1.33 * ppp;
+    let px = LABEL_PT * 1.33 * ppp;
     let plan = colorbar_plan(r, scale, bar, ppp);
     let tpx = COLORBAR_TITLE_PT as f32 * 1.33 * ppp;
     for (line, y) in &plan.title {
@@ -269,7 +280,7 @@ pub(super) fn colorbar_title_drawn(lines: usize, top: f32, limit: f32, px: f32) 
 /// so its lines never leave the bar without its labels.
 pub(super) fn colorbar_bar_room(ppp: f32, orientation: Orientation) -> f32 {
     match orientation {
-        Orientation::Horizontal => (8.0 * 1.33 * 1.2 + 2.5 + 1.5 + 3.0) * ppp,
-        Orientation::Vertical => 2.0 * 8.0 * 1.33 * ppp,
+        Orientation::Horizontal => (LABEL_PT * 1.33 * LABEL_LINE + TICK_PX + GAP_PX + MIN_BAR_PX) * ppp,
+        Orientation::Vertical => 2.0 * LABEL_PT * 1.33 * ppp,
     }
 }

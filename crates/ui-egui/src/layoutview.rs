@@ -540,7 +540,8 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
             };
             let uv = Rect::from_min_max(src((e.x, e.y)), src((e.x + e.w, e.y + e.h)));
             let clip = painter.with_clip_rect(frame);
-            clip.rect_filled(frame, 0.0, Color32::WHITE);
+            // The page under it in its own colour (#2950), as a see-through frame shows once redrawn.
+            clip.rect_filled(frame, 0.0, layout.paper.map_or(Color32::WHITE, crate::theme::c32));
             match &app.layout.pan_preview {
                 // A pan: the frame's map with the overscan around it, moved with the pointer, so
                 // what comes into view is map, not the page beside the frame.
