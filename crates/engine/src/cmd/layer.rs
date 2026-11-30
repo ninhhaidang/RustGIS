@@ -380,7 +380,11 @@ pub fn commands() -> Vec<C> {
                 return Err("this works on point layers".into());
             }
             if let Some(f) = &field {
-                let fi = l.dataset.field_index(f).ok_or_else(|| format!("no field named '{f}'"))?;
+                // The field it turns by already, as stored, or one named anew (a case twin's
+                // name refused, as it would read the first twin; #1955).
+                let own = l.marker_rotation.as_ref().is_some_and(|r| r.field == *f);
+                let fi = if own { l.dataset.field_index(f) } else { super::edit::kept_field(&l.dataset, f, "marker rotation")? }
+                    .ok_or_else(|| format!("no field named '{f}'"))?;
                 if !l.dataset.fields.get(fi).is_some_and(|fd| fd.ty.is_numeric()) {
                     return Err(format!("'{f}' is not a numeric field"));
                 }
@@ -525,7 +529,22 @@ pub fn commands() -> Vec<C> {
         C::new("labels.field", "Label Field", "Labeling › Label Class", |s, p| {
             let name = s_req(p, "field")?.to_string();
             let id = s.layer_id(p)?;
-            let fname = s.map().layer(id).and_then(|l| l.dataset.field_index(&name).and_then(|i| l.dataset.fields.get(i)).map(|f| f.name.clone()));
+            let l = s.map().layer(id).ok_or("no such layer")?;
+            // The field the class labels with already, as stored, or one named anew (a case twin's
+            // name refused, as it would read the first twin; #1955). Only the class given: another
+            // class's stored name is a name given anew to this one.
+            let mut probe = l.labels.clone();
+            let own = super::labels::class_in(&mut probe, p)?.field == name;
+            // Its own, with a case twin, stays as stored (a field of the layer still), not respelled
+            // as the first twin; without one, it is spelled as the field is.
+            let spelled = |i: usize| l.dataset.fields.get(i).map(|f| f.name.clone());
+            let fname = if own && l.dataset.has_case_twin(&name) {
+                l.dataset.field_index(&name).map(|_| name.clone())
+            } else if own {
+                l.dataset.field_index(&name).and_then(spelled)
+            } else {
+                super::edit::kept_field(&l.dataset, &name, "a label class")?.and_then(|i| l.dataset.fields.get(i)).map(|f| f.name.clone())
+            };
             let fname = fname.ok_or_else(|| format!("no field named '{name}'"))?;
             super::labels::with_labels(s, p, |labels| {
                 super::labels::class_in(labels, p)?.field = fname;
@@ -801,6 +820,10 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
     if l.geometry_type() != GeometryType::Point || l.graphics {
         return Err("this works on point layers".into());
     }
+    // A field given other than the mapping's own name, spelled as it is stored (which the
+    // Symbology pane sends back); else the mapping's own, which keeps the field it reads. Another
+    // spelling is a name given: with a case twin it is refused, as it would read the first twin.
+    let given = matches!(&field, Some(Some(f)) if l.size_by.as_ref().is_none_or(|b| b.field != *f));
     let field = match field {
         Some(field) => field,
         None => Some(l.size_by.as_ref().map(|b| b.field.clone()).ok_or("give a field: the layer has no size mapping to change")?),
@@ -814,7 +837,10 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
             "size by field goes with Unique Values or Graduated Colors; a single symbol sized by a field is Proportional Symbols".into()
         );
     }
-    let fi = l.dataset.field_index(&field).ok_or_else(|| format!("no field named '{field}'"))?;
+    // A name given with a case twin is refused; the mapping's own, already there, goes on reading
+    // the field it reads (#1955).
+    let fi = if given { super::edit::kept_field(&l.dataset, &field, "a size by field")? } else { l.dataset.field_index(&field) }
+        .ok_or_else(|| format!("no field named '{field}'"))?;
     if !l.dataset.fields.get(fi).is_some_and(|fd| fd.ty.is_numeric()) {
         return Err(format!("'{field}' is not a numeric field"));
     }
@@ -919,7 +945,13 @@ fn size_range(dataset: &Dataset, field: usize) -> Result<Option<(f64, f64)>, Str
 pub(crate) fn size_by_ahead(s: &Session, p: &Value) -> Option<super::reads::ReadWork> {
     let id = s.layer_id(p).ok()?;
     let layer = s.map().layer(id)?;
-    let field = layer.dataset.field_index(ps(p, "field")?)?;
+    let name = ps(p, "field")?;
+    // A name with a case twin, which layer.sizeBy refuses unless it is the mapping's own as
+    // stored, isn't read ahead.
+    if layer.dataset.has_case_twin(name) && layer.size_by.as_ref().is_none_or(|b| b.field != name) {
+        return None;
+    }
+    let field = layer.dataset.field_index(name)?;
     if !rustgis_map::symbol_by::SizeBy::applies_to(layer) || layer.is_streamed() || !layer.dataset.fields.get(field)?.ty.is_numeric() {
         return None;
     }

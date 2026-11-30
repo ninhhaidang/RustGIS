@@ -1694,26 +1694,7 @@ fn keep_source_crs(out: &mut Dataset, ds: &Dataset, overlay: &Dataset) {
 /// If multiple fields in `ds.fields` match `name` case-insensitively, returns an error
 /// detailing the collision rather than silently selecting an arbitrary field.
 pub fn find_field_case_insensitive(ds: &Dataset, name: &str) -> Result<usize, String> {
-    if let Some(idx) = ds.fields.iter().position(|f| f.name == name) {
-        return Ok(idx);
-    }
-    let mut matches = Vec::new();
-    for (idx, f) in ds.fields.iter().enumerate() {
-        if f.name.eq_ignore_ascii_case(name) {
-            matches.push(idx);
-        }
-    }
-    match matches.as_slice() {
-        [] => Err(format!("no field named '{name}'")),
-        [only] => Ok(*only),
-        _ => {
-            let names: Vec<String> = matches.iter().filter_map(|&i| ds.fields.get(i).map(|f| f.name.clone())).collect();
-            Err(format!(
-                "field name '{name}' is ambiguous: case-insensitive collision between {}",
-                names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(" and ")
-            ))
-        }
-    }
+    ds.find_field(name)?.ok_or_else(|| format!("no field named '{name}'"))
 }
 
 /// Geo's polygon union, with consistent ring orientation so the fill rule follows the first ring.

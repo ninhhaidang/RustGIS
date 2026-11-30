@@ -2245,17 +2245,27 @@ fn traverse(s: &mut Session, p: &Json) -> CmdResult {
     super::edit::add_feature(s, &json!({"layer": id, "geometry": g}))
 }
 
+/// The field design names `name` ([`super::edit::kept_field`]): design reads its field by name,
+/// the first so named ignoring case, so a name with case twins is refused. Every design command
+/// finds its fields through this (#1955).
+fn design_field(ds: &rustgis_data::Dataset, name: &str, what: &'static str) -> Result<usize, String> {
+    super::edit::kept_field(ds, name, what)?.ok_or_else(|| format!("no field named '{name}'"))
+}
+
 fn domain(s: &mut Session, p: &Json) -> CmdResult {
     let id = s.layer_id(p)?;
     let field = ps(p, "field").ok_or("field is required")?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let fi = l.dataset.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
-    let (fname, ty) = l.dataset.fields.get(fi).map(|f| (f.name.clone(), f.ty)).ok_or("no field")?;
     if b(p, "clear").unwrap_or(false) {
+        // Clearing takes off whatever domain the name reads, twins or not.
+        let fi = l.dataset.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
+        let fname = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no field")?;
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         l.design.domains.retain(|d| !d.field.eq_ignore_ascii_case(&fname));
         return Ok(Json::Null);
     }
+    let fi = design_field(&l.dataset, field, "a domain")?;
+    let (fname, ty) = l.dataset.fields.get(fi).map(|f| (f.name.clone(), f.ty)).ok_or("no field")?;
     let kind = if let Some(codes) = p.get("coded").and_then(Json::as_array) {
         // A code its field can't hold as given is refused, not cut to another or left out.
         // Nor is a list too long, an entry that isn't a pair, or a code that asks for null.
@@ -2313,7 +2323,7 @@ fn subtypes(s: &mut Session, p: &Json) -> CmdResult {
     }
     let field = ps(p, "field").ok_or("field is required")?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let fi = l.dataset.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
+    let fi = design_field(&l.dataset, field, "subtypes")?;
     let f = l.dataset.fields.get(fi).ok_or("no field")?;
     if f.ty != FieldType::Integer {
         return Err(format!("{} must be an integer field to hold subtype codes", f.name));
@@ -2331,7 +2341,10 @@ fn subtypes(s: &mut Session, p: &Json) -> CmdResult {
             .map(|o| o.iter().map(|(k, v)| (k.clone(), Value::from_json(v))).collect())
             .unwrap_or_default();
         for (field, value) in &mut defaults {
-            if let Some(ty) = l.dataset.field_index(field).and_then(|i| l.dataset.fields.get(i)).map(|f| f.ty) {
+            // (A default for a field the layer doesn't have is kept, as before.)
+            if let Some(ty) =
+                super::edit::kept_field(&l.dataset, field, "a subtype default")?.and_then(|i| l.dataset.fields.get(i)).map(|f| f.ty)
+            {
                 *value = super::edit::held_default(field, value, ty)?;
             }
         }
@@ -2414,12 +2427,9 @@ fn attribute_rule(s: &mut Session, p: &Json) -> CmdResult {
     let field = match kind {
         RuleKind::Calculation => {
             let fl = ps(p, "field").ok_or("a calculation rule sets a field")?;
+            let fi = design_field(&l.dataset, fl, "a calculation rule")?;
             super::edit::Calculation::parse(&expression, &l.dataset)?;
-            l.dataset
-                .field_index(fl)
-                .and_then(|i| l.dataset.fields.get(i))
-                .map(|f| f.name.clone())
-                .ok_or_else(|| format!("no field named '{fl}'"))?
+            l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no field")?
         }
         RuleKind::Constraint => {
             rustgis_data::query::parse(&expression, &l.dataset)?;
@@ -2448,11 +2458,8 @@ fn contingent(s: &mut Session, p: &Json) -> CmdResult {
         .iter()
         .map(|v| {
             let n = v.as_str().ok_or("fields are names")?;
-            l.dataset
-                .field_index(n)
-                .and_then(|i| l.dataset.fields.get(i))
-                .map(|f| (f.name.clone(), f.ty))
-                .ok_or_else(|| format!("no field named '{n}'"))
+            let fi = design_field(&l.dataset, n, "contingent values")?;
+            l.dataset.fields.get(fi).map(|f| (f.name.clone(), f.ty)).ok_or_else(|| "no field".to_string())
         })
         .collect::<Result<_, String>>()?;
     if fields.len() < 2 {
@@ -2575,7 +2582,8 @@ fn relate(s: &mut Session, p: &Json) -> CmdResult {
     }
     let field_of = |layer: &str, key: &str| -> Result<(String, String), String> {
         let l = s.map().layer_by_name(layer).filter(|l| !l.is_raster()).ok_or_else(|| format!("no layer '{layer}'"))?;
-        let f = l.dataset.field_index(key).and_then(|i| l.dataset.fields.get(i)).ok_or_else(|| format!("{layer} has no field '{key}'"))?;
+        let fi = super::edit::kept_field(&l.dataset, key, "a relationship")?.ok_or_else(|| format!("{layer} has no field '{key}'"))?;
+        let f = l.dataset.fields.get(fi).ok_or_else(|| format!("{layer} has no field '{key}'"))?;
         Ok((l.name.clone(), f.name.clone()))
     };
     let [origin_name, destination_name] = relationship_names(p)?;
@@ -2632,9 +2640,17 @@ fn template(s: &mut Session, p: &Json) -> CmdResult {
         return if l.design.templates.len() == before { Err(format!("no template '{name}'")) } else { Ok(Json::Null) };
     }
     let mut defaults = Vec::new();
+    // A field with a case twin is left out, and said: a default reads its field by name ignoring
+    // case, so it would fill the first twin. From Selection sends every field of the feature it
+    // copies, so refusing would refuse the whole template (#1955).
+    let mut twins = Vec::new();
     if let Some(o) = p.get("defaults").and_then(Json::as_object) {
         for (k, v) in o {
-            let fi = l.dataset.field_index(k).ok_or_else(|| format!("no field named '{k}'"))?;
+            if l.dataset.has_case_twin(k) {
+                twins.push(k.clone());
+                continue;
+            }
+            let fi = design_field(&l.dataset, k, "a template default")?;
             let ty = l.dataset.fields.get(fi).map(|f| f.ty).unwrap_or(FieldType::Text);
             let coerced = super::edit::held_default(k, &Value::from_json(v), ty)?;
             defaults.push((l.dataset.fields.get(fi).map(|f| f.name.clone()).unwrap_or_default(), coerced));
@@ -2644,7 +2660,32 @@ fn template(s: &mut Session, p: &Json) -> CmdResult {
     let description = super::within("description", "a template's description", ps(p, "description").unwrap_or(""), 500)?;
     l.design.templates.retain(|t| !t.name.eq_ignore_ascii_case(&name));
     l.design.templates.push(FeatureTemplate { name: name.clone(), description, defaults });
-    Ok(json!({"template": name, "templates": l.design.templates.len()}))
+    let (answer, layer) = (json!({"template": name, "templates": l.design.templates.len()}), l.name.clone());
+    if !twins.is_empty() {
+        use crate::notice_text::NoticeText;
+        // The first ones named, the rest counted, as a report's twins are.
+        const NAMED: usize = 20;
+        let shown: NoticeText = twins.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ").into();
+        let more = twins.len().saturating_sub(NAMED);
+        let names = if more > 0 {
+            NoticeText::format("{names}, and {count} more", [("names", shown), ("count", more.to_string().into())])
+        } else {
+            shown
+        };
+        let key = if twins.len() == 1 {
+            "{layer}: {count} field named the same as another but for case is left out of template {template} ({names}): a template default reads its field by name ignoring case, so it would fill the first"
+        } else {
+            "{layer}: {count} fields named the same but for case are left out of template {template} ({names}): a template default reads its field by name ignoring case, so it would fill the first"
+        };
+        s.notify_text(
+            NoticeText::format(
+                key,
+                [("layer", layer.into()), ("count", twins.len().to_string().into()), ("template", name.into()), ("names", names)],
+            ),
+            false,
+        );
+    }
+    Ok(answer)
 }
 
 /// The nearest vertex, line end or edge of a visible feature layer within the snapping tolerance.

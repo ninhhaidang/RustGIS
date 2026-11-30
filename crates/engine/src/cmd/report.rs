@@ -10,6 +10,7 @@ use rustgis_map::symbology::fmt_num;
 use serde_json::{Value, json};
 
 use super::{b, f, ps};
+use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, Session};
 
 /// Report files and report templates: JSON with these extensions.
@@ -126,28 +127,41 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"report"?, "index": section number}"#),
         // Data.
         C::new("report.field", "Field", "Data › Data Design", |s, p| {
-            let (i, field) = field_of(s, p, "field")?;
-            let r = s.project.reports.get_mut(i).ok_or("no report")?;
             let remove = b(p, "remove").unwrap_or(false);
+            let (i, field) = if remove { stored(s, p)? } else { field_of(s, p, "field")? };
+            let r = s.project.reports.get_mut(i).ok_or("no report")?;
             if !remove && r.fields.len() >= MAX_ITEMS && !r.fields.iter().any(|f| f.eq_ignore_ascii_case(&field)) {
                 return Err(format!("a report lists at most {MAX_ITEMS} fields"));
             }
-            toggle(&mut r.fields, field, remove);
+            toggle(&mut r.fields, field, remove, "field")?;
             Ok(json!({"fields": r.fields}))
         }).inputs(layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_report)
         .params(r#"{"report"?, "field": name, "remove"?: bool}"#),
         C::new("report.autofill", "Autofill Fields", "Data › Data Design", |s, p| {
             let i = index(s, p)?;
-            let fields = &layer_of(s, i)?.dataset.fields;
-            let all = fields.len();
-            let names = fields.iter().take(MAX_ITEMS).map(|f| f.name.clone()).collect::<Vec<_>>();
+            let ds = &layer_of(s, i)?.dataset;
+            let FilledIn { names, twins } = filled_in(ds);
+            // The fields a report may take: all but the twins.
+            let all = ds.fields.len() - twins.len();
+            let full = all > MAX_ITEMS;
             let r = s.project.reports.get_mut(i).ok_or("no report")?;
             r.fields = names;
             let (answer, report) = (json!({"fields": r.fields}), r.name.clone());
-            // A layer with more fields than a report takes: the first are filled in, and that is said (#1896).
-            if all > MAX_ITEMS {
-                s.notify(format!("{report}: the first {MAX_ITEMS} of the layer's {all} fields are filled in"), false);
+            // A layer with more fields than a report takes: the first are filled in, and that is
+            // said (#1896), with the count of the layer's fields a report may take (those without
+            // a case twin, which are said apart).
+            if full {
+                let key = if twins.is_empty() {
+                    "{report}: the first {count} of the layer's {all} fields are filled in"
+                } else {
+                    "{report}: the first {count} of the layer's {all} fields without a case twin are filled in"
+                };
+                let args = [("report", report.clone().into()), ("count", MAX_ITEMS.to_string().into()), ("all", all.to_string().into())];
+                s.notify_text(NoticeText::format(key, args), false);
+            }
+            if let Some(note) = twins_left_out(&report, &twins) {
+                s.notify_text(note, false);
             }
             Ok(answer)
         }).inputs(layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -156,15 +170,22 @@ pub fn commands() -> Vec<C> {
         C::new("report.statistics", "Statistics", "Data › Data Design", |s, p| {
             let kind = ps(p, "kind").unwrap_or("sum");
             let kind = StatKind::from_code(kind).ok_or_else(|| format!("unknown statistic '{kind}'"))?;
-            let (i, field) = field_of(s, p, "field")?;
+            let remove = b(p, "remove").unwrap_or(false);
+            let (i, field) = if remove { stored(s, p)? } else { field_of(s, p, "field")? };
             let r = s.project.reports.get_mut(i).ok_or("no report")?;
-            let at = r.stats.iter().position(|x| x.field.eq_ignore_ascii_case(&field) && x.kind == kind);
-            match (at, b(p, "remove").unwrap_or(false)) {
+            // The one named exactly so first, as `toggle` finds a field.
+            let at = r
+                .stats
+                .iter()
+                .position(|x| x.kind == kind && x.field == field)
+                .or_else(|| r.stats.iter().position(|x| x.kind == kind && x.field.eq_ignore_ascii_case(&field)));
+            match (at, remove) {
                 (Some(k), true) => {
                     r.stats.remove(k);
                 }
                 (None, false) if r.stats.len() < MAX_ITEMS => r.stats.push(Stat { field, kind }),
                 (None, false) => return Err("the report has too many statistics".into()),
+                (None, true) => return Err(format!("the report has no {} statistic of '{field}'", kind.label().to_lowercase())),
                 _ => {}
             }
             Ok(json!({"stats": r.stats.len()}))
@@ -172,31 +193,31 @@ pub fn commands() -> Vec<C> {
         .when(need_report)
         .params(r#"{"report"?, "field": name, "kind"?: "count"|"sum"|"mean"|"min"|"max", "remove"?: bool}"#),
         C::new("report.group", "Group", "Data › Data Design", |s, p| {
-            let (i, field) = field_of(s, p, "field")?;
-            let r = s.project.reports.get_mut(i).ok_or("no report")?;
             let remove = b(p, "remove").unwrap_or(false);
+            let (i, field) = if remove { stored(s, p)? } else { field_of(s, p, "field")? };
+            let r = s.project.reports.get_mut(i).ok_or("no report")?;
             if !remove && r.groups.len() >= MAX_GROUPS && !r.groups.iter().any(|g| g.eq_ignore_ascii_case(&field)) {
                 return Err(format!("reports group by at most {MAX_GROUPS} fields"));
             }
-            toggle(&mut r.groups, field, remove);
+            toggle(&mut r.groups, field, remove, "group")?;
             Ok(json!({"groups": r.groups}))
         }).inputs(layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_report)
         .params(r#"{"report"?, "field": name, "remove"?: bool}"#),
         C::new("report.attachments", "Attachments", "Data › Data Design", |s, p| {
-            let (i, field) = optional_field(s, p)?;
+            let (i, field) = optional_field(s, p, own_attachments)?;
             let r = s.project.reports.get_mut(i).ok_or("no report")?;
             r.attachments_field = field;
             Ok(json!({"field": r.attachments_field}))
-        }).inputs(optional_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+        }).inputs(attachments_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_report)
         .params(r#"{"report"?, "field": name of a field listing each record's attachments (paths separated by ';')|null}"#),
         C::new("report.dynamicPicture", "Dynamic Picture", "Data › Data Design", |s, p| {
-            let (i, field) = optional_field(s, p)?;
+            let (i, field) = optional_field(s, p, own_picture)?;
             let r = s.project.reports.get_mut(i).ok_or("no report")?;
             r.picture_field = field;
             Ok(json!({"field": r.picture_field}))
-        }).inputs(optional_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+        }).inputs(picture_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_report)
         .params(r#"{"report"?, "field": name of a field holding a picture path or base64 PNG/JPEG|null}"#),
         C::new("report.chart", "Chart Frame", "Data › Data Design", |s, p| {
@@ -204,9 +225,9 @@ pub fn commands() -> Vec<C> {
             let chart = match p.get("category") {
                 None | Some(Value::Null) => None,
                 Some(_) => {
-                    let (_, category) = field_of(s, p, "category")?;
+                    let (_, category) = own_field_of(s, p, "category", own_category)?;
                     let value = match ps(p, "value") {
-                        Some(_) => Some(field_of(s, p, "value")?.1),
+                        Some(_) => Some(own_field_of(s, p, "value", own_value)?.1),
                         None => None,
                     };
                     Some(ReportChart { category, value })
@@ -277,28 +298,121 @@ fn field_of(input: &impl super::InputSource, p: &Value, key: &str) -> Result<(us
     let i = index_input(input, p)?;
     let name = ps(p, key).ok_or_else(|| format!("{key} is required"))?;
     let l = layer_of_input(input, i)?;
-    let fi = l.dataset.field_index(name).ok_or_else(|| format!("'{}' has no field '{name}'", l.name))?;
+    let fi = super::edit::kept_field(&l.dataset, name, "a report")?.ok_or_else(|| format!("'{}' has no field '{name}'", l.name))?;
     let field = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no such field")?;
     Ok((i, field))
 }
 
-/// `field` as a field of the report's layer, or `None` for null/absent.
-fn optional_field(input: &impl super::InputSource, p: &Value) -> Result<(usize, Option<String>), String> {
+/// What a report stores already for a command's field ([`own_field_of`]).
+type Own = fn(&Report) -> Option<&str>;
+
+fn own_attachments(r: &Report) -> Option<&str> {
+    r.attachments_field.as_deref()
+}
+
+fn own_picture(r: &Report) -> Option<&str> {
+    r.picture_field.as_deref()
+}
+
+fn own_category(r: &Report) -> Option<&str> {
+    r.chart.as_ref().map(|c| c.category.as_str())
+}
+
+fn own_value(r: &Report) -> Option<&str> {
+    r.chart.as_ref().and_then(|c| c.value.as_deref())
+}
+
+/// [`field_of`], except that the name the report stores already for it (`own`), given again as
+/// stored, is kept as it is: a case twin's name an older project stored can be set again, as
+/// report.update's sort can; a twin's name given anew is refused (#1955).
+fn own_field_of(input: &impl super::InputSource, p: &Value, key: &str, own: Own) -> Result<(usize, String), String> {
+    let i = index_input(input, p)?;
+    let name = ps(p, key).ok_or_else(|| format!("{key} is required"))?;
+    let context = input.input_context();
+    if context.project.reports.get(i).and_then(own) == Some(name) {
+        // Still a field of the layer: only the twin refusal is skipped.
+        let l = layer_of_input(input, i)?;
+        if l.dataset.field_index(name).is_none() {
+            return Err(format!("'{}' has no field '{name}'", l.name));
+        }
+        return Ok((i, name.to_string()));
+    }
+    field_of(input, p, key)
+}
+
+/// `field` as a field of the report's layer ([`own_field_of`]), or `None` for null/absent.
+fn optional_field(input: &impl super::InputSource, p: &Value, own: Own) -> Result<(usize, Option<String>), String> {
     match p.get("field") {
         None | Some(Value::Null) => Ok((index_input(input, p)?, None)),
-        Some(_) => field_of(input, p, "field").map(|(i, f)| (i, Some(f))),
+        Some(_) => own_field_of(input, p, "field", own).map(|(i, f)| (i, Some(f))),
     }
 }
 
-fn toggle(list: &mut Vec<String>, field: String, remove: bool) {
-    let at = list.iter().position(|x| x.eq_ignore_ascii_case(&field));
+/// A layer's fields to fill a report with ([`filled_in`]).
+struct FilledIn {
+    /// The first [`MAX_ITEMS`] fields without a case twin.
+    names: Vec<String>,
+    /// The fields with a case twin, all of them, left out as report.field refuses them (#1955).
+    twins: Vec<String>,
+}
+
+/// The most twins a notice names; the rest are counted.
+const TWINS_NAMED: usize = 20;
+
+/// The first [`MAX_ITEMS`] of a layer's fields without a case twin, and every field with one: in
+/// one pass over the fields to find twins (their names in lower case), and one to pick.
+fn filled_in(ds: &rustgis_data::Dataset) -> FilledIn {
+    let mut named: HashMap<String, usize> = HashMap::with_capacity(ds.fields.len());
+    for f in &ds.fields {
+        *named.entry(f.name.to_ascii_lowercase()).or_default() += 1;
+    }
+    let twin = |n: &str| named.get(&n.to_ascii_lowercase()).is_some_and(|c| *c > 1);
+    let (mut names, mut twins) = (Vec::new(), Vec::new());
+    for f in &ds.fields {
+        if twin(&f.name) {
+            twins.push(f.name.clone());
+        } else if names.len() < MAX_ITEMS {
+            names.push(f.name.clone());
+        }
+    }
+    FilledIn { names, twins }
+}
+
+/// The notice for the fields [`filled_in`] left out of report `report`, if any: the first
+/// [`TWINS_NAMED`] named, the rest counted.
+fn twins_left_out(report: &str, twins: &[String]) -> Option<NoticeText> {
+    (!twins.is_empty()).then(|| {
+        let shown: NoticeText = twins.iter().take(TWINS_NAMED).map(String::as_str).collect::<Vec<_>>().join(", ").into();
+        let more = twins.len().saturating_sub(TWINS_NAMED);
+        let shown =
+            if more > 0 { NoticeText::format("{names}, and {count} more", [("names", shown), ("count", more.to_string().into())]) } else { shown };
+        NoticeText::format(
+            "{report}: fields named the same but for case are left out ({names}): a report reads its field by name ignoring case, so it would use the first",
+            [("report", report.to_string().into()), ("names", shown)],
+        )
+    })
+}
+
+/// The report and the field name given, to remove an entry it stored: matched against what is
+/// stored, not refused for a case twin, so an entry naming one can still be removed (#1955).
+fn stored(input: &impl super::InputSource, p: &Value) -> Result<(usize, String), String> {
+    Ok((index_input(input, p)?, ps(p, "field").ok_or("field is required")?.to_string()))
+}
+
+/// Adds `field` to `list`, or removes it: the entry named exactly so, else the first named so
+/// ignoring case.
+/// Removing one the list doesn't hold is an error naming it, `what` saying which list.
+fn toggle(list: &mut Vec<String>, field: String, remove: bool, what: &str) -> Result<(), String> {
+    let at = list.iter().position(|x| *x == field).or_else(|| list.iter().position(|x| x.eq_ignore_ascii_case(&field)));
     match (at, remove) {
         (Some(k), true) => {
             list.remove(k);
         }
+        (None, true) => return Err(format!("the report has no {what} '{field}'")),
         (None, false) if list.len() < MAX_ITEMS => list.push(field),
         _ => {}
     }
+    Ok(())
 }
 
 fn add_section(s: &mut Session, p: &Value, sec: Section) -> CmdResult {
@@ -329,7 +443,6 @@ struct Fitted {
 impl Fitted {
     /// Publishes only completed changes, with literal report names and translated operation text.
     fn notify(self, s: &mut Session, name: &str, when: &'static str) {
-        use crate::notice_text::NoticeText;
         for (n, key) in [
             (self.fields, "{name}: {n} report column(s) missing from the layer removed {when}"),
             (self.groups, "{name}: {n} report grouping field(s) missing from the layer removed {when}"),
@@ -465,18 +578,24 @@ fn new_report(s: &mut Session, p: &Value) -> CmdResult {
         let mut out = Vec::new();
         for v in given {
             let n = v.as_str().ok_or_else(|| format!("{key} are field names"))?;
-            let fi = ds.field_index(n).ok_or_else(|| format!("'{}' has no field '{n}'", layer.name))?;
+            // As report.field takes one: a twin's name is refused (#1955).
+            let fi = super::edit::kept_field(ds, n, "a report")?.ok_or_else(|| format!("'{}' has no field '{n}'", layer.name))?;
             out.extend(ds.fields.get(fi).map(|f| f.name.clone()));
         }
         Ok(out)
     };
     r.fields = fields_of("fields", "a report lists", MAX_ITEMS)?;
     // The layer's fields when none are given: the first of a wide layer, and that is said.
-    let all = ds.fields.len();
-    let first_of = r.fields.is_empty() && all > MAX_ITEMS;
-    if r.fields.is_empty() {
-        r.fields = ds.fields.iter().take(MAX_ITEMS).map(|f| f.name.clone()).collect();
-    }
+    let mut twins = Vec::new();
+    let mut all = ds.fields.len();
+    let first_of = r.fields.is_empty() && {
+        let filled = filled_in(ds);
+        twins = filled.twins;
+        r.fields = filled.names;
+        // The fields a report may take: all but the twins.
+        all -= twins.len();
+        all > MAX_ITEMS
+    };
     r.groups = fields_of("groups", "a report groups by", MAX_GROUPS)?;
     if let Some(w) = ps(p, "where").map(str::trim).filter(|w| !w.is_empty()) {
         rustgis_data::query::parse(w, ds)?;
@@ -484,7 +603,7 @@ fn new_report(s: &mut Session, p: &Value) -> CmdResult {
     }
     r.selected_only = b(p, "selectedOnly").unwrap_or(false);
     if let Some(sort) = ps(p, "sort") {
-        let fi = ds.field_index(sort).ok_or_else(|| format!("'{}' has no field '{sort}'", layer.name))?;
+        let fi = super::edit::kept_field(ds, sort, "a report")?.ok_or_else(|| format!("'{}' has no field '{sort}'", layer.name))?;
         r.sort = ds.fields.get(fi).map(|f| f.name.clone());
     }
     r.descending = b(p, "descending").unwrap_or(false);
@@ -500,7 +619,17 @@ fn new_report(s: &mut Session, p: &Value) -> CmdResult {
     let i = s.project.reports.len() - 1;
     s.active_report = Some(i);
     if first_of {
-        s.notify(format!("{name}: the report lists the first {MAX_ITEMS} of the layer's {all} fields"), false);
+        // Counting the fields a report may take: those without a case twin, said apart.
+        let key = if twins.is_empty() {
+            "{report}: the report lists the first {count} of the layer's {all} fields"
+        } else {
+            "{report}: the report lists the first {count} of the layer's {all} fields without a case twin"
+        };
+        let args = [("report", name.clone().into()), ("count", MAX_ITEMS.to_string().into()), ("all", all.to_string().into())];
+        s.notify_text(NoticeText::format(key, args), false);
+    }
+    if let Some(note) = twins_left_out(&name, &twins) {
+        s.notify_text(note, false);
     }
     if let Some(cut) = cut {
         s.notify(cut, false);
@@ -550,9 +679,13 @@ fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     // Everything is checked against the (possibly new) layer before the report changes.
     let l = find_layer(s, &r.layer);
+    // A field named anew: a case twin's name is refused, as a report reads the first twin (#1955).
     let field = |n: &str| -> Result<String, String> {
         let ds = &l.ok_or("the report's layer isn't in the project")?.dataset;
-        ds.field_index(n).and_then(|fi| ds.fields.get(fi)).map(|f| f.name.clone()).ok_or_else(|| format!("no field '{n}'"))
+        super::edit::kept_field(ds, n, "a report")?
+            .and_then(|fi| ds.fields.get(fi))
+            .map(|f| f.name.clone())
+            .ok_or_else(|| format!("no field '{n}'"))
     };
     let mut cut = None;
     if let Some(n) = new_name {
@@ -574,6 +707,16 @@ fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     match p.get("sort") {
         Some(Value::Null) => r.sort = None,
+        // Its own sort set again, as stored, stays, a field of the layer still: only the twin
+        // refusal is skipped.
+        // (Without its layer, as before, it is left as it is.)
+        Some(Value::String(n)) if r.sort.as_deref() == Some(n.as_str()) => {
+            if let Some(layer) = l
+                && layer.dataset.field_index(n).is_none()
+            {
+                return Err(format!("no field '{n}'"));
+            }
+        }
         Some(Value::String(n)) => r.sort = Some(field(n)?),
         _ => {}
     }
@@ -623,7 +766,7 @@ fn subreport(s: &mut Session, p: &Value) -> CmdResult {
     let mut fields = Vec::new();
     for v in given {
         let n = v.as_str().ok_or("fields are field names")?;
-        let fi = ds.field_index(n).ok_or_else(|| format!("'{other}' has no field '{n}'"))?;
+        let fi = super::edit::kept_field(ds, n, "a subreport")?.ok_or_else(|| format!("'{other}' has no field '{n}'"))?;
         fields.extend(ds.fields.get(fi).map(|f| f.name.clone()));
     }
     add_section(s, &json!({"report": i}), Section::Subreport { relationship: name, fields })
@@ -1439,6 +1582,18 @@ fn import_layer(input: &impl super::InputSource, p: &Value, r: &mut Report) -> R
     Ok(())
 }
 
+/// Whether a report naming layer `name` reads layer `id` of the active map, resolved as
+/// [`find_layer_map`] resolves it: a same-named layer of another map is another layer.
+pub(super) fn names_layer(s: &Session, name: &str, id: u32) -> bool {
+    find_layer_map(s, name).is_some_and(|(map, layer)| std::ptr::eq(map, s.map()) && layer.id == id)
+}
+
+/// Whether a map other than the active one has a layer named `name`, which a report naming it
+/// reads while that map is active.
+pub(super) fn named_elsewhere(s: &Session, name: &str) -> bool {
+    s.project.maps.iter().filter(|m| !std::ptr::eq(*m, s.map())).any(|m| m.layer_by_name(name).is_some())
+}
+
 /// Finds a literal feature layer active-map first, then in project order.
 fn find_layer_map<'a>(input: &'a impl super::InputSource, name: &str) -> Option<(&'a rustgis_map::Map, &'a Layer)> {
     let context = input.input_context();
@@ -1464,9 +1619,19 @@ fn layer_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inp
     inputs.extend(object_inputs(input, p)?);
     Ok(inputs)
 }
+/// [`optional_inputs`] of report.attachments.
+fn attachments_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    optional_inputs(input, p, own_attachments)
+}
+
+/// [`optional_inputs`] of report.dynamicPicture.
+fn picture_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    optional_inputs(input, p, own_picture)
+}
+
 /// Binds a field-dependent layer only when an optional field is actually supplied.
-fn optional_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
-    let (i, field) = optional_field(input, p)?;
+fn optional_inputs(input: &super::InputContext<'_>, p: &Value, own: Own) -> Result<super::Inputs, String> {
+    let (i, field) = optional_field(input, p, own)?;
     let mut inputs =
         if field.is_some() { owning_inputs(input, layer_of_input(input, i)?) } else { super::Inputs::layers(std::iter::empty()) };
     inputs.extend(object_inputs(input, p)?);
@@ -1477,7 +1642,7 @@ fn chart_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inp
     if p.get("category").is_none_or(Value::is_null) {
         return object_inputs(input, p);
     }
-    let (i, _) = field_of(input, p, "category")?;
+    let (i, _) = own_field_of(input, p, "category", own_category)?;
     {
         let mut inputs = owning_inputs(input, layer_of_input(input, i)?);
         inputs.extend(object_inputs(input, p)?);

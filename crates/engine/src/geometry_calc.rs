@@ -57,7 +57,8 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     };
     let field = p.get("field").and_then(Json::as_str).map(str::trim).filter(|n| !n.is_empty()).ok_or("field is required")?;
     let create = p.get("create").and_then(Json::as_bool).unwrap_or(false);
-    let existing = l.dataset.field_index(field);
+    // A new field may not match one ignoring case; an existing one is the field named ([`field_in`]).
+    let existing = if create { l.dataset.field_index(field) } else { crate::cmd::edit::field_in(&l.dataset.fields, field)? };
     let ty = if create {
         if existing.is_some() {
             return Err("field already exists".into());
@@ -174,6 +175,8 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     }
     let l = s.map_mut().layer_mut(id).ok_or("no layer")?;
     let fi = if create { l.dataset.ensure_field(field, FieldType::Double) } else { existing.ok_or("no field")? };
+    // The reply names the field written as it is named, not as it was asked for.
+    let written = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no field")?;
     let mut changes = Vec::with_capacity(values.len());
     for (row, value) in values {
         let f = l.dataset.features.get_mut(row).ok_or("no feature")?;
@@ -186,8 +189,8 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
         let name = s.map().layer(id).map(|l| l.name.clone()).unwrap_or_default();
         s.say(rustgis_data::loss::Note::loss(
             rustgis_data::loss::LossCode::DroppedCalculationResult,
-            format!("{name}: {unplaced} feature(s) have a place that can't be given in longitude/latitude, so their {property} is left empty in {field}"),
+            format!("{name}: {unplaced} feature(s) have a place that can't be given in longitude/latitude, so their {property} is left empty in {written}"),
         ));
     }
-    Ok(json!({"rows": rows.len(), "nulls": nulls, "unplaced": unplaced, "field": field}))
+    Ok(json!({"rows": rows.len(), "nulls": nulls, "unplaced": unplaced, "field": written}))
 }
