@@ -232,3 +232,37 @@ fn another_layer_lists_its_own_fields_and_a_lost_one_shows_no_section() {
     h.run_steps(3);
     assert!(h.query_by_label("Columns").is_none() && h.query_by_label("Select All").is_none());
 }
+
+/// What the table keeps of its order: the sort field, descending and selected rows only.
+fn order(h: &Harness, li: usize, id: u32) -> (Option<String>, bool, bool) {
+    match &h.state().session.project.layouts[li].element(id).unwrap().kind {
+        ElementKind::Table { sort, descending, selected_only, .. } => (sort.clone(), *descending, *selected_only),
+        k => panic!("{k:?}"),
+    }
+}
+
+/// Sort by, Descending and Selected only change the table, each in one undo step; without a sort
+/// there is nothing to turn round (#3409).
+#[test]
+fn rows_are_sorted_and_limited_to_the_selection_from_the_pane() {
+    let (mut h, li, id, fields) = columns(0, json!({}));
+    assert!(disabled(&h, "Descending"));
+    let depth = h.state().session.undo_depth();
+    h.get_by_role_and_label(Role::ComboBox, "Sort by").click();
+    h.run_steps(3);
+    // The field's own row in the open list, not its Columns box.
+    h.get_by_role_and_label(Role::Button, &fields[1]).click();
+    h.run_steps(3);
+    assert_eq!(order(&h, li, id), (Some(fields[1].clone()), false, false));
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    press(&mut h, "Descending");
+    press(&mut h, "Selected only");
+    assert_eq!(order(&h, li, id), (Some(fields[1].clone()), true, true));
+    h.get_by_role_and_label(Role::ComboBox, "Sort by").click();
+    h.run_steps(3);
+    press(&mut h, "None");
+    assert_eq!(order(&h, li, id), (None, true, true));
+    // Left on, it can still be turned off.
+    press(&mut h, "Descending");
+    assert!(disabled(&h, "Descending"));
+}

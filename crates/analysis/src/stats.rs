@@ -16,6 +16,8 @@ use std::cell::OnceCell;
 use std::cmp::Ordering;
 use std::collections::HashMap;
 
+pub(crate) use rustgis_data::value::cmp_number;
+use rustgis_data::value::cmp_values;
 use rustgis_data::{Dataset, FieldType, Value};
 use serde_json::Value as Json;
 
@@ -253,85 +255,13 @@ pub fn group_rows(ds: &Dataset, rows: &[usize], keys: &[usize]) -> Vec<Group> {
     groups
 }
 
-/// Orders group keys value by value: nulls, then numbers (true and false as 1 and 0) by value,
+/// Orders group keys value by value ([`cmp_values`]): nulls, then numbers (true and false as 1 and 0) by value,
 /// then dates and date-times by instant (and then by their text), then text by its lower case and
 /// then by character code. Numbers equal in value are ordered by
 /// kind (1 before 1.0). This is a total order, whatever mix of kinds a field holds (text that reads
 /// as a number is still text), so the order never depends on the records'.
 fn cmp_keys(a: &[Value], b: &[Value]) -> Ordering {
-    a.iter().zip(b).map(|(x, y)| cmp_key(x, y)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
-}
-
-/// Orders two group key values (see [`cmp_keys`]).
-fn cmp_key(x: &Value, y: &Value) -> Ordering {
-    /// A number's kind, the tie-break between equal values: true/false, then whole, then decimal.
-    fn kind(v: &Value) -> u8 {
-        match v {
-            Value::Bool(_) => 0,
-            Value::Int(_) => 1,
-            _ => 2,
-        }
-    }
-    let rank = |v: &Value| match v {
-        Value::Null => 0,
-        Value::Date(_) | Value::DateTime(_) => 2,
-        Value::Text(_) => 3,
-        _ => 1,
-    };
-    rank(x).cmp(&rank(y)).then_with(|| match (x, y) {
-        (Value::Date(_) | Value::DateTime(_), _) => x.temporal_key().cmp(&y.temporal_key()).then_with(|| x.to_string().cmp(&y.to_string())),
-        (Value::Text(a), Value::Text(b)) => {
-            a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase)).then_with(|| a.cmp(b))
-        }
-        (Value::Null, Value::Null) => Ordering::Equal,
-        _ => cmp_number(x, y).then_with(|| kind(x).cmp(&kind(y))),
-    })
-}
-
-/// Orders two numbers (true and false as 1 and 0) by value, exactly: a whole number against a
-/// decimal without rounding it to f64. Every NaN is one value, above all others; −0 is 0.
-pub(crate) fn cmp_number(x: &Value, y: &Value) -> Ordering {
-    /// A number as a whole number or a decimal.
-    enum N {
-        I(i64),
-        F(f64),
-    }
-    let n = |v: &Value| match v {
-        Value::Bool(b) => N::I(i64::from(*b)),
-        Value::Int(i) => N::I(*i),
-        Value::Float(f) if f.is_nan() => N::F(f64::NAN),
-        Value::Float(f) => N::F(f + 0.0),
-        Value::Null | Value::Text(_) | Value::Date(_) | Value::DateTime(_) => N::F(f64::NAN),
-    };
-    match (n(x), n(y)) {
-        (N::I(a), N::I(b)) => a.cmp(&b),
-        (N::F(a), N::F(b)) => a.total_cmp(&b),
-        (N::I(a), N::F(b)) => cmp_int_float(a, b),
-        (N::F(a), N::I(b)) => cmp_int_float(b, a).reverse(),
-    }
-}
-
-/// Orders a whole number against a decimal exactly; NaN is above every number.
-fn cmp_int_float(i: i64, f: f64) -> Ordering {
-    // 2^63: no i64 reaches it, every i64 is at least its negative.
-    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
-    if f.is_nan() || f >= TWO_63 {
-        return Ordering::Less;
-    }
-    if f < -TWO_63 {
-        return Ordering::Greater;
-    }
-    let t = f.trunc();
-    // In range, so the truncated decimal is a whole number an i64 holds exactly.
-    i.cmp(&(t as i64)).then_with(|| {
-        if f > t {
-            Ordering::Less
-        } else if f < t {
-            Ordering::Greater
-        } else {
-            Ordering::Equal
-        }
-    })
+    a.iter().zip(b).map(|(x, y)| cmp_values(x, y)).find(|o| o.is_ne()).unwrap_or(Ordering::Equal)
 }
 
 /// One field's values within a group, without its nulls, in record order.
@@ -1258,14 +1188,14 @@ mod tests {
         // Whole numbers and decimals compare exactly past 2^53, and NaNs of either sign are one
         // group, after the numbers.
         let big = (1i64 << 53) + 1;
-        assert_eq!(cmp_key(&Value::Int(big), &Value::Float(9_007_199_254_740_992.0)), Ordering::Greater);
+        assert_eq!(cmp_values(&Value::Int(big), &Value::Float(9_007_199_254_740_992.0)), Ordering::Greater);
         let mixed_big = table(&[(Value::Int(big), ""), (Value::Float(9_007_199_254_740_992.0), "")]);
         let order: Vec<Vec<Value>> = group_rows(&mixed_big, &[0, 1], &[0]).into_iter().map(|g| g.key).collect();
         assert_eq!(order, vec![vec![Value::Float(9_007_199_254_740_992.0)], vec![Value::Int(big)]]);
-        assert_eq!(cmp_key(&Value::Int(i64::MAX), &Value::Float(9.3e18)), Ordering::Less);
-        assert_eq!(cmp_key(&Value::Int(i64::MIN), &Value::Float(f64::NEG_INFINITY)), Ordering::Greater);
-        assert_eq!(cmp_key(&Value::Int(3), &Value::Float(3.5)), Ordering::Less);
-        assert_eq!(cmp_key(&Value::Int(-3), &Value::Float(-3.5)), Ordering::Greater);
+        assert_eq!(cmp_values(&Value::Int(i64::MAX), &Value::Float(9.3e18)), Ordering::Less);
+        assert_eq!(cmp_values(&Value::Int(i64::MIN), &Value::Float(f64::NEG_INFINITY)), Ordering::Greater);
+        assert_eq!(cmp_values(&Value::Int(3), &Value::Float(3.5)), Ordering::Less);
+        assert_eq!(cmp_values(&Value::Int(-3), &Value::Float(-3.5)), Ordering::Greater);
         let nans = table(&[(Value::Float(-f64::NAN), ""), (Value::Float(f64::INFINITY), ""), (Value::Float(f64::NAN), "")]);
         let keys: Vec<Vec<Value>> = group_rows(&nans, &[0, 1, 2], &[0]).into_iter().map(|g| g.key).collect();
         assert_eq!(keys.len(), 2);

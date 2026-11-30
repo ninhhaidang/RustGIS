@@ -10,8 +10,8 @@ use rustgis_geom::{Coord, Extent};
 use rustgis_map::layout::{
     ArrowStyle, COLORBAR_TEXT_PT, ChartLook, ColorScale, ElementKind, FrameShape, GRID_LABEL_PT, Grid, GridKind, INK, LAYOUT_TEXT_SIZE,
     LEGEND_TEXT_PT, Layout, LegendFit, LineHead, MAX_LEGEND_COLUMNS, Orientation, PT_PER_MM, SCALE_BAR_TEXT_PT, ScaleBarFit, ScaleBarStyle,
-    ScaleLabelPosition, ScaleUnits, Section, SectionLine, TextAlign, TextCase, TextVAlign, TickSide, UnitLabelPosition, frame_camera,
-    layout_text_in_range, layout_text_scale, legend_columns_in_range,
+    ScaleLabelPosition, ScaleUnits, Section, SectionLine, TableRows, TextAlign, TextCase, TextVAlign, TickSide, UnitLabelPosition,
+    frame_camera, layout_text_in_range, layout_text_scale, legend_columns_in_range,
 };
 use rustgis_map::symbology::LegendEntry;
 use rustgis_map::{Map, Rgba};
@@ -51,7 +51,7 @@ pub use scale_bar::*;
 pub use section::*;
 use swatch::*;
 use table::*;
-pub use table::{TableCut, table_cut_notice, tables_cut};
+pub use table::{TableCut, table_notices, tables_cut};
 pub use textbox::*;
 
 /// Page values for dynamic text.
@@ -735,12 +735,12 @@ fn draw_page(
                 }
                 None => draw_picture_box(&mut pm, r, source.as_deref(), ppp),
             },
-            ElementKind::Table { frame: f, layer, rows, color, fields, text_size, header } => {
-                let ds = frame(*f).and_then(|fr| maps.get(fr.1)).and_then(|m| m.layer_by_name(layer)).map(|l| &l.dataset);
-                match ds {
-                    Some(ds) => {
-                        let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header };
-                        table(&mut pm, r, ds, look, *color, ppp)
+            ElementKind::Table { frame: f, layer, rows, color, fields, text_size, header, sort, descending, selected_only } => {
+                match frame(*f).and_then(|fr| maps.get(fr.1)).and_then(|m| m.layer_by_name(layer)) {
+                    Some(shown) => {
+                        let listed = TableRows { sort: sort.as_deref(), descending: *descending, selected_only: *selected_only };
+                        let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header, listed };
+                        table(&mut pm, r, shown, look, *color, ppp)
                     }
                     None => placeholder(&mut pm, r, "Table", ppp),
                 }

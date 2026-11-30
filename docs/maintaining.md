@@ -311,6 +311,13 @@ as a value out of range. Saved `layout.addElement` commands for a table with any
 `layout.update` commands that give `fields` or `header`, require it too; `null` needs nothing. A
 saved `layout.import` whose `text` has such a table requires it as well.
 
+Projects with a layout table that is sorted (`sort`), largest first (`descending`) or lists only
+selected features (`selected_only`) require `layout-table-rows`, so an older reader refuses them
+instead of drawing the layer's first rows and saving it again without (#3409). Saved
+`layout.addElement` commands for a table with any of them, and `layout.update` commands that give
+one, require it too; `null` needs nothing. A saved `layout.import` whose `text` has such a table
+requires it as well.
+
 Projects with a layout colorbar whose labels aren't 8 points (`text_size`) or have their decimals
 chosen (`decimals`) require `layout-colorbar-labels`, so an older reader refuses them instead of
 drawing the default labels and saving the colorbar again without (#3437). In a hand-edited file, a

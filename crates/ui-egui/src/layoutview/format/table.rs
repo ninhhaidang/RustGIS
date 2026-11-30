@@ -5,13 +5,21 @@ use super::*;
 use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::Ui;
+use rustgis_engine::data::Dataset;
 use rustgis_engine::map::layout::{Element, ElementKind, Layout};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 
-/// A table's rows, text size and header in the grid.
+/// The data of the layer a table lists, in its frame's map; none when either is gone.
+fn table_data<'a>(app: &'a RustGisApp, layout: &Layout, frame: u32, layer: &str) -> Option<&'a Dataset> {
+    let ElementKind::MapFrame { map, .. } = &layout.element(frame)?.kind else { return None };
+    let map = app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map))?;
+    map.layer_by_name(layer).map(|l| &l.dataset)
+}
+
+/// A table's rows, text size, header and order in the grid.
 pub(super) fn table_look(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::Table { rows, text_size, header, .. } = &e.kind else { return };
+    let ElementKind::Table { frame, layer, rows, text_size, header, sort, descending, selected_only, .. } = &e.kind else { return };
     let id = e.id;
     let drag_key = |field: &str| number_key(li, id, field);
     let input_label = ui.label(tl!("Rows"));
@@ -32,17 +40,60 @@ pub(super) fn table_look(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Eleme
         update(app, json!({"header": headed}));
     }
     ui.end_row();
+    let fields: Vec<String> = app
+        .session
+        .project
+        .layouts
+        .get(li)
+        .and_then(|layout| table_data(app, layout, *frame, layer))
+        .map(|ds| ds.fields.iter().map(|f| f.name.clone()).collect())
+        .unwrap_or_default();
+    let input_label = ui.label(tl!("Sort by"));
+    // A field the layer has lost still shows by its name, until another is picked.
+    let chosen = sort.as_deref().map_or_else(|| tl!("None").to_string(), str::to_string);
+    let mut picked: Option<Option<&str>> = None;
+    egui::ComboBox::from_id_salt(("table_sort", li, id))
+        .selected_text(chosen)
+        .show_ui(ui, |ui| {
+            if ui.selectable_label(sort.is_none(), tl!("None")).clicked() {
+                picked = Some(None);
+            }
+            for f in &fields {
+                if ui.selectable_label(sort.as_deref() == Some(f), f.as_str()).clicked() {
+                    picked = Some(Some(f));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id);
+    if let Some(to) = picked
+        && to != sort.as_deref()
+    {
+        update(app, json!({"sort": to}));
+    }
+    ui.end_row();
+    let input_label = ui.label(tl!("Descending"));
+    let mut down = *descending;
+    // Without a sort there is no order to turn; a kept one can still be turned off.
+    let turns = sort.is_some() || down;
+    if ui.add_enabled(turns, egui::Checkbox::new(&mut down, "")).labelled_by(input_label.id).changed() {
+        update(app, json!({"descending": down}));
+    }
+    ui.end_row();
+    let input_label = ui.label(tl!("Selected only"));
+    let mut only = *selected_only;
+    let hover = tl!("Only the layer's selected features");
+    if ui.checkbox(&mut only, "").labelled_by(input_label.id).on_hover_text(hover).changed() {
+        update(app, json!({"selectedOnly": only}));
+    }
+    ui.end_row();
 }
 
 /// A table's columns, below the grid: every field of its layer, those it shows ticked and first,
 /// in the order drawn (#3409).
 pub(super) fn table_columns(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
     let ElementKind::Table { frame, layer, fields, .. } = &e.kind else { return };
-    let map = match layout.element(*frame).map(|f| &f.kind) {
-        Some(ElementKind::MapFrame { map, .. }) => app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)),
-        _ => None,
-    };
-    let Some(ds) = map.and_then(|m| m.layer_by_name(layer)).map(|l| &l.dataset) else { return };
+    let Some(ds) = table_data(app, layout, *frame, layer) else { return };
     let all = || ds.fields.iter().map(|f| f.name.as_str());
     let rows = || {
         let row = |name: &str, ticked: bool| Row {

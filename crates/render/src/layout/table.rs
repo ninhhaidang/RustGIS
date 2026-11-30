@@ -1,7 +1,7 @@
 //! The attribute table element.
 
 use super::*;
-use rustgis_map::layout::TABLE_TEXT_PT;
+use rustgis_map::layout::{TABLE_TEXT_PT, TableRows, table_listing};
 
 /// How a table is laid out: the rows and fields it shows, its text and whether it is headed.
 #[derive(Clone, Copy)]
@@ -11,6 +11,8 @@ pub(super) struct TableLook<'a> {
     pub fields: &'a [String],
     pub text_size: f64,
     pub header: bool,
+    /// Which features its rows are, in what order.
+    pub listed: TableRows<'a>,
 }
 
 /// How much of a table its box holds: the size it draws at and the columns and rows shown.
@@ -25,7 +27,7 @@ pub(super) struct TableFit {
     pub rows: usize,
 }
 
-/// What a table of a layer with `fields` fields and `features` features shows in `r`: what
+/// What a table of a layer with `fields` fields and `features` features to list shows in `r`: what
 /// [`table`] draws and [`tables_cut`] counts.
 pub(super) fn table_fit(r: Rect, look: TableLook, fields: usize, features: usize, ppp: f32) -> TableFit {
     let pt = rustgis_map::layout::layout_text_in_range(look.text_size, TABLE_TEXT_PT) as f32;
@@ -44,7 +46,8 @@ fn asked_columns(look: TableLook, fields: usize) -> usize {
     if look.fields.is_empty() { fields } else { look.fields.len() }
 }
 
-/// A table whose box leaves out rows or columns it is asked to show, each as shown and asked.
+/// A table that draws other than it is asked to: its box leaves out rows or columns, each as shown
+/// and asked, or its layer no longer has the field it sorts by.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TableCut {
     pub id: u32,
@@ -53,74 +56,121 @@ pub struct TableCut {
     pub layout: Option<String>,
     pub rows: (usize, usize),
     pub cols: (usize, usize),
+    /// The field it sorts by that its layer no longer has: its rows come in the layer's order.
+    pub lost_sort: Option<String>,
+}
+
+impl TableCut {
+    /// Whether its box leaves any of them out.
+    pub fn is_cut(&self) -> bool {
+        self.rows.0 < self.rows.1 || self.cols.0 < self.cols.1
+    }
 }
 
 /// The tables of `layout` drawn at `dpi` whose boxes don't hold the rows and columns they are
-/// asked to show (#3416). A hidden table, one with none of its box on the page and one drawn as a
-/// placeholder (no frame, map or layer) show nothing to count.
+/// asked to show (#3416), or whose sort field is gone (#3409). A hidden table, one with none of
+/// its box on the page and one drawn as a placeholder (no frame, map or layer) show nothing to
+/// count.
 pub fn tables_cut(layout: &Layout, maps: &[Map], dpi: f64) -> Vec<TableCut> {
     let k = page_geometry(layout, dpi).2;
     let ppp = (k / PT_PER_MM) as f32;
     let cut = layout.elements.iter().filter(|e| e.visible && on_page(layout, e)).filter_map(|e| {
-        let ElementKind::Table { frame, layer, rows, fields, text_size, header, .. } = &e.kind else { return None };
+        let ElementKind::Table { frame, layer, rows, fields, text_size, header, sort, descending, selected_only, .. } = &e.kind else {
+            return None;
+        };
         let ElementKind::MapFrame { map, .. } = &layout.element(*frame)?.kind else { return None };
-        let ds = &maps.get(map_index(maps, map)?)?.layer_by_name(layer)?.dataset;
+        let shown = maps.get(map_index(maps, map)?)?.layer_by_name(layer)?;
+        let ds = &shown.dataset;
         // At least a pixel each way, as the page draws it.
         let r = Rect::from_xywh((e.x * k) as f32, (e.y * k) as f32, ((e.w * k) as f32).max(1.0), ((e.h * k) as f32).max(1.0))?;
-        let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header };
-        let fit = table_fit(r, look, ds.fields.len(), ds.features.len(), ppp);
+        let listed = TableRows { sort: sort.as_deref(), descending: *descending, selected_only: *selected_only };
+        let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header, listed };
+        let listable = table_listing(shown, listed).count();
+        let fit = table_fit(r, look, ds.fields.len(), listable, ppp);
         let asked = asked_columns(look, ds.fields.len());
-        let shown_rows = (fit.rows, (*rows).min(ds.features.len()));
+        let shown_rows = (fit.rows, (*rows).min(listable));
         let shown_cols = (fit.cols.min(asked), asked);
-        (shown_rows.0 < shown_rows.1 || shown_cols.0 < shown_cols.1).then(|| TableCut {
-            id: e.id,
-            name: e.name.clone(),
-            layout: None,
-            rows: shown_rows,
-            cols: shown_cols,
-        })
+        // Spelled as stored, as the rows are ordered.
+        let lost_sort = sort.as_ref().filter(|name| ds.fields.iter().all(|f| f.name != **name)).cloned();
+        let table = TableCut { id: e.id, name: e.name.clone(), layout: None, rows: shown_rows, cols: shown_cols, lost_sort };
+        (table.is_cut() || table.lost_sort.is_some()).then_some(table)
     });
     cut.collect()
 }
 
-/// One notice for the tables [`tables_cut`] found: each with what it shows of what it is asked
-/// to, the first ten by name and id, and how many more. `None` when there are none.
-pub fn table_cut_notice(cut: &[TableCut]) -> Option<String> {
+/// A table as a notice names it: by name and id, and in a report by its layout.
+fn named(t: &TableCut) -> String {
+    let layout = t.layout.as_ref().map(|l| format!(" in \"{}\"", notice_cut(l))).unwrap_or_default();
+    format!("\"{}\" ({}){layout}", notice_cut(&t.name), t.id)
+}
+
+/// The first ten of `tables`, each as `said` says it, and how many more.
+fn listed(tables: &[&TableCut], said: impl Fn(&TableCut) -> String) -> String {
+    let mut each = tables.iter().take(10).map(|t| said(t)).collect::<Vec<_>>().join("; ");
+    if tables.len() > 10 {
+        each.push_str(&format!("; and {} more", tables.len() - 10));
+    }
+    each
+}
+
+/// What to say of the tables [`tables_cut`] found: one notice for those whose boxes leave rows or
+/// columns out, and one for those whose sort field is gone.
+pub fn table_notices(found: &[TableCut]) -> impl Iterator<Item = String> {
+    [table_cut_notice(found), table_sort_notice(found)].into_iter().flatten()
+}
+
+/// One notice for the tables whose sort field is gone, each with that field. `None` when there are
+/// none.
+fn table_sort_notice(found: &[TableCut]) -> Option<String> {
+    let lost: Vec<&TableCut> = found.iter().filter(|t| t.lost_sort.is_some()).collect();
+    let field = |t: &TableCut| notice_cut(t.lost_sort.as_deref().unwrap_or_default()).to_string();
+    match lost.as_slice() {
+        [] => None,
+        [t] => Some(format!(
+            "Table {}: its layer no longer has the field \"{}\" it sorts by, so its rows come in the layer's order; choose another field to sort by, or none",
+            named(t),
+            field(t)
+        )),
+        _ => Some(format!(
+            "{} tables sort by a field their layer no longer has, so their rows come in the layer's order: {}; choose another field to sort each by, or none",
+            lost.len(),
+            listed(&lost, |t| format!("{} by \"{}\"", named(t), field(t)))
+        )),
+    }
+}
+
+/// One notice for the tables whose boxes leave some out: each with what it shows of what it is
+/// asked to, the first ten by name and id, and how many more. `None` when there are none.
+fn table_cut_notice(found: &[TableCut]) -> Option<String> {
+    let cut: Vec<&TableCut> = found.iter().filter(|t| t.is_cut()).collect();
     let shown = |t: &TableCut| {
         let part = |(shown, asked): (usize, usize), what: &str| (shown < asked).then(|| format!("{shown} of {asked} {what}"));
         [part(t.rows, "rows"), part(t.cols, "columns")].into_iter().flatten().collect::<Vec<_>>().join(" and ")
     };
-    let named = |t: &TableCut| {
-        let layout = t.layout.as_ref().map(|l| format!(" in \"{}\"", notice_cut(l))).unwrap_or_default();
-        format!("\"{}\" ({}){layout}", notice_cut(&t.name), t.id)
-    };
-    match cut {
+    match cut.as_slice() {
         [] => None,
         [t] => Some(format!(
             "Table {}: its box shows {}; make it larger, reduce its text size, or show fewer rows or fields",
             named(t),
             shown(t)
         )),
-        _ => {
-            let mut each = cut.iter().take(10).map(|t| format!("{} {}", named(t), shown(t))).collect::<Vec<_>>().join("; ");
-            if cut.len() > 10 {
-                each.push_str(&format!("; and {} more", cut.len() - 10));
-            }
-            Some(format!(
-                "{} tables show only part of what they are asked to: {each}; make them larger, reduce their text size, or show fewer rows or fields",
-                cut.len()
-            ))
-        }
+        _ => Some(format!(
+            "{} tables show only part of what they are asked to: {}; make them larger, reduce their text size, or show fewer rows or fields",
+            cut.len(),
+            listed(&cut, |t| format!("{} {}", named(t), shown(t)))
+        )),
     }
 }
 
-/// The first rows of a table, with as many columns as fit: on white cells in dark grey, or
+/// The rows of a table, with as many columns as fit: on white cells in dark grey, or
 /// with an `ink` (#2257) in it on no paper of its own, its header and stripes a tint of the ink, so
 /// it reads on whatever is behind it (a dark page, or the element's background). A column whose
 /// field the layer hasn't (removed or renamed since) keeps its name, its cells a dash.
-pub(super) fn table(pm: &mut Canvas, r: Rect, ds: &rustgis_data::Dataset, look: TableLook, ink: Option<Rgba>, ppp: f64) {
+pub(super) fn table(pm: &mut Canvas, r: Rect, layer: &rustgis_map::Layer, look: TableLook, ink: Option<Rgba>, ppp: f64) {
     let ppp = ppp as f32;
-    let TableFit { pt, px, row_h, col_w, cols, rows: n } = table_fit(r, look, ds.fields.len(), ds.features.len(), ppp);
+    let ds = &layer.dataset;
+    let listing = table_listing(layer, look.listed);
+    let TableFit { pt, px, row_h, col_w, cols, rows: n } = table_fit(r, look, ds.fields.len(), listing.count(), ppp);
     // Each column shown: its field's place in the layer, and its heading.
     let columns: Vec<(Option<usize>, &str)> = if look.fields.is_empty() {
         ds.fields.iter().enumerate().take(cols).map(|(i, f)| (Some(i), f.display())).collect()
@@ -175,9 +225,9 @@ pub(super) fn table(pm: &mut Canvas, r: Rect, ds: &rustgis_data::Dataset, look: 
             );
         }
     }
-    for row in 0..n {
-        let y = r.y() + row_h * (row + head) as f32;
-        if row % 2 == 1
+    for (line, row) in listing.first(n).into_iter().enumerate() {
+        let y = r.y() + row_h * (line + head) as f32;
+        if line % 2 == 1
             && let Some(b) = Rect::from_xywh(r.x(), y, col_w * cols as f32, row_h)
         {
             pm.fill_rect(b, &paint(stripe, stripe_alpha), Transform::identity(), None);

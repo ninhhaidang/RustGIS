@@ -309,6 +309,16 @@ pub enum ElementKind {
         /// The row of field names over its rows.
         #[serde(default = "yes", skip_serializing_if = "is_true")]
         header: bool,
+        /// The field its rows are ordered by, by its own name; none, the layer's order. Kept when
+        /// the layer loses the field, and its rows then come in the layer's order.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        sort: Option<String>,
+        /// The largest value of `sort` first.
+        #[serde(default, skip_serializing_if = "is_false")]
+        descending: bool,
+        /// Only the layer's selected features: with none selected, no rows.
+        #[serde(default, skip_serializing_if = "is_false")]
+        selected_only: bool,
     },
     /// A bar chart of a numeric field of a layer in a frame's map: one bar per feature, or one
     /// per value of a `group` field ([`ElementKind::chart_data`], #2487).
@@ -444,6 +454,127 @@ fn is_true(v: &bool) -> bool {
 /// ignoring case. A column's stored name is the field's own and is drawn only from that field.
 pub fn table_field(ds: &rustgis_data::Dataset, name: &str) -> Option<usize> {
     ds.fields.iter().position(|f| f.name == name).or_else(|| ds.field_index(name))
+}
+
+/// Which of a layer's features a table lists, and in what order.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct TableRows<'a> {
+    /// The field they are ordered by, spelled as the layer stores it; none, the layer's order.
+    pub sort: Option<&'a str>,
+    /// The largest value of `sort` first.
+    pub descending: bool,
+    /// Only the layer's selected features.
+    pub selected_only: bool,
+}
+
+/// The features of a layer a table has to list from, whatever rows it asks for: its selected rows,
+/// worked out once for the count and the order, or all of them.
+pub struct TableListing<'a> {
+    layer: &'a crate::Layer,
+    look: TableRows<'a>,
+    /// The selected rows, each once, in the layer's order; none when every row is listed from.
+    selected: Option<Vec<usize>>,
+}
+
+/// What a table showing `look` lists from in `layer`.
+pub fn table_listing<'a>(layer: &'a crate::Layer, look: TableRows<'a>) -> TableListing<'a> {
+    let selected = look.selected_only.then(|| {
+        let mut rows: Vec<usize> = layer.selection.iter().copied().filter(|r| *r < layer.dataset.features.len()).collect();
+        rows.sort_unstable();
+        rows.dedup();
+        rows
+    });
+    TableListing { layer, look, selected }
+}
+
+/// A feature in a table's order: by its value, then by its place in the layer.
+struct Sorted<'a> {
+    value: &'a rustgis_data::Value,
+    row: usize,
+    descending: bool,
+}
+
+impl Ord for Sorted<'_> {
+    /// The kind of value first (empty, yes or no, number, date, text), then
+    /// [`cmp_values`](rustgis_data::value::cmp_values) within a kind: a total order, so a heap
+    /// keeps the same rows however the layer holds them, which [`Value`]'s own order isn't (kinds
+    /// compare as text, and so does an infinity). A float that is no number is an empty value.
+    ///
+    /// [`Value`]: rustgis_data::Value
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        use rustgis_data::Value;
+        let kind = |v: &Value| match v {
+            Value::Null => 0,
+            Value::Float(f) if f.is_nan() => 0,
+            Value::Bool(_) => 1,
+            Value::Int(_) | Value::Float(_) => 2,
+            Value::Date(_) | Value::DateTime(_) => 3,
+            Value::Text(_) => 4,
+        };
+        let by_value = kind(self.value).cmp(&kind(other.value)).then_with(|| match kind(self.value) {
+            // Two empty values, a NaN among them, are equal.
+            0 => std::cmp::Ordering::Equal,
+            _ => rustgis_data::value::cmp_values(self.value, other.value),
+        });
+        let by_value = if self.descending { by_value.reverse() } else { by_value };
+        by_value.then(self.row.cmp(&other.row))
+    }
+}
+
+impl PartialOrd for Sorted<'_> {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Sorted<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Sorted<'_> {}
+
+impl TableListing<'_> {
+    /// How many features there are to list.
+    pub fn count(&self) -> usize {
+        self.selected.as_ref().map_or(self.layer.dataset.features.len(), Vec::len)
+    }
+
+    /// The first `limit` rows the table lists: kind by kind, numbers by value, dates by instant,
+    /// text ignoring case and then by case, equal values in the layer's order. One pass over every
+    /// row of the layer (or every selected one) per call, without looking at Cancel: an export
+    /// looks between its pages. Sorted, only the `limit` best rows seen so far are held (a
+    /// heap), not the whole layer's order: a table shows a few hundred rows of what may be
+    /// millions.
+    pub fn first(self, limit: usize) -> Vec<usize> {
+        let ds = &self.layer.dataset;
+        let descending = self.look.descending;
+        // Spelled as stored, as a column's field is.
+        let field = self.look.sort.and_then(|name| ds.fields.iter().position(|f| f.name == name));
+        let Some(field) = field else {
+            return match self.selected {
+                Some(rows) => rows.into_iter().take(limit).collect(),
+                None => (0..ds.features.len().min(limit)).collect(),
+            };
+        };
+        let mut best = std::collections::BinaryHeap::new();
+        let mut offer = |row: usize| {
+            let next = Sorted { value: ds.value(row, field), row, descending };
+            if best.len() < limit {
+                best.push(next);
+            } else if let Some(mut last) = best.peek_mut()
+                && next < *last
+            {
+                *last = next;
+            }
+        };
+        match self.selected {
+            Some(rows) => rows.into_iter().for_each(&mut offer),
+            None => (0..ds.features.len()).for_each(&mut offer),
+        }
+        best.into_sorted_vec().into_iter().map(|s| s.row).collect()
+    }
 }
 
 impl ElementKind {
@@ -636,9 +767,9 @@ impl ElementKind {
 
     /// Whether `key` given as null changes an element of this kind, giving it back its default:
     /// an ink's `color`, a chart's `title` (the title it is given), `barColor`, `max` (its bars'
-    /// own scale) and `barOutline` (none), a legend's, scale bar's or table's `textSize` (#2581), and a
-    /// scale bar's `unitLabel` (its unit's abbreviation), and a profile's `fill` (none), `min` and
-    /// `max` (its samples' own).
+    /// own scale) and `barOutline` (none), a legend's, scale bar's or table's `textSize` (#2581), a
+    /// scale bar's `unitLabel` (its unit's abbreviation), a table's `sort` (none), and a profile's
+    /// `fill` (none), `min` and `max` (its samples' own).
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
             || (matches!(self, ElementKind::Chart { .. }) && matches!(key, "title" | "barColor" | "max" | "barOutline"))
@@ -647,6 +778,7 @@ impl ElementKind {
                 ElementKind::Legend { .. } | ElementKind::ScaleBar { .. } | ElementKind::Table { .. } | ElementKind::Colorbar { .. }
             ) && key == "textSize")
             || (matches!(self, ElementKind::ScaleBar { .. }) && key == "unitLabel")
+            || (matches!(self, ElementKind::Table { .. }) && key == "sort")
             || (self.is_profile() && matches!(key, "fill" | "min" | "max"))
     }
 
@@ -750,6 +882,13 @@ impl ElementKind {
     pub fn table_uses_look(&self) -> bool {
         matches!(self, ElementKind::Table { fields, text_size, header, .. }
             if !fields.is_empty() || !is_table_text_pt(text_size) || !header)
+    }
+
+    /// Whether this is a table with its rows sorted or only the selected ones listed (#3409): an
+    /// older reader would draw the layer's first rows and save it again without.
+    pub fn table_uses_rows(&self) -> bool {
+        matches!(self, ElementKind::Table { sort, descending, selected_only, .. }
+            if sort.is_some() || *descending || *selected_only)
     }
 
     /// Whether this is a colorbar with its labels sized or their decimals chosen (#3437): an

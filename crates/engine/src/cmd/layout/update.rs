@@ -231,11 +231,14 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ => None,
     };
     // A table's fields, read against the layer it will show; its header.
-    if !matches!(current, Some(ElementKind::Table { .. })) && (gives(p, "fields") || gives(p, "header")) {
+    if !matches!(current, Some(ElementKind::Table { .. })) && TABLE_ONLY_KEYS.iter().any(|k| gives(p, k)) {
         return Err(ONLY_TABLE_LOOK.into());
     }
     let new_header = table_header(p)?;
     let new_fields = table_update(s, p, li, id, checked.as_ref())?;
+    let new_sort = table_sort_update(s, p, li, id, checked.as_ref())?;
+    let new_descending = table_switch(p, "descending")?;
+    let new_selected_only = table_switch(p, "selectedOnly")?;
     // A chart's options, read over its own on the layer it will chart.
     let (new_chart, chart_field, chart_said) = match chart_update(s, p, li, id, checked.as_ref())? {
         Some((o, f, said)) => (Some(o), f, said),
@@ -596,6 +599,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         }
         _ => None,
     };
+    // And one that was sorted is no longer, unless a field of the new layer comes.
+    let sort_dropped = match (s.project.layouts.get(li).and_then(|l| l.element(id)), moved) {
+        (Some(rustgis_map::layout::Element { name, kind: ElementKind::Table { layer, sort: Some(sort), .. }, .. }), Some(to))
+            if new_sort.is_none() && !to.eq_ignore_ascii_case(layer) =>
+        {
+            Some(format!("Update Element: {name} ({id}) is no longer sorted: {sort} was a field of {layer}"))
+        }
+        _ => None,
+    };
     let l = active(s, p)?;
     let e = l.element_mut(id).ok_or_else(|| format!("no element {id}"))?;
     // A text or scale bar with no ink isn't measured: given a colour that shows it, it is told
@@ -823,7 +835,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
                 *center = c;
             }
         }
-        ElementKind::Table { rows, layer, fields, text_size, header, .. } => {
+        ElementKind::Table { rows, layer, fields, text_size, header, sort, descending, selected_only, .. } => {
             if let Some(v) = new_rows {
                 *rows = v;
             }
@@ -831,6 +843,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
                 // Another layer's fields aren't this one's: they go unless new ones come.
                 if !l.eq_ignore_ascii_case(layer) {
                     fields.clear();
+                    *sort = None;
                 }
                 *layer = l.clone();
             }
@@ -842,6 +855,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(v) = new_header {
                 *header = v;
+            }
+            if let Some(v) = new_sort {
+                *sort = v;
+            }
+            if let Some(v) = new_descending {
+                *descending = v;
+            }
+            if let Some(v) = new_selected_only {
+                *selected_only = v;
             }
         }
         ElementKind::Chart {
@@ -904,7 +926,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if forgotten {
         s.notify(PICTURE_FORGOTTEN, false);
     }
-    if let Some(said) = fields_dropped {
+    for said in [fields_dropped, sort_dropped].into_iter().flatten() {
         s.notify(said, false);
     }
     if fit {
@@ -1030,6 +1052,26 @@ fn table_update(
     Ok(Some(table_columns(frame_dataset(s, l, *frame, layer).ok_or("no such layer")?, &names, held)?))
 }
 
+/// The sort a table is given, read against the layer it will show: `Some(None)` takes it away.
+fn table_sort_update(
+    s: &Session,
+    p: &Value,
+    li: usize,
+    id: u32,
+    checked: Option<&(String, Option<String>)>,
+) -> Result<Option<Option<String>>, String> {
+    let Some(l) = s.project.layouts.get(li) else { return Ok(None) };
+    let Some(ElementKind::Table { frame, layer: shown, sort, .. }) = l.element(id).map(|e| &e.kind) else { return Ok(None) };
+    if p.get("sort").is_some_and(Value::is_null) {
+        return Ok(Some(None));
+    }
+    let Some(name) = given_name(p, "sort", "a field's name")? else { return Ok(None) };
+    let Some((layer, _)) = checked else { return Err("sort needs the table's layer".into()) };
+    // Another layer's sort field isn't held for this one.
+    let held = sort.as_deref().filter(|_| layer.eq_ignore_ascii_case(shown));
+    Ok(Some(Some(table_sort(frame_dataset(s, l, *frame, layer).ok_or("no such layer")?, name, held)?)))
+}
+
 /// Validates a table/chart's effective layer and field before mutation; input binding uses this same choice.
 pub(in crate::cmd::layout) fn checked_update(
     input: &impl crate::cmd::InputSource,
@@ -1050,8 +1092,8 @@ pub(in crate::cmd::layout) fn checked_update(
             ElementKind::Chart { .. } => given_name(p, "field", "a field's name")?,
             _ => ps(p, "field"),
         };
-        // A table's fields are read against its layer, so they bind it too.
-        let columns = matches!(e.kind, ElementKind::Table { .. }) && gives(p, "fields");
+        // A table's fields and sort are read against its layer, so they bind it too.
+        let columns = matches!(e.kind, ElementKind::Table { .. }) && (gives(p, "fields") || gives(p, "sort"));
         match (&e.kind, new_layer, new_field) {
             (ElementKind::Table { frame, layer, .. } | ElementKind::Chart { frame, layer, .. }, nl, nf)
                 if nl.is_some() || nf.is_some() || columns =>

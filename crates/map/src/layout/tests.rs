@@ -2254,3 +2254,140 @@ fn a_colorbars_label_size_and_decimals_out_of_range_are_counted() {
         assert_eq!(((*text_size, *d), repairs.elements_adjusted), (kept, adjusted), "{size} {decimals}");
     }
 }
+
+/// The rows a table lists: the layer's first, a field's order either way with equal values as the
+/// layer holds them, the selected ones alone, and never more than asked (#3409).
+#[test]
+fn a_table_lists_rows_sorted_and_selected() {
+    let mut layer = crate::Layer::new(1, places());
+    let order = |layer: &crate::Layer, sort: Option<&str>, descending, selected_only, limit| {
+        table_listing(layer, TableRows { sort, descending, selected_only }).first(limit)
+    };
+    assert_eq!(order(&layer, None, false, false, 3), [0, 1, 2]);
+    assert_eq!(order(&layer, None, true, false, 20), [0, 1, 2, 3, 4, 5, 6], "no field to turn round");
+    // The missing number first going up, last going down.
+    assert_eq!(order(&layer, Some("people"), false, false, 20), [4, 6, 5, 2, 1, 3, 0]);
+    assert_eq!(order(&layer, Some("people"), true, false, 20), [0, 3, 1, 2, 5, 6, 4]);
+    assert_eq!(order(&layer, Some("people"), true, false, 2), [0, 3]);
+    assert_eq!(order(&layer, Some("people"), false, false, 3), [4, 6, 5]);
+    assert!(order(&layer, Some("people"), false, false, 0).is_empty());
+    // Equal values in the layer's order, either way.
+    assert_eq!(order(&layer, Some("region"), false, false, 20), [5, 3, 0, 2, 1, 4, 6]);
+    assert_eq!(order(&layer, Some("region"), true, false, 20), [6, 1, 4, 0, 2, 3, 5]);
+    // A field the layer hasn't, or spelled another way, leaves the layer's order.
+    assert_eq!(order(&layer, Some("gone"), true, false, 3), [0, 1, 2]);
+    assert_eq!(order(&layer, Some("PEOPLE"), false, false, 3), [0, 1, 2]);
+    let selected = TableRows { selected_only: true, ..TableRows::default() };
+    assert!(order(&layer, None, false, true, 20).is_empty() && table_listing(&layer, selected).count() == 0);
+    // Each once, in the layer's order, and none past its last row.
+    layer.selection = vec![6, 0, 3, 0, 99];
+    assert_eq!(table_listing(&layer, selected).count(), 3);
+    assert_eq!(order(&layer, None, false, true, 20), [0, 3, 6]);
+    assert_eq!(order(&layer, None, false, true, 2), [0, 3]);
+    assert_eq!(order(&layer, Some("people"), false, true, 20), [6, 3, 0]);
+    assert_eq!(order(&layer, Some("people"), true, true, 2), [0, 3]);
+    assert_eq!(table_listing(&layer, TableRows::default()).count(), 7);
+    layer.dataset.features.clear();
+    assert!(order(&layer, Some("people"), false, false, 500).is_empty());
+}
+
+/// Text sorts ignoring case, dates by instant, and a number that isn't one with the nulls.
+#[test]
+fn a_tables_sort_reads_values_as_the_attribute_table_does() {
+    use rustgis_data::{Dataset, Field, FieldType, Value};
+    let sorted = |ty: FieldType, values: Vec<Value>| {
+        let mut ds = Dataset::new("t", rustgis_data::GeometryType::Point, vec![Field::new("v", ty)]);
+        for v in values {
+            ds.push(None, vec![v]);
+        }
+        let look = TableRows { sort: Some("v"), ..TableRows::default() };
+        table_listing(&crate::Layer::new(1, ds), look).first(10)
+    };
+    let text = |t: &str| Value::Text(t.into());
+    assert_eq!(sorted(FieldType::Text, vec![text("beta"), text("Alpha"), text("gamma")]), [1, 0, 2]);
+    let date = |d: &str| Value::Date(rustgis_data::Date::parse(d).unwrap());
+    assert_eq!(sorted(FieldType::Date, vec![date("2024-02-01"), date("2023-12-31"), date("2024-01-15")]), [1, 2, 0]);
+    let float = Value::Float;
+    assert_eq!(sorted(FieldType::Double, vec![float(2.0), float(f64::NAN), float(1.0), Value::Null]), [1, 3, 2, 0]);
+}
+
+/// A field holding several kinds of value still lists the first rows of one order, however the
+/// layer holds them: empty, yes or no, numbers, dates, then text.
+#[test]
+fn a_tables_sort_of_mixed_values_does_not_depend_on_the_rows_order() {
+    use rustgis_data::{Dataset, Field, FieldType, Value};
+    let date = Value::Date(rustgis_data::Date::parse("2024-01-15").unwrap());
+    let noon = Value::DateTime(rustgis_data::DateTime::parse("2024-01-15T12:00Z").unwrap());
+    let text = |t: &str| Value::Text(t.into());
+    let float = Value::Float;
+    // Infinities and the floats whose text is "inf" among them, zero twice, and a negative one.
+    let ordered = [
+        Value::Null,
+        Value::Bool(false),
+        Value::Bool(true),
+        float(f64::NEG_INFINITY),
+        float(-1e303),
+        Value::Int(-5),
+        float(-0.5),
+        Value::Int(0),
+        float(-0.0),
+        float(0.5),
+        Value::Int(9),
+        float(9.5),
+        float(1e303),
+        float(1e304),
+        float(f64::INFINITY),
+        date,
+        noon,
+        text("10a"),
+        text("Alpha"),
+        text("alpha"),
+        text("beta"),
+    ];
+    // Every rotation of them, forwards and backwards.
+    for turn in 0..ordered.len() {
+        for back in [false, true] {
+            let mut values = ordered.to_vec();
+            values.rotate_left(turn);
+            if back {
+                values.reverse();
+            }
+            let mut ds = Dataset::new("t", rustgis_data::GeometryType::Point, vec![Field::new("v", FieldType::Text)]);
+            for v in &values {
+                ds.push(None, vec![v.clone()]);
+            }
+            let layer = crate::Layer::new(1, ds);
+            for descending in [false, true] {
+                let mut want = ordered.to_vec();
+                if descending {
+                    want.reverse();
+                }
+                for limit in 1..=ordered.len() {
+                    let look = TableRows { sort: Some("v"), descending, selected_only: false };
+                    let listed: Vec<Value> = table_listing(&layer, look).first(limit).into_iter().map(|row| values[row].clone()).collect();
+                    assert_eq!(listed, want[..limit], "turn {turn} back {back} descending {descending}");
+                }
+            }
+        }
+    }
+}
+
+/// Many rows give the same first ones a whole sort would.
+#[test]
+fn a_tables_first_rows_of_many_are_the_whole_sorts_first() {
+    use rustgis_data::{Dataset, Field, FieldType, Value};
+    let mut ds = Dataset::new("t", rustgis_data::GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    for i in 0..20_000_i64 {
+        ds.push(None, vec![Value::Int((i * 7919) % 1009)]);
+    }
+    let layer = crate::Layer::new(1, ds);
+    for descending in [false, true] {
+        let mut whole: Vec<usize> = (0..layer.dataset.features.len()).collect();
+        whole.sort_by_key(|&row| {
+            let n = layer.dataset.value(row, 0).as_f64().unwrap_or_default() as i64;
+            (if descending { -n } else { n }, row)
+        });
+        let look = TableRows { sort: Some("n"), descending, selected_only: false };
+        assert_eq!(table_listing(&layer, look).first(500), whole[..500]);
+    }
+}

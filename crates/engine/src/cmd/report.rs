@@ -1418,17 +1418,20 @@ fn report_pages_bytes(
 fn keep_tables(s: &Session, kept: &mut Vec<(usize, rustgis_render::layout::TableCut)>, layout: Option<usize>, dpi: f64) {
     let Some((li, layout)) = layout.and_then(|li| Some((li, s.project.layouts.get(li)?))) else { return };
     for mut table in rustgis_render::layout::tables_cut(layout, &s.project.maps, dpi) {
-        if !kept.iter().any(|(at, t)| *at == li && t.id == table.id) {
-            table.layout = Some(layout.name.clone());
-            kept.push((li, table));
+        table.layout = Some(layout.name.clone());
+        match kept.iter_mut().find(|(at, t)| *at == li && t.id == table.id) {
+            // Not cut where it was first seen, it is counted where it is.
+            Some((_, t)) if !t.is_cut() => *t = table,
+            Some(_) => {}
+            None => kept.push((li, table)),
         }
     }
 }
 
-/// Says the tables [`keep_tables`] kept in one notice however many layouts cut one.
+/// Says the tables [`keep_tables`] kept, one notice of each kind however many layouts have one.
 fn say_report_tables(s: &mut Session, kept: Vec<(usize, rustgis_render::layout::TableCut)>) {
     let cut: Vec<_> = kept.into_iter().map(|(_, table)| table).collect();
-    if let Some(note) = rustgis_render::layout::table_cut_notice(&cut) {
+    for note in rustgis_render::layout::table_notices(&cut) {
         s.warn(format!("The report: {note}"));
     }
 }

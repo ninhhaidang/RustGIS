@@ -407,6 +407,85 @@ impl PartialOrd for Value {
     }
 }
 
+/// Orders any two values: nulls, then numbers (true and false as 1 and 0) by value, then dates and
+/// date-times by instant (and then by their text), then text by its lower case and then by
+/// character code. Numbers equal in value are ordered by kind (1 before 1.0). This is a total
+/// order, whatever mix of kinds a field holds (text that reads as a number is still text), so an
+/// order made with it never depends on how the values came. [`PartialOrd`] isn't one: it reads
+/// text as a number beside a number, and compares a number that isn't finite as its text.
+pub fn cmp_values(x: &Value, y: &Value) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    /// A number's kind, the tie-break between equal values: true/false, then whole, then decimal.
+    fn kind(v: &Value) -> u8 {
+        match v {
+            Value::Bool(_) => 0,
+            Value::Int(_) => 1,
+            _ => 2,
+        }
+    }
+    let rank = |v: &Value| match v {
+        Value::Null => 0,
+        Value::Date(_) | Value::DateTime(_) => 2,
+        Value::Text(_) => 3,
+        _ => 1,
+    };
+    rank(x).cmp(&rank(y)).then_with(|| match (x, y) {
+        (Value::Date(_) | Value::DateTime(_), _) => x.temporal_key().cmp(&y.temporal_key()).then_with(|| x.to_string().cmp(&y.to_string())),
+        (Value::Text(a), Value::Text(b)) => {
+            a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase)).then_with(|| a.cmp(b))
+        }
+        (Value::Null, Value::Null) => Ordering::Equal,
+        _ => cmp_number(x, y).then_with(|| kind(x).cmp(&kind(y))),
+    })
+}
+
+/// Orders two numbers (true and false as 1 and 0) by value, exactly: a whole number against a
+/// decimal without rounding it to f64. Every NaN is one value, above all others; −0 is 0.
+pub fn cmp_number(x: &Value, y: &Value) -> std::cmp::Ordering {
+    /// A number as a whole number or a decimal.
+    enum N {
+        I(i64),
+        F(f64),
+    }
+    let n = |v: &Value| match v {
+        Value::Bool(b) => N::I(i64::from(*b)),
+        Value::Int(i) => N::I(*i),
+        Value::Float(f) if f.is_nan() => N::F(f64::NAN),
+        Value::Float(f) => N::F(f + 0.0),
+        Value::Null | Value::Text(_) | Value::Date(_) | Value::DateTime(_) => N::F(f64::NAN),
+    };
+    match (n(x), n(y)) {
+        (N::I(a), N::I(b)) => a.cmp(&b),
+        (N::F(a), N::F(b)) => a.total_cmp(&b),
+        (N::I(a), N::F(b)) => cmp_int_float(a, b),
+        (N::F(a), N::I(b)) => cmp_int_float(b, a).reverse(),
+    }
+}
+
+/// Orders a whole number against a decimal exactly; NaN is above every number.
+fn cmp_int_float(i: i64, f: f64) -> std::cmp::Ordering {
+    use std::cmp::Ordering;
+    // 2^63: no i64 reaches it, every i64 is at least its negative.
+    const TWO_63: f64 = 9_223_372_036_854_775_808.0;
+    if f.is_nan() || f >= TWO_63 {
+        return Ordering::Less;
+    }
+    if f < -TWO_63 {
+        return Ordering::Greater;
+    }
+    let t = f.trunc();
+    // In range, so the truncated decimal is a whole number an i64 holds exactly.
+    i.cmp(&(t as i64)).then_with(|| {
+        if f > t {
+            Ordering::Less
+        } else if f < t {
+            Ordering::Greater
+        } else {
+            Ordering::Equal
+        }
+    })
+}
+
 /// `i` against `f` exactly, without rounding `i` to the nearest f64: unknown for NaN.
 fn int_cmp_f64(i: i64, f: f64) -> Option<std::cmp::Ordering> {
     use std::cmp::Ordering;

@@ -35,7 +35,18 @@ fn inked(paper: Rgba, background: Option<Rgba>, under: impl FnOnce(&mut Layout),
     let id = layout.add(
         "Table",
         (10.0, 10.0, 40.0, 40.0),
-        ElementKind::Table { frame: 1, layer: "Cities".into(), rows: 3, color: None, fields: Vec::new(), text_size: 8.0, header: true },
+        ElementKind::Table {
+            frame: 1,
+            layer: "Cities".into(),
+            rows: 3,
+            color: None,
+            fields: Vec::new(),
+            text_size: 8.0,
+            header: true,
+            sort: None,
+            descending: false,
+            selected_only: false,
+        },
     );
     layout.element_mut(id).unwrap().background = background.map(Background::filled);
     over(&mut layout);
