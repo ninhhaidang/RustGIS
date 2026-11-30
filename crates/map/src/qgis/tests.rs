@@ -3846,7 +3846,8 @@ fn picture_annotations_reject_unsafe_paths() {
         (r"\/server/share/a.png", "/d", "network share"),
         ("C:relative.png", "/d", "drive's working folder"),
         ("https://example.com/a.png", "/d", "web address"),
-        ("file:///etc/passwd.png", "/d", "web address"),
+        ("file:///etc/passwd.png", "/d", "given as a file: address"),
+        ("FILE:///etc/passwd.png", "/d", "given as a file: address"),
         ("attachment:a.png", "/d", ".qgz project"),
         ("relative.png", "", "folder the import wasn't given"),
     ];

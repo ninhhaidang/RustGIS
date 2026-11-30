@@ -121,23 +121,18 @@ struct Losses {
 }
 
 impl Losses {
-    /// Sets aside the losses `session` gave since the last call, for the calling thread, while
-    /// their notices are still in its queue (after every call, so before `take_notices` drains
-    /// it). One the queue no longer keeps (past its last 200) is set aside as one entry per code
-    /// that says how many.
+    /// Sets aside the losses `session` gave since the last call, for the calling thread. It runs
+    /// after each native call; the notice mark and the counts taken then keep the tally right
+    /// whatever has drained the queue since. One the queue no longer keeps (past its last 200) is
+    /// set aside as one entry per code that says how many ([`Session::losses_not_kept`]).
     fn collect(&mut self, session: &Session) {
         let thread = std::thread::current().id();
         let kept: Vec<(LossCode, String)> =
             session.notices_since(self.mark).iter().filter_map(|n| n.loss().map(|code| (code, n.text.clone()))).collect();
-        for &(code, given) in session.losses_given() {
-            let was = self.given.iter().find(|(c, _)| *c == code).map_or(0, |(_, n)| *n);
-            let held = kept.iter().filter(|(c, _)| *c == code).count() as u64;
-            let lost = given.saturating_sub(was).saturating_sub(held);
-            if lost > 0 {
-                let spec = code.spec();
-                let text = format!("{lost} further {} notice(s) were not kept", spec.id);
-                self.pending.push((thread, (spec.kind.id().into(), spec.id.into(), text)));
-            }
+        for (code, lost) in session.losses_not_kept(self.mark, &self.given) {
+            let spec = code.spec();
+            let text = format!("{lost} further {} notice(s) were not kept", spec.id);
+            self.pending.push((thread, (spec.kind.id().into(), spec.id.into(), text)));
         }
         self.pending.extend(kept.into_iter().map(|(code, text)| (thread, (code.spec().kind.id().into(), code.spec().id.into(), text))));
         self.mark = session.notice_mark();

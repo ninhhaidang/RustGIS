@@ -223,7 +223,7 @@ losses into errors and allow the ones it expects:
 import warnings
 
 warnings.filterwarnings("error", category=rustgis.DataLossWarning)
-warnings.filterwarnings("ignore", category=rustgis.DroppedWarning, message=r".*\[dropped\.ring\]")
+warnings.filterwarnings("ignore", category=rustgis.DroppedWarning, message=r"(?s).*\[dropped\.ring\]")
 s.add_data("storms.rss")                            # raises on any other loss
 ```
 

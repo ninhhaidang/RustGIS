@@ -258,6 +258,9 @@ const search = async (name) => {
 // Gives `files` to the file picker that `trigger` opens. The app's picker opens the browser's
 // chooser while the key that asked counts as the user's action; past that (a loaded machine can
 // take seconds to handle the key) it shows its own panel to choose them in, as a user then does.
+// The ids and class come from the `rfd` crate's wasm backend (0.18.0, `src/backend/wasm.rs`): its
+// panel is `#rfd-overlay`, with the file input `#rfd-input`, and it carries the `hidden` class when
+// the chooser could open at once. Check them again when `rfd` is bumped.
 const PANEL = "#rfd-overlay:not(.hidden) #rfd-input";
 const pick = async (what, trigger, files) => {
   // Watched only while picking: no wait is left behind when the panel takes the files.

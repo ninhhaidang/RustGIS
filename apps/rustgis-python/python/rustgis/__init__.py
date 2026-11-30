@@ -53,7 +53,8 @@ class DataLossWarning(UserWarning):
 
     Raised through :mod:`warnings` for each notice that carries a loss code, so
     ``warnings.filterwarnings("error", category=rustgis.DataLossWarning)`` turns a loss into
-    an exception. The notice also stays in :meth:`Session.notices`.
+    an exception. The notice also stays in :meth:`Session.notices`. Losses whose notices the
+    session no longer keeps (past its last 200) are warned once per code, with their count.
 
     Attributes:
         code: The loss code, such as ``"dropped.ring"``: never translated, renamed or reused.

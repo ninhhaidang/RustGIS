@@ -5749,3 +5749,57 @@ fn typed_reply_notices_count_unsupported_parts_and_keep_the_native_content() {
         assert_eq!(native["content"], content);
     }
 }
+
+#[test]
+fn a_streamed_empty_content_array_is_no_content() {
+    let reply = parse_reply(
+        Api::OpenAi,
+        &streamed(&[
+            json!({"choices":[{"delta":{"role":"assistant", "content":[]}}]}),
+            json!({"choices":[{"delta":{"tool_calls":[{"index":0, "id":"c1", "type":"function", "function":{"name":"list_layers", "arguments":"{}"}}]}, "finish_reason":"tool_calls"}]}),
+        ]),
+    )
+    .unwrap();
+    assert_eq!(reply.native["content"], Value::Null);
+    // Content that has parts keeps them.
+    let reply = parse_reply(
+        Api::OpenAi,
+        &streamed(&[json!({"choices":[{"delta":{"content":[{"type":"text","text":"Hi"}]}, "finish_reason":"stop"}]})]),
+    )
+    .unwrap();
+    assert_eq!(reply.native["content"], json!([{"type":"text","text":"Hi"}]));
+}
+
+#[test]
+fn content_part_notes_are_bounded() {
+    let notes_for = |content: Value| {
+        let whole = HttpResponse {
+            status: 200,
+            headers: vec![],
+            body: json!({"choices":[{"message":{"role":"assistant", "content":content}, "finish_reason":"stop"}]}).to_string().into_bytes(),
+        };
+        parse_reply(Api::OpenAi, &whole).unwrap().notes
+    };
+    // A 500-character type is cut.
+    let notes = notes_for(json!([{"type":"text", "text":"Answer"}, {"type":"k".repeat(500)}]));
+    assert_eq!(notes.len(), 1);
+    let kind = &notes[0].args[1].1;
+    assert_eq!(kind.chars().count(), 41, "{kind}");
+    assert!(kind.ends_with('…'));
+    // Twenty distinct types give five notes and one for the rest.
+    let parts: Vec<Value> = (0..20).map(|i| json!({"type": format!("kind{i:02}")})).collect();
+    let notes = notes_for(json!(parts));
+    assert_eq!(notes.len(), 6);
+    let last = &notes[5];
+    assert_eq!(last.template, "The reply contains {count} content parts of {types} further type(s) that aren't displayed.");
+    assert_eq!(last.args, [("count", "15".to_string()), ("types", "15".to_string())]);
+    // Types that look alike once shown are still counted apart; a line break shows as a space.
+    let parts: Vec<Value> = ["a", "b", "c", "d", "e", "z\n", "z "].iter().map(|t| json!({"type": t})).collect();
+    let notes = notes_for(json!(parts));
+    assert_eq!(notes[5].args, [("count", "2".to_string()), ("types", "2".to_string())]);
+    let notes = notes_for(json!([{"type":"x\ny"}]));
+    assert_eq!(notes[0].args[1].1, "x y");
+    // A few types give a note each and no fold.
+    let notes = notes_for(json!([{"type":"a"}, {"type":"b"}]));
+    assert_eq!(notes.len(), 2);
+}

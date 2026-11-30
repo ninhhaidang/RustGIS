@@ -907,17 +907,12 @@ fn losses_since(s: &Session, said: &Said) -> Vec<Value> {
     };
     let kept: Vec<_> = s.notices_since(said.mark).iter().filter_map(|n| Some((n.loss()?, public_text(n.text.clone())))).collect();
     let mut out: Vec<Value> = s
-        .losses_given()
-        .iter()
-        .filter_map(|&(code, given)| {
-            let was = said.given.iter().find(|(c, _)| *c == code).map_or(0, |(_, n)| *n);
-            let held = kept.iter().filter(|(c, _)| *c == code).count() as u64;
-            let lost = given.saturating_sub(was).saturating_sub(held);
-            (lost > 0).then(|| {
-                let mut e = entry(code, format!("{lost} further {} notice(s) were not kept", code.spec().id));
-                e["count"] = json!(lost);
-                e
-            })
+        .losses_not_kept(said.mark, &said.given)
+        .into_iter()
+        .map(|(code, lost)| {
+            let mut e = entry(code, format!("{lost} further {} notice(s) were not kept", code.spec().id));
+            e["count"] = json!(lost);
+            e
         })
         .collect();
     out.extend(kept.into_iter().map(|(code, text)| entry(code, text)));
@@ -1086,8 +1081,8 @@ fn error_with_notices(e: String, s: &Session, said: &Said, tokens: usize) -> Str
     // Within the 8,000-character cap, and the agent's `{"error": …}` within its output budget,
     // the error giving way first and then the list ([`loss_forms`]).
     let fits = |t: &str| t.chars().count() <= 8000 && json!({"error": t}).to_string().len() <= output_bytes(tokens);
-    let raw: Vec<Value> = losses.as_array().cloned().unwrap_or_default();
-    let lines = loss_forms(&raw).into_iter().skip(2).map(|(list, _)| format!("\nlosses: {list}"));
+    let list: Vec<Value> = losses.as_array().cloned().unwrap_or_default();
+    let lines = loss_forms(&list).into_iter().skip(2).map(|(list, _)| format!("\nlosses: {list}"));
     // The first line that fits alone, for a budget with no room for any of the error.
     let mut alone = None;
     for line in lines.chain(["\nlossesTrimmed: true".to_string()]) {

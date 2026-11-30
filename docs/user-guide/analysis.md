@@ -1550,7 +1550,10 @@ You can install the tools again at any time. In the browser,
 **Remove** unloads the tools and stops loading them when RustGIS starts.
 
 An existing desktop runner is kept when RustGIS updates. To update a runner installed by RustGIS
-in place, run `gp.installGeolibre` from the command line in the updated RustGIS build. It downloads
+in place, run `gp.installGeolibre` from the command line in the updated RustGIS build, as the
+same user as the desktop app and with the same `RUSTGIS_APP_DATA_DIR` (and on Linux
+`XDG_DATA_HOME`), or none when the app uses the default folder; another folder installs a second
+runner the app doesn't use. It downloads
 and checks the replacement before changing the installed program, so a download or verification
 failure leaves the installed runner in place. Restart the desktop app afterwards to reload its
 tools. For a runner you located yourself, download the new release and use **Locate…**.

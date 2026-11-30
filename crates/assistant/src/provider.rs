@@ -739,6 +739,7 @@ impl Note {
 /// Every [`Note`] template RustGIS writes (the interface's catalogs translate each).
 pub const NOTE_TEMPLATES: &[&str] = &[
     "The reply contains {count} content parts of type {kind} that aren't displayed.",
+    "The reply contains {count} content parts of {types} further type(s) that aren't displayed.",
     "OpenRouter found no endpoint matching your data policy. Check Private routing in the Assistant settings or your OpenRouter privacy settings.",
     "The reply reached its length limit.",
     "The provider's content filter stopped the reply.",
@@ -975,7 +976,9 @@ fn openai_assembled(events: &[Value]) -> Value {
             }
         }
     }
-    if content.as_str() == Some("") {
+    // Empty-text deltas are never stored, but an all-empty array (`"content": []`) is: it is no
+    // content, and replayed as `[]` it would ride along in every later request.
+    if content.as_str() == Some("") || content.as_array().is_some_and(Vec::is_empty) {
         content = Value::Null;
     }
     let mut message = json!({"role": "assistant", "content": content});
@@ -1331,24 +1334,49 @@ fn openai_content_text(content: Option<&Value>) -> String {
 /// Counts unsupported display parts once per type. Thinking is native replay metadata;
 /// other non-text parts remain native too, but their omission from the answer must be visible.
 fn openai_content_notes(content: Option<&Value>) -> Vec<Note> {
-    let mut counts = std::collections::BTreeMap::<&str, usize>::new();
+    let mut counts = std::collections::BTreeMap::<String, usize>::new();
     for part in content.and_then(Value::as_array).into_iter().flatten() {
         let kind = part.get("type").and_then(Value::as_str).unwrap_or("unknown");
         if kind == "thinking" || (kind == "text" && part.get("text").is_some_and(Value::is_string)) {
             continue;
         }
-        *counts.entry(kind).or_default() += 1;
+        *counts.entry(kind.to_string()).or_default() += 1;
     }
-    counts
-        .into_iter()
+    // The server names the type: shown with control characters as spaces, and cut when long, so
+    // a note stays a line. Types are counted as sent, so two that look alike stay two.
+    let shown = |kind: &str| {
+        let kind: String = kind.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+        if kind.chars().nth(MAX_KIND_CHARS).is_some() {
+            format!("{}…", kind.chars().take(MAX_KIND_CHARS).collect::<String>())
+        } else {
+            kind
+        }
+    };
+    let mut notes: Vec<Note> = counts
+        .iter()
+        .take(MAX_KIND_NOTES)
         .map(|(kind, count)| {
             Note::with(
                 "The reply contains {count} content parts of type {kind} that aren't displayed.",
-                [("count", count.to_string()), ("kind", kind.to_string())],
+                [("count", count.to_string()), ("kind", shown(kind))],
             )
         })
-        .collect()
+        .collect();
+    // Past a few types, the rest share one note, so a server can't fill the transcript.
+    let others: Vec<usize> = counts.values().skip(MAX_KIND_NOTES).copied().collect();
+    if !others.is_empty() {
+        notes.push(Note::with(
+            "The reply contains {count} content parts of {types} further type(s) that aren't displayed.",
+            [("count", others.iter().sum::<usize>().to_string()), ("types", others.len().to_string())],
+        ));
+    }
+    notes
 }
+
+/// The most characters of a server's content-part type a note names.
+const MAX_KIND_CHARS: usize = 40;
+/// The most content-part types named in a note each; the rest share one note.
+const MAX_KIND_NOTES: usize = 5;
 
 /// Reads Chat Completions, retaining native typed content for the next request.
 fn openai_reply(v: &Value) -> Result<Reply, String> {

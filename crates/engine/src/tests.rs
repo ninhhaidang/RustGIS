@@ -787,6 +787,27 @@ fn losses_given_counts_what_the_notice_queue_no_longer_keeps() {
 }
 
 #[test]
+fn losses_not_kept_counts_only_the_notices_the_queue_let_go() {
+    use rustgis_data::loss::LossCode;
+    let mut s = Session::new(Project::default());
+    let (mark, given) = (s.notice_mark(), s.losses_given().to_vec());
+    s.notify_loss(LossCode::DroppedRing, String::from("ring 1").into());
+    s.notify_loss(LossCode::DroppedRing, String::from("ring 2").into());
+    // Both notices are still kept: none is counted as not kept.
+    assert_eq!(s.losses_not_kept(mark, &given), []);
+    for i in 0..300 {
+        s.notify(format!("notice {i}"), false);
+    }
+    // Both left the queue; a loss given after them is kept and not counted.
+    s.notify_loss(LossCode::DroppedRing, String::from("ring 3").into());
+    s.notify_loss(LossCode::DroppedValue, String::from("a value").into());
+    assert_eq!(s.losses_not_kept(mark, &given), [(LossCode::DroppedRing, 2)]);
+    // From a later mark, only what was given since counts.
+    let (mark, given) = (s.notice_mark(), s.losses_given().to_vec());
+    assert_eq!(s.losses_not_kept(mark, &given), []);
+}
+
+#[test]
 fn a_standalone_table_is_edited_with_the_edit_commands() {
     let mut s = world();
     s.run("layer.addDataText", &json!({"fileName": "sites.csv", "text": "id,street,visits\n1,Champ de Mars,3\n2,Rue Cler,5\n"})).unwrap();
@@ -4977,6 +4998,11 @@ fn qgis_sources_import_as_their_layers() {
         layer("raster archive", "raster", "wms", "type=xyz&amp;url=.%2Fnone.pmtiles"),
         // A network share's archive, by its Windows path.
         layer("unc share", "vector-tile", "mbtilesvectortiles", "type=mbtiles&amp;url=%5C%5Cserver%5Cshare%5Ct.mbtiles"),
+        // Paths Windows reads as a share too, with a slash and a backslash, and a drive's
+        // working folder, which names no one file.
+        layer("mixed share", "raster", "wms", "type=xyz&amp;url=%2F%5Cserver%5Cshare%5Cx.pmtiles"),
+        layer("mixed share 2", "raster", "wms", "type=xyz&amp;url=%5C%2Fserver%2Fshare%2Fx.pmtiles"),
+        layer("drive folder", "raster", "wms", "type=xyz&amp;url=C:x.pmtiles"),
         // Two tile layers on the same tiles, of the name of a file layer added before them.
         layer("dup_1", "raster", "wms", "type=xyz&amp;url=https://dup.invalid/%7Bz%7D/%7Bx%7D/%7By%7D.png").replace("<layername>dup_1<", "<layername>dup<"),
         layer("dup_2", "raster", "wms", "type=xyz&amp;url=https://dup.invalid/%7Bz%7D/%7Bx%7D/%7By%7D.png").replace("<layername>dup_2<", "<layername>dup<"),
@@ -5061,6 +5087,10 @@ fn qgis_sources_import_as_their_layers() {
         out["notes"].as_array().unwrap().iter().any(|n| n["layer"] == layer && n["text"].as_str().unwrap().contains(text))
     };
     assert!(said("unc share", "the tile archive on a network share"), "{notes}");
+    assert!(said("mixed share", "the tile archive on a network share"), "{notes}");
+    assert!(said("mixed share 2", "the tile archive on a network share"), "{notes}");
+    assert!(!notes.contains("x.pmtiles: no file there"), "a share isn't looked for: {notes}");
+    assert!(said("drive folder", "the file C:x.pmtiles, relative to a drive's working directory"), "{notes}");
     assert!(s.project.maps[mine].tiles.iter().any(|t| t.name == "mine"), "{notes}");
     assert!(said("zm", "its geometry's Z and M values: RustGIS keeps x and y"), "{notes}");
     assert!(said("zm", "its fields of a name an earlier field has (1)"), "{notes}");

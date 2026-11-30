@@ -30,11 +30,14 @@ pub fn is_local(p: &str) -> bool {
     !first.contains(':') || (first.len() == 2 && drive(first) && p.as_bytes().get(2).is_some_and(|b| matches!(b, b'/' | b'\\')))
 }
 
-/// Absolute POSIX or drive path, excluding network shares.
+/// Absolute POSIX or drive path, excluding network shares (`//server`, and `/\server`, which
+/// Windows reads as one). On every platform, as for `//`: a project moves between systems, and a
+/// path left out here is only kept as written on save, never rewritten relative.
 pub fn is_absolute_local(p: &str) -> bool {
     let b = local_path(p);
     is_local(p)
-        && ((b.starts_with('/') && !b.starts_with("//")) || (drive(b) && b.as_bytes().get(2).is_some_and(|c| matches!(c, b'/' | b'\\'))))
+        && ((b.starts_with('/') && !matches!(b.as_bytes().get(1), Some(b'/' | b'\\')))
+            || (drive(b) && b.as_bytes().get(2).is_some_and(|c| matches!(c, b'/' | b'\\'))))
 }
 
 /// A linked path that needs the project's containing folder.
@@ -103,6 +106,16 @@ pub fn unknown_folder(path: &str) -> String {
 mod tests {
     use super::*;
 
+    /// A path Windows reads as a network share, with any mix of slashes, is not a local one.
+    #[test]
+    fn a_share_with_mixed_separators_is_not_absolute_local() {
+        assert!(!is_absolute_local(r"/\server\share\x"));
+        assert!(!is_absolute_local("//server/share/x"));
+        assert!(!is_absolute_local(r"\\server\share\x"));
+        assert!(is_absolute_local("/data/x"));
+        assert!(is_absolute_local(r"C:\data\x"));
+    }
+
     #[test]
     fn paths_relative_and_round_trip() {
         for (d, p, expected, normalized) in [
@@ -123,6 +136,7 @@ mod tests {
         assert_eq!(relative_to(r"C:\p", r"D:\d\x.tif"), None);
         assert_eq!(relative_to("/p", r"\\server\x"), None);
         assert_eq!(relative_to("/p", "//server/x"), None);
+        assert_eq!(relative_to("/p", r"/\server\share\x"), None);
         assert_eq!(resolve("/p", "../../../x").as_deref(), Some("/x"));
     }
 

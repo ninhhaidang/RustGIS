@@ -261,16 +261,47 @@ fn redact_script(script: &str) -> String {
     if omitted > 0 { format!("# [{omitted} further script line(s) not recorded]\n{output}") } else { output }
 }
 
+/// The least room past [`MAX_ARGS`] that a long text is cut to before it is scrubbed, enough for
+/// a capability wrapper's head; [`scrub_margin`] widens it to the longest active login.
+const SCRUB_MARGIN: usize = 4_096;
+
+/// Room past [`MAX_ARGS`] that a long text is cut to before it is scrubbed: at least as long as
+/// every active login, so one crossing the bound is still whole when it is taken out.
+fn scrub_margin() -> usize {
+    SCRUB_MARGIN.max(rustgis_engine::render::rustgis_tiles::logins::longest_redaction())
+}
+
 /// `v` without what would give someone else the user's access: values under keys that name a
 /// secret, the passwords, keys and tokens in addresses ([`rustgis_engine::sources::redact`]),
 /// and the same inside a script's lines.
 fn redact(v: Value, depth: usize) -> Value {
     let redact_bounded = |s: &str| {
         if s.len() > MAX_ARGS {
-            // Scrub wrappers and active logins before clipping so a secret crossing MAX_ARGS
-            // cannot leave a recognizable prefix behind.
-            let scrubbed = rustgis_engine::render::rustgis_tiles::logins::scrub(&rustgis_engine::sources::scrub_s3_wrappers(s));
-            redact_string_inner(&crate::tools::clip(&scrubbed, MAX_ARGS))
+            // Only the first MAX_ARGS characters are kept, so only what starts there is scrubbed
+            // and kept ([`logins::scrub_until`]): a secret that starts there is taken out whole,
+            // as the head scrubbed runs [`scrub_margin`] past it, and nothing after it (a secret
+            // cut at the head's end) can reach what is kept, whatever the redactions before it
+            // do to the length. A login activated in between by another session, longer than
+            // the margin read first, widens it and the head is scrubbed again. Capability
+            // wrappers come out after, from what is kept: one cut at its end can't be read and
+            // is redacted whole. A multi-megabyte argument costs little.
+            use rustgis_engine::render::rustgis_tiles::logins;
+            let mut margin = scrub_margin();
+            let scrubbed = loop {
+                let head: String = s.chars().take(MAX_ARGS.saturating_add(margin)).collect();
+                let stop = head.char_indices().nth(MAX_ARGS).map_or(head.len(), |(i, _)| i);
+                let (scrubbed, longest) = logins::scrub_until(&head, stop);
+                if longest <= margin {
+                    break rustgis_engine::sources::scrub_s3_wrappers(&scrubbed);
+                }
+                margin = longest;
+            };
+            let kept = if s.chars().nth(MAX_ARGS).is_some() || scrubbed.chars().nth(MAX_ARGS).is_some() {
+                format!("{}… (cut: {} characters in all)", scrubbed.chars().take(MAX_ARGS).collect::<String>(), s.chars().count())
+            } else {
+                scrubbed
+            };
+            redact_string_inner(&kept)
         } else {
             redact_string(s)
         }
@@ -590,5 +621,36 @@ mod tests {
         assert!(!redacted.contains(&active_secret[..8]), "redacted leaked active login prefix: {redacted}");
         assert!(!redacted.contains("rustgis-s3:"), "redacted leaked s3 wrapper in key: {redacted}");
         assert!(!redacted.contains("RGSYNTH_s3_tok_9921"), "redacted leaked wrapped token in key: {redacted}");
+
+        // A string of a few megabytes is scrubbed only up to the clip plus a margin, and a secret
+        // starting just inside MAX_ARGS still leaves no prefix of itself behind.
+        let huge = format!("{}{active_secret}{}", "y".repeat(MAX_ARGS - 4), "z".repeat(3_000_000));
+        let redacted = redact(json!({"long": huge}), 0).to_string();
+        assert!(!redacted.contains(&active_secret[..4]), "redacted leaked active login prefix: {redacted:.200}");
+        assert!(
+            redacted.contains(&format!("(cut: {} characters in all)", huge.chars().count())),
+            "{:.200}",
+            &redacted[redacted.len().saturating_sub(200)..]
+        );
+
+        // Many whole copies before the clip shrink as they are redacted: the copy cut at the end of
+        // the scrubbed head isn't pulled into what is kept.
+        // (Back to back, a copy is cut wherever the head ends.)
+        let shrinking = format!("{}tail", active_secret.repeat(1_000));
+        let redacted = redact(json!({"long": shrinking}), 0).to_string();
+        assert!(!redacted.contains(&active_secret[..4]), "redacted leaked active login prefix: {redacted:.200}");
+        assert!(redacted.contains("(cut: "), "{redacted:.200}");
+
+        // A capability wrapper straddling the clip, or cut at the end of the scrubbed head, leaves
+        // no part of its binding behind.
+        for at in [MAX_ARGS - 20, MAX_ARGS - 2, MAX_ARGS + scrub_margin() - 30] {
+            let long = format!("{}{wrapped}/{}", "x".repeat(at), "p".repeat(5_000));
+            let redacted = redact(json!({"long": long}), 0).to_string();
+            assert!(
+                !redacted.contains("0123456789abcdef") && !redacted.contains("rustgis-s3:"),
+                "{at}: {:.300}",
+                &redacted[redacted.len().saturating_sub(300)..]
+            );
+        }
     }
 }

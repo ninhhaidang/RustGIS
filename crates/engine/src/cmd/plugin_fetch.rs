@@ -246,11 +246,12 @@ const MAX_ADDRESS_SCAN_ADDRESSES: usize = 4096;
 const MAX_ADDRESS_SCAN_ELEMENTS: usize = 1_000_000;
 
 /// The web addresses among a command's own parameters, not inside the contents of a file it
-/// gives (`data`, `text`). Walks nested arrays and objects iteratively, bounding total scanned
-/// JSON values at [`MAX_ADDRESS_SCAN_ELEMENTS`] (1,000,000) and discovered web address strings at
-/// [`MAX_ADDRESS_SCAN_ADDRESSES`] (4,096); payloads past either limit are refused rather than
-/// skipped so large non-address inputs (inline geometries, feature collections, ID lists) pass
-/// while every string inside them is still inspected.
+/// gives (its top-level `data` and `text` keys; nested keys of those names are scanned). Walks
+/// nested arrays and objects iteratively, bounding total scanned JSON values at
+/// [`MAX_ADDRESS_SCAN_ELEMENTS`] (1,000,000) and discovered web address strings at
+/// [`MAX_ADDRESS_SCAN_ADDRESSES`] (4,096). Inputs under those limits (inline geometries, feature
+/// collections, ID lists) pass with every string inside them inspected; past either limit they
+/// are refused, never skipped.
 fn web_addresses(params: &Value) -> Result<Vec<&str>, String> {
     web_addresses_within(params, MAX_ADDRESS_SCAN_ELEMENTS, MAX_ADDRESS_SCAN_ADDRESSES)
 }

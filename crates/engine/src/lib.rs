@@ -3894,6 +3894,28 @@ impl Session {
         &self.losses_given
     }
 
+    /// The losses given since `since_mark` (a [`Session::notice_mark`]) whose notices the queue no
+    /// longer keeps, with how many for each code: `given_before` is [`Session::losses_given`] as it
+    /// was when the mark was taken. Each code's count is what was given since, less the notices
+    /// still kept ([`Session::notices_since`]), so a front end that reports those notices and
+    /// these counts reports each loss once.
+    pub fn losses_not_kept(
+        &self,
+        since_mark: u64,
+        given_before: &[(rustgis_data::loss::LossCode, u64)],
+    ) -> Vec<(rustgis_data::loss::LossCode, u64)> {
+        let kept = self.notices_since(since_mark);
+        self.losses_given
+            .iter()
+            .filter_map(|&(code, given)| {
+                let was = given_before.iter().find(|(c, _)| *c == code).map_or(0, |(_, n)| *n);
+                let held = kept.iter().filter(|n| n.loss() == Some(code)).count() as u64;
+                let lost = given.saturating_sub(was).saturating_sub(held);
+                (lost > 0).then_some((code, lost))
+            })
+            .collect()
+    }
+
     /// The notices given since `mark` was taken (those still kept): what a command said beside its
     /// result, for front ends without a status bar (the CLI, the MCP server, the AI Assistant).
     pub fn notices_since(&self, mark: u64) -> &[Notice] {

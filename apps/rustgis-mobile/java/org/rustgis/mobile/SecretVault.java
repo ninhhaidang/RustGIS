@@ -98,7 +98,13 @@ final class SecretVault {
             if (version(before) > VERSION) {
                 return NEWER;
             }
-            return before == null || file.delete() || !file.exists() ? "ok" : UNWRITTEN;
+            // A save cut short between writing the part and renaming it leaves the part, which
+            // holds the secret too: it goes with the entry.
+            java.io.File folder = file.getParentFile();
+            java.io.File part = folder == null ? null : new java.io.File(folder, file.getName() + ".part");
+            boolean partGone = part == null || part.delete() || !part.exists();
+            boolean entryGone = before == null || file.delete() || !file.exists();
+            return partGone && entryGone ? "ok" : UNWRITTEN;
         } catch (java.io.IOException | RuntimeException e) {
             return "failed\terror\t" + reason(e);
         }

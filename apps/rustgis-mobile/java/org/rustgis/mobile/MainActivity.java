@@ -705,7 +705,8 @@ public class MainActivity extends NativeActivity {
                 }
             } catch (RuntimeException e) {
                 // Too large for Android to pass on, say: the Rust side's own clipboard still has it.
-                add("copy-failed\t" + oneField(e.getMessage() == null ? e.getClass().getSimpleName() : e.getMessage()));
+                String why = e.getMessage();
+                add("copy-failed\t" + oneField(why == null || why.isEmpty() ? e.getClass().getSimpleName() : why));
             } finally {
                 answered();
             }

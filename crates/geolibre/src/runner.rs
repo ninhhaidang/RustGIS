@@ -412,6 +412,16 @@ fn stop_reason(live: &dyn Fn() -> Result<(), String>) -> Option<String> {
 mod tests {
     use super::*;
 
+    /// The desktop's pinned release, the browser's `geolibre-wasm` version and the user guide's
+    /// release link move together.
+    #[test]
+    fn the_release_pins_agree() {
+        let web = include_str!("../../../apps/rustgis-web/src/geolibre.rs");
+        let guide = include_str!("../../../docs/user-guide/analysis.md");
+        assert!(web.contains(&format!("geolibre-wasm@{RELEASE}\"")), "apps/rustgis-web/src/geolibre.rs isn't on {RELEASE}");
+        assert!(guide.contains(&format!("/releases/tag/v{RELEASE})")), "docs/user-guide/analysis.md doesn't link {RELEASE}");
+    }
+
     /// Discovery passes over a runner outside the supported range for the next supported one,
     /// and says why; with only an unsupported one, there is no runner but the reason is given.
     #[test]

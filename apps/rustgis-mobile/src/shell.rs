@@ -1153,6 +1153,54 @@ mod tests {
         assert_eq!(window.poll, Some(5000));
     }
 
+    /// The window around `app`, reading its events from `phone`.
+    fn window_on(app: RustGisApp, phone: Rc<FakePhone>) -> App<FakePhone> {
+        App {
+            app,
+            pushed: Vec::new(),
+            poll: None,
+            locating: false,
+            keeping: false,
+            keyboard: None,
+            typing: None,
+            back: false,
+            bars_light: None,
+            phone: Some(phone),
+            inbox: Inbox::default(),
+            refusals: Refusals::default(),
+            asked: Asked::default(),
+            kept: Rc::default(),
+            refused_picker: Rc::default(),
+            waiting: Vec::new(),
+            problems: Problems::default(),
+            reading: Arc::default(),
+        }
+    }
+
+    /// A text box the system couldn't open is said once, with its reason; one that closed after
+    /// opening says nothing.
+    #[test]
+    fn a_text_box_that_could_not_open_is_said() {
+        use rustgis_engine::platform::Typed;
+        let _held = settings_notices_held();
+        let typed = |failed: Option<&str>| Event::Typed(Typed::Closed { id: "note".into(), failed: failed.map(str::to_string) });
+        for (failed, expected) in [(Some("no keyboard service"), 1), (None, 0)] {
+            let app = RustGisApp::with_sample();
+            let mark = app.session.notice_mark();
+            let phone = Rc::new(FakePhone::default());
+            phone.1.borrow_mut().push(typed(failed));
+            let mut window = window_on(app, phone);
+            window.take_phone_events(&egui::Context::default(), &mut egui::RawInput::default());
+            let said: Vec<_> =
+                window.app.session.notices_since(mark).iter().filter(|n| n.text.contains("text box")).map(|n| n.text.clone()).collect();
+            assert_eq!(said.len(), expected, "{failed:?}: {said:?}");
+            if let Some(why) = failed {
+                assert!(said[0].contains(why), "{said:?}");
+            }
+            assert_eq!(window.app.typed.len(), 1, "the form still gets the close");
+        }
+    }
+
     /// A copy the phone couldn't be asked to take is said once; one it took says nothing.
     #[test]
     fn a_copy_that_cannot_reach_the_clipboard_is_said() {

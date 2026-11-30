@@ -806,6 +806,26 @@ fn a_default_sent_back_as_text_is_left_to_the_runner() {
     );
 }
 
+/// A `.tif` output that holds JSON is read under another name, but what the reader says names the
+/// file the tool wrote, not the renamed one the user never sees.
+#[test]
+fn a_json_read_from_a_tif_is_named_as_written() {
+    let job = Job {
+        tool: "longest_flowpath".into(),
+        name: "Longest Flowpath".into(),
+        files: Vec::new(),
+        args: Vec::new(),
+        outputs: vec![("output.tif".into(), "Flowpaths".into())],
+        crs: Crs::from_epsg(32632).unwrap(),
+        notes: Vec::new(),
+    };
+    let city = br#"{"type":"CityJSON","version":"2.0","CityObjects":{},"vertices":[]}"#;
+    let r = finish(&job, &[("output.tif".into(), city.to_vec())], &[], None);
+    let said: Vec<&String> = r.messages.iter().chain(r.losses.iter().map(|l| &l.text)).collect();
+    assert!(said.iter().any(|m| m.contains("output.tif") && m.contains("transform")), "{said:?}");
+    assert!(said.iter().all(|m| !m.contains("output.json")), "{said:?}");
+}
+
 /// Longest Flowpath's manifest calls its output a raster, so it is asked for a `.tif`, and the
 /// tool writes GeoJSON lines into it: they come back as a vector layer, not as a GeoTIFF that
 /// fails to read (#2762). A real GeoTIFF named `.tif` is still read as one.

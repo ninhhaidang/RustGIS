@@ -563,9 +563,12 @@ fn add_layer(
         Source::Archive { path, kind, vector, zoom: (zmin, zmax) } => {
             // RustGIS opens an MBTiles file on this computer, and an archive on a network share
             // by no address.
-            // (A share's path, `\\server\share\…` or `//server/share/…`, is refused before the
-            // file is looked for: looking reaches the server.)
-            let share = path.starts_with("file://") || path.starts_with("\\\\") || path.starts_with("//");
+            // (A share's path, any that starts with two separators of either kind as Windows reads
+            // it: `\\server\share\…`, `//server/share/…`, `/\server\share\…`, is refused before
+            // the file is looked for: looking reaches the server, as `rustgis_map::tiles::check_path`
+            // refuses it.)
+            let sep = |b: Option<&u8>| matches!(b, Some(b'/' | b'\\'));
+            let share = path.starts_with("file://") || (sep(path.as_bytes().first()) && sep(path.as_bytes().get(1)));
             if share || (*kind == "mbtiles" && path.contains("://")) {
                 let at = if share { "on a network share" } else { "at a web address" };
                 report.lost(

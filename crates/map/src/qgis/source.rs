@@ -1123,6 +1123,9 @@ fn check_image_source(file: &str, dir: &str, resolve: bool) -> Result<ImageSourc
         Ok(ImageSource::Base64)
     } else if file.get(..11).is_some_and(|p| p.eq_ignore_ascii_case("attachment:")) {
         Err("whose image is kept inside the .qgz project, which RustGIS doesn't read it from")
+    } else if file.get(..5).is_some_and(|p| p.eq_ignore_ascii_case("file:")) {
+        // A local file, not one on the web: said as such, with what to do.
+        Err("whose image is given as a file: address, which picture annotations don't read; give its path")
     } else if file.contains("://") {
         Err("whose image is at a web address, which RustGIS doesn't fetch")
     } else if !is_relative(file) && is_under_project_dir(file, dir) {

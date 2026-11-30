@@ -732,7 +732,8 @@ impl Bridge<'_> {
         // Without `network`, no command may bring in a tile address (a map file read from text
         // carries its tile layers), or introduce a new legend address on an existing tile layer
         // (clearing or removing legends requires no network). On violation, each pre-existing map's
-        // tiles are restored from its snapshot rather than dropping modified layers. Where a layer
+        // whole tile set rolls back to its snapshot, so the command's other tile edits (visibility,
+        // opacity) are undone with the address that broke the rule. Where a layer
         // fetches from is decided by its address, kind, subdomains, row order and legend addresses.
         // Its name, attribution and opacity never reach a server, and its tile size reaches one
         // only as `{width}`/`{height}` (256 or 512).
@@ -771,7 +772,7 @@ impl Bridge<'_> {
                         m.tiles.retain(allowed);
                     }
                 }
-                res = Err(format!("{} needs the 'network' permission to add tile layers", self.plugin.manifest.name));
+                res = Err(format!("{} needs the 'network' permission to add tile layers or legend addresses", self.plugin.manifest.name));
             }
         }
         self.s.fix_active_layer();

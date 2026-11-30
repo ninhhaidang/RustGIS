@@ -1475,10 +1475,10 @@ mod tests {
     }
 
     #[test]
-    fn every_option_read_with_opt_is_checked_by_check_values() {
+    fn every_option_read_with_opt_num_or_side_is_checked_by_check_values() {
         let source = include_str!("main.rs");
         let mut missing = Vec::new();
-        for call in ["opt(&args, \"", "opt(args, \""] {
+        for call in ["opt(&args, \"", "opt(args, \"", "num(&args, \"", "num(args, \"", "side(&mut s, &args, \""] {
             for part in source.split(call).skip(1) {
                 let flag = format!("--{}", part.trim_start_matches('-').split('"').next().unwrap_or(""));
                 if !VALUE_FLAGS.contains(&flag.as_str()) {
@@ -1486,7 +1486,7 @@ mod tests {
                 }
             }
         }
-        assert!(missing.is_empty(), "read with opt but not in VALUE_FLAGS: {missing:?}");
+        assert!(missing.is_empty(), "read with opt, num or side but not in VALUE_FLAGS: {missing:?}");
     }
 
     /// An environment with no keys.

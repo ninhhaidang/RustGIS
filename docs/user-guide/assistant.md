@@ -154,7 +154,9 @@ Changing this setting stops the current run, including a delegated subagent, so 
 requests use the new policy. A request already sent may still finish at the provider.
 The setting is saved for OpenRouter alone. On the command line, set
 `RUSTGIS_OPENROUTER_DATA_COLLECTION=allow` to turn the filter off; other values keep it on.
-Other providers' requests are unaffected.
+Other providers' requests are unaffected. The filter goes with the OpenRouter preset, also when
+its **Address** is changed: a server other than OpenRouter that refuses unknown fields may reject
+requests; turn Private routing off for it.
 
 ### Signing in with ChatGPT
 

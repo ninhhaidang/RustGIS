@@ -106,7 +106,7 @@ jobs:
           if grep -q 'data-cargo-profile=' apps/rustgis-web/index.html; then echo "::error::apps/rustgis-web/index.html still names a Cargo profile" >&2; exit 1; fi
           (cd apps/rustgis-web && "$RUNNER_TEMP/bin/trunk" build --locked --cargo-profile dev)
           cargo xtask web-pwa dist/web
-          node apps/rustgis-web/smoke/run.mjs --dist dist/web --chrome "$(command -v google-chrome)"
+          node apps/rustgis-web/smoke/run.mjs --dist dist/web --chrome google-chrome
 
   # The iOS app (apps/rustgis-mobile, #1902): linted for devices and built for the Simulator,
   # where macOS is tested (pushes to main, a manual run on every platform, a pull request labelled
