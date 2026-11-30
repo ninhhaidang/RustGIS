@@ -5555,7 +5555,7 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
         let left_out = parts_left_out(url, &bytes, p);
         let cut = url_name_cut("Add Data From URL", url, p, &bytes);
         // A WCS coverage's own system it was asked for in, for an answer that doesn't say it.
-        let asked = if b(p, "coverage") == Some(true) { super::raster::coverage_system(p, url) } else { None };
+        let asked = if b(p, "coverage") == Some(true) { super::raster::coverage_system(s, p, url) } else { None };
         let r = super::raster::add_named_bytes_read(s, p, name, bytes, b(p, "zoom"), None, asked).map_err(named)?;
         if let Some(n) = left_out {
             s.notify(n, false);
@@ -7241,6 +7241,18 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
     // paging.
     let bytes = if service {
         let label = ps(p, "name").map(str::to_string).unwrap_or_else(|| crate::sources::address_in_message(&url));
+        // A WFS type asked in its own system answered with an exception report (which may refuse
+        // that system): said as `service.add` says it, with how to ask in degrees instead (the app
+        // downloaded this answer, so it isn't asked again here).
+        if super::service::is_exception_report(&bytes)
+            && let Some(lonlat) = rustgis_data::ogc::wfs_lonlat_fallback(&url)
+        {
+            let asked = rustgis_data::ogc::asked_system(&url).map(|c| c.label()).unwrap_or_default();
+            return Err(format!(
+                "{label}: asked in its own system ({asked}), the server answered with an exception report, which may refuse that system; to ask for its features in EPSG:4326 instead, add the same address, its other parameters kept, with SRSNAME=EPSG:4326 ({})",
+                crate::sources::address_in_message(&lonlat)
+            ));
+        }
         super::service::features_answer(s, &label, &url, bytes, bounds)
     } else {
         bytes
@@ -7261,7 +7273,7 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
     let drawn = s.landed_pages.iter().position(|(d, _)| *d == id).map(|i| s.landed_pages.remove(i).1);
     #[cfg(target_arch = "wasm32")]
     let drawn = None;
-    let asked = if coverage { super::raster::coverage_system(p, &url) } else { None };
+    let asked = if coverage { super::raster::coverage_system(s, p, &url) } else { None };
     let r = super::raster::add_named_bytes_read(s, p, name, bytes, b(p, "zoom"), drawn, asked)?;
     if let Some(n) = left_out {
         s.notify(n, false);
@@ -8438,8 +8450,9 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         _ => String::new(),
     };
     let order = if rest.by_number { "by number" } else { "in text order" };
-    // A view that holds the whole source says nothing.
-    let part = l.source.as_ref().is_some_and(|src| !src.holds_only(l.dataset.features.len() as u64));
+    // A view that holds the whole source says nothing. Asked only when there is something to say
+    // (a GeoPackage's kept count steps through rows to tell).
+    let part = from_view.is_some() && l.source.as_ref().is_some_and(|src| !src.holds_only(l.dataset.features.len() as u64));
     let from_view = from_view.filter(|_| part).map(|then| (l.dataset.kept_features(&l.visible_rows()).count(), then));
     let mut dropped = None;
     let out = with(s, p, |l| {

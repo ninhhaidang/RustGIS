@@ -98,12 +98,19 @@ fn a_wfs_type_whose_system_is_refused_is_asked_in_degrees() {
         r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[7.44,46.95]}}]}"#,
     );
     let mut s = Session::new(Project::default());
+    // Downloaded by the app (the browser, a plugin): the refusal is said, with the address in
+    // degrees to add instead, not read as a broken file.
+    s.downloaded.push((21, refusal.as_bytes().to_vec()));
+    let e = s.run("layer.addDownload", &json!({"id": 21, "url": url, "name": "Towns", "service": true})).unwrap_err();
+    assert!(e.starts_with("Towns: asked in its own system (EPSG:2056), the server answered with an exception report"), "{e}");
+    assert!(e.contains("may refuse that system") && e.contains("EPSG:4326 instead"), "{e}");
+    assert!(e.contains("SRSNAME=EPSG:4326"), "{e}");
     s.run("service.add", &json!({"url": format!("{}/refuses", server.base), "layer": "towns", "text": text, "name": "Towns"})).unwrap();
     assert_eq!(first_point(&s, "Towns"), (Crs::LonLat, 7.44, 46.95));
     let said = notices(&s);
     assert!(
-        said.iter()
-            .any(|n| n.starts_with("Towns: the server refused its own system (EPSG:2056") && n.ends_with("asked for in EPSG:4326 instead")),
+        said.iter().any(|n| n.starts_with("Towns: asked in its own system (EPSG:2056), the server answered with an exception report")
+            && n.ends_with("asked for in EPSG:4326 instead")),
         "{said:?}"
     );
 }
@@ -294,17 +301,40 @@ fn a_coverage_answer_without_its_system_is_read_in_the_one_asked_for() {
         }
         assert!(s.run("layer.addDownload", &q).is_err(), "{crs:?}");
     }
-    // A coverageCrs that isn't usable leaves it to the address; a usable one comes first.
+    // A coverageCrs that isn't usable leaves it to the address too.
     s.downloaded.push((14, tiff.clone()));
     let added = s
         .run("layer.addDownload", &json!({"id": 14, "url": get, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:4326"}))
         .unwrap();
     assert_eq!(crs_of(&s, &added["layer"]), lv95);
+    // The address's system comes before another given: the answer is in the one asked for.
     s.downloaded.push((15, tiff.clone()));
     let added = s
         .run("layer.addDownload", &json!({"id": 15, "url": get, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:21781"}))
         .unwrap();
-    assert_eq!(crs_of(&s, &added["layer"]), Crs::from_epsg(21781).unwrap());
+    assert_eq!(crs_of(&s, &added["layer"]), lv95);
+    assert!(notices(&s).iter().any(|n| n.contains("not in coverageCrs")), "{:?}", notices(&s));
+    // An address asking for longitude/latitude isn't read in a projected coverageCrs.
+    let in_degrees = get.replace(
+        "EPSG/0/2056&OUTPUTCRS=http://www.opengis.net/def/crs/EPSG/0/2056",
+        "EPSG/0/2056&OUTPUTCRS=http://www.opengis.net/def/crs/EPSG/0/4326",
+    );
+    assert_ne!(in_degrees, get);
+    let mut q = Session::new(Project::default());
+    q.downloaded.push((16, tiff.clone()));
+    let added =
+        q.run("layer.addDownload", &json!({"id": 16, "url": in_degrees, "name": "Terrain", "coverage": true, "coverageCrs": "EPSG:2056"}));
+    // Its metres can't be placed without a system: refused, never read in LV95.
+    assert!(added.is_err(), "{added:?}");
+    // The coverageCrs set aside is said, whatever the read then does.
+    let mut q = Session::new(Project::default());
+    let p = json!({"coverageCrs": "EPSG:2056"});
+    assert_eq!(crate::cmd::raster::coverage_system(&mut q, &p, &in_degrees), None);
+    assert!(q.notices_since(0).iter().any(|n| n.text.contains("another system than coverageCrs")));
+    // An empty OUTPUTCRS names nothing: coverageCrs decides.
+    let empty = in_degrees.replace("OUTPUTCRS=http://www.opengis.net/def/crs/EPSG/0/4326", "OUTPUTCRS=");
+    assert_ne!(empty, in_degrees);
+    assert_eq!(crate::cmd::raster::coverage_system(&mut q, &p, &empty), Some(lv95));
     // Added by address, as the command line adds service.coverage's address: the address says
     // the system, or coverageCrs does.
     let added = s.run("layer.addUrl", &json!({"url": get, "name": "By address", "coverage": true})).unwrap();

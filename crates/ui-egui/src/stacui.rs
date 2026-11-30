@@ -715,28 +715,21 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         Asked::Children(url) => match r.and_then(|f| Ok((f.origin.reach(), catalog::parse_children_noted(&f.bytes, &f.origin)?))) {
             Ok((reach, listing)) => {
                 if listing.refused > 0 {
-                    app.session.notify(
-                        i18n::fmt("{n} catalog links were refused by the document's network reach", &[("n", &listing.refused.to_string())]),
-                        false,
-                    );
+                    app.session.notify(links_refused(listing.refused), false);
                 }
                 if listing.skipped > 0 {
-                    app.session.notify(
-                        i18n::fmt(
-                            "{n} catalog links were left out because their addresses are missing, invalid or not HTTP(S)",
-                            &[("n", &listing.skipped.to_string())],
-                        ),
-                        false,
-                    );
+                    app.session.notify(links_unusable(listing.skipped), false);
                 }
                 if listing.omitted > 0 {
-                    app.session.notify(
+                    let note = if listing.omitted == 1 {
+                        i18n::fmt("1 catalog link was left out because the listing limit was reached", &[])
+                    } else {
                         i18n::fmt(
                             "{n} catalog links were left out because the listing limit was reached",
                             &[("n", &listing.omitted.to_string())],
-                        ),
-                        false,
-                    );
+                        )
+                    };
+                    app.session.notify(note, false);
                 }
                 let c = listing.links;
                 st.node_reach = Some(reach);
@@ -800,19 +793,10 @@ fn poll_walk(app: &mut RustGisApp, ctx: &egui::Context) {
         return;
     }
     if walk.refused() > 0 {
-        app.session.notify(
-            i18n::fmt("{n} catalog links were refused by the document's network reach", &[("n", &walk.refused().to_string())]),
-            false,
-        );
+        app.session.notify(links_refused(walk.refused()), false);
     }
     if walk.skipped() > 0 {
-        app.session.notify(
-            i18n::fmt(
-                "{n} catalog links were left out because their addresses are missing, invalid or not HTTP(S)",
-                &[("n", &walk.skipped().to_string())],
-            ),
-            false,
-        );
+        app.session.notify(links_unusable(walk.skipped()), false);
     }
     let st = &mut app.ui.stac;
     let n = walk.items().len().to_string();
@@ -828,8 +812,12 @@ fn poll_walk(app: &mut RustGisApp, ctx: &egui::Context) {
         i18n::fmt("Showing {n} items ({f} documents couldn't be read)", &[("n", &n), ("f", &walk.failed.to_string())])
     } else if walk.cut && walk.items().len() < 50 {
         i18n::fmt("Showing {n} items (some catalogs were too deep or too large to read: pick a catalog further down)", &[("n", &n)])
+    } else if walk.refused() == 1 {
+        i18n::fmt("Showing {n} items (1 catalog link was refused)", &[("n", &n)])
     } else if walk.refused() > 0 {
         i18n::fmt("Showing {n} items ({f} catalog links were refused)", &[("n", &n), ("f", &walk.refused().to_string())])
+    } else if walk.skipped() == 1 {
+        i18n::fmt("Showing {n} items (1 catalog link was skipped)", &[("n", &n)])
     } else if walk.skipped() > 0 {
         i18n::fmt("Showing {n} items ({s} catalog links were skipped)", &[("n", &n), ("s", &walk.skipped().to_string())])
     } else {
@@ -2878,6 +2866,24 @@ fn formatted(ui: &mut egui::Ui, id: usize, doc: &serde_json::Value, rows: &[Asse
     add
 }
 
+/// The notice of `n` catalog links refused by the document's network reach, one or several.
+fn links_refused(n: usize) -> String {
+    if n == 1 {
+        i18n::fmt("1 catalog link was refused by the document's network reach", &[])
+    } else {
+        i18n::fmt("{n} catalog links were refused by the document's network reach", &[("n", &n.to_string())])
+    }
+}
+
+/// The notice of `n` catalog links left out for an address that can't be used, one or several.
+fn links_unusable(n: usize) -> String {
+    if n == 1 {
+        i18n::fmt("1 catalog link was left out because its address is missing, invalid or not HTTP(S)", &[])
+    } else {
+        i18n::fmt("{n} catalog links were left out because their addresses are missing, invalid or not HTTP(S)", &[("n", &n.to_string())])
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4086,7 +4092,7 @@ mod tests {
             let notices = app.session.notices_since(mark);
             assert_eq!(notices.len(), usize::from(refused));
             if refused {
-                assert!(notices[0].text.contains("1 catalog links were refused"));
+                assert!(notices[0].text.contains("1 catalog link was refused"), "{}", notices[0].text);
             }
         }
     }
@@ -4129,8 +4135,8 @@ mod tests {
         assert_eq!(app.ui.stac.children.len(), 2000);
         let notices = app.session.notices_since(mark);
         assert_eq!(notices.len(), 3);
-        assert!(notices.iter().any(|n| n.text.contains("1 catalog links were refused")));
-        assert!(notices.iter().any(|n| n.text.contains("1 catalog links were left out because their addresses")));
+        assert!(notices.iter().any(|n| n.text.contains("1 catalog link was refused")));
+        assert!(notices.iter().any(|n| n.text.contains("1 catalog link was left out because its address")));
     }
 
     /// A public item, as a search of `https://stac.example/api` found it: with its own address when `own`.

@@ -1080,7 +1080,7 @@ fn add_field(s: &mut Session, p: &Json) -> CmdResult {
     if table {
         rustgis_data::progress::begin(ds.features.len());
     }
-    // A table's runs ahead on a worker, with progress and Cancel ([`table_ahead`]).
+    // A table's edit runs ahead on a worker, with progress and Cancel ([`table_ahead`]).
     ds.features.try_add_columns(
         1,
         Value::Null,

@@ -2295,13 +2295,26 @@ fn grid_labels(root: &Node, env: [&str; 2], north_first: bool) -> Option<(String
 /// doesn't say its system is read in it. `None` for longitude/latitude, a system RustGIS doesn't
 /// read, and any other address.
 pub fn coverage_request_system(url: &str) -> Option<crate::raster::Crs> {
+    let decoded = |v: &str| v.replace("%3A", ":").replace("%3a", ":").replace("%2F", "/").replace("%2f", "/");
+    let named = coverage_request_named(url).map(decoded)?;
+    projected_system(&named).map(|(_, crs)| crs)
+}
+
+/// The system a WCS GetCoverage address names, as written: WCS 2.0's `OUTPUTCRS`, WCS 1.0's
+/// `RESPONSE_CRS`, else its `CRS`. `None` for an address naming none, and any other address.
+fn coverage_request_named(url: &str) -> Option<&str> {
     let is = |key: &str, value: &str| query_value(url, key).is_some_and(|v| v.eq_ignore_ascii_case(value));
     if !(is("service", "wcs") && is("request", "getcoverage")) {
         return None;
     }
-    let decoded = |v: &str| v.replace("%3A", ":").replace("%3a", ":").replace("%2F", "/").replace("%2f", "/");
-    let named = ["outputcrs", "response_crs", "crs"].iter().find_map(|k| query_value(url, k)).map(decoded)?;
-    projected_system(&named).map(|(_, crs)| crs)
+    // An empty value names nothing.
+    ["outputcrs", "response_crs", "crs"].iter().find_map(|k| query_value(url, k).filter(|v| !v.trim().is_empty()))
+}
+
+/// Whether a WCS GetCoverage address names the system it asks its coverage in at all (as
+/// [`coverage_request_system`] reads it), whichever system that is.
+pub fn coverage_request_names_system(url: &str) -> bool {
+    coverage_request_named(url).is_some()
 }
 
 /// Whether a coverage's axis labels name the north-south axis first (`N E`), the east-west one
@@ -2514,14 +2527,17 @@ pub struct RecordPage {
 /// Characters of a search's words a catalogue is asked for.
 pub const MAX_SEARCH_WORDS: usize = 200;
 
-/// A search's words as a catalogue is asked for them, and how many characters were left out: those
-/// XML can't hold (control characters), and those past [`MAX_SEARCH_WORDS`].
+/// A search's words as a catalogue is asked for them, and how many characters were left out:
+/// other control characters and U+FFFE/U+FFFF, which XML can't hold, and those past
+/// [`MAX_SEARCH_WORDS`]. A tab or line break (any control character that is white space) is a
+/// space between words, not left out, so the words on either side stay apart.
 pub fn search_words(words: &str) -> (String, usize, usize) {
     let words = words.trim();
-    let kept: Vec<char> = words.chars().filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')).collect();
-    let unwritable = words.chars().count() - kept.len();
+    let spaced = words.chars().map(|c| if c.is_control() && c.is_whitespace() { ' ' } else { c });
+    let kept: Vec<char> = spaced.filter(|c| !c.is_control() && !matches!(c, '\u{FFFE}' | '\u{FFFF}')).collect();
+    let left_out = words.chars().count() - kept.len();
     let text: String = kept.iter().take(MAX_SEARCH_WORDS).collect();
-    (text.trim().to_string(), unwritable, kept.len().saturating_sub(MAX_SEARCH_WORDS))
+    (text.trim().to_string(), left_out, kept.len().saturating_sub(MAX_SEARCH_WORDS))
 }
 
 /// The GetRecords request (CSW 2.0.2, Dublin Core records) of a search: words anywhere in the
@@ -3687,8 +3703,12 @@ pub(crate) fn arcgis_error_text(v: &serde_json::Value) -> Option<String> {
     Some(format!("service error: {code}: {message}"))
 }
 
+/// What [`page_error_detail`] says of a cause it can't show: a constant, so no address leaks.
+const HIDDEN_CAUSE: &str = " (its cause isn't shown, as it holds the address)";
+
 /// An optional detail for a page notice. URL paths can hold keys. When an error contains
-/// an address, repeat only a parsed status or a fixed reason from the fetcher.
+/// an address, repeat only a parsed status or a fixed reason from the fetcher; another cause is
+/// said to exist ([`HIDDEN_CAUSE`]) but not shown.
 fn page_error_detail(error: &str) -> String {
     use crate::diagnostics::fetch_reason::*;
     if error.contains("://") {
@@ -3706,7 +3726,8 @@ fn page_error_detail(error: &str) -> String {
                         .find_map(|(reason, separator)| tail.strip_prefix(reason)?.starts_with(separator).then_some(reason))
                 })
             });
-        return reason.map_or_else(String::new, |reason| format!(" ({reason})"));
+        // A cause that matches none holds the address, so it isn't shown; that one exists is.
+        return reason.map_or_else(|| HIDDEN_CAUSE.to_string(), |reason| format!(" ({reason})"));
     }
     let mut error = crate::diagnostics::redact(error);
     crate::diagnostics::cut_with_ellipsis(&mut error, MAX_REASON);
@@ -4485,7 +4506,12 @@ impl Pages {
                 // Bound the XML tree while the original feature rows are still held.
                 let Some(schema) = std::str::from_utf8(&bytes)
                     .ok()
-                    .and_then(|text| crate::xml::parse(text, ParsingOptions { nodes_limit: 4096, ..ParsingOptions::default() }).ok())
+                    // A byte order mark and leading space set aside, as the other XML readers do;
+                    // DTDs still refused.
+                    .and_then(|text| {
+                        let text = text.trim_start_matches('\u{feff}').trim_start();
+                        crate::xml::parse(text, ParsingOptions { nodes_limit: 4096, ..ParsingOptions::default() }).ok()
+                    })
                 else {
                     return self.stop("the feature description couldn't be parsed or is too large; the rest aren't read".into());
                 };
@@ -4819,7 +4845,7 @@ impl Pages {
         let report = page.report;
         match &mut self.decoded {
             None => {
-                self.placed_as = placed_as(&page.dataset, &page.losses, asked_system(&self.url).is_some());
+                self.placed_as = placed_as(&page.dataset, &page.losses, asked_system(&self.url));
                 self.decoded = Some((page.dataset, report, page.losses));
             }
             Some((ds, joined, losses)) => {
@@ -4832,7 +4858,7 @@ impl Pages {
                 // system (`placed_as`), or their positions would be taken for another's. A page
                 // without positions says nothing, and until a page has some, the joined pages take
                 // the system of the next.
-                let page_as = placed_as(&page.dataset, &page.losses, asked_system(&self.url).is_some());
+                let page_as = placed_as(&page.dataset, &page.losses, asked_system(&self.url));
                 let other_crs = matches!((&self.placed_as, &page_as), (Some(joined), Some(this)) if joined != this);
                 let none = crate::GeometryType::None;
                 let other_type =
@@ -4980,10 +5006,11 @@ impl Pages {
             // In degrees as each page joined was judged (`placed_as`), not by the pages' extent
             // together: pages in degrees in different axis orders stay in degrees.
             let degrees = self.placed_as.is_some_and(|p| p.degrees);
-            // Only when no page named one: a system a page named is kept.
+            // Only when no page named one, or those that did named the system asked for: a
+            // system a page named is kept.
             if (losses.no_crs || losses.unread_code)
-                && ds.crs.is_none()
                 && let Some(asked) = asked_system(&self.url)
+                && ds.crs.is_none_or(|c| c == asked)
                 && !degrees
             {
                 ds.held_in = asked;
@@ -5418,8 +5445,9 @@ fn inside(extent: [f64; 4], b: [f64; 4]) -> bool {
     extent[0] >= b[0] && extent[1] >= b[1] && extent[2] <= b[2] && extent[3] <= b[3]
 }
 
-/// What a page with positions says of its system: the one it names (`None`: none, or one by a
-/// code RustGIS can't use, both read in the system asked for when it is projected), and, naming
+/// What a page with positions says of its system: the one it names (`None`: none, one by a code
+/// RustGIS can't use, or the projected system asked for itself, all read in the system asked for,
+/// which is why such pages join), and, naming
 /// none, whether its positions are in degrees (when a projected system was asked for). `None` for
 /// a page without positions.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -5430,10 +5458,11 @@ struct PlacedAs {
     turned: bool,
 }
 
-fn placed_as(ds: &crate::Dataset, losses: &crate::esripbf::Losses, projected_asked: bool) -> Option<PlacedAs> {
+fn placed_as(ds: &crate::Dataset, losses: &crate::esripbf::Losses, asked: Option<crate::raster::Crs>) -> Option<PlacedAs> {
     if !ds.features.iter().any(|f| f.geometry.is_some()) {
         return None;
     }
+    let projected_asked = asked.is_some();
     // Only where a projected system was asked for does it matter whether positions naming none
     // are in degrees: otherwise they are read as longitude/latitude, as one naming WGS 84 is, so
     // those pages join, as on main; one naming another system doesn't.
@@ -5446,6 +5475,11 @@ fn placed_as(ds: &crate::Dataset, losses: &crate::esripbf::Losses, projected_ask
         let as_is = !e.is_empty() && in_degrees([e.min_x, e.min_y, e.max_x, e.max_y]);
         let turned = !e.is_empty() && !as_is && in_degrees([e.min_y, e.min_x, e.max_y, e.max_x]);
         return Some(PlacedAs { named: None, degrees: as_is || turned, turned });
+    }
+    // Naming the system asked for: read in it, as a page naming none and not in degrees is, so
+    // the two join.
+    if ds.crs.is_some() && ds.crs == asked {
+        return Some(PlacedAs { named: None, degrees: false, turned: false });
     }
     Some(PlacedAs { named: Some(ds.crs.unwrap_or(crate::raster::Crs::LonLat)), degrees: false, turned: false })
 }
@@ -5568,6 +5602,9 @@ pub enum Assumed {
     /// It named no system, and its positions are in degrees though a projected system was asked
     /// for (a server that didn't convert): read in longitude/latitude.
     DegreesUnnamed,
+    /// Its positions are north first, but turning them round would take more memory than a read
+    /// may ([`turn_limit`]): read as they came.
+    TooLargeToTurn,
 }
 
 impl Assumed {
@@ -5577,7 +5614,9 @@ impl Assumed {
     pub fn loss(self) -> Option<crate::loss::LossCode> {
         match self {
             Assumed::Unnamed | Assumed::NotDegrees => None,
-            Assumed::Unread | Assumed::InDegrees | Assumed::InAsked | Assumed::DegreesUnnamed => Some(crate::loss::LossCode::AssumedCrs),
+            Assumed::Unread | Assumed::InDegrees | Assumed::InAsked | Assumed::DegreesUnnamed | Assumed::TooLargeToTurn => {
+                Some(crate::loss::LossCode::AssumedCrs)
+            }
         }
     }
 
@@ -5602,8 +5641,25 @@ impl Assumed {
             Assumed::DegreesUnnamed => {
                 "{n} service answer(s) named no coordinate system, and their positions are in degrees though another system was asked for: read in longitude/latitude"
             }
+            Assumed::TooLargeToTurn => {
+                "{n} service answer(s) were too large to turn their positions round (north first), so they are read as they came and may draw out of place: filter the layer or ask a smaller area"
+            }
         }
     }
+}
+
+/// The least memory [`turn_limit`] allows, and its limit in the browser.
+const TURN_FLOOR: usize = 512 << 20;
+/// The most memory [`turn_limit`] allows, however much the computer has.
+const TURN_CEILING: usize = 3 << 30;
+/// What turning an answer's positions round takes, a multiple of its bytes ([`rewritten`]).
+const TURN_COST: usize = 16;
+
+/// Most memory, in bytes, turning an answer's positions round may take: on the desktop a quarter
+/// of the computer's memory, from [`TURN_FLOOR`] up to [`TURN_CEILING`]; less once RustGIS holds
+/// more than half of it ([`crate::memory::planned`], #2431).
+fn turn_limit() -> usize {
+    crate::memory::planned(TURN_FLOOR, TURN_CEILING, 1)
 }
 
 /// A service's GeoJSON answer to `url` made ready to read: in the projected system `url` asks it
@@ -5618,7 +5674,8 @@ impl Assumed {
 /// naming another system RustGIS reads is read in it; with no bounds, or positions that fit none
 /// of them, it is read as it names itself, else as asked.
 ///
-/// What it assumed is given back to be said: a system named that RustGIS doesn't read, or none
+/// What it assumed is given back to be said (second), and positions it left unturned for their
+/// size (third, [`Assumed::TooLargeToTurn`]): a system named that RustGIS doesn't read, or none
 /// where the positions can't be checked, read as asked; a system named against what the positions
 /// show. Positions turned round because the layer's bounds show them north first aren't said:
 /// the bounds decide it, as they do for [`fix_axes`].
@@ -5629,8 +5686,52 @@ impl Assumed {
 /// The common case, an answer in the system asked for that names it or none, takes no copy: a
 /// member is added at its end, in place. Turning positions round, or replacing a member, reads
 /// the whole answer, as [`fix_axes`] does.
-pub fn place_answer(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>) -> (Vec<u8>, Option<Assumed>) {
-    let Some(crs) = asked_system(url) else { return (fix_axes(&bytes, bounds).unwrap_or(bytes), None) };
+pub fn place_answer(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>) -> (Vec<u8>, Option<Assumed>, Option<Assumed>) {
+    place_answer_within(bytes, url, bounds, turn_limit())
+}
+
+/// [`place_answer`] turning positions round only within `limit` bytes of memory ([`TURN_COST`]
+/// times the answer): past it they are read as they came, and [`Assumed::TooLargeToTurn`] comes
+/// back third, beside anything else it assumed, both to be said.
+fn place_answer_within(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>, limit: usize) -> (Vec<u8>, Option<Assumed>, Option<Assumed>) {
+    let too_large = bytes.len().saturating_mul(TURN_COST) > limit;
+    let Some(crs) = asked_system(url) else {
+        if too_large && latitude_first(positions_extent(&bytes), bounds) {
+            return (bytes, None, Some(Assumed::TooLargeToTurn));
+        }
+        return (fix_axes(&bytes, bounds).unwrap_or(bytes), None, None);
+    };
+    place_within(bytes, crs, bounds, too_large)
+}
+
+/// [`place_answer`] for an answer asked in `crs`; `too_large` to turn its positions round.
+fn place_within(
+    bytes: Vec<u8>,
+    crs: crate::raster::Crs,
+    bounds: Option<[f64; 4]>,
+    too_large: bool,
+) -> (Vec<u8>, Option<Assumed>, Option<Assumed>) {
+    // Set when positions that should be turned round are left as they came.
+    let unturned = std::cell::Cell::new(false);
+    let turned = |turn: bool| {
+        if turn && too_large {
+            unturned.set(true);
+            false
+        } else {
+            turn
+        }
+    };
+    let (bytes, assumed) = place_turned(bytes, crs, bounds, &turned);
+    (bytes, assumed, unturned.get().then_some(Assumed::TooLargeToTurn))
+}
+
+/// [`place_within`]: `turned` says whether positions that should be turned round are.
+fn place_turned(
+    bytes: Vec<u8>,
+    crs: crate::raster::Crs,
+    bounds: Option<[f64; 4]>,
+    turned: &dyn Fn(bool) -> bool,
+) -> (Vec<u8>, Option<Assumed>) {
     let Some((extent, top)) = scan_answer(&bytes) else { return (bytes, None) };
     let named = named(top.crs.as_ref(), crs);
     // Named in another system RustGIS reads: read in it, unless its positions are in degrees
@@ -5640,13 +5741,14 @@ pub fn place_answer(bytes: Vec<u8>, url: &str, bounds: Option<[f64; 4]>) -> (Vec
     // system asked for is put in one (`rewritten`).
     // (An object with no `type` isn't GeoJSON: named in place as before, for the reader to refuse.)
     let collection = top.kind.as_deref().is_none_or(|k| k == "FeatureCollection");
-    let as_asked = |bytes: Vec<u8>, turn: bool| rewritten(&bytes, Some(crs_member(crs)), turn).unwrap_or(bytes);
+    let as_asked = |bytes: Vec<u8>, turn: bool| rewritten(&bytes, Some(crs_member(crs)), turned(turn)).unwrap_or(bytes);
     // Turned round when latitude first: as `fix_axes` judges it, from the extent read already, or
     // when only that order lies within degrees' range.
     let lonlat = |bytes: Vec<u8>, drop_member: bool| {
         let only_turned = extent.is_some_and(|[x0, y0, x1, y1]| !in_degrees([x0, y0, x1, y1]) && in_degrees([y0, x0, y1, x1]));
         // Turned by the bounds only into degrees' range.
-        let turn = only_turned || (latitude_first(extent, bounds) && extent.is_some_and(|[x0, y0, x1, y1]| in_degrees([y0, x0, y1, x1])));
+        let turn =
+            turned(only_turned || (latitude_first(extent, bounds) && extent.is_some_and(|[x0, y0, x1, y1]| in_degrees([y0, x0, y1, x1]))));
         if turn || drop_member { rewritten(&bytes, None, turn).unwrap_or(bytes) } else { bytes }
     };
     match (at, named) {
@@ -6450,6 +6552,39 @@ mod tests {
         assert!(fix_axes(deep.as_bytes(), hamburg).is_none());
     }
 
+    /// Positions north first are turned round only within the memory a read may take: past it,
+    /// the answer is read as it came and that is said; under it, turned and nothing said.
+    #[test]
+    fn an_answer_too_large_to_turn_is_read_as_it_came_and_said() {
+        let wfs = "https://x.org/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=a&OUTPUTFORMAT=application%2Fjson&SRSNAME=EPSG:2056&COUNT=50000";
+        let bern = Some([7.3, 46.9, 7.5, 47.0]);
+        let north_first = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[1200000,2600000]}}]}"#;
+        let first = |bytes: &[u8]| {
+            let v: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+            v["features"][0]["geometry"]["coordinates"][0].as_f64().unwrap()
+        };
+        let (turned, _, said) = place_answer_within(north_first.as_bytes().to_vec(), wfs, bern, usize::MAX);
+        assert_eq!((first(&turned), said), (2_600_000.0, None));
+        let (kept, _, said) = place_answer_within(north_first.as_bytes().to_vec(), wfs, bern, 1);
+        assert_eq!((first(&kept), said), (1_200_000.0, Some(Assumed::TooLargeToTurn)));
+        // Another assumption is kept beside it: a system named that RustGIS doesn't read.
+        let unread = north_first.replace(
+            r#""type":"FeatureCollection","#,
+            r#""type":"FeatureCollection","crs":{"type":"name","properties":{"name":"EPSG:999999"}},"#,
+        );
+        let (_, other, said) = place_answer_within(unread.into_bytes(), wfs, bern, 1);
+        assert_eq!((other, said), (Some(Assumed::Unread), Some(Assumed::TooLargeToTurn)));
+        assert_eq!(Assumed::TooLargeToTurn.loss(), Some(crate::loss::LossCode::AssumedCrs));
+        // Not asked in a projected system: latitude first by the bounds, as `fix_axes` judges it.
+        let lonlat = wfs.replace("EPSG:2056", "EPSG:4326");
+        let hamburg = Some([9.7, 53.4, 10.3, 53.7]);
+        let lat_first = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[53.55,9.99]}}]}"#;
+        let (turned, _, said) = place_answer_within(lat_first.as_bytes().to_vec(), &lonlat, hamburg, usize::MAX);
+        assert_eq!((first(&turned), said), (9.99, None));
+        let (kept, _, said) = place_answer_within(lat_first.as_bytes().to_vec(), &lonlat, hamburg, 1);
+        assert_eq!((kept.as_slice(), said), (lat_first.as_bytes(), Some(Assumed::TooLargeToTurn)));
+    }
+
     /// A WFS or ArcGIS answer asked in a projected system is read in it (#2032): named when it
     /// isn't, turned round when written north first, and read as longitude/latitude when the
     /// server answered in it anyway; an answer naming another system is left to it. Judged
@@ -6709,6 +6844,46 @@ mod tests {
             }
         };
         assert_eq!((ds.features.len(), ds.coord_crs()), (2, lv95));
+        // A page naming the system asked for and one naming none, both in it, either way round:
+        // joined in it, and the one naming none isn't said to be read as longitude/latitude.
+        let asked_or_none = |id: u64, named: bool, more: bool| {
+            let mut parts = vec![number(7, 0)];
+            if named {
+                parts.push(message(8, &number(1, 2056)));
+            }
+            parts.extend([transform(false, 1.0, 0.0, 0.0), field("OBJECTID", 6)]);
+            if more {
+                parts.push(number(9, 1));
+            }
+            parts.push(feature(&[uint(id), geometry(&[], &[2_600_000, 1_200_000])]));
+            answer(&parts)
+        };
+        for first_named in [false, true] {
+            let mut step = begin_with_pbf(query, 100);
+            let (ds, report, note) = loop {
+                match step {
+                    Step::Fetch(pages) => {
+                        let url = pages.next_url().to_string();
+                        let a = if !url.contains("/query") {
+                            paged.to_vec()
+                        } else if url.contains("resultOffset=1") {
+                            asked_or_none(2, !first_named, false)
+                        } else {
+                            asked_or_none(1, first_named, true)
+                        };
+                        step = (*pages).land(Ok(a));
+                    }
+                    Step::Decoded(ds, report, note) => break (*ds, report, note),
+                    other => panic!("{other:?}"),
+                }
+            };
+            assert_eq!((ds.features.len(), ds.coord_crs(), ds.crs), (2, lv95, Some(lv95)), "first named: {first_named}: {note:?}");
+            assert!(note.as_deref().is_none_or(|n| !n.contains("another coordinate system")), "{note:?}");
+            assert!(!report.messages.iter().any(|m| m.contains("longitude/latitude")), "{:?}", report.messages);
+            for f in ds.features.iter() {
+                assert_eq!(f.geometry, Some(crate::Geometry::Point(crate::Coord::new(2_600_000.0, 1_200_000.0))));
+            }
+        }
         // Two pages with positions: one naming WGS 84, one LV03; and two naming none, one in
         // degrees, one not. Each pair stops after its first page, as read alone.
         let page_at = |id: u64, code: Option<u64>, x: i64, y: i64, more: bool| {
@@ -6916,6 +7091,33 @@ mod tests {
         <xsd:element name="roads" type="roadsType"/>
     </xsd:schema>"#;
 
+    /// A feature description with space or a byte order mark before its root is read as one
+    /// without: the retry in sort order still runs.
+    #[test]
+    fn a_wfs_schema_with_leading_space_still_sorts_the_retry() {
+        let url = "https://wfs.example.org/wfs?SERVICE=WFS&VERSION=2.0.0&REQUEST=GetFeature&TYPENAMES=roads&COUNT=50000";
+        let first = br#"{"features":[{"id":"roads.tmp-9","properties":{"record_number":"9"}},{"id":"roads.tmp-2","properties":{"record_number":"2"}}]}"#;
+        for lead in ["\n  ", "\u{feff}", "\u{feff}\n "] {
+            let spaced = [lead.as_bytes(), WFS_SORT_SCHEMA].concat();
+            let sorted_first = br#"{"features":[{"id":"roads.tmp-1","properties":{"record_number":1}},{"id":"roads.tmp-2","properties":{"record_number":2}}]}"#;
+            let sorted_next = br#"{"features":[{"id":"roads.tmp-9","properties":{"record_number":3}}]}"#;
+            let (bytes, note) = join_pages(url, first.to_vec(), 100, |next| {
+                match (query_value(next, "REQUEST"), query_value(next, "STARTINDEX"), query_value(next, "SORTBY")) {
+                    (Some("DescribeFeatureType"), None, None) => Ok(spaced.clone()),
+                    (_, None, None) => Ok(br#"<FeatureCollection numberMatched="3"/>"#.to_vec()),
+                    (_, Some("2"), None) => Err("http status: 400".into()),
+                    (_, Some("0"), Some("record_number")) => Ok(sorted_first.to_vec()),
+                    (_, Some("2"), Some("record_number")) => Ok(sorted_next.to_vec()),
+                    _ => panic!("unexpected request: {next}"),
+                }
+            });
+            let doc: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            let ids: Vec<_> = doc["features"].as_array().unwrap().iter().map(|f| f["id"].as_str().unwrap()).collect();
+            assert_eq!(ids, ["roads.tmp-1", "roads.tmp-2", "roads.tmp-9"], "{lead:?}: {note:?}");
+            assert_eq!(note, None);
+        }
+    }
+
     /// A server without a natural order needs the same explicit sort from offset zero onward.
     #[test]
     fn wfs_restarts_rejected_offset_pages_in_schema_order() {
@@ -7005,7 +7207,11 @@ mod tests {
                 ),
                 "the first sorted page had a missing or unusable sort value",
             ),
-            (None, Err("cannot read https://wfs.example.org/private-path"), "the first sorted page couldn't be read;"),
+            (
+                None,
+                Err("cannot read https://wfs.example.org/private-path"),
+                "the first sorted page couldn't be read (its cause isn't shown, as it holds the address);",
+            ),
         ] {
             let (bytes, note) = join_pages(url, first.to_vec(), 100, |next| {
                 match (query_value(next, "REQUEST"), query_value(next, "STARTINDEX"), query_value(next, "SORTBY")) {
@@ -7176,7 +7382,7 @@ mod tests {
             ("http status: 500", " (http status: 500)"),
             ("http status: 500: https://wfs.example.org/private-path", " (HTTP 500)"),
             ("the request timed out", " (the request timed out)"),
-            ("cannot read https://wfs.example.org/private-path", ""),
+            ("cannot read https://wfs.example.org/private-path", HIDDEN_CAUSE),
             ("https://wfs.example.org/private-path: that address is never fetched", " (that address is never fetched)"),
         ] {
             let (bytes, note) = join_pages(url, first.to_vec(), 100, |next| {
@@ -7215,7 +7421,10 @@ mod tests {
             assert_eq!(page_error_detail(&error), format!(" ({reason})"), "{text}");
             assert_eq!(page_error_detail(&format!("untrusted prefix {error}")), format!(" ({reason})"));
         }
-        assert_eq!(page_error_detail("https://example.invalid/private-path: other text"), "");
+        // A cause that holds the address: that there is one is said, never the address.
+        let hidden = page_error_detail("https://example.invalid/private-path: other text");
+        assert_eq!(hidden, HIDDEN_CAUSE);
+        assert!(!hidden.contains("example.invalid") && !hidden.contains("private-path"), "{hidden}");
     }
 
     /// The caller's sort stays in the feature requests, and hits never add an inferred sort.
@@ -9972,7 +10181,10 @@ mod tests {
         assert_eq!(literal(r"100%_a\b"), r"%100\%\_a\\b%");
         assert_eq!(literal("a\u{7}b\u{FFFF}c"), "%abc%");
         assert_eq!(literal(&"é".repeat(250)), format!("%{}%", "é".repeat(200)));
-        assert_eq!(search_words(" a\tb "), ("ab".to_string(), 1, 0));
+        // A tab or line break keeps the words apart; another control character is left out.
+        assert_eq!(search_words(" a\tb\nc "), ("a b c".to_string(), 0, 0));
+        assert_eq!(search_words("a\u{0B}b\u{0C}c\u{85}d"), ("a b c d".to_string(), 0, 0));
+        assert_eq!(search_words("a\u{7}b"), ("ab".to_string(), 1, 0));
         assert_eq!(search_words(&"é".repeat(250)), ("é".repeat(200), 0, 50));
         assert_eq!(search_words("solos"), ("solos".to_string(), 0, 0));
 

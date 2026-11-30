@@ -839,16 +839,44 @@ fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
     add_named_bytes(s, p, name, bytes, b(p, "zoom"))
 }
 
-/// The system a WCS coverage was asked for in, for an answer that doesn't say its own:
-/// `"coverageCrs"` (`service.coverage`'s, `EPSG:<code>`), else the one its GetCoverage address
-/// `url` names ([`coverage_request_system`](rustgis_data::ogc::coverage_request_system)).
-pub(crate) fn coverage_system(p: &Value, url: &str) -> Option<rustgis_data::raster::Crs> {
+/// The system a WCS coverage was asked for in, for an answer that doesn't say its own: the one
+/// its GetCoverage address `url` names ([`coverage_request_system`](rustgis_data::ogc::coverage_request_system)),
+/// which is what the server was asked for; when the address names no system, `"coverageCrs"`
+/// (`service.coverage`'s, `EPSG:<code>`). A `coverageCrs` the address overrules is said.
+pub(crate) fn coverage_system(s: &mut Session, p: &Value, url: &str) -> Option<rustgis_data::raster::Crs> {
     // Only `EPSG:<code>`: `Crs::parse` takes WKT and PROJ text too, and keeps a system for them.
     let given = ps(p, "coverageCrs")
         .and_then(|c| c.strip_prefix("EPSG:")?.parse::<u32>().ok())
         .and_then(rustgis_data::raster::Crs::from_epsg)
         .filter(|c| !c.is_geographic());
-    given.or_else(|| rustgis_data::ogc::coverage_request_system(url))
+    let Some(asked) = rustgis_data::ogc::coverage_request_system(url) else {
+        // An address naming another system (longitude/latitude, one RustGIS doesn't read) asked
+        // the server for that one: its answer isn't read in coverageCrs.
+        if rustgis_data::ogc::coverage_request_names_system(url) {
+            if let Some(given) = given {
+                s.notify(
+                    format!(
+                        "the coverage's address asks for it in another system than coverageCrs {}, so its answer isn't read in that one",
+                        given.label()
+                    ),
+                    false,
+                );
+            }
+            return None;
+        }
+        return given;
+    };
+    if let Some(given) = given.filter(|g| *g != asked) {
+        s.notify(
+            format!(
+                "the coverage's address asks for it in {}, so its answer is read in that system, not in coverageCrs {}",
+                asked.label(),
+                given.label()
+            ),
+            false,
+        );
+    }
+    Some(asked)
 }
 
 /// Adds a file's contents (an upload, a download) as its name's extension says. A PDF's page is

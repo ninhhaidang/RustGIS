@@ -60,8 +60,8 @@ pub struct Report {
     /// thousands of different notes, and a repeat is found without going through them all.
     #[serde(skip)]
     index: HashMap<NoteKey, usize>,
-    /// Different notes past [`MAX_NOTES`], not kept but counted in a closing note of their kind
-    /// and loss code.
+    /// Notes past [`MAX_NOTES`], each time one is made (a repeat of one left out counts again),
+    /// not kept but counted in a closing note of their kind and loss code.
     #[serde(skip)]
     more: HashMap<(NoteKind, Option<LossCode>), usize>,
     /// Where each closing note is in `notes`, kept in step by [`Report::forget`].

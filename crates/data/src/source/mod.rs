@@ -589,6 +589,13 @@ pub trait FeatureSource: Send + Sync {
         let in_own = req.own.is_some_and(|(crs, _)| crs == self.coord_crs());
         self.visit_chunks(if in_own { None } else { req.extent }, bytes, visit)
     }
+    /// Whether [`FeatureSource::visit_request_chunks`] narrows a box in the source's own system
+    /// itself (an index read by that box, as a Shapefile's), rather than visiting every feature:
+    /// a caller sampling a view walks the request only where this costs no more than the extent.
+    /// Not [`FeatureSource::reads_own_box`], which is about `read` and is true for more sources.
+    fn walks_own_box(&self) -> bool {
+        false
+    }
     fn info(&self) -> &SourceInfo;
     /// The coordinate system of the features it gives: a file read in place gives them as the file
     /// holds them, in its own system (Shapefile, GeoPackage, FlatGeobuf, GeoParquet, GeoJSON); a
@@ -629,9 +636,10 @@ pub trait FeatureSource: Send + Sync {
     fn field_range(&self, _field: &str) -> Option<(f64, f64)> {
         None
     }
-    /// Whether the source holds more features than the `n` read, asked of it when its count
-    /// ([`SourceInfo::count`]) may be wrong and it can tell without reading them all (a
-    /// GeoPackage's kept count, #2898); `None` when its count is taken as it is, or it can't tell.
+    /// Whether the source holds more features than the `n` read, where it can tell without reading
+    /// them all and its [`SourceInfo::count`] may be wrong (a GeoPackage's kept count, #2898).
+    /// Asked of every source by `SourceLayer::holds_only`; `None` when its count is taken as it
+    /// is, or it can't tell.
     fn holds_more_than(&self, _n: u64) -> Option<bool> {
         None
     }

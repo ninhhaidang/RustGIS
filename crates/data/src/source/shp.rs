@@ -622,6 +622,9 @@ impl FeatureSource for ShpSource {
     fn visit_request_chunks(&self, req: &Request, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
         self.visit_with(req, None, bytes, visit)
     }
+    fn walks_own_box(&self) -> bool {
+        true
+    }
     fn visits_ids(&self) -> bool {
         true
     }

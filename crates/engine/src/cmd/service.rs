@@ -546,9 +546,9 @@ pub fn features_answer(s: &mut Session, name: &str, url: &str, bytes: Vec<u8>, b
     if let Some(note) = rustgis_data::ogc::partial_note(&bytes) {
         s.notify(format!("{name}: {note}"), false);
     }
-    let (bytes, assumed) = rustgis_data::ogc::place_answer(bytes, url, bounds);
+    let (bytes, assumed, unturned) = rustgis_data::ogc::place_answer(bytes, url, bounds);
     // Once per kind with a count over the command (a service group reads many answers).
-    if let Some(assumed) = assumed {
+    for assumed in [assumed, unturned].into_iter().flatten() {
         s.notify_counted(assumed.loss(), assumed.template(), 1);
     }
     bytes
@@ -636,6 +636,55 @@ pub(crate) fn download_features(s: &mut Session, name: &str, url: &str, max: usi
     }
 }
 
+/// Whether a fetch's error `e` is the server's refusal, an HTTP status of 400 to 599, the
+/// address it may be prefixed with (`<address>: http status: 400`) set aside.
+#[cfg(not(target_arch = "wasm32"))]
+fn server_refused(e: &str) -> bool {
+    refusal_status(e).is_some()
+}
+
+/// The HTTP status of 400 to 599 a fetch's error `e` is, the address it may be prefixed with set
+/// aside: what is said of a refusal, never the error's text, which may hold the address.
+#[cfg(not(target_arch = "wasm32"))]
+fn refusal_status(e: &str) -> Option<u16> {
+    std::iter::once(e)
+        .chain(e.match_indices(": ").filter_map(|(at, sep)| e.get(at + sep.len()..)))
+        .find_map(cache::http_status)
+        .filter(|status| (400..=599).contains(status))
+}
+
+/// Whether `bytes` are an OWS or WFS 1.0 exception report (not GML, which a server ignoring the
+/// JSON output format would send): told by the name of its root element, past a byte order mark,
+/// white space, the XML declaration, comments and a DOCTYPE, within its first 64 KB. A scan of the
+/// prolog rather than the XML parser: the answer may be a large feature collection, which this
+/// looks at without parsing it whole.
+pub(crate) fn is_exception_report(bytes: &[u8]) -> bool {
+    let head = String::from_utf8_lossy(bytes.get(..64 << 10).unwrap_or(bytes));
+    let mut rest = head.trim_start_matches('\u{feff}').trim_start();
+    loop {
+        let skipped = if rest.starts_with("<?") {
+            rest.find("?>").map(|at| at + 2)
+        } else if rest.starts_with("<!--") {
+            rest.find("-->").map(|at| at + 3)
+        } else if rest.starts_with("<!") {
+            // A DOCTYPE, past its internal subset (`[ … ]`) when it has one.
+            let close = match (rest.find('['), rest.find('>')) {
+                (Some(open), Some(end)) if open < end => rest.get(open..).and_then(|t| t.find(']')).map(|at| open + at),
+                _ => Some(0),
+            };
+            close.and_then(|from| rest.get(from..)?.find('>').map(|at| from + at + 1))
+        } else {
+            break;
+        };
+        let Some(at) = skipped else { return false };
+        rest = rest.get(at..).unwrap_or_default().trim_start();
+    }
+    let Some(tag) = rest.strip_prefix('<') else { return false };
+    let name = tag.split(|c: char| c.is_whitespace() || c == '>' || c == '/').next().unwrap_or_default();
+    let local = name.rsplit(':').next().unwrap_or_default();
+    matches!(local, "ExceptionReport" | "ServiceExceptionReport")
+}
+
 /// A service layer's features at `url` read whole while the command waits, as [`download_layer`]
 /// reads them (in pages, as protocol buffers when an ArcGIS layer lists them), and added with
 /// `p` (a GeoJSON answer under the file name `file` gives it, its axes checked against
@@ -666,28 +715,31 @@ pub(crate) fn add_service_layer(
     // A WFS type asked in its own system that the server refuses (an error, or an exception
     // report where features were expected) is asked once more in EPSG:4326, as before RustGIS
     // asked types in their own system, and that is said.
+    // Only the server's own refusal: an HTTP error status, or an exception report. A cancel, a
+    // timeout, an answer past the download cap or an address refused here would fail again (or
+    // was asked to stop), so it isn't asked a second time.
     let refused = |r: &Result<(Downloaded, Drawing), String>| match r {
-        Err(_) => true,
-        // An OWS or WFS 1.0 exception report (not GML, which a server ignoring the JSON output
-        // format would send).
-        Ok((Downloaded::Bytes(b), _)) => {
-            let head = String::from_utf8_lossy(&b[..b.len().min(1024)]);
-            head.trim_start().starts_with('<') && head.contains("ExceptionReport")
-        }
+        Err(e) => server_refused(e),
+        Ok((Downloaded::Bytes(b), _)) => is_exception_report(b),
         Ok(_) => false,
     };
     let fallback = rustgis_data::ogc::wfs_lonlat_fallback(url).filter(|_| refused(&first));
     let (url, (downloaded, drawing)) = match fallback {
         Some(lonlat) => {
+            // Its status only: the error's text may hold the address.
             let why = match &first {
-                Err(e) => e.chars().take(200).collect::<String>(),
-                Ok(_) => "it answered with an exception report".into(),
+                // Only a refusal reaches here (`refused`), so it has a status.
+                Err(e) => format!("HTTP {}", refusal_status(e).unwrap_or_default()),
+                Ok(_) => "an exception report".into(),
             };
             // Failing too, both are said.
-            let second = fetch(s, &lonlat).map_err(|e| format!("{e} (asked in its own system first: {why})"))?;
+            let second = fetch(s, &lonlat).map_err(|e| format!("{e} (asked in its own system first, it answered with {why})"))?;
             let asked = rustgis_data::ogc::asked_system(url).map(|c| c.label()).unwrap_or_default();
+            // The answer may refuse the system or something else: what it was is said, not why.
             s.notify(
-                format!("{name}: the server refused its own system ({asked}: {why}); its features were asked for in EPSG:4326 instead"),
+                format!(
+                    "{name}: asked in its own system ({asked}), the server answered with {why}; its features were asked for in EPSG:4326 instead"
+                ),
                 false,
             );
             (lonlat, second)
@@ -2099,6 +2151,36 @@ fn fetch_records(url: &str, _: &str, _: Reach, _: bool) -> Result<(Vec<u8>, Reac
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod tests {
     use super::*;
+
+    /// A WFS type is asked again in degrees only on the server's refusal (an error status, its
+    /// address set aside, or an exception report), never after a timeout, a cancel, an answer
+    /// past the cap or an address refused here.
+    #[test]
+    fn only_a_servers_refusal_asks_a_wfs_type_again() {
+        for (refusal, status) in [("http status: 400", 400), ("https://x.org/wfs?a=1: http status: 500", 500), ("HTTP 404", 404)] {
+            assert!(server_refused(refusal), "{refusal}");
+            assert_eq!(refusal_status(refusal), Some(status));
+        }
+        for other in [
+            "https://x.org/wfs?a=1: the pages took too long",
+            "cancelled",
+            "https://x.org/wfs?a=1: larger than RustGIS downloads (512 MB)",
+            "https://x.org/wfs?a=1: a public address can't lead to a local one",
+            "http status: 302",
+            "https://x.org/400: refused",
+        ] {
+            assert!(!server_refused(other), "{other}");
+        }
+        assert!(is_exception_report(br#"<?xml version="1.0"?><ows:ExceptionReport/>"#));
+        assert!(is_exception_report("\u{feff}<ows:ExceptionReport/>".as_bytes()), "after a byte order mark");
+        assert!(!is_exception_report(br#"<wfs:FeatureCollection/>"#));
+        assert!(is_exception_report(br#"<?xml version="1.0"?><!-- a comment --><ServiceExceptionReport version="1.2.0"/>"#));
+        assert!(is_exception_report(br#"<!DOCTYPE x [ <!ENTITY a "b"> ]><ows:ExceptionReport/>"#), "past a DOCTYPE's subset");
+        // The words inside another document don't make it one.
+        assert!(!is_exception_report(br#"<wfs:FeatureCollection><name>ExceptionReport</name></wfs:FeatureCollection>"#));
+        assert!(!is_exception_report(br#"{"type":"FeatureCollection","features":[{"properties":{"n":"<ExceptionReport>"}}]}"#));
+        assert!(!is_exception_report(b""));
+    }
 
     /// Every fallback to the standard tile address off the frame is said (AGENTS.md, Never silent):
     /// a list leading on past two documents, a template refused, a document address refused. A

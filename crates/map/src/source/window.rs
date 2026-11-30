@@ -177,7 +177,13 @@ fn read_filtered(
     let (mut kept, mut kept_bytes, mut step, mut seen) = (Vec::new(), 0usize, 1u64, 0u64);
     let mut areas = super::AmbiguousAreas::default();
     let measures_area = rustgis_data::query::uses_area(expr);
-    let summary = source.visit_chunks(req.extent, FILTER_CHUNK_BYTES, &mut |chunk| {
+    // By the whole request, its box in the source's own system too, where the source narrows by
+    // that box itself (a Shapefile, as its first read does): a map in that system keeps features
+    // its longitude/latitude extent would leave out (#2778). Another source is walked by the
+    // extent, as before, which keeps its index; walking it by its own box would visit every
+    // feature.
+    let walked = if source.walks_own_box() { *req } else { Request { own: None, ..*req } };
+    let summary = source.visit_request_chunks(&walked, FILTER_CHUNK_BYTES, &mut |chunk| {
         scratch.features = chunk.into();
         if strict
             && measures_area
@@ -536,6 +542,67 @@ mod tests {
         let (copied, cache) = read(&source, &Request::all(), budget, &other, 0).unwrap();
         assert!(!cache.own && cache.projected.len() == copied.features.len());
         assert!(batch.features.len() > copied.features.len(), "{} vs {}", batch.features.len(), copied.features.len());
+    }
+
+    /// A filtered sample of a source on a map in its own system walks the request with its own
+    /// box, as the first read does, not the longitude/latitude extent, which may leave features out.
+    #[test]
+    fn a_filtered_read_in_the_sources_system_walks_its_own_box() {
+        /// Gives nothing for a longitude/latitude extent: the features it holds have no place there.
+        struct NoLonLat(Box<dyn FeatureSource>);
+        impl FeatureSource for NoLonLat {
+            fn info(&self) -> &rustgis_data::source::SourceInfo {
+                self.0.info()
+            }
+            fn read(&self, req: &Request) -> Result<Batch> {
+                self.0.read(req)
+            }
+            fn coord_crs(&self) -> Crs {
+                Crs::Epsg(32632)
+            }
+            // As a Shapefile does: its request walk narrows by its own box.
+            fn walks_own_box(&self) -> bool {
+                true
+            }
+            fn visit_request_chunks(
+                &self,
+                req: &Request,
+                bytes: usize,
+                visit: &mut dyn FnMut(Vec<rustgis_data::Feature>) -> Result<()>,
+            ) -> Result<Batch> {
+                match req.own {
+                    Some((_, b)) if !b.intersects(&Extent::new(0.0, 0.0, 10.0, 10.0)) => Ok(Batch { complete: true, ..Batch::default() }),
+                    Some(_) => self.0.visit_chunks(None, bytes, visit),
+                    None => self.visit_chunks(req.extent, bytes, visit),
+                }
+            }
+            fn visit_chunks(
+                &self,
+                extent: Option<Extent>,
+                bytes: usize,
+                visit: &mut dyn FnMut(Vec<rustgis_data::Feature>) -> Result<()>,
+            ) -> Result<Batch> {
+                if extent.is_some() {
+                    return Ok(Batch { complete: true, ..Batch::default() });
+                }
+                self.0.visit_chunks(None, bytes, visit)
+            }
+        }
+        let source = NoLonLat(source());
+        let scratch = Dataset::new("s", GeometryType::Polygon, vec![]);
+        let expr = rustgis_data::query::parse("1 = 1", &scratch).unwrap();
+        let req = Request {
+            extent: Some(Extent::new(8.0, 45.0, 10.0, 47.0)),
+            limit: 10,
+            own: Some((Crs::Epsg(32632), Extent::new(0.0, 0.0, 1e6, 1e7))),
+        };
+        let (batch, _) = read_filtered(&source, &req, usize::MAX, scratch.clone(), &expr, false, &Default::default()).unwrap();
+        assert_eq!(batch.matched, 600);
+        assert!(!batch.features.is_empty());
+        // Walked by that box: none lies in one far from them all.
+        let far = Request { own: Some((Crs::Epsg(32632), Extent::new(1e9, 1e9, 1e9 + 1.0, 1e9 + 1.0))), ..req };
+        let (batch, _) = read_filtered(&source, &far, usize::MAX, scratch, &expr, false, &Default::default()).unwrap();
+        assert_eq!(batch.matched, 0);
     }
 
     #[test]
