@@ -1307,12 +1307,16 @@ impl SceneBuffers {
                 Some(t) => {
                     let turn = rustgis_engine::map::camera::normalize_bearing(cam.bearing - t.camera.bearing).abs();
                     let zoom = cam.res / t.camera.res.max(1e-12);
+                    let quarter = 0.25 * self.size[0].min(self.size[1]) * t.camera.res;
+                    let band_room = rustgis_engine::render::band_pan_room(self.size[0], self.size[1], t.camera.res);
                     turn < 0.5
                     && (pitch - t.camera.pitch).abs() < 0.5
                     && (0.7..1.4).contains(&zoom)
-                    // Panned less than a quarter of the view: the ground it drew still covers it.
+                    // Panned less than a quarter of the view, and, tilted, within the room its bands'
+                    // tiles keep for a pan (`band_pan_room`): the ground it drew still covers it. A
+                    // view only turned has no bands.
                     && (cam.center.x - t.camera.center.x).hypot(cam.center.y - t.camera.center.y)
-                        < 0.25 * self.size[0].min(self.size[1]) * t.camera.res
+                        < if t.camera.pitch == 0.0 { quarter } else { quarter.min(band_room) }
                 }
             }
     }

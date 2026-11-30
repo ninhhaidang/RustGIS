@@ -558,6 +558,17 @@ impl Band {
         ![(1.0, 0.0), (0.0, 1.0)].into_iter().chain(edges).any(apart)
     }
 
+    /// Whether `e` lies wholly on the band's ground (its edges count): each of its corners on the
+    /// inner side of every edge of the convex ground, whichever way round the ground runs.
+    pub fn ground_holds(&self, e: &Extent) -> bool {
+        let side = |p: Coord, i: usize| {
+            let (a, b) = (self.ground[i], self.ground[(i + 1) % 4]);
+            (b.x - a.x) * (p.y - a.y) - (b.y - a.y) * (p.x - a.x)
+        };
+        let all = |sign: f64| corners(e).iter().all(|&p| (0..4).all(|i| side(p, i) * sign >= 0.0));
+        !e.is_empty() && (all(1.0) || all(-1.0))
+    }
+
     /// The least and greatest x of the band's ground between `y0` and `y1` (its edges count):
     /// the columns a row of tiles there touches it in, as [`Band::ground_touches`] finds tile
     /// by tile (the ground is convex, so they run unbroken). `None` when it doesn't reach there.
@@ -755,7 +766,7 @@ mod tests {
     }
 
     #[test]
-    fn a_band_touches_what_meets_its_ground_not_only_its_box() {
+    fn a_band_touches_what_meets_its_ground_and_holds_what_lies_on_it() {
         // A diamond in the box 0..10.
         let ground = [Coord::new(5.0, 10.0), Coord::new(10.0, 5.0), Coord::new(5.0, 0.0), Coord::new(0.0, 5.0)];
         let b = Band {
@@ -783,6 +794,15 @@ mod tests {
                 let across = b.ground_across(y0, y1).is_some_and(|(lo, hi)| x0 <= hi && lo <= x1);
                 assert_eq!(across, b.ground_touches(&Extent::new(x0, y0, x1, y1)), "{column}, {row}");
             }
+        }
+        // It holds a box wholly on the ground, its edges counting, whichever way round it runs.
+        let reversed = Band { ground: [ground[3], ground[2], ground[1], ground[0]], ..b };
+        for b in [b, reversed] {
+            assert!(b.ground_holds(&Extent::new(4.0, 4.0, 6.0, 6.0)), "inside");
+            assert!(b.ground_holds(&Extent::new(2.5, 2.5, 7.5, 7.5)), "corners on its edges");
+            assert!(!b.ground_holds(&Extent::new(7.0, 7.0, 9.0, 9.0)), "over its north-east edge");
+            assert!(!b.ground_holds(&Extent::new(-5.0, -5.0, 15.0, 15.0)), "round it");
+            assert!(!b.ground_holds(&Extent::EMPTY));
         }
     }
 

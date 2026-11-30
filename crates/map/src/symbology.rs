@@ -1202,6 +1202,21 @@ impl Renderer {
         Classer { expr: rustgis_data::query::parse_fields(text, ds).ok(), env }
     }
 
+    /// The widest stroke any feature of a layer of `g` it styles is drawn with (points): every
+    /// symbol it holds, the one for no class among them. A layer's stacked strokes
+    /// ([`Renderer::strokes_for`]) and expressions ([`crate::Layer::symbol_by`]) aren't counted.
+    pub fn widest_stroke(&self, g: GeometryType) -> f32 {
+        let widest = |symbols: &mut dyn Iterator<Item = &Symbol>| symbols.map(|s| s.stroke_width).fold(0f32, f32::max);
+        match self {
+            Renderer::Single(s) | Renderer::Proportional { base: s, .. } => s.stroke_width,
+            Renderer::Unique { classes, other, .. } => widest(&mut classes.iter().map(|c| &c.1).chain(std::iter::once(other))),
+            // A feature in no class takes the first symbol's stroke, or the default's without one
+            // (`symbol_in`).
+            Renderer::Graduated { symbols, .. } if symbols.is_empty() => Symbol::default_for(g, 0).stroke_width,
+            Renderer::Graduated { symbols, .. } => widest(&mut symbols.iter()),
+        }
+    }
+
     /// The first symbol (the single symbol, or a representative).
     pub fn base_symbol(&self) -> Symbol {
         match self {
@@ -4024,6 +4039,45 @@ impl Labeling {
 mod tests {
     use super::*;
     use rustgis_data::{Field, Value};
+
+    /// The widest stroke a renderer draws is that of any of its symbols, the one for no class
+    /// among them.
+    #[test]
+    fn a_renderers_widest_stroke_is_any_of_its_symbols() {
+        let line = |w: f32| Symbol { stroke_width: w, ..Symbol::default_for(GeometryType::Polyline, 0) };
+        assert_eq!(Renderer::Single(line(2.5)).widest_stroke(GeometryType::Polyline), 2.5);
+        let unique = |other: f32| Renderer::Unique {
+            field: "kind".into(),
+            classes: vec![("a".into(), line(1.0)), ("b".into(), line(3.0))],
+            other: line(other),
+            ramp: Ramp::default(),
+            class_labels: BTreeMap::new(),
+            other_label: None,
+            class_strokes: BTreeMap::new(),
+            other_strokes: Vec::new(),
+            class_fills: BTreeMap::new(),
+            other_fills: Vec::new(),
+            expression: None,
+            keep_order: false,
+        };
+        assert_eq!(unique(0.5).widest_stroke(GeometryType::Polyline), 3.0);
+        assert_eq!(unique(6.0).widest_stroke(GeometryType::Polyline), 6.0, "the stroke of no class");
+        let graduated = |symbols: Vec<Symbol>| Renderer::Graduated {
+            field: "n".into(),
+            breaks: vec![1.0, 2.0],
+            symbols,
+            ramp: Ramp::default(),
+            method: ClassMethod::default(),
+            min: 0.0,
+            classes: 2,
+            class_labels: BTreeMap::new(),
+            class_strokes: BTreeMap::new(),
+            class_fills: BTreeMap::new(),
+        };
+        assert_eq!(graduated(vec![line(4.0), line(2.0)]).widest_stroke(GeometryType::Polyline), 4.0);
+        let default = Symbol::default_for(GeometryType::Polyline, 0).stroke_width;
+        assert_eq!(graduated(Vec::new()).widest_stroke(GeometryType::Polyline), default, "no symbols: the default's");
+    }
 
     /// Labels saved before label classes (#618) read as the Default class alone, and are written
     /// back the same, so older versions still read a project without classes.

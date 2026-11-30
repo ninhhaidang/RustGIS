@@ -436,8 +436,10 @@ fn a_tilted_maps_new_scene_is_made_off_the_ui_thread() {
     let before = h.state().map.full_frame_camera();
     assert_eq!(before.pitch, h.state().session.map().camera.pitch, "the scene is the tilted view's");
     let mut left = false;
+    // At the map's centre, the zoom keeps the camera's centre: the zoom alone outgrows the scene.
+    let center = h.state().map.view_rect.expect("map").0.center();
     for _ in 0..400 {
-        h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(450.0, 300.0)));
+        h.input_mut().events.push(egui::Event::PointerMoved(center));
         h.input_mut().events.push(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, 0.5),

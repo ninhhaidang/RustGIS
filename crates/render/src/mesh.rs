@@ -495,6 +495,37 @@ pub(crate) fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, 
     f64::from(tessellation_width(width_px, map_per_px)) / 2.0 + widest
 }
 
+/// How far any line or polygon of `layer` reaches on a tilted view's band (`tiling`), its widest
+/// stroke ([`rustgis_map::Renderer::widest_stroke`]) widened by depth as [`Tiling::widened`]
+/// widens each: a feature farther than that from the band's ground draws nothing on it. `None`
+/// off a band, for a graphics layer (each graphic its own symbol), and where it reaches a tile
+/// (`side`) or more: such a stroke makes the layer one mesh, which a feature left out here mustn't
+/// change.
+fn ground_reach(layer: &Layer, tiling: &Tiling<'_>, side: f64, wireframe: bool, ppp: f32, map_per_px: f64) -> Option<f64> {
+    // What draws a feature otherwise than `widest_stroke` says (stacked strokes, stacked fills
+    // with their outlines, symbols by feature: `symbol_by`, `size_by`, a class expression) keeps
+    // a layer off the GPU (`render_frame`'s `gpu_layer`, which also leaves out what draws no
+    // stroke here), and leaves it unfiltered here too, should it ever be meshed.
+    let by_feature = layer.has_strokes()
+        || layer.has_fills()
+        || !layer.symbol_by.is_empty()
+        || (layer.size_by.is_some() && rustgis_map::symbol_by::SizeBy::applies_to(layer))
+        || layer.renderer.expression().is_some();
+    if tiling.band.is_none() || layer.graphics || by_feature {
+        return None;
+    }
+    // A line's stroke at that width reaches as far as any line's or polygon's (`stroke_reach`).
+    let width = layer.renderer.widest_stroke(layer.geometry_type()).max(if wireframe { 1.0 } else { 0.0 });
+    // An infinite width (an unused class, say) bounds nothing: `stroke_reach` gives it no reach,
+    // which would leave out what a finite stroke reaches.
+    if !(width * ppp).is_finite() {
+        return None;
+    }
+    let widest = Symbol { stroke_width: width, stroke: Rgba::rgb(0, 0, 0), ..Symbol::default_for(rustgis_data::GeometryType::Polyline, 0) };
+    let reach = tiling.widened(stroke_reach(&Geometry::Line(Vec::new()), &widest, false, ppp, map_per_px));
+    (reach.is_finite() && reach < side).then_some(reach)
+}
+
 /// Collects one GPU-eligible layer, or one streamed batch of it, into Mesh/Points commands.
 /// `geoms`, `extents`, `rows` and `visible` are the render loop's own (geometries as the CPU
 /// draws them, their cached extents, row filter, extent cull), so the GPU draws exactly the
@@ -503,7 +534,9 @@ pub(crate) fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, 
 /// the rest meshed on several threads, or made one mesh when `tiling` is `None` (a view drawn
 /// tilted whole); its markers follow them as one command. A tilted view's band
 /// ([`Tiling::band`]) makes only the tiles on its ground, its strokes reaching as far as the
-/// shader widens them, and is one mesh when one reaches a tile side or more.
+/// shader widens them, and is one mesh when one reaches a tile side or more; a line or polygon
+/// whose widest stroke can't reach that ground, grown by the band's margin, is left out before
+/// it is styled ([`ground_reach`]).
 /// Tiled, its lines and polygons are those within a tile of the cull's tiles
 /// ([`crate::mesh_tiles::feature_area`]), which may be more than `visible` keeps, out of view.
 /// `limit` is what is left of the layer's room ([`layer_room`]; its earlier batches took the
@@ -541,6 +574,11 @@ pub(crate) fn collect_layer(
     let side = crate::mesh_tiles::tile_side(map_per_px);
     let near = tiling.as_ref().and_then(|t| crate::mesh_tiles::feature_area(t.area, map_per_px));
     let mut farthest = 0f64;
+    // A tilted view's band leaves out, before styling them, the lines and polygons whose widest
+    // stroke can't reach its ground grown by its margin, as its tiles do ([`ground_reach`]): a far
+    // band's tiles are many times the layer's size, so most of a layer on its tiles can be off
+    // its ground.
+    let off_ground = tiling.as_ref().and_then(|t| Some((t.band?, ground_reach(layer, t, side?, wireframe, ppp, map_per_px)? + t.margin)));
     for (row, g) in geoms.iter().enumerate() {
         let Some(g) = g else { continue };
         // Culled on the extent the CPU path culls on (the full geometry's, cached), so both
@@ -552,6 +590,12 @@ pub(crate) fn collect_layer(
             _ => visible(&e),
         };
         if rows.get(row) != Some(&true) || !seen {
+            continue;
+        }
+        if !marker
+            && let Some((band, r)) = off_ground
+            && !band.ground_across(e.min_y - r, e.max_y + r).is_some_and(|(lo, hi)| lo <= e.max_x + r && hi >= e.min_x - r)
+        {
             continue;
         }
         ext = ext.union(&e);
@@ -595,7 +639,8 @@ pub(crate) fn collect_layer(
             // (past `near`): its tiles aren't taken again, nor kept.
             let keeps = side.is_some_and(|side| farthest < side);
             let kept = if keeps { t.kept } else { &[] };
-            let made = crate::mesh_tiles::tile_meshes(&features, t.area, t.band, kept, wireframe, ppp, map_per_px, limit);
+            let made =
+                crate::mesh_tiles::tile_meshes(&features, t.area, t.band.map(|b| (b, t.margin)), kept, wireframe, ppp, map_per_px, limit);
             made.map(|made| {
                 made.map(|(tiles, used)| {
                     let cmds = tiles.iter().filter_map(|t| t.cmd.as_ref().and_then(DrawCmd::share)).collect();

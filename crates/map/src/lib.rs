@@ -5403,10 +5403,24 @@ mod tests {
             }
         }
         assert_eq!(lod::DISPLAY_BUILDS.get(), before + 3);
-        assert_eq!(l.display_rejected.len(), lod::LEVELS_KEPT);
+        assert_eq!(l.display_rejected.len(), 3);
         l.touch_geometry();
         assert!(!l.prepare_display(&flat, 0.001, false));
         assert_eq!(lod::DISPLAY_BUILDS.get(), before + 4);
+        // One more than `LEVELS_KEPT`: the least recently tried goes, the rest stay.
+        l.touch_geometry();
+        let tols: Vec<f64> = (0..=lod::LEVELS_KEPT).map(|i| 0.001 * f64::powi(2.0, i as i32)).collect();
+        let before = lod::DISPLAY_BUILDS.get();
+        for &tol in &tols {
+            assert!(!l.prepare_display(&flat, tol, false));
+        }
+        assert_eq!(l.display_rejected.len(), lod::LEVELS_KEPT);
+        for &tol in &tols[1..] {
+            assert!(!l.prepare_display(&flat, tol, false));
+        }
+        assert_eq!(lod::DISPLAY_BUILDS.get(), before + tols.len());
+        assert!(!l.prepare_display(&flat, tols[0], false));
+        assert_eq!(lod::DISPLAY_BUILDS.get(), before + tols.len() + 1);
     }
 
     /// A layer held in another system keeps its globe copy in longitude/latitude beside a flat

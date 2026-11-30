@@ -1652,10 +1652,13 @@ fn streamed_lod_retries_failed_decisions_and_bounds_retained_levels() {
     }
     // The oldest negative entry was evicted; recomputation may now return a different value.
     assert!(source.cached_thinning("mercator", 0, || Ok(true)).unwrap());
-    // Keep recently reused levels, rather than evicting in insertion order.
+    // Keep recently reused levels, rather than evicting in insertion order: level 1 went for 0,
+    // so 2 is the oldest until it is reused, and a new level then pushes out 3 instead.
     assert!(source.cached_thinning("mercator", 2, || panic!("recent level should remain")).unwrap());
-    assert!(source.cached_thinning("mercator", 4, || Ok(true)).unwrap());
+    let new_level = rustgis_map::lod::LEVELS_KEPT as i32 + 1;
+    assert!(source.cached_thinning("mercator", new_level, || Ok(true)).unwrap());
     assert!(source.cached_thinning("mercator", 2, || panic!("hit must refresh recency")).unwrap());
+    assert!(!source.cached_thinning("mercator", 3, || Ok(false)).unwrap(), "the least recent level is evicted");
 }
 
 /// A source panic must not disable caching for later successful frames in the same session.

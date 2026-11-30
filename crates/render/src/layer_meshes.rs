@@ -111,13 +111,18 @@ pub(crate) struct BandMade {
     /// How far its strokes reach ([`crate::mesh_tiles::Tiling::grow`] and `spread`).
     pub grow: f64,
     pub spread: f64,
+    /// How far past its ground its edge tiles hold features ([`crate::mesh_tiles::Tiling::margin`]).
+    pub margin: f64,
     /// Its ground: which of its tiles there are, as the cull says for a screen scene.
     pub ground: [rustgis_geom::Coord; 4],
 }
 
 impl BandMade {
     fn same_tiles(&self, other: &BandMade) -> bool {
-        self.slot == other.slot && self.grow.to_bits() == other.grow.to_bits() && self.spread.to_bits() == other.spread.to_bits()
+        self.slot == other.slot
+            && self.grow.to_bits() == other.grow.to_bits()
+            && self.spread.to_bits() == other.spread.to_bits()
+            && self.margin.to_bits() == other.margin.to_bits()
     }
 
     fn same(&self, other: &BandMade) -> bool {
@@ -512,6 +517,36 @@ mod tests {
         }
     }
 
+    /// Whether `scene` draws all `afresh` draws, mesh by mesh in the same place: a tilted view's
+    /// band tile taken again may hold features past its ground too, which its depth clipping
+    /// leaves out, so each of `afresh`'s meshes' triangles (by their vertices' values) need only
+    /// be among `scene`'s there.
+    fn draws_all_of(scene: &GpuScene, afresh: &GpuScene) -> bool {
+        type Key = ([u64; 2], Option<[u32; 4]>);
+        type Triangle = [[u32; 4]; 3];
+        let placed = |s: &GpuScene| -> Vec<(Key, std::collections::HashSet<Triangle>)> {
+            s.cmds
+                .iter()
+                .filter_map(|c| match c {
+                    DrawCmd::Mesh { origin, square, vertices, indices, .. } => {
+                        let at = |i: u32| {
+                            let v = &vertices[i as usize];
+                            [v.position[0].to_bits(), v.position[1].to_bits(), v.color[0].to_bits(), v.stroke_px.to_bits()]
+                        };
+                        Some((
+                            (origin.map(f64::to_bits), square.map(|q| q.map(f32::to_bits))),
+                            indices.as_chunks::<3>().0.iter().map(|t| [at(t[0]), at(t[1]), at(t[2])]).collect(),
+                        ))
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let (have, want) = (placed(scene), placed(afresh));
+        let keys = |m: &[(Key, std::collections::HashSet<Triangle>)]| m.iter().map(|(k, _)| *k).collect::<std::collections::BTreeSet<_>>();
+        keys(&have) == keys(&want) && want.iter().all(|(k, w)| have.iter().any(|(h, v)| h == k && w.is_subset(v)))
+    }
+
     /// Each Mesh command's vertices and indices, by address and by value.
     fn meshes(s: &GpuScene) -> Vec<(*const Vec<MeshVertex>, Vec<[u32; 4]>, Vec<u32>)> {
         s.cmds
@@ -639,8 +674,7 @@ mod tests {
         assert!(taken > 0 && taken < tiled(&panned), "{taken} of {} tiles taken", tiled(&panned));
         super::clear();
         let afresh = scene(&mut m, &at(1.5));
-        let values = |s: &GpuScene| meshes(s).into_iter().map(|m| (m.1, m.2)).collect::<Vec<_>>();
-        assert!(values(&panned) == values(&afresh), "the panned scene is the one drawn afresh");
+        assert!(draws_all_of(&panned, &afresh), "the panned scene draws all the one drawn afresh does");
         // The same view again takes every band's mesh of the layer whole.
         let bands = at(1.5).camera.tilt_bands(1600.0, 1000.0).len();
         let _ = super::taken();
@@ -648,6 +682,40 @@ mod tests {
         assert_eq!(super::taken().len(), bands, "one whole mesh a band");
         let shared = meshes(&afresh).into_iter().map(|m| m.0).collect::<Vec<_>>();
         assert_eq!(meshes(&again).into_iter().map(|m| m.0).collect::<Vec<_>>(), shared);
+    }
+
+    /// A steep view's band tiles on its ground's edge hold only the features reaching the ground,
+    /// grown by the band's margin: a pan, which moves the ground over them, takes those whose
+    /// ground stays within that and makes the rest again, and the scene draws all the one drawn
+    /// afresh does.
+    #[test]
+    fn a_panned_steep_view_takes_its_bands_edge_tiles_while_they_hold_its_ground() {
+        super::clear();
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        m.graticule = false;
+        let mut d = Dataset::new("lines", GeometryType::Polyline, vec![]);
+        // Short lines every 3 km over 200 km: edge tiles hold some, and leave out others.
+        for n in 0u32..4900 {
+            let (x, y) = (f64::from(n % 70) * 0.03, f64::from(n / 70) * 0.03);
+            d.push(Some(Geometry::Line(vec![vec![Coord::new(6.9 + x, 46.0 + y), Coord::new(6.905 + x, 46.005 + y)]])), vec![]);
+        }
+        m.add_dataset(d);
+        let at = |x: f64| View {
+            width: 3200.0,
+            height: 2400.0,
+            pixels_per_point: 1.0,
+            camera: Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(7.9, x)), res: 4.0, bearing: 0.0, pitch: 75.0 },
+            sky: false,
+        };
+        // North by about 11 km: past the margin (an eighth of the view, 1.6 km) for some edge tiles.
+        let first = scene(&mut m, &at(46.9));
+        let panned = scene(&mut m, &at(47.0));
+        let before: Vec<_> = meshes(&first).into_iter().map(|m| m.0).collect();
+        assert!(meshes(&panned).iter().any(|m| before.contains(&m.0)), "a whole tile taken");
+        super::clear();
+        let afresh = scene(&mut m, &at(47.0));
+        assert!(draws_all_of(&panned, &afresh), "the panned scene draws all the one drawn afresh does");
     }
 
     /// A tilted view's bands keep the layer's meshes one a band, sharing one copy of the rows
