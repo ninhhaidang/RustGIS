@@ -498,6 +498,13 @@ pub fn scrub(text: &str) -> String {
     scrub_patterns(text, &patterns)
 }
 
+/// The length in bytes of the longest pattern [`scrub`] takes out now (0 with no active login).
+/// A caller that cuts a text before scrubbing it keeps at least this much past its bound, so a
+/// credential that crosses the bound is still whole when it is matched.
+pub fn longest_redaction() -> usize {
+    entries().values().flat_map(|entry| &entry.redactions).map(|pattern| pattern.value.expose().len()).max().unwrap_or(0)
+}
+
 /// Cleans generated error text before active values can obscure its address syntax.
 /// Runtime request bindings and successful data values must not use this output projection.
 pub fn scrub_error(text: &str) -> String {

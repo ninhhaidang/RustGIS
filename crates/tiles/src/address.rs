@@ -77,6 +77,15 @@ impl Origin {
         &self.url
     }
 
+    /// This origin without the anonymous-read wrapper on its address, its reach as observed: the
+    /// address a document read anonymously resolves its relative links against.
+    pub fn without_anonymous(mut self) -> Self {
+        if let (plain, true) = crate::s3::split_anonymous(&self.url) {
+            self.url = plain.to_owned();
+        }
+        self
+    }
+
     /// Observed network reach across all hops of this fetch.
     pub fn reach(&self) -> Reach {
         self.reach

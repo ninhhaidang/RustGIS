@@ -29,7 +29,7 @@ cache.cancel
 cache.empty
 cache.emptyIndexes
 cache.fill
-catalog.search url query? bbox? start? bboxCrs? text? connection?
+catalog.search url query? bbox? start? bboxCrs? text? connection? anonymous?
 connection.browse id node? probe? answer? documents?
 connection.cancelToken id
 connection.duplicate id name?
@@ -52,8 +52,8 @@ copernicus.logout
 copernicus.status
 cube.catalog theme? bbox? query?
 cube.open id bbox? start? end? maxCloud? range? name?
-cube.reduce cube? layers? layer? path? url? collection variable? index? crs? asset? assets? mask? bbox? maxCloud? cellSize? resampling? band? dates? stat order? above? classes? by? start? end? months? minValid? name?
-cube.trend cube? layers? layer? collection url? asset? mask? bbox? maxCloud? cellSize? resampling? band? dates? start? end? months? test? seasons? alpha? minValid? per? name? ran?
+cube.reduce cube? layers? layer? path? url? collection variable? index? crs? asset? assets? mask? bbox? maxCloud? cellSize? resampling? band? dates? stat order? above? classes? by? start? end? months? minValid? name? anonymous?
+cube.trend cube? layers? layer? collection url? asset? mask? bbox? maxCloud? cellSize? resampling? band? dates? start? end? months? test? seasons? alpha? minValid? per? name? ran? anonymous?
 data.archive layer? on?
 data.archiveHistory layer?
 data.archiveRestore layer? time
@@ -72,8 +72,8 @@ dl.import path? data?
 dl.package model? path
 dl.remove model
 dl.train layer training classField bands? hidden? epochs? model?
-earthdata.collections keyword? shortName? cloudHosted? limit? page? answer?
-earthdata.granules collection? shortName? bbox? view? start? end? limit? page? footprints? name? answer?
+earthdata.collections keyword? shortName? cloudHosted? limit? page? answer? anonymous?
+earthdata.granules collection? shortName? bbox? view? start? end? limit? page? footprints? name? answer? anonymous?
 earthdata.login token remember?
 earthdata.logout
 earthdata.status
@@ -224,7 +224,7 @@ layer.addPhotos paths? folder? name?
 layer.addSample name
 layer.addSql sql name? database? password? crs? stream? ran?
 layer.addUrl url bytes? format? name? layer? zoom? x? y? wkt? crs? delimiter? paperSpace? blocks? stream? as? whole? cog? bbox? cellSize? cube? start? end? unit? interval? dates? connection? service? bounds? from? fromDocument? anonymous? coverage? coverageCrs? request?
-layer.addZarr path url variable? index? cells? bbox? crs? name? time? start? end? ran? summary?
+layer.addZarr path url variable? index? cells? bbox? crs? name? time? start? end? ran? summary? anonymous?
 layer.aggregation layer? shape size?
 layer.blend layer? mode
 layer.classStyle layer? value? index? other? color? outline? label?
@@ -309,7 +309,7 @@ layout.seriesRefresh layout?
 layout.update layout? element x? y? w? h? name? visible? locked? text? size? color? bold? italic? align? letterSpacing? rotation? wrap? valign? lineSpacing? case? font? fallback? title? subtitle? allClasses? hideOther? showNoData? exclude? layerOrder? labels? classLabels? columns? textSize? showLayerNames? sizes? showCounts? orientation? ticks? tickSide? reverse? style? fill? outline? radius? width? dash? dir? head? angle? length? units? divisions? subdivisions? divisionsBeforeZero? labelPosition? unitLabel? unitLabelPosition? fit? map? scale? center? bearing? pitch? grid? extentIndicator? border? section? layer? field? label? group? statistic? order? bars? other? stack? values? decimals? barColor? classes? labelAlign? mirror? max? band? side? gap? thickness? unit? lineColor? lineWidth? min? guides? barOutline? hideLabels? rows? image? path? background?
 locator.find locator? text limit? zoom?
 map.activate name
-map.addTiles url kind? name? bounds? attribution? minZoom? maxZoom? tileSize? singleImage? tms? subdomains? layers? styleLayers? opacity? blend? resampling? overlay? top? replace? id? view? start? end? unit? interval? dates? legend? connection?
+map.addTiles url kind? name? bounds? attribution? minZoom? maxZoom? tileSize? singleImage? tms? subdomains? layers? styleLayers? opacity? blend? resampling? overlay? top? replace? id? view? start? end? unit? interval? dates? legend? connection? anonymous?
 map.basemap name keepTiles? color?
 map.bodies
 map.body name? basemap?
@@ -489,7 +489,7 @@ raster.setDefaultStyle fromLayer? layer? ramp? invert? stretch? low? high? n? re
 raster.spectral layer lon? lat? points? zone?
 raster.stretch layer? type low? high? n? min? max? like?
 raster.symbology layer? type band? ramp? invert? classes? method? azimuth? altitude? zFactor? shadow? sky? fill? ambient? balanced? shadowSoftness? aerial? terrain? flats? rock? grey?
-raster.zarrInfo path url bbox? variable?
+raster.zarrInfo path url bbox? variable? anonymous?
 report.activate report
 report.attachments report? field
 report.autofill report?
@@ -527,12 +527,12 @@ select.layerFromSelection layer?
 select.rows layer? rows mode?
 select.switch layer?
 select.zoomTo
-service.add url type? layer name? time? text? documents? source_url? describe? tiles? bbox? full where? connection?
+service.add url type? layer name? time? text? documents? source_url? describe? tiles? bbox? full where? connection? anonymous?
 service.coverage url type? layer text? documents? source_url? describe? bbox? connection? anonymous?
 service.group group? layer? name? expanded? visible? remove?
 service.groupPlan url? type? name? group? layer? sourceOnly? text? documents? connection? anonymous?
 service.import url type? name? text? documents? responses? connection? anonymous?
-service.layers url type? text? documents? connection? filter?
+service.layers url type? text? documents? connection? filter? anonymous?
 service.refresh group? layer? text? documents? responses? connection? anonymous?
 share.dataStore name? path? remove?
 share.export3d layer? path heightField? height? zScale?
@@ -564,14 +564,14 @@ sources.remove list kind address
 sources.save kind address name? extra?
 sql.query sql database? password? limit?
 sql.schema database password?
-stac.addAsset item url asset? name? connection?
+stac.addAsset item url asset? name? connection? anonymous?
 stac.addBands item combination? red? green? blue? bbox? cellSize? name? ran?
-stac.addCube url? collection asset bbox? start end maxCloud? range? name? attribution? connection?
+stac.addCube url? collection asset bbox? start end maxCloud? range? name? attribution? connection? anonymous?
 stac.addFootprints footprints name?
 stac.addIndex item index bbox? cellSize? name? ran?
 stac.area path? layer? buffer? unit?
-stac.collections url? connection?
-stac.search url? collections? bbox? intersects? layer? buffer? unit? datetime? limit? maxCloud? sortby? phase? properties? footprints? connection?
+stac.collections url? connection? anonymous?
+stac.search url? collections? bbox? intersects? layer? buffer? unit? datetime? limit? maxCloud? sortby? phase? properties? footprints? connection? anonymous?
 style.add path? text? data?
 style.apply layer? name
 style.import path? text? data?
@@ -604,5 +604,5 @@ tool.set tool
 topology.rules add? remove? clear?
 topology.validate toleranceM?
 view.linkViews on?
-zarr.reduce layer? path url variable? index? stat above? start? end? months? minValid? name? crs?
-zarr.series lon lat layer? path url variable? index? start? end? crs?
+zarr.reduce layer? path url variable? index? stat above? start? end? months? minValid? name? crs? anonymous?
+zarr.series lon lat layer? path url variable? index? start? end? crs? anonymous?

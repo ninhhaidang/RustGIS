@@ -5375,8 +5375,10 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
         return add_url_rows(s, p, url, public);
     }
     #[cfg(not(target_arch = "wasm32"))]
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    #[cfg(not(target_arch = "wasm32"))]
     if let Some(range) = byte_range(p, url)? {
-        return add_url_range(s, p, url, range, public);
+        return add_url_range(s, p, url, range, public, anonymous);
     }
     #[cfg(target_arch = "wasm32")]
     byte_range(p, url)?;
@@ -5416,6 +5418,9 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
         }
         if let Some(connection) = p.get("connection") {
             q["connection"] = connection.clone();
+        }
+        if b(p, "anonymous") == Some(true) {
+            q["anonymous"] = json!(true);
         }
         return super::tiles::add(s, &q);
     }
@@ -5464,7 +5469,7 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
         #[cfg(target_arch = "wasm32")]
         let opened = rustgis_data::source::open_url_now(url);
         #[cfg(not(target_arch = "wasm32"))]
-        let opened = rustgis_data::source::open_url_blocking(url);
+        let opened = rustgis_data::source::open_url_blocking(&crate::service_logins::fetch_url(anonymous, url));
         match opened {
             Ok(src) => return add_remote(s, p, url, src),
             Err(e) if e.to_string().contains(rustgis_data::source::remote::READ_WHOLE) => {}
@@ -5513,6 +5518,7 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
             }
             return Ok(r);
         }
+        let fetch_url = crate::service_logins::fetch_url(anonymous, url);
         // An address without a file name may be a GeoTIFF too: its first bytes are read to see,
         // and anything that doesn't answer as one is downloaded whole, as before.
         let unnamed = !tiff && is_unnamed_url(url);
@@ -5522,7 +5528,7 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
             let (_, mut look) = crate::render::rustgis_tiles::cog::split(url);
             look.cube |= super::b(p, "cube") == Some(true);
             let asked = crate::render::rustgis_tiles::cog::with_look(url, &look);
-            let cog = match crate::render::rustgis_tiles::cog::probe_blocking(&asked) {
+            let cog = match crate::render::rustgis_tiles::cog::probe_blocking(&crate::service_logins::fetch_url(anonymous, &asked)) {
                 Ok(cog) => cog,
                 Err(_) if unnamed => false,
                 Err(e) => return Err(named(e)),
@@ -5532,17 +5538,17 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
             }
         }
         let bytes = if rustgis_data::io::shapefile_part_urls(url).is_some() {
-            download_shapefile_blocking_with(url, public)?
+            download_shapefile_blocking_with(url, public, anonymous)?
         } else if public {
             crate::render::rustgis_tiles::cache::download_public_within(
-                url,
+                &fetch_url,
                 crate::render::rustgis_tiles::cache::MAX_DOWNLOAD,
                 crate::render::rustgis_tiles::cache::BLOCKING_TIMEOUT,
             )
             .map_err(crate::render::rustgis_tiles::cache::large_file_hint)
             .map_err(named)?
         } else {
-            crate::render::rustgis_tiles::cache::download_blocking(url).map_err(named)?
+            crate::render::rustgis_tiles::cache::download_blocking(&fetch_url).map_err(named)?
         };
         let name = url_file_name(url, &bytes).map_err(named)?;
         let left_out = parts_left_out(url, &bytes, p);
@@ -5669,7 +5675,7 @@ pub fn range_failed(url: &str, e: String) -> String {
 ///
 /// [`cache::NO_RANGES`]: crate::render::rustgis_tiles::cache::NO_RANGES
 #[cfg(not(target_arch = "wasm32"))]
-fn add_url_range(s: &mut Session, p: &Value, url: &str, range: (u64, u64), public: bool) -> CmdResult {
+fn add_url_range(s: &mut Session, p: &Value, url: &str, range: (u64, u64), public: bool, anonymous: bool) -> CmdResult {
     use crate::render::rustgis_tiles::cache;
     if s.leave_downloads {
         let mut asked = p.clone();
@@ -5678,12 +5684,13 @@ fn add_url_range(s: &mut Session, p: &Value, url: &str, range: (u64, u64), publi
     }
     let named = |e: String| crate::sources::message_with_address(url, &e);
     let ranged = ranged_address(url, range);
+    let fetch_ranged = crate::service_logins::fetch_url(anonymous, &ranged);
     let len = usize::try_from(range.1 - range.0 + 1).unwrap_or(usize::MAX);
     let public = public || cache::ceiling_for(url) == crate::render::rustgis_tiles::address::Reach::Public;
     let bytes = if public {
-        cache::download_public_within(&ranged, len, cache::BLOCKING_TIMEOUT)
+        cache::download_public_within(&fetch_ranged, len, cache::BLOCKING_TIMEOUT)
     } else {
-        cache::download_blocking_within(&ranged, len, cache::BLOCKING_TIMEOUT)
+        cache::download_blocking_within(&fetch_ranged, len, cache::BLOCKING_TIMEOUT)
     };
     // Without `large_file_hint`: a range timing out isn't helped by downloading the whole file.
     let bytes = bytes.map_err(|e| range_failed(&ranged, e)).map_err(named)?;
@@ -5733,7 +5740,9 @@ fn rows_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>, publi
     let bbox = window_box(s, p, seen)?;
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(String::from);
     let public = public || cache::ceiling_for(url) == Reach::Public;
-    Ok(WindowAsked { url: url.to_string(), bbox, cell: None, name, bands: None, auto_cell: false, rows: Some(RowsAsked { range, public }) })
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    let rows = Some(RowsAsked { range, public, anonymous });
+    Ok(WindowAsked { url: url.to_string(), bbox, cell: None, name, bands: None, auto_cell: false, rows })
 }
 
 /// Reads the rows of a box of a GRIB record ([`rows_settled`]): the record's first octets
@@ -5759,11 +5768,12 @@ fn read_grib_rows_until(asked: &WindowAsked, rows: &RowsAsked, stop: &std::sync:
             return Err(named(cog::STOPPED.to_string()));
         }
         let ranged = ranged_address(url, (first, last));
+        let fetch_ranged = crate::service_logins::fetch_url(rows.anonymous, &ranged);
         let len = usize::try_from(last - first + 1).unwrap_or(usize::MAX);
         let bytes = if rows.public {
-            cache::download_public_within(&ranged, len, cache::BLOCKING_TIMEOUT)
+            cache::download_public_within(&fetch_ranged, len, cache::BLOCKING_TIMEOUT)
         } else {
-            cache::download_blocking_within(&ranged, len, cache::BLOCKING_TIMEOUT)
+            cache::download_blocking_within(&fetch_ranged, len, cache::BLOCKING_TIMEOUT)
         };
         // A transfer cut short by Cancel is said as stopped, whatever its own error.
         if bytes.is_err() && stop.load(std::sync::atomic::Ordering::Relaxed) {
@@ -5936,7 +5946,7 @@ fn parts_left_out(url: &str, bytes: &[u8], p: &Value) -> Option<String> {
 /// `.prj` and `.cpg` beside it (each but the `.dbf` only when it is there), zipped, within one
 /// download's budget together.
 #[cfg(not(target_arch = "wasm32"))]
-fn download_shapefile_blocking_with(url: &str, public: bool) -> Result<Vec<u8>, String> {
+fn download_shapefile_blocking_with(url: &str, public: bool, anonymous: bool) -> Result<Vec<u8>, String> {
     use crate::render::rustgis_tiles::cache;
     let parts = rustgis_data::io::shapefile_part_urls(url).unwrap_or_default();
     if public {
@@ -5948,10 +5958,13 @@ fn download_shapefile_blocking_with(url: &str, public: bool) -> Result<Vec<u8>, 
     let until = std::time::Instant::now() + cache::BLOCKING_TIMEOUT;
     // Past it, a part isn't asked for at all (a zero timeout may mean none), and a timeout says
     // where a large file goes instead.
-    let within = |u: &str, max: usize, omit: &'static [u16]| match until.saturating_duration_since(std::time::Instant::now()) {
-        w if w.is_zero() => Err(cache::large_file_hint("timed out".into())),
-        w if public => cache::download_public_omitting_within(u, max, w, omit).map_err(cache::large_file_hint),
-        w => cache::download_blocking_omitting_within(u, max, w, omit).map_err(cache::large_file_hint),
+    let within = |u: &str, max: usize, omit: &'static [u16]| {
+        let fetch_u = crate::service_logins::fetch_url(anonymous, u);
+        match until.saturating_duration_since(std::time::Instant::now()) {
+            w if w.is_zero() => Err(cache::large_file_hint("timed out".into())),
+            w if public => cache::download_public_omitting_within(&fetch_u, max, w, omit).map_err(cache::large_file_hint),
+            w => cache::download_blocking_omitting_within(&fetch_u, max, w, omit).map_err(cache::large_file_hint),
+        }
     };
     let shp = within(url, cache::MAX_DOWNLOAD, &[]).map_err(|e| part_failed(url, e))?;
     // Already zipped (a server answering the address with its parts): read as it is.
@@ -6161,16 +6174,17 @@ pub(crate) fn add_cog_with(s: &mut Session, p: &Value, url: &str, strict: bool, 
     }
     // A key given as `null` (a script's unused one) asks for nothing.
     let given = |k: &str| p.get(k).filter(|v| !v.is_null());
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
     // A data cube's file stays a tile layer, its project opened again too: its address says so.
     look.cube |= b(p, "cube") == Some(true);
     let dated = rustgis_data::time::is_template(file) || ["start", "end", "unit", "interval", "dates"].iter().any(|k| given(k).is_some());
     if !dated && !look.aef && !look.cube {
-        return add_in_place(s, name, file, &look, strict, b(p, "zoom"), probed);
+        return add_in_place(s, name, file, &look, strict, b(p, "zoom"), probed, anonymous);
     }
     let url = crate::render::rustgis_tiles::cog::with_look(url, &look);
     let mut q = json!({"url": url, "kind": "cog", "name": name, "top": true});
     // A dated address's span and steps (see map.addTiles).
-    for k in ["start", "end", "unit", "interval", "dates", "connection"] {
+    for k in ["start", "end", "unit", "interval", "dates", "connection", "anonymous"] {
         if let Some(v) = given(k) {
             q[k] = v.clone();
         }
@@ -6192,19 +6206,26 @@ pub(crate) fn add_cog_with(s: &mut Session, p: &Value, url: &str, strict: bool, 
             crate::render::rustgis_tiles::cog::forget_dropped(&dated);
             Ok(false)
         } else {
-            crate::render::rustgis_tiles::cog::probe_blocking(&dated)
+            let fetch_dated = crate::service_logins::fetch_url(anonymous, &dated);
+            crate::render::rustgis_tiles::cog::probe_blocking(&fetch_dated)
         };
         #[cfg(target_arch = "wasm32")]
-        let probe: Result<bool, String> = Ok(false);
+        let probe: Result<bool, String> = {
+            let _ = anonymous;
+            Ok(false)
+        };
         (dated, probe == Ok(true), probe.err())
     } else {
         (url.to_string(), probed, None)
     };
     #[cfg(not(target_arch = "wasm32"))]
-    let info = if probed {
-        crate::render::rustgis_tiles::cog::info_blocking(&url).map(Some)
-    } else {
-        crate::render::rustgis_tiles::cog::info(&url)
+    let info = {
+        let fetch_url = crate::service_logins::fetch_url(anonymous, &url);
+        if probed {
+            crate::render::rustgis_tiles::cog::info_blocking(&fetch_url).map(Some)
+        } else {
+            crate::render::rustgis_tiles::cog::info(&fetch_url)
+        }
     };
     #[cfg(target_arch = "wasm32")]
     let info = crate::render::rustgis_tiles::cog::info(&url);
@@ -6298,6 +6319,7 @@ pub(crate) fn cog_tile_losses(info: &crate::render::rustgis_tiles::cog::Info) ->
 /// `zoom` is the adding command's `"zoom"`:
 /// `Some(true)` frames it, `Some(false)` keeps the view, `None` frames it only as the first content
 /// on an empty map. `probed` is [`add_cog`]'s.
+#[expect(clippy::too_many_arguments, reason = "in-place COG helper mirrors add_cog_with options")]
 fn add_in_place(
     s: &mut Session,
     name: &str,
@@ -6306,6 +6328,7 @@ fn add_in_place(
     strict: bool,
     zoom: Option<bool>,
     probed: bool,
+    anonymous: bool,
 ) -> CmdResult {
     use crate::render::rustgis_tiles::cog;
     // Judged as an address a project keeps is (a host, no spaces, not too long) before it is read.
@@ -6316,26 +6339,38 @@ fn add_in_place(
     // doesn't hold the window. Otherwise read with the other layers added with it (see
     // `project::read_in_place`); in the browser, landing later.
     #[cfg(not(target_arch = "wasm32"))]
+    let fetch_file = crate::service_logins::fetch_url(anonymous, file);
+    #[cfg(not(target_arch = "wasm32"))]
     let layer = if strict && s.in_place_wait {
-        rustgis_map::raster::RasterLayer::in_place(cog::raster::overview_blocking(file)?, file)
+        rustgis_map::raster::RasterLayer::in_place(cog::raster::overview_blocking(&fetch_file)?, file).with_anonymous(anonymous)
     } else if strict {
-        rustgis_map::raster::RasterLayer::opening_in_place(file)
+        let mut layer = rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous);
+        let _ = layer.begin_reload();
+        layer
     } else {
-        rustgis_map::raster::RasterLayer::unread_in_place(file)
+        rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous)
     };
     #[cfg(target_arch = "wasm32")]
     let layer = {
         let _ = strict;
-        rustgis_map::raster::RasterLayer::opening_in_place(file)
+        let mut layer = rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous);
+        let _ = layer.begin_reload();
+        layer
     };
     let layer = layer.with_look(super::tiles::address_look(look));
     let landed = layer.data.is_some();
     let mut r = super::raster::add_raster_after(s, name, layer, zoom)?;
+    if anonymous
+        && let Some(id) = s.active_layer
+        && let Some(l) = s.map_mut().layer_mut(id)
+    {
+        l.anonymous = true;
+    }
     // A header just read (natively) is waited for if something emptied the tile cache since (a
     // login ended): the layer would go unframed. A plugin's command in the app doesn't wait (it
     // runs on the frame), as in the browser.
     #[cfg(not(target_arch = "wasm32"))]
-    let info = if probed && !s.leave_downloads { cog::info_blocking(file).map(Some) } else { cog::info(file) };
+    let info = if probed && !s.leave_downloads { cog::info_blocking(&fetch_file).map(Some) } else { cog::info(&fetch_file) };
     #[cfg(target_arch = "wasm32")]
     let info = {
         let _ = probed;
@@ -6517,6 +6552,8 @@ struct RowsAsked {
     range: (u64, u64),
     /// Whether its requests may reach only the internet (a plugin's).
     public: bool,
+    /// Whether its requests go without any saved login or implicit credentials.
+    anonymous: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -6566,7 +6603,12 @@ fn window_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>) -> 
         Some(v) => Some(v.as_f64().filter(|c| c.is_finite() && *c > 0.0).ok_or_else(|| named("cellSize is a size above 0".into()))?),
     };
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(String::from);
-    Ok(WindowAsked { url: url.to_string(), bbox, cell, name, bands: None, auto_cell: false, rows: None })
+    // Read without a saved login or implicit credentials when asked: here, so a window the app
+    // reads off the frame (a plugin's, queued with `"anonymous": true`) is as anonymous as one read
+    // while the command runs.
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    let url = crate::service_logins::fetch_url(anonymous, url);
+    Ok(WindowAsked { url, bbox, cell, name, bands: None, auto_cell: false, rows: None })
 }
 
 /// A window the app reads off the frame: `p`, a `layer.addUrl` with `"bbox"` and its address bound
@@ -6596,7 +6638,8 @@ pub fn window_asked_in(s: &Session, p: &Value, seen: Option<[f64; 4]>) -> Result
 /// `layer.addUrl` with `"bbox"`, for those that wait: read here and added.
 #[cfg(not(target_arch = "wasm32"))]
 fn add_cog_window(s: &mut Session, p: &Value, url: &str) -> CmdResult {
-    let read = read_cog_window(&window_settled(s, p, url, None)?)?;
+    let asked = window_settled(s, p, url, None)?;
+    let read = read_cog_window(&asked)?;
     add_window(s, p, read)
 }
 
@@ -6630,14 +6673,16 @@ pub(crate) fn finer_than_file(cell: Option<f64>, fits: bool, auto: bool) -> Opti
 pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::AtomicBool) -> Result<WindowRaster, String> {
     use crate::render::rustgis_tiles::cog;
     use rustgis_data::raster::cog::Level;
-    let url = asked.url.as_str();
+    // The address fetched (wrapped when read anonymously, [`window_settled`]) and the one said.
+    let fetch = asked.url.as_str();
+    let url = crate::render::rustgis_tiles::s3::split_anonymous(fetch).0;
     let named = |e: String| crate::sources::message_with_address(url, &e);
     let [west, south, east, north] = asked.bbox;
     let cell = asked.cell;
     // The five minutes count from the header's read.
     let started = std::time::Instant::now();
     // A file in strips too (#2592): a strip is a tile as wide as the image.
-    let info = cog::window_info_until(url, stop).map_err(named)?;
+    let info = cog::window_info_until(fetch, stop).map_err(named)?;
     let layout = &info.layout;
     let (pw, ph) = (layout.transform.pixel_width, layout.transform.pixel_height);
     if !(pw.is_finite() && ph.is_finite() && pw != 0.0 && ph != 0.0) {
@@ -6822,7 +6867,7 @@ pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::
         band_in_time(batch.first().copied().unwrap_or(0), count, started.elapsed(), WINDOW_WAIT).map_err(named)?;
         let wait = batch_wait(batch.len(), started.elapsed());
         for (values, changed, past) in
-            cog::read_bands_stepped_blocking(&info, url, level, batch, (c0, c1), (r0, r1), step, wait, stop).map_err(named)?
+            cog::read_bands_stepped_blocking(&info, fetch, level, batch, (c0, c1), (r0, r1), step, wait, stop).map_err(named)?
         {
             bands.push(values);
             rounded.push(changed);
@@ -6904,9 +6949,10 @@ pub fn read_cog_window_until(asked: &WindowAsked, stop: &std::sync::atomic::Atom
     if let Some(rows) = &asked.rows {
         return read_grib_rows_until(asked, rows, stop);
     }
-    let named = |e: String| crate::sources::message_with_address(&asked.url, &e);
+    let shown = crate::render::rustgis_tiles::s3::split_anonymous(&asked.url).0;
+    let named = |e: String| crate::sources::message_with_address(shown, &e);
     let WindowRaster { raster: r, read, finer, edges, columns, rows, level, cell_size } = read_window_raster(asked, stop)?;
-    let name = asked.name.clone().unwrap_or_else(|| cog_name(&asked.url));
+    let name = asked.name.clone().unwrap_or_else(|| cog_name(shown));
     // Kept in the project as a GeoTIFF of the window: a cloud-optimised one, which keeps a colour
     // table; one it can't write (a palette with no index left for no-data) is kept plain, and said so.
     // Neither writes more bands than colour (or grey and alpha) takes: the others are said.

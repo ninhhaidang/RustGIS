@@ -75,13 +75,15 @@ pub(crate) fn is_logged(s: &Session, id: &str, params: &Value) -> bool {
 /// each giving up more: texts at that bound and lists at their first [`LOG_LIST_ITEMS`]; then
 /// texts at 512 characters; then the first keys with their short values only.
 pub(crate) fn kept_params(params: &Value) -> Value {
-    let v = redacted(&clip(params, LOG_PARAMS_BYTES, LOG_LIST_ITEMS, 0, true));
+    // Scrub active logins and S3 wrappers before clipping so a secret spanning LOG_PARAMS_BYTES
+    // cannot leave a recognizable prefix behind.
+    let v = redacted(&clip(&scrub_log_value(params, 0, true), LOG_PARAMS_BYTES, LOG_LIST_ITEMS, 0));
     if serde_json::to_vec(&v).map_or(0, |b| b.len()) <= LOG_PARAMS_BYTES {
         return v;
     }
     // Texts shorter; lists as they are (already cut, their "… N items in all" kept); responses
     // already given as their sizes.
-    let clipped = clip(&v, 512, usize::MAX, 0, false);
+    let clipped = clip(&v, 512, usize::MAX, 0);
     if serde_json::to_vec(&clipped).map_or(0, |b| b.len()) <= LOG_PARAMS_BYTES {
         return clipped;
     }
@@ -125,13 +127,19 @@ pub(crate) fn kept_params(params: &Value) -> Value {
     }
 }
 
-/// An error as the log keeps it: clipped to [`LOG_ERROR_CHARS`] before its secrets are taken out,
-/// so a long one costs little (a secret cut short still follows its name).
+/// An error as the log keeps it: active logins and `rustgis-s3:` wrappers are scrubbed before
+/// clipping to [`LOG_ERROR_CHARS`] so a secret spanning the clip boundary cannot leave a prefix
+/// behind, then other secrets are removed.
 fn kept_error(e: &str) -> String {
-    let e = if e.chars().nth(LOG_ERROR_CHARS).is_some() {
+    // Only as much is scrubbed as the clip can keep, plus [`scrub_margin`], so a long error (a
+    // server's page) costs little and a secret crossing the clip is still whole when matched.
+    let keep = LOG_ERROR_CHARS.saturating_add(scrub_margin());
+    let cut = e.chars().nth(keep).is_some();
+    let e = if cut { scrub_log_text(&e.chars().take(keep).collect::<String>()) } else { scrub_log_text(e) };
+    let e = if cut || e.chars().nth(LOG_ERROR_CHARS).is_some() {
         format!("{}…", e.chars().take(LOG_ERROR_CHARS).collect::<String>())
     } else {
-        e.to_string()
+        e
     };
     crate::cmd::history::redacted_text(&sql_secrets_removed(&e))
 }
@@ -199,7 +207,74 @@ fn review_value(v: &Value, depth: usize) -> Result<Value, String> {
 }
 
 fn redacted(v: &Value) -> Value {
-    crate::cmd::history::redacted(&embedded_redacted(v, 0))
+    scrub_log_value(&crate::cmd::history::redacted(&embedded_redacted(v, 0)), 0, false)
+}
+
+/// Removes active login values and runtime capability wrappers from strings and object keys
+/// retained in log parameters. Containers nested to depth 8 or deeper are omitted rather than
+/// serialized so JSON escaping cannot disguise an active credential.
+fn scrub_log_text(t: &str) -> String {
+    crate::render::rustgis_tiles::logins::scrub(&crate::sources::scrub_s3_wrappers(t))
+}
+
+/// The least room past a bound that a text is cut to before it is scrubbed, enough for a
+/// capability wrapper's head; [`scrub_margin`] widens it to the longest active login.
+const SCRUB_MARGIN: usize = 256;
+
+/// Room past a bound that a text is cut to before it is scrubbed: at least as long as every
+/// active login (a bearer token or API key has no length cap), so one that crosses the bound is
+/// still whole when it is taken out.
+fn scrub_margin() -> usize {
+    SCRUB_MARGIN.max(crate::render::rustgis_tiles::logins::longest_redaction())
+}
+
+/// `v` with active logins and runtime capability wrappers taken out of its texts and field names
+/// ([`scrub_log_text`]). An object two of whose field names come out alike is replaced as a
+/// whole by a marker, so no parameter is dropped without a word.
+///
+/// `sized`, before [`clip`]: what it would keep as a size (a document, a file's contents, a
+/// response) is given as that size here, from the text passed; a text is scrubbed only as far as
+/// clip keeps it, plus [`SCRUB_MARGIN`]; and a list's items past [`LOG_LIST_ITEMS`] stand as
+/// nulls, which keeps its count. So a large parameter is neither copied nor scanned whole.
+/// Otherwise (after the clip, and for JSON read out of text, [`redacted`]) every text is scrubbed.
+fn scrub_log_value(v: &Value, depth: usize, sized: bool) -> Value {
+    match v {
+        Value::String(t) if sized && is_document(t) => Value::String(format!("(a document of {} characters)", t.chars().count())),
+        Value::String(t) if sized && is_base64(t) => Value::String(format!("(file contents of {} characters, base64)", t.len())),
+        Value::String(t) if sized && t.chars().nth(LOG_PARAMS_BYTES + SCRUB_MARGIN).is_some() => {
+            let keep = LOG_PARAMS_BYTES.saturating_add(scrub_margin());
+            Value::String(scrub_log_text(&t.chars().take(keep).collect::<String>()))
+        }
+        Value::String(t) => Value::String(scrub_log_text(t)),
+        Value::Array(a) if depth < 8 => Value::Array(
+            a.iter()
+                .enumerate()
+                .map(|(i, x)| if sized && i >= LOG_LIST_ITEMS { Value::Null } else { scrub_log_value(x, depth + 1, sized) })
+                .collect(),
+        ),
+        Value::Object(o) if depth < 8 => {
+            let mut out = serde_json::Map::new();
+            for (k, x) in o {
+                // A field name clip cuts (past 200 characters) is scrubbed as far as it keeps it.
+                let k = if sized && k.chars().nth(200 + SCRUB_MARGIN).is_some() {
+                    scrub_log_text(&k.chars().take(200usize.saturating_add(scrub_margin())).collect::<String>())
+                } else {
+                    scrub_log_text(k)
+                };
+                let x = match x.as_str() {
+                    Some(text) if sized && k == "answer" => Value::String(format!("(a response of {} characters)", text.chars().count())),
+                    _ => scrub_log_value(x, depth + 1, sized),
+                };
+                if out.contains_key(&k) {
+                    return Value::String("[omitted: field names alike once logins were taken out]".into());
+                }
+                out.insert(k, x);
+            }
+            Value::Object(out)
+        }
+        Value::Array(_) | Value::Object(_) => Value::String("[omitted: nested too deeply]".into()),
+        other => other.clone(),
+    }
 }
 
 /// A bounded log-only context check for a short key beside nested connection settings.
@@ -241,7 +316,7 @@ fn embedded_redacted(v: &Value, depth: usize) -> Value {
     match v {
         Value::String(t) => {
             let t = if t.contains('{') { json_in_text_redacted(t) } else { t.clone() };
-            Value::String(sql_secrets_removed(&t))
+            Value::String(crate::sources::scrub_s3_wrappers(&sql_secrets_removed(&t)))
         }
         Value::Array(a) if depth < 8 => Value::Array(a.iter().map(|x| embedded_redacted(x, depth + 1)).collect()),
         Value::Object(o) if depth < 8 => {
@@ -471,46 +546,48 @@ fn is_base64(t: &str) -> bool {
         && body.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_' | b'\n' | b'\r'))
 }
 
+/// Whether `t` is a document given as text (a map, a project, GeoJSON), which [`clip`] keeps as
+/// its size only. A byte-order mark before it is still a document's start.
+fn is_document(t: &str) -> bool {
+    t.trim_start_matches('\u{feff}').trim_start().starts_with(['{', '[', '<']) && t.chars().nth(DOCUMENT_CHARS).is_some()
+}
+
 /// `v` with each text cut to `chars` characters (a key to 200), a text that reads as a document
-/// (JSON or XML past [`DOCUMENT_CHARS`]) or as a file's contents in base64 given as its size, a
-/// response (`answer`) given as its size when `answers`, and each list cut to its first `items`
-/// (and how many there were); nesting past eight levels is left out.
-fn clip(v: &Value, chars: usize, items: usize, depth: usize, answers: bool) -> Value {
+/// (JSON or XML past [`DOCUMENT_CHARS`]) or as a file's contents in base64 given as its size, and
+/// each list cut to its first `items` (and how many there were); nesting past eight levels is left
+/// out. A response (`answer`) is given as its size before this, by [`scrub_log_value`].
+fn clip(v: &Value, chars: usize, items: usize, depth: usize) -> Value {
     match v {
-        // A byte-order mark before it is still a document's start.
-        Value::String(t)
-            if t.trim_start_matches('\u{feff}').trim_start().starts_with(['{', '[', '<']) && t.chars().nth(DOCUMENT_CHARS).is_some() =>
-        {
-            Value::String(format!("(a document of {} characters)", t.chars().count()))
-        }
+        Value::String(t) if is_document(t) => Value::String(format!("(a document of {} characters)", t.chars().count())),
         Value::String(t) if is_base64(t) => Value::String(format!("(file contents of {} characters, base64)", t.len())),
         Value::String(t) if t.chars().nth(chars).is_some() => Value::String(format!("{}…", t.chars().take(chars).collect::<String>())),
         Value::Array(a) if depth < 8 => {
-            let mut out: Vec<Value> = a.iter().take(items).map(|x| clip(x, chars, items, depth + 1, answers)).collect();
+            let mut out: Vec<Value> = a.iter().take(items).map(|x| clip(x, chars, items, depth + 1)).collect();
             if a.len() > items {
                 out.push(Value::String(format!("… {} items in all", a.len())));
             }
             Value::Array(out)
         }
         Value::Object(o) if depth < 8 => {
-            // Two keys alike in their first 200 characters: the first stays. A key cut short may
-            // hide a secret's name past the cut (redaction reads the names after this): its value
-            // goes.
+            // Two keys alike in their first 200 characters: the first stays, and how many were left
+            // out is said. A key cut short may hide a secret's name past the cut (redaction reads
+            // the names after this): its value goes.
             let mut out = serde_json::Map::new();
+            let mut alike = 0usize;
             for (k, x) in o {
-                let value = || {
-                    if k.chars().nth(200).is_some() {
-                        Value::String("…".into())
-                    } else if answers
-                        && k == "answer"
-                        && let Some(text) = x.as_str()
-                    {
-                        Value::String(format!("(a response of {} characters)", text.chars().count()))
-                    } else {
-                        clip(x, chars, items, depth + 1, answers)
-                    }
-                };
-                out.entry(k.chars().take(200).collect::<String>()).or_insert_with(value);
+                let key: String = k.chars().take(200).collect();
+                if out.contains_key(&key) {
+                    alike = alike.saturating_add(1);
+                    continue;
+                }
+                let value = if k.chars().nth(200).is_some() { Value::String("…".into()) } else { clip(x, chars, items, depth + 1) };
+                out.insert(key, value);
+            }
+            if alike > 0 {
+                out.insert(
+                    "…".into(),
+                    Value::String(format!("{alike} field(s) left out: their names were alike in their first 200 characters")),
+                );
             }
             Value::Object(out)
         }

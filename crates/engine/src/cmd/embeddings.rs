@@ -824,6 +824,10 @@ pub(crate) fn similarity_work(s: &Session, p: &Value) -> Result<super::workflows
         let _ = (area, cell, name, year, points);
         Err(IN_THE_BROWSER.into())
     }
+    // Taken now: the files are read later, off the session, without its saved logins when it
+    // runs anonymously (a plugin's command).
+    #[cfg(not(target_arch = "wasm32"))]
+    let anonymous = s.web_logins.is_anonymous();
     #[cfg(not(target_arch = "wasm32"))]
     Ok(Box::new(move || {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
@@ -832,7 +836,7 @@ pub(crate) fn similarity_work(s: &Session, p: &Value) -> Result<super::workflows
         let (files, place, searched) = tile_files(area, &[year])?;
         let mut notes: Vec<Note> = searched.into_iter().map(Note::plain).collect();
         let file = files.first().ok_or("AlphaEarth has no file there")?;
-        let w = read_window(file, area, cell)?;
+        let w = read_window(file, area, cell, anonymous)?;
         notes.extend(w.notes());
         let r = &w.raster;
         // A reference with no embedding fails with what its layer said.
@@ -864,14 +868,18 @@ pub(crate) fn change_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         let _ = (area, cell, name, from, to);
         Err(IN_THE_BROWSER.into())
     }
+    // Taken now: the files are read later, off the session, without its saved logins when it
+    // runs anonymously (a plugin's command).
+    #[cfg(not(target_arch = "wasm32"))]
+    let anonymous = s.web_logins.is_anonymous();
     #[cfg(not(target_arch = "wasm32"))]
     Ok(Box::new(move || {
         rustgis_data::progress::check().map_err(|e| e.to_string())?;
         let (files, place, searched) = tile_files(area, &[from, to])?;
         let mut notes: Vec<Note> = searched.into_iter().map(Note::plain).collect();
         let (Some(a), Some(b)) = (files.first(), files.get(1)) else { return Err("AlphaEarth has no files there".into()) };
-        let a = read_window(a, area, cell)?;
-        let b = read_window(b, area, cell)?;
+        let a = read_window(a, area, cell, anonymous)?;
+        let b = read_window(b, area, cell, anonymous)?;
         notes.extend(two_years_notes(&a, &b, (from, to)));
         let band = change_band(&a.raster, &b.raster)?;
         let name = name.unwrap_or_else(|| format!("AlphaEarth change {from}–{to}"));
@@ -1001,9 +1009,10 @@ fn missed_points(missed: usize, of: usize) -> Option<Note> {
 /// this one looks at the run's Cancel and stops the read once it is set. A thread the system
 /// refuses costs only that: the read runs here, Cancel looked at once it is in.
 #[cfg(not(target_arch = "wasm32"))]
-fn read_window(url: &str, area: [f64; 4], cell: Option<f64>) -> Result<super::layer::WindowRaster, String> {
+/// `anonymous`: read without any saved login or implicit credentials (a plugin's command).
+fn read_window(url: &str, area: [f64; 4], cell: Option<f64>, anonymous: bool) -> Result<super::layer::WindowRaster, String> {
     use std::sync::atomic::{AtomicBool, Ordering};
-    let asked = super::layer::WindowAsked::of(url, area, cell, AEF_BANDS);
+    let asked = super::layer::WindowAsked::of(&crate::service_logins::fetch_url(anonymous, url), area, cell, AEF_BANDS);
     let stop = AtomicBool::new(false);
     // The reader carries the request context on (a plugin's command reaches only the internet).
     let still = crate::render::rustgis_tiles::cache::current_still();

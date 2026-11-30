@@ -487,8 +487,9 @@ fn non_user_scopes_cannot_consume_internal_ran_handoffs() {
     let sql_p = json!({"sql": "SELECT 1", "ran": sql_id});
     let err = s.run_scoped(agent, &Call::command("layer.addSql", sql_p.clone())).unwrap_err();
     assert!(err.contains("reserved for the app"), "layer.addSql agent: {err}");
+    // A plugin is refused SQL before the handoff is looked at.
     let err = forward(&mut s, plug_id, "layer.addSql", sql_p).unwrap_err();
-    assert!(err.contains("reserved for the app"), "layer.addSql plugin: {err}");
+    assert!(err.contains("plugins can't access databases or run SQL"), "layer.addSql plugin: {err}");
     assert!(s.sql_results.iter().any(|(k, ..)| *k == sql_id), "sql_results entry must remain intact");
 
     rustgis_plugins::unload(plug_id);

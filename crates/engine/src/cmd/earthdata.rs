@@ -14,9 +14,9 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("earthdata.collections", "Search NASA Earthdata Collections", "Home › Add › Web Data › NASA Earthaccess", collections).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network))
             .view()
-            .params(r#"{"keyword"?: text (free text: "sea surface temperature"), "shortName"?: "a collection's short name (HLSL30, ATL08, GEDI02_A…)", "cloudHosted"?: bool (only collections in NASA's cloud), "limit"?: 1–100 (20), "page"?: number (1), "answer"?: "CMR's JSON answer, when already fetched (the app's background request)"} — keyword or shortName is needed; searching needs no Earthdata Login"#),
+            .params(r#"{"keyword"?: text (free text: "sea surface temperature"), "shortName"?: "a collection's short name (HLSL30, ATL08, GEDI02_A…)", "cloudHosted"?: bool (only collections in NASA's cloud), "limit"?: 1–100 (20), "page"?: number (1), "answer"?: "CMR's JSON answer, when already fetched (the app's background request)", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} — keyword or shortName is needed; searching needs no Earthdata Login"#),
         C::new("earthdata.granules", "Search NASA Earthdata Granules", "Home › Add › Web Data › NASA Earthaccess", granules).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
-            r#"{"collection"?: "a collection's concept id (C…-PROVIDER, as earthdata.collections lists it)", "shortName"?: "or a short name: its cloud-hosted, newest version", "bbox"?: [west, south, east, north] | "view" (the map's extent, the default), "view"?: bool (false: everywhere), "start"?: "YYYY-MM-DD", "end"?: "YYYY-MM-DD", "limit"?: 1–100 (25), "page"?: number (1), "footprints"?: bool (adds the granules' footprints as a layer, default true), "name"?: text (the footprints layer's), "answer"?: "CMR's JSON answer, when already fetched"} — each granule lists its data files; add a GeoTIFF with layer.addUrl (files need an Earthdata Login token: earthdata.login)"#,
+            r#"{"collection"?: "a collection's concept id (C…-PROVIDER, as earthdata.collections lists it)", "shortName"?: "or a short name: its cloud-hosted, newest version", "bbox"?: [west, south, east, north] | "view" (the map's extent, the default), "view"?: bool (false: everywhere), "start"?: "YYYY-MM-DD", "end"?: "YYYY-MM-DD", "limit"?: 1–100 (25), "page"?: number (1), "footprints"?: bool (adds the granules' footprints as a layer, default true), "name"?: text (the footprints layer's), "answer"?: "CMR's JSON answer, when already fetched", "anonymous"?: bool (read without any saved login, S3 connection or implicit credentials)} — each granule lists its data files; add a GeoTIFF with layer.addUrl (files need an Earthdata Login token: earthdata.login)"#,
         ),
         C::new("earthdata.login", "Earthdata Login Token", "Home › Add › Web Data › NASA Earthaccess", login).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)).view().params(
             r#"{"token": "an Earthdata Login token (Earthdata Login › Generate Token)", "remember"?: bool (false: kept for the session only; true: also remembered on this computer, in the system's credential store, and read back when next needed; without it a token remembered before is deleted)} — never in the project; sent only to NASA's Earthdata data hosts (https://*.earthdatacloud.nasa.gov, *.earthdata.nasa.gov) when their files are read; an expired token is forgotten"#,
@@ -24,14 +24,27 @@ pub fn commands() -> Vec<C> {
         C::new("earthdata.logout", "Forget Earthdata Login Token", "Home › Add › Web Data › NASA Earthaccess", logout).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved))
             .view()
             .params("{} — forgets the token for the session, deletes the one remembered on this computer and empties the download cache (what was read with it)"),
-        C::new("earthdata.status", "Earthdata Login Status", "Home › Add › Web Data › NASA Earthaccess", |_s, _p| {
-            // Asked for: the token remembered on this computer is read, if it wasn't.
-            earthdata::restore();
-            earthdata::forget_if_expired();
+        C::new("earthdata.status", "Earthdata Login Status", "Home › Add › Web Data › NASA Earthaccess", |s, _p| {
+            // Only a native user session may restore from the keychain (when saved secrets are
+            // enabled) or mutate process-wide expiry state; other scopes get a read-only status.
+            // That status is the session's as it stands. The desktop app reads a remembered
+            // token at launch; on the command line, in Python or over MCP, one not yet read back
+            // shows as not kept and not remembered until the user's own status or a command
+            // reading an Earthdata host (`plan.rs`, `bind`) reads it.
+            // Without opt-in, skip expiry cleanup when the token is remembered in the keychain so
+            // an unopted session does not delete a keychain entry.
+            if s.policy_user() {
+                if s.saved_secrets_opted_in {
+                    earthdata::restore();
+                }
+                if s.saved_secrets_opted_in || !earthdata::is_remembered() {
+                    earthdata::forget_if_expired();
+                }
+            }
             Ok(status())
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
-        .params("{} — whether a token is kept, its expiry, whether it is remembered on this computer, and whether an expired one was forgotten (give a new one with earthdata.login)"),
+        .params("{} — whether a token is kept, its expiry, whether it is remembered on this computer, and whether an expired one was forgotten (give a new one with earthdata.login); asked by the Assistant, MCP or a plugin, a remembered token not yet read back this session (the app reads it at launch) shows as not kept"),
     ]
 }
 
@@ -92,26 +105,28 @@ pub fn collections_query(p: &Value) -> Result<String, String> {
     Ok(earthdata::collections_url(keyword, short, b(p, "cloudHosted").unwrap_or(false), limit, page))
 }
 
-fn collections(_s: &mut Session, p: &Value) -> CmdResult {
+fn collections(s: &mut Session, p: &Value) -> CmdResult {
     let url = collections_query(p)?;
-    let bytes = answer_or_fetch(p, &url)?;
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    let bytes = answer_or_fetch(p, &url, anonymous)?;
     let found = earthdata::parse_collections(&bytes)?;
     Ok(json!({"count": found.len(), "collections": found.iter().map(earthdata::collection_json).collect::<Vec<_>>()}))
 }
 
 /// The collection a short name means: its cloud-hosted, newest version.
-fn resolve(short: &str) -> Result<Collection, String> {
+fn resolve(short: &str, anonymous: bool) -> Result<Collection, String> {
     let url = earthdata::collections_url("", Some(short), false, 50, 1);
-    let found = earthdata::parse_collections(&fetch(&url)?)?;
+    let found = earthdata::parse_collections(&fetch(&url, anonymous)?)?;
     earthdata::best(&found, short).cloned().ok_or_else(|| format!("NASA's CMR has no collection named {short}"))
 }
 
 /// The granule search a command names: its address and the collection's concept id.
 pub fn granules_query(s: &Session, p: &Value) -> Result<String, String> {
     let collection = ps(p, "collection").map(str::trim).filter(|c| !c.is_empty());
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
     let collection = match (collection, ps(p, "shortName").map(str::trim).filter(|c| !c.is_empty())) {
         (Some(c), _) => c.to_string(),
-        (None, Some(short)) => resolve(short)?.id,
+        (None, Some(short)) => resolve(short, anonymous)?.id,
         (None, None) => return Err("give collection (a concept id earthdata.collections lists) or shortName".into()),
     };
     // Where the map is, unless asked for everywhere.
@@ -122,7 +137,8 @@ pub fn granules_query(s: &Session, p: &Value) -> Result<String, String> {
 
 fn granules(s: &mut Session, p: &Value) -> CmdResult {
     let url = granules_query(s, p)?;
-    let bytes = answer_or_fetch(p, &url)?;
+    let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+    let bytes = answer_or_fetch(p, &url, anonymous)?;
     let found = earthdata::parse_granules(&bytes)?;
     let mut out = json!({"count": found.len(), "granules": found.iter().map(earthdata::granule_json).collect::<Vec<_>>()});
     if b(p, "footprints").unwrap_or(true) {
@@ -138,19 +154,19 @@ fn granules(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 /// The answer the app fetched, or the one fetched now.
-fn answer_or_fetch(p: &Value, url: &str) -> Result<Vec<u8>, String> {
+fn answer_or_fetch(p: &Value, url: &str, anonymous: bool) -> Result<Vec<u8>, String> {
     match ps(p, "answer") {
         Some(a) => Ok(a.as_bytes().to_vec()),
-        None => fetch(url),
+        None => fetch(url, anonymous),
     }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-fn fetch(url: &str) -> Result<Vec<u8>, String> {
-    crate::render::rustgis_tiles::cache::download_blocking(url)
+fn fetch(url: &str, anonymous: bool) -> Result<Vec<u8>, String> {
+    crate::render::rustgis_tiles::cache::download_blocking(&crate::service_logins::fetch_url(anonymous, url))
 }
 
 #[cfg(target_arch = "wasm32")]
-fn fetch(_url: &str) -> Result<Vec<u8>, String> {
+fn fetch(_url: &str, _anonymous: bool) -> Result<Vec<u8>, String> {
     Err("in the web app, search NASA Earthdata with Home › Add › Web Data › NASA Earthaccess".into())
 }

@@ -166,9 +166,12 @@ mod desktop {
             None => format!("{} {label}", item.id),
         };
         let channels = [wanted[0].clone(), wanted[1].clone(), wanted[2].clone()];
+        // Taken now: the files are read later, off the session, without its saved logins when
+        // it runs anonymously (a plugin's command).
+        let anonymous = s.web_logins.is_anonymous();
         Ok(Box::new(move || {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let (made, notes) = read_and_stack(&name, &channels, &picked, &hrefs, bbox, cell)?;
+            let (made, notes) = read_and_stack(&name, &channels, &picked, &hrefs, bbox, cell, anonymous)?;
             made_saying(made, notes, json!({"bands": channels, "bbox": bbox}))
         }))
     }
@@ -207,9 +210,10 @@ mod desktop {
             None => format!("{} {}", item.id, ix.id.to_ascii_uppercase()),
         };
         let id = ix.id;
+        let anonymous = s.web_logins.is_anonymous();
         Ok(Box::new(move || {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let (stacked, mut notes) = read_and_stack(&name, &wanted, &picked, &hrefs, bbox, cell)?;
+            let (stacked, mut notes) = read_and_stack(&name, &wanted, &picked, &hrefs, bbox, cell, anonymous)?;
             let (band, past) = rustgis_analysis::rasterops::band_math_reported(&stacked, &expr)?;
             notes.extend(rustgis_analysis::rasterops::past_f32_note(past).map(|note| Note::loss(LossCode::DroppedValue, note)));
             // An index with no value anywhere (every cell 0 / 0, say) is no result: an error, not an empty layer.
@@ -305,7 +309,13 @@ mod desktop {
     /// index's two to three), each bounded by the window reader's own limit on values. An ordinary
     /// window (one band, about 4 million values) is far below it; files of many bands can take up to
     /// about that many times one window's peak, where reading them one at a time took one.
-    pub(super) fn read_windows(files: &[(String, usize)], bbox: [f64; 4], cell: (f64, bool)) -> Result<Vec<WindowRaster>, String> {
+    /// `anonymous`: the files are read without any saved login or implicit credentials.
+    pub(super) fn read_windows(
+        files: &[(String, usize)],
+        bbox: [f64; 4],
+        cell: (f64, bool),
+        anonymous: bool,
+    ) -> Result<Vec<WindowRaster>, String> {
         // The run's request predicate is of this thread: each reader thread is given it, as the shared
         // helpers give their workers, so a request whose claim has gone is not sent.
         let still = rustgis_data::source::remote::current_still();
@@ -318,7 +328,7 @@ mod desktop {
         let mut signed = Vec::with_capacity(files.len());
         for (href, _) in files {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let url = stac::sign_blocking(href)?;
+            let url = crate::service_logins::fetch_url(anonymous, &stac::sign_blocking(href)?);
             // The item is a document's: its files connect to public addresses only, whatever a public-looking
             // name resolves to. Marked (the address as given, and as signed) before any reader starts.
             crate::render::rustgis_tiles::cache::restrict_to_public(href);
@@ -481,6 +491,7 @@ mod desktop {
         hrefs: &[String],
         bbox: [f64; 4],
         cell: (f64, bool),
+        anonymous: bool,
     ) -> Result<(Raster, Vec<Note>), String> {
         // One read for a file, whichever of its bands are wanted (the first to want it sets the count), and
         // every band of the file is read, so the count asked is the file's, not the band's place.
@@ -494,7 +505,7 @@ mod desktop {
                 files.push((href.clone(), band.in_file.max(band.index) as usize));
             }
         }
-        let read = read_windows(&files, bbox, cell)?;
+        let read = read_windows(&files, bbox, cell, anonymous)?;
         // What each file's read said, merged into one notice for a kind (see [`merge_notes`]).
         let mut windows: Vec<(String, WindowRaster)> = Vec::new();
         let mut said: Vec<(Vec<String>, Vec<Note>)> = Vec::new();
@@ -968,7 +979,8 @@ mod tests {
         // A claim that has gone: the reads stop before any request is sent, on the reader threads too.
         let gone: rustgis_data::source::remote::Still = std::sync::Arc::new(|| false);
         let files = vec![("https://127.0.0.1:9/a.tif".to_string(), 1), ("https://127.0.0.1:9/b.tif".to_string(), 1)];
-        let err = rustgis_data::source::remote::with_still(gone, || read_windows(&files, [10.0, 45.0, 10.1, 45.1], (10.0, false))).err();
+        let err =
+            rustgis_data::source::remote::with_still(gone, || read_windows(&files, [10.0, 45.0, 10.1, 45.1], (10.0, false), false)).err();
         assert!(err.is_some_and(|e| e.contains("cancelled before it was sent")), "the predicate reached the reads");
     }
 
@@ -1110,7 +1122,7 @@ mod tests {
         let url = "https://rustgis-public-only.example/b.tif";
         assert_eq!(cache::ceiling_for(url), Reach::Local, "unmarked, a URL's ceiling is local");
         let _ = rustgis_data::source::remote::with_still(gone, || {
-            read_windows(&[(url.to_string(), 1)], [10.0, 45.0, 10.1, 45.1], (10.0, false))
+            read_windows(&[(url.to_string(), 1)], [10.0, 45.0, 10.1, 45.1], (10.0, false), false)
         });
         assert_eq!(cache::ceiling_for(url), Reach::Public, "the read of it connects to public addresses only");
     }
