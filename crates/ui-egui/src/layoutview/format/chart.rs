@@ -222,13 +222,18 @@ pub(super) fn chart_rows(
         let mut auto = fixed.is_none();
         if ui.checkbox(&mut auto, tl!("Automatic")).labelled_by(input_label.id).changed() {
             // Fixed, it starts from where its bars reach, so none runs past it yet.
-            let reach = || {
-                let (m, env) = rustgis_engine::render::layout::frame_page_env(layout, &app.session.project.maps, *frame)?;
-                let data = e.kind.chart_data_of(m.layer_by_name(layer)?, &env)?;
-                Some(rustgis_engine::render::layout::chart_span(&data).1).filter(|v| *v > 0.0)
+            let reach = || -> Result<Option<f64>, String> {
+                let Some((m, env)) = rustgis_engine::render::layout::frame_page_env(layout, &app.session.project.maps, *frame)? else {
+                    return Ok(None);
+                };
+                let data = m.layer_by_name(layer).and_then(|layer| e.kind.chart_data_of(layer, &env));
+                Ok(data.map(|data| rustgis_engine::render::layout::chart_span(&data).1).filter(|v| *v > 0.0))
             };
-            let to = if auto { json!("auto") } else { json!(reach().unwrap_or(100.0)) };
-            update(app, json!({"max": to}));
+            let to = if auto { Ok(json!("auto")) } else { reach().map(|reach| json!(reach.unwrap_or(100.0))) };
+            match to {
+                Ok(to) => update(app, json!({"max": to})),
+                Err(error) => app.session.notify(error, true),
+            }
         }
         if let Some(m) = fixed {
             let mut v = m;

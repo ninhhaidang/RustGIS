@@ -751,7 +751,7 @@ fn a_picture_drawn_as_a_grey_box_is_said_by_every_export() {
         }
     }
     series.run("layout.series", &json!({"layout": "L", "layer": "Countries"})).unwrap();
-    assert_eq!(crate::cmd::layout::series_pages(&series, 0).map(|p| p.len()), Some(3));
+    assert_eq!(crate::cmd::layout::series_pages(&series, 0).unwrap().map(|p| p.len()), Some(3));
     let pages = said(&mut series, export("series.pdf").as_ref());
     assert_eq!(pages.len(), 2, "{pages:?}");
     assert!(pages[0].contains("2 layout picture(s) have no image"), "{pages:?}");

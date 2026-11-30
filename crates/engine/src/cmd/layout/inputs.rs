@@ -70,7 +70,7 @@ pub(in crate::cmd::layout) fn series_inputs(input: &crate::cmd::InputContext<'_>
 pub(in crate::cmd::layout) fn series_page_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let s = input;
     let li = index(input, p)?;
-    let (layer, _) = series_layer(input, li).ok_or("the layout has no map series")?;
+    let (layer, _) = series_layer(input, li)?.ok_or("the layout has no map series")?;
     let mut inputs = crate::cmd::Inputs::layers(
         s.project.maps.iter().flat_map(|m| m.layers.iter().filter(|l| std::ptr::eq(*l, layer)).map(move |l| (m, l))),
     );

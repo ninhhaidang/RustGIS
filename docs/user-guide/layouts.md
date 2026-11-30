@@ -1049,6 +1049,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
 Select the main map frame, then **Publish › Map Frames › Map Series** and choose its index layer
 (tracts, for example). The series follows the layer's feature order. **Previous Page** and
 **Next Page** step through it; **Refresh** refits the current page after changes to the index layer.
+If a layer read in place holds only part of the index, use **Load All Features** in the Layers pane
+before setting up or using its series. An existing series keeps its settings when the project opens.
 
 Use `layout.series` to set a page-name field and margin; for example, on the active layout:
 

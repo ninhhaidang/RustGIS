@@ -221,10 +221,22 @@ pub(in crate::cmd::layout) fn say_text_statistics(s: &mut Session, li: usize, id
 
 /// What the element `id` of the layout `li` loses of its text on the page its series shows, as
 /// an export at 300 dpi measures it ([`rustgis_render::layout::text_loss`]).
-pub(in crate::cmd::layout) fn text_fit_loss(s: &Session, li: usize, id: u32) -> Option<rustgis_render::layout::TextLoss> {
+pub(in crate::cmd::layout) fn text_fit_loss(s: &mut Session, li: usize, id: u32) -> Option<rustgis_render::layout::TextLoss> {
     let l = s.project.layouts.get(li)?;
     let page = l.series.as_ref().map_or(0, |sr| sr.page);
-    let series = series_info(s, li, page);
+    let reads_page = matches!(&l.element(id)?.kind, ElementKind::Text { text, .. }
+        if rustgis_map::layout::PAGE_TOKENS.iter().any(|(token, _)| *token != "{layout}" && text.contains(token)));
+    let series = if reads_page {
+        match series_info(s, li, page) {
+            Ok(series) => series,
+            Err(error) => {
+                s.warn(error);
+                return None;
+            }
+        }
+    } else {
+        None
+    };
     let info = rustgis_render::layout::PageInfo {
         page: page + 1,
         pages: series.as_ref().map_or(1, |i| i.0),

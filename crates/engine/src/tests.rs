@@ -18212,9 +18212,9 @@ fn map_series_empty_names_use_row_numbers() {
         s.map_mut().add_dataset(data);
         s.run("layout.new", &json!({"name": "Atlas"})).unwrap();
         s.run("layout.series", &json!({"layer": "Index", "nameField": "name"})).unwrap();
-        assert_eq!(series_pages(&s, 0).unwrap(), names);
+        assert_eq!(series_pages(&s, 0).unwrap().unwrap(), names);
         for (page, name) in names.iter().enumerate() {
-            let info = series_info(&s, 0, page).unwrap();
+            let info = series_info(&s, 0, page).unwrap().unwrap();
             assert_eq!(info, (3, name.to_string()), "the UI's current-page name agrees with the page list");
             let result = s.run("layout.seriesPage", &json!({"page": page})).unwrap();
             assert_eq!(result["name"], *name);
@@ -18223,8 +18223,71 @@ fn map_series_empty_names_use_row_numbers() {
         }
         // A removed name field uses the same fallback on every page.
         s.project.layouts[0].series.as_mut().unwrap().name_field = "missing".into();
-        assert_eq!(series_pages(&s, 0).unwrap(), ["1", "2", "3"]);
+        assert_eq!(series_pages(&s, 0).unwrap().unwrap(), ["1", "2", "3"]);
     }
+}
+
+/// A read-in-place layer can hold the whole index or only the rows in a drawing window.
+#[test]
+fn map_series_requires_all_index_features() {
+    let path = grid_fgb("series-index", 20);
+    let mut s = Session::new(Project::default());
+    let added = s.run("layer.addData", &json!({"path": path, "stream": true})).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    s.run("layout.new", &json!({"name": "Atlas"})).unwrap();
+    let setup = json!({"layer": "series-index", "nameField": "i"});
+    let world = rustgis_geom::Extent::WORLD_LONLAT;
+    s.map_mut().layer_mut(id).unwrap().sync_source(&world, true);
+    assert_eq!(s.run("layout.series", &setup).unwrap()["pages"], 400);
+    let saved = s.project.layouts[0].clone();
+    let text = serde_json::to_string(&s.project).unwrap();
+    s.run("project.openText", &json!({"text": text})).unwrap();
+    assert_eq!(s.project.layouts[0], saved);
+    let corner = rustgis_geom::Extent::new(0.0, 0.0, 20.0, 20.0);
+    let layer = s.map_mut().layer_mut(id).unwrap();
+    layer.sync_source(&corner, true);
+    assert!((1..400).contains(&layer.dataset.features.len()));
+    assert!(layer.source.as_ref().unwrap().window().unwrap().complete);
+    let refused = |error: String| {
+        assert!(error.contains("series-index") && error.contains("Load All Features"), "{error}");
+    };
+    refused(s.run("layout.series", &setup).unwrap_err());
+    refused(s.run("layout.seriesPage", &json!({"page": "next"})).unwrap_err());
+    refused(s.run("layout.seriesRefresh", &Value::Null).unwrap_err());
+    for (ext, all) in [("png", false), ("svg", false), ("pdf", false), ("pdf", true)] {
+        let out = path.with_extension(ext);
+        let params = json!({"path": out, "allPages": all, "dpi": 36});
+        refused(s.run("layout.export", &params).unwrap_err());
+        assert!(!out.exists());
+        #[cfg(not(target_arch = "wasm32"))]
+        refused(crate::cmd::exports::export_start(&mut s, "layout.export", &params).err().unwrap());
+    }
+    refused(crate::cmd::layout::layout_png(&mut s, 0, 36.0, None).unwrap_err());
+    refused(rustgis_render::layout::series_env(&s.project.layouts[0], &s.project.maps).unwrap_err());
+    let doc = rustgis_map::report::Doc::default();
+    let pages = [rustgis_render::report::Page::Layout(0)];
+    refused(rustgis_render::report::draw_page(&doc, &pages, 0, 36.0, &s.project.layouts, &mut s.project.maps).unwrap_err());
+    refused(rustgis_render::report::pdf_page(&doc, &pages, 0, 36.0, &s.project.layouts, &mut s.project.maps).err().unwrap());
+    assert_eq!(s.project.layouts[0], saved);
+    let mark = s.notice_mark();
+    s.run("layout.addElement", &json!({"kind": "text", "text": "{pageName} of {pages}"})).unwrap();
+    let said = s.notices_since(mark);
+    assert_eq!(said.iter().filter(|n| n.text.contains("Load All Features")).count(), 1, "{said:?}");
+    s.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap().error = Some("permission denied".into());
+    let error = s.run("layout.seriesPage", &json!({"page": "next"})).unwrap_err();
+    assert!(error.contains("series-index") && error.contains("permission denied"), "{error}");
+    assert!(!error.contains("Use Load All Features"), "{error}");
+    s.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap().clear_error();
+    let mark = s.notice_mark();
+    s.run("layer.loadAll", &json!({"layer": id})).unwrap();
+    let next = s.run("layout.seriesPage", &json!({"page": "next"})).unwrap();
+    assert_eq!(next["pages"], 400);
+    let env = rustgis_render::layout::series_env(&s.project.layouts[0], &s.project.maps).unwrap();
+    let page = env.page.unwrap();
+    assert_eq!(page.number, 2);
+    assert_eq!(page.name, next["name"].as_str().unwrap());
+    assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("Load All Features")));
+    let _ = std::fs::remove_file(path);
 }
 
 #[test]
@@ -48856,7 +48919,7 @@ fn layout_charts_take_their_layers_classes() {
         Some(format!("CASE WHEN @map_scale < {stored} AND kind = 'city' THEN '#ff0000' ELSE '#0000ff' END"));
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": chart, "group": "region"})).unwrap();
-    let (m, env) = rustgis_render::layout::frame_page_env(&s.project.layouts[0], &s.project.maps, frame).unwrap();
+    let (m, env) = rustgis_render::layout::frame_page_env(&s.project.layouts[0], &s.project.maps, frame).unwrap().unwrap();
     assert!(env.map_scale.is_some_and(|drawn| drawn < stored), "{env:?} {stored}");
     let places = m.layers.iter().find(|l| l.name == "Places").unwrap();
     assert_eq!(s.project.layouts[0].element(chart).unwrap().kind.chart_data_of(places, &env).unwrap().mixed, 1);

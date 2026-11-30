@@ -102,7 +102,7 @@ fn elements(
     source_error: &mut Option<String>,
 ) -> Option<String> {
     let ppp = page_geometry(layout, dpi).2 / PT_PER_MM;
-    let env = crate::layout::series_env(layout, maps);
+    let env = crate::layout::drawing_series_env(layout, maps, source_error)?;
     let mut s = String::new();
     // The elements drawn as pictures (past the budget): their places, filled in at the end at
     // the resolution they share.

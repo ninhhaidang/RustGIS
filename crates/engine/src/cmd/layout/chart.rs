@@ -447,7 +447,14 @@ fn say_chart(s: &mut Session, li: usize, id: u32, crowded_only: bool) {
         let Some(e) = l.element(id) else { return };
         let ElementKind::Chart { frame, layer, .. } = &e.kind else { return };
         // Read as the page draws it: at the frame's scale and on the series page shown.
-        let Some((m, env)) = rustgis_render::layout::frame_page_env(l, &s.project.maps, *frame) else { return };
+        let (m, env) = match rustgis_render::layout::frame_page_env(l, &s.project.maps, *frame) {
+            Ok(Some(frame)) => frame,
+            Ok(None) => return,
+            Err(error) => {
+                s.warn(error);
+                return;
+            }
+        };
         let Some(data) = m.layer_by_name(layer).and_then(|fl| e.kind.chart_data_of(fl, &env)) else { return };
         chart_notices(e, &data, crowded_only)
     };

@@ -68,7 +68,7 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
         s.warn(note);
     }
     let page = layout.series.as_ref().map_or(0, |sr| sr.page);
-    let series = series_info(s, li, page);
+    let series = series_info(s, li, page)?;
     let info = rustgis_render::layout::PageInfo {
         page: page + 1,
         pages: series.as_ref().map_or(1, |i| i.0),
@@ -203,8 +203,8 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     let dpi = if dpi.is_finite() { dpi.clamp(36.0, 600.0) } else { 150.0 };
     let current = saved.series.as_ref().map_or(0, |sr| sr.page);
     // Only a whole-series PDF names every page.
-    let info = series_info(s, li, current);
-    let names = if all && pdf { series_pages(s, li) } else { None };
+    let info = series_info(s, li, current)?;
+    let names = if all && pdf { series_pages(s, li)? } else { None };
     // A series whose index layer is gone has no pages to step through (#3075).
     if all
         && pdf
@@ -535,6 +535,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
     }
     let (dpi, all, georeference) = (f(p, "dpi").unwrap_or(150.0), b(p, "allPages").unwrap_or(true), b(p, "georeference").unwrap_or(true));
     let options = pdf_options(p)?;
+    series_layer(s, li)?;
     let mut project = s.project.clone();
     for m in &mut project.maps {
         m.detach_reads();
@@ -568,7 +569,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<crate::cmd::exports:
 fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd::exports::Room, &str)>) -> Result<String, String> {
     let dpi = if dpi.is_finite() { dpi.clamp(36.0, 600.0) } else { 150.0 };
     let current = s.project.layouts.get(li).ok_or("no layout")?.series.as_ref().map_or(0, |sr| sr.page);
-    let series = series_info(s, li, current);
+    let series = series_info(s, li, current)?;
     let info = rustgis_render::layout::PageInfo {
         page: current + 1,
         pages: series.as_ref().map_or(1, |i| i.0),

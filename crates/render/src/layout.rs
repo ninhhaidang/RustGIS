@@ -65,18 +65,25 @@ pub struct PageInfo {
 }
 
 /// Takes the series page's expression values before any frame changes a streamed layer's
-/// drawing window. An ordinary layout or a missing index row has no page variables.
-pub fn series_env(layout: &Layout, maps: &[Map]) -> Env {
+/// drawing window. An ordinary layout or a missing index row has no page variables, and a
+/// partial index cannot supply them.
+pub fn series_env(layout: &Layout, maps: &[Map]) -> Result<Env, String> {
+    let index = layout.series_index(maps)?;
     let page = || {
         let row = layout.series.as_ref()?.page;
-        let (layer, field) = layout.series_index(maps)?;
+        let (layer, field) = index?;
         Some(std::sync::Arc::new(SeriesPage {
             feature_id: layer.dataset.features.get(row)?.id,
             name: rustgis_map::layout::series_page_name(layer, field, row),
             number: row + 1,
         }))
     };
-    Env { page: page(), ..Env::default() }
+    Ok(Env { page: page(), ..Env::default() })
+}
+
+/// Carries a refused series index through the drawing's existing source-error path.
+pub(crate) fn drawing_series_env(layout: &Layout, maps: &[Map], source_error: &mut Option<String>) -> Option<Env> {
+    series_env(layout, maps).map_err(|error| *source_error = Some(error)).ok()
 }
 
 /// The environment a map frame's features are styled in on the page: `env` (the series page) at
@@ -88,11 +95,13 @@ pub fn frame_style_env(map: &Map, camera: &rustgis_map::Camera, env: &Env) -> En
 /// Map frame `frame`'s map and the environment its features are styled in on `layout`'s current
 /// page ([`series_env`] at [`frame_style_env`]'s scale): what a chart coloured by classes reads its
 /// bars' colours in, so what is said of them matches what is drawn.
-pub fn frame_page_env<'a>(layout: &Layout, maps: &'a [Map], frame: u32) -> Option<(&'a Map, Env)> {
-    let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = &layout.element(frame)?.kind else { return None };
-    let m = maps.get(map_index(maps, map)?)?;
+pub fn frame_page_env<'a>(layout: &Layout, maps: &'a [Map], frame: u32) -> Result<Option<(&'a Map, Env)>, String> {
+    let Some(ElementKind::MapFrame { map, center, scale, bearing, pitch, .. }) = layout.element(frame).map(|e| &e.kind) else {
+        return Ok(None);
+    };
+    let Some(m) = map_index(maps, map).and_then(|i| maps.get(i)) else { return Ok(None) };
     let camera = frame_camera(m, *center, *scale, *bearing, *pitch);
-    Some((m, frame_style_env(m, &camera, &series_env(layout, maps))))
+    Ok(Some((m, frame_style_env(m, &camera, &series_env(layout, maps)?))))
 }
 
 /// Largest page drawn, in pixels per side and in all (less in the browser, where memory is
@@ -239,7 +248,7 @@ fn render_pending_inner(
         }
     };
     let mut pending = PagePending::default();
-    let env = series_env(layout, maps);
+    let env = drawing_series_env(layout, maps, source_error)?;
     let pm = draw_page(layout, maps, (info, &env), k, bounds, None, None, (&mut pending, wait_legends), source_error)?.into_pixmap();
     Some((pm, pending))
 }
@@ -274,7 +283,7 @@ fn render_drawing_inner(
     let (w, h, k) = page_geometry(layout, dpi);
     let bounds = tiny_skia::IntRect::from_xywh(0, 0, w, h)?;
     let mut pictured = Vec::new();
-    let env = series_env(layout, maps);
+    let env = drawing_series_env(layout, maps, source_error)?;
     let drawing =
         draw_page(layout, maps, (info, &env), k, bounds, None, Some(&mut pictured), (&mut PagePending::default(), true), source_error)?
             .into_drawing()?;

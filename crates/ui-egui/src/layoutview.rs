@@ -294,7 +294,7 @@ fn pan_preview(app: &mut RustGisApp, ctx: &egui::Context, layout: &Layout, id: u
     if *pitch != 0.0 {
         return None;
     }
-    let env = rustgis_engine::render::layout::series_env(layout, &app.session.project.maps);
+    let env = rustgis_engine::render::layout::series_env(layout, &app.session.project.maps).ok()?;
     let m = app.session.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(map))?;
     let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
     let k = 1.0 + 2.0 * PAN_OVERSCAN;
@@ -434,7 +434,17 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     let due = app.layout.page_wait.is_some_and(|w| {
         redraw_due(w, landed, now, || rustgis_engine::render::layout::legends_pending(&layout, &app.session.project.maps))
     });
-    if (app.layout.key != Some(key) || due) && size[0] > 2 && size[1] > 2 {
+    let blocked = layout.series_index(&app.session.project.maps).err().map(|error| match error.source_error {
+        Some(cause) => crate::i18n::fmt("Map series index layer '{layer}': {error}", &[("layer", error.layer), ("error", &cause)]),
+        None => crate::i18n::fmt(rustgis_engine::map::layout::INCOMPLETE_SERIES_INDEX, &[("layer", error.layer)]),
+    });
+    if blocked.is_some() {
+        app.layout.texture = None;
+        app.layout.key = None;
+        app.layout.series = None;
+        app.layout.page_wait = None;
+        app.layout.text_losses = None;
+    } else if (app.layout.key != Some(key) || due) && size[0] > 2 && size[1] > 2 {
         let info = page_info(app, li);
         let (drawn, said) = rustgis_engine::render::shadows_said(|| {
             rustgis_engine::render::layout::render_pending(&layout, &mut app.session.project.maps, dpi, &info)
@@ -687,15 +697,17 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     let bg = Rect::from_min_size(pos2(area.min.x + inset + 10.0, area.max.y - g.size().y - 14.0), g.size() + vec2(14.0, 8.0));
     painter.rect_filled(bg, CornerRadius::same(10), t.ribbon.gamma_multiply(0.9));
     painter.galley(bg.min + vec2(7.0, 4.0), g, t.text_dim);
-    if layout.series.is_some()
-        && let Some((total, name)) = series_label(app, li)
-    {
-        let page_no = layout.series.as_ref().map_or(0, |s| s.page);
-        let label = crate::i18n::fmt(
+    let wrap_width = if blocked.is_some() { (area.width() - inset - 36.0).max(0.0) } else { f32::INFINITY };
+    let label = blocked.or_else(|| {
+        let page_no = layout.series.as_ref()?.page;
+        let (total, name) = series_label(app, li)?;
+        Some(crate::i18n::fmt(
             "Page {n} of {total}: {name}",
             &[("n", &(page_no + 1).to_string()), ("total", &total.to_string()), ("name", &name)],
-        );
-        let g = painter.layout_no_wrap(label, semibold(12.0), t.text);
+        ))
+    });
+    if let Some(label) = label {
+        let g = painter.layout(label, semibold(12.0), t.text, wrap_width);
         let bg = Rect::from_min_size(pos2(area.min.x + inset + 10.0, area.min.y + inset + 10.0), g.size() + vec2(16.0, 10.0));
         painter.rect_filled(bg, CornerRadius::same(10), t.ribbon);
         painter.galley(bg.min + vec2(8.0, 5.0), g, t.text);
@@ -712,7 +724,7 @@ fn series_label(app: &mut RustGisApp, li: usize) -> Option<(usize, String)> {
         return Some((*n, name.clone()));
     }
     let page = app.session.project.layouts.get(li).and_then(|l| l.series.as_ref()).map_or(0, |s| s.page);
-    let (n, name) = rustgis_engine::cmd::layout::series_info(&app.session, li, page)?;
+    let (n, name) = rustgis_engine::cmd::layout::series_info(&app.session, li, page).ok()??;
     app.layout.series = Some((li, rev, n, name.clone()));
     Some((n, name))
 }

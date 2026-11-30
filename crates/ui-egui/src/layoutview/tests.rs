@@ -4075,3 +4075,42 @@ fn the_layout_view_checks_its_pictures_once_a_change() {
     assert_eq!(said(&h), 2, "a change checks them again");
     assert_eq!(h.state().layout.pictures_checked, Some((li, h.state().session.revision)));
 }
+
+/// A refused series read must not turn the chart's fallback reach into a saved maximum.
+#[test]
+fn a_chart_keeps_automatic_maximum_when_its_series_cannot_be_read() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Charts", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    app.run("layout.series", json!({"layer": "Countries"})).unwrap();
+    let id = app.run("layout.addElement", json!({"kind": "chart", "layer": "Countries", "field": "pop_est"})).unwrap()["element"]
+        .as_u64()
+        .unwrap() as u32;
+    app.layout.selected = Some(id);
+    // Model a partial retained index; the engine tests exercise actual source windows.
+    app.session.map_mut().layers.iter_mut().find(|l| l.name == "Countries").unwrap().dataset.windowed = true;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 1800.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            let layout = app.session.project.layouts[li].clone();
+            egui::ScrollArea::vertical().show(ui, |ui| super::properties(app, ui, &layout, li));
+        },
+        app,
+    );
+    let maximum = |h: &egui_kittest::Harness<RustGisApp>| match &h.state().session.project.layouts[li].element(id).unwrap().kind {
+        ElementKind::Chart { max, .. } => *max,
+        _ => panic!("a chart"),
+    };
+    h.run_steps(2);
+    let mark = h.state().session.notice_mark();
+    h.get_by_role_and_label(Role::CheckBox, "Maximum").click();
+    h.run_steps(3);
+    assert_eq!(maximum(&h), None, "a refused read must not persist the 100 fallback");
+    assert!(h.state().session.notices_since(mark).iter().any(|n| n.text.contains("Load All Features")));
+    h.state_mut().session.map_mut().layers.iter_mut().find(|l| l.name == "Countries").unwrap().dataset.windowed = false;
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Maximum").click();
+    h.run_steps(3);
+    assert!(maximum(&h).is_some_and(|n| n > 100.0), "complete data supplies its actual reach");
+}
