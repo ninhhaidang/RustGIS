@@ -3336,7 +3336,7 @@ fn share_groups(app: &mut RustGisApp, ui: &mut Ui) {
         });
     });
     group(ui, "Layout", |ui| {
-        big(ui, app, "export", "Export\nLayout", "Export the open layout as PDF or PNG.", "ui.exportLayout", Value::Null, false, false);
+        export_layout_button(ui, app, "Export\nLayout", "Export the open layout as PDF, PNG or SVG.");
         big(
             ui,
             app,
@@ -3708,7 +3708,7 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
         {}
     });
     group(ui, "Export", |ui| {
-        big(ui, app, "export", "Export", "Export the layout as PDF or PNG.", "ui.exportLayout", Value::Null, false, false);
+        export_layout_button(ui, app, "Export", "Export the layout as PDF, PNG or SVG.");
         big(ui, app, "print", "Print", "Print the layout.", "ui.printLayout", Value::Null, false, false);
         col(ui, |ui| {
             small(
@@ -3734,6 +3734,29 @@ fn layout_groups(app: &mut RustGisApp, ui: &mut Ui) {
                 app.ui.pdf_georeference = !on;
             }
         });
+    });
+}
+
+/// Export Layout. Where files are downloaded there is no save dialog to pick a format in, so the
+/// button opens a menu of the resolution and the formats (#3461); elsewhere it opens that dialog.
+fn export_layout_button(ui: &mut Ui, app: &mut RustGisApp, label: &str, desc: &str) {
+    if app.services.download.is_none() {
+        big(ui, app, "export", label, desc, "ui.exportLayout", Value::Null, false, false);
+        return;
+    }
+    big_form_menu(ui, app, "export", label, desc, |ui, app| {
+        ui.label(tl!("Resolution"));
+        ui.horizontal(|ui| {
+            for dpi in [96, 150, 300] {
+                let text = crate::i18n::fmt("{dpi} dpi", &[("dpi", &dpi.to_string())]);
+                ui.radio_value(&mut app.ui.layout_export_dpi, dpi, text);
+            }
+        });
+        ui.separator();
+        for (format, label) in [("pdf", "PDF"), ("png", "PNG"), ("svg", "SVG")] {
+            let params = json!({"format": format, "dpi": app.ui.layout_export_dpi});
+            menu_item(ui, app, "", label, "ui.exportLayout", params);
+        }
     });
 }
 

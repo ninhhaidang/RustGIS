@@ -1050,7 +1050,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   and line widths can differ from PNG/PDF and can
   change when edited. A picture standing for a whole element is clipped to its box;
   `layout.export` accepts `dpi` and `"allPages": false` for just the current PDF
-  page. **Print** opens the PDF in the system viewer on desktop; **Save Layout File** and
+  page. In the browser and on phones, **Export** opens a menu: pick the resolution (96, 150 or
+  300 dpi; 150 at first) and then **PDF**, **PNG** or **SVG**, which downloads the layout in that
+  format. The `ui.exportLayout` command takes the same choices as `"format"` and `"dpi"`.
+  **Print** opens the PDF in the system viewer on desktop; **Save Layout File** and
   **Import Layout** move layouts between projects (`.rgislayout`).
 - **Capture To Clipboard** copies an image of the current page at 192 dpi, with any text still being
   typed. A page that would pass 16 million pixels, or 12,000 pixels on a side, is copied at a lower
