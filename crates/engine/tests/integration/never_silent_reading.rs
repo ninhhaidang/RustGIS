@@ -227,6 +227,21 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             geojson(&[r#"{"type":"Point","coordinates":[1,2,3]}"#]),
             Expect::Classified(LossCode::DroppedZm, "Z or M"),
         ),
+        // A measure without a height: GeoJSON positions have no XYM, so the Z is null.
+        case(
+            "GeoJSON: a measure",
+            "a.geojson",
+            geojson(&[point]),
+            geojson(&[r#"{"type":"Point","coordinates":[1,2,null,4]}"#]),
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
+        case(
+            "GeoJSON: a measure on a line's later vertex",
+            "a.geojson",
+            geojson(&[r#"{"type":"LineString","coordinates":[[0,0],[1,1]]}"#]),
+            geojson(&[r#"{"type":"LineString","coordinates":[[0,0],[1,1,null,7]]}"#]),
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
         case(
             "GeoJSON: an unreadable geometry",
             "a.geojson",

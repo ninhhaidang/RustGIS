@@ -196,7 +196,7 @@ but not covered here, not necessarily a known bug. CRS assumptions remain separa
 
 | Reader dispatch | Paired corpus coverage | Remaining applicable families |
 | --- | --- | --- |
-| GeoJSON | Z, unreadable geometry | M, members/holes, attributes |
+| GeoJSON | Z, M (null-Z measure, later vertex), unreadable geometry | Members/holes, attributes |
 | TopoJSON | Z, missing arcs, bad quantized positions, nested members | M, other parts, attributes |
 | Delimited text (CSV/TSV/TXT/DAT, gzip wrapper) | CSV WKT Z, bad WKT/XY, later WKT members, extra cells | M, holes/curves, types/names/encoding, wrapper parity |
 | Shapefile | Point Z/M, line Z/ZM | Other shapes/parts, attributes; DBF encoding tracked in #2325 |
