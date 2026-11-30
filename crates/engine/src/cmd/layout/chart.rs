@@ -18,9 +18,9 @@ pub(in crate::cmd::layout) fn gives_chart_options(p: &Value) -> bool {
 }
 
 /// Whether `p` gives an element that isn't a chart the options only a chart takes: a scale bar
-/// takes `decimals` as its own, in the same shape.
-pub(in crate::cmd::layout) fn gives_chart_options_to(p: &Value, scale_bar: bool) -> bool {
-    gives_chart_data(p) || CHART_LOOK_KEYS.iter().any(|k| !(scale_bar && *k == "decimals") && gives(p, k))
+/// and a colorbar (`decimals_too`) take `decimals` as their own, in the same shape.
+pub(in crate::cmd::layout) fn gives_chart_options_to(p: &Value, decimals_too: bool) -> bool {
+    gives_chart_data(p) || CHART_LOOK_KEYS.iter().any(|k| !(decimals_too && *k == "decimals") && gives(p, k))
 }
 
 /// Whether `p` tells a chart what to draw, which it says its losses of again.
@@ -63,6 +63,21 @@ pub(in crate::cmd::layout) fn given_count_from(p: &Value, k: &str, lo: usize, hi
         Some(n) if n >= lo as f64 && n.fract() == 0.0 && n <= hi as f64 => Ok(Some(n as usize)),
         Some(_) => Err(format!("{k} is {what}")),
         None => Ok(None),
+    }
+}
+
+/// A scale bar's or colorbar's `"decimals"`, when given (and not null): `"auto"`, as none, or a
+/// whole number from 0 to `most`, given as the counts are.
+pub(in crate::cmd::layout) fn given_decimals(p: &Value, most: usize) -> Result<Option<Option<u8>>, String> {
+    match p.get("decimals").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) if v.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("auto")) => Ok(Some(None)),
+        Some(_) => given_count(p, "decimals", most)
+            .ok()
+            .flatten()
+            .and_then(|n| u8::try_from(n).ok())
+            .map(|n| Some(Some(n)))
+            .ok_or_else(|| format!("decimals is \"auto\" or a whole number from 0 to {most}")),
     }
 }
 
@@ -352,8 +367,8 @@ pub(in crate::cmd::layout) fn chart_update(
         ..
     } = &e.kind
     else {
-        let bar = matches!(e.kind, ElementKind::ScaleBar { .. });
-        return if gives_chart_options_to(p, bar) { Err(ONLY_CHART_OPTIONS.into()) } else { Ok(None) };
+        let decimals_too = matches!(e.kind, ElementKind::ScaleBar { .. } | ElementKind::Colorbar { .. });
+        return if gives_chart_options_to(p, decimals_too) { Err(ONLY_CHART_OPTIONS.into()) } else { Ok(None) };
     };
     if checked.is_none() && !gives_chart_options(p) && !changes_chart_look(p) {
         return Ok(None);

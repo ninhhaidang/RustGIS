@@ -335,6 +335,17 @@ pub(super) fn is_table_text_pt(size: &f64) -> bool {
     *size == TABLE_TEXT_PT
 }
 
+/// A colorbar's labels, in points, unless set.
+pub const COLORBAR_TEXT_PT: f64 = 8.0;
+
+pub(super) fn colorbar_text_pt() -> f64 {
+    COLORBAR_TEXT_PT
+}
+
+pub(super) fn is_colorbar_text_pt(size: &f64) -> bool {
+    *size == COLORBAR_TEXT_PT
+}
+
 pub(super) fn scale_bar_text_pt() -> f64 {
     SCALE_BAR_TEXT_PT
 }

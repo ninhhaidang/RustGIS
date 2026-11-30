@@ -311,6 +311,13 @@ as a value out of range. Saved `layout.addElement` commands for a table with any
 `layout.update` commands that give `fields` or `header`, require it too; `null` needs nothing. A
 saved `layout.import` whose `text` has such a table requires it as well.
 
+Projects with a layout colorbar whose labels aren't 8 points (`text_size`) or have their decimals
+chosen (`decimals`) require `layout-colorbar-labels`, so an older reader refuses them instead of
+drawing the default labels and saving the colorbar again without (#3437). In a hand-edited file, a
+text size outside 4 to 100 points or a count of decimals past 6 is brought into range on read, and
+one that is no count reads as automatic. Saved `layout.addElement` commands for a colorbar with
+either require it too, as does a saved `layout.import` whose `text` has such a colorbar.
+
 Projects with a map frame whose border isn't the default dark grey 0.8 pt line (`border_color`,
 `border_width` on a map frame, a width of 0 drawing none) require `layout-frame-border`, so an
 older reader refuses them instead of drawing the default border and saving the frame again

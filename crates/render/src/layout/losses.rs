@@ -203,7 +203,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                 // frame's map has a raster with a colour scale (else it draws a placeholder).
                 // Its labels, too, when they would spill out of the element (#2638), as the colorbar
                 // lays them out ([`colorbar_plan`]).
-                ElementKind::Colorbar { frame, layer, title, orientation, ticks, tick_side, reverse, .. } => {
+                ElementKind::Colorbar { frame, layer, title, orientation, ticks, tick_side, reverse, text_size, decimals, .. } => {
                     let ElementKind::MapFrame { map, .. } = &layout.element(*frame)?.kind else { return None };
                     let m = maps.get(map_index(maps, map)?)?;
                     let scale = rustgis_map::layout::colorbar_layer(m, layer.as_deref())
@@ -217,6 +217,8 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                         reverse: *reverse,
                         comma: layout.decimal_comma,
                         ink: INK,
+                        text_pt: *text_size,
+                        decimals: *decimals,
                     };
                     let plan = colorbar_plan(r, &scale, &bar, ppp);
                     let lines = if title.is_empty() { Vec::new() } else { colorbar_title_lines(title, e.w) };

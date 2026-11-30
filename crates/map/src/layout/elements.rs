@@ -208,6 +208,16 @@ pub enum ElementKind {
         /// when none, so layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         color: Option<Rgba>,
+        /// The size of its labels, in points, within [`LAYOUT_TEXT_SIZE`]: the bar makes room
+        /// for them. This and `decimals` are left out at their defaults, so layouts saved before
+        /// keep their bytes.
+        #[serde(default = "colorbar_text_pt", skip_serializing_if = "is_colorbar_text_pt")]
+        text_size: f64,
+        /// The decimals its labels are written with, 0 to [`MAX_COLORBAR_DECIMALS`], their
+        /// thousands set apart; none (auto), a ramp's labels with the decimals that tell them
+        /// apart and classes' and values' shortened.
+        #[serde(default, deserialize_with = "de_scale_decimals", skip_serializing_if = "Option::is_none")]
+        decimals: Option<u8>,
     },
     /// Text; dynamic tokens (`{page}`, `{date}`, `{scale}`…) expand when drawn.
     Text {
@@ -615,7 +625,10 @@ impl ElementKind {
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
             || (matches!(self, ElementKind::Chart { .. }) && matches!(key, "title" | "barColor" | "max" | "barOutline"))
-            || (matches!(self, ElementKind::Legend { .. } | ElementKind::ScaleBar { .. } | ElementKind::Table { .. }) && key == "textSize")
+            || (matches!(
+                self,
+                ElementKind::Legend { .. } | ElementKind::ScaleBar { .. } | ElementKind::Table { .. } | ElementKind::Colorbar { .. }
+            ) && key == "textSize")
             || (matches!(self, ElementKind::ScaleBar { .. }) && key == "unitLabel")
             || (self.is_profile() && matches!(key, "fill" | "min" | "max"))
     }
@@ -715,6 +728,12 @@ impl ElementKind {
     pub fn table_uses_look(&self) -> bool {
         matches!(self, ElementKind::Table { fields, text_size, header, .. }
             if !fields.is_empty() || !is_table_text_pt(text_size) || !header)
+    }
+
+    /// Whether this is a colorbar with its labels sized or their decimals chosen (#3437): an
+    /// older reader would draw it without and save it again without.
+    pub fn colorbar_uses_labels(&self) -> bool {
+        matches!(self, ElementKind::Colorbar { text_size, decimals, .. } if !is_colorbar_text_pt(text_size) || decimals.is_some())
     }
 
     /// Whether a chart uses what a chart had none of before (grouping, its statistic, its order,

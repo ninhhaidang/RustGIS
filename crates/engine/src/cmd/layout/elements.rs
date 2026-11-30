@@ -333,7 +333,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind == "profile" {
         return add_profile(s, p);
     }
-    if !matches!(kind, "legend" | "scaleBar" | "table") && p.get("textSize").is_some_and(|v| !v.is_null()) {
+    if !matches!(kind, "legend" | "scaleBar" | "table" | "colorbar") && p.get("textSize").is_some_and(|v| !v.is_null()) {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }
     if kind != "table" && (gives(p, "fields") || gives(p, "header")) {
@@ -405,7 +405,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if !matches!(kind, "text" | "dynamicText") && gives_text_block(p) {
         return Err(ONLY_TEXT_BLOCK.into());
     }
-    if kind != "chart" && gives_chart_options_to(p, kind == "scaleBar") {
+    if kind != "chart" && gives_chart_options_to(p, matches!(kind, "scaleBar" | "colorbar")) {
         return Err(ONLY_CHART_OPTIONS.into());
     }
     if kind != "section" && (gives(p, "direction") || gives(p, "at")) {
@@ -550,6 +550,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 tick_side: tick_side(p)?.unwrap_or_default(),
                 reverse: b(p, "reverse").unwrap_or(false),
                 color: ink,
+                text_size: text_size_param(p, "textSize", COLORBAR_TEXT_PT)?.unwrap_or(COLORBAR_TEXT_PT),
+                decimals: given_decimals(p, usize::from(MAX_COLORBAR_DECIMALS))?.flatten(),
             };
             ("Colorbar", place(p, l, rect)?, k)
         }
@@ -1166,6 +1168,8 @@ const ADD_COLORBAR_KEYS: &[&str] = &[
     "tickSide",
     "reverse",
     "color",
+    "textSize",
+    "decimals",
 ];
 
 /// Keys read by `layout.addElement` for a text or a dynamic text (#3074).

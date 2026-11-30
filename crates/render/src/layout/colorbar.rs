@@ -2,8 +2,6 @@
 
 use super::*;
 
-/// A colorbar's label size, in points (#2638).
-const LABEL_PT: f32 = 8.0;
 /// A label's line height, as a multiple of its size.
 const LABEL_LINE: f32 = 1.2;
 /// A tick's length past the bar, in pixels at 96 dpi.
@@ -24,6 +22,9 @@ pub(super) struct Bar<'a> {
     pub(super) comma: bool,
     /// Its title, outline, ticks and labels (#2257).
     pub(super) ink: Rgba,
+    /// Its labels' size in points, and the decimals chosen for them (#3437).
+    pub(super) text_pt: f64,
+    pub(super) decimals: Option<u8>,
 }
 
 /// `n` values from `lo` to `hi`, the ends included, with the fewest decimals that keep each within
@@ -74,7 +75,7 @@ pub(super) struct ColorbarPlan {
 /// labels to stand past its ends, and each label drawn only if it clears the one before and stays
 /// inside the element.
 pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) -> ColorbarPlan {
-    let px = LABEL_PT * 1.33 * ppp;
+    let px = label_px(bar.text_pt, ppp);
     let width = |s: &str| text::measure(s, px / 1.33, false);
     let (mut top, bottom) = (r.y(), r.y() + r.height());
     let mut title = Vec::new();
@@ -82,31 +83,40 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
         let tpx = COLORBAR_TITLE_PT as f32 * 1.33 * ppp;
         // Wrapped to the element's width (#2493).
         let lines = colorbar_title_lines(bar.title, f64::from(r.width()) / (f64::from(ppp) * PT_PER_MM));
-        let drawn = colorbar_title_drawn(lines.len(), top, bottom - colorbar_bar_room(ppp, bar.orientation), tpx);
+        let drawn = colorbar_title_drawn(lines.len(), top, bottom - colorbar_bar_room(ppp, bar.orientation, bar.text_pt), tpx);
         title = lines.into_iter().take(drawn).enumerate().map(|(i, line)| (line, top + tpx * (0.6 + 1.25 * i as f32))).collect();
         // A title held back whole takes no room: the bar starts at the element's top.
         if drawn > 0 {
             top += tpx * (1.4 + 1.25 * (drawn - 1) as f32);
         }
     }
+    // A label as chosen: with its decimals, or as the scale writes it. The comma is put in below.
+    let written = |v: f64, auto: String| match bar.decimals {
+        Some(d) => fixed_number(v, usize::from(d.min(rustgis_map::layout::MAX_COLORBAR_DECIMALS)), false),
+        None => auto,
+    };
     // Where each block or sample sits along the bar (0 low to 1 high), and the labels with theirs.
     let (blocks, labels): (Vec<Rgba>, Vec<(f32, String)>) = match scale {
         ColorScale::Ramp { lo, hi, colors } => {
             let span = hi - lo;
             let labels = tick_labels(*lo, *hi, bar.ticks)
                 .into_iter()
-                .map(|(v, s)| ((if span > 0.0 { (v - lo) / span } else { 0.5 }) as f32, s))
+                .map(|(v, s)| ((if span > 0.0 { (v - lo) / span } else { 0.5 }) as f32, written(v, s)))
                 .collect();
             (colors.clone(), labels)
         }
         ColorScale::Steps { edges, colors } => {
             let n = colors.len().max(1) as f32;
-            let labels = edges.iter().enumerate().map(|(i, v)| (i as f32 / n, rustgis_map::symbology::fmt_num(*v))).collect();
+            let labels = edges.iter().enumerate().map(|(i, v)| (i as f32 / n, written(*v, rustgis_map::symbology::fmt_num(*v)))).collect();
             (colors.clone(), labels)
         }
         ColorScale::Values(v) => {
             let n = v.len().max(1) as f32;
-            let labels = v.iter().enumerate().map(|(i, (val, _))| ((i as f32 + 0.5) / n, rustgis_map::symbology::fmt_num(*val))).collect();
+            let labels = v
+                .iter()
+                .enumerate()
+                .map(|(i, (val, _))| ((i as f32 + 0.5) / n, written(*val, rustgis_map::symbology::fmt_num(*val))))
+                .collect();
             (v.iter().map(|(_, c)| *c).collect(), labels)
         }
     };
@@ -186,7 +196,7 @@ pub(super) fn colorbar_plan(r: Rect, scale: &ColorScale, bar: &Bar, ppp: f32) ->
 pub(super) fn colorbar(pm: &mut Canvas, r: Rect, scale: &ColorScale, bar: &Bar, ppp: f64) {
     let ppp = ppp as f32;
     let dark = bar.ink;
-    let px = LABEL_PT * 1.33 * ppp;
+    let px = label_px(bar.text_pt, ppp);
     let plan = colorbar_plan(r, scale, bar, ppp);
     let tpx = COLORBAR_TITLE_PT as f32 * 1.33 * ppp;
     for (line, y) in &plan.title {
@@ -273,14 +283,20 @@ pub(super) fn colorbar_title_drawn(lines: usize, top: f32, limit: f32, px: f32) 
     (0..lines.min(200)).take_while(|i| top + px * (1.4 + 1.25 * *i as f32) <= limit).count()
 }
 
+/// A colorbar's labels' size in pixels at `ppp`, `pt` points brought into range as a file's is.
+fn label_px(pt: f64, ppp: f32) -> f32 {
+    layout_text_in_range(pt, COLORBAR_TEXT_PT) as f32 * 1.33 * ppp
+}
+
 /// The least room a colorbar's bar takes under its title, in pixels at `ppp` (#2638), as
-/// [`colorbar`] lays it out: a horizontal bar 3 pixels thick (at 96 dpi) with its ticks and
-/// 8-point labels under it; a vertical one, whose labels are at its side, two labels' height, so
-/// its end labels, centred on the bar's ends, stay inside the element. A title stops short of it,
-/// so its lines never leave the bar without its labels.
-pub(super) fn colorbar_bar_room(ppp: f32, orientation: Orientation) -> f32 {
+/// [`colorbar`] lays it out: a horizontal bar 3 pixels thick (at 96 dpi) with its ticks and its
+/// labels, of `pt` points, under it; a vertical one, whose labels are at its side, two labels'
+/// height, so its end labels, centred on the bar's ends, stay inside the element. A title stops
+/// short of it, so its lines never leave the bar without its labels.
+pub(super) fn colorbar_bar_room(ppp: f32, orientation: Orientation, pt: f64) -> f32 {
+    let px = label_px(pt, ppp);
     match orientation {
-        Orientation::Horizontal => (LABEL_PT * 1.33 * LABEL_LINE + TICK_PX + GAP_PX + MIN_BAR_PX) * ppp,
-        Orientation::Vertical => 2.0 * LABEL_PT * 1.33 * ppp,
+        Orientation::Horizontal => px * LABEL_LINE + (TICK_PX + GAP_PX + MIN_BAR_PX) * ppp,
+        Orientation::Vertical => 2.0 * px,
     }
 }

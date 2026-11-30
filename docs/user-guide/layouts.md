@@ -662,11 +662,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   **Title** (the units, such as `Elevation (m)`; the layer's name to start with; a title wider than the colorbar
   wraps at spaces onto more lines, with the bar under them), the
   **Orientation**, which side the **Labels** go on, how many **Ticks** a gradient labels (2 to
-  21, the ends included) and **Reverse** (high values first). An RGB raster or a hillshade
+  21, the ends included), the labels' **Text size** (4 to 100 points, 8 unless set; the bar makes
+  room for them), their **Decimals** (Automatic, or 0 to 6 with the thousands set apart and the
+  layout's decimal mark, never shortened to `K` or `M`; too few for the ticks' step repeats a
+  label) and **Reverse** (high values first). An RGB raster or a hillshade
   without a tint has no colour scale and shows a placeholder, as does a picked layer that was
   renamed or removed (it is kept by name, like a table or chart frame's layer) until another is
   picked. From a command:
-  `layout.addElement={"kind":"colorbar","layer":"DEM","title":"Elevation (m)","orientation":"vertical","ticks":3}`.
+  `layout.addElement={"kind":"colorbar","layer":"DEM","title":"Elevation (m)","orientation":"vertical","ticks":3,"textSize":12,"decimals":1}`.
 - **Shapes**: **Rectangle**, **Circle**, **Ellipse** and **Line** add a shape in the middle of
   the page, to frame, highlight or divide parts of it. The Line menu starts a horizontal, vertical
   or diagonal line; turn it to any angle with its rotation handle or properties.

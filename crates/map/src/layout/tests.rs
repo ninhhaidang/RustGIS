@@ -2226,3 +2226,28 @@ fn a_profile_keeps_to_its_frames_side() {
     // Its frame removed, it goes with it.
     assert!(l.remove(f) && l.element(id).is_none());
 }
+
+/// A file's colorbar label size and decimals out of range are brought into it and counted as one
+/// adjusted element; ones in range, or the automatic decimals, are counted as none (#3437).
+#[test]
+fn a_colorbars_label_size_and_decimals_out_of_range_are_counted() {
+    for (size, decimals, kept, adjusted) in [
+        (12.0, serde_json::json!(2), (12.0, Some(2)), 0),
+        (8.0, serde_json::json!("auto"), (8.0, None), 0),
+        (500.0, serde_json::json!(2), (100.0, Some(2)), 1),
+        (12.0, serde_json::json!(40), (12.0, Some(MAX_COLORBAR_DECIMALS)), 1),
+        (12.0, serde_json::json!(-1), (12.0, None), 1),
+    ] {
+        let kind = serde_json::json!({"Colorbar": {"frame": 1, "text_size": size, "decimals": decimals}});
+        let mut l = Layout::new("Page", 120.0, 90.0);
+        l.add(
+            "Frame",
+            (0.0, 0.0, 50.0, 50.0),
+            serde_json::from_value(serde_json::json!({"MapFrame":{"map":"m", "center":{"x":0,"y":0}, "scale":1000000}})).unwrap(),
+        );
+        let id = l.add("Colorbar", (60.0, 10.0, 40.0, 15.0), serde_json::from_value(kind).unwrap());
+        let repairs = l.clamp();
+        let Some(ElementKind::Colorbar { text_size, decimals: d, .. }) = l.element(id).map(|e| &e.kind) else { panic!("a colorbar") };
+        assert_eq!(((*text_size, *d), repairs.elements_adjusted), (kept, adjusted), "{size} {decimals}");
+    }
+}

@@ -746,6 +746,14 @@ impl Layout {
                     cut |= end < text.len();
                     text.truncate(end);
                 }
+                ElementKind::Colorbar { text_size, decimals, .. } => {
+                    *text_size = layout_text_in_range(*text_size, COLORBAR_TEXT_PT);
+                    // A file's invalid count is read as a marker: back to automatic.
+                    *decimals = match *decimals {
+                        Some(SCALE_DECIMALS_INVALID) => None,
+                        d => d.map(|d| d.min(MAX_COLORBAR_DECIMALS)),
+                    };
+                }
                 ElementKind::Table { rows, text_size, .. } => {
                     *rows = (*rows).clamp(1, 500);
                     *text_size = layout_text_in_range(*text_size, TABLE_TEXT_PT);

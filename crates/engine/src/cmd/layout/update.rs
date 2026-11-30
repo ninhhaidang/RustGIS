@@ -99,16 +99,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
             }
             // As a chart's: "auto", the decimals each label needs, or that many with the thousands
             // apart, a whole number given as the counts are; null leaves them as they are.
-            let decimals = match p.get("decimals").filter(|v| !v.is_null()) {
-                None => *decimals,
-                Some(v) if v.as_str().is_some_and(|t| t.trim().eq_ignore_ascii_case("auto")) => None,
-                Some(_) => given_count(p, "decimals", MAX_SCALE_DECIMALS)
-                    .ok()
-                    .flatten()
-                    .and_then(|n| u8::try_from(n).ok())
-                    .map(Some)
-                    .ok_or_else(|| format!("decimals is \"auto\" or a whole number from 0 to {MAX_SCALE_DECIMALS}"))?,
-            };
+            let decimals = given_decimals(p, MAX_SCALE_DECIMALS)?.unwrap_or(*decimals);
             let label_position =
                 given_choice(p, "labelPosition", ScaleLabelPosition::from_name, "above or below")?.unwrap_or(*label_position);
             let unit_label_position =
@@ -516,6 +507,8 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     let kind_of = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind);
     let is_legend = kind_of.is_some_and(|k| matches!(k, ElementKind::Legend { .. }));
     let is_table = kind_of.is_some_and(|k| matches!(k, ElementKind::Table { .. }));
+    let is_colorbar = kind_of.is_some_and(|k| matches!(k, ElementKind::Colorbar { .. }));
+    let new_decimals = if is_colorbar { given_decimals(p, usize::from(MAX_COLORBAR_DECIMALS))? } else { None };
     let sized = is_legend || kind_of.is_some_and(|k| matches!(k, ElementKind::ScaleBar { .. }));
     // A legend's fit; a scale bar's is read with its other options (`restyle`), by its own names.
     let new_fit = if is_legend { legend_fit_param(p)? } else { None };
@@ -536,18 +529,20 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         return Err(ONLY_LEGEND_SIZES.into());
     }
     let new_sizes = legend_sizes_param(p)?;
-    if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table {
+    if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table && !is_colorbar {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }
     // A grid's label size is one of its options, given in "grid".
     if p.get("labelSize").is_some_and(|v| !v.is_null()) {
         return Err(ONLY_GRID_LABEL_SIZE.into());
     }
-    // A legend's or a table's; a scale bar's is set with its other options.
+    // A legend's, a table's or a colorbar's; a scale bar's is set with its other options.
     let new_text_size = if is_legend {
         text_size_param(p, "textSize", rustgis_map::layout::LEGEND_TEXT_PT)?
     } else if is_table {
         text_size_param(p, "textSize", TABLE_TEXT_PT)?
+    } else if is_colorbar {
+        text_size_param(p, "textSize", COLORBAR_TEXT_PT)?
     } else {
         None
     };
@@ -754,7 +749,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
                 *show_no_data = v;
             }
         }
-        ElementKind::Colorbar { layer, title, orientation, ticks: n, tick_side, reverse, .. } => {
+        ElementKind::Colorbar { layer, title, orientation, ticks: n, tick_side, reverse, text_size, decimals, .. } => {
+            if let Some(v) = new_text_size {
+                *text_size = v;
+            }
+            if let Some(v) = new_decimals {
+                *decimals = v;
+            }
             if let Some(t) = new_title {
                 *title = t;
             }

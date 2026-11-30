@@ -26,6 +26,9 @@ impl TickSide {
 /// Labelled values a colorbar shows at most.
 pub const MAX_COLORBAR_TICKS: usize = 21;
 
+/// Most decimals a colorbar's labels are written with.
+pub const MAX_COLORBAR_DECIMALS: u8 = 6;
+
 pub(super) fn ticks() -> usize {
     5
 }
