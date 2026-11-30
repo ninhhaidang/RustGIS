@@ -299,6 +299,10 @@ object without a width or with one above 0 require it too (only a chart takes th
 a width of 0 need nothing. A saved `layout.import` whose `text` has such a chart requires it as
 well.
 
+Projects saved with a layout open (`open_layout`) require `project-open-layout`, so an older
+reader refuses them instead of saving them again without it (#3446). A project saved on the map
+view has no such key and requires nothing for it.
+
 Projects with a layout table whose columns are chosen (`fields` on a table element), whose text
 isn't 8 points (`text_size`) or whose header is off (`header`) require `layout-table-look`, so an
 older reader refuses them instead of drawing the whole table and saving it again without (#3409).

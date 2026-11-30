@@ -39,11 +39,13 @@ fn refused(s: &mut Session, command: &str, params: Value, said: &str) {
 
 #[test]
 fn a_table_without_the_new_options_saves_none_of_them() {
-    let (s, id) = tabled();
+    let (mut s, id) = tabled();
     let stored = table(&s, id);
     for key in ["fields", "text_size", "header"] {
         assert!(stored.get(key).is_none(), "{key}: {stored}");
     }
+    // On the map view: an open layout is the project's own requirement (#3446).
+    s.run("layout.close", &Value::Null).unwrap();
     assert!(serde_json::to_value(&s.project).unwrap().get("requires").is_none());
 }
 

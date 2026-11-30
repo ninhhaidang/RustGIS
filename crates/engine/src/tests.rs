@@ -188,6 +188,9 @@ mod layout_table;
 #[path = "tests/layout_extents.rs"]
 mod layout_extents;
 
+#[path = "tests/layout_open.rs"]
+mod layout_open;
+
 #[path = "tests/sde_connections.rs"]
 mod sde_connections;
 

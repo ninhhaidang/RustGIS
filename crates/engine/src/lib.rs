@@ -1499,6 +1499,7 @@ impl Session {
             web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_millis() as u64).unwrap_or(0)
         });
         let label_notices = project.take_read_notices(&crate::project::ALL_PARTS);
+        let open_layout = project.saved_open_layout();
         let mut session = Session {
             project,
             path: None,
@@ -1567,7 +1568,7 @@ impl Session {
             clipboard: None,
             layer_clipboard: None,
             keep_tool: false,
-            active_layout: None,
+            active_layout: open_layout,
             policy: Default::default(),
             document_assets: Default::default(),
             browse_origins: Default::default(),
@@ -2566,6 +2567,7 @@ impl Session {
         let kept = !spec.atomic || matches!(res, Ok(Ok(_)));
         self.shared_steps.requested |= unchanged;
         self.shared_steps.edited |= moved || (spec.mutates && kept && !unchanged);
+        self.keep_open_layout();
         res.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
     }
 
@@ -4374,11 +4376,20 @@ impl Session {
         self.layer_selection_of = active;
     }
 
-    /// Keeps `active_layer` pointing at a layer of the active map.
-    pub(crate) fn fix_active_layer(&mut self) {
+    /// Writes the open layout into the project, so a save carries it (#3446), after each command
+    /// and each step of one: a step may save. An index the project has no layout for is let go.
+    /// Writing it isn't an edit: [`Session::state`] doesn't change.
+    fn keep_open_layout(&mut self) {
         if self.active_layout.is_some_and(|i| i >= self.project.layouts.len()) {
             self.active_layout = None;
         }
+        self.project.open_layout = self.active_layout;
+    }
+
+    /// Keeps `active_layer` pointing at a layer of the active map and the other open items at
+    /// items the project has.
+    pub(crate) fn fix_active_layer(&mut self) {
+        self.keep_open_layout();
         if self.active_report.is_some_and(|i| i >= self.project.reports.len()) {
             self.active_report = None;
         }

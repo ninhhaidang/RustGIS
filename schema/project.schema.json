@@ -1204,6 +1204,16 @@
       },
       "type": "array"
     },
+    "open_layout": {
+      "description": "The layout shown when the project was saved, an index into `layouts`; none is the map\nview. Kept as the session's open layout after each command, and opened with the project.",
+      "format": "uint",
+      "maximum": 18446744073709551615,
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    },
     "origin_id": {
       "description": "Persistent home-project identity for offline returns; legacy projects acquire it when packaged.",
       "type": "string"
@@ -1311,7 +1321,8 @@
           "shaded-relief-terrain-type",
           "shaded-relief-flats",
           "layout-publication-crs",
-          "shaded-relief-generalize"
+          "shaded-relief-generalize",
+          "project-open-layout"
         ],
         "type": "string"
       },
@@ -1451,7 +1462,8 @@
     "shaded-relief-terrain-type",
     "shaded-relief-flats",
     "layout-publication-crs",
-    "shaded-relief-generalize"
+    "shaded-relief-generalize",
+    "project-open-layout"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

@@ -174,6 +174,8 @@ fn a_layout_file_requires_nothing_for_other_layouts_or_saved_commands() {
     document["tasks"] = json!([{"name": "Task", "steps": [{"title": "Wrap", "command": "layout.addElement", "params": {"kind": "text", "text": "A", "wrap": true}}]}]);
     let mut s = Session::new(Project::from_json(&document.to_string()).unwrap());
     s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+    // On the map view: an open layout is the project's own requirement (#3446).
+    s.run("layout.close", &Value::Null).unwrap();
     let project = serde_json::to_value(&s.project).unwrap();
     assert_eq!(project["requires"], json!(["layout-element-wrap", "layout-element-background"]));
     let (_, background) = saved_file(&mut s, 0, "other-background");

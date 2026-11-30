@@ -153,6 +153,7 @@ pub const CAPABILITIES: &[&str] = &[
     "shaded-relief-flats",
     "layout-publication-crs",
     "shaded-relief-generalize",
+    PROJECT_OPEN_LAYOUT,
 ];
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.
@@ -164,6 +165,9 @@ pub(crate) const NATIVE_COORDINATES: &str = "native-coordinates";
 /// (`Project::coordinate_system`, `Project::crs_from_first_layer`, #2032 C3a): an older reader
 /// would save it again without them.
 pub(crate) const PROJECT_CRS: &str = "project-crs";
+/// A project saved with a layout open (`Project::open_layout`, #3446): an older reader would
+/// save it again without it.
+pub(crate) const PROJECT_OPEN_LAYOUT: &str = "project-open-layout";
 /// Independent marker sizes alongside classified point colours (`Layer::size_by`).
 pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
 /// The most entries a document's `requires` may list: past it the document is refused without
@@ -476,6 +480,10 @@ pub struct Project {
     #[serde(default)]
     #[cfg_attr(feature = "schema", schemars(with = "Vec<crate::schema::Open>"))]
     pub layouts: Vec<rustgis_map::layout::Layout>,
+    /// The layout shown when the project was saved, an index into `layouts`; none is the map
+    /// view. Kept as the session's open layout after each command, and opened with the project.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub open_layout: Option<usize>,
     /// Folder connections shown in the Browser.
     #[serde(default)]
     pub folders: Vec<String>,
@@ -1354,6 +1362,7 @@ impl Project {
             next_table_id: 1,
             gp_history: Vec::new(),
             layouts: Vec::new(),
+            open_layout: None,
             folders: Vec::new(),
             styles: Vec::new(),
             ramps: Vec::new(),
@@ -1860,6 +1869,12 @@ impl Project {
         }
         notices.extend(done.notices(&self.name, when));
         notices
+    }
+
+    /// The layout the project was saved with open, as a session opens it; an index the project
+    /// has no layout for is the map view.
+    pub(crate) fn saved_open_layout(&self) -> Option<usize> {
+        self.open_layout.filter(|i| *i < self.layouts.len())
     }
 
     pub fn map(&self) -> &Map {
@@ -2928,6 +2943,7 @@ impl Durable for Project {
             next_table_id: _,
             gp_history,
             layouts: _,
+            open_layout: _,
             folders: _,
             styles: _,
             ramps: _,

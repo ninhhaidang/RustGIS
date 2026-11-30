@@ -148,7 +148,10 @@ fn pictures_save_and_say_as_before() {
     let li = s.project.layouts.len() - 1;
     let name = s.project.layouts[li].name.clone();
     assert_eq!((s.project.layouts.len(), name.as_str(), s.project.layouts[li].elements.len()), (1, "Pictures", 4));
-    let requires = serde_json::to_value(&s.project).unwrap()["requires"].to_string();
+    // As saved on the map view: an open layout adds a requirement of the project's own (#3446).
+    let mut on_map = s.project.clone();
+    on_map.open_layout = None;
+    let requires = serde_json::to_value(&on_map).unwrap()["requires"].to_string();
     let saves = [
         ("layouts".to_string(), super::fnv_bytes(serde_json::to_string(&s.project.layouts).unwrap().as_bytes())),
         (
