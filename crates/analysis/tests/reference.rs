@@ -10,6 +10,8 @@
 //! When a case fails, fix the tool with RustGIS's own code. Don't translate GEOS's source to make
 //! it pass: GEOS is LGPL-2.1, and RustGIS is Apache-2.0 with no third-party code.
 
+#![expect(clippy::disallowed_methods, reason = "a check on the tools, by another engine than the one they use")]
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 

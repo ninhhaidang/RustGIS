@@ -487,7 +487,8 @@ fn geo_polygon(rings: &[Vec<Coord>]) -> Option<geo::Polygon<f64>> {
 
 /// The area two polygons share, in square metres (0 when their boxes don't meet).
 fn shared_area(a: &geo::Polygon<f64>, b: &geo::Polygon<f64>) -> f64 {
-    use geo::{Area, BooleanOps, BoundingRect, Intersects};
+    use geo::{Area, BoundingRect, Intersects};
+    use rustgis_data::overlay::Overlay as _;
     match (a.bounding_rect(), b.bounding_rect()) {
         (Some(x), Some(y)) if x.intersects(&y) => a.intersection(b).unsigned_area(),
         _ => 0.0,

@@ -3,9 +3,9 @@
 //! Only the selection outline is normalized. Candidate geometries are borrowed, and their
 //! non-finite separators are treated as breaks rather than passed to `geo`.
 
-use geo::algorithm::bool_ops::{BooleanOps, FillRule};
 use geo::line_intersection::line_intersection;
 use geo::{Coord as GeoCoord, Intersects, Line, LineString, MultiPolygon, Point, Polygon};
+use rustgis_data::overlay::{FillRule, OpType, Overlay as _};
 use rustgis_data::{Geometry, geometry::ring_contains};
 use rustgis_geom::{Coord, Extent};
 
@@ -88,7 +88,7 @@ impl PolygonMask {
         }
         boundary.truncate(write);
         let raw = Polygon::new(LineString::new(local_ring), vec![]);
-        let filled = raw.union_with_fill_rule(&MultiPolygon::<f64>::new(vec![]), FillRule::EvenOdd);
+        let filled = raw.boolean_op_with_fill_rule(&MultiPolygon::<f64>::new(vec![]), OpType::Union, FillRule::EvenOdd);
         if filled.0.is_empty() {
             return Err("Selection outline has no filled area.".into());
         }

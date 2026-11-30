@@ -12,7 +12,23 @@ allow-panic-in-tests = true
 # A thread count follows the user's setting (`rustgis_data::threads`), and a thread the system
 # refuses costs speed or ends one job with an error, never the app: `std::thread::spawn` panics
 # then, so use `std::thread::Builder` and handle its error (AGENTS.md › Use the threads).
+#
+# Geo's boolean operations run on an overlay engine that can loop forever on valid polygons:
+# `rustgis_data::overlay` has the same operations without it.
 disallowed-methods = [
+    { path = "geo::algorithm::bool_ops::unary_union", reason = "it can hang on valid polygons: `rustgis_data::overlay::union_all`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::boolean_op", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::boolean_op_with_fill_rule", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::intersection", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::intersection_with_fill_rule", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::union", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::union_with_fill_rule", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::difference", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::difference_with_fill_rule", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::xor", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::xor_with_fill_rule", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::clip", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
+    { path = "geo::algorithm::bool_ops::BooleanOps::clip_with_fill_rule", reason = "it can hang on valid polygons: `rustgis_data::overlay::Overlay`" },
     { path = "rustgis_geom::haversine_m", reason = "the sphere; the Earth measures with `wgs84_distance_m`" },
     { path = "rustgis_geom::geodesic_length_m", reason = "the sphere; the Earth measures with `wgs84_length_m`" },
     { path = "rustgis_geom::geodesic_ring_perimeter_m", reason = "the sphere; the Earth measures with `wgs84_ring_perimeter_area_m2`" },

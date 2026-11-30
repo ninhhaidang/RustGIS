@@ -304,7 +304,7 @@ fn notices(t: &Tally, field: &str, rule: Rule, units: &str) -> Vec<String> {
     }
     if t.failed > 0 {
         messages.push(format!(
-            "{TOOL}: {} couldn't be repaired, because geo's geometry operations failed on {}, and {} written unchanged, with repair_failed in {field}",
+            "{TOOL}: {} couldn't be repaired, because the geometry operations failed on {}, and {} written unchanged, with repair_failed in {field}",
             features(t.failed),
             if t.failed == 1 { "it" } else { "them" },
             is(t.failed)
@@ -364,7 +364,7 @@ fn notices(t: &Tally, field: &str, rule: Rule, units: &str) -> Vec<String> {
     }
     if t.overlaid > 0 {
         messages.push(format!(
-            "{TOOL}: {} {} rebuilt by geo's boolean overlay, which rounds coordinates to a fine grid: they may have moved by up to {} {units}, and vertices in the middle of straight edges were left out",
+            "{TOOL}: {} {} rebuilt by the boolean overlay, which rounds coordinates to a fine grid: they may have moved by up to {} {units}, and vertices in the middle of straight edges were left out",
             features(t.overlaid),
             was(t.overlaid),
             rounded_up(t.moved)
@@ -482,7 +482,7 @@ mod tests {
             notices(&t, "repairs", Rule::default(), DEGREES),
             [
                 "Repair Geometry: repaired 0 of 9 features",
-                "Repair Geometry: 1 feature couldn't be repaired, because geo's geometry operations failed on it, and is written unchanged, with repair_failed in repairs",
+                "Repair Geometry: 1 feature couldn't be repaired, because the geometry operations failed on it, and is written unchanged, with repair_failed in repairs",
             ]
         );
         let t = Tally { processed: 9, work: 2, memory: 3, failed: 2, ..Tally::default() };
@@ -491,7 +491,7 @@ mod tests {
             [
                 "Repair Geometry: 2 features were too complex to repair within the work limit and are written unchanged, with too_complex in repairs_2",
                 "Repair Geometry: 3 features couldn't be repaired, because there wasn't enough memory to repair them, and are written unchanged, with too_complex in repairs_2",
-                "Repair Geometry: 2 features couldn't be repaired, because geo's geometry operations failed on them, and are written unchanged, with repair_failed in repairs_2",
+                "Repair Geometry: 2 features couldn't be repaired, because the geometry operations failed on them, and are written unchanged, with repair_failed in repairs_2",
             ]
         );
         assert_eq!(notices(&Tally::default(), "repairs", Rule::default(), DEGREES), ["Repair Geometry: no features to repair"]);

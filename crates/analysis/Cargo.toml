@@ -12,9 +12,6 @@ workspace = true
 rustgis-geom = { workspace = true }
 rustgis-data = { workspace = true }
 geo = { workspace = true }
-# Not 9.2.0: of 8,674 random groups it wrote invalid polygons for 5 (one of valid input), and 9.2.1
-# for none.
-i_overlay9 = { package = "i_overlay", version = "9.2.1" }
 # FFTs for texture shading (#3146): pure Rust, MIT or Apache-2.0, builds for wasm32.
 rustfft = "6.4"
 a5 = { workspace = true }

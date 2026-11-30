@@ -40,6 +40,7 @@ pub mod mbtiles;
 pub mod memory;
 pub mod ogc;
 pub mod osm;
+pub mod overlay;
 pub mod photo;
 pub mod png;
 #[cfg(not(target_arch = "wasm32"))]

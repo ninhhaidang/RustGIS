@@ -37,6 +37,9 @@ bytes = { workspace = true }
 flatgeobuf = { workspace = true }
 # Polygon union: a multipatch's footprint (File Geodatabase).
 geo = { workspace = true }
+# Not 9.2.0: of 8,674 random groups it wrote invalid polygons for 5 (one of valid input), and 9.2.1
+# for none.
+i_overlay9 = { package = "i_overlay", version = "9.2.1" }
 geozero = { workspace = true }
 calamine = { workspace = true }
 # LAZ (compressed LiDAR) point clouds.

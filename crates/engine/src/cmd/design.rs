@@ -1683,6 +1683,8 @@ fn selection_layer(s: &Session) -> Result<u32, String> {
     }
 }
 
+/// Runs on the UI thread: it replaces the rows selected when it is run, which could be edited, or the
+/// selection changed, while it worked elsewhere. Its union is one step of the overlay engine, with no Cancel check inside it.
 fn merge(s: &mut Session, _: &Json) -> CmdResult {
     let id = selection_layer(s)?;
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
@@ -1714,9 +1716,12 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     if geoms.len() != sel.len() || geoms.windows(2).any(|w| w.first().map(kind) != w.get(1).map(kind)) {
         return Err("merge features of one kind (all points, all lines or all polygons), each with a shape".into());
     }
-    let merged = {
+    let (merged, thin) = {
         let _plane = own.then(|| rustgis_analysis::convert::install(rustgis_analysis::convert::run_plane_for(l.dataset.coord_crs())));
-        rustgis_analysis::topology::merge(&geoms).ok_or("these features can't be merged")?
+        rustgis_analysis::topology::merge(&geoms).map_err(|(why, which)| match which.and_then(|i| with_ids.get(i)) {
+            Some((fid, _)) => format!("these features can't be merged because of feature {fid}: {why}"),
+            None => format!("these features can't be merged: {why}"),
+        })?
     };
     let merged = if own {
         merged
@@ -1741,6 +1746,12 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     l.selection = vec![keep];
     l.touch_geometry();
     apply(s, id, changes)?;
+    if thin > 0 {
+        s.say(rustgis_data::loss::Note::loss(
+            rustgis_data::loss::LossCode::DroppedGeometry,
+            format!("Merge: {thin} polygon(s) of the features are thinner than the grid the shapes were merged on, so they, or part of them, aren't in the merged shape"),
+        ));
+    }
     Ok(json!({"merged": sel.len()}))
 }
 

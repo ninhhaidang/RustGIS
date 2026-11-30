@@ -15,8 +15,9 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::mem::size_of;
 
-use geo::{BooleanOps, Coord as GC, LineString, Polygon, Rect, Validation};
+use geo::{Coord as GC, LineString, Polygon, Rect, Validation};
 use rustgis_data::capped::Limit;
+use rustgis_data::overlay::Overlay as _;
 use rustgis_data::{Coord, Dataset, FieldType, Geometry, Value};
 
 use crate::{mvt, pmtiles};

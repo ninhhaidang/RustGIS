@@ -28,10 +28,11 @@
 //! ([`crate::convert::own_length`]), as distances are in a projected system.
 
 use geo::{
-    BooleanOps, Buffer, Contains, Coord as GC, CoordsIter, LineString, MultiLineString, MultiPolygon, Orient, Point, Polygon,
+    Buffer, Contains, Coord as GC, CoordsIter, LineString, MultiLineString, MultiPolygon, Orient, Point, Polygon,
     algorithm::buffer::{BufferStyle, LineCap, LineJoin},
     orient::Direction,
 };
+use rustgis_data::overlay::Overlay as _;
 use rustgis_data::{Coord, Geometry};
 use rustgis_geom::{Aeqd, geodesic_interpolate, haversine_m, lonlat_to_plane, plane_to_lonlat, spherical_centre};
 
@@ -567,8 +568,7 @@ fn union(pieces: Vec<MultiPolygon<f64>>) -> MultiPolygon<f64> {
     if pieces.len() == 1 {
         return pieces.into_iter().next().unwrap_or_else(|| MultiPolygon::new(vec![]));
     }
-    let oriented: Vec<Polygon<f64>> = pieces.iter().flat_map(|m| m.0.iter()).map(|p| p.orient(Direction::Default)).collect();
-    geo::unary_union(oriented.iter())
+    rustgis_data::overlay::union_all(pieces.iter().flat_map(|m| m.0.iter()))
 }
 
 fn to_geometry(mp: &MultiPolygon<f64>) -> Option<Geometry> {

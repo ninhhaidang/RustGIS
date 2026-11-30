@@ -133,7 +133,7 @@ pub(crate) fn footprint<F: AsRef<[Vec<P3>]>>(
         // Spent before the union runs, so faces whose union panics (and become the hull) count too:
         // the budget bounds the work tried, not the footprints made.
         *budget -= cost;
-        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| geo::unary_union(seen.iter())))
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| crate::overlay::union_all(seen.iter())))
             .ok()
             .filter(|u| !u.0.is_empty())
             .map(|u| geo::MapCoords::map_coords(&u, |c| geo::coord! { x: c.x + x0, y: c.y + y0 }))

@@ -7,7 +7,7 @@
 //! what it left out, so the caller can say so. Input is hostile: coordinates must be finite and on
 //! the globe, and a geometry of more than [`MAX_POSITIONS`] positions is refused.
 
-use geo::{Intersects, Orient, orient::Direction};
+use geo::Intersects;
 use rustgis_data::Geometry;
 use rustgis_geom::Coord;
 use serde_json::Value;
@@ -128,9 +128,8 @@ fn dissolve(polygons: Vec<Vec<Vec<Coord>>>) -> Geometry {
     if polygons.len() == 1 {
         return Geometry::Polygon(polygons);
     }
-    // The overlay infers its fill rule from the first ring's winding, and files mix orientations.
-    let oriented: Vec<geo::Polygon<f64>> = polygons.iter().filter_map(|p| geo_polygon(p)).map(|p| p.orient(Direction::Default)).collect();
-    let union = geo::unary_union(oriented.iter());
+    let given: Vec<geo::Polygon<f64>> = polygons.iter().filter_map(|p| geo_polygon(p)).collect();
+    let union = rustgis_data::overlay::union_all(&given);
     let ring = |l: &geo::LineString<f64>| l.coords().map(|c| round(Coord::new(c.x, c.y))).collect::<Vec<_>>();
     let merged: Vec<Vec<Vec<Coord>>> = union
         .0

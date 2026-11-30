@@ -262,3 +262,31 @@ fn a_topology_issue_it_cant_place_is_kept_without_a_place() {
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(said[0].contains("1 topology issue(s) are at a place") && said[0].contains("can't zoom"), "{}", said[0]);
 }
+
+/// Merge says how many polygons its grid could have thinned away, and nothing of ordinary ones.
+#[test]
+fn merge_says_which_polygons_its_grid_loses() {
+    let said = |other: &[&[(f64, f64)]]| {
+        let poly = |r: &[(f64, f64)]| Geometry::Polygon(vec![vec![r.iter().map(|&(x, y)| Coord::new(x, y)).collect()]]);
+        let mut ds = Dataset::new("polys", GeometryType::Polygon, vec![]);
+        ds.push(Some(poly(&[(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0), (0.0, 0.0)])), vec![]);
+        let parts = other.iter().map(|r| vec![r.iter().map(|&(x, y)| Coord::new(x, y)).collect()]).collect();
+        ds.push(Some(Geometry::Polygon(parts)), vec![]);
+        let mut s = Session::new(crate::Project::default());
+        crate::cmd::layer::add_dataset(&mut s, ds);
+        select(&mut s, "polys", &[0, 1]);
+        let mark = s.notice_mark();
+        s.run("edit.merge", &json!({})).unwrap();
+        s.notices_since(mark)
+            .iter()
+            .filter(|n| n.text.contains("thinner than the grid"))
+            .map(|n| n.loss().map(|l| l.spec().id))
+            .collect::<Vec<_>>()
+    };
+    let beside = |w: f64| [(1.0, 0.25), (1.0 + w, 0.5), (1.0, 0.75), (1.0, 0.25)];
+    // A sliver along its neighbour is in the merged shape; one apart from it, and from its own feature's
+    // other part, isn't.
+    let apart = [(2.0, 0.25), (2.0 + 1e-12, 0.5), (2.0, 0.75), (2.0, 0.25)];
+    assert_eq!(said(&[&beside(0.5), &apart]), [Some("dropped.geometry")]);
+    assert!(said(&[&beside(1e-12)]).is_empty() && said(&[&beside(0.5)]).is_empty());
+}

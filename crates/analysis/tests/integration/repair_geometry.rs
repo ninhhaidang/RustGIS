@@ -461,7 +461,7 @@ fn a_mixed_layer_says_what_was_done_with_counts() {
             "Repair Geometry: the parts that overlapped or touched along a line were merged in 1 feature",
             "Repair Geometry: 1 feature whose interior was cut into pieces by rings touching at points is written with each piece as a part of its own",
             // The hole outside makes the largest extent, 21 across: a grid step of 2^-26, five of them.
-            "Repair Geometry: 4 features were rebuilt by geo's boolean overlay, which rounds coordinates to a fine grid: they may have moved by up to 7.5e-8 degrees of longitude or latitude, and vertices in the middle of straight edges were left out",
+            "Repair Geometry: 4 features were rebuilt by the boolean overlay, which rounds coordinates to a fine grid: they may have moved by up to 7.5e-8 degrees of longitude or latitude, and vertices in the middle of straight edges were left out",
             "DroppedGeometry: Repair Geometry: 2 features couldn't be repaired and are written without geometry (non_finite_coordinate: 1, no_area: 1)",
         ]
     );
@@ -685,7 +685,7 @@ fn a_feature_too_complex_to_repair_is_written_unchanged() {
         [
             "Repair Geometry: repaired 1 of 3 features (self_intersection: 1)",
             "Repair Geometry: 2 features were too complex to repair within the work limit and are written unchanged, with too_complex in repairs",
-            "Repair Geometry: 1 feature was rebuilt by geo's boolean overlay, which rounds coordinates to a fine grid: they may have moved by up to 9.4e-9 degrees of longitude or latitude, and vertices in the middle of straight edges were left out",
+            "Repair Geometry: 1 feature was rebuilt by the boolean overlay, which rounds coordinates to a fine grid: they may have moved by up to 9.4e-9 degrees of longitude or latitude, and vertices in the middle of straight edges were left out",
         ]
     );
 }
@@ -1087,7 +1087,7 @@ fn postgis_examples() -> Vec<(Vec<Vec<(f64, f64)>>, f64)> {
 /// The two examples of overlapping parts in the PostGIS manual's ST_MakeValid page
 /// (https://postgis.net/docs/ST_MakeValid.html), whose "structure" method gives one polygon for
 /// each, as merging the parts does here. The manual gives no areas: the expected ones are this
-/// tool's own (geo's overlay), pinned so that a change shows, and checked against what any union
+/// tool's own (the boolean overlay), pinned so that a change shows, and checked against what any union
 /// of the parts must cover: at least the largest part, less than all of them added up.
 #[test]
 fn the_postgis_manual_examples_merge_into_one_polygon() {
