@@ -126,10 +126,14 @@ fn qgis_layout_items_without_a_place_are_noted() {
     let mut report = Report::default();
     let p = super::read_project(&text, &root.to_string_lossy(), &mut |_, _| Err((super::IMAGE_UNOPENED, false)), &mut report).unwrap();
     assert_eq!(p.layouts.len(), 1);
+    // Its scale bar and north arrow come in, showing its map's frame.
+    let l = &p.layouts[0].layout;
+    let frame = l.first_frame().unwrap();
+    assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::ScaleBar { frame: f, .. } if f == frame)));
+    assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::NorthArrow { frame: f, .. } if f == frame)));
     for part in [
         "legends (1)",
-        "scale bars (1)",
-        "north arrows (pictures turned with a map) (1)",
+        "north arrows (pictures turned with a map), drawn as RustGIS's arrow (1)",
         "attribute tables (1)",
         "HTML frames (1)",
         "marker items (1)",
@@ -529,9 +533,8 @@ fn merged_notes_keep_their_count_past_the_cap() {
     assert_eq!((closing.count, closing.text.as_str()), (4, "4 more note(s) not listed"), "{closing:?}");
 }
 
-/// Pictures that never come in as elements (north arrows, SVGs, no file, a path that doesn't
-/// check) aren't counted past a full layout: they are said as what they are; a picture that
-/// would come in is.
+/// Pictures that never come in as elements (SVGs, no file, a path that doesn't check) aren't
+/// counted past a full layout: they are said as what they are; a picture that would come in is.
 #[test]
 fn a_full_layout_counts_only_pictures_that_would_come_in() {
     let mut items = String::new();
@@ -552,8 +555,9 @@ fn a_full_layout_counts_only_pictures_that_would_come_in() {
     let qgs = format!(r#"<qgis><Layouts><Layout name="F">{page}{items}</Layout></Layouts></qgis>"#);
     let mut report = Report::default();
     read(&qgs, &mut report);
+    // The north arrows' map isn't in the layout: they are said as that, not counted past it.
     assert!(!said(&report, "elements past the 500"), "{:?}", report.notes);
-    assert!(said(&report, "north arrows (pictures turned with a map) (3)"), "{:?}", report.notes);
+    assert!(said(&report, "scale bars and north arrows whose map isn't on their page, or is left out (3)"), "{:?}", report.notes);
     assert!(said(&report, "pictures that can't be read (1;"), "{:?}", report.notes);
     // What doesn't come in isn't said as drawn otherwise.
     assert!(!said(&report, "blending modes"), "{:?}", report.notes);
@@ -1000,4 +1004,54 @@ fn a_label_read_short_is_said_cut() {
     let mut report = Report::default();
     read(&qgs("TT"), &mut report);
     assert!(said(&report, "labels longer than 5000 characters, cut there (1)"), "{:?}", report.notes);
+}
+
+/// A page's fill takes its first layer switched on: one switched off gives no colour.
+#[test]
+fn a_pages_switched_off_fill_layer_gives_no_paper() {
+    let layer = |enabled: &str, c: &str| {
+        format!(
+            r#"<layer class="SimpleFill" enabled="{enabled}"><Option type="Map"><Option name="color" type="QString" value="{c}"/></Option></layer>"#
+        )
+    };
+    let qgs = |layers: &str| {
+        format!(
+            r#"<qgis><Layouts><Layout name="P"><PageCollection><LayoutItem type="65638" position="0,0,mm" size="210,297,mm"><symbol type="fill" name="">{layers}</symbol></LayoutItem></PageCollection></Layout></Layouts></qgis>"#
+        )
+    };
+    let p = read(&qgs(&(layer("0", "0,0,255,255") + &layer("1", "255,255,200,255"))), &mut Report::default());
+    assert_eq!(p.layouts[0].layout.paper, Some(Rgba::rgb(255, 255, 200)));
+    let p = read(&qgs(&layer("0", "0,0,255,255")), &mut Report::default());
+    assert_eq!(p.layouts[0].layout.paper, None);
+}
+
+/// A page's fill switched off gives no paper; one of several layers or a pattern is said as drawn
+/// in a plain colour; a plain one isn't.
+#[test]
+fn a_pages_fill_beyond_a_colour_is_said() {
+    let layer = |c: &str, style: &str| {
+        format!(
+            r#"<layer class="SimpleFill" enabled="1"><Option type="Map"><Option name="color" type="QString" value="{c}"/><Option name="style" type="QString" value="{style}"/></Option></layer>"#
+        )
+    };
+    let page = |layers: &str| {
+        let qgs = format!(
+            r#"<qgis><Layouts><Layout name="P"><PageCollection><LayoutItem type="65638" position="0,0,mm" size="210,297,mm"><symbol type="fill" name="">{layers}</symbol></LayoutItem></PageCollection></Layout></Layouts></qgis>"#
+        );
+        let mut report = Report::default();
+        let p = read(&qgs, &mut report);
+        (
+            p.layouts[0].layout.paper,
+            said(&report, "pages whose fill has several layers, a pattern, an outline or is of another kind, drawn as a plain colour (1)"),
+        )
+    };
+    assert_eq!(page(&layer("0,0,255,255", "no")), (None, false));
+    assert_eq!(page(&layer("0,0,255,255", "solid")), (Some(Rgba::rgb(0, 0, 255)), false));
+    assert_eq!(page(&layer("0,0,255,255", "dense3")), (Some(Rgba::rgb(0, 0, 255)), true));
+    assert_eq!(page(&(layer("0,0,255,255", "solid") + &layer("255,0,0,255", "solid"))), (Some(Rgba::rgb(0, 0, 255)), true));
+    let outlined = layer("0,0,255,255", "solid")
+        .replace("</Option></layer>", r#"<Option name="outline_style" type="QString" value="solid"/></Option></layer>"#);
+    assert_eq!(page(&outlined), (Some(Rgba::rgb(0, 0, 255)), true));
+    let gradient = layer("0,0,255,255", "solid").replace(r#"class="SimpleFill""#, r#"class="GradientFill""#);
+    assert_eq!(page(&gradient), (Some(Rgba::rgb(0, 0, 255)), true));
 }

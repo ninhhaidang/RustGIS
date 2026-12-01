@@ -217,3 +217,40 @@ fn a_long_layout_name_numbered_keeps_its_page_and_says_the_cut() {
     let answer = s.run("project.importQgis", &sheets()).unwrap();
     assert!(!said(&answer), "{answer}");
 }
+
+/// A QGIS layout's scale bar, north arrow and map overview come in showing the frames the import
+/// made, inline and from a copy, and the layout exports.
+#[test]
+fn a_layouts_surrounds_show_the_imported_frames() {
+    let text = r#"<qgis><title>T</title><projectCrs><spatialrefsys><authid>EPSG:2056</authid></spatialrefsys></projectCrs>
+      <Layouts><Layout name="Surrounds"><PageCollection><LayoutItem type="65638" position="0,0,mm" size="297,210,mm"/></PageCollection>
+      <LayoutItem type="65639" uuid="{main}" zValue="1" position="10,10,mm" size="150,100,mm"><Extent xmin="2696300" ymin="1261200" xmax="2698000" ymax="1262475"/></LayoutItem>
+      <LayoutItem type="65639" uuid="{ov}" zValue="0" position="170,10,mm" size="60,50,mm"><Extent xmin="2690000" ymin="1255000" xmax="2705000" ymax="1270000"/><ComposerMapOverview show="1" frameMap="{main}"/></LayoutItem>
+      <LayoutItem type="65646" mapUuid="{main}" style="Single Box" segmentSizeMode="1" zValue="2" position="10,115,mm" size="60,12,mm"/>
+      <LayoutItem type="65640" mapUuid="{main}" northMode="0" file=":/images/north_arrows/layout_default_north_arrow.svg" zValue="2" position="170,70,mm" size="20,20,mm"/>
+      </Layout></Layouts></qgis>"#;
+    let check = |s: &Session| {
+        let l = s.project.layouts.iter().find(|l| l.name == "Surrounds").unwrap();
+        let frames: Vec<u32> = l.elements.iter().filter(|e| matches!(e.kind, ElementKind::MapFrame { .. })).map(|e| e.id).collect();
+        let (overview, main) = (frames[0], frames[1]);
+        assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::ScaleBar { frame, .. } if frame == main)));
+        assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::NorthArrow { frame, .. } if frame == main)));
+        let shown = l.elements.iter().find(|e| e.id == overview).unwrap().kind.extent_indicators();
+        assert_eq!(shown.iter().map(|i| i.of).collect::<Vec<_>>(), [main]);
+    };
+    let mut s = Session::new(Project::default());
+    s.run("project.importQgis", &json!({"text": text})).unwrap();
+    check(&s);
+    let dir = std::env::temp_dir().join(format!("rustgis-qgis-surrounds-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("surrounds.png");
+    s.run("layout.export", &json!({"layout": "Surrounds", "path": png.display().to_string(), "dpi": 36})).unwrap();
+    assert!(std::fs::metadata(&png).unwrap().len() > 0);
+    let _ = std::fs::remove_dir_all(&dir);
+    // From a copy.
+    let mut s = Session::new(Project::default());
+    let read = crate::cmd::reads::read_ahead(&mut s, "project.importQgis", &json!({"text": text})).unwrap();
+    let done = read.run(&Control::new()).unwrap();
+    crate::cmd::reads::read_land(&mut s, done).unwrap();
+    check(&s);
+}

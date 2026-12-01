@@ -15,6 +15,8 @@ mod expr;
 mod labels;
 mod layout;
 #[cfg(test)]
+mod layout_surround_tests;
+#[cfg(test)]
 mod layout_tests;
 mod raster;
 mod renderer;

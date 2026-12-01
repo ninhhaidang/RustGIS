@@ -1387,6 +1387,81 @@ class zipfile_qgz:
 
 # (After the annotations, which write `picture.png`.)
 attempt("layout sheets", layout_sheets)
+
+
+# A sheet with the surrounds tied to a map (piece 12b): scale bars in the styles RustGIS draws
+# (fitted to their box) and a numeric one, a north arrow following the map, and an overview map
+# outlining the main map's extent. QGIS's own export is written to `renders/` for comparing.
+def layout_surrounds():
+    from qgis.core import QgsLayoutItemPage, QgsLayoutItemScaleBar, QgsLayoutItemMapOverview, QgsLayoutExporter, QgsFillSymbol, QgsTextFormat
+    from qgis.PyQt.QtGui import QFont
+    mm = Qgis.LayoutUnit.Millimeters
+    p = new_project()
+    p.relationManager().setPolymorphicRelations([])
+    p.setTitle("Surrounds")
+    pts, polys = layer("points"), layer("polygons")
+    p.addMapLayers([pts, polys])
+    lay = QgsPrintLayout(p)
+    lay.initializeDefaults()
+    lay.setName("Surrounds")
+    lay.pageCollection().page(0).setPageSize("A4", QgsLayoutItemPage.Orientation.Landscape)
+    m = QgsLayoutItemMap(lay)
+    lay.addLayoutItem(m)
+    m.attemptMove(QgsLayoutPoint(10, 10, mm))
+    m.attemptResize(QgsLayoutSize(180, 130, mm))
+    m.setExtent(QgsRectangle(2696300, 1261200, 2698000, 1262475))
+    m.setFrameEnabled(True)
+    ov = QgsLayoutItemMap(lay)
+    lay.addLayoutItem(ov)
+    ov.attemptMove(QgsLayoutPoint(200, 10, mm))
+    ov.attemptResize(QgsLayoutSize(85, 65, mm))
+    ov.setExtent(QgsRectangle(2694000, 1259500, 2700000, 1264000))
+    ov.setFrameEnabled(True)
+    o = QgsLayoutItemMapOverview("Overview", ov)
+    ov.overviews().addOverview(o)
+    o.setLinkedMap(m)
+    o.setFrameSymbol(QgsFillSymbol.createSimple({"style": "no", "outline_color": "200,0,0,255", "outline_width": "0.6"}))
+    fmt = QgsTextFormat()
+    fmt.setFont(QFont("DejaVu Sans"))
+    fmt.setSize(9)
+    for i, style in enumerate(["Single Box", "Line Ticks Up", "stepped"]):
+        sb = QgsLayoutItemScaleBar(lay)
+        lay.addLayoutItem(sb)
+        sb.setLinkedMap(m)
+        sb.setStyle(style)
+        sb.setTextFormat(fmt)
+        sb.setUnits(Qgis.DistanceUnit.Meters)
+        sb.setUnitLabel("m")
+        sb.setNumberOfSegments(4)
+        sb.setNumberOfSegmentsLeft(0)
+        sb.setSegmentSizeMode(Qgis.ScaleBarSegmentSizeMode.FitWidth)
+        sb.setMinimumBarWidth(50)
+        sb.setMaximumBarWidth(60)
+        sb.attemptMove(QgsLayoutPoint(10 + i * 80, 150, mm))
+        sb.attemptResize(QgsLayoutSize(60, 15, mm))
+    num = QgsLayoutItemScaleBar(lay)
+    lay.addLayoutItem(num)
+    num.setLinkedMap(m)
+    num.setStyle("Numeric")
+    num.setTextFormat(fmt)
+    num.attemptMove(QgsLayoutPoint(10, 175, mm))
+    num.attemptResize(QgsLayoutSize(60, 10, mm))
+    na = QgsLayoutItemPicture(lay)
+    lay.addLayoutItem(na)
+    na.setLinkedMap(m)
+    na.setNorthMode(QgsLayoutItemPicture.NorthMode.GridNorth)
+    na.setPicturePath(":/images/north_arrows/layout_default_north_arrow.svg")
+    na.attemptMove(QgsLayoutPoint(230, 90, mm))
+    na.attemptResize(QgsLayoutSize(20, 25, mm))
+    p.layoutManager().addLayout(lay)
+    save_project(p, "layout-surrounds")
+    os.makedirs(os.path.join(OUT, "renders"), exist_ok=True)
+    settings = QgsLayoutExporter.ImageExportSettings()
+    settings.dpi = 96
+    QgsLayoutExporter(lay).exportToImage(os.path.join(OUT, "renders", "Surrounds.png"), settings)
+
+
+attempt("layout surrounds", layout_surrounds)
 attempt("all styles project", all_styles)
 
 

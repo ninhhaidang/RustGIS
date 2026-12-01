@@ -3,11 +3,12 @@
 //! its labels text, its pictures pictures (read by the engine, from the file each names), its
 //! rectangles and ellipses those shapes, and its lines and polygons straight lines along their
 //! edges. Items are drawn in QGIS's order (its `zValue`), placed where QGIS draws them on their
-//! page in millimetres, a turned label turned about its centre as QGIS turns it.
+//! page in millimetres, a turned label turned about its centre as QGIS turns it. Its scale bars,
+//! north arrows and map overviews show their map's frame ([`surround`], piece 12b).
 //!
-//! What a RustGIS layout has no place for is noted, counted over all the layouts: scale bars,
-//! legends, north arrows, tables, HTML and the other item kinds, map grids and overviews, the
-//! atlas, groups, blending, and settings set by expressions. A QGIS 2 composer isn't read.
+//! What a RustGIS layout has no place for is noted, counted over all the layouts: legends,
+//! tables, HTML and the other item kinds, map grids, the atlas, groups, blending, and settings set
+//! by expressions. A QGIS 2 composer isn't read.
 
 use roxmltree::Node;
 
@@ -73,7 +74,6 @@ pub struct LayoutPicture {
 #[derive(Default)]
 pub(super) struct Tally {
     legends: usize,
-    scale_bars: usize,
     north_arrows: usize,
     tables: usize,
     html: usize,
@@ -83,7 +83,6 @@ pub(super) struct Tally {
     groups: usize,
     map_backgrounds: usize,
     grids: usize,
-    overviews: usize,
     atlases: usize,
     locked_layers: usize,
     turned_items: usize,
@@ -154,7 +153,52 @@ pub(super) struct Tally {
     /// Labels whose margins leave their text less than an element can be across or down, its box
     /// widened to it.
     tiny_text: usize,
+    /// The QGIS layout being read's map items, by (uuid, layout) to their elements, and the elements
+    /// waiting for one's frame ([`surround::link`]).
+    maps: std::collections::HashMap<(String, usize), u32>,
+    /// The map items that will come in, by (uuid, layout) ([`surround::known_maps`]).
+    known: std::collections::HashSet<(String, usize)>,
+    /// Overviews past what a frame outlines, and scale bars' text bold, italic, underlined,
+    /// buffered or shadowed.
+    overviews_past: usize,
+    /// Overviews of a map another overview of the same item already outlines, kept once.
+    overviews_twice: usize,
+    bar_text_styles: usize,
+    /// Pages whose fill is more than a colour (several layers, a pattern, another kind).
+    papers: usize,
+    /// Scale bars drawn with a symbol of several layers, patterned, dashed or of another kind.
+    bar_symbols: usize,
+    linked: Vec<surround::Linked>,
+    /// Scale bars and north arrows whose map isn't on their page, left out; overviews of a map
+    /// not on theirs, not drawn.
+    unlinked: usize,
+    overviews_unlinked: usize,
+    /// Overviews' fills (drawn as their outlines), and overviews inverted or centring their map.
+    overview_fills: usize,
+    overview_ways: usize,
+    /// North arrows to true north or offset from the map's.
+    true_north: usize,
+    /// Numeric scale bars of a map other than their layout's first, printing its scale.
+    numeric_other: usize,
+    /// Numeric scale bars, printing the scale in RustGIS's format.
+    numeric_formats: usize,
+    /// Numeric scale bars' text sizes outside what a text takes (1 to 400 pt), and overviews
+    /// switched off.
+    numeric_sizes: usize,
+    overviews_off: usize,
+    /// Scale bars as RustGIS's nearest: their style, colours, units, divisions (past RustGIS's),
+    /// subdivisions, fixed division values, placement, and text sizes (past a layout's).
+    bar_styles: usize,
+    bar_colors: usize,
+    bar_units: usize,
+    bar_divisions: usize,
+    bar_subdivisions: usize,
+    bar_values: usize,
+    bar_layout: usize,
+    bar_text_sizes: usize,
 }
+
+mod surround;
 
 /// `text` written into a label as it reads: its braces as parentheses, as a brace starts one of
 /// RustGIS's tokens (`{date}`).
@@ -225,7 +269,7 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
     // the first [`MAX_PAGES`] and reads.
     let collection = child(node, "PageCollection");
     // The paper: a page's fill symbol's colour (when not white), else its collection's.
-    let paper = collection.and_then(paper_of).flatten();
+    let collection_paper = collection.and_then(paper_of).unwrap_or((None, false));
     let entries =
         collection.map_or(0, |pc| pc.children().filter(|c| c.has_tag_name("LayoutItem") && c.attribute("type") == Some(PAGE)).count());
     tally.pages_left += entries.saturating_sub(MAX_PAGE_NODES);
@@ -235,11 +279,15 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
                 .filter(|c| c.has_tag_name("LayoutItem") && c.attribute("type") == Some(PAGE))
                 .take(MAX_PAGE_NODES)
                 .enumerate()
-                .map(|(i, p)| Slot {
-                    top: p.attribute("position").and_then(|v| pair(v, dpi)).map(|(_, y)| y),
-                    page: if i < MAX_PAGES { Page::read(p, dpi) } else { None },
-                    paper: paper_of(p).unwrap_or(paper),
-                    layout: None,
+                .map(|(i, p)| {
+                    let (paper, paper_rough) = paper_of(p).unwrap_or(collection_paper);
+                    Slot {
+                        top: p.attribute("position").and_then(|v| pair(v, dpi)).map(|(_, y)| y),
+                        page: if i < MAX_PAGES { Page::read(p, dpi) } else { None },
+                        paper,
+                        paper_rough,
+                        layout: None,
+                    }
                 })
                 .collect()
         })
@@ -249,7 +297,8 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
         // A layout with no page QGIS can read: A4 portrait, as QGIS starts one, said (the pages
         // that don't read counted above).
         tally.no_pages += 1;
-        pages = vec![Slot { top: Some(0.0), page: Some(Page { top: 0.0, w: 210.0, h: 297.0 }), paper, layout: None }];
+        let (paper, paper_rough) = collection_paper;
+        pages = vec![Slot { top: Some(0.0), page: Some(Page { top: 0.0, w: 210.0, h: 297.0 }), paper, paper_rough, layout: None }];
     }
     if child(node, "Atlas").is_some_and(|a| a.attribute("enabled") == Some("1")) {
         tally.atlases += 1;
@@ -274,6 +323,7 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
         };
         let mut layout = Layout::new(name, p.w, p.h);
         layout.paper = slot.paper;
+        tally.papers += usize::from(slot.paper_rough);
         slot.layout = Some(n);
         layouts.push(ProjectLayout { layout, frames: Vec::new(), pictures: Vec::new() });
     }
@@ -295,9 +345,14 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
     // `@layout_name` prints the QGIS layout's name as far as a text holds, not the layout's.
     let pages = Pages::new(pages, entries.max(1), given.chars().take(MAX_TEXT).collect());
     tally.titled.clear();
+    tally.maps.clear();
+    tally.linked.clear();
+    tally.known = surround::known_maps(&items, &pages, dpi);
     for (_, _, item) in items {
         read_item(item, &pages, &mut layouts, &multiframes, dir, dpi, tally);
     }
+    // Its scale bars, north arrows and overviews, each with its map's frame on its page.
+    surround::link(&mut layouts, tally);
     // A page without a map shows the project's title as written (a frame shows its map's name).
     // Its text is cut to what a text holds after that, and a cut said.
     for (page, element, n, whole, stopped) in std::mem::take(&mut tally.titled) {
@@ -337,16 +392,23 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
     layouts
 }
 
-/// The paper a fill symbol under `node` gives: `None` with no symbol, `Some(None)` for white (or a
-/// colour that doesn't read).
-fn paper_of(node: Node) -> Option<Option<Rgba>> {
+/// The paper a fill symbol under `node` gives (its first layer switched on): `None` with no
+/// symbol; else its colour, none for white (or a colour that doesn't read, a fill switched off
+/// or no layer switched on), and whether the fill is more than that colour (several layers, a
+/// pattern, an outline, another kind), drawn as that colour alone.
+fn paper_of(node: Node) -> Option<(Option<Rgba>, bool)> {
     let s = node.children().find(|c| c.has_tag_name("symbol"))?;
-    Some(
-        s.descendants()
-            .find(|d| d.has_tag_name("layer"))
-            .and_then(|l| super::prop(&super::props(l), "color").and_then(color))
-            .filter(|c| *c != Rgba::rgb(255, 255, 255)),
-    )
+    let mut on = s.children().filter(|d| d.has_tag_name("layer") && d.attribute("enabled") != Some("0"));
+    let Some(layer) = on.next() else { return Some((None, false)) };
+    let props = super::props(layer);
+    let style = super::prop(&props, "style").map(str::trim);
+    let rough = on.next().is_some()
+        || !matches!(layer.attribute("class"), Some("SimpleFill") | None)
+        || style.is_some_and(|v| !matches!(v, "solid" | "no"))
+        || super::prop(&props, "outline_style").is_some_and(|v| v.trim() != "no");
+    let paper =
+        (style != Some("no")).then(|| super::prop(&props, "color").and_then(color)).flatten().filter(|c| *c != Rgba::rgb(255, 255, 255));
+    Some((paper, rough))
 }
 
 /// A layout's pages, with where each starts in order (for finding an item's page by halving)
@@ -402,6 +464,8 @@ struct Slot {
     top: Option<f64>,
     page: Option<Page>,
     paper: Option<Rgba>,
+    /// Its fill more than a colour, drawn as one.
+    paper_rough: bool,
     layout: Option<usize>,
 }
 
@@ -496,10 +560,6 @@ fn read_item(
             tally.legends += 1;
             return;
         }
-        SCALE_BAR => {
-            tally.scale_bars += 1;
-            return;
-        }
         GROUP => {
             tally.groups += 1;
             return;
@@ -517,7 +577,7 @@ fn read_item(
             }
             return;
         }
-        MAP | PICTURE | LABEL | SHAPE | POLYGON | POLYLINE => {}
+        MAP | PICTURE | LABEL | SHAPE | POLYGON | POLYLINE | SCALE_BAR => {}
         other => {
             tally.other += 1;
             if !other.is_empty() && tally.other_kinds.len() < 8 && !tally.other_kinds.iter().any(|k| k == other) {
@@ -532,6 +592,10 @@ fn read_item(
         return;
     };
     // A picture is counted where it would come in (one that can't is said as such).
+    // A scale bar whose map isn't on its page is left out first, said as that.
+    if kind == SCALE_BAR && !surround::bar_on_page(item, &place, tally) {
+        return;
+    }
     if kind != PICTURE && target.layout.elements.len() >= MAX_ELEMENTS {
         tally.over += elements_needed(item, kind);
         return;
@@ -553,6 +617,7 @@ fn read_item(
         LABEL => label_item(item, &place, (id, &pages.name), fade, target, tally),
         PICTURE => picture_item(item, &place, id, dir, fade, target, tally),
         SHAPE => shape_item(item, &place, id, fade, target, tally),
+        SCALE_BAR => surround::scale_bar_item(item, &place, id, fade, target, tally),
         _ => line_item(item, kind, &place, id, fade, target, tally),
     }
     // Counted for what came in: a picture's said by the engine once its image reads.
@@ -563,27 +628,43 @@ fn read_item(
     // Narrower than an element can be across or down: widened to it (a line's edges are counted
     // as they are drawn).
     let tiny = !matches!(kind, POLYLINE | POLYGON) && (place.w < crate::layout::MIN_ELEMENT_MM || place.h < crate::layout::MIN_ELEMENT_MM);
+    // A picture's notes wait for its image (a north arrow, also a QGIS picture, is not one).
+    let picture = target.layout.elements.get(first).is_some_and(|e| matches!(e.kind, ElementKind::Picture { .. }));
+    let mut counted = surround::Counts::default();
     let counts = [
-        (id_cut, &mut tally.cut_names, "pictures' ids longer than 100 characters, cut to fit"),
-        (pixels, &mut tally.pixels, "picture positions in pixels, read at the layout's print resolution"),
-        (oversized, &mut tally.oversized, "pictures larger than 5 m a side, cut to it"),
-        (tiny, &mut tally.tiny, "pictures less than 0.05 mm across or down, widened to it"),
-        (blended, &mut tally.blended, "pictures' blending modes, drawn normally"),
-        (data_defined, &mut tally.data_defined, "pictures with settings set by expressions, drawn as set"),
-        (opacity < 1.0 && matches!(kind, MAP | PICTURE), &mut tally.translucent, "translucent pictures, drawn opaque"),
-        (shown && !exported, &mut tally.not_exported, "pictures left out of exports, kept hidden"),
+        (id_cut, &mut counted.cut_names, "pictures' ids longer than 100 characters, cut to fit"),
+        (pixels, &mut counted.pixels, "picture positions in pixels, read at the layout's print resolution"),
+        (oversized, &mut counted.oversized, "pictures larger than 5 m a side, cut to it"),
+        (tiny, &mut counted.tiny, "pictures less than 0.05 mm across or down, widened to it"),
+        (blended, &mut counted.blended, "pictures' blending modes, drawn normally"),
+        (data_defined, &mut counted.data_defined, "pictures with settings set by expressions, drawn as set"),
+        (opacity < 1.0 && (kind == MAP || picture), &mut counted.translucent, "translucent pictures, drawn opaque"),
+        (shown && !exported, &mut counted.not_exported, "pictures left out of exports, kept hidden"),
     ];
     for (set, count, picture_note) in counts {
         if !(added && set) {
             continue;
         }
-        if kind == PICTURE {
+        if picture {
             if let Some(p) = target.pictures.last_mut() {
                 p.notes.push(picture_note);
             }
         } else {
             *count += 1;
         }
+    }
+    // A scale bar's or north arrow's wait for its link (one that doesn't link says only that).
+    let element = target.layout.elements.get(first).map(|e| e.id);
+    match tally.linked.last_mut() {
+        Some(l)
+            if added
+                && l.page == place.page
+                && element == Some(l.element)
+                && matches!(l.link, surround::Link::Surround | surround::Link::Numeric) =>
+        {
+            l.counts.merge(counted);
+        }
+        _ => counted.add_to(tally),
     }
     // A hidden item, and one QGIS leaves out of its exports, is kept hidden.
     let locked = item.attribute("positionLock") == Some("true");
@@ -646,27 +727,31 @@ fn name_or(id: Option<String>, kind: &str) -> String {
     id.unwrap_or_else(|| kind.to_string())
 }
 
+/// A map item's extent (`Extent`), [xmin, ymin, xmax, ymax]: `None` where it doesn't read or is
+/// empty, and the item then doesn't come in.
+fn map_extent(item: Node) -> Option<[f64; 4]> {
+    let e = child(item, "Extent")?;
+    let v = |k: &str| num(e, k);
+    let x = [v("xmin")?, v("ymin")?, v("xmax")?, v("ymax")?];
+    (x[0] < x[2] && x[1] < x[3]).then_some(x)
+}
+
 fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut ProjectLayout, tally: &mut Tally) {
     if place.turn.rem_euclid(360.0) != 0.0 {
         tally.turned_items += 1;
     }
-    let extent = child(item, "Extent").and_then(|e| {
-        let v = |k: &str| num(e, k);
-        let x = [v("xmin")?, v("ymin")?, v("xmax")?, v("ymax")?];
-        (x[0] < x[2] && x[1] < x[3]).then_some(x)
-    });
-    let Some(extent) = extent else {
+    let Some(extent) = map_extent(item) else {
         tally.unplaced += 1;
         return;
     };
     let crs = child(item, "crs").and_then(super::crs_of);
     tally.own_crs += usize::from(crs.is_some());
-    for c in item.children() {
-        let shown = c.attribute("show") != Some("0");
-        if c.has_tag_name("ComposerMapGrid") && shown {
+    for g in item.children().filter(|c| c.has_tag_name("ComposerMapGrid")) {
+        // A grid switched off is said as one, as an overview switched off is.
+        if g.attribute("show") == Some("0") {
+            tally.overviews_off += 1;
+        } else {
             tally.grids += 1;
-        } else if c.has_tag_name("ComposerMapOverview") && shown {
-            tally.overviews += 1;
         }
     }
     if item.attribute("keepLayerSet") == Some("true") || item.attribute("followPreset") == Some("true") {
@@ -706,6 +791,11 @@ fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut Project
     }
     let element = target.layout.add(name_or(id, "Map"), (place.x, place.y, place.w, place.h), kind);
     target.frames.push(LayoutFrame { element, extent, crs });
+    // The surrounds and overviews of its map find its frame by its id.
+    if let Some(uuid) = item.attribute("uuid").map(str::trim).filter(|u| !u.is_empty()) {
+        tally.maps.entry((uuid.to_string(), place.page)).or_insert(element);
+    }
+    surround::overviews(item, place.page, element, tally);
 }
 
 /// A label, `id` its name and `layout` its QGIS layout's.
@@ -977,7 +1067,7 @@ fn picture_item(
 ) {
     let file = item.attribute("file").map(str::trim).unwrap_or_default();
     if item.attribute("mapUuid").is_some_and(|m| !m.trim().is_empty()) && item.attribute("northMode").is_some() {
-        tally.north_arrows += 1;
+        surround::north_arrow(item, place, id, fade, target, tally);
         return;
     }
     if file.is_empty() {
@@ -1217,13 +1307,16 @@ impl Tally {
     pub(super) fn say(&self, report: &mut Report) {
         let skipped = [
             (self.legends, "legends"),
-            (self.scale_bars, "scale bars"),
-            (self.north_arrows, "north arrows (pictures turned with a map)"),
+            (self.unlinked, "scale bars and north arrows whose map isn't on their page, or is left out"),
+            (self.overviews_unlinked, "map overviews of their own map, or of a map not on their page or left out"),
+            (self.overviews_off, "map overviews and grids switched off"),
+            (self.overviews_twice, "map overviews of a map their map item already outlines (kept once)"),
+            (self.overviews_past, &format!("map overviews past the {} a frame outlines", crate::layout::MAX_EXTENT_INDICATORS)),
+            (self.bar_subdivisions, "scale bars' subdivisions"),
             (self.tables, "attribute tables"),
             (self.html, "HTML frames"),
             (self.markers, "marker items"),
             (self.grids, "map grids"),
-            (self.overviews, "map overviews"),
             (self.atlases, "atlases"),
             (self.svg, "SVG pictures (RustGIS's pictures are PNG or JPEG)"),
             (self.no_picture, "pictures that name no file"),
@@ -1267,9 +1360,42 @@ impl Tally {
         }
         let approximated = [
             (self.groups, "item groups, their items kept on their own"),
+            (self.north_arrows, "north arrows (pictures turned with a map), drawn as RustGIS's arrow"),
+            (self.true_north, "north arrows to true north or offset from the map's, pointing to the map's north"),
+            (self.overview_fills, "map overviews' fills, drawn as their outlines"),
+            (self.overview_ways, "map overviews inverted, centring their map, blended or dashed, drawn as plain outlines"),
+            (
+                self.bar_symbols,
+                "scale bars drawn with symbols of several layers, patterned, dashed, outlined or of another kind, in a plain colour",
+            ),
+            (self.papers, "pages whose fill has several layers, a pattern, an outline or is of another kind, drawn as a plain colour"),
+            (self.bar_text_styles, "scale bars' text bold, italic, underlined, buffered or shadowed, drawn plain"),
+            (self.numeric_formats, "numeric scale bars, printing the scale in RustGIS's format (1:25,000)"),
+            (self.numeric_sizes, "numeric scale bars' text sizes outside 1 to 400 pt, drawn at the nearest"),
+            (self.numeric_other, "numeric scale bars of a map other than their layout's first, printing the first's scale"),
+            (self.bar_styles, "scale bars of a double box, hollow, ticks down or across, or another style, in RustGIS's nearest"),
+            (self.bar_colors, "scale bars whose lines, labels and dark divisions differ in colour, drawn in one"),
+            (
+                self.bar_units,
+                "scale bars in map units, degrees, yards, nautical miles, centimetres or millimetres, in RustGIS's choice of units",
+            ),
+            (
+                self.bar_divisions,
+                &format!(
+                    "scale bars' divisions brought within RustGIS's (1 to {}, {} before zero)",
+                    crate::layout::MAX_SCALE_DIVISIONS,
+                    crate::layout::MAX_SCALE_BEFORE_ZERO
+                ),
+            ),
+            (self.bar_values, "scale bars' division values, chosen anew to fit their box"),
+            (
+                self.bar_layout,
+                "scale bars' heights, line widths, spacing, alignment in their box or labels over their divisions' middles, as RustGIS draws them",
+            ),
+            (self.bar_text_sizes, "scale bars' text sizes outside 4 to 100 pt, drawn at the nearest"),
             (self.map_backgrounds, "map items' background colours, drawn as the map's own"),
             (self.locked_layers, "map items showing a set of layers or a map theme of their own, showing the map's layers"),
-            (self.turned_items, "turned maps and shapes, drawn upright"),
+            (self.turned_items, "turned maps, shapes, scale bars and north arrows, drawn upright"),
             (self.blended, "items' blending modes, drawn normally"),
             (self.translucent, "translucent maps, drawn opaque"),
             (self.data_defined, "items with settings set by expressions, drawn as set"),
@@ -1367,4 +1493,10 @@ fn unit_mm(unit: &str, dpi: f64) -> Option<f64> {
         "px" => 25.4 / dpi,
         _ => return None,
     })
+}
+
+/// The width an overview's hairline outline is drawn at, for tests.
+#[cfg(test)]
+pub(super) fn surround_hairline() -> f64 {
+    surround::HAIRLINE_PT
 }
