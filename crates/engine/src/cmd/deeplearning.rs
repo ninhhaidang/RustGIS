@@ -70,9 +70,9 @@ pub fn commands() -> Vec<C> {
             Ok(r)
         }).inputs(training_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
-        .params(r#"{"layer": raster, "training": polygon layer, "classField": field naming each polygon's class, "bands"?: [1-based], "hidden"?: [units per hidden layer] (default [32, 16]), "epochs"?: 1..500 (default 60), "model"?: name}"#),
+        .params(r#"{"layer": raster name|id, "training": polygon layer, "classField": field naming each polygon's class, "bands"?: [1-based], "hidden"?: [units per hidden layer] (default [32, 16]), "epochs"?: 1..500 (default 60), "model"?: name}"#),
         C::new("dl.classify", "Deep Learning Tools", "Imagery › Image Classification", classify).inputs(classify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_raster).params(
-            r#"{"layer": raster, "model"?: a trained model's name, "training"?: polygon layer, "classField"?: field, "bands"?: [1-based], "hidden"?: [units], "epochs"?: 1..500 (without a model: train one first, as dl.train), "name"?: output, "ran"?: (internal: classes the app has worked out)}"#,
+            r#"{"layer": raster name|id, "model"?: a trained model's name, "training"?: polygon layer, "classField"?: field, "bands"?: [1-based], "hidden"?: [units], "epochs"?: 1..500 (without a model: train one first, as dl.train), "name"?: output, "ran"?: (internal: classes the app has worked out)}"#,
         ),
         C::new("dl.package", "Deep Learning Package", "Publish › Package", |s, p| {
             super::exports::file_command(s, "dl.package", p, |s, out| {
@@ -120,7 +120,7 @@ pub fn commands() -> Vec<C> {
         .when(need_model)
         .params(r#"{"model": name}"#),
         C::new("imagery.hostedImagery", "Create Hosted Imagery", "Imagery › Imagery Sharing", hosted).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view().when(need_raster).params(
-            r#"{"layer": raster, "path": "*.zip" (z/x/y.png tiles, tiles.json and a viewer page), "minZoom"?: 0..22, "maxZoom"?: 0..22 (default: the raster's resolution)}"#,
+            r#"{"layer": raster name|id, "path": "*.zip" (z/x/y.png tiles, tiles.json and a viewer page), "minZoom"?: 0..22, "maxZoom"?: 0..22 (default: the raster's resolution)}"#,
         ),
     ]
 }
@@ -448,7 +448,7 @@ pub fn hosted_bytes(s: &mut Session, p: &Value) -> Result<(Vec<u8>, Value), Stri
 /// its room.
 pub(super) fn hosted_within(s: &mut Session, p: &Value, out: super::exports::Output<'_>) -> Result<(Vec<u8>, Value), String> {
     let r = raster(s, p)?;
-    let lname = ps(p, "layer").unwrap_or_default().to_string();
+    let lname = super::imagery::raster_name(s.map(), p)?.to_string();
     let mut layer = s.map().layer_by_name(&lname).cloned().ok_or("no such layer")?;
     // Tiled even when hidden on the map.
     layer.visible = true;
@@ -579,7 +579,7 @@ onwheel=e=>{{const nz=Math.max(minZ,Math.min(maxZ,z+(e.deltaY<0?1:-1)));if(nz!==
 /// Binds both raster and training polygons through their shared literal selectors.
 fn training_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let s = input;
-    super::Inputs::named(s.map(), [super::imagery::raster_name(p)?, super::imagery::training_name(p)?])
+    super::Inputs::named(s.map(), [super::imagery::raster_name(s.map(), p)?, super::imagery::training_name(p)?])
 }
 /// Follows classification's training-or-saved-model branch without copying trained weights.
 fn classify_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
@@ -587,7 +587,7 @@ fn classify_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::
         return training_inputs(input, p);
     }
     let s = input;
-    let mut inputs = super::Inputs::named(s.map(), [super::imagery::raster_name(p)?])?;
+    let mut inputs = super::Inputs::named(s.map(), [super::imagery::raster_name(s.map(), p)?])?;
     let i = model_index(input, p)?;
     inputs.state = json!({"model":s.project.dl_models.get(i).map(|m|&m.name),"index":i});
     Ok(inputs)

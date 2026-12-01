@@ -1602,11 +1602,11 @@ pub(super) fn named_elsewhere(s: &Session, name: &str) -> bool {
 fn given_layer_map<'a>(input: &'a impl super::InputSource, p: &Value) -> Option<Result<(&'a rustgis_map::Map, &'a Layer), String>> {
     let context = input.input_context();
     let map = context.map();
+    // A report finds its layer again by name: an id's layer must be the one its name finds.
+    let by_id = || super::given_layer(map, p, "layer").map(|l| l.and_then(|l| super::own_name(map, l).map(|_| (map, l))));
     match p.get("layer")? {
-        Value::String(name) => {
-            find_layer_map(input, name).map(Ok).or_else(|| super::given_layer(map, p, "layer").map(|l| l.map(|l| (map, l))))
-        }
-        Value::Number(_) => super::given_layer(map, p, "layer").map(|l| l.map(|l| (map, l))),
+        Value::String(name) => find_layer_map(input, name).map(Ok).or_else(by_id),
+        Value::Number(_) => by_id(),
         _ => None,
     }
 }

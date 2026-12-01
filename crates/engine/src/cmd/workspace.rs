@@ -715,8 +715,9 @@ pub fn diagnostics(s: &Session) -> Value {
 
 fn infographic(s: &mut Session, p: &Value) -> CmdResult {
     // A layer's id, or its id as text, reads as its name (#3509); a name the map lacks still
-    // gives no cards.
+    // gives no cards, but an id it lacks is refused.
     let only = match (super::given_layer(s.map(), p, "layer"), ps(p, "layer")) {
+        (Some(Err(_)), Some(name)) if name.parse::<u32>().is_ok() => return Err(format!("no layer with id {name}")),
         (Some(Err(_)), Some(name)) => Some(name.to_string()),
         (found, _) => found.transpose()?.map(|l| l.name.clone()),
     };

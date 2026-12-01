@@ -34,7 +34,7 @@ pub(in crate::cmd::layout) fn series(s: &mut Session, p: &Value) -> CmdResult {
             .ok_or_else(|| format!("no field '{fl}'"))?,
         None => layer.labels.default.field.clone(),
     };
-    let layer = layer.name.clone();
+    let layer = crate::cmd::own_name(m, layer)?.to_string();
     let margin = f(p, "margin").unwrap_or(0.1).clamp(0.0, 5.0);
     if let Some(l) = s.project.layouts.get_mut(li) {
         l.series = Some(MapSeries { frame, layer, name_field, margin, page: 0 });
