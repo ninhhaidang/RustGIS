@@ -1814,6 +1814,13 @@ fn geotiff_note(r: &Raster, bi: usize, cog: bool, band_hint: &str) -> Result<Str
     Ok(note)
 }
 
+/// A pixel's value in full, as the shortest text that reads back the same `f32`: not a legend's
+/// rounded number, which gave 10602 as "11K" (#2761). One too large or too small to read as plain
+/// digits has an exponent.
+fn pixel_text(v: f32) -> String {
+    if v == 0.0 || (1e-5..1e16).contains(&v.abs()) { v.to_string() } else { format!("{v:e}") }
+}
+
 /// Pixel values of the topmost visible raster under a longitude/latitude point.
 pub fn identify(s: &Session, lon: f64, lat: f64) -> Option<Value> {
     pixels_at(s, lon, lat, |_| true, true).into_iter().next().map(|(_, v)| v)
@@ -1840,7 +1847,7 @@ pub fn pixels_at(s: &Session, lon: f64, lat: f64, keep: impl Fn(&rustgis_map::La
         }
         let mut attrs = serde_json::Map::new();
         for (b, v) in r.bands.iter().zip(&vals) {
-            attrs.insert(b.name.clone(), json!(v.map(|v| rustgis_map::symbology::fmt_num(v as f64)).unwrap_or_else(|| "NoData".into())));
+            attrs.insert(b.name.clone(), json!(v.map(pixel_text).unwrap_or_else(|| "NoData".into())));
         }
         attrs.insert("Pixel".into(), json!(format!("{col}, {row}")));
         Some((i, json!({"layer": l.name, "layerId": l.id, "raster": true, "attributes": attrs})))
@@ -1866,6 +1873,29 @@ fn like_name(p: &Value) -> Result<Option<&str>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Identify gives each band's value in full, whatever its size (#2761).
+    #[test]
+    fn identify_gives_pixel_values_in_full() {
+        let values = [10_602.0, 65_535.0, 1_234_567.0, 0.1, 273.153, -0.004, 0.0, 1e-30, -3.4e38];
+        let r = rustgis_data::raster::Raster::new(
+            "dn",
+            1,
+            1,
+            values.iter().map(|v| vec![*v]).collect(),
+            rustgis_data::raster::GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 1.0, pixel_height: -1.0 },
+            rustgis_data::raster::Crs::LonLat,
+            None,
+            rustgis_data::raster::ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_raster("dn", RasterLayer::from_path(r, "dn.tif"));
+        let v = identify(&s, 10.5, 45.5).unwrap();
+        let got: Vec<&str> = (1..=values.len()).map(|b| v["attributes"][format!("Band {b}")].as_str().unwrap()).collect();
+        assert_eq!(got, ["10602", "65535", "1234567", "0.1", "273.153", "-0.004", "0", "1e-30", "-3.4e38"]);
+    }
 
     /// The last padded quartet must count only the bytes it will decode into.
     #[test]
