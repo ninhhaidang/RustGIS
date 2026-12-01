@@ -652,9 +652,11 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   out is kept).
 - **Offset**: a label moved from where its position puts it, right and down in points
   (Labeling pane › Position › **Offset right**, **Offset down**, −200 to 200; negative moves it
-  left or up), growing with the labels at a reference scale. A label along a line isn't moved
-  (`labels.placement={"layer": "Cities", "position": "aboveRight", "offset": [5.7, -2.8]}`; an
-  offset can be given without a position).
+  left or up), growing with the labels at a reference scale. Position and offset are the screen's
+  on a turned or tilted map too; a label square to a line takes its offset along and across that
+  direction instead. A label along a line isn't moved
+  (`labels.placement={"layer": "Cities", "position": "aboveRight", "offset": [5.7, -2.8]}`;
+  an offset can be given without a position).
 - **Wrapping**: a label's text broken into lines (Labeling pane › Symbol): **Wrap at** a
   character (or a few, up to 8), a line break wherever it occurs, left out (a space puts each
   word on its own line, `/` breaks `Zürich/Winterthur`), and **Wrap length**, the longest line in characters, broken

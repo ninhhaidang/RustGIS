@@ -5,6 +5,8 @@ use super::*;
 use rustgis_data::{Dataset, Field, FieldType, Value};
 use rustgis_map::{Camera, LabelPlacement};
 
+mod offsets;
+
 fn c(x: f64, y: f64) -> Coord {
     Coord::new(x, y)
 }

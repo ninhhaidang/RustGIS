@@ -6264,6 +6264,20 @@ fn render_frame(
                     .fold(0.0, f32::max);
                 let offset_reach = f64::from(offset_reach.max(locked_reach));
                 let (vw, vh) = (ctx.view.width, ctx.view.height);
+                // The view the frame is shown in, if it isn't the frame's own, and where a place
+                // in the frame's points is in it.
+                let shown = match &labels_to {
+                    Labels::Turned(to) | Labels::Tilted(to, _) => Some(*to),
+                    Labels::Own | Labels::Shared => None,
+                };
+                let to_shown = |(x, y): (f32, f32)| match shown {
+                    Some(to) => {
+                        let m = ctx.view.camera.to_map(f64::from(x), f64::from(y), vw, vh);
+                        to.camera.try_to_screen(m, to.width, to.height).map(|(x, y)| (x as f32, y as f32))
+                    }
+                    None => Some((x, y)),
+                };
+                let (shown_w, shown_h) = shown.map_or((vw, vh), |to| (to.width, to.height));
                 // Whether a class's polygon labels go to a place inside (#3268): in view too
                 // when their label point isn't (#3276).
                 let goes_inside = |class: &rustgis_map::LabelClass, g: &Geometry| {
@@ -6304,7 +6318,13 @@ fn render_frame(
                         ctx.screen(c)
                     } else if offset_reach > 0.0 {
                         let r = offset_reach;
-                        ctx.screen(c).filter(|&(x, y)| x >= -r && y >= -r && x <= vw + r && y <= vh + r)
+                        // Measured in the view shown, where the offset is applied.
+                        ctx.screen(c).filter(|&(x, y)| {
+                            to_shown((x as f32, y as f32)).is_some_and(|(x, y)| {
+                                let (x, y) = (f64::from(x), f64::from(y));
+                                x >= -r && y >= -r && x <= shown_w + r && y <= shown_h + r
+                            })
+                        })
                     } else {
                         None
                     };
@@ -6410,12 +6430,28 @@ fn render_frame(
                             }
                         });
                         let (bw, bh) = (text::spaced_block_width(&text, csize, face, class.spacing), text::block_height(&text, csize));
-                        // Where a placement puts it, moved as its class says (points, as the
-                        // text's size), unless along a line.
-                        let place_at = |(x, y): (f32, f32), p: LabelPlacement| {
+                        let from_shown = |(x, y): (f32, f32)| match shown {
+                            Some(to) => to
+                                .camera
+                                .try_to_map(f64::from(x), f64::from(y), to.width, to.height)
+                                .map(|m| ctx.view.to_screen(m))
+                                .map(|(x, y)| (x as f32, y as f32)),
+                            None => Some((x, y)),
+                        };
+                        // A place in the view shown, where a placement puts it, moved as its class
+                        // says (points, as the text's size), unless along a line.
+                        let nudged = |(x, y): (f32, f32), p: LabelPlacement| {
                             let (dx, dy) = p.offset(bw, bh, marker, is_point);
                             let (dx, dy) = ((dx + class.offset[0] * 1.33) * label_factor, (dy + class.offset[1] * 1.33) * label_factor);
                             (x + dx, y + dy)
+                        };
+                        // The same from a place in the frame's points: moved in the view shown, so
+                        // right and down are the screen's on a turned or tilted map too (#3508).
+                        // Where the place, or the moved one, has no counterpart (behind a tilted
+                        // view's camera or in its sky), moved in the frame.
+                        let place_at = |at: (f32, f32), p: LabelPlacement| match shown {
+                            Some(_) => to_shown(at).and_then(|there| from_shown(nudged(there, p))).unwrap_or_else(|| nudged(at, p)),
+                            None => nudged(at, p),
                         };
                         let place = |p: LabelPlacement| place_at((x as f32, y as f32), p);
                         // Where it goes, each with its repeat's index: by its feature (0), or along
@@ -6771,24 +6807,11 @@ fn render_frame(
                             // shape fits best inside (a pole of inaccessibility), then here. A curved
                             // or guided one has its own course, which this is only what's left of.
                             let tries = moved.is_none() && goes_inside(class, g);
-                            // The view the frame is shown in, where that isn't its own.
-                            let shown = match &labels_to {
-                                Labels::Turned(to) | Labels::Tilted(to, _) => Some(*to),
-                                Labels::Own | Labels::Shared => None,
-                            };
                             let key = (lid, label_id(row), ci, 0);
                             let locked_at = lock.as_ref().and_then(|k| k.get(&key)).map(|won| won.place);
                             // Whether a place in the frame's points is in the view shown.
-                            let (shown_w, shown_h) = shown.map_or((vw, vh), |to| (to.width, to.height));
                             let on_shown = |(x, y): (f64, f64)| (0.0..=shown_w).contains(&x) && (0.0..=shown_h).contains(&y);
-                            let in_view = |(x, y): (f32, f32)| {
-                                let (x, y) = (f64::from(x), f64::from(y));
-                                let there = match shown {
-                                    Some(to) => to.camera.try_to_screen(ctx.view.camera.to_map(x, y, vw, vh), shown_w, shown_h),
-                                    None => Some((x, y)),
-                                };
-                                there.is_some_and(on_shown)
-                            };
+                            let in_view = |at: (f32, f32)| to_shown(at).is_some_and(|(x, y)| on_shown((f64::from(x), f64::from(y))));
                             // Whether its label point is in the view shown.
                             let own_seen = point.is_some() && in_view((x as f32, y as f32));
                             // Its part's rings as shown, whole and cut to the view: each thinned once.
@@ -6876,14 +6899,7 @@ fn render_frame(
                             {
                                 // A place in the view shown as one in the frame's points.
                                 let slot = |there: Option<(f32, f32)>| {
-                                    let here = there.and_then(|(px, py)| match shown {
-                                        Some(to) => to
-                                            .camera
-                                            .try_to_map(f64::from(px), f64::from(py), to.width, to.height)
-                                            .map(|m| ctx.view.to_screen(m))
-                                            .map(|(x, y)| (x as f32, y as f32)),
-                                        None => Some((px, py)),
-                                    });
+                                    let here = there.and_then(from_shown);
                                     LabelPlace::from(here.filter(|&at| on_map(at).is_some()).unwrap_or((f32::NAN, f32::NAN)))
                                 };
                                 // Which way each goes, across and down.
@@ -6907,7 +6923,7 @@ fn render_frame(
                                 if w > right - left || h > bottom - top {
                                     let along = |way: f32, lo: f32, hi: f32| (lo + hi) / 2.0 + way * (hi - lo) / 2.0;
                                     later.extend(ways.iter().map(|&(p, x, y)| {
-                                        let there = place_at((along(x, left, right), along(y, top, bottom)), p);
+                                        let there = nudged((along(x, left, right), along(y, top, bottom)), p);
                                         slot(Some(there).filter(|&(x, y)| on_shown((f64::from(x), f64::from(y)))))
                                     }));
                                 } else if let Some(((x0, y0), clip)) = search_origin
@@ -6924,7 +6940,7 @@ fn render_frame(
                                     };
                                     for boxes in [1.0, 2.0] {
                                         later.extend(ways.iter().map(|&(_, x, y)| {
-                                            let there = place_at((x0 + x * boxes * across, y0 + y * boxes * down), class.placement);
+                                            let there = nudged((x0 + x * boxes * across, y0 + y * boxes * down), class.placement);
                                             slot(Some(there).filter(|&at| seen(at) && holds(at)))
                                         }));
                                     }
