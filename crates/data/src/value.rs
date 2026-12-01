@@ -430,7 +430,10 @@ pub fn cmp_values(x: &Value, y: &Value) -> std::cmp::Ordering {
         _ => 1,
     };
     rank(x).cmp(&rank(y)).then_with(|| match (x, y) {
-        (Value::Date(_) | Value::DateTime(_), _) => x.temporal_key().cmp(&y.temporal_key()).then_with(|| x.to_string().cmp(&y.to_string())),
+        // Equal values tie without building their texts: a column often repeats its dates.
+        (Value::Date(_) | Value::DateTime(_), _) => {
+            x.temporal_key().cmp(&y.temporal_key()).then_with(|| if x == y { Ordering::Equal } else { x.to_string().cmp(&y.to_string()) })
+        }
         (Value::Text(a), Value::Text(b)) => {
             a.chars().flat_map(char::to_lowercase).cmp(b.chars().flat_map(char::to_lowercase)).then_with(|| a.cmp(b))
         }
@@ -783,6 +786,18 @@ mod tests {
     #[test]
     fn values_stay_small() {
         assert_eq!(std::mem::size_of::<Value>(), 24);
+    }
+
+    /// Equal dates tie; a date and a date-time at its midnight keep one order, the date first.
+    #[test]
+    fn dates_at_one_instant_keep_one_order() {
+        use std::cmp::Ordering;
+        let d = Value::parse("2026-03-05", FieldType::Date);
+        let t = Value::parse("2026-03-05T00:00:00", FieldType::DateTime);
+        assert_eq!(cmp_values(&d, &d.clone()), Ordering::Equal);
+        assert_eq!(cmp_values(&t, &t.clone()), Ordering::Equal);
+        assert_eq!(cmp_values(&d, &t), Ordering::Less);
+        assert_eq!(cmp_values(&t, &d), Ordering::Greater);
     }
 
     #[test]

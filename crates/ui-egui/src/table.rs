@@ -10,6 +10,7 @@ use std::sync::Weak;
 
 use egui::{Sense, Stroke, Ui, vec2};
 use egui_extras::{Column, TableBuilder};
+use rustgis_engine::data::value::cmp_values;
 use rustgis_engine::data::{Dataset, Feature, Field, Value as V};
 use serde_json::{Value, json};
 
@@ -86,7 +87,8 @@ impl RowOrder {
             }
             if let Some((c, asc)) = sort {
                 indices.sort_by(|a, b| {
-                    let o = ds.value(*a, c).partial_cmp(ds.value(*b, c)).unwrap_or(std::cmp::Ordering::Equal);
+                    // Not `Value`'s `partial_cmp`, which isn't a total order: see `cmp_values`.
+                    let o = cmp_values(ds.value(*a, c), ds.value(*b, c));
                     if asc { o } else { o.reverse() }
                 });
             }
@@ -1166,6 +1168,82 @@ mod tests {
         h.run_steps(2);
         assert_eq!(indices(h.state()), [2, 1]);
         assert!(h.query_by_label("Aardvark parcel").is_some());
+    }
+
+    /// The values of a one-column table in the order the table lists them.
+    fn row_order(values: &[V], ascending: bool, filter: &str, selection: Option<&[usize]>) -> Vec<String> {
+        let mut ds = Dataset::new("Values", rustgis_engine::data::GeometryType::Point, fields(&["v"]));
+        for v in values {
+            ds.push(None, vec![v.clone()]);
+        }
+        let mut cache = None;
+        let rows = RowOrder::displayed(&mut cache, &ds, Some((0, ascending)), filter, selection).unwrap();
+        rows.iter().map(|&r| format!("{:?}", ds.value(r, 0))).collect()
+    }
+
+    /// Values as their debug text, so that NaN, which doesn't equal itself, can be compared.
+    fn shown(values: &[V]) -> Vec<String> {
+        values.iter().map(|v| format!("{v:?}")).collect()
+    }
+
+    #[test]
+    fn row_order_puts_negative_infinity_first() {
+        let values = [-4.5, 3.5, -0.5, 10.5, 7.5, f64::NEG_INFINITY].map(V::Float);
+        let mut want = shown(&[f64::NEG_INFINITY, -4.5, -0.5, 3.5, 7.5, 10.5].map(V::Float));
+        assert_eq!(row_order(&values, true, "", None), want);
+        want.reverse();
+        assert_eq!(row_order(&values, false, "", None), want);
+    }
+
+    #[test]
+    fn row_order_puts_infinity_and_nan_after_the_numbers() {
+        let values = [V::Float(f64::NAN), V::Float(f64::INFINITY), V::Float(20.0), V::Null, V::Float(-3.0)];
+        let want = shown(&[V::Null, V::Float(-3.0), V::Float(20.0), V::Float(f64::INFINITY), V::Float(f64::NAN)]);
+        assert_eq!(row_order(&values, true, "", None), want);
+    }
+
+    /// The same order however the rows came, whatever mix of kinds the column holds.
+    #[test]
+    fn row_order_of_mixed_kinds_does_not_depend_on_how_the_rows_came() {
+        let date = rustgis_engine::data::Date::parse("2026-12-01").unwrap();
+        let want = [
+            V::Null,
+            V::Bool(true),
+            V::Int(9),
+            V::Float(9.5),
+            V::Date(date),
+            V::Text("10".into()),
+            V::Text("A".into()),
+            V::Text("a".into()),
+        ];
+        let expected = shown(&want);
+        // Every permutation, by Heap's algorithm.
+        let mut values = want.to_vec();
+        let mut counts = vec![0; values.len()];
+        let mut i = 1;
+        assert_eq!(row_order(&values, true, "", None), expected);
+        while i < values.len() {
+            if counts[i] < i {
+                values.swap(if i % 2 == 0 { 0 } else { counts[i] }, i);
+                assert_eq!(row_order(&values, true, "", None), expected, "rows {values:?}");
+                counts[i] += 1;
+                i = 1;
+            } else {
+                counts[i] = 0;
+                i += 1;
+            }
+        }
+        let reversed: Vec<_> = expected.iter().rev().cloned().collect();
+        assert_eq!(row_order(&values, false, "", None), reversed);
+    }
+
+    #[test]
+    fn row_order_sorts_only_the_rows_a_filter_or_the_selection_keeps() {
+        let values = [-4.5, 3.5, -0.5, f64::NEG_INFINITY].map(V::Float);
+        assert_eq!(row_order(&values, true, ".5", None), shown(&[-4.5, -0.5, 3.5].map(V::Float)));
+        assert_eq!(row_order(&values, true, "", Some(&[2, 3])), shown(&[f64::NEG_INFINITY, -0.5].map(V::Float)));
+        assert_eq!(row_order(&values[..1], true, "", None), shown(&values[..1]));
+        assert!(row_order(&[], true, "", None).is_empty());
     }
 
     /// A value typed into a cell is kept on Enter, and Escape leaves the cell as it was (not the
