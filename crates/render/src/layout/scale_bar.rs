@@ -296,7 +296,8 @@ pub(super) struct BarLayout {
     pub(super) len: f32,
     pub(super) bar_h: f32,
     /// Its labels' size in pixels, the middle of their line, and each drawn: its centre across
-    /// and its text. One that would touch its neighbour is left out, never the ends.
+    /// and its text. The ends are always drawn; where labels would touch, those between are
+    /// thinned evenly ([`scale_bar_kept`]).
     pub(super) px: f32,
     pub(super) label_y: f32,
     pub(super) labels: Vec<(f32, String)>,
@@ -329,9 +330,9 @@ pub(super) struct BarUnit {
 
 /// Where a scale bar in `r` draws as `bar` asks, at `ground_per_pt` ground metres a point of
 /// paper: the drawing and the text-cut check ([`losses`]) take the same, so they agree. `None`
-/// when it draws no bar. A label that would touch its neighbour is left out, as on any map: the
-/// ends always show, and the user guide says each step is labelled where there is room. That is
-/// thinning, not a loss to report.
+/// when it draws no bar. Labels that would touch are thinned evenly, as on any map
+/// ([`scale_bar_kept`]): the ends always show, and the user guide says so. That is thinning, not
+/// a loss to report.
 ///
 /// Its labels, their room and its unit label follow its text size (#2581). Its lines above the
 /// bar reach no higher than the box's top, or than a plain bar's labels reach at the default size
@@ -472,17 +473,10 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
             (x0 + seg * j as f32, s)
         })
         .collect();
-    let last = all.last().map(|(x, s)| x - half(s)).unwrap_or(f32::MAX);
-    let mut right_label = f32::MIN;
-    let mut labels = Vec::new();
-    for (i, (x, s)) in all.into_iter().enumerate() {
-        let end = i == divs;
-        if !end && (x - half(&s) < right_label + gap || x + half(&s) + gap > last) && i != 0 {
-            continue;
-        }
-        right_label = x + half(&s);
-        labels.push((x, s));
-    }
+    let spans: Vec<(f32, f32)> = all.iter().map(|(x, s)| (x, half(s))).map(|(x, h)| (x - h, x + h)).collect();
+    let kept = scale_bar_kept(&spans, before, gap);
+    let right_label = spans.last().map_or(f32::MIN, |s| s.1);
+    let labels: Vec<(f32, String)> = all.into_iter().enumerate().filter(|(j, _)| kept.contains(j)).map(|(_, l)| l).collect();
     // The unit after the bar, level with its middle, or centred over or under it on a line of its
     // own: after the bar in the room kept for it; on a line of its own in the box's width, moved
     // in as far as it must be to stay inside it. Shortened with an ellipsis, or left out when not
@@ -528,6 +522,23 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
         };
     let cramped = low || past_side || clash;
     Some(BarLayout { x0, y0, len, bar_h, px, label_y, labels, before, divs, parts, total, unit, right, unit_cut, cramped })
+}
+
+/// The divisions a scale bar labels, in order, given each label's `spans` from its left edge to
+/// its right, `before` of the divisions before zero and the `gap` two labels need between them: its
+/// ends and every `step`th division from zero, `step` the smallest even share of the divisions after
+/// zero at which no two touch; only the ends when none is, touching or not. Evenly spaced, rather
+/// than each label that happens to clear the one before it (#3490).
+pub(super) fn scale_bar_kept(spans: &[(f32, f32)], before: usize, gap: f32) -> Vec<usize> {
+    let divs = spans.len().saturating_sub(1);
+    let after = divs.saturating_sub(before);
+    let clear =
+        |kept: &[usize]| kept.windows(2).all(|w| matches!((spans.get(w[0]), spans.get(w[1])), (Some(a), Some(b)) if a.1 + gap <= b.0));
+    (1..=after)
+        .filter(|step| after.is_multiple_of(*step))
+        .map(|step| (0..=divs).filter(|&j| j == 0 || j == divs || j.abs_diff(before).is_multiple_of(step)).collect::<Vec<_>>())
+        .find(|kept| clear(kept))
+        .unwrap_or_else(|| vec![0, divs])
 }
 
 /// A scale bar filling most of the element's width as `bar` asks, placed by [`bar_layout`]: its

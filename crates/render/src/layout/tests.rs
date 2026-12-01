@@ -1,6 +1,7 @@
 use super::*;
 
 mod legend_breaks;
+mod scale_bar_labels;
 
 thread_local! {
     /// How often [`LegendRow::symbol_side`] measured a row on this thread, and
@@ -6737,20 +6738,21 @@ fn pictures_draw_as_before() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
-/// How [`scale_bars_without_details_draw_as_before`]'s bars drew before scale bars had details,
-/// their labels in the built-in face.
+/// How [`scale_bars_without_details_draw_as_pinned`]'s bars draw, their labels in the built-in
+/// face: as before scale bars had details, but for those too close for all their labels, thinned
+/// evenly (#3490).
 #[cfg(not(target_arch = "wasm32"))]
-const PINNED: u64 = 0x3975_8d68_da45_882b;
+const PINNED: u64 = 0xd4dc_54da_fba7_13eb;
 
-/// A bar with none of the details draws exactly as main drew it: every style, unit, division
+/// A bar with none of the details draws as pinned ([`PINNED`]): every style, unit, division
 /// count, ground resolution, density and decimal mark. Its labels are drawn in the built-in
 /// face, whatever fonts the machine has: in a process of its own, told so before any text.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
-fn scale_bars_without_details_draw_as_before() {
+fn scale_bars_without_details_draw_as_pinned() {
     if std::env::var_os("RUSTGIS_SCALE_BAR_PIN_CHILD").is_none() {
         let output = std::process::Command::new(std::env::current_exe().unwrap())
-            .args(["--exact", "layout::tests::scale_bars_without_details_draw_as_before", "--nocapture"])
+            .args(["--exact", "layout::tests::scale_bars_without_details_draw_as_pinned", "--nocapture"])
             .env("RUSTGIS_SCALE_BAR_PIN_CHILD", "1")
             .env("RUSTGIS_BUILTIN_FONTS", "1")
             .output()
