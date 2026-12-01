@@ -1590,11 +1590,13 @@ pub fn hint(ui: &Ui, box_id: Id, out: &TextEditOutput, visible: egui::Rect, scri
         }
         None => (None, None),
     };
-    // Anchored at the line's `{`, the signature at the call's `(`.
+    // Anchored at the line's `{`, the signature at the call's `(`; both beside the pane the box is
+    // in (what this `ui` is clipped to) with room there, so the script stays in view.
+    let pane = Some(ui.clip_rect());
     if call.is_none() {
         let rows = help.as_ref().map_or(0, |(_, help)| help.params.len() + 3);
         let about = help.as_ref().map(|(h, _)| (h.clone(), h.brace));
-        state.hint.tip.show(ui, box_id.with("complete_hint"), out, visible, at, about, rows, Side::Below, |ui, width| {
+        state.hint.tip.show(ui, box_id.with("complete_hint"), out, visible, at, about, rows, Side::Below, pane, |ui, width| {
             if let Some((_, help)) = &help {
                 draw_help(ui, help, width);
             }
@@ -1602,7 +1604,7 @@ pub fn hint(ui: &Ui, box_id: Id, out: &TextEditOutput, visible: egui::Rect, scri
     }
     let about = call.as_ref().map(|(open, _)| (*open, *open));
     let rows = crate::exprcomplete::TIP_ROWS;
-    state.hint.call.show(ui, box_id.with("complete_call"), out, visible, at, about, rows, Side::Below, |ui, width| {
+    state.hint.call.show(ui, box_id.with("complete_call"), out, visible, at, about, rows, Side::Below, pane, |ui, width| {
         if let Some((_, call)) = &call {
             crate::exprcomplete::draw_call(ui, call, width);
         }
@@ -2854,6 +2856,78 @@ mod tests {
         type_in(&mut h, " + round(abs(");
         assert!(shows(&h, "abs(x)"), "the innermost call's");
         assert!(!shows(&h, round));
+    }
+
+    /// The Script pane docked at a side of a wide window, `typed` into its box.
+    fn docked(left: bool, typed: &str) -> egui_kittest::Harness<'static, crate::RustGisApp> {
+        use egui_kittest::kittest::Queryable;
+        let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(1200.0, 700.0)).build_ui_state(
+            move |ui, app: &mut crate::RustGisApp| {
+                let panel = if left { egui::Panel::left("script_side") } else { egui::Panel::right("script_side") };
+                panel.exact_size(400.0).show(ui, |ui| crate::analysispane::script_pane(app, ui, &crate::theme::Tokens::light()));
+            },
+            crate::RustGisApp::with_sample(),
+        );
+        h.run();
+        h.get_by_role(egui::accesskit::Role::MultilineTextInput).focus();
+        h.run();
+        type_in(&mut h, typed);
+        h
+    }
+
+    /// With room beside the Script pane, a command's help is there, level with the line, so the
+    /// script stays in view.
+    #[test]
+    fn a_commands_help_goes_beside_the_script_pane() {
+        use egui_kittest::kittest::Queryable;
+        for left in [false, true] {
+            // A long help (`layout.addElement`, taller than this window) and a short one.
+            for id in ["layout.addElement", "map.goToXY"] {
+                let mut h = docked(left, &format!("{id} {{"));
+                let help = super::help(&h.state().session, id).unwrap();
+                let label = format!("{}{}", help.id, help.keys);
+                let sig = h.get_by_label(&label).rect();
+                let script = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+                let clear = if left { sig.min.x > script.max.x } else { sig.max.x < script.min.x };
+                assert!(clear, "left {left}, {id}: beside the pane: {sig:?} {script:?}");
+                if id == "map.goToXY" {
+                    assert!((sig.min.y - script.min.y).abs() < 20.0, "left {left}: level with the line: {sig:?} {script:?}");
+                    // Typed on until the line wraps: the help stays where it was.
+                    type_in(&mut h, r#""lon": 2.35, "lat": 48.85, "scale": 5000000, "name": "long enough to wrap", "#);
+                    let on = h.get_by_label(&label).rect();
+                    assert!((on.min - sig.min).length() < 0.5, "left {left}: it didn't move: {on:?} {sig:?}");
+                }
+            }
+        }
+    }
+
+    /// A line wrapped over more rows than the box shows, its `{` scrolled out: the help beside the
+    /// pane is level with the box's top, not with a line above it.
+    #[test]
+    fn the_help_beside_the_pane_stays_by_a_scrolled_script() {
+        use egui_kittest::kittest::Queryable;
+        // Short enough to scroll a long line; `map.goToXY`'s help still fits below the box's top.
+        let long = format!("map.goToXY {{\"name\": \"{}", "word ".repeat(900));
+        let mut h = docked(false, &long);
+        // A cursor key scrolls the box to its cursor, over the next frames.
+        h.key_press(egui::Key::ArrowLeft);
+        h.run_steps(60);
+        let help = super::help(&h.state().session, "map.goToXY").unwrap();
+        let sig = h.get_by_label(&format!("{}{}", help.id, help.keys)).rect();
+        let script = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+        let hint = h.get_by_label_contains("One command per line").rect();
+        assert!(script.min.y < hint.max.y, "the line's start scrolled out of the box: {script:?} {hint:?}");
+        assert!(sig.min.y > hint.max.y, "level with the box, not over what's above it: {sig:?} {hint:?}");
+    }
+
+    /// A function's signature goes where its command's help does.
+    #[test]
+    fn a_calls_signature_goes_beside_the_script_pane() {
+        use egui_kittest::kittest::Queryable;
+        let h = docked(false, r#"select.byAttributes {"layer": "Countries", "where": "round(pop_est, "#);
+        let sig = h.get_by_role_and_label(egui::accesskit::Role::Label, "round(x[, places])").rect();
+        let script = h.get_by_role(egui::accesskit::Role::MultilineTextInput).rect();
+        assert!(sig.max.x < script.min.x, "beside the pane: {sig:?} {script:?}");
     }
 
     /// A command's help closed with Escape stays closed through a call in its expression: the

@@ -64,6 +64,21 @@ pub(crate) fn place(cursor: egui::Rect, size: egui::Vec2, screen: egui::Rect, mi
     around(cursor.expand2(egui::vec2(0.0, cursor.height() * 1.5)), size, screen, min, side)
 }
 
+/// Where help of `size` (last frame's) goes beside `pane`, the panel its box is in, level with
+/// `line`: on the side with more room, moved up as far as it takes to stay on screen. Its corner,
+/// the width it takes (narrower than `HELP_WIDTH` where that's all there is) and the height its
+/// content may take. None with neither side wide enough to read it.
+pub(crate) fn beside(pane: egui::Rect, line: egui::Rect, size: egui::Vec2, screen: egui::Rect) -> Option<(egui::Pos2, f32, f32)> {
+    let (left, right) = (pane.left() - screen.left(), screen.right() - pane.right());
+    let width = (left.max(right) - FRAME).min(HELP_WIDTH);
+    if width < HELP_MIN_WIDTH {
+        return None;
+    }
+    let x = if right >= left { pane.right() } else { (pane.left() - size.x).max(screen.left()) };
+    let y = line.top().min(screen.bottom() - size.y).max(screen.top());
+    Some((egui::pos2(x, y), width, screen.height() - FRAME))
+}
+
 /// Where a popup of `size` goes by `anchor`: on side `side` if it fits, else on the other if it
 /// fits, else on the side with more room; kept on screen sideways. Its corner, and the height
 /// its content may take.
@@ -194,9 +209,11 @@ impl<W: PartialEq, T: Clone> Worked<W, T> {
 }
 
 /// Help floating by a box's cursor while it's in something the help is about (a command's
-/// braces, a function's call), so it stays in view while that is typed: by the cursor's line,
-/// which it doesn't cover, and anchored sideways at where that starts, so it doesn't slide with
-/// each key typed. Escape closes it until the cursor leaves what it was about (its key, `K`).
+/// braces, a function's call), so it stays in view while that is typed: beside the box's panel
+/// when it has one with room next to it (`beside`), level with the line where that starts, so the
+/// box stays in view; else by the cursor's line, which it doesn't cover, and anchored sideways at
+/// where that starts, so it doesn't slide with each key typed. Escape closes it until the cursor
+/// leaves what it was about (its key, `K`).
 #[derive(Clone)]
 pub(crate) struct Tip<K> {
     /// What it shows the help about: what Escape acts on.
@@ -245,9 +262,9 @@ impl<K: Clone + PartialEq> Tip<K> {
 
     /// After the box (`out`): the help `found` for the cursor at char `at` (None: no cursor, or
     /// none to show it by, such as a list open over it), as what it's about and the char where
-    /// that starts, drawn by `draw`
-    /// (given the width it takes), `rows` monospace lines high at first guess, on side `side` of
-    /// the cursor's line when it fits there. Not with the cursor out of the box's view
+    /// that starts, drawn by `draw` (given the width it takes), `rows` monospace lines high at
+    /// first guess; beside `pane` (the panel the box is in) with room there, else on side `side`
+    /// of the cursor's line when it fits there. Not with the cursor out of the box's view
     /// (`visible`) or what Escape closed.
     pub fn show(
         &mut self,
@@ -259,6 +276,7 @@ impl<K: Clone + PartialEq> Tip<K> {
         found: Option<(K, usize)>,
         rows: usize,
         side: Side,
+        pane: Option<egui::Rect>,
         draw: impl FnOnce(&mut Ui, f32),
     ) {
         // Out of what Escape closed (in nothing, or straight into something else), it may show
@@ -271,11 +289,11 @@ impl<K: Clone + PartialEq> Tip<K> {
         let galley_rect = |i: usize| out.galley.pos_from_cursor(CCursor::new(i)).translate(out.galley_pos.to_vec2());
         let shown = found.filter(|(k, _)| self.dismissed.as_ref() != Some(k)).and_then(|(k, start)| {
             let cursor = galley_rect(at?);
-            let left = galley_rect(start).left();
-            let anchor = egui::Rect::from_x_y_ranges(left..=left, cursor.y_range());
-            visible.intersects(cursor).then_some((anchor, k))
+            let start = galley_rect(start);
+            let anchor = egui::Rect::from_x_y_ranges(start.left()..=start.left(), cursor.y_range());
+            visible.intersects(cursor).then_some((anchor, start, k))
         });
-        let Some((anchor, k)) = shown else {
+        let Some((anchor, start, k)) = shown else {
             self.shown = None;
             self.size = None;
             return;
@@ -284,7 +302,13 @@ impl<K: Clone + PartialEq> Tip<K> {
         let screen = ui.ctx().content_rect();
         let width = (screen.width() - FRAME).clamp(0.0, HELP_WIDTH);
         let size = self.size.unwrap_or(egui::vec2(width + FRAME, row * rows as f32));
-        let (corner, room) = place(anchor, size, screen, row * 3.0, side);
+        // Beside the pane it's level with the line `start` is on, which stays put as the cursor
+        // moves down a wrapped line; with that line scrolled out over the box, with the box's top.
+        let level = start.translate(egui::vec2(0.0, (visible.top() - start.top()).max(0.0)));
+        let (corner, width, room) = pane.and_then(|pane| beside(pane, level, size, screen)).unwrap_or_else(|| {
+            let (corner, room) = place(anchor, size, screen, row * 3.0, side);
+            (corner, width, room)
+        });
         let (_, drawn) = popup(ui, id, corner, room, |ui| draw(ui, width));
         // Placed by a guess or by other help's size: over the line, its bottom edge would sit
         // off the line until something repaints, so place it again by what it holds now.
@@ -2045,5 +2069,28 @@ mod tests {
         assert_eq!(corner.y + 100.0, 470.0, "over, clear of the line over it");
         let (corner, _) = super::place(cursor, egui::vec2(200.0, 100.0), screen, 60.0, super::Side::Above);
         assert_eq!(corner, egui::pos2(100.0, 150.0), "no room over it: under");
+    }
+
+    /// With room beside its pane, help goes there, level with the line: on the side with more
+    /// room, narrower when that's all there is, and moved up (or scrolled) to stay on screen.
+    #[test]
+    fn help_goes_beside_its_pane() {
+        let screen = egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(1200.0, 800.0));
+        let pane = |left: f32, right: f32| egui::Rect::from_x_y_ranges(left..=right, 0.0..=800.0);
+        let line = |top: f32| egui::Rect::from_min_size(egui::pos2(500.0, top), egui::vec2(0.0, 16.0));
+        let size = egui::vec2(super::HELP_WIDTH + super::FRAME, 300.0);
+        let room = 800.0 - super::FRAME;
+        let at = |pane, top, size| super::beside(pane, line(top), size, screen);
+        assert_eq!(at(pane(800.0, 1200.0), 100.0, size), Some((egui::pos2(416.0, 100.0), 360.0, room)), "left of the pane");
+        assert_eq!(at(pane(0.0, 400.0), 100.0, size), Some((egui::pos2(400.0, 100.0), 360.0, room)), "right of it");
+        assert_eq!(at(pane(300.0, 600.0), 100.0, size), Some((egui::pos2(600.0, 100.0), 360.0, room)), "the side with more room");
+        let narrow = egui::vec2(300.0, 300.0);
+        assert_eq!(at(pane(0.0, 900.0), 100.0, narrow), Some((egui::pos2(900.0, 100.0), 276.0, room)), "narrower");
+        assert_eq!(at(pane(0.0, 976.0), 100.0, narrow).map(|(_, width, _)| width), Some(200.0), "the narrowest");
+        assert_eq!(at(pane(0.0, 977.0), 100.0, narrow), None, "no room to read it");
+        assert_eq!(at(pane(0.0, 1200.0), 100.0, size), None, "the pane is the whole width");
+        assert_eq!(at(pane(800.0, 1200.0), 700.0, size).map(|(c, _, _)| c.y), Some(500.0), "moved up to fit");
+        let tall = egui::vec2(size.x, 1000.0);
+        assert_eq!(at(pane(800.0, 1200.0), 100.0, tall), Some((egui::pos2(416.0, 0.0), 360.0, room)), "taller than the window");
     }
 }
