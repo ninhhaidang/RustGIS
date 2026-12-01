@@ -196,6 +196,9 @@ mod layer_ids;
 #[path = "tests/layout_table.rs"]
 mod layout_table;
 
+#[path = "tests/layout_definition_query.rs"]
+mod layout_definition_query;
+
 #[path = "tests/layout_extents.rs"]
 mod layout_extents;
 

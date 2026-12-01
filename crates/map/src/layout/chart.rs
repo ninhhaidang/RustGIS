@@ -235,7 +235,7 @@ impl Shade {
 }
 
 /// The values of a field a chart groups or stacks its bars by, each numbered as it first comes
-/// ([`ElementKind::chart_data`]). Each name is held once, in `index`; a text is looked up as it
+/// ([`ElementKind::chart_data_of`]). Each name is held once, in `index`; a text is looked up as it
 /// is, and only a new value's name is copied. A number or a yes/no is looked up by its value in
 /// `by_value` first, so it is written out once per value, not per feature: a value first seen goes
 /// through `index` by its name, so values written alike (3 and 3.0) stay one. No value, or only
@@ -326,7 +326,7 @@ pub(super) fn add_cell(
     s.merge(shade);
 }
 
-/// A stacked chart's key and stretches ([`ElementKind::chart_data`]) from the total of each pair of
+/// A stacked chart's key and stretches ([`ElementKind::chart_data_of`]) from the total of each pair of
 /// a group value and a stack value (`cells`), the bar each group is drawn in (`bar_of`, an Other
 /// bar's groups all in the last of `bars`) and the stack values' names; `coloured`, each pair's
 /// colour gives a value the one its features share over the bars shown. The key holds the values
@@ -405,7 +405,7 @@ pub(super) fn stack_bars(
     (key, stretches, kept, gathered, whole)
 }
 
-/// A chart's group value looked up by itself rather than by its name ([`ElementKind::chart_data`]):
+/// A chart's group value looked up by itself rather than by its name ([`ElementKind::chart_data_of`]):
 /// a whole number, a number's bits, or a yes/no. The same key is always written alike, so a bar
 /// found by it is the bar of that name.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]

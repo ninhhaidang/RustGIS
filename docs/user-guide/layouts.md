@@ -926,9 +926,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   give it a **Background** for a box. From a command:
   `layout.update={"element":5,"color":"#FFFFFF"}`, and `"color":null` for the default;
   `layout.addElement` takes it too.
-- **Table frame**: a layer's attribute table. Its properties set the **Rows** (1 to 500), the
-  **Text size** (4 to 100 points, 8 unless set; rows and columns follow it) and the **Header**, the
-  row of field names. It shows the layer's fields in their order, as many as its box holds. The
+- **Table frame**: a layer's attribute table, of the features its definition query keeps on the page
+  (display filters and the time window don't narrow it). Its properties set the **Rows** (1 to 500),
+  the **Text size** (4 to 100 points, 8 unless set; rows and columns follow it) and the **Header**,
+  the row of field names. It shows the layer's fields in their order, as many as its box holds. The
   **Columns** section below picks which and their order: tick or untick each field, and move a
   ticked one with ▲ and ▼, each one undo step. Ticked fields are listed first, as drawn, and a
   field ticked goes after them. **Select All** and **Select None** tick or untick every field
@@ -944,16 +945,17 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   numbers by value, dates by instant, text ignoring case (then by case), equal values in the
   layer's order; in a field holding several kinds of value, yes or no come first, then numbers,
   dates and text. **Descending** turns it round. **Selected only** lists the layer's selected
-  features, and no rows while none is selected. From a command:
+  features that the query keeps, and no rows while none is selected. From a command:
   `layout.update={"element":6,"sort":"POP","descending":true,"selectedOnly":false}`, `"sort":null`
   returning to the layer's order; another layer without a sort of its own drops it. A sort field
   removed or renamed afterwards is kept by name and its rows come in the layer's order; a change
   to the table's box or to what it lists says so, as an export and a report do. When its box doesn't
   hold the rows and columns it is asked to show, adding or changing the table says how many it
   shows, and so does an export or a report.
-- **Chart frame**: a bar chart of a layer of the frame's map. Its properties pick the **Layer**
-  and the numeric **Field**, and by default draw a bar per feature, the largest first, each
-  labelled by the **Label** field. **Group by** a field draws a bar per value of that field
+- **Chart frame**: a bar chart of a layer of the frame's map, of the features its definition query
+  keeps on the page (display filters and the time window don't narrow it). Its properties pick the
+  **Layer** and the numeric **Field**, and by default draw a bar per feature, the largest first,
+  each labelled by the **Label** field. **Group by** a field draws a bar per value of that field
   instead, its **Statistic** of the field over that value's features: sum, count (features,
   numbers or not, so a count can chart a text field), mean, minimum or maximum. Values are
   grouped as they are stored, capitals and spaces included: "North" and "north " are two bars.

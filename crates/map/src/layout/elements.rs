@@ -332,7 +332,7 @@ pub enum ElementKind {
         selected_only: bool,
     },
     /// A bar chart of a numeric field of a layer in a frame's map: one bar per feature, or one
-    /// per value of a `group` field ([`ElementKind::chart_data`], #2487).
+    /// per value of a `group` field ([`ElementKind::chart_data_of`], #2487).
     Chart {
         frame: u32,
         layer: String,
@@ -478,24 +478,41 @@ pub struct TableRows<'a> {
     pub selected_only: bool,
 }
 
-/// The features of a layer a table has to list from, whatever rows it asks for: its selected rows,
-/// worked out once for the count and the order, or all of them.
+/// Whether a definition query's answer `kept` ([`crate::Layer::query_rows_with`]) keeps `row`; none
+/// keeps every row.
+fn is_kept(kept: Option<&[bool]>, row: usize) -> bool {
+    kept.is_none_or(|k| k.get(row) == Some(&true))
+}
+
+/// The features of a layer a table has to list from, whatever rows it asks for: those its
+/// definition query keeps, or the selected ones among them, worked out once for the count and the
+/// order.
 pub struct TableListing<'a> {
     layer: &'a crate::Layer,
     look: TableRows<'a>,
-    /// The selected rows, each once, in the layer's order; none when every row is listed from.
+    /// The definition query's answer, a byte a row; none when no query filters the rows.
+    kept: Option<Vec<bool>>,
+    /// The selected rows it keeps, each once, in the layer's order; none when not only those are
+    /// listed.
     selected: Option<Vec<usize>>,
 }
 
-/// What a table showing `look` lists from in `layer`.
-pub fn table_listing<'a>(layer: &'a crate::Layer, look: TableRows<'a>) -> TableListing<'a> {
+/// What a table showing `look` lists from in `layer`, its definition query read in `env`, the
+/// map frame's scale and the series page (#3478). Each call reads the query over every row of the
+/// layer, in one step without a look at Cancel, as drawing the map frame reads a layer it draws:
+/// every draw of the table and every count of its cut pays it, and nothing is kept between them. A
+/// query that doesn't read keeps every row, as the map draws it; `layer.definitionQuery` refuses to
+/// set one.
+pub fn table_listing<'a>(layer: &'a crate::Layer, look: TableRows<'a>, env: &rustgis_data::query::Env) -> TableListing<'a> {
+    let kept = layer.query_rows_with(&layer.dataset, env);
     let selected = look.selected_only.then(|| {
-        let mut rows: Vec<usize> = layer.selection.iter().copied().filter(|r| *r < layer.dataset.features.len()).collect();
+        let listed = |r: &usize| *r < layer.dataset.features.len() && is_kept(kept.as_deref(), *r);
+        let mut rows: Vec<usize> = layer.selection.iter().copied().filter(listed).collect();
         rows.sort_unstable();
         rows.dedup();
         rows
     });
-    TableListing { layer, look, selected }
+    TableListing { layer, look, kept, selected }
 }
 
 /// How many rows a table or a chart reads between looks at Cancel.
@@ -588,24 +605,30 @@ impl Eq for Sorted<'_> {}
 impl TableListing<'_> {
     /// How many features there are to list.
     pub fn count(&self) -> usize {
-        self.selected.as_ref().map_or(self.layer.dataset.features.len(), Vec::len)
+        match (&self.selected, &self.kept) {
+            (Some(rows), _) => rows.len(),
+            (None, Some(kept)) => kept.iter().filter(|k| **k).count(),
+            (None, None) => self.layer.dataset.features.len(),
+        }
     }
 
-    /// The first `limit` rows the table lists: kind by kind, numbers by value, dates by instant,
-    /// text ignoring case and then by case, equal values in the layer's order. One pass over every
-    /// row of the layer (or every selected one) per call. Sorted, only the `limit` best rows seen
-    /// so far are held (a heap), not the whole layer's order: a table shows a few hundred rows of
-    /// what may be millions. A sorted pass looks at Cancel every few thousand rows and stops
-    /// there, with the rows kept so far: the export drawing them refuses its page as cancelled.
+    /// The first `limit` rows the table lists: kind by kind, numbers by value, dates by instant, text
+    /// ignoring case and then by case, equal values in the layer's order. One pass over every row it
+    /// lists from per call. Sorted, only the `limit` best rows seen so far are held (a heap), not the
+    /// whole layer's order: a table shows a few hundred rows of what may be millions. A sorted pass
+    /// looks at Cancel every few thousand rows it lists from and stops there, with the rows kept so
+    /// far: the export drawing them refuses its page as cancelled.
     pub fn first(self, limit: usize) -> Vec<usize> {
         let ds = &self.layer.dataset;
         let descending = self.look.descending;
         // Spelled as stored, as a column's field is.
         let field = self.look.sort.and_then(|name| ds.fields.iter().position(|f| f.name == name));
+        let kept = self.kept.as_deref();
+        let unselected = (0..ds.features.len()).filter(|row| is_kept(kept, *row));
         let Some(field) = field else {
             return match self.selected {
                 Some(rows) => rows.into_iter().take(limit).collect(),
-                None => (0..ds.features.len().min(limit)).collect(),
+                None => unselected.take(limit).collect(),
             };
         };
         use std::ops::ControlFlow;
@@ -627,7 +650,7 @@ impl TableListing<'_> {
         // Cancelled or walked to the end, what is kept by then is returned.
         let _ = match self.selected {
             Some(rows) => rows.into_iter().enumerate().try_for_each(&mut offer),
-            None => (0..ds.features.len()).enumerate().try_for_each(&mut offer),
+            None => unselected.enumerate().try_for_each(&mut offer),
         };
         best.into_sorted_vec().into_iter().map(|s| s.row).collect()
     }
@@ -985,12 +1008,18 @@ impl ElementKind {
             if group.is_some() || *statistic != StatKind::default() || *order != ChartOrder::default() || *bars != CHART_BARS || *other)
     }
 
-    /// The bars a chart draws from `ds`, its layer's features (#2487); `None` for another kind, or
-    /// when its field or group field isn't in `ds`. Ungrouped, a bar per feature with a number in
-    /// its field; grouped, a bar per value of the group field ([`CHART_BLANK`] for none), its
-    /// statistic of the field over that value's features. Ordered, then cut to its limit, the
-    /// bars past it left out or gathered in a last [`CHART_OTHER`] bar, the statistic over their
-    /// features (their sum, ungrouped), whatever the order.
+    /// [`ElementKind::chart_data_of`]'s bars of every row of `ds`, without colours, for tests.
+    #[cfg(test)]
+    pub(super) fn chart_data(&self, ds: &rustgis_data::Dataset) -> Option<ChartData> {
+        self.chart_data_with(ds, None, None)
+    }
+
+    /// The bars a chart draws of `layer`'s features (#2487); `None` for another kind, or when its field
+    /// or group field isn't in `layer`. Ungrouped, a bar per feature with a number in its field;
+    /// grouped, a bar per value of the group field ([`CHART_BLANK`] for none), its statistic of the
+    /// field over that value's features. Ordered, then cut to its limit, the bars past it left out or
+    /// gathered in a last [`CHART_OTHER`] bar, the statistic over their features (their sum,
+    /// ungrouped), whatever the order.
     ///
     /// It holds a value and an index per feature with a number (16 bytes) ungrouped. Grouped, it
     /// holds a 48-byte tally and an index per value, with the value's name once: at most the
@@ -1003,37 +1032,36 @@ impl ElementKind {
     /// It looks at Cancel every few thousand features, and a cancelled read is no data. Ordering
     /// the bars once they are read is one step, without a look.
     ///
-    /// It reads no colours ([`ChartData::colors`] stays empty): [`ElementKind::chart_data_of`] reads
-    /// them from the layer for a chart coloured by classes.
-    pub fn chart_data(&self, ds: &rustgis_data::Dataset) -> Option<ChartData> {
-        self.chart_data_with(ds, None)
-    }
-
-    /// [`ElementKind::chart_data`] of `layer`'s features, a chart coloured by classes reading each
-    /// feature's colour as the map frame draws it: in `env`, the frame's scale and the series
-    /// page ([`crate::Layer::styler_with`]), by the feature's own geometry, the layer's where it
-    /// has none ([`crate::symbology::Symbol::shown_colour`]). A feature its symbol draws nothing
-    /// of, in a hidden class, has none. The layer's transparency isn't read: a bar is drawn whole.
+    /// The features are those its definition query keeps in `env` (#3478), the frame's scale and the
+    /// series page, as the map frame draws them (all of them under a query that doesn't read, which
+    /// `layer.definitionQuery` refuses to set); the query's answer is held while they are read, a byte
+    /// a feature, and reading it is one step, without a look at Cancel. A chart coloured by classes
+    /// reads each feature's colour as the frame draws it ([`crate::Layer::styler_with`]), by the
+    /// feature's own geometry, the layer's where it has none
+    /// ([`crate::symbology::Symbol::shown_colour`]). A feature its symbol draws nothing of, in a hidden
+    /// class, has none. The layer's transparency isn't read: a bar is drawn whole.
     pub fn chart_data_of(&self, layer: &crate::Layer, env: &rustgis_data::query::Env) -> Option<ChartData> {
+        let ds = &layer.dataset;
+        let kept = layer.query_rows_with(ds, env);
+        let kept = kept.as_deref();
         if !self.chart_uses_classes() {
-            return self.chart_data(&layer.dataset);
+            return self.chart_data_with(ds, kept, None);
         }
         let styler = layer.styler_with(env.clone());
-        let ds = &layer.dataset;
         let colour = |row: usize| {
             let g = ds.features.geometry(row).map_or(ds.geometry_type, rustgis_data::Geometry::kind);
             styler.symbol(row).shown_colour(g)
         };
-        self.chart_data_with(ds, Some(&colour))
+        self.chart_data_with(ds, kept, Some(&colour))
     }
 
-    /// [`ElementKind::chart_data`], each bar coloured by `colour` (a feature row's colour, none for
-    /// a feature drawn with nothing) when given: a bar per feature its row's, a grouped bar the
-    /// colour all the features its statistic reads share (a count's every feature, another's those
-    /// with a number), those drawn with nothing aside. A bar without one keeps the chart's.
-    /// Grouped, it holds a colour (5 bytes) per value besides, and reads no more colours of a value
-    /// once its features have two; each colour read is the feature's symbol, as drawing the map
-    /// reads it.
+    /// [`ElementKind::chart_data_of`] of the rows `kept` marks of `ds` (all of them without it), each
+    /// bar coloured by `colour` (a feature row's colour, none for a feature drawn with nothing) when
+    /// given: a bar per feature its row's, a grouped bar the colour all the features its statistic
+    /// reads share (a count's every feature, another's those with a number), those drawn with nothing
+    /// aside. A bar without one keeps the chart's. Grouped, it holds a colour (5 bytes) per value
+    /// besides, and reads no more colours of a value once its features have two; each colour read is
+    /// the feature's symbol, as drawing the map reads it.
     ///
     /// Stacked ([`ElementKind::chart_stack`]), the colours go to the values of the stack field
     /// instead: each one takes the colour all its features on the bars shown share, else its
@@ -1041,7 +1069,12 @@ impl ElementKind {
     /// colour and two indexes (32 bytes, and the B-tree's own room) for each pair of a group value
     /// and a stack value that some feature has, at most one per feature, and the stack field's
     /// names once, as the group field's.
-    pub(super) fn chart_data_with(&self, ds: &rustgis_data::Dataset, colour: Option<&dyn Fn(usize) -> Option<Rgba>>) -> Option<ChartData> {
+    pub(super) fn chart_data_with(
+        &self,
+        ds: &rustgis_data::Dataset,
+        kept: Option<&[bool]>,
+        colour: Option<&dyn Fn(usize) -> Option<Rgba>>,
+    ) -> Option<ChartData> {
         let ElementKind::Chart { field, label, group, statistic, order, bars, other, .. } = self else { return None };
         let fi = ds.field_index(field)?;
         let gi = match group {
@@ -1076,6 +1109,9 @@ impl ElementKind {
                 for row in 0..ds.features.len() {
                     if stopped_at(row) {
                         return None;
+                    }
+                    if !is_kept(kept, row) {
+                        continue;
                     }
                     let at = index.slot(ds.value(row, gi));
                     if at == groups.len() {
@@ -1137,6 +1173,9 @@ impl ElementKind {
                 for row in 0..ds.features.len() {
                     if stopped_at(row) {
                         return None;
+                    }
+                    if !is_kept(kept, row) {
+                        continue;
                     }
                     match number(row) {
                         Some(n) => drawn.push((n, row)),

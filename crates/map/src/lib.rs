@@ -5378,6 +5378,8 @@ mod tests {
         layer.selection.push(0);
         layer.definition_query = Some("@row_number = 1".into());
         assert_eq!(layer.visible_rows(), [false], "old window rows must not be renumbered before the read");
+        let table = |layer: &Layer| layout::table_listing(layer, Default::default(), &Default::default()).first(5);
+        assert!(table(&layer).is_empty(), "a layout table lists what the map draws (#3478)");
         layer.sync_source(&view, true);
         assert_eq!(layer.query_rows(&whole).unwrap(), [true, false]);
         assert_eq!(layer.dataset.features[0].id, other.id);

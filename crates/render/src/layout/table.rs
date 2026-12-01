@@ -1,6 +1,7 @@
 //! The attribute table element.
 
 use super::*;
+use rustgis_data::query::Env;
 use rustgis_map::layout::{TABLE_TEXT_PT, TableRows, table_listing};
 
 /// How a table is laid out: the rows and fields it shows, its text and whether it is headed.
@@ -70,32 +71,46 @@ impl TableCut {
 /// The tables of `layout` drawn at `dpi` whose boxes don't hold the rows and columns they are
 /// asked to show (#3416), or whose sort field is gone (#3409). A hidden table, one with none of
 /// its box on the page and one drawn as a placeholder (no frame, map or layer) show nothing to
-/// count.
+/// count, and no table is counted while the series index can't be read, as the page isn't drawn
+/// then. Each table's layer has its definition query read over it, once a call, besides the read
+/// that draws it: what an export or a report pays to say them (#3478).
 pub fn tables_cut(layout: &Layout, maps: &[Map], dpi: f64) -> Vec<TableCut> {
+    layout.elements.iter().filter_map(|e| cut_of(layout, e, maps, dpi)).collect()
+}
+
+/// [`tables_cut`] of the element `id` alone, reading no other table's layer: what a change to one
+/// table says.
+pub fn table_cut(layout: &Layout, id: u32, maps: &[Map], dpi: f64) -> Option<TableCut> {
+    cut_of(layout, layout.element(id)?, maps, dpi)
+}
+
+/// What [`tables_cut`] says of the element `e` of `layout`; none when it isn't a table or has
+/// nothing to say.
+fn cut_of(layout: &Layout, e: &rustgis_map::layout::Element, maps: &[Map], dpi: f64) -> Option<TableCut> {
+    if !e.visible || !on_page(layout, e) {
+        return None;
+    }
+    let ElementKind::Table { frame, layer, rows, fields, text_size, header, sort, descending, selected_only, .. } = &e.kind else {
+        return None;
+    };
     let k = page_geometry(layout, dpi).2;
     let ppp = (k / PT_PER_MM) as f32;
-    let cut = layout.elements.iter().filter(|e| e.visible && on_page(layout, e)).filter_map(|e| {
-        let ElementKind::Table { frame, layer, rows, fields, text_size, header, sort, descending, selected_only, .. } = &e.kind else {
-            return None;
-        };
-        let ElementKind::MapFrame { map, .. } = &layout.element(*frame)?.kind else { return None };
-        let shown = maps.get(map_index(maps, map)?)?.layer_by_name(layer)?;
-        let ds = &shown.dataset;
-        // At least a pixel each way, as the page draws it.
-        let r = Rect::from_xywh((e.x * k) as f32, (e.y * k) as f32, ((e.w * k) as f32).max(1.0), ((e.h * k) as f32).max(1.0))?;
-        let listed = TableRows { sort: sort.as_deref(), descending: *descending, selected_only: *selected_only };
-        let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header, listed };
-        let listable = table_listing(shown, listed).count();
-        let fit = table_fit(r, look, ds.fields.len(), listable, ppp);
-        let asked = asked_columns(look, ds.fields.len());
-        let shown_rows = (fit.rows, (*rows).min(listable));
-        let shown_cols = (fit.cols.min(asked), asked);
-        // Spelled as stored, as the rows are ordered.
-        let lost_sort = sort.as_ref().filter(|name| ds.fields.iter().all(|f| f.name != **name)).cloned();
-        let table = TableCut { id: e.id, name: e.name.clone(), layout: None, rows: shown_rows, cols: shown_cols, lost_sort };
-        (table.is_cut() || table.lost_sort.is_some()).then_some(table)
-    });
-    cut.collect()
+    let (map, env) = frame_page_env(layout, maps, *frame).ok()??;
+    let shown = map.layer_by_name(layer)?;
+    let ds = &shown.dataset;
+    // At least a pixel each way, as the page draws it.
+    let r = Rect::from_xywh((e.x * k) as f32, (e.y * k) as f32, ((e.w * k) as f32).max(1.0), ((e.h * k) as f32).max(1.0))?;
+    let listed = TableRows { sort: sort.as_deref(), descending: *descending, selected_only: *selected_only };
+    let look = TableLook { rows: *rows, fields, text_size: *text_size, header: *header, listed };
+    let listable = table_listing(shown, listed, &env).count();
+    let fit = table_fit(r, look, ds.fields.len(), listable, ppp);
+    let asked = asked_columns(look, ds.fields.len());
+    let shown_rows = (fit.rows, (*rows).min(listable));
+    let shown_cols = (fit.cols.min(asked), asked);
+    // Spelled as stored, as the rows are ordered.
+    let lost_sort = sort.as_ref().filter(|name| ds.fields.iter().all(|f| f.name != **name)).cloned();
+    let table = TableCut { id: e.id, name: e.name.clone(), layout: None, rows: shown_rows, cols: shown_cols, lost_sort };
+    (table.is_cut() || table.lost_sort.is_some()).then_some(table)
 }
 
 /// A table as a notice names it: by name and id, and in a report by its layout.
@@ -162,14 +177,15 @@ fn table_cut_notice(found: &[TableCut]) -> Option<String> {
     }
 }
 
-/// The rows of a table, with as many columns as fit: on white cells in dark grey, or
-/// with an `ink` (#2257) in it on no paper of its own, its header and stripes a tint of the ink, so
-/// it reads on whatever is behind it (a dark page, or the element's background). A column whose
-/// field the layer hasn't (removed or renamed since) keeps its name, its cells a dash.
-pub(super) fn table(pm: &mut Canvas, r: Rect, layer: &rustgis_map::Layer, look: TableLook, ink: Option<Rgba>, ppp: f64) {
+/// The rows of a table, those its layer's definition query keeps in `env`, with as many columns as fit:
+/// on white cells in dark grey, or with an `ink` (#2257) in it on no paper of its own, its header and
+/// stripes a tint of the ink, so it reads on whatever is behind it (a dark page, or the element's
+/// background). A column whose field the layer hasn't (removed or renamed since) keeps its name, its
+/// cells a dash.
+pub(super) fn table(pm: &mut Canvas, r: Rect, (layer, env): (&rustgis_map::Layer, &Env), look: TableLook, ink: Option<Rgba>, ppp: f64) {
     let ppp = ppp as f32;
     let ds = &layer.dataset;
-    let listing = table_listing(layer, look.listed);
+    let listing = table_listing(layer, look.listed, env);
     let TableFit { pt, px, row_h, col_w, cols, rows: n } = table_fit(r, look, ds.fields.len(), listing.count(), ppp);
     // Each column shown: its field's place in the layer, and its heading.
     let columns: Vec<(Option<usize>, &str)> = if look.fields.is_empty() {

@@ -50,7 +50,7 @@ pub(super) fn drawn_chart(id: u32, data: &rustgis_map::layout::ChartData) {
     });
 }
 
-/// A bar chart of `data`'s bars ([`ElementKind::chart_data`]) drawn as `look` says, its title,
+/// A bar chart of `data`'s bars ([`ElementKind::chart_data_of`]) drawn as `look` says, its title,
 /// labels and values in `dark`, its values with a decimal comma when `comma`. With a negative
 /// value, bars run either way from a zero line (#2487). Stacked, each bar is drawn as its
 /// stretches in the colours of the key under the title, those above zero from it on and those
