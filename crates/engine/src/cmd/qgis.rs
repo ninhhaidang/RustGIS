@@ -14,7 +14,7 @@ use crate::{CmdResult, CommandSpec as C, Session};
 pub fn commands() -> Vec<C> {
     vec![
         C::new("project.importQgis", "Import QGIS Project", "Project › Import", import_project).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files).with(crate::policy::Effect::Network)).params(
-            r#"{"path"?: "*.qgs|*.qgz", "text"?: "a .qgs file's text", "data"?: "a .qgs or .qgz file, base64", "dir"?: "the folder its relative paths start from (default: the file's)"} → the layers added and notes on what wasn't carried over"#,
+            r#"{"path"?: "*.qgs|*.qgz", "text"?: "a .qgs file's text", "data"?: "a .qgs or .qgz file, base64", "dir"?: "the folder its relative paths start from (default: the file's)"} → the map, the layers added, the print layouts added (`layouts`, when any) and notes on what wasn't carried over"#,
         ),
         C::new("style.importQgis", "Import QGIS Style", "Style › Styles", import_style).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).when(need_layer).params(
             r#"{"layer"?, "path"?: "*.qml", "text"?: "a .qml file's text", "data"?: "a .qml file, base64"} → notes on what wasn't carried over"#,
@@ -218,7 +218,9 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     let parsed = super::reads::take::<Parsed>(s, PARSED);
     #[cfg(target_arch = "wasm32")]
     let parsed: Option<Parsed> = None;
-    let Parsed { project, mut report } = match parsed {
+    // On the copy, its layouts keep their names: they are numbered where they land.
+    let on_copy = parsed.is_some();
+    let Parsed { mut project, mut report } = match parsed {
         Some(parsed) => parsed,
         None => parse(p)?,
     };
@@ -226,8 +228,9 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     // skipped image, and no layer is added for a cancelled run.
     rustgis_data::progress::check().map_err(|e| e.to_string())?;
     // A map of its own, named as the project.
-    let name = map_name(&project);
-    s.run_part("map.new", &json!({"name": name}))?;
+    s.run_part("map.new", &json!({"name": map_name(&project)}))?;
+    // Numbered when a map has the project's name already, as the answer says.
+    let name = s.map().name.clone();
     // QGIS draws a project on its canvas alone: no basemap, no graticule.
     let m = s.map_mut();
     m.basemap = rustgis_map::Basemap::Blank;
@@ -347,6 +350,7 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     add_relations(s, &project, &came_in, &mut report);
     go_to_view(s, &project, degrees);
     add_bookmarks(s, &project, &mut report);
+    let layouts = add_layouts(s, &mut project, dir.as_deref(), &mut pictures, &mut report, !on_copy)?;
     let notes: Vec<Value> = report.notes.iter().map(note_json).collect();
     if !report.notes.is_empty() {
         let left = report.notes.iter().filter(|n| n.kind == NoteKind::Skipped).count();
@@ -361,7 +365,11 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
         );
     }
     notify_report(s, &report);
-    Ok(json!({"map": name, "layers": added, "notes": notes}))
+    let mut answer = json!({"map": name, "layers": added, "notes": notes});
+    if !layouts.is_empty() {
+        answer["layouts"] = json!(layouts);
+    }
+    Ok(answer)
 }
 
 /// What one of a project's layers came in as.
@@ -1100,7 +1108,7 @@ fn add_annotations(
                 Some(read) => Some(read.clone()),
                 None => {
                     let read = match checked_annotation_picture(picture, dir) {
-                        Err(why) => Err(format!("{picture}: {why}")),
+                        Err(why) => Err(format!("{}: {why}", qgis::picture_named(picture))),
                         Ok(source) => {
                             // Its size first, from its text or its file's length (base64 is 4 bytes for 3):
                             // one that can't fit isn't read.
@@ -1257,6 +1265,296 @@ fn add_annotations(
     Ok((l.name.clone(), drawn))
 }
 
+/// Adds the project's print layouts ([`qgis::ProjectLayout`]), each named as QGIS names it (a
+/// name a layout has is numbered): its map frames showing the map the import made (`s`'s
+/// active one), each placed where its QGIS map item's extent is, in the item's coordinate system
+/// (else the project's), and its pictures read from their files within the import's picture
+/// budget (`pictures`). A frame that can't be placed shows the map's view; a picture that can't
+/// be read is left out; both noted, as are layouts past the project's limit. Their names, in
+/// order.
+///
+/// On the thread that runs the import. Its work is bounded: at most [`qgis::MAX_LAYOUTS`] layouts
+/// of at most 500 elements, their coordinate systems parsed once each (at most
+/// [`MAX_BOOKMARK_CRS`]), and their pictures within [`MAX_PICTURE_BYTES`], each use of a file
+/// read and counted. Cancel is looked at before each layout and each picture. The layouts are
+/// taken out of `project`; each is named as the QGIS page, `number`ed when a layout has the name.
+fn add_layouts(
+    s: &mut Session,
+    project: &mut qgis::Project,
+    dir: Option<&str>,
+    pictures: &mut Pictures,
+    report: &mut Report,
+    number: bool,
+) -> Result<Vec<String>, String> {
+    let mut names = Vec::new();
+    let read_layouts = std::mem::take(&mut project.layouts);
+    if read_layouts.is_empty() {
+        return Ok(names);
+    }
+    let map = s.map().name.clone();
+    let (mut unplaced, mut over, mut too_many, mut unread, mut past_failed) = (0usize, 0usize, 0usize, 0usize, 0usize);
+    let mut repairs = rustgis_map::layout::LayoutRepairs::default();
+    let (mut scaled, mut cut_names) = (0usize, 0usize);
+    // What the pictures that came in are drawn as otherwise than QGIS draws them, kind by kind.
+    let mut picture_notes: Vec<(&'static str, usize)> = Vec::new();
+    let mut first_error: Option<String> = None;
+    let mut transformers: std::collections::HashMap<String, Option<rustgis_data::raster::crs::Transformer>> =
+        std::collections::HashMap::new();
+    let (w, _) = s.view_size;
+    let view = (s.map().center_lonlat(), s.map().ground_res() * w);
+    for read in read_layouts {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        // At most what a project holds: counted against this project's layouts, or, on a copy
+        // of it, against the layouts made, since the project they land in is counted at landing
+        // (one deleted meanwhile leaves room).
+        let held = if number { s.project.layouts.len() } else { names.len() };
+        if held >= crate::project::MAX_LAYOUTS {
+            too_many += 1;
+            continue;
+        }
+        let mut layout = read.layout;
+        for f in &read.frames {
+            let crs = f.crs.as_deref().or(project.crs.as_deref());
+            let t = crs.and_then(|crs| {
+                if !transformers.contains_key(crs) && transformers.len() >= MAX_BOOKMARK_CRS {
+                    return None;
+                }
+                transformers
+                    .entry(crs.to_string())
+                    .or_insert_with(|| rustgis_data::raster::crs::Crs::parse(crs).and_then(|c| c.transformer()).ok())
+                    .clone()
+            });
+            let Some(e) = layout.element_mut(f.element) else { continue };
+            let placed = t.as_ref().and_then(|t| frame_place(s.map(), t, f.extent, e.w));
+            if placed.is_none() {
+                unplaced += 1;
+            }
+            let (c, scale) = placed.unwrap_or_else(|| {
+                let (c, ground_w) = view;
+                (c, ground_w / (e.w.max(1.0) / 1000.0))
+            });
+            let kept = scale.clamp(rustgis_map::layout::MIN_FRAME_SCALE, rustgis_map::layout::MAX_FRAME_SCALE);
+            // A placed frame whose scale a frame can't take shows less or more than QGIS's item.
+            scaled += usize::from(placed.is_some() && kept != scale);
+            if let rustgis_map::layout::ElementKind::MapFrame { map: m, center, scale: sc, .. } = &mut e.kind {
+                m.clone_from(&map);
+                *center = c;
+                *sc = kept;
+            }
+        }
+        for p in &read.pictures {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+            let untried = pictures.untried;
+            match layout_picture(pictures, &p.source, dir) {
+                Some(Ok(b64)) => {
+                    if let Some(e) = layout.element_mut(p.element) {
+                        let source = (!p.source.starts_with("base64:")).then(|| p.source.clone());
+                        e.kind = rustgis_map::layout::ElementKind::Picture { image: b64, source };
+                        for note in &p.notes {
+                            match picture_notes.iter_mut().find(|(n, _)| n == note) {
+                                Some((_, count)) => *count += 1,
+                                None => picture_notes.push((note, 1)),
+                            }
+                        }
+                    }
+                }
+                Some(Err(e)) => {
+                    unread += 1;
+                    first_error.get_or_insert(e);
+                    layout.remove(p.element);
+                }
+                None => {
+                    if pictures.untried > untried {
+                        past_failed += 1;
+                    } else {
+                        over += 1;
+                    }
+                    layout.remove(p.element);
+                }
+            }
+        }
+        if number {
+            let (named, cut) = layout_named(&layout.name, |n| s.project.layouts.iter().any(|l| l.name.eq_ignore_ascii_case(n)));
+            layout.name = named;
+            cut_names += usize::from(cut);
+        }
+        // Within what a layout keeps (its page, its elements' sizes and texts): what changed is said.
+        let r = layout.clamp();
+        repairs.elements_adjusted += r.elements_adjusted;
+        repairs.elements_cut += r.elements_cut;
+        repairs.elements_removed += r.elements_removed;
+        repairs.page_adjusted += r.page_adjusted;
+        names.push(layout.name.clone());
+        s.project.layouts.push(layout);
+    }
+    if unplaced > 0 {
+        report.approximated(
+            "",
+            format!("its print layouts' map items whose extent can't be placed on the map, showing the map's view ({unplaced})"),
+        );
+    }
+    if let Some(e) = first_error {
+        report.skipped("", format!("its print layouts' pictures that don't read ({unread}; the first: {e})"));
+    }
+    for (note, n) in picture_notes {
+        report.approximated("", format!("its print layouts' {note} ({n})"));
+    }
+    if over > 0 {
+        report.skipped(
+            "",
+            format!("its print layouts' pictures past the {} of pictures an import takes ({over})", size_text(MAX_PICTURE_BYTES)),
+        );
+    }
+    if past_failed > 0 {
+        report.skipped(
+            "",
+            format!(
+                "its print layouts' pictures not read, past the {} of pictures that don't read an import tries ({past_failed})",
+                size_text(MAX_PICTURE_BYTES)
+            ),
+        );
+    }
+    if too_many > 0 {
+        report.skipped("", format!("its print layouts past the {} a project holds ({too_many})", crate::project::MAX_LAYOUTS));
+    }
+    if cut_names > 0 {
+        report.approximated("", names_cut(cut_names));
+    }
+    let brought = [
+        (scaled, "map items whose scale was brought within a frame's range (2:1 to 1:10,000,000,000)"),
+        (repairs.page_adjusted, "pages or papers brought within what a layout takes (20 mm to 5 m a side, an opaque paper)"),
+        (repairs.elements_adjusted, "elements whose sizes or settings were brought within a layout's limits"),
+        (repairs.elements_cut, "elements whose names or texts were cut to a layout's limits"),
+    ];
+    for (n, what) in brought {
+        if n > 0 {
+            report.approximated("", format!("its print layouts' {what} ({n})"));
+        }
+    }
+    if repairs.elements_removed > 0 {
+        report.skipped("", format!("its print layouts' elements past what a layout holds ({})", repairs.elements_removed));
+    }
+    Ok(names)
+}
+
+/// `name` numbered as [`super::numbered`] numbers a name `taken` (`Plan 2`), a page's number kept
+/// whole (`Plan (page 2) 2`, the name cut before it to fit); and whether the number cut it.
+fn layout_named(name: &str, taken: impl Fn(&str) -> bool) -> (String, bool) {
+    if !taken(name) {
+        return (name.to_string(), false);
+    }
+    let page_number = |i: usize| {
+        name.ends_with(')') && name.get(i + 7..name.len() - 1).is_some_and(|d| !d.is_empty() && d.chars().all(|c| c.is_ascii_digit()))
+    };
+    // A page's number too long to leave room for any of the name is no page's number to keep.
+    let (base, page) = match name.rfind(" (page ") {
+        Some(i) if page_number(i) && name.len() - i < super::MAX_NAME / 2 => name.split_at(i),
+        _ => (name, ""),
+    };
+    let mut k = 1u64;
+    loop {
+        k += 1;
+        let suffix = format!("{page} {k}");
+        let room = super::MAX_NAME.saturating_sub(suffix.chars().count());
+        let kept: String = base.chars().take(room).collect();
+        let candidate = format!("{}{suffix}", kept.trim_end());
+        if !taken(&candidate) {
+            return (candidate, kept.chars().count() < base.chars().count());
+        }
+    }
+}
+
+/// The note for `n` layout names cut to fit the number telling them apart.
+fn names_cut(n: usize) -> String {
+    format!("its print layouts' names cut to fit the number telling them from a layout of that name ({n})")
+}
+
+/// The centre (longitude/latitude) and scale at which a frame `w_mm` wide shows `extent` (in the
+/// coordinate system `t` reads) on `m`: its corners and centre taken to the map's flat
+/// projection, the frame as wide as their extent there. `None` where they don't all take.
+fn frame_place(m: &rustgis_map::Map, t: &rustgis_data::raster::crs::Transformer, extent: [f64; 4], w_mm: f64) -> Option<(Coord, f64)> {
+    let [x0, y0, x1, y1] = extent;
+    let flat = m.flat();
+    let mut e = Extent::EMPTY;
+    for (x, y) in [(x0, y0), (x1, y0), (x1, y1), (x0, y1), ((x0 + x1) / 2.0, (y0 + y1) / 2.0)] {
+        let ll = t.to_lonlat(Coord::new(x, y)).filter(|c| c.x.is_finite() && c.y.is_finite() && c.y.abs() <= 90.0)?;
+        let p = flat.forward_checked(ll)?;
+        e.expand(p);
+    }
+    if e.is_empty() || e.width() <= 0.0 || w_mm <= 0.0 {
+        return None;
+    }
+    let center = flat.inverse(e.center())?;
+    let per = (flat.ground_per_unit(e.center()) * m.body().ratio()).max(1e-9);
+    let scale = e.width() * per / (w_mm / 1000.0);
+    scale.is_finite().then_some((center, scale))
+}
+
+/// A layout picture's image (base64), read for each use within the import's picture budget (a
+/// failed read is kept, not tried again):
+/// `None` past the budget, an error where it doesn't read.
+fn layout_picture(pictures: &mut Pictures, picture: &str, dir: Option<&str>) -> Option<Result<String, String>> {
+    let left = MAX_PICTURE_BYTES.saturating_sub(pictures.bytes);
+    // An inline picture is its own text: never copied into the caches, nor hashed to look it up.
+    let inline = picture.starts_with("base64:");
+    if inline && picture.len() - "base64:".len() > left {
+        return None;
+    }
+    if !inline && pictures.over.contains(picture) {
+        return None;
+    }
+    let cached = if inline { None } else { pictures.read.get(picture) };
+    // Reads that failed are bounded too: past [`MAX_PICTURE_BYTES`] of them, a picture not yet
+    // read isn't tried (`None`, counted in `untried`).
+    if cached.is_none() && pictures.failed >= MAX_PICTURE_BYTES {
+        pictures.untried += 1;
+        return None;
+    }
+    let read = match cached {
+        Some(read) => read.clone(),
+        None => {
+            // The image, and the bytes reading it takes (a file's, or the inline text's).
+            let (read, tried) = match checked_annotation_picture(picture, dir) {
+                Err(why) => (Err(format!("{}: {why}", qgis::picture_named(picture))), 0),
+                Ok(qgis::ImageSource::Base64) => {
+                    (super::graphics::picture(&json!({"image": picture.strip_prefix("base64:").unwrap_or_default()})), picture.len())
+                }
+                Ok(qgis::ImageSource::File(path)) => {
+                    let len = std::fs::metadata(&path).ok().map(|m| usize::try_from(m.len()).unwrap_or(usize::MAX));
+                    // Its size first, from its length (base64 is 4 bytes for 3): one that can't fit isn't read.
+                    if len.is_some_and(|len| len.div_ceil(3).saturating_mul(4) > left) {
+                        pictures.over.insert(picture.to_string());
+                        return None;
+                    }
+                    (super::graphics::picture(&json!({"path": path})), len.unwrap_or(0))
+                }
+            };
+            // Only a failure is kept for the next use: an image read is held by its element, and
+            // read again for another (a second copy here would outlive the import's budget).
+            if read.is_err() {
+                pictures.failed = pictures.failed.saturating_add(tried);
+                if !inline {
+                    pictures.read.insert(picture.to_string(), read.clone());
+                }
+            }
+            read
+        }
+    };
+    match read {
+        Ok(b64) if b64.len() > left => {
+            if !inline {
+                pictures.over.insert(picture.to_string());
+            }
+            None
+        }
+        Ok(b64) => {
+            pictures.bytes += b64.len();
+            Some(Ok(b64))
+        }
+        Err(e) => Some(Err(e)),
+    }
+}
+
 /// The most bytes of pictures (base64) one import adds to graphics layers (in tests, a few
 /// small pictures').
 const MAX_PICTURE_BYTES: usize = if cfg!(test) { 1 << 10 } else { 64 << 20 };
@@ -1275,6 +1573,10 @@ struct Pictures {
     /// Those read that didn't fit what was left of the budget, not kept.
     over: std::collections::HashSet<String>,
     bytes: usize,
+    /// The bytes of the pictures that were read and didn't read as an image.
+    failed: usize,
+    /// Uses of pictures not tried, past [`MAX_PICTURE_BYTES`] of failed reads.
+    untried: usize,
 }
 
 /// The box `rect` (a rectangle's polygon) shrunk to a picture's aspect (`size`: its width and
@@ -2195,6 +2497,8 @@ struct Imported {
     /// A tile archive's framing still waiting for its bounds, on the map made.
     style_view: Option<(rustgis_map::TileLayer, rustgis_map::Camera, u64)>,
     made: Vec<(String, String, String)>,
+    /// The print layouts it added, their map frames showing its map by its name on the copy.
+    layouts: Vec<rustgis_map::layout::Layout>,
     answer: Value,
 }
 
@@ -2319,6 +2623,7 @@ pub(crate) fn import_ahead(s: &mut Session, p: &Value, native: bool) -> Option<s
         copy.sync_policy_generation();
         let maps = copy.project.maps.len();
         let tables: Vec<u32> = copy.project.tables.iter().map(|t| t.id).collect();
+        let layouts = copy.project.layouts.len();
         // The copy imports the project as parsed already, reading nothing of it again: the files
         // read for it are its inputs too.
         rustgis_data::provenance::record(inputs);
@@ -2337,7 +2642,8 @@ pub(crate) fn import_ahead(s: &mut Session, p: &Value, native: bool) -> Option<s
                 .collect();
             let added = copy.project.tables.iter().filter(|t| !tables.contains(&t.id)).map(|t| t.dataset.clone()).collect();
             let style_view = copy.style_view.take().filter(|(_, _, on)| *on == map.instance_id());
-            Ok(Imported { map, base: base.clone(), tables: added, active_layer: copy.active_layer, style_view, made, answer })
+            let layouts = copy.project.layouts.split_off(layouts.min(copy.project.layouts.len()));
+            Ok(Imported { map, base: base.clone(), tables: added, active_layer: copy.active_layer, style_view, made, layouts, answer })
         });
         let losses = std::mem::take(&mut copy.loss_notices);
         ImportAhead { result, notices: std::mem::take(&mut copy.notices), losses, connections: before, held }
@@ -2410,6 +2716,7 @@ fn land_import(s: &mut Session, ahead: ImportAhead) -> CmdResult {
         s.project.add_table(table);
     }
     let mut map = imported.map;
+    let copied_name = map.name.clone();
     // Named as `map.new` names one here: for the project, unless a map has that name.
     let mut name = imported.base.clone();
     let mut i = 1;
@@ -2429,6 +2736,56 @@ fn land_import(s: &mut Session, ahead: ImportAhead) -> CmdResult {
     crate::service_logins::release_held(s, &ahead.held);
     let mut answer = imported.answer;
     answer["map"] = json!(name);
+    // Its layouts, named as the QGIS pages (numbered here, against this project's layouts), their
+    // frames showing the map by its name here.
+    let mut layouts = Vec::new();
+    let (mut too_many, mut cut_names) = (0usize, 0usize);
+    for mut layout in imported.layouts {
+        if s.project.layouts.len() >= crate::project::MAX_LAYOUTS {
+            too_many += 1;
+            continue;
+        }
+        let (named, cut) = layout_named(&layout.name, |n| s.project.layouts.iter().any(|l| l.name.eq_ignore_ascii_case(n)));
+        layout.name = named;
+        cut_names += usize::from(cut);
+        for e in &mut layout.elements {
+            if let rustgis_map::layout::ElementKind::MapFrame { map: m, .. } = &mut e.kind
+                && m.eq_ignore_ascii_case(&copied_name)
+            {
+                m.clone_from(&name);
+            }
+        }
+        layouts.push(layout.name.clone());
+        s.project.layouts.push(layout);
+    }
+    if too_many > 0 {
+        let said =
+            format!("{too_many} of the QGIS project's print layouts left out: a project holds at most {}", crate::project::MAX_LAYOUTS);
+        // The import is usable: what fitted landed, as its other losses are said.
+        s.notify(said, false);
+        // In the answer's notes too, as the import's own are.
+        let mut left = Report::default();
+        left.skipped("", format!("its print layouts past the {} a project holds ({too_many})", crate::project::MAX_LAYOUTS));
+        if let Some(notes) = answer.get_mut("notes").and_then(Value::as_array_mut) {
+            notes.extend(left.notes.iter().map(note_json));
+        }
+    }
+    if cut_names > 0 {
+        s.notify(format!("{cut_names} of the QGIS project's print layout names cut to fit the number telling them apart"), false);
+        let mut cut = Report::default();
+        cut.approximated("", names_cut(cut_names));
+        if let Some(notes) = answer.get_mut("notes").and_then(Value::as_array_mut) {
+            notes.extend(cut.notes.iter().map(note_json));
+        }
+    }
+    // The copy's names, or none where none came in here.
+    if layouts.is_empty() {
+        if let Some(a) = answer.as_object_mut() {
+            a.remove("layouts");
+        }
+    } else {
+        answer["layouts"] = json!(layouts);
+    }
     Ok(answer)
 }
 
@@ -2510,6 +2867,148 @@ fn import_style(s: &mut Session, p: &Value) -> CmdResult {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A layout picture read is held by its element, not kept again for the import: each use
+    /// reads and counts its own; a failure is kept, not read again.
+    #[test]
+    fn a_numbered_layout_name_stays_within_a_name() {
+        // A page's number too long to keep: the name numbered as any, within a name's characters.
+        let name = format!("x (page {})", "9".repeat(191));
+        let (named, cut) = layout_named(&name, |n| n == name);
+        assert!(named.chars().count() == super::super::MAX_NAME && named.starts_with("x (page") && named.ends_with(" 2"), "{named}");
+        assert!(cut);
+        let (named, cut) = layout_named("Plan (page 2)", |n| n == "Plan (page 2)");
+        assert_eq!((named.as_str(), cut), ("Plan (page 2) 2", false));
+    }
+
+    #[test]
+    fn layout_pictures_keep_no_second_copy() {
+        let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data/picture.png");
+        let png = png.display().to_string();
+        let mut pictures = Pictures::default();
+        let first = layout_picture(&mut pictures, &png, None).unwrap().unwrap();
+        assert!(pictures.read.is_empty());
+        assert_eq!(pictures.bytes, first.len());
+        layout_picture(&mut pictures, &png, None).unwrap().unwrap();
+        assert_eq!(pictures.bytes, 2 * first.len());
+        let missing = "/no/such/picture.png";
+        assert!(layout_picture(&mut pictures, missing, None).unwrap().is_err());
+        assert!(pictures.read.get(missing).is_some_and(Result::is_err));
+    }
+
+    /// Pictures that don't read are bounded too: past the budget of failed reads, the next
+    /// distinct file isn't read, and that is said.
+    #[test]
+    fn failed_picture_reads_are_bounded() {
+        let dir = std::env::temp_dir().join(format!("rustgis-failed-pictures-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut pictures = Pictures::default();
+        let mut project = qgis::Project::default();
+        let mut layout = rustgis_map::layout::Layout::new("P".to_string(), 210.0, 297.0);
+        let mut list = Vec::new();
+        for i in 0..4 {
+            let path = dir.join(format!("bad{i}.png"));
+            std::fs::write(&path, vec![b'x'; 600]).unwrap();
+            let element = layout.add(
+                format!("Picture {i}"),
+                (1.0, 1.0, 5.0, 5.0),
+                rustgis_map::layout::ElementKind::Picture { image: String::new(), source: None },
+            );
+            list.push(qgis::LayoutPicture { element, source: path.display().to_string(), notes: Vec::new() });
+        }
+        project.layouts.push(qgis::ProjectLayout { layout, frames: Vec::new(), pictures: list });
+        let mut s = Session::new(crate::Project::default());
+        let mut report = Report::default();
+        add_layouts(&mut s, &mut project, None, &mut pictures, &mut report, true).unwrap();
+        std::fs::remove_dir_all(&dir).ok();
+        // 600 bytes each: two are read (1,200 bytes, past the 1 KiB of tests), two aren't.
+        assert_eq!(pictures.failed, 1200);
+        assert_eq!(pictures.untried, 2);
+        let said = |part: &str| report.notes.iter().any(|n| n.text.contains(part));
+        assert!(said("that don't read an import tries (2)"), "{:?}", report.notes);
+        assert!(said("pictures that don't read (2;"), "{:?}", report.notes);
+    }
+
+    /// An inline picture is read from its own text, never kept in the caches; one past the budget
+    /// isn't read.
+    #[test]
+    fn inline_layout_pictures_are_never_cached() {
+        use base64::Engine as _;
+        let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data/picture.png");
+        let inline = format!("base64:{}", base64::engine::general_purpose::STANDARD.encode(std::fs::read(png).unwrap()));
+        let mut pictures = Pictures::default();
+        assert!(layout_picture(&mut pictures, &inline, None).unwrap().is_ok());
+        assert!(pictures.read.is_empty() && pictures.over.is_empty());
+        let big = format!("base64:{}", "A".repeat(MAX_PICTURE_BYTES + 4));
+        assert!(layout_picture(&mut pictures, &big, None).is_none());
+        assert!(pictures.read.is_empty() && pictures.over.is_empty());
+    }
+
+    /// A picture's notes are said only when it comes in: a turned picture whose file doesn't read
+    /// is left out and says nothing else; one that reads says it. A refused picture's note names
+    /// its file, not its folder.
+    #[test]
+    fn a_pictures_notes_are_said_only_when_it_comes_in() {
+        let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data/picture.png");
+        let turned = "turned pictures, drawn upright";
+        for (source, comes_in) in [(png.display().to_string(), true), ("/home/someone/no/such/x.png".to_string(), false)] {
+            let mut layout = rustgis_map::layout::Layout::new("P".to_string(), 210.0, 297.0);
+            let element = layout.add(
+                "Picture".to_string(),
+                (1.0, 1.0, 5.0, 5.0),
+                rustgis_map::layout::ElementKind::Picture { image: String::new(), source: None },
+            );
+            let mut project = qgis::Project::default();
+            project.layouts.push(qgis::ProjectLayout {
+                layout,
+                frames: Vec::new(),
+                pictures: vec![qgis::LayoutPicture { element, source, notes: vec![turned] }],
+            });
+            let mut s = Session::new(crate::Project::default());
+            let mut report = Report::default();
+            add_layouts(&mut s, &mut project, None, &mut Pictures::default(), &mut report, true).unwrap();
+            let said = |part: &str| report.notes.iter().any(|n| n.text.contains(part));
+            assert_eq!(said(&format!("{turned} (1)")), comes_in, "{:?}", report.notes);
+            assert!(!said("someone"), "{:?}", report.notes);
+            assert_eq!(said("x.png: "), !comes_in, "{:?}", report.notes);
+        }
+    }
+
+    /// On a copy of a full project, the layouts are made anyway (bounded by what a project
+    /// holds): the project they land in is counted at landing.
+    #[test]
+    fn layouts_made_on_a_full_copy_wait_for_landing() {
+        let mut project = crate::Project::default();
+        for i in 0..crate::project::MAX_LAYOUTS {
+            project.layouts.push(rustgis_map::layout::Layout::new(format!("L{i}"), 210.0, 297.0));
+        }
+        let mut s = Session::new(project);
+        let mut read = qgis::Project::default();
+        for i in 0..crate::project::MAX_LAYOUTS + 1 {
+            read.layouts.push(qgis::ProjectLayout {
+                layout: rustgis_map::layout::Layout::new(format!("Q{i}"), 210.0, 297.0),
+                frames: Vec::new(),
+                pictures: Vec::new(),
+            });
+        }
+        let mut report = Report::default();
+        let names = add_layouts(&mut s, &mut read, None, &mut Pictures::default(), &mut report, false).unwrap();
+        assert_eq!(names.len(), crate::project::MAX_LAYOUTS);
+        let note = format!("its print layouts past the {} a project holds (1)", crate::project::MAX_LAYOUTS);
+        assert!(report.notes.iter().any(|n| n.text.contains(&note)), "{:?}", report.notes);
+        // In the project itself, those past what it holds are left out there.
+        let mut report = Report::default();
+        let mut again = qgis::Project::default();
+        again.layouts.push(qgis::ProjectLayout {
+            layout: rustgis_map::layout::Layout::new("R".to_string(), 210.0, 297.0),
+            frames: Vec::new(),
+            pictures: Vec::new(),
+        });
+        let mut s = Session::new(crate::Project::default());
+        s.project.layouts =
+            (0..crate::project::MAX_LAYOUTS).map(|i| rustgis_map::layout::Layout::new(format!("L{i}"), 210.0, 297.0)).collect();
+        assert!(add_layouts(&mut s, &mut again, None, &mut Pictures::default(), &mut report, true).unwrap().is_empty());
+    }
 
     #[test]
     fn add_annotations_refuses_unsafe_picture_paths_defensively() {

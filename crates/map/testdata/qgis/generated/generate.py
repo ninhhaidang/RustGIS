@@ -5,9 +5,11 @@ the QGIS API (run in the QGIS Flatpak). Output: OUT (argv[1]).
   qml/       one style per symbol layer type, renderer, paint effect, label setting,
              data-defined property and raster renderer
   qgs/       projects: every provider, project structure (groups, themes, bookmarks, variables,
-             relations, joins, virtual fields, time), a layout with every item, annotations
+             relations, joins, virtual fields, time), a layout with every item, map sheets,
+             annotations
   types.txt  the element types this QGIS knows (the inventory to cover)
   log.txt    what was written, and what failed
+  renders/   QGIS's PNG export of each map sheet, for comparing (not part of the corpus)
 
 The projects are then scrubbed of the user's name and absolute paths (scrub.py).
 
@@ -29,7 +31,7 @@ from qgis.core import (
     QgsVectorLayerJoinInfo, QgsPrintLayout, QgsLayoutItemMap, QgsLayoutItemLabel,
     QgsLayoutItemLegend, QgsLayoutItemScaleBar, QgsLayoutItemPicture, QgsLayoutItemShape,
     QgsLayoutItemPolygon, QgsLayoutItemPolyline, QgsLayoutItemAttributeTable, QgsLayoutFrame,
-    QgsLayoutItemHtml, QgsLayoutItemMarker, QgsLayoutPoint, QgsLayoutSize, QgsUnitTypes,
+    QgsLayoutItemHtml, QgsLayoutItemMarker, QgsLayoutPoint, QgsLayoutSize, QgsUnitTypes, QgsLayoutMeasurement,
     QgsAnnotationLayer, QgsAnnotationPointTextItem, QgsAnnotationMarkerItem,
     QgsAnnotationLineItem, QgsAnnotationPolygonItem, QgsAnnotationPictureItem,
     QgsAnnotationRectangleTextItem, QgsAnnotationLineTextItem, QgsPoint, QgsLineString,
@@ -1005,6 +1007,128 @@ def layouts():
 attempt("layouts", layouts)
 
 
+# Print layouts as map sheets (piece 12a): an A4 landscape sheet of two pages with a framed map
+# turned 10°, a title and a note (fonts, colours, alignment, margins, a turned one, an expression),
+# a picture, a rounded rectangle, an ellipse, a triangle and a line, items placed in cm, in and pt,
+# a hidden item, one excluded from exports, two grouped and a translucent one; and a Letter
+# portrait sheet in inches. Each is also exported to `renders/` as a PNG at 96 dpi, for comparing
+# RustGIS's import with QGIS's own drawing (not part of the corpus).
+def layout_sheets():
+    from qgis.core import QgsLayoutItemPage, QgsLayoutItemGroup, QgsLayoutExporter, QgsTextFormat, QgsFillSymbol, QgsLineSymbol
+    from qgis.PyQt.QtGui import QPolygonF, QFont
+    from qgis.PyQt.QtCore import QPointF, Qt
+    mm, cm, inch, pt = (Qgis.LayoutUnit.Millimeters, Qgis.LayoutUnit.Centimeters, Qgis.LayoutUnit.Inches, Qgis.LayoutUnit.Points)
+    p = new_project()
+    # (Clearing the project keeps an earlier project's polymorphic relations.)
+    p.relationManager().setPolymorphicRelations([])
+    p.setTitle("Sheets")
+    pts, polys = layer("points"), layer("polygons")
+    p.addMapLayers([pts, polys])
+
+    def label(lay, text, x, y, w, h, unit=mm, size=12, bold=False, color=QColor(0, 0, 0), halign=Qt.AlignmentFlag.AlignLeft, valign=Qt.AlignmentFlag.AlignTop, rotation=0, margin=None):
+        lbl = QgsLayoutItemLabel(lay)
+        lbl.setText(text)
+        fmt = QgsTextFormat()
+        font = QFont("DejaVu Sans")
+        font.setBold(bold)
+        fmt.setFont(font)
+        fmt.setSize(size)
+        fmt.setColor(color)
+        lbl.setTextFormat(fmt)
+        lbl.setHAlign(halign)
+        lbl.setVAlign(valign)
+        if margin is not None:
+            lbl.setMarginX(margin[0])
+            lbl.setMarginY(margin[1])
+        lay.addLayoutItem(lbl)
+        lbl.attemptMove(QgsLayoutPoint(x, y, unit))
+        lbl.attemptResize(QgsLayoutSize(w, h, unit))
+        lbl.setItemRotation(rotation)
+        return lbl
+
+    lay = QgsPrintLayout(p)
+    lay.initializeDefaults()
+    lay.setName("Sheet A4")
+    lay.pageCollection().page(0).setPageSize("A4", QgsLayoutItemPage.Orientation.Landscape)
+    second = QgsLayoutItemPage(lay)
+    second.setPageSize("A4", QgsLayoutItemPage.Orientation.Landscape)
+    lay.pageCollection().addPage(second)
+    m = QgsLayoutItemMap(lay)
+    lay.addLayoutItem(m)
+    m.attemptMove(QgsLayoutPoint(10, 25, mm))
+    m.attemptResize(QgsLayoutSize(200, 150, mm))
+    m.setExtent(QgsRectangle(2696300, 1261200, 2698000, 1262475))
+    m.setMapRotation(10)
+    m.setFrameEnabled(True)
+    m.setFrameStrokeColor(QColor(40, 40, 120))
+    m.setFrameStrokeWidth(QgsLayoutMeasurement(0.6, mm))
+    m.setBackgroundColor(QColor(235, 245, 255))
+    label(lay, "Sample sheet", 10, 5, 200, 15, size=20, bold=True, color=QColor(20, 60, 140), halign=Qt.AlignmentFlag.AlignHCenter, valign=Qt.AlignmentFlag.AlignVCenter)
+    label(lay, "Made [% format_date(now(), 'yyyy-MM-dd') %] for [% @project_title %]", 21.5, 20.1, 7, 0.8, unit=cm, size=9, color=QColor(90, 90, 90), halign=Qt.AlignmentFlag.AlignRight, margin=(1, 0.5))
+    note = label(lay, "Turned note", 230, 120, 50, 10, size=11, rotation=-30)
+    note.setBackgroundEnabled(True)
+    note.setBackgroundColor(QColor(255, 250, 200))
+    note.setFrameEnabled(True)
+    note.setFrameStrokeColor(QColor(160, 120, 0))
+    pic = QgsLayoutItemPicture(lay)
+    pic.setPicturePath(os.path.join(OUT, "data", "picture.png"))
+    pic.setResizeMode(QgsLayoutItemPicture.ResizeMode.ZoomResizeFrame)
+    lay.addLayoutItem(pic)
+    pic.attemptMove(QgsLayoutPoint(8.9, 0.4, inch))
+    pic.attemptResize(QgsLayoutSize(1.6, 0.8, inch))
+    rect = QgsLayoutItemShape(lay)
+    rect.setShapeType(QgsLayoutItemShape.Shape.Rectangle)
+    rect.setCornerRadius(QgsLayoutMeasurement(3, mm))
+    rect.setSymbol(QgsFillSymbol.createSimple({"color": "255,230,200,255", "outline_color": "200,100,0,255", "outline_width": "0.8", "outline_width_unit": "MM"}))
+    lay.addLayoutItem(rect)
+    rect.attemptMove(QgsLayoutPoint(650, 100, pt))
+    rect.attemptResize(QgsLayoutSize(150, 70, pt))
+    ell = QgsLayoutItemShape(lay)
+    ell.setShapeType(QgsLayoutItemShape.Shape.Ellipse)
+    ell.setSymbol(QgsFillSymbol.createSimple({"color": "120,200,120,255", "outline_color": "0,90,0,255", "outline_width": "0.4"}))
+    lay.addLayoutItem(ell)
+    ell.attemptMove(QgsLayoutPoint(225, 140, mm))
+    ell.attemptResize(QgsLayoutSize(40, 25, mm))
+    ell.setItemOpacity(0.5)
+    tri = QgsLayoutItemPolygon(QPolygonF([QPointF(240, 175), QPointF(280, 175), QPointF(260, 200)]), lay)
+    tri.setSymbol(QgsFillSymbol.createSimple({"color": "200,200,255,255", "outline_color": "0,0,160,255", "outline_width": "0.5"}))
+    lay.addLayoutItem(tri)
+    line = QgsLayoutItemPolyline(QPolygonF([QPointF(10, 182), QPointF(120, 182), QPointF(140, 195)]), lay)
+    line.setSymbol(QgsLineSymbol.createSimple({"line_color": "200,0,0,255", "line_width": "1.2", "line_style": "dash"}))
+    lay.addLayoutItem(line)
+    hidden = label(lay, "Hidden", 150, 190, 30, 8)
+    hidden.setVisibility(False)
+    kept_out = label(lay, "Not exported", 185, 190, 30, 8)
+    kept_out.setExcludeFromExports(True)
+    a = label(lay, "Grouped A", 230, 20, 40, 8)
+    b = label(lay, "Grouped B", 230, 30, 40, 8)
+    group = QgsLayoutItemGroup(lay)
+    group.addItem(a)
+    group.addItem(b)
+    lay.addLayoutItem(group)
+    label(lay, "Second page", 10, 220, 100, 12, size=16)
+    p.layoutManager().addLayout(lay)
+
+    letter = QgsPrintLayout(p)
+    letter.initializeDefaults()
+    letter.setName("Sheet Letter")
+    letter.pageCollection().page(0).setPageSize("Letter", QgsLayoutItemPage.Orientation.Portrait)
+    lm = QgsLayoutItemMap(letter)
+    letter.addLayoutItem(lm)
+    lm.attemptMove(QgsLayoutPoint(0.5, 1.2, inch))
+    lm.attemptResize(QgsLayoutSize(7.5, 6, inch))
+    lm.setExtent(QgsRectangle(2696300, 1261000, 2698100, 1262440))
+    label(letter, "Letter sheet", 0.5, 0.4, 7.5, 0.6, unit=inch, size=18, halign=Qt.AlignmentFlag.AlignHCenter)
+    p.layoutManager().addLayout(letter)
+    save_project(p, "layout-sheets")
+    os.makedirs(os.path.join(OUT, "renders"), exist_ok=True)
+    for l in (lay, letter):
+        settings = QgsLayoutExporter.ImageExportSettings()
+        settings.dpi = 96
+        QgsLayoutExporter(l).exportToImage(os.path.join(OUT, "renders", l.name().replace(" ", "-") + ".png"), settings)
+
+
+
 # The annotation layer with each item type.
 def annotations():
     p = new_project()
@@ -1261,6 +1385,8 @@ class zipfile_qgz:
         return False
 
 
+# (After the annotations, which write `picture.png`.)
+attempt("layout sheets", layout_sheets)
 attempt("all styles project", all_styles)
 
 

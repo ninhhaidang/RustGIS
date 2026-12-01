@@ -426,6 +426,28 @@ does a line of several strokes. They apply to every feature, so a layer whose cl
 ones (or one with a class switched off) leaves them out, noted. One using a
 function or variable it lacks, or a field the layer hasn't, is noted and left out.
 
+The project's print layouts come in as [layouts](layouts.md) of the project, each page a layout of
+its own (a second page as `Plan (page 2)`), named as QGIS names them (numbered when the project has
+a layout of that name). Their items are placed where QGIS draws them, from any of QGIS's units, in
+QGIS's drawing order: map items as map frames showing the map the import makes, at the extent and
+turn each shows; labels as text, with their font, size, colour, alignment, margins and turn, and
+`[% … %]` expressions as the tokens that print the same (`@layout_page` as `{page}`, the layout's
+name as written, the project's title as `{map}`, the map's name, or as written on a page without a
+map), or in RustGIS's format, noted (`now()` as `{date} {time}`, `@map_scale` as `{scale}`,
+`@project_crs` as `{crs}`, the map's coordinate system by its name, nothing on a page without a
+map); braces in a label's own words become parentheses, noted, so they don't print as tokens;
+older QGIS 3 labels keep their font and colour too; a page keeps its paper's colour; pictures from
+their PNG or JPEG files, or kept in the project as written (a picture kept inside a `.qgz`
+isn't read, noted: save it as a file beside the project and point the item at it); rectangles
+and ellipses with their fill, outline and rounded corners; and lines and polygons as straight
+lines along their edges, with arrowheads. Labels' and pictures' backgrounds and frames, a map's
+frame, hidden items and locked ones carry over. What a layout can't hold is
+noted: scale bars, legends, north arrows, tables, HTML and other items, map grids, overviews and
+the atlas, SVG pictures, groups (their items kept on their own), turned maps, shapes and pictures
+(drawn upright), stretched or clipped pictures, a polygon's fill, a map's background colour, label
+styling RustGIS's text lacks (underlines, buffers, shadows), blending, and settings set by
+expressions.
+
 QGIS filter expressions (a layer's filter, label and renderer rules) carry over: those that are
 SQL (fields compared with values, `LIKE`, `IN`, `IS NULL`, joined by `AND`, `OR` and `NOT`) as
 before, the rest (functions, arithmetic, `CASE`, `@map_scale`) as they are, for the
@@ -459,7 +481,7 @@ alone, events lasting a fixed time shown at their date, a layer accumulating its
 settings, draw effects, label callouts, contours and other raster
 renderers RustGIS has no match for, PostGIS and SQL Server tables, WFS and other sources
 RustGIS doesn't read, virtual layers with other queries, histogram, stacked bar and text diagrams, joins, virtual fields, a layer's other styles,
-time from an expression, a fixed range or redrawn as the time changes, a raster's or a service's time, and the project's print layouts, QGIS 3's older annotation balloons, map themes,
+time from an expression, a fixed range or redrawn as the time changes, a raster's or a service's time, the print layout items above, QGIS 2's print composers, QGIS 3's older annotation balloons, map themes,
 bookmark groups and bookmarks the map's projection doesn't reach, polymorphic relations and its time span and steps). A database
 password in a project never reaches the notes.
 

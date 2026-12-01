@@ -764,9 +764,10 @@ fn what_rustgis_has_no_place_for_is_noted() {
     );
     let mut report = Report::default();
     let p = read_project(&qgs, "", &mut report).unwrap();
+    // Its layout comes in (an empty A4 page: it has no pages of its own).
+    assert_eq!(p.layouts.len(), 1);
     let said = |layer: &str, part: &str| report.notes.iter().any(|n| n.layer == layer && n.text.contains(part));
     for part in [
-        "print layouts (1)",
         "annotations of QGIS's older kind (1",
         "bookmarks whose place doesn't read (1: Here)",
         "map themes (1)",
@@ -1151,7 +1152,7 @@ fn every_corpus_file_reads() {
         }
     }
     let projects = files("generated/qgs", &["qgs", "qgz"]);
-    assert_eq!(projects.len(), 38, "project corpus changed: {projects:?}");
+    assert_eq!(projects.len(), 39, "project corpus changed: {projects:?}");
     for path in &projects {
         let bytes = std::fs::read(path).unwrap();
         let text = if path.extension().is_some_and(|e| e == "qgz") {

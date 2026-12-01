@@ -5523,7 +5523,9 @@ fn qgis_import_codes_only_the_notes_that_lose_data() {
         layer("Arcs", "memory", "CompoundCurve?crs=EPSG:4326&amp;field=a:string"),
     ]
     .concat();
-    let text = format!(r#"<qgis><projectlayers>{layers}</projectlayers><Layouts><Layout name="page"/></Layouts></qgis>"#);
+    let text = format!(
+        r#"<qgis><projectlayers>{layers}</projectlayers><Layouts><Layout name="page"><LayoutItem type="65642" position="1,1,mm" size="5,5,mm"/></Layout></Layouts></qgis>"#
+    );
     let mark = s.notice_mark();
     let result = s.run("project.importQgis", &json!({"text": text})).unwrap();
     let notes = result["notes"].as_array().unwrap();
@@ -5535,7 +5537,7 @@ fn qgis_import_codes_only_the_notes_that_lose_data() {
     // A memory layer opens empty, so its Z values and curves held no data: plain.
     assert_eq!(json_loss("Heights", "Z and M"), Some(None));
     assert_eq!(json_loss("Arcs", "curves read as lines"), Some(None));
-    assert_eq!(json_loss("", "print layouts"), Some(None), "a layout is drawing, not data: no code");
+    assert_eq!(json_loss("", "print layouts' legends"), Some(None), "a layout is drawing, not data: no code");
     let said = s.notices_since(mark);
     let with = |code| said.iter().filter(|n| n.loss() == Some(code)).collect::<Vec<_>>();
     assert!(with(LossCode::DroppedFeature)[0].text.contains("Unsupported"), "{said:?}");
@@ -44669,6 +44671,7 @@ mod ogc_server;
 mod ogc_dataset;
 
 mod qgis_import_ahead;
+mod qgis_layouts;
 mod qgis_services;
 
 #[path = "../../../tests/support/esripbf.rs"]
