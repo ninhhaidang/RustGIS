@@ -20606,6 +20606,28 @@ fn remap_reports_empty_ranges_and_no_valid_cells() {
 }
 
 #[test]
+fn raster_workflow_outputs_use_the_visible_layer_name() {
+    let mut s = world();
+    s.run("layer.addDataBytes", &json!({"fileName": "exportImage.tif", "data": dem_b64()})).unwrap();
+    s.run("layer.rename", &json!({"layer": "exportImage", "name": "MDT Bogotá 2025"})).unwrap();
+    for (command, mut p, expected) in [
+        ("analysis.viewshed", json!({"lon": 10.0055, "lat": 45.0395}), "MDT Bogotá 2025_viewshed"),
+        ("raster.function", json!({"function": "slope"}), "MDT Bogotá 2025_slope"),
+        ("raster.functionChain", json!({"steps": [{"function": "slope"}, {"function": "aspect"}]}), "MDT Bogotá 2025_slope_aspect"),
+    ] {
+        p["layer"] = json!("mdt Bogotá 2025");
+        let mut run = |params: &Value| {
+            let result = s.run(command, params).unwrap();
+            s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap().name.clone()
+        };
+        assert_eq!(run(&p), expected, "{command}");
+        let custom = format!("Custom {command}");
+        p["name"] = json!(custom);
+        assert_eq!(run(&p), custom, "{command}");
+    }
+}
+
+#[test]
 fn analysis_workflows_models_scripts_and_raster_functions() {
     let mut s = world();
     s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
