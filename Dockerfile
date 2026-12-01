@@ -31,7 +31,7 @@ RUN case "$BUILDARCH" in \
       arm64) arch=aarch64; sum=b1d8e60e454f7fc182d9a4d95d1506ffbae947d8ba90f8f6f02da93b60f980f9 ;; \
       *) echo "no Trunk release for BUILDARCH='$BUILDARCH' (BuildKit sets it)" >&2; exit 1 ;; \
     esac \
-    && curl -sSfL -o /tmp/trunk.tar.gz "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-${arch}-unknown-linux-gnu.tar.gz" \
+    && curl -sSfL --retry 5 --retry-all-errors -o /tmp/trunk.tar.gz "https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-${arch}-unknown-linux-gnu.tar.gz" \
     && echo "${sum}  /tmp/trunk.tar.gz" > /tmp/trunk.sha256 \
     && sha256sum -c /tmp/trunk.sha256 \
     && tar xzf /tmp/trunk.tar.gz -C /usr/local/bin trunk \
