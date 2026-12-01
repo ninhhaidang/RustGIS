@@ -365,7 +365,11 @@ fn read_layout(r: Sparse) -> Result<Parse> {
         ColorType::Gray(_) => (1, ColorHint::Gray),
         ColorType::GrayA(_) => (2, ColorHint::GrayAlpha),
         ColorType::RGB(_) => (3, ColorHint::Rgb { alpha: false }),
-        ColorType::YCbCr(_) if dec.find_tag_unsigned::<u16>(Tag::Compression).ok().flatten() == Some(7) => {
+        // A chunk's three bands are turned into colours together, so they are read together.
+        ColorType::YCbCr(_)
+            if super::geotiff::is_ycbcr_jpeg(&mut dec)
+                && dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).ok().flatten() != Some(2) =>
+        {
             (3, ColorHint::Rgb { alpha: false })
         }
         ColorType::RGBA(_) => (4, ColorHint::Rgb { alpha: true }),
@@ -760,6 +764,10 @@ pub fn decode_tile_counted(header: &Sparse, layout: &Layout, level: usize, index
                 }
             }
         }
+    }
+    // Each level by its own header, as the whole-file reader reads the level it picks (#2761).
+    if super::geotiff::is_ycbcr_jpeg(&mut dec) {
+        super::geotiff::ycbcr_to_rgb(&mut out);
     }
     if let Some(nd) = layout.nodata {
         let nd = nd as f32;

@@ -749,7 +749,7 @@ pub(crate) fn read_chunk<R: Read + Seek>(
 
 /// Turns a JPEG-compressed image's three YCbCr bands into red, green and blue in place, with the
 /// JFIF (full-range) coefficients JPEG-in-TIFF files use.
-fn ycbcr_to_rgb(bands: &mut [Vec<f32>]) {
+pub(super) fn ycbcr_to_rgb(bands: &mut [Vec<f32>]) {
     let [y, cb, cr] = bands else { return };
     for ((y, cb), cr) in y.iter_mut().zip(cb.iter_mut()).zip(cr.iter_mut()) {
         let (luma, blue, red) = (*y, *cb - 128.0, *cr - 128.0);
@@ -757,6 +757,12 @@ fn ycbcr_to_rgb(bands: &mut [Vec<f32>]) {
         *cb = (luma - 0.344_136 * blue - 0.714_136 * red).round().clamp(0.0, 255.0);
         *cr = (luma + 1.772 * blue).round().clamp(0.0, 255.0);
     }
+}
+
+/// Whether the current image is JPEG-compressed YCbCr, which the decoder leaves as it is: its bands
+/// are turned into colours with [`ycbcr_to_rgb`] (#692).
+pub(super) fn is_ycbcr_jpeg<R: Read + Seek>(dec: &mut Decoder<R>) -> bool {
+    matches!(dec.colortype(), Ok(ColorType::YCbCr(_))) && dec.find_tag_unsigned::<u16>(Tag::Compression).ok().flatten() == Some(7)
 }
 
 /// Bits per sample of the current image (the most of any sample).
@@ -1866,7 +1872,7 @@ fn read_image(
     // From here on, tags (colour type, planar layout) are those of the chosen image.
     let ct = dec.colortype().map_err(err)?;
     // JPEG-compressed YCbCr, the only YCbCr read (the colour match below rejects the rest).
-    let ycbcr = matches!(ct, ColorType::YCbCr(_)) && dec.find_tag_unsigned::<u16>(Tag::Compression).ok().flatten() == Some(7);
+    let ycbcr = is_ycbcr_jpeg(&mut dec);
     // A palette image (shown to the decoder as grey) is coloured by its table. One whose table
     // doesn't decode, or is too short, is drawn grey, and says so (`Raster::lost`).
     let (colour_map, map_why) = if palette {
@@ -5425,6 +5431,44 @@ mod tests {
         let r = read_limited(reader(std::io::Cursor::new(&cog)).unwrap(), "cog", 4_000, None).unwrap();
         assert_eq!(r.overview, Some((64, 64)));
         check(&r, 32, 32);
+    }
+
+    /// Read in place, a chunk at a time, every level is turned into colours as the whole file is
+    /// (#2761), and no-data is matched with the colours, not with the stored luma.
+    #[test]
+    fn ycbcr_jpeg_is_shown_as_rgb_read_in_place() {
+        use super::super::cog;
+        let colors = [[200, 30, 30], [30, 160, 40], [20, 40, 220], [230, 230, 60]];
+        let file = ycbcr_jpeg_tiff(&[(128, 128, 64), (64, 64, 64)], colors, true);
+        let header = Sparse::default().with(0, file.clone());
+        let cog::Parse::Done(mut layout) = cog::layout(&header).unwrap() else { panic!("not read in place") };
+        assert_eq!(layout.levels.len(), 2);
+        let chunk = |layout: &cog::Layout, level: usize, c: usize| {
+            let l = &layout.levels[level];
+            let (at, n) = (l.offsets[c] as usize, l.counts[c] as usize);
+            cog::decode_tile(&header, layout, level, c as u32, file[at..at + n].to_vec()).unwrap()
+        };
+        for (level, size) in [(0, 128usize), (1, 64)] {
+            for (i, rgb) in colors.iter().enumerate() {
+                let (x, y) = (size / 4 + size / 2 * (i % 2), size / 4 + size / 2 * (i / 2));
+                let bands = chunk(&layout, level, y / 64);
+                for (band, want) in bands.iter().zip(rgb) {
+                    let got = band[(y % 64) * size + x];
+                    assert!((got - f32::from(*want)).abs() <= 4.0, "level {level}, quarter {i}: {got} for {want}");
+                }
+            }
+        }
+        // The first quarter's red as it decodes, then its luma, as the file's no-data value.
+        let red = chunk(&layout, 1, 0)[0][16 * 64 + 16];
+        layout.nodata = Some(f64::from(red));
+        assert!(chunk(&layout, 1, 0)[0][16 * 64 + 16].is_nan());
+        let mut dec = Decoder::new(std::io::Cursor::new(&file)).unwrap();
+        dec.seek_to_image(1).unwrap();
+        let DecodingResult::U8(stored) = dec.read_chunk(0).unwrap() else { panic!("not bytes") };
+        let luma = stored[(16 * 64 + 16) * 3];
+        assert_ne!(f32::from(luma), red);
+        layout.nodata = Some(f64::from(luma));
+        assert_eq!(chunk(&layout, 1, 0)[0][16 * 64 + 16], red);
     }
 
     #[test]
