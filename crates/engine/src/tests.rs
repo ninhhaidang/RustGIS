@@ -36044,6 +36044,9 @@ fn a_tile_a_sparse_file_leaves_out_is_empty_not_waited_for() {
     // Its overview is level 1 (1024 pixels a side); level 0's first tile has no bytes.
     let r = s.run("layer.addUrl", &json!({"url": url.clone(), "name": "Scene"})).unwrap();
     assert_eq!(r["width"], 1024, "{r}");
+    // The file gives no no-data value, so reading the tile as no data is said (#2761).
+    let said = "1 of its 64 tiles or strips aren't in the file, and it gives no no-data value: they are read as no data";
+    assert!(s.notices_since(0).iter().any(|n| n.text.contains(said)), "{:?}", s.notices_since(0));
     let before = sent.load(Ordering::Relaxed);
     let gray = rustgis_data::raster::ColorHint::Gray;
     for _ in 0..2 {

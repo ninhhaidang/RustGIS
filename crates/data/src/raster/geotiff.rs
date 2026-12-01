@@ -775,6 +775,31 @@ fn sample_bytes<R: Read + Seek>(dec: &mut Decoder<R>) -> usize {
     (bits(dec) as usize).div_ceil(8).max(1)
 }
 
+/// What a file says that gives no no-data value and leaves `absent` of an image's `chunks` out:
+/// taking them as no data is an assumption (they read as 0 elsewhere).
+pub(super) fn absent_note(absent: usize, chunks: usize) -> String {
+    format!("{absent} of its {chunks} tiles or strips aren't in the file, and it gives no no-data value: they are read as no data")
+}
+
+/// The type the current image's header gives its samples, as [`to_f32`] names them: an image with
+/// no chunk decoded (a sparse file's) has it too.
+fn declared_type<R: Read + Seek>(dec: &mut Decoder<R>) -> &'static str {
+    let format = dec.find_tag_unsigned_vec::<u16>(Tag::SampleFormat).ok().flatten().and_then(|v| v.first().copied()).unwrap_or(1);
+    match (format, bits(dec)) {
+        (3, 64) => "Float64",
+        (3, 16) => "Float16",
+        (3, _) => "Float32",
+        (2, ..=8) => "Int8",
+        (2, ..=16) => "Int16",
+        (2, ..=32) => "Int32",
+        (2, _) => "Int64",
+        (_, ..=8) => "UInt8",
+        (_, ..=16) => "UInt16",
+        (_, ..=32) => "UInt32",
+        _ => "UInt64",
+    }
+}
+
 fn samples<R: Read + Seek>(dec: &mut Decoder<R>) -> usize {
     dec.find_tag_unsigned::<u16>(Tag::SamplesPerPixel).ok().flatten().unwrap_or(1).max(1) as usize
 }
@@ -1330,6 +1355,9 @@ fn decimate<R: Read + Seek>(
         return Err(err(format!("a strip or tile of {cols} × {rows} pixels is too large to read ({} MB)", bytes >> 20)));
     }
     let mut bands = (0..nbands).map(|_| super::filled(ow, oh, f32::NAN)).collect::<Result<Vec<_>>>()?;
+    // The chunks' places, read once and shared by the threads.
+    let mut table = super::lerc::Table::default();
+    table.chunks(dec);
     #[cfg(not(target_arch = "wasm32"))]
     if let Some((open, image, limits)) = open
         && examined >= PARALLEL_CHUNKS
@@ -1341,17 +1369,21 @@ fn decimate<R: Read + Seek>(
         let chunk_count = usize::try_from(examined).unwrap_or(usize::MAX);
         let threads = crate::threads::max().min(affordable.max(crate::threads::default_max())).min(chunk_count);
         if threads > 1 {
-            return decimate_parallel(chunks, bands, k, span, nodata, threads, open, image, limits);
+            return decimate_parallel(chunks, bands, declared_type(dec), k, span, nodata, threads, open, image, limits, &table);
         }
     }
     let _ = open;
     crate::progress::begin(usize::try_from(examined).unwrap_or(usize::MAX));
-    let mut data_type = "Float32";
+    let mut data_type = declared_type(dec);
     let mut rounded = vec![0u64; nbands];
-    let mut table = super::lerc::Table::default();
     for p in 0..examined {
         crate::progress::check()?;
         if let Some((plane, index)) = chunks.nth(p, span, k).and_then(|i| chunks.wanted(i, k, span)) {
+            // One the file leaves out stays no-data.
+            if table.absent(dec, index) {
+                crate::progress::step(1)?;
+                continue;
+            }
             let (buf, gaps) = read_chunk(dec, index, &mut table)?;
             let changed = rounded_bits(&buf, nodata);
             let (mut values, dt) = to_f32(buf, (ow, oh))?;
@@ -1370,6 +1402,7 @@ fn decimate<R: Read + Seek>(
 fn decimate_parallel(
     chunks: Chunks,
     bands: Vec<Vec<f32>>,
+    data_type: &'static str,
     k: u32,
     span: Span,
     nodata: Uncounted,
@@ -1377,6 +1410,7 @@ fn decimate_parallel(
     open: Opener<'_>,
     image: usize,
     limits: Limits,
+    table: &super::lerc::Table,
 ) -> Result<(Vec<Vec<f32>>, &'static str, Vec<u64>)> {
     use std::sync::Mutex;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1389,7 +1423,7 @@ fn decimate_parallel(
     let failed = AtomicBool::new(false);
     let failure: Mutex<Option<DataError>> = Mutex::new(None);
     let rounded = vec![0u64; bands.len()];
-    let out = Mutex::new((bands, "Float32", rounded));
+    let out = Mutex::new((bands, data_type, rounded));
     let fail = |e: DataError| {
         failed.store(true, Ordering::Relaxed);
         if let Ok(mut f) = failure.lock() {
@@ -1406,7 +1440,7 @@ fn decimate_parallel(
             Ok(d) => d,
             Err(e) => return fail(e),
         };
-        let mut table = super::lerc::Table::default();
+        let mut table = table.clone();
         while !failed.load(Ordering::Relaxed) {
             if let Err(e) = crate::progress::check() {
                 return fail(e);
@@ -1421,6 +1455,13 @@ fn decimate_parallel(
                 }
                 continue;
             };
+            // One the file leaves out stays no-data.
+            if table.absent(&mut dec, index) {
+                if let Err(e) = crate::progress::step(1) {
+                    return fail(e);
+                }
+                continue;
+            }
             match read_chunk(&mut dec, index, &mut table) {
                 Ok((buf, gaps)) => {
                     let changed = rounded_bits(&buf, nodata);
@@ -1961,7 +2002,15 @@ fn read_image(
     // The decoder has no LERC codec: such an image is read a chunk at a time, every chunk decoded
     // by [`super::lerc`] (#1818).
     let lerc = super::lerc::is_lerc(&mut dec);
-    let whole = if decimate_by > 1 || extra_samples || planar_tiles || chunked || lerc || span.is_some() {
+    // A sparse file's chunks aren't there to decode: the decoder fails on them, or reads another
+    // part of the file. Read a chunk at a time, they are no-data (#2761), as they are in place.
+    let by_chunk = decimate_by > 1 || extra_samples || planar_tiles || chunked || lerc || span.is_some();
+    let (chunk_count, absent) = super::lerc::Table::default().chunks(&mut dec);
+    let sparse = !by_chunk && absent > 0;
+    if absent > 0 && bits(&mut dec) < 8 {
+        return Err(err("a sparse file of fewer than 8 bits a sample isn't supported"));
+    }
+    let whole = if by_chunk || sparse {
         None
     } else {
         let mut buf = DecodingResult::U8(Vec::new());
@@ -2045,6 +2094,9 @@ fn read_image(
         super::mask::Found::Unscanned(why) => mask_lost = Some(why),
         super::mask::Found::None => {}
     }
+    // Said for a whole image, not for each part read of it: the layer it is a part of said so.
+    let absent_said =
+        (absent > 0 && span.is_none() && geo.nodata.is_none() && sidecar_nodata.is_none()).then(|| absent_note(absent, chunk_count));
     let mask_lost = mask_lost.map(|why| format!("its transparency mask isn't applied ({why}): masked pixels draw as stored"));
     // A scan keeps a stand-in transform, sized to the pixels read.
     if !geo.referenced {
@@ -2057,6 +2109,7 @@ fn read_image(
         r.lost.extend(copyright_lost);
         r.lost.extend(table_lost);
         r.lost.extend(mask_lost);
+        r.lost.extend(absent_said);
         if let Some(p) = &described {
             r.apply_pam(p, super::pam::GDAL_METADATA);
         }
@@ -2156,6 +2209,7 @@ fn read_image(
     r.lost.extend(turned);
     r.lost.extend(table_lost);
     r.lost.extend(mask_lost);
+    r.lost.extend(absent_said);
     if let Some(p) = &described {
         r.apply_pam(p, super::pam::GDAL_METADATA);
     }
@@ -2687,6 +2741,7 @@ mod tests {
                         decimate_parallel(
                             chunks,
                             vec![vec![f32::NAN; (side * side) as usize]],
+                            "UInt8",
                             k,
                             Span::whole(side, side),
                             Uncounted::new(None, None),
@@ -2694,6 +2749,7 @@ mod tests {
                             &open,
                             0,
                             Limits::default(),
+                            &super::super::lerc::Table::default(),
                         )
                     } else {
                         decimate(&mut dec, 16, 16, 1, false, k, None, Uncounted::new(None, None), None)
@@ -5398,6 +5454,70 @@ mod tests {
             out.extend(bytes);
         }
         out
+    }
+
+    /// The chunks a sparse file leaves out are no-data read whole, with one thread or several,
+    /// whole or every k-th pixel, compressed or not, and the image keeps its type (#2761).
+    #[test]
+    fn a_sparse_files_missing_chunks_are_no_data() {
+        // The byte counts of chunks `gone` set to 0, and their offsets.
+        let sparse = |mut b: Vec<u8>, gone: &[usize]| {
+            let at32 = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+            let ifd = at32(&b, 4);
+            for i in 0..u16::from_le_bytes([b[ifd], b[ifd + 1]]) as usize {
+                let e = ifd + 2 + 12 * i;
+                if [273, 279, 324, 325].contains(&u16::from_le_bytes([b[e], b[e + 1]])) {
+                    let size = if b[e + 2] == 3 { 2 } else { 4 };
+                    let table = if at32(&b, e + 4) * size <= 4 { e + 8 } else { at32(&b, e + 8) };
+                    gone.iter().for_each(|c| b[table + c * size..table + (c + 1) * size].fill(0));
+                }
+            }
+            b
+        };
+        // Strips of 4 rows, uncompressed: the second and the last one gone.
+        let data: Vec<u8> = (0..40 * 16).map(|i| (i % 251 + 1) as u8).collect();
+        let bytes = sparse(grey8(40, 16, &data, None), &[1, 3]);
+        let r = read(std::io::Cursor::new(&bytes), "holes").unwrap();
+        assert_eq!(r.data_type, "UInt8");
+        let said = "2 of its 4 tiles or strips aren't in the file, and it gives no no-data value: they are read as no data";
+        assert!(r.lost.iter().any(|n| *n == said), "{:?}", r.lost);
+        let whole = read(std::io::Cursor::new(&grey8(40, 16, &data, None)), "whole").unwrap();
+        assert!(whole.lost.is_empty(), "{:?}", whole.lost);
+        let declared = read_with_nodata(std::io::Cursor::new(&bytes), "declared", Some(255.0)).unwrap();
+        assert!(!declared.lost.iter().any(|n| *n == said), "{:?}", declared.lost);
+        for y in 0..16i64 {
+            for x in 0..40i64 {
+                let want = (y / 4 % 2 == 0).then(|| f32::from(data[(y * 40 + x) as usize]));
+                assert_eq!(r.value(0, x, y), want, "{x}, {y}");
+            }
+        }
+        // Every strip gone: all no-data, still bytes.
+        let r = read(std::io::Cursor::new(&sparse(grey8(40, 16, &data, None), &[0, 1, 2, 3])), "none").unwrap();
+        assert_eq!((r.data_type.as_str(), r.value(0, 0, 0)), ("UInt8", None));
+        // No byte counts, but offsets: chunks some writers store uncompressed, read as they were.
+        let mut bytes = grey8(40, 16, &data, None);
+        let at32 = |b: &[u8], at: usize| u32::from_le_bytes(b[at..at + 4].try_into().unwrap()) as usize;
+        let ifd = at32(&bytes, 4);
+        for e in (0..u16::from_le_bytes([bytes[ifd], bytes[ifd + 1]]) as usize).map(|i| ifd + 2 + 12 * i) {
+            if bytes[e..e + 2] == 279u16.to_le_bytes() {
+                let (table, size) = (at32(&bytes, e + 8), if bytes[e + 2] == 3 { 2 } else { 4 });
+                bytes[table..table + 4 * size].fill(0);
+            }
+        }
+        let r = read(std::io::Cursor::new(&bytes), "uncounted").unwrap();
+        assert_eq!(r.value(0, 3, 5), Some(f32::from(data[5 * 40 + 3])));
+        // LZW tiles, on several threads, then every other pixel.
+        let pixel = |x: u32, y: u32| (x * 3 + y) as f32;
+        let bytes = sparse(lzw_tiled(1100, 1000, 128, 1, pixel), &[0, 13]);
+        for (max, k) in [(usize::MAX, 1i64), (300_000, 2)] {
+            let r = read_threaded(&bytes, max).unwrap();
+            assert_eq!(i64::from(r.width), (1100 + k - 1) / k);
+            for (x, y) in [(4, 4), (126, 126), (128, 0), (0, 128), (520, 130), (1098, 998)] {
+                let tile = y / 128 * 9 + x / 128;
+                let want = (tile != 0 && tile != 13).then(|| pixel(x as u32, y as u32));
+                assert_eq!(r.value(0, x / k, y / k), want, "every {k}: {x}, {y}");
+            }
+        }
     }
 
     #[test]

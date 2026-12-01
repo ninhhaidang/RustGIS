@@ -121,11 +121,15 @@ pub(super) fn read<R: Read + Seek>(dec: &mut Decoder<R>, index: usize, step: u32
         if tile.first(step, span).is_none() {
             continue;
         }
+        let (Some(&offset), Some(&count)) = (offsets.get(c), counts.get(c)) else { continue };
+        // One a sparse file leaves out is all 0: masked, as `out` starts (#2761).
+        if (offset, count) == (0, 0) {
+            continue;
+        }
         // A tile holds every row, padded; a strip only the image's.
         let rows = if tiled { ch as u64 } else { tile.dh } as usize;
         let need =
             row_bytes.checked_mul(rows).filter(|n| *n <= MAX_CHUNK_BYTES).ok_or_else(|| err("a transparency mask's chunk is too large"))?;
-        let (Some(&offset), Some(&count)) = (offsets.get(c), counts.get(c)) else { continue };
         let count =
             usize::try_from(count).ok().filter(|n| *n <= MAX_CHUNK_BYTES).ok_or_else(|| err("a transparency mask's chunk is too large"))?;
         // Read as far as the file goes, not allocated from the claim.
@@ -229,7 +233,8 @@ mod tests {
         let mut out = vec![b'I', b'I', 42, 0, 0, 0, 0, 0];
         let (mut offsets, mut counts) = (Vec::new(), Vec::new());
         for s in strips {
-            offsets.push(out.len() as u32);
+            // An empty strip is one a sparse file leaves out.
+            offsets.push(if s.is_empty() { 0 } else { out.len() as u32 });
             counts.push(s.len() as u32);
             out.extend(s);
         }
@@ -272,6 +277,20 @@ mod tests {
                 bits.to_be_bytes().to_vec()
             })
             .collect()
+    }
+
+    /// The strips a sparse file leaves out are masked; the others are read (#2761).
+    #[test]
+    fn a_sparse_masks_missing_strips_are_masked() {
+        let mut strips = rows();
+        strips[2].clear();
+        strips[6].clear();
+        let mut dec = Decoder::new(std::io::Cursor::new(striped(10, 7, 1, 1, &strips))).expect("decoder");
+        let all = read(&mut dec, 0, 1, None).expect("mask");
+        for (i, on) in all.iter().enumerate() {
+            let (x, y) = (i % 10, i / 10);
+            assert_eq!(*on, (x + y) % 2 == 0 && y != 2 && y != 6, "{x}, {y}");
+        }
     }
 
     fn check(bytes: Vec<u8>) {
