@@ -1215,6 +1215,99 @@ pub fn paint(painter: &Painter, r: Rect, name: &str, ink: Color32, accent: Color
             p.arc(15.0, 15.0, 5.0, 200.0, 520.0, 1.5, accent);
             p.fill(&[(19.5, 9.5), (21.5, 13.5), (17.0, 12.5)], accent);
         }
+        "database" => {
+            p.rect(4.0, 5.0, 16.0, 14.0, Some(p.tint(110)), None, 0.0);
+            p.line(&[(4.0, 5.0), (4.0, 19.0)], 1.3, ink);
+            p.line(&[(20.0, 5.0), (20.0, 19.0)], 1.3, ink);
+            let rim = |y: f32, sides: std::ops::RangeInclusive<i32>| -> Vec<(f32, f32)> {
+                sides.map(|i| (i as f32 * 15.0).to_radians()).map(|a| (12.0 + 8.0 * a.cos(), y + 3.0 * a.sin())).collect()
+            };
+            p.fill(&rim(19.0, 0..=12), p.tint(110));
+            for y in [10.0, 14.5, 19.0] {
+                p.line(&rim(y, 0..=12), 1.2, ink);
+            }
+            p.fill(&rim(5.0, 0..=23), accent);
+            p.closed(&rim(5.0, 0..=23), 1.2, ink);
+        }
+        "link" => {
+            // Two links of a chain, the second through the first.
+            p.arc(8.0, 12.0, 5.0, 60.0, 300.0, 2.4, accent);
+            p.arc(16.0, 12.0, 5.0, -120.0, 120.0, 2.4, accent);
+            p.line(&[(8.0, 12.0), (16.0, 12.0)], 2.2, ink);
+        }
+        "bucket" => {
+            p.arc(12.0, 8.0, 8.0, 180.0, 360.0, 1.4, ink);
+            p.fill(&[(4.0, 8.0), (20.0, 8.0), (17.5, 21.0), (6.5, 21.0)], p.tint(110));
+            p.closed(&[(4.0, 8.0), (20.0, 8.0), (17.5, 21.0), (6.5, 21.0)], 1.4, ink);
+            p.line(&[(4.8, 12.0), (19.2, 12.0)], 1.8, accent);
+        }
+        "cube" => {
+            // A block of cells, cut in two along each edge.
+            p.fill(&[(12.0, 2.0), (21.0, 7.0), (12.0, 12.0), (3.0, 7.0)], p.tint(60));
+            p.fill(&[(3.0, 7.0), (12.0, 12.0), (12.0, 22.0), (3.0, 17.0)], p.tint(110));
+            p.fill(&[(12.0, 12.0), (21.0, 7.0), (21.0, 17.0), (12.0, 22.0)], p.tint(180));
+            p.closed(&[(12.0, 2.0), (21.0, 7.0), (21.0, 17.0), (12.0, 22.0), (3.0, 17.0), (3.0, 7.0)], 1.3, ink);
+            p.line(&[(3.0, 7.0), (12.0, 12.0), (21.0, 7.0)], 1.2, ink);
+            p.line(&[(12.0, 12.0), (12.0, 22.0)], 1.2, ink);
+            p.line(&[(3.0, 12.0), (12.0, 17.0), (21.0, 12.0)], 0.9, ink);
+            p.line(&[(7.5, 4.5), (16.5, 9.5), (16.5, 19.5)], 0.9, ink);
+            p.line(&[(16.5, 4.5), (7.5, 9.5), (7.5, 19.5)], 0.9, ink);
+        }
+        "drawing" => {
+            // A drafting triangle, its inside cut out.
+            p.fill(&[(4.0, 3.0), (21.0, 20.0), (4.0, 20.0)], p.tint(130));
+            p.closed(&[(4.0, 3.0), (21.0, 20.0), (4.0, 20.0)], 1.4, ink);
+            p.fill(&[(8.0, 12.0), (12.5, 16.5), (8.0, 16.5)], p.paper());
+            p.closed(&[(8.0, 12.0), (12.5, 16.5), (8.0, 16.5)], 1.1, ink);
+        }
+        "table_edit" => {
+            p.table(2.0, 4.0, 17.0, 15.0);
+            p.line(&[(21.0, 11.0), (14.0, 18.0)], 4.4, ink);
+            p.line(&[(21.0, 11.0), (14.0, 18.0)], 2.4, amber);
+            p.fill(&[(12.0, 21.0), (12.6, 17.4), (15.6, 20.4)], ink);
+        }
+        "connection" => {
+            // A plug and its cord.
+            p.line(&[(9.0, 2.0), (9.0, 8.0)], 1.8, ink);
+            p.line(&[(15.0, 2.0), (15.0, 8.0)], 1.8, ink);
+            p.fill(&[(5.5, 7.5), (18.5, 7.5), (18.5, 11.0), (15.5, 15.5), (8.5, 15.5), (5.5, 11.0)], accent);
+            p.closed(&[(5.5, 7.5), (18.5, 7.5), (18.5, 11.0), (15.5, 15.5), (8.5, 15.5), (5.5, 11.0)], 1.3, ink);
+            p.line(&[(12.0, 15.5), (12.0, 22.0)], 1.8, ink);
+        }
+        "observation" => {
+            // Binoculars.
+            for x in [7.0, 17.0] {
+                p.rect(x - 2.5, 4.0, 5.0, 8.0, Some(p.tint(110)), Some((1.3, ink)), 1.0);
+                p.circle(x, 15.5, 5.0, Some(p.tint(110)), Some((1.4, ink)));
+                p.circle(x, 15.5, 2.2, Some(accent), None);
+            }
+            p.rect(9.5, 8.0, 5.0, 3.0, Some(ink), None, 0.0);
+        }
+        "keyboard" => {
+            p.rect(1.5, 5.5, 21.0, 13.0, Some(p.tint(40)), Some((1.3, ink)), 2.0);
+            for x in [4.0, 8.5, 13.0, 17.5] {
+                p.rect(x, 8.0, 2.5, 2.2, Some(ink), None, 0.4);
+                p.rect(x, 11.3, 2.5, 2.2, Some(ink), None, 0.4);
+            }
+            p.rect(7.0, 14.7, 10.0, 1.8, Some(accent), None, 0.4);
+        }
+        "quick_access" => {
+            // A toolbar of buttons, one being added.
+            p.rect(1.5, 5.0, 21.0, 9.0, Some(p.tint(40)), Some((1.3, ink)), 2.0);
+            for x in [4.0, 10.0, 16.0] {
+                p.rect(x, 7.5, 4.0, 4.0, Some(accent), None, 0.8);
+            }
+            p.plus_badge(18.0, 18.0);
+        }
+        "project_globe" | "project_layers" => {
+            paint(painter, r, "open", ink, accent);
+            p.circle(17.0, 17.0, 6.2, Some(p.paper()), None);
+            if name == "project_globe" {
+                p.globe(17.0, 17.0, 5.0);
+            } else {
+                p.layers(12.0, 13.0, 0.5);
+            }
+        }
         "graphics_layer" => {
             p.layers(2.0, 4.0, 0.9);
             p.circle(17.0, 16.0, 4.0, Some(accent), Some((1.2, ink)));
@@ -1330,6 +1423,18 @@ pub const ALL: &[&str] = &[
     "web_data",
     "add_folder",
     "open",
+    "database",
+    "link",
+    "bucket",
+    "cube",
+    "drawing",
+    "table_edit",
+    "connection",
+    "observation",
+    "keyboard",
+    "quick_access",
+    "project_globe",
+    "project_layers",
     "select",
     "select_attr",
     "select_loc",

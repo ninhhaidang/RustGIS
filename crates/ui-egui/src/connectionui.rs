@@ -229,6 +229,16 @@ pub(crate) const KINDS: [(&str, &str); 13] = [
     ("s3", "S3"),
 ];
 
+/// The icon of a connection kind, as the Data Sources pane shows its sources.
+pub(crate) fn icon(kind: &str) -> &'static str {
+    match kind {
+        kind if DATABASE_KINDS.contains(&kind) => "database",
+        "stac" => "search",
+        "s3" => "bucket",
+        _ => "globe_view",
+    }
+}
+
 /// The kinds Add From Service connects to.
 pub(crate) const SERVICE_KINDS: &[&str] = &["service", "wms", "wmts", "wfs", "wcs", "ogcapi", "arcgis", "csw"];
 

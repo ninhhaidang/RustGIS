@@ -540,32 +540,32 @@ fn home_tab(app: &mut RustGisApp, ui: &mut Ui) {
             "Add data from another source or use a data-adding option.",
             true,
             |ui, app| {
-                menu_item(ui, app, "", "Delimited Text…", "ui.addDelimited", Value::Null);
-                menu_item(ui, app, "", "DXF…", "ui.addDxf", Value::Null);
-                menu_item(ui, app, "", "Geocode Addresses…", "ui.dialog", json!({"name": "geocode"}));
-                menu_item(ui, app, "", "From URL…", "ui.addUrl", Value::Null);
-                menu_item(ui, app, "", "From Service…", "ui.addService", Value::Null);
-                menu_item(ui, app, "", "Zarr…", "ui.dialog", json!({"name": "zarr"}));
+                menu_item(ui, app, "table", "Delimited Text…", "ui.addDelimited", Value::Null);
+                menu_item(ui, app, "drawing", "DXF…", "ui.addDxf", Value::Null);
+                menu_item(ui, app, "locate", "Geocode Addresses…", "ui.dialog", json!({"name": "geocode"}));
+                menu_item(ui, app, "link", "From URL…", "ui.addUrl", Value::Null);
+                menu_item(ui, app, "globe_view", "From Service…", "ui.addService", Value::Null);
+                menu_item(ui, app, "cube", "Zarr…", "ui.dialog", json!({"name": "zarr"}));
                 // Databases are read through DuckDB, a program the browser can't run. A phone keeps
                 // the row: its PostGIS, MySQL and SQL Server connections need no program, and a
                 // DuckDB database refused there says why (#1902).
                 #[cfg(not(target_arch = "wasm32"))]
-                menu_item(ui, app, "", "Database…", "ui.dialog", json!({"name": "addDatabase"}));
+                menu_item(ui, app, "database", "Database…", "ui.dialog", json!({"name": "addDatabase"}));
                 #[cfg(not(target_arch = "wasm32"))]
-                menu_item(ui, app, "", "Edit GeoPackage Table…", "ui.dialog", json!({"name": "gpkgAddLayer"}));
-                menu_item(ui, app, "", "S3…", "ui.dialog", json!({"name": "s3"}));
-                submenu_row(ui, "", tl!("New Connection"), |ui| {
+                menu_item(ui, app, "table_edit", "Edit GeoPackage Table…", "ui.dialog", json!({"name": "gpkgAddLayer"}));
+                menu_item(ui, app, "bucket", "S3…", "ui.dialog", json!({"name": "s3"}));
+                submenu_row(ui, "connection", tl!("New Connection"), |ui| {
                     for (kind, label) in crate::connectionui::KINDS {
                         // Database drivers aren't built for the browser.
                         if cfg!(target_arch = "wasm32") && rustgis_engine::connections::DATABASE_KINDS.contains(&kind) {
                             continue;
                         }
-                        menu_item(ui, app, "", label, "ui.connection", json!({"kind": kind}));
+                        menu_item(ui, app, crate::connectionui::icon(kind), label, "ui.connection", json!({"kind": kind}));
                         // An Esri enterprise geodatabase is a SQL Server connection, entered as
                         // ArcGIS Pro asks for it or from its .sde file.
                         if kind == "sqlserver" {
                             let form = json!({"kind": "sqlserver", "form": true});
-                            menu_item(ui, app, "", "Enterprise Geodatabase…", "ui.connection", form);
+                            menu_item(ui, app, "database", "Enterprise Geodatabase…", "ui.connection", form);
                         }
                     }
                 });
@@ -744,12 +744,23 @@ fn web_data_menu(ui: &mut Ui, app: &mut RustGisApp) {
     });
 }
 
+/// The icon of sample layer `name`: its geometry's.
+pub(crate) fn sample_icon(name: &str) -> &'static str {
+    match name {
+        "countries" | "lakes" => "polygon_layer",
+        "cities" => "point_layer",
+        "rivers" => "line_layer",
+        _ => "map",
+    }
+}
+
+/// The sample layers, each with its geometry's icon: in the Add Data menu and the Add Sample dialog.
 pub(crate) fn sample_data_gallery(ui: &mut Ui, app: &mut RustGisApp) {
     ui.label(egui::RichText::new(tl!("Sample data (Natural Earth)")).small().weak());
     for (name, label) in
         [("countries", "World Countries"), ("cities", "Populated Places"), ("rivers", "Major Rivers"), ("lakes", "Major Lakes")]
     {
-        menu_item(ui, app, "", label, "layer.addSample", json!({"name": name}));
+        menu_item(ui, app, sample_icon(name), label, "layer.addSample", json!({"name": name}));
     }
 }
 
@@ -1582,17 +1593,18 @@ fn layer_templates_group(app: &mut RustGisApp, ui: &mut Ui) {
     });
 }
 
+/// The layer templates, each with its geometry's icon: in the Layer Templates menu and its dialog.
 pub(crate) fn layer_templates_gallery(ui: &mut Ui, app: &mut RustGisApp) {
-    for (id, label) in [
-        ("points", "Points"),
-        ("lines", "Lines"),
-        ("polygons", "Polygons"),
-        ("places", "Places (name, category, address, rating)"),
-        ("routes", "Routes (name, surface, length)"),
-        ("areas", "Areas (name, land use, area)"),
-        ("observations", "Observations (observer, date, species, count)"),
+    for (id, icon, label) in [
+        ("points", "point_layer", "Points"),
+        ("lines", "line_layer", "Lines"),
+        ("polygons", "polygon_layer", "Polygons"),
+        ("places", "point_layer", "Places (name, category, address, rating)"),
+        ("routes", "line_layer", "Routes (name, surface, length)"),
+        ("areas", "polygon_layer", "Areas (name, land use, area)"),
+        ("observations", "observation", "Observations (observer, date, species, count)"),
     ] {
-        menu_item(ui, app, "add_data", label, "layer.template", json!({"template": id}));
+        menu_item(ui, app, icon, label, "layer.template", json!({"template": id}));
     }
 }
 
@@ -4126,9 +4138,19 @@ fn settings_tab(app: &mut RustGisApp, ui: &mut Ui) {
                 }
             }
         });
-        big(ui, app, "command", "Keyboard\nShortcuts", "Customize keyboard shortcuts.", "ui.customizeShortcuts", Value::Null, false, false);
+        big(
+            ui,
+            app,
+            "keyboard",
+            "Keyboard\nShortcuts",
+            "Customize keyboard shortcuts.",
+            "ui.customizeShortcuts",
+            Value::Null,
+            false,
+            false,
+        );
         let qa = app.ui.quick_access.clone();
-        big_form_menu(ui, app, "command", "Quick\nAccess", "Choose extra buttons for the Quick Access Toolbar.", move |ui, app| {
+        big_form_menu(ui, app, "quick_access", "Quick\nAccess", "Choose extra buttons for the Quick Access Toolbar.", move |ui, app| {
             for (id, label) in QUICK {
                 let mut on = qa.iter().any(|c| c == id);
                 if ui.checkbox(&mut on, tl!(*label)).clicked() {
@@ -4522,8 +4544,8 @@ fn help_tab(app: &mut RustGisApp, ui: &mut Ui) {
                 false,
             );
         }
-        big(ui, app, "command", "Command\nSearch", "Find any command by name (Ctrl+K).", "ui.commandSearch", Value::Null, false, false);
-        big(ui, app, "settings", "Shortcuts", "Keyboard shortcuts.", "ui.shortcuts", Value::Null, false, false);
+        big(ui, app, "search", "Command\nSearch", "Find any command by name (Ctrl+K).", "ui.commandSearch", Value::Null, false, false);
+        big(ui, app, "keyboard", "Shortcuts", "Keyboard shortcuts.", "ui.shortcuts", Value::Null, false, false);
     });
 }
 

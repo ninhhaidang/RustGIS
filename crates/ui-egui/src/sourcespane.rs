@@ -114,17 +114,17 @@ pub fn save_connections(app: &mut RustGisApp) {
     }
 }
 
+/// The icon of a source kind (Favourites, Recent and Library); connections have [`crate::connectionui::icon`].
 fn icon_of(kind: &str) -> &'static str {
     match kind {
         "file" => "add_data",
-        "url" => "web_map",
+        "url" => "link",
         "tiles" => "basemap",
         "service" => "globe_view",
-        "database" => "table",
-        "zarr" => "raster_layer",
+        "database" => "database",
+        "zarr" => "cube",
         "stac" => "search",
-        "sample" => "map",
-        "s3" => "package",
+        "s3" => "bucket",
         _ => "add_data",
     }
 }
@@ -206,7 +206,8 @@ pub fn open(app: &mut RustGisApp, s: &Source) -> Result<(), String> {
 fn row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, s: &Source, list: Option<&str>) {
     ui.horizontal(|ui| {
         let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
-        icons::paint(ui.painter(), r, icon_of(&s.kind), t.icon, t.accent);
+        let icon = if s.kind == "sample" { crate::ribbon::sample_icon(&s.address) } else { icon_of(&s.kind) };
+        icons::paint(ui.painter(), r, icon, t.icon, t.accent);
         let resp = ui.link(&s.name).on_hover_text(&s.address);
         if resp.clicked()
             && let Err(e) = open(app, s)
@@ -330,15 +331,7 @@ fn connection_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, c: &Connection)
 
 /// A connection's icon, name, kind and menu. True when the name was clicked.
 fn connection_header(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, c: &Connection, unavailable: bool) -> bool {
-    let icon = if DATABASE_KINDS.contains(&c.kind.as_str()) {
-        "table"
-    } else {
-        match c.kind.as_str() {
-            "stac" => "search",
-            "s3" => "package",
-            _ => "globe_view",
-        }
-    };
+    let icon = crate::connectionui::icon(&c.kind);
     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
     icons::paint(ui.painter(), r, icon, t.icon, t.accent);
     let response = if unavailable {
