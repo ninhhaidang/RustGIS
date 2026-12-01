@@ -529,6 +529,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     let new_columns = legend_columns_param(p)?;
     let new_names = legend_names_param(p)?;
     let new_counts = legend_counts_param(p)?;
+    let new_one_row = legend_one_row_param(p)?;
     let kind_of = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind);
     let is_legend = kind_of.is_some_and(|k| matches!(k, ElementKind::Legend { .. }));
     let is_table = kind_of.is_some_and(|k| matches!(k, ElementKind::Table { .. }));
@@ -577,8 +578,12 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if new_columns.is_some() && !is_legend {
         return Err(ONLY_LEGEND_COLUMNS.into());
     }
-    if let Some(ElementKind::Legend { column_breaks, columns, fit, .. }) = kind_of {
-        columns_set_by_breaks(
+    if new_one_row.is_some() && !is_legend {
+        return Err(ONLY_LEGEND_ONE_ROW.into());
+    }
+    if let Some(ElementKind::Legend { column_breaks, one_row, columns, fit, .. }) = kind_of {
+        columns_set_elsewhere(
+            new_one_row.unwrap_or(*one_row),
             (new_breaks.as_deref().unwrap_or(column_breaks), new_breaks.is_some()),
             (new_columns.unwrap_or(*columns), new_columns.is_some()),
             (new_fit.unwrap_or(*fit), new_fit.is_some()),
@@ -728,6 +733,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             exclude,
             layer_order,
             column_breaks,
+            one_row,
             columns,
             labels,
             text_size,
@@ -762,6 +768,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(v) = new_fit {
                 *fit = v;
+            }
+            if let Some(one) = new_one_row {
+                *one_row = one;
             }
             if let Some(shown) = new_names {
                 *show_layer_names = LayerNames::from_shown(shown);

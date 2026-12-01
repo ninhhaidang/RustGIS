@@ -1,4 +1,5 @@
-//! What the Format pane sends for a legend's column breaks (#3445).
+//! What the Format pane sends for what sets a legend's columns: its column breaks (#3445) and its
+//! one row (#3487).
 
 use rustgis_engine::map::layout::{LegendFit, MAX_LEGEND_COLUMNS};
 use serde_json::{Value, json};
@@ -23,12 +24,34 @@ pub(super) fn break_change(
         if columns > 1 {
             change["columns"] = json!(1);
         }
-        let kept = match fit.kept() {
-            LegendFit::AdjustColumns => Some(LegendFit::Manual),
-            LegendFit::AdjustColumnsAndSize => Some(LegendFit::AdjustSize),
-            _ => None,
-        };
-        if let Some(fit) = kept {
+        if let Some(fit) = adding_none(fit) {
+            change["fit"] = json!(fit.code());
+        }
+    }
+    change
+}
+
+/// The fit that adds no column in place of `fit`, when it adds them.
+fn adding_none(fit: LegendFit) -> Option<LegendFit> {
+    match fit.kept() {
+        LegendFit::AdjustColumns => Some(LegendFit::Manual),
+        LegendFit::AdjustColumnsAndSize => Some(LegendFit::AdjustSize),
+        _ => None,
+    }
+}
+
+/// The `layout.update` that lays a legend in one row (`on`) or stops. One row sets the columns, so
+/// the same call takes off what else sets them, which the command refuses beside it.
+pub(super) fn one_row_change((columns, fit): (usize, LegendFit), broken: bool, on: bool) -> Value {
+    let mut change = json!({"oneRow": on});
+    if on {
+        if columns > 1 {
+            change["columns"] = json!(1);
+        }
+        if broken {
+            change["columnBreaks"] = json!([]);
+        }
+        if let Some(fit) = adding_none(fit) {
             change["fit"] = json!(fit.code());
         }
     }
@@ -38,9 +61,11 @@ pub(super) fn break_change(
 /// Why a layer's check can't be ticked, if it can't: a layer left out or the first listed starts
 /// no column of its own, and `breaks` already set can fill the columns a legend has. A ticked one
 /// is never disabled: its break can always come off, which frees Columns and the fits.
-pub(super) fn break_mark(listed: bool, first: bool, on: bool, breaks: usize) -> Option<String> {
+pub(super) fn break_mark(listed: bool, first: bool, on: bool, breaks: usize, one_row: bool) -> Option<String> {
     if on {
         None
+    } else if one_row {
+        Some(tl!("Set by One row").into())
     } else if !listed {
         Some(tl!("Not listed in the legend").into())
     } else if first {
@@ -69,12 +94,24 @@ mod tests {
     #[test]
     fn a_check_says_why_it_cant_be_ticked() {
         let most = MAX_LEGEND_COLUMNS - 1;
-        assert_eq!(break_mark(true, false, false, most - 1), None);
+        assert_eq!(break_mark(true, false, false, most - 1, false), None);
         let full = format!("A legend has at most {MAX_LEGEND_COLUMNS} columns");
-        assert_eq!(break_mark(true, false, false, most), Some(full));
-        assert_eq!(break_mark(false, false, false, 0).as_deref(), Some("Not listed in the legend"));
-        assert_eq!(break_mark(true, true, false, 0).as_deref(), Some("The first layer starts the first column"));
-        assert_eq!(break_mark(false, true, true, most), None, "a ticked one always comes off");
+        assert_eq!(break_mark(true, false, false, most, false), Some(full));
+        assert_eq!(break_mark(false, false, false, 0, false).as_deref(), Some("Not listed in the legend"));
+        assert_eq!(break_mark(true, true, false, 0, false).as_deref(), Some("The first layer starts the first column"));
+        assert_eq!(break_mark(false, true, true, most, false), None, "a ticked one always comes off");
+    }
+
+    #[test]
+    fn one_row_takes_off_what_else_sets_the_columns() {
+        use LegendFit::{AdjustColumnsAndSize, Manual};
+        assert_eq!(one_row_change(PLAIN, false, true), json!({"oneRow": true}));
+        assert_eq!(
+            one_row_change((3, AdjustColumnsAndSize), true, true),
+            json!({"oneRow": true, "columns": 1, "columnBreaks": [], "fit": "adjustSize"})
+        );
+        assert_eq!(one_row_change((1, Manual), false, false), json!({"oneRow": false}));
+        assert_eq!(break_mark(true, false, false, 0, true).as_deref(), Some("Set by One row"));
     }
 
     #[test]

@@ -675,6 +675,7 @@ impl Layout {
                     exclude,
                     layer_order,
                     column_breaks,
+                    one_row,
                     columns,
                     labels,
                     text_size,
@@ -715,6 +716,16 @@ impl Layout {
                     column_breaks.truncate(MAX_LEGEND_COLUMNS - 1);
                     cut |= column_breaks.len() < broken;
                     *columns = legend_columns_in_range(*columns);
+                    // One row sets the columns: what the commands refuse beside it goes.
+                    if *one_row {
+                        *columns = 1;
+                        column_breaks.clear();
+                        *fit = match *fit {
+                            LegendFit::AdjustColumns => LegendFit::Manual,
+                            LegendFit::AdjustColumnsAndSize => LegendFit::AdjustSize,
+                            kept => kept,
+                        };
+                    }
                     // The same for the names labelled; a label is cut to its length, and a blank
                     // one shows the name, as it would without.
                     labels.retain(|_, label| !label.trim().is_empty());

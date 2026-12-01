@@ -121,13 +121,18 @@ pub(in crate::cmd::layout) fn say_raster_keys(s: &mut Session, li: usize, id: u3
 /// and, in columns, at a text size of its own or under a fit, which can stop fitting, when its box
 /// or what it lists changes. A move changes neither.
 pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) -> bool {
-    let ElementKind::Legend { columns, column_breaks, text_size, fit, .. } = kind else { return false };
+    let ElementKind::Legend { columns, column_breaks, one_row, text_size, fit, .. } = kind else { return false };
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
-    let watched =
-        *columns > 1 || !column_breaks.is_empty() || *text_size != rustgis_map::layout::LEGEND_TEXT_PT || fit.kept() != LegendFit::Manual;
+    let watched = *columns > 1
+        || *one_row
+        || !column_breaks.is_empty()
+        || *text_size != rustgis_map::layout::LEGEND_TEXT_PT
+        || fit.kept() != LegendFit::Manual;
     let refitted =
         ["w", "h", "title", "allClasses", "hideOther", "exclude", "layerOrder", "labels", "classLabels"].iter().any(|k| given(k));
-    ["columns", "showNoData", "labels", "classLabels", "fit", "showLayerNames", "showCounts", "subtitle", "sizes"].iter().any(|k| given(k))
+    ["columns", "showNoData", "labels", "classLabels", "fit", "showLayerNames", "showCounts", "subtitle", "sizes", "oneRow"]
+        .iter()
+        .any(|k| given(k))
         || p.get("textSize").is_some()
         || (watched && refitted)
         || given("columnBreaks")
@@ -149,6 +154,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         exclude,
         layer_order,
         column_breaks,
+        one_row,
         columns,
         labels,
         text_size,
@@ -175,6 +181,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
     let layer_order = layer_order.clone();
     let column_breaks = column_breaks.clone();
     let sizes = *sizes;
+    let one_row = *one_row;
     let found = shown
         .and_then(|(name, center, scale)| Some((s.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name))?, center, scale)));
     let Some((map, center, scale)) = found else {
@@ -191,13 +198,14 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         exclude: &exclude,
         layer_order: &layer_order,
         column_breaks: &column_breaks,
+        one_row,
         labels: &labels,
         class_labels: &class_labels,
         show_counts,
         sizes,
     };
-    // Broken into columns, how many it draws is the drawing's to say.
-    let measured = if fit == LegendFit::Manual && column_breaks.is_empty() {
+    // Broken into columns or in one row, how many it draws is the drawing's to say.
+    let measured = if fit == LegendFit::Manual && column_breaks.is_empty() && !one_row {
         let n = rustgis_map::layout::legend_columns_in_range(columns);
         crate::render::layout::legend_size_asked_mm(map, at, &asked, n).map(|size| (n, overflows(size, room)))
     } else {
@@ -302,6 +310,19 @@ pub(crate) fn legend_names_param(p: &Value) -> Result<Option<bool>, String> {
         None | Some(Value::Null) => Ok(None),
         Some(Value::Bool(shown)) => Ok(Some(*shown)),
         Some(_) => Err("showLayerNames is true or false".into()),
+    }
+}
+
+/// The refusal for `oneRow` on an element other than a legend.
+pub(in crate::cmd::layout) const ONLY_LEGEND_ONE_ROW: &str = "only legends take oneRow";
+
+/// The `"oneRow"` a legend is given, `true` or `false` only (`null` is not given): the one reader
+/// the commands and the `layout-legend-one-row` capability check share.
+pub(crate) fn legend_one_row_param(p: &Value) -> Result<Option<bool>, String> {
+    match p.get("oneRow") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(one)) => Ok(Some(*one)),
+        Some(_) => Err("oneRow is true or false".into()),
     }
 }
 
@@ -428,16 +449,24 @@ pub(in crate::cmd::layout) fn legend_column_breaks(
     Ok(Some(names))
 }
 
-/// Refuses columns of its own, or a fit that adds them, beside the layers a legend starts its
-/// columns at: those set its columns. `breaks`, `columns` and `fit` are what the legend would end
-/// with, each with whether this command gave it; what a legend already held is refused only when
-/// the command gives it breaks.
-pub(in crate::cmd::layout) fn columns_set_by_breaks(
+/// Refuses columns of its own, or a fit that adds them, beside what sets a legend's columns: the
+/// layers it starts them at (#3445), or its one row (#3487), which takes no such layers either.
+/// `one_row`, `breaks`, `columns` and `fit` are what the legend would end with; all but the first
+/// each with whether this command gave it, since what a legend already held beside breaks is refused
+/// only when the command gives it breaks. A legend in one row holds none of them.
+pub(in crate::cmd::layout) fn columns_set_elsewhere(
+    one_row: bool,
     (breaks, breaks_given): (&[String], bool),
     (columns, columns_given): (usize, bool),
     (fit, fit_given): (LegendFit, bool),
 ) -> Result<(), String> {
     let adds = matches!(fit.kept(), LegendFit::AdjustColumns | LegendFit::AdjustColumnsAndSize);
+    if one_row && (columns > 1 || adds || !breaks.is_empty()) {
+        return Err(
+            r#"oneRow sets the legend's columns: give "columns": 1, "columnBreaks": [] and a fit that adds none, or "oneRow": false"#
+                .into(),
+        );
+    }
     if !breaks.is_empty() && (columns > 1 && (breaks_given || columns_given) || adds && (breaks_given || fit_given)) {
         return Err(
             r#"columnBreaks sets the legend's columns: give "columns": 1 and a fit that adds none, or take the breaks off with []"#.into(),

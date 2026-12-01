@@ -136,6 +136,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-extent-numbers",
     "layout-legend-order",
     "layout-legend-column-breaks",
+    "layout-legend-one-row",
     "layout-picture-source",
     "layout-scale-bar-details",
     "label-guide",
@@ -2868,7 +2869,7 @@ pub(crate) fn layout_notices(
     let adjusted = total(|r| r.elements_adjusted);
     if adjusted > 0 {
         notices.push(format!(
-            "{name}: {adjusted} layout element(s) with a value out of range, a repeated id, an over-long name, a missing map frame reference, a repeated extent indicator or a background on a map frame repaired {when} (in {})",
+            "{name}: {adjusted} layout element(s) with a value out of range, a repeated id, an over-long name, a missing map frame reference, a repeated extent indicator, a background on a map frame or columns beside a legend's one row repaired {when} (in {})",
             layout_names(repairs, |r| r.elements_adjusted)
         ));
     }

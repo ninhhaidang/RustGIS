@@ -149,6 +149,11 @@ pub enum ElementKind {
         /// saved before keep their bytes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         column_breaks: Vec<String>,
+        /// Every entry side by side in one row, however many (#3487): it sets the columns, so `columns`
+        /// and `column_breaks` are not used with it. Left out when off, so layouts saved before keep
+        /// their bytes.
+        #[serde(default, skip_serializing_if = "is_false")]
+        one_row: bool,
         /// The columns its rows are laid in, 1 to [`MAX_LEGEND_COLUMNS`], under its title: as even
         /// as they can be, a layer's name staying with the row under it. Under a fit that adds
         /// columns ([`LegendFit::AdjustColumns`], [`LegendFit::AdjustColumnsAndSize`]), the fewest

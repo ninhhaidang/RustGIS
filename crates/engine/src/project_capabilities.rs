@@ -193,6 +193,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-extent-numbers", command_numbers_extents),
     ("layout-legend-order", command_uses_legend_order),
     ("layout-legend-column-breaks", command_uses_legend_column_breaks),
+    ("layout-legend-one-row", command_uses_legend_one_row),
     ("layout-picture-source", command_uses_picture_source),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
@@ -693,6 +694,33 @@ fn command_uses_legend_column_breaks(id: &str, params: &Value) -> bool {
 /// Whether a layout element is a legend that says where its columns start.
 fn legend_breaks_columns(e: &rustgis_map::layout::Element) -> bool {
     matches!(&e.kind, rustgis_map::layout::ElementKind::Legend { column_breaks, .. } if !column_breaks.is_empty())
+}
+
+/// A layout command that lays a legend in one row (#3487): an older reader ignores `oneRow`, and a
+/// legend saved with it, drawing its rows in one column. `false` and `null` ask for what it draws.
+fn command_uses_legend_one_row(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => matches!(crate::cmd::layout::legend_one_row_param(params), Ok(Some(true))),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(params, &["\"one_row\""], legend_in_one_row),
+        // It opens its `text` only, whatever else the step holds.
+        "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(text_lays_a_legend_in_one_row),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_one_row)),
+        _ => false,
+    }
+}
+
+/// Whether a project's saved text requires `layout-legend-one-row`, as one saved would: its
+/// layouts', its steps' and its notebooks'. Parsed only when the text names the key, either way it
+/// is written, may hide it ([`may_hide_a_key`]), or holds a step's base64 `data` ([`names_data`]).
+/// Read without repair, so asking reads nothing the text names.
+fn text_lays_a_legend_in_one_row(text: &str) -> bool {
+    (["one_row", "oneRow"].iter().any(|key| text.contains(key)) || may_hide_a_key(text) || names_data(text))
+        && Project::from_peer_raw(text).is_ok_and(|p| p.required_capabilities().contains(&"layout-legend-one-row"))
+}
+
+/// Whether a layout element is a legend in one row.
+fn legend_in_one_row(e: &rustgis_map::layout::Element) -> bool {
+    matches!(&e.kind, rustgis_map::layout::ElementKind::Legend { one_row: true, .. })
 }
 
 /// A layout command that makes a legend show feature counts (#3237): an older reader ignores
@@ -1907,6 +1935,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(extent_numbers_features), "layout-extent-numbers"),
         (elements().any(legend_orders_layers), "layout-legend-order"),
         (elements().any(legend_breaks_columns), "layout-legend-column-breaks"),
+        (elements().any(legend_in_one_row), "layout-legend-one-row"),
         (elements().any(pictures_with_files), "layout-picture-source"),
         (elements().any(bar_details), "layout-scale-bar-details"),
         (layouts.iter().any(|l| l.paper.is_some()), "layout-page-color"),
@@ -1977,6 +2006,29 @@ fn script_uses_table_export_order(script: &str) -> bool {
 mod tests {
     use super::*;
     use serde_json::{Value, json};
+
+    /// The one-row check of a step that opens an inline project asks only what that project
+    /// needs: a raster it names, read in place from a server, is never asked for.
+    #[test]
+    fn the_one_row_check_of_an_inline_project_reads_nothing_it_names() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let scene = format!("http://{}/one-row/scene.tif", listener.local_addr().unwrap());
+        let mut s = crate::Session::new(Project::default());
+        s.map_mut().add_raster("Scene".to_string(), rustgis_map::raster::RasterLayer::unread_in_place(scene.clone()));
+        s.run("layout.new", &json!({"template": "map"})).unwrap();
+        let legend = s.project.layouts[0].elements.iter().find(|e| e.kind.code() == "legend").unwrap().id;
+        s.run("layout.update", &json!({"element": legend, "oneRow": true})).unwrap();
+        let (text, _) = s.project.saved_text(None).unwrap();
+        crate::render::rustgis_tiles::cache::allow_named(&scene);
+        s.wait_in_place_reads();
+        while listener.accept().is_ok() {}
+        assert!(command_uses_legend_one_row("project.openText", &json!({"text": text})));
+        for _ in 0..20 {
+            assert_eq!(listener.accept().map(|_| ()).unwrap_err().kind(), std::io::ErrorKind::WouldBlock, "the raster was read");
+            std::thread::sleep(std::time::Duration::from_millis(50)); // test-wait: a read that must not happen signals nothing, so a stray one gets time to arrive
+        }
+    }
 
     /// A coordinate system saved with its WKT requires `crs-wkt` only when its PROJ definition,
     /// which an older release reads, doesn't place points as the WKT does: one in grads (NTF
@@ -2311,6 +2363,7 @@ mod tests {
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
             (&["layout-legend-column-breaks"], "layout.update", json!({"element": 1, "columnBreaks": ["a"]})),
+            (&["layout-legend-one-row"], "layout.update", json!({"element": 1, "oneRow": true})),
             (&["layout-picture-source"], "layout.update", json!({"element": 1, "path": "logo.png"})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),

@@ -584,6 +584,7 @@ fn layout_export_keeps_all_drawn_legend_classes() {
             exclude: vec![],
             layer_order: Default::default(),
             column_breaks: Default::default(),
+            one_row: false,
             columns: 1,
             labels: Default::default(),
             color: None,

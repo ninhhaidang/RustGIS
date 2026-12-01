@@ -2072,6 +2072,27 @@ fn a_legends_column_breaks_save_only_when_set_and_load_into_range() {
     assert_eq!(load(&["a", "b", "c", "d", "e", "f", "g"]), (json!(["a", "b", "c", "d", "e"]), 1, 1));
 }
 
+/// A legend's one row (#3487) saves only when on; a hand-edited file's columns beside it are
+/// dropped, as the commands refuse them, and counted.
+#[test]
+fn a_legends_one_row_saves_only_when_on_and_drops_the_columns_beside_it() {
+    use serde_json::json;
+    let set = r#"{"Legend":{"frame":1,"title":"L","all_classes":false,"hide_other":false,"one_row":true}}"#;
+    let k: ElementKind = serde_json::from_str(set).unwrap();
+    assert_eq!(serde_json::to_string(&k).unwrap(), set);
+    let frame = json!({"id": 1, "name": "f", "x": 0, "y": 0, "w": 100, "h": 100,
+        "kind": {"MapFrame": {"map": "M", "center": {"x": 0, "y": 0}, "scale": 1e6}}});
+    let legend = json!({"id": 2, "name": "l", "x": 0, "y": 0, "w": 50, "h": 50, "kind": {"Legend": {"frame": 1, "title": "L",
+        "all_classes": false, "hide_other": false, "one_row": true, "columns": 4, "column_breaks": ["a"], "fit": "adjustColumnsAndSize"}}});
+    let mut l: Layout = serde_json::from_value(json!({"name": "x", "width": 297, "height": 210, "elements": [frame, legend]})).unwrap();
+    let repairs = l.clamp();
+    let saved = serde_json::to_value(&l.element(2).unwrap().kind).unwrap()["Legend"].clone();
+    assert_eq!(saved["columns"], serde_json::Value::Null);
+    assert_eq!(saved["column_breaks"], serde_json::Value::Null);
+    assert_eq!(saved["fit"], json!("adjustSize"));
+    assert_eq!(repairs.elements_adjusted, 1);
+}
+
 /// A legend's class labels (#3187) save only when set; a hand-edited file's are brought into
 /// range and counted, and never fail the read.
 #[test]

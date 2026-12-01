@@ -4380,6 +4380,28 @@ fn a_legends_column_breaks_disable_columns_and_the_fits_that_add_them() {
     assert_eq!(disabled(&mut h), (false, [false; 4]), "the breaks taken off");
 }
 
+/// One row takes off the columns and the fit that adds them in the one step, and disables Columns,
+/// those fits and the layers' column checks, as the command refuses them (#3487).
+#[test]
+fn a_legends_one_row_check_takes_its_columns_and_disables_them() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::map::layout::{ElementKind, LegendFit};
+    let (mut h, li, legend, drawn) = a_legend_to_break(0);
+    h.state_mut().run("layout.update", json!({"element": legend, "columns": 3, "fit": "adjustColumns"})).unwrap();
+    h.run_steps(3);
+    let depth = h.state().session.undo_depth();
+    h.get_by_role_and_label(Role::CheckBox, "One row").click();
+    h.run_steps(3);
+    let kind = h.state().session.project.layouts[li].element(legend).unwrap().kind.clone();
+    let ElementKind::Legend { one_row, columns, fit, .. } = kind else { panic!("a legend") };
+    assert_eq!((one_row, columns, fit), (true, 1, LegendFit::Manual));
+    assert_eq!(h.state().session.undo_depth(), depth + 1);
+    assert!(h.get_by_role_and_label(Role::SpinButton, "Columns").accesskit_node().is_disabled());
+    let check = format!("{} starts a column", drawn[1]);
+    assert!(h.get_by_role_and_label(Role::CheckBox, &check).accesskit_node().is_disabled());
+}
+
 /// The sample's layers, as a legend draws them, with `more` copies of the first to reach past the
 /// column limit, and its legend selected in the Format pane with the Layers section open.
 fn a_legend_to_break(more: usize) -> (egui_kittest::Harness<'static, RustGisApp>, usize, u32, Vec<String>) {

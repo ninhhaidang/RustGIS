@@ -661,6 +661,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     sets Columns to 1 and a fit that adds columns to the one that doesn't, in one undo step, and
     both stay disabled while a break is set. **Remove Column Breaks**, under Columns, takes every
     break off, one on a layer the legend no longer lists too.
+  - **One row** (`"oneRow": true`, **One row** under Columns in Format): every entry side by
+    side in one row, however many there are. With layer names shown, the names are on a line of
+    their own, each over its layer's classes, and every entry is on the line under them; a name
+    wider than its classes moves the next layer along. One row sets the columns, so `"columns"`
+    above 1, `"columnBreaks"` and the fits that add columns are refused beside it, and checking it
+    in Format takes them off in the same step. A row wider than the box closes up, as columns do;
+    **Shrink the text** (`"adjustSize"`) makes the text smaller, down to 4 points, to fit it. Point
+    symbols keep their size, so a row can still be wider than the box, which is then said.
   - **Labels**: a legend can show a layer under a label instead of its name, so a layer named for
     a plugin or a script (`BrasilData: Setores censitários 2022 (MG)`, `setores_mg_2022_clip`)
     reads well on the page while it keeps its name everywhere else. Scripts give

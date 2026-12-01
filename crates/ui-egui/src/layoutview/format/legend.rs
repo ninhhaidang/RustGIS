@@ -1,7 +1,7 @@
 //! A legend's Format rows.
 
 use super::checklist::{Details, Mark, Pick, Row, Spec, checklist};
-use super::legend_breaks::{break_change, break_mark};
+use super::legend_breaks::{break_change, break_mark, one_row_change};
 use super::*;
 use crate::RustGisApp;
 use crate::widgets::Dragged;
@@ -23,6 +23,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         show_no_data,
         columns,
         column_breaks,
+        one_row,
         text_size,
         fit,
         show_layer_names,
@@ -67,16 +68,29 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     let input_label = ui.label(tl!("Columns"));
     let mut n = *columns as u64;
     let drag = Dragged::lend(ui, drag_key("columns"), &mut n);
-    // Column breaks set the columns, so the command refuses these beside them (#3445).
+    // Column breaks (#3445) and one row (#3487) set the columns, so the command refuses these beside
+    // them.
     let broken = !column_breaks.is_empty();
-    let by_breaks = tl!("Set by the legend's column breaks");
+    let set = broken || *one_row;
+    let set_by = if *one_row { tl!("Set by One row") } else { tl!("Set by the legend's column breaks") };
     let r = ui
-        .add_enabled(!broken, egui::DragValue::new(&mut n).update_while_editing(false).range(1..=MAX_LEGEND_COLUMNS as u64))
+        .add_enabled(!set, egui::DragValue::new(&mut n).update_while_editing(false).range(1..=MAX_LEGEND_COLUMNS as u64))
         .labelled_by(input_label.id)
         .on_hover_text(tl!("The columns its rows are laid in; a fit that adds columns starts from these"))
-        .on_disabled_hover_text(by_breaks);
+        .on_disabled_hover_text(set_by);
     if drag.settled(ui, &r, &mut n) && n as usize != *columns {
         update(app, json!({"columns": n}));
+    }
+    ui.end_row();
+    let input_label = ui.label(tl!("One row"));
+    let mut one = *one_row;
+    if ui
+        .checkbox(&mut one, "")
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("Every entry side by side in one row, the layers' names over their classes"))
+        .changed()
+    {
+        update(app, one_row_change((*columns, *fit), broken, one));
     }
     ui.end_row();
     // Every break at once: one on a layer the legend no longer lists has no check of its own.
@@ -96,7 +110,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
             for v in LegendFit::ALL {
                 let adds = matches!(v, LegendFit::AdjustColumns | LegendFit::AdjustColumnsAndSize);
                 let row = egui::Button::selectable(current == v, tl!(v.label()));
-                if ui.add_enabled(!(broken && adds), row).on_disabled_hover_text(by_breaks).clicked() && current != v {
+                if ui.add_enabled(!(set && adds), row).on_disabled_hover_text(set_by).clicked() && current != v {
                     update(app, json!({"fit": v.code()}));
                 }
             }
@@ -188,7 +202,7 @@ pub(super) fn legend_layers(
     // The layers a legend lists: a checkbox for each vector layer of its frame's map, each raster
     // drawn by classes (#1679) and each WMS or WMTS layer with a legend, ticked when listed. Names
     // gone from the map drop out of the list as it's written back.
-    if let ElementKind::Legend { frame, exclude, layer_order, column_breaks, columns, fit, .. } = &e.kind {
+    if let ElementKind::Legend { frame, exclude, layer_order, column_breaks, one_row, columns, fit, .. } = &e.kind {
         let frame_map = layout.element(*frame).and_then(|f| match &f.kind {
             ElementKind::MapFrame { map, .. } => Some(map),
             _ => None,
@@ -243,7 +257,7 @@ pub(super) fn legend_layers(
                             on,
                             name: crate::i18n::fmt("{name} starts a column", &[("name", n.as_str())]),
                             hover: tl!("Starts a column"),
-                            disabled: break_mark(!left_out(n), first == Some(i), on, breaks_kept.len()),
+                            disabled: break_mark(!left_out(n), first == Some(i), on, breaks_kept.len(), *one_row),
                         };
                         Row {
                             name: n.clone(),

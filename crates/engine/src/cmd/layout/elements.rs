@@ -382,6 +382,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind != "legend" && gives(p, "columnBreaks") {
         return Err(ONLY_LEGEND_BREAKS.into());
     }
+    if kind != "legend" && gives(p, "oneRow") {
+        return Err(ONLY_LEGEND_ONE_ROW.into());
+    }
     if kind != "legend" && p.get("columns").is_some_and(|v| !v.is_null()) {
         return Err(ONLY_LEGEND_COLUMNS.into());
     }
@@ -528,7 +531,8 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let show_counts = legend_counts_param(p)?.map_or(FeatureCounts::Hidden, FeatureCounts::from_shown);
             let subtitle = legend_subtitle_param(p)?.unwrap_or_default();
             let sizes = legend_sizes_param(p)?.unwrap_or_default();
-            columns_set_by_breaks((&column_breaks, true), (columns, true), (fit, true))?;
+            let one_row = legend_one_row_param(p)?.unwrap_or(false);
+            columns_set_elsewhere(one_row, (&column_breaks, true), (columns, true), (fit, true))?;
             (
                 "Legend",
                 place(p, l, (pw - 70.0, 45.0, 60.0, 80.0))?,
@@ -541,6 +545,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     exclude,
                     layer_order,
                     column_breaks,
+                    one_row,
                     columns,
                     labels,
                     color: ink,
@@ -1184,6 +1189,7 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "exclude",
     "layerOrder",
     "columnBreaks",
+    "oneRow",
     "columns",
     "labels",
     "classLabels",

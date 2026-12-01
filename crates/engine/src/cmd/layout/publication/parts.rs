@@ -170,6 +170,7 @@ impl PublicationLegend {
                     exclude: &exclude,
                     layer_order: &[],
                     column_breaks: &[],
+                    one_row: false,
                     labels: &labels,
                     class_labels: &rustgis_map::layout::ClassLabels::NONE,
                     show_counts: false,
