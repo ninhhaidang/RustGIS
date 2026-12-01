@@ -17,6 +17,8 @@ use accent::accent_step;
 use arrange::{Arrangement, arrange_step};
 use elements::{Elements, elements_step};
 use map::{Area, Coords, area_extent, map_step};
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use review::land_left;
 use review::{Preview, drop_stale_preview, review_step};
 use rustgis_engine::Session;
 use rustgis_engine::cmd::layout::{
