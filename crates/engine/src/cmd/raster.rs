@@ -671,7 +671,7 @@ pub(crate) fn pdf_key(path: &str, page: Option<&str>) -> String {
 /// has none, saying why when they couldn't be read.
 pub(crate) fn add_pdf(s: &mut Session, path: &str, name: Option<&str>, page: Option<&str>, ignored: Option<String>) -> CmdResult {
     let (lost, picture) = match super::reads::take::<PdfRead>(s, &pdf_key(path, page)).unwrap_or_else(|| read_pdf(path, page)) {
-        (Ok(all), None) => return add_pdf_layers(s, path, name, all),
+        (Ok(all), None) => return add_pdf_layers(s, path, name, all, ignored),
         (Ok(all), Some(picture)) => (all.lost, picture),
         (Err(e), Some(picture)) => (vec![format!("{e}: the page is read as one picture")].into(), picture),
         (Err(e), None) => return Err(format!("{path}: {e}")),
@@ -684,13 +684,21 @@ pub(crate) fn add_pdf(s: &mut Session, path: &str, name: Option<&str>, page: Opt
 }
 
 /// Adds a PDF page's layers as a group named `name` or after the file: the PDF's first on top,
-/// each shown or hidden as the PDF opens it, and what was read of them said.
-fn add_pdf_layers(s: &mut Session, path: &str, name: Option<&str>, all: raster::PdfLayers) -> CmdResult {
+/// each shown or hidden as the PDF opens it, and what was read of them said, with `ignored` (the
+/// options given that don't apply to it).
+fn add_pdf_layers(s: &mut Session, path: &str, name: Option<&str>, mut all: raster::PdfLayers, ignored: Option<String>) -> CmdResult {
     if s.map().groups.len() >= rustgis_map::MAX_GROUPS {
         return Err(format!("a map holds at most {} groups", rustgis_map::MAX_GROUPS));
     }
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("PDF");
-    let title = name.unwrap_or(stem).to_string();
+    // Cut to MAX_LAYER_NAME characters and said. layer.rename refuses a longer name instead (#1817).
+    let mut title = name.unwrap_or(stem).to_string();
+    let most = super::layer::MAX_LAYER_NAME;
+    if title.chars().count() > most {
+        title = format!("{}\u{2026}", title.chars().take(most - 1).collect::<String>());
+        all.lost.push(format!("the group's name is cut to {most} characters"));
+    }
+    all.lost.extend(ignored);
     let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
     let names: Vec<String> = all.layers.iter().map(|l| l.name.clone()).collect();
     let mut ids = Vec::with_capacity(names.len());
