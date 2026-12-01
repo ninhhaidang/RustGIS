@@ -118,6 +118,10 @@ pub(in crate::cmd::layout) enum Style {
     /// the title over it, up to three headline figures under it, the footer unboxed under a thin
     /// rule.
     Edge,
+    /// A classic sheet whose map area holds a key map and detail frames numbered on it (#3513).
+    /// Not in [`PUBLICATION_STYLES`], which lists the styles that need no more than their name:
+    /// this one takes `"panels"`.
+    Mosaic,
 }
 
 impl Style {
@@ -130,6 +134,7 @@ impl Style {
             "modular" => Some(Style::Modular),
             "poster" => Some(Style::Poster),
             "edge" => Some(Style::Edge),
+            "mosaic" => Some(Style::Mosaic),
             _ => None,
         }
     }
@@ -143,6 +148,7 @@ impl Style {
             Style::Modular => "modular",
             Style::Poster => "poster",
             Style::Edge => "edge",
+            Style::Mosaic => "mosaic",
         }
     }
 
@@ -150,7 +156,7 @@ impl Style {
     /// edge sheet's brick red, the same on a light paper and on a dark one.
     pub(in crate::cmd::layout) fn accent(self) -> Rgba {
         match self {
-            Style::Classic => Rgba::rgb(0x2B, 0x26, 0x20),
+            Style::Classic | Style::Mosaic => Rgba::rgb(0x2B, 0x26, 0x20),
             Style::Banner => Rgba::rgb(0x4A, 0x34, 0x26),
             Style::Panel => Rgba::rgb(0x2E, 0x5E, 0x3A),
             Style::Editorial => Rgba::rgb(0x1F, 0x2D, 0x4D),

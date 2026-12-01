@@ -281,9 +281,23 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     deep brown, green or blue by default, a brick red on an edge sheet). Where the accent would be
     hard to read on an edge sheet's paper (under 4.5:1 contrast), the kicker takes it lightened or
     darkened toward the texts' colour, as the sheet is made.
-    A figure leaves the style to its caption. In the menu, each sheet opens a list of the seven
+    A figure leaves the style to its caption. In the menu, each sheet opens a list of those seven
     styles, each saying what it looks like, in its default accent (`"accent"` in the command
     picks another).
+  - **A mosaic** (`"style": "mosaic"`, from a script or the assistant; not in the menu) is a
+    classic sheet whose map area holds a key map and 1 to 6 detail maps of the same map, listed in
+    `"panels"` as `[west, south, east, north]` in degrees. The key map takes the left of a wide
+    area, or the top of a tall one, with the grid, legend, scale bar, north arrow and locator; the
+    detail maps sit in rows in the rest, each fitted at a round scale, with no grid. Each is
+    numbered in its top left corner, and the key map outlines it with the same number (see
+    **Extent indicators**). Without `"extent"` the key map holds every panel with a little room
+    around them; the panels whose middle lies outside what the key map shows, which it can't
+    number, are named in one warning. Panels stay in degrees where `"extent"` is given with `"crs"`.
+
+    ```
+    layout.publication={"profile": "a4-landscape", "style": "mosaic", "title": "Three study areas",
+      "panels": [[-46, -11, -43, -8], [-42, -8, -39, -5], [-45, -5, -42, -2]]}
+    ```
   - Every element is an ordinary one, to move or restyle afterwards. The command returns element
     IDs for `layout.update`, and `warnings`. Running it again with another `profile` makes
     another layout of the same map.

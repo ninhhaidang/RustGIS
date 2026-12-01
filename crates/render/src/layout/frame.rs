@@ -671,6 +671,27 @@ pub(super) fn outline_lonlat(pm: &mut Canvas, map: &Map, view: &View, ring: &[Op
     }
 }
 
+/// Where a map frame of `map` at `center` and `scale`, `size` mm large and facing north, draws the
+/// number of its outline of another such frame of the same map, `of` its centre, scale and size
+/// (#3394): in mm from the frame's top left. `None` where it draws none.
+pub fn extent_number_mm(
+    map: &Map,
+    center: Coord,
+    scale: f64,
+    (w, h): (f64, f64),
+    (of_center, of_scale, (of_w, of_h)): (Coord, f64, (f64, f64)),
+) -> Option<(f64, f64)> {
+    let pt = rustgis_map::layout::PT_PER_MM;
+    let camera = |center, scale| rustgis_map::layout::frame_camera(map, center, scale, 0.0, 0.0);
+    let view = View { width: w * pt, height: h * pt, pixels_per_point: 1.0, camera: camera(center, scale), sky: false };
+    let of = camera(of_center, of_scale);
+    let ring = frame_outline_lonlat(map, &of, of_w * pt, of_h * pt);
+    let middle = map.to_lonlat(of.center).filter(|_| ring.iter().any(Option::is_some))?;
+    let (x, y) = place_lonlat(map, &view, middle, &ring, map.projection.is_globe())?;
+    let (x, y) = (f64::from(x) / pt, f64::from(y) / pt);
+    ((0.0..w).contains(&x) && (0.0..h).contains(&y)).then_some((x, y))
+}
+
 /// Where a frame's map shows `c` (longitude, latitude), the middle of the frame outlined by
 /// `ring`, in pixels of its drawing: moved and cut as [`outline_lonlat`] moves and cuts that ring,
 /// so it falls with the outline, on the piece holding it. `None` where the map can't show it.

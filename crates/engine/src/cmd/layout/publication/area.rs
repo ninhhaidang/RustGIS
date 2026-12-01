@@ -51,6 +51,14 @@ pub(super) fn in_map_system(s: &Session, extent: Option<&Value>, crs: Crs) -> Re
     Ok((size_in_degrees(map, plane, center, &places), plane))
 }
 
+/// An extent in degrees: four numbers, west of east and south of north, within the world's.
+pub(super) fn degrees_extent(v: &Value) -> Option<Extent> {
+    match four_sides(v) {
+        Some([w, so, e, n]) if w < e && so < n && w >= -180.0 && e <= 180.0 && so >= -90.0 && n <= 90.0 => Some(Extent::new(w, so, e, n)),
+        _ => None,
+    }
+}
+
 /// The four numbers of an `extent`, when it is a list of four finite ones.
 pub(super) fn four_sides(extent: &Value) -> Option<[f64; 4]> {
     let sides: Vec<f64> = extent.as_array()?.iter().map(|x| x.as_f64().filter(|x| x.is_finite())).collect::<Option<_>>()?;

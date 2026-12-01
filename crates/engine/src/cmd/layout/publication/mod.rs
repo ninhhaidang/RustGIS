@@ -8,6 +8,8 @@ mod arrangement;
 pub use arrangement::*;
 mod coverage;
 pub(in crate::cmd::layout) use coverage::*;
+mod mosaic;
+use mosaic::*;
 mod parts;
 use parts::*;
 mod placement;
@@ -64,6 +66,12 @@ pub(in crate::cmd::layout) fn landscape_suits(aspect: f64, short: f64, long: f64
         let sides = if style == Style::Edge { 0.0 } else { 30.0 * k };
         let (iw, ih) = (w - sides, h - texts);
         let fw = if style.has_column() { 0.68 * iw } else { iw };
+        // A mosaic's map is its key map, which takes a share of the area's longer side.
+        let (fw, ih) = match style {
+            Style::Mosaic if fw >= ih => (KEY_MAP_SHARE * fw, ih),
+            Style::Mosaic => (fw, KEY_MAP_SHARE * ih),
+            _ => (fw, ih),
+        };
         let (fw, fh) = (fw - 2.0 * LABEL_ROOM_SIDE * k, ih - 2.0 * LABEL_ROOM_END * k);
         fw.min(fh / aspect.max(1e-6))
     };
@@ -89,18 +97,24 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let (auto, profile) = publication_profile(p)?;
     let (sheet, page_w, page_h) = (profile.sheet, profile.width, profile.height);
     let whole_globe = shows_whole_globe(s.map(), p);
+    // Its error is raised once the style is known: another style is told panels isn't for it.
+    let panels = publication_panels(p);
+    let globe = s.map().projection.is_globe();
+    let around_panels = panels.as_ref().ok().and_then(|p| p.as_deref()).map(|p| panels_extent(p, globe));
     // An extent in the map's own system (#3322): `plane` is that rectangle, framed as it is, and
     // `extent` only says how large it is in degrees.
     let in_own = match crate::cmd::imagery::crs_param(s, p, "crs")? {
         Some(crs) => Some(in_map_system(s, p.get("extent"), crs)?),
         None => None,
     };
-    let extent = match (in_own, p.get("extent").filter(|v| !v.is_null())) {
-        (Some((size, _)), _) => size,
+    let extent = match (in_own, p.get("extent").filter(|v| !v.is_null()), around_panels) {
+        (Some((size, _)), ..) => size,
+        // A mosaic's key map: all its panels.
+        (None, None, Some(around)) => around,
         // The view; on a globe the whole Earth, as geoprocessing takes it (the globe camera's flat
         // extent means nothing there).
-        (None, None) if whole_globe => Extent::new(-180.0, -90.0, 180.0, 90.0),
-        (None, None) => {
+        (None, None, None) if whole_globe => Extent::new(-180.0, -90.0, 180.0, 90.0),
+        (None, None, None) => {
             let e = crate::cmd::workspace::view_extent(s);
             let e = Extent::new(e.min_x.max(-180.0), e.min_y.max(-90.0), e.max_x.min(180.0), e.max_y.min(90.0));
             if !(e.width() > 0.0 && e.height() > 0.0) {
@@ -108,10 +122,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             }
             e
         }
-        (None, Some(v)) => match four_sides(v) {
-            Some([w, so, e, n]) if w < e && so < n && w >= -180.0 && e <= 180.0 && so >= -90.0 && n <= 90.0 => Extent::new(w, so, e, n),
-            _ => return Err("extent is [west, south, east, north] in degrees".into()),
-        },
+        (None, Some(v), _) => degrees_extent(v).ok_or("extent is [west, south, east, north] in degrees")?,
     };
     let rectangle = in_own.map(|(_, plane)| plane);
     // Where the area lies on the map's projection, which shapes the page and the veil: the rectangle
@@ -146,7 +157,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         None => Style::Classic,
         Some(raw) => Style::parse(raw).ok_or_else(|| {
             let x = raw.trim();
-            format!("style is \"classic\", \"banner\", \"panel\", \"editorial\", \"modular\", \"poster\" or \"edge\", not \"{x}\"")
+            format!(
+                "style is \"classic\", \"banner\", \"panel\", \"editorial\", \"modular\", \"poster\", \"edge\" or \"mosaic\", not \"{x}\""
+            )
         })?,
     };
     let accent = color(p, "accent", style.accent())?;
@@ -164,6 +177,16 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     if !(edge || sheet && style == Style::Panel) && given("figures") {
         return Err("figures is for a sheet with \"style\": \"edge\" or \"panel\"".into());
     }
+    let mosaic = sheet && style == Style::Mosaic;
+    if !mosaic && given("panels") {
+        return Err(
+            if sheet { "panels is for a sheet with \"style\": \"mosaic\"" } else { "panels is for a sheet: a figure takes none" }.into()
+        );
+    }
+    let panels = match panels? {
+        None if mosaic => return Err(PANELS_WANTED.into()),
+        panels => panels.unwrap_or_default(),
+    };
     // White is the page's own colour, kept as none, as `layout.page` keeps it.
     let page_colour = crate::cmd::opaque_color(p, "paper")?.flatten().filter(|c| *c != Rgba::rgb(0xFF, 0xFF, 0xFF));
     let kicker = one("kicker")?;
@@ -517,7 +540,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                 let (card_r, card_pad) = (3.0 * k, 2.5 * k);
                 let card_line = Rgba::new(0x2B, 0x26, 0x20, 60);
                 match style {
-                    Style::Classic => {
+                    // A mosaic is a classic sheet whose map area is split once it is laid out.
+                    Style::Classic | Style::Mosaic => {
                         let mut top = m + pad;
                         if let Some(t) = &title {
                             let lines = broken(t, iw, title_pt, true, TextAlign::Center, FontFamily::Sans);
@@ -1062,6 +1086,10 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     } else {
         (fy, column, h)
     };
+    // A mosaic's key map takes part of the map's area, and all that follows places the surrounds
+    // on it; its panels take the rest.
+    let ((fx, fy, fw, fh), cells) =
+        if mosaic { mosaic_cells((fx, fy, fw, fh), panels.len(), 3.0 * k) } else { ((fx, fy, fw, fh), Vec::new()) };
     // The extent fits within the grid's label strips (drawn inside the frame along its labelled
     // edges), on both sides so it stays centred, and its labels cover none of it.
     let (strip_w, strip_h) = (2.0 * room_side, 2.0 * room_end);
@@ -1071,6 +1099,14 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let (inner_w, inner_h) = inner_frame((fw, fh), (room_side, room_end));
     let (center, scale) = fit_frame(s.map(), &extent, rectangle.as_ref(), whole_globe, (inner_w, inner_h))
         .ok_or("the extent can't be drawn on the map's projection")?;
+    let panel_views = panels
+        .iter()
+        .zip(&cells)
+        .enumerate()
+        .map(|(i, (e, &(.., w, h)))| {
+            fit_frame(s.map(), e, None, false, (w, h)).ok_or_else(|| format!("panels[{i}] can't be drawn on the map's projection"))
+        })
+        .collect::<Result<Vec<_>, _>>()?;
     // A name given past the limit is refused, as layout.new refuses it, not cut (#2639).
     let given = crate::cmd::within("name", "a layout's name", ps(p, "name").unwrap_or(PUBLICATION_NAME).trim(), crate::cmd::MAX_NAME)?;
     let (name, name_cut) = unique_name(s, "New Publication Layout", "the name given", &given);
@@ -1105,6 +1141,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             pitch: 0.0,
         },
     );
+    if mosaic {
+        add_panels(&mut l, &s.map().name, frame, &cells, &panel_views, k, ink);
+    }
     // Over the map, clear of the grid's labels (drawn inside the frame along its labelled
     // edges): the north arrow, the legend sized to what it lists, the scale bar with the numeric
     // scale under it, and the locator, each on a pale box. Each takes the corner where it covers
@@ -1735,6 +1774,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // and size, each surround's place, the ones moved, and the area (mm²) of those moved and of what
     // still covers the drawing.
     type Laid = (Option<(usize, f64, f64)>, Vec<(Surround, Rect)>, Vec<&'static str>, (f64, f64));
+    // Where a mosaic's key map numbers its panels: taken before any surround is placed.
+    let numbers = number_zones(s.map(), center, scale, (fx, fy, fw, fh), &cells, &panel_views);
     let lay_out = |homes: Homes, legend: (f64, f64)| -> Laid {
         let corner_of = |what: Surround| {
             surrounds.iter().find(|(kind, ..)| *kind == what).map(|&(kind, w, h)| {
@@ -1760,7 +1801,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         let mut order: Vec<usize> = (0..spots.len()).collect();
         order.sort_by(|&a, &b| (spots[b].1.2 * spots[b].1.3).total_cmp(&(spots[a].1.2 * spots[a].1.3)));
         let mut moved: Vec<&'static str> = Vec::new();
-        let mut settled: Vec<Rect> = Vec::new();
+        let mut settled: Vec<Rect> = numbers.iter().map(|n| n.1).collect();
         for i in order {
             let (kind, home) = spots[i];
             let here = covered(home);
@@ -1790,7 +1831,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         let cut = if lost > 1.0 { fw * fh / 2.0 + 10.0 * lost } else { 0.0 };
         // Surrounds left over each other (nowhere clear for one a larger one's corner took) cost ten
         // times their overlap, so an arrangement that keeps them apart wins.
-        let clash = 10.0 * overlap_area(&spots.iter().map(|(_, r)| *r).collect::<Vec<_>>());
+        // A panel's number left under one costs the same.
+        let hidden: f64 = numbers.iter().flat_map(|n| spots.iter().map(|(_, r)| overlap_area(&[n.1, *r]))).sum();
+        let clash = 10.0 * (overlap_area(&spots.iter().map(|(_, r)| *r).collect::<Vec<_>>()) + hidden);
         (legend_at, spots, moved, (shifted + dropped + cut + clash, over))
     };
     // Each arrangement tried laid out, and one picked ([`pick_arrangement`]): the least area moved
@@ -1847,10 +1890,20 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // it no room.
     let mut arrangement_used =
         tries.iter().find(|(_, h)| *h == homes).map_or_else(|| arrangement_name(homes).to_string(), |(n, _)| n.clone());
-    if let (Some(clip), Some(known)) = (veiled, sizes)
-        && let Some((i, (legend_place, locator_place, arrow_place, scale_place))) =
-            grouped(clip, 0, &known, scale_box(ground_per_pt(s, center, scale), scale))
+    let mut group = veiled
+        .zip(sizes)
+        .and_then(|(clip, known)| grouped(clip, 0, &known, scale_box(ground_per_pt(s, center, scale), scale)).map(|g| (g, known)));
+    // A group that would hide a panel's number isn't taken, nor the map veiled for it: the corners,
+    // which keep off the numbers, stay.
+    if let Some(((_, (legend_place, locator_place, arrow_place, scale_place)), _)) = &group
+        && [Some(*legend_place), *locator_place, *arrow_place, Some(*scale_place)]
+            .iter()
+            .flatten()
+            .any(|place| numbers.iter().any(|n| overlap_area(&[n.1, *place]) > 0.0))
     {
+        (group, veiled) = (None, None);
+    }
+    if let Some(((i, (legend_place, locator_place, arrow_place, scale_place)), known)) = group {
         legend_cols = i + 1;
         (cw, ch) = known[i];
         for (kind, place) in [
@@ -1908,6 +1961,10 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         }
         l.add("Extent Outline", (x0, y0, x1 - x0, y1 - y0), pub_card(Rgba::new(0, 0, 0, 0), Rgba::rgb(0x2B, 0x26, 0x20), 0.8, 0.0));
     }
+    // A surround with nowhere else to go may still hide one: said.
+    let covers: Vec<(&str, Rect)> = spots.iter().map(|(kind, r)| (named(*kind), *r)).collect();
+    warnings.extend(covered_numbers_warning(&numbers, &covers));
+    warnings.extend(unnumbered_panels_warning(&numbers, panels.len()));
     if surrounds.iter().any(|x| x.0 == Surround::Legend) && !spots.iter().any(|(kind, _)| *kind == Surround::Legend) {
         warnings.push(
             "the frame leaves the legend no room beside the locator, so it is left out: give the map more room, or set \"locator\": \"none\""
@@ -2402,7 +2459,8 @@ pub(in crate::cmd::layout) fn publication_veil(p: &Value) -> Result<bool, String
 /// Whether a publication of `map` shows the whole globe: the map is on the globe and no extent is
 /// given, so the sheet's map is the globe seen whole (#2337).
 pub(in crate::cmd::layout) fn shows_whole_globe(map: &rustgis_map::Map, p: &Value) -> bool {
-    map.projection.is_globe() && p.get("extent").is_none_or(Value::is_null)
+    // A mosaic's panels say what its key map shows, as an extent does.
+    map.projection.is_globe() && ["extent", "panels"].iter().all(|k| p.get(k).is_none_or(Value::is_null))
 }
 
 /// How much of the frame, inside its graticule's label strips, a globe seen whole spans: a little

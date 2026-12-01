@@ -210,6 +210,10 @@ mod layout_north_font;
 #[path = "tests/layout_scale_font.rs"]
 mod layout_scale_font;
 
+/// A mosaic publication sheet (#3513).
+#[path = "tests/layout_mosaic.rs"]
+mod layout_mosaic;
+
 #[path = "tests/sde_connections.rs"]
 mod sde_connections;
 
