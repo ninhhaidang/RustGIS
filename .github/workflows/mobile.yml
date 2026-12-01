@@ -127,7 +127,7 @@ jobs:
         run: |
           set -euo pipefail
           jar="$RUNNER_TEMP/bundletool.jar"
-          curl -fsSL -o "$jar" "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
+          curl -fsSL --retry 5 --retry-all-errors -o "$jar" "https://github.com/google/bundletool/releases/download/$BUNDLETOOL_VERSION/bundletool-all-$BUNDLETOOL_VERSION.jar"
           echo "$BUNDLETOOL_SHA256  $jar" | sha256sum -c -
           echo "BUNDLETOOL=$jar" >> "$GITHUB_ENV"
 
@@ -466,7 +466,7 @@ jobs:
           security create-keychain -p "$pass" "$keychain"
           security set-keychain-settings -lut 21600 "$keychain"
           security unlock-keychain -p "$pass" "$keychain"
-          curl -fsSL -o "$RUNNER_TEMP/wwdr.cer" "$WWDR_URL"
+          curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/wwdr.cer" "$WWDR_URL"
           echo "$WWDR_SHA256  $RUNNER_TEMP/wwdr.cer" | shasum -a 256 -c -
           security import "$RUNNER_TEMP/wwdr.cer" -k "$keychain"
           printf '%s' "$CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/dist.p12"

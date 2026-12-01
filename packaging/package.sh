@@ -168,7 +168,7 @@ SPEC
     esac
     if [ -n "$tool_sha" ]; then
       fetch() { # url sha out
-        curl -fsSL --retry 3 -o "$3" "$1"
+        curl -fsSL --retry 5 --retry-all-errors -o "$3" "$1"
         echo "$2  $3" | sha256sum -c --quiet -
       }
       t="$work/appimage-tools"
