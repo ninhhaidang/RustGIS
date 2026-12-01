@@ -1469,13 +1469,20 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     };
     let size_of = |kind: Surround| surrounds.iter().find(|x| x.0 == kind).map(|x| (x.1, x.2));
     let (locator_size, arrow_size) = (size_of(Surround::Locator), size_of(Surround::Arrow));
-    // The fewest columns from `from` up in which the surrounds group in a band around `clip`, with
-    // their places; the scale bar's box `scale_bar` is the one at the scale tried.
-    let grouped = |clip: Rect, from: usize, known: &[(f64, f64); PUBLICATION_LEGEND_COLUMNS], scale_bar: (f64, f64)| {
+    // The fewest columns from `from` up in which the surrounds group in a band around `clip` that
+    // hides none of the key map's `numbers`, with their places; the scale bar's box `scale_bar` is
+    // the one at the scale tried.
+    type Numbers = [(usize, Rect)];
+    let grouped = |clip: Rect, from: usize, known: &[(f64, f64); PUBLICATION_LEGEND_COLUMNS], scale_bar: (f64, f64), numbers: &Numbers| {
+        let hides = |place: Rect| numbers.iter().any(|n| overlap_area(&[n.1, place]) > 0.0);
         (from..known.len()).find_map(|i| {
             bands_around(clip)
                 .iter()
-                .find_map(|band| veil_panel(*band, whole(known[i]), locator_size, arrow_size, scale_bar, GROUP_GAP))
+                .find_map(|band| {
+                    veil_panel(*band, whole(known[i]), locator_size, arrow_size, scale_bar, GROUP_GAP).filter(
+                        |&(legend, locator, arrow, bar)| ![Some(legend), locator, arrow, Some(bar)].into_iter().flatten().any(hides),
+                    )
+                })
                 .map(|places| (i, places))
         })
     };
@@ -1673,7 +1680,10 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     let Some(n) = need(&legend_sizes, room) else { continue };
                     // Under a veil the whole group has to fit, not the legend alone, the scale bar's box
                     // as drawn there.
-                    let in_group = |s: &Session| grouped(clip, n, &legend_sizes, scale_box(ground_per_pt(s, there, tried), tried));
+                    let in_group = |s: &Session| {
+                        let numbers = number_zones(s.map(), there, tried, (fx, fy, fw, fh), &cells, &panel_views);
+                        grouped(clip, n, &legend_sizes, scale_box(ground_per_pt(s, there, tried), tried), &numbers)
+                    };
                     let Some(n) = (if veil { in_group(s).map(|(i, _)| i) } else { Some(n) }) else { continue };
                     let off = visual_centre_offset((clip.0 + clip.2 / 2.0, clip.1 + clip.3 / 2.0), (w, h));
                     fits.push((n, off, room.0 * room.1, there, moved, (dx, dy), veil.then_some(clip), legend_sizes, legend_context));
@@ -1890,19 +1900,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // it no room.
     let mut arrangement_used =
         tries.iter().find(|(_, h)| *h == homes).map_or_else(|| arrangement_name(homes).to_string(), |(n, _)| n.clone());
-    let mut group = veiled
-        .zip(sizes)
-        .and_then(|(clip, known)| grouped(clip, 0, &known, scale_box(ground_per_pt(s, center, scale), scale)).map(|g| (g, known)));
-    // A group that would hide a panel's number isn't taken, nor the map veiled for it: the corners,
-    // which keep off the numbers, stay.
-    if let Some(((_, (legend_place, locator_place, arrow_place, scale_place)), _)) = &group
-        && [Some(*legend_place), *locator_place, *arrow_place, Some(*scale_place)]
-            .iter()
-            .flatten()
-            .any(|place| numbers.iter().any(|n| overlap_area(&[n.1, *place]) > 0.0))
-    {
-        (group, veiled) = (None, None);
-    }
+    let group = veiled.zip(sizes).and_then(|(clip, known)| {
+        grouped(clip, 0, &known, scale_box(ground_per_pt(s, center, scale), scale), &numbers).map(|g| (g, known))
+    });
     if let Some(((i, (legend_place, locator_place, arrow_place, scale_place)), known)) = group {
         legend_cols = i + 1;
         (cw, ch) = known[i];

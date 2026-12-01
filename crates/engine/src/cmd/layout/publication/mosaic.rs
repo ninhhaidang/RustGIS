@@ -137,7 +137,7 @@ pub(super) fn add_panels(l: &mut Layout, map: &str, key: u32, cells: &[Cell], vi
 }
 
 /// The side (mm) of the square a number on the key map takes: a mosaic's one digit, drawn bold at
-/// about 13 points, with its halo.
+/// 10 points, with its halo.
 const NUMBER_ZONE_MM: f64 = 6.0;
 
 /// The square around each panel's number on the key map, in page millimetres, with the panel's

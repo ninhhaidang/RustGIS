@@ -1,6 +1,7 @@
 //! `layout.publication`'s mosaic style (#3513): a key map and detail frames numbered on it.
 
 use super::*;
+use rustgis_geom::Coord;
 use rustgis_map::layout::{Element, ElementKind};
 
 const PANELS: [[f64; 4]; 3] = [[-46.0, -11.0, -43.0, -8.0], [-42.0, -8.0, -39.0, -5.0], [-45.0, -5.0, -42.0, -2.0]];
@@ -363,36 +364,53 @@ fn a_panel_the_key_map_cant_number_is_warned_about_on_any_view() {
     }
 }
 
-#[test]
-fn a_veiled_key_maps_group_covers_no_panels_number() {
-    let path = std::env::temp_dir().join(format!("rustgis-mosaic-veil-{}.geojson", std::process::id()));
+/// Where on the map of `s` the middle of its legend sits, as a panel's `[w, s, e, n]` around it.
+fn panel_under_the_legend(s: &Session) -> Value {
+    let (guide, legend) = (find(s, "Map Frame"), find(s, "Legend Box"));
+    let ElementKind::MapFrame { center, scale, .. } = &guide.kind else { panic!("no frame") };
+    let cam = rustgis_map::layout::frame_camera(s.map(), *center, *scale, 0.0, 0.0);
+    let pt = rustgis_map::layout::PT_PER_MM;
+    let (x, y) = (legend.x + legend.w / 2.0 - guide.x, legend.y + legend.h / 2.0 - guide.y);
+    let at = s.map().to_lonlat(cam.to_map(x * pt, y * pt, guide.w * pt, guide.h * pt)).unwrap();
+    json!([at.x - 0.05, at.y - 0.05, at.x + 0.05, at.y + 0.05])
+}
+
+/// A map running on past a narrow extent, with a long legend: veiled, the surrounds in a band.
+fn narrow_extent_sheet(name: &str, panels: Value, veil: bool) -> (Session, Value) {
+    let path = std::env::temp_dir().join(format!("rustgis-mosaic-{name}-{}.geojson", std::process::id()));
     let ring = json!([[[0.0, 0.0], [15.0, 0.0], [15.0, 10.0], [0.0, 10.0], [0.0, 0.0]]]);
     let feature = json!({"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": ring}});
     std::fs::write(&path, json!({"type": "FeatureCollection", "features": [feature]}).to_string()).unwrap();
-    // A map running on past a narrow extent, with a long legend: veiled, the surrounds in a band.
-    let veiled = |panels: Value| {
-        let mut s = Session::new(Project::default());
-        for _ in 0..12 {
-            s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
-        }
-        let parts = json!({"profile": "a4-landscape", "extent": [7, 4, 9, 6], "author": "", "locator": "none", "panels": panels});
-        let r = publish(&mut s, parts).unwrap();
-        (s, r)
-    };
-    let (plain, r) = veiled(json!([[7.9, 4.9, 8.1, 5.1]]));
-    assert_eq!(r["veiled"], json!(true), "{r}");
-    // A second panel where the group's legend went, outside the extent.
-    let (guide, legend) = (find(&plain, "Map Frame"), find(&plain, "Legend Box"));
-    let ElementKind::MapFrame { center, scale, .. } = &guide.kind else { panic!("no frame") };
-    let cam = rustgis_map::layout::frame_camera(plain.map(), *center, *scale, 0.0, 0.0);
-    let pt = rustgis_map::layout::PT_PER_MM;
-    let (x, y) = (legend.x + legend.w / 2.0 - guide.x, legend.y + legend.h / 2.0 - guide.y);
-    let at = plain.map().to_lonlat(cam.to_map(x * pt, y * pt, guide.w * pt, guide.h * pt)).unwrap();
-    let (s, r) = veiled(json!([[7.9, 4.9, 8.1, 5.1], [at.x - 0.05, at.y - 0.05, at.x + 0.05, at.y + 0.05]]));
+    let mut s = Session::new(Project::default());
+    for _ in 0..12 {
+        s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    }
     std::fs::remove_file(&path).unwrap();
+    let parts = json!({"profile": "a4-landscape", "extent": [7, 4, 9, 6], "author": "", "locator": "none", "panels": panels, "veil": veil});
+    let r = publish(&mut s, parts).unwrap();
+    (s, r)
+}
+
+#[test]
+fn a_veiled_key_maps_group_covers_no_panels_number() {
+    let center = json!([7.9, 4.9, 8.1, 5.1]);
+    let (plain, r) = narrow_extent_sheet("veil", json!([center]), true);
+    assert_eq!(r["veiled"], json!(true), "{r}");
+    let plain_scale = r["scale"].clone();
+    // A second panel where the group's legend went, outside the extent.
+    let under = panel_under_the_legend(&plain);
+    let (s, r) = narrow_extent_sheet("veil", json!([center, under]), true);
+    let at = Coord::new(
+        (under[0].as_f64().unwrap() + under[2].as_f64().unwrap()) / 2.0,
+        (under[1].as_f64().unwrap() + under[3].as_f64().unwrap()) / 2.0,
+    );
+    // Another band takes the group, so the veil stays, at the same scale (#3538).
+    assert_eq!(r["veiled"], json!(true), "{r}");
+    assert_eq!(r["scale"], plain_scale, "{r}");
     let guide = find(&s, "Map Frame");
     let ElementKind::MapFrame { center, scale, .. } = &guide.kind else { panic!("no frame") };
     let cam = rustgis_map::layout::frame_camera(s.map(), *center, *scale, 0.0, 0.0);
+    let pt = rustgis_map::layout::PT_PER_MM;
     let (nx, ny) = cam.to_screen(s.map().to_map(at).unwrap(), guide.w * pt, guide.h * pt);
     let (px, py) = (guide.x + nx / pt, guide.y + ny / pt);
     for name in ["Legend Box", "Scale Box", "North Arrow"] {
@@ -401,4 +419,24 @@ fn a_veiled_key_maps_group_covers_no_panels_number() {
         assert!(!covers, "{name} covers the number at {px} {py}: {e:?} {r}");
     }
     assert!(!warnings(&r).iter().any(|w| w.contains("is covered by")), "{r}");
+}
+
+#[test]
+fn a_mosaic_with_no_band_clear_of_its_numbers_is_as_an_unveiled_one() {
+    // A panel under each place the veil's group takes, until no band at any scale is clear.
+    let mut panels = vec![json!([7.9, 4.9, 8.1, 5.1])];
+    let (s, r) = loop {
+        let (s, r) = narrow_extent_sheet("band", json!(panels), true);
+        if r["veiled"] != json!(true) || panels.len() == 6 {
+            break (s, r);
+        }
+        panels.push(panel_under_the_legend(&s));
+    };
+    assert_eq!(r["veiled"], json!(false), "{r}");
+    // Nothing the veil's search tried is left behind: its scale, its move, or what it counted as
+    // free (#3538).
+    let (off, answer) = narrow_extent_sheet("band", json!(panels), false);
+    assert_eq!(r, answer);
+    let placed = |s: &Session| elements(s).iter().map(|e| (e.name.clone(), e.x, e.y, e.w, e.h)).collect::<Vec<_>>();
+    assert_eq!(placed(&s), placed(&off));
 }
