@@ -57,6 +57,10 @@ pub enum Unlit {
     /// A generalised relief's smoothing would hold `bytes`, past the `limit` it plans for (#3145,
     /// see [`crate::generalize::smoothed`]).
     TooLarge { bytes: usize, limit: usize },
+    /// A trace over another grid's smoothed heights doesn't fit beside the others: the smoothing
+    /// and the `traces` reading it (each one's copy of the heights and its grid) would hold `bytes`,
+    /// past the `limit` planned (see [`crate::generalize::traces_fit`]).
+    TraceTooLarge { traces: usize, bytes: usize, limit: usize },
 }
 
 /// The light left by cast shadows on each cell of `band` (`0` in shadow to `255` lit), row by row

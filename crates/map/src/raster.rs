@@ -1059,6 +1059,12 @@ impl RasterLayer {
             _ => 0.0,
         };
         let key = LightKey { band, grid, z_factor, mask: self.style.mask.clone(), generalize };
+        // A generalised relief's shadows and sky, both asked for, each trace its smoothed heights,
+        // at once: their memory is planned for both.
+        let together = match self.style.renderer {
+            RasterRenderer::ShadedRelief { shadow, sky, .. } if shadow > 0.0 && sky > 0.0 => 2,
+            _ => 1,
+        };
         let mut start = None;
         let work = {
             let Ok(mut jobs) = self.cast.0.lock() else { return CastShadows::None };
@@ -1067,6 +1073,12 @@ impl RasterLayer {
             jobs.retain(|j| j.pixels.strong_count() > 0 && !j.work.was_stopped(j.key.grid.stopped()));
             let pixels = Arc::downgrade(r);
             let same = |j: &LightJob| j.key == key && Weak::ptr_eq(&j.pixels, &pixels);
+            // A grid that failed for a plan of other traces (the sky turned on or off since) is
+            // tried again; one that landed is kept.
+            jobs.retain(|j| !(same(j) && j.planned_for != together && j.work.failed(j.key.grid.stopped())));
+            // One refused for the traces beside it is tried again once they have ended (no work
+            // reads its smoothed heights): sooner, it would only be refused again.
+            jobs.retain(|j| !(same(j) && j.work.crowded.load(std::sync::atomic::Ordering::Relaxed) && j.smoothing.strong_count() == 0));
             // The same owner's work for another sun, not done and not waited for, is superseded
             // (going back to a sun kept too): it stops, as it is dropped. Grids done are kept, for
             // going back. Its other kind of grid (its sky, or its shadows) is left alone.
@@ -1103,21 +1115,34 @@ impl RasterLayer {
                     }
                     let work = Arc::new(LightWork::default());
                     work.on_landing(landed);
-                    jobs.push(LightJob { key: key.clone(), pixels: Arc::downgrade(r), owner, work: work.clone() });
-                    start = Some((r.clone(), key));
+                    // The smoothed heights of a grid of the same pixels, band, mask and size worked
+                    // out or read now, planned for as many traces or more, or new ones.
+                    let shares = |j: &LightJob| {
+                        Weak::ptr_eq(&j.pixels, &pixels)
+                            && j.key.band == key.band
+                            && j.key.mask == key.mask
+                            && j.key.generalize == key.generalize
+                            && j.planned_for >= together
+                    };
+                    let smoothing = (key.generalize > 0.0)
+                        .then(|| jobs.iter().filter(|j| shares(j)).find_map(|j| j.smoothing.upgrade()).unwrap_or_default());
+                    let job = LightJob {
+                        key: key.clone(),
+                        pixels: Arc::downgrade(r),
+                        smoothing: smoothing.as_ref().map_or_else(Weak::new, Arc::downgrade),
+                        planned_for: together,
+                        owner,
+                        work: work.clone(),
+                    };
+                    jobs.push(job);
+                    start = Some((r.clone(), key, smoothing));
                     work
                 }
             }
         };
         // Started without holding the lock: a thread the system refuses runs it here.
-        if let Some((r, key)) = start {
-            // A generalised relief's shadows and sky each smooth its grid, at once when both are
-            // asked for: each plans for both.
-            let together = match self.style.renderer {
-                RasterRenderer::ShadedRelief { shadow, sky, .. } if shadow > 0.0 && sky > 0.0 => 2,
-                _ => 1,
-            };
-            start_light(r, key, work.clone(), together);
+        if let Some((r, key, smoothing)) = start {
+            start_light(r, key, work.clone(), together, smoothing);
         }
         work.result(wait)
     }
@@ -1185,10 +1210,155 @@ struct LightWork {
     /// Called once it is done: each frame or page drawn while it was to come asks to be drawn
     /// again (at most [`MAX_LANDINGS`] are kept; the first already redraws them all).
     landings: Mutex<Vec<Box<dyn FnOnce() + Send>>>,
+    /// Refused for the traces running beside it on shared smoothed heights: tried again once
+    /// they have ended.
+    crowded: std::sync::atomic::AtomicBool,
+}
+
+/// A generalised relief's smoothed heights, worked out once for the light grids that read them:
+/// held while they are worked out, so a grid that reads them meanwhile waits for them.
+type SharedSmoothing = Mutex<Option<Shared>>;
+
+/// A generalised relief's smoothed heights, how many traces read them, and how many the memory was
+/// planned for together.
+struct Shared {
+    heights: Arc<Raster>,
+    /// The traces reading them now: each counted while it runs (see [`Tracing`]).
+    traces: usize,
+    planned: usize,
+}
+
+/// One trace counted on shared smoothed heights while it runs: it is let go when the trace ends.
+struct Tracing<'a>(&'a SharedSmoothing);
+
+impl Drop for Tracing<'_> {
+    fn drop(&mut self) {
+        if let Some(shared) = self.0.lock().unwrap_or_else(|e| e.into_inner()).as_mut() {
+            shared.traces = shared.traces.saturating_sub(1);
+        }
+    }
+}
+
+/// Why a light grid isn't drawn, after `not_drawn` (see [`Grid::not_drawn`]), for the map and exports.
+fn unlit_said(not_drawn: &str, e: crate::shadow::Unlit) -> String {
+    use crate::shadow::Unlit;
+    let clip = "clip the raster to the area drawn first";
+    match e {
+        Unlit::Failed => format!("{not_drawn}: working it out failed"),
+        Unlit::TooLarge { bytes, limit } => format!(
+            "{not_drawn}: smoothing its heights for its generalisation needs {} MiB, more than the {} MiB planned for it: {clip}",
+            bytes >> 20,
+            limit >> 20
+        ),
+        Unlit::TraceTooLarge { traces, bytes, limit } => format!(
+            "{not_drawn}: its smoothed heights and the {traces} traces reading them need {} MiB, more than the {} MiB planned for them: {clip}",
+            bytes >> 20,
+            limit >> 20
+        ),
+        Unlit::Stopped | Unlit::NoMemory => format!("{not_drawn}: there isn't the memory for it"),
+    }
+}
+
+/// The smoothed heights `cell` holds, or those `smooth` works out, then kept there, its memory
+/// planned for `traces` traces (one is this grid's), and this grid's trace counted on them while
+/// the [`Tracing`] lives. Only heights are kept: a smoothing stopped with the grid that started it,
+/// or refused for that grid's plan, is worked out again by the next grid that reads `cell`, under
+/// its own stop and plan. A grid that reads another's heights adds its trace, and past what was
+/// planned asks `fit` whether all the traces reading them then fit together, its own and those
+/// still running. A grid waiting for another's smoothing looks at its own
+/// `stop` meanwhile (a cancelled export that waited for it alone sets it).
+fn shared_smoothed<'c>(
+    cell: &'c SharedSmoothing,
+    stop: &std::sync::atomic::AtomicBool,
+    traces: usize,
+    smooth: impl FnOnce() -> Result<Raster, crate::shadow::Unlit>,
+    fit: impl FnOnce(usize) -> Result<(), crate::shadow::Unlit>,
+) -> Result<(Arc<Raster>, Tracing<'c>), crate::shadow::Unlit> {
+    // Waited for without blocking: a grid stopped meanwhile (superseded, its export cancelled)
+    // stops waiting rather than block until the other's smoothing is done.
+    let mut kept = loop {
+        match cell.try_lock() {
+            Ok(kept) => break kept,
+            Err(std::sync::TryLockError::Poisoned(e)) => break e.into_inner(),
+            Err(std::sync::TryLockError::WouldBlock) => {
+                #[cfg(test)]
+                light_hooks::saw(&format!("waits {cell:p}"));
+                if stop.load(std::sync::atomic::Ordering::Relaxed) {
+                    return Err(crate::shadow::Unlit::Stopped);
+                }
+                // Not in the browser: its one thread holds a cell only inside its own smoothing,
+                // so it never finds one held.
+                #[cfg(not(target_arch = "wasm32"))]
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+    };
+    if let Some(shared) = kept.as_mut() {
+        let together = shared.traces.saturating_add(1);
+        if together > shared.planned {
+            fit(together)?;
+            shared.planned = together;
+        }
+        shared.traces = together;
+        return Ok((shared.heights.clone(), Tracing(cell)));
+    }
+    let heights = Arc::new(smooth()?);
+    *kept = Some(Shared { heights: heights.clone(), traces: 1, planned: traces });
+    Ok((heights, Tracing(cell)))
 }
 
 /// The most landing calls a light grid's work keeps.
 const MAX_LANDINGS: usize = 32;
+
+/// Test hooks for light work, by key so tests running at once don't meet: what was seen (a grid
+/// waiting on a shared smoothing, a trace held, a grid done), and traces held after their
+/// smoothing until released.
+#[cfg(test)]
+mod light_hooks {
+    use std::sync::{Condvar, Mutex};
+
+    /// How many times each key was seen, and the rasters whose traces are held.
+    static SEEN: Mutex<(Vec<(String, usize)>, Vec<String>)> = Mutex::new((Vec::new(), Vec::new()));
+    static CHANGED: Condvar = Condvar::new();
+
+    pub(super) fn saw(key: &str) {
+        let mut seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        match seen.0.iter_mut().find(|(k, _)| k == key) {
+            Some((_, n)) => *n += 1,
+            None => seen.0.push((key.into(), 1)),
+        }
+        CHANGED.notify_all();
+    }
+
+    /// Whether `key` was seen `times` within 5 s.
+    pub(super) fn seen(key: &str, times: usize) -> bool {
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        let count = |s: &(Vec<(String, usize)>, Vec<String>)| s.0.iter().find(|(k, _)| k == key).map_or(0, |(_, n)| *n);
+        let (seen, _) =
+            CHANGED.wait_timeout_while(seen, std::time::Duration::from_secs(5), |s| count(s) < times).unwrap_or_else(|e| e.into_inner());
+        count(&seen) >= times
+    }
+
+    pub(super) fn hold(name: &str) {
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).1.push(name.into());
+    }
+
+    pub(super) fn release(name: &str) {
+        SEEN.lock().unwrap_or_else(|e| e.into_inner()).1.retain(|n| n != name);
+        CHANGED.notify_all();
+    }
+
+    /// Waits while `name`'s traces are held, seen as "held {name}".
+    pub(super) fn trace(name: &str) {
+        let held = |s: &(Vec<(String, usize)>, Vec<String>)| s.1.iter().any(|n| n == name);
+        if !held(&SEEN.lock().unwrap_or_else(|e| e.into_inner())) {
+            return;
+        }
+        saw(&format!("held {name}"));
+        let seen = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+        drop(CHANGED.wait_while(seen, |s| held(s)).unwrap_or_else(|e| e.into_inner()));
+    }
+}
 
 impl LightWork {
     /// Calls `landed` once the work is done; nothing when it is already (the caller has it).
@@ -1220,6 +1390,11 @@ impl LightWork {
 
     fn waited(&self) -> bool {
         self.waiting.load(std::sync::atomic::Ordering::SeqCst) > 0
+    }
+
+    /// Whether it is done with no grid, other than stopped (`stopped`, see [`Grid::stopped`]).
+    fn failed(&self, stopped: &str) -> bool {
+        self.done.lock().is_ok_and(|d| matches!(d.as_ref(), Some(Err(e)) if e != stopped))
     }
 
     fn finish(&self, out: Result<Arc<Vec<u8>>, String>) {
@@ -1273,6 +1448,11 @@ struct LightJob {
     key: LightKey,
     /// Held weakly, so their address isn't reused.
     pixels: Weak<Raster>,
+    /// A generalised relief's smoothed heights its trace reads, while it is worked out or read: a
+    /// grid of the same pixels, band, mask and size started meanwhile reads them too (#3145).
+    smoothing: Weak<SharedSmoothing>,
+    /// How many traces its memory was planned for (see [`crate::generalize::traced_bytes`]).
+    planned_for: usize,
     /// Who drew it last (see [`RasterLayer::cast_shadows`]).
     owner: (u64, u64),
     work: Arc<LightWork>,
@@ -1312,20 +1492,29 @@ pub fn hold_cast_shadows() -> std::sync::RwLockWriteGuard<'static, ()> {
 
 /// Works out a light grid: natively on a thread of its own (here if the system refuses one),
 /// in the browser here.
-fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>, together: usize) {
+fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>, together: usize, smoothing: Option<Arc<SharedSmoothing>>) {
     let run = move || {
         drop(LIGHT_HOLD.read().unwrap_or_else(|e| e.into_inner()));
         let threads = rustgis_data::threads::max();
         let traced = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            // A generalised relief's are traced over its smoothed heights, one band with no mask.
-            let smoothed = if key.generalize > 0.0 {
-                Some(crate::generalize::smoothed(&r, key.band, &key.mask, key.generalize, &work.stop, together)?)
-            } else {
-                None
+            // A generalised relief's are traced over its smoothed heights, one band with no mask,
+            // worked out by the first of its grids to ask, or by the next if that one is stopped or
+            // refused for its plan.
+            let smoothed = match &smoothing {
+                Some(cell) => {
+                    let smooth = || crate::generalize::smoothed(&r, key.band, &key.mask, key.generalize, &work.stop, together);
+                    // Another grid's heights: all the traces reading them, this one's too.
+                    let fit = |traces| crate::generalize::traces_fit(&r, key.generalize, traces);
+                    let (heights, tracing) = shared_smoothed(cell, &work.stop, together, smooth, fit)?;
+                    #[cfg(test)]
+                    light_hooks::trace(&r.name);
+                    Some((heights, tracing))
+                }
+                None => None,
             };
             let unmasked = RasterMask::default();
             let (heights, band, mask) = match &smoothed {
-                Some(smoothed) => (smoothed, 0, &unmasked),
+                Some((smoothed, _)) => (smoothed.as_ref(), 0, &unmasked),
                 None => (r.as_ref(), key.band, &key.mask),
             };
             match key.grid {
@@ -1335,6 +1524,8 @@ fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>, together: us
                 Grid::Sky => crate::shadow::sky(heights, band, mask, key.z_factor, threads, &work.stop),
             }
         }));
+        // Let go before it is done: a grid refused beside it is tried again once nothing reads them.
+        drop(smoothing);
         let not_drawn = key.grid.not_drawn();
         match traced {
             // Stopped (superseded, or its export cancelled): a frame or page drawn while it was
@@ -1344,16 +1535,10 @@ fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>, together: us
                 work.land();
             }
             Ok(out) => {
-                work.finish(out.map(Arc::new).map_err(|e| match e {
-                    crate::shadow::Unlit::Failed => format!("{not_drawn}: working it out failed"),
-                    crate::shadow::Unlit::TooLarge { bytes, limit } => format!(
-                        "{not_drawn}: smoothing its heights for its generalisation needs {} MiB, more than the {} MiB planned \
-                         for it: clip the raster to the area drawn first",
-                        bytes >> 20,
-                        limit >> 20
-                    ),
-                    _ => format!("{not_drawn}: there isn't the memory for it"),
-                }));
+                if matches!(out, Err(crate::shadow::Unlit::TraceTooLarge { .. })) {
+                    work.crowded.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
+                work.finish(out.map(Arc::new).map_err(|e| unlit_said(not_drawn, e)));
                 work.land();
             }
             // Said, rather than leaving an export waiting.
@@ -1362,6 +1547,8 @@ fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>, together: us
                 work.land();
             }
         }
+        #[cfg(test)]
+        light_hooks::saw(&format!("done {}", r.name));
     };
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -4009,6 +4196,217 @@ mod tests {
         assert!(near(&shadow, &want_shadow), "shadows");
         assert!(near(&sky, &want_sky), "sky");
         assert_ne!(*shadow, traced(&raw).0, "the tower's shadow is softened");
+    }
+
+    /// A generalised relief (#3145) with both cast shadows and sky asked for at once smooths its
+    /// grid once, for both traces, and both grids land.
+    #[test]
+    fn a_reliefs_shadows_and_sky_share_one_smoothed_grid() {
+        let mut rl = tower(1.0);
+        let name = "shares its smoothing";
+        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+            r.name = name.into();
+            Arc::new(r)
+        });
+        if let RasterRenderer::ShadedRelief { generalize, sky, .. } = &mut rl.style.renderer {
+            (*generalize, *sky) = (90.0, 1.0);
+        }
+        {
+            // Both asked while neither has started tracing.
+            let _hold = hold_cast_shadows();
+            assert_eq!(rl.cast_shadows(false, (0, 1), || {}), CastShadows::Pending);
+            assert_eq!(rl.sky_view(false, (0, 1), || {}), CastShadows::Pending);
+        }
+        assert!(matches!(rl.cast_shadows(true, (0, 1), || {}), CastShadows::Ready(_)));
+        assert!(matches!(rl.sky_view(true, (0, 1), || {}), CastShadows::Ready(_)));
+        assert_eq!(crate::generalize::smoothings_of(name), 1);
+    }
+
+    /// A shared smoothing keeps only heights: one stopped with the grid that started it, or refused
+    /// for that grid's plan, is worked out again by the next grid that reads it, under its own stop
+    /// and plan; heights worked out are read by the next with no smoothing (#3466 review).
+    #[test]
+    fn a_shared_smoothing_keeps_only_heights() {
+        use crate::shadow::Unlit;
+        let heights = tower(0.0).data.as_deref().cloned().unwrap();
+        for failed in [Unlit::Stopped, Unlit::TooLarge { bytes: 2, limit: 1 }] {
+            let cell = SharedSmoothing::default();
+            let go = std::sync::atomic::AtomicBool::new(false);
+            let fits = |_| Ok(());
+            assert_eq!(shared_smoothed(&cell, &go, 1, || Err(failed.clone()), fits).err(), Some(failed.clone()));
+            let worked = shared_smoothed(&cell, &go, 1, || Ok(heights.clone()), fits).map(|(h, _)| h);
+            assert!(worked.is_ok(), "{failed:?}: smoothed again, under the next grid's stop and plan");
+            let kept =
+                shared_smoothed(&cell, &go, 1, || panic!("{failed:?}: kept heights are read, not smoothed again"), fits).map(|(h, _)| h);
+            assert!(kept.is_ok_and(|k| worked.is_ok_and(|w| Arc::ptr_eq(&k, &w))));
+        }
+    }
+
+    /// A grid that waits for another's smoothing stops waiting when it is stopped itself, rather
+    /// than block until that one is done (#3466 review).
+    #[test]
+    fn a_grid_waiting_for_a_shared_smoothing_stops_with_its_own_stop() {
+        use std::sync::atomic::AtomicBool;
+        let cell = Arc::new(SharedSmoothing::default());
+        let smoothing = cell.lock().unwrap_or_else(|e| e.into_inner());
+        let stop = Arc::new(AtomicBool::new(false));
+        let (sent, got) = std::sync::mpsc::channel();
+        {
+            let (cell, stop) = (cell.clone(), stop.clone());
+            std::thread::Builder::new()
+                .spawn(move || {
+                    let _ = sent.send(shared_smoothed(&cell, &stop, 1, || Err(crate::shadow::Unlit::Failed), |_| Ok(())).map(|_| ()).err());
+                })
+                .expect("a thread for the waiting grid");
+        }
+        // Waiting for the smoothing held here, then stopped.
+        assert!(light_hooks::seen(&format!("waits {:p}", &*cell), 1), "the grid waits for the held smoothing");
+        stop.store(true, std::sync::atomic::Ordering::Relaxed);
+        let waited = got.recv_timeout(std::time::Duration::from_secs(5));
+        drop(smoothing);
+        assert_eq!(waited, Ok(Some(crate::shadow::Unlit::Stopped)));
+    }
+
+    /// A grid refused for its smoothing's memory and one refused for its own trace's are said by the
+    /// phase that doesn't fit (#3466 review).
+    #[test]
+    fn a_grid_refused_for_memory_says_which_phase() {
+        use crate::shadow::Unlit;
+        let smoothing = unlit_said("Cast shadows aren't drawn", Unlit::TooLarge { bytes: 3 << 20, limit: 2 << 20 });
+        assert!(smoothing.contains("smoothing its heights") && smoothing.contains("3 MiB"), "{smoothing}");
+        let trace = unlit_said("Cast shadows aren't drawn", Unlit::TraceTooLarge { traces: 3, bytes: 3 << 20, limit: 2 << 20 });
+        assert!(
+            trace.contains("its smoothed heights and the 3 traces reading them need 3 MiB") && !trace.contains("smoothing its"),
+            "{trace}"
+        );
+    }
+
+    /// A grid that reads another's smoothed heights plans all the traces reading them together, its
+    /// own and the others', beside the smoothing: with room for the smoothing and one trace, a copy
+    /// lit by another sun that shares the smoothing is refused for its trace (#3466 review).
+    #[test]
+    fn a_grid_reading_shared_heights_plans_every_trace_on_them() {
+        let mut rl = tower(1.0);
+        let name = "two suns on one smoothing";
+        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+            r.name = name.into();
+            Arc::new(r)
+        });
+        if let RasterRenderer::ShadedRelief { generalize, .. } = &mut rl.style.renderer {
+            *generalize = 90.0;
+        }
+        let mut copy = rl.clone();
+        if let RasterRenderer::ShadedRelief { azimuth, .. } = &mut copy.style.renderer {
+            *azimuth = 0.0;
+        }
+        let r = rl.data.clone().unwrap();
+        crate::generalize::limit_for(name, crate::generalize::traced_bytes(&r, 90.0, 1));
+        // One trace held while the other grid reads the same heights.
+        light_hooks::hold(name);
+        assert_eq!(rl.cast_shadows(false, (0, 1), || {}), CastShadows::Pending);
+        assert_eq!(copy.cast_shadows(false, (9, 1), || {}), CastShadows::Pending);
+        let one_held = light_hooks::seen(&format!("held {name}"), 1) && light_hooks::seen(&format!("done {name}"), 1);
+        let grids = [rl.cast_shadows(false, (0, 1), || {}), copy.cast_shadows(false, (9, 1), || {})];
+        light_hooks::release(name);
+        assert!(one_held, "one trace runs, the other is refused");
+        let running = grids.iter().filter(|g| **g == CastShadows::Pending).count();
+        let refused = grids.iter().filter(|g| matches!(g, CastShadows::Unavailable(e) if e.contains("traces reading them"))).count();
+        assert_eq!((running, refused), (1, 1), "one grid smooths and traces, the other's trace doesn't fit beside it");
+        assert_eq!(crate::generalize::smoothings_of(name), 1);
+    }
+
+    /// Traces on shared smoothed heights are counted while they run: with room for two, a third
+    /// sun's is refused while two run, and drawn when asked again once they have ended (#3466
+    /// review).
+    #[test]
+    fn a_trace_refused_beside_others_is_drawn_once_they_end() {
+        let mut rl = tower(1.0);
+        let name = "three suns on one smoothing";
+        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+            r.name = name.into();
+            Arc::new(r)
+        });
+        if let RasterRenderer::ShadedRelief { generalize, .. } = &mut rl.style.renderer {
+            *generalize = 90.0;
+        }
+        let lit = |azimuth: f64| {
+            let mut copy = rl.clone();
+            if let RasterRenderer::ShadedRelief { azimuth: a, .. } = &mut copy.style.renderer {
+                *a = azimuth;
+            }
+            copy
+        };
+        let suns = [(lit(0.0), (0, 1)), (lit(120.0), (5, 1)), (lit(240.0), (9, 1))];
+        let r = rl.data.clone().unwrap();
+        crate::generalize::limit_for(name, crate::generalize::traced_bytes(&r, 90.0, 2));
+        light_hooks::hold(name);
+        for (sun, owner) in &suns {
+            assert_eq!(sun.cast_shadows(false, *owner, || {}), CastShadows::Pending);
+        }
+        // Two traces held, the third refused.
+        let two_held = light_hooks::seen(&format!("held {name}"), 2) && light_hooks::seen(&format!("done {name}"), 1);
+        let grids: Vec<_> = suns.iter().map(|(sun, owner)| sun.cast_shadows(false, *owner, || {})).collect();
+        light_hooks::release(name);
+        assert!(two_held, "two traces run, the third is refused: {grids:?}");
+        let refused = grids.iter().position(|g| matches!(g, CastShadows::Unavailable(e) if e.contains("traces reading them")));
+        assert_eq!(grids.iter().filter(|g| **g == CastShadows::Pending).count(), 2, "{grids:?}");
+        let refused = refused.expect("the third sun's trace is refused");
+        for (sun, owner) in &suns {
+            sun.cast_shadows(true, *owner, || {});
+        }
+        let (sun, owner) = &suns[refused];
+        assert!(matches!(sun.cast_shadows(true, *owner, || {}), CastShadows::Ready(_)), "asked again once the others ended");
+    }
+
+    /// A grid planned for more traces than another's smoothing was (the sky turned on while the
+    /// shadows' smoothing runs) smooths under its own plan rather than read it (#3466 review).
+    #[test]
+    fn a_grid_planned_for_more_traces_smooths_on_its_own() {
+        let mut rl = tower(1.0);
+        let name = "planned for more";
+        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+            r.name = name.into();
+            Arc::new(r)
+        });
+        let set = |rl: &mut RasterLayer, sky_on: f64| {
+            if let RasterRenderer::ShadedRelief { generalize, sky, .. } = &mut rl.style.renderer {
+                (*generalize, *sky) = (90.0, sky_on);
+            }
+        };
+        {
+            let _hold = hold_cast_shadows();
+            set(&mut rl, 0.0);
+            assert_eq!(rl.cast_shadows(false, (0, 1), || {}), CastShadows::Pending);
+            set(&mut rl, 1.0);
+            assert_eq!(rl.sky_view(false, (0, 1), || {}), CastShadows::Pending);
+        }
+        assert!(matches!(rl.sky_view(true, (0, 1), || {}), CastShadows::Ready(_)));
+        assert!(matches!(rl.cast_shadows(true, (0, 1), || {}), CastShadows::Ready(_)));
+        assert_eq!(crate::generalize::smoothings_of(name), 2);
+    }
+
+    /// A relief's grid refused for the memory its shadows and sky would hold together is worked out
+    /// again once the sky is off and the shadows alone fit (#3448 review).
+    #[test]
+    fn a_grid_refused_for_two_traces_is_tried_again_for_one() {
+        let mut rl = tower(1.0);
+        let name = "refused for two";
+        rl.data = rl.data.as_deref().cloned().map(|mut r| {
+            r.name = name.into();
+            Arc::new(r)
+        });
+        let set = |rl: &mut RasterLayer, sky_on: f64| {
+            if let RasterRenderer::ShadedRelief { generalize, sky, .. } = &mut rl.style.renderer {
+                (*generalize, *sky) = (90.0, sky_on);
+            }
+        };
+        set(&mut rl, 1.0);
+        let r = rl.data.clone().unwrap();
+        // Room for the smoothing and one trace, not two.
+        crate::generalize::limit_for(name, crate::generalize::traced_bytes(&r, 90.0, 1));
+        assert!(matches!(rl.cast_shadows(true, (0, 1), || {}), CastShadows::Unavailable(e) if e.contains("clip")));
+        set(&mut rl, 0.0);
+        assert!(matches!(rl.cast_shadows(true, (0, 1), || {}), CastShadows::Ready(_)), "the sky off, the shadows fit");
     }
 
     /// A tower lit from the east, drawn as Shaded Relief with `shadow`.
