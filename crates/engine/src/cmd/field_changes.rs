@@ -53,18 +53,18 @@ const LAYERS: &str = "layers.json";
 const LAYERS_V2: &str = "layers.v2.json";
 
 /// Whether a copy keeps a layer held in its own system in that system ([`BaseLayer::crs`]), so its
-/// list of changes is of version 2. Off until a release that reads version 2 has shipped
-/// (`docs/maintaining.md`: a new version is read a release before anything writes it): copies are
-/// kept, and lists written, in longitude/latitude as before. A test turns it on for itself
-/// ([`test_bases::write_own_systems`]).
+/// list of changes is of version 2: on from the release after v0.9.0, which was the first to read
+/// version 2 (`docs/maintaining.md`: a new version is read a release before anything writes it).
+/// A test keeps copies as a release up to v0.9.0 did, in longitude/latitude
+/// ([`test_bases::as_an_older_release`]).
 fn writes_own_systems() -> bool {
     #[cfg(test)]
     {
-        test_bases::OWN_SYSTEMS.with(std::cell::Cell::get)
+        !test_bases::OLDER_RELEASE.with(std::cell::Cell::get)
     }
     #[cfg(not(test))]
     {
-        false
+        true
     }
 }
 
@@ -1310,7 +1310,6 @@ mod tests {
     /// [`LAYERS`], as before. This release reads either.
     #[test]
     fn a_copy_with_a_layer_in_its_own_system_is_listed_where_older_releases_dont_look() {
-        let _own = test_bases::write_own_systems();
         let held = crate::sample::world_project();
         let mut native = held.clone();
         native.maps[0].layers[0].dataset.hold_in(Crs::from_epsg(8857).unwrap()).unwrap();
@@ -1325,11 +1324,13 @@ mod tests {
         }
     }
 
-    /// As a release keeps them ([`writes_own_systems`] off, as on any test's thread that doesn't
-    /// turn it on): a layer held in its own system is kept in longitude/latitude, listed in
-    /// [`LAYERS`], and an unchanged return's list is of version 1, which every release reads.
+    /// As a release up to v0.9.0 keeps them ([`writes_own_systems`] off): a layer held in its own
+    /// system is kept in longitude/latitude, listed in [`LAYERS`], and an unchanged return's list
+    /// is of version 1, which every release reads. This release reads such a copy as before.
     #[test]
-    fn a_release_keeps_the_copy_in_longitude_latitude_until_version_2_is_written() {
+    fn a_copy_an_older_release_kept_in_longitude_latitude_still_lists() {
+        assert!(writes_own_systems(), "a release writes version 2");
+        let _older = test_bases::as_an_older_release();
         assert!(!writes_own_systems());
         let mut project = crate::sample::world_project();
         project.maps[0].layers[0].dataset.hold_in(Crs::from_epsg(8857).unwrap()).unwrap();
@@ -1477,25 +1478,25 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod test_bases {
     std::thread_local! {
-        /// Whether copies are kept, and lists written, in each layer's own system
-        /// ([`super::writes_own_systems`]) on this test's thread: off, as in a release, unless
-        /// the test turns it on. A copy is kept on the thread that runs `offline.keepRows` in
-        /// tests, the test's own.
-        pub(crate) static OWN_SYSTEMS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether copies are kept, and lists written, in longitude/latitude only, as a release
+        /// up to v0.9.0 kept them ([`super::writes_own_systems`] off), on this test's thread:
+        /// off unless the test turns it on. A copy is kept on the thread that runs
+        /// `offline.keepRows` in tests, the test's own.
+        pub(crate) static OLDER_RELEASE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     }
 
-    /// [`OWN_SYSTEMS`] on for this test, until what it returns is dropped.
+    /// [`OLDER_RELEASE`] on for this test, until what it returns is dropped.
     #[must_use = "the switch is off again once this is dropped"]
-    pub(crate) fn write_own_systems() -> OwnSystems {
-        OwnSystems(OWN_SYSTEMS.with(|on| on.replace(true)))
+    pub(crate) fn as_an_older_release() -> OlderRelease {
+        OlderRelease(OLDER_RELEASE.with(|on| on.replace(true)))
     }
 
-    /// Puts [`OWN_SYSTEMS`] back as it was when dropped.
-    pub(crate) struct OwnSystems(bool);
+    /// Puts [`OLDER_RELEASE`] back as it was when dropped.
+    pub(crate) struct OlderRelease(bool);
 
-    impl Drop for OwnSystems {
+    impl Drop for OlderRelease {
         fn drop(&mut self) {
-            OWN_SYSTEMS.with(|on| on.set(self.0));
+            OLDER_RELEASE.with(|on| on.set(self.0));
         }
     }
 

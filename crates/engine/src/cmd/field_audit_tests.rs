@@ -654,8 +654,8 @@ fn a_returned_package_opened_elsewhere_keeps_no_rows_as_given() {
     assert!(refused.contains("already"), "{refused}");
 }
 
-/// A layer held in another system than longitude/latitude keeps its rows as given in
-/// longitude/latitude, as they are compared on sending: unedited, none is listed.
+/// A layer held in another system than longitude/latitude keeps its rows as given in that system,
+/// as they are compared on sending: unedited, none is listed.
 #[test]
 fn rows_held_in_another_system_are_kept_and_compared_alike() {
     let temp = Temp::new("held-elsewhere");
@@ -677,7 +677,7 @@ fn rows_held_in_another_system_are_kept_and_compared_alike() {
 }
 
 /// A layer home holds in its own system (Web Mercator) goes out held there and is kept as given in
-/// longitude/latitude. Unedited rows aren't listed; one edit and one deletion come back, and home's
+/// it. Unedited rows aren't listed; one edit and one deletion come back, and home's
 /// places stay as stored.
 #[test]
 fn a_layer_held_in_its_own_system_comes_back_with_only_its_changes() {
@@ -722,7 +722,6 @@ fn a_layer_held_in_its_own_system_comes_back_with_only_its_changes() {
 /// longitude/latitude refused to send) comes back too, as it is held.
 #[test]
 fn a_layer_held_in_its_own_system_comes_back_exact_by_a_list_in_that_system() {
-    let _own = crate::cmd::field_changes::test_bases::write_own_systems();
     use rustgis_data::{Coord, Geometry, raster::Crs};
     let equal_earth = Crs::from_epsg(8857).unwrap();
     let temp = Temp::new("native-list");
@@ -761,12 +760,39 @@ fn a_layer_held_in_its_own_system_comes_back_exact_by_a_list_in_that_system() {
     assert_eq!(home.map().layer(hc).unwrap().dataset.coord_crs(), equal_earth);
 }
 
+/// A package opened on a phone with a release up to v0.9.0 kept its copy in longitude/latitude:
+/// sent by this release, a feature moved where it has no place there sends the whole map, naming
+/// it, as before (#2032 C2f-4b-6).
+#[test]
+fn a_copy_an_older_release_kept_sends_an_unplaced_feature_as_a_whole_map() {
+    use rustgis_data::{Coord, Geometry, raster::Crs};
+    let temp = Temp::new("older-copy-unplaced");
+    let mut home = home(&temp);
+    let hc = layer(&home, "Cities");
+    home.map_mut().layer_mut(hc).unwrap().dataset.hold_in(Crs::from_epsg(8857).unwrap()).unwrap();
+    let (_, out) = package(&mut home, &json!({"name": "Day", "extent": AREA})).unwrap();
+    let mut a = {
+        let _older = crate::cmd::field_changes::test_bases::as_an_older_release();
+        phone(&temp, &out, "a")
+    };
+    let cities = layer(&a, "Cities");
+    let far = {
+        let ds = &mut a.map_mut().layer_mut(cities).unwrap().dataset;
+        ds.features[1].geometry = Some(Geometry::Point(Coord::new(1e9, 0.0)));
+        ds.features[1].id
+    };
+    let mark = a.notice_mark();
+    let (_, back) = package(&mut a, &Value::Null).unwrap();
+    assert!(changes_in(&back).is_none(), "a whole map");
+    let said: Vec<String> = a.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.iter().any(|t| t.contains("whole map") && t.contains(&format!("feature {far}"))), "{said:?}");
+}
+
 /// A list giving a layer's shapes in its own system comes back while home holds the layer in
 /// another (Define Projection meanwhile): its shapes are put in longitude/latitude to be brought
 /// back there, as a list of version 1's are.
 #[test]
 fn a_list_in_a_layers_own_system_comes_back_to_a_layer_held_in_another() {
-    let _own = crate::cmd::field_changes::test_bases::write_own_systems();
     use rustgis_data::{Geometry, raster::Crs};
     let temp = Temp::new("native-list-elsewhere");
     let mut home = home(&temp);
@@ -801,7 +827,6 @@ fn a_list_in_a_layers_own_system_comes_back_to_a_layer_held_in_another() {
 /// return; once the list touches it, it does, naming it.
 #[test]
 fn only_a_feature_the_list_touches_can_refuse_a_converted_return() {
-    let _own = crate::cmd::field_changes::test_bases::write_own_systems();
     use rustgis_data::{Coord, Geometry, raster::Crs};
     let temp = Temp::new("native-list-untouched");
     let mut home = home(&temp);
@@ -885,7 +910,6 @@ fn a_home_feature_an_addition_renumbers_around_doesnt_refuse_a_converted_return(
 #[test]
 fn a_displaced_shape_with_no_place_in_longitude_latitude_refuses_the_return() {
     use rustgis_data::{Coord, Geometry, raster::Crs};
-    let _own = crate::cmd::field_changes::test_bases::write_own_systems();
     let temp = Temp::new("native-list-placeless-conflict");
     let mut home = home(&temp);
     let hc = layer(&home, "Cities");

@@ -239,12 +239,19 @@ Where a change meets one made on the computer since the package was made:
   given in longitude/latitude (one far past where that system reaches) stays as stored when it
   lies outside the area when the area is synced (**Sync**, or a package that goes back as a whole
   map); one the area holds can't be compared with the phone's, and the sync is refused, naming it.
-  Send Field Package can't list the changes of a layer holding such a feature the package gave:
-  the package goes back as a whole map, and the phone says why, naming it. Bring Back of a list of changes refuses
-  only for such a feature that the list changes, naming it: one of the computer's features that
-  the list edits or deletes, or one of the package's features that it adds or edits. The others
-  stay as stored. A change that would keep among the conflicts a version with such a place
-  refuses it too, naming the feature, as conflicts are kept in longitude/latitude.
+  Send Field Package lists the changes of a layer held in its own system in that system, so such
+  a feature comes back exactly as the phone holds it, while the computer's layer is still held in
+  the same system. A layer the computer has put in another system since (Define Projection) is
+  brought back through longitude/latitude: Bring Back then refuses only for such a feature that
+  the list changes, naming it: one of the computer's features that the list edits or deletes, or
+  one of the package's features that it adds or edits. The others stay as stored. A change that
+  would keep among the conflicts a version with such a place refuses it too, naming the feature,
+  as conflicts are kept in longitude/latitude.
+- A list of changes with a layer in its own system is version 2, which RustGIS reads from v0.9.0
+  on. A computer on an older release refuses it as made by a newer RustGIS: update it, then Bring
+  Back again. A package of layers all in longitude/latitude sends version 1, which every release
+  reads. A package opened on a phone with v0.9.0 or older keeps its copy in longitude/latitude, so a
+  feature with no place there makes it go back as a whole map, as before, naming it.
 
 Each of these keeps the version that lost on the offline area: the computer's values and shape
 the phone's replaced, the phone's edits to a feature deleted on the computer, the computer's feature
