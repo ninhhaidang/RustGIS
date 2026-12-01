@@ -1492,6 +1492,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         let at = flat.forward_checked(center).filter(|_| !plane.is_empty());
         if let Some(at) = at.filter(|_| coverage.as_ref().is_some_and(|c| need(free_room(c)).is_none())) {
             let (centred, asked_scale) = (center, scale);
+            let ground_at = flat.ground_per_unit(at);
             let continuous = coverage.as_ref().is_some_and(|(gw, gh, cells)| {
                 let mm = 1000.0 * flat.ground_per_unit(plane.center()) * s.map().body().ratio() / asked_scale;
                 let (half_w, half_h) = (plane.width() * mm / 2.0, plane.height() * mm / 2.0);
@@ -1629,8 +1630,14 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     // by `dx` and south by `dy` is the wide one's part that far west and north of
                     // its middle while that scale moves a corner of it one cell of the coverage grid
                     // at most, which the cut is exact to anyway; past that, it is drawn on its own
-                    // (what is context then judged on itself, for the legend too), once.
-                    let here_mm = mm * flat.ground_per_unit(Coord::new(cx, cy)) / flat.ground_per_unit(plane.center());
+                    // (what is context then judged on itself, for the legend too), once. A move that
+                    // would draw the extent more than `MOVE_SIZE_CHANGE` larger or smaller isn't made
+                    // either: a smaller extent fits any margins, so the margins check can't refuse it.
+                    // A sheet then goes on to the scales tried after this one (zooming out, said); a
+                    // figure keeps its scale, so with no move left the legend is laid out where the
+                    // map is, as at any place no move makes room (#3514).
+                    let ground_here = flat.ground_per_unit(Coord::new(cx, cy));
+                    let here_mm = mm * ground_here / flat.ground_per_unit(plane.center());
                     let clip = (
                         fx + fw / 2.0 + (plane.min_x - cx) * here_mm,
                         fy + fh / 2.0 - (plane.max_y - cy) * here_mm,
@@ -1641,10 +1648,11 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         && clip.1 >= fy + top - 0.5
                         && clip.0 + clip.2 <= fx + fw - right + 0.5
                         && clip.1 + clip.3 <= fy + fh - bottom + 0.5;
-                    if !still && !kept_whole {
+                    let size_change = (1.0 - ground_here / ground_at).abs();
+                    if !still && (!kept_whole || size_change > MOVE_SIZE_CHANGE) {
                         continue;
                     }
-                    let drift = (1.0 - flat.ground_per_unit(Coord::new(cx, cy)) / flat.ground_per_unit(at)).abs() * fw.hypot(fh) / 2.0;
+                    let drift = size_change * fw.hypot(fh) / 2.0;
                     let (mut moved, legend_sizes, legend_context) = if drift <= fw.max(fh) / 384.0 {
                         (crop_cells(whole_frame, wide, (slack_x - dx, slack_y - dy), (fw, fh)), *here, here_context.clone())
                     } else if let Some((_, own, own_context, own_sizes)) = own_drawn.iter().find(|o| o.0 == (tried, dx, dy)) {
@@ -2397,6 +2405,13 @@ pub(in crate::cmd::layout) fn publication_flag(p: &Value, key: &str) -> Result<O
 /// graticule's meridians then turn too far across the frame for one north arrow to point north
 /// everywhere, and they give north themselves (#1379).
 pub(crate) const CONTINENTAL_DEG: f64 = 20.0;
+
+/// How much a move of the map for the legend's room may change the size the extent is drawn at
+/// (Web Mercator's ground scale changes with the latitude): 20 %, which is 1 - 1/1.25, the step the
+/// scale search zooms out by. A move that would draw the extent this much larger or smaller isn't
+/// made, since a smaller extent passes the margins check that would otherwise refuse it. Tighter
+/// (10 %) refuses the moves of a high-latitude extent that #1379 keeps (#3514).
+const MOVE_SIZE_CHANGE: f64 = 0.20;
 
 /// An extent's span in degrees on its longer side, its width as long at its middle latitude.
 pub(crate) fn extent_span_deg(e: &Extent) -> f64 {

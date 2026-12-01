@@ -171,7 +171,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     nearest, the one with the most room is kept. Where the projection stretches, as Web Mercator
     does away from the equator, the
     moved frame is drawn at its new centre's ground scale, and the extent has to stay whole at that
-    scale. Only when no move makes room for it, a continuous map with a long legend is veiled: at
+    scale and keep its size within 20%: a move that would draw it 20% larger or smaller isn't made.
+    Only when no move makes room for it, a continuous map with a long legend is veiled: at
     the asked scale, at least 80% of the extent's part of the frame and 30% of the rest are drawn
     (not counting the layers just named), and the legend's box in one column, its colorbar included,
     is taller than a quarter of the frame; a sparser map stays unveiled. The veil covers what is

@@ -190,6 +190,9 @@ mod layout_publication_crs;
 #[path = "tests/layout_frame_scale.rs"]
 mod layout_frame_scale;
 
+#[path = "tests/layout_publication_moves.rs"]
+mod layout_publication_moves;
+
 #[path = "tests/layer_ids.rs"]
 mod layer_ids;
 
