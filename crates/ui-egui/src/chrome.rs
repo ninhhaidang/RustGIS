@@ -1430,6 +1430,7 @@ pub(crate) const UI_COMMANDS: &[(&str, &str, &str)] = &[
     ("ui.pane.diagnosticLog", "Messages", "View › Windows"),
     ("ui.pane.assistant", "AI Assistant", "Analyze › AI"),
     ("ui.pane.sql", "SQL Pane", "Analyze › Workflows"),
+    ("ui.pane.script", "Script", "Analyze › Geoprocessing"),
     ("ui.pane.directions", "Directions", "Home › Navigate"),
     ("ui.pane.bookmarks", "Bookmarks Pane", "Home › Navigate › Bookmarks"),
     ("ui.theme", "Toggle Dark Mode", "Settings › Theme"),
@@ -2103,6 +2104,9 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
             };
         } else {
             let _ = app.run_by_user(&id, Value::Null);
+            if id == "ui.pane.script" && app.ui.right == Some(crate::RightPane::Script) {
+                app.workflow.script_focus_requested = true;
+            }
         }
     }
     ctx.with_plugin::<CommandSearchEscape, _>(|input| input.open = keep);
@@ -2429,6 +2433,28 @@ mod tests {
             assert!(h.state().ui.command_search.is_none(), "{keys:?}: Enter closes the palette");
             assert_eq!(h.state().ui.right, Some(pane), "{keys:?}");
         }
+    }
+
+    #[test]
+    fn command_search_opens_and_focuses_the_script_pane() {
+        use crate::RightPane;
+
+        let mut app = RustGisApp::with_sample();
+        app.ui.command_search = Some("Script".into());
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(800.0, 600.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                if app.ui.right == Some(RightPane::Script) {
+                    crate::analysispane::script_pane(app, ui, &Tokens::light());
+                }
+                command_search(app, ui.ctx());
+            },
+            app,
+        );
+        h.run();
+        h.key_press(Key::Enter);
+        h.run_steps(2);
+        assert_eq!(h.state().ui.right, Some(RightPane::Script));
+        assert!(h.ctx.memory(|m| m.has_focus(egui::Id::unique("script_text"))));
     }
 
     /// Command Search closed with a row picked and opened again on the next pass starts from the

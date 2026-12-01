@@ -45,6 +45,8 @@ pub struct Workflow {
     #[cfg(not(target_arch = "wasm32"))]
     similar_next: u64,
     pub script: String,
+    /// Focus the editor when the Script pane next draws, after Command Search closes.
+    pub(crate) script_focus_requested: bool,
     pub script_out: Vec<(String, bool)>,
     /// The Script pane's last run, shown above its results.
     pub script_last: Option<ScriptRun>,
@@ -2535,6 +2537,10 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
         }
         out
     });
+    if std::mem::take(&mut app.workflow.script_focus_requested) {
+        out.inner.response.request_focus();
+        ui.ctx().request_repaint();
+    }
     // The same for its error's click (see the mark's paint above).
     let stopped = stopped.filter(|_| !out.inner.response.changed());
     let clicked = crate::scriptcomplete::show(ui, box_id, &out.inner, out.inner_rect, &app.workflow.script, &app.session);
