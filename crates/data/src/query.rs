@@ -1828,19 +1828,28 @@ fn like_steps_chars<P: Copy + Into<char>>(t: &[char], p: &[P], left: &mut usize)
 /// Whether any branch can read polygon area, including unit-converted area functions.
 /// Source workers use this after parsing against metadata, before evaluating actual chunks.
 pub fn uses_area(e: &Expr) -> bool {
-    let any = |es: &[Expr]| es.iter().any(uses_area);
+    uses_measure(e, |kind| kind == Measure::Area)
+}
+
+/// Whether evaluating the expression can measure the feature's geometry.
+pub fn uses_geometry(e: &Expr) -> bool {
+    uses_measure(e, |_| true)
+}
+
+fn uses_measure(e: &Expr, measure: fn(Measure) -> bool) -> bool {
+    let any = |es: &[Expr]| es.iter().any(|e| uses_measure(e, measure));
     match e {
-        Expr::Var(Var::Measure(Measure::Area, _)) => true,
+        Expr::Var(Var::Measure(kind, _)) => measure(*kind),
         Expr::And(es) | Expr::Or(es) | Expr::Concat(es) | Expr::Call(_, es) => any(es),
-        Expr::Not(e) | Expr::IsNullExpr { e, .. } => uses_area(e),
-        Expr::Compare(_, a, b) | Expr::LikeExpr { e: a, pattern: b, .. } => uses_area(a) || uses_area(b),
-        Expr::InExpr { e, list, .. } => uses_area(e) || any(list),
-        Expr::Between { e, lo, hi, .. } => uses_area(e) || uses_area(lo) || uses_area(hi),
-        Expr::Chain(first, rest) => uses_area(first) || rest.iter().any(|(_, e)| uses_area(e)),
+        Expr::Not(e) | Expr::IsNullExpr { e, .. } => uses_measure(e, measure),
+        Expr::Compare(_, a, b) | Expr::LikeExpr { e: a, pattern: b, .. } => uses_measure(a, measure) || uses_measure(b, measure),
+        Expr::InExpr { e, list, .. } => uses_measure(e, measure) || any(list),
+        Expr::Between { e, lo, hi, .. } => uses_measure(e, measure) || uses_measure(lo, measure) || uses_measure(hi, measure),
+        Expr::Chain(first, rest) => uses_measure(first, measure) || rest.iter().any(|(_, e)| uses_measure(e, measure)),
         Expr::Case { subject, arms, otherwise } => {
-            subject.as_deref().is_some_and(uses_area)
-                || arms.iter().any(|(w, t)| uses_area(w) || uses_area(t))
-                || otherwise.as_deref().is_some_and(uses_area)
+            subject.as_deref().is_some_and(|e| uses_measure(e, measure))
+                || arms.iter().any(|(w, t)| uses_measure(w, measure) || uses_measure(t, measure))
+                || otherwise.as_deref().is_some_and(|e| uses_measure(e, measure))
         }
         Expr::Cmp { .. } | Expr::Like { .. } | Expr::IsNull { .. } | Expr::In { .. } | Expr::Lit(_) | Expr::Field(_) | Expr::Var(_) => {
             false

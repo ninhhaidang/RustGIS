@@ -1349,7 +1349,7 @@ struct MapInputs<'a> {
     /// outputs are made in.
     work: Crs,
     /// The layers (by lowercase name) it reads only the attributes of, read as they are
-    /// ([`attributes_only`]); none when it works in longitude/latitude.
+    /// ([`attributes_only`]).
     unread: std::collections::HashSet<String>,
     /// Import warnings from local file inputs, kept in the tool result and history.
     messages: Vec<String>,
@@ -1545,10 +1545,9 @@ fn inputs_of<'a>(
         }
     }
     let mut left_out_whole = std::collections::HashSet::new();
-    let work = work_inputs(&snap.map, &snap.tables, spec, params, &mut full, &mut messages, &mut losses, &mut left_out_whole)?;
+    let (work, unread) = work_inputs(&snap.map, &snap.tables, spec, params, &mut full, &mut messages, &mut losses, &mut left_out_whole)?;
     let mut rows = env_inputs(&snap.map, &full, &snap.env, params)?;
     narrow_to_queries(&snap.map, spec, params, &full, &mut rows, &mut messages)?;
-    let unread = if work == Crs::LonLat { std::collections::HashSet::new() } else { attributes_only(spec, params) };
     #[cfg(not(target_arch = "wasm32"))]
     let mut held = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
@@ -2062,24 +2061,43 @@ fn work_system(
         .unwrap_or(Crs::LonLat)
 }
 
-/// The layers (by lowercase name) whose attributes alone a tool reads, given under a parameter
-/// whose geometry it doesn't read ([`ToolSpec::reads_geometry_of`]) or one of the names it also
-/// accepts for it: they are read as they are, in whatever system, so a place of theirs the system
-/// it works in can't hold doesn't send it to longitude/latitude.
-///
-/// [`ToolSpec::reads_geometry_of`]: rustgis_analysis::ToolSpec::reads_geometry_of
-fn attributes_only(spec: Option<&rustgis_analysis::ToolSpec>, params: &Value) -> std::collections::HashSet<String> {
+/// The inputs whose geometry the tool doesn't use, by lowercase name or standalone table key.
+fn attributes_only(
+    map: &rustgis_map::Map,
+    tables: &[crate::project::Table],
+    spec: Option<&rustgis_analysis::ToolSpec>,
+    params: &Value,
+) -> std::collections::HashSet<String> {
     let Some(spec) = spec else { return std::collections::HashSet::new() };
+    // Built-in aliases have already been normalized into the declared layer parameters.
+    let geometry = spec
+        .params
+        .iter()
+        .filter(|p| p.kind == rustgis_analysis::ParamKind::Layer && spec.reads_geometry_of(p.name))
+        .filter_map(|p| params.get(p.name));
+    let table_id = |value: &Value| {
+        if let Some(name) = value.as_str() {
+            match project_input(map, tables, name, false) {
+                Some(ProjectInput::Table(t)) => Some(t.id),
+                _ => None,
+            }
+        } else {
+            value.as_u64().and_then(|n| u32::try_from(n).ok())
+        }
+    };
+    let same_input = |a: &Value, b: &Value| {
+        a.as_str().zip(b.as_str()).is_some_and(|(a, b)| a.eq_ignore_ascii_case(b)) || table_id(a).is_some_and(|id| table_id(b) == Some(id))
+    };
     spec.params
         .iter()
         .filter(|p| !spec.reads_geometry_of(p.name))
         .flat_map(|p| {
             let aliases = rustgis_analysis::param_aliases(spec, p.name);
-            if aliases.is_empty() { vec![p.name] } else { aliases.to_vec() }
+            if aliases.is_empty() { std::slice::from_ref(&p.name) } else { aliases }
         })
         .filter_map(|k| params.get(k))
-        // A standalone table given by its number, by the key it would be converted under.
-        .filter_map(|v| v.as_str().map(str::to_ascii_lowercase).or_else(|| v.as_u64().and_then(|n| u32::try_from(n).ok()).map(table_key)))
+        .filter(|source| !geometry.clone().any(|target| same_input(source, target)))
+        .filter_map(|v| v.as_str().map(str::to_ascii_lowercase).or_else(|| table_id(v).map(table_key)))
         .collect()
 }
 
@@ -2088,7 +2106,8 @@ fn attributes_only(spec: Option<&rustgis_analysis::ToolSpec>, params: &Value) ->
 /// longitude/latitude. An input with a place that system can't hold has the run work in
 /// longitude/latitude instead, and a message says so (the conversions made for the first attempt
 /// are dropped then, and the inputs read again in longitude/latitude, a feature with a place
-/// that has none there either read without its geometry, [`inputs_in`]). Returns the system.
+/// that has none there either read without its geometry, [`inputs_in`]). Returns the system
+/// and the keys of the inputs read in their own coordinates for attributes alone.
 fn work_inputs(
     map: &rustgis_map::Map,
     tables: &[crate::project::Table],
@@ -2098,7 +2117,7 @@ fn work_inputs(
     messages: &mut Vec<String>,
     losses: &mut Vec<LossMessage>,
     left_out_whole: &mut std::collections::HashSet<String>,
-) -> Result<Crs, String> {
+) -> Result<(Crs, std::collections::HashSet<String>), String> {
     // A loss with its code; the rest as messages.
     let mut say = |said: Vec<rustgis_data::loss::Note>| {
         for note in said {
@@ -2109,12 +2128,13 @@ fn work_inputs(
         }
     };
     let work = work_system(map, spec, params, full);
+    let mut unread = attributes_only(map, tables, spec, params);
     if work != Crs::LonLat {
-        match inputs_in(map, tables, spec, params, full, work, left_out_whole) {
+        match inputs_in(map, tables, spec, params, full, work, &unread, left_out_whole) {
             Ok((converted, said)) => {
                 full.extend(converted);
                 say(said);
-                return Ok(work);
+                return Ok((work, unread));
             }
             Err(e) => {
                 // A Cancel isn't a place that can't be held.
@@ -2124,10 +2144,20 @@ fn work_inputs(
             }
         }
     }
-    let (converted, said) = inputs_in(map, tables, spec, params, full, Crs::LonLat, left_out_whole)?;
+    // A definition query can read geometry even when the join itself doesn't. Keep the
+    // longitude/latitude conversion in that case, including its notice for unplaceable features.
+    unread.retain(|key| {
+        !map.layer_by_name(key).is_some_and(|layer| {
+            let ds = full.get(key).unwrap_or(&layer.dataset);
+            layer.definition_query.as_deref().is_some_and(|query| {
+                rustgis_data::query::parse_fields(query, ds).is_ok_and(|expr| rustgis_data::query::uses_geometry(&expr))
+            })
+        })
+    });
+    let (converted, said) = inputs_in(map, tables, spec, params, full, Crs::LonLat, &unread, left_out_whole)?;
     full.extend(converted);
     say(said);
-    Ok(Crs::LonLat)
+    Ok((Crs::LonLat, unread))
 }
 
 /// Copies of the layers a tool reads converted into `work`, by lowercase name: those read whole
@@ -2142,6 +2172,7 @@ fn inputs_in(
     params: &Value,
     full: &std::collections::HashMap<String, Dataset>,
     work: Crs,
+    unread: &std::collections::HashSet<String>,
     left_out_whole: &mut std::collections::HashSet<String>,
 ) -> Result<(std::collections::HashMap<String, Dataset>, Vec<rustgis_data::loss::Note>), String> {
     let mut converted = std::collections::HashMap::new();
@@ -2178,9 +2209,6 @@ fn inputs_in(
             std::borrow::Cow::Borrowed(_) => None,
         })
     };
-    // Read only for its attributes in a run in its first input's system: as it is. (The first
-    // input, if it is named there too, is in that system already.)
-    let unread = if work == Crs::LonLat { std::collections::HashSet::new() } else { attributes_only(spec, params) };
     for (key, ds) in full {
         if unread.contains(&key.to_ascii_lowercase()) {
             continue;
@@ -2223,15 +2251,12 @@ fn inputs_in(
         }
     }
     // A standalone table given by its number ([`Inputs::table`]), as one given by name: under a
-    // layer parameter (or a name it also accepts), the only place a number is a table's; not one
-    // the tool reads only the attributes of, in a run in its first input's system.
+    // layer parameter (or a name it also accepts), the only place a number is a table's.
     let mut ids = Vec::new();
     if let Some(spec) = spec {
         use rustgis_analysis::ParamKind as K;
-        let layers = spec.params.iter().filter(|p| {
-            matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers)
-                && (work == Crs::LonLat || spec.reads_geometry_of(p.name))
-        });
+        let layers =
+            spec.params.iter().filter(|p| matches!(p.kind, K::Layer | K::PolygonLayer | K::PointLayer | K::VectorLayer | K::VectorLayers));
         for p in layers {
             let aliases = rustgis_analysis::param_aliases(spec, p.name);
             let keys: &[&str] = if aliases.is_empty() { std::slice::from_ref(&p.name) } else { aliases };
@@ -2242,12 +2267,13 @@ fn inputs_in(
         }
     }
     for t in tables.iter().filter(|t| ids.contains(&u64::from(t.id))) {
-        if t.dataset.geometry_type == rustgis_data::GeometryType::None {
+        let key = table_key(t.id);
+        if unread.contains(&key) || t.dataset.geometry_type == rustgis_data::GeometryType::None {
             continue;
         }
         if let Some(c) = convert(&t.dataset)? {
             say(&t.dataset, &c)?;
-            converted.insert(table_key(t.id), c);
+            converted.insert(key, c);
         }
     }
     // One notice for them all, naming each layer.
