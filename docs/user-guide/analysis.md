@@ -1907,10 +1907,13 @@ Accepting a command on a line of its own adds its braces: with its required keys
 values, the cursor at the first (`map.goToXY {"lon": , "lat": }`), or empty with the cursor inside
 when every key may be left out; a command with no parameters gets none, and a line that has
 parameters keeps them. While you type a command's parameters (the cursor inside its `{…}`), the same
-help shows beside the Script pane, level with the line, so the script stays in view (with no room on
-either side, by the cursor); Escape closes it. A quote that starts a key in a command's braces opens
-the list of its keys not
-given yet, beside the highlighted key's description; accepting one closes it with its colon
+help shows beside the Script pane, level with the line, so the script stays in view. With no room on
+either side it shows by the cursor, short: the signature, cut off past two lines, and the parameter
+the cursor is in, with **More** for the whole help and **Less** to go back (Ctrl+Shift+Space does
+either; on macOS too it is the Ctrl key); a command with no parameters keeps its whole help, with
+no button. Escape closes it. A quote that starts a key in a command's
+braces opens the list of its keys not given yet, beside the highlighted key's description; accepting
+one closes it with its colon
 (`"size": `). The same goes in a key's own object, or in each object of its list, for the keys the
 command's description gives it (`topology.rules {"add": {"rule": …}}`). In a `gp.run` line, a
 quote after `"tool": ` opens the list of the tools, beside the highlighted tool's help; accepting
