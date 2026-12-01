@@ -101,6 +101,7 @@ pub const CAPABILITIES: &[&str] = &[
     "graticule-mgrs",
     "graticule-on-top",
     "graticule-color",
+    "raster-shared-files",
     "layout-element-ink",
     "layout-element-wrap",
     "layout-text-block",

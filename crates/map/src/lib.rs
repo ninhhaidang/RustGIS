@@ -2308,6 +2308,7 @@ pub struct Map {
     /// The home project's offline area this map edits, independent of the tab title.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub offline_area_id: Option<String>,
+    #[serde(with = "raster::shared_files")]
     pub layers: Vec<Layer>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub service_groups: Vec<ServiceGroup>,

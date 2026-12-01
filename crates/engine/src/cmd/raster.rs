@@ -38,7 +38,7 @@ pub fn commands() -> Vec<C> {
             .inputs(crate::cmd::Inputs::single_layer).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view()
             .params(r#"{"layer"?:name|id}"#),
         C::new("layer.addDataBytes", "Add Data (from file contents)", "Home › Add", add_bytes::<MAX_UPLOAD_BYTES>).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"? (as layer.addData)}"#),
+            .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"? (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: 1.., "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?, "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
@@ -671,7 +671,7 @@ pub(crate) fn pdf_key(path: &str, page: Option<&str>) -> String {
 /// has none, saying why when they couldn't be read.
 pub(crate) fn add_pdf(s: &mut Session, path: &str, name: Option<&str>, page: Option<&str>, ignored: Option<String>) -> CmdResult {
     let (lost, picture) = match super::reads::take::<PdfRead>(s, &pdf_key(path, page)).unwrap_or_else(|| read_pdf(path, page)) {
-        (Ok(all), None) => return add_pdf_layers(s, path, name, all, ignored),
+        (Ok(all), None) => return add_pdf_layers(s, PdfFile::Path(path), name, all, ignored, None),
         (Ok(all), Some(picture)) => (all.lost, picture),
         (Err(e), Some(picture)) => (vec![format!("{e}: the page is read as one picture")].into(), picture),
         (Err(e), None) => return Err(format!("{path}: {e}")),
@@ -683,13 +683,31 @@ pub(crate) fn add_pdf(s: &mut Session, path: &str, name: Option<&str>, page: Opt
     add_path_read(s, path, name, page, false, ignored, picture)
 }
 
+/// Where a PDF's layers are read again from: its file, or its contents (an upload or a download)
+/// and their file name.
+pub(crate) enum PdfFile<'a> {
+    Path(&'a str),
+    Bytes(&'a str, &'a std::sync::Arc<Vec<u8>>),
+}
+
 /// Adds a PDF page's layers as a group named `name` or after the file: the PDF's first on top,
 /// each shown or hidden as the PDF opens it, and what was read of them said, with `ignored` (the
-/// options given that don't apply to it).
-fn add_pdf_layers(s: &mut Session, path: &str, name: Option<&str>, mut all: raster::PdfLayers, ignored: Option<String>) -> CmdResult {
+/// options given that don't apply to it). `zoom` is the adding command's.
+fn add_pdf_layers(
+    s: &mut Session,
+    file: PdfFile<'_>,
+    name: Option<&str>,
+    mut all: raster::PdfLayers,
+    ignored: Option<String>,
+    zoom: Option<bool>,
+) -> CmdResult {
     if s.map().groups.len() >= rustgis_map::MAX_GROUPS {
         return Err(format!("a map holds at most {} groups", rustgis_map::MAX_GROUPS));
     }
+    let (path, full) = match file {
+        PdfFile::Path(path) => (path, std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string())),
+        PdfFile::Bytes(file_name, _) => (file_name, file_name.to_string()),
+    };
     let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("PDF");
     // Cut to MAX_LAYER_NAME characters and said. layer.rename refuses a longer name instead (#1817).
     let mut title = name.unwrap_or(stem).to_string();
@@ -699,7 +717,6 @@ fn add_pdf_layers(s: &mut Session, path: &str, name: Option<&str>, mut all: rast
         all.lost.push(format!("the group's name is cut to {most} characters"));
     }
     all.lost.extend(ignored);
-    let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
     let names: Vec<String> = all.layers.iter().map(|l| l.name.clone()).collect();
     let mut ids = Vec::with_capacity(names.len());
     // A page without coordinates: its layers laid over one part of the view, though the first
@@ -707,10 +724,16 @@ fn add_pdf_layers(s: &mut Session, path: &str, name: Option<&str>, mut all: rast
     let laid = all.layers.first().filter(|l| !l.raster.georeferenced).map(|l| scan_box(s, l.raster.width, l.raster.height));
     // The bottom first, so that each lies over those under it, as in the PDF.
     for l in all.layers.into_iter().rev() {
-        let mut rl = RasterLayer::from_path(l.raster, full.clone());
+        let mut rl = match file {
+            PdfFile::Path(_) => RasterLayer::from_path(l.raster, full.clone()),
+            PdfFile::Bytes(file_name, bytes) => RasterLayer::from_shared(l.raster, file_name, bytes.clone()),
+        };
         rl.subdataset = Some(l.subdataset);
         rl.placement = laid;
-        let id = add_raster(s, &l.name, rl)?["layer"].as_u64().and_then(|i| u32::try_from(i).ok()).ok_or("the layer wasn't added")?;
+        let id = add_raster_after(s, &l.name, rl, zoom)?["layer"]
+            .as_u64()
+            .and_then(|i| u32::try_from(i).ok())
+            .ok_or("the layer wasn't added")?;
         if let Some(layer) = s.map_mut().layer_mut(id) {
             layer.visible = l.visible;
         }
@@ -756,11 +779,12 @@ pub(crate) fn pdf_page(path: &str, p: &Value) -> Result<Option<String>, String> 
 
 /// Whether a whole file downloaded from `url` is read off the frame before it is added
 /// (`layer.addDownload` with `p`): a PDF's page to draw, or a GRIB file (whose fields can be
-/// many). Its file name, page and whether it is placed by its coordinates (not `"as": "scan"`).
+/// many). Its file name, page, whether it is placed by its coordinates (not `"as": "scan"`), and
+/// whether a PDF's page is read as its PDF layers (#3442).
 /// `None` for anything else, or a page that can't be read here, which `layer.addDownload` reads
 /// (or refuses) as it adds it.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Option<String>, bool)> {
+pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Option<String>, bool, bool)> {
     let plain = ["service", "coverage", "geolibreProject", "geolibreLayer"]
         .iter()
         .all(|k| p.get(k).is_none_or(|v| v.is_null() || v.as_bool() == Some(false)));
@@ -772,15 +796,54 @@ pub fn download_page(url: &str, p: &Value, bytes: &[u8]) -> Option<(String, Opti
         .filter(|n| (raster::PDF_PAGES && raster::is_pdf_name(n)) || raster::grib::is_grib_name(n))?;
     let page = pdf_page(&name, p).ok()?;
     let scan = wants_scan(p, &name).ok()?;
-    Some((name, page, !scan))
+    let layers = wants_pdf_layers(&name, p, page.as_deref(), scan).ok()?;
+    Some((name, page, !scan, layers))
 }
 
-/// Draws a downloaded PDF's page, or reads a downloaded GRIB file, off the frame
-/// ([`download_page`]), for [`crate::Session::download_landed_page`]: from bytes its retry or
-/// landing state already shares, without copying a PDF.
+/// A downloaded file read off the frame ([`read_download_shared_page`]): a page as one picture
+/// (or a GRIB file's field), or a PDF page's layers (#3442).
+pub enum DownloadRead {
+    Page(Raster),
+    Layers(raster::PdfLayers),
+}
+
+/// Draws a downloaded PDF's page (as its PDF layers when `layers`), or reads a downloaded GRIB
+/// file, off the frame ([`download_page`]), for [`crate::Session::download_landed_page`]: from
+/// bytes its retry or landing state already shares, without copying a PDF.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn read_download_shared_page(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: Option<&str>, place: bool) -> Result<Raster, String> {
-    raster::read_shared_page(name, bytes, page, place).map_err(|e| format!("{name}: {e}"))
+pub fn read_download_shared_page(
+    name: &str,
+    bytes: std::sync::Arc<Vec<u8>>,
+    page: Option<&str>,
+    place: bool,
+    layers: bool,
+) -> Result<DownloadRead, String> {
+    if layers {
+        return read_shared_pdf(name, bytes, page);
+    }
+    raster::read_shared_page(name, bytes, page, place).map(DownloadRead::Page).map_err(|e| format!("{name}: {e}"))
+}
+
+/// A PDF's contents named `name` read as [`read_pdf`] reads its file: its page's PDF layers, or
+/// the page as one picture when it has none, or they can't be read (said); Cancel ends the read.
+pub(crate) fn read_shared_pdf(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: Option<&str>) -> Result<DownloadRead, String> {
+    let picture = |lost: rustgis_data::loss::Notes, r: Option<Raster>| -> Result<DownloadRead, String> {
+        let mut r = match r {
+            Some(r) => r,
+            None => raster::read_shared_page(name, bytes.clone(), page, true).map_err(|e| format!("{name}: {e}"))?,
+        };
+        r.lost.extend(lost);
+        Ok(DownloadRead::Page(r))
+    };
+    match raster::read_shared_pdf_layers(name, bytes.clone(), page) {
+        Ok(all) if !all.layers.is_empty() => Ok(DownloadRead::Layers(all)),
+        Ok(mut all) => {
+            let r = all.picture.take();
+            picture(all.lost, r)
+        }
+        Err(e @ rustgis_data::DataError::Cancelled) => Err(format!("{name}: {e}")),
+        Err(e) => picture(vec![format!("{e}: the page is read as one picture")].into(), None),
+    }
 }
 
 /// The raster at `path` (a PDF's `page`), read whole, or for a large tiled GeoTIFF on this
@@ -1034,7 +1097,7 @@ pub(crate) fn add_named_bytes_read(
     name: String,
     bytes: Vec<u8>,
     zoom: Option<bool>,
-    drawn: Option<Raster>,
+    drawn: Option<DownloadRead>,
     asked: Option<rustgis_data::raster::Crs>,
 ) -> CmdResult {
     // A geotagged photo (an upload, a drop): a point in the photo layer, so several uploads
@@ -1055,6 +1118,20 @@ pub(crate) fn add_named_bytes_read(
         let bytes = std::sync::Arc::new(bytes);
         // A PDF's page, kept so the project reads the same page from its copy again.
         let page = pdf_page(&name, p)?;
+        // A PDF with layers: a group of them (#3442), read again from this copy.
+        let drawn = match drawn {
+            None if wants_pdf_layers(&name, p, page.as_deref(), scan)? => Some(read_shared_pdf(&name, bytes.clone(), page.as_deref())?),
+            drawn => drawn,
+        };
+        let ignored = raster::elevation_ignores(&name, ps(p, "layer"), ps(p, "crs"));
+        let drawn = match drawn {
+            Some(DownloadRead::Layers(all)) => {
+                let title = ps(p, "name").map(str::trim).filter(|n| !n.is_empty());
+                return add_pdf_layers(s, PdfFile::Bytes(&name, &bytes), title, all, ignored, zoom);
+            }
+            Some(DownloadRead::Page(r)) => Some(r),
+            None => None,
+        };
         let mut r = match drawn {
             Some(r) => r,
             // A WCS coverage asked for in its own system (#2032): an answer that doesn't say its
@@ -1068,7 +1145,7 @@ pub(crate) fn add_named_bytes_read(
                 None => raster::read_shared_page(&name, bytes.clone(), page.as_deref(), !scan).map_err(|e| format!("{name}: {e}"))?,
             },
         };
-        r.lost.extend(raster::elevation_ignores(&name, ps(p, "layer"), ps(p, "crs")));
+        r.lost.extend(ignored);
         if scan {
             r = r.into_scan().map_err(|e| format!("{name}: {e}"))?;
         }

@@ -37,6 +37,10 @@ pub struct RasterLayer {
     /// The original file, kept in the project when there is no path (a browser upload).
     #[serde(default, skip_serializing_if = "Option::is_none", with = "b64")]
     pub embedded: Option<Arc<Vec<u8>>>,
+    /// Only in a saved map: the id of an earlier layer whose embedded file this one shares, written
+    /// instead of the file again (see [`shared_files`]). Reading gives it that file and clears it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embedded_same: Option<u32>,
     /// For a raster GDAL reads: the subdataset added (a NetCDF variable), so it is read again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub subdataset: Option<String>,
@@ -332,6 +336,7 @@ impl RasterLayer {
             tiled,
             file_name: None,
             embedded: None,
+            embedded_same: None,
             subdataset: sub.filter(|_| !elevation).map(String::from),
             crs: self.crs.clone().filter(|_| !elevation),
             time_zarr: None,
@@ -384,6 +389,7 @@ impl RasterLayer {
             tiled: false,
             file_name: None,
             embedded: None,
+            embedded_same: None,
             subdataset: None,
             crs: None,
             time_zarr: None,
@@ -442,6 +448,7 @@ impl RasterLayer {
             tiled: false,
             file_name: Some(file_name.into()),
             embedded: Some(bytes),
+            embedded_same: None,
             subdataset: None,
             crs: None,
             time_zarr: None,
@@ -488,6 +495,7 @@ impl RasterLayer {
             tiled: false,
             file_name: None,
             embedded: None,
+            embedded_same: None,
             subdataset: None,
             crs: None,
             time_zarr: None,
@@ -941,6 +949,7 @@ impl RasterLayer {
             // Read into `data`, compared itself.
             file_name: _,
             embedded: _,
+            embedded_same: _,
             subdataset,
             crs,
             time_zarr,
@@ -1872,6 +1881,58 @@ pub(crate) mod b64 {
         let s: Option<String> = Option::deserialize(d)?;
         // A corrupt embedded file leaves the layer without data rather than failing the project.
         Ok(s.and_then(|s| base64::engine::general_purpose::STANDARD.decode(s.as_bytes()).ok()).map(Arc::new))
+    }
+}
+
+/// A map's layers with each embedded file written once (#3442): a raster sharing an earlier
+/// layer's (the layers of one uploaded PDF) names that layer in `embedded_same` instead, and
+/// reading shares the file again. Projects that use it require `raster-shared-files`.
+pub(crate) mod shared_files {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use serde::ser::SerializeSeq;
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    use crate::Layer;
+
+    pub fn serialize<S: Serializer>(layers: &[Layer], s: S) -> Result<S::Ok, S::Error> {
+        let mut first = HashMap::new();
+        let mut seq = s.serialize_seq(Some(layers.len()))?;
+        for layer in layers {
+            let file = layer.raster.as_ref().and_then(|r| r.embedded.as_ref());
+            match file.and_then(|f| first.get(&Arc::as_ptr(f))) {
+                Some(&id) => {
+                    let mut same = layer.clone();
+                    if let Some(r) = &mut same.raster {
+                        (r.embedded, r.embedded_same) = (None, Some(id));
+                    }
+                    seq.serialize_element(&same)?;
+                }
+                None => {
+                    if let Some(f) = file {
+                        first.insert(Arc::as_ptr(f), layer.id);
+                    }
+                    seq.serialize_element(layer)?;
+                }
+            }
+        }
+        seq.end()
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<Vec<Layer>, D::Error> {
+        let mut layers = Vec::<Layer>::deserialize(d)?;
+        let files: HashMap<u32, Arc<Vec<u8>>> = layers.iter().filter_map(|l| Some((l.id, l.raster.as_ref()?.embedded.clone()?))).collect();
+        for r in layers.iter_mut().filter_map(|l| l.raster.as_mut()) {
+            // One naming a layer without a file (a hand edit) is left without data, as a corrupt
+            // embedded file is.
+            if let Some(id) = r.embedded_same.take()
+                && r.embedded.is_none()
+            {
+                r.embedded = files.get(&id).cloned();
+            }
+        }
+        Ok(layers)
     }
 }
 
@@ -3030,6 +3091,7 @@ impl RasterLayer {
             path,
             file_name: _,
             embedded,
+            embedded_same: _,
             subdataset: _,
             crs: _,
             time_zarr,

@@ -56207,7 +56207,7 @@ fn a_grib_download_is_read_off_the_frame() {
     // A GRIB1 message of 52 octets: "GRIB", its length, its edition.
     let message = b"GRIB\0\0\x34\x01";
     let found = download_page("https://example.org/bam/PREC.grb", &asked, message);
-    assert_eq!(found, Some(("PREC.grb".to_string(), None, true)));
+    assert_eq!(found, Some(("PREC.grb".to_string(), None, true, false)));
     let (sniffed, ..) = download_page("https://example.org/record?id=7", &asked, message).unwrap();
     assert!(rustgis_data::raster::grib::is_grib_name(&sniffed), "{sniffed}");
     assert!(download_page("https://example.org/PREC.grb", &json!({"as": "scan"}), message).is_none());
@@ -56582,14 +56582,15 @@ fn a_pdf_is_added_back_as_a_raster() {
         let bytes = std::fs::read(&series).unwrap();
         let url = "https://example.org/maps/atlas.pdf";
         let asked = json!({"url": url, "layer": "2"});
-        let (name, page, place) = crate::cmd::raster::download_page(url, &asked, &bytes).unwrap();
+        let (name, page, place, layers) = crate::cmd::raster::download_page(url, &asked, &bytes).unwrap();
         assert_eq!((name.as_str(), page.as_deref(), place), ("atlas.pdf", Some("2"), true));
         assert!(crate::cmd::raster::download_page("https://example.org/a.tif", &asked, &bytes).is_none());
         // An address without a file name: a PDF by its contents.
         let (sniffed, ..) = crate::cmd::raster::download_page("https://example.org/download?id=42", &asked, &bytes).unwrap();
         assert!(rustgis_data::raster::is_pdf_name(&sniffed), "{sniffed}");
         let drawn =
-            crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(bytes.clone()), page.as_deref(), place).unwrap();
+            crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(bytes.clone()), page.as_deref(), place, layers)
+                .unwrap();
         let id = s.download_started();
         assert!(s.download_landed_page(id, bytes, drawn));
         let r = s.run("layer.addDownload", &json!({"id": id, "url": url, "layer": "2"})).unwrap();
@@ -56787,6 +56788,90 @@ fn a_pdf_with_layers_is_added_as_a_group_of_them() {
     crate::cmd::raster::add_pdf(&mut w, path.to_str().unwrap(), None, None, None).unwrap();
     let said: Vec<String> = w.notices_since(mark).iter().map(|n| n.text.clone()).collect();
     assert!(!said.iter().any(|t| t.contains("ignored")), "{said:?}");
+}
+
+/// A PDF with layers uploaded or downloaded opens as a group of them too, read again from its
+/// copy: the downloaded one drawn off the frame by the app, as a page without layers is (#3442).
+#[test]
+fn an_uploaded_or_downloaded_pdf_with_layers_is_added_as_a_group_of_them() {
+    use base64::Engine;
+    let mut s = world();
+    s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-pdf-layers-bytes-{}-{nanos}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    let path = dir.0.join("camadas.pdf");
+    s.run("layout.export", &json!({"path": path, "dpi": 36})).unwrap();
+    let bytes = std::fs::read(&path).unwrap();
+    // Each layer as the file's are, read from the copy.
+    type Kept = (String, rustgis_geom::Extent, usize, Option<String>, Option<String>, bool);
+    let kept = |t: &Session, id: u32| -> Kept {
+        let l = t.map().layer(id).unwrap();
+        let r = l.raster.as_ref().unwrap();
+        let d = r.data.as_ref().unwrap();
+        (l.name.clone(), d.extent(), d.band_count(), r.file_name.clone(), r.subdataset.clone(), l.visible)
+    };
+    let ids = |r: &Value| -> Vec<u32> { r["layers"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect() };
+    let mut t = Session::new(Project::default());
+    let mut f = Session::new(Project::default());
+    let from_file = ids(&f.run("layer.addData", &json!({"path": path})).unwrap());
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let mark = t.notice_mark();
+    let r = t.run("layer.addDataBytes", &json!({"fileName": "enviado.pdf", "data": data})).unwrap();
+    let said: Vec<String> = t.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    let uploaded = ids(&r);
+    assert_eq!(uploaded.len(), from_file.len(), "{r}");
+    let group = t.map().groups.iter().find(|g| Some(u64::from(g.id)) == r["group"].as_u64()).unwrap();
+    assert_eq!(group.name, "enviado");
+    assert!(said.iter().any(|t| t.starts_with(&format!("enviado: added {} PDF layers (", uploaded.len()))), "{said:?}");
+    let layers: Vec<Kept> = uploaded.iter().map(|id| kept(&t, *id)).collect();
+    for ((n, e, b, file, sub, v), id) in layers.iter().zip(&from_file) {
+        let (fname, fe, fb, _, fsub, fv) = kept(&f, *id);
+        assert_eq!((n, e, b, file.as_deref(), sub, v), (&fname, &fe, &fb, Some("enviado.pdf"), &fsub, &fv));
+    }
+    // As one picture when asked.
+    let r = t.run("layer.addDataBytes", &json!({"fileName": "enviado.pdf", "data": data, "pdfLayers": false})).unwrap();
+    assert_eq!((r["bands"].as_u64(), r.get("group")), (Some(3), None));
+    // Saved and opened again: the same layers, from the copy the project keeps, kept once (an
+    // older RustGIS refuses the project by name rather than leave the other layers empty).
+    let rgis = dir.0.join("enviado.rgis");
+    t.run("project.saveAs", &json!({"path": rgis.display().to_string()})).unwrap();
+    let saved = std::fs::read_to_string(&rgis).unwrap();
+    assert_eq!(saved.matches(&data).count(), 2, "one copy for the group's {} layers, one for the picture", uploaded.len());
+    assert!(saved.len() < 3 * data.len(), "{} bytes for a {}-byte PDF", saved.len(), data.len());
+    let saved: Value = serde_json::from_str(&saved).unwrap();
+    assert!(saved["requires"].as_array().unwrap().contains(&json!("raster-shared-files")), "{}", saved["requires"]);
+    let mut u = Session::new(Project::default());
+    u.run("project.open", &json!({"path": rgis.display().to_string()})).unwrap();
+    for before in &layers {
+        let l = u.map().layers.iter().find(|l| l.name == before.0).unwrap_or_else(|| panic!("no {}", before.0));
+        assert_eq!(&kept(&u, l.id), before);
+    }
+    // A download: its layers read off the frame by the app, and added as read.
+    let url = "https://example.org/mapas/baixado.pdf";
+    let asked = json!({"url": url});
+    let (name, page, place, layers_wanted) = crate::cmd::raster::download_page(url, &asked, &bytes).unwrap();
+    assert!(place && layers_wanted);
+    let (.., one) = crate::cmd::raster::download_page(url, &json!({"url": url, "pdfLayers": false}), &bytes).unwrap();
+    assert!(!one);
+    let read =
+        crate::cmd::raster::read_download_shared_page(&name, std::sync::Arc::new(bytes.clone()), page.as_deref(), place, layers_wanted)
+            .unwrap();
+    let mut d = Session::new(Project::default());
+    let id = d.download_started();
+    assert!(d.download_landed_page(id, bytes.clone(), read));
+    let r = d.run("layer.addDownload", &json!({"id": id, "url": url})).unwrap();
+    let downloaded = ids(&r);
+    assert_eq!(downloaded.len(), from_file.len(), "{r}");
+    let group = d.map().groups.iter().find(|g| Some(u64::from(g.id)) == r["group"].as_u64()).unwrap();
+    assert_eq!(group.name, "baixado");
+    assert!(downloaded.iter().all(|id| kept(&d, *id).3.as_deref() == Some("baixado.pdf")));
 }
 
 /// A frame drawn over another (an inset on the main map) is cut out of the other's viewport, so
