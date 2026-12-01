@@ -2412,3 +2412,92 @@ fn a_tables_first_rows_of_many_are_the_whole_sorts_first() {
         assert_eq!(table_listing(&layer, look).first(500), whole[..500]);
     }
 }
+
+/// Counts its looks, and says Cancel from look `from` on (the first is 1).
+struct CancelFrom {
+    from: usize,
+    looked: std::sync::atomic::AtomicUsize,
+}
+
+impl rustgis_data::progress::Probe for CancelFrom {
+    fn cancelled(&self) -> bool {
+        self.looked.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1 >= self.from
+    }
+    fn begin(&self, _: u64) {}
+    fn advance(&self, _: u64) {}
+}
+
+/// What `read` returns while Cancel is asked from look `from` on, and how often it looked.
+fn cancelled_from<T>(from: usize, read: impl FnOnce() -> T) -> (T, usize) {
+    let probe = std::sync::Arc::new(CancelFrom { from, looked: Default::default() });
+    let _guard = rustgis_data::progress::install(Some(probe.clone()));
+    let out = read();
+    (out, probe.looked.load(std::sync::atomic::Ordering::Relaxed))
+}
+
+/// A layer of 10,000 rows: a number and a text in each.
+fn ten_thousand() -> crate::Layer {
+    use rustgis_data::{Dataset, Field, FieldType, Value};
+    let fields = vec![Field::new("n", FieldType::Integer), Field::new("t", FieldType::Text)];
+    let mut ds = Dataset::new("t", rustgis_data::GeometryType::Point, fields);
+    for i in 0..10_000_i64 {
+        ds.push(None, vec![Value::Int(i), Value::Text(format!("group {}", i % 7))]);
+    }
+    crate::Layer::new(1, ds)
+}
+
+/// A table's rows are read looking at Cancel every few thousand, sorted and selected alike, and
+/// the read stops at the first look that says so (#3493).
+#[test]
+fn a_tables_sort_looks_at_cancel_between_rows() {
+    let mut layer = ten_thousand();
+    layer.selection = (0..10_000).collect();
+    for selected_only in [false, true] {
+        let look = TableRows { sort: Some("n"), descending: true, selected_only };
+        let (rows, looked) = cancelled_from(usize::MAX, || table_listing(&layer, look).first(3));
+        assert_eq!((rows, looked), (vec![9999, 9998, 9997], 3), "selected {selected_only}");
+        let (rows, looked) = cancelled_from(1, || table_listing(&layer, look).first(3));
+        assert_eq!((rows, looked), (vec![], 1), "selected {selected_only}");
+        let (rows, looked) = cancelled_from(2, || table_listing(&layer, look).first(3));
+        assert_eq!((rows, looked), (vec![4095, 4094, 4093], 2), "selected {selected_only}");
+    }
+}
+
+/// A chart's rows too, grouped or not, and a cancelled read is no chart (#3493).
+#[test]
+fn a_charts_read_looks_at_cancel_between_rows() {
+    let layer = ten_thousand();
+    for group in [None, Some("t")] {
+        let chart = chart(serde_json::json!({"field":"n", "label":null, "group":group, "statistic":"sum", "order":"layer"}));
+        let (data, looked) = cancelled_from(usize::MAX, || chart.chart_data(&layer.dataset));
+        assert_eq!((data.is_some(), looked), (true, 3), "group {group:?}");
+        for from in 1..=3 {
+            let (data, looked) = cancelled_from(from, || chart.chart_data(&layer.dataset));
+            assert_eq!((data.is_none(), looked), (true, from), "group {group:?}, from {from}");
+        }
+    }
+}
+
+/// Text in a table's order reads as it always did: ignoring case, character by character (a final
+/// sigma as the character it is), then by case.
+#[test]
+fn a_tables_sort_of_text_keeps_the_comparators_order() {
+    use rustgis_data::{Dataset, Field, FieldType, Value};
+    let texts = ["", "a", "A", "aB", "Ab", "ab", "İ", "i", "i̇", "ß", "ss", "SS", "ẞ", "ΟΔΟΣ", "οδος", "οδοσ", "Οδός", "Z", "z", "É", "é"];
+    let mut ds = Dataset::new("t", rustgis_data::GeometryType::Point, vec![Field::new("v", FieldType::Text)]);
+    for t in texts {
+        ds.push(None, vec![Value::Text(t.into())]);
+    }
+    let layer = crate::Layer::new(1, ds);
+    for descending in [false, true] {
+        let mut want: Vec<usize> = (0..texts.len()).collect();
+        want.sort_by(|&a, &b| {
+            let by_value = rustgis_data::value::cmp_values(layer.dataset.value(a, 0), layer.dataset.value(b, 0));
+            if descending { by_value.reverse() } else { by_value }.then(a.cmp(&b))
+        });
+        for limit in 1..=texts.len() {
+            let look = TableRows { sort: Some("v"), descending, selected_only: false };
+            assert_eq!(table_listing(&layer, look).first(limit), want[..limit], "descending {descending} limit {limit}");
+        }
+    }
+}

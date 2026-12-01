@@ -65,6 +65,9 @@ pub(super) fn long_commands(boundaries: bool) {
     s.run("layer.addDataText", &json!({"fileName": "training.geojson", "text": training.to_string()})).unwrap();
     s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "blank"})).unwrap();
     s.run("layout.addFrame", &json!({"x": 20, "y": 20, "w": 150, "h": 150})).unwrap();
+    // A sorted table and a chart read their layer's rows as the page is drawn (#3493).
+    s.run("layout.addElement", &json!({"kind": "table", "layer": "Cities", "sort": "pop_max"})).unwrap();
+    s.run("layout.addElement", &json!({"kind": "chart", "layer": "Cities", "field": "pop_max"})).unwrap();
     // A layer read from a Shapefile, edited, to publish.
     s.run("share.exportLayer", &json!({"layer": "Cities", "path": out("towns.shp")})).unwrap();
     s.run("layer.addData", &json!({"path": out("towns.shp"), "name": "towns"})).unwrap();
