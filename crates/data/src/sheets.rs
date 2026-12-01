@@ -12,6 +12,7 @@ use crate::{DataError, Dataset, Field, FieldType, ReadReport, Result};
 
 mod biff;
 mod ods;
+mod xlsb;
 
 /// Spreadsheet file types.
 pub const EXTENSIONS: &[&str] = &["xlsx", "xlsm", "xlsb", "xls", "ods"];
@@ -345,6 +346,7 @@ fn check_expansion(bytes: &[u8]) -> Result<bool> {
     let is_ods = entries
         .iter()
         .any(|(name, data)| name.eq_ignore_ascii_case("mimetype") && data.starts_with(b"application/vnd.oasis.opendocument.spreadsheet"));
+    xlsb::check(&entries)?;
     for (name, data) in entries {
         crate::progress::check()?;
         if is_ods && name.eq_ignore_ascii_case("content.xml") {
@@ -738,6 +740,21 @@ pub fn xlsx(sheets: &[(&str, &[&[&str]])]) -> Vec<u8> {
 mod tests {
     use super::*;
     use crate::Value;
+
+    /// The independent short-cell fixture must be refused, never imported without attributes.
+    #[test]
+    fn loss_coverage_xlsb_short_cells() {
+        let clean = include_bytes!("../../engine/testdata/reading-losses/book-clean.xlsb");
+        let short = include_bytes!("../../engine/testdata/reading-losses/book-short.xlsb");
+        let (ds, report) = read(clean, "a", None, &Default::default()).unwrap();
+        assert_eq!(ds.fields.len(), 2);
+        assert_eq!(ds.value(0, 0), &crate::Value::Int(7));
+        assert!(report.messages.is_empty());
+        let error = read(short, "a", None, &Default::default()).unwrap_err().to_string();
+        assert!(error.contains("unsupported XLSB short-cell records"), "{error}");
+        assert!(sheet_names(short).unwrap_err().to_string().contains("short-cell"));
+        assert!(columns(short, None, None).unwrap_err().to_string().contains("short-cell"));
+    }
 
     #[test]
     fn dates_and_letters() {

@@ -4750,10 +4750,13 @@ fn xy_table_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
         });
     }
     let mut messages = vec![format!("XY Table To Point: {placed} points")];
-    if crs_text.is_empty() {
-        messages.push("XY Table To Point: WGS 84 (EPSG:4326) was assumed because no coordinate system was given".into());
-    }
     let mut losses: Vec<rustgis_data::loss::LossMessage> = Vec::new();
+    if crs_text.is_empty() {
+        losses.push(rustgis_data::loss::LossMessage {
+            code: rustgis_data::loss::LossCode::AssumedCrs,
+            text: "XY Table To Point: WGS 84 (EPSG:4326) was assumed because no coordinate system was given".into(),
+        });
+    }
     messages.extend(crs_note.map(|note| format!("XY Table To Point: its coordinate system: {note}")));
     // A row without numbers had no place to lose; one whose numbers have no place in the system
     // has lost it.
@@ -14026,12 +14029,15 @@ mod tests {
         assert_eq!(run(serde_json::json!({"input": "stops", "x": "lon", "y": "lat", "crs": 3857})).unwrap_err(), "crs must be text");
 
         let r = run(serde_json::json!({"input": "stops", "x": "lon", "y": "lat"})).unwrap();
+        assert_eq!(r.losses[0].code, rustgis_data::loss::LossCode::AssumedCrs);
+        let explicit = run(serde_json::json!({"input": "stops", "x": "lon", "y": "lat", "crs": "EPSG:4326"})).unwrap();
+        assert!(!explicit.losses.iter().any(|n| n.code == rustgis_data::loss::LossCode::AssumedCrs));
         // Rows without numbers lose nothing; the one off the globe loses its place.
         assert_eq!(
             said(&r)[1..],
             [
-                "XY Table To Point: WGS 84 (EPSG:4326) was assumed because no coordinate system was given",
                 "3 of 7 rows have no numbers in both fields; they are in the table without a point",
+                "AssumedCrs: XY Table To Point: WGS 84 (EPSG:4326) was assumed because no coordinate system was given",
                 "DroppedGeometry: 1 of 7 rows have coordinates with no place in EPSG:4326; they are in the table without a point"
             ]
         );
@@ -14074,7 +14080,14 @@ mod tests {
         // Points in longitude/latitude are held there, with no system of their own, as before.
         for (crs, assumed) in [("", true), ("  ", true), ("EPSG:4326", false)] {
             let r = run(serde_json::json!({"input": "stops", "x": "lon", "y": "lat", "crs": crs})).unwrap();
-            assert_eq!(r.messages.iter().filter(|m| m.contains("WGS 84 (EPSG:4326) was assumed")).count(), usize::from(assumed), "{crs:?}");
+            assert_eq!(
+                r.losses
+                    .iter()
+                    .filter(|m| m.code == rustgis_data::loss::LossCode::AssumedCrs && m.text.contains("WGS 84 (EPSG:4326) was assumed"))
+                    .count(),
+                usize::from(assumed),
+                "{crs:?}"
+            );
             let lonlat = layer(r);
             assert_eq!((lonlat.coord_crs(), lonlat.crs), (Crs::LonLat, None));
         }

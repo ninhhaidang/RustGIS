@@ -6560,10 +6560,13 @@ fn csv_guarded_headers_note(fields: &[Field], target: &str) -> Option<crate::los
         1 => format!("; 1 of them now has the same header as another field: {}", clashes.join(", ")),
         n => format!("; {n} of them now have the same header as another field: {}", clashes.join(", ")),
     };
-    Some(crate::loss::Note::plain(format!(
-        "{target}: CSV prefixed {count} {names} with an apostrophe for spreadsheet protection ({}); {pronoun} back with that prefix{clash}",
-        guarded.join(", ")
-    )))
+    Some(crate::loss::Note::loss(
+        crate::loss::LossCode::ChangedFieldName,
+        format!(
+            "{target}: CSV prefixed {count} {names} with an apostrophe for spreadsheet protection ({}); {pronoun} back with that prefix{clash}",
+            guarded.join(", ")
+        ),
+    ))
 }
 
 /// Notice for CSV/WKT CSV text cells prefixed with an apostrophe for spreadsheet protection.
@@ -6581,9 +6584,10 @@ fn csv_guarded_cells_note(fields: &[Field], guarded: &[usize], target: &str) -> 
         .map(|(f, n)| format!("'{}' ({n})", dbf_notice_name(&f.name)))
         .collect::<Vec<_>>()
         .join(", ");
-    Some(crate::loss::Note::plain(format!(
-        "{target}: CSV prefixed {total} text {values} with an apostrophe for spreadsheet protection in {affected}"
-    )))
+    Some(crate::loss::Note::loss(
+        crate::loss::LossCode::ChangedCsvGuard,
+        format!("{target}: CSV prefixed {total} text {values} with an apostrophe for spreadsheet protection in {affected}"),
+    ))
 }
 
 /// As [`export_losses_notes`], for an export written in `crs`.
@@ -7348,6 +7352,30 @@ pub(crate) fn group_rings(rings: Vec<(Vec<Coord>, bool)>) -> Geometry {
 mod tests {
     use super::*;
     use std::io::Write;
+
+    /// CSV and WKT CSV share header protection, including collisions with an existing guarded name.
+    #[test]
+    fn loss_coverage_csv_guard_classification() {
+        for ext in ["csv", "wkt"] {
+            let mut ds = Dataset::new("a", GeometryType::None, vec![Field::new("plain", FieldType::Text)]);
+            ds.push(None, vec![Value::Text("safe".into())]);
+            assert!(export_losses_notes(&ds, ext, None, "a").unwrap().is_empty());
+            ds.fields[0].name = "=x".into();
+            ds.features[0].attrs[0] = Value::Text("=SUM(A1)".into());
+            ds.fields.push(Field::new("'=x", FieldType::Text));
+            ds.features[0].attrs.push(Value::Text("safe".into()));
+            let notes = export_losses_notes(&ds, ext, None, "a").unwrap();
+            assert_eq!(notes.len(), 2);
+            assert_eq!(notes[0].loss, Some(crate::loss::LossCode::ChangedFieldName));
+            assert!(notes[0].text.contains("prefixed 1 field name"));
+            assert!(notes[0].text.contains("same header as another field"));
+            assert_eq!(notes[1].loss, Some(crate::loss::LossCode::ChangedCsvGuard));
+            assert!(notes[1].text.contains("prefixed 1 text value"));
+            let written = if ext == "csv" { to_csv(&ds).unwrap() } else { crate::interop::to_wkt_csv(&ds).unwrap() };
+            assert!(written.contains("'=x"), "{written}");
+            assert!(written.contains("'=SUM(A1)"), "{written}");
+        }
+    }
 
     /// A Shapefile's `.dbf` header holds the day it was written, which `dbase` takes from `time`'s
     /// clock: std's unless `time`'s `wasm-bindgen` feature is on, and std's clock panics on
@@ -10169,9 +10197,11 @@ mod tests {
         ds.push(None, vec![Value::Text("-007".into()), Value::Text("=SUM(A1)".into())]);
         assert!(to_csv(&ds).unwrap().ends_with("'-007,'=SUM(A1)\n"));
         assert_eq!(
-            export_losses_notes(&ds, "csv", None, "tiger.csv").unwrap(),
+            export_losses_notes(&ds, "csv", None, "tiger.csv").unwrap().texts().collect::<Vec<_>>(),
             ["tiger.csv: CSV prefixed 2 text values with an apostrophe for spreadsheet protection in 'INTPTLAT' (1), 'INTPTLON' (1)"]
         );
+        let notes = export_losses_notes(&ds, "csv", None, "tiger.csv").unwrap();
+        assert_eq!(notes[0].loss, Some(crate::loss::LossCode::ChangedCsvGuard));
     }
 
     #[test]

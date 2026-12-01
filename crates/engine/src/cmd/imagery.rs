@@ -2447,7 +2447,7 @@ impl Tiles {
     /// The mosaic, named `given` or after its first input; what it has to say goes to `notes`. Its
     /// inputs' rows are counted, each band's, and Cancel is looked at about every [`MOSAIC_PIECE`]
     /// cells copied; measuring the result ([`Raster::new`]'s statistics) doesn't look.
-    fn join(self, given: String, notes: &mut Notes) -> Result<Raster, String> {
+    fn join(self, given: String, notes: &mut Notes, losses: &mut Vec<rustgis_data::loss::Note>) -> Result<Raster, String> {
         let Tiles { rs, places, from: (c0, r0), to: (c1, r1), .. } = self;
         let first = rs.first().ok_or("a mosaic needs two or more rasters")?;
         let (w, h) = (c1 - c0, r1 - r0);
@@ -2519,11 +2519,14 @@ impl Tiles {
             .map(|r| {
                 (
                     r.name.clone(),
-                    rustgis_data::loss::Note::plain("its copyright differs from the first input's and is not kept in the mosaic"),
+                    rustgis_data::loss::Note::loss(
+                        rustgis_data::loss::LossCode::DroppedCopyright,
+                        "its copyright differs from the first input's and is not kept in the mosaic",
+                    ),
                 )
             })
             .collect();
-        notes.extend(super::raster::loss_lines(credits).into_iter().map(|n| (n.text, false)));
+        losses.extend(super::raster::loss_lines(credits));
         // Cells rounded when an input was read may be among those the mosaic keeps.
         out.keep_rounded_marks(rs.iter().map(|r| &**r));
         let other: Vec<&str> =
@@ -2604,12 +2607,13 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
         }
         // What reading the inputs lost keeps its code: said as a loss; the rest with the mosaic's
         // other notes.
-        let (coded, plain): (Vec<_>, Vec<_>) = super::raster::loss_lines(lost).into_iter().partition(|n| n.loss.is_some());
+        let (mut coded, plain): (Vec<_>, Vec<_>) = super::raster::loss_lines(lost).into_iter().partition(|n| n.loss.is_some());
         let mut notes: Notes = plain.into_iter().map(|n| (n.text, false)).collect();
-        let coded_said: Vec<String> = coded.iter().map(|n| n.text.clone()).collect();
+        let mut coded_said: Vec<String> = coded.iter().map(|n| n.text.clone()).collect();
         let made = (|| -> Result<super::workflows::Made, String> {
             // The inputs are let go of once joined, before the file is written.
-            let out = tiles.join(given, &mut notes)?;
+            let out = tiles.join(given, &mut notes, &mut coded)?;
+            coded_said = coded.iter().map(|n| n.text.clone()).collect();
             let name = out.name.clone();
             // Written beside it, the file is put in its place as the layer is added: a run cancelled
             // before then leaves the file there as it was.

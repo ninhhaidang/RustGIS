@@ -390,16 +390,17 @@ fn table_select(reading: &Reading, columns: &[(String, String)], limit: usize) -
 }
 
 /// What to say about the columns a table read leaves out, naming the first few.
-fn left_out_note(columns: &[String]) -> Option<String> {
+fn left_out_note(columns: &[String]) -> Option<crate::loss::Note> {
     const NAMED: usize = 8;
     let names = columns.iter().take(NAMED).map(String::as_str).collect::<Vec<_>>().join(", ");
     let more = columns.len().saturating_sub(NAMED);
     let more = if more > 0 { format!(" and {more} more") } else { String::new() };
-    match columns.len() {
-        0 => None,
-        1 => Some(format!("1 column of a type that isn't read (binary, row version or spatial) is left out: {names}")),
-        n => Some(format!("{n} columns of a type that isn't read (binary, row version or spatial) are left out: {names}{more}")),
-    }
+    let text = match columns.len() {
+        0 => return None,
+        1 => format!("1 column of a type that isn't read (binary, row version or spatial) is left out: {names}"),
+        n => format!("{n} columns of a type that isn't read (binary, row version or spatial) are left out: {names}{more}"),
+    };
+    Some(crate::loss::Note::loss(crate::loss::LossCode::DroppedColumn, text))
 }
 
 /// A registered non-spatial table loaded whole (through its versioned view when versioned), at
@@ -781,9 +782,10 @@ mod tests {
         let (fields, sql, left_out) = table_select(&reading, &columns, 50);
         assert_eq!(left_out, ["SHAPE", "RAW"]);
         assert_eq!(
-            left_out_note(&left_out).as_deref(),
+            left_out_note(&left_out).as_ref().map(crate::loss::Note::as_str),
             Some("2 columns of a type that isn't read (binary, row version or spatial) are left out: SHAPE, RAW")
         );
+        assert_eq!(left_out_note(&left_out).unwrap().loss, Some(crate::loss::LossCode::DroppedColumn));
         assert_eq!(left_out_note(&[]), None, "a table read whole says nothing");
         let many: Vec<String> = (0..10).map(|n| format!("B{n}")).collect();
         assert!(left_out_note(&many).is_some_and(|note| note.starts_with("10 columns") && note.ends_with("B7 and 2 more")));

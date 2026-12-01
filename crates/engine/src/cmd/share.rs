@@ -567,6 +567,7 @@ fn geotiff_work(
     Ok(Box::new(move || {
         let mut notices = notices;
         let mut held = None;
+        let mut copyright_loss = None;
         let written = (|| {
             let placed = rustgis_render::render_placed(&mut map, &view)?;
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
@@ -605,12 +606,12 @@ fn geotiff_work(
             }
             if let Some(c) = &r.copyright {
                 out["copyright"] = json!(c);
-                if let Some(note) = rustgis_data::raster::tag_text_note(c) {
+                if let Some(note) = rustgis_data::raster::tag_text_loss(c) {
                     // Quoted (control characters escaped, so a service's credits can't reach a
                     // terminal raw) and cut short: the answer holds them whole.
                     let shown: String = c.chars().take(CREDITS_SHOWN).collect();
                     let more = if c.chars().count() > CREDITS_SHOWN { "…" } else { "" };
-                    notices.push((rustgis_data::diagnostics::Severity::Info, format!("{path}: {note} (the credits: {shown:?}{more})")));
+                    copyright_loss = Some(note.map_text(|text| format!("{path}: {text} (the credits: {shown:?}{more})")));
                 }
             }
             Ok(out)
@@ -619,7 +620,12 @@ fn geotiff_work(
         if written.is_ok() {
             notices.splice(0..0, sized);
         }
-        super::exports::drawn(std::slice::from_ref(&map), notices, written, path).map(|wrote| Wrote { download: held, ..wrote })
+        super::exports::drawn(std::slice::from_ref(&map), notices, written, path).map(|mut wrote| {
+            if let Some(note) = copyright_loss {
+                wrote.notes.insert(0, note);
+            }
+            Wrote { download: held, ..wrote }
+        })
     }))
 }
 

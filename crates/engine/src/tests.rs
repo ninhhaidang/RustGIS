@@ -33226,6 +33226,9 @@ fn raster_export_paths_report_band_class_and_credit_changes() {
         ] {
             assert!(notes.contains(text), "missing {text}: {notes}");
         }
+        let credits: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("Copyright tag holds ASCII")).collect();
+        assert_eq!(credits.len(), 1);
+        assert_eq!(credits[0].loss, Some(rustgis_data::loss::LossCode::ChangedEncoding));
         let written = rustgis_data::raster::read_bytes("written.tif", bytes).unwrap();
         assert_eq!(written.band_count(), 3);
         assert_eq!(written.bands[0].name, "red name");
@@ -33255,7 +33258,9 @@ fn raster_export_paths_report_band_class_and_credit_changes() {
         let mark = s.notice_mark();
         let out = s.run("raster.mosaic", &json!({"inputs": ["Metadata", second], "name": "rights"})).unwrap();
         assert_eq!(out_raster(&s, &out).copyright.as_deref(), Some("© Owner"));
-        assert_eq!(s.notices_since(mark).iter().any(|n| n.text.contains("copyright differs")), changed, "{:?}", s.notices_since(mark));
+        let credits: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("copyright differs")).collect();
+        assert_eq!(credits.len(), usize::from(changed));
+        assert!(credits.iter().all(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedCopyright)));
     }
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -61022,6 +61027,9 @@ fn export_map_to_geotiff_draws_tile_layers_and_keeps_their_credits() {
         "{:?}",
         s.notices
     );
+    let credits: Vec<_> = s.notices.iter().filter(|n| n.text.contains("Copyright tag holds ASCII")).collect();
+    assert_eq!(credits.len(), 1);
+    assert_eq!(credits[0].loss, Some(rustgis_data::loss::LossCode::ChangedEncoding));
     // The tiles had all come: nothing says the picture has gaps.
     assert!(!s.notices.iter().any(|n| n.text.contains("export again once")), "{:?}", s.notices);
     // The middle pixel is the tile's red.

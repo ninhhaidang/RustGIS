@@ -356,17 +356,15 @@ pub fn read_page_within(bytes: &[u8], name: &str, limit: usize) -> Result<Page> 
         columns.push(Some((fields.len(), read_as)));
         fields.push(Field { name, ty: read_as.field_type(), alias });
     }
+    let mut omitted = Vec::new();
     if repeated > 0 {
-        report.messages.push(crate::loss::Note::loss(
-            crate::loss::LossCode::DroppedValue,
-            format!("{repeated} fields repeat an earlier field's name and are left out"),
-        ));
+        omitted.push(format!("{repeated} fields repeat an earlier field's name and are left out"));
     }
     if not_read > 0 {
-        report.messages.push(crate::loss::Note::loss(
-            crate::loss::LossCode::DroppedValue,
-            format!("{not_read} fields hold geometries, blobs or rasters, which aren't read, and are left out"),
-        ));
+        omitted.push(format!("{not_read} fields hold geometries, blobs or rasters, which aren't read, and are left out"));
+    }
+    if !omitted.is_empty() {
+        report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedColumn, omitted.join("; ")));
     }
     if unknown > 0 {
         report.messages.push(format!("{unknown} fields have a type RustGIS doesn't know; their values are read as text"));

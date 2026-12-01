@@ -4113,6 +4113,7 @@ fn geoparquet_columns_not_kept_or_read_as_numbers_are_said() {
     // Read in place: the source's notes, which adding the layer gives as notices.
     let src = open_path(&path, None).unwrap();
     let info = src.info();
+    assert_eq!(info.notes[0].loss, Some(crate::loss::LossCode::DroppedColumn));
     assert_eq!(info.notes.texts().collect::<Vec<_>>(), vec![left_out.to_string()]);
     let names: Vec<&str> = info.fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["name", "seen", "logged", "day"]);
@@ -4161,6 +4162,7 @@ fn flatgeobuf_binary_columns_are_said_and_left_out() {
     let note = "1 column of a type RustGIS has no field for was left out: blob (binary)";
     let src = open_path(&path, None).unwrap();
     assert_eq!(src.info().notes.texts().collect::<Vec<_>>(), vec![note.to_string()]);
+    assert_eq!(src.info().notes[0].loss, Some(crate::loss::LossCode::DroppedColumn));
     let names: Vec<&str> = src.info().fields.iter().map(|f| f.name.as_str()).collect();
     assert_eq!(names, ["name", "value"]);
     let (ds, report) = materialize(src.as_ref()).unwrap();
@@ -4195,7 +4197,10 @@ fn geopackage_blob_columns_are_said_and_left_out() {
         let bytes = Shared(Arc::new(std::fs::read(path).unwrap()));
         let mem = gpkg_mem::GpkgMemSource::open_shared(bytes, None).unwrap();
         let sql = open_path(path, None).unwrap();
-        let said = |s: &dyn FeatureSource| s.info().notes.texts().map(str::to_string).collect::<Vec<_>>();
+        let said = |s: &dyn FeatureSource| {
+            assert!(s.info().notes.iter().all(|n| n.loss == Some(crate::loss::LossCode::DroppedColumn)));
+            s.info().notes.texts().map(str::to_string).collect::<Vec<_>>()
+        };
         assert_eq!(said(&mem), said(sql.as_ref()), "the browser's reader says what the desktop's does");
         let fields: Vec<String> = sql.info().fields.iter().map(|f| f.name.clone()).collect();
         assert_eq!(mem.info().fields, sql.info().fields);

@@ -1827,7 +1827,7 @@ fn read_image(
     // doesn't read as text is left out, and said.
     let (copyright, copyright_lost) = match copyright_tag(&mut dec) {
         Ok(c) => (c, None),
-        Err(e) => (None, Some(e)),
+        Err(e) => (None, Some(crate::loss::Note::loss(crate::loss::LossCode::DroppedCopyright, e))),
     };
     let spp = samples(&mut dec);
     let full_alpha = extra_alpha(&mut dec);
@@ -2962,6 +2962,14 @@ mod tests {
             super::super::tag_text_note("\0\n").as_deref(),
             Some("the credits hold nothing a Copyright tag can, so the file has none")
         );
+        for (text, code) in [
+            ("© a\nb ü", Some(crate::loss::LossCode::ChangedEncoding)),
+            ("\0\n", Some(crate::loss::LossCode::DroppedCopyright)),
+            ("plain", None),
+            ("", None),
+        ] {
+            assert_eq!(super::super::tag_text_loss(text).and_then(|n| n.loss), code);
+        }
         let mut blank = small();
         blank.copyright = Some("\0\n".into());
         assert_eq!(read(std::io::Cursor::new(write(&blank, 0).unwrap()), "none").unwrap().copyright, None);
@@ -2975,6 +2983,10 @@ mod tests {
         }
         let odd = read(std::io::Cursor::new(buf.into_inner()), "odd").unwrap();
         assert_eq!(odd.copyright, None);
+        assert_eq!(
+            odd.lost.iter().find(|n| n.text.starts_with("its Copyright tag:")).unwrap().loss,
+            Some(crate::loss::LossCode::DroppedCopyright)
+        );
         assert!(odd.lost.iter().any(|l| l.starts_with("its Copyright tag: it isn't ASCII text")), "{:?}", odd.lost);
         assert_eq!(super::super::tag_text("a\nb\u{85}c ü"), "a b c ?");
         // A scan (a TIFF with no GeoTIFF tags) keeps it too.

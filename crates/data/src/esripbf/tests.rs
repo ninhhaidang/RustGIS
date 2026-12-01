@@ -326,12 +326,14 @@ fn repeated_names_and_unread_field_types_are_left_out_and_said() {
     assert_eq!(
         report.messages.texts().collect::<Vec<_>>(),
         [
-            "1 fields repeat an earlier field's name and are left out",
-            "1 fields hold geometries, blobs or rasters, which aren't read, and are left out",
+            "1 fields repeat an earlier field's name and are left out; 1 fields hold geometries, blobs or rasters, which aren't read, and are left out",
             "1 values don't fit their field's type and are left empty",
         ]
     );
-    assert!(report.messages.iter().all(|m| m.loss == Some(crate::loss::LossCode::DroppedValue)), "{:?}", report.messages);
+    assert_eq!(
+        report.messages.iter().map(|m| m.loss).collect::<Vec<_>>(),
+        [Some(crate::loss::LossCode::DroppedColumn), Some(crate::loss::LossCode::DroppedValue)]
+    );
     // A table: no geometry type, no geometry.
     assert_eq!(ds.geometry_type, GeometryType::None);
 }

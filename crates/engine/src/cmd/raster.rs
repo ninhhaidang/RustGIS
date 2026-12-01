@@ -1609,6 +1609,9 @@ pub fn geotiff_bytes(s: &mut Session, p: &Value) -> Result<(String, Vec<u8>), St
     if !note.is_empty() {
         s.notify(format!("Exported {}.tif{note}", r.name), false);
     }
+    if let Some(note) = r.copyright.as_deref().and_then(raster::tag_text_loss) {
+        s.say(note.prefixed(&format!("{}.tif", r.name)));
+    }
     Ok((r.name.clone(), bytes))
 }
 
@@ -1746,11 +1749,16 @@ fn wrote_geotiff(
     if let (Some(o), Some(c)) = (v.as_object_mut(), cog) {
         o.insert("cog".into(), json!({"overviews": c.levels.len().saturating_sub(1), "bigTiff": c.big, "bytes": c.bytes}));
     }
+    let mut notes = rustgis_data::loss::Notes::new();
+    if let Some(note) = r.copyright.as_deref().and_then(raster::tag_text_loss) {
+        notes.push(note.prefixed(path));
+    }
+    notes.push(format!("Exported {path}{note}"));
     Ok(super::exports::Wrote {
         answer: v,
         diagnostics: Vec::new(),
         refused_notes: Vec::new(),
-        notes: [format!("Exported {path}{note}")].into_iter().collect(),
+        notes,
         written_path: Some(path.to_string()),
         download: None,
         then: None,
@@ -1802,10 +1810,6 @@ fn geotiff_note(r: &Raster, bi: usize, cog: bool, band_hint: &str) -> Result<Str
         bands.iter().skip(1).filter(|b| r.bands.get(**b).is_some_and(|b| !b.classes.is_empty())).map(|b| (b + 1).to_string()).collect();
     if !unnamed.is_empty() {
         note.push_str(&format!("; the class names of band(s) {} aren't written: a GeoTIFF keeps the first band's", unnamed.join(", ")));
-    }
-    // Who holds the rights goes into a tag that holds ASCII only: what that changed is said.
-    if let Some(said) = r.copyright.as_deref().and_then(raster::tag_text_note) {
-        note.push_str(&format!("; {said}"));
     }
     let spaced = raster::gdal_metadata_changed(r, &bands);
     if spaced > 0 {

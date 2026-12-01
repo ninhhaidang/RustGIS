@@ -799,18 +799,18 @@ mod tests {
         // A native type over a usual name without one.
         let s = open(&[("geom", None), ("shape", utm())], UTM, &[]);
         assert_eq!(s.coord_crs(), Crs::from_epsg(26916).unwrap());
-        assert_eq!(notes(&s), [(None, left("geom", "binary"))]);
+        assert_eq!(notes(&s), [(Some(LossCode::DroppedColumn), left("geom", "binary"))]);
         // Several: a usual name, else the first, saying which.
         for (names, read, other) in [(["a", "geom"], "geom", "a"), (["b", "a"], "b", "a")] {
             let columns = names.map(|n| (n, if n == read { utm() } else { geometry(None) }));
             let s = open(&columns, UTM, &[]);
             assert_eq!(s.coord_crs(), Crs::from_epsg(26916).unwrap(), "{names:?}");
             let which = format!("it has 2 geometry columns and nothing says which is the main one: '{read}' is read");
-            assert_eq!(notes(&s), [(None, which), (None, left(other, "geometry"))]);
+            assert_eq!(notes(&s), [(None, which), (Some(LossCode::DroppedColumn), left(other, "geometry"))]);
         }
         // The metadata's primary column, whatever the others are.
         let s = open(&[("a", utm()), ("geometry", None)], DEGREES, &[geo("1.0.0", json!({}))]);
-        assert_eq!((s.coord_crs(), notes(&s)), (Crs::LonLat, vec![(None, left("a", "geometry"))]));
+        assert_eq!((s.coord_crs(), notes(&s)), (Crs::LonLat, vec![(Some(LossCode::DroppedColumn), left("a", "geometry"))]));
         // A usual name alone, and none.
         assert_eq!(notes(&open(&[("the_geom", None)], DEGREES, &[])), []);
         assert!(ParquetSource::open_bytes(file(&[("shape", None)], DEGREES, &[]), "t").is_err());

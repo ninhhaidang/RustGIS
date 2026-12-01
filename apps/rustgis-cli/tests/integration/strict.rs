@@ -137,3 +137,30 @@ fn explain_says_what_a_code_means_and_what_to_do_offline() {
     assert!(!unknown.status.success());
     assert!(String::from_utf8_lossy(&unknown.stderr).contains("not a loss code"));
 }
+
+/// Previously plain notices must now stop a strict run and accept only their matching allowance.
+#[test]
+fn strict_classifies_csv_protection_and_xy_crs_assumptions() {
+    for (property, value, command, code) in [
+        ("=label", "safe", r#"data.convert={"format":"csv","layer":"points"}"#, "changed.field-name"),
+        ("label", "=SUM(A1)", r#"data.convert={"format":"csv","layer":"points"}"#, "changed.csv-guard"),
+        ("label", "safe", r#"gp.run={"tool":"xyTableToPoint","params":{"input":"points","x":"x","y":"y"}}"#, "assumed.crs"),
+    ] {
+        let mut properties = serde_json::json!({"x": 1, "y": 2});
+        properties[property] = serde_json::json!(value);
+        let geojson = serde_json::json!({"type":"FeatureCollection", "features":[{"type":"Feature", "geometry":{"type":"Point","coordinates":[1,2]}, "properties":properties}]});
+        let add = format!("layer.addDataText={}", serde_json::json!({"fileName":"points.geojson", "text":geojson.to_string()}));
+        for allow in [false, true] {
+            let mut args = vec!["--strict", "--cmd", &add, "--cmd", command];
+            if allow {
+                args.extend(["--allow", code]);
+            }
+            let out = cli(&args);
+            let error = String::from_utf8_lossy(&out.stderr);
+            assert_eq!(out.status.code(), Some(if allow { 0 } else { 3 }), "{code}: {error}");
+            if !allow {
+                assert!(error.contains(code), "{error}");
+            }
+        }
+    }
+}

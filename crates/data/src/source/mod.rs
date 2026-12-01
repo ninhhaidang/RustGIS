@@ -207,7 +207,7 @@ impl SourceInfo {
 /// The note of some columns a reader left out, counting them and naming the first 12 with their
 /// kind ("photo (binary)"): `what` says it for one column, then for several. `None` when there
 /// are none.
-pub(crate) fn columns_note(cols: &[(String, String)], what: [&str; 2]) -> Option<String> {
+pub(crate) fn columns_note(cols: &[(String, String)], what: [&str; 2]) -> Option<crate::loss::Note> {
     const NAMED: usize = 12;
     let [one, several] = what;
     let n = cols.len();
@@ -218,7 +218,10 @@ pub(crate) fn columns_note(cols: &[(String, String)], what: [&str; 2]) -> Option
     };
     let named: Vec<String> = cols.iter().take(NAMED).map(|(name, kind)| format!("{name} ({kind})")).collect();
     let more = if n > NAMED { format!(" and {} more", n - NAMED) } else { String::new() };
-    Some(format!("{n} column{} {what}: {}{more}", if n == 1 { "" } else { "s" }, named.join(", ")))
+    Some(crate::loss::Note::loss(
+        crate::loss::LossCode::DroppedColumn,
+        format!("{n} column{} {what}: {}{more}", if n == 1 { "" } else { "s" }, named.join(", ")),
+    ))
 }
 
 /// A read: the features intersecting `extent` (longitude/latitude; `None` = all), at most `limit`.

@@ -227,6 +227,9 @@ fn records(text: &str) -> Result<(Vec<Record<'_>>, Option<String>)> {
             let said = format!("line {}: '{}' isn't a DXF group code: the drawing is read up to it", line - 1, crate::io::cut(code, 40));
             return Ok((out, Some(said)));
         };
+        if code == 999 {
+            continue; // DXF comments do not interrupt coordinate groups or record boundaries.
+        }
         if code == 0 {
             let kind = value.trim();
             if kind == "EOF" {
@@ -359,6 +362,8 @@ impl Xf {
 #[derive(Clone, Debug)]
 enum Shape {
     Point(P3),
+    /// A supplied fallback label with unreadable coordinates, counted only when used.
+    UnreadablePoint,
     /// `constant_z` records a construction proof, not a comparison of rounded samples.
     Line {
         points: Vec<P3>,
@@ -383,8 +388,9 @@ impl Shape {
 #[derive(Clone, Debug)]
 struct Insert {
     block: String,
-    /// Insertion point, scale, rotation (degrees) and extrusion, in the insert's object coordinates.
-    at: P3,
+    /// Insertion point in object coordinates; None rejects this placement and counts its children.
+    /// Scale, rotation (degrees) and extrusion also use the insert's object coordinates.
+    at: Option<P3>,
     scale: P3,
     rotation: f64,
     extrusion: P3,
@@ -424,6 +430,8 @@ struct PathLoss {
     missing_y: u64,
     invalid_z: u64,
     short_rings: u64,
+    unreadable_faces: u64,
+    unreadable_z: u64,
 }
 
 impl PathLoss {
@@ -433,6 +441,8 @@ impl PathLoss {
         self.missing_y = self.missing_y.saturating_add(other.missing_y);
         self.invalid_z = self.invalid_z.saturating_add(other.invalid_z);
         self.short_rings = self.short_rings.saturating_add(other.short_rings);
+        self.unreadable_faces = self.unreadable_faces.saturating_add(other.unreadable_faces);
+        self.unreadable_z = self.unreadable_z.saturating_add(other.unreadable_z);
     }
 }
 
@@ -654,14 +664,56 @@ fn plain_text(s: &str) -> String {
     out.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
+/// Reads a coordinate selected by the entity's representation, counting an unreadable supplied
+/// height only when its XY point is usable. An omitted optional Z is the format's zero, not a loss.
+fn used_point(g: &G, x: i32, loss: &mut PathLoss) -> Option<P3> {
+    let point = g.pt(x)?;
+    loss.unreadable_z += u64::from(g.s(x + 20).is_some() && g.f(x + 20).is_none());
+    Some(point)
+}
+
+/// A constant elevation consumes only its Z group, independently of unused header XY.
+fn used_elevation(g: &G, code: i32, loss: &mut PathLoss) -> f64 {
+    loss.unreadable_z += u64::from(g.s(code).is_some() && g.f(code).is_none());
+    g.f(code).unwrap_or(0.0)
+}
+
+/// Invalid supplied transforms reject the placed children rather than silently using defaults.
+fn insert_point(g: &G, loss: &mut PathLoss) -> Option<P3> {
+    let point = placement_point(g, loss)?;
+    if [41, 42, 43, 50].into_iter().any(|c| g.s(c).is_some() && g.f(c).is_none())
+        || [70, 71].into_iter().any(|c| g.s(c).is_some() && g.i(c).is_none())
+        || [(44, 70), (45, 71)].into_iter().any(|(c, n)| g.i(n).unwrap_or(1) > 1 && g.s(c).is_some() && g.f(c).is_none())
+    {
+        return None;
+    }
+    Some(point)
+}
+
+/// An optional point may be absent. Once any of its axes is supplied, its XY must be readable;
+/// the outer Option rejects malformed input, while the inner one preserves the format's omission.
+fn optional_used_point(g: &G, x: i32, loss: &mut PathLoss) -> Option<Option<P3>> {
+    if [x, x + 10, x + 20].into_iter().all(|code| g.s(code).is_none()) { Some(None) } else { used_point(g, x, loss).map(Some) }
+}
+
+/// A block base or insertion point defaults missing axes to zero, but rejects supplied unreadable
+/// XY. An unreadable Z is counted and validated when a selected child actually uses the placement.
+fn placement_point(g: &G, loss: &mut PathLoss) -> Option<P3> {
+    let x = g.s(10).map_or(Some(0.0), num)?;
+    let y = g.s(20).map_or(Some(0.0), num)?;
+    loss.unreadable_z += u64::from(g.s(30).is_some() && g.f(30).is_none());
+    Some([x, y, g.f(30).unwrap_or(0.0)])
+}
+
 /// Reads one record as an entity (POLYLINE with its VERTEX records). `None` when it can't be read.
 /// Cancellation also stops the Option-based builders; the caller checks and propagates it.
 fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -> Option<Shape> {
     let ocs = Xf::ocs(g.extrusion());
     Some(match kind {
-        "POINT" => Shape::Point(g.pt(10)?),
-        "LINE" => Shape::line(vec![g.pt(10)?, g.pt(11)?]),
+        "POINT" => Shape::Point(used_point(g, 10, loss)?),
+        "LINE" => Shape::line(vec![used_point(g, 10, loss)?, used_point(g, 11, loss)?]),
         "LWPOLYLINE" => {
+            loss.unreadable_z += u64::from(g.s(38).is_some() && g.f(38).is_none());
             let z = g.f(38).unwrap_or(0.0);
             let mut vs: Vec<(P3, f64)> = Vec::new();
             let mut tail = false;
@@ -696,14 +748,14 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
         "POLYLINE" => {
             let flags = g.i(70).unwrap_or(0);
             if flags & 64 != 0 {
-                return polyface(vertices);
+                return polyface(vertices, loss);
             }
             if flags & 16 != 0 {
                 // A polygon mesh: its rows as lines would be clutter; left out.
                 return None;
             }
             let three_d = flags & 8 != 0;
-            let z = g.pt(10).map(|p| p[2]).unwrap_or(0.0);
+            let z = if three_d { 0.0 } else { used_elevation(g, 30, loss) };
             let curved = flags & 6 != 0;
             let mut vs = Vec::new();
             for (index, v) in vertices.iter().enumerate() {
@@ -738,11 +790,11 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
             Shape::line(if three_d { pts } else { pts.into_iter().map(|p| ocs.apply(p)).collect() })
         }
         "CIRCLE" => {
-            let (c, r) = (g.pt(10)?, g.f(40)?);
+            let (c, r) = (used_point(g, 10, loss)?, g.f(40)?);
             Shape::line(arc([c[0], c[1]], r, 0.0, TAU, c[2]).into_iter().map(|p| ocs.apply(p)).collect())
         }
         "ARC" => {
-            let (c, r) = (g.pt(10)?, g.f(40)?);
+            let (c, r) = (used_point(g, 10, loss)?, g.f(40)?);
             let (s, e) = (g.f(50).unwrap_or(0.0), g.f(51).unwrap_or(360.0));
             Shape::line(
                 arc([c[0], c[1]], r, s.rem_euclid(360.0).to_radians(), sweep(s, e, 360.0).to_radians(), c[2])
@@ -752,7 +804,7 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
             )
         }
         "ELLIPSE" => {
-            let (c, major) = (g.pt(10)?, g.pt(11)?);
+            let (c, major) = (used_point(g, 10, loss)?, used_point(g, 11, loss)?);
             let ratio = g.f(40).unwrap_or(1.0);
             let minor = cross(unit(g.extrusion()), major).map(|v| v * ratio);
             let s = g.f(41).unwrap_or(0.0).rem_euclid(TAU);
@@ -829,7 +881,10 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
                         Some((20, y)) => num(y)?,
                         _ => return None,
                     };
-                    pts.push([x, y, 0.0]);
+                    let supplied = it.clone().nth(1).filter(|(c, _)| *c == 30).map(|(_, z)| z);
+                    loss.unreadable_z += u64::from(supplied.is_some_and(|z| num(z).is_none()));
+                    let z = supplied.and_then(|z| num(z)).unwrap_or(0.0);
+                    pts.push([x, y, z]);
                 }
             }
             Shape::line(pts)
@@ -840,15 +895,22 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
             // length).
             let vertical = if kind == "TEXT" { g.i(73) } else { g.i(74) };
             let justified = g.i(72).unwrap_or(0) != 0 || vertical.unwrap_or(0) != 0;
-            let p = if justified { g.pt(11).or_else(|| g.pt(10))? } else { g.pt(10)? };
+            let p = if justified {
+                match optional_used_point(g, 11, loss)? {
+                    Some(point) => point,
+                    None => used_point(g, 10, loss)?,
+                }
+            } else {
+                used_point(g, 10, loss)?
+            };
             Shape::Point(ocs.apply(p))
         }
-        "MTEXT" => Shape::Point(g.pt(10)?),
+        "MTEXT" => Shape::Point(used_point(g, 10, loss)?),
         "SOLID" | "TRACE" => {
-            let (a, b, c) = (g.pt(10)?, g.pt(11)?, g.pt(12)?);
+            let (a, b, c) = (used_point(g, 10, loss)?, used_point(g, 11, loss)?, used_point(g, 12, loss)?);
             // A solid's corners zigzag: 1, 2, then 4 and 3.
             let mut ring = vec![a, b];
-            match g.pt(13) {
+            match optional_used_point(g, 13, loss)? {
                 Some(d) if d != c => ring.extend([d, c]),
                 _ => ring.push(c),
             }
@@ -856,9 +918,9 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
             Shape::Polygon(ring.into_iter().map(|p| ocs.apply(p)).collect())
         }
         "3DFACE" => {
-            let (a, b, c) = (g.pt(10)?, g.pt(11)?, g.pt(12)?);
+            let (a, b, c) = (used_point(g, 10, loss)?, used_point(g, 11, loss)?, used_point(g, 12, loss)?);
             let mut ring = vec![a, b, c];
-            if let Some(d) = g.pt(13).filter(|d| *d != c) {
+            if let Some(d) = optional_used_point(g, 13, loss)?.filter(|d| *d != c) {
                 ring.push(d);
             }
             ring.push(a);
@@ -870,12 +932,12 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
         },
         "INSERT" => Shape::Insert(Insert {
             block: g.s(2)?.trim().to_string(),
-            at: g.pt(10).unwrap_or([0.0; 3]),
+            at: insert_point(g, loss),
             scale: [g.f(41).unwrap_or(1.0), g.f(42).unwrap_or(1.0), g.f(43).unwrap_or(1.0)],
             rotation: g.f(50).unwrap_or(0.0),
             extrusion: g.extrusion(),
-            cols: usize::try_from(g.i(70).unwrap_or(1)).unwrap_or(1).max(1),
-            rows: usize::try_from(g.i(71).unwrap_or(1)).unwrap_or(1).max(1),
+            cols: usize::try_from(g.i(70).unwrap_or(1).max(1)).unwrap_or(usize::MAX),
+            rows: usize::try_from(g.i(71).unwrap_or(1).max(1)).unwrap_or(usize::MAX),
             col_space: g.f(44).unwrap_or(0.0),
             row_space: g.f(45).unwrap_or(0.0),
             fallback: Vec::new(),
@@ -883,10 +945,10 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
         }),
         // A dimension draws its (anonymous) block, already placed in the drawing's coordinates.
         "DIMENSION" => {
-            let (fallback, fallback_text) = dimension(g);
+            let (fallback, fallback_text) = dimension(g, loss);
             Shape::Insert(Insert {
                 block: g.s(2).map(str::trim).unwrap_or("").to_string(),
-                at: [0.0; 3],
+                at: Some([0.0; 3]),
                 scale: [1.0; 3],
                 rotation: 0.0,
                 extrusion: [0.0, 0.0, 1.0],
@@ -909,7 +971,10 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
                         Some((21, y)) => num(y)?,
                         _ => return None,
                     };
-                    pts.push([x, y, 0.0]);
+                    let supplied = it.clone().nth(1).filter(|(c, _)| *c == 31).map(|(_, z)| z);
+                    loss.unreadable_z += u64::from(supplied.is_some_and(|z| num(z).is_none()));
+                    let z = supplied.and_then(|z| num(z)).unwrap_or(0.0);
+                    pts.push([x, y, z]);
                 }
             }
             if g.i(71).unwrap_or(0) & 2 != 0
@@ -926,9 +991,11 @@ fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -
 /// What a linear dimension (rotated or aligned, types 0 and 1) draws: its dimension line through
 /// point 10, extension lines from the measured points 13 and 14, and its text at point 11 (the
 /// text given, else the length measured). Other dimensions draw nothing without their block.
-fn dimension(g: &G) -> (Vec<Shape>, Option<String>) {
+fn dimension(g: &G, loss: &mut PathLoss) -> (Vec<Shape>, Option<String>) {
     let kind = g.i(70).unwrap_or(0) & 7;
-    let (Some(p10), Some(p13), Some(p14)) = (g.pt(10), g.pt(13), g.pt(14)) else { return (Vec::new(), None) };
+    let (Some(p10), Some(p13), Some(p14)) = (used_point(g, 10, loss), used_point(g, 13, loss), used_point(g, 14, loss)) else {
+        return (Vec::new(), None);
+    };
     if kind > 1 {
         return (Vec::new(), None);
     }
@@ -956,8 +1023,10 @@ fn dimension(g: &G) -> (Vec<Shape>, Option<String>) {
         _ => measure(length),
     };
     let mut shapes = vec![Shape::line(vec![a, b]), Shape::line(vec![p13, a]), Shape::line(vec![p14, b])];
-    if let Some(t) = g.pt(11) {
-        shapes.push(Shape::Point(t));
+    match optional_used_point(g, 11, loss) {
+        Some(Some(t)) => shapes.push(Shape::Point(t)),
+        Some(None) => {}
+        None => shapes.push(Shape::UnreadablePoint),
     }
     (shapes, Some(text))
 }
@@ -969,32 +1038,59 @@ fn measure(v: f64) -> String {
 }
 
 /// A polyface mesh's faces as polygons (its VERTEX records: positions, then faces by index).
-fn polyface(vertices: &[Record]) -> Option<Shape> {
+fn polyface(vertices: &[Record], loss: &mut PathLoss) -> Option<Shape> {
+    loss.capped += vertices.len().saturating_sub(MAX_VERTICES) as u64;
     let mut pos: Vec<P3> = Vec::new();
     let mut faces: Vec<Vec<P3>> = Vec::new();
-    for v in vertices.iter().take(MAX_VERTICES) {
+    let mut unreadable_z = Vec::new();
+    for (index, v) in vertices.iter().take(MAX_VERTICES).enumerate() {
+        if index % 1024 == 0 {
+            crate::progress::check().ok()?;
+        }
         let g = G { p: &v.groups };
         let flags = g.i(70).unwrap_or(0);
         if flags & 64 != 0 {
             pos.push(g.pt(10)?);
+            unreadable_z.push(g.s(30).is_some() && g.f(30).is_none());
         } else if flags & 128 != 0 {
-            let ring: Vec<P3> = [71, 72, 73, 74]
-                .iter()
-                .filter_map(|c| g.i(*c))
-                .filter(|i| *i != 0)
-                .filter_map(|i| usize::try_from(i.unsigned_abs()).ok())
-                .filter_map(|i| pos.get(i.checked_sub(1)?).copied())
-                .collect();
-            if ring.len() >= 3 {
-                let mut r = ring;
-                if let Some(f) = r.first().copied() {
-                    r.push(f);
+            let mut ring = Vec::new();
+            let mut missing = false;
+            let mut referenced = Vec::new();
+            for c in [71, 72, 73, 74] {
+                if g.s(c).is_some() && g.i(c).is_none() {
+                    missing = true;
+                    continue;
                 }
-                faces.push(r);
+                let Some(i) = g.i(c).filter(|i| *i != 0) else { continue };
+                let index = usize::try_from(i.unsigned_abs()).ok().and_then(|i| i.checked_sub(1));
+                match index.and_then(|i| pos.get(i).map(|p| (i, p))) {
+                    Some((index, p)) => {
+                        ring.push(*p);
+                        referenced.push(index);
+                    }
+                    None => missing = true,
+                }
             }
+            if missing || ring.len() < 3 {
+                loss.unreadable_faces += 1;
+                continue;
+            }
+            for index in referenced {
+                if let Some(bad) = unreadable_z.get_mut(index)
+                    && *bad
+                {
+                    loss.unreadable_z += 1;
+                    *bad = false;
+                }
+            }
+            let mut r = ring;
+            if let Some(f) = r.first().copied() {
+                r.push(f);
+            }
+            faces.push(r);
         }
     }
-    (!faces.is_empty()).then_some(Shape::Rings { rings: faces, constant_z: false })
+    (!faces.is_empty() || loss.capped > 0).then_some(Shape::Rings { rings: faces, constant_z: false })
 }
 
 /// A cursor over a record's groups, read in order (HATCH boundary paths).
@@ -1036,7 +1132,7 @@ impl Cursor<'_, '_> {
 /// A HATCH's boundary paths as rings (polyline paths with bulges, or edges: lines, arcs, elliptic
 /// arcs and splines), in its object coordinates at its elevation.
 fn hatch(g: &G, loss: &mut PathLoss) -> Option<Vec<Vec<P3>>> {
-    let z = g.pt(10).map(|p| p[2]).unwrap_or(0.0);
+    let z = used_elevation(g, 30, loss);
     let mut cur = Cursor { p: g.p, at: 0 };
     let paths = cur.count(91)?;
     let mut rings: Vec<Vec<P3>> = Vec::new();
@@ -1155,11 +1251,18 @@ fn append(ring: &mut Vec<P3>, mut piece: Vec<P3>) {
     ring.extend(piece);
 }
 
+/// A block's placement and entities; an unreadable supplied base coordinate is checked only if used.
+struct Block {
+    base: P3,
+    entities: Vec<Ent>,
+    invalid_placement: bool,
+}
+
 /// A drawing's layers (name → colour, linetype) and blocks (name → base point and entities).
 struct Drawing {
     /// Lower-cased name → the name as written, colour, linetype.
     layers: HashMap<String, (String, i64, String)>,
-    blocks: HashMap<String, (P3, Vec<Ent>)>,
+    blocks: HashMap<String, Block>,
     entities: Vec<Ent>,
     /// The entities that can't be drawn, counted by where they would have been, so they are
     /// counted only where drawn: the model's and paper space's (`lost`), and each block's,
@@ -1188,7 +1291,7 @@ fn drawing(records: &[Record]) -> Result<Drawing> {
     let mut block_lost = LostCounts::new();
     let mut section = "";
     // The block being read: name, base point, entities.
-    let mut block: Option<(String, P3, Vec<Ent>)> = None;
+    let mut block: Option<(String, Block)> = None;
     let mut i = 0usize;
     while let Some(r) = records.get(i) {
         crate::progress::check()?;
@@ -1217,12 +1320,21 @@ fn drawing(records: &[Record]) -> Result<Drawing> {
                 if section == "BLOCKS" {
                     if r.kind == "BLOCK" {
                         let name = g.s(2).map(str::trim).unwrap_or("").to_string();
-                        block = Some((name, g.pt(10).unwrap_or([0.0; 3]), Vec::new()));
+                        let mut loss = PathLoss::default();
+                        let base = placement_point(&g, &mut loss);
+                        block = Some((
+                            name,
+                            Block {
+                                base: base.unwrap_or([0.0; 3]),
+                                entities: Vec::new(),
+                                invalid_placement: base.is_none() || loss.unreadable_z > 0,
+                            },
+                        ));
                         block_lost = LostCounts::new();
                         continue;
                     }
                     if r.kind == "ENDBLK" {
-                        if let Some((name, base, ents)) = block.take()
+                        if let Some((name, body)) = block.take()
                             && !name.is_empty()
                         {
                             // A block defined again replaces the earlier one, and what it couldn't
@@ -1233,7 +1345,7 @@ fn drawing(records: &[Record]) -> Result<Drawing> {
                             } else {
                                 d.block_lost.insert(key.clone(), std::mem::take(&mut block_lost));
                             }
-                            d.blocks.insert(key, (base, ents));
+                            d.blocks.insert(key, body);
                         }
                         continue;
                     }
@@ -1304,7 +1416,7 @@ fn drawing(records: &[Record]) -> Result<Drawing> {
                     loss,
                 };
                 match &mut block {
-                    Some((_, _, ents)) if section == "BLOCKS" => ents.push(e),
+                    Some((_, body)) if section == "BLOCKS" => body.entities.push(e),
                     _ if section == "ENTITIES" => d.entities.push(e),
                     _ => {}
                 }
@@ -1323,6 +1435,10 @@ struct Inherit<'a> {
     color: Option<i64>,
     linetype: Option<&'a str>,
     block: Option<&'a str>,
+    /// An unreadable base/insertion coordinate on the path; ignored for unselected or undrawn content.
+    invalid_placement: bool,
+    /// A supplied unreadable INSERT XY; count selected children rather than drawing at the origin.
+    rejected: bool,
     paper: bool,
 }
 
@@ -1337,6 +1453,8 @@ struct Out {
     /// Sparse recovery metadata, indexed before CRS filtering in each geometry layer.
     losses: [Vec<(usize, PathLoss)>; 3],
     capped: bool,
+    /// Capped records of selected polyfaces which yielded no geometry.
+    discarded_cap: u64,
     cut: usize,
     /// Entity placements visited so far ([`MAX_STEPS`]), and whether the budget ran out.
     steps: usize,
@@ -1489,13 +1607,14 @@ fn emit(
                 out.cut += 1;
                 continue;
             }
-            let Some((base, inner)) = d.blocks.get(&key) else {
+            let Some(Block { base, entities: inner, invalid_placement }) = d.blocks.get(&key) else {
                 // A dimension without its block: the lines and text it describes.
                 if !ins.fallback.is_empty() {
                     let drawn: Vec<Ent> = ins
                         .fallback
                         .iter()
-                        .map(|s| Ent {
+                        .enumerate()
+                        .map(|(i, s)| Ent {
                             kind: e.kind,
                             layer: e.layer.clone(),
                             layer_key: e.layer_key.clone(),
@@ -1506,7 +1625,7 @@ fn emit(
                             rotation: None,
                             paper: e.paper,
                             shape: s.clone(),
-                            loss: PathLoss::default(),
+                            loss: if i == 0 { e.loss } else { PathLoss::default() },
                         })
                         .collect();
                     emit(d, &drawn, None, xf, from, depth + 1, stack, opts, out)?;
@@ -1529,7 +1648,7 @@ fn emit(
             for r in 0..rows {
                 for c in 0..cols {
                     let local = Xf::ocs(ins.extrusion)
-                        .then(&Xf::translate(ins.at))
+                        .then(&Xf::translate(ins.at.unwrap_or([0.0; 3])))
                         .then(&Xf::rotate_z(ins.rotation))
                         .then(&Xf::translate([c as f64 * ins.col_space, r as f64 * ins.row_space, 0.0]))
                         .then(&Xf::scale(ins.scale))
@@ -1540,8 +1659,12 @@ fn emit(
                         color: Some(color),
                         linetype: linetype().or(from.linetype),
                         block: Some(ins.block.as_str()),
+                        invalid_placement: from.invalid_placement || *invalid_placement || (e.kind == "INSERT" && e.loss.unreadable_z > 0),
+                        rejected: from.rejected || ins.at.is_none(),
                         paper: from.paper || e.paper,
                     };
+                    // INSERT's own bad Z is carried by the placement flag, then refused only
+                    // when a selected child uses it; charging e.loss again would duplicate it.
                     let lost = stack.last().and_then(|k| d.block_lost.get(k));
                     emit(d, inner, lost, &xf.then(&local), inner_from, depth + 1, stack, opts, out)?;
                     if out.capped || out.overworked || out.vertex_capped {
@@ -1560,13 +1683,17 @@ fn emit(
         {
             continue;
         }
+        if from.rejected {
+            out.bad += 1;
+            continue;
+        }
         // Every coordinate placed is charged before it is built: a large polyline in a block
         // inserted many times can't fill the memory.
         let n = match &e.shape {
             Shape::Point(_) => 1,
             Shape::Line { points: ps, .. } | Shape::Polygon(ps) => ps.len(),
             Shape::Rings { rings: rs, .. } => rs.iter().map(Vec::len).sum(),
-            Shape::Insert(_) => 0,
+            Shape::Insert(_) | Shape::UnreadablePoint => 0,
         };
         if out.vertices.saturating_add(n) > MAX_TOTAL_VERTICES {
             out.vertex_capped = true;
@@ -1577,6 +1704,10 @@ fn emit(
         let tr = |ps: &[P3]| -> Vec<P3> { ps.iter().map(|p| xf.apply(*p)).collect() };
         let mut loss = e.loss;
         let (geometry, first, target, varying_z) = match &e.shape {
+            Shape::UnreadablePoint => {
+                out.bad += 1;
+                continue;
+            }
             Shape::Point(p) => {
                 let p = xf.apply(*p);
                 (finite(&[p]).then(|| Geometry::Point(xy(p))), Some(p), 0, false)
@@ -1630,9 +1761,16 @@ fn emit(
             Shape::Insert(_) => continue,
         };
         let Some(geometry) = geometry else {
+            out.discarded_cap = out.discarded_cap.saturating_add(loss.capped);
             out.cut += 1;
             continue;
         };
+        if from.invalid_placement {
+            return Err(DataError::Format(format!(
+                "cannot place block {:?}: its placement path has an unreadable supplied coordinate; correct the block base or insertion point before importing",
+                from.block.unwrap_or("unknown")
+            )));
+        }
         let attrs = vec![
             Value::Text(layer.to_string()),
             Value::Text(e.kind.to_string()),
@@ -1689,6 +1827,7 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
         varying_z: Default::default(),
         losses: Default::default(),
         capped: false,
+        discarded_cap: 0,
         cut: 0,
         steps: 0,
         overworked: false,
@@ -1701,7 +1840,16 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
         unread: BTreeMap::new(),
         bad: 0,
     };
-    let none = Inherit { layer: None, layer_key: None, color: None, linetype: None, block: None, paper: false };
+    let none = Inherit {
+        layer: None,
+        layer_key: None,
+        color: None,
+        linetype: None,
+        block: None,
+        invalid_placement: false,
+        rejected: false,
+        paper: false,
+    };
     emit(&d, &d.entities, Some(&d.lost), &Xf::ID, none, 0, &mut Vec::new(), opts, &mut out)?;
 
     let mut report = ReadReport::default();
@@ -1770,7 +1918,7 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
         report.messages.push(crate::loss::Note::loss(
             crate::loss::LossCode::DroppedFeature,
             format!(
-                "{skipped} entities couldn't be read or placed (missing blocks, blocks nested too deep or in a cycle) and were left out"
+                "{skipped} entities couldn't be read or placed (unreadable coordinates, placement parameters or polyface faces, missing blocks, blocks nested too deep or in a cycle) and were left out"
             ),
         ));
     }
@@ -1780,7 +1928,7 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
     };
     let mut layers: Vec<(Dataset, ReadReport)> = Vec::new();
     let mut varying_count = 0usize;
-    let mut recovered = PathLoss::default();
+    let mut recovered = PathLoss { capped: out.discarded_cap, ..PathLoss::default() };
     for ((mut ds, flags), losses) in [out.points, out.lines, out.polygons].into_iter().zip(out.varying_z).zip(out.losses) {
         if ds.features.is_empty() {
             continue;
@@ -1830,9 +1978,16 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
         use crate::loss::LossCode::{DroppedGeometry, DroppedOverLimit, DroppedRing};
         for (count, single, plural, reason, code) in [
             (
+                recovered.unreadable_faces,
+                "polyface face with missing or too few vertices was",
+                "polyface faces with missing or too few vertices were",
+                "left out",
+                DroppedRing,
+            ),
+            (
                 recovered.capped,
-                "polyline path coordinate was",
-                "polyline path coordinates were",
+                "DXF vertex record or generated coordinate was",
+                "DXF vertex records or generated coordinates were",
                 "left out at the per-entity vertex limit",
                 DroppedOverLimit,
             ),
@@ -1867,6 +2022,15 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
             format!("{varying_count} {subject} lost varying Z coordinates; only the elevation attribute is kept"),
         ));
     }
+    if recovered.unreadable_z > 0
+        && let Some((_, report)) = layers.first_mut()
+    {
+        let what = if recovered.unreadable_z == 1 { "value" } else { "values" };
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedUnreadableZ,
+            format!("{} unreadable supplied Z {what} could not be kept", recovered.unreadable_z),
+        ));
+    }
     if recovered.unreadable_vertices > 0
         && let Some((_, report)) = layers.first_mut()
     {
@@ -1889,6 +2053,24 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
             ),
             None => format!("{file_name}: nothing RustGIS draws"),
         }));
+    }
+    // DXF diagnostics count each cause in their own units. Keep those counts together when
+    // several causes share a code, instead of issuing several notices of the same kind.
+    for (_, report) in &mut layers {
+        let mut grouped: Vec<crate::loss::Note> = Vec::new();
+        for note in std::mem::take(&mut report.messages) {
+            if let Some(code) = note.loss
+                && let Some(previous) = grouped.iter_mut().find(|n| n.loss == Some(code))
+            {
+                previous.text.push_str("; ");
+                previous.text.push_str(&note.text);
+                // Combined causes have separate counts and units in their text.
+                previous.tally = None;
+            } else {
+                grouped.push(note);
+            }
+        }
+        report.messages = grouped.into();
     }
     Ok(layers)
 }
@@ -1920,7 +2102,7 @@ pub fn layers(file_name: &str, bytes: &[u8]) -> Result<Vec<String>> {
     for e in &d.entities {
         add(&e.layer, &e.layer_key);
     }
-    for (_, ents) in d.blocks.values() {
+    for Block { entities: ents, .. } in d.blocks.values() {
         for e in ents.iter().filter(|e| e.layer != "0") {
             add(&e.layer, &e.layer_key);
         }
@@ -2021,7 +2203,10 @@ mod tests {
         assert_eq!(layers[0].1.skipped, 0);
         assert_eq!(
             layers[0].1.messages.texts().collect::<Vec<_>>(),
-            [format!("{} polyline path coordinates were left out at the per-entity vertex limit", (vertices - kept_segments) * 36,)]
+            [format!(
+                "{} DXF vertex records or generated coordinates were left out at the per-entity vertex limit",
+                (vertices - kept_segments) * 36,
+            )]
         );
     }
 
@@ -2049,6 +2234,570 @@ mod tests {
                 assert_eq!(layers[0].1.messages[0].loss, Some(crate::loss::LossCode::DroppedGeometry));
                 assert_eq!(layers[0].1.skipped, 0);
             }
+        }
+    }
+
+    /// A generated boundary fixture exercises the real cap without keeping a large asset.
+    #[test]
+    fn polyface_vertex_record_cap_is_counted() {
+        let opts = Options { crs: Some(Crs::LonLat), ..Options::default() };
+        for (over, retained_face) in [(false, true), (true, true), (true, false)] {
+            let mut text = String::from("0\nSECTION\n2\nENTITIES\n0\nPOINT\n10\n3\n20\n3\n0\nPOLYLINE\n70\n64\n");
+            text.push_str("0\nVERTEX\n70\n64\n10\n0\n20\n0\n0\nVERTEX\n70\n64\n10\n1\n20\n0\n0\nVERTEX\n70\n64\n10\n0\n20\n1\n");
+            let face = "0\nVERTEX\n70\n128\n71\n1\n72\n2\n73\n3\n";
+            if retained_face {
+                text.push_str(face);
+            }
+            for _ in 3 + usize::from(retained_face)..MAX_VERTICES {
+                text.push_str("0\nVERTEX\n70\n64\n10\n0\n20\n0\n");
+            }
+            if over {
+                text.push_str(if retained_face { "0\nVERTEX\n70\n64\n10\n0\n20\n0\n" } else { face });
+            }
+            text.push_str("0\nSEQEND\n0\nENDSEC\n0\nEOF\n");
+            let layers = read("a.dxf", text.as_bytes(), &opts).unwrap();
+            let notices: Vec<_> = layers
+                .iter()
+                .flat_map(|(_, r)| r.messages.iter())
+                .filter(|n| n.loss == Some(crate::loss::LossCode::DroppedOverLimit))
+                .collect();
+            assert_eq!(notices.len(), usize::from(over));
+            if over {
+                assert!(notices[0].text.starts_with("1 ") && notices[0].text.contains("per-entity vertex limit"));
+            }
+            assert_eq!(layers.iter().map(|(d, _)| d.features.len()).sum::<usize>(), 1 + usize::from(retained_face));
+        }
+    }
+
+    /// A missing face reference must not turn a four-vertex face into a different triangle.
+    #[test]
+    fn loss_coverage_polyface_missing_vertex() {
+        for (third, fourth, bad) in [("3", "0", false), ("0", "0", true), ("3", "99", true)] {
+            let bytes = dxf(&[
+                (0, "SECTION"),
+                (2, "ENTITIES"),
+                (0, "POLYLINE"),
+                (70, "64"),
+                (0, "VERTEX"),
+                (70, "64"),
+                (10, "0"),
+                (20, "0"),
+                (0, "VERTEX"),
+                (70, "64"),
+                (10, "1"),
+                (20, "0"),
+                (0, "VERTEX"),
+                (70, "64"),
+                (10, "0"),
+                (20, "1"),
+                (0, "VERTEX"),
+                (70, "128"),
+                (71, "1"),
+                (72, "2"),
+                (73, "3"),
+                (0, "VERTEX"),
+                (70, "128"),
+                (71, "1"),
+                (72, "2"),
+                (73, third),
+                (74, fourth),
+                (0, "SEQEND"),
+                (0, "ENDSEC"),
+                (0, "EOF"),
+            ]);
+            let layers = read("a.dxf", &bytes, &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+            let Some(Geometry::Polygon(polys)) = &layers[0].0.features[0].geometry else { panic!("polygon") };
+            assert_eq!(polys.iter().map(Vec::len).sum::<usize>(), if bad { 1 } else { 2 });
+            let notes: Vec<_> = layers[0].1.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedRing)).collect();
+            assert_eq!(notes.len(), usize::from(bad));
+            if bad {
+                assert_eq!(notes[0].text, "1 polyface face with missing or too few vertices was left out");
+            }
+        }
+    }
+
+    /// Omitted or repeated fourth corners make triangles; supplied malformed ones omit the face.
+    #[test]
+    fn optional_face_corners_distinguish_omitted_from_unreadable() {
+        for kind in ["SOLID", "TRACE", "3DFACE"] {
+            let c = if kind == "3DFACE" { Coord::new(2.0, 2.0) } else { Coord::new(0.0, 2.0) };
+            let fourth = if kind == "3DFACE" { "13 0 23 2" } else { "13 2 23 2" };
+            let duplicate = if kind == "3DFACE" { "13 2 23 2" } else { "13 0 23 2" };
+            for (point, bad, quad) in [
+                ("", false, false),
+                (fourth, false, true),
+                (duplicate, false, false),
+                ("13 bad 23 2", true, false),
+                ("13 2 23 bad", true, false),
+                ("23 2", true, false),
+            ] {
+                let text = format!(
+                    "0 SECTION 2 ENTITIES 0 POINT 10 9 20 9 0 {kind} 10 0 20 0 11 2 21 0 12 {} 22 {} {point} 0 ENDSEC 0 EOF",
+                    c.x, c.y
+                );
+                let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+                let polygons: Vec<_> = got
+                    .iter()
+                    .flat_map(|(ds, _)| ds.features.iter())
+                    .filter_map(|f| match &f.geometry {
+                        Some(Geometry::Polygon(p)) => Some(p),
+                        _ => None,
+                    })
+                    .collect();
+                assert_eq!(polygons.len(), usize::from(!bad), "{kind} {point}");
+                assert_eq!(got[0].1.skipped, usize::from(bad));
+                assert_eq!(got[0].1.messages.len(), usize::from(bad));
+                if bad {
+                    assert_eq!(got[0].1.messages[0].loss, Some(crate::loss::LossCode::DroppedFeature));
+                } else {
+                    let corners = if quad {
+                        vec![Coord::new(0.0, 0.0), Coord::new(2.0, 0.0), Coord::new(2.0, 2.0), Coord::new(0.0, 2.0), Coord::new(0.0, 0.0)]
+                    } else {
+                        vec![Coord::new(0.0, 0.0), Coord::new(2.0, 0.0), c, Coord::new(0.0, 0.0)]
+                    };
+                    assert_eq!(polygons[0], &vec![vec![corners]]);
+                }
+            }
+        }
+    }
+
+    /// Only an absent alignment point falls back; unselected alignment data remains unused.
+    #[test]
+    fn text_alignment_distinguishes_omitted_from_unreadable() {
+        for kind in ["TEXT", "ATTRIB", "ATTDEF"] {
+            for justified in [false, true] {
+                for (point, bad) in [("", false), ("11 2 21 3", false), ("11 bad 21 3", true), ("11 2 21 bad", true), ("21 3", true)] {
+                    let align = usize::from(justified);
+                    let text =
+                        format!("0 SECTION 2 ENTITIES 0 POINT 10 9 20 9 0 {kind} 70 2 1 a 72 {align} 10 5 20 6 {point} 0 ENDSEC 0 EOF");
+                    let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                    let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+                    let skipped = justified && bad;
+                    assert_eq!(got[0].0.features.len(), if skipped { 1 } else { 2 }, "{kind} {justified} {point}");
+                    assert_eq!(got[0].1.skipped, usize::from(skipped));
+                    assert_eq!(got[0].1.messages.len(), usize::from(skipped));
+                    if skipped {
+                        assert_eq!(got[0].1.messages[0].loss, Some(crate::loss::LossCode::DroppedFeature));
+                    } else {
+                        let expected = if justified && !point.is_empty() { Coord::new(2.0, 3.0) } else { Coord::new(5.0, 6.0) };
+                        assert_eq!(got[0].0.features[1].geometry, Some(Geometry::Point(expected)));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Group 999 never separates coordinate axes or hides the supplied LEADER/MLINE height.
+    #[test]
+    fn leader_and_mline_ignore_comments_between_axes() {
+        for (kind, x, y, z) in [("LEADER", 10, 20, 30), ("MLINE", 11, 21, 31)] {
+            for height in ["5", "bad"] {
+                let text = format!(
+                    "0 SECTION 2 ENTITIES 0 {kind} {x} 0 999 between {y} 0 999 height {z} {height}
+                     {x} 1 999 between {y} 1 999 height {z} {height} 0 ENDSEC 0 EOF"
+                );
+                let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+                assert_eq!(got[0].0.features[0].geometry, Some(Geometry::Line(vec![vec![Coord::new(0.0, 0.0), Coord::new(1.0, 1.0)]])));
+                assert_eq!(got[0].0.value(0, 8), &Value::Float(if height == "bad" { 0.0 } else { 5.0 }));
+                let notes = &got[0].1.messages;
+                assert_eq!(notes.len(), usize::from(height == "bad"));
+                if height == "bad" {
+                    assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedUnreadableZ));
+                    assert_eq!(notes[0].text, "2 unreadable supplied Z values could not be kept");
+                }
+            }
+        }
+    }
+
+    /// Rejected placements keep their selected child-layer context through nesting and arrays.
+    #[test]
+    fn rejected_inserts_count_selected_children() {
+        for bad in [false, true] {
+            for layer in ["roads", "water", "safe"] {
+                let x = if bad { "bad" } else { "10" };
+                let text = format!(
+                    "0 SECTION 2 BLOCKS
+                     0 BLOCK 2 child 0 POINT 8 roads 10 1 20 2 0 POINT 8 water 10 3 20 4 0 ENDBLK
+                     0 BLOCK 2 parent 0 INSERT 2 child 0 ENDBLK 0 ENDSEC
+                     0 SECTION 2 ENTITIES 0 POINT 8 roads 10 9 20 9 0 POINT 8 water 10 9 20 9 0 POINT 8 safe 10 9 20 9
+                     0 INSERT 2 parent 10 {x} 20 0 70 2 44 5 0 ENDSEC 0 EOF"
+                );
+                let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                let got =
+                    read("a.dxf", bytes.as_bytes(), &Options { layer: Some(layer), crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+                assert_eq!(got.len(), 1);
+                let (ds, report) = &got[0];
+                let affected = layer != "safe";
+                assert_eq!(ds.features.len(), if !bad && affected { 3 } else { 1 });
+                assert_eq!(report.skipped, if bad && affected { 2 } else { 0 });
+                assert_eq!(report.messages.len(), usize::from(bad && affected));
+                if bad && affected {
+                    assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::DroppedFeature));
+                    assert!(report.messages[0].text.starts_with("2 entities couldn't be read or placed"));
+                }
+                assert_eq!(ds.features[0].geometry, Some(Geometry::Point(Coord::new(9.0, 9.0))));
+                if !bad && affected {
+                    let (x, y) = if layer == "roads" { (11.0, 2.0) } else { (13.0, 4.0) };
+                    assert_eq!(ds.features[1].geometry, Some(Geometry::Point(Coord::new(x, y))));
+                    assert_eq!(ds.features[2].geometry, Some(Geometry::Point(Coord::new(x + 5.0, y))));
+                }
+            }
+        }
+    }
+
+    /// An unreadable polyface height counts once, only when a retained face references its vertex.
+    #[test]
+    fn polyface_height_counts_only_referenced_vertices() {
+        for height in ["0", "bad"] {
+            for mode in ["unused", "dropped", "used"] {
+                let extra = match mode {
+                    "dropped" => "0 VERTEX 70 128 71 1 72 4 73 99",
+                    "used" => "0 VERTEX 70 128 71 1 72 2 73 4 0 VERTEX 70 128 71 1 72 3 73 4",
+                    _ => "",
+                };
+                let text = format!(
+                    "0 SECTION 2 ENTITIES 0 POLYLINE 70 64
+                     0 VERTEX 70 64 10 0 20 0 0 VERTEX 70 64 10 1 20 0 0 VERTEX 70 64 10 0 20 1
+                     0 VERTEX 70 64 10 1 20 1 30 {height} 0 VERTEX 70 128 71 1 72 2 73 3 {extra}
+                     0 SEQEND 0 ENDSEC 0 EOF"
+                );
+                let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+                let Some(Geometry::Polygon(polys)) = &got[0].0.features[0].geometry else { panic!("polygon") };
+                assert_eq!(polys.iter().map(Vec::len).sum::<usize>(), if mode == "used" { 3 } else { 1 });
+                let notes: Vec<_> =
+                    got[0].1.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedUnreadableZ)).collect();
+                assert_eq!(notes.len(), usize::from(height == "bad" && mode == "used"));
+                if !notes.is_empty() {
+                    assert_eq!(notes[0].text, "1 unreadable supplied Z value could not be kept");
+                }
+                assert_eq!(
+                    got[0].1.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedRing)).count(),
+                    usize::from(mode == "dropped")
+                );
+            }
+        }
+    }
+
+    /// Mixed causes keep their own counts, with one notice per loss code and distinct height causes.
+    #[test]
+    fn mixed_losses_are_grouped_by_code() {
+        for bad in [false, true] {
+            let height = if bad { "bad" } else { "0" };
+            let face = if bad { "99" } else { "0" };
+            let short = if bad { "2 10 0 20 0 10 2 20 0" } else { "3 10 0 20 0 10 2 20 0 10 0 20 2" };
+            let text = format!(
+                "0 SECTION 2 ENTITIES
+                 0 LINE 10 0 20 0 30 1 11 1 21 1 31 2
+                 0 3DFACE 10 0 20 0 30 {height} 11 1 21 0 12 0 22 1
+                 0 POLYLINE 70 64
+                 0 VERTEX 70 64 10 0 20 0 0 VERTEX 70 64 10 1 20 0 0 VERTEX 70 64 10 0 20 1
+                 0 VERTEX 70 128 71 1 72 2 73 3
+                 0 VERTEX 70 128 71 1 72 2 73 3 74 {face} 0 SEQEND
+                 0 HATCH 91 2 92 2 72 0 73 1 93 3 10 0 20 0 10 2 20 0 10 0 20 2
+                 92 2 72 0 73 1 93 {short}
+                 0 ENDSEC 0 EOF"
+            );
+            let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+            let layers = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+            let notes = &layers[0].1.messages;
+            assert_eq!(notes.len(), if bad { 3 } else { 1 });
+            for code in crate::loss::LossCode::ALL {
+                assert!(notes.iter().filter(|n| n.loss == Some(*code)).count() <= 1, "{code:?}: {notes:?}");
+            }
+            let varying: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedZm)).collect();
+            assert_eq!(varying.len(), 1);
+            assert!(varying[0].text.contains("1 feature lost varying Z"));
+            let unreadable: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedUnreadableZ)).collect();
+            let rings: Vec<_> = notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedRing)).collect();
+            assert_eq!(unreadable.len(), usize::from(bad));
+            assert_eq!(rings.len(), usize::from(bad));
+            if bad {
+                assert_eq!(unreadable[0].text, "1 unreadable supplied Z value could not be kept");
+                assert_eq!(
+                    rings[0].text,
+                    "1 polyface face with missing or too few vertices was left out; 1 short HATCH boundary ring was left out of polygons"
+                );
+            }
+        }
+    }
+
+    /// Missing placement axes default to zero; supplied unreadable axes never place a block there.
+    #[test]
+    fn unreadable_placement_xy_never_draws_at_origin() {
+        for base in [false, true] {
+            for (point, inserted, based) in [
+                ("", Some([1.0, 2.0]), Some([1.0, 2.0])),
+                ("10 0 20 0", Some([1.0, 2.0]), Some([1.0, 2.0])),
+                ("10 3 20 4", Some([4.0, 6.0]), Some([-2.0, -2.0])),
+                ("10 bad 20 0", None, None),
+                ("10 0 20 bad", None, None),
+                ("20 bad", None, None),
+                ("10 3", Some([4.0, 2.0]), Some([-2.0, 2.0])),
+                ("20 4", Some([1.0, 6.0]), Some([1.0, -2.0])),
+            ] {
+                let (base_point, insert_point) = if base { (point, "") } else { ("", point) };
+                let text = format!(
+                    "0 SECTION 2 BLOCKS 0 BLOCK 2 b {base_point} 0 POINT 10 1 20 2 0 ENDBLK 0 ENDSEC
+                     0 SECTION 2 ENTITIES 0 POINT 8 safe 10 9 20 9 0 INSERT 8 placed 2 b {insert_point} 0 ENDSEC 0 EOF"
+                );
+                let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                let result = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() });
+                if base && based.is_none() {
+                    assert!(result.unwrap_err().to_string().contains("unreadable supplied coordinate"), "{point}");
+                    continue;
+                }
+                let layers = result.unwrap();
+                assert_eq!(layers.len(), 1);
+                let (ds, report) = &layers[0];
+                let mut expected = vec![Some(Geometry::Point(Coord::new(9.0, 9.0)))];
+                if let Some([x, y]) = if base { based } else { inserted } {
+                    expected.push(Some(Geometry::Point(Coord::new(x, y))));
+                }
+                assert_eq!(ds.features.iter().map(|f| f.geometry.clone()).collect::<Vec<_>>(), expected, "base={base} {point}");
+                let skipped = usize::from(inserted.is_none());
+                assert_eq!(report.skipped, skipped);
+                assert_eq!(report.messages.len(), skipped);
+                if skipped > 0 {
+                    assert_eq!(report.messages[0].loss, Some(crate::loss::LossCode::DroppedFeature));
+                    assert!(report.messages[0].text.starts_with("1 entities couldn't be read or placed"));
+                }
+            }
+        }
+    }
+
+    /// A supplied unreadable height is distinct from an omitted optional height.
+    #[test]
+    fn loss_coverage_unreadable_entity_height() {
+        for z in [None, Some("0"), Some("bad")] {
+            let mut pairs = vec![(0, "SECTION"), (2, "ENTITIES"), (0, "LINE"), (10, "0"), (20, "0"), (11, "1"), (21, "1")];
+            if let Some(z) = z {
+                pairs.push((30, z));
+            }
+            pairs.extend([(0, "ENDSEC"), (0, "EOF")]);
+            let layers = read("a.dxf", &dxf(&pairs), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+            assert_eq!(layers[0].0.features[0].geometry, Some(Geometry::Line(vec![vec![Coord::new(0., 0.), Coord::new(1., 1.)]])));
+            let notes: Vec<_> = layers[0].1.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedUnreadableZ)).collect();
+            assert_eq!(notes.len(), usize::from(z == Some("bad")));
+            if z == Some("bad") {
+                assert_eq!(notes[0].text, "1 unreadable supplied Z value could not be kept");
+            }
+        }
+    }
+
+    /// LEADER heights must reach the shared elevation/height-loss reporting, not become zero early.
+    #[test]
+    fn leader_and_mline_keep_supplied_height_for_reporting() {
+        for (kind, x, y, z) in [("LEADER", 10, 20, 30), ("MLINE", 11, 21, 31)] {
+            let bytes = dxf(&[
+                (0, "SECTION"),
+                (2, "ENTITIES"),
+                (0, kind),
+                (x, "0"),
+                (y, "0"),
+                (z, "5"),
+                (x, "1"),
+                (y, "1"),
+                (z, "5"),
+                (0, "ENDSEC"),
+                (0, "EOF"),
+            ]);
+            let layers = read("a.dxf", &bytes, &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+            assert_eq!(layers[0].0.value(0, 8), &Value::Float(5.0));
+            assert!(layers[0].1.messages.is_empty());
+        }
+    }
+
+    /// Only placements which actually draw a selected child validate their base/insertion height.
+    #[test]
+    fn malformed_block_heights_are_refused_only_when_used() {
+        for (base, insert) in [("bad", "0"), ("0", "bad")] {
+            let text = format!(
+                "0 SECTION 2 BLOCKS 0 BLOCK 2 b 10 0 20 0 30 {base} 0 LINE 8 0 10 0 20 0 11 1 21 1 0 ENDBLK 0 ENDSEC 0 SECTION 2 ENTITIES 0 POINT 8 safe 10 2 20 2 0 INSERT 8 placed 2 b 10 0 20 0 30 {insert} 0 ENDSEC 0 EOF"
+            );
+            let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+            let opts = Options { crs: Some(Crs::LonLat), ..Options::default() };
+            let error = read("a.dxf", bytes.as_bytes(), &opts).unwrap_err().to_string();
+            assert!(error.contains("unreadable supplied coordinate") && error.contains("block \"b\""), "{error}");
+            assert!(layers("a.dxf", bytes.as_bytes()).is_ok());
+            assert!(read("a.dxf", bytes.as_bytes(), &Options { blocks: false, ..opts }).is_ok());
+            assert!(read("a.dxf", bytes.as_bytes(), &Options { layer: Some("safe"), ..opts }).is_ok());
+        }
+    }
+
+    /// Constant header height is independent of the unused header XY coordinates.
+    #[test]
+    fn header_elevations_do_not_depend_on_unused_xy() {
+        for kind in ["POLYLINE", "HATCH"] {
+            for xy in ["10 bad 20 bad", "10 0 20 0", ""] {
+                for (height, z, lossy) in [("30 5", 5.0, false), ("30 bad", 0.0, true), ("", 0.0, false)] {
+                    let body = if kind == "HATCH" {
+                        "91 1 92 2 72 0 73 1 93 3 10 0 20 0 10 2 20 0 10 0 20 2"
+                    } else {
+                        "0 VERTEX 10 0 20 0 0 VERTEX 10 2 20 2 0 SEQEND"
+                    };
+                    let text = format!("0 SECTION 2 ENTITIES 0 {kind} {xy} {height} {body} 0 ENDSEC 0 EOF");
+                    let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                    let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+                    assert_eq!(got[0].0.value(0, 8), &Value::Float(z), "{kind} {xy} {height}");
+                    let notes: Vec<_> = got.iter().flat_map(|(_, r)| r.messages.iter()).collect();
+                    assert_eq!(notes.len(), usize::from(lossy), "{kind} {xy} {height}");
+                    if lossy {
+                        assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedUnreadableZ));
+                    }
+                }
+            }
+        }
+    }
+
+    /// Supplied transform parameters cannot silently become defaults; selected children are counted.
+    #[test]
+    fn unreadable_insert_transform_parameters_are_counted() {
+        for code in [41, 42, 43, 50, 44, 45, 70, 71] {
+            for bad in [false, true] {
+                let value = if bad {
+                    "bad"
+                } else if code == 50 {
+                    "0"
+                } else {
+                    "1"
+                };
+                let array = if code == 44 {
+                    "70 2"
+                } else if code == 45 {
+                    "71 2"
+                } else {
+                    ""
+                };
+                let copies = if matches!(code, 44 | 45) { 2 } else { 1 };
+                let text = format!(
+                    "0 SECTION 2 BLOCKS 0 BLOCK 2 b 0 LINE 8 roads 10 1 20 1 11 2 21 2 0 ENDBLK 0 ENDSEC 0 SECTION 2 ENTITIES 0 POINT 8 safe 10 3 20 3 0 INSERT 2 b {array} {code} {value} 0 ENDSEC 0 EOF"
+                );
+                let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                let opts = Options { crs: Some(Crs::LonLat), ..Options::default() };
+                let got = read("a.dxf", bytes.as_bytes(), &opts).unwrap();
+                assert_eq!(got.iter().map(|(d, _)| d.features.len()).sum::<usize>(), 1 + if bad { 0 } else { copies }, "{code}");
+                assert_eq!(got[0].1.skipped, if bad { copies } else { 0 }, "{code}");
+                let notes: Vec<_> = got.iter().flat_map(|(_, r)| r.messages.iter()).collect();
+                assert_eq!(notes.len(), usize::from(bad), "{code}");
+                if bad {
+                    assert_eq!(notes[0].loss, Some(crate::loss::LossCode::DroppedFeature));
+                }
+                let safe = read("a.dxf", bytes.as_bytes(), &Options { layer: Some("safe"), ..opts }).unwrap();
+                assert!(safe[0].1.messages.is_empty());
+            }
+        }
+    }
+
+    /// A supplied unreadable fallback label is counted only when that representation is used.
+    #[test]
+    fn dimension_fallback_reports_unreadable_text_point() {
+        for exists in [false, true] {
+            for (point, count, skipped) in [("11 1 21 1", 4, 0), ("11 bad 21 1", 3, 1), ("21 bad", 3, 1), ("", 3, 0)] {
+                let block = if exists { "0 SECTION 2 BLOCKS 0 BLOCK 2 b 0 LINE 10 0 20 0 11 1 21 1 0 ENDBLK 0 ENDSEC" } else { "" };
+                let text = format!(
+                    "{block} 0 SECTION 2 ENTITIES 0 POINT 8 safe 10 3 20 3 0 DIMENSION 2 b 8 dim 10 0 20 1 13 0 23 0 14 2 24 0 {point} 0 ENDSEC 0 EOF"
+                );
+                let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+                let opts = Options { crs: Some(Crs::LonLat), ..Options::default() };
+                let got = read("a.dxf", bytes.as_bytes(), &opts).unwrap();
+                assert_eq!(got.iter().map(|(d, _)| d.features.len()).sum::<usize>(), 1 + if exists { 1 } else { count });
+                let notes: Vec<_> = got
+                    .iter()
+                    .flat_map(|(_, r)| r.messages.iter())
+                    .filter(|n| n.loss == Some(crate::loss::LossCode::DroppedFeature))
+                    .collect();
+                assert_eq!(notes.len(), if exists { 0 } else { skipped });
+                assert_eq!(got[0].1.skipped, if exists { 0 } else { skipped });
+                let filtered = read("a.dxf", bytes.as_bytes(), &Options { layer: Some("safe"), ..opts }).unwrap();
+                assert_eq!(filtered[0].0.features.len(), 1);
+                assert!(filtered[0].1.messages.is_empty());
+            }
+        }
+    }
+
+    /// A dimension uses its available block, so unused fallback heights must not refuse it.
+    #[test]
+    fn dimension_ignores_unused_fallback_heights() {
+        let text = "0 SECTION 2 BLOCKS 0 BLOCK 2 b 10 0 20 0 0 LINE 8 0 10 0 20 0 11 1 21 1 0 ENDBLK 0 ENDSEC 0 SECTION 2 ENTITIES 0 DIMENSION 2 b 10 0 20 0 11 1 21 1 31 bad 13 0 23 0 14 2 24 0 0 ENDSEC 0 EOF";
+        let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+        let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+        assert_eq!(got[0].0.features.len(), 1);
+        assert!(got[0].1.messages.is_empty());
+        // Without the block, its three lines and text point share one source loss.
+        let fallback = bytes.replace("DIMENSION\n2\nb\n", "DIMENSION\n2\nmissing\n");
+        for bad in [false, true] {
+            let bytes = if bad { fallback.clone() } else { fallback.replace("31\nbad\n", "31\n0\n") };
+            let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+            assert_eq!(got.iter().map(|(ds, _)| ds.features.len()).sum::<usize>(), 4);
+            let notes: Vec<_> =
+                got.iter().flat_map(|(_, report)| report.messages.iter()).filter(|n| n.text.contains("unreadable supplied Z")).collect();
+            assert_eq!(notes.len(), usize::from(bad));
+            if bad {
+                assert_eq!(notes[0].text, "1 unreadable supplied Z value could not be kept");
+            }
+        }
+    }
+
+    /// Unused alignment coordinates are not losses; selected unreadable heights still are.
+    #[test]
+    fn selected_text_heights_only_report_consumed_values() {
+        for kind in ["TEXT", "ATTRIB", "ATTDEF"] {
+            for (alignment, first_z, second_z, lost) in
+                [("0", "0", "bad", false), ("1", "bad", "0", false), ("0", "bad", "0", true), ("1", "0", "bad", true)]
+            {
+                let bytes = dxf(&[
+                    (0, "SECTION"),
+                    (2, "ENTITIES"),
+                    (0, kind),
+                    (70, "2"),
+                    (1, "a"),
+                    (72, alignment),
+                    (10, "1"),
+                    (20, "2"),
+                    (30, first_z),
+                    (11, "3"),
+                    (21, "4"),
+                    (31, second_z),
+                    (0, "ENDSEC"),
+                    (0, "EOF"),
+                ]);
+                let got = read("a.dxf", &bytes, &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+                let point = if alignment == "0" { Coord::new(1.0, 2.0) } else { Coord::new(3.0, 4.0) };
+                assert_eq!(got[0].0.features[0].geometry, Some(Geometry::Point(point)), "{kind}");
+                assert_eq!(got[0].0.value(0, 8), &Value::Float(0.0));
+                let notes: Vec<_> =
+                    got[0].1.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedUnreadableZ)).collect();
+                assert_eq!(notes.len(), usize::from(lost), "{kind} {alignment} {first_z} {second_z}");
+                if lost {
+                    assert_eq!(notes[0].text, "1 unreadable supplied Z value could not be kept");
+                }
+            }
+        }
+    }
+
+    /// A rejected child must not turn its unused block height into a drawing-wide refusal.
+    #[test]
+    fn rejected_block_children_do_not_validate_unused_heights() {
+        for z in ["0", "bad"] {
+            let text = format!(
+                "0 SECTION 2 BLOCKS 0 BLOCK 2 b 10 0 20 0 30 {z} 0 LEADER 8 0 10 0 20 0 0 ENDBLK 0 ENDSEC 0 SECTION 2 ENTITIES 0 POINT 8 safe 10 2 20 2 0 INSERT 8 placed 2 b 10 0 20 0 0 ENDSEC 0 EOF"
+            );
+            let bytes = text.split_whitespace().collect::<Vec<_>>().join("\n") + "\n";
+            let got = read("a.dxf", bytes.as_bytes(), &Options { crs: Some(Crs::LonLat), ..Options::default() }).unwrap();
+            assert_eq!(got.len(), 1);
+            assert_eq!(got[0].0.features.len(), 1);
+            assert_eq!(got[0].0.features[0].geometry, Some(Geometry::Point(Coord::new(2.0, 2.0))));
+            assert_eq!(got[0].1.skipped, 1);
+            assert!(
+                !got[0]
+                    .1
+                    .messages
+                    .iter()
+                    .any(|n| matches!(n.loss, Some(crate::loss::LossCode::DroppedZm | crate::loss::LossCode::DroppedUnreadableZ)))
+            );
         }
     }
 
@@ -2185,9 +2934,9 @@ mod tests {
                     assert_eq!(
                         layers[0].1.messages.texts().collect::<Vec<_>>(),
                         [format!(
-                            "{} polyline path {} left out at the per-entity vertex limit",
+                            "{} DXF vertex {} left out at the per-entity vertex limit",
                             total - held,
-                            if total - held == 1 { "coordinate was" } else { "coordinates were" }
+                            if total - held == 1 { "record or generated coordinate was" } else { "records or generated coordinates were" }
                         )]
                     );
                     assert_eq!(layers[0].1.skipped, 0);
@@ -2211,6 +2960,7 @@ mod tests {
             "0 SPLINE 71 3 11 0 21 0 11 1",
             "0 POLYLINE 70 8 0 VERTEX 10 0 20 0 30 bad 0 VERTEX 10 1 20 1 0 SEQEND",
             "0 HATCH 91 1 92 2 72 0 73 1 93 2 10 0 20 0 10 1 20 1",
+            "0 POLYLINE 70 64 0 VERTEX 70 64 10 0 20 0 0 VERTEX 70 64 10 1 20 0 0 VERTEX 70 64 10 0 20 1 0 VERTEX 70 128 71 1 72 2 73 99 0 SEQEND",
         ] {
             let text =
                 format!("0 SECTION 2 ENTITIES 0 POINT 10 0 20 0 {body} 0 ENDSEC 0 EOF").split_whitespace().collect::<Vec<_>>().join("\n");
@@ -2219,7 +2969,9 @@ mod tests {
             assert_eq!(layers[0].1.skipped, 1);
             assert_eq!(
                 layers[0].1.messages.texts().collect::<Vec<_>>(),
-                ["1 entities couldn't be read or placed (missing blocks, blocks nested too deep or in a cycle) and were left out"]
+                [
+                    "1 entities couldn't be read or placed (unreadable coordinates, placement parameters or polyface faces, missing blocks, blocks nested too deep or in a cycle) and were left out"
+                ]
             );
             assert_eq!(layers[0].1.messages[0].loss, Some(crate::loss::LossCode::DroppedFeature));
         }

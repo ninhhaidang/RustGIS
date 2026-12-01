@@ -927,6 +927,14 @@ pub fn tag_text_note(s: &str) -> Option<String> {
     (!parts.is_empty()).then(|| format!("the Copyright tag holds ASCII only, so it is written with {}", parts.join(", ")))
 }
 
+/// The export's copyright notice with its loss code: an omitted tag differs from text
+/// represented with substitutions in ASCII. The text-only API remains [`tag_text_note`].
+pub fn tag_text_loss(s: &str) -> Option<crate::loss::Note> {
+    let text = tag_text_note(s)?;
+    let code = if tag_text(s).is_empty() { crate::loss::LossCode::DroppedCopyright } else { crate::loss::LossCode::ChangedEncoding };
+    Some(crate::loss::Note::loss(code, text))
+}
+
 /// How many of the names [`gdal_metadata_of`] writes for `bands` hold a character XML can't (a
 /// control character), which is written as a space: for a writer to say.
 pub fn gdal_metadata_changed(r: &Raster, bands: &[usize]) -> usize {

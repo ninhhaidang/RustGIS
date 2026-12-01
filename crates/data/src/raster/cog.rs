@@ -423,7 +423,7 @@ fn read_layout(r: Sparse) -> Result<Parse> {
     let copyright = match super::geotiff::copyright_of(tag(&mut dec, Tag::Copyright)?) {
         Ok(c) => c,
         Err(said) => {
-            lost.push(said);
+            lost.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedCopyright, said));
             None
         }
     };
@@ -1262,6 +1262,19 @@ pub(crate) mod tests {
         let file = super::super::cogwrite::write(&r, 0).unwrap();
         let credited = layout_of(file.clone());
         assert_eq!(credited.copyright.as_deref(), Some("Example Survey"));
+        // A supplied tag of the wrong TIFF type is omitted and classified on both read routes.
+        let mut bad = file.clone();
+        let ifd = u32::from_le_bytes(bad[4..8].try_into().unwrap()) as usize;
+        let n = u16::from_le_bytes(bad[ifd..ifd + 2].try_into().unwrap()) as usize;
+        let entry = (0..n).map(|i| ifd + 2 + i * 12).find(|&e| bad[e..e + 2] == 33432u16.to_le_bytes()).unwrap();
+        bad[entry + 2..entry + 4].copy_from_slice(&1u16.to_le_bytes());
+        let omitted = layout_of(bad.clone());
+        assert!(omitted.copyright.is_none());
+        let full = super::super::geotiff::read(std::io::Cursor::new(bad), "bad").unwrap();
+        for notes in [&omitted.lost, &full.lost] {
+            let note = notes.iter().find(|n| n.text.starts_with("its Copyright tag:")).unwrap();
+            assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedCopyright));
+        }
         // Everything but the tag's own bytes held: the layout asks for them rather than say the
         // copyright is lost, and reads it once they are in.
         let at = file.windows(14).position(|w| w == b"Example Survey").unwrap();

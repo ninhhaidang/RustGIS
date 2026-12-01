@@ -1069,6 +1069,7 @@ fn binary_and_extra_geometry_fields_are_said_and_left_out() {
         let names: Vec<String> = ds.fields.iter().map(|f| f.name.clone()).collect();
         assert!(matches!(&ds.features[0].geometry, Some(Geometry::Polygon(_))), "{:?}", ds.features[0].geometry);
         assert_eq!(report.skipped, 0, "{report:?}");
+        assert!(report.messages.iter().all(|n| n.loss == Some(crate::loss::LossCode::DroppedColumn)));
         (names, report.messages.texts().map(str::to_string).collect::<Vec<_>>())
     };
     // One binary field: the values after it keep their place.

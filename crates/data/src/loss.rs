@@ -83,6 +83,18 @@ loss_codes! {
         "A date-time was written to a date field, which keeps only the day, so the time of day was lost.",
         "Write to a date-time field to keep the time of day.",
     ),
+    DroppedColumn => (
+        "dropped.column",
+        Dropped,
+        "A column was left out because its type cannot be held, its name repeats an earlier column's, or only one geometry column is read.",
+        "Keep the source file. Convert unsupported columns to supported types or use a reader that supports them. Give repeated columns distinct names. Export additional geometry columns as separate layers before importing them."
+    ),
+    DroppedCopyright => (
+        "dropped.copyright",
+        Dropped,
+        "Copyright text could not be read or written in a raster's tag, or differs from the first input's and was not kept in the mosaic.",
+        "Keep the source credits and include the required attribution when sharing the raster."
+    ),
     DroppedValue => (
         "dropped.value",
         Dropped,
@@ -100,6 +112,12 @@ loss_codes! {
         Dropped,
         "Z (height) or M (measure) values were not kept. RustGIS keeps x and y only.",
         "Keep the source file where heights or measures matter: RustGIS keeps x and y only."
+    ),
+    DroppedUnreadableZ => (
+        "dropped.unreadable-z",
+        Dropped,
+        "A supplied height could not be read and was replaced with zero. This differs from a readable height dropped when keeping only XY coordinates.",
+        "Correct the unreadable height in the source drawing, or remove it if zero is intended."
     ),
     DroppedCrsName => (
         "dropped.crs-name",
@@ -131,6 +149,12 @@ loss_codes! {
         "RustGIS read only part of the data because it is past a size limit.",
         "Read less at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it."
     ),
+    ChangedCsvGuard => (
+        "changed.csv-guard",
+        Changed,
+        "CSV text was prefixed with an apostrophe to protect against spreadsheet formula execution.",
+        "Keep the protective prefix when opening CSV in a spreadsheet; use GeoPackage when exact text must be stored without a prefix."
+    ),
     ChangedTruncated => (
         "changed.truncated",
         Changed,
@@ -140,8 +164,8 @@ loss_codes! {
     ChangedFieldName => (
         "changed.field-name",
         Changed,
-        "A field name was changed to fit the format it was written to.",
-        "Use field names the format holds: at most 10 bytes and unique ignoring case for a Shapefile, unique ignoring case for a GeoPackage."
+        "A field name was changed to fit the format it was written to, or prefixed with an apostrophe for CSV spreadsheet protection.",
+        "Use field names the format holds: at most 10 bytes and unique ignoring case for a Shapefile, unique ignoring case for a GeoPackage. For CSV, use names that do not need spreadsheet protection."
     ),
     ChangedCut => (
         "changed.cut",
@@ -158,8 +182,8 @@ loss_codes! {
     ChangedEncoding => (
         "changed.encoding",
         Changed,
-        "Text that is not valid in the encoding it was read with was read with a replacement character in its place.",
-        "Give the source's encoding in a form RustGIS reads: a .cpg beside a Shapefile or dBASE file, a DXF saved as UTF-8 or with its $DWGCODEPAGE, or a service that sends UTF-8."
+        "Text could not be represented in its source or destination encoding, so replacement characters or equivalent ASCII text were used.",
+        "Give the source's encoding in a form RustGIS reads: a .cpg beside a Shapefile or dBASE file, a DXF saved as UTF-8 or with its $DWGCODEPAGE, or a service that sends UTF-8. TIFF copyright tags hold ASCII only; keep the original credits with the exported file."
     ),
     ChangedRounded => (
         "changed.rounded",
