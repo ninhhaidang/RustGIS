@@ -869,7 +869,7 @@ Close	閉じる
 Close (Esc)	閉じる (Esc)
 Close All	すべて閉じる
 Close all panes	すべてのウィンドウを閉じる
-Close ModelBuilder	ModelBuilder を閉じる
+Close Model Designer	モデルデザイナーを閉じる
 Close Others	他を閉じる
 Close Table	テーブルを閉じる
 Close table	テーブルを閉じる
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	モデル
-Model\nBuilder	モデル\nビルダー
+Model\nDesigner	モデル\nデザイナー
 model id	モデル ID
 Model output	モデルの出力
-ModelBuilder	ModelBuilder
+Model Designer	モデルデザイナー
 Models	モデル
 Modified Mann–Kendall (Hamed & Rao)	修正 Mann–Kendall (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	修正 Mann–Kendall (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Source Cooperative のオープン データ プロダクト。GeoParquet、FlatGeobuf、クラウド最適化 GeoTIFF、PMTiles はその場で読み込まれ、その他のファイルはダウンロードされます。
 Open folder	フォルダーを開く
 Open In Geoprocessing…	ジオプロセシングで開く…
-Open in ModelBuilder	ModelBuilder で開く
+Open in Model Designer	モデルデザイナーで開く
 Open in Script Pane	スクリプト ウィンドウで開く
 Open in Tool	ツールで開く
 Open Layout	レイアウトを開く
 Open Messages	メッセージを開く
-Open ModelBuilder	ModelBuilder を開く
+Open Model Designer	モデルデザイナーを開く
 Open Notebook	ノートブックを開く
 Open Offline Map	オフライン マップを開く
 Open Presentation	プレゼンテーションを開く

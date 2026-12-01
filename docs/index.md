@@ -47,7 +47,7 @@ Map operations are commands you can script from the command line, Python or the 
 -   **Analysis**
 
     Overlay and proximity tools, run in the background on several cores on the desktop; batch runs,
-    ModelBuilder, SQL selection, network service areas, imagery tools, kriging, zonal statistics,
+    Model Designer, SQL selection, network service areas, imagery tools, kriging, zonal statistics,
     data-cube trends, texture shading and elevation model checks, and over 1,000 tools through the optional GeoLibre/Whitebox suite.
     [Analysis](user-guide/analysis.md) · [Expressions](user-guide/expressions.md)
 
@@ -108,8 +108,8 @@ Map operations are commands you can script from the command line, Python or the 
 </figure>
 
 <figure markdown="span">
-  [![ModelBuilder: a model of buffer, clip and dissolve after a run](https://assets.rustgis.app/images/modelbuilder.webp)](https://assets.rustgis.app/images/modelbuilder.webp){ target="_blank" rel="noopener" title="Open the full-size image" }
-  <figcaption><strong>ModelBuilder.</strong> Chain tools on a node canvas and run them in one go.</figcaption>
+  [![Model Designer: a model of buffer, clip and dissolve after a run](https://assets.rustgis.app/images/modelbuilder.webp)](https://assets.rustgis.app/images/modelbuilder.webp){ target="_blank" rel="noopener" title="Open the full-size image" }
+  <figcaption><strong>Model Designer.</strong> Chain tools on a node canvas and run them in one go.</figcaption>
 </figure>
 
 <figure markdown="span">

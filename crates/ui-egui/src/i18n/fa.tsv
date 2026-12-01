@@ -869,7 +869,7 @@ Close	بستن
 Close (Esc)	بستن (Esc)
 Close All	بستن همه
 Close all panes	بستن همه پنل‌ها
-Close ModelBuilder	بستن ModelBuilder
+Close Model Designer	بستن طراح مدل
 Close Others	بستن بقیه
 Close Table	بستن جدول
 Close table	بستن جدول
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	مدل
-Model\nBuilder	Model\nBuilder
+Model\nDesigner	طراح\nمدل
 model id	شناسه مدل
 Model output	خروجی مدل
-ModelBuilder	ModelBuilder
+Model Designer	طراح مدل
 Models	مدل‌ها
 Modified Mann–Kendall (Hamed & Rao)	Mann–Kendall اصلاح‌شده (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Mann–Kendall اصلاح‌شده (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	محصولات داده باز روی Source Cooperative. GeoParquet، FlatGeobuf، GeoTIFFهای بهینه ابری و PMTiles در جا خوانده می‌شوند؛ بقیه فایل‌ها دانلود می‌شوند.
 Open folder	بازکردن پوشه
 Open In Geoprocessing…	بازکردن در زمین‌پردازش…
-Open in ModelBuilder	بازکردن در ModelBuilder
+Open in Model Designer	بازکردن در طراح مدل
 Open in Script Pane	باز کردن در پنل Script
 Open in Tool	بازکردن در ابزار
 Open Layout	بازکردن صفحه‌آرایی
 Open Messages	باز کردن پیام‌ها
-Open ModelBuilder	بازکردن ModelBuilder
+Open Model Designer	بازکردن طراح مدل
 Open Notebook	بازکردن Notebook
 Open Offline Map	بازکردن نقشه آفلاین
 Open Presentation	بازکردن Presentation

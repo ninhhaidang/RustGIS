@@ -666,7 +666,7 @@ pub const SECTIONS: &[(&str, &str)] = &[
     ("similar", "Embeddings"),
     ("interop", "Data Interop"),
     ("environments", "Environments"),
-    ("models", "ModelBuilder"),
+    ("models", "Model Designer"),
     ("georeference", "Georeference"),
     ("change", "Change Detection"),
     ("trend", "Trend Analysis"),
@@ -1600,17 +1600,17 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             heading(ui, "Models");
             let models: Vec<(String, usize)> = app.session.project.models.iter().map(|m| (m.name.clone(), m.steps.len())).collect();
             if ui
-                .button(tl!("Open ModelBuilder"))
+                .button(tl!("Open Model Designer"))
                 .on_hover_text(tl!("Draw a model: chain tools from input layers to the results to keep"))
                 .clicked()
             {
-                let _ = app.run("ui.modelBuilder", Value::Null);
+                let _ = app.run("ui.modelDesigner", Value::Null);
             }
             for (n, steps) in models {
                 ui.horizontal(|ui| {
                     ui.label(crate::i18n::fmt("{name} ({n} steps)", &[("name", &n), ("n", &steps.to_string())]));
-                    if ui.small_button(tl!("Open")).on_hover_text(tl!("Open in ModelBuilder")).clicked() {
-                        let _ = app.run("ui.modelBuilder", json!({"name": n}));
+                    if ui.small_button(tl!("Open")).on_hover_text(tl!("Open in Model Designer")).clicked() {
+                        let _ = app.run("ui.modelDesigner", json!({"name": n}));
                     }
                     // On the desktop its tools run on a thread of their own, the status bar
                     // showing it and Cancel; its result shows here once it lands.
@@ -1634,7 +1634,7 @@ pub fn workflows(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 match app.run("model.new", json!({"name": "Model", "fromHistory": true})) {
                     Ok(v) => {
                         let name = v["model"].as_str().unwrap_or_default().to_string();
-                        let _ = app.run("ui.modelBuilder", json!({"name": name}));
+                        let _ = app.run("ui.modelDesigner", json!({"name": name}));
                     }
                     Err(e) => app.workflow.error = Some(e),
                 }

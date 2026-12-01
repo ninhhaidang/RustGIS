@@ -14,7 +14,7 @@ use crate::{LeftPane, RustGisApp};
 /// A part of the window a key can act on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Pane {
-    /// The map, layout or ModelBuilder canvas in view. Also before anything was pressed, and in a
+    /// The map, layout or Model Designer canvas in view. Also before anything was pressed, and in a
     /// shell that draws its own interface: the keys act as they do on the map.
     #[default]
     View,

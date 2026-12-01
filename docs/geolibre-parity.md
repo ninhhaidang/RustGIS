@@ -195,7 +195,7 @@ model-builder.md, segmentation.md, obia.md_
   import): left to GeoLibre, which has SAM and ONNX models built in and an OBIA workbench with
   eCognition import. RustGIS has pixel classification.
 - [ ] **Visual Model Builder canvas**: a node graph with validation and export to code. Partial:
-  ModelBuilder with a node canvas and models from history.
+  Model Designer with a node canvas and models from history.
 - [x] **Re-run or copy history as code; batch runs over a folder**: history copied as code, batch
   runs over layers and folders (`gp.batch`).
 - [ ] **Viewshed from public terrain tiles (no DEM needed)**. Partial: needs a loaded elevation

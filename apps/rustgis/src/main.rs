@@ -587,7 +587,7 @@ impl eframe::App for App {
                         press(&mut raw_input.events, k);
                     }
                 }
-                // Undo and Redo as when typed: a focused text field or ModelBuilder's canvas takes
+                // Undo and Redo as when typed: a focused text field or Model Designer's canvas takes
                 // the Mac's key, the keymap the key it gives them; with none, the command runs.
                 menu::Action::Keys { command, .. } => {
                     let own = ctx.text_edit_focused() || (self.0.mb.shown() && !ctx.egui_wants_keyboard_input());

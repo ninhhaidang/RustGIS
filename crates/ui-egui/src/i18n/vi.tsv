@@ -869,7 +869,7 @@ Close	Đóng
 Close (Esc)	Đóng (Esc)
 Close All	Đóng tất cả
 Close all panes	Đóng tất cả các ngăn
-Close ModelBuilder	Đóng ModelBuilder
+Close Model Designer	Đóng Trình thiết kế mô hình
 Close Others	Đóng các mục khác
 Close Table	Đóng bảng
 Close table	Đóng bảng
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Mô hình
-Model\nBuilder	Trình dựng\nmô hình
+Model\nDesigner	Trình thiết kế\nmô hình
 model id	mã mô hình
 Model output	Đầu ra mô hình
-ModelBuilder	ModelBuilder
+Model Designer	Trình thiết kế mô hình
 Models	Mô hình
 Modified Mann–Kendall (Hamed & Rao)	Mann–Kendall hiệu chỉnh (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Mann–Kendall hiệu chỉnh (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Các sản phẩm dữ liệu mở trên Source Cooperative. GeoParquet, FlatGeobuf, GeoTIFF tối ưu cho đám mây và PMTiles được đọc tại chỗ; các tệp khác được tải xuống.
 Open folder	Mở thư mục
 Open In Geoprocessing…	Mở trong Xử lý không gian…
-Open in ModelBuilder	Mở trong ModelBuilder
+Open in Model Designer	Mở trong Trình thiết kế mô hình
 Open in Script Pane	Mở trong khung Script
 Open in Tool	Mở trong công cụ
 Open Layout	Mở bố cục
 Open Messages	Mở Tin nhắn
-Open ModelBuilder	Mở ModelBuilder
+Open Model Designer	Mở Trình thiết kế mô hình
 Open Notebook	Mở sổ tay
 Open Offline Map	Mở bản đồ ngoại tuyến
 Open Presentation	Mở bản trình bày

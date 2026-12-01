@@ -869,7 +869,7 @@ Close	বন্ধ করুন
 Close (Esc)	বন্ধ করুন (Esc)
 Close All	সব বন্ধ করুন
 Close all panes	সব pane বন্ধ করুন
-Close ModelBuilder	ModelBuilder বন্ধ করুন
+Close Model Designer	মডেল ডিজাইনার বন্ধ করুন
 Close Others	অন্যগুলো বন্ধ করুন
 Close Table	টেবিল বন্ধ করুন
 Close table	টেবিল বন্ধ করুন
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	মডেল
-Model\nBuilder	মডেল\nবিল্ডার
+Model\nDesigner	মডেল\nডিজাইনার
 model id	model ID
 Model output	মডেল আউটপুট
-ModelBuilder	মডেল বিল্ডার
+Model Designer	মডেল ডিজাইনার
 Models	Model-সমূহ
 Modified Mann–Kendall (Hamed & Rao)	পরিবর্তিত Mann–Kendall (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	পরিবর্তিত Mann–Kendall (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Source Cooperative-এর open-data product। GeoParquet, FlatGeobuf, cloud-optimized GeoTIFF ও PMTiles একই জায়গায় পড়া হয়; অন্য file ডাউনলোড হয়।
 Open folder	ফোল্ডার খুলুন
 Open In Geoprocessing…	Geoprocessing-এ খুলুন…
-Open in ModelBuilder	ModelBuilder-এ খুলুন
+Open in Model Designer	মডেল ডিজাইনারে খুলুন
 Open in Script Pane	Script pane-এ খুলুন
 Open in Tool	Tool-এ খুলুন
 Open Layout	Layout খুলুন
 Open Messages	বার্তা খুলুন
-Open ModelBuilder	ModelBuilder খুলুন
+Open Model Designer	মডেল ডিজাইনার খুলুন
 Open Notebook	Notebook খুলুন
 Open Offline Map	Offline map খুলুন
 Open Presentation	Presentation খুলুন

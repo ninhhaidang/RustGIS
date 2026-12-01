@@ -143,7 +143,7 @@ fn model_lists_accept_future_fields_and_undo_the_edit() {
     use rustgis_engine::project::{ModelNode, ModelNodeKind};
     let mut h = harness("summaryStatistics", json!({}));
     h.state_mut().run("ui.pane.geoprocessing", json!({})).unwrap();
-    h.state_mut().run("ui.modelBuilder", json!({})).unwrap();
+    h.state_mut().run("ui.modelDesigner", json!({})).unwrap();
     h.state_mut().mb.graph.nodes.push(ModelNode {
         id: "summary".into(),
         kind: ModelNodeKind::Tool,
@@ -166,7 +166,7 @@ fn model_lists_accept_future_fields_and_undo_the_edit() {
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Remove").click();
     h.run_steps(3);
     assert_eq!(h.state().mb.graph.nodes[0].params["statistics"], json!([]));
-    // ModelBuilder owns its undo stack; the actual shortcut must restore the list.
+    // Model Designer owns its undo stack; the actual shortcut must restore the list.
     h.event(egui::Event::Key { key: egui::Key::Z, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::COMMAND });
     h.run_steps(3);
     assert_eq!(h.state().mb.graph.nodes[0].params["statistics"], json!([{"field":"future_amount","statistic":"P90"}]));
@@ -204,7 +204,7 @@ fn model_merge_fields_follow_the_wired_join_input() {
     use rustgis_engine::project::{ModelEdge, ModelNode, ModelNodeKind};
     let mut h = harness("spatialJoin", json!({}));
     h.state_mut().run("ui.pane.geoprocessing", json!({})).unwrap();
-    h.state_mut().run("ui.modelBuilder", json!({})).unwrap();
+    h.state_mut().run("ui.modelDesigner", json!({})).unwrap();
     h.state_mut().mb.graph.nodes.extend([
         ModelNode { id: "rows".into(), kind: ModelNodeKind::Input, layer: Some("Records".into()), ..Default::default() },
         ModelNode {
@@ -324,7 +324,7 @@ fn model_typed_statistic_runs_on_an_unrun_tools_new_field() {
         .dataset
         .push(Some(Geometry::Point(Coord::new(10.0, 20.0))), vec![Value::Text("point".into())]);
     h.state_mut().run("ui.pane.geoprocessing", json!({})).unwrap();
-    h.state_mut().run("ui.modelBuilder", json!({})).unwrap();
+    h.state_mut().run("ui.modelDesigner", json!({})).unwrap();
     h.state_mut().mb.graph.nodes.extend([
         ModelNode {
             id: "producer".into(),
@@ -376,7 +376,7 @@ fn model_numeric_table_input_filters_statistics_by_its_own_fields() {
         vec![Field::new("wrong_layer_field", FieldType::Double)],
     ));
     h.state_mut().run("ui.pane.geoprocessing", json!({})).unwrap();
-    h.state_mut().run("ui.modelBuilder", json!({})).unwrap();
+    h.state_mut().run("ui.modelDesigner", json!({})).unwrap();
     h.state_mut().mb.graph.nodes.push(ModelNode {
         id: "summary".into(),
         kind: ModelNodeKind::Tool,

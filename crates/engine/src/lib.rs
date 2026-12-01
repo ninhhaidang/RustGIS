@@ -1025,10 +1025,10 @@ pub struct Session {
     /// Models made in this session (lower-cased names); the steps of others may not touch files.
     trusted_models: policy::Trust,
     /// What the last model run did, node by node (`model::RunReport`), kept even when the run
-    /// failed and the project was restored, so ModelBuilder can show which node stopped it.
+    /// failed and the project was restored, so Model Designer can show which node stopped it.
     pub model_run: Option<model::RunReport>,
     /// Counts the projects started in this session (new, open): front ends holding state about
-    /// the project (ModelBuilder's canvas) drop it when this changes.
+    /// the project (Model Designer's canvas) drop it when this changes.
     pub project_starts: u64,
     /// Notebooks made in this session (lower-cased names); the cells of others may not touch files.
     trusted_notebooks: policy::Trust,

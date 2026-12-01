@@ -851,8 +851,8 @@ mod tests {
         held.touch(&[corner]);
         assert_eq!(sheet(&held.ctx), Sheet::None);
         assert_eq!(held.app.session.map().camera, camera);
-        // ModelBuilder in the map's place has its own buttons there: Layers is on the bar then.
-        crate::run(&mut held.app, "ui.modelBuilder", json!({}));
+        // Model Designer in the map's place has its own buttons there: Layers is on the bar then.
+        crate::run(&mut held.app, "ui.modelDesigner", json!({}));
         assert_eq!(bar(&mut held), ["Layers", "Add Data", "Capture", "Assistant", "More"]);
         let back = held.find("Back to the map").unwrap().center();
         held.touch(&[back]);

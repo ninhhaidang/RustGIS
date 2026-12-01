@@ -339,7 +339,7 @@ fn share_bytes_inner(s: &mut Session, kind: &str, p: &Value, out: Output<'_>) ->
         }
         "webTool" => {
             let i = shared_model(s, p)?;
-            let m = s.project.models.get_mut(i).ok_or("make a model first (ModelBuilder)")?;
+            let m = s.project.models.get_mut(i).ok_or("make a model first (Model Designer)")?;
             let name = m.name.clone();
             let (bytes, report) = crate::durable::output(m, None, |m| out.json_pretty(&crate::model::to_web_tool_file(&m.name, &m.steps)))?;
             crate::durable::notify(s, &report);
@@ -1937,7 +1937,7 @@ fn shared_model(input: &impl super::InputSource, p: &Value) -> Result<usize, Str
     let s = &context;
     match ps(p, "model") {
         Some(n) => s.project.models.iter().position(|m| m.name.eq_ignore_ascii_case(n)).ok_or_else(|| format!("no model '{n}'")),
-        None => s.project.models.len().checked_sub(1).ok_or_else(|| "make a model first (ModelBuilder)".into()),
+        None => s.project.models.len().checked_sub(1).ok_or_else(|| "make a model first (Model Designer)".into()),
     }
 }
 /// Binds effective included datasets and the actual target path without producing export bytes.

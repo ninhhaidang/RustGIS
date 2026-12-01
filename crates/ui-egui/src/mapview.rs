@@ -867,7 +867,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     app.map.pictures.forget_if_cleared(rustgis_engine::render::rustgis_tiles::cache::clears());
     app.map.follow_project(app.session.opened);
     let t = Tokens::get(ui.ctx());
-    crate::modelbuilder::follow_view(app);
+    crate::modeldesigner::follow_view(app);
     // A shell with its own interface (the touch interface) switches views itself.
     if app.chrome.is_none() {
         view_tabs(app, ui, &t);
@@ -876,7 +876,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     crate::vertexedit::cancel_stale_drag(app);
     crate::vertexedit::say_unplaced(app);
     if app.mb.shown() {
-        crate::modelbuilder::show(app, ui);
+        crate::modeldesigner::show(app, ui);
         return;
     }
     if app.session.active_layout.is_some() {
@@ -4872,7 +4872,7 @@ fn navigator(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t
 /// Width of the New Map button after the view tabs.
 const NEW_TAB_W: f32 = 22.0;
 
-/// ModelBuilder's view tab, while it is open: its model's name.
+/// Model Designer's view tab, while it is open: its model's name.
 fn model_tab_name(app: &RustGisApp) -> Option<String> {
     app.mb.open.then(|| if app.mb.name.trim().is_empty() { tl!("Untitled model").to_string() } else { app.mb.name.trim().to_string() })
 }
@@ -4949,7 +4949,7 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-/// The view tabs in a row: maps, layouts, then ModelBuilder. The one in view scrolls into sight
+/// The view tabs in a row: maps, layouts, then Model Designer. The one in view scrolls into sight
 /// while `follow` says so. The map or layout whose close button was clicked, to confirm.
 fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> Option<Deletion> {
     let names: Vec<String> = app.session.project.maps.iter().map(|m| m.name.clone()).collect();
@@ -5056,7 +5056,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
         }
         resp.context_menu(|ui| crate::panes::layout_menu(app, ui, n));
     }
-    // ModelBuilder, after the layouts.
+    // Model Designer, after the layouts.
     if let Some(n) = model_tab_name(app) {
         let tr = alloc_view_tab(ui, view_tab_w(ui, &n));
         let resp = ui.interact(tr, egui::Id::unique("modeltab"), Sense::click());
@@ -5089,11 +5089,11 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
             if is { semibold(12.0) } else { regular(12.0) },
             if is { t.text } else { t.text_dim },
         );
-        if tab_close(ui, t, tr, egui::Id::unique("modeltab_close"), is, true, tl!("Close ModelBuilder")) {
-            let _ = app.run("ui.modelBuilder", json!({"close": true}));
+        if tab_close(ui, t, tr, egui::Id::unique("modeltab_close"), is, true, tl!("Close Model Designer")) {
+            let _ = app.run("ui.modelDesigner", json!({"close": true}));
         }
         if resp.clicked() && !is {
-            let _ = app.run("ui.modelBuilder", Value::Null);
+            let _ = app.run("ui.modelDesigner", Value::Null);
         }
     }
     let layout = egui::DragAndDrop::payload::<DraggedTab>(ui.ctx()).is_some_and(|d| d.layout);

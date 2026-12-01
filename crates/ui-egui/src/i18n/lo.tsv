@@ -869,7 +869,7 @@ Close	ປິດ
 Close (Esc)	ປິດ (Esc)
 Close All	ປິດທັງໝົດ
 Close all panes	ປິດທຸກໜ້າຕ່າງ
-Close ModelBuilder	ປິດ ModelBuilder
+Close Model Designer	ປິດຕົວອອກແບບຕົວແບບ
 Close Others	ປິດອື່ນໆ
 Close Table	ປິດຕາຕະລາງ
 Close table	ປິດຕາຕະລາງ
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	ຕົວແບບ
-Model\nBuilder	ຕົວສ້າງ\nຕົວແບບ
+Model\nDesigner	ຕົວອອກແບບ\nຕົວແບບ
 model id	ໄອດີຕົວແບບ
 Model output	ຜົນຮັບຕົວແບບ
-ModelBuilder	ModelBuilder
+Model Designer	ຕົວອອກແບບຕົວແບບ
 Models	ຕົວແບບ
 Modified Mann–Kendall (Hamed & Rao)	Mann–Kendall ດັດແກ້ (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Mann–Kendall ດັດແກ້ (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	ຜະລິດຕະພັນຂໍ້ມູນເປີດເທິງ Source Cooperative. GeoParquet, FlatGeobuf, GeoTIFF ທີ່ປັບແຕ່ງສຳລັບຄລາວ ແລະ PMTiles ຈະຖືກອ່ານຈາກບ່ອນເດີມໂດຍກົງ; ໄຟລ໌ອື່ນໆຈະຖືກດາວໂຫຼດມາໄວ້ໃນເຄື່ອງ.
 Open folder	ເປີດໂຟນເດີ
 Open In Geoprocessing…	ເປີດໃນ Geoprocessing…
-Open in ModelBuilder	ເປີດໃນ ModelBuilder
+Open in Model Designer	ເປີດໃນຕົວອອກແບບຕົວແບບ
 Open in Script Pane	ເປີດໃນໜ້າຕ່າງສະຄຣິບ
 Open in Tool	ເປີດໃນເຄື່ອງມື
 Open Layout	ເປີດໜ້າຈັດວາງ
 Open Messages	ເປີດຂໍ້ຄວາມ
-Open ModelBuilder	ເປີດ ModelBuilder
+Open Model Designer	ເປີດຕົວອອກແບບຕົວແບບ
 Open Notebook	ເປີດໂນ້ດບຸກ
 Open Offline Map	ເປີດແຜນທີ່ອອບລາຍນ໌
 Open Presentation	ເປີດການນຳສະເໜີ

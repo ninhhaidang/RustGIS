@@ -175,7 +175,7 @@ fn jaxa_line(ui: &mut egui::Ui, t: &crate::theme::Tokens) {
         jaxa::Status::Unread => {}
         jaxa::Status::Reading => {
             ui.label(egui::RichText::new(tl!("Reading JAXA Earth's catalog…")).small().color(t.text_dim));
-            // The tile cache's waker comes with the map view, which a layout, the model builder
+            // The tile cache's waker comes with the map view, which a layout, the model designer
             // or the catalog view keeps from drawing: look again until the catalog is read.
             ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
         }

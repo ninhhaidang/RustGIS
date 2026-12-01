@@ -1,4 +1,4 @@
-//! ModelBuilder's models as graphs: the ports each node offers, the problems that keep a model
+//! Model Designer's models as graphs: the ports each node offers, the problems that keep a model
 //! from running, the order its nodes run in, an automatic layout, and the run itself.
 //!
 //! A graph has three kinds of node. An **input** names a layer of the map; a **tool** is a

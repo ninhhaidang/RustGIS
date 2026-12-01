@@ -869,7 +869,7 @@ Close	Κλείσιμο
 Close (Esc)	Κλείσιμο (Esc)
 Close All	Κλείσιμο όλων
 Close all panes	Κλείσιμο όλων των πλαισίων
-Close ModelBuilder	Κλείσιμο ModelBuilder
+Close Model Designer	Κλείσιμο Σχεδιαστή μοντέλων
 Close Others	Κλείσιμο των υπολοίπων
 Close Table	Κλείσιμο πίνακα
 Close table	Κλείσιμο πίνακα
@@ -2637,10 +2637,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Μοντέλο
-Model\nBuilder	Model\nBuilder
+Model\nDesigner	Σχεδιαστής\nμοντέλων
 model id	αναγνωριστικό μοντέλου
 Model output	Έξοδος μοντέλου
-ModelBuilder	ModelBuilder
+Model Designer	Σχεδιαστής μοντέλων
 Models	Μοντέλα
 Modified Mann–Kendall (Hamed & Rao)	Τροποποιημένο Mann–Kendall (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Τροποποιημένο Mann–Kendall (Yue & Wang)
@@ -3006,12 +3006,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Προϊόντα ανοιχτών δεδομένων στο Source Cooperative. Τα GeoParquet, FlatGeobuf, cloud-optimised GeoTIFF και PMTiles διαβάζονται επί τόπου, ενώ για τα υπόλοιπα αρχεία γίνεται λήψη.
 Open folder	Άνοιγμα φακέλου
 Open In Geoprocessing…	Άνοιγμα στη γεωεπεξεργασία…
-Open in ModelBuilder	Άνοιγμα στο ModelBuilder
+Open in Model Designer	Άνοιγμα στον Σχεδιαστή μοντέλων
 Open in Script Pane	Άνοιγμα στο πλαίσιο Σεναρίου
 Open in Tool	Άνοιγμα στο εργαλείο
 Open Layout	Άνοιγμα διάταξης
 Open Messages	Άνοιγμα μηνυμάτων
-Open ModelBuilder	Άνοιγμα ModelBuilder
+Open Model Designer	Άνοιγμα Σχεδιαστή μοντέλων
 Open Notebook	Άνοιγμα σημειωματαρίου
 Open Offline Map	Άνοιγμα χάρτη εκτός σύνδεσης
 Open Presentation	Άνοιγμα παρουσίασης

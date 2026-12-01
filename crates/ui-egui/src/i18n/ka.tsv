@@ -869,7 +869,7 @@ Close	დახურვა
 Close (Esc)	დახურვა (Esc)
 Close All	ყველას დახურვა
 Close all panes	ყველა პანელის დახურვა
-Close ModelBuilder	ModelBuilder-ის დახურვა
+Close Model Designer	მოდელების დიზაინერის დახურვა
 Close Others	დანარჩენების დახურვა
 Close Table	ცხრილის დახურვა
 Close table	ცხრილის დახურვა
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	მოდელი
-Model\nBuilder	მოდელების\nაგება
+Model\nDesigner	მოდელების\nდიზაინერი
 model id	მოდელის ID
 Model output	მოდელის გამოსავალი
-ModelBuilder	ModelBuilder
+Model Designer	მოდელების დიზაინერი
 Models	მოდელები
 Modified Mann–Kendall (Hamed & Rao)	მოდიფიცირებული მან–კენდალი (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	მოდიფიცირებული მან–კენდალი (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	ღია მონაცემთა პროდუქტები Source Cooperative-ზე. GeoParquet, FlatGeobuf, ღრუბლისთვის ოპტიმიზებული GeoTIFF-ები და PMTiles ადგილზე იკითხება; სხვა ფაილები ჩამოიტვირთება.
 Open folder	საქაღალდის გახსნა
 Open In Geoprocessing…	გეოდამუშავებაში გახსნა…
-Open in ModelBuilder	ModelBuilder-ში გახსნა
+Open in Model Designer	მოდელების დიზაინერში გახსნა
 Open in Script Pane	სკრიპტის პანელში გახსნა
 Open in Tool	ხელსაწყოში გახსნა
 Open Layout	განლაგების გახსნა
 Open Messages	შეტყობინებების გახსნა
-Open ModelBuilder	ModelBuilder-ის გახსნა
+Open Model Designer	მოდელების დიზაინერის გახსნა
 Open Notebook	რვეულის გახსნა
 Open Offline Map	ოფლაინ რუკის გახსნა
 Open Presentation	პრეზენტაციის გახსნა

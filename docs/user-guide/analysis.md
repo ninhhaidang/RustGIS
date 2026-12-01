@@ -1028,7 +1028,7 @@ In the Tools pane, use **Add statistic** to pick each field and statistic. The s
 offers the operations supported by that field's type, including percentiles `P1` through `P99`
 for numeric fields. Use **Add field** under **Case Fields** to group by several fields. Move
 entries up or down to choose their output order, or remove them. Leaving Statistics empty keeps
-the single **Statistics Field** shortcut. These lists are also available in ModelBuilder; for an
+the single **Statistics Field** shortcut. These lists are also available in Model Designer; for an
 input produced by another tool, type its field names before running the model.
 
 | Statistic | What it is |
@@ -1142,7 +1142,7 @@ gp.run={"tool":"pivotTable","params":{"input":"incomes","fields":"county","pivot
 | A | 10 | 11 | |
 | B | 20 | | 22 |
 
-Use **Add field** under **Row Fields** in the Tools pane or ModelBuilder to choose several row
+Use **Add field** under **Row Fields** in the Tools pane or Model Designer to choose several row
 fields and order them with **Move up** and **Move down**.
 
 Without `statistic`, each row and pivot value can have one record at most; the tool names the
@@ -1980,14 +1980,16 @@ the box. Escape in the bar, or the close button, closes it and leaves the curren
 the box. Escape in the box closes it too, once no list or help is open over the box, and the cursor
 stays where it is.
 
-## ModelBuilder
+<a id="modelbuilder"></a>
+
+## Model Designer
 
 <figure markdown="span">
-  ![ModelBuilder after a run: Cities buffered by 300 km clip the Rivers into "Rivers near cities", and Countries are dissolved by continent; every node is ticked and the results are on the map](https://assets.rustgis.app/images/modelbuilder.webp)
+  ![Model Designer after a run: Cities buffered by 300 km clip the Rivers into "Rivers near cities", and Countries are dissolved by continent; every node is ticked and the results are on the map](https://assets.rustgis.app/images/modelbuilder.webp)
   <figcaption>A model after its run: each node is ticked, and its outputs are layers on the map.</figcaption>
 </figure>
 
-**Analyze › Model Builder** opens a model in a view of its own, a tab beside the maps and
+**Analyze › Model Designer** opens a model in a view of its own, a tab beside the maps and
 layouts. A model is a graph of three kinds of node: **inputs** (blue) name layers of the map,
 **tools** (amber) are geoprocessing tools, and **outputs** (green) keep a result as a layer of
 their name.
@@ -2044,7 +2046,7 @@ canvas bounds, are refused before they can be changed. Repeated inputs stay inta
 model is saved or renamed. If import must trim, shorten or replace a model name, or make it unique,
 it reports the change with a notice.
 
-Step files keep the existing 2,000-step limit. Converting steps to a ModelBuilder graph has a
+Step files keep the existing 2,000-step limit. Converting steps to a Model Designer graph has a
 1,000-step limit: opening, exporting or checking (`model.validate`) a larger model as a graph
 gives an error and leaves the
 original steps intact. References to a step that is not earlier in the model, or has no layer
@@ -2053,7 +2055,7 @@ steps or be shared as a web tool.
 
 The Workflows pane's Models section lists the project's models, and New Model From History turns
 the geoprocessing you've run into one. Models made as steps (`model.new` with `steps`, where `%1`
-stands for step 1's output) run as they always have until they are saved from ModelBuilder, which
+stands for step 1's output) run as they always have until they are saved from Model Designer, which
 shows them as a graph and saves them as one. The `model.*` commands build, check (`model.validate`),
 save and run models without the canvas:
 

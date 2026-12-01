@@ -869,7 +869,7 @@ Close	닫기
 Close (Esc)	닫기 (Esc)
 Close All	모두 닫기
 Close all panes	모든 창 닫기
-Close ModelBuilder	ModelBuilder 닫기
+Close Model Designer	모델 디자이너 닫기
 Close Others	다른 항목 닫기
 Close Table	테이블 닫기
 Close table	테이블 닫기
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	모델
-Model\nBuilder	모델\n빌더
+Model\nDesigner	모델\n디자이너
 model id	모델 ID
 Model output	모델 출력
-ModelBuilder	ModelBuilder
+Model Designer	모델 디자이너
 Models	모델
 Modified Mann–Kendall (Hamed & Rao)	수정 Mann–Kendall(Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	수정 Mann–Kendall(Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Source Cooperative의 오픈 데이터 제품. GeoParquet, FlatGeobuf, 클라우드 최적화 GeoTIFF, PMTiles는 그 자리에서 읽고, 다른 파일은 다운로드합니다.
 Open folder	폴더 열기
 Open In Geoprocessing…	지오프로세싱에서 열기…
-Open in ModelBuilder	ModelBuilder에서 열기
+Open in Model Designer	모델 디자이너에서 열기
 Open in Script Pane	스크립트 창에서 열기
 Open in Tool	도구에서 열기
 Open Layout	레이아웃 열기
 Open Messages	메시지 열기
-Open ModelBuilder	ModelBuilder 열기
+Open Model Designer	모델 디자이너 열기
 Open Notebook	노트북 열기
 Open Offline Map	오프라인 지도 열기
 Open Presentation	프레젠테이션 열기

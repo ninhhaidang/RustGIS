@@ -869,7 +869,7 @@ Close	Tutup
 Close (Esc)	Tutup (Esc)
 Close All	Tutup Semua
 Close all panes	Tutup semua panel
-Close ModelBuilder	Tutup ModelBuilder
+Close Model Designer	Tutup Perancang Model
 Close Others	Tutup Lainnya
 Close Table	Tutup Tabel
 Close table	Tutup tabel
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Model
-Model\nBuilder	Model\nBuilder
+Model\nDesigner	Perancang\nModel
 model id	id model
 Model output	Keluaran model
-ModelBuilder	ModelBuilder
+Model Designer	Perancang Model
 Models	Model
 Modified Mann–Kendall (Hamed & Rao)	Mann–Kendall Termodifikasi (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Mann–Kendall Termodifikasi (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Produk data terbuka di Source Cooperative. GeoParquet, FlatGeobuf, GeoTIFF yang dioptimalkan untuk cloud, dan PMTiles dibaca di tempat; file lainnya diunduh.
 Open folder	Buka folder
 Open In Geoprocessing…	Buka di Geoprosesing…
-Open in ModelBuilder	Buka di ModelBuilder
+Open in Model Designer	Buka di Perancang Model
 Open in Script Pane	Buka di Panel Skrip
 Open in Tool	Buka di Alat
 Open Layout	Buka Tata Letak
 Open Messages	Buka Pesan
-Open ModelBuilder	Buka ModelBuilder
+Open Model Designer	Buka Perancang Model
 Open Notebook	Buka Notebook
 Open Offline Map	Buka Peta Offline
 Open Presentation	Buka Presentasi

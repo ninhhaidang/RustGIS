@@ -1,4 +1,4 @@
-//! ModelBuilder: models drawn as graphs, in a view of their own beside the maps and layouts.
+//! Model Designer: models drawn as graphs, in a view of their own beside the maps and layouts.
 //!
 //! A tool palette on the left (drag a tool onto the canvas, or click it), the canvas in the
 //! middle (input layers, tools and outputs joined by wires drawn from an output port to an input
@@ -54,12 +54,12 @@ pub enum LogKind {
 }
 
 #[derive(Default)]
-pub struct ModelBuilder {
+pub struct ModelDesigner {
     /// The view's tab is in the tab strip.
     pub open: bool,
     /// The view is shown (rather than a map or a layout).
     pub active: bool,
-    /// The map and layout in view when ModelBuilder was shown: another one coming into view
+    /// The map and layout in view when Model Designer was shown: another one coming into view
     /// (a command, the ribbon) hides it.
     view_key: (usize, Option<usize>),
     /// The model's name in the name box.
@@ -109,8 +109,8 @@ enum Pending {
     Close,
 }
 
-impl ModelBuilder {
-    /// Whether ModelBuilder is in view.
+impl ModelDesigner {
+    /// Whether Model Designer is in view.
     pub fn shown(&self) -> bool {
         self.open && self.active
     }
@@ -311,7 +311,7 @@ fn kind_color(kind: ModelNodeKind, t: &Tokens) -> Color32 {
     }
 }
 
-/// `ui.modelBuilder`: `{"name"?: model}` opens ModelBuilder (on that model); `{"close": true}`
+/// `ui.modelDesigner`: `{"name"?: model}` opens Model Designer (on that model); `{"close": true}`
 /// closes it, asking first about unsaved changes.
 pub fn command(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
     if p.get("close").and_then(Value::as_bool) == Some(true) {
@@ -323,7 +323,7 @@ pub fn command(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
     open(app, p.get("name").and_then(Value::as_str))
 }
 
-/// Opens ModelBuilder: on the model named (asking first if the canvas has unsaved changes), or
+/// Opens Model Designer: on the model named (asking first if the canvas has unsaved changes), or
 /// as it was left.
 pub fn open(app: &mut RustGisApp, name: Option<&str>) -> Result<(), String> {
     forget_old_project(app);
@@ -349,7 +349,7 @@ pub fn open(app: &mut RustGisApp, name: Option<&str>) -> Result<(), String> {
     Ok(())
 }
 
-/// Brings ModelBuilder into view.
+/// Brings Model Designer into view.
 fn show_view(app: &mut RustGisApp) {
     app.mb.active = true;
     app.mb.view_key = (app.session.project.active_map, app.session.active_layout);
@@ -594,7 +594,7 @@ fn request(app: &mut RustGisApp, p: Pending) {
     }
 }
 
-/// ModelBuilder's keys, before the app's own: Delete (or Backspace) deletes the selection,
+/// Model Designer's keys, before the app's own: Delete (or Backspace) deletes the selection,
 /// Ctrl+D duplicates the selected node, Ctrl+Z and Ctrl+Y undo and redo canvas edits. With the
 /// layer list in use, Delete and Backspace are left for it.
 pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
@@ -774,7 +774,7 @@ fn toolbar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Pro
             }
         });
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if crate::widgets::icon_button(ui, "close", tl!("Close ModelBuilder")).clicked() {
+            if crate::widgets::icon_button(ui, "close", tl!("Close Model Designer")).clicked() {
                 request(app, Pending::Close);
             }
             if crate::widgets::icon_button(ui, "map", tl!("Back to the map")).clicked() {
@@ -1236,7 +1236,7 @@ fn canvas_ui(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, t: &Tokens, problems
     });
 }
 
-fn zoom_about(mb: &mut ModelBuilder, rect: Rect, f: f32) {
+fn zoom_about(mb: &mut ModelDesigner, rect: Rect, f: f32) {
     let view = View { origin: rect.min, pan: mb.pan, zoom: mb.zoom };
     let c = view.to_graph(rect.center());
     mb.zoom = (mb.zoom * f).clamp(0.25, 2.5);
@@ -1244,7 +1244,7 @@ fn zoom_about(mb: &mut ModelBuilder, rect: Rect, f: f32) {
 }
 
 /// Fits the whole graph into the canvas (no closer than 100%).
-fn fit(mb: &mut ModelBuilder, rect: Rect) {
+fn fit(mb: &mut ModelDesigner, rect: Rect) {
     let Some(bounds) = mb.graph.nodes.iter().map(node_rect).reduce(|a, b| a.union(b)) else {
         mb.zoom = 1.0;
         mb.pan = Vec2::ZERO;
@@ -1335,7 +1335,7 @@ fn paint_node(
 }
 
 /// Adds an output for a tool's result, to its right, named after the tool.
-fn keep_result(mb: &mut ModelBuilder, id: &str) {
+fn keep_result(mb: &mut ModelDesigner, id: &str) {
     let Some(n) = mb.graph.nodes.iter().find(|n| n.id == id).cloned() else { return };
     let kept =
         mb.graph.edges.iter().any(|e| e.from == id && mb.graph.nodes.iter().any(|m| m.id == e.to && m.kind == ModelNodeKind::Output));
@@ -1861,7 +1861,7 @@ fn confirm(app: &mut RustGisApp, ctx: &egui::Context) {
 fn forget_old_project(app: &mut RustGisApp) {
     if app.mb.project != app.session.project_starts {
         // The runs still to land stay, so each one's landing is still matched with its own.
-        app.mb = ModelBuilder {
+        app.mb = ModelDesigner {
             project: app.session.project_starts,
             search: std::mem::take(&mut app.mb.search),
             running: std::mem::take(&mut app.mb.running),
@@ -1870,7 +1870,7 @@ fn forget_old_project(app: &mut RustGisApp) {
     }
 }
 
-/// Hides ModelBuilder when another map or layout came into view, and closes it when another
+/// Hides Model Designer when another map or layout came into view, and closes it when another
 /// project was opened.
 pub fn follow_view(app: &mut RustGisApp) {
     forget_old_project(app);
@@ -1907,7 +1907,7 @@ mod tests {
     #[test]
     fn a_model_drawn_on_the_canvas_runs_and_saves() {
         let mut app = RustGisApp::with_sample();
-        app.run("ui.modelBuilder", Value::Null).unwrap();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
         assert!(app.mb.shown());
         let input = app.mb.add(&Add::Input, pos2(0.0, 0.0));
         app.mb.graph.nodes.iter_mut().find(|n| n.id == input).unwrap().layer = Some("Cities".into());
@@ -1979,10 +1979,10 @@ mod tests {
         assert_eq!(m.steps.len(), 2);
     }
 
-    /// ModelBuilder over the sample project, settled, with its palette on the left.
+    /// Model Designer over the sample project, settled, with its palette on the left.
     fn palette_harness() -> egui_kittest::Harness<'static, RustGisApp> {
         let mut app = RustGisApp::with_sample();
-        app.run("ui.modelBuilder", Value::Null).unwrap();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
         let mut h = harness(app);
         h.run_steps(6);
         h
@@ -2097,11 +2097,11 @@ mod tests {
     }
 
     /// Delete removes the selected node with its wires, Ctrl+Z brings both back, Ctrl+D copies
-    /// it; a map tab clicked (or a map activated) hides ModelBuilder, its tab shows it again.
+    /// it; a map tab clicked (or a map activated) hides Model Designer, its tab shows it again.
     #[test]
     fn keys_edit_the_canvas_and_tabs_switch_views() {
         let mut app = RustGisApp::with_sample();
-        app.run("ui.modelBuilder", Value::Null).unwrap();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
         let a = app.mb.add(&Add::Input, pos2(0.0, 0.0));
         let b = app.mb.add(&Add::Tool("buffer"), pos2(220.0, 0.0));
         app.mb.connect(&a, &b, "input", false).unwrap();
@@ -2132,7 +2132,7 @@ mod tests {
         h.run_steps(2);
         assert!(!h.state().mb.shown(), "another map came into view");
         assert!(h.state().mb.open, "the tab stays");
-        h.state_mut().run("ui.modelBuilder", Value::Null).unwrap();
+        h.state_mut().run("ui.modelDesigner", Value::Null).unwrap();
         h.run_steps(2);
         assert!(h.state().mb.shown());
         assert_eq!(h.state().mb.graph.nodes.len(), 3, "the canvas is kept");
@@ -2146,7 +2146,7 @@ mod tests {
         let mut app = RustGisApp::with_sample();
         app.ui.right_open.clear();
         app.ui.right = None;
-        app.run("ui.modelBuilder", Value::Null).unwrap();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
         let node = app.mb.add(&Add::Input, pos2(0.0, 0.0));
         app.mb.selected = Some(node);
         let layers = app.session.map().layers.len();
@@ -2187,24 +2187,64 @@ mod tests {
         assert_eq!(h.state().session.map().layers.len(), layers - 1);
     }
 
+    /// The old id, `ui.modelBuilder`, opens and closes Model Designer, and settings that hold it
+    /// become the new id: a shortcut its button shows, the one Quick Access pin, and Show Me.
+    #[test]
+    fn the_old_command_id_still_works() {
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.modelBuilder", Value::Null).unwrap();
+        assert!(app.mb.shown());
+        app.run("ui.modelBuilder", json!({"close": true})).unwrap();
+        assert!(!app.mb.open);
+
+        assert!(app.ui.keymap.apply_preferences(r#"[{"keys":"Mod+Alt+M","command":"ui.modelBuilder"}]"#));
+        assert_eq!(app.ui.keymap.keys_for("ui.modelDesigner", &Value::Null).count(), 1);
+        assert_eq!(crate::keymap::label(&app, "ui.modelDesigner", &Value::Null), "Model Designer");
+
+        app.run("ui.quickAccess", json!({"command": "ui.modelBuilder"})).unwrap();
+        assert_eq!(app.ui.quick_access, ["ui.modelDesigner"]);
+        app.run("ui.quickAccess", json!({"command": "ui.modelDesigner"})).unwrap();
+        assert!(app.ui.quick_access.is_empty(), "one pin, whichever id is used");
+
+        let file = r#"{"rustgis_shortcuts":1,"bindings":[{"keys":"Mod+Alt+J","command":"ui.modelBuilder"}]}"#;
+        let seen = app.run("ui.shortcuts.import", json!({"text": file})).unwrap();
+        assert_eq!(seen["unknown_commands"], 0, "{seen}");
+
+        // The Tasks pane starts Show Me itself, not through `ui.taskShowMe`.
+        let step = json!({"title": "", "command": "ui.modelBuilder", "params": null});
+        crate::showme::start(&mut app, &serde_json::from_value(step).unwrap());
+        let shown = app.ui.show_me.as_ref().unwrap();
+        assert_eq!((shown.id.as_str(), shown.label.as_str()), ("ui.modelDesigner", "Model Designer"));
+
+        // Saved pins replace those there, the old id and the new as one.
+        let saved = |pins: &'static str| crate::Services {
+            load_pref: Some(Box::new(move |key| (key == "quick_access").then(|| pins.to_string()))),
+            ..Default::default()
+        };
+        app = app.with_services(saved("ui.modelBuilder,ui.modelDesigner,map.zoomFull"));
+        assert_eq!(app.ui.quick_access, ["ui.modelDesigner", "map.zoomFull"]);
+        app = app.with_services(saved(""));
+        assert!(app.ui.quick_access.is_empty());
+    }
+
     /// Closing with unsaved changes asks first; Discard closes, Cancel keeps the model open.
     #[test]
     fn closing_asks_about_unsaved_changes() {
         let mut app = RustGisApp::with_sample();
-        app.run("ui.modelBuilder", Value::Null).unwrap();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
         app.mb.add(&Add::Tool("buffer"), pos2(0.0, 0.0));
-        app.run("ui.modelBuilder", json!({"close": true})).unwrap();
+        app.run("ui.modelDesigner", json!({"close": true})).unwrap();
         assert!(app.mb.open && app.mb.confirm.is_some());
         app.mb.confirm = None;
         proceed(&mut app, Pending::Close);
         assert!(!app.mb.open && !app.mb.shown());
     }
 
-    /// Opening another project closes ModelBuilder and drops its canvas.
+    /// Opening another project closes Model Designer and drops its canvas.
     #[test]
     fn another_project_drops_the_canvas() {
         let mut app = RustGisApp::with_sample();
-        app.run("ui.modelBuilder", Value::Null).unwrap();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
         app.mb.add(&Add::Tool("buffer"), pos2(0.0, 0.0));
         app.mb.saved_as = Some("Old".into());
         // A run under way when the project changes still lands after the reset.
@@ -2246,7 +2286,7 @@ mod tests {
         )
         .unwrap();
         app.session.project.models.last_mut().unwrap().graph = None;
-        app.run("ui.modelBuilder", json!({"name": "Old"})).unwrap();
+        app.run("ui.modelDesigner", json!({"name": "Old"})).unwrap();
         assert_eq!(app.mb.graph.nodes.len(), 3);
         assert_eq!(app.mb.graph.edges.len(), 2);
         assert!(!app.mb.imported);
@@ -2258,13 +2298,13 @@ mod tests {
     fn oversized_step_models_do_not_replace_the_canvas() {
         let mut app = RustGisApp::with_sample();
         app.run("model.new", json!({"name": "Keep", "steps": [{"tool": "buffer", "params": {"input": "Cities"}}]})).unwrap();
-        app.run("ui.modelBuilder", json!({"name": "Keep"})).unwrap();
+        app.run("ui.modelDesigner", json!({"name": "Keep"})).unwrap();
         let graph = app.mb.graph.clone();
         let steps = vec![json!({"tool": "buffer", "params": {}}); 1001];
         app.run("model.new", json!({"name": "Large", "steps": steps})).unwrap();
         let models = app.session.project.models.clone();
 
-        let error = app.run("ui.modelBuilder", json!({"name": "Large"})).unwrap_err();
+        let error = app.run("ui.modelDesigner", json!({"name": "Large"})).unwrap_err();
         assert!(error.contains("1001 steps") && error.contains("at most 1000"), "{error}");
         for route in 0..2 {
             app.session.notices.clear();
@@ -2281,7 +2321,7 @@ mod tests {
         // With unsaved changes, it is refused before the user is asked to discard them.
         app.mb.name = "Keep edited".into();
         assert!(app.mb.dirty());
-        let error = app.run("ui.modelBuilder", json!({"name": "Large"})).unwrap_err();
+        let error = app.run("ui.modelDesigner", json!({"name": "Large"})).unwrap_err();
         assert!(error.contains("1001 steps"), "{error}");
         assert!(app.mb.confirm.is_none(), "no discard prompt for a model that can't be opened");
     }

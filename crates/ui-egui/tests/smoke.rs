@@ -1586,13 +1586,13 @@ fn the_active_view_tab_scrolls_into_view_however_it_is_activated() {
     h.state_mut().run("layout.activate", json!({"name": "Tab Layout 2"})).unwrap();
     settle(&mut h);
     assert!(view_tab_in_sight(&h, "Tab Layout 2"));
-    // ModelBuilder's tab, after the layouts.
+    // Model Designer's tab, after the layouts.
     activate_world(&mut h);
-    h.state_mut().run("ui.modelBuilder", json!(null)).unwrap();
+    h.state_mut().run("ui.modelDesigner", json!(null)).unwrap();
     settle(&mut h);
     let model = h.state().mb.name.trim().to_string();
-    assert!(!model.is_empty() && view_tab_in_sight(&h, &model), "ModelBuilder's tab {model:?}");
-    h.state_mut().run("ui.modelBuilder", json!({"close": true})).unwrap();
+    assert!(!model.is_empty() && view_tab_in_sight(&h, &model), "Model Designer's tab {model:?}");
+    h.state_mut().run("ui.modelDesigner", json!({"close": true})).unwrap();
     // A new map, and a copy of one, come into view.
     activate_world(&mut h);
     h.state_mut().run("map.new", json!({"name": "Tab Map 10"})).unwrap();
@@ -1716,7 +1716,7 @@ fn layout_names(h: &egui_kittest::Harness<'_, RustGisApp>) -> Vec<String> {
 }
 
 /// Dragging a map or layout tab to another place changes the project's order in one undo step;
-/// maps stay among maps and layouts among layouts, ModelBuilder's tab doesn't move, and a click
+/// maps stay among maps and layouts among layouts, Model Designer's tab doesn't move, and a click
 /// still opens a tab (#2802).
 #[test]
 fn dragging_a_view_tab_reorders_maps_or_layouts_in_one_undo_step() {
@@ -1762,8 +1762,8 @@ fn dragging_a_view_tab_reorders_maps_or_layouts_in_one_undo_step() {
     strip_tab(&h, "M2").click();
     settle(&mut h);
     assert_eq!(active_view(&h), "M2");
-    // ModelBuilder's tab doesn't move.
-    h.state_mut().run("ui.modelBuilder", json!(null)).unwrap();
+    // Model Designer's tab doesn't move.
+    h.state_mut().run("ui.modelDesigner", json!(null)).unwrap();
     settle(&mut h);
     let model = h.state().mb.name.clone();
     let depth = h.state().session.undo_depth();

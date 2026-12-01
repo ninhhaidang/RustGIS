@@ -26,7 +26,7 @@ pub fn commands() -> Vec<C> {
             r#"{"threads"?: the most threads one piece of work uses, 1–1024, for the whole process and not saved with the project (null: the default, the cores up to 16); without it, the setting is only said}"#,
         ),
         C::new("gp.gallery", "Tool Gallery", "Analyze › Portal", gallery).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"kind": "ready"|"feature"|"raster"}"#),
-        C::new("model.new", "ModelBuilder", "Analyze › Geoprocessing", new_model).roles(&[crate::ParamRole { key: "steps", role: crate::Role::ModelSteps }, crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files)).params(
+        C::new("model.new", "Model Designer", "Analyze › Geoprocessing", new_model).roles(&[crate::ParamRole { key: "steps", role: crate::Role::ModelSteps }, crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files)).params(
             r#"{"name"?: string, "graph"?: {"nodes": [{"id", "kind": "input"|"tool"|"output", "x", "y" (optional), an input's "layer", a tool's "tool" and "params", an output's "name"}], "edges": [{"from", "fromPort": "out", "to", "toPort": a tool's layer parameter | "in" (output)}]}, "steps"?: [{"tool": id, "params": {…, "%1" for step 1's output}}], "fromHistory"?: bool, "imported"?: bool (from a file: its tools may not touch files)}"#,
         ),
         C::new("model.save", "Save Model", "Analyze › Geoprocessing", save_model).roles(&[crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved))
@@ -1109,7 +1109,7 @@ fn new_model(s: &mut Session, p: &Value) -> CmdResult {
             }
         }
     }
-    // Steps stay steps (ModelBuilder shows them as a graph, and saves one).
+    // Steps stay steps (Model Designer shows them as a graph, and saves one).
     let mut name = base.clone();
     let mut i = 1;
     while s.project.models.iter().any(|m| m.name.eq_ignore_ascii_case(&name)) {
@@ -1130,7 +1130,7 @@ fn new_model(s: &mut Session, p: &Value) -> CmdResult {
     let cut = kept < length;
     if cut {
         s.notify(
-            format!("ModelBuilder: a model has that name already, so the name given is cut to {kept} characters to fit \" {i}\""),
+            format!("Model Designer: a model has that name already, so the name given is cut to {kept} characters to fit \" {i}\""),
             false,
         );
     }
@@ -1454,13 +1454,13 @@ fn model_file(s: &mut Session, p: &Value, out: super::exports::Output<'_>) -> Re
 }
 
 /// Runs a model saved as steps (no graph) in order, putting each step's output layer name in place
-/// of `%n` anywhere in the parameters, as models always ran before ModelBuilder drew graphs.
+/// of `%n` anywhere in the parameters, as models always ran before Model Designer drew graphs.
 fn run_steps(s: &mut Session, model: Model) -> CmdResult {
     if model.steps.is_empty() {
         return Err(format!("{} has no steps", model.name));
     }
     // A model that came in a file (an opened project, or an imported tool) may not touch files.
-    // Each step is checked as the `gp.run` it is, tool and all, as ModelBuilder's graphs are.
+    // Each step is checked as the `gp.run` it is, tool and all, as Model Designer's graphs are.
     if !s.item_trusted("model", &model.name)
         && let Some((i, st)) = model
             .steps

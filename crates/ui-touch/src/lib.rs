@@ -237,7 +237,7 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
     }
     egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
         let above = ui.available_rect_before_wrap();
-        // ModelBuilder, when it is up in the map's place, takes its own taps.
+        // Model Designer, when it is up in the map's place, takes its own taps.
         let map = !app.mb.shown();
         app.map_view(ui);
         // With a sheet up, a tap on the map above it lowers the sheet and does nothing to the
@@ -249,7 +249,7 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
             }
         }
         // Layers, at the map's top-right corner (where a desktop's zoom buttons are); on the bar
-        // while ModelBuilder, with its own buttons there, is in the map's place.
+        // while Model Designer, with its own buttons there, is in the map's place.
         // Not on a strip of map too short for it (a full sheet): it comes back as the sheet lowers.
         let room = above.height() >= TARGET + 16.0;
         if map && room && layers_button(ui, &t, above, shown == Sheet::Layers) {
@@ -418,7 +418,7 @@ fn cross(painter: &egui::Painter, at: egui::Pos2, t: &Tokens) {
 }
 
 /// The bar's buttons, in order: Add Data, Capture, the Assistant once it is set up, and More,
-/// with Layers first while ModelBuilder is in the place of the map, which has its button.
+/// with Layers first while Model Designer is in the place of the map, which has its button.
 fn bar_buttons(app: &RustGisApp) -> Vec<Sheet> {
     let mut buttons = Vec::with_capacity(5);
     if app.mb.shown() {
@@ -585,7 +585,7 @@ enum Row {
     Tile(usize),
 }
 
-/// Whether the project has more than one view (maps, layouts and an open ModelBuilder) to switch
+/// Whether the project has more than one view (maps, layouts and an open Model Designer) to switch
 /// between.
 fn has_views(app: &RustGisApp) -> bool {
     app.session.project.maps.len() + app.session.project.layouts.len() + usize::from(app.mb.open) > 1
@@ -595,19 +595,19 @@ fn has_views(app: &RustGisApp) -> bool {
 enum View {
     Map,
     Layout,
-    /// ModelBuilder, left open with its model (by Back to the map, say).
+    /// Model Designer, left open with its model (by Back to the map, say).
     Model,
 }
 
 /// The project's views, to switch between them where the desktop's tab strip isn't drawn: a chip
-/// for each map, then each layout, then ModelBuilder while it is open, the one in view marked.
-/// Nothing with one map, no layout and no ModelBuilder.
+/// for each map, then each layout, then Model Designer while it is open, the one in view marked.
+/// Nothing with one map, no layout and no Model Designer.
 fn views(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if !has_views(app) {
         return;
     }
     let (project, layout) = (&app.session.project, app.session.active_layout);
-    // ModelBuilder, when it is up, covers every view: none is in view, so any chip leaves it.
+    // Model Designer, when it is up, covers every view: none is in view, so any chip leaves it.
     let covered = app.mb.shown();
     // Each view's name, what it is, and whether it is in view. Read first: a tap runs a command,
     // which changes them.
@@ -621,7 +621,7 @@ fn views(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     if app.mb.open {
         // As the desktop's tab names it.
         let model = if app.mb.name.trim().is_empty() { tl!("Untitled model").to_string() } else { app.mb.name.trim().to_string() };
-        let name = rustgis_ui_egui::i18n::fmt("ModelBuilder: {name}", &[("name", &model)]);
+        let name = rustgis_ui_egui::i18n::fmt("Model Designer: {name}", &[("name", &model)]);
         views.push((name, View::Model, covered));
     }
     egui::ScrollArea::horizontal().id_salt("touch_views").show(ui, |ui| {
@@ -633,12 +633,12 @@ fn views(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 if !ui.add(chip).clicked() || on {
                     continue;
                 }
-                // As the desktop's tab row does: the view chosen comes out from under ModelBuilder,
-                // and ModelBuilder's chip brings its model back as it was left, over the view now
-                // in sight (`ui.modelBuilder` with no name).
+                // As the desktop's tab row does: the view chosen comes out from under Model Designer,
+                // and Model Designer's chip brings its model back as it was left, over the view now
+                // in sight (`ui.modelDesigner` with no name).
                 app.mb.active = false;
                 match view {
-                    View::Model => run(app, "ui.modelBuilder", Value::Null),
+                    View::Model => run(app, "ui.modelDesigner", Value::Null),
                     View::Layout => run(app, "layout.activate", json!({"name": name})),
                     View::Map => {
                         if app.session.active_layout.is_some() {
@@ -2457,8 +2457,8 @@ mod tests {
             assert_eq!((held.app.session.project.active_map, held.app.session.active_layout), (map, layout), "{name}");
             assert_eq!(sheet(&held.ctx), Sheet::Layers);
         }
-        // Over ModelBuilder, the map in view's own chip brings it back out.
-        run(&mut held.app, "ui.modelBuilder", json!({}));
+        // Over Model Designer, the map in view's own chip brings it back out.
+        run(&mut held.app, "ui.modelDesigner", json!({}));
         held.raise(Sheet::Layers, "Layers");
         let chip = held.find("Second").unwrap().center();
         held.touch(&[chip]);
@@ -2509,11 +2509,11 @@ mod tests {
         }
     }
 
-    /// ModelBuilder, left open in the desktop interface, has no tab here: its own button leaves it.
+    /// Model Designer, left open in the desktop interface, has no tab here: its own button leaves it.
     #[test]
-    fn model_builder_is_left_for_the_map_by_a_button_in_sight() {
+    fn model_designer_is_left_for_the_map_by_a_button_in_sight() {
         let mut held = Held::new();
-        run(&mut held.app, "ui.modelBuilder", json!({}));
+        run(&mut held.app, "ui.modelDesigner", json!({}));
         // A model on the canvas, never saved: every way back keeps it.
         held.app.mb.graph = serde_json::from_value(json!({"nodes": [{"id": "in", "kind": "input", "layer": "Cities"}]})).unwrap();
         held.frame(Vec::new());
@@ -2524,7 +2524,7 @@ mod tests {
         assert!(held.find("France").is_some());
         // Left open, its model is a view in the Layers sheet, which brings it back as it was.
         held.raise(Sheet::Layers, "Layers");
-        let chip = held.find("ModelBuilder: Model").unwrap().center();
+        let chip = held.find("Model Designer: Model").unwrap().center();
         held.touch(&[chip]);
         assert!(held.app.mb.shown());
         // With the sheet still up, Back to the map takes the first tap.
@@ -2534,7 +2534,7 @@ mod tests {
         assert!(!held.app.mb.shown(), "one tap goes back to the map");
         // Opened over a layout, it still goes back to the map.
         run(&mut held.app, "layout.new", json!({"name": "Sheet A"}));
-        run(&mut held.app, "ui.modelBuilder", json!({}));
+        run(&mut held.app, "ui.modelDesigner", json!({}));
         held.frame(Vec::new());
         let back = held.find("Back to the map").unwrap();
         held.touch(&[back.center()]);
@@ -2542,7 +2542,7 @@ mod tests {
         assert!(held.find("France").is_some());
         // The layout it was opened over is gone, and the chip still brings it back to stay.
         held.raise(Sheet::Layers, "Layers");
-        let chip = held.find("ModelBuilder: Model").unwrap().center();
+        let chip = held.find("Model Designer: Model").unwrap().center();
         held.touch(&[chip]);
         held.frame(Vec::new());
         held.frame(Vec::new());

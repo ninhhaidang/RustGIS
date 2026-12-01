@@ -939,7 +939,7 @@ pub struct ProjectedCells {
 }
 
 /// A model: geoprocessing steps run in order. A parameter value `%n` stands for the output layer
-/// of step n (1-based). A model drawn in ModelBuilder keeps its `graph` too, which is what runs;
+/// of step n (1-based). A model drawn in Model Designer keeps its `graph` too, which is what runs;
 /// `steps` then holds the same tools in run order, for older versions and web tools.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]
@@ -951,7 +951,7 @@ pub struct Model {
     pub graph: Option<ModelGraph>,
 }
 
-/// A model as ModelBuilder draws it: input, tool and output nodes joined by edges from an output
+/// A model as Model Designer draws it: input, tool and output nodes joined by edges from an output
 /// port to an input port (see `crate::model`).
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(feature = "schema", derive(schemars::JsonSchema))]

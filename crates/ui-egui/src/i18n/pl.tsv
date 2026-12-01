@@ -869,7 +869,7 @@ Close	Zamknij
 Close (Esc)	Zamknij (Esc)
 Close All	Zamknij wszystkie
 Close all panes	Zamknij wszystkie panele
-Close ModelBuilder	Zamknij kreator modeli
+Close Model Designer	Zamknij projektanta modeli
 Close Others	Zamknij pozostałe
 Close Table	Zamknij tabelę
 Close table	Zamknij tabelę
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Model
-Model\nBuilder	Kreator\nmodeli
+Model\nDesigner	Projektant\nmodeli
 model id	id modelu
 Model output	Wyjście modelu
-ModelBuilder	Kreator modeli
+Model Designer	Projektant modeli
 Models	Modele
 Modified Mann–Kendall (Hamed & Rao)	Zmodyfikowany test Manna-Kendalla (Hamed i Rao)
 Modified Mann–Kendall (Yue & Wang)	Zmodyfikowany test Manna-Kendalla (Yue i Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Otwórz produkty danych w Source Cooperative. Pliki GeoParquet, FlatGeobuf, GeoTIFF w chmurze (COG) i PMTiles są czytane w miejscu, inne pliki są pobierane.
 Open folder	Otwórz folder
 Open In Geoprocessing…	Otwórz w geoprzetwarzaniu…
-Open in ModelBuilder	Otwórz w kreatorze modeli
+Open in Model Designer	Otwórz w projektancie modeli
 Open in Script Pane	Otwórz w panelu Skrypt
 Open in Tool	Otwórz w narzędziu
 Open Layout	Otwórz układ
 Open Messages	Otwórz komunikaty
-Open ModelBuilder	Otwórz kreator modeli
+Open Model Designer	Otwórz projektanta modeli
 Open Notebook	Otwórz notatnik
 Open Offline Map	Otwórz mapę offline
 Open Presentation	Otwórz prezentację

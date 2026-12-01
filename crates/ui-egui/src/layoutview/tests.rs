@@ -3650,11 +3650,11 @@ fn a_selected_element_is_formatted_in_its_pane() {
     assert_eq!(h.state().layout.selected, ids.get(1).copied());
     h.state_mut().run("ui.pane.format", json!({})).unwrap();
     h.run_steps(2);
-    // The layout out of sight, under the Model Builder or for the map: nothing to edit.
+    // The layout out of sight, under Model Designer or for the map: nothing to edit.
     let hint = |h: &egui_kittest::Harness<'_, RustGisApp>| h.query_by_label("Select an element to format it.").is_some();
     (h.state_mut().mb.open, h.state_mut().mb.active) = (true, true);
     h.run_steps(2);
-    assert!(hint(&h), "under the Model Builder");
+    assert!(hint(&h), "under Model Designer");
     (h.state_mut().mb.open, h.state_mut().mb.active) = (false, false);
     h.run_steps(2);
     assert!(!hint(&h));

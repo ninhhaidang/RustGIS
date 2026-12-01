@@ -173,6 +173,7 @@ fn known(app: &RustGisApp, id: &str) -> bool {
                 | "ui.save"
                 | "ui.saveAs"
                 | "ui.ribbon"
+                | "ui.modelDesigner"
                 | "ui.identify"
                 | "ui.shortcuts.set"
                 | "ui.shortcuts.reset"

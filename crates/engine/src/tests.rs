@@ -20820,19 +20820,19 @@ fn model_new_refuses_or_says_what_it_leaves() {
     let r = s.run("model.new", &json!({"name": at(200), "steps": [step.clone()]})).unwrap();
     assert_eq!(r["model"].as_str().map(|n| (n.chars().count(), n.ends_with(" 2"))), Some((200, true)), "{r}");
     assert_eq!(
-        said(&s, mark, "ModelBuilder"),
-        ["ModelBuilder: a model has that name already, so the name given is cut to 198 characters to fit \" 2\""]
+        said(&s, mark, "Model Designer"),
+        ["Model Designer: a model has that name already, so the name given is cut to 198 characters to fit \" 2\""]
     );
     let mark = s.notice_mark();
     s.run("model.new", &json!({"name": "Long", "steps": [step.clone()]})).unwrap();
-    assert!(said(&s, mark, "ModelBuilder").is_empty(), "a short name only gains the suffix");
+    assert!(said(&s, mark, "Model Designer").is_empty(), "a short name only gains the suffix");
     // A cut that lands on a space keeps no space before the suffix: the name's 197 letters, then " 2".
     let spaced = format!("{} bc", "a".repeat(197));
     s.run("model.new", &json!({"name": spaced, "steps": [step.clone()]})).unwrap();
     let mark = s.notice_mark();
     let r = s.run("model.new", &json!({"name": spaced, "steps": [step.clone()]})).unwrap();
     assert_eq!(r["model"], format!("{} 2", "a".repeat(197)), "{r}");
-    assert_eq!(said(&s, mark, "ModelBuilder").len(), 1, "the cut to 197 is said");
+    assert_eq!(said(&s, mark, "Model Designer").len(), 1, "the cut to 197 is said");
     // From the history: 2,006 runs, five with a tool that isn't available. The model replays the
     // first 2,000 of the 2,001 it can, in their order, and says both.
     let run = |i: usize| crate::GpRecord {
@@ -47520,7 +47520,7 @@ fn unreadable_model_nodes_do_not_redirect_their_connections() {
     assert_eq!(graph.edges.len(), 1);
 }
 
-/// ModelBuilder graphs: validated, run in flow order, intermediate results dropped, outputs named.
+/// Model Designer graphs: validated, run in flow order, intermediate results dropped, outputs named.
 fn model_graphs(s: &mut Session) {
     let graph = json!({
         "nodes": [

@@ -231,7 +231,7 @@ fn quick_access(ui: &mut Ui, app: &mut RustGisApp, right: f32, separate_search: 
         (HISTORY, "history", "Undo History"),
     ];
     items.extend(pinned.iter().map(|id| {
-        let label = crate::ribbon::QUICK.iter().find(|q| q.0 == id).map_or(id.as_str(), |q| q.1);
+        let label = crate::ribbon::QUICK.iter().find(|q| q.0 == id).map(|q| q.1).or_else(|| crate::keymap::ui_label(id)).unwrap_or(id);
         (id.as_str(), crate::ribbon::quick_icon(id), label)
     }));
     if !separate_search && !pinned.iter().any(|id| id == "ui.commandSearch") {
@@ -953,7 +953,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
     {
         app.ui.history_jump = None;
     }
-    crate::modelbuilder::shortcuts(app, ctx);
+    crate::modeldesigner::shortcuts(app, ctx);
     let typing = typing(app, ctx);
     // A text field focused, not any widget (a button reached with Tab): it has an undo of its own.
     let text_field = ctx.text_edit_focused();
@@ -971,7 +971,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
     ctx.input_mut(|i| {
         for b in keymap.match_order() {
             // While a text field has focus, it keeps the keys it acts on: those without Ctrl (⌘),
-            // which type text, and undo and redo, whatever they're bound to (#685), as ModelBuilder
+            // which type text, and undo and redo, whatever they're bound to (#685), as Model Designer
             // leaves them.
             // Pause unmodified shortcuts during first-person movement, retaining the existing Escape, Home and Delete controls.
             if text_takes(Some(b.chord), typing, text_field)
@@ -988,7 +988,7 @@ pub fn shortcuts(app: &mut RustGisApp, ctx: &egui::Context) {
             let press = crate::inuse::press(app, b.chord.key, Some(b.chord.modifiers()));
             let key_pane = press.map_or(pane, |press| press.pane);
             // Select All is the text's while a text field has the focus, and is left alone where
-            // there are no features to select: in a layout, in ModelBuilder and in a standalone
+            // there are no features to select: in a layout, in Model Designer and in a standalone
             // table's view.
             if b.command == "select.all" && select_all_left_alone(app, key_pane, typing || text_field) {
                 continue;
@@ -1125,7 +1125,7 @@ fn typing(app: &RustGisApp, ctx: &egui::Context) -> bool {
 
 /// Whether a text field keeps a key for itself (`chord`: the shortcut, or `None` for a key that
 /// is none): while one has the focus it keeps the keys it acts on, those without Ctrl (⌘), which
-/// type text, and undo and redo, whatever they're bound to (#685), as ModelBuilder leaves them.
+/// type text, and undo and redo, whatever they're bound to (#685), as Model Designer leaves them.
 fn text_takes(chord: Option<crate::keymap::Chord>, typing: bool, text_field: bool) -> bool {
     match chord {
         Some(chord) => (typing && !chord.command) || (text_field && chord.is_text_undo()),
@@ -1135,7 +1135,7 @@ fn text_takes(chord: Option<crate::keymap::Chord>, typing: bool, text_field: boo
 
 /// Whether Select All's key is left alone, with `pane` in use: while text is typed or a text field
 /// has the focus (`in_text`: the key selects its text), and where there are no features to select
-/// (a layout, ModelBuilder, a standalone table's view).
+/// (a layout, Model Designer, a standalone table's view).
 fn select_all_left_alone(app: &RustGisApp, pane: Pane, in_text: bool) -> bool {
     in_text || app.session.active_layout.is_some() || app.mb.shown() || (pane == Pane::Table && app.session.table_layer.is_none())
 }
@@ -1374,7 +1374,7 @@ fn pastes_features(p: &Value) -> bool {
 
 /// The dialog Rename (F2) opens for the map or layout in view, when `pane` is one where the key
 /// is about it rather than the active layer: the tabs, or a layout. `None` elsewhere, and with
-/// ModelBuilder in view (a model is named in its own toolbar).
+/// Model Designer in view (a model is named in its own toolbar).
 fn renames_view(app: &RustGisApp, pane: Pane) -> Option<&'static str> {
     if app.mb.shown() {
         return None;

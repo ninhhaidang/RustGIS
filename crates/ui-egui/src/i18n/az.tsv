@@ -869,7 +869,7 @@ Close	Bağla
 Close (Esc)	Bağla (Esc)
 Close All	Hamısını bağla
 Close all panes	Bütün panelləri bağla
-Close ModelBuilder	Model qurucusunu bağla
+Close Model Designer	Model dizaynerini bağla
 Close Others	Digərlərini bağla
 Close Table	Cədvəli bağla
 Close table	Cədvəli bağla
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Model
-Model\nBuilder	Model\nqurucusu
+Model\nDesigner	Model\ndizayneri
 model id	model identifikatoru
 Model output	Model çıxışı
-ModelBuilder	Model qurucusu
+Model Designer	Model dizayneri
 Models	Modellər
 Modified Mann–Kendall (Hamed & Rao)	Modifikasiya olunmuş Mann–Kendall (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Modifikasiya olunmuş Mann–Kendall (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Source Cooperative-də açıq məlumat məhsulları. GeoParquet, FlatGeobuf, bulud üçün optimallaşdırılmış GeoTIFF-lər və PMTiles yerində oxunur; digər fayllar endirilir.
 Open folder	Qovluğu aç
 Open In Geoprocessing…	Geoemalda aç…
-Open in ModelBuilder	Model qurucusunda aç
+Open in Model Designer	Model dizaynerində aç
 Open in Script Pane	Skript panelində aç
 Open in Tool	Alətdə aç
 Open Layout	Tərtibatı aç
 Open Messages	Mesajları aç
-Open ModelBuilder	Model qurucusunu aç
+Open Model Designer	Model dizaynerini aç
 Open Notebook	Bloknotu aç
 Open Offline Map	Oflayn xəritəni aç
 Open Presentation	Təqdimatı aç

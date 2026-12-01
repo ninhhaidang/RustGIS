@@ -869,7 +869,7 @@ Close	Sluiten
 Close (Esc)	Sluiten (Esc)
 Close All	Alles sluiten
 Close all panes	Alle vensters sluiten
-Close ModelBuilder	ModelBuilder sluiten
+Close Model Designer	Modelontwerper sluiten
 Close Others	Andere sluiten
 Close Table	Tabel sluiten
 Close table	Tabel sluiten
@@ -2638,10 +2638,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Model
-Model\nBuilder	Model-\nBuilder
+Model\nDesigner	Model-\nontwerper
 model id	model-id
 Model output	Modeluitvoer
-ModelBuilder	ModelBuilder
+Model Designer	Modelontwerper
 Models	Modellen
 Modified Mann–Kendall (Hamed & Rao)	Gemodificeerde Mann–Kendall (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Gemodificeerde Mann–Kendall (Yue & Wang)
@@ -3007,12 +3007,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Open-dataproducten op Source Cooperative. GeoParquet, FlatGeobuf, cloud-geoptimaliseerde GeoTIFF's en PMTiles worden ter plekke gelezen; andere bestanden worden gedownload.
 Open folder	Map openen
 Open In Geoprocessing…	Openen in Geoverwerking…
-Open in ModelBuilder	Openen in ModelBuilder
+Open in Model Designer	Openen in Modelontwerper
 Open in Script Pane	Openen in scriptvenster
 Open in Tool	Openen in gereedschap
 Open Layout	Lay-out openen
 Open Messages	Berichten openen
-Open ModelBuilder	ModelBuilder openen
+Open Model Designer	Modelontwerper openen
 Open Notebook	Notebook openen
 Open Offline Map	Offline kaart openen
 Open Presentation	Presentatie openen

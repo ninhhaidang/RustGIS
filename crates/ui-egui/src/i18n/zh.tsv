@@ -899,7 +899,7 @@ Close	关闭
 Close (Esc)	关闭 (Esc)
 Close All	全部关闭
 Close all panes	关闭所有窗格
-Close ModelBuilder	关闭模型构建器
+Close Model Designer	关闭模型设计器
 Close Others	关闭其他
 Close Table	关闭表
 Close table	关闭表
@@ -2714,10 +2714,10 @@ Mod+X	Mod+X
 Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	模型
-Model\nBuilder	模型\n构建器
+Model\nDesigner	模型\n设计器
 model id	模型 ID
 Model output	模型输出
-ModelBuilder	模型构建器
+Model Designer	模型设计器
 Models	模型
 Modified Mann–Kendall (Hamed & Rao)	修正 Mann–Kendall（Hamed & Rao）
 Modified Mann–Kendall (Yue & Wang)	修正 Mann–Kendall（Yue & Wang）
@@ -3094,12 +3094,12 @@ Open data catalogues searched by text. Files are added by their address (read in
 Open data products on Source Cooperative. GeoParquet, FlatGeobuf, cloud-optimised GeoTIFFs and PMTiles are read in place; other files are downloaded.	Source Cooperative 上的开放数据产品。GeoParquet、FlatGeobuf、云优化 GeoTIFF 和 PMTiles 就地读取；其他文件则下载。
 Open folder	打开文件夹
 Open In Geoprocessing…	在地理处理中打开…
-Open in ModelBuilder	在模型构建器中打开
+Open in Model Designer	在模型设计器中打开
 Open in Script Pane	在脚本窗格中打开
 Open in Tool	在工具中打开
 Open Layout	打开布局
 Open Messages	打开消息
-Open ModelBuilder	打开模型构建器
+Open Model Designer	打开模型设计器
 Open Notebook	打开笔记本
 Open Offline Map	打开离线地图
 Open Presentation	打开演示文稿
