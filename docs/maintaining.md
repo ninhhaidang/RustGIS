@@ -176,7 +176,9 @@ tool as a step needs.
 
 `report.existingTemplate` imports a layout file as `layout.import` does. Wherever this section says
 a saved `layout.import` whose `text` has something requires a capability, so does a saved
-`report.existingTemplate` step that passes it as `text` or as base64 `data`.
+`report.existingTemplate` step that passes it as `text` or as base64 `data`. Each step is read as
+its command reads it: `layout.import` reads `text`, never `data`; `report.existingTemplate` reads
+`data` before `text`, and neither when `layout` names a layout.
 
 Projects with a background on a layout element, or a saved task step, script, notebook command
 cell or history entry that gives one (`layout.addElement` or `layout.update` with a

@@ -172,6 +172,9 @@ mod layout_legend_row;
 #[path = "tests/layout_legend_subtitle.rs"]
 mod layout_legend_subtitle;
 
+#[path = "tests/layout_import_reads.rs"]
+mod layout_import_reads;
+
 #[path = "tests/layout_legend_sizes.rs"]
 mod layout_legend_sizes;
 
