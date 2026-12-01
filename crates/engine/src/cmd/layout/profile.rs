@@ -117,7 +117,7 @@ fn profile_params(s: &Session, l: &Layout, p: &Value, mut base: Profile) -> Resu
             }
         }
     }
-    if let Some(n) = given_name(p, "layer", "a raster layer's name")? {
+    if let Some(n) = given_layer_in(map, p, "a raster layer's name")? {
         base.layer = profile_layer(map, n)?;
     }
     if let Some(v) = given_num(p, "band", "a band number from 1")? {
@@ -333,7 +333,7 @@ pub(in crate::cmd::layout) fn profiles_follow_section(l: &mut Layout, frame: u32
 /// The raster layer `layout.addElement` reads for a profile, for its inputs: the one given, else the
 /// top one its frame's map shows that it can read.
 pub(in crate::cmd::layout) fn added_profile_layer(map: &Map, p: &Value) -> Result<String, String> {
-    match given_name(p, "layer", "a raster layer's name")? {
+    match given_layer_in(map, p, "a raster layer's name")? {
         Some(n) => profile_layer(map, n),
         None => first_profile_layer(map),
     }

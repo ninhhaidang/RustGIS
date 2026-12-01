@@ -47,6 +47,12 @@ fn refused(s: &mut Session, command: &str, params: Value, said: &str) {
     assert_eq!(s.undo_label(), undo, "{params}");
 }
 
+/// What refusing `v` given as `key` says: a number given as `layer` is a layer's id (#3509),
+/// and the map has no layer 17.
+fn said_of(key: &str, v: &Value) -> String {
+    if key == "layer" && v.is_number() { "no layer with id 17".into() } else { format!("{key} is ") }
+}
+
 fn wrong() -> [Value; 4] {
     [json!(17), json!(true), json!([]), json!({})]
 }
@@ -162,12 +168,13 @@ fn a_colorbar_or_legend_value_of_the_wrong_type_is_refused() {
         for (kind, element, key) in keys.into_iter().chain([("colorbar", bar, "title"), ("legend", legend, "title")]) {
             // A number is what ticks takes: text that isn't one stands in for it.
             let v = if key == "ticks" && v.is_number() { json!("many") } else { v.clone() };
+            let said = said_of(key, &v);
             let mut add = json!({"kind": kind});
             add[key] = v.clone();
-            refused(&mut s, "layout.addElement", add, &format!("{key} is "));
+            refused(&mut s, "layout.addElement", add, &said);
             let mut update = json!({"element": element});
             update[key] = v.clone();
-            refused(&mut s, "layout.update", update, &format!("{key} is "));
+            refused(&mut s, "layout.update", update, &said);
         }
     }
     // The title beside it isn't changed either.
@@ -243,12 +250,13 @@ fn a_table_or_chart_layer_field_or_rows_of_the_wrong_type_is_refused() {
         let bad =
             if key == "rows" { vec![json!(2.5), json!(-3), json!("many"), json!(true), json!([]), json!({})] } else { wrong().to_vec() };
         for v in bad {
+            let said = said_of(key, &v);
             let mut add = json!({"kind": kind});
             add[key] = v.clone();
-            refused(&mut s, "layout.addElement", add, &format!("{key} is "));
+            refused(&mut s, "layout.addElement", add, &said);
             let mut update = json!({"element": element});
             update[key] = v;
-            refused(&mut s, "layout.update", update, &format!("{key} is "));
+            refused(&mut s, "layout.update", update, &said);
         }
     }
 }

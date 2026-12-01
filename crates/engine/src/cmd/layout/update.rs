@@ -256,10 +256,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         let l = s.project.layouts.get(li).ok_or("no layout")?;
         match l.element(id).map(|e| &e.kind) {
             Some(ElementKind::Colorbar { frame, .. }) => {
-                let layer = match given_name(p, "layer", "a raster layer's name")? {
-                    Some(n) if n.trim().is_empty() => Some(None),
-                    Some(n) => Some(colorbar_layer(s, l, *frame, Some(n))?),
+                // The frame's map is read only for a layer given: a colorbar whose map is gone still
+                // takes its other changes, and empty sets it back to the map's default.
+                let layer = match p.get("layer").filter(|v| !v.is_null()) {
                     None => None,
+                    Some(Value::String(n)) if n.trim().is_empty() => Some(None),
+                    Some(_) => {
+                        let named = given_layer_in(frame_map(s, l, *frame)?, p, "a raster layer's name")?;
+                        Some(colorbar_layer(s, l, *frame, named)?)
+                    }
                 };
                 Some((layer, orientation(p)?, tick_side(p)?, ticks(p)?))
             }
@@ -1101,8 +1106,8 @@ pub(in crate::cmd::layout) fn checked_update(
         let l = s.project.layouts.get(li).ok_or("no layout")?;
         let e = l.element(id).ok_or_else(|| format!("no element {id}"))?;
         let new_layer = match &e.kind {
-            ElementKind::Table { .. } | ElementKind::Chart { .. } => given_name(p, "layer", "a feature layer's name")?,
-            _ => None,
+            ElementKind::Table { .. } | ElementKind::Chart { .. } => p.get("layer").is_some_and(|v| !v.is_null()),
+            _ => false,
         };
         let new_field = match &e.kind {
             ElementKind::Chart { .. } => given_name(p, "field", "a field's name")?,
@@ -1112,13 +1117,14 @@ pub(in crate::cmd::layout) fn checked_update(
         let columns = matches!(e.kind, ElementKind::Table { .. }) && (gives(p, "fields") || gives(p, "sort"));
         match (&e.kind, new_layer, new_field) {
             (ElementKind::Table { frame, layer, .. } | ElementKind::Chart { frame, layer, .. }, nl, nf)
-                if nl.is_some() || nf.is_some() || columns =>
+                if nl || nf.is_some() || columns =>
             {
                 let map = match l.element(*frame).map(|f| &f.kind) {
                     Some(ElementKind::MapFrame { map, .. }) => map.clone(),
                     _ => return Err("the element's map frame is gone".into()),
                 };
                 let m = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(&map)).ok_or_else(|| format!("no map '{map}'"))?;
+                let nl = if nl { given_layer_in(m, p, "a feature layer's name")? } else { None };
                 let target = m
                     .layer_by_name(nl.unwrap_or(layer))
                     .filter(|l| !l.is_raster())

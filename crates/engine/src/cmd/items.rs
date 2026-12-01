@@ -2110,7 +2110,7 @@ fn item_output_within(
             (name.clone(), super::deeplearning::package_within(s, &json!({"model": name}), out)?)
         }
         "hostedImagery" => {
-            let name = ps(p, "layer").unwrap_or("tiles").to_string();
+            let name = super::given_layer_name(s.map(), p, "layer")?.unwrap_or("tiles").to_string();
             (format!("{name}_tiles"), super::deeplearning::hosted_within(s, p, out)?.0)
         }
         k if super::sharing::KINDS.iter().any(|x| x.0 == k) => {

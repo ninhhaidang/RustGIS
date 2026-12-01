@@ -90,6 +90,15 @@ pub(in crate::cmd::layout) fn given_name<'a>(p: &'a Value, k: &str, names: &str)
     }
 }
 
+/// The layer given as `layer` in `map`, by its name, its id or its id as text (#3509), when it's
+/// given (and not null): an error when it's neither text nor a number.
+pub(in crate::cmd::layout) fn given_layer_in<'a>(map: &'a rustgis_map::Map, p: &'a Value, names: &str) -> Result<Option<&'a str>, String> {
+    match p.get("layer") {
+        Some(Value::String(_) | Value::Number(_)) => crate::cmd::given_layer_name(map, p, "layer"),
+        _ => given_name(p, "layer", names),
+    }
+}
+
 /// A choice given as `k` by name, when it's given (and not null): an error when it isn't one of
 /// `names`.
 pub(in crate::cmd::layout) fn given_choice<T>(p: &Value, k: &str, from: fn(&str) -> Option<T>, names: &str) -> Result<Option<T>, String> {

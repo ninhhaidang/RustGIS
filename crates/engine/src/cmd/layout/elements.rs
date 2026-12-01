@@ -562,7 +562,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         }
         "colorbar" => {
             let frame = frame_of(l, p)?;
-            let named = given_name(p, "layer", "a raster layer's name")?;
+            let named = given_layer_in(frame_map(s, l, frame)?, p, "a raster layer's name")?;
             let layer = colorbar_layer(s, l, frame, named)?;
             let title = match given_name(p, "title", "text")? {
                 Some(t) => crate::cmd::within("title", "a colorbar's title", t, 200)?,

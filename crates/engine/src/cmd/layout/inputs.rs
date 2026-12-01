@@ -16,11 +16,16 @@ pub(in crate::cmd::layout) fn frame_layer_name(
         _ => return Err("no such frame".into()),
     };
     let m = s.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(&map)).ok_or_else(|| format!("no map '{map}'"))?;
-    let found = match given_name(p, "layer", "a feature layer's name")? {
+    let found = match given_layer_in(m, p, "a feature layer's name")? {
         Some(n) => m.layer_by_name(n),
         None => m.layers.iter().find(|l| !l.is_raster() && !l.graphics),
     };
     found.map(|l| l.name.clone()).ok_or_else(|| "no such layer in the frame's map".to_string())
+}
+
+/// Whether `layer` names a layer: an id, or text that isn't empty.
+fn gives_layer(p: &Value) -> bool {
+    p.get("layer").is_some_and(|v| v.is_number() || v.as_str().is_some_and(|n| !n.trim().is_empty()))
 }
 
 /// Resolves a frame's stored map literally; missing frame maps are errors here.
@@ -119,7 +124,7 @@ pub(in crate::cmd::layout) fn element_inputs(input: &crate::cmd::InputContext<'_
         let name = frame_layer_name(input, layout, frame, p)?;
         inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
     } else if kind == "colorbar" {
-        if let Some(name) = colorbar_layer(input, layout, frame, ps(p, "layer"))? {
+        if let Some(name) = colorbar_layer(input, layout, frame, given_layer_in(map, p, "a raster layer's name")?)? {
             inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);
         }
     } else {
@@ -231,13 +236,14 @@ pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>
     }
     match l.element(id).map(|e| &e.kind) {
         Some(ElementKind::MapFrame { .. }) if ps(p, "map").is_some() => inputs.maps.push(added_frame_map(input, p)?.instance_id()),
-        Some(ElementKind::Colorbar { frame, .. }) if ps(p, "layer").is_some_and(|n| !n.trim().is_empty()) => {
-            if let Some(name) = colorbar_layer(input, l, *frame, ps(p, "layer"))? {
+        Some(ElementKind::Colorbar { frame, .. }) if gives_layer(p) => {
+            let named = given_layer_in(frame_map(input, l, *frame)?, p, "a raster layer's name")?;
+            if let Some(name) = colorbar_layer(input, l, *frame, named)? {
                 inputs.extend(crate::cmd::Inputs::named(frame_map(input, l, *frame)?, [name.as_str()])?);
             }
         }
         // A profile's new raster (#2863 part 2).
-        Some(ElementKind::Profile(profile)) if ps(p, "layer").is_some_and(|n| !n.trim().is_empty()) => {
+        Some(ElementKind::Profile(profile)) if gives_layer(p) => {
             let map = frame_map(input, l, profile.frame)?;
             let name = added_profile_layer(map, p)?;
             inputs.extend(crate::cmd::Inputs::named(map, [name.as_str()])?);

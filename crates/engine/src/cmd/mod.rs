@@ -632,6 +632,7 @@ pub(crate) fn given_layer_name<'a>(map: &'a rustgis_map::Map, p: &'a Value, key:
             s.parse::<u32>().ok().and_then(|id| map.layer(id)).map_or(Ok(Some(s.as_str())), |l| own_name(map, l).map(Some))
         }
         Some(Value::String(s)) => Ok(Some(s)),
+        Some(v) if !v.is_null() && !v.is_number() => Err(format!("{key} is a layer's name or id")),
         _ => given_layer(map, p, key).transpose()?.map(|l| own_name(map, l)).transpose(),
     }
 }

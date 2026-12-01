@@ -24,8 +24,18 @@ fn by_name_and_id(pick: fn(&Session, u32) -> u32, setup: &[(&str, Value)], comma
         let mut p = params.clone();
         p["layer"] = layer;
         let answer = s.run(command, &p).unwrap();
-        json!({"answer": answer, "layouts": s.project.layouts, "reports": s.project.reports})
+        json!({"answer": answer, "layouts": s.project.layouts, "reports": s.project.reports, "rasters": rasters(&s)})
     })
+}
+
+/// Each raster layer's name, size, grid and the sum of its pixels: what a command that makes or
+/// edits a raster changes.
+fn rasters(s: &Session) -> Value {
+    let of = |r: &rustgis_data::raster::Raster| {
+        let sum: f64 = r.bands.iter().flat_map(|b| &b.data).filter(|v| v.is_finite()).map(|v| f64::from(*v)).sum();
+        json!([r.width, r.height, format!("{:?}", r.transform), sum])
+    };
+    s.map().layers.iter().filter_map(|l| Some(json!([l.name, of(l.raster.as_ref()?.data.as_ref()?)]))).collect()
 }
 
 fn dem(_: &Session, dem: u32) -> u32 {
@@ -130,7 +140,8 @@ fn a_suitability_criterion_takes_its_raster_by_id() {
         let (mut s, dem) = with_dem();
         let layer = if by_id { json!(dem) } else { json!(s.map().layer(dem).unwrap().name) };
         let criterion = json!({"layer": layer, "ranges": [[-1000, 100000, 1]], "weight": 1});
-        s.run("analysis.suitability", &json!({"criteria": [criterion], "name": "suits"})).unwrap()
+        let answer = s.run("analysis.suitability", &json!({"criteria": [criterion], "name": "suits"})).unwrap();
+        json!([answer, rasters(&s)])
     });
     assert_eq!(named, by_id);
 }
@@ -196,4 +207,126 @@ fn a_layout_series_and_a_report_refuse_an_id_whose_name_another_layer_has() {
         by_found["layer"] = json!(found);
         s.run(command, &by_found).unwrap();
     }
+}
+
+/// Part 3: layout elements, terrain and shared items that read `layer` as a map layer's name.
+fn layout() -> [(&'static str, Value); 1] {
+    [("layout.new", json!({"page": "a4", "template": "map"}))]
+}
+
+#[test]
+fn layout_elements_take_their_layer_by_id() {
+    for (pick, params) in [
+        (countries as fn(&Session, u32) -> u32, json!({"kind": "table"})),
+        (countries, json!({"kind": "chart", "field": "pop_est"})),
+        (dem, json!({"kind": "colorbar"})),
+    ] {
+        let [named, by_id] = by_name_and_id(pick, &layout(), "layout.addElement", params.clone());
+        assert_eq!(named, by_id, "{params}");
+    }
+}
+
+/// What `layout.update` leaves when it moves an added element to the layer `pick` gives, by
+/// name and then by id.
+fn updated_by_name_and_id(pick: fn(&Session, u32) -> u32, kind: &str) -> [Value; 2] {
+    [false, true].map(|by_id| {
+        let (mut s, dem) = with_dem();
+        s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+        let element = s.run("layout.addElement", &json!({"kind": kind})).unwrap()["element"].clone();
+        let id = pick(&s, dem);
+        let layer = if by_id { json!(id) } else { json!(s.map().layer(id).unwrap().name) };
+        s.run("layout.update", &json!({"element": element, "layer": layer})).unwrap();
+        json!(s.project.layouts)
+    })
+}
+
+fn cities(s: &Session, _: u32) -> u32 {
+    s.map().layer_by_name("Cities").unwrap().id
+}
+
+#[test]
+fn a_layout_update_moves_an_element_to_a_layer_given_by_id() {
+    for (pick, kind) in [(cities as fn(&Session, u32) -> u32, "table"), (cities, "chart"), (dem, "colorbar")] {
+        let [named, by_id] = updated_by_name_and_id(pick, kind);
+        assert_eq!(named, by_id, "{kind}");
+    }
+}
+
+#[test]
+fn terrain_takes_its_elevation_raster_by_id() {
+    let [named, by_id] = by_name_and_id(dem, &[], "map.terrain", json!({}));
+    assert_eq!(named, by_id);
+    let (mut s, dem) = with_dem();
+    let by_text = s.run("map.terrain", &json!({"layer": dem.to_string()})).unwrap();
+    assert_eq!(by_text, named["answer"]);
+    let error = s.run("map.terrain", &json!({"layer": 9999})).unwrap_err();
+    assert!(error.contains("no layer with id 9999"), "{error}");
+}
+
+#[test]
+fn a_web_layer_is_replaced_from_a_layer_given_by_id() {
+    let zip = std::env::temp_dir().join(format!("rustgis-3509-web-{}.zip", std::process::id())).to_string_lossy().into_owned();
+    let share = [("share.webLayer", json!({"layer": "Countries", "path": zip}))];
+    let [named, by_id] = by_name_and_id(cities, &share, "share.replaceWebLayer", json!({}));
+    let _ = std::fs::remove_file(&zip);
+    assert_eq!(named, by_id);
+}
+
+#[test]
+fn hosted_tiles_are_named_after_a_raster_given_by_id() {
+    let (mut s, dem) = with_dem();
+    let name = s.map().layer(dem).unwrap().name.clone();
+    let (file, _) = crate::cmd::items::item_bytes(&mut s, "hostedImagery", &json!({"layer": dem, "maxZoom": 8})).unwrap();
+    assert!(file.starts_with(&format!("{name}_tiles")), "{file}");
+}
+
+#[test]
+fn a_layout_profile_takes_its_raster_by_id() {
+    let [named, by_id] = [false, true].map(|by_id| {
+        let (mut s, dem) = with_dem();
+        s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+        let frame = s.project.layouts[0].first_frame().unwrap();
+        s.run("layout.update", &json!({"element": frame, "center": [10.02, 45.02], "scale": 1e5})).unwrap();
+        s.run("layout.addElement", &json!({"kind": "section", "at": [10.02, 45.02]})).unwrap();
+        let layer = if by_id { json!(dem) } else { json!(s.map().layer(dem).unwrap().name) };
+        let added = s.run("layout.addElement", &json!({"kind": "profile", "layer": layer})).unwrap();
+        s.run("layout.update", &json!({"element": added["element"], "layer": layer})).unwrap();
+        json!(s.project.layouts)
+    });
+    assert_eq!(named, by_id);
+}
+
+#[test]
+fn a_colorbar_whose_map_is_gone_still_takes_changes_beside_its_layer() {
+    let (mut s, _) = with_dem();
+    s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+    let bar = s.run("layout.addElement", &json!({"kind": "colorbar"})).unwrap()["element"].clone();
+    let gone = s.map().name.clone();
+    s.run("map.new", &json!({"name": "Other"})).unwrap();
+    s.run("map.remove", &json!({"name": gone})).unwrap();
+    s.run("layout.update", &json!({"element": bar, "title": "Height"})).unwrap();
+    // An empty layer still sets it back to the map's default.
+    s.run("layout.update", &json!({"element": bar, "layer": ""})).unwrap();
+}
+
+#[test]
+fn a_layer_that_is_neither_text_nor_a_number_is_refused() {
+    let (mut s, _) = with_dem();
+    let zip = std::env::temp_dir().join(format!("rustgis-3509-kinds-{}.zip", std::process::id())).to_string_lossy().into_owned();
+    s.run("share.webLayer", &json!({"layer": "Countries", "path": zip})).unwrap();
+    for v in [json!(true), json!([]), json!({})] {
+        for command in ["map.terrain", "share.replaceWebLayer", "raster.measure"] {
+            let error = s.run(command, &json!({"layer": v, "kind": "distance", "points": LINE})).unwrap_err();
+            assert!(error.contains("layer is a layer's name or id"), "{command} {v}: {error}");
+        }
+    }
+    let _ = std::fs::remove_file(&zip);
+}
+
+#[test]
+fn terrain_refuses_an_id_whose_name_another_layer_has() {
+    // Terrain refuses a name two layers have on its own; the id is refused before it gets there.
+    let (mut s, _, other) = twice_named("dem", json!({"fileName": "dem.tif", "data": dem_b64()}));
+    let error = s.run("map.terrain", &json!({"layer": other})).unwrap_err();
+    assert!(error.contains("two layers are named 'dem'"), "{error}");
 }
