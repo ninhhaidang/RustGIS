@@ -355,8 +355,11 @@ pub fn add_raster(s: &mut Session, name: &str, layer: RasterLayer) -> CmdResult 
 pub(crate) fn add_raster_after(s: &mut Session, name: &str, mut layer: RasterLayer, zoom: Option<bool>) -> CmdResult {
     // A scan has no coordinates: it is laid over what the view shows, and says so.
     let mut laid = None;
+    // A placement given (a PDF's layers) is said by the caller, once for them all.
+    let given = layer.placement.is_some();
     if let Some(d) = layer.data.as_mut().filter(|d| !d.georeferenced) {
-        let bbox = scan_box(s, d.width, d.height);
+        // Where it is to lie when given (a PDF's layers all lie where the first does).
+        let bbox = layer.placement.unwrap_or_else(|| scan_box(s, d.width, d.height));
         Arc::make_mut(d).place(bbox).map_err(|e| format!("{name}: {e}"))?;
         layer.placement = Some(bbox);
         laid = Some(bbox);
@@ -386,7 +389,9 @@ pub(crate) fn add_raster_after(s: &mut Session, name: &str, mut layer: RasterLay
     let mut v = json!({"layer": id, "width": w, "height": h, "bands": n});
     if let Some(bbox) = laid {
         let note = "it has no coordinates, so it is drawn over the current view until it is georeferenced";
-        s.notify(format!("{unique}: {note}"), false);
+        if !given {
+            s.notify(format!("{unique}: {note}"), false);
+        }
         v["georeferenced"] = json!(false);
         v["placedOver"] = json!(bbox);
         v["note"] = json!(note);
@@ -594,10 +599,24 @@ pub(crate) fn loss_lines(losses: Vec<(String, rustgis_data::loss::Note)>) -> Vec
 /// Opens a raster file by path; `ignored` is said with what reading it lost (options given that
 /// don't apply to it).
 pub fn add_path(s: &mut Session, path: &str, name: Option<&str>, page: Option<&str>, scan: bool, ignored: Option<String>) -> CmdResult {
-    let (mut r, tiled) = match super::reads::take::<RasterRead>(s, &read_key(path, page, scan)) {
+    let read = match super::reads::take::<RasterRead>(s, &read_key(path, page, scan)) {
         Some(r) => r,
         None => read_raster_as(path, page, scan),
-    }?;
+    };
+    add_path_read(s, path, name, page, scan, ignored, read)
+}
+
+/// [`add_path`], with the file read.
+fn add_path_read(
+    s: &mut Session,
+    path: &str,
+    name: Option<&str>,
+    page: Option<&str>,
+    scan: bool,
+    ignored: Option<String>,
+    read: RasterRead,
+) -> CmdResult {
+    let (mut r, tiled) = read?;
     r.lost.extend(ignored);
     if scan {
         r = r.into_scan().map_err(|e| format!("{path}: {e}"))?;
@@ -611,6 +630,103 @@ pub fn add_path(s: &mut Session, path: &str, name: Option<&str>, page: Option<&s
     // A PDF's page, kept so the project opens the same page again.
     rl.subdataset = page.map(str::to_string);
     add_raster(s, &name, rl)
+}
+
+/// Whether `layer.addData` opens the PDF at `path` as its PDF layers (#3442): a page placed by its
+/// coordinates, unless `"pdfLayers": false`, or one of its layers is asked for ("1#Rios").
+pub(crate) fn wants_pdf_layers(path: &str, p: &Value, page: Option<&str>, scan: bool) -> Result<bool, String> {
+    if !raster::PDF_PAGES || !raster::is_pdf_name(path) {
+        return Ok(false);
+    }
+    let wanted = match p.get("pdfLayers") {
+        None | Some(Value::Null) => true,
+        Some(v) => v.as_bool().ok_or("\"pdfLayers\" must be true or false")?,
+    };
+    Ok(wanted && !scan && !page.is_some_and(|p| p.contains(raster::PDF_LAYER_MARK)))
+}
+
+/// A PDF's page read for [`add_pdf`]: its PDF layers, and the page as one picture when it has
+/// none or they can't be read.
+pub(crate) type PdfRead = (Result<raster::PdfLayers, String>, Option<RasterRead>);
+
+/// Reads the PDF at `path` for [`add_pdf`] (ahead, off the frame, in the app).
+pub(crate) fn read_pdf(path: &str, page: Option<&str>) -> PdfRead {
+    let layers = raster::read_pdf_layers(Path::new(path), page);
+    // Cancel ends the read: the page isn't read again as one picture.
+    let cancelled = matches!(layers, Err(rustgis_data::DataError::Cancelled));
+    let mut layers = layers.map_err(|e| e.to_string());
+    // A page without layers comes as one picture from the same read of the file.
+    let picture = layers.as_mut().ok().and_then(|l| l.picture.take()).map(|r| Ok((r, false)));
+    let drawn = cancelled || layers.as_ref().is_ok_and(|l| !l.layers.is_empty());
+    let picture = picture.or_else(|| (!drawn).then(|| read_raster_as(path, page, false)));
+    (layers, picture)
+}
+
+/// The key [`read_pdf`]'s read ahead is kept by.
+pub(crate) fn pdf_key(path: &str, page: Option<&str>) -> String {
+    format!("pdf-layers:{}", read_key(path, page, false))
+}
+
+/// Opens the PDF at `path` (its `page`) as a group of its PDF layers, or as one picture when it
+/// has none, saying why when they couldn't be read.
+pub(crate) fn add_pdf(s: &mut Session, path: &str, name: Option<&str>, page: Option<&str>, ignored: Option<String>) -> CmdResult {
+    let (lost, picture) = match super::reads::take::<PdfRead>(s, &pdf_key(path, page)).unwrap_or_else(|| read_pdf(path, page)) {
+        (Ok(all), None) => return add_pdf_layers(s, path, name, all),
+        (Ok(all), Some(picture)) => (all.lost, picture),
+        (Err(e), Some(picture)) => (vec![format!("{e}: the page is read as one picture")].into(), picture),
+        (Err(e), None) => return Err(format!("{path}: {e}")),
+    };
+    let picture = picture.map(|(mut r, tiled)| {
+        r.lost.extend(lost);
+        (r, tiled)
+    });
+    add_path_read(s, path, name, page, false, ignored, picture)
+}
+
+/// Adds a PDF page's layers as a group named `name` or after the file: the PDF's first on top,
+/// each shown or hidden as the PDF opens it, and what was read of them said.
+fn add_pdf_layers(s: &mut Session, path: &str, name: Option<&str>, all: raster::PdfLayers) -> CmdResult {
+    if s.map().groups.len() >= rustgis_map::MAX_GROUPS {
+        return Err(format!("a map holds at most {} groups", rustgis_map::MAX_GROUPS));
+    }
+    let stem = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("PDF");
+    let title = name.unwrap_or(stem).to_string();
+    let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
+    let names: Vec<String> = all.layers.iter().map(|l| l.name.clone()).collect();
+    let mut ids = Vec::with_capacity(names.len());
+    // A page without coordinates: its layers laid over one part of the view, though the first
+    // frames an empty map.
+    let laid = all.layers.first().filter(|l| !l.raster.georeferenced).map(|l| scan_box(s, l.raster.width, l.raster.height));
+    // The bottom first, so that each lies over those under it, as in the PDF.
+    for l in all.layers.into_iter().rev() {
+        let mut rl = RasterLayer::from_path(l.raster, full.clone());
+        rl.subdataset = Some(l.subdataset);
+        rl.placement = laid;
+        let id = add_raster(s, &l.name, rl)?["layer"].as_u64().and_then(|i| u32::try_from(i).ok()).ok_or("the layer wasn't added")?;
+        if let Some(layer) = s.map_mut().layer_mut(id) {
+            layer.visible = l.visible;
+        }
+        ids.push(id);
+    }
+    // Top first, as the map draws them.
+    ids.reverse();
+    let mut group = rustgis_map::LayerGroup::new(title.as_str());
+    group.children = ids.clone();
+    let group_id = s.map_mut().add_group(group);
+    for note in all.lost {
+        s.say(note.prefixed(&title));
+    }
+    let more = names.len().saturating_sub(20);
+    let tail = if more > 0 { format!(", and {more} more") } else { String::new() };
+    let shown = names.iter().take(20).cloned().collect::<Vec<_>>().join(", ");
+    s.notify(format!("{title}: added {} PDF layers ({shown}{tail})", names.len()), false);
+    if laid.is_some() {
+        s.notify(
+            format!("{title}: it has no coordinates, so its layers are drawn over the current view until they are georeferenced"),
+            false,
+        );
+    }
+    Ok(json!({"group": group_id, "layers": ids}))
 }
 
 /// The page `"layer"` asks for when `path` is a PDF's: its number, given as text or as a whole

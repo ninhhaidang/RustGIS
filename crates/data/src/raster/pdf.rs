@@ -40,6 +40,24 @@ const MAX_NAME: usize = 200;
 /// Reads page `page` of the PDF at `path` (its number, from 1; the first when `None`), placed by
 /// its coordinates when `place` (else a scan, as `"as": "scan"` opens it).
 pub fn read_file(path: &Path, page: Option<&str>, place: bool) -> Result<Raster> {
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
+    let mut r = read_bytes(name, file_bytes(path)?, page, place)?;
+    r.source = Some(path.display().to_string());
+    Ok(r)
+}
+
+/// Page `page` of the PDF at `path` as its PDF layers ([`read_layers`]), placed by its coordinates.
+pub fn read_layers_file(path: &Path, page: Option<&str>) -> Result<PdfLayers> {
+    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
+    let mut all = read_layers(name, file_bytes(path)?.into(), page, true)?;
+    for r in all.layers.iter_mut().map(|l| &mut l.raster).chain(all.picture.as_mut()) {
+        r.source = Some(path.display().to_string());
+    }
+    Ok(all)
+}
+
+/// The PDF at `path`, read whole: a regular file no larger than [`MAX_BYTES`].
+fn file_bytes(path: &Path) -> Result<Vec<u8>> {
     let meta = std::fs::metadata(path)?;
     if !meta.is_file() {
         return Err(DataError::Format(format!("{} is not a regular file", path.display())));
@@ -47,10 +65,7 @@ pub fn read_file(path: &Path, page: Option<&str>, place: bool) -> Result<Raster>
     if meta.len() > MAX_BYTES {
         return Err(DataError::Format(format!("the PDF is larger than {} MB, too large to open", MAX_BYTES >> 20)));
     }
-    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("raster");
-    let mut r = read_bytes(name, crate::provenance::read(path)?, page, place)?;
-    r.source = Some(path.display().to_string());
-    Ok(r)
+    Ok(crate::provenance::read(path)?)
 }
 
 /// Reads page `page` (its number, from 1; the first when `None`) of a PDF's contents, named
@@ -77,12 +92,18 @@ pub fn read_shared(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: Option<&str
 fn read_limited(name: &str, bytes: PdfData, page: Option<&str>, place: bool, max: usize) -> Result<Raster> {
     // A layer of the page, saved as "<page>#<its PDF layer>".
     if let Some((page, layer)) = page.and_then(|p| p.split_once(LAYER_MARK)) {
-        let mut all = layers_limited(bytes, Some(page), place, max, Some(layer))?;
+        let mut all = layers_limited(name, bytes, Some(page), place, max, Some(layer))?;
         let mut one = all.layers.pop().ok_or_else(|| DataError::Format(format!("no PDF layer '{layer}' on page {page}")))?;
         one.raster.lost = all.lost;
         return Ok(one.raster);
     }
     let (pdf, number, count) = open(bytes, page)?;
+    picture(&pdf, name, (number, count), place, max)
+}
+
+/// Page `number` of the `count` of `pdf` drawn as one picture named `name` (with its number when
+/// there are others), placed by its coordinates when `place`.
+fn picture(pdf: &Pdf, name: &str, (number, count): (usize, usize), place: bool, max: usize) -> Result<Raster> {
     let page = pdf.pages().get(number - 1).ok_or_else(|| DataError::Format(format!("no page {number}")))?;
     let title = if count > 1 { format!("{name} page {number}") } else { name.to_string() };
     crate::progress::check()?;
@@ -133,40 +154,20 @@ fn open(bytes: PdfData, page: Option<&str>) -> Result<(Pdf, usize, usize)> {
     Ok((pdf, number, count))
 }
 
-/// What a layer's subdataset puts between its page and its PDF layer's name ("1#Mapa / Rios");
-/// nothing follows it for the content in no layer.
-pub const LAYER_MARK: char = '#';
-/// The name of the layer holding what a page draws whatever its PDF layers.
-pub const OUTSIDE: &str = "Not in a PDF layer";
-
-/// One of a page's PDF layers (optional content groups, #3442), drawn alone.
-pub struct PdfLayer {
-    /// Its group's name, after the names of those it is nested in ("Mapa / Rios").
-    pub name: String,
-    /// Whether the PDF shows it when opened.
-    pub visible: bool,
-    /// What reads it again ([`read_shared`]'s `page`).
-    pub subdataset: String,
-    /// Its drawing: red, green, blue and alpha, transparent where it has nothing.
-    pub raster: Raster,
-}
-
-/// A page's PDF layers, the top first, and what is said of them all.
-pub struct PdfLayers {
-    pub layers: Vec<PdfLayer>,
-    pub lost: crate::loss::Notes,
-}
+pub use super::{PDF_LAYER_MARK as LAYER_MARK, PDF_OUTSIDE as OUTSIDE, PdfLayer, PdfLayers};
 
 /// Page `page` of a PDF as one layer for each of its PDF layers, and one for what is in none
 /// ([`OUTSIDE`], left out when empty): none when it has no PDF layers, to read as a picture.
 /// They share the memory one page is drawn in.
-pub fn read_layers(bytes: std::sync::Arc<Vec<u8>>, page: Option<&str>, place: bool) -> Result<PdfLayers> {
-    read_layers_limited(bytes.into(), page, place, max_samples())
+/// When it has none, or none can be drawn, the page comes as one picture named `name`, drawn
+/// from the same read of the file ([`PdfLayers::picture`]).
+pub fn read_layers(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: Option<&str>, place: bool) -> Result<PdfLayers> {
+    read_layers_limited(name, bytes.into(), page, place, max_samples())
 }
 
 /// [`read_layers`] in at most `max` samples.
-fn read_layers_limited(bytes: PdfData, page: Option<&str>, place: bool, max: usize) -> Result<PdfLayers> {
-    layers_limited(bytes, page, place, max, None)
+fn read_layers_limited(name: &str, bytes: PdfData, page: Option<&str>, place: bool, max: usize) -> Result<PdfLayers> {
+    layers_limited(name, bytes, page, place, max, None)
 }
 
 /// A PDF layer: its group, its name, and whether it is on when the PDF opens.
@@ -174,7 +175,15 @@ struct Group {
     id: ObjectIdentifier,
     name: String,
     on: bool,
+    /// The groups it is nested in, in `/Order`, the outermost first: drawn on with it, as content
+    /// nested in theirs shows only when they are on.
+    ancestors: Vec<ObjectIdentifier>,
+    /// Those of `ancestors` on as the PDF opens.
+    on_ancestors: Vec<ObjectIdentifier>,
 }
+
+/// A group named in [`groups`]: its id, its full name, whether that was cut, and its ancestors.
+type Named = (ObjectIdentifier, String, bool, Vec<ObjectIdentifier>);
 
 /// The PDF's layers, in the order a reader lists them (the top first), with their names.
 fn groups(pdf: &Pdf) -> (Vec<Group>, usize) {
@@ -194,19 +203,19 @@ fn groups(pdf: &Pdf) -> (Vec<Group>, usize) {
     let (member, mut seen): (HashSet<_>, HashSet<_>) = (all.iter().copied().collect(), HashSet::new());
     let mut named = Vec::new();
     if let Some(order) = d.as_ref().and_then(|d| d.get::<Array>(b"Order".as_slice())) {
-        walk(&order, xref, &member, "", (&mut named, &mut seen), 0);
+        walk(&order, xref, &member, ("", &[]), (&mut named, &mut seen), 0);
     }
     for id in all {
         if seen.insert(id) {
             let (name, cut) = group_name(xref, id);
-            named.push((id, name, cut));
+            named.push((id, name, cut, Vec::new()));
         }
     }
     // A name a group shares with one before it is numbered, so each layer opens again as itself.
     // Each name's count goes on from its last number, so a run of one name is numbered in linear time.
     let (mut groups, mut taken, mut next) = (Vec::with_capacity(named.len()), HashSet::new(), HashMap::new());
-    let cut = named.iter().filter(|(_, _, cut)| *cut).count();
-    for (id, first, _) in named {
+    let cut = named.iter().filter(|n| n.2).count();
+    for (id, first, _, ancestors) in named {
         let mut n = next.get(&first).copied().unwrap_or(1);
         let mut name = first.clone();
         while !taken.insert(name.clone()) {
@@ -214,7 +223,11 @@ fn groups(pdf: &Pdf) -> (Vec<Group>, usize) {
             name = format!("{first} ({n})");
         }
         next.insert(first, n);
-        groups.push(Group { id, name, on: !off.contains(&id) && (base || on.contains(&id)) });
+        groups.push(Group { id, name, on: false, ancestors, on_ancestors: Vec::new() });
+    }
+    let own = |id: &ObjectIdentifier| !off.contains(id) && (base || on.contains(id));
+    for g in &mut groups {
+        (g.on, g.on_ancestors) = (own(&g.id), g.ancestors.iter().copied().filter(own).collect());
     }
     (groups, cut)
 }
@@ -237,37 +250,48 @@ fn clip(name: &str) -> (String, bool) {
     }
 }
 
-/// The groups of `all` an `/Order` array lists, after `prefix` ("Mapa / "): a group followed by
-/// an array has its children there, and an array whose first entry is text is a collection of
-/// its own, labelled by it.
+/// The groups of `all` an `/Order` array lists, after `prefix` ("Mapa / ") and nested in
+/// `ancestors`: a group followed by an array has its children there, listed before it (they lie
+/// over it, as content nested in its own is drawn after it begins), and an array whose first
+/// entry is text is a collection of its own, labelled by it.
 fn walk(
     order: &Array,
     xref: &XRef,
     all: &HashSet<ObjectIdentifier>,
-    prefix: &str,
-    (named, seen): (&mut Vec<(ObjectIdentifier, String, bool)>, &mut HashSet<ObjectIdentifier>),
+    (prefix, ancestors): (&str, &[ObjectIdentifier]),
+    (named, seen): (&mut Vec<Named>, &mut HashSet<ObjectIdentifier>),
     depth: usize,
 ) {
     if depth > 32 {
         return;
     }
-    let (mut prefix, mut parent) = (prefix.to_string(), None);
+    // The last group listed: its name, id, and where it is in `named`.
+    let (mut prefix, mut parent): (String, Option<(String, ObjectIdentifier, usize)>) = (prefix.to_string(), None);
     for (i, item) in order.raw_iter().enumerate() {
         match item {
             MaybeRef::Ref(r) => {
                 let id = r.into();
                 if all.contains(&id) && seen.insert(id) {
                     let (name, cut) = clip(&format!("{prefix}{}", group_name(xref, id).0));
-                    parent = Some(format!("{name} / "));
-                    named.push((id, name, cut));
+                    parent = Some((format!("{name} / "), id, named.len()));
+                    named.push((id, name, cut, ancestors.to_vec()));
                 }
             }
             MaybeRef::NotRef(o) => {
                 if let Some(a) = o.clone().into_array() {
                     let labelled =
                         a.raw_iter().next().is_some_and(|i| matches!(i, MaybeRef::NotRef(o) if o.clone().into_string().is_some()));
-                    let under = if labelled { None } else { parent.as_deref() };
-                    walk(&a, xref, all, under.unwrap_or(&prefix), (&mut *named, &mut *seen), depth + 1);
+                    match parent.as_mut().filter(|_| !labelled) {
+                        Some((under, id, at)) => {
+                            let nested: Vec<ObjectIdentifier> = ancestors.iter().copied().chain([*id]).collect();
+                            let mut children = Vec::new();
+                            walk(&a, xref, all, (under, &nested), (&mut children, &mut *seen), depth + 1);
+                            let n = children.len();
+                            named.splice(*at..*at, children);
+                            *at += n;
+                        }
+                        None => walk(&a, xref, all, (&prefix, ancestors), (&mut *named, &mut *seen), depth + 1),
+                    }
                 } else if let Some(label) = o.into_string().filter(|_| i == 0) {
                     prefix = format!("{} / ", clip(&format!("{prefix}{}", clip(&text(label.as_bytes())).0)).0);
                 }
@@ -306,10 +330,15 @@ fn pdf_doc(c: u8) -> char {
 
 /// [`read_layers`], or with `only` the layer of that name alone ("" for [`OUTSIDE`]), drawn as
 /// when all are, and kept when empty.
-fn layers_limited(bytes: PdfData, page: Option<&str>, place: bool, max: usize, only: Option<&str>) -> Result<PdfLayers> {
+fn layers_limited(name: &str, bytes: PdfData, page: Option<&str>, place: bool, max: usize, only: Option<&str>) -> Result<PdfLayers> {
     let (pdf, number, count) = open(bytes, page)?;
     let (mut groups, cut) = groups(&pdf);
-    let mut out = PdfLayers { layers: Vec::new(), lost: crate::loss::Notes::new() };
+    let mut out = PdfLayers::default();
+    // No layers to read: the page as one picture, from this read of the file.
+    if groups.is_empty() && only.is_none() {
+        out.picture = Some(picture(&pdf, name, (number, count), place, max)?);
+        return Ok(out);
+    }
     out.lost.extend(more_pages(number, count));
     if cut > 0 {
         out.lost.push(format!("{cut} PDF layer names are cut to {MAX_NAME} characters"));
@@ -320,7 +349,7 @@ fn layers_limited(bytes: PdfData, page: Option<&str>, place: bool, max: usize, o
     if groups.len() > MAX_LAYERS {
         let other = groups.len() - MAX_LAYERS;
         out.lost.push(format!(
-            "it has {} PDF layers: the first {MAX_LAYERS} are layers of their own, the other {other} are drawn in '{OUTSIDE}'",
+            "it has {} PDF layers: the first {MAX_LAYERS} are layers of their own, the other {other} are left to '{OUTSIDE}' (where the PDF shows them)",
             groups.len()
         ));
         groups.truncate(MAX_LAYERS);
@@ -346,12 +375,12 @@ fn layers_limited(bytes: PdfData, page: Option<&str>, place: bool, max: usize, o
     let pages = catalog.and_then(|c| c.get_ref(b"Pages".as_slice())).ok_or_else(|| DataError::Format("the PDF has no page tree".into()))?;
     // The page drawn with only `on` of its layers on, from a copy of the file whose catalog an
     // update at its end rewrites (hayro draws by the catalog's default configuration).
-    let draw_with = |on: Option<ObjectIdentifier>| -> Result<Pixmap> {
+    let draw_with = |on: &[ObjectIdentifier]| -> Result<Pixmap> {
         crate::progress::check()?;
-        let on: Vec<ObjectIdentifier> = on.into_iter().chain(rest.iter().copied()).collect();
+        let on: Vec<ObjectIdentifier> = on.iter().chain(&rest).copied().collect();
         let copy = with_only(pdf.data().as_ref(), pdf.xref().root_id(), pages.into(), &ids, &on).and_then(|b| Pdf::new(b).ok());
         let drawn = copy.as_ref().filter(|c| only_on(c)).and_then(|c| c.pages().get(number - 1).map(|p| render(p, scale, TRANSPARENT)));
-        drawn.ok_or_else(|| DataError::Format("its PDF layers can't be drawn one by one: open it with \"pdfLayers\": false".into()))
+        drawn.ok_or_else(|| DataError::Format("its PDF layers can't be drawn one by one".into()))
     };
     // A layer kept when it has something, or when asked for by name; else its name kept in `empty`.
     let mut empty = Vec::new();
@@ -363,16 +392,54 @@ fn layers_limited(bytes: PdfData, page: Option<&str>, place: bool, max: usize, o
             empty.push(format!("'{key}'"));
         }
     };
-    let none = draw_with(None)?;
-    for g in picked {
-        add(&mut out, &g.name, g.on, rgba(&draw_with(Some(g.id))?, Some(&none), &g.name)?);
+    let none = draw_with(&[])?;
+    // A nested group is drawn with the groups it is in on, and kept where it changes their drawing.
+    // Theirs is kept while the next group (a sibling, listed next to it) is in the same ones: one
+    // drawing of them at a time, drawn once for each run of siblings; and so is the drawing of
+    // those of them on as the PDF opens, for the check below. With the one of no group on and the
+    // group's, at most four drawings of the page are held at once.
+    let mut under: Option<(Vec<ObjectIdentifier>, Pixmap)> = None;
+    let mut on_under: Option<(Vec<ObjectIdentifier>, Pixmap)> = None;
+    // Each layer drawn is counted, for the progress, and Cancel is looked at after each.
+    if !picked.is_empty() {
+        crate::progress::begin(picked.len());
     }
+    for g in picked {
+        if !g.ancestors.is_empty() && under.as_ref().is_none_or(|(chain, _)| *chain != g.ancestors) {
+            under = Some((g.ancestors.clone(), draw_with(&g.ancestors)?));
+        }
+        let base = under.as_ref().filter(|(chain, _)| !g.ancestors.is_empty() && *chain == g.ancestors).map_or(&none, |(_, b)| b);
+        let on: Vec<ObjectIdentifier> = g.ancestors.iter().copied().chain([g.id]).collect();
+        let layer = rgba(&draw_with(&on)?, Some(base), &g.name)?;
+        // Shown as a reader shows it: when on, and the groups it is listed under are too, or it
+        // changes the page drawn with those of them that are on (`/Order` only lists; what hides
+        // content is the group whose content it is drawn in).
+        let visible = g.on
+            && (g.on_ancestors.len() == g.ancestors.len() || {
+                if !g.on_ancestors.is_empty() && on_under.as_ref().is_none_or(|(chain, _)| *chain != g.on_ancestors) {
+                    on_under = Some((g.on_ancestors.clone(), draw_with(&g.on_ancestors)?));
+                }
+                let without =
+                    on_under.as_ref().filter(|(chain, _)| !g.on_ancestors.is_empty() && *chain == g.on_ancestors).map_or(&none, |(_, b)| b);
+                let with: Vec<ObjectIdentifier> = g.on_ancestors.iter().copied().chain([g.id]).collect();
+                draw_with(&with)?.data_as_u8_slice() != without.data_as_u8_slice()
+            });
+        add(&mut out, &g.name, visible, layer);
+        crate::progress::step(1)?;
+    }
+    // Cancel while the last was drawn: nothing is given back.
+    crate::progress::check()?;
     if only.is_none_or(str::is_empty) {
         add(&mut out, "", true, rgba(&none, None, OUTSIDE)?);
     }
-    // Nothing drawn at all (a copy that can't be decrypted, say): the caller reads a picture.
+    // Nothing drawn at all (a copy that can't be decrypted, or a blank page): the page as one
+    // picture, which says its other pages itself; what was said of its layers is kept.
     if out.layers.is_empty() && only.is_none() {
-        out.lost.push("its PDF layers couldn't be drawn; the page is read as one picture");
+        if let Some(pages) = more_pages(number, count) {
+            out.lost.retain(|n| n.as_str() != pages);
+        }
+        out.lost.push("its PDF layers couldn't be drawn, or draw nothing on this page; the page is read as one picture");
+        out.picture = Some(picture(&pdf, name, (number, count), place, max)?);
     } else if let [one] = empty.as_slice() {
         out.lost.push(format!("its PDF layer {one} has nothing on this page: left out"));
     } else if empty.len() > 1 {
@@ -916,7 +983,7 @@ mod tests {
         let good = String::from_utf8(layered_pdf("<< >>")).unwrap();
         let at = good.rfind("startxref\n").unwrap() + "startxref\n".len();
         let bad = format!("{}1>>/Root 9 0 R\n%%EOF\n", &good[..at]);
-        let e = read_layers(bad.into_bytes().into(), None, true).err().map(|e| e.to_string()).unwrap_or_default();
+        let e = read_layers("m", bad.into_bytes().into(), None, true).err().map(|e| e.to_string()).unwrap_or_default();
         assert!(e.contains("can't be drawn one by one"), "{e}");
         assert!(read_bytes("x", b"not a pdf".to_vec(), None, true).unwrap_err().to_string().contains("not a PDF"));
         // Cut short: whatever it reads, it doesn't panic.
@@ -967,7 +1034,7 @@ mod tests {
 
     /// The names of the layers read from these objects.
     fn layer_names(objects: &[String]) -> Vec<String> {
-        read_layers(build(objects).into(), None, true).unwrap().layers.into_iter().map(|l| l.name).collect()
+        read_layers("m", build(objects).into(), None, true).unwrap().layers.into_iter().map(|l| l.name).collect()
     }
 
     #[test]
@@ -977,7 +1044,7 @@ mod tests {
         objects[4] = "<< /Type /OCG >>".into();
         objects[6] = "<< /Type /OCG /Name () >>".into();
         assert_eq!(layer_names(&objects), ["Unnamed", "Água", "Unnamed (2)", OUTSIDE]);
-        let all = read_layers(build(&objects).into(), None, true).unwrap();
+        let all = read_layers("m", build(&objects).into(), None, true).unwrap();
         let yellow = read_bytes("m", build(&objects), Some(&all.layers[2].subdataset), true).unwrap();
         assert_eq!(square(&yellow, 60.0), [255.0, 255.0, 0.0, 255.0]);
         // PDFDocEncoding (0x8A is a minus sign), and UTF-8 after its byte order mark.
@@ -986,7 +1053,7 @@ mod tests {
         assert_eq!(layer_names(&objects), ["Roads \u{2212} Major", "Água", "Água ", OUTSIDE]);
         // A name longer than MAX_NAME characters is cut, and said once with the count.
         objects[4] = format!("<< /Type /OCG /Name ({}) >>", "A".repeat(300));
-        let all = read_layers(build(&objects).into(), None, true).unwrap();
+        let all = read_layers("m", build(&objects).into(), None, true).unwrap();
         assert_eq!(all.layers[0].name.chars().count(), MAX_NAME + 1);
         let said = format!("1 PDF layer names are cut to {MAX_NAME} characters");
         assert!(all.lost.says(&said), "{:?}", all.lost);
@@ -1002,9 +1069,11 @@ mod tests {
         let content = "/OC /a BDC 0 1 0 rg 20 0 10 10 re f EMC /OC /z BDC 1 0 1 rg 0 20 10 10 re f EMC";
         objects[3] = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
         objects.extend((9..75).map(|n| format!("<< /Type /OCG /Name (G{n}) >>")));
-        let all = read_layers(build(&objects).into(), None, true).unwrap();
+        let all = read_layers("m", build(&objects).into(), None, true).unwrap();
         assert_eq!(all.layers.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(), ["Relevo", OUTSIDE]);
-        let said = format!("it has 70 PDF layers: the first {MAX_LAYERS} are layers of their own, the other 6 are drawn in '{OUTSIDE}'");
+        let said = format!(
+            "it has 70 PDF layers: the first {MAX_LAYERS} are layers of their own, the other 6 are left to '{OUTSIDE}' (where the PDF shows them)"
+        );
         assert!(all.lost.says(&said), "{:?}", all.lost);
         // The 63 empty ones in one notice, the first 20 named.
         let empty: Vec<&str> = all.lost.texts().filter(|t| t.contains("nothing on this page")).collect();
@@ -1021,8 +1090,39 @@ mod tests {
         // A second page is said, as when the page is read as a picture.
         objects[1] = format!("<< /Type /Pages /Kids [3 0 R {} 0 R] /Count 2 >>", objects.len() + 1);
         objects.push("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 72 36] >>".into());
-        let all = read_layers(build(&objects).into(), None, true).unwrap();
+        let all = read_layers("m", build(&objects).into(), None, true).unwrap();
         assert!(all.lost.iter().any(|t| t.starts_with("it has 1 more pages (2)")), "{:?}", all.lost);
+    }
+
+    #[test]
+    fn a_group_nested_in_another_is_drawn_with_it_on_and_lies_over_it() {
+        // Água's blue square is in Relevo's content, as a map frame holds its map's layers: drawn
+        // only with Relevo on, and a layer of its own over Relevo's, which keeps only its green.
+        let content = "/OC /a BDC 0 1 0 rg 20 0 10 10 re f /OC /b BDC 0 0 1 rg 40 0 10 10 re f EMC EMC";
+        let all = read_layers("m", layered(content, "<< /Order [5 0 R [6 0 R]] >>").into(), None, true).unwrap();
+        let names: Vec<&str> = all.layers.iter().map(|l| l.name.as_str()).collect();
+        assert_eq!(names, ["Relevo / Água", "Relevo"]);
+        let (none, green, blue) = ([0.0; 4], [0.0, 255.0, 0.0, 255.0], [0.0, 0.0, 255.0, 255.0]);
+        assert_eq!([20.0, 40.0].map(|at| square(&all.layers[0].raster, at)), [none, blue]);
+        assert_eq!([20.0, 40.0].map(|at| square(&all.layers[1].raster, at)), [green, none]);
+        // Opened again alone, as drawn with the others.
+        let one = read_bytes("m", layered(content, "<< /Order [5 0 R [6 0 R]] >>"), Some(&all.layers[0].subdataset), true).unwrap();
+        assert_eq!([20.0, 40.0].map(|at| square(&one, at)), [none, blue]);
+        // With its parent off, a group the PDF has on is hidden too, as a reader hides it.
+        let all = read_layers("m", layered(content, "<< /Order [5 0 R [6 0 R]] /OFF [5 0 R] >>").into(), None, true).unwrap();
+        let shown: Vec<(&str, bool)> = all.layers.iter().map(|l| (l.name.as_str(), l.visible)).collect();
+        assert_eq!(shown, [("Relevo / Água", false), ("Relevo", false)]);
+        // Listed under a group that is off, but drawn outside its content: a reader shows it.
+        let all = read_layers("m", layered(SQUARES, "<< /Order [5 0 R [6 0 R]] /OFF [5 0 R] >>").into(), None, true).unwrap();
+        let shown: Vec<(&str, bool)> = all.layers.iter().take(2).map(|l| (l.name.as_str(), l.visible)).collect();
+        assert_eq!(shown, [("Relevo / Água", true), ("Relevo", false)]);
+        // Three deep, the outermost off: Quadro's content is in Água's, which is on and drawn outside
+        // Relevo's, so a reader shows both.
+        let three = "/OC /a BDC 0 1 0 rg 20 0 10 10 re f EMC \
+                     /OC /b BDC 0 0 1 rg 40 0 10 10 re f /OC /c BDC 1 1 0 rg 60 0 10 10 re f EMC EMC";
+        let all = read_layers("m", layered(three, "<< /Order [5 0 R [6 0 R [7 0 R]]] /OFF [5 0 R] >>").into(), None, true).unwrap();
+        let shown: Vec<(&str, bool)> = all.layers.iter().take(3).map(|l| (l.name.as_str(), l.visible)).collect();
+        assert_eq!(shown, [("Relevo / Água / Quadro", true), ("Relevo / Água", true), ("Relevo", false)]);
     }
 
     #[test]
@@ -1033,7 +1133,7 @@ mod tests {
         // layers stacked still give the page, but hiding that layer hides it too (a known limit:
         // hayro always draws what is in no group, so a group can't be drawn alone).
         let content = "0 0 0 rg 0 0 30 20 re f /OC /a BDC 0 0 0 rg 20 0 20 10 re f EMC";
-        let all = read_layers(layered(content, "<< >>").into(), None, true).unwrap();
+        let all = read_layers("m", layered(content, "<< >>").into(), None, true).unwrap();
         let names: Vec<&str> = all.layers.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["Relevo", OUTSIDE]);
         let (black, none) = ([0.0, 0.0, 0.0, 255.0], [0.0; 4]);
@@ -1052,7 +1152,7 @@ mod tests {
     #[test]
     fn a_page_with_layers_opens_one_raster_for_each_on_a_transparent_background() {
         let d = "<< /Order [7 0 R [(Mapa) 6 0 R 5 0 R] 8 0 R] /OFF [7 0 R] >>";
-        let all = read_layers(layered_pdf(d).into(), None, true).unwrap();
+        let all = read_layers("m", layered_pdf(d).into(), None, true).unwrap();
         let names: Vec<(&str, bool)> = all.layers.iter().map(|l| (l.name.as_str(), l.visible)).collect();
         assert_eq!(names, [("Quadro", false), ("Mapa / Água", true), ("Mapa / Relevo", true), (OUTSIDE, true)]);
         assert_eq!(all.lost, ["its PDF layer 'Vazio' has nothing on this page: left out"]);
@@ -1074,35 +1174,44 @@ mod tests {
         }
         let e = read_bytes("m", layered_pdf(d), Some("1#Lagos"), true).unwrap_err().to_string();
         assert!(e.contains("no PDF layer 'Lagos'"), "{e}");
-        // A page without layers has none, and opens as one picture.
-        assert!(read_layers(tiny_pdf("0 0 72 36", "").into(), None, true).unwrap().layers.is_empty());
+        // A page without layers has none, and comes as one picture from the same read.
+        let plain = read_layers("plain", tiny_pdf("0 0 72 36", "").into(), None, true).unwrap();
+        let picture = plain.picture.as_ref().unwrap();
+        assert!(plain.layers.is_empty() && plain.lost.is_empty());
+        assert_eq!((picture.name.as_str(), picture.width, picture.bands.len()), ("plain", 150, 3));
     }
 
     #[test]
     fn layers_follow_the_groups_without_an_order_and_share_the_memory() {
         // No /Order: the groups' own order; /BaseState /OFF with Água on.
-        let all = read_layers(layered_pdf("<< /BaseState /OFF /ON [6 0 R] >>").into(), None, true).unwrap();
+        let all = read_layers("m", layered_pdf("<< /BaseState /OFF /ON [6 0 R] >>").into(), None, true).unwrap();
         let names: Vec<(&str, bool)> = all.layers.iter().map(|l| (l.name.as_str(), l.visible)).collect();
         assert_eq!(names, [("Relevo", false), ("Água", true), ("Quadro", false), (OUTSIDE, true)]);
-        // Groups nested under another keep its name as a prefix.
-        let all = read_layers(layered_pdf("<< /Order [5 0 R [6 0 R 7 0 R]] >>").into(), None, true).unwrap();
+        // Groups nested under another keep its name as a prefix, and lie over it.
+        let all = read_layers("m", layered_pdf("<< /Order [5 0 R [6 0 R 7 0 R]] >>").into(), None, true).unwrap();
         let names: Vec<&str> = all.layers.iter().map(|l| l.name.as_str()).collect();
-        assert_eq!(names, ["Relevo", "Relevo / Água", "Relevo / Quadro", OUTSIDE]);
+        assert_eq!(names, ["Relevo / Água", "Relevo / Quadro", "Relevo", OUTSIDE]);
         // Two groups of one name are told apart, and each opens again as itself.
         let twice = String::from_utf8(layered_pdf("<< >>")).unwrap().replace("(Quadro)", "(Relevo)");
-        let all = read_layers(twice.clone().into_bytes().into(), None, true).unwrap();
+        let all = read_layers("m", twice.clone().into_bytes().into(), None, true).unwrap();
         let names: Vec<&str> = all.layers.iter().map(|l| l.name.as_str()).collect();
         assert_eq!(names, ["Relevo", "Água", "Relevo (2)", OUTSIDE]);
         let yellow = read_bytes("m", twice.into_bytes(), Some(&all.layers[2].subdataset), true).unwrap();
         assert_eq!(square(&yellow, 60.0), [255.0, 255.0, 0.0, 255.0]);
         // Four groups and the content outside them, four bands each, share the samples a page has.
-        let all = read_layers_limited(layered_pdf("<< >>").into(), None, true, 30_000).unwrap();
+        let all = read_layers_limited("m", layered_pdf("<< >>").into(), None, true, 30_000).unwrap();
         assert!(all.layers.iter().all(|l| l.raster.width * l.raster.height * 4 * 5 <= 30_000), "{}", all.layers[0].raster.width);
         assert_eq!(all.lost.iter().filter(|t| t.contains("dots an inch, not 150")).count(), 1, "{:?}", all.lost);
         // Groups, and nothing drawn (as when a copy can't be decrypted): said, and read as a picture.
-        let all = read_layers(layered("", "<< >>").into(), None, true).unwrap();
+        let all = read_layers("m", layered("", "<< >>").into(), None, true).unwrap();
         assert!(all.layers.is_empty());
-        assert_eq!(all.lost, ["its PDF layers couldn't be drawn; the page is read as one picture"]);
+        let blank = "its PDF layers couldn't be drawn, or draw nothing on this page; the page is read as one picture";
+        assert_eq!(all.lost, [blank]);
+        // What was said of the layers before is kept: a name cut, here.
+        let mut objects = layered_objects("", "<< >>");
+        objects[4] = format!("<< /Type /OCG /Name ({}) >>", "A".repeat(300));
+        let all = read_layers("m", build(&objects).into(), None, true).unwrap();
+        assert_eq!(all.lost, [format!("1 PDF layer names are cut to {MAX_NAME} characters").as_str(), blank]);
     }
 
     #[test]

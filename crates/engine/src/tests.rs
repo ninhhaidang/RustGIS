@@ -56500,9 +56500,11 @@ fn a_pdf_is_added_back_as_a_raster() {
     let dir = Dir(std::env::temp_dir().join(format!("rustgis-pdf-read-{}-{nanos}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     let (series, single, plain) = (dir.0.join("series.pdf"), dir.0.join("single.pdf"), dir.0.join("plain.pdf"));
-    s.run("layout.export", &json!({"path": series, "dpi": 36})).unwrap();
-    s.run("layout.export", &json!({"path": single, "dpi": 36, "allPages": false})).unwrap();
-    s.run("layout.export", &json!({"path": plain, "dpi": 36, "allPages": false, "georeference": false})).unwrap();
+    // Without PDF layers, which open as a group of their own (#3442).
+    let no_layers = json!({"layers": false});
+    s.run("layout.export", &json!({"path": series, "dpi": 36, "pdf": no_layers})).unwrap();
+    s.run("layout.export", &json!({"path": single, "dpi": 36, "allPages": false, "pdf": no_layers})).unwrap();
+    s.run("layout.export", &json!({"path": plain, "dpi": 36, "allPages": false, "georeference": false, "pdf": no_layers})).unwrap();
     let frame = s.project.layouts[0].elements.iter().find(|e| e.kind.code() == "mapFrame").unwrap().clone();
     let added = |s: &mut Session, p: Value| {
         let mark = s.notice_mark();
@@ -56591,6 +56593,140 @@ fn a_pdf_is_added_back_as_a_raster() {
             assert_eq!(data.extent(), second, "{name}");
         }
     }
+}
+
+/// A GeoPDF with layers (optional content groups) opens as a group of them, named after the file:
+/// one raster each, the PDF's first on top, all where the page lies. `"pdfLayers": false` opens
+/// the page as one picture, and a project saved with the layers opens the same ones again (#3442).
+#[test]
+fn a_pdf_with_layers_is_added_as_a_group_of_them() {
+    let mut s = world();
+    s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("rustgis-pdf-layers-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("camadas.pdf");
+    s.run("layout.export", &json!({"path": path, "dpi": 36})).unwrap();
+    let mut t = Session::new(Project::default());
+    let mark = t.notice_mark();
+    let r = t.run("layer.addData", &json!({"path": path})).unwrap();
+    let said: Vec<String> = t.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    let ids: Vec<u32> = r["layers"].as_array().unwrap().iter().map(|v| v.as_u64().unwrap() as u32).collect();
+    assert!(ids.len() > 2, "{r}");
+    let group = t.map().groups.iter().find(|g| Some(u64::from(g.id)) == r["group"].as_u64()).unwrap();
+    let mut children = group.children.clone();
+    children.sort_unstable();
+    let mut sorted = ids.clone();
+    sorted.sort_unstable();
+    assert_eq!((group.name.as_str(), children), ("camadas", sorted));
+    // Top first, as the PDF lists them: the first lies over the last.
+    let index = |id: u32| t.map().layer_index(id).unwrap();
+    assert!(index(ids[0]) < index(ids[ids.len() - 1]));
+    // Each with its extent, bands, file and subdataset ("<page>#<layer>").
+    type Kept = (String, rustgis_geom::Extent, usize, Option<String>, Option<String>);
+    let kept = |l: &rustgis_map::Layer| -> Kept {
+        let r = l.raster.as_ref().unwrap();
+        let d = r.data.as_ref().unwrap();
+        assert!(d.georeferenced, "{}", l.name);
+        (l.name.clone(), d.extent(), d.band_count(), r.path.clone(), r.subdataset.clone())
+    };
+    let layers: Vec<Kept> = ids.iter().map(|id| kept(t.map().layer(*id).unwrap())).collect();
+    assert!(layers.iter().any(|(n, ..)| n.ends_with("Countries")), "{layers:?}");
+    assert!(layers.iter().all(|(_, e, bands, ..)| *e == layers[0].1 && *bands == 4), "{layers:?}");
+    let full = std::path::absolute(&path).unwrap().display().to_string();
+    assert!(
+        layers.iter().all(|(n, .., file, sub)| file.as_deref() == Some(full.as_str())
+            && sub.as_ref().is_some_and(|s| s.starts_with("1#") && (s.ends_with(n.as_str()) || s == "1#"))),
+        "{layers:?}"
+    );
+    assert!(said.iter().any(|t| t.starts_with(&format!("camadas: added {} PDF layers (", ids.len()))), "{said:?}");
+    // As one picture, when asked; anything but true or false is refused.
+    let r = t.run("layer.addData", &json!({"path": path, "pdfLayers": false})).unwrap();
+    assert_eq!((r["bands"].as_u64(), r.get("group")), (Some(3), None));
+    assert!(t.run("layer.addData", &json!({"path": path, "pdfLayers": "no"})).unwrap_err().contains("pdfLayers"));
+    // Saved and opened again: the same layers, where they were.
+    let rgis = dir.join("camadas.rgis");
+    t.run("project.saveAs", &json!({"path": rgis.display().to_string()})).unwrap();
+    let mut u = Session::new(Project::default());
+    u.run("project.open", &json!({"path": rgis.display().to_string()})).unwrap();
+    for before in &layers {
+        let l = u.map().layers.iter().find(|l| l.name == before.0).unwrap_or_else(|| panic!("no {}", before.0));
+        assert_eq!(&kept(l), before);
+    }
+    // Without coordinates, on an empty map: every layer laid over the same part of the view.
+    let plain = dir.join("sem_coordenadas.pdf");
+    s.run("layout.export", &json!({"path": plain, "dpi": 36, "georeference": false})).unwrap();
+    let mut v = Session::new(Project::default());
+    let mark = v.notice_mark();
+    let r = v.run("layer.addData", &json!({"path": plain})).unwrap();
+    // Said once, for the PDF, not for each of its layers.
+    let said: Vec<String> = v.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("no coordinates")).collect();
+    assert!(said.len() == 1 && said[0].starts_with("sem_coordenadas: "), "{said:?}");
+    let boxes: Vec<Option<[f64; 4]>> = r["layers"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|id| v.map().layer(id.as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().placement)
+        .collect();
+    assert!(boxes.len() > 2 && boxes[0].is_some() && boxes.iter().all(|b| *b == boxes[0]), "{boxes:?}");
+    // Cancel while its layers are drawn: the read stops there, with nothing added, and the page
+    // isn't read again as one picture (which would look at Cancel only after reading the file).
+    struct Stopped(u32, std::sync::atomic::AtomicU32);
+    impl rustgis_data::progress::Probe for Stopped {
+        fn cancelled(&self) -> bool {
+            self.1.fetch_add(1, std::sync::atomic::Ordering::Relaxed) >= self.0
+        }
+        fn begin(&self, _: u64) {}
+        fn advance(&self, _: u64) {}
+    }
+    for after in [2, 4] {
+        let mut w = Session::new(Project::default());
+        let probe = std::sync::Arc::new(Stopped(after, 0.into()));
+        let stopped = rustgis_data::progress::install(Some(probe.clone()));
+        let e = w.run("layer.addData", &json!({"path": path})).unwrap_err();
+        drop(stopped);
+        assert!(e.contains("cancel") && !e.contains("one picture"), "after {after}: {e}");
+        assert!(w.map().layers.is_empty() && w.map().groups.is_empty(), "after {after}");
+        // Looked at once more than it took to stop: not again by a picture's read.
+        assert_eq!(probe.1.load(std::sync::atomic::Ordering::Relaxed), after + 1, "after {after}");
+    }
+    // Cancel once the last layer is drawn (the probe's count reaches the layers counted): seen
+    // after the drawing, so nothing is added.
+    struct AtTheEnd(std::sync::atomic::AtomicU64, std::sync::atomic::AtomicU64);
+    impl rustgis_data::progress::Probe for AtTheEnd {
+        fn cancelled(&self) -> bool {
+            self.1.load(std::sync::atomic::Ordering::Relaxed) >= self.0.load(std::sync::atomic::Ordering::Relaxed)
+        }
+        fn begin(&self, total: u64) {
+            self.0.store(total, std::sync::atomic::Ordering::Relaxed);
+            self.1.store(0, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn advance(&self, n: u64) {
+            self.1.fetch_add(n, std::sync::atomic::Ordering::Relaxed);
+        }
+    }
+    let mut w = Session::new(Project::default());
+    let probe = std::sync::Arc::new(AtTheEnd(u64::MAX.into(), 0.into()));
+    let stopped = rustgis_data::progress::install(Some(probe));
+    let e = w.run("layer.addData", &json!({"path": path})).unwrap_err();
+    drop(stopped);
+    assert!(e.contains("cancel"), "{e}");
+    assert!(w.map().layers.is_empty() && w.map().groups.is_empty());
+    // A PDF without layers is read and opened once: Cancel is looked at as often as when it is
+    // asked for as one picture, not again by a second read of the file.
+    let picture = dir.join("sem_camadas.pdf");
+    s.run("layout.export", &json!({"path": picture, "dpi": 36, "pdf": {"layers": false}})).unwrap();
+    let looks = |p: Value| {
+        let mut w = Session::new(Project::default());
+        let probe = std::sync::Arc::new(Stopped(u32::MAX, 0.into()));
+        let counting = rustgis_data::progress::install(Some(probe.clone()));
+        let r = w.run("layer.addData", &p).unwrap();
+        drop(counting);
+        assert_eq!(r["bands"].as_u64(), Some(3), "{r}");
+        probe.1.load(std::sync::atomic::Ordering::Relaxed)
+    };
+    assert_eq!(looks(json!({"path": picture})), looks(json!({"path": picture, "pdfLayers": false})));
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A frame drawn over another (an inset on the main map) is cut out of the other's viewport, so
