@@ -27,9 +27,9 @@ pub struct TextLoss {
     /// text draws them. For a scale bar, its box is too small for its labels and bar
     /// ([`BarLayout::cramped`]): its bar drawn below it, or its end label past its side or over
     /// its first label. For a colorbar, also set, with no line counted, when its labels would
-    /// spill out of its box ([`colorbar_plan`]). For a profile, also set, with no line counted,
-    /// when its title is shortened or left out between its section's names
-    /// ([`profile_title_cut`]).
+    /// spill out of its box, or an end is left out for touching the other ([`colorbar_plan`]). For
+    /// a profile, also set, with no line counted, when its title is shortened or left out between
+    /// its section's names ([`profile_title_cut`]).
     pub below_box: bool,
     /// Some of them come past the 200 lines a text draws, whatever its box: only splitting the
     /// text draws them.

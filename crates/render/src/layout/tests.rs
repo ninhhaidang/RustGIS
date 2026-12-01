@@ -1,5 +1,6 @@
 use super::*;
 
+mod colorbar_labels;
 mod legend_breaks;
 mod scale_bar_labels;
 
@@ -5283,7 +5284,8 @@ fn a_colorbars_long_title_leaves_its_bar_room_for_labels() {
 /// one-line title back and says so, its bar keeping both end labels, and one 12 mm high draws
 /// the title and says nothing. A vertical colorbar too short for its end labels, or too narrow
 /// for its labels beside the bar, says so even with no title, and a horizontal one too short
-/// for its labels under its bar, too.
+/// for its labels under its bar, too. So does one whose two end labels fit but would touch
+/// (#3501): 22 px high holds both, a line apart, but not their gap.
 #[test]
 fn a_colorbars_labels_left_out_are_said() {
     let map = ramp_map(
@@ -5298,6 +5300,7 @@ fn a_colorbars_labels_left_out_are_said() {
         (Orientation::Vertical, "Elevation (m)", 25.0, 12.0, false, 0),
         (Orientation::Vertical, "", 25.0, 12.0 * mm, true, 0),
         (Orientation::Vertical, "", 25.0, 25.0 * mm, false, 0),
+        (Orientation::Vertical, "", 25.0, 22.0 * mm, true, 0),
         // Too narrow for its labels beside the bar: they're left out, and said.
         (Orientation::Vertical, "", 2.0, 25.0, true, 0),
         (Orientation::Horizontal, "", 25.0, 15.0 * mm, true, 0),
