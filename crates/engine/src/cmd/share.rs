@@ -895,7 +895,7 @@ fn write_layer(
             lonlat_extent = Some(lonlat);
             let PathWritten { left_out, table, notes, declaration_changes: changes } = written;
             declaration_changes = changes;
-            // Old parts of a Shapefile written over that couldn't be removed.
+            // What the writer says of the file: features left out, values changed, old parts kept.
             format_notes.extend(notes);
             let unfit = if parquet { rustgis_data::source::parquet::values_note(ds, path) } else { None };
             let null_numbers = rustgis_data::export::numbers_written_as_null(&ds.features, &ds.fields, &ext);
@@ -920,7 +920,6 @@ fn write_layer(
     let mut dbf_notes = rustgis_data::loss::Notes::new();
     if shapefile {
         dbf_notes.extend(rustgis_data::io::shapefile_names_note(&ds.fields, path));
-        dbf_notes.extend(rustgis_data::io::shapefile_values_notes(ds, path));
         dbf_notes.extend(rustgis_data::io::shapefile_geometry_notes(ds, path, crs));
     }
     if ext == "gpkg" {

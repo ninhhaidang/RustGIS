@@ -475,16 +475,22 @@ fn a_date_is_its_midnight_and_equal_to_a_zoneless_midnight() {
 /// A literal in a clause: a full date or date-time (compares as a moment) or partial text.
 #[derive(Clone, Debug)]
 enum Lit {
-    Moment(Spec),
+    Moment(Spec, &'static str),
     Text(&'static str),
 }
+
+const EPOCH: Spec = Spec { y: 1970, m: 1, d: 1, clock: None };
+// Date comparison accepts padding around a full date, so the oracle uses the day.
+const PADDED_EPOCH: Lit = Lit::Moment(EPOCH, " ");
 
 /// A where-clause literal: a date, a date-time, or text that isn't a full date.
 fn lit() -> impl Strategy<Value = Lit> {
     prop_oneof![
-        4 => valid_spec().prop_map(Lit::Moment),
-        1 => prop::sample::select(vec!["2026", "2026-03", "1969", "1969-12", "0001", "9999", "2000-02", "1970-01-01 "])
-            .prop_map(Lit::Text),
+        4 => valid_spec().prop_map(|s| Lit::Moment(s, "")),
+        1 => prop::sample::select(vec![
+            Lit::Text("2026"), Lit::Text("2026-03"), Lit::Text("1969"), Lit::Text("1969-12"),
+            Lit::Text("0001"), Lit::Text("9999"), Lit::Text("2000-02"), PADDED_EPOCH,
+        ]),
     ]
 }
 
@@ -492,7 +498,7 @@ impl Lit {
     /// The literal as it is written in a clause, quoted.
     fn sql(&self) -> String {
         match self {
-            Lit::Moment(s) => format!("'{}'", s.text()),
+            Lit::Moment(s, suffix) => format!("'{}{suffix}'", s.text()),
             Lit::Text(t) => format!("'{t}'"),
         }
     }
@@ -519,7 +525,7 @@ fn cell(spec: &Spec, ty: FieldType) -> Cell {
 fn compare(c: &Cell, op: &str, l: &Lit) -> Option<bool> {
     let (us, shown) = c.shown.as_ref()?;
     let ord = match l {
-        Lit::Moment(s) => us.cmp(&s.expected()?.0),
+        Lit::Moment(s, _) => us.cmp(&s.expected()?.0),
         // Text that isn't a full date compares as text with the field's ISO text, ignoring case.
         Lit::Text(t) => shown.to_lowercase().cmp(&t.to_lowercase()),
     };
@@ -540,6 +546,15 @@ fn dataset(rows: &[(Cell, Cell)]) -> Dataset {
         ds.push(Some(rustgis_data::Geometry::Point(Coord::new(0.0, 0.0))), vec![d.value.clone(), t.value.clone()]);
     }
     ds
+}
+
+#[test]
+fn a_padded_date_literal_in_an_in_list_matches_its_day() {
+    let rows = [(cell(&EPOCH, FieldType::Date), cell(&EPOCH, FieldType::DateTime))];
+    let ds = dataset(&rows);
+    let clause = format!("d IN ({}, '0001-01-01')", PADDED_EPOCH.sql());
+    assert_eq!(query::select(&clause, &ds), Ok(vec![0]));
+    assert_eq!(compare(&rows[0].0, "=", &PADDED_EPOCH), Some(true), "the oracle also matches the padded date");
 }
 
 #[test]
