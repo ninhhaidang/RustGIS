@@ -185,6 +185,9 @@ mod layout_publication_crs;
 #[path = "tests/layout_frame_scale.rs"]
 mod layout_frame_scale;
 
+#[path = "tests/layer_ids.rs"]
+mod layer_ids;
+
 #[path = "tests/layout_table.rs"]
 mod layout_table;
 

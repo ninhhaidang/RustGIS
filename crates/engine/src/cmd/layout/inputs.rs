@@ -44,7 +44,7 @@ pub(in crate::cmd::layout) fn frame_zoom_inputs(input: &crate::cmd::InputContext
     let frame = zoom_frame(layout, p)?;
     let map = frame_map(input, layout, frame)?;
     let mut inputs = match ps(p, "to").unwrap_or("view") {
-        "layer" => crate::cmd::Inputs::named(map, [ps(p, "layer").ok_or("layer is required")?])?,
+        "layer" => crate::cmd::Inputs::given(map, p, "layer")?.ok_or("layer is required")?,
         "full" | "selection" => crate::cmd::Inputs::layers(map.layers.iter().map(|l| (map, l))),
         _ => crate::cmd::Inputs::layers(std::iter::empty()),
     };
@@ -61,7 +61,7 @@ pub(in crate::cmd::layout) fn series_inputs(input: &crate::cmd::InputContext<'_>
     let layout = s.project.layouts.get(index(input, p)?).ok_or("no layout")?;
     let frame = frame_of(layout, p)?;
     let map = frame_map(input, layout, frame)?;
-    let mut inputs = crate::cmd::Inputs::named(map, [ps(p, "layer").ok_or("layer is required")?])?;
+    let mut inputs = crate::cmd::Inputs::given(map, p, "layer")?.ok_or("layer is required")?;
     inputs.maps.push(map.instance_id());
     inputs.state = json!({"layout":index(input,p)?,"frame":frame});
     Ok(inputs)

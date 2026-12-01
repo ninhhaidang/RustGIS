@@ -16,9 +16,11 @@ pub(in crate::cmd::layout) fn series(s: &mut Session, p: &Value) -> CmdResult {
         Some(ElementKind::MapFrame { map, .. }) => map.clone(),
         _ => return Err("no such frame".into()),
     };
-    let n = ps(p, "layer").ok_or("layer is required")?;
     let m = frame_map(s, l, frame)?;
-    let layer = m.layer_by_name(n).filter(|l| !l.is_raster()).ok_or_else(|| format!("no feature layer '{n}' in {map}"))?;
+    let layer = crate::cmd::given_layer(m, p, "layer").ok_or("layer is required")??;
+    if layer.is_raster() {
+        return Err(format!("no feature layer '{}' in {map}", layer.name));
+    }
     rustgis_map::layout::require_series_index(layer)?;
     if layer.dataset.features.is_empty() {
         return Err("the index layer has no features".into());

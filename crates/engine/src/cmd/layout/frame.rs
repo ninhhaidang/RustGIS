@@ -423,8 +423,7 @@ pub(in crate::cmd::layout) fn frame_zoom(s: &mut Session, p: &Value) -> CmdResul
             set_frame(s, li, frame, &e)?;
         }
         "layer" => {
-            let n = ps(p, "layer").ok_or("layer is required")?;
-            let e = m.layer_by_name(n).ok_or_else(|| format!("no layer '{n}'"))?.shown_extent();
+            let e = crate::cmd::given_layer(m, p, "layer").ok_or("layer is required")??.shown_extent();
             set_frame(s, li, frame, &e)?;
         }
         o => return Err(format!("unknown zoom '{o}'")),

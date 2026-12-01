@@ -597,18 +597,9 @@ impl<'a> InputContext<'a> {
     /// Resolves numeric, name-before-id and default layer choices for both planner and executor.
     pub fn layer_id(&self, p: &Value) -> Result<u32, String> {
         let map = self.map();
-        match p.get("layer") {
-            Some(Value::Number(n)) => n
-                .as_u64()
-                .and_then(|n| u32::try_from(n).ok())
-                .filter(|id| map.layer(*id).is_some())
-                .ok_or_else(|| format!("no layer with id {n}")),
-            Some(Value::String(s)) => map
-                .layer_by_name(s)
-                .map(|l| l.id)
-                .or_else(|| s.parse::<u32>().ok().filter(|id| map.layer(*id).is_some()))
-                .ok_or_else(|| format!("no layer named '{s}'")),
-            _ => {
+        match given_layer(map, p, "layer") {
+            Some(layer) => layer.map(|l| l.id),
+            None => {
                 self.active_layer.filter(|id| map.layer(*id).is_some()).ok_or_else(|| "select a layer in the Layers pane first".to_string())
             }
         }
@@ -618,6 +609,20 @@ impl<'a> InputContext<'a> {
         let picked: &[u32] = if self.session.layer_selection_of == self.active_layer { &self.session.layer_selection } else { &[] };
         self.map().layers.iter().map(|l| l.id).filter(|id| picked.contains(id) || self.active_layer == Some(*id)).collect()
     }
+}
+/// The layer of `map` that `p[key]` gives by its id, its name, or its id as text, as
+/// [`InputContext::layer_id`] reads `layer` (#3509); `None` when `key` gives neither.
+pub(crate) fn given_layer<'a>(map: &'a rustgis_map::Map, p: &Value, key: &str) -> Option<Result<&'a rustgis_map::Layer, String>> {
+    Some(match p.get(key)? {
+        Value::Number(n) => {
+            n.as_u64().and_then(|n| u32::try_from(n).ok()).and_then(|id| map.layer(id)).ok_or_else(|| format!("no layer with id {n}"))
+        }
+        Value::String(s) => map
+            .layer_by_name(s)
+            .or_else(|| s.parse::<u32>().ok().and_then(|id| map.layer(id)))
+            .ok_or_else(|| format!("no layer named '{s}'")),
+        _ => return None,
+    })
 }
 /// Only scalar choices a pure owner transition can model without running a handler.
 #[derive(Clone, Copy)]
@@ -682,6 +687,15 @@ impl Inputs {
             }
         }
         Ok(inputs)
+    }
+
+    /// Binds the layer `p[key]` gives, as [`given_layer`] reads it: a name may also be a layer
+    /// a batch has yet to add, as [`Inputs::named`] binds it; an id names a layer already there.
+    pub fn given(map: &rustgis_map::Map, p: &serde_json::Value, key: &str) -> Result<Option<Self>, String> {
+        match (given_layer(map, p, key), p.get(key)) {
+            (Some(Err(_)), Some(serde_json::Value::String(name))) => Self::named(map, [name.as_str()]).map(Some),
+            (found, _) => found.transpose().map(|l| l.map(|l| Self::layers([(map, l)]))),
+        }
     }
 
     /// The ordinary primary selector uses Session's exact numeric/name/default semantics.

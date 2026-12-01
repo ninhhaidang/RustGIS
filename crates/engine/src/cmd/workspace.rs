@@ -186,7 +186,7 @@ pub fn commands() -> Vec<C> {
             profile(s, p, &pts)
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
-        .params(r#"{"layer": elevation raster, "points": [[lon, lat], …], "samples"?: number}"#),
+        .params(r#"{"layer": elevation raster name|id, "points": [[lon, lat], …], "samples"?: number}"#),
         C::new("profile.autoComplete", "Auto-complete Profile", "View › Profile Viewing", |s, p| {
             // Continue the line from its first point through its second to the raster's edge.
             let pts = points(p)?;
@@ -204,7 +204,7 @@ pub fn commands() -> Vec<C> {
             profile(s, p, &[a, Coord::new(a.x + dx * t, a.y + dy * t)])
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
-        .params(r#"{"layer": elevation raster, "samples"?: number (default 200), "points": [[lon, lat], [lon, lat]] (a start and a direction)}"#),
+        .params(r#"{"layer": elevation raster name|id, "samples"?: number (default 200), "points": [[lon, lat], [lon, lat]] (a start and a direction)}"#),
         C::new("profile.crossSection", "Cross Section", "View › Profile Viewing", |s, p| {
             // Across a line at a point: perpendicular, `width` metres long.
             let pts = points(p)?;
@@ -221,7 +221,7 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
         .params(
-            r#"{"layer": elevation raster, "samples"?: number (default 200), "points": [[lon, lat], [lon, lat]] (the line crossed), "at"?: 0..1 along it, "width"?: metres}"#,
+            r#"{"layer": elevation raster name|id, "samples"?: number (default 200), "points": [[lon, lat], [lon, lat]] (the line crossed), "at"?: 0..1 along it, "width"?: metres}"#,
         ),
         C::new("profile.alongLine", "Profile Along a Line", "View › Profile Viewing", |s, p| {
             let (lines, _) = selected_lines(s, p, false)?;
@@ -229,7 +229,7 @@ pub fn commands() -> Vec<C> {
             profile(s, p, &first)
         }).inputs(profile_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
-        .params(r#"{"layer": elevation raster, "samples"?: number (default 200), "lines": line layer, "row"?: number (the first selected when omitted)}"#),
+        .params(r#"{"layer": elevation raster name|id, "samples"?: number (default 200), "lines": line layer, "row"?: number (the first selected when omitted)}"#),
         C::new("profile.alongSelected", "Profile Along Selected Lines", "View › Profile Viewing", |s, p| {
             let (lines, unplaced) = selected_lines(s, p, true)?;
             // The lines past the first 50 get no profile, and that is said (#1896).
@@ -248,11 +248,11 @@ pub fn commands() -> Vec<C> {
             Ok(Value::Array(out))
         }).inputs(profile_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .view()
-        .params(r#"{"layer": elevation raster, "samples"?: number (default 200), "lines": line layer}"#),
+        .params(r#"{"layer": elevation raster name|id, "samples"?: number (default 200), "lines": line layer}"#),
         // Infographics and diagnostics.
         C::new("info.infographic", "Infographics", "Home › Inspect", infographic).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
-            .params(r#"{"layer"? (every visible feature layer when omitted)}"#),
+            .params(r#"{"layer"?: name|id (every visible feature layer when omitted)}"#),
         C::new("info.diagnostics", "Diagnostic Monitor", "Help › Performance", |s, _| Ok(diagnostics(s))).roles(&[]).effects(crate::policy::Effects::NONE).view(),
         // Offline areas.
         C::new("offline.download", "Download Map", "Data › Offline", offline_download).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -561,8 +561,8 @@ fn points(p: &Value) -> Result<Vec<Coord>, String> {
 }
 
 fn dem(s: &Session, p: &Value) -> Result<std::sync::Arc<rustgis_data::raster::Raster>, String> {
-    let n = ps(p, "layer").ok_or("layer (an elevation raster) is required")?;
-    s.map().layer_by_name(n).and_then(|l| l.raster.as_ref()).and_then(|r| r.data.clone()).ok_or_else(|| format!("no raster layer '{n}'"))
+    let l = super::given_layer(s.map(), p, "layer").ok_or("layer (an elevation raster) is required")??;
+    l.raster.as_ref().and_then(|r| r.data.clone()).ok_or_else(|| format!("no raster layer '{}'", l.name))
 }
 
 /// An elevation profile with its summary.
@@ -714,7 +714,13 @@ pub fn diagnostics(s: &Session) -> Value {
 }
 
 fn infographic(s: &mut Session, p: &Value) -> CmdResult {
-    Ok(infographic_of(s, ps(p, "layer")))
+    // A layer's id, or its id as text, reads as its name (#3509); a name the map lacks still
+    // gives no cards.
+    let only = match (super::given_layer(s.map(), p, "layer"), ps(p, "layer")) {
+        (Some(Err(_)), Some(name)) => Some(name.to_string()),
+        (found, _) => found.transpose()?.map(|l| l.name.clone()),
+    };
+    Ok(infographic_of(s, only.as_deref()))
 }
 
 /// Cards summarising the features in view, for every visible feature layer or just `only`.
@@ -1436,7 +1442,9 @@ pub(crate) fn area_map_index(project: &Project, ai: usize) -> Option<usize> {
 /// Binds the elevation raster and literal selected-line source.
 fn profile_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let s = input;
-    super::Inputs::named(s.map(), [super::imagery::raster_name(p)?, profile_lines(p)?])
+    let mut inputs = super::Inputs::given(s.map(), p, "layer")?.ok_or("layer is required")?;
+    inputs.extend(super::Inputs::named(s.map(), [profile_lines(p)?])?);
+    Ok(inputs)
 }
 
 /// Parses the same required line-layer name used by profile extraction.

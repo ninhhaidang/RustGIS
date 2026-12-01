@@ -1113,10 +1113,10 @@ impl<'a> Builder<'a> {
             {
                 Err(error)
             }
-            Err(_) => value
-                .as_str()
-                .map(|n| Target::MadeLayer { map: self.context().map().instance_id(), name: n.into() })
-                .ok_or("unresolved layer target".into()),
+            // An id names a layer already there: its error is the resolver's (#3509).
+            Err(error) => {
+                value.as_str().map(|n| Target::MadeLayer { map: self.context().map().instance_id(), name: n.into() }).ok_or(error)
+            }
         }
     }
     /// An approved rename retains the original incarnation and adds its source when later read.

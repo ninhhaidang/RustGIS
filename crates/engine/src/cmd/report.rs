@@ -36,10 +36,10 @@ fn need_report(s: &Session) -> Option<&'static str> {
 pub fn commands() -> Vec<C> {
     vec![
         C::new("report.new", "New Report", "Publish › Report", new_report).inputs(new_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?: name (default: the selected layer), "name"?, "title"?, "fields"?: [names] (default: all), "where"?: sql, "selectedOnly"?: bool, "groups"?: [fields], "sort"?: field, "descending"?: bool, "page"?: "letter"|"a4"|…, "orientation"?: "portrait"|"landscape"}"#,
+            r#"{"layer"?: name|id (default: the selected layer), "name"?, "title"?, "fields"?: [names] (default: all), "where"?: sql, "selectedOnly"?: bool, "groups"?: [fields], "sort"?: field, "descending"?: bool, "page"?: "letter"|"a4"|…, "orientation"?: "portrait"|"landscape"}"#,
         ),
         C::new("report.update", "Report Properties", "Report", update).inputs(update_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_report).params(
-            r#"{"report"?: name|index, "name"?, "title"?, "layer"?, "where"?: sql, "selectedOnly"?, "sort"?: field|null, "descending"?, "page"?, "orientation"?, "width"?, "height"?: mm}"#,
+            r#"{"report"?: name|index, "name"?, "title"?, "layer"?: name|id, "where"?: sql, "selectedOnly"?, "sort"?: field|null, "descending"?, "page"?, "orientation"?, "width"?, "height"?: mm}"#,
         ),
         C::new("report.activate", "Open Report", "Browser", |s, p| {
             let i = index(s, p)?;
@@ -253,7 +253,7 @@ pub fn commands() -> Vec<C> {
             .when(need_report)
             .params(r#"{"report"?, "path": "*.rgisrpttemplate"}"#),
         C::new("report.open", "Import Report", "Publish › Report", open).inputs(open_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
-            r#"{"path"?: "*.rgisreport|*.rgisrpttemplate", "text"?: report JSON, "data"?: base64 file, "layer"?: the layer a template reports on (default: the selected layer)}"#,
+            r#"{"path"?: "*.rgisreport|*.rgisrpttemplate", "text"?: report JSON, "data"?: base64 file, "layer"?: name|id of the layer a template reports on (default: the selected layer)}"#,
         ),
     ]
 }
@@ -648,8 +648,8 @@ fn update(s: &mut Session, p: &Value) -> CmdResult {
     let old_name = r.name.clone();
     let mut renamed = None;
     let mut fitted = Fitted::default();
-    if let Some(n) = ps(p, "layer") {
-        let l = find_layer(s, n).ok_or_else(|| format!("no layer named '{n}'"))?;
+    if let Some(found) = given_layer_map(s, p) {
+        let l = found?.1;
         if l.is_raster() {
             return Err("reports list a feature layer's records, not a raster's".into());
         }
@@ -1562,8 +1562,8 @@ fn say_report_clipped(s: &mut Session, clipped: &ClippedTexts) {
 fn new_layer<'a>(input: &'a impl super::InputSource, p: &Value) -> Result<&'a Layer, String> {
     let context = input.input_context();
     let s = &context;
-    Ok(match ps(p, "layer") {
-        Some(n) => find_layer(input, n).ok_or_else(|| format!("no layer named '{n}'"))?,
+    Ok(match given_layer_map(input, p) {
+        Some(found) => found?.1,
         None => s.active_layer.and_then(|id| s.map().layer(id)).ok_or("select a layer, or pass layer")?,
     })
 }
@@ -1572,8 +1572,8 @@ fn new_layer<'a>(input: &'a impl super::InputSource, p: &Value) -> Result<&'a La
 fn import_layer(input: &impl super::InputSource, p: &Value, r: &mut Report) -> Result<(), String> {
     let context = input.input_context();
     let s = &context;
-    if let Some(n) = ps(p, "layer") {
-        r.layer = find_layer(input, n).ok_or_else(|| format!("no layer named '{n}'"))?.name.clone();
+    if let Some(found) = given_layer_map(input, p) {
+        r.layer = found?.1.name.clone();
     } else if find_layer(input, &r.layer).is_none() {
         // A template (or a report on a layer this project lacks) reports on the selected layer.
         r.layer = s
@@ -1595,6 +1595,20 @@ pub(super) fn names_layer(s: &Session, name: &str, id: u32) -> bool {
 /// reads while that map is active.
 pub(super) fn named_elsewhere(s: &Session, name: &str) -> bool {
     s.project.maps.iter().filter(|m| !std::ptr::eq(*m, s.map())).any(|m| m.layer_by_name(name).is_some())
+}
+
+/// The layer `layer` gives: by name as [`find_layer_map`] finds it, else by its id (or its id as
+/// text) in the active map, as `Session::layer_id` reads it (#3509); `None` when not given.
+fn given_layer_map<'a>(input: &'a impl super::InputSource, p: &Value) -> Option<Result<(&'a rustgis_map::Map, &'a Layer), String>> {
+    let context = input.input_context();
+    let map = context.map();
+    match p.get("layer")? {
+        Value::String(name) => {
+            find_layer_map(input, name).map(Ok).or_else(|| super::given_layer(map, p, "layer").map(|l| l.map(|l| (map, l))))
+        }
+        Value::Number(_) => super::given_layer(map, p, "layer").map(|l| l.map(|l| (map, l))),
+        _ => None,
+    }
 }
 
 /// Finds a literal feature layer active-map first, then in project order.
@@ -1691,8 +1705,8 @@ fn update_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::In
     let s = input;
     let report = s.project.reports.get(index_input(input, p)?).ok_or("no report")?;
     let mut inputs = object_inputs(input, p)?;
-    if let Some(name) = ps(p, "layer") {
-        let (map, layer) = find_layer_map(input, name).ok_or_else(|| format!("no layer named '{name}'"))?;
+    if let Some(found) = given_layer_map(input, p) {
+        let (map, layer) = found?;
         inputs.layers.push((map.instance_id(), layer.id));
         for sec in &report.sections {
             if let Section::Subreport { relationship, .. } = sec
@@ -1709,8 +1723,8 @@ fn update_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::In
 }
 /// Uses inline data/text precedence for pure import planning; path-held selectors remain unresolved.
 fn open_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
-    if let Some(name) = ps(p, "layer") {
-        return Ok(super::Inputs::layers([find_layer_map(input, name).ok_or_else(|| format!("no layer named '{name}'"))?]));
+    if let Some(found) = given_layer_map(input, p) {
+        return Ok(super::Inputs::layers([found?]));
     }
     let Some(text) = super::items::inline_text(p)? else {
         return Ok(super::Inputs::unresolved());
