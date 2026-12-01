@@ -383,10 +383,11 @@ pub(crate) struct Counts {
 fn reopen_where(s: &mut Session, which: impl Fn(&str) -> bool) -> Counts {
     let mut n = Counts::default();
     let wait = s.in_place_wait;
-    for src in s.project.maps.iter_mut().flat_map(|m| m.layers.iter_mut()).filter_map(|l| l.source.as_mut()) {
+    for layer in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
+        let Some(src) = &mut layer.source else { continue };
         let Some(path) = src.path.clone() else { continue };
         if (!src.is_open() || src.error.is_some()) && which(&path) {
-            match src.reopen() {
+            match src.reopen(&layer.dataset.fields) {
                 Ok(()) => n.opened += 1,
                 Err(_) => n.failed += 1,
             }

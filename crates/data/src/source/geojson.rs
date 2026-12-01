@@ -194,6 +194,19 @@ impl GeoJsonSource {
         Self::open_with(path, name, crate::io::BYTES_FLOOR)
     }
 
+    /// Opens a linked collection with known property names first, in saved layer order.
+    /// Other properties keep their inferred order. Missing names and changed types remain
+    /// visible in the fresh schema for the caller to reject. Every read decodes by property
+    /// name in this same order.
+    pub(super) fn open_path_for_fields(path: &Path, name: &str, saved: &[crate::Field]) -> Result<Self> {
+        let mut source = Self::open_path(path, name)?;
+        if !saved.is_empty() {
+            let positions: std::collections::HashMap<_, _> = saved.iter().enumerate().map(|(i, field)| (field.name.as_str(), i)).collect();
+            source.info.fields.sort_by_cached_key(|field| positions.get(field.name.as_str()).copied().unwrap_or(usize::MAX));
+        }
+        Ok(source)
+    }
+
     /// [`open_path`](Self::open_path), reading a file of at most `in_memory` bytes into memory to
     /// scan it, and a larger one through a buffer.
     pub(crate) fn open_with(path: &Path, name: &str, in_memory: u64) -> Result<GeoJsonSource> {

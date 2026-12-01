@@ -1627,6 +1627,7 @@ impl Project {
                 repairs.push((l.name.clone(), r));
             }
         }
+        let mut added_fields: Vec<String> = Vec::new();
         let mut notices: Vec<(ReadPart, NoticeText)> =
             layout_notices(&self.name, when, layouts_dropped, &repairs).into_iter().map(|n| (ReadPart::Layouts, n.into())).collect();
         let mut done = Repaired::default();
@@ -1853,12 +1854,12 @@ impl Project {
                 // before): reading a project fetches nothing with another session's keys.
                 if let Some(src) = &mut l.source {
                     l.dataset.windowed = true;
-                    if !src.is_open()
-                        && src.error.is_none()
-                        && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
-                        && let Err(e) = src.open()
-                    {
-                        log::warn!("{}: {e}", l.name);
+                    if !src.is_open() && src.error.is_none() && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed) {
+                        match l.open_saved_source() {
+                            Ok(Some(note)) => added_fields.push(note.prefixed(&l.name).text.to_string()),
+                            Ok(None) => {}
+                            Err(e) => log::warn!("{}: {e}", l.name),
+                        }
                     }
                 }
                 l.normalize_selection();
@@ -1871,6 +1872,13 @@ impl Project {
                 l.touch_geometry();
             }
             read_in_place(m);
+        }
+        // One notice, however many layers gained fields: the first few of them by name.
+        if !added_fields.is_empty() {
+            let more = added_fields.len().saturating_sub(5);
+            added_fields.truncate(5);
+            let more = if more > 0 { format!("; and {more} more layer(s)") } else { String::new() };
+            notices.push((ReadPart::Maps, format!("{}{more}", added_fields.join("; ")).into()));
         }
         notices.extend(done.notices(&self.name, when));
         notices

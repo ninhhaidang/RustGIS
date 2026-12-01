@@ -2450,7 +2450,8 @@ fn a_streamed_layer_says_its_view_reads_notes_once() {
         assert_eq!(notes(&s, mark), expected, "{name}: view reads");
         // Opened anew (the file may have changed), the source says it again, once.
         let mark = s.notice_mark();
-        s.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap().reopen().unwrap();
+        let layer = s.map_mut().layer_mut(id).unwrap();
+        layer.source.as_mut().unwrap().reopen(&layer.dataset.fields).unwrap();
         reads(&mut s);
         assert_eq!(notes(&s, mark), expected, "{name}: reopened");
         // Undo and redo bring back the same opening, not what it had said then: a snapshot taken
@@ -26235,7 +26236,7 @@ fn any_command_editing_a_streamed_layer_is_undone() {
         let l = &mut s.map_mut().layers[0];
         let reads = l.source.as_ref().unwrap().reads;
         let mut reopened = l.source.as_ref().unwrap().clone();
-        reopened.reopen()?;
+        reopened.reopen(&l.dataset.fields)?;
         reopened.reads = reads;
         l.source = Some(reopened);
         l.dataset.features[0].attrs[0] = rustgis_data::Value::Int(-1);
@@ -59240,7 +59241,8 @@ fn reads_made_ahead_are_taken_by_the_command() {
     // An opening replaced at the same path cannot trigger a new read under old authority.
     let id = s.run("layer.addData", &json!({"path": path.display().to_string(), "stream": true})).unwrap()["layer"].as_u64().unwrap();
     let read = crate::cmd::reads::read_ahead(&mut s, "layer.loadAll", &json!({"layer": id})).unwrap().run(&Control::new()).unwrap();
-    s.map_mut().layer_mut(id as u32).unwrap().source.as_mut().unwrap().reopen().unwrap();
+    let layer = s.map_mut().layer_mut(id as u32).unwrap();
+    layer.source.as_mut().unwrap().reopen(&layer.dataset.fields).unwrap();
     assert!(crate::cmd::reads::read_land(&mut s, read).unwrap_err().contains("source changed"));
     assert!(s.map().layer(id as u32).unwrap().is_streamed() && s.read_ahead.is_none());
 
@@ -59766,7 +59768,10 @@ fn prepared_reload_validates_live_presentation_and_refuses_stale_source_without_
                 l.dataset.fields.push(rustgis_data::Field::new("new_field", rustgis_data::FieldType::Integer));
                 l.labels.default.field = "new_field".into();
             }
-            "reopen" => s.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap().reopen().unwrap(),
+            "reopen" => {
+                let layer = s.map_mut().layer_mut(id).unwrap();
+                layer.source.as_mut().unwrap().reopen(&layer.dataset.fields).unwrap();
+            }
             "path" => s.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap().path = Some("missing.fgb".into()),
             "second reload" => {
                 s.run("layer.reloadData", &p).unwrap();

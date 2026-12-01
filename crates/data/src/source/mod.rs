@@ -720,6 +720,12 @@ pub trait FeatureSource: Send + Sync {
 
 /// Opens a file through its provider. `layer` names a table in a GeoPackage (default: the first).
 pub fn open_path(path: &Path, layer: Option<&str>) -> Result<Box<dyn FeatureSource>> {
+    open_path_for_fields(path, layer, &[])
+}
+
+/// Opens a linked file. GeoJSON reads properties by name and presents the saved names first.
+/// Formats with a declared column order retain that order.
+pub fn open_path_for_fields(path: &Path, layer: Option<&str>, saved: &[crate::Field]) -> Result<Box<dyn FeatureSource>> {
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     match ext(path).as_str() {
         "parquet" | "geoparquet" => Ok(Box::new(parquet::ParquetSource::open_path(path, &name)?)),
@@ -730,12 +736,12 @@ pub fn open_path(path: &Path, layer: Option<&str>) -> Result<Box<dyn FeatureSour
         // Only large GeoJSON files are read in place (see `geojson`); `is_source_name` leaves
         // them out.
         #[cfg(not(target_arch = "wasm32"))]
-        "geojson" | "json" => Ok(Box::new(geojson::GeoJsonSource::open_path(path, &name)?)),
+        "geojson" | "json" => Ok(Box::new(geojson::GeoJsonSource::open_path_for_fields(path, &name, saved)?)),
         // Only large Shapefiles are read in place (see `shp`); `is_source_name` leaves them out.
         #[cfg(not(target_arch = "wasm32"))]
         "shp" => Ok(Box::new(shp::ShpSource::open_path(path, &name)?)),
         other => {
-            let _ = layer;
+            let _ = (layer, saved);
             Err(DataError::Unsupported(other.to_string()))
         }
     }

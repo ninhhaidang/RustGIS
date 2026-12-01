@@ -437,12 +437,14 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
     {
         let (id, name, edit) = gpkg_layer(s, p)?;
         let old = s.map().layer(id).ok_or("no such layer")?;
-        let Candidate { dataset, edit: baseline, notes, matched } = read_candidate(&old.dataset.name, &edit)?;
+        let Candidate { mut dataset, edit: baseline, mut notes, matched } = read_candidate(&old.dataset.name, &edit)?;
         let n = dataset.features.len();
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         if l.dataset.geometry_type != dataset.geometry_type {
             l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol::default_for(dataset.geometry_type, id));
         }
+        notes.extend(l.removed_source_fields_note(&dataset.fields).map(rustgis_data::loss::Note::plain));
+        l.keep_aliases(&mut dataset.fields);
         l.dataset = dataset;
         l.gpkg = Some(baseline);
         l.selection.clear();

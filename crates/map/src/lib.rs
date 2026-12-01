@@ -603,7 +603,7 @@ impl Layer {
                 self.renderer = Renderer::Single(Symbol::default_for(info.geometry_type, seed));
             }
             self.dataset.geometry_type = info.geometry_type;
-            self.dataset.fields = info.fields.clone();
+            self.dataset.fields = Self::replacement_fields(&self.dataset.fields, &info.fields);
             self.dataset.crs = info.coordinate_system();
             // The new source's Z and M, which reading it drops (see `Dataset::zm_dropped`).
             self.dataset.zm_dropped = info.zm_dropped;
@@ -615,6 +615,44 @@ impl Layer {
         moved
     }
 
+    /// Names the first few saved fields a replaced source's `fresh` ones don't have, which go, with the
+    /// names a person gave them.
+    pub fn removed_source_fields_note(&self, fresh: &[rustgis_data::Field]) -> Option<String> {
+        Self::removed_fields_note(&self.dataset.fields, fresh)
+    }
+
+    /// Gives `fresh` fields, read anew, the aliases the layer's own fields of those names have.
+    pub fn keep_aliases(&self, fresh: &mut [rustgis_data::Field]) {
+        for field in fresh {
+            if let Some(alias) = self.dataset.fields.iter().find(|saved| saved.name == field.name).and_then(|saved| saved.alias.clone()) {
+                field.alias = Some(alias);
+            }
+        }
+    }
+
+    fn removed_fields_note(saved: &[rustgis_data::Field], fresh: &[rustgis_data::Field]) -> Option<String> {
+        let removed: Vec<_> = saved.iter().filter(|saved| !fresh.iter().any(|field| field.name == saved.name)).collect();
+        if removed.is_empty() {
+            return None;
+        }
+        let count = removed.len();
+        let columns = if count == 1 { "column" } else { "columns" };
+        let names = removed.iter().take(5).map(|field| format!("'{}'", field.name.escape_debug())).collect::<Vec<_>>().join(", ");
+        let more = if count > 5 { format!(" and {} more", count - 5) } else { String::new() };
+        Some(format!("the replaced source no longer has {count} saved {columns}: {names}{more}"))
+    }
+
+    /// The replacement reader's fields, in the order it decodes them: the saved one where the name and
+    /// type are the same, and the saved alias, the name a person gave it, where only the type changed.
+    fn replacement_fields(saved: &[rustgis_data::Field], fresh: &[rustgis_data::Field]) -> Vec<rustgis_data::Field> {
+        let kept = |field: &rustgis_data::Field| match saved.iter().find(|old| old.name == field.name) {
+            Some(old) if old.ty == field.ty => old.clone(),
+            Some(old) => rustgis_data::Field { alias: old.alias.clone().or_else(|| field.alias.clone()), ..field.clone() },
+            None => field.clone(),
+        };
+        fresh.iter().map(kept).collect()
+    }
+
     /// Reopens a source whose contents a command deliberately replaced. Its new header is
     /// authoritative; retain aliases for unchanged columns, but discard the old window before
     /// any new rows can be paired with it. Obsolete label moves are reset with a counted note,
@@ -624,7 +662,7 @@ impl Layer {
         let moved: usize = std::iter::once(&self.labels.default).chain(&self.labels.classes).map(|class| class.moved.len()).sum();
         self.labels.default.moved.clear();
         self.labels.classes.iter_mut().for_each(|class| class.moved.clear());
-        let reopened = source.reopen();
+        let reopened = source.reopen(&self.dataset.fields);
         if moved > 0 {
             source.saw_read_notes(&[format!("{moved} saved label move(s) reset: replacement data may reuse feature ids").into()]);
         }
@@ -634,34 +672,13 @@ impl Layer {
             return Err(error);
         }
         if let Some(info) = source.info() {
-            let removed: Vec<_> = self
-                .dataset
-                .fields
-                .iter()
-                .filter(|saved| !info.fields.iter().any(|fresh| fresh.name == saved.name))
-                .map(|field| field.name.clone())
-                .collect();
-            self.dataset.fields = info
-                .fields
-                .iter()
-                .map(|fresh| {
-                    self.dataset
-                        .fields
-                        .iter()
-                        .find(|saved| saved.name == fresh.name && saved.ty == fresh.ty)
-                        .cloned()
-                        .unwrap_or_else(|| fresh.clone())
-                })
-                .collect();
+            let removed = Self::removed_fields_note(&self.dataset.fields, &info.fields);
+            self.dataset.fields = Self::replacement_fields(&self.dataset.fields, &info.fields);
             self.dataset.geometry_type = info.geometry_type;
             self.dataset.crs = info.coordinate_system();
             self.dataset.zm_dropped = info.zm_dropped;
-            if !removed.is_empty() {
-                let count = removed.len();
-                let columns = if count == 1 { "column" } else { "columns" };
-                let names = removed.iter().take(5).map(|name| format!("'{}'", name.escape_debug())).collect::<Vec<_>>().join(", ");
-                let more = if count > 5 { format!(" and {} more", count - 5) } else { String::new() };
-                source.saw_read_notes(&[format!("the replaced source no longer has {count} saved {columns}: {names}{more}").into()]);
+            if let Some(removed) = removed {
+                source.saw_read_notes(&[removed.into()]);
             }
         }
         self.touch_replacement();
@@ -798,6 +815,36 @@ impl Layer {
         }
     }
 
+    /// Opens a saved project's source. A linked GeoJSON has already scanned its properties
+    /// by the time it opens, so adopt compatible additions before any window or export reads.
+    /// A refusal also closes the direct chunk paths until the schema is reconciled.
+    pub fn open_saved_source(&mut self) -> Result<Option<rustgis_data::loss::Note>, String> {
+        let Some(source) = &mut self.source else { return Ok(None) };
+        source.open_for_fields(&self.dataset.fields)?;
+        let Some(info) = self.source.as_ref().and_then(source::SourceLayer::info).filter(|info| info.format == "GeoJSON") else {
+            return Ok(None);
+        };
+        match self.fields_from_source(&info.fields, info.format) {
+            Ok(fields) => {
+                // Project repair checks any saved rows against the schema they were saved with.
+                // A normal linked project has no rows to check and can adopt the fields now.
+                if !self.dataset.features.is_empty() {
+                    return Ok(None);
+                }
+                let note = self.added_source_fields_note(&fields);
+                self.dataset.fields = fields;
+                Ok(note)
+            }
+            Err(error) => {
+                if let Some(source) = &mut self.source {
+                    source.schema_refused = true;
+                    source.error = Some(error.clone());
+                }
+                Err(error)
+            }
+        }
+    }
+
     /// Keeps a streamed layer's features up with the view (longitude/latitude): takes a finished
     /// read, and starts one when the view has moved beyond what was read. With `block`, reads in
     /// place and waits (for exports). Returns whether a read is still running.
@@ -813,7 +860,7 @@ impl Layer {
         let Some(src) = &mut self.source else { return false };
         if !src.is_open() {
             // Opened once after a project loads; a failure is kept, not retried every frame.
-            if src.error.is_some() || src.open().is_err() {
+            if src.error.is_some() || src.open_for_fields(&self.dataset.fields).is_err() {
                 return false;
             }
             // A source by its web address opens off the frame: an export waits for it.
@@ -1019,7 +1066,7 @@ impl Layer {
             return None;
         }
         let count = fields.len() - saved;
-        let names = fields.iter().skip(saved).take(5).map(|f| format!("'{}'", f.name)).collect::<Vec<_>>().join(", ");
+        let names = fields.iter().skip(saved).take(5).map(|f| format!("'{}'", f.name.escape_debug())).collect::<Vec<_>>().join(", ");
         let more = if count > 5 { format!(" and {} more", count - 5) } else { String::new() };
         Some(format!("the source has {count} field(s) not listed in the saved layer, read with: {names}{more}").into())
     }
@@ -1217,7 +1264,7 @@ impl Layer {
         let Some(src) = &self.source else { return Ok(None) };
         let mut copy = src.clone();
         if !copy.is_open() {
-            copy.open()?;
+            copy.open_for_fields(&self.dataset.fields)?;
             // A source by its web address may still be opening in the background (the view or the
             // project started it): wait for it, as an export does, rather than read nothing.
             copy.wait_open(std::time::Duration::from_secs(30));

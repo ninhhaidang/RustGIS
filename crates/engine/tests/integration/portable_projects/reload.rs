@@ -36,12 +36,265 @@ fn loaded(s: &Session, id: u32) -> Dataset {
     s.map().layer(id).unwrap().load_all().unwrap()
 }
 
+/// Layers that all gained properties are said in one notice when their project opens.
+#[test]
+fn linked_geojson_layers_that_gained_properties_are_one_notice() {
+    let f = Fixture::new("linked-geojson-one-notice");
+    let project = f.file("points.rgis");
+    let write = |name: &str, properties: &str| {
+        let geometry = r#"{"type":"Point","coordinates":[2,48]}"#;
+        let feature = format!(r#"{{"type":"Feature","properties":{properties},"geometry":{geometry}}}"#);
+        std::fs::write(f.file(name), format!(r#"{{"type":"FeatureCollection","features":[{feature}]}}"#)).unwrap();
+    };
+    let names: Vec<String> = (0..7).map(|i| format!("layer{i}.geojson")).collect();
+    let mut s = session();
+    for name in &names {
+        write(name, r#"{"b":20}"#);
+        add_stream(&mut s, &f.file(name), None);
+    }
+    s.run("project.saveAs", &json!({"path": project})).unwrap();
+    for name in &names {
+        write(name, r#"{"a":10,"b":20}"#);
+    }
+    let mut s = session();
+    s.run("project.open", &json!({"path": project})).unwrap();
+    let said = s.notices_since(0);
+    let said: Vec<_> = said.iter().filter(|n| n.text.contains("not listed in the saved layer")).collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(said[0].text.matches("read with: 'a'").count() == 5 && said[0].text.ends_with("; and 2 more layer(s)"), "{said:?}");
+}
+
+/// A linked GeoJSON discovers properties by name, even when they sort between saved columns.
+/// A window, a whole read and a streamed export must assign each value to the same name.
+#[test]
+fn linked_geojson_adopts_new_properties_on_reopen() {
+    let f = Fixture::new("linked-geojson-columns");
+    let path = f.file("points.geojson");
+    let project = f.file("points.rgis");
+    let write = |properties: &str| {
+        std::fs::write(
+            &path,
+            format!(
+                r#"{{"type":"FeatureCollection","features":[{{"type":"Feature","properties":{properties},"geometry":{{"type":"Point","coordinates":[2,48]}}}}]}}"#
+            ),
+        )
+        .unwrap();
+    };
+    write(r#"{"b":20,"d":40}"#);
+    let mut s = session();
+    let id = add_stream(&mut s, &path, None);
+    s.map_mut().layer_mut(id).unwrap().dataset.fields[1].alias = Some("Saved D".into());
+    s.run("project.saveAs", &json!({"path": project})).unwrap();
+    drop(s);
+
+    let reopen = |path: &Path| {
+        let mut s = session();
+        s.run("project.open", &json!({"path": path})).unwrap();
+        s
+    };
+    let check_values = |ds: &Dataset| {
+        assert_eq!(ds.features.len(), 1);
+        for (name, value) in [("a", 10), ("b", 20), ("c", 30), ("d", 40), ("e", 50)] {
+            assert_eq!(ds.value(0, ds.field_index(name).unwrap()), &Value::Int(value), "{name}");
+        }
+    };
+    let view = rustgis_engine::geom::Extent::new(1.0, 47.0, 3.0, 49.0);
+    let added_note = |s: &Session| s.notices_since(0).iter().filter(|n| n.text.contains("field(s) not listed in the saved layer")).count();
+    write(r#"{"b":20,"d":40,"a":10,"c":30,"e":50}"#);
+    let mut s = reopen(&project);
+    let info = s.run("info.project", &json!({})).unwrap();
+    check_values(&loaded(&s, id));
+    let layer = &info["layers"][0];
+    assert_eq!(layer["loaded"], 0);
+    assert_eq!(layer["fields"], json!(["b (Long)", "d (Long)", "a (Long)", "c (Long)", "e (Long)"]));
+    assert_eq!(added_note(&s), 1);
+    assert!(
+        s.notices_since(0)
+            .iter()
+            .any(|n| { n.text.contains("points: the source has 3 field(s) not listed in the saved layer, read with: 'a', 'c', 'e'") })
+    );
+
+    let out = f.file("export.geojson");
+    s.run("share.exportLayer", &json!({"layer": id, "path": out})).unwrap();
+    check_values(&io::read_path(&out).unwrap().0);
+    let layer = s.map_mut().layer_mut(id).unwrap();
+    layer.sync_source(&view, true);
+    check_values(&layer.dataset);
+    assert_eq!(layer.dataset.fields[1].alias.as_deref(), Some("Saved D"));
+    assert!(layer.source.as_mut().unwrap().take_read_notes().is_empty());
+    assert_eq!(added_note(&s), 1);
+
+    let updated = f.file("updated.rgis");
+    s.run("project.saveAs", &json!({"path": updated})).unwrap();
+    let s = reopen(&updated);
+    check_values(&loaded(&s, id));
+    assert_eq!(added_note(&s), 0);
+
+    for properties in [r#"{"d":40}"#, r#"{"b":"twenty","d":40}"#] {
+        write(properties);
+        let mut s = reopen(&project);
+        let refused = f.file("refused.geojson");
+        let err = s.run("share.exportLayer", &json!({"layer": id, "path": refused})).unwrap_err();
+        assert!(err.contains("columns no longer match the saved layer at 'b'"), "{err}");
+        assert!(!refused.exists());
+        let layer = s.map_mut().layer_mut(id).unwrap();
+        assert!(layer.load_all().unwrap_err().contains("at 'b'"));
+        layer.sync_source(&view, true);
+        assert!(layer.dataset.features.is_empty());
+        assert_eq!(layer.dataset.fields[0], Field::new("b", FieldType::Integer));
+        assert_eq!(added_note(&s), 0);
+    }
+}
+
+/// Repair and Reload must keep the saved field that a query already resolves when an
+/// exact-name property was appended on reopen but sorts before its case-insensitive twin.
+#[test]
+fn linked_geojson_replacement_keeps_reopened_field_bindings() {
+    let f = Fixture::new("linked-geojson-replacement");
+    let path = f.file("points.geojson");
+    let project = f.file("points.rgis");
+    let write = |added| {
+        let mut features = Vec::new();
+        for (x, keep, name, kind, pick) in [(2, 1, "Shown", "town", 42), (3, 0, "Hidden", "city", 7)] {
+            let mut properties = json!({"keep": keep, "label": name, "kind": kind, "pick": pick});
+            if added {
+                properties["KEEP"] = json!(1 - keep);
+            }
+            features.push(json!({"type": "Feature", "properties": properties, "geometry": {"type": "Point", "coordinates": [x, 48]}}));
+        }
+        std::fs::write(&path, json!({"type": "FeatureCollection", "features": features}).to_string()).unwrap();
+    };
+    write(false);
+    let view = rustgis_engine::geom::Extent::new(1.0, 47.0, 4.0, 49.0);
+    let mut s = session();
+    let id = add_stream(&mut s, &path, None);
+    s.map_mut().layer_mut(id).unwrap().sync_source(&view, true);
+    s.run("layer.symbology", &json!({"layer": id, "type": "unique", "field": "kind"})).unwrap();
+    s.run("labels.field", &json!({"layer": id, "field": "label"})).unwrap();
+    s.run("layer.definitionQuery", &json!({"layer": id, "where": "keep = 1"})).unwrap();
+    let layer = s.map_mut().layer_mut(id).unwrap();
+    let pick = layer.dataset.field_index("pick").unwrap();
+    layer.dataset.fields[pick].alias = Some("Selection code".into());
+    let rustgis_engine::map::Renderer::Unique { classes, other, .. } = &layer.renderer else {
+        panic!("expected the fixture's unique-value renderer");
+    };
+    let town = classes.iter().find(|(value, _)| value == "town").unwrap().1;
+    assert_ne!(town, *other);
+    s.run("project.saveAs", &json!({"path": project})).unwrap();
+    drop(s);
+    write(true);
+    let open = |path: &Path| {
+        let mut s = session();
+        s.run("project.open", &json!({"path": path})).unwrap();
+        s
+    };
+    let check = |s: &mut Session, stage: &str| {
+        let layer = s.map_mut().layer_mut(id).unwrap();
+        layer.sync_source(&view, true);
+        let ds = &layer.dataset;
+        let shown: Vec<_> = layer.visible_rows().iter().enumerate().filter_map(|(row, visible)| visible.then_some(row)).collect();
+        assert_eq!(shown.len(), 1, "{stage}");
+        let row = shown[0];
+        assert_eq!(ds.value(row, ds.field_index("pick").unwrap()), &Value::Int(42), "{stage}: definition query selected the wrong row");
+        for (name, expected) in [
+            ("keep", Value::Int(1)),
+            ("KEEP", Value::Int(0)),
+            ("kind", Value::Text("town".into())),
+            ("label", Value::Text("Shown".into())),
+            ("pick", Value::Int(42)),
+        ] {
+            let at = ds.fields.iter().position(|f| f.name == name).unwrap();
+            assert_eq!(ds.value(row, at), &expected, "{stage}: {name}");
+        }
+        assert_eq!(layer.symbol(row), town, "{stage}");
+        assert_eq!(ds.fields[ds.field_index("pick").unwrap()].alias.as_deref(), Some("Selection code"), "{stage}");
+
+        let out = f.file(&format!("{stage}.geojson"));
+        s.run("share.exportLayer", &json!({"layer": id, "path": out})).unwrap();
+        let exported: serde_json::Value = serde_json::from_slice(&std::fs::read(out).unwrap()).unwrap();
+        assert_eq!(exported["features"].as_array().unwrap().len(), 1, "{stage}");
+        assert_eq!(
+            exported["features"][0]["properties"],
+            json!({"keep": 1, "KEEP": 0, "kind": "town", "label": "Shown", "pick": 42}),
+            "{stage}"
+        );
+        assert_eq!(s.run("select.byAttributes", &json!({"layer": id, "where": "pick = 42"})).unwrap()["selected"], 1, "{stage}");
+        let mut labels = Session::new(s.project.clone());
+        let annotation = labels.run("labels.convert", &json!({"layer": id})).unwrap()["layer"].as_u64().unwrap() as u32;
+        let ds = &labels.map().layer(annotation).unwrap().dataset;
+        assert_eq!(ds.features.len(), 1, "{stage}");
+        assert_eq!(ds.value(0, ds.field_index("TEXT").unwrap()), &Value::Text("Shown".into()), "{stage}");
+    };
+    let saved = f.file("with-added-property.rgis");
+    let mut s = open(&project);
+    check(&mut s, "adopted");
+    s.run("project.saveAs", &json!({"path": saved})).unwrap();
+    let mut reloaded = open(&saved);
+    reloaded.run("layer.reloadData", &json!({"layer": id})).unwrap();
+    check(&mut reloaded, "reloaded");
+    let reloaded_project = f.file("reloaded.rgis");
+    reloaded.run("project.saveAs", &json!({"path": reloaded_project})).unwrap();
+    check(&mut open(&reloaded_project), "reload-reopened");
+
+    let relocated = f.file("relocated.geojson");
+    std::fs::rename(&path, &relocated).unwrap();
+    let mut repaired = open(&saved);
+    repaired.run("layer.repairSource", &json!({"layer": id, "path": relocated})).unwrap();
+    check(&mut repaired, "repaired");
+    let repaired_project = f.file("repaired.rgis");
+    repaired.run("project.saveAs", &json!({"path": repaired_project})).unwrap();
+    check(&mut open(&repaired_project), "reopened");
+}
+
 fn first_point(ds: &Dataset) -> Coord {
     // In longitude/latitude, from the system the layer holds its coordinates in.
     let ds = ds.in_lonlat().unwrap();
     match ds.features[0].geometry.as_ref().unwrap() {
         Geometry::Point(at) => *at,
         other => panic!("expected fixture point, got {other:?}"),
+    }
+}
+
+/// Repair follows the replacement header order and keeps aliases only for unchanged fields.
+#[test]
+fn vector_replacement_keeps_aliases_by_name() {
+    for ext in ["shp", "fgb"] {
+        let f = Fixture::new("replacement-aliases");
+        let path = f.file(&format!("points.{ext}"));
+        let replacement = f.file(&format!("moved.{ext}"));
+        let original = points(&["stable", "changed", "gone"], Some(2.0));
+        io::write_path(&original, &path).unwrap();
+        let mut s = session();
+        let id = add_stream(&mut s, &path, None);
+        let fields = &mut s.map_mut().layer_mut(id).unwrap().dataset.fields;
+        for field in fields {
+            field.alias = Some(format!("Saved {}", field.name));
+        }
+        let mut fresh = Dataset::new(
+            "Replacement",
+            GeometryType::Point,
+            vec![Field::new("changed", FieldType::Text), Field::new("stable", FieldType::Integer)],
+        );
+        fresh.push(Some(Geometry::Point(Coord::new(2.0, 48.0))), vec![Value::Text("new".into()), Value::Int(42)]);
+        io::write_path(&fresh, &replacement).unwrap();
+        // A field the replacement doesn't have goes, with its alias, and is said; nothing is when none does.
+        let gone = |s: &Session, mark| {
+            let said = s.notices_since(mark);
+            said.iter().filter(|n| n.text.contains("no longer has 1 saved column: 'gone'")).count()
+        };
+        let mark = s.notice_mark();
+        s.run("layer.repairSource", &json!({"layer": id, "path": replacement})).unwrap();
+        assert_eq!(gone(&s, mark), 1, "{ext}");
+        let mark = s.notice_mark();
+        s.run("layer.reloadData", &json!({"layer": id})).unwrap();
+        assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("no longer has")), "{ext}");
+        let ds = loaded(&s, id);
+        assert_eq!(ds.fields.iter().map(|field| field.name.as_str()).collect::<Vec<_>>(), ["changed", "stable"], "{ext}");
+        assert_eq!(ds.fields[0].ty, FieldType::Text, "{ext}");
+        assert_eq!(ds.fields[0].alias.as_deref(), Some("Saved changed"), "{ext}");
+        assert_eq!(ds.fields[1].alias.as_deref(), Some("Saved stable"), "{ext}");
+        assert_eq!(ds.value(0, 0), &Value::Text("new".into()), "{ext}");
+        assert_eq!(ds.value(0, 1), &Value::Int(42), "{ext}");
     }
 }
 
@@ -366,6 +619,8 @@ fn editable_gpkg_reload_observes_wal_refuses_every_dirty_kind_and_discards_only_
         .unwrap();
         let mut s = session();
         let id = s.run("gpkg.addLayer", &json!({"path": path, "table": "b"})).unwrap()["layer"].as_u64().unwrap() as u32;
+        s.map_mut().layer_mut(id).unwrap().dataset.fields.iter_mut().find(|f| f.name == "name").unwrap().alias = Some("Saved name".into());
+        let alias = |s: &Session| s.map().layer(id).unwrap().dataset.fields.iter().find(|f| f.name == "name").unwrap().alias.clone();
         match kind {
             "insert" => {
                 s.run("edit.addFeature", &json!({"layer": id, "geometry": {"type": "Point", "coordinates": [3.0, 49.0]}, "attributes": {"name": "local insert"}})).unwrap();
@@ -391,6 +646,7 @@ fn editable_gpkg_reload_observes_wal_refuses_every_dirty_kind_and_discards_only_
         assert_eq!(s.map().layer(id).unwrap().dataset, dirty);
         let result = s.run("layer.reloadData", &json!({"layer": id, "discardEdits": true})).unwrap();
         assert_eq!(result, json!({"layer": id, "path": path, "table": "b"}));
+        assert_eq!(alias(&s).as_deref(), Some("Saved name"));
         let fresh = &s.map().layer(id).unwrap().dataset;
         assert_eq!(fresh.features.len(), 2);
         assert_eq!(fresh.value(0, fresh.field_index("name").unwrap()), &Value::Text("external".into()));
@@ -408,6 +664,9 @@ fn editable_gpkg_reload_observes_wal_refuses_every_dirty_kind_and_discards_only_
         s.run("gpkg.saveEdits", &json!({"layer": id})).unwrap();
         let disk: String = c.query_row("SELECT name FROM b WHERE fid = 1", [], |r| r.get(0)).unwrap();
         assert_eq!(disk, "saved after reload", "saving must use the refreshed optimistic baseline");
+        s.run("edit.setValue", &json!({"layer": id, "row": 0, "field": "name", "value": "to discard"})).unwrap();
+        s.run("gpkg.discardEdits", &json!({"layer": id})).unwrap();
+        assert_eq!(alias(&s).as_deref(), Some("Saved name"));
         let untouched: i64 = c.query_row("SELECT count(*) FROM a", [], |r| r.get(0)).unwrap();
         assert_eq!(untouched, 1, "the selected table must not drift to the first table");
     }

@@ -1080,7 +1080,7 @@ fn rebind_connection(s: &mut Session, c: &Connection) -> usize {
                 // is); one not open yet, or whose open failed, opens on the next sync.
                 if changed {
                     if source.is_open() {
-                        let _ = source.reopen();
+                        let _ = source.reopen(&l.dataset.fields);
                     } else {
                         source.clear_error();
                     }

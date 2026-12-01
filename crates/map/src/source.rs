@@ -1146,6 +1146,11 @@ impl SourceLayer {
 
     /// Opens a replacement with fresh handles, windows, caches and selection.
     pub fn relinked(&self, path: &str, table: Option<&str>) -> Result<SourceLayer, String> {
+        self.relinked_for_fields(path, table, &[])
+    }
+
+    /// Opens a replacement, decoding linked GeoJSON properties in the layer's saved order.
+    pub fn relinked_for_fields(&self, path: &str, table: Option<&str>, fields: &[rustgis_data::Field]) -> Result<SourceLayer, String> {
         use rustgis_data::loss::{Counted, Finder, Note, Tally};
         if self.embedded.is_some() || self.postgis.is_some() || self.mysql.is_some() || self.sqlserver.is_some() {
             return Err("the layer reads a database or data kept in the project: there's no file to repair".into());
@@ -1256,7 +1261,7 @@ impl SourceLayer {
                     rustgis_data::source::open_path(std::path::Path::new(path), new.table.as_deref()).map_err(|e| named(&e.to_string()))?,
                 ));
             } else {
-                new.open().map_err(|e| named(&e))?;
+                new.open_for_fields(fields).map_err(|e| named(&e))?;
             }
         }
         // Opening a header alone doesn't establish that its payload is readable. Probe the
@@ -1535,9 +1540,14 @@ impl SourceLayer {
         }
     }
 
-    /// Opens the source again (after a project loads). Web addresses and native FlatGeobuf date
-    /// scans open off the frame: `Ok` while pending, open once a later call installs the result.
+    /// Opens a standalone source in its inferred or declared field order. Web addresses and
+    /// native FlatGeobuf date scans open off the frame and return `Ok` while pending.
     pub fn open(&mut self) -> Result<(), String> {
+        self.open_for_fields(&[])
+    }
+
+    /// Opens a linked layer with its saved field order where the file supports name-based reads.
+    pub(crate) fn open_for_fields(&mut self, fields: &[rustgis_data::Field]) -> Result<(), String> {
         rustgis_data::source::remote::check_still(&rustgis_data::source::remote::current_still())?;
         if self.reconnect_required {
             self.error = Some(RECONNECT_REQUIRED.into());
@@ -1639,10 +1649,10 @@ impl SourceLayer {
                     rustgis_data::source::shp::ShpSource::open_path_in(std::path::Path::new(p), name, Some(crs))
                         .map(|src| Box::new(src) as Box<dyn FeatureSource>)
                 } else {
-                    rustgis_data::source::open_path(std::path::Path::new(p), self.table.as_deref())
+                    rustgis_data::source::open_path_for_fields(std::path::Path::new(p), self.table.as_deref(), fields)
                 }
                 #[cfg(target_arch = "wasm32")]
-                rustgis_data::source::open_path(std::path::Path::new(p), self.table.as_deref())
+                rustgis_data::source::open_path_for_fields(std::path::Path::new(p), self.table.as_deref(), fields)
             };
             match (opened, &self.duckdb) {
                 // Queries and server origins retain their existing restoration restrictions.
@@ -1988,8 +1998,9 @@ impl SourceLayer {
 
     /// Opens the source afresh, forgetting a failed or never-started open (and the window read
     /// from the old one): a source by its web address read again once what signs it has changed
-    /// (its address, or the login behind it). Its symbology and place in the project stay.
-    pub fn reopen(&mut self) -> Result<(), String> {
+    /// (its address, or the login behind it). Pass the owning layer's current fields so a
+    /// name-based reader keeps their order, even after the layer's schema has changed.
+    pub fn reopen(&mut self, fields: &[rustgis_data::Field]) -> Result<(), String> {
         self.handle = None;
         self.opening = None;
         self.pending = None;
@@ -2007,7 +2018,7 @@ impl SourceLayer {
         self.not_utf8_said = false;
         self.forget_read_notes();
         self.reset();
-        self.open()
+        self.open_for_fields(fields)
     }
 
     /// Leaves a read under way to the layer this one was copied from, which takes it when it
