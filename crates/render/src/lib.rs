@@ -6798,6 +6798,9 @@ fn render_frame(
                                 rings[usize::from(clip)].get_or_init(|| area_labels::shown_rings(ctx, g, shown, clip)).as_ref()
                             };
                             let pole = |clip: bool| area_labels::pole(ctx, ringed(clip)?.clone(), bw / bh, shown);
+                            // The place a search found, in the view shown, and whether it searched
+                            // the part in view: what the places further inside are counted from.
+                            let mut search_origin = None;
                             // Where it goes first, when that isn't its label point: locked there,
                             // the map place it was locked at (not what a search finds now, as along
                             // a flat stretch many places are as good); not locked, the pole, when a
@@ -6814,17 +6817,23 @@ fn render_frame(
                                     Some((x as f32, y as f32)).filter(|&at| point.is_some() || in_view(at))
                                 }
                                 Some(_) => None,
-                                None => pole(false)
-                                    .filter(|&(_, (px, py))| on_shown((f64::from(px), f64::from(py))))
-                                    .or_else(|| if own_seen { None } else { pole(true) })
-                                    .map(|(here, _)| here),
+                                None => {
+                                    let whole = pole(false);
+                                    let inside = whole
+                                        .filter(|&(_, (px, py))| on_shown((f64::from(px), f64::from(py))))
+                                        .map(|found| (found, false))
+                                        .or_else(|| if own_seen { None } else { pole(true).map(|found| (found, true)) });
+                                    // (With none in view, the whole one's: places near it may be.)
+                                    search_origin = inside.or(whole.map(|found| (found, false))).map(|((_, there), clip)| (there, clip));
+                                    inside.map(|((here, _), _)| here)
+                                }
                             };
                             // Its label point, where that is a place for it: not one out of view
                             // when it has a place in view.
                             let own = point.is_some() && (first.is_none() || locked_at.is_some() || own_seen);
-                            // Locked at a place round the polygon, it needs neither place inside.
-                            let locked_round = locked_at.is_some_and(|place| place >= 2);
-                            if tries && !own && first.is_none() && !locked_round {
+                            // Locked at a later place, it needs neither of the first two.
+                            let locked_later = locked_at.is_some_and(|place| place >= 2);
+                            if tries && !own && first.is_none() && !locked_later {
                                 continue;
                             }
                             // A callout's line goes back to the place inside when the label point
@@ -6839,16 +6848,18 @@ fn render_frame(
                                 Some(globe) => globe.inverse(f64::from(x), f64::from(y)),
                                 None => flat.inverse(view.camera.to_map(f64::from(x), f64::from(y), view.width, view.height)),
                             };
-                            // After both places inside, a name wider or taller than the box of its
-                            // part goes round that box, upright in the view shown (#3484): the
-                            // places a point's label tries, each as far off the box's side or corner.
-                            // A name that fits stays on its own polygon: off the box of a large one it
-                            // would read as another's. Not a label turned by its expression, whose box
-                            // this isn't. A place off the view, or with none on the map for a lock to
-                            // keep (past the globe's edge), isn't one, but keeps its slot.
-                            let mut round = Vec::new();
-                            if let Some(place) = locked_at.filter(|_| tries && locked_round) {
-                                // Locked there: the map place it was locked at, as the first inside is,
+                            // After the first two places, those a point's label tries, in that order.
+                            // A name wider or taller than the box of its part goes round that box
+                            // (#3484), each as far off the box's side or corner. One that fits stays
+                            // on its own polygon, off whose box it would read as another's: it goes
+                            // a text box away from the first place, then two, where the whole of it
+                            // is inside the polygon and in view (#3500). All upright in the view
+                            // shown, and none for a label turned by its expression, whose box this
+                            // isn't. A place not tried, or with none on the map for a lock to keep
+                            // (past the globe's edge), keeps its slot.
+                            let mut later = Vec::new();
+                            if let Some(place) = locked_at.filter(|_| tries && locked_later) {
+                                // Locked there: the map place it was locked at, as the first is,
                                 // and like it no label where that has no place in this view.
                                 let target = map.label_lock_line_anchors.get(&key).copied().and_then(|anchor| match &globe {
                                     Some(globe) => globe.forward(anchor),
@@ -6856,55 +6867,86 @@ fn render_frame(
                                 });
                                 let Some((x, y)) = target else { continue };
                                 // The slots before it (the label point's is the first), then its own.
-                                round.resize(usize::from(place) - 2, LabelPlace::from((f32::NAN, f32::NAN)));
-                                round.push(LabelPlace::from((x as f32, y as f32)));
+                                later.resize(usize::from(place) - 2, LabelPlace::from((f32::NAN, f32::NAN)));
+                                later.push(LabelPlace::from((x as f32, y as f32)));
                             } else if tries
                                 && turned.is_none()
                                 && locked_at.is_none()
                                 && let Some((left, top, right, bottom)) = ringed(false).and_then(|r| area_labels::around(r))
-                                && (bw * label_factor > right - left || bh * label_factor > bottom - top)
                             {
-                                let along = |d: f32, lo: f32, hi: f32| {
-                                    if d < 0.0 {
-                                        lo
-                                    } else if d > 0.0 {
-                                        hi
-                                    } else {
-                                        (lo + hi) / 2.0
-                                    }
-                                };
-                                round.extend(LabelPlacement::Center.alternatives().map(|p| {
-                                    let (dx, dy) = p.offset(0.0, 0.0, 0.0, false);
-                                    let (px, py) = place_at((along(dx, left, right), along(dy, top, bottom)), p);
-                                    let there = (f64::from(px), f64::from(py));
-                                    let here = Some(there).filter(|&at| on_shown(at)).and_then(|(x, y)| match shown {
+                                // A place in the view shown as one in the frame's points.
+                                let slot = |there: Option<(f32, f32)>| {
+                                    let here = there.and_then(|(px, py)| match shown {
                                         Some(to) => to
                                             .camera
-                                            .try_to_map(x, y, to.width, to.height)
+                                            .try_to_map(f64::from(px), f64::from(py), to.width, to.height)
                                             .map(|m| ctx.view.to_screen(m))
                                             .map(|(x, y)| (x as f32, y as f32)),
                                         None => Some((px, py)),
                                     });
                                     LabelPlace::from(here.filter(|&at| on_map(at).is_some()).unwrap_or((f32::NAN, f32::NAN)))
-                                }));
+                                };
+                                // Which way each goes, across and down.
+                                let ways: Vec<_> = LabelPlacement::Center
+                                    .alternatives()
+                                    .map(|p| {
+                                        let sign = |d: f32| {
+                                            if d < 0.0 {
+                                                -1.0
+                                            } else if d > 0.0 {
+                                                1.0
+                                            } else {
+                                                0.0
+                                            }
+                                        };
+                                        let (dx, dy) = p.offset(0.0, 0.0, 0.0, false);
+                                        (p, sign(dx), sign(dy))
+                                    })
+                                    .collect();
+                                let (w, h) = (bw * label_factor, bh * label_factor);
+                                if w > right - left || h > bottom - top {
+                                    let along = |way: f32, lo: f32, hi: f32| (lo + hi) / 2.0 + way * (hi - lo) / 2.0;
+                                    later.extend(ways.iter().map(|&(p, x, y)| {
+                                        let there = place_at((along(x, left, right), along(y, top, bottom)), p);
+                                        slot(Some(there).filter(|&(x, y)| on_shown((f64::from(x), f64::from(y)))))
+                                    }));
+                                } else if let Some(((x0, y0), clip)) = search_origin
+                                    && let Some(rings) = ringed(clip)
+                                {
+                                    let holds = area_labels::holds(rings.clone(), (w, h));
+                                    // Clear of a label of its size at the place before.
+                                    let (across, down) = (w + 2.0 * class.clearance, h + 2.0 * class.clearance);
+                                    // (Two opposite corners stand for the box: the view is a rectangle.)
+                                    let seen = |(x, y): (f32, f32)| {
+                                        [(x - w / 2.0, y - h / 2.0), (x + w / 2.0, y + h / 2.0)]
+                                            .into_iter()
+                                            .all(|(x, y)| on_shown((f64::from(x), f64::from(y))))
+                                    };
+                                    for boxes in [1.0, 2.0] {
+                                        later.extend(ways.iter().map(|&(_, x, y)| {
+                                            let there = place_at((x0 + x * boxes * across, y0 + y * boxes * down), class.placement);
+                                            slot(Some(there).filter(|&at| seen(at) && holds(at)))
+                                        }));
+                                    }
+                                }
                             }
                             // Each place on the map, while the lock is taken (never from a tilted
                             // view): it keeps the one it took.
                             if tries && display.locked && lock.is_none() && !matches!(labels_to, Labels::Tilted(..)) {
                                 let label_point = (x as f32, y as f32);
                                 let mut anchors = vec![on_map(first.unwrap_or(label_point))];
-                                if own || !round.is_empty() {
+                                if own || !later.is_empty() {
                                     anchors.push(own.then(|| on_map(label_point)).flatten());
                                 }
-                                anchors.extend(round.iter().map(|p: &LabelPlace| on_map((p.x, p.y))));
+                                anchors.extend(later.iter().map(|p: &LabelPlace| on_map((p.x, p.y))));
                                 line_places = Some(LinePlaces { anchors, ..Default::default() });
                             }
                             // The label point is the place after the first, so a lock that took it
-                            // there finds it; without it, its slot stays before those round.
-                            if tries && (own || !round.is_empty()) {
+                            // there finds it; without it, its slot stays before the later ones.
+                            if tries && (own || !later.is_empty()) {
                                 let (x, y) = if own { (lx, ly) } else { (f32::NAN, f32::NAN) };
                                 line_alternatives.push(LabelPlace { x, y, angle: turned, glyphs: Vec::new() });
-                                line_alternatives.append(&mut round);
+                                line_alternatives.append(&mut later);
                             }
                             let (px, py) = first.map_or((lx, ly), |first| place_at(first, class.placement));
                             places.push((0, px, py, turned, Vec::new()));

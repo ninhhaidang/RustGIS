@@ -386,15 +386,32 @@ pub(super) fn pole(
     #[cfg(test)]
     SEARCHES.with(|n| n.set(n.get() + 1));
     let here = ctx.view;
-    // A text of no measurable shape counts as square; a very long or tall one as 20 to 1.
-    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.05, 20.0) } else { 1.0 };
-    rings.iter_mut().flatten().for_each(|p| p.0 /= aspect);
+    let aspect = narrow(&mut rings, aspect);
     let (x, y) = rustgis_tiles::symbols::pole_of_inaccessibility(&rings, 1.0)?;
     let there = (x * aspect, y);
     let Some(to) = shown else { return Some((there, there)) };
     let m = to.camera.try_to_map(f64::from(there.0), f64::from(there.1), to.width, to.height)?;
     let (x, y) = here.to_screen(m);
     Some(((x as f32, y as f32), there))
+}
+
+/// Narrows `rings` by a text `aspect` times as wide as it is tall, which makes its box a square
+/// there, and returns the aspect used: a text of no measurable shape counts as square, a very long
+/// or tall one as 20 to 1.
+fn narrow(rings: &mut [Vec<(f32, f32)>], aspect: f32) -> f32 {
+    let aspect = if aspect.is_finite() && aspect > 0.0 { aspect.clamp(0.05, 20.0) } else { 1.0 };
+    rings.iter_mut().flatten().for_each(|p| p.0 /= aspect);
+    aspect
+}
+
+/// Whether a box `w` by `h` centred on a point lies whole inside `rings`, holes kept out (#3500):
+/// the circle round the box, narrowed as [`pole`] narrows them, is inside, so a box that only just
+/// fits may be refused. Inside the rings as given: of an outline of more than about
+/// [`MAX_VERTICES`], the thinned one [`pole`] searches too, whose chords may pass over a notch.
+pub(super) fn holds(mut rings: Vec<Vec<(f32, f32)>>, (w, h): (f32, f32)) -> impl Fn((f32, f32)) -> bool {
+    let aspect = narrow(&mut rings, w / h);
+    let reach = (w / aspect).hypot(h) / 2.0;
+    move |(x, y)| rustgis_tiles::symbols::signed_distance((x / aspect, y), &rings) >= reach
 }
 
 /// The rings of `g`'s label part as [`pole`] searches them, in the points of the view the frame is

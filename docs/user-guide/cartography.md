@@ -806,21 +806,25 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   a name wider or taller than the polygon on the screen (a small country, an island) goes round it:
   just off the box round it, in the order round points (above right, above left, below right,
   below left, right, left, above, below), at the places in view (on the globe, those on it). A name
-  that fits that box stays on its polygon, so it never reads as a neighbour's. It is left out if
-  every place is taken (Labeling pane › Position › **Try other places inside and around the
-  polygon**, for polygon layers). A label turned by an angle expression doesn't go round it. With
+  that fits that box stays on its polygon, so it never reads as a neighbour's: it tries up to 16
+  more places inside, in the same order, a text box (and the class's clearance) away from the
+  first place and then two, only where the whole name is inside the polygon, holes kept out, and
+  in view. It is left out if every place is taken (Labeling pane › Position › **Try other places
+  inside and around the polygon**, for polygon layers). A label turned by an angle expression
+  tries neither the places further inside nor those round the polygon. With
   the first place inside out of view, the label starts where it goes without this. With both
   places inside out of view, it goes where its shape fits best inside the part of the polygon in
   view, the view's edges counting as the polygon's own: it follows that part as the map moves (Lock
-  holds it), and if another label takes its place it goes round the polygon as above. On a multipolygon this is the part its label is for;
+  holds it), and if another label takes its place it goes further inside that part, or round the
+  polygon, as above. On a multipolygon this is the part its label is for;
   other parts in view don't take it. On the globe only the part on this side of the horizon counts:
   the shape is fitted to it, and what is behind the horizon is out of view. On a polygon more than
   64 times longer than wide on screen, once narrowed to the text's shape, only its first 64 widths
   are searched. Curved labels and labels along a guide don't use it: the box is hidden for them,
   the command refuses to turn it on, and a setting already on has no effect. Off by default,
   as round points; the class's position and offset apply from each of the two places inside (Above
-  sets the name above that point), the offset alone to those round it, and Lock keeps the place
-  each label took
+  sets the name above that point, and the same from each place further inside), the offset alone
+  to those round it, and Lock keeps the place each label took
   (`labels.placement={"layer": "Lakes", "otherPositions": true}`).
 - **Other places along lines**: a Parallel or Curved label whose place at the middle is taken, or
   (curved) where the line bends too sharply, tries up to seven others along the same stretch,

@@ -647,7 +647,7 @@ fn centroid(r: &[(f32, f32)]) -> Option<(f32, f32)> {
 }
 
 /// The distance from `p` to a polygon's edges: positive inside, negative outside.
-fn signed_distance(p: (f32, f32), poly: &[Vec<(f32, f32)>]) -> f32 {
+pub fn signed_distance(p: (f32, f32), poly: &[Vec<(f32, f32)>]) -> f32 {
     let mut inside = false;
     let mut best = f32::INFINITY;
     for ring in poly {

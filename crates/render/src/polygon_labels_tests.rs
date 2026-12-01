@@ -1,5 +1,5 @@
 //! A polygon's label trying other places (#3268): its pole of inaccessibility first, then where
-//! it goes without the setting, then round the polygon (#3484).
+//! it goes without the setting, then more places inside (#3500) or round the polygon (#3484).
 
 use super::*;
 use rustgis_data::{Dataset, Field, FieldType, Value};
@@ -122,7 +122,7 @@ fn islet(rings: Vec<Coord>, on: bool) -> (Map, u32) {
 fn every_place(m: &mut Map, v: &View) -> Vec<(f32, f32)> {
     let mut taken = Vec::new();
     while let Some(&here) = places(m, v).first() {
-        assert!(taken.len() < 12, "{taken:?}");
+        assert!(taken.len() < 24, "{taken:?}");
         taken.push(here);
         block(m, v, &[here]);
     }
@@ -924,8 +924,11 @@ fn a_place_past_the_globes_edge_is_not_tried_round_a_polygon() {
 #[test]
 fn a_name_that_fits_its_polygons_box_does_not_go_round_it() {
     let (mut m, _) = map(Geometry::Polygon(vec![u()]), true);
-    // Its two places inside, and no more.
-    assert_eq!(every_place(&mut m, &view()).len(), 2);
+    let v = view();
+    let outline = &u()[0];
+    for p in every_place(&mut m, &v) {
+        assert_eq!(side(screen_box(&v, outline), p), INSIDE, "{p:?}");
+    }
 }
 
 #[test]
@@ -994,11 +997,200 @@ fn a_polygon_labels_rings_are_thinned_once_whole_and_once_cut_to_the_view() {
     let low = view_at(0.0, 0.1);
     let u = u()[0].clone();
     assert!(today(&low, &Geometry::Polygon(vec![vec![u.clone()]])).1 > 600.0);
-    for (rings, v, most) in [(small(), view(), 1), (u, low, 1), (small(), view_at(0.3643, 0.0), 2), (big()[0].clone(), east(), 2)] {
+    for (rings, v, most) in [
+        (small(), view(), 1),
+        (square(0.0, 0.0, 0.4), view(), 1),
+        (u, low, 1),
+        (small(), view_at(0.3643, 0.0), 2),
+        (big()[0].clone(), east(), 2),
+    ] {
         let (mut m, _) = islet(rings, true);
         area_labels::THINNED.with(|n| n.set(0));
         render(&mut m, &v).unwrap();
         let thinned = area_labels::THINNED.with(std::cell::Cell::get);
         assert!((1..=most).contains(&thinned), "{thinned} of at most {most}, at {:?}", v.camera.center);
+    }
+}
+
+/// A square about 440 points across in [`view`]: room for every place inside.
+fn wide() -> Vec<Vec<Coord>> {
+    vec![square(0.0, 0.0, 0.2)]
+}
+
+/// Room kept round "Lake", so its places inside stand well clear of one another's blockers.
+const CLEAR: f32 = 20.0;
+
+/// [`map`] of the polygon `rings` with [`CLEAR`] round its name.
+fn roomy(rings: Vec<Vec<Coord>>, on: bool) -> (Map, u32) {
+    let (mut m, id) = map(Geometry::Polygon(vec![rings]), on);
+    m.layer_mut(id).unwrap().labels.default.clearance = CLEAR;
+    (m, id)
+}
+
+/// Half the width and height of the "Lake" label's text.
+fn half(m: &mut Map, v: &View) -> (f32, f32) {
+    let size = render(m, v).unwrap().labels.iter().find(|l| l.text == "Lake").expect("labelled").size;
+    let face = text::Face { bold: false, italic: false, serif: false, family: None };
+    (text::spaced_block_width("Lake", size, face, 0.0) / 2.0, text::block_height("Lake", size) / 2.0)
+}
+
+/// Whether the box `half` round `(x, y)` is in view and inside what `under` says the polygon is.
+fn whole(v: &View, rings: &[Vec<Coord>], (hw, hh): (f32, f32), (x, y): (f32, f32), under: impl Fn((f32, f32)) -> Coord) -> bool {
+    [(x - hw, y - hh), (x + hw, y - hh), (x - hw, y + hh), (x + hw, y + hh)]
+        .into_iter()
+        .all(|(x, y)| (0.0..=v.width as f32).contains(&x) && (0.0..=v.height as f32).contains(&y) && depth(rings, under((x, y))) > 0.0)
+}
+
+/// With both places inside taken, a name that fits goes to places a box away from the first, in
+/// the order a point's label tries them, then two boxes away (#3500).
+#[test]
+fn with_both_places_inside_taken_a_name_that_fits_goes_to_more_places_inside() {
+    for (bearing, pitch) in [(0.0, 0.0), (90.0, 0.0), (30.0, 0.0), (0.0, 30.0)] {
+        let mut v = view();
+        (v.camera.bearing, v.camera.pitch) = (bearing, pitch);
+        let (mut m, _) = roomy(wide(), true);
+        let (hw, hh) = half(&mut m, &v);
+        let taken = every_place(&mut m, &v);
+        let (x0, y0) = taken[0];
+        let step = (2.0 * (hw + CLEAR), 2.0 * (hh + CLEAR));
+        let wanted: Vec<(f32, f32)> = [1.0, 2.0]
+            .into_iter()
+            .flat_map(|boxes| ROUND.map(|(x, y)| (x0 + f32::from(x) * boxes * step.0, y0 + f32::from(y) * boxes * step.1)))
+            .collect();
+        // Seen from above, the square's label point is its pole, one blocker takes both and every
+        // place has room. Tilted it is wider below: the pole is lower, the label point is a place
+        // of its own and some places further out don't fit.
+        let label_point = today(&v, &Geometry::Polygon(vec![wide()]));
+        let mut next = wanted.iter();
+        let mut further = 0;
+        for &p in taken[1..].iter().filter(|&&p| !near(p, label_point)) {
+            assert!(next.any(|&w| near(p, w)), "turned {bearing}, tilted {pitch}: {p:?} out of order in {wanted:?}");
+            assert!(whole(&v, &wide(), (hw, hh), p, |p| at(&v, p)), "turned {bearing}, tilted {pitch}: {p:?}");
+            further += 1;
+        }
+        let least = if pitch == 0.0 { 16 } else { 10 };
+        assert!(further >= least, "turned {bearing}, tilted {pitch}: {taken:?}");
+        assert_eq!(every_place(&mut roomy(wide(), true).0, &v), taken, "the same again");
+    }
+}
+
+/// The class's position and offset move each place further inside as they move the first.
+#[test]
+fn the_places_further_inside_move_with_the_classs_position_and_offset() {
+    let v = view();
+    let plain = every_place(&mut roomy(wide(), true).0, &v);
+    for (placement, offset) in [(LabelPlacement::Auto, [9.0, -6.0]), (LabelPlacement::Above, [0.0, 0.0])] {
+        let (mut m, id) = roomy(wide(), true);
+        let class = &mut m.layer_mut(id).unwrap().labels.default;
+        (class.placement, class.offset) = (placement, offset);
+        let moved = every_place(&mut m, &v);
+        assert_eq!(moved.len(), plain.len(), "{placement:?}: {moved:?}");
+        let by = (moved[0].0 - plain[0].0, moved[0].1 - plain[0].1);
+        assert!(by.1 < -5.0, "{placement:?}: {by:?}");
+        for (&a, &b) in plain.iter().zip(&moved) {
+            assert!(near((a.0 + by.0, a.1 + by.1), b), "{placement:?}: {a:?} {b:?} {by:?}");
+        }
+    }
+}
+
+#[test]
+fn off_a_name_that_fits_has_one_place() {
+    assert_eq!(every_place(&mut roomy(wide(), false).0, &view()).len(), 1);
+}
+
+#[test]
+fn a_label_turned_by_an_expression_tries_no_more_places_inside() {
+    let (mut m, id) = roomy(wide(), true);
+    m.layer_mut(id).unwrap().labels.default.by.angle = Some("20".into());
+    assert_eq!(every_place(&mut m, &view()).len(), 1);
+}
+
+/// A polygon its name fits with no room for it a box away: no more places than before.
+#[test]
+fn a_place_inside_is_tried_only_where_the_whole_name_fits() {
+    // About 70 points by 30.
+    let rings = vec![ring(&[(-0.0315, -0.0135), (0.0315, -0.0135), (0.0315, 0.0135), (-0.0315, 0.0135)])];
+    let (mut m, _) = map(Geometry::Polygon(vec![rings]), true);
+    assert_eq!(every_place(&mut m, &view()).len(), 1);
+}
+
+#[test]
+fn places_inside_keep_out_of_holes_and_in_the_labelled_part() {
+    let holed = vec![square(0.0, 0.0, 0.2), square(0.07, 0.05, 0.04)];
+    let parts = Geometry::Polygon(vec![vec![square(0.3, 0.2, 0.03)], wide()]);
+    for (g, rings) in [(Geometry::Polygon(vec![holed.clone()]), holed), (parts, wide())] {
+        let (mut m, id) = map(g, true);
+        m.layer_mut(id).unwrap().labels.default.clearance = CLEAR;
+        let v = view();
+        let size = half(&mut m, &v);
+        let taken = every_place(&mut m, &v);
+        assert!(taken.len() > 4, "{taken:?}");
+        for &p in &taken[2..] {
+            assert!(whole(&v, &rings, size, p, |p| at(&v, p)), "{p:?}");
+        }
+    }
+}
+
+/// With the first place against the view's right edge, the places right of it aren't tried.
+#[test]
+fn places_off_the_view_are_not_tried_inside() {
+    let (mut m, _) = roomy(wide(), true);
+    // The square's middle 20 points from the right edge.
+    let v = view_at(-0.3415, 0.0);
+    let size = half(&mut m, &v);
+    let taken = every_place(&mut m, &v);
+    assert!(taken.len() > 2 && taken.len() < 17, "{taken:?}");
+    for &p in &taken[1..] {
+        assert!(whole(&v, &wide(), size, p, |p| at(&v, p)), "{p:?}");
+    }
+}
+
+#[test]
+fn with_its_label_point_out_of_view_the_places_inside_are_in_the_visible_part() {
+    let (mut m, _) = map(Geometry::Polygon(vec![big()]), true);
+    let v = east();
+    let size = half(&mut m, &v);
+    let taken = every_place(&mut m, &v);
+    assert!(taken.len() > 4, "{taken:?}");
+    for &p in &taken {
+        assert!(whole(&v, &big(), size, p, |p| at(&v, p)), "{p:?}");
+    }
+}
+
+#[test]
+fn on_the_globe_the_places_inside_stay_in_the_visible_part() {
+    let rings = [eastward()];
+    let (mut m, _) = globe(&rings, true);
+    let v = globe_at(30.0);
+    let size = half(&mut m, &v);
+    let mut taken = Vec::new();
+    while let Some(&here) = places(&mut m, &v).first() {
+        assert!(taken.len() < 24, "{taken:?}");
+        taken.push(here);
+        block_at(&mut m, &[globe_under(&v, here)]);
+    }
+    assert!(taken.len() > 2, "{taken:?}");
+    for &p in &taken[2..] {
+        assert!(whole(&v, &rings, size, p, |p| globe_under(&v, p)), "{p:?}");
+    }
+}
+
+/// A lock keeps the place a label took inside, as the map moves under it.
+#[test]
+fn a_lock_keeps_a_place_inside() {
+    for taken in [2, 11] {
+        let (mut m, _) = roomy(wide(), true);
+        let v = view();
+        // The first blocker takes the pole and the label point; each later one, one place.
+        for _ in 1..taken {
+            let here = one(&mut m, &v);
+            block(&mut m, &v, &[here]);
+        }
+        m.label_display.locked = true;
+        let before = at(&v, one(&mut m, &v));
+        assert!(m.label_lock.as_ref().unwrap().iter().any(|(_, p)| usize::from(p.place) == taken), "{:?}", m.label_lock);
+        let moved = view_at(0.03, 0.02);
+        let after = at(&moved, one(&mut m, &moved));
+        assert!((after.x - before.x).abs() < 2e-3 && (after.y - before.y).abs() < 2e-3, "{taken}: {before:?} {after:?}");
     }
 }

@@ -882,13 +882,13 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         square_to(app, ui, l, c);
     }
     // Polygons: where the text fits best inside, tried before the label's own place (#3268), then
-    // round a polygon its name doesn't fit (#3484). Not for a label curved or along a guide, whose
-    // course is its place.
+    // further inside (#3500) or round a polygon its name doesn't fit (#3484). Not for a label curved
+    // or along a guide, whose course is its place.
     if l.geometry_type() == rustgis_engine::data::GeometryType::Polygon && c.it.places_inside_polygons() {
         ui.add_space(4.0);
         let mut on = c.it.other_positions;
         let help = tl!(
-            "The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then round a polygon its text doesn't fit."
+            "The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then elsewhere inside, or round a polygon its text doesn't fit."
         );
         if ui.checkbox(&mut on, tl!("Try other places inside and around the polygon")).on_hover_text(help).changed() {
             run(app, "labels.placement", c.params(json!({"otherPositions": on})));
