@@ -53,6 +53,8 @@ use picture::*;
 pub(in crate::cmd) use picture::{PICTURE_ADDRESS, picture_named};
 mod page;
 use page::*;
+mod preview;
+pub use preview::*;
 mod profile;
 use profile::*;
 mod publication;

@@ -2,9 +2,22 @@
 use super::elements::elements_value;
 use super::map::{area_label, name_label};
 use super::*;
+use rustgis_engine::analysis::control::Control;
+use rustgis_engine::cmd::layout::{PublicationPreview, publication_preview_work};
+use rustgis_engine::map::Camera;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
-/// The review step: what was picked, step by step.
-pub(super) fn review_step(ui: &mut egui::Ui, s: &Session, d: &Draft) {
+/// The review step: the sheet once asked for, then what was picked; what to say in Messages, a
+/// bug the preview's drawing met.
+pub(super) fn review_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft, off_frame: bool) -> Option<String> {
+    let bug = preview_part(ui, s, d, off_frame);
+    picked_rows(ui, s, d);
+    bug
+}
+
+/// What was picked, step by step.
+fn picked_rows(ui: &mut egui::Ui, s: &Session, d: &Draft) {
     let none = tl!("(none)");
     let or_none = |t: &str| if t.trim().is_empty() { none.to_string() } else { t.trim().to_string() };
     egui::Grid::new("publication_wizard_review").num_columns(2).spacing(egui::vec2(12.0, 6.0)).show(ui, |ui| {
@@ -51,6 +64,228 @@ pub(super) fn review_step(ui: &mut egui::Ui, s: &Session, d: &Draft) {
     });
     if d.figure() {
         figure_note(ui);
+    }
+}
+
+/// What a preview was drawn from, compared each frame it is shown: the area as picked, not
+/// resolved ([`create_params`] may walk a whole layer), and what of the session the sheet reads
+/// (`revision` moves with every command).
+#[derive(PartialEq)]
+struct Key {
+    sent: Value,
+    area: Area,
+    coords: Option<Coords>,
+    revision: u64,
+    opened: u64,
+    camera: Camera,
+    view: (f64, f64),
+}
+
+impl Key {
+    fn now(s: &Session, d: &Draft) -> Self {
+        Self {
+            sent: d.sent(s),
+            area: d.area.clone(),
+            coords: d.coords.clone(),
+            revision: s.revision,
+            opened: s.opened,
+            camera: s.map().camera,
+            view: s.view_size,
+        }
+    }
+}
+
+/// The sheet asked for last: being drawn, drawn, or why there is none.
+pub(super) struct Preview {
+    key: Key,
+    shown: Shown,
+}
+
+enum Shown {
+    Drawing(Drawing),
+    /// Told to stop, by Cancel or a change of what it draws, and not ended yet: a long step (a
+    /// raster, one feature's path) runs to its end, so no other starts beside it.
+    Stopping(Drawing),
+    Drawn(Result<Picture, String>),
+}
+
+impl Preview {
+    /// What is left of it once Cancel is pressed or what it was drawn from changes: only a
+    /// drawing still running, told to stop.
+    fn stopped(self) -> Option<Self> {
+        match self.shown {
+            Shown::Drawing(drawing) | Shown::Stopping(drawing) => {
+                drawing.stop();
+                Some(Self { key: self.key, shown: Shown::Stopping(drawing) })
+            }
+            Shown::Drawn(_) => None,
+        }
+    }
+}
+
+/// A sheet being drawn on a thread of its own, cancelled when dropped, as the wizard closing
+/// drops it; its thread ends at its next look.
+struct Drawing {
+    made: Receiver<Result<PublicationPreview, String>>,
+    control: std::sync::Arc<Control>,
+    /// The page drawing's own stop ([`rustgis_engine::render::cancel`]).
+    frames: std::sync::Arc<AtomicBool>,
+}
+
+impl Drawing {
+    /// Tells the thread to stop: its reads look at the control, the page drawing at the flag.
+    fn stop(&self) {
+        self.control.cancel();
+        self.frames.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Drawing {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+struct Picture {
+    texture: egui::TextureHandle,
+    warnings: Vec<String>,
+    /// Something was still on its way when it was drawn.
+    pending: bool,
+}
+
+fn picture(ctx: &egui::Context, made: PublicationPreview) -> Picture {
+    let size = [made.pixmap.width() as usize, made.pixmap.height() as usize];
+    let pixels = egui::ColorImage::from_rgba_premultiplied(size, made.pixmap.data());
+    Picture {
+        texture: ctx.load_texture("publication_preview", pixels, egui::TextureOptions::LINEAR),
+        warnings: made.warnings,
+        pending: made.pending.frames || made.pending.legends,
+    }
+}
+
+/// Starts drawing the sheet Create would make: on a thread of its own with `off_frame` (the
+/// desktop app, and the phone's desktop interface, whose windows it would otherwise hold), else
+/// here (the browser, which has one thread, tests and the examples). The area is resolved here
+/// either way, as Create does, since it reads the wizard's draft and the session: about 2 ms for
+/// 100,000 selected features and 4 ms for a layer of as many with a definition query (a debug
+/// build).
+fn draw(ctx: &egui::Context, s: &Session, d: &Draft, off_frame: bool) -> Shown {
+    let params = match create_params(s, d) {
+        Ok(params) => params,
+        Err(e) => return Shown::Drawn(Err(e)),
+    };
+    let work = publication_preview_work(s, params);
+    if !off_frame {
+        return Shown::Drawn(work().map(|made| picture(ctx, made)));
+    }
+    let (send, made) = channel();
+    let control = Control::stoppable();
+    let frames = std::sync::Arc::new(AtomicBool::new(false));
+    let (stop, stop_frames, repaint) = (control.clone(), frames.clone(), ctx.clone());
+    let spawned = std::thread::Builder::new().name("Layout preview".into()).spawn(move || {
+        let _frames = rustgis_engine::render::cancel::install(stop_frames);
+        let drawn = rustgis_engine::analysis::run_under("Layout preview", &stop, work);
+        // Nothing waits for a dropped one.
+        let _ = send.send(drawn);
+        repaint.request_repaint();
+    });
+    match spawned {
+        Ok(_) => Shown::Drawing(Drawing { made, control, frames }),
+        Err(e) => refused(&e),
+    }
+}
+
+/// A preview the system refused a thread for.
+fn refused(e: &std::io::Error) -> Shown {
+    Shown::Drawn(Err(crate::thread_refused(e)))
+}
+
+/// Drops the preview, its drawing told to stop, once what it was drawn from changes: asked each
+/// frame whatever the step, so a choice changed elsewhere stops a drawing then.
+pub(super) fn drop_stale_preview(s: &Session, d: &mut Draft) {
+    if d.preview.as_ref().is_some_and(|p| p.key != Key::now(s, d)) {
+        d.preview = d.preview.take().and_then(Preview::stopped);
+    }
+}
+
+/// The Preview button, and under it the sheet it last drew, as wide as the step, with what Create
+/// would warn of; a refusal in its place. While it draws, a spinner and Cancel. Returns the text
+/// of a bug caught in a drawing that just ended, for Messages.
+fn preview_part(ui: &mut egui::Ui, s: &Session, d: &mut Draft, off_frame: bool) -> Option<String> {
+    let mut bug = None;
+    if let Some(preview) = &mut d.preview
+        && let Shown::Drawing(drawing) | Shown::Stopping(drawing) = &preview.shown
+    {
+        let made = match drawing.made.try_recv() {
+            Ok(made) => Some(made),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err(tl!("The preview couldn't be drawn.").to_string())),
+        };
+        if let Some(made) = made {
+            if matches!(preview.shown, Shown::Stopping(_)) {
+                // Cancelled, so nothing of it is shown; a bug it met is still said.
+                bug = made.err().filter(|e| rustgis_engine::data::incident::named(e).is_some());
+                d.preview = None;
+            } else {
+                preview.shown = Shown::Drawn(made.map(|made| picture(ui.ctx(), made)));
+                bug = incident(&preview.shown);
+            }
+        }
+    }
+    let busy = d.preview.as_ref().is_some_and(|p| !matches!(p.shown, Shown::Drawn(_)));
+    let mut cancel = false;
+    ui.horizontal(|ui| {
+        if ui.add_enabled(!busy, egui::Button::new(tl!("Preview"))).clicked() {
+            let shown = draw(ui.ctx(), s, d, off_frame);
+            bug = incident(&shown);
+            d.preview = Some(Preview { key: Key::now(s, d), shown });
+        }
+        // Asked after the click, so Cancel shows from the frame the drawing starts.
+        match d.preview.as_ref().map(|p| &p.shown) {
+            Some(Shown::Drawing(_)) => {
+                ui.spinner();
+                cancel = ui.button(tl!("Cancel preview")).clicked();
+            }
+            Some(Shown::Stopping(_)) => {
+                ui.spinner();
+                ui.label(tl!("Cancelling the preview…"));
+            }
+            _ => {}
+        }
+    });
+    if cancel {
+        d.preview = d.preview.take().and_then(Preview::stopped);
+    }
+    let Some(Preview { shown: Shown::Drawn(shown), .. }) = &d.preview else {
+        ui.separator();
+        return bug;
+    };
+    match shown {
+        Err(e) => {
+            ui.add(egui::Label::new(egui::RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
+        }
+        Ok(shown) => {
+            let size = shown.texture.size_vec2();
+            let size = size * (ui.available_width() / size.x);
+            let picture = egui::Image::new((shown.texture.id(), size)).alt_text(tl!("Preview of the sheet"));
+            ui.add(picture);
+            if shown.pending {
+                ui.add(egui::Label::new(tl!("Some content was still loading: press Preview to draw it again.")).wrap());
+            }
+            for warning in &shown.warnings {
+                ui.add(egui::Label::new(warning).wrap());
+            }
+        }
+    }
+    ui.separator();
+    bug
+}
+
+/// What `shown` says of a bug caught while drawing it ([`rustgis_engine::data::incident`]).
+fn incident(shown: &Shown) -> Option<String> {
+    match shown {
+        Shown::Drawn(Err(e)) if rustgis_engine::data::incident::named(e).is_some() => Some(e.clone()),
+        _ => None,
     }
 }
 
@@ -170,7 +405,8 @@ fn paper_review_row(row: &mut impl FnMut(&str, String), d: &Draft) {
 mod tests {
     use super::harness::*;
     use super::*;
-    use egui_kittest::kittest::Queryable;
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
 
     /// The review says what will be drawn: the default credit line, dated when the layout is made, and for
     /// a figure, that its texts and accent are left to the caption.
@@ -256,5 +492,307 @@ mod tests {
         ] {
             assert!(h.query_by_label(text).is_some(), "{text}");
         }
+    }
+
+    type Wizard = egui_kittest::Harness<'static, RustGisApp>;
+
+    const PICTURE: &str = "Preview of the sheet";
+
+    /// The wizard on its review, `set` applied to the app first.
+    fn reviewing(set: impl FnOnce(&mut RustGisApp)) -> Wizard {
+        let mut app = app();
+        open(&mut app);
+        app.dialogs.publication.as_mut().unwrap().step = Step::Review;
+        set(&mut app);
+        harness(app)
+    }
+
+    fn preview(h: &mut Wizard) {
+        h.get_by_role_and_label(Role::Button, "Preview").click();
+        h.run_steps(4);
+    }
+
+    fn pictured(h: &Wizard) -> bool {
+        h.query_by_role_and_label(Role::Image, PICTURE).is_some()
+    }
+
+    /// The layouts there are and the step Undo would take.
+    fn made(h: &Wizard) -> (usize, Option<&'static str>) {
+        let s = &h.state().session;
+        (s.project.layouts.len(), s.undo_label())
+    }
+
+    #[test]
+    fn a_preview_shows_the_sheet_and_makes_nothing() {
+        let mut h = reviewing(|_| {});
+        assert!(!pictured(&h), "drawn only on request");
+        let before = made(&h);
+        preview(&mut h);
+        h.run_steps(20);
+        assert!(pictured(&h), "it stays while nothing changes");
+        assert_eq!(made(&h), before);
+        assert!(h.query_by_role_and_label(Role::Button, "Preview").is_some(), "pressed again, it draws again");
+    }
+
+    /// The button and its picture come before the rows, which a sheet has more of than the step
+    /// shows at once.
+    #[test]
+    fn preview_and_its_picture_come_before_the_rows() {
+        let mut h = reviewing(|_| {});
+        let top = |h: &Wizard, label: &str| h.get_by_label(label).rect().top();
+        let button = h.get_by_role_and_label(Role::Button, "Preview").rect();
+        assert!(button.bottom() <= top(&h, "Map extent"), "{button:?}");
+        preview(&mut h);
+        let picture = h.get_by_role_and_label(Role::Image, PICTURE).rect();
+        assert!(button.bottom() <= picture.top() && picture.bottom() <= top(&h, "Map extent"), "{picture:?}");
+    }
+
+    #[test]
+    fn a_choice_changed_removes_the_preview_and_going_back_and_forth_keeps_it() {
+        let mut h = reviewing(|_| {});
+        preview(&mut h);
+        click(&mut h, "Back");
+        click(&mut h, "Next");
+        assert!(pictured(&h), "nothing changed");
+        click(&mut h, "Back");
+        {
+            let d = h.state_mut().dialogs.publication.as_mut().unwrap();
+            (d.title, d.title_typed) = ("Another".into(), true);
+        }
+        click(&mut h, "Next");
+        assert!(!pictured(&h));
+    }
+
+    #[test]
+    fn moving_the_map_removes_the_preview() {
+        let mut h = reviewing(|_| {});
+        preview(&mut h);
+        h.state_mut().session.map_mut().camera.center.x += 1000.0;
+        h.run_steps(4);
+        assert!(!pictured(&h));
+        preview(&mut h);
+        h.state_mut().session.view_size = (400.0, 900.0);
+        h.run_steps(4);
+        assert!(!pictured(&h), "the view resized");
+    }
+
+    #[test]
+    fn a_change_to_the_project_removes_the_preview() {
+        let mut h = reviewing(|_| {});
+        preview(&mut h);
+        h.state_mut().run("layout.new", json!({"page": "a4", "template": "map"})).unwrap();
+        h.run_steps(4);
+        assert!(!pictured(&h));
+        preview(&mut h);
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        h.run_steps(4);
+        assert!(!pictured(&h), "undone");
+    }
+
+    /// The favourite is the app's, not the project's: Create reads it all the same.
+    #[test]
+    fn a_favourite_changed_removes_the_preview() {
+        let mut h = reviewing(|app| app.dialogs.publication.as_mut().unwrap().arrangement = Arrangement::Favourite);
+        preview(&mut h);
+        h.state_mut().run("layout.arrangement", json!({"favourite": "mirrored"})).unwrap();
+        h.run_steps(4);
+        assert!(!pictured(&h));
+    }
+
+    #[test]
+    fn the_preview_says_what_create_warns_of_under_the_picture() {
+        let mut h = reviewing(|app| {
+            app.run("map.projection", json!({"type": "globe"})).unwrap();
+            app.dialogs.publication.as_mut().unwrap().elements.scale_bar = true;
+        });
+        let said = h.state().session.notices.len();
+        let s = &h.state().session;
+        let params = create_params(s, h.state().dialogs.publication.as_ref().unwrap()).unwrap();
+        let warnings = rustgis_engine::cmd::layout::publication_preview(s, &params).unwrap().warnings;
+        assert!(!warnings.is_empty());
+        preview(&mut h);
+        for w in &warnings {
+            assert!(h.query_by_label(w).is_some(), "{w}");
+        }
+        assert_eq!(h.state().session.notices.len(), said);
+    }
+
+    #[test]
+    fn a_refused_sheet_is_said_in_place_of_the_picture() {
+        let mut h = reviewing(|app| app.dialogs.publication.as_mut().unwrap().style = "unknown".into());
+        let said = h.state().session.notices.len();
+        preview(&mut h);
+        assert!(!pictured(&h));
+        assert!(h.query_all_by_label_contains("unknown").count() > 1, "the refusal, besides the style's row");
+        assert_eq!(h.state().session.notices.len(), said);
+    }
+
+    #[test]
+    fn create_makes_the_same_layout_after_a_preview() {
+        let sheet = |previewed: bool| {
+            let mut h = reviewing(|_| {});
+            if previewed {
+                preview(&mut h);
+            }
+            click(&mut h, "Create");
+            serde_json::to_value(h.state().session.project.layouts.last().expect("made")).unwrap()
+        };
+        assert_eq!(sheet(true), sheet(false));
+    }
+
+    /// The desktop app's wizard, which draws on a thread of its own, just asked for a preview.
+    fn drawing() -> Wizard {
+        let mut h = reviewing(|app| app.reads_off_frame = true);
+        h.get_by_role_and_label(Role::Button, "Preview").click();
+        h.step();
+        h
+    }
+
+    fn cancel_of_the_preview(h: &Wizard) -> bool {
+        h.query_by_role_and_label(Role::Button, "Cancel preview").is_some()
+    }
+
+    /// Runs frames until the drawing thread has had time to answer.
+    fn settle(h: &mut Wizard) {
+        let start = std::time::Instant::now();
+        while cancel_of_the_preview(h) && start.elapsed() < std::time::Duration::from_secs(30) {
+            std::thread::sleep(std::time::Duration::from_millis(10)); // test-wait: the preview's thread answers
+            h.step();
+        }
+        std::thread::sleep(std::time::Duration::from_millis(500)); // test-wait: a dropped drawing must not land
+        h.run_steps(4);
+    }
+
+    #[test]
+    fn on_the_desktop_the_preview_draws_off_the_window_with_cancel() {
+        let mut h = drawing();
+        assert!(cancel_of_the_preview(&h) && !pictured(&h), "drawing, not drawn on the click");
+        settle(&mut h);
+        assert!(pictured(&h) && !cancel_of_the_preview(&h));
+    }
+
+    #[test]
+    fn a_cancelled_preview_shows_no_picture() {
+        let mut h = drawing();
+        h.get_by_role_and_label(Role::Button, "Cancel preview").click();
+        // The click's frame still draws the button; the next doesn't.
+        h.run_steps(2);
+        assert!(!cancel_of_the_preview(&h));
+        settle(&mut h);
+        assert!(!pictured(&h));
+    }
+
+    #[test]
+    fn a_change_while_drawing_drops_the_preview() {
+        let mut h = drawing();
+        h.state_mut().session.view_size = (400.0, 900.0);
+        h.step();
+        assert!(!cancel_of_the_preview(&h));
+        settle(&mut h);
+        assert!(!pictured(&h));
+    }
+
+    /// The two things a held drawing is told to stop by.
+    struct Stops(std::sync::Arc<Control>, std::sync::Arc<AtomicBool>);
+
+    impl Stops {
+        fn told(&self) -> bool {
+            self.0.is_cancelled() && self.1.load(Ordering::Relaxed)
+        }
+    }
+
+    /// A wizard whose preview's drawing the test answers for, with that drawing's control.
+    fn held() -> (Wizard, std::sync::mpsc::Sender<Result<PublicationPreview, String>>, Stops) {
+        let mut h = reviewing(|_| {});
+        let (send, made) = channel();
+        let control = Control::stoppable();
+        let app = h.state_mut();
+        let d = app.dialogs.publication.as_mut().unwrap();
+        let frames = std::sync::Arc::new(AtomicBool::new(false));
+        let drawing = Drawing { made, control: control.clone(), frames: frames.clone() };
+        d.preview = Some(Preview { key: Key::now(&app.session, d), shown: Shown::Drawing(drawing) });
+        h.run_steps(2);
+        (h, send, Stops(control, frames))
+    }
+
+    fn can_preview(h: &Wizard) -> bool {
+        !h.get_by_role_and_label(Role::Button, "Preview").accesskit_node().is_disabled()
+    }
+
+    /// A drawing told to stop may run on, so no other starts beside it.
+    #[test]
+    fn preview_waits_for_a_cancelled_drawing_to_end() {
+        let stops: [fn(&mut Wizard); 2] =
+            [|h| h.get_by_role_and_label(Role::Button, "Cancel preview").click(), |h| h.state_mut().session.view_size = (400.0, 900.0)];
+        for stop in stops {
+            let (mut h, send, stops) = held();
+            stop(&mut h);
+            h.run_steps(3);
+            assert!(stops.told() && !can_preview(&h) && !cancel_of_the_preview(&h));
+            let sheet = publication_preview_work(&h.state().session, json!({"profile": "a4-portrait"}))();
+            send.send(sheet).unwrap();
+            h.run_steps(3);
+            assert!(can_preview(&h) && !pictured(&h), "ended, and nothing of it shown");
+        }
+    }
+
+    #[test]
+    fn closing_the_wizard_stops_its_drawing() {
+        let (mut h, _send, stops) = held();
+        assert!(!stops.told());
+        click(&mut h, "Cancel");
+        assert!(stops.told());
+    }
+
+    #[test]
+    fn a_bug_in_the_drawing_is_said_in_messages_once() {
+        let (mut h, send, _) = held();
+        let caught = std::panic::catch_unwind(|| panic!("a drawing's bug")).unwrap_err();
+        let said = rustgis_engine::data::incident::bug("The preview", caught.as_ref());
+        send.send(Err(said.clone())).unwrap();
+        h.run_steps(8);
+        assert_eq!(h.state().session.notices.iter().filter(|n| n.text == said).count(), 1);
+        assert!(h.query_by_label(&said).is_some(), "and in the step");
+    }
+
+    #[test]
+    fn a_bug_in_a_cancelled_drawing_is_still_said() {
+        let (mut h, send, _) = held();
+        click(&mut h, "Cancel preview");
+        let caught = std::panic::catch_unwind(|| panic!("a drawing's bug")).unwrap_err();
+        let said = rustgis_engine::data::incident::bug("The preview", caught.as_ref());
+        send.send(Err(said.clone())).unwrap();
+        h.run_steps(8);
+        assert_eq!(h.state().session.notices.iter().filter(|n| n.text == said).count(), 1);
+        assert!(h.query_by_label(&said).is_none(), "no picture or refusal for a cancelled one");
+    }
+
+    #[test]
+    fn a_preview_refused_a_thread_says_so_as_other_jobs_do() {
+        let e = std::io::Error::other("no threads left");
+        let Shown::Drawn(Err(said)) = refused(&e) else { panic!("a refusal") };
+        assert_eq!(said, "The system refused a thread to do this on (no threads left); try again");
+    }
+
+    #[test]
+    fn a_choice_changed_on_another_step_stops_the_drawing_there() {
+        let (mut h, _send, stops) = held();
+        click(&mut h, "Back");
+        assert!(!stops.told(), "another step alone changes nothing");
+        let d = h.state_mut().dialogs.publication.as_mut().unwrap();
+        (d.title, d.title_typed) = ("Another".into(), true);
+        h.run_steps(4);
+        assert!(stops.told());
+    }
+
+    #[test]
+    fn the_next_wizard_opens_without_a_preview() {
+        let mut h = reviewing(|_| {});
+        preview(&mut h);
+        click(&mut h, "Cancel");
+        open(h.state_mut());
+        h.state_mut().dialogs.publication.as_mut().unwrap().step = Step::Review;
+        h.run_steps(4);
+        assert!(!pictured(&h));
     }
 }

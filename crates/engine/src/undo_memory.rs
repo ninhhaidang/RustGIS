@@ -238,7 +238,6 @@ impl Budget {
     }
 
     /// Joins the initiating session's registry without charging a shared copy independently.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn use_readers(&mut self, readers: Readers) {
         self.readers = readers;
     }

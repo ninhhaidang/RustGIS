@@ -63,6 +63,23 @@ fn layout_bytes_for(
 /// of it: texts cut off, named fonts still being read, frames drawn without their cast shadows,
 /// pictures drawn as a grey box, charts' notices.
 pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>) -> Result<Vec<u8>, String> {
+    let img = layout_page(s, li, dpi, region, |layout, maps, info| match region {
+        Some(r) => rustgis_render::layout::render_region(layout, maps, dpi, info, r),
+        None => rustgis_render::layout::render(layout, maps, dpi, info),
+    })?;
+    img.encode_png().map_err(|e| e.to_string())
+}
+
+/// Draws layout `li`'s current page with `draw`, which draws it at `dpi` (or its part in
+/// `region`), and says in `s` what the drawing leaves out of it, for whoever the page is drawn
+/// for: [`layout_png`] and a publication preview.
+pub(super) fn layout_page(
+    s: &mut Session,
+    li: usize,
+    dpi: f64,
+    region: Option<[f64; 4]>,
+    draw: impl FnOnce(&Layout, &mut [Map], &rustgis_render::layout::PageInfo) -> Result<tiny_skia::Pixmap, String>,
+) -> Result<tiny_skia::Pixmap, String> {
     let layout = s.project.layouts.get(li).ok_or("no layout")?.clone();
     if let Some(note) = named_fonts_unread(&layout) {
         s.warn(note);
@@ -94,10 +111,7 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
     }
     let ((img, mut unfitted), mut charts) = rustgis_render::layout::drawn_charts(|| {
         rustgis_render::layout::unfitted_legends(|| {
-            crate::cmd::share::saying_shadows(s, "The layout", |s| match region {
-                Some(r) => rustgis_render::layout::render_region(&layout, &mut s.project.maps, dpi, &info, r),
-                None => rustgis_render::layout::render(&layout, &mut s.project.maps, dpi, &info),
-            })
+            crate::cmd::share::saying_shadows(s, "The layout", |s| draw(&layout, &mut s.project.maps, &info))
         })
     });
     let img = img?;
@@ -125,7 +139,7 @@ pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>
     for note in rustgis_render::layout::profiles_notice(&profiles, 1) {
         s.warn(note);
     }
-    img.encode_png().map_err(|e| e.to_string())
+    Ok(img)
 }
 
 /// [`chart_notices`] of the charts of `layout` a drawing of it drew, as [`chart_notice_lines_in`]

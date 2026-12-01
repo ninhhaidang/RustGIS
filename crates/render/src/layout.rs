@@ -200,6 +200,12 @@ pub fn render_pending(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageIn
     render_page(layout, maps, dpi, info, false, None)
 }
 
+/// [`render_pending`], its frames drawn with the tiles that have come rather than waiting for the
+/// others, which `frames` says: a publication preview, drawn while the window waits.
+pub fn render_preview(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageInfo) -> Result<(Pixmap, PagePending), String> {
+    crate::without_tile_wait(|| render_pending(layout, maps, dpi, info))
+}
+
 /// [`render_pending`], its frames waiting for cast shadows when `wait_shadows` (an export), of
 /// the part of the page in `region` alone when one is given ([`render_region`]).
 fn render_page(

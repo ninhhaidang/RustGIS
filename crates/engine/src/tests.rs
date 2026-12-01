@@ -149,6 +149,9 @@ mod layout_chart_notices;
 #[path = "tests/layout_publication_parts.rs"]
 mod layout_publication_parts;
 
+#[path = "tests/layout_preview.rs"]
+mod layout_preview;
+
 #[path = "tests/layout_typed_values.rs"]
 mod layout_typed_values;
 

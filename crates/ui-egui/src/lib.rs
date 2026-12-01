@@ -357,9 +357,13 @@ fn work_off_frame_with<T, E: From<String>>(
     work: impl FnOnce() + Send + 'static,
 ) {
     if let Err(e) = spawn(Box::new(work)) {
-        let why = i18n::fmt("The system refused a thread to do this on ({error}); try again", &[("error", &e.to_string())]);
-        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(E::from(why)));
+        *slot.lock().unwrap_or_else(|e| e.into_inner()) = Some(Err(E::from(thread_refused(&e))));
     }
+}
+
+/// What a job the system refused a thread for says, in the interface's language.
+pub(crate) fn thread_refused(e: &std::io::Error) -> String {
+    i18n::fmt("The system refused a thread to do this on ({error}); try again", &[("error", &e.to_string())])
 }
 
 #[cfg(test)]

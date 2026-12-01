@@ -9184,6 +9184,8 @@ thread_local! {
     /// Set on the interface's thread ([`on_the_interface_thread`]), and while the Layout view's
     /// page is drawn: frames don't wait for cast shadows (see [`without_shadow_wait`]).
     static NO_SHADOW_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Set while a publication preview's page is drawn (see [`without_tile_wait`]).
+    static NO_TILE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A frame drawn at full resolution had cast shadows still to come (see [`shadows_said`]).
     static SHADOWS_TO_COME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// Why layers drawn on this thread were drawn without their cast shadows, each said once (see
@@ -9278,6 +9280,20 @@ pub(crate) fn without_shadow_wait<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
+/// Runs `f` (a publication preview's page) with its frames drawn with the tiles that have come,
+/// rather than waiting for the others.
+pub(crate) fn without_tile_wait<T>(f: impl FnOnce() -> T) -> T {
+    /// Puts the flag back however `f` ends: a panic caught above it leaves the wait on.
+    struct Before(bool);
+    impl Drop for Before {
+        fn drop(&mut self) {
+            let _ = NO_TILE_WAIT.try_with(|c| c.set(self.0));
+        }
+    }
+    let _before = Before(NO_TILE_WAIT.with(|c| c.replace(true)));
+    f()
+}
+
 /// Runs `f`, which draws one frame, and whether that frame had cast shadows still to come; what
 /// frames before it said is kept for [`shadows_said`].
 pub(crate) fn frame_with_shadows_to_come<T>(f: impl FnOnce() -> T) -> (T, bool) {
@@ -9369,6 +9385,9 @@ fn complete_passes(map: &mut Map, view: &View, record: bool, failed_source: &mut
     // What had come when it drew: what lands meanwhile is news to the wait.
     let mut drawn_at = rustgis_tiles::cache::generation();
     let mut r = render_cpu(map, view, true, record, failed_source, env)?;
+    if NO_TILE_WAIT.with(std::cell::Cell::get) {
+        return Some(r);
+    }
     let start = web_time::Instant::now();
     let budget = web_time::Duration::from_secs(60);
     let mut idle = 0;
@@ -10745,6 +10764,14 @@ mod tests {
         let a = beach.angle.expect("turned").to_degrees();
         // The coast runs up to the right on the screen (y down: along -45°); square to it, 45°.
         assert!((a.rem_euclid(180.0) - 45.0).abs() < 0.5, "{a}");
+    }
+
+    /// A preview's drawing that panics leaves the tile wait as it was.
+    #[test]
+    fn a_panicking_preview_leaves_the_tile_wait_on() {
+        let panicked = std::panic::catch_unwind(|| without_tile_wait(|| panic!("a drawing's bug")));
+        assert!(panicked.is_err());
+        assert!(!NO_TILE_WAIT.with(std::cell::Cell::get));
     }
 
     /// A drawing that panics (a command's panic is caught) leaves nothing noted: reads outside a

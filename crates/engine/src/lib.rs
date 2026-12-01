@@ -1240,7 +1240,6 @@ pub struct Session {
     /// Where the requests a copy of the session makes for a model's run ahead go
     /// ([`cmd::workflows::ahead_on_copy`]): the session's own Diagnostics, as when they're made
     /// there. Its notices stay its own: the run there says them.
-    #[cfg(not(target_arch = "wasm32"))]
     pub(crate) requests_into: Option<rustgis_data::diagnostics::Capture>,
     /// A QGIS project's import prepared for the read about to run it on a copy, its logins opened
     /// before the read recorded the accounts (#2476): taken at once by that read.
@@ -1673,7 +1672,6 @@ impl Session {
             grids_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             zones_ahead: None,
-            #[cfg(not(target_arch = "wasm32"))]
             requests_into: None,
             #[cfg(not(target_arch = "wasm32"))]
             import_opened: None,
@@ -2082,10 +2080,7 @@ impl Session {
     pub(crate) fn command_epilogue(&mut self, id: &str, params: &Value, run: impl FnOnce(&mut Self) -> CmdResult) -> CmdResult {
         let outermost = self.depth == 0;
         let _inputs = (outermost && self.log.on()).then(rustgis_data::provenance::Capture::start);
-        #[cfg(not(target_arch = "wasm32"))]
         let _diagnostic_scope = self.requests_into.as_ref().map_or_else(|| self.diagnostics.enter(), |c| c.enter());
-        #[cfg(target_arch = "wasm32")]
-        let _diagnostic_scope = self.diagnostics.enter();
         let source = self.registry.get(id).map(|spec| spec.id).or_else(|| id.starts_with(rustgis_plugins::PREFIX).then_some("Plugin"));
         // Restored on every path, including panics outside `guarded`, so a later notice is not
         // attributed to an aborted command. Mirrors the capture scope's restore-on-drop.
@@ -3586,9 +3581,7 @@ impl Session {
     /// restarts, an address it has no record of is read only from the internet, so the user's own
     /// on this computer or the local network is refused.
     fn say_public_only_full(&mut self) {
-        // A copy run ahead (`requests_into`, desktop only) leaves it for the session that takes
-        // its results.
-        #[cfg(not(target_arch = "wasm32"))]
+        // A copy run ahead (`requests_into`) leaves it for the session that takes its results.
         if self.requests_into.is_some() {
             return;
         }
@@ -4489,8 +4482,7 @@ impl Session {
     }
 
     /// Takes another session's extension choices (a copy that runs a model or script ahead, on
-    /// the desktop only).
-    #[cfg(not(target_arch = "wasm32"))]
+    /// the desktop, or draws a publication preview).
     pub(crate) fn set_extensions(&mut self, state: extensions::State) {
         self.extensions = state;
     }

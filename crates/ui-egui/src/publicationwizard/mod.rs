@@ -17,7 +17,7 @@ use accent::accent_step;
 use arrange::{Arrangement, arrange_step};
 use elements::{Elements, elements_step};
 use map::{Area, Coords, area_extent, map_step};
-use review::review_step;
+use review::{Preview, drop_stale_preview, review_step};
 use rustgis_engine::Session;
 use rustgis_engine::cmd::layout::{
     MAX_PUBLICATION_LINES, MAX_PUBLICATION_TEXT, PUBLICATION_HEADINGS, PUBLICATION_PROFILES, publication_default_reference,
@@ -157,6 +157,8 @@ pub struct Draft {
     pub arrangement: Arrangement,
     /// Whether Create also sets a chosen arrangement as the favourite.
     pub make_favourite: bool,
+    /// The sheet last drawn on the review, while what it was drawn from holds.
+    preview: Option<Preview>,
 }
 
 impl Draft {
@@ -193,6 +195,7 @@ impl Draft {
             list_follows: true,
             arrangement: Arrangement::Best,
             make_favourite: false,
+            preview: None,
         }
     }
 
@@ -536,6 +539,21 @@ fn step_list(ui: &mut egui::Ui, d: &mut Draft, height: f32) -> Option<Step> {
     picked
 }
 
+/// What Create sends `layout.publication`, and Preview draws; why a pick no longer holds. It
+/// resolves the area, which may walk a whole layer, so it runs only on those two.
+fn create_params(s: &Session, d: &Draft) -> Result<Value, String> {
+    d.arrangement.held(s)?;
+    let extent = area_extent(s, &d.area, d.coords.as_ref())?;
+    let mut params = d.sent(s);
+    if let Some(Coords { sides, crs }) = extent {
+        params["extent"] = json!(sides);
+        if let Some(crs) = crs {
+            params["crs"] = json!(crs);
+        }
+    }
+    Ok(params)
+}
+
 /// Shows the wizard while it is open; Create runs `layout.publication` as the menu does, and the
 /// wizard stays open on a layout the command refuses.
 pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
@@ -547,10 +565,13 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     if !d.title_typed {
         d.title.clone_from(&app.session.map().name);
     }
+    drop_stale_preview(&app.session, &mut d);
     let t = Tokens::get(ctx);
     let (mut open, mut close, mut create) = (true, false, false);
     // What the map step's conversion of the coordinates lost, said once.
     let mut lost = Vec::new();
+    // A bug the preview's drawing met, said once.
+    let mut bug = None;
     // Narrower on a screen too narrow for it, as the other dialogs are.
     let frame = egui::Frame::window(&ctx.global_style());
     let screen = ctx.content_rect();
@@ -609,7 +630,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                             Step::Sources => sources_step(ui, &mut d, app.session.map()),
                             Step::Reference => reference_step(ui, &mut d),
                             Step::Accent => accent_step(ui, &mut d, t.accent),
-                            Step::Review => review_step(ui, &app.session, &d),
+                            Step::Review => bug = review_step(ui, &app.session, &mut d, app.reads_off_frame),
                         });
                 });
                 if let Some(step) = picked {
@@ -637,21 +658,13 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                 });
             });
         });
-    for lost in lost {
-        app.session.warn(lost);
+    for said in lost.into_iter().map(String::from).chain(bug) {
+        app.session.warn(said);
     }
     // A layout the command refuses is said (a map with no extent), and the wizard stays.
     if create {
-        let held = d.arrangement.held(&app.session).map_err(String::from);
-        match held.and_then(|_| area_extent(&app.session, &d.area, d.coords.as_ref())) {
-            Ok(extent) => {
-                let mut params = d.sent(&app.session);
-                if let Some(Coords { sides, crs }) = extent {
-                    params["extent"] = json!(sides);
-                    if let Some(crs) = crs {
-                        params["crs"] = json!(crs);
-                    }
-                }
+        match create_params(&app.session, &d) {
+            Ok(params) => {
                 if crate::ribbon::make_publication(app, params) {
                     close = true;
                     // Only once the layout is made: a refused one changes no preference.
