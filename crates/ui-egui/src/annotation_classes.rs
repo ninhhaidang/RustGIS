@@ -1,6 +1,8 @@
 //! Class defaults are session-only. Values and colours use ordinary attributes and symbology.
 use crate::{RightPane, RustGisApp};
-use rustgis_engine::data::{FieldType, GeometryType};
+use rustgis_engine::data::FieldType;
+#[cfg(test)]
+use rustgis_engine::data::GeometryType;
 use rustgis_engine::map::{Layer, Renderer};
 use serde_json::{Value, json};
 
@@ -29,9 +31,7 @@ pub(crate) struct State {
     refusal: Option<String>,
 }
 fn target(app: &RustGisApp) -> Option<&Layer> {
-    app.session.active_layer.and_then(|id| app.session.map().layer(id)).filter(|l| {
-        !l.is_streamed() && !l.graphics && l.raster.is_none() && matches!(l.geometry_type(), GeometryType::Polygon | GeometryType::None)
-    })
+    app.session.active_layer.and_then(|id| app.session.map().layer(id)).filter(|l| crate::annotation::is_annotation_layer(l))
 }
 fn binding(app: &RustGisApp) -> Option<Binding> {
     let l = target(app)?;
@@ -81,17 +81,21 @@ fn field(app: &RustGisApp) -> Result<&str, String> {
         return Err(tl!("The target layer changed. Choose its class field again.").into());
     }
     let name = state.field.as_deref().ok_or_else(|| tl!("Choose a class field first.").to_string())?;
+    validate_field(app, name)?;
+    Ok(name)
+}
+fn validate_field(app: &RustGisApp, name: &str) -> Result<(), String> {
     if target(app).is_some_and(|l| l.dataset.fields.iter().filter(|f| f.name.eq_ignore_ascii_case(name)).count() > 1) {
         return Err(tl!("Class field names must be unique ignoring case. Rename the duplicate fields first.").into());
     }
     if !target(app).is_some_and(|l| l.dataset.fields.iter().any(|f| f.name == name && f.ty == FieldType::Text)) {
         return Err(tl!("The class field is missing or is no longer text. Choose another class field.").into());
     }
-    Ok(name)
+    Ok(())
 }
 pub(crate) fn select_field(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
     sync(app);
-    let layer = target(app).ok_or_else(|| tl!("Choose a loaded editable polygon layer.").to_string())?;
+    let layer = target(app).ok_or_else(|| tl!("Choose a loaded editable point or polygon layer.").to_string())?;
     let name = match p.get("field") {
         Some(Value::Null) => None,
         Some(Value::String(name)) => {
@@ -135,7 +139,7 @@ pub(crate) fn select_class(app: &mut RustGisApp, p: &Value) -> Result<(), String
 }
 pub(crate) fn create_field(app: &mut RustGisApp) -> Result<(), String> {
     sync(app);
-    let layer = target(app).ok_or_else(|| tl!("Choose a loaded editable polygon layer.").to_string())?;
+    let layer = target(app).ok_or_else(|| tl!("Choose a loaded editable point or polygon layer.").to_string())?;
     if layer.dataset.field_index("class").is_some() {
         return Err(tl!("A field named class already exists. Choose a text field, or rename the existing field in Data.").into());
     }
@@ -164,6 +168,41 @@ pub(crate) fn drawing_attributes(app: &RustGisApp) -> Result<Value, String> {
     attrs.insert(name.to_string(), json!(value));
     Ok(Value::Object(attrs))
 }
+/// A multi-click sketch keeps only its target identity and the class at its first vertex.
+pub(crate) struct SketchClass {
+    target: Binding,
+    attributes: Value,
+}
+impl SketchClass {
+    pub(crate) fn capture(app: &RustGisApp) -> Result<Self, String> {
+        if !app.session.map().editing.settings.enabled {
+            return Err(tl!("Enable editing before drawing an annotation.").into());
+        }
+        if !target(app).is_some_and(|l| app.session.map().draws_at(l, app.session.scale())) {
+            return Err(tl!("Choose a point or polygon layer that is visible at this scale.").into());
+        }
+        let target = binding(app).ok_or_else(|| tl!("Choose a loaded editable point or polygon layer.").to_string())?;
+        Ok(Self { target, attributes: drawing_attributes(app)? })
+    }
+    pub(crate) fn check_target(&self, app: &RustGisApp) -> Result<(), String> {
+        if !app.session.map().editing.settings.enabled {
+            return Err(tl!("Editing was turned off, so the annotation sketch was cancelled.").into());
+        }
+        if Some(self.target) != binding(app) {
+            return Err(tl!("The annotation target changed. Start drawing again.").into());
+        }
+        Ok(())
+    }
+    pub(crate) fn attributes(self, app: &RustGisApp) -> Result<Value, String> {
+        self.check_target(app)?;
+        if let Some(fields) = self.attributes.as_object() {
+            for name in fields.keys() {
+                validate_field(app, name)?;
+            }
+        }
+        Ok(self.attributes)
+    }
+}
 pub(crate) fn assign(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
     sync(app);
     let name = field(app)?.to_string();
@@ -172,7 +211,7 @@ pub(crate) fn assign(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
         Some(Value::String(value)) => class_name(value)?,
         _ => return Err(tl!("Choose a non-empty class name.").into()),
     };
-    let l = target(app).ok_or_else(|| tl!("Choose a loaded editable polygon layer.").to_string())?;
+    let l = target(app).ok_or_else(|| tl!("Choose a loaded editable point or polygon layer.").to_string())?;
     let [row] = l.selection.as_slice() else { return Err(tl!("Select exactly one annotation to change its class.").into()) };
     let fi = l.dataset.fields.iter().position(|f| f.name == name).ok_or_else(|| tl!("Choose a class field first.").to_string())?;
     let feature = l.dataset.features.row(*row).ok_or_else(|| tl!("The selected annotation is no longer available.").to_string())?;
@@ -184,7 +223,7 @@ pub(crate) fn assign(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
 pub(crate) fn colours(app: &mut RustGisApp) -> Result<(), String> {
     sync(app);
     let name = field(app)?.to_string();
-    let l = target(app).ok_or_else(|| tl!("Choose a loaded editable polygon layer.").to_string())?;
+    let l = target(app).ok_or_else(|| tl!("Choose a loaded editable point or polygon layer.").to_string())?;
     let styled = matches!(&l.renderer, Renderer::Unique { field, expression: None, .. } if *field == name);
     app.ui.symbology_pending = if styled { None } else { Some(crate::PendingUniqueSymbology::new(&app.session, l, name)) };
     app.ui.open_right(RightPane::Symbology);

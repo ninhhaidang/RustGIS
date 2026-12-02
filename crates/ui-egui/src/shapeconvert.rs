@@ -79,8 +79,13 @@ pub(crate) fn pick(app: &mut RustGisApp, c: Coord, alt: bool) {
             | rustgis_engine::Tool::Circle
             | rustgis_engine::Tool::RotatedBox
     ) || !app.session.active_layer.is_some_and(|id| {
-        rustgis_engine::box_edit::check_layer(&app.session, id).is_ok()
-            && app.session.map().layer(id).is_some_and(|l| app.session.map().draws_at(l, app.session.scale()))
+        app.session.map().layer(id).is_some_and(|l| {
+            let point = app.ui.right == Some(RightPane::Annotation)
+                && l.geometry_type() == rustgis_engine::data::GeometryType::Point
+                && crate::annotation::is_annotation_layer(l)
+                && app.session.map().editing.settings.enabled;
+            (point || rustgis_engine::box_edit::check_layer(&app.session, id).is_ok()) && app.session.map().draws_at(l, app.session.scale())
+        })
     }) {
         return;
     }
@@ -154,6 +159,10 @@ pub(crate) fn open(app: &mut RustGisApp, p: &Value) -> Result<(), String> {
 pub(crate) fn menu(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let Some(target) = app.conversion.menu.filter(|t| t.current(app)) else { return };
     let layer = target.layer;
+    if app.session.map().layer(layer).is_some_and(|l| l.geometry_type() == rustgis_engine::data::GeometryType::Point) {
+        crate::annotation_classes::menu(app, ui, layer, target.row);
+        return;
+    }
     // Imported GeoJSON has ordinary polygons until the user explicitly fits a shape.
     // Known annotation shapes already have handles and should not invite another fit.
     let annotating = app.ui.right == Some(RightPane::Annotation)

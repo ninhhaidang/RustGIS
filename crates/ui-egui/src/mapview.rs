@@ -306,6 +306,7 @@ pub struct MapView {
     /// The label being moved with the Move Label tool.
     moving_label: Option<MovingLabel>,
     sketch: Vec<Coord>,
+    sketch_class: Option<crate::annotation_classes::SketchClass>,
     selection_gesture: Option<SelectionGesture>,
     radius_preview: Option<(Coord, f64, Vec<Option<Pos2>>)>,
     radius_text: String,
@@ -465,6 +466,7 @@ impl Default for MapView {
             drag: None,
             moving_label: None,
             sketch: Vec::new(),
+            sketch_class: None,
             selection_gesture: None,
             radius_preview: None,
             radius_text: String::new(),
@@ -689,6 +691,7 @@ impl MapView {
     /// Drops unfinished map sketches, selection shapes and node previews without committing them.
     pub fn cancel_sketch(&mut self) {
         self.sketch.clear();
+        self.sketch_class = None;
         self.sketch_done = false;
         self.sketch_full_said = false;
         if self.drag.is_some_and(|(_, kind)| matches!(kind, DragKind::SelectLasso | DragKind::SelectRadius)) {
@@ -3204,10 +3207,10 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
     }
 
     let shift = ui.input(|i| i.modifiers.shift);
-    let annotation_selection = app.ui.right == Some(crate::RightPane::Annotation) && matches!(tool, Tool::Explore | Tool::Select);
+    let annotation_click = app.ui.right == Some(crate::RightPane::Annotation)
+        && matches!(tool, Tool::Explore | Tool::Select | Tool::CreatePoint | Tool::CreatePolygon);
     let middle = ui.input(|i| {
-        i.pointer.middle_down()
-            || ((matches!(tool, Tool::RotatedBox | Tool::Circle) || annotation_selection) && i.key_down(egui::Key::Space))
+        i.pointer.middle_down() || ((matches!(tool, Tool::RotatedBox | Tool::Circle) || annotation_click) && i.key_down(egui::Key::Space))
     });
     let ctrl = ui.input(|i| i.modifiers.ctrl || i.modifiers.command);
     // Dragging with the right button turns the map or the globe (to the right turns it
@@ -3496,8 +3499,8 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
         app.map.last_interaction = time - 1.0;
     }
 
-    // Space-click in annotation selection is navigation, including over text graphics.
-    if annotation_selection && middle && (resp.clicked() || resp.double_clicked()) {
+    // Space-click navigates without placing a point, adding a vertex or opening a popup.
+    if annotation_click && middle && (resp.clicked() || resp.double_clicked()) {
         return;
     }
     // Clicks.
@@ -3648,7 +3651,7 @@ fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response, rect: Rect
                 }
             }
             Tool::CreatePoint => {
-                let _ = app.run("edit.addFeature", with_template(app, json!({"geometry": {"type": "Point", "coordinates": [c.x, c.y]}})));
+                create_point(app, c);
             }
             Tool::Graphic("point") => finish_graphic(app, "point", vec![c]),
             // Placed, selected and open in the Format pane, as a layout's text (#516).
@@ -3715,7 +3718,8 @@ fn finish_sketch(app: &mut RustGisApp) {
             if let Some(f) = coords.first().copied() {
                 coords.push(f);
             }
-            let _ = app.run("edit.addFeature", with_template(app, json!({"geometry": {"type": "Polygon", "coordinates": [coords]}})));
+            let sketch = app.map.sketch_class.take();
+            insert_annotation(app, json!({"type":"Polygon","coordinates":[coords]}), sketch);
             app.map.cancel_sketch();
         }
         Tool::CutPolygon | Tool::Reshape if pts.len() >= 2 => {
@@ -3737,6 +3741,15 @@ fn finish_sketch(app: &mut RustGisApp) {
 /// Adds a clicked vertex to the sketch: along the edge from the last vertex when Trace finds one,
 /// and never past the drawn-line limit of Cut Polygon and Reshape (a notice says so).
 fn add_vertex(app: &mut RustGisApp, tool: Tool, c: Coord) {
+    if tool == Tool::CreatePolygon && app.map.sketch.is_empty() && app.ui.right == Some(crate::RightPane::Annotation) {
+        match crate::annotation_classes::SketchClass::capture(app) {
+            Ok(captured) => app.map.sketch_class = Some(captured),
+            Err(error) => {
+                app.session.notify(error, true);
+                return;
+            }
+        }
+    }
     let limit = rustgis_engine::cmd::design::MAX_LINE;
     let capped = matches!(tool, Tool::CutPolygon | Tool::Reshape);
     if capped && app.map.sketch.len() >= limit {
@@ -3785,6 +3798,47 @@ fn snapped(app: &mut RustGisApp, c: Coord) -> Coord {
     match app.session.run("edit.snap", &json!({"lon": c.x, "lat": c.y})) {
         Ok(v) => Coord::new(v["lon"].as_f64().unwrap_or(c.x), v["lat"].as_f64().unwrap_or(c.y)),
         Err(_) => c,
+    }
+}
+
+pub(crate) fn cancel_stale_annotation(app: &mut RustGisApp) {
+    if let Some(reason) = app.map.sketch_class.as_ref().and_then(|sketch| sketch.check_target(app).err()) {
+        app.map.cancel_sketch();
+        app.session.notify(reason, false);
+    }
+}
+
+fn create_point(app: &mut RustGisApp, c: Coord) {
+    let sketch = if app.ui.right == Some(crate::RightPane::Annotation) {
+        match crate::annotation_classes::SketchClass::capture(app) {
+            Ok(captured) => Some(captured),
+            Err(error) => {
+                app.session.notify(error, true);
+                return;
+            }
+        }
+    } else {
+        None
+    };
+    insert_annotation(app, json!({"type":"Point","coordinates":[c.x,c.y]}), sketch);
+}
+
+fn insert_annotation(app: &mut RustGisApp, geometry: Value, sketch: Option<crate::annotation_classes::SketchClass>) {
+    let started_in_edit = sketch.is_none() && app.ui.right == Some(crate::RightPane::Annotation) && app.session.tool == Tool::CreatePolygon;
+    let params = if let Some(sketch) = sketch {
+        match sketch.attributes(app) {
+            Ok(attributes) => json!({"geometry":geometry,"attributes":attributes}),
+            Err(error) => {
+                app.session.notify(error, true);
+                return;
+            }
+        }
+    } else {
+        json!({"geometry":geometry})
+    };
+    if app.run("edit.addFeature", with_template(app, params)).is_ok() && started_in_edit {
+        app.session
+            .notify(tl!("This polygon was started in Edit. To apply the active class, choose Assign to selected annotation."), false);
     }
 }
 
@@ -6406,6 +6460,137 @@ mod tests {
 
     fn selection_rows(h: &egui_kittest::Harness<'_, RustGisApp>) -> Vec<usize> {
         h.state().session.map().layer_by_name("Points").unwrap().selection.clone()
+    }
+
+    #[test]
+    fn annotation_points_draw_select_reclassify_and_round_trip() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = selection_harness();
+        h.state_mut().run("ui.pane.annotation", Value::Null).unwrap();
+        h.state_mut().run("ui.annotationLayer", json!({"layer":"Points"})).unwrap();
+        h.state_mut().run("ui.annotationCreateClassField", Value::Null).unwrap();
+        h.state_mut().run("ui.annotationClass", json!({"value":"shrub"})).unwrap();
+        h.state_mut().run("ui.annotationClass", json!({"value":"tree"})).unwrap();
+        h.state_mut().run("map.zoomToExtent", json!({"extent":[-1,-1,5,5]})).unwrap();
+        for _ in 0..6 {
+            h.step();
+        }
+        assert!(h.query_by_label("Rotated Box").is_none());
+        h.get_by_label("Point").click();
+        h.step();
+        assert_eq!(h.state().session.tool, Tool::CreatePoint);
+        let depth = h.state().session.undo_depth();
+        selection_click(&mut h, [1., 1.]);
+        selection_click(&mut h, [3., 3.]);
+        assert_eq!(h.state().session.undo_depth(), depth + 2);
+        h.state_mut().run("tool.set", json!({"tool":"select"})).unwrap();
+        selection_click(&mut h, [1., 1.]);
+        assert_eq!(selection_rows(&h), [4]);
+        let geojson = |app: &RustGisApp| rustgis_engine::data::io::to_geojson(&app.session.map().layer_by_name("Points").unwrap().dataset);
+        let before = geojson(h.state());
+        let at = selection_screen(&h, [1., 1.]);
+        for pressed in [true, false] {
+            h.event(egui::Event::PointerButton {
+                pos: at,
+                button: egui::PointerButton::Secondary,
+                pressed,
+                modifiers: egui::Modifiers::NONE,
+            });
+            h.step();
+        }
+        h.run();
+        assert!(h.query_by_label("Convert to Shape…").is_none());
+        h.get_by_label("Change class").click();
+        h.run();
+        h.get_by_role_and_label(egui::accesskit::Role::Button, "shrub").click();
+        h.run();
+        assert_eq!(crate::annotation_classes::drawing_attributes(h.state()).unwrap(), json!({"class":"tree"}));
+        let after = geojson(h.state());
+        assert_eq!(after["features"][4]["geometry"], before["features"][4]["geometry"]);
+        assert_eq!(after["features"][4]["properties"]["class"], "shrub");
+        assert_eq!(after["features"][5]["properties"]["class"], "tree");
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        assert_eq!(geojson(h.state()), before);
+        h.state_mut().run("edit.redo", Value::Null).unwrap();
+        assert_eq!(geojson(h.state()), after);
+        let (loaded, _) = rustgis_engine::data::io::read_geojson(&after.to_string(), "Reopened").unwrap();
+        assert_eq!(rustgis_engine::data::io::to_geojson(&loaded)["features"], after["features"]);
+        h.state_mut().run("layer.template", json!({"template":"polygons","name":"Areas"})).unwrap();
+        h.state_mut().run("tool.set", json!({"tool":"createPolygon"})).unwrap();
+        h.state_mut().run("ui.annotationLayer", json!({"layer":"Points"})).unwrap();
+        assert_eq!(h.state().session.tool, Tool::Select);
+    }
+
+    #[test]
+    fn annotation_polygon_freezes_class_and_cancels_on_target_change() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        for name in ["First", "Second"] {
+            app.run("layer.template", json!({"template":"polygons","name":name})).unwrap();
+        }
+        app.run("ui.pane.annotation", Value::Null).unwrap();
+        app.run("ui.annotationLayer", json!({"layer":"First"})).unwrap();
+        app.run("ui.annotationCreateClassField", Value::Null).unwrap();
+        app.run("ui.annotationClass", json!({"value":"forest"})).unwrap();
+        app.run("tool.set", json!({"tool":"createPolygon"})).unwrap();
+        let triangle = |app: &mut RustGisApp| {
+            for (x, y) in [(0., 0.), (2., 0.), (1., 2.)] {
+                add_vertex(app, Tool::CreatePolygon, Coord::new(x, y));
+            }
+        };
+        triangle(&mut app);
+        app.run("ui.annotationClass", json!({"value":"lake"})).unwrap();
+        let depth = app.session.undo_depth();
+        finish_sketch(&mut app);
+        assert_eq!(app.session.undo_depth(), depth + 1);
+        let features = |app: &RustGisApp, name: &str| {
+            rustgis_engine::data::io::to_geojson(&app.session.map().layer_by_name(name).unwrap().dataset)["features"].clone()
+        };
+        let saved = features(&app, "First");
+        assert_eq!(saved[0]["properties"]["class"], "forest");
+        assert_eq!(saved[0]["geometry"]["type"], "Polygon");
+        triangle(&mut app);
+        app.map.cancel_sketch();
+        finish_sketch(&mut app);
+        assert_eq!(app.session.undo_depth(), depth + 1);
+        triangle(&mut app);
+        app.run("ui.annotationLayer", json!({"layer":"Second"})).unwrap();
+        assert!(app.map.sketch.is_empty());
+        app.run("ui.annotationLayer", json!({"layer":"First"})).unwrap();
+        finish_sketch(&mut app);
+        assert_eq!(features(&app, "First"), saved);
+        assert_eq!(features(&app, "Second"), json!([]));
+
+        app.run("ui.annotationClass", json!({"value":"forest"})).unwrap();
+        triangle(&mut app);
+        app.run("edit.deleteField", json!({"field":"class"})).unwrap();
+        let depth = app.session.undo_depth();
+        finish_sketch(&mut app);
+        assert_eq!(app.session.undo_depth(), depth);
+        assert_eq!(features(&app, "First").as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn annotation_reports_edit_sketch_handoff_and_editing_disabled() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.run("layer.template", json!({"template":"polygons","name":"Areas"})).unwrap();
+        app.run("tool.set", json!({"tool":"createPolygon"})).unwrap();
+        add_vertex(&mut app, Tool::CreatePolygon, Coord::new(0., 0.));
+        app.run("ui.pane.annotation", Value::Null).unwrap();
+        app.run("ui.annotationCreateClassField", Value::Null).unwrap();
+        app.run("ui.annotationClass", json!({"value":"lake"})).unwrap();
+        add_vertex(&mut app, Tool::CreatePolygon, Coord::new(1., 0.));
+        add_vertex(&mut app, Tool::CreatePolygon, Coord::new(0., 1.));
+        let mark = app.session.notice_mark();
+        finish_sketch(&mut app);
+        assert!(app.session.notices_since(mark).iter().any(|n| n.text.contains("started in Edit")));
+        let data = &app.session.map().layer_by_name("Areas").unwrap().dataset;
+        assert_eq!(data.features.len(), 1);
+        assert!(data.value(0, data.field_index("class").unwrap()).is_null());
+        add_vertex(&mut app, Tool::CreatePolygon, Coord::new(0., 0.));
+        let mark = app.session.notice_mark();
+        app.run("edit.enable", json!({"on":false})).unwrap();
+        assert!(app.map.sketch.is_empty());
+        assert!(app.session.notices_since(mark).iter().any(|n| n.text.contains("Editing was turned off")));
     }
 
     #[test]
