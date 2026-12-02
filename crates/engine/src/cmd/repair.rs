@@ -444,6 +444,18 @@ fn reset_labels(s: &mut Session, id: u32, moved: usize) {
     }
 }
 
+/// What reading `name` as a field comes to when `after` replaces `before`: `None` when it reads the
+/// same field (the one of that name, or the only one of that name ignoring case in both), else the
+/// field it read and the field it would read, such as `keep` for `KEEP` once `KEEP` is gone.
+/// A field `after` lacks is not said here: the callers report it.
+#[cfg(not(target_arch = "wasm32"))]
+fn moved_to(before: &rustgis_data::Dataset, after: &rustgis_data::Dataset, name: &str) -> Option<String> {
+    let was = before.fields.get(before.field_index(name)?)?;
+    let now = after.fields.get(after.field_index(&was.name)?)?;
+    let alike = |d: &rustgis_data::Dataset| d.fields.iter().filter(|f| f.name.eq_ignore_ascii_case(&was.name)).count();
+    (now.name != was.name && (alike(before) > 1 || alike(after) > 1)).then(|| format!("`{}` becomes `{}`", was.name, now.name))
+}
+
 /// Check configured fields and expressions against declarations, not rows: valid empty data works.
 #[cfg(not(target_arch = "wasm32"))]
 fn compatible(
@@ -472,15 +484,26 @@ fn compatible(
     }
     required.extend(l.labels.in_order().filter(|c| c.by.text.is_none()).map(|c| c.field.as_str()));
     required.extend(l.time.as_ref().map(|t| t.field.as_str()));
-    required.retain(|f| l.dataset.fields.iter().any(|old| old.name.eq_ignore_ascii_case(f)));
+    let candidate = Dataset::new("", geometry, fields.to_vec());
+    // A name reads the first field it matches ignoring case, as the engine reads it everywhere.
+    let read_before = |name: &str| l.dataset.field_index(name).and_then(|i| l.dataset.fields.get(i));
+    required.retain(|f| read_before(f).is_some());
     required.sort_unstable();
     required.dedup();
-    let missing: Vec<_> = required.into_iter().filter(|f| !fields.iter().any(|new| new.name.eq_ignore_ascii_case(f))).collect();
+    let missing: Vec<_> = required.iter().copied().filter(|f| candidate.field_index(f).is_none()).collect();
     if !missing.is_empty() {
         return Err(format!(
             "{path} has no field {}, which {}'s symbology, labels or time slider use: choose a file that has them",
             missing.join(", "),
             l.name
+        ));
+    }
+    let moved: Vec<String> = required.iter().filter_map(|f| moved_to(&l.dataset, &candidate, f)).collect();
+    if !moved.is_empty() {
+        return Err(format!(
+            "{path}: {}'s symbology, labels or time slider would read another field than they do now ({}): choose a file that keeps those fields",
+            l.name,
+            moved.join(", ")
         ));
     }
     let mut numeric: Vec<&str> = Vec::new();
@@ -494,11 +517,13 @@ fn compatible(
     if let Some(d) = &l.diagram {
         numeric.extend(d.categories.iter().map(|c| c.field.as_str()));
     }
-    numeric.retain(|name| l.dataset.fields.iter().any(|f| f.name.eq_ignore_ascii_case(name) && f.ty.is_numeric()));
+    numeric.retain(|name| read_before(name).is_some_and(|f| f.ty.is_numeric()));
     numeric.sort_unstable();
     numeric.dedup();
-    let changed: Vec<_> =
-        numeric.into_iter().filter(|name| fields.iter().any(|f| f.name.eq_ignore_ascii_case(name) && !f.ty.is_numeric())).collect();
+    let changed: Vec<_> = numeric
+        .into_iter()
+        .filter(|name| candidate.field_index(name).and_then(|i| candidate.fields.get(i)).is_some_and(|f| !f.ty.is_numeric()))
+        .collect();
     if !changed.is_empty() {
         return Err(format!(
             "{path}: field {} must remain numeric for {}'s symbology, rotation, extrusion or diagrams; choose a source with numeric declarations",
@@ -506,16 +531,29 @@ fn compatible(
             l.name
         ));
     }
-    let candidate = Dataset::new("", geometry, fields.to_vec());
     let check = |expression: &str| -> Result<(), String> {
         // Existing broken expressions are not newly invalidated by replacing the source.
-        if query::parse_fields(expression, &l.dataset).is_ok()
-            && let Err(why) = query::parse_fields(expression, &candidate)
-        {
-            return Err(format!(
-                "{path} doesn't fit {}'s configured expression `{expression}` ({why}): choose a file that has its fields",
-                l.name
-            ));
+        if let Ok(before) = query::parse_fields(expression, &l.dataset) {
+            match query::parse_fields(expression, &candidate) {
+                Err(why) => {
+                    return Err(format!(
+                        "{path} doesn't fit {}'s configured expression `{expression}` ({why}): choose a file that has its fields",
+                        l.name
+                    ));
+                }
+                Ok(_) => {
+                    let names =
+                        l.dataset.fields.iter().enumerate().filter(|(i, _)| query::reads_field(&before, *i)).map(|(_, f)| f.name.as_str());
+                    let moved: Vec<String> = names.filter_map(|n| moved_to(&l.dataset, &candidate, n)).collect();
+                    if !moved.is_empty() {
+                        return Err(format!(
+                            "{path}: {}'s configured expression `{expression}` would read another field than it does now ({}): choose a file that keeps those fields",
+                            l.name,
+                            moved.join(", ")
+                        ));
+                    }
+                }
+            }
         }
         Ok(())
     };
