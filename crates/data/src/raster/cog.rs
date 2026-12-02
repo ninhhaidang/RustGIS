@@ -395,7 +395,8 @@ fn read_layout(r: Sparse) -> Result<Parse> {
     // Bands stored apart: each band of a tile is a chunk of its own.
     let planar = dec.find_tag_unsigned::<u16>(Tag::PlanarConfiguration).ok().flatten() == Some(2) && bands > 1;
     let (planes, per_chunk) = if planar { (bands, 1) } else { (1, bands) };
-    let bits = dec.find_tag_unsigned_vec::<u16>(Tag::BitsPerSample).ok().flatten().and_then(|v| v.first().copied()).unwrap_or(8);
+    // A missing BitsPerSample is 1, the TIFF default, as the decoder reads it.
+    let bits = dec.find_tag_unsigned_vec::<u16>(Tag::BitsPerSample).ok().flatten().and_then(|v| v.first().copied()).unwrap_or(1);
     // One value a band (the first stands for all).
     let format = dec.find_tag_unsigned_vec::<u16>(Tag::SampleFormat).ok().flatten().and_then(|v| v.first().copied()).unwrap_or(1);
     let data_type = match (format, bits) {

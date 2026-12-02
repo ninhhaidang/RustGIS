@@ -4,7 +4,8 @@
 //! the input already used up ("no lzw end code found", issue #350). That depends on the data:
 //! about one tile in forty of an elevation model, none in another. GDAL reads such files without a
 //! complaint. A chunk the crate fails on is decoded whole here: LZW, then the byte order and the
-//! predictor, as the crate would have.
+//! predictor, as the crate would have. Samples of fewer than 8 bits come back packed, each row cut
+//! to the image's columns, for `geotiff::read_chunk` to unpack.
 
 use std::io::{Read, Seek, SeekFrom};
 
@@ -36,7 +37,7 @@ pub(crate) fn chunk<R: Read + Seek>(dec: &mut Decoder<R>, index: u32) -> Result<
     }
     let bits = dec.find_tag_unsigned_vec::<u16>(Tag::BitsPerSample).ok().flatten().unwrap_or_else(|| vec![1]);
     let bps = *bits.first().unwrap_or(&1);
-    if bits.iter().any(|b| *b != bps) || !matches!(bps, 8 | 16 | 32 | 64) {
+    if bits.iter().any(|b| *b != bps) || !matches!(bps, 1 | 2 | 4 | 8 | 16 | 32 | 64) {
         return Err(err(format!("{bps}-bit LZW samples aren't supported")));
     }
     let format = dec.find_tag_unsigned_vec::<u16>(Tag::SampleFormat).ok().flatten().and_then(|v| v.first().copied()).unwrap_or(1);
@@ -53,7 +54,12 @@ pub(crate) fn chunk<R: Read + Seek>(dec: &mut Decoder<R>, index: u32) -> Result<
     let dw = if tiled { cw.min(w.saturating_sub(x0)) } else { w } as usize;
     let dh = ch.min(h.saturating_sub(y0)) as usize;
     let size = usize::from(bps / 8);
-    let row_bytes = (cw as usize).checked_mul(samples).and_then(|n| n.checked_mul(size)).ok_or_else(|| err("a chunk is too large"))?;
+    // Of fewer than 8 bits, a row's samples are packed and the row ends on a byte.
+    let row_bytes = (cw as usize)
+        .checked_mul(samples)
+        .and_then(|n| n.checked_mul(usize::from(bps)))
+        .map(|bits| bits.div_ceil(8))
+        .ok_or_else(|| err("a chunk is too large"))?;
     // A tile holds every row, padded; a strip holds only the image's.
     let rows = if tiled { ch as usize } else { dh };
     let need = row_bytes.checked_mul(rows).filter(|n| *n <= MAX_CHUNK_BYTES).ok_or_else(|| err("a chunk is too large"))?;
@@ -77,6 +83,21 @@ pub(crate) fn chunk<R: Read + Seek>(dec: &mut Decoder<R>, index: u32) -> Result<
     // Every image row must be there; a tile's padding rows may be left out.
     if decoded.len() < row_bytes.saturating_mul(dh) {
         return Err(err("an LZW chunk is shorter than its strip or tile"));
+    }
+
+    // Packed samples, the rows cut to the image's columns and each ending on a byte, as the
+    // decoder gives them: `geotiff::read_chunk` unpacks them. No predictor applies to them.
+    if bps < 8 {
+        if predictor != 1 {
+            return Err(err(format!("predictor {predictor} isn't supported for {bps}-bit samples")));
+        }
+        let keep = dw.checked_mul(samples).and_then(|n| n.checked_mul(usize::from(bps))).map_or(row_bytes, |b| b.div_ceil(8));
+        let mut out = Vec::new();
+        out.try_reserve_exact(keep.saturating_mul(dh)).map_err(|_| err("a chunk is too large"))?;
+        for row in decoded.chunks(row_bytes).take(dh) {
+            out.extend_from_slice(row.get(..keep).unwrap_or(row));
+        }
+        return Ok(DecodingResult::U8(out));
     }
 
     let little = matches!(dec.byte_order(), ByteOrder::LittleEndian);
