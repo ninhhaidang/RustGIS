@@ -1277,7 +1277,18 @@ impl Raster {
     /// larger. A rotated, skewed or mirrored one is resampled north up, as a rotated GeoTIFF is,
     /// keeping its bands' names, classes and wavelengths. When it can't be placed (it would lie
     /// nowhere it can be drawn, or be too large turned), the scan comes back unchanged with why.
-    pub fn placed_by_world_file(mut self, wf: &world::WorldFile, crs: Crs) -> std::result::Result<Raster, (Box<Raster>, String)> {
+    pub fn placed_by_world_file(self, wf: &world::WorldFile, crs: Crs) -> std::result::Result<Raster, (Box<Raster>, String)> {
+        self.placed_by_world_file_within(wf, crs, max_samples())
+    }
+
+    /// [`Raster::placed_by_world_file`], turned within `max` samples: a share of them, for one of
+    /// several rasters read together (a PDF's layers).
+    pub fn placed_by_world_file_within(
+        mut self,
+        wf: &world::WorldFile,
+        crs: Crs,
+        max: usize,
+    ) -> std::result::Result<Raster, (Box<Raster>, String)> {
         if self.georeferenced {
             return Err((Box::new(self), "only a raster with no coordinates can be placed".into()));
         }
@@ -1295,7 +1306,7 @@ impl Raster {
         } else {
             // The bands are only read, so a picture that can't be turned comes back as it was.
             let data: Vec<&[f32]> = self.bands.iter().map(|b| b.data.as_slice()).collect();
-            let (data, ow, oh, t) = match north_up(&data, self.width, self.height, affine, max_samples()) {
+            let (data, ow, oh, t) = match north_up(&data, self.width, self.height, affine, max) {
                 Ok(turned) => turned,
                 Err(e) => return Err((Box::new(self), e.to_string())),
             };

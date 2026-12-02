@@ -2601,10 +2601,13 @@ impl Inputs for MapInputs<'_> {
         let l = self.snap.map.layer_by_name(layer)?;
         let rl = l.raster.as_ref()?;
         let read = self.rasters.get(&l.name.to_ascii_lowercase()).map(std::sync::Arc::as_ref);
+        // A layer that is part of its file (its subdataset: a PDF's layer or page, a NetCDF
+        // variable) is given as its pixels: a tool given the file reads it whole (#3442).
+        let whole = rl.subdataset.is_none();
         Some(RasterInput {
             raster: read.or(rl.data.as_deref())?,
-            path: rl.path.as_deref(),
-            embedded: rl.embedded.as_deref().map(|b| (rl.file_name.as_deref().unwrap_or("raster.tif"), b.as_slice())),
+            path: rl.path.as_deref().filter(|_| whole),
+            embedded: rl.embedded.as_deref().filter(|_| whole).map(|b| (rl.file_name.as_deref().unwrap_or("raster.tif"), b.as_slice())),
         })
     }
 }
@@ -8360,5 +8363,46 @@ mod replay_rollback_tests {
         assert_eq!(serde_json::to_value(&s.map().layers[0].dataset).unwrap(), before["maps"][0]["layers"][0]["dataset"]);
         assert!(s.project.gp_history.is_empty());
         assert_eq!(s.undo_depth(), history.0);
+    }
+}
+
+#[cfg(test)]
+mod raster_input_tests {
+    use super::*;
+
+    /// A layer that is part of its file (a PDF's layer or page, a NetCDF variable: its subdataset)
+    /// reaches a tool as its pixels: given the file, a tool reads it whole, the PDF's page 1 drawn
+    /// whole instead of the layer (#3442). A layer that is the whole file is given as the file.
+    #[test]
+    fn a_layer_that_is_part_of_its_file_reaches_a_tool_as_its_pixels() {
+        let mut s = Session::new(crate::Project::default());
+        let gt = rustgis_data::raster::GeoTransform { origin_x: 0.0, origin_y: 2.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let raster = || {
+            let gray = rustgis_data::raster::ColorHint::Gray;
+            rustgis_data::raster::Raster::new("r", 2, 2, vec![vec![1.0; 4]], gt, Crs::LonLat, None, gray, "Float32").unwrap()
+        };
+        let bytes = Arc::new(b"%PDF-1.7".to_vec());
+        let mut layers = Vec::new();
+        for (id, sub) in [(0, None), (1, Some("1#Roads")), (2, Some("2"))] {
+            let mut file = rustgis_map::raster::RasterLayer::from_path(raster(), "/maps/atlas.pdf");
+            let mut upload = rustgis_map::raster::RasterLayer::from_shared(raster(), "atlas.pdf", bytes.clone());
+            (file.subdataset, upload.subdataset) = (sub.map(str::to_string), sub.map(str::to_string));
+            s.map_mut().add_layer(rustgis_map::Layer::new_raster(id, format!("file {id}"), file));
+            s.map_mut().add_layer(rustgis_map::Layer::new_raster(id + 10, format!("upload {id}"), upload));
+            layers.push((id, sub.is_none()));
+        }
+        // A NetCDF variable alike: a tool given the file would read its first variable.
+        let mut variable = rustgis_map::raster::RasterLayer::from_path(raster(), "/data/clima.nc");
+        variable.subdataset = Some("temperature".into());
+        s.map_mut().add_layer(rustgis_map::Layer::new_raster(20, "temperature", variable));
+        let inputs = map_inputs(&s, None, &json!({}), Tiled::File).unwrap();
+        assert!(inputs.raster("temperature").unwrap().path.is_none(), "a NetCDF variable");
+        for (id, whole) in layers {
+            let file = inputs.raster(&format!("file {id}")).unwrap();
+            let upload = inputs.raster(&format!("upload {id}")).unwrap();
+            assert_eq!(file.path.is_some(), whole, "file {id}");
+            assert_eq!(upload.embedded.is_some(), whole, "upload {id}");
+            assert_eq!((file.raster.width, upload.raster.width), (2, 2));
+        }
     }
 }

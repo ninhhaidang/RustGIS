@@ -110,7 +110,7 @@ fn picture(pdf: &Pdf, name: &str, (number, count): (usize, usize), place: bool, 
     let (mut r, scale) = draw(page, &title, max)?;
     crate::progress::check()?;
     r.lost.extend(more_pages(number, count));
-    Ok(if place { place_by_viewport(r, page, scale) } else { r })
+    Ok(if place { place_by_viewport(r, page, scale, max) } else { r })
 }
 
 /// That a PDF of `count` pages has others than page `number`, when it has.
@@ -368,25 +368,31 @@ fn layers_limited(name: &str, bytes: PdfData, page: Option<&str>, place: bool, m
         None => groups.iter().collect(),
     };
     let Some(page) = pdf.pages().get(number - 1) else { return Err(DataError::Format(format!("no page {number}"))) };
-    // Every layer's four bands, and the content in none's, share what one page is drawn in.
+    // Every layer's four bands, and the content in none's, share what one page is drawn in, and
+    // each is turned north up (a map turned on the page) within its share.
     let (scale, note) = scale_for(page, max, 4.0 * (groups.len() + 1) as f64)?;
+    let share = max / (groups.len() + 1);
     out.lost.extend(note);
     let catalog = pdf.xref().get::<Dict>(pdf.xref().root_id());
     let pages = catalog.and_then(|c| c.get_ref(b"Pages".as_slice())).ok_or_else(|| DataError::Format("the PDF has no page tree".into()))?;
     // The page drawn with only `on` of its layers on, from a copy of the file whose catalog an
-    // update at its end rewrites (hayro draws by the catalog's default configuration).
-    let draw_with = |on: &[ObjectIdentifier]| -> Result<Pixmap> {
+    // update at its end rewrites (hayro draws by the catalog's default configuration). The one copy
+    // is ours again once the drawing before is dropped; copied again only if it isn't.
+    let mut copy = std::sync::Arc::new(Vec::new());
+    let mut draw_with = |on: &[ObjectIdentifier]| -> Result<Pixmap> {
         crate::progress::check()?;
         let on: Vec<ObjectIdentifier> = on.iter().chain(&rest).copied().collect();
-        let copy = with_only(pdf.data().as_ref(), pdf.xref().root_id(), pages.into(), &ids, &on).and_then(|b| Pdf::new(b).ok());
-        let drawn = copy.as_ref().filter(|c| only_on(c)).and_then(|c| c.pages().get(number - 1).map(|p| render(p, scale, TRANSPARENT)));
+        with_only(std::sync::Arc::make_mut(&mut copy), pdf.data().as_ref(), pdf.xref().root_id(), pages.into(), &ids, &on)
+            .map_err(DataError::Format)?;
+        let read = Pdf::new(PdfData::from(copy.clone())).ok();
+        let drawn = read.as_ref().filter(|c| only_on(c)).and_then(|c| c.pages().get(number - 1).map(|p| render(p, scale, TRANSPARENT)));
         drawn.ok_or_else(|| DataError::Format("its PDF layers can't be drawn one by one".into()))
     };
     // A layer kept when it has something, or when asked for by name; else its name kept in `empty`.
     let mut empty = Vec::new();
     let mut add = |out: &mut PdfLayers, key: &str, visible: bool, (r, any): (Raster, bool)| {
         if any || only.is_some() {
-            let (name, raster) = (r.name.clone(), if place { place_by_viewport(r, page, scale) } else { r });
+            let (name, raster) = (r.name.clone(), if place { place_by_viewport(r, page, scale, share) } else { r });
             out.layers.push(PdfLayer { name, visible, subdataset: format!("{number}{LAYER_MARK}{key}"), raster });
         } else if !key.is_empty() {
             empty.push(format!("'{key}'"));
@@ -448,31 +454,48 @@ fn layers_limited(name: &str, bytes: PdfData, page: Option<&str>, place: bool, m
         let shown = empty.iter().take(NAMED_PAGES).cloned().collect::<Vec<_>>().join(", ");
         out.lost.push(format!("{} of its PDF layers have nothing on this page, left out: {shown}{tail}", empty.len()));
     }
-    // Where the page is placed is said once, for all its layers.
-    let said = out.layers.iter_mut().map(|l| std::mem::take(&mut l.raster.lost)).last();
+    // Where the page is placed is said once, for all its layers: each was placed alike, so the
+    // first's notes are kept and the others' cleared.
+    let mut said = None;
+    for l in &mut out.layers {
+        let notes = std::mem::take(&mut l.raster.lost);
+        said.get_or_insert(notes);
+    }
     out.lost.extend(said.into_iter().flatten());
     Ok(out)
 }
 
-/// `bytes`, a PDF whose catalog is `root`, with an update at its end giving it a catalog of only
-/// its page tree `pages` and its PDF layers `all`, all off but those `on`; none when what follows
-/// its last `startxref` isn't a number (the update's `/Prev` is only ever one).
+/// `out` made `bytes`, a PDF whose catalog is `root`, with an update at its end giving it a
+/// catalog of only its page tree `pages` and its PDF layers `all`, all off but those `on`; why not
+/// when what follows its last `startxref` isn't a number (the update's `/Prev` is only ever one),
+/// or a copy doesn't fit in memory. `out` is empty, or such a copy of `bytes` made before: then
+/// only its update is written again, the file not copied again for each drawing.
 fn with_only(
+    out: &mut Vec<u8>,
     bytes: &[u8],
     root: ObjectIdentifier,
     pages: ObjectIdentifier,
     all: &[ObjectIdentifier],
     on: &[ObjectIdentifier],
-) -> Option<Vec<u8>> {
+) -> std::result::Result<(), String> {
     let r = |id: &ObjectIdentifier| format!("{} {} R", id.obj_number, id.gen_number);
+    let cant = || "its PDF layers can't be drawn one by one".to_string();
     let prev = match bytes.windows(9).rposition(|w| w == b"startxref") {
         Some(at) => {
             let tail = String::from_utf8_lossy(bytes.get(at + 9..bytes.len().min(at + 40)).unwrap_or_default()).into_owned();
-            Some(tail.split_whitespace().next()?.parse::<u64>().ok()?)
+            Some(tail.split_whitespace().next().ok_or_else(cant)?.parse::<u64>().map_err(|_| cant())?)
         }
         None => None,
     };
-    let mut out = bytes.to_vec();
+    if out.is_empty() {
+        // Room for the longest update too (every layer named twice), so the copy stays where it is.
+        out.try_reserve_exact(bytes.len() + 256 + 48 * all.len()).map_err(|_| {
+            format!("its PDF layers can't be drawn one by one: a copy of its {} MB doesn't fit in memory", bytes.len() >> 20)
+        })?;
+        out.extend_from_slice(bytes);
+    } else {
+        out.truncate(bytes.len());
+    }
     out.push(b'\n');
     let at = out.len();
     let all: Vec<String> = all.iter().map(r).collect();
@@ -495,7 +518,7 @@ fn with_only(
         format!("xref\n{} 1\n{entry}trailer\n<< /Size {size} /Root {}{prev} >>\nstartxref\n{xref}\n%%EOF\n", root.obj_number, r(&root))
             .bytes(),
     );
-    Some(out)
+    Ok(())
 }
 
 /// Whether hayro reads the catalog [`with_only`] wrote (not one a broken file's repair found).
@@ -694,8 +717,9 @@ fn viewport(vp: &Dict<'_>, measure: &Dict<'_>) -> std::result::Result<Viewport, 
 }
 
 /// `r`, the drawn page at `scale` pixels a point, placed by the largest of its GeoPDF viewports:
-/// left a scan when it has none, or none that can be used (said in `lost`).
-fn place_by_viewport(mut r: Raster, page: &Page<'_>, scale: f64) -> Raster {
+/// left a scan when it has none, or none that can be used (said in `lost`). Turned north up, it
+/// holds at most `max` samples.
+fn place_by_viewport(mut r: Raster, page: &Page<'_>, scale: f64, max: usize) -> Raster {
     let (mut found, unread) = viewports(page);
     let unplaced = "it opens without coordinates";
     if found.is_empty() {
@@ -716,7 +740,7 @@ fn place_by_viewport(mut r: Raster, page: &Page<'_>, scale: f64) -> Raster {
                 continue;
             }
         };
-        r = match r.placed_by_world_file(&wf, v.crs) {
+        r = match r.placed_by_world_file_within(&wf, v.crs, max) {
             Ok(mut placed) => {
                 let others = count - 1;
                 if others > 0 {
@@ -1251,5 +1275,41 @@ mod tests {
         // The cut text, its "…", and the number a repeated name gets.
         assert!(longest <= MAX_NAME + 1 + " (30000)".len(), "{longest} characters");
         assert!(names[0].starts_with("LLL") && names[0].ends_with('…'), "{}", &names[0][..40]);
+    }
+
+    /// Each drawing of a layer rewrites the update at the end of one copy of the file: the file
+    /// isn't copied again for each, and a copy holds one update, the last.
+    #[test]
+    fn each_drawing_rewrites_the_update_at_the_end_of_one_copy() {
+        let bytes = layered_pdf("<< >>");
+        let id = |n| ObjectIdentifier::new(n, 0);
+        let all = [id(5), id(6), id(7), id(8)];
+        let mut copy = Vec::new();
+        with_only(&mut copy, &bytes, id(1), id(2), &all, &all).unwrap();
+        let (at, longest) = (copy.as_ptr(), copy.len());
+        with_only(&mut copy, &bytes, id(1), id(2), &all, &[id(6)]).unwrap();
+        assert!(copy.starts_with(&bytes) && copy.len() < longest, "{} bytes", copy.len());
+        assert_eq!(copy.as_ptr(), at, "copied again");
+        assert_eq!(String::from_utf8_lossy(&copy).matches("/RustGISOnly").count(), 1);
+        let pdf = Pdf::new(copy).unwrap();
+        assert!(only_on(&pdf));
+    }
+
+    /// A GeoPDF whose map is turned 45° on the page: each layer is turned north up within its
+    /// share of the samples a page has, not the whole of them, nor is the page as one picture.
+    #[test]
+    fn layers_of_a_turned_page_are_turned_within_the_samples_a_page_has() {
+        let wgs84 = "/Type /GEOGCS /EPSG 4326";
+        let turned = vp(wgs84, "0 0 72 36").replace("/GPTS [41 10 41 12 40 12 40 10]", "/GPTS [41 10 42 11 41.5 11.5 40.5 10.5]");
+        let mut objects = layered_objects(SQUARES, "<< >>");
+        objects[2] = objects[2].replace("/Contents 4 0 R", &format!("/Contents 4 0 R /VP [{turned}]"));
+        let max = 30_000;
+        let all = read_layers_limited("m", build(&objects).into(), None, true, max).unwrap();
+        assert_eq!(all.layers.len(), 4, "{:?}", all.lost);
+        let samples: u32 = all.layers.iter().map(|l| l.raster.width * l.raster.height * l.raster.bands.len() as u32).sum();
+        assert!(all.layers.iter().all(|l| l.raster.georeferenced), "{:?}", all.lost);
+        assert!(samples as usize <= max, "{samples} samples");
+        let one = read_limited("m", build(&objects).into(), None, true, max).unwrap();
+        assert!(one.georeferenced && (one.width * one.height * 3) as usize <= max, "{} × {}", one.width, one.height);
     }
 }
