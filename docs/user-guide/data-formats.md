@@ -150,7 +150,7 @@ S3 connection…) counts them as still being read until their overview is in, ap
 opened. A file whose smallest image is too large to hold as the overview (a large image saved
 without overviews) is refused where the session waits for it (the command line, Python); the desktop
 app and the browser add the layer, which says why it can't be read. GDAL's COG driver or `gdaladdo`
-makes the overviews. A tile a sparse file leaves out is empty. A tile, the file's header or the
+makes the overviews. A tile a sparse file leaves out holds its no-data value, or 0 where it gives none, as GDAL reads it. A tile, the file's header or the
 overview a layer holds, that fails to arrive is asked for again a minute later, or when its server
 says to in a `Retry-After` header (with a 429 or 503 answer, within the hour); the map draws again
 then. On the desktop, the command line and in Python, a part of the file whose connection the server

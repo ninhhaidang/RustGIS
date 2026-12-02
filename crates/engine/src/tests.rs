@@ -36270,7 +36270,7 @@ fn a_generalised_relief_read_in_place_has_no_step_at_the_views_edges() {
 /// is whole at once and asks for nothing more, and an export of the view over it is written rather
 /// than refused after waiting for the tile.
 #[test]
-fn a_tile_a_sparse_file_leaves_out_is_empty_not_waited_for() {
+fn a_tile_a_sparse_file_leaves_out_is_0_and_not_waited_for() {
     use crate::render::rustgis_tiles::cog::raster::window;
     use rustgis_data::raster::cog::{Example, example_with};
     use std::sync::atomic::Ordering;
@@ -36280,15 +36280,14 @@ fn a_tile_a_sparse_file_leaves_out_is_empty_not_waited_for() {
     // Its overview is level 1 (1024 pixels a side); level 0's first tile has no bytes.
     let r = s.run("layer.addUrl", &json!({"url": url.clone(), "name": "Scene"})).unwrap();
     assert_eq!(r["width"], 1024, "{r}");
-    // The file gives no no-data value, so reading the tile as no data is said (#2761).
-    let said = "1 of its 64 tiles or strips aren't in the file, and it gives no no-data value: they are read as no data";
-    assert!(s.notices_since(0).iter().any(|n| n.text.contains(said)), "{:?}", s.notices_since(0));
+    // Nothing is assumed of it: it is what GDAL reads (#2761).
+    assert!(!s.notices_since(0).iter().any(|n| n.text.contains("tiles or strips")), "{:?}", s.notices_since(0));
     let before = sent.load(Ordering::Relaxed);
     let gray = rustgis_data::raster::ColorHint::Gray;
     for _ in 0..2 {
         let w = window(&url, 0, (0, 64), (0, 64), &[0], gray.clone()).unwrap();
         assert!(!w.pending, "an empty tile isn't waited for");
-        assert!(w.raster.unwrap().bands[0].data.iter().all(|v| v.is_nan()), "empty");
+        assert!(w.raster.unwrap().bands[0].data.iter().all(|v| *v == 0.0), "0, as the file gives no no-data value");
     }
     assert_eq!(sent.load(Ordering::Relaxed), before, "nothing is fetched for it");
     // The view over it (the image's north-west corner), zoomed in past the overview: written.

@@ -1581,15 +1581,13 @@ fn read_path_placing(path: &Path, world: bool) -> Result<Raster> {
     // left out of the rounded count: it left out the sidecar's no-data for all bands. When the two
     // differ (a record for a band the raster lacks, or one only some bands give), the file is read
     // again with the one applied (none, when the bands it has give none), so the rounded count
-    // leaves out just its pixels. Only an ASCII grid, a GRIB file, or a GeoTIFF of a type `f32` can
-    // round, is read again.
+    // leaves out just its pixels, and a sparse GeoTIFF's missing chunks hold it (#2761). Only an
+    // ASCII grid, a GRIB file or a GeoTIFF is read again.
     let applied = pam.as_ref().map(|p| p.nodata_within(r.bands.len()));
     if let Some(nd) = applied
         && nd != sidecar_nodata
         && r.nodata.is_none()
-        && (matches!(ext.as_str(), "asc" | "grb" | "grib" | "grb2" | "grib2")
-            || (matches!(ext.as_str(), "tif" | "tiff")
-                && matches!(r.data_type.as_str(), "UInt32" | "Int32" | "UInt64" | "Int64" | "Float64")))
+        && matches!(ext.as_str(), "asc" | "grb" | "grib" | "grb2" | "grib2" | "tif" | "tiff")
     {
         // The second read gives all the first did: the first goes before it, so two aren't held.
         drop(r);
@@ -1728,12 +1726,11 @@ pub fn read_path_part(path: &Path, part: Part, max: usize, same_as: Option<&Rast
     let Some(mut read) = geotiff::read_file_part(path, &name, sidecar_nodata, part, max, same_as)? else { return Ok(None) };
     let r = &mut read.raster;
     // As [`read_path_placing`]: read again with the no-data the bands it has give, so the
-    // rounded count leaves out just its pixels.
+    // rounded count leaves out just its pixels and missing chunks hold it.
     let applied = pam.as_ref().map(|p| p.nodata_within(r.bands.len()));
     if let Some(nd) = applied
         && nd != sidecar_nodata
         && r.nodata.is_none()
-        && matches!(r.data_type.as_str(), "UInt32" | "Int32" | "UInt64" | "Int64" | "Float64")
     {
         drop(read);
         let Some(again) = geotiff::read_file_part(path, &name, nd, part, max, same_as)? else { return Ok(None) };
@@ -2697,6 +2694,31 @@ pub(crate) mod tests {
         std::fs::write(dir.join("grid.aux.xml"), xml).unwrap();
         let g = read_path(&asc).unwrap();
         assert_eq!((g.bands[0].name.as_str(), g.nodata, g.value(0, 1, 0)), ("Elevation", Some(-1.0), Some(0.0)));
+        // A sparse file's missing strip holds the no-data value of the bands it has, though the
+        // sidecar gives another for a band it lacks (#2761).
+        let mut sparse = std::io::Cursor::new(Vec::new());
+        {
+            use tiff::encoder::{TiffEncoder, colortype};
+            let mut enc = TiffEncoder::new(&mut sparse).unwrap();
+            let mut img = enc.new_image::<colortype::Gray8>(4, 4).unwrap();
+            img.rows_per_strip(2).unwrap();
+            img.write_data(&[1u8; 16]).unwrap();
+        }
+        let mut b = sparse.into_inner();
+        let at32 = |b: &[u8], at: usize| u32::from_le_bytes([b[at], b[at + 1], b[at + 2], b[at + 3]]) as usize;
+        let ifd = at32(&b, 4);
+        for e in (0..u16::from_le_bytes([b[ifd], b[ifd + 1]]) as usize).map(|i| ifd + 2 + 12 * i) {
+            if [273u16, 279].contains(&u16::from_le_bytes([b[e], b[e + 1]])) {
+                let table = at32(&b, e + 8);
+                b[table + 4..table + 8].fill(0);
+            }
+        }
+        let holes = dir.join("holes.tif");
+        std::fs::write(&holes, b).unwrap();
+        let two = r#"<PAMDataset><PAMRasterBand band="1"><NoDataValue>7</NoDataValue></PAMRasterBand><PAMRasterBand band="2"><NoDataValue>9</NoDataValue></PAMRasterBand></PAMDataset>"#;
+        std::fs::write(dir.join("holes.tif.aux.xml"), two).unwrap();
+        let back = read_path(&holes).unwrap();
+        assert_eq!((back.nodata, back.value(0, 0, 0), back.value(0, 0, 3)), (Some(7.0), Some(1.0), None));
         // A broken sidecar is ignored.
         std::fs::write(dir.join("dem.tif.aux.xml"), "<PAMDataset><PAMRasterBand").unwrap();
         assert_eq!(read_path(&tif).unwrap().bands[0].name, "Band 1");

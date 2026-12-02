@@ -270,12 +270,11 @@ impl Layout {
         }
     }
 
-    /// What to say of the tiles or strips level `level` leaves out, when the file gives no no-data
-    /// value; kept apart from `lost`, as they are read alike in place and whole.
-    pub fn absent_said(&self, level: usize) -> Option<String> {
-        let l = self.levels.get(level).filter(|_| self.nodata.is_none())?;
-        let absent = l.offsets.iter().zip(&l.counts).filter(|chunk| *chunk == (&0, &0)).count();
-        (absent > 0).then(|| super::geotiff::absent_note(absent, l.offsets.len()))
+    /// What a tile or strip the file leaves out holds (a sparse file's: no offset, no bytes): its
+    /// no-data value, as decoded (NaN), or 0 where it gives none. GDAL writes a sparse file without
+    /// the blocks whose cells are all that value, and reads them back as it.
+    pub fn absent_value(&self) -> f32 {
+        if self.nodata.is_some() { f32::NAN } else { 0.0 }
     }
 
     /// How many bands one chunk (a tile's bytes) holds: one when they are stored apart.
@@ -1163,20 +1162,15 @@ pub fn example_with(e: &Example) -> Vec<u8> {
 pub(crate) mod tests {
     use super::*;
 
-    /// What a sparse file leaves out is said level by level, and only without a no-data value.
+    /// What a sparse file leaves out is 0, or no data where the file has a no-data value.
     #[test]
-    fn the_chunks_left_out_are_said_by_level() {
+    fn a_left_out_tile_is_0_or_no_data() {
         let file = example_with(&Example { size: 256, tile: 64, sparse: true, ..Example::default() });
         let Ok(Parse::Done(mut l)) = layout(&Sparse::default().with(0, file)) else { panic!("not a COG") };
-        assert!(l.absent_said(0).is_some_and(|s| s.starts_with("1 of its 16 tiles")), "{:?}", l.absent_said(0));
-        assert_eq!((l.absent_said(1), l.absent_said(9)), (None, None));
-        // An overview with a hole under a whole full image.
-        l.levels.swap(0, 1);
-        assert_eq!((l.absent_said(0), l.absent_said(1).is_some()), (None, true));
-        l.nodata = Some(0.0);
-        assert_eq!(l.absent_said(1), None);
+        assert_eq!(l.absent_value(), 0.0);
+        l.nodata = Some(7.0);
+        assert!(l.absent_value().is_nan());
     }
-
     /// ESA CCI Biomass's 1 km map (#2496): 18 bands interleaved in 512-pixel tiles, 4.7 million values
     /// a tile, open; a tile past the limit says what it takes, the limit and what to do.
     #[test]

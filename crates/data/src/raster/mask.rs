@@ -122,8 +122,8 @@ pub(super) fn read<R: Read + Seek>(dec: &mut Decoder<R>, index: usize, step: u32
             continue;
         }
         let (Some(&offset), Some(&count)) = (offsets.get(c), counts.get(c)) else { continue };
-        // One a sparse file leaves out is all 0: masked, as `out` starts (#2761).
-        if (offset, count) == (0, 0) {
+        // One with no bytes (a sparse file leaves it out) is all 0: masked, as `out` starts (#2761).
+        if count == 0 {
             continue;
         }
         // A tile holds every row, padded; a strip only the image's.

@@ -159,8 +159,6 @@ fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raste
                 }
                 r.lost = i.layout.lost.clone();
                 r.white_is_zero = i.layout.white_is_zero;
-                // A layer read in place draws every level: the finest that leaves any out.
-                r.lost.extend((0..i.layout.levels.len()).find_map(|l| i.layout.absent_said(l)));
                 r.copyright.clone_from(&i.layout.copyright);
                 if let Some(described) = &i.layout.described {
                     r.apply_pam(described, rustgis_data::raster::pam::GDAL_METADATA);
