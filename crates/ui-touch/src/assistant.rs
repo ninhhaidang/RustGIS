@@ -421,6 +421,11 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
         }
     }
+    if !app.assistant.busy()
+        && let Some(line) = app.assistant.usage_line()
+    {
+        ui.label(RichText::new(line).size(13.0).color(t.text_dim));
+    }
     if app.assistant.waiting() {
         match app.assistant.preview() {
             Some(text) => {
@@ -641,6 +646,10 @@ fn settings_form(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat
                     cfg.openrouter_private = !cfg.openrouter_private;
                 }
             }
+        }
+        let tokens = assistant::showing_tokens(app);
+        if toggle_chip(ui, t, tl!("Show the tokens each message uses"), ui.available_width(), tokens) {
+            assistant::show_tokens(app, !tokens);
         }
         label(ui, t, tl!("Pause long runs after this many steps"));
         let after = cfg.pause_after();

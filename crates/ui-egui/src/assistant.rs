@@ -110,6 +110,8 @@ pub struct AssistantState {
     pub(crate) retry: Option<(u64, web_time::Instant)>,
     /// The user lets the assistant hand tasks to local agents (Claude Code, Codex).
     pub(crate) local_agents: bool,
+    /// The tokens a message took are left out of the conversation (shown unless the user says).
+    pub(crate) hide_tokens: bool,
     /// Agent threads on this computer: their processes, windows and requests (desktop).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) threads: crate::agentthreads::Threads,
@@ -143,6 +145,28 @@ impl AssistantState {
     /// what came back, errors and notes.
     pub fn messages(&self) -> &[Entry] {
         self.agent.as_ref().map_or(&[], |a| a.transcript.as_slice())
+    }
+
+    /// A line of the tokens the last message took so far, "at least" when some of its requests
+    /// didn't say; `None` when none did, or when the user turned the line off.
+    pub fn usage_line(&self) -> Option<String> {
+        if self.hide_tokens {
+            return None;
+        }
+        let usage = self.agent.as_ref().and_then(Agent::usage)?;
+        // Digits in threes, apart by a space, which reads the same in every language.
+        let count = |n: u64| {
+            let digits = n.to_string();
+            let threes: Vec<String> = digits.as_bytes().rchunks(3).rev().map(|c| String::from_utf8_lossy(c).into_owned()).collect();
+            threes.join(" ")
+        };
+        let counts = [("input", count(usage.input)), ("output", count(usage.output))];
+        let counts = counts.each_ref().map(|(k, v)| (*k, v.as_str()));
+        Some(if usage.partial {
+            crate::i18n::fmt("Tokens for this message: at least {input} in, {output} out (some requests didn't say)", &counts)
+        } else {
+            crate::i18n::fmt("Tokens for this message: {input} in, {output} out", &counts)
+        })
     }
 
     /// The text so far of a reply still streaming in.
@@ -253,6 +277,20 @@ pub(crate) fn pref(app: &RustGisApp, key: &str) -> Option<String> {
     app.services.load_pref.as_ref().and_then(|l| l(key)).filter(|v| !v.is_empty())
 }
 
+/// The preference that hides the tokens a message took ("off"), shown otherwise.
+const TOKENS_PREF: &str = "assistant_show_tokens";
+
+/// Shows or hides the tokens each message took, and remembers it.
+pub fn show_tokens(app: &mut RustGisApp, show: bool) {
+    app.assistant.hide_tokens = !show;
+    save_pref(app, TOKENS_PREF, if show { "on" } else { "off" });
+}
+
+/// Whether the tokens each message took are shown.
+pub fn showing_tokens(app: &RustGisApp) -> bool {
+    !app.assistant.hide_tokens
+}
+
 /// Saves a preference through the platform hook.
 pub(crate) fn save_pref(app: &RustGisApp, key: &str, value: &str) {
     if let Some(s) = &app.services.save_pref {
@@ -276,6 +314,9 @@ fn load_config(app: &mut RustGisApp, provider: &str, ctx: &egui::Context) -> Con
     }
     if provider == "openrouter" {
         c.openrouter_private = pref(app, provider::OPENROUTER_PRIVATE_PREF).as_deref() != Some("off");
+    }
+    if let Some(effort) = pref(app, &format!("assistant_effort_{provider}")).filter(|_| c.login()) {
+        c.effort = effort;
     }
     if let Some(pause) = pref(app, &pause_pref(provider)) {
         c.pause = provider::Pause::from_pref(Some(&pause));
@@ -338,6 +379,7 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     let mut agent = Agent::new(cfg, &app.session);
     app.assistant.local_agents = pref(app, "assistant_local_agents").as_deref() == Some("on");
+    app.assistant.hide_tokens = pref(app, TOKENS_PREF).as_deref() == Some("off");
     // A pause set in the environment that isn't one is said, as the command line says it.
     if let Ok(asked) = std::env::var(provider::PAUSE_ENV)
         && !asked.trim().is_empty()
@@ -544,6 +586,11 @@ pub(crate) fn save_config(app: &mut RustGisApp, c: &Config, ctx: &egui::Context)
     // A key from the environment stays there; a sign-in's tokens live in their own file.
     let from_env = Config::from_env(&c.provider).key;
     if c.login() {
+        let name = format!("assistant_effort_{}", c.provider);
+        // The environment's choice stays there, unless another was made here.
+        if c.effort != Config::from_env(&c.provider).effort || pref(app, &name).is_some() {
+            save_pref(app, &name, &c.effort);
+        }
         return;
     }
     let pref_key = format!("assistant_key_{}", c.provider);
@@ -965,9 +1012,14 @@ pub(crate) fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
                 if catalog.is_empty() {
                     return Err("No models are available for this account.".into());
                 }
+                let mut dropped = None;
                 if let Some(a) = app.assistant.agent.as_mut() {
                     provider::use_catalog(&mut a.config, &catalog, false);
                     app.assistant.unsaved = true;
+                    dropped = Some(a.config.clone());
+                }
+                if let Some(cfg) = dropped {
+                    say_dropped_effort(app, &cfg);
                 }
                 let ids = catalog.iter().map(|m| m.id.clone()).collect();
                 app.assistant.catalog = catalog;
@@ -1341,6 +1393,18 @@ pub fn choose_provider(app: &mut RustGisApp, cfg: &mut Config, id: &str, ctx: &e
     }
 }
 
+/// Says that the effort chosen isn't sent, because the model doesn't list it, and which is, as
+/// the command line says it. Nothing when it is sent.
+fn say_dropped_effort(app: &mut RustGisApp, cfg: &Config) {
+    if cfg.effort_dropped() {
+        let text = crate::i18n::fmt(
+            "The effort {effort} isn't offered for {model}; {used} is used.",
+            &[("effort", cfg.effort.trim()), ("model", &cfg.model), ("used", cfg.effort_sent())],
+        );
+        app.session.notify(text, false);
+    }
+}
+
 /// Applies what a settings form made of the provider's settings and of "Remember the key"; `before`
 /// is what the form started from. Nothing changes when they are the same.
 pub fn apply_settings(app: &mut RustGisApp, mut cfg: Config, before: (Config, bool), ctx: &egui::Context) {
@@ -1349,6 +1413,12 @@ pub fn apply_settings(app: &mut RustGisApp, mut cfg: Config, before: (Config, bo
     }
     if (cfg.clone(), app.assistant.remember_key) == before {
         return;
+    }
+    // Another model, or another level, that leaves the one chosen unsent is said, and so is
+    // another level used in its place.
+    let changed = cfg.model != before.0.model || cfg.effort != before.0.effort;
+    if changed && (!before.0.effort_dropped() || before.0.effort_sent() != cfg.effort_sent()) {
+        say_dropped_effort(app, &cfg);
     }
     if app.assistant.remember_key != before.1 {
         save_pref(app, provider::REMEMBER_KEY_PREF, provider::remember_key_value(app.assistant.remember_key));

@@ -232,6 +232,10 @@ pub struct Config {
     /// Whether the catalog offers reasoning for the selected model (`Some(false)` also turns it off
     /// for a Chat Completions model that refused it alongside tools: see [`refuses_reasoning_with_tools`]).
     pub reasoning: Option<bool>,
+    /// How hard the model thinks, as the ChatGPT catalog names it; empty for [`DEFAULT_EFFORT`].
+    pub effort: String,
+    /// The efforts the catalog offers for the selected model; empty when it doesn't say.
+    pub efforts: Vec<String>,
     /// OpenRouter routing excludes endpoints that collect request data by default.
     pub openrouter_private: bool,
     /// Requested tool output token estimate (default 10,000); the 24,000-token hard limit still applies.
@@ -287,6 +291,9 @@ impl Pause {
     }
 }
 
+/// The reasoning effort on a ChatGPT plan unless another is chosen.
+pub const DEFAULT_EFFORT: &str = "medium";
+
 impl std::fmt::Debug for Config {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("Config").field("provider", &self.provider).field("model", &self.model).finish_non_exhaustive()
@@ -294,6 +301,23 @@ impl std::fmt::Debug for Config {
 }
 
 impl Config {
+    /// The effort requests ask for: the one chosen where the model takes it, else the default, else
+    /// the first it takes.
+    pub fn effort_sent(&self) -> &str {
+        // A catalog that doesn't say takes the default alone: another might be refused.
+        let takes = |e: &str| (self.efforts.is_empty() && e == DEFAULT_EFFORT) || self.efforts.iter().any(|x| x == e);
+        match self.effort.trim() {
+            chosen if takes(chosen) => chosen,
+            _ if takes(DEFAULT_EFFORT) => DEFAULT_EFFORT,
+            _ => self.efforts.first().map_or(DEFAULT_EFFORT, String::as_str),
+        }
+    }
+
+    /// Whether an effort was asked for that isn't sent, because the model doesn't list it.
+    pub fn effort_dropped(&self) -> bool {
+        self.login() && self.reasoning != Some(false) && !self.effort.trim().is_empty() && self.effort.trim() != self.effort_sent()
+    }
+
     /// The preset's defaults, with a key and base URL from the environment where set. A sign-in
     /// provider's account is not read here: its tokens are in the system keychain, which may block
     /// (`chatgpt::load_any`, then [`Config::sign_in`]).
@@ -315,6 +339,8 @@ impl Config {
             client_id: String::new(),
             session: String::new(),
             reasoning: None,
+            effort: env("RUSTGIS_ASSISTANT_EFFORT").unwrap_or_default(),
+            efforts: Vec::new(),
             openrouter_private: env("RUSTGIS_OPENROUTER_DATA_COLLECTION").as_deref() != Some("allow"),
             tool_output_token_limit: env("RUSTGIS_ASSISTANT_TOOL_OUTPUT_TOKEN_LIMIT")
                 .and_then(|s| s.parse().ok())
@@ -879,6 +905,71 @@ impl std::fmt::Display for Note {
     }
 }
 
+/// The tokens a request took, as the provider counts them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Usage {
+    /// What was sent, cached or not.
+    pub input: u64,
+    /// What came back, reasoning included.
+    pub output: u64,
+    /// Some of the requests counted didn't say what they took: the counts are less than it was.
+    pub partial: bool,
+}
+
+impl Usage {
+    /// The counts in a reply, in whichever API's form it has them. `None` when it has none.
+    fn of(reply: &Value) -> Option<Usage> {
+        // A count given but unreadable makes the total short, as one not given does.
+        let mut unread = false;
+        let mut count = |v: &Value, key: &str| match v.get(key) {
+            None | Some(Value::Null) => None,
+            Some(n) => {
+                let n = n.as_u64();
+                unread |= n.is_none();
+                n
+            }
+        };
+        let (input, output) = match (reply.get("usage"), reply.get("usageMetadata")) {
+            (Some(u), _) if u.is_object() => {
+                // One spelling a side, never two added: Anthropic's input_tokens leaves out what
+                // the cache read and wrote, which are added to it; else OpenAI's prompt_tokens.
+                let input = match count(u, "input_tokens") {
+                    Some(n) => Some(
+                        ["cache_read_input_tokens", "cache_creation_input_tokens"]
+                            .iter()
+                            .filter_map(|k| count(u, k))
+                            .fold(n, u64::saturating_add),
+                    ),
+                    None => count(u, "prompt_tokens"),
+                };
+                let output = count(u, "output_tokens").or_else(|| count(u, "completion_tokens"));
+                (input, output)
+            }
+            (_, Some(u)) => {
+                let input = count(u, "promptTokenCount");
+                let output = match (count(u, "candidatesTokenCount"), count(u, "thoughtsTokenCount")) {
+                    (None, None) => None,
+                    (a, b) => Some(a.unwrap_or(0).saturating_add(b.unwrap_or(0))),
+                };
+                (input, output)
+            }
+            _ => return None,
+        };
+        // One count without the other is a total that is short, not a zero.
+        (input.is_some() || output.is_some()).then(|| Usage {
+            input: input.unwrap_or(0),
+            output: output.unwrap_or(0),
+            partial: input.is_none() || output.is_none() || unread,
+        })
+    }
+
+    pub(crate) fn add(&mut self, more: Usage) {
+        self.input = self.input.saturating_add(more.input);
+        self.output = self.output.saturating_add(more.output);
+        self.partial |= more.partial;
+    }
+}
+
 /// A reply read from the provider.
 #[derive(Clone, Debug)]
 pub struct Reply {
@@ -891,6 +982,8 @@ pub struct Reply {
     pub cut: Option<Note>,
     /// A failed terminal response accompanying partial text.
     pub failure: Option<Error>,
+    /// The tokens it took, if the provider says.
+    pub usage: Option<Usage>,
 }
 
 /// Replies may be long (tables, explanations) but are never documents.
@@ -936,7 +1029,8 @@ fn parse_reply_inner(api: Api, resp: &HttpResponse) -> Result<Reply, Error> {
         e.request_id = resp.request_id().map(str::to_string);
         return Err(e);
     }
-    parse(&v).map_err(Error::from)
+    let usage = Usage::of(&v);
+    parse(&v).map(|r| Reply { usage, ..r }).map_err(Error::from)
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1002,6 +1096,8 @@ fn stream_ended(api: Api, text: &str, events: &[Value]) -> bool {
 fn openai_assembled(events: &[Value]) -> Value {
     let (mut content, mut reasoning, mut finish) = (Value::Null, String::new(), Value::Null);
     let mut calls: Vec<(String, String, String)> = Vec::new();
+    // The last chunk's, which has no choices.
+    let usage = events.iter().rev().find_map(|e| e.get("usage").filter(|u| u.is_object()));
     for e in events {
         for choice in e.get("choices").and_then(Value::as_array).into_iter().flatten() {
             let delta = choice.get("delta").unwrap_or(&Value::Null);
@@ -1068,7 +1164,7 @@ fn openai_assembled(events: &[Value]) -> Value {
     if !reasoning.is_empty() {
         message["reasoning_content"] = json!(reasoning);
     }
-    json!({"choices": [{"finish_reason": finish, "message": message}]})
+    json!({"choices": [{"finish_reason": finish, "message": message}], "usage": usage})
 }
 
 /// Anthropic events: content blocks started, extended by deltas (text, tool input JSON,
@@ -1116,6 +1212,14 @@ fn anthropic_assembled(events: &[Value]) -> Value {
                 for (k, v) in e.get("delta").and_then(Value::as_object).into_iter().flatten() {
                     message[k] = v.clone();
                 }
+                // The counts at the end replace those of the start, kind by kind.
+                // Unreadable ones too, so the reading of them says the total is short.
+                for (k, v) in e.get("usage").and_then(Value::as_object).into_iter().flatten() {
+                    if !message["usage"].is_object() {
+                        message["usage"] = json!({});
+                    }
+                    message["usage"][k] = v.clone();
+                }
             }
             _ => {}
         }
@@ -1144,6 +1248,7 @@ fn gemini_assembled(events: &[Value]) -> Value {
     let mut parts: Vec<Value> = Vec::new();
     let mut finish = Value::Null;
     let mut feedback = Value::Null;
+    let usage = events.iter().rev().find_map(|e| e.get("usageMetadata"));
     for e in events {
         if let Some(f) = e.get("promptFeedback") {
             feedback = f.clone();
@@ -1157,7 +1262,7 @@ fn gemini_assembled(events: &[Value]) -> Value {
     if parts.is_empty() && finish.is_null() {
         return json!({"promptFeedback": feedback});
     }
-    json!({"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": finish}]})
+    json!({"candidates": [{"content": {"role": "model", "parts": parts}, "finishReason": finish}], "usageMetadata": usage})
 }
 
 /// A streamed reply's text so far, for showing while it arrives (what runs is read from the
@@ -1311,6 +1416,11 @@ fn openai_request(cfg: &Config, system: &str, turns: &[Turn], tools: &[ToolDef])
         .map(|t| json!({"type": "function", "function": {"name": t.name, "description": t.description, "parameters": t.schema}}))
         .collect();
     let mut body = json!({"model": cfg.model.trim(), "messages": messages, "stream": true});
+    // OpenAI counts a stream's tokens only when asked. Other servers aren't: some refuse fields
+    // they don't know.
+    if cfg.provider == "openai" && preset("openai").is_some_and(|p| cfg.base() == p.base_url) {
+        body["stream_options"] = json!({"include_usage": true});
+    }
     if cfg.provider == "openrouter" && cfg.openrouter_private {
         body["provider"] = json!({"data_collection": "deny"});
     }
@@ -1492,7 +1602,7 @@ fn openai_reply(v: &Value) -> Result<Reply, String> {
     if let Some(o) = native.as_object_mut() {
         o.retain(|k, _| matches!(k.as_str(), "role" | "content" | "tool_calls" | "reasoning_content"));
     }
-    Ok(Reply { text, calls, native, notes, cut, failure: None })
+    Ok(Reply { text, calls, native, notes, cut, failure: None, usage: None })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1553,7 +1663,7 @@ fn responses_request(cfg: &Config, system: &str, turns: &[Turn], tools: &[ToolDe
     });
     // Older catalogs omit the capability; keep the existing behavior in that case.
     if cfg.reasoning != Some(false) {
-        body["reasoning"] = json!({"effort": "medium"});
+        body["reasoning"] = json!({"effort": cfg.effort_sent()});
         body["include"] = json!(["reasoning.encrypted_content"]);
     }
     if !functions.is_empty() {
@@ -1713,7 +1823,7 @@ fn responses_reply(resp: &HttpResponse) -> Result<Reply, Error> {
         })
         .collect();
     let failure = (!completed && last.get("error").is_some_and(Value::is_object)).then(|| Error::response(&last, resp));
-    Ok(Reply { text, calls, native: Value::Array(native), notes: Vec::new(), cut, failure })
+    Ok(Reply { text, calls, native: Value::Array(native), notes: Vec::new(), cut, failure, usage: Usage::of(&last) })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1840,7 +1950,7 @@ fn anthropic_reply(v: &Value) -> Result<Reply, String> {
     if v.get("stop_reason").and_then(Value::as_str) == Some("refusal") {
         calls.clear();
     }
-    Ok(Reply { text, calls, native: Value::Array(content.clone()), notes: Vec::new(), cut, failure: None })
+    Ok(Reply { text, calls, native: Value::Array(content.clone()), notes: Vec::new(), cut, failure: None, usage: None })
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1980,7 +2090,7 @@ fn gemini_reply(v: &Value) -> Result<Reply, String> {
     if native.get("role").is_none() {
         native["role"] = json!("model");
     }
-    Ok(Reply { text, calls, native, notes: Vec::new(), cut, failure: None })
+    Ok(Reply { text, calls, native, notes: Vec::new(), cut, failure: None, usage: None })
 }
 
 /// `v` if it is an object, else an empty one (providers require objects for tool input).
@@ -2081,6 +2191,8 @@ pub struct Model {
     pub name: String,
     /// Reasoning support, or unknown for older catalogs.
     pub reasoning: Option<bool>,
+    /// The reasoning efforts it takes; empty for catalogs that don't say.
+    pub efforts: Vec<String>,
 }
 
 /// Reads the visible ChatGPT catalog, in server order.
@@ -2100,7 +2212,15 @@ pub fn parse_catalog(resp: &HttpResponse) -> Result<Vec<Model>, Error> {
                 .get("supports_reasoning")
                 .and_then(Value::as_bool)
                 .or_else(|| m.get("supported_reasoning_levels").and_then(Value::as_array).map(|a| !a.is_empty()));
-            Some(Model { id: id.into(), name: m.get("display_name").and_then(Value::as_str).unwrap_or(id).into(), reasoning })
+            // Each a name, or an object with one.
+            let efforts = m.get("supported_reasoning_levels").and_then(Value::as_array).into_iter().flatten();
+            let efforts = efforts
+                .filter_map(|l| l.as_str().or_else(|| l.get("effort").and_then(Value::as_str)))
+                .filter(|l| !l.is_empty() && l.len() <= 32)
+                .take(16)
+                .map(str::to_string)
+                .collect();
+            Some(Model { id: id.into(), name: m.get("display_name").and_then(Value::as_str).unwrap_or(id).into(), reasoning, efforts })
         })
         .take(2000)
         .collect())
@@ -2110,6 +2230,7 @@ pub fn parse_catalog(resp: &HttpResponse) -> Result<Vec<Model>, Error> {
 pub fn use_catalog(cfg: &mut Config, models: &[Model], explicit: bool) {
     let selected = models.iter().find(|m| m.id == cfg.model).or_else(|| if explicit { None } else { models.first() });
     cfg.reasoning = selected.and_then(|m| m.reasoning);
+    cfg.efforts = selected.map(|m| m.efforts.clone()).unwrap_or_default();
     if let Some(model) = selected {
         cfg.model = model.id.clone();
     }

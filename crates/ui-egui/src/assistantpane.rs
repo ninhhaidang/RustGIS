@@ -120,6 +120,14 @@ fn settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     {
         ui.label(RichText::new(tl!(why)).small().color(t.amber));
     }
+    let mut tokens = assistant::showing_tokens(app);
+    if ui
+        .checkbox(&mut tokens, tl!("Show the tokens each message uses"))
+        .on_hover_text(tl!("As the provider counts them, under the last reply. Some servers don't say."))
+        .changed()
+    {
+        assistant::show_tokens(app, tokens);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     local_agents_setting(app, ui, t);
     #[cfg(not(target_arch = "wasm32"))]
@@ -229,6 +237,22 @@ fn provider_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Co
             });
         });
         ui.end_row();
+        if cfg.login() && !signed_out && cfg.reasoning != Some(false) && !cfg.efforts.is_empty() {
+            let effort_label = ui.label(tl!("Effort"));
+            egui::ComboBox::from_id_salt("assistant_effort")
+                .selected_text(cfg.effort_sent().to_string())
+                .show_ui(ui, |ui| {
+                    for effort in cfg.efforts.clone() {
+                        if ui.selectable_label(cfg.effort_sent() == effort, &effort).clicked() {
+                            cfg.effort = effort;
+                        }
+                    }
+                })
+                .response
+                .labelled_by(effort_label.id)
+                .on_hover_text(tl!("How much the model thinks before it answers. More is slower and uses more of your plan."));
+            ui.end_row();
+        }
         let preset = provider::preset(&cfg.provider);
         if !cfg.login() {
             let address_label = ui.label(tl!("Address"));
@@ -898,6 +922,11 @@ fn transcript(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context
             }
         }
     }
+    if !app.assistant.busy()
+        && let Some(line) = app.assistant.usage_line()
+    {
+        ui.label(RichText::new(line).small().color(t.text_dim));
+    }
     paused(app, ui, ctx);
     if app.assistant.waiting() {
         // The reply so far, as it streams in.
@@ -1389,6 +1418,72 @@ pub(crate) mod tests {
             },
             app,
         )
+    }
+
+    /// A model chosen that doesn't offer the effort asked for is said, once, and one that does
+    /// isn't.
+    #[test]
+    fn an_effort_the_model_doesnt_offer_is_said() {
+        let mut app = plan_app();
+        app.assistant.catalog = vec![
+            provider::Model { id: "both".into(), name: "Both".into(), reasoning: Some(true), efforts: vec!["low".into(), "high".into()] },
+            provider::Model { id: "low".into(), name: "Low".into(), reasoning: Some(true), efforts: vec!["low".into()] },
+        ];
+        let ctx = egui::Context::default();
+        let said = |app: &RustGisApp| app.session.notices.iter().filter(|n| n.text.contains("isn't offered")).count();
+        let mut cfg = app.assistant.config().cloned().unwrap();
+        cfg.key = "token".into();
+        cfg.model = "both".into();
+        cfg.effort = "high".into();
+        let before = (app.assistant.config().cloned().unwrap(), app.assistant.remember_key());
+        assistant::apply_settings(&mut app, cfg.clone(), before, &ctx);
+        assert_eq!(said(&app), 0, "high is offered");
+        let before = (app.assistant.config().cloned().unwrap(), app.assistant.remember_key());
+        assistant::apply_settings(&mut app, Config { model: "low".into(), ..cfg }, before, &ctx);
+        assert_eq!(said(&app), 1, "high isn't, on low");
+        // Another model leaving it out with the same level in its place says nothing again.
+        app.assistant.catalog.push(provider::Model {
+            id: "low2".into(),
+            name: "Low 2".into(),
+            reasoning: Some(true),
+            efforts: vec!["low".into()],
+        });
+        let cfg = app.assistant.config().cloned().unwrap();
+        let before = (cfg.clone(), app.assistant.remember_key());
+        assistant::apply_settings(&mut app, Config { model: "low2".into(), ..cfg }, before, &ctx);
+        assert_eq!(said(&app), 1);
+    }
+
+    /// The tokens a message took show under it, until the setting turns them off, which is kept.
+    #[test]
+    fn the_tokens_line_follows_its_setting() {
+        use egui_kittest::kittest::Queryable;
+        use std::sync::{Arc, Mutex};
+        let mut app = plan_app();
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let keep = saved.clone();
+        app.services.save_pref = Some(Box::new(move |k, v| keep.lock().unwrap().push((k.to_string(), v.to_string()))));
+        let mut agent = Agent::new(Config { model: "m".into(), ..Config::from_env("custom") }, &app.session);
+        agent.ask("hi", &app.session);
+        let body = serde_json::json!({"choices": [{"message": {"role": "assistant", "content": "Hello."}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 1234, "completion_tokens": 5}});
+        let body = body.to_string().into_bytes();
+        agent.receive(agent.generation(), Ok(HttpResponse { status: 200, body, headers: vec![] }), &mut app.session);
+        app.assistant.agent = Some(agent);
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_label("Tokens for this message: 1 234 in, 5 out");
+        h.get_by_label("Show the tokens each message uses").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Tokens for this message: 1 234 in, 5 out").is_none());
+        assert!(saved.lock().unwrap().contains(&("assistant_show_tokens".into(), "off".into())));
     }
 
     /// Steps in words: the command's name and its layer, what a search was for, a subagent's
@@ -1961,6 +2056,8 @@ pub(crate) mod tests {
                 client_id: String::new(),
                 session: String::new(),
                 reasoning: None,
+                effort: String::new(),
+                efforts: Vec::new(),
                 openrouter_private: true,
                 tool_output_token_limit: rustgis_assistant::tools::DEFAULT_OUTPUT_TOKENS,
                 pause: rustgis_assistant::provider::Pause::ByBilling,
@@ -2446,6 +2543,8 @@ pub(crate) mod tests {
             client_id: String::new(),
             session: String::new(),
             reasoning: None,
+            effort: String::new(),
+            efforts: Vec::new(),
             openrouter_private: true,
             tool_output_token_limit: rustgis_assistant::tools::DEFAULT_OUTPUT_TOKENS,
             pause: rustgis_assistant::provider::Pause::ByBilling,
@@ -2469,6 +2568,8 @@ pub(crate) mod tests {
             client_id: String::new(),
             session: String::new(),
             reasoning: None,
+            effort: String::new(),
+            efforts: Vec::new(),
             openrouter_private: true,
             tool_output_token_limit: rustgis_assistant::tools::DEFAULT_OUTPUT_TOKENS,
             pause: rustgis_assistant::provider::Pause::ByBilling,
