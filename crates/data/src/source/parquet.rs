@@ -88,12 +88,12 @@ impl Budget {
     fn refusal(&self, column: &str, bytes: u64) -> DataError {
         if bytes > self.limit {
             return DataError::Format(format!(
-                "GeoParquet: a value of {bytes} bytes in column '{column}' of row group {} exceeds the {} byte decoded-column budget by itself; simplify or split the value before writing the file",
+                "Parquet: a value of {bytes} bytes in column '{column}' of row group {} exceeds the {} byte decoded-column budget by itself; simplify or split the value before writing the file",
                 self.group, self.limit
             ));
         }
         DataError::Format(format!(
-            "GeoParquet: row group {} exceeds the {} byte decoded-column budget in column '{column}'; smaller row groups help only if each row's values fit the budget together, otherwise reduce or split the values of that row before writing the file",
+            "Parquet: row group {} exceeds the {} byte decoded-column budget in column '{column}'; smaller row groups help only if each row's values fit the budget together, otherwise reduce or split the values of that row before writing the file",
             self.group, self.limit
         ))
     }
@@ -2501,7 +2501,7 @@ const MAX_VECTOR_VALUES: usize = if cfg!(target_arch = "wasm32") { 8 << 20 } els
 fn whole_group(g: usize, rows: i64, cap: usize) -> Result<usize> {
     usize::try_from(rows).ok().filter(|rows| *rows <= cap).ok_or_else(|| {
         DataError::Format(format!(
-            "GeoParquet: row group {g} has {rows} rows, more than the {cap} read from one: write it again with smaller row groups"
+            "Parquet: row group {g} has {rows} rows, more than the {cap} read from one: write it again with smaller row groups"
         ))
     })
 }

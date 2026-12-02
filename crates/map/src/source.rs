@@ -882,6 +882,13 @@ pub enum Polled {
     Failed(String),
 }
 
+/// Why a layer's file can't be reopened: a Parquet file that lost its geometry column since the
+/// layer was saved opens as a standalone table, whose rows have no place on the map (#3539).
+fn lost_geometry(src: &dyn FeatureSource) -> Option<&'static str> {
+    (src.info().format == rustgis_data::source::parquet::TABLE_FORMAT)
+        .then_some("the file has no geometry column any more, so it is a table: add it again with Add Data")
+}
+
 impl SourceLayer {
     /// Whether saving this source serializes a [`rustgis_data::raster::Crs`] requiring `crs-wkt`.
     /// Exhaustively destructured so any new `Crs`-bearing field forces an explicit decision.
@@ -1680,6 +1687,10 @@ impl SourceLayer {
         } else {
             return Err("the layer has no source".into());
         };
+        let src = src.and_then(|s| match lost_geometry(s.as_ref()) {
+            Some(e) => Err(rustgis_data::DataError::Format(e.into())),
+            None => Ok(s),
+        });
         match src {
             Ok(s) => {
                 self.conversion_info = None;
@@ -1876,6 +1887,11 @@ impl SourceLayer {
     }
 
     fn opened(&mut self, r: Result<Arc<dyn FeatureSource>, String>) -> Result<(), String> {
+        // A file by its web address downloaded whole (`open_whole`) may have changed since.
+        let r = r.and_then(|s| match lost_geometry(s.as_ref()) {
+            Some(e) => Err(e.to_string()),
+            None => Ok(s),
+        });
         match r {
             Ok(s) => {
                 self.handle = Some(s);

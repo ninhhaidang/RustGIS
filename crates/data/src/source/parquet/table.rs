@@ -72,6 +72,27 @@ impl FeatureSource for ParquetTable {
         &self.info
     }
 
+    /// Only the columns named are read: Parquet keeps each apart, so the others are never decoded.
+    fn keep_fields(&mut self, names: &[String]) -> Result<bool> {
+        let (mut fields, mut cols) = (Vec::new(), Vec::new());
+        for name in names {
+            let Some((field, &col)) = self.info.fields.iter().zip(&self.field_cols).find(|(f, _)| &f.name == name) else {
+                let have: Vec<&str> = self.info.fields.iter().map(|f| f.name.as_str()).collect();
+                let name_of = &self.info.name;
+                return Err(DataError::Format(format!("{name_of}: no column '{name}' to read; its columns are {}", have.join(", "))));
+            };
+            if !cols.contains(&col) {
+                fields.push(field.clone());
+                cols.push(col);
+            }
+        }
+        if fields.is_empty() {
+            return Err(DataError::Format(format!("{}: \"fields\" names no column to read", self.info.name)));
+        }
+        (self.info.fields, self.field_cols) = (fields, cols);
+        Ok(true)
+    }
+
     /// The first rows up to the request's limit, in the file's order; a read by place meets none.
     /// A table whose rows would hold more than [`MAX_READ_BYTES`] is refused as it passes them.
     fn read(&self, req: &Request) -> Result<Batch> {
@@ -161,5 +182,56 @@ mod tests {
         probe.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         let _g = crate::progress::install(Some(probe));
         assert!(matches!(table.read(&Request::all()), Err(DataError::Cancelled)));
+    }
+
+    /// A table of three columns, a (integer), b (text) and c (float), and two rows.
+    fn abc() -> ParquetTable {
+        let fields = vec![Field::new("a", FieldType::Integer), Field::new("b", FieldType::Text), Field::new("c", FieldType::Double)];
+        let mut ds = Dataset::new("t", GeometryType::None, fields);
+        for i in 1..=2u64 {
+            let attrs = vec![Value::Int(i as i64), Value::Text(format!("r{i}")), Value::Float(i as f64 / 2.0)];
+            ds.features.push(Feature { id: i, geometry: None, attrs });
+        }
+        let reader = SerializedFileReader::new(bytes::Bytes::from(super::super::write(&ds).unwrap())).unwrap();
+        ParquetTable::new(Arc::new(reader), "t", None)
+    }
+
+    /// `"fields"` keeps the columns named, in that order and once each, and reads only those; a name
+    /// the table doesn't have, or none, is refused.
+    #[test]
+    fn chosen_fields_are_the_only_ones_read() {
+        let mut t = abc();
+        assert!(t.keep_fields(&["c".into(), "a".into(), "c".into()]).unwrap());
+        let names: Vec<&str> = t.info().fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["c", "a"]);
+        let rows: Vec<Vec<Value>> = t.read(&Request::all()).unwrap().features.into_iter().map(|f| f.attrs).collect();
+        assert_eq!(rows, [vec![Value::Float(0.5), Value::Int(1)], vec![Value::Float(1.0), Value::Int(2)]]);
+        let error = abc().keep_fields(&["a".into(), "z".into()]).unwrap_err().to_string();
+        assert_eq!(error, "t: no column 'z' to read; its columns are a, b, c");
+        let error = abc().keep_fields(&[]).unwrap_err().to_string();
+        assert_eq!(error, "t: \"fields\" names no column to read");
+    }
+
+    /// A column of a type the table can't hold is left out with a note naming it; a table whose
+    /// columns are all read has none.
+    #[test]
+    fn columns_left_out_are_noted_and_a_clean_table_has_no_note() {
+        use parquet::data_type::{ByteArrayType, Int64Type};
+        let schema = parquet::schema::parser::parse_message_type("message m { REQUIRED INT64 n; REQUIRED BINARY blob; }").unwrap();
+        let mut w = parquet::file::writer::SerializedFileWriter::new(Vec::new(), Arc::new(schema), Arc::default()).unwrap();
+        let mut rg = w.next_row_group().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<Int64Type>().write_batch(&[1], None, None).unwrap();
+        col.close().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<ByteArrayType>().write_batch(&[vec![0u8, 1].into()], None, None).unwrap();
+        col.close().unwrap();
+        rg.close().unwrap();
+        let reader = SerializedFileReader::new(bytes::Bytes::from(w.into_inner().unwrap())).unwrap();
+        let t = ParquetTable::new(Arc::new(reader), "t", None);
+        let notes: Vec<&str> = t.info().notes.iter().map(|n| n.text.as_str()).collect();
+        assert_eq!(notes, ["1 column of a type RustGIS has no field for was left out: blob (binary)"]);
+        assert_eq!(t.info().fields, [Field::new("n", FieldType::Integer)]);
+        assert!(abc().info().notes.is_empty(), "{:?}", abc().info().notes);
     }
 }
