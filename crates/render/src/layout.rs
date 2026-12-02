@@ -538,10 +538,17 @@ fn draw_page(
                 // colour draws none, as it draws no outline, rather than a halo alone.
                 let (cw, ch) = (frame_pm.width(), frame_pm.height());
                 let size = EXTENT_NUMBER_SIZE * 1.33 * fppp as f32;
-                for (n, color, (nx, ny)) in numbers {
-                    if color.a() > 0 && on_frame(mask.as_ref(), (cw, ch), (nx, ny)) {
-                        text::text_at(&mut frame_pm, &n.to_string(), nx, ny, size, color, true, text::Align::Center, true);
-                    }
+                // Numbers that would fall on one another (outlines with one centre) are set apart
+                // in a row there, so each outline keeps one that can be told apart (#3528); a row
+                // the frame can't hold whole isn't used. A clear outline, or one whose middle is
+                // off the frame (inside its shape), has no number and no place in a row.
+                let on = |at| on_frame(mask.as_ref(), (cw, ch), at);
+                let drawn: Vec<_> = numbers.into_iter().filter(|&(_, color, was)| color.a() > 0 && on(was)).collect();
+                // A row place fits where the number's whole width is on the frame, not only its centre.
+                let fits = |(x, y): (f32, f32)| on((x, y)) && on((x - 0.6 * size, y)) && on((x + 0.6 * size, y));
+                let apart = set_apart(&drawn.iter().map(|n| n.2).collect::<Vec<_>>(), size, fits);
+                for ((n, color, _), (nx, ny)) in drawn.into_iter().zip(apart) {
+                    text::text_at(&mut frame_pm, &n.to_string(), nx, ny, size, color, true, text::Align::Center, true);
                 }
                 if !frame_pm.is_recording()
                     && let Some(m) = &mask

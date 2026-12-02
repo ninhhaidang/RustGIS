@@ -692,6 +692,65 @@ pub fn extent_number_mm(
     ((0.0..w).contains(&x) && (0.0..h).contains(&y)).then_some((x, y))
 }
 
+/// The places of numbers of `size` pixels (their font size), with the ones that fall on one
+/// another (outlines with one centre, or close ones: within `size` each way, linked to the first
+/// by a chain of such pairs) spread in a row across their middle, in list order, 1.3 × `size`
+/// apart (room for two-digit numbers), each keeping its own height. A number the row would land
+/// on joins it. A row is used only where `fits` says every place of it is usable and it is near
+/// no number laid before; else the group keeps its places, as without a row. Numbers nowhere near
+/// another keep theirs (#3528).
+pub(super) fn set_apart(places: &[(f32, f32)], size: f32, fits: impl Fn((f32, f32)) -> bool) -> Vec<(f32, f32)> {
+    let near = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < size && (a.1 - b.1).abs() < size;
+    let mut out = places.to_vec();
+    let mut placed = vec![false; places.len()];
+    for first in 0..places.len() {
+        if placed[first] {
+            continue;
+        }
+        placed[first] = true;
+        let mut group = vec![first];
+        let mut at = 0;
+        while at < group.len() {
+            for other in 0..places.len() {
+                if !placed[other] && near(places[group[at]], places[other]) {
+                    placed[other] = true;
+                    group.push(other);
+                }
+            }
+            at += 1;
+        }
+        if group.len() < 2 {
+            continue;
+        }
+        loop {
+            group.sort_unstable();
+            let middle = group.iter().map(|&i| places[i].0).sum::<f32>() / group.len() as f32;
+            let row: Vec<(f32, f32)> = group
+                .iter()
+                .enumerate()
+                .map(|(k, &i)| (middle + (k as f32 - (group.len() - 1) as f32 / 2.0) * size * 1.3, places[i].1))
+                .collect();
+            // A number not yet placed that the row would land on joins it, and the row is laid again.
+            let joining: Vec<usize> = (0..places.len()).filter(|&i| !placed[i] && row.iter().any(|&p| near(p, places[i]))).collect();
+            if joining.is_empty() {
+                // A row on a number outside the group (one already laid) would only move the overlap there.
+                let clear = out.iter().enumerate().all(|(i, &p)| group.contains(&i) || row.iter().all(|&at| !near(at, p)));
+                if clear && row.iter().all(|&at| fits(at)) {
+                    for (&i, at) in group.iter().zip(row) {
+                        out[i] = at;
+                    }
+                }
+                break;
+            }
+            for i in joining {
+                placed[i] = true;
+                group.push(i);
+            }
+        }
+    }
+    out
+}
+
 /// Where a frame's map shows `c` (longitude, latitude), the middle of the frame outlined by
 /// `ring`, in pixels of its drawing: moved and cut as [`outline_lonlat`] moves and cuts that ring,
 /// so it falls with the outline, on the piece holding it. `None` where the map can't show it.

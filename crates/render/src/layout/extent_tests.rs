@@ -13,11 +13,16 @@ const SCALE: f64 = 2e8;
 /// A page with an overview of the map "Over" outlining one frame of the map "m" per centre in
 /// `centers` (longitude, latitude), numbered when `numbered`; only the overview is drawn.
 fn page(centers: &[(f64, f64)], numbered: bool, colors: &[[u8; 4]]) -> Layout {
+    page_at(&centers.iter().map(|&c| (c, 100_000_000.0)).collect::<Vec<_>>(), numbered, colors)
+}
+
+/// [`page`] with each outlined frame's scale given too.
+fn page_at(frames: &[((f64, f64), f64)], numbered: bool, colors: &[[u8; 4]]) -> Layout {
     let mut l = Layout::new("Layout", 100.0, 100.0);
-    let of: Vec<u32> = centers
+    let of: Vec<u32> = frames
         .iter()
-        .map(|&(x, y)| {
-            let kind = json!({"MapFrame": {"map": "m", "center": {"x": x, "y": y}, "scale": 100_000_000}});
+        .map(|&((x, y), scale)| {
+            let kind = json!({"MapFrame": {"map": "m", "center": {"x": x, "y": y}, "scale": scale}});
             let id = l.add("Detail", (60.0, 75.0, 30.0, 20.0), serde_json::from_value(kind).unwrap());
             l.elements.iter_mut().filter(|e| e.id == id).for_each(|e| e.visible = false);
             id
@@ -292,4 +297,169 @@ fn a_globe_overview_numbers_the_outline_where_the_globe_shows_it() {
     let at = rustgis_map::globe::Globe::new(&camera, w * PT_PER_MM, h * PT_PER_MM).forward(Coord::new(30.0, 25.0)).unwrap();
     let centre = ((x * PT_PER_MM + at.0) as f32, (y * PT_PER_MM + at.1) as f32);
     assert!(changed.iter().all(|&p| centred(p, centre, 14.0)), "{changed:?}, expected about {centre:?}");
+}
+
+/// Numbers on one point (outlines with one centre) are set apart in a row centred there, in list
+/// order, each in its outline's colour, so every outline keeps a number that can be told apart
+/// (#3528).
+#[test]
+fn outlines_with_one_centre_are_numbered_side_by_side() {
+    let l = page_at(&[((0.0, 0.0), 2e7), ((0.0, 0.0), 5e7)], true, &COLORS);
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1])]);
+    let (a, b) = (drawn[0].2, drawn[1].2);
+    assert!(b.0 - a.0 >= 10.0 && b.0 - a.0 <= 30.0 && (a.1 - b.1).abs() < 0.5, "{a:?} {b:?}");
+    let middle = ((a.0 + b.0) / 2.0, (a.1 + b.1) / 2.0);
+    assert!(centred(middle, on_page(0.0, 0.0), 8.0), "the row is centred on {:?}, not {middle:?}", on_page(0.0, 0.0));
+}
+
+#[test]
+fn three_outlines_with_one_centre_are_three_numbers_in_a_row() {
+    let l = page_at(&[((0.0, 0.0), 2e7), ((0.0, 0.0), 5e7), ((0.0, 0.0), 8e7)], true, &COLORS);
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1]), ("3", COLORS[2])]);
+    let step = drawn[1].2.0 - drawn[0].2.0;
+    assert!(step >= 10.0 && (drawn[2].2.0 - drawn[1].2.0 - step).abs() < 0.5, "{drawn:?}");
+    assert!(centred(drawn[1].2, on_page(0.0, 0.0), 8.0), "{drawn:?}");
+}
+
+/// Outlines of the same size and centre are one outline twice: their numbers are apart too.
+#[test]
+fn outlines_the_same_size_with_one_centre_are_numbered_apart() {
+    let l = page_at(&[((0.0, 0.0), 5e7), ((0.0, 0.0), 5e7)], true, &COLORS);
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1])]);
+    assert!(drawn[1].2.0 - drawn[0].2.0 >= 10.0, "{drawn:?}");
+}
+
+/// Only the numbers that fall on one another move: another outline keeps its own centre.
+#[test]
+fn an_outline_away_from_a_shared_centre_keeps_its_number_where_it_was() {
+    let l = page_at(&[((0.0, 0.0), 2e7), ((0.0, 0.0), 5e7), ((35.0, -10.0), 1e8)], true, &COLORS);
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1]), ("3", COLORS[2])]);
+    assert!(centred(drawn[2].2, on_page(35.0, -10.0), 8.0), "{drawn:?}");
+}
+
+/// A clear outline draws no number, so it takes no place in the row either.
+#[test]
+fn a_clear_outline_with_the_same_centre_takes_no_place_in_the_row() {
+    let colors = [COLORS[0], [0, 0, 0, 0], COLORS[2]];
+    let l = page_at(&[((0.0, 0.0), 2e7), ((0.0, 0.0), 5e7), ((0.0, 0.0), 8e7)], true, &colors);
+    let drawn = written(&l, Map::new("Over"), &colors);
+    assert_eq!(said(&drawn), [("1", colors[0]), ("3", colors[2])]);
+    let middle = (drawn[0].2.0 + drawn[1].2.0) / 2.0;
+    assert!(drawn[1].2.0 - drawn[0].2.0 >= 10.0 && (middle - on_page(0.0, 0.0).0).abs() < 8.0, "{drawn:?}");
+}
+
+/// A row never costs a number its place: on a frame too narrow for the row, the group keeps its
+/// places and each number is drawn at the one centre.
+#[test]
+fn a_row_too_wide_for_the_frame_keeps_each_number_at_its_centre() {
+    // A frame narrower than the row: each number's own centre is on it, the row's places are not.
+    let mut l = page_at(&[((0.0, 0.0), 2e7), ((0.0, 0.0), 5e7)], true, &COLORS);
+    let overview = l.elements.last_mut().unwrap();
+    overview.w = 3.0;
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1])]);
+    assert_eq!(drawn[0].2, drawn[1].2, "both stay at the one centre: {drawn:?}");
+}
+
+/// A row that doesn't fit the frame whole isn't used: three outlines with one centre on a frame too
+/// narrow for it keep one place, not a middle number in the row's middle with the others on it.
+#[test]
+fn a_row_too_wide_for_the_frame_is_not_used_by_halves() {
+    let mut l = page_at(&[((0.0, 0.0), 2e7), ((0.0, 0.0), 5e7), ((0.0, 0.0), 8e7)], true, &COLORS);
+    l.elements.last_mut().unwrap().w = 3.0;
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(drawn.len(), 3, "{drawn:?}");
+    assert!(drawn.iter().all(|d| d.2 == drawn[0].2), "all at the one centre, as without the row: {drawn:?}");
+}
+
+/// Numbers linked by a chain of near pairs are one row, not the ones near the first alone.
+#[test]
+fn numbers_in_a_chain_of_near_places_are_one_row() {
+    let size = 13.3;
+    let chain = [(100.0, 50.0), (100.0 + 0.9 * size, 50.0), (100.0 + 1.8 * size, 50.0)];
+    let apart = set_apart(&chain, size, |_| true);
+    assert!(apart.windows(2).all(|w| w[1].0 - w[0].0 >= size), "{apart:?}");
+    // Places far from one another keep theirs.
+    let far = [(10.0, 10.0), (200.0, 10.0)];
+    assert_eq!(set_apart(&far, size, |_| true), far);
+    // A row that doesn't fit leaves the group where it was.
+    assert_eq!(set_apart(&chain, size, |at| at.0 >= 100.0 && at.0 <= 101.0), chain);
+}
+
+/// A number well away from a group keeps its place beside the group's row.
+#[test]
+fn a_number_far_from_a_group_keeps_its_place_beside_its_row() {
+    let size = 13.3;
+    let away = [(100.0, 50.0), (100.0, 50.0), (300.0, 50.0)];
+    let apart = set_apart(&away, size, |_| true);
+    assert!(apart[1].0 - apart[0].0 >= size && apart[2] == away[2], "{apart:?}");
+}
+
+/// A number whose own centre is off the frame takes no place in the row of the others.
+#[test]
+fn a_number_with_its_centre_off_the_frame_takes_no_place_in_the_row() {
+    // The overview shows about 72° either side; the third outline's centre (80°) is off it.
+    let l = page_at(&[((0.0, 0.0), 2e7), ((0.0, 0.0), 5e7), ((80.0, 0.0), 8e7)], true, &COLORS);
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1])]);
+    let middle = (drawn[0].2.0 + drawn[1].2.0) / 2.0;
+    assert!(drawn[1].2.0 - drawn[0].2.0 >= 10.0 && (middle - on_page(0.0, 0.0).0).abs() < 8.0, "{drawn:?}");
+}
+
+/// A row isn't laid on a row laid before it: two pairs 2 sizes apart would meet at 1.35 sizes. The
+/// first pair is spread; the second, which would land on it, keeps its place, as before the rows.
+#[test]
+fn a_row_is_not_laid_on_another_row() {
+    let size = 13.3;
+    let places = [(100.0, 50.0), (100.0, 50.0), (100.0 + 2.0 * size, 50.0), (100.0 + 2.0 * size, 50.0)];
+    let apart = set_apart(&places, size, |_| true);
+    assert!(apart[1].0 - apart[0].0 >= size, "the first pair is a row: {apart:?}");
+    for (a, b) in [(0, 2), (0, 3), (1, 2), (1, 3)] {
+        assert!((apart[a].0 - apart[b].0).abs() >= size, "numbers of two groups within a size of each other: {apart:?}");
+    }
+}
+
+/// The row is checked against a shaped frame's mask: two outlines with one centre a little inside a
+/// circle's edge would have their row's outer place outside it, so the group keeps its place.
+#[test]
+fn a_row_reaching_past_a_shaped_frames_edge_is_not_used() {
+    // The circle's edge is at about 30 mm: 52° east is some 29 mm out, and a row is 4 mm wide.
+    let mut l = page_at(&[((52.0, 0.0), 2e7), ((52.0, 0.0), 5e7)], true, &COLORS);
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert!(drawn[1].2.0 - drawn[0].2.0 >= 10.0, "on the rectangle the row is used: {drawn:?}");
+    if let Some(ElementKind::MapFrame { shape, .. }) = l.elements.last_mut().map(|e| &mut e.kind) {
+        *shape = FrameShape::Circle;
+    }
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1])]);
+    assert_eq!(drawn[0].2, drawn[1].2, "on the circle the row doesn't fit: {drawn:?}");
+}
+
+/// A number a row would land on joins the row instead of stopping it: two coincident outlines and a
+/// third about one size away are three numbers in a row.
+#[test]
+fn a_number_near_a_group_joins_its_row() {
+    let size = 13.3;
+    let places = [(100.0, 50.0), (100.0, 50.0), (100.0 + size, 50.0)];
+    let apart = set_apart(&places, size, |_| true);
+    let mut xs: Vec<f32> = apart.iter().map(|p| p.0).collect();
+    xs.sort_by(f32::total_cmp);
+    assert!(xs.windows(2).all(|w| w[1] - w[0] >= size), "{apart:?}");
+    // A row that then doesn't fit leaves all three where they were.
+    assert_eq!(set_apart(&places, size, |at| at.0 < 100.0 + size), places);
+}
+
+/// A row is checked with its numbers' width: one whose centre is on the frame with its glyphs past
+/// the edge isn't used, the numbers staying at the one centre.
+#[test]
+fn a_row_whose_numbers_would_be_clipped_at_the_frames_edge_is_not_used() {
+    // 67° west is about 10 px from the overview's left edge: the two centres of a row are 1 and 19.
+    let l = page_at(&[((-67.0, 0.0), 2e7), ((-67.0, 0.0), 5e7)], true, &COLORS);
+    let drawn = written(&l, Map::new("Over"), &COLORS);
+    assert_eq!(said(&drawn), [("1", COLORS[0]), ("2", COLORS[1])]);
+    assert_eq!(drawn[0].2, drawn[1].2, "both stay at the one centre: {drawn:?}");
 }
