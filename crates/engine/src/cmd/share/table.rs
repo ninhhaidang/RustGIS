@@ -154,6 +154,12 @@ pub(in crate::cmd) fn table_work(s: &Session, p: &Value) -> Result<Work, String>
     let mut ds = s.project.tables.get(s.table_index(p)?).ok_or("no such table")?.dataset.clone();
     let (sort, limit) = options(&ds, p)?;
     let download = s.download_room()?;
+    // The browser downloads the file: nothing is written over a source.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let own = super::Own { kind: "table", name: &ds.name, files: ds.source.as_deref().into_iter().collect(), table: None };
+        super::refuse_own_source(s, &path, &gpkg, download.is_some(), &own)?;
+    }
     Ok(Box::new(move || {
         let omitted = ordered(&mut ds, &sort, limit)?;
         let default = ds.name.clone();

@@ -65,6 +65,48 @@ pub fn gpkg_table(p: &Value, ext: &str) -> Result<GpkgTable, String> {
     Ok(GpkgTable { mode, name })
 }
 
+/// What an export reads its rows from: a layer's or table's name, the files it was read from, and
+/// the GeoPackage table, when it says.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct Own<'a> {
+    pub(super) kind: &'static str,
+    pub(super) name: &'a str,
+    pub(super) files: Vec<&'a str>,
+    pub(super) table: Option<&'a str>,
+}
+
+/// Refuses an export written at `path` (not downloaded) over a file the session reads, before
+/// anything is read or written: a row limit or a definition query would cut the source itself. A
+/// Shapefile's companion files count too. A table added to a GeoPackage leaves the others alone,
+/// and a table replaced by name is refused only when it is the one `own` reads (a layer read from
+/// another replaced table is refreshed).
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_own_source(s: &Session, path: &str, gpkg: &GpkgTable, downloaded: bool, own: &Own) -> Result<(), String> {
+    if !downloaded {
+        let path = Path::new(path);
+        match gpkg.mode {
+            GpkgMode::NewFile => {
+                super::gp::refuse_own_source(s, path)?;
+                if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("shp")) {
+                    for ext in ["dbf", "shx", "prj", "cpg"] {
+                        super::gp::refuse_own_source(s, &path.with_extension(ext))?;
+                    }
+                }
+            }
+            GpkgMode::AddTable => {}
+            GpkgMode::ReplaceTable => {
+                let target = gpkg.name.as_deref().unwrap_or(own.name);
+                // A table it doesn't name is taken for the one replaced.
+                let same = own.table.is_none_or(|table| table.eq_ignore_ascii_case(target.trim()));
+                if same && own.files.iter().any(|file| super::gp::reads(file, path)) {
+                    return Err(format!("destination is the source of {} '{}'; choose a different output file", own.kind, own.name));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 /// A committed overwrite's declaration changes. File and column names stay literal when
 /// the front end formats the notice.
 fn declaration_change_note(path: &str, table: Option<&str>, changes: &DeclarationChanges) -> Option<NoticeText> {
@@ -721,6 +763,17 @@ pub(crate) fn layer_work(s: &Session, p: &Value) -> Result<Work, String> {
     let (boxes, map) = (s.constructions.clone(), s.map().instance_id());
     let project = s.project.coordinate_system;
     let download = s.download_room()?;
+    // The browser downloads the file: nothing is written over a source.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let own = Own {
+            kind: "layer",
+            name: &l.name,
+            files: [l.gpkg.as_ref().map(|g| g.path.as_str()), l.linked_file(), l.dataset.source.as_deref()].into_iter().flatten().collect(),
+            table: l.gpkg.as_ref().map(|g| g.table.as_str()).or_else(|| l.linked_table()),
+        };
+        refuse_own_source(s, &path, &gpkg, download.is_some(), &own)?;
+    }
     Ok(Box::new(move || {
         let note = boxes.export_notes(map, &l)?;
         let mut wrote = write_layer(&l, &path, asked, project, gpkg, download)?;

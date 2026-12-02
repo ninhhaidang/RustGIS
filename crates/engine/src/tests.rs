@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 
 use crate::{Project, Session, sample};
 
+#[cfg(not(target_arch = "wasm32"))]
+#[path = "tests/export_own_source.rs"]
+mod export_own_source;
 #[path = "tests/formats_out.rs"]
 mod formats_out;
 #[path = "tests/graphics_frames.rs"]
@@ -33194,8 +33197,9 @@ fn dropped_z_values_are_said_on_import_and_export() {
 #[test]
 fn exporting_a_table_says_its_dropped_z_values() {
     let dir = std::env::temp_dir().join(format!("rustgis-engine-table-zm-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
-    let src = dir.join("wells.geojson");
+    // The source apart from the exports: an export over the table's own file is refused.
+    std::fs::create_dir_all(dir.join("source")).unwrap();
+    let src = dir.join("source").join("wells.geojson");
     std::fs::write(
         &src,
         r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"depth":30},"geometry":{"type":"Point","coordinates":[1,2,30]}}]}"#,
@@ -33242,11 +33246,11 @@ fn exporting_a_table_says_its_dropped_z_values() {
     assert!(said(&s, mark).is_empty(), "{:?}", s.notices_since(mark));
     // A table read without Z: no notice.
     std::fs::write(
-        dir.join("flat.geojson"),
+        dir.join("source").join("flat.geojson"),
         r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"depth":30},"geometry":{"type":"Point","coordinates":[1,2]}}]}"#,
     )
     .unwrap();
-    let (flat, _) = rustgis_data::io::read_path(&dir.join("flat.geojson")).unwrap();
+    let (flat, _) = rustgis_data::io::read_path(&dir.join("source").join("flat.geojson")).unwrap();
     assert!(!flat.zm_dropped, "premise");
     s.project.add_table(flat);
     for ext in ["geojson", "shp"] {

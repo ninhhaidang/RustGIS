@@ -4093,13 +4093,32 @@ struct Ran {
 
 #[cfg(not(target_arch = "wasm32"))]
 fn write_file_output(s: &Session, path: &std::path::Path, bytes: &[u8]) -> Result<(), String> {
-    // A new file has no canonical path yet: resolve its folder, so a file created inside a loaded
-    // source directory is refused as well as one replaced there.
-    let resolved = path.canonicalize().or_else(|error| {
+    refuse_own_source(s, path)?;
+    rustgis_data::io::write_atomic(path, bytes).map_err(|error| error.to_string())
+}
+
+/// `path` resolved: a new file has no canonical path yet, so its folder is resolved instead, and a
+/// file created inside a loaded source directory is refused as well as one replaced there.
+#[cfg(not(target_arch = "wasm32"))]
+fn resolved(path: &std::path::Path) -> std::io::Result<std::path::PathBuf> {
+    path.canonicalize().or_else(|error| {
         let parent = path.parent().filter(|p| !p.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
         path.file_name().map(|name| parent.canonicalize().map(|p| p.join(name))).unwrap_or(Err(error))
-    });
-    if let Ok(destination) = resolved {
+    })
+}
+
+/// Whether `source`, a file a layer or table was read from, is `path` or holds it ([`names_file`]).
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::cmd) fn reads(source: &str, path: &std::path::Path) -> bool {
+    resolved(path).is_ok_and(|destination| names_file(source, &destination))
+}
+
+/// Refuses a destination that holds what the session reads: the open project's file, the source
+/// of a layer or a table, or a local tile archive ([`names_file`]). Tool outputs check it once
+/// their file is made; the feature and table exports, before they read or write anything.
+#[cfg(not(target_arch = "wasm32"))]
+pub(in crate::cmd) fn refuse_own_source(s: &Session, path: &std::path::Path) -> Result<(), String> {
+    if let Ok(destination) = resolved(path) {
         if s.path.iter().chain(s.opened_package.iter()).any(|project| project.canonicalize().is_ok_and(|project| project == destination)) {
             return Err("destination is the open project's file; choose a different output file".into());
         }
@@ -4128,7 +4147,7 @@ fn write_file_output(s: &Session, path: &std::path::Path, bytes: &[u8]) -> Resul
             }
         }
     }
-    rustgis_data::io::write_atomic(path, bytes).map_err(|error| error.to_string())
+    Ok(())
 }
 
 /// Whether a loaded source reads `destination`: the file itself, a directory's contents, the
