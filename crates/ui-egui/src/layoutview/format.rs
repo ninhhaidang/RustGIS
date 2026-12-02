@@ -564,12 +564,28 @@ fn fills_at(e: &Element, (x, y): (f64, f64)) -> impl Iterator<Item = rustgis_eng
 /// A row of a layout element's text size in points, within [`LAYOUT_TEXT_SIZE`], labelled `label`
 /// (#2581): the size it settles on when it differs from `current`.
 pub(super) fn text_size_row(ui: &mut egui::Ui, label: impl Into<egui::WidgetText>, key: egui::Id, current: f64) -> Option<f64> {
+    points_row(ui, label, key, current, LAYOUT_TEXT_SIZE, None)
+}
+
+/// A row of a length in points, within `range`, labelled `label` and with `hover` over its box:
+/// the value it settles on when it differs from `current`.
+pub(super) fn points_row(
+    ui: &mut egui::Ui,
+    label: impl Into<egui::WidgetText>,
+    key: egui::Id,
+    current: f64,
+    range: std::ops::RangeInclusive<f64>,
+    hover: Option<&str>,
+) -> Option<f64> {
     let input_label = ui.label(label);
     let mut pt = current;
     let drag = Dragged::lend(ui, key, &mut pt);
-    let r = ui
-        .add(egui::DragValue::new(&mut pt).update_while_editing(false).range(LAYOUT_TEXT_SIZE).speed(0.1).max_decimals(1).suffix(" pt"))
+    let mut r = ui
+        .add(egui::DragValue::new(&mut pt).update_while_editing(false).range(range).speed(0.1).max_decimals(1).suffix(" pt"))
         .labelled_by(input_label.id);
+    if let Some(hover) = hover {
+        r = r.on_hover_text(hover);
+    }
     let settled = drag.settled(ui, &r, &mut pt) && (pt - current).abs() > 1e-6;
     ui.end_row();
     settled.then_some(pt)

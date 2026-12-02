@@ -7,7 +7,9 @@ use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::Drawn;
-use rustgis_engine::map::layout::{Element, ElementKind, Layout, LegendFit, LegendSizes, MAX_LEGEND_COLUMNS};
+use rustgis_engine::map::layout::{
+    Element, ElementKind, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, Layout, LegendFit, LegendSizes, MAX_LEGEND_COLUMNS,
+};
 use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -29,6 +31,8 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         show_layer_names,
         show_counts,
         sizes,
+        patch_width,
+        patch_height,
         ..
     } = &e.kind
     else {
@@ -158,6 +162,28 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         .labelled_by(input_label.id)
         .on_hover_text(tl!("How a point layer's marker sizes are drawn: a row each, or one inside another on a common base"));
     ui.end_row();
+    // The line and polygon patches, in points at the default text size; they follow the text size.
+    let patch_boxes = [
+        (
+            tl!("Patch width"),
+            "patchWidth",
+            *patch_width,
+            LEGEND_PATCH_WIDTH_RANGE,
+            tl!("How wide the line and polygon patches are, in points at the default text size"),
+        ),
+        (
+            tl!("Patch height"),
+            "patchHeight",
+            *patch_height,
+            LEGEND_PATCH_HEIGHT_RANGE,
+            tl!("How tall the line and polygon patches are, in points at the default text size"),
+        ),
+    ];
+    for (label, field, current, range, hover) in patch_boxes {
+        if let Some(pt) = points_row(ui, label, drag_key(field), current, range, Some(hover)) {
+            update(app, json!({field: pt}));
+        }
+    }
     // Its names' and labels' points; the title, rows and swatches follow (#2581).
     if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
         update(app, json!({"textSize": pt}));
