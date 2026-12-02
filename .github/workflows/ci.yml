@@ -100,7 +100,7 @@ jobs:
           curl -sSfL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/trunk.tar.gz" https://github.com/trunk-rs/trunk/releases/download/v0.21.14/trunk-x86_64-unknown-linux-gnu.tar.gz
           echo "f2b4680cd239693a646a2795e4633c625328d7b2a044fbe749fa3a2fe9e7036b  $RUNNER_TEMP/trunk.tar.gz" | sha256sum -c -
           mkdir -p "$RUNNER_TEMP/bin" && tar xzf "$RUNNER_TEMP/trunk.tar.gz" -C "$RUNNER_TEMP/bin" trunk
-          # The page names the release profile (`web`, fat LTO: a quarter of an hour), which would
+          # The page names the release profile (`web`, about ten minutes), which would
           # outrank --cargo-profile; this throwaway checkout drops it to package the dev build.
           sed -i 's/ data-cargo-profile="web"//' apps/rustgis-web/index.html
           if grep -q 'data-cargo-profile=' apps/rustgis-web/index.html; then echo "::error::apps/rustgis-web/index.html still names a Cargo profile" >&2; exit 1; fi
