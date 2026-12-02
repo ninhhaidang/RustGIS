@@ -1,0 +1,95 @@
+//! A saved step that opens a project from its text requires what that project requires (#3462,
+//! #3476).
+
+use super::*;
+use crate::project::{ModelStep, TaskStep, model_capabilities, task_capabilities};
+use base64::Engine;
+
+/// Every project fixture with a `requires` header: its text without the header, and the
+/// capabilities the header names.
+fn fixtures() -> Vec<(String, String, Vec<String>)> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/fixtures");
+    let mut found = Vec::new();
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if !name.ends_with(".rgis") {
+            continue;
+        }
+        let mut project: Value = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+        let requires: Vec<String> = project
+            .as_object_mut()
+            .and_then(|o| o.remove("requires"))
+            .map(|r| serde_json::from_value(r).unwrap_or_else(|e| panic!("{name}: {e}")))
+            .unwrap_or_default();
+        if !requires.is_empty() {
+            found.push((name, project.to_string(), requires));
+        }
+    }
+    // Most fixtures carry a header; none found means the folder wasn't read.
+    assert!(!found.is_empty(), "the fixtures were not found");
+    found
+}
+
+/// The four places a saved step is read: a recorded model step, a task's step, a line of a script
+/// and a project holding the task. Each answers what the step requires.
+fn needs(id: &str, params: Value) -> [Vec<String>; 4] {
+    let own = |v: Vec<&'static str>| v.into_iter().map(String::from).collect::<Vec<_>>();
+    let line = format!("{id} {params}");
+    let step =
+        |command: &str, params: Value| TaskStep { title: "Open".into(), instructions: String::new(), command: command.into(), params };
+    let mut in_a_task = Project::default();
+    in_a_task.tasks = vec![crate::project::Task { name: "Open".into(), description: String::new(), steps: vec![step(id, params.clone())] }];
+    [
+        own(model_capabilities(&[ModelStep { tool: id.into(), params: params.clone() }], None)),
+        own(task_capabilities(&[step(id, params)])),
+        own(model_capabilities(&[ModelStep { tool: "script.run".into(), params: json!({"script": line}) }], None)),
+        own(in_a_task.required_capabilities()),
+    ]
+}
+
+/// Opening a project from its text asks for exactly the capabilities the project asks for: the layout
+/// ones, and the rest, whichever fixture it is.
+#[test]
+fn opening_a_project_from_its_text_requires_what_it_requires() {
+    for (name, text, requires) in fixtures() {
+        // A template is given by its `text` or by its base64 `data`; opening reads `text` only.
+        let data = base64::engine::general_purpose::STANDARD.encode(&text);
+        for (id, params) in [
+            ("project.openText", json!({"text": text})),
+            ("project.fromTemplate", json!({"text": text})),
+            ("project.fromTemplate", json!({"data": data})),
+        ] {
+            for (place, mut found) in ["a model step", "a task", "a script", "a project's task"].iter().zip(needs(id, params.clone())) {
+                found.sort();
+                found.dedup();
+                let mut wanted = requires.clone();
+                wanted.sort();
+                assert_eq!(found, wanted, "{id} {params:.60} of {name} in {place}");
+            }
+        }
+    }
+}
+
+/// #3462: several extent indicators in a frame, without a header on the opened project.
+#[test]
+fn an_opened_project_with_several_extent_indicators_requires_them() {
+    let (_, text, _) = fixtures().into_iter().find(|(n, _, _)| n == "layout_extent_indicators.rgis").unwrap();
+    assert!(text.contains("more_extents"));
+    for found in needs("project.openText", json!({"text": text})) {
+        assert!(found.contains(&"layout-extent-indicators".to_string()), "{found:?}");
+    }
+}
+
+/// A project with nothing new in it, and text that is no project, ask for nothing.
+#[test]
+fn a_project_with_nothing_new_requires_nothing() {
+    let plain = Project::default().saved_text(None).unwrap().0;
+    for text in [plain.as_str(), "not a project", "{\"maps\": 1}", ""] {
+        for id in ["project.openText", "project.fromTemplate"] {
+            for found in needs(id, json!({"text": text})) {
+                assert!(found.is_empty(), "{id} of {text:?}: {found:?}");
+            }
+        }
+    }
+}

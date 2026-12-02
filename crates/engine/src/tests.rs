@@ -225,6 +225,10 @@ mod layout_colorbar;
 #[path = "tests/layout_open.rs"]
 mod layout_open;
 
+/// A saved step that opens a project from its text (#3462, #3476).
+#[path = "tests/capabilities_inline_project.rs"]
+mod capabilities_inline_project;
+
 /// A north arrow's font (#3467).
 #[path = "tests/layout_north_font.rs"]
 mod layout_north_font;

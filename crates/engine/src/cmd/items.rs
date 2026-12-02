@@ -486,7 +486,13 @@ pub(crate) fn read_text(p: &Value) -> Result<String, String> {
 
 /// The project JSON inside a package.
 pub fn package_text(bytes: &[u8]) -> Result<String, String> {
-    let entries = rustgis_data::zip::read_matching(bytes, |n| crate::project::is_project_file(n) || n.ends_with(".rgismap"))?;
+    package_text_within(bytes, rustgis_data::zip::MAX_TOTAL)
+}
+
+/// [`package_text`] inflating at most `budget` bytes (and never more than [`rustgis_data::zip::MAX_TOTAL`]).
+pub fn package_text_within(bytes: &[u8], budget: usize) -> Result<String, String> {
+    let entries =
+        rustgis_data::zip::read_matching_within(bytes, |n| crate::project::is_project_file(n) || n.ends_with(".rgismap"), budget)?;
     let (_, data) = entries
         .into_iter()
         .find(|(n, _)| crate::project::is_project_file(n) || n.ends_with(".rgismap"))
@@ -2151,19 +2157,27 @@ pub(crate) fn durable_bytes_with<T: crate::durable::Durable>(
 /// Decodes the same data-before-text choice without opening a path. `text` is lent, not copied:
 /// every save asks each capability check about it.
 pub(crate) fn inline_text(p: &Value) -> Result<Option<Cow<'_, str>>, String> {
+    inline_text_within(p, max_file(), rustgis_data::zip::MAX_TOTAL)
+}
+
+/// [`inline_text`] with the sizes given: `limit` for the text, or for the base64 of `data`, and
+/// `inflated` for what a package inflates to (at most [`rustgis_data::zip::MAX_TOTAL`]).
+/// [`inline_text`] passes this computer's file limit and the zip limit; the project walk passes its
+/// own budget for both.
+pub(crate) fn inline_text_within(p: &Value, limit: u64, inflated: usize) -> Result<Option<Cow<'_, str>>, String> {
     if let Some(d) = ps(p, "data") {
         use base64::Engine;
-        if d.len() as u64 > max_file() / 3 * 4 {
+        if d.len() as u64 > (limit / 3).saturating_mul(4) {
             return Err(too_large());
         }
         let bytes = base64::engine::general_purpose::STANDARD.decode(d.trim()).map_err(|_| "data must be base64".to_string())?;
         if bytes.starts_with(b"PK") {
-            return package_text(&bytes).map(|t| Some(t.into()));
+            return package_text_within(&bytes, inflated.min(rustgis_data::zip::MAX_TOTAL)).map(|t| Some(t.into()));
         }
         return String::from_utf8(bytes).map(|t| Some(t.into())).map_err(|_| "not a RustGIS file".to_string());
     }
     match ps(p, "text") {
-        Some(t) if t.len() as u64 <= max_file() => Ok(Some(t.into())),
+        Some(t) if t.len() as u64 <= limit => Ok(Some(t.into())),
         Some(_) => Err(too_large()),
         None => Ok(None),
     }
