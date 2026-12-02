@@ -1555,6 +1555,7 @@ fn draw(info: Arc<Info>, url: String, look: &Look, stretch: &[(f32, f32)], z: u8
         alpha: info.alpha.and_then(|a| shown.iter().rposition(|b| *b == a)),
         alpha_max: rustgis_data::raster::alpha_max(info.layout.data_type),
         palette: info.palette(look).map(<[[u8; 4]]>::to_vec),
+        invert: info.layout.white_is_zero,
         aef: look.aef,
         stretch: stretch.to_vec(),
     };
@@ -1581,6 +1582,8 @@ struct Pen {
     alpha_max: f32,
     /// A palette image's colours, by value (no stretch).
     palette: Option<Vec<[u8; 4]>>,
+    /// Grey is drawn the other way round (the file says 0 is white).
+    invert: bool,
     aef: bool,
     stretch: Vec<(f32, f32)>,
 }
@@ -1628,7 +1631,7 @@ fn paint(pen: &Pen, spots: &[Option<(u32, usize)>], wanted: &[u32], tiles: &[Pic
             if !g.is_finite() {
                 continue;
             }
-            let g = scale(0, g);
+            let g = if pen.invert { 255 - scale(0, g) } else { scale(0, g) };
             [g, g, g, a]
         };
         if let Some(out) = rgba.get_mut(k * 4..k * 4 + 4) {
@@ -3028,7 +3031,7 @@ mod tests {
         red[1] = f32::NAN;
         let tile: Picked = vec![(Arc::new(vec![red].into()), 0), (chunk(20.0), 0), (chunk(30.0), 0)];
         let spots: Vec<Option<(u32, usize)>> = (0..(SIZE * SIZE) as usize).map(|k| if k < 2 { Some((7, k)) } else { None }).collect();
-        let pen = Pen { rgb: true, alpha: None, alpha_max: 255.0, palette: None, aef: false, stretch: vec![(0.0, 40.0); 3] };
+        let pen = Pen { rgb: true, alpha: None, alpha_max: 255.0, palette: None, invert: false, aef: false, stretch: vec![(0.0, 40.0); 3] };
         let out = paint(&pen, &spots, &[7], &[tile]).unwrap();
         let px = &out[crate::cache::RAW.len() + 8..];
         assert_eq!(&px[..4], &[64, 128, 191, 255]);
@@ -3063,12 +3066,18 @@ mod tests {
         let px = |out: Vec<u8>| out[crate::cache::RAW.len() + 8..crate::cache::RAW.len() + 8 + 12].to_vec();
         // A 16-bit pan band and its 16-bit alpha band: opaque, half, hidden.
         let tile: Picked = vec![(chunk(vec![500.0, 1000.0, 1000.0, 0.0]), 0), (chunk(vec![65535.0, 32768.0, 0.0, 0.0]), 0)];
-        let pen = Pen { rgb: false, alpha: Some(1), alpha_max: 65535.0, palette: None, aef: false, stretch: vec![(0.0, 1000.0)] };
-        assert_eq!(px(paint(&pen, &spots, &[7], &[tile]).unwrap()), [128, 128, 128, 255, 255, 255, 255, 128, 0, 0, 0, 0]);
+        let pen =
+            Pen { rgb: false, alpha: Some(1), alpha_max: 65535.0, palette: None, invert: false, aef: false, stretch: vec![(0.0, 1000.0)] };
+        let drawn = |pen: &Pen| px(paint(pen, &spots, &[7], std::slice::from_ref(&tile)).unwrap());
+        assert_eq!(drawn(&pen), [128, 128, 128, 255, 255, 255, 255, 128, 0, 0, 0, 0]);
+        // 0 as white: the grey the other way round, not its alpha (#2761).
+        let white = Pen { invert: true, ..pen };
+        assert_eq!(drawn(&white), [127, 127, 127, 255, 0, 0, 0, 128, 0, 0, 0, 0]);
         // A palette image: each value its colour, a transparent one or one past the table nothing.
         let tile: Picked = vec![(chunk(vec![1.0, 2.0, 9.0, 0.0]), 0)];
         let table = vec![[0, 0, 0, 255], [200, 10, 20, 255], [0, 0, 0, 0]];
-        let pen = Pen { rgb: false, alpha: None, alpha_max: 255.0, palette: Some(table), aef: false, stretch: vec![(0.0, 255.0)] };
+        let pen =
+            Pen { rgb: false, alpha: None, alpha_max: 255.0, palette: Some(table), invert: false, aef: false, stretch: vec![(0.0, 255.0)] };
         let out = px(paint(&pen, &spots, &[7], &[tile]).unwrap());
         assert_eq!(&out[..4], &[200, 10, 20, 255]);
         assert_eq!(&out[4..8], &[0, 0, 0, 0], "a transparent colour");

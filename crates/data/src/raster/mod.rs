@@ -864,6 +864,9 @@ pub struct Raster {
     /// when this raster is exported; a raster made from it (clipped, reprojected) starts
     /// without.
     pub copyright: Option<String>,
+    /// The file says 0 is white (a TIFF's MinIsWhite): the values are as stored, and a stretch of
+    /// them is drawn the other way round. A raster with other values made from it starts without.
+    pub white_is_zero: bool,
     transformer: Transformer,
     extent: Extent,
 }
@@ -1053,6 +1056,7 @@ impl Raster {
             rounded: Vec::new(),
             rounded_some: Vec::new(),
             copyright: None,
+            white_is_zero: false,
             transformer,
             extent: Extent::EMPTY,
         };
@@ -1317,6 +1321,7 @@ impl Raster {
             let exact = (r.transform.pixel_width.abs() / (f64::from(self.step) * file_cell) - 1.0).abs() < 1e-9;
             r.step = if exact { self.step } else { 1 };
             (r.source, r.lost, r.copyright) = (self.source, self.lost, self.copyright);
+            r.white_is_zero = self.white_is_zero;
             (r.rounded, r.rounded_some) = (self.rounded, self.rounded_some);
             r
         };

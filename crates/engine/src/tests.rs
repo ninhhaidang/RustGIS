@@ -54790,6 +54790,57 @@ fn a_plugin_command_runs_again_when_its_window_is_added() {
     assert!(s.take_url_requests().is_empty() && !s.plugin_retries_waiting());
 }
 
+/// A file whose 0 is white keeps its stored values and stays drawn that way round however its
+/// pixels get there: read in place, as a window, georeferenced, and kept in the project (#2761).
+#[test]
+fn a_white_is_zero_raster_stays_one() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    let (base, _) = serve_ranges(example_with(&Example { photometric: 0, ..Example::default() }));
+    let url = format!("{base}/scene.tif");
+    let mut s = Session::new(Project::default());
+    s.run("layer.addUrl", &json!({"url": url, "name": "Scene"})).unwrap();
+    s.run("layer.addUrl", &json!({"url": url, "name": "Window", "window": {"bbox": [10.25, 45.5, 10.5, 45.75]}})).unwrap();
+    let data = |s: &Session, name: &str| s.map().layer_by_name(name).and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+    // The window's corner is pixel (256, 256), (x + y) % 256; stored, not 255 less.
+    assert_eq!((data(&s, "Window").value(0, 0, 0), data(&s, "Window").value(0, 10, 5)), (Some(0.0), Some(15.0)));
+    assert!(data(&s, "Scene").white_is_zero && data(&s, "Window").white_is_zero);
+    s.run("raster.georeference", &json!({"layer": "Window", "extent": [0, 0, 1, 1], "crs": 4326})).unwrap();
+    /// The folder, gone with the test however it ends.
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-white-{}-{now}", std::process::id())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let project = dir.0.join("p.rgis").display().to_string();
+    for reopened in [false, true] {
+        if reopened {
+            s.run("project.saveAs", &json!({"path": project})).unwrap();
+            s.run("project.open", &json!({"path": project})).unwrap();
+        }
+        let w = data(&s, "Window");
+        assert_eq!((w.white_is_zero, w.value(0, 10, 5), w.transform.origin_y), (true, Some(15.0), 1.0), "reopened: {reopened}");
+    }
+    // What keeps its values keeps it too; a mosaic doesn't mix the two ways round.
+    s.run("raster.process", &json!({"layer": "Window", "operation": "clip", "extent": [0.1, 0.1, 0.9, 0.9], "name": "Clip"})).unwrap();
+    s.run("raster.process", &json!({"layer": "Window", "operation": "resample", "factor": 4, "name": "Coarse"})).unwrap();
+    s.run("raster.project", &json!({"layer": "Window", "crs": 3857, "name": "Warped"})).unwrap();
+    s.run("raster.mosaic", &json!({"inputs": ["Window", "Clip"], "name": "Both"})).unwrap();
+    let box_ = json!([[0.1, 0.1], [0.2, 0.1], [0.2, 0.2], [0.1, 0.2]]);
+    s.run("raster.editPixels", &json!({"layer": "Window", "polygon": box_, "value": 9})).unwrap();
+    for name in ["Clip", "Coarse", "Warped", "Both", "Window"] {
+        assert!(data(&s, name).white_is_zero, "{name}");
+    }
+    let mut black = (*data(&s, "Clip")).clone();
+    black.white_is_zero = false;
+    s.map_mut().add_raster("Black", rustgis_map::RasterLayer::from_path(black, "black.tif"));
+    let e = s.run("raster.mosaic", &json!({"inputs": ["Window", "Black"], "name": "Mixed"})).unwrap_err();
+    assert!(e.contains("invert input 1 first") && e.contains("(input 2)") && e.contains("0 as white") && e.contains("as black"), "{e}");
+}
+
 /// A window's read needs no session: on a thread, as the app reads it, then added when it lands
 /// (#1330). What can't be a window is refused before the read starts, and an error names the
 /// address without its keys.

@@ -110,6 +110,10 @@ pub struct RasterLayer {
     /// what the pixels lost.
     #[serde(skip)]
     look_lost: Option<String>,
+    /// Whether its style has been checked by [`RasterLayer::say_stored_values`] since the layer was
+    /// opened with a project (one made this session has nothing to check).
+    #[serde(skip)]
+    values_checked: bool,
     /// Settings of the tile layer this one was opened from that a raster layer hasn't (see
     /// [`RasterLayer::dropped_unsaid`]).
     #[serde(skip)]
@@ -330,7 +334,7 @@ impl RasterLayer {
         // An SRTM tile or DTED file takes no subdataset or coordinate system: the ones the layer
         // had were said to be ignored as it was read, and aren't kept.
         let elevation = rustgis_data::raster::is_elevation_name(path);
-        Ok(RasterLayer {
+        let mut layer = RasterLayer {
             path: Some(path.into()),
             in_place: false,
             tiled,
@@ -357,10 +361,16 @@ impl RasterLayer {
             failures: 0,
             lost_said: false,
             look_lost: None,
+            // One opened with its file missing is checked now, with the file found.
+            values_checked: self.values_checked,
             dropped: Vec::new(),
             written: None,
             anonymous: false,
-        })
+        };
+        if let Some(data) = layer.data.clone() {
+            layer.say_stored_values(&data);
+        }
+        Ok(layer)
     }
 
     /// Checks a fresh candidate without changing the configured renderer or its palette.
@@ -410,6 +420,7 @@ impl RasterLayer {
             failures: 0,
             lost_said: false,
             look_lost: None,
+            values_checked: true,
             dropped: Vec::new(),
             written: None,
             anonymous: false,
@@ -469,6 +480,7 @@ impl RasterLayer {
             failures: 0,
             lost_said: false,
             look_lost: None,
+            values_checked: true,
             dropped: Vec::new(),
             written: None,
             anonymous: false,
@@ -516,6 +528,7 @@ impl RasterLayer {
             failures: 0,
             lost_said: false,
             look_lost: None,
+            values_checked: true,
             dropped: Vec::new(),
             written: None,
             anonymous: false,
@@ -772,6 +785,7 @@ impl RasterLayer {
             Ok(r) => {
                 self.forget_ignored_options();
                 self.style.repair(&r);
+                self.say_stored_values(&r);
                 self.data = Some(Arc::new(r));
                 self.pixels_said = false;
                 self.lost_said = false;
@@ -853,6 +867,17 @@ impl RasterLayer {
         lost
     }
 
+    /// Leaves a notice, as a saved layer's pixels are read, when its style names values of a file
+    /// whose 0 is white: RustGIS read such values inverted before 0.10, and a project doesn't say
+    /// which its style's are. A stretch worked out from the pixels draws as it did.
+    fn say_stored_values(&mut self, r: &Raster) {
+        if !std::mem::replace(&mut self.values_checked, true) && r.white_is_zero && self.style.names_values() {
+            let said = "its file says 0 is white: RustGIS before 0.10 inverted its values, and they are now read as stored. If its ranges, \
+                        classes or mask were set before 0.10, set them again";
+            self.look_lost = Some(self.look_lost.take().map_or_else(|| said.to_string(), |l| format!("{l}; {said}")));
+        }
+    }
+
     /// Why a layer read in place couldn't be read, the first time it is asked for after the read
     /// failed, so it is said once (a project, an import or the browser read it after adding it).
     pub fn error_unsaid(&mut self) -> Option<String> {
@@ -896,6 +921,7 @@ impl RasterLayer {
                 } else {
                     self.style.repair(&raster);
                 }
+                self.say_stored_values(&raster);
                 self.data = Some(raster);
                 self.error = None;
                 self.failed_at = None;
@@ -972,6 +998,7 @@ impl RasterLayer {
             failures: _,
             lost_said: _,
             look_lost: _,
+            values_checked: _,
             dropped: _,
             written: _,
             anonymous: _,
@@ -2464,6 +2491,15 @@ impl RasterStyle {
         }
     }
 
+    /// Whether the style holds values of the raster's own (fixed bounds, classes, a mask), or
+    /// lights them as heights: what draws otherwise when the values are the other way round. A
+    /// stretch worked out from the pixels draws the same ([`Normalizer::drawn`]).
+    fn names_values(&self) -> bool {
+        !matches!(self.renderer, RasterRenderer::Stretch { .. } | RasterRenderer::Rgb { .. })
+            || matches!(self.stretch, Stretch::Custom { .. })
+            || self.mask != RasterMask::default()
+    }
+
     /// The default look, as the file's PhotometricInterpretation says: the file's colours, RGB for
     /// colour images and for grey ones of exactly three bands (most remote sensing images are
     /// grey, whatever their bands: three are taken as red, green and blue), unique values for a
@@ -2622,6 +2658,39 @@ impl Normalizer {
         Normalizer { lo, hi, cdf }
     }
 
+    /// The normaliser `style` draws `r`'s channel `channel` with, from its band's statistics `s`.
+    /// Where 0 is white ([`Raster::white_is_zero`]) a stretch's ramp is turned round, and so is
+    /// what isn't alike at both ends, so it draws as it would the values mirrored: a percent clip's
+    /// low end is the dark one, and equalization counts from the top.
+    pub fn drawn(style: &RasterStyle, r: &Raster, channel: usize, s: &BandStats) -> Normalizer {
+        if !r.white_is_zero || !matches!(style.renderer, RasterRenderer::Stretch { .. }) {
+            return Normalizer::for_channel(style.stretch, channel, s, &r.data_type);
+        }
+        let mut n = Normalizer::for_channel(style.stretch, channel, s, &r.data_type);
+        if matches!(style.stretch, Stretch::PercentClip { .. }) {
+            // From the statistics of the values mirrored about 0: a percentile counts up from the
+            // low end, so one counted down isn't another percentage counted up where values tie.
+            let mirrored = BandStats {
+                min: -s.max,
+                max: -s.min,
+                mean: -s.mean,
+                histogram: s.histogram.iter().rev().copied().collect(),
+                categories: None,
+                ..*s
+            };
+            let m = Normalizer::for_channel(style.stretch, channel, &mirrored, &r.data_type);
+            (n.lo, n.hi) = (-m.hi, -m.lo);
+        }
+        if let Some(cdf) = &mut n.cdf {
+            // The share of the cells below each bin, not up to it.
+            cdf.rotate_right(1);
+            if let Some(first) = cdf.first_mut() {
+                *first = 0.0;
+            }
+        }
+        n
+    }
+
     /// `v` scaled to 0–1 (clamped).
     pub fn t(&self, v: f64) -> f64 {
         let span = self.hi - self.lo;
@@ -2672,12 +2741,13 @@ impl<'a> Colorizer<'a> {
             .enumerate()
             .map(|(i, b)| {
                 let s = view_stats.and_then(|v| v.get(i)).or_else(|| r.bands.get(*b).map(|b| &b.stats));
-                s.map(|s| Normalizer::for_channel(style.stretch, i, s, &r.data_type)).unwrap_or(Normalizer { lo: 0.0, hi: 1.0, cdf: None })
+                s.map(|s| Normalizer::drawn(style, r, i, s)).unwrap_or(Normalizer { lo: 0.0, hi: 1.0, cdf: None })
             })
             .collect();
         let ramp_lut = match &style.renderer {
             RasterRenderer::Stretch { ramp, invert, .. } => {
-                (0..256).map(|i| ramp.at(if *invert { 1.0 - i as f64 / 255.0 } else { i as f64 / 255.0 }).0).collect()
+                let invert = *invert != r.white_is_zero;
+                (0..256).map(|i| ramp.at(if invert { 1.0 - i as f64 / 255.0 } else { i as f64 / 255.0 }).0).collect()
             }
             RasterRenderer::ShadedRelief { ramp: Some(ramp), .. } => (0..256).map(|i| ramp.at(i as f64 / 255.0).0).collect(),
             _ => Vec::new(),
@@ -2885,9 +2955,9 @@ impl RasterLayer {
         let mask = &self.style.mask;
         match &self.style.renderer {
             RasterRenderer::Stretch { band, ramp, invert } => {
-                let n = stats(*band).map(|s| Normalizer::new(self.style.stretch, s, &r.data_type));
+                let n = stats(*band).map(|s| Normalizer::drawn(&self.style, r, 0, s));
                 let (lo, hi) = n.map(|n| (n.lo, n.hi)).unwrap_or((0.0, 1.0));
-                vec![RasterLegend::Ramp { ramp: ramp.clone(), invert: *invert, high: fmt_num(hi), low: fmt_num(lo) }]
+                vec![RasterLegend::Ramp { ramp: ramp.clone(), invert: *invert != r.white_is_zero, high: fmt_num(hi), low: fmt_num(lo) }]
             }
             RasterRenderer::ShadedRelief { ramp: Some(ramp), band, .. } => {
                 let s = stats(*band).map(|s| (s.min, s.max)).unwrap_or((0.0, 1.0));
@@ -3114,6 +3184,7 @@ impl RasterLayer {
             failures: _,
             lost_said: _,
             look_lost: _,
+            values_checked: _,
             dropped: _,
             written: _,
             anonymous: _,
@@ -3512,6 +3583,124 @@ mod tests {
         let mut rl = RasterLayer::in_place(r, "test://look-first.tif").with_look(AddressLook { bands: vec![9], range: None });
         assert_eq!(rl.lost_unsaid().len(), 2);
         assert!(rl.lost_unsaid().is_empty());
+    }
+
+    /// A layer saved before its pixels arrived takes its address's range when they do, which may
+    /// be of the inverted values: said (#2761).
+    #[test]
+    fn an_address_range_saved_before_its_pixels_is_said() {
+        let mut r = dem();
+        r.white_is_zero = true;
+        let mut rl = RasterLayer::from_path(dem(), "scene.tif");
+        (rl.restyle, rl.look) = (true, Some(AddressLook { bands: Vec::new(), range: Some((1.0, 2.0)) }));
+        (rl.values_checked, rl.data) = (false, None);
+        rl.land(Ok(Arc::new(r)));
+        assert!(matches!(rl.style.stretch, Stretch::Custom { .. }));
+        assert!(rl.lost_unsaid().iter().any(|n| format!("{n:?}").contains("0 is white")));
+    }
+
+    /// However it is stretched, a raster whose 0 is white draws each value as one whose 0 is black
+    /// draws it mirrored, as it was drawn when its values were inverted as they were read (#2761).
+    #[test]
+    fn white_is_zero_draws_as_the_mirrored_values() {
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 0.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let of = |v: Vec<f32>| Raster::new("g", v.len() as u32, 1, vec![v], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+        let spread: Vec<f32> = (0..2000).map(|i| ((i * i) % 211 + 20) as f32).collect();
+        // Nine cells in ten one value, and two values alone.
+        let skewed: Vec<f32> = (0..2000).map(|i| if i % 10 > 0 { 5.0 } else { (i % 250) as f32 }).collect();
+        let two: Vec<f32> = (0..2000).map(|i| if i % 10 > 0 { 0.0 } else { 255.0 }).collect();
+        for values in [spread, skewed, two] {
+            let mirrored = of(values.iter().map(|v| 255.0 - v).collect());
+            let mut white = of(values.clone());
+            white.white_is_zero = true;
+            for stretch in [
+                Stretch::None,
+                Stretch::MinMax,
+                Stretch::PercentClip { low: 0.5, high: 0.5 },
+                Stretch::PercentClip { low: 0.0, high: 25.0 },
+                Stretch::PercentClip { low: 10.0, high: 0.0 },
+                Stretch::StandardDeviation { n: 1.0 },
+                Stretch::HistogramEqualize,
+            ] {
+                for invert in [false, true] {
+                    let mut style = RasterStyle::default_for(&white);
+                    style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert };
+                    style.stretch = stretch;
+                    let (a, b) = (Colorizer::new(&style, &white, None), Colorizer::new(&style, &mirrored, None));
+                    for v in &values {
+                        let (a, b) = (a.color(&[*v], None).unwrap()[0], b.color(&[255.0 - v], None).unwrap()[0]);
+                        assert!(a.abs_diff(b) <= 1, "{stretch:?}, inverted {invert}, value {v}: {a}, not {b}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// A layer opened with its file missing is checked when the file is found: its style's values are
+    /// said once, and not again by another repair (#2761).
+    #[test]
+    fn a_repaired_layer_says_its_values_are_stored() {
+        let mut r = dem();
+        r.white_is_zero = true;
+        let path = std::env::temp_dir().join(format!("rustgis-repaired-white-{}.tif", std::process::id()));
+        std::fs::write(&path, rustgis_data::raster::geotiff::write(&r, 0).unwrap()).unwrap();
+        let mut rl = RasterLayer::from_path(r, "gone.tif");
+        rl.style.stretch = Stretch::custom(1.0, 2.0);
+        // As a project opens it, its file missing.
+        (rl.values_checked, rl.data) = (false, None);
+        let said = |rl: &mut RasterLayer| rl.lost_unsaid().iter().any(|n| format!("{n:?}").contains("0 is white"));
+        let mut found = rl.relinked(path.to_str().unwrap(), None).unwrap();
+        assert!(said(&mut found));
+        assert!(!said(&mut found.relinked(path.to_str().unwrap(), None).unwrap()));
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A file whose 0 is white draws its lowest value white, its legend the same way round, and an
+    /// inverted ramp the other way; a saved style that names values is said to need a look, one
+    /// worked out from the pixels isn't (#2761).
+    #[test]
+    fn white_is_zero_is_drawn_the_other_way_round() {
+        let mut r = dem();
+        r.white_is_zero = true;
+        let (lo, hi) = (r.bands[0].stats.min as f32, r.bands[0].stats.max as f32);
+        let mut style = RasterStyle::default_for(&r);
+        style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::gray(), invert: false };
+        style.stretch = Stretch::MinMax;
+        let drawn = |style: &RasterStyle, r: &Raster| {
+            let c = Colorizer::new(style, r, None);
+            [lo, hi].map(|v| c.color(&[v], None).unwrap()[0])
+        };
+        let mut plain = r.clone();
+        plain.white_is_zero = false;
+        let [dark, light] = drawn(&style, &plain);
+        assert!(dark < light);
+        assert_eq!(drawn(&style, &r), [light, dark]);
+        let mut rl = RasterLayer::from_path(r.clone(), "w.tif");
+        rl.style = style.clone();
+        assert!(matches!(rl.legend()[0], RasterLegend::Ramp { invert: true, .. }));
+        style.invert_ramp();
+        assert_eq!(drawn(&style, &r), [dark, light]);
+        // Read again for a saved project: said for fixed bounds alone.
+        for (stretch, said) in [
+            (Stretch::MinMax, false),
+            (Stretch::PercentClip { low: 2.0, high: 2.0 }, false),
+            (Stretch::PercentClip { low: 0.0, high: 25.0 }, false),
+            (Stretch::HistogramEqualize, false),
+            (Stretch::custom(1.0, 2.0), true),
+        ] {
+            for (raster, white) in [(&r, true), (&plain, false)] {
+                rl.style.stretch = stretch;
+                rl.data = None;
+                rl.look_lost = None;
+                // As a project opens it.
+                rl.values_checked = false;
+                rl.land(Ok(Arc::new(raster.clone())));
+                assert_eq!(rl.lost_unsaid().iter().any(|n| format!("{n:?}").contains("0 is white")), said && white);
+                // Read again this session: not said again.
+                rl.land(Ok(Arc::new(raster.clone())));
+                assert_eq!(rl.look_lost, None);
+            }
+        }
     }
 
     /// A project file may ask for any band number: the one past the last `usize` is said by

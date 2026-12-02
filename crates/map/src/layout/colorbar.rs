@@ -92,7 +92,7 @@ pub fn color_scale(rl: &RasterLayer) -> Option<ColorScale> {
     let at = |v: f64| colorizer.key_color(&[v as f32], shade).map(Rgba);
     match &style.renderer {
         RasterRenderer::Stretch { .. } | RasterRenderer::ShadedRelief { ramp: Some(_), .. } => {
-            let n = Normalizer::new(style.stretch, stats, &r.data_type);
+            let n = Normalizer::drawn(&style, r, 0, stats);
             let (lo, hi) = (n.lo, n.hi);
             let colors = (0..RAMP_SAMPLES)
                 .map(|i| at(lo + (hi - lo) * i as f64 / (RAMP_SAMPLES - 1) as f64).unwrap_or(Rgba::new(0, 0, 0, 0)))

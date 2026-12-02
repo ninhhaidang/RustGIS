@@ -172,6 +172,8 @@ Its first look is what the file's PhotometricInterpretation tag says:
 - **Palette:** its colour table (Colormap).
 - **Grey (MinIsBlack, as most remote sensing images are):** the first band stretched in grey, or
   three bands as red, green and blue. An alpha band is shown with it.
+- **Grey with 0 as white (MinIsWhite):** the same, with the stretch drawn the other way round (a
+  percent clip's low end is the dark one). Its values are the file's own: Identify, tools and exports give them as stored.
 
 In an image with more bands (an 8-band multispectral image, say) you pick the combination in the
 Symbology pane, as for any raster. GeoTIFF files follow the same rule and have every band too (an

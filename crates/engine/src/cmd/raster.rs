@@ -164,7 +164,7 @@ fn channel_range(rl: &RasterLayer, r: &Raster, i: usize) -> Option<(f64, f64)> {
     let band = *rl.style.renderer.bands().get(i)?;
     let masked = rl.masked_stats();
     let stats = masked.as_ref().and_then(|m| m.get(i)).or_else(|| r.bands.get(band).map(|b| &b.stats))?;
-    let n = Normalizer::for_channel(rl.style.stretch, i, stats, &r.data_type);
+    let n = Normalizer::drawn(&rl.style, r, i, stats);
     Some((n.lo, n.hi))
 }
 

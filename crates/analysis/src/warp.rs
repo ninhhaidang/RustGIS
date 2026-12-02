@@ -692,6 +692,7 @@ impl Canvas {
             }
         }
         out.copyright = r.copyright.clone();
+        out.white_is_zero = r.white_is_zero;
         out.keep_rounded_mark(r);
         Ok(out)
     }

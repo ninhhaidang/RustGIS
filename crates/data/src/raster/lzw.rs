@@ -44,10 +44,6 @@ pub(crate) fn chunk<R: Read + Seek>(dec: &mut Decoder<R>, index: u32) -> Result<
     let planar = tag(dec, Tag::PlanarConfiguration) == Some(2);
     let samples = if planar { 1 } else { spp };
     let predictor = tag(dec, Tag::Predictor).unwrap_or(1);
-    // WhiteIsZero samples are inverted by the crate; left to it.
-    if tag(dec, Tag::PhotometricInterpretation) == Some(0) {
-        return Err(err("WhiteIsZero LZW images aren't supported"));
-    }
 
     // Where the chunk is in its plane, and how much of it is image.
     let across = w.div_ceil(cw);

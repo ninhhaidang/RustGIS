@@ -247,6 +247,8 @@ pub struct Layout {
     /// a colour table too short for its pixels. One line each, for a window to say (AGENTS.md,
     /// Never silent); drawing in place shows the file grey without them, as before.
     pub lost: crate::loss::Notes,
+    /// The file says 0 is white, as [`super::Raster::white_is_zero`].
+    pub white_is_zero: bool,
     /// Who holds the rights to the picture (its Copyright tag), as [`super::Raster::copyright`].
     pub copyright: Option<String>,
     /// The file is in strips, not tiles (#2592): each level's tiles are its strips, as wide as the
@@ -364,6 +366,7 @@ fn read_layout(r: Sparse) -> Result<Parse> {
     // An RGB image with more bands (shown to the decoder as grey, see `Unpaletted`): every band,
     // the first three red, green and blue.
     let wide_rgb = rd.first_is_wide_rgb();
+    let white_is_zero = rd.first_white_is_zero();
     let mut dec = Decoder::new(rd).map_err(err)?.with_limits(limits());
     let Some(geo) = super::geotiff::cog_geo(&mut dec)? else {
         return Ok(Parse::NotTiled("a rotated image, or one without coordinates, is read whole".into()));
@@ -670,6 +673,7 @@ fn read_layout(r: Sparse) -> Result<Parse> {
         palette,
         described,
         lost,
+        white_is_zero,
         copyright,
         strips,
     })))

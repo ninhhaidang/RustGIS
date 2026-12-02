@@ -235,6 +235,8 @@ fn copied(r: &Raster) -> Result<Vec<Vec<f32>>, String> {
         .map_err(|e| e.to_string())
 }
 
+/// `r`'s pixels, given as `bands`, on another grid: its bands' names and wavelengths, and which way
+/// round its grey is drawn, are kept; what its file said it lost, and its overview, aren't.
 fn rebuild(r: &Raster, transform: GeoTransform, crs: Crs, bands: Vec<Vec<f32>>) -> Result<Raster, String> {
     let mut out = Raster::new(r.name.clone(), r.width, r.height, bands, transform, crs, r.nodata, r.color.clone(), r.data_type.clone())
         .map_err(|e| e.to_string())?;
@@ -242,6 +244,7 @@ fn rebuild(r: &Raster, transform: GeoTransform, crs: Crs, bands: Vec<Vec<f32>>) 
         o.name = i.name.clone();
         o.wavelength = i.wavelength;
     }
+    out.white_is_zero = r.white_is_zero;
     Ok(out)
 }
 
@@ -2015,6 +2018,7 @@ fn resample_whole(r: &super::workflows::Input, factor: u32, out: String) -> Resu
     let nodata = r.nodata.or(Some(NODATA as f64));
     let color = if matches!(r.color, ColorHint::Palette(_)) { ColorHint::Gray } else { r.color.clone() };
     let mut out = Raster::new(out, w, h, bands, gt, r.crs, nodata, color, r.data_type.clone()).map_err(|e| e.to_string())?;
+    out.white_is_zero = r.white_is_zero;
     // A block's mean is of the same band: its name and wavelength are the input's.
     out.bands.iter_mut().zip(&r.bands).for_each(|(o, i)| {
         o.name = i.name.clone();
@@ -2107,6 +2111,7 @@ fn resample_in_blocks(
         let t = first.ok_or_else(|| format!("{}: it has no pixels", reading.layer()))?;
         let mut res =
             Raster::new(out, w, h, res, t.transform, t.crs, t.nodata, t.color.clone(), t.data_type.clone()).map_err(|e| e.to_string())?;
+        res.white_is_zero = t.white_is_zero;
         res.bands.iter_mut().zip(&t.bands).for_each(|(o, i)| {
             o.name.clone_from(&i.name);
             o.wavelength = i.wavelength;
@@ -2276,6 +2281,7 @@ fn resampled_as(read: &rustgis_data::raster::PartRead, k: u32, out: &str) -> Res
         o.name.clone_from(&i.name);
         o.wavelength = i.wavelength;
     });
+    t.white_is_zero = r.white_is_zero;
     Ok(t)
 }
 
@@ -2417,6 +2423,9 @@ impl Tiles {
             ));
         }
         let first = self.rs.first().unwrap_or(&r);
+        if r.white_is_zero != first.white_is_zero {
+            return Err(other_way_round((first, 1), (&r, self.rs.len() + 1)));
+        }
         mosaic_matches(first, &r)?;
         // Snapped to whole cells only when it is already within a hundredth of one.
         let (c, rr) = first.transform.to_pixel(r.transform.to_world(0.0, 0.0));
@@ -2510,6 +2519,7 @@ impl Tiles {
             o.wavelength = i.wavelength;
         });
         out.copyright = first.copyright.clone();
+        out.white_is_zero = first.white_is_zero;
         // The first input's metadata accompanies its pixels; report other credits rather than
         // silently dropping them or attributing every input to the first one's owner.
         let credits = rs
@@ -2647,6 +2657,17 @@ pub(crate) fn mosaic_rasters_work(s: &Session, p: &Value) -> Result<super::workf
     }))
 }
 
+/// Why inputs `a` and `b` (their places among the inputs, from 1) don't join a mosaic: one's values
+/// say 0 is white, the other's that it is black.
+fn other_way_round((a, at): (&Raster, usize), (b, bt): (&Raster, usize)) -> String {
+    let ((white, w), (black, k)) = if a.white_is_zero { ((a, at), (b, bt)) } else { ((b, bt), (a, at)) };
+    format!(
+        "{}'s values (input {w}) take 0 as white and {}'s (input {k}) as black, so one mosaic can't hold both: invert input {w} \
+         first, subtracting its values from the top of their scale in Raster Calculator (255 for 8-bit values)",
+        white.name, black.name
+    )
+}
+
 /// Whether `r` can join a mosaic on `first`'s grid: one coordinate system, cell size and band count.
 fn mosaic_matches(first: &Raster, r: &Raster) -> Result<(), String> {
     first.require_coordinates()?;
@@ -2739,6 +2760,7 @@ fn clip_window(
         band.name = r.bands.get(i).map_or_else(|| "Alpha".to_string(), |b| b.name.clone());
         band.wavelength = r.bands.get(i).and_then(|b| b.wavelength);
     }
+    out.white_is_zero = r.white_is_zero;
     // Some of the values rounded when the file was read may be in the window: how many isn't known.
     out.keep_rounded_mark(r);
     // What reading the input left out was said, with its code, when the input was read: a clip,
@@ -2913,6 +2935,7 @@ fn edit_pixels(s: &mut Session, p: &Value) -> CmdResult {
         o.name = i.name.clone();
         o.wavelength = i.wavelength;
     });
+    out.white_is_zero = r.white_is_zero;
     // The edit may have overwritten some of the values rounded when the file was read.
     out.keep_rounded_mark(&r);
     replace(s, &layer, out)?;
@@ -3294,6 +3317,11 @@ pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         extra["messages"] = json!(messages);
     }
     Ok(Box::new(move || {
+        if let Some(first) = imgs.first()
+            && let Some((at, other)) = imgs.iter().enumerate().find(|(_, b)| b.white_is_zero != first.white_is_zero)
+        {
+            return Err(other_way_round((first, 1), (other, at + 1)));
+        }
         let refs: Vec<&Raster> = imgs.iter().map(|r| &**r).collect();
         let mut bands = rasterops::mosaic(&refs, &e, cell, (cols, rows), nb, w.method == "mean", crs)?;
         // Colour only when every image is colour. A mosaic of 8-bit images stays 8-bit (means
@@ -3316,6 +3344,7 @@ pub(crate) fn mosaic_work(s: &Session, p: &Value) -> Result<super::workflows::Wo
         let mut out = Raster::new(format!("{} {suffix}", w.name), cols as u32, rows as u32, bands, gt, crs, Some(NODATA as f64), color, dt)
             .map_err(|e| e.to_string())?;
         out.bands.iter_mut().zip(&wavelengths).for_each(|(band, w)| band.wavelength = *w);
+        out.white_is_zero = imgs.iter().all(|r| r.white_is_zero);
         // What the result says is said in the app too.
         let name = w.name.clone();
         let then: Option<super::workflows::Then> = (!messages.is_empty()).then(|| {

@@ -394,10 +394,12 @@ mod tests {
         let mut r = crate::raster::read_path_unplaced(&dir.join("p.png"), None, None).unwrap();
         r.bands[0].name = "landcover".into();
         r.bands[0].classes = vec!["water".into(), "forest".into()];
+        r.white_is_zero = true;
         let wf = WorldFile::parse("0\n-1\n-1\n0\n11.5\n49.5\n").unwrap();
         let r = r.placed_by_world_file(&wf, crate::raster::Crs::LonLat).map_err(|(_, e)| e).unwrap();
         assert_eq!((r.width, r.height), (2, 4));
         assert_eq!((r.bands[0].name.as_str(), r.bands[0].classes.len()), ("landcover", 2));
+        assert!(r.white_is_zero, "0 stays white");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

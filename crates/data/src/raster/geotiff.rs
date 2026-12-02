@@ -812,6 +812,9 @@ fn samples<R: Read + Seek>(dec: &mut Decoder<R>) -> usize {
 /// every sample is decoded. The only change is the PhotometricInterpretation value (→ 1) in each
 /// such image's IFD, in memory.
 ///
+/// So is a grey image whose 0 is white (MinIsWhite, 0): the `tiff` crate inverts its samples, and
+/// they are read as stored, the picture inverted as it is drawn (`Raster::white_is_zero`, #2761).
+///
 /// It also shows a SampleFormat of 4 ("undefined", which CBERS-4 scenes have) as 1, unsigned, as
 /// libtiff and GDAL read it: the `tiff` crate refuses to decode it (#2593).
 pub(crate) struct Unpaletted<R> {
@@ -823,6 +826,8 @@ pub(crate) struct Unpaletted<R> {
     /// Whether the first image is an RGB image with samples past the colour ones (shown to the
     /// decoder as grey): its first three samples are red, green and blue, every sample read.
     first_wide_rgb: bool,
+    /// Whether the first image is grey with 0 as white.
+    first_white_is_zero: bool,
     pos: u64,
 }
 
@@ -834,13 +839,13 @@ const MAX_ENTRIES: u64 = 4096;
 /// samples past the colour ones (which the decoder would leave out, or refuse), walking the IFD
 /// chain (classic and BigTIFF). A file it can't walk has none: the decoder reports what's wrong.
 /// Each SampleFormat value of 4 (undefined) is patched to 1 too, in the entry or in the array it
-/// points to (#2593). Returns the patches, whether the first image is a palette image, and whether
-/// it is such an RGB image.
-fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, bool) {
+/// points to (#2593). Returns the patches, whether the first image is a palette image, whether it is
+/// such an RGB image, and whether it is grey with 0 as white.
+fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, bool, bool) {
     use std::io::SeekFrom;
     let mut patches = Vec::new();
     // Whether the first image is one of them, and whether it is an RGB image with more samples.
-    let (mut first, mut first_wide) = (false, false);
+    let (mut first, mut first_wide, mut first_white) = (false, false, false);
     let mut walk = || -> Option<()> {
         let mut head = [0u8; 16];
         r.seek(SeekFrom::Start(0)).ok()?;
@@ -922,6 +927,10 @@ fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, boo
                     patches.push((at, one));
                     first |= k == 0;
                 }
+                Some((at, 0)) => {
+                    patches.push((at, one));
+                    first_white |= k == 0;
+                }
                 // An RGB image whose fourth sample isn't alpha, or with five or more: RGBI
                 // orthophotos, multispectral images.
                 Some((at, 2)) if samples > 4 || (samples == 4 && !matches!(extra, Some(1 | 2))) => {
@@ -949,7 +958,7 @@ fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, boo
         Some(())
     };
     let _ = walk();
-    (patches, first, first_wide)
+    (patches, first, first_wide, first_white)
 }
 
 /// Any reader, boxed: the decoder is compiled once for every kind of source (a file, bytes in
@@ -972,6 +981,12 @@ impl<R> Unpaletted<R> {
         self.first_palette
     }
 
+    /// Whether the first image is grey with 0 as white (PhotometricInterpretation 0), shown as
+    /// grey with 0 as black.
+    pub(crate) fn first_white_is_zero(&self) -> bool {
+        self.first_white_is_zero
+    }
+
     /// Whether the first image is an RGB image with more samples than its colours.
     pub(crate) fn first_is_wide_rgb(&self) -> bool {
         self.first_wide_rgb
@@ -980,9 +995,9 @@ impl<R> Unpaletted<R> {
 
 impl<R: Read + Seek> Unpaletted<R> {
     fn new(mut inner: R) -> std::io::Result<Self> {
-        let (patches, first_palette, first_wide_rgb) = palette_patches(&mut inner);
+        let (patches, first_palette, first_wide_rgb, first_white_is_zero) = palette_patches(&mut inner);
         inner.seek(std::io::SeekFrom::Start(0))?;
-        Ok(Unpaletted { inner, patches, first_palette, first_wide_rgb, pos: 0 })
+        Ok(Unpaletted { inner, patches, first_palette, first_wide_rgb, first_white_is_zero, pos: 0 })
     }
 }
 
@@ -1801,6 +1816,7 @@ fn read_image(
     // overviews of it.
     let palette = r.first_is_palette();
     let wide_rgb = r.first_is_wide_rgb();
+    let white_is_zero = r.first_white_is_zero();
     let limits = limits();
     let mut dec = Decoder::new(r).map_err(err)?.with_limits(limits.clone());
     let (full_w, full_h) = dec.dimensions().map_err(err)?;
@@ -2102,6 +2118,7 @@ fn read_image(
     if !geo.referenced {
         let mut r = Raster::new(name, w, h, bands, super::unreferenced(w, h), Crs::LonLat, geo.nodata, color, data_type)?;
         r.georeferenced = false;
+        r.white_is_zero = white_is_zero;
         r.overview = overview;
         r.step = decimate_by.max(1);
         r.rounded = rounded;
@@ -2197,6 +2214,7 @@ fn read_image(
         None => (w, h, overview),
     };
     let mut r = Raster::new(name, w, h, bands, transform, crs, geo.nodata, color, data_type)?;
+    r.white_is_zero = white_is_zero;
     r.overview = overview;
     // A turned image is resampled to a grid of its own: its pixels are no longer the file's.
     r.step = if geo.affine.is_none() { decimate_by.max(1) } else { 1 };
@@ -2456,7 +2474,7 @@ fn encode(r: &Raster, band: usize, every: bool, out: &mut (impl std::io::Write +
             h,
             spp: u16::try_from(colour + extra.len()).map_err(|_| err("a TIFF holds at most 65,535 bands"))?,
             sample,
-            photometric: if rgb { 2 } else { 1 },
+            photometric: if rgb { 2 } else { u16::from(!r.white_is_zero) },
             extra,
             classes: matches!(written, [b] if r.bands.get(*b).is_some_and(few_classes)),
             tags: geo_entries(r, &geo, written, nodata_tag()),
@@ -5466,6 +5484,65 @@ mod tests {
             out.extend(bytes);
         }
         out
+    }
+
+    /// A grey image whose 0 is white has its values as stored, whole and in place, whichever
+    /// decoder reads its chunks, and no-data matched with them; the flag says how to draw it (#2761).
+    #[test]
+    fn white_is_zero_values_are_read_as_stored() {
+        use super::super::cog;
+        let data: Vec<u8> = (0..40 * 16).map(|i| (i * 7 % 251) as u8).collect();
+        let mut bytes = grey8(40, 16, &data, None);
+        set_photometric(&mut bytes, 0);
+        let r = read(std::io::Cursor::new(&bytes), "w").unwrap();
+        assert!(r.white_is_zero && r.color == ColorHint::Gray);
+        assert_eq!(r.bands[0].data, data.iter().map(|v| f32::from(*v)).collect::<Vec<_>>());
+        let header = Sparse::default().with(0, bytes.clone());
+        let cog::Parse::Done(mut layout) = cog::layout(&header).unwrap() else { panic!("not read in place") };
+        assert!(layout.white_is_zero);
+        layout.nodata = Some(f64::from(data[1]));
+        let (at, n) = (layout.levels[0].offsets[0] as usize, layout.levels[0].counts[0] as usize);
+        let strip = cog::decode_tile(&header, &layout, 0, 0, bytes[at..at + n].to_vec()).unwrap();
+        assert_eq!(strip[0][2], f32::from(data[2]));
+        assert!(strip[0][1].is_nan(), "no-data is a stored value");
+        // LZW, by our decoder too, which refused such an image before.
+        let pixel = |x: u32, y: u32| (x * 3 + y) as f32;
+        let mut lzw = lzw_tiled(300, 170, 128, 1, pixel);
+        set_photometric(&mut lzw, 0);
+        let r = read(std::io::Cursor::new(&lzw), "w").unwrap();
+        assert!(r.white_is_zero);
+        assert_eq!(r.value(0, 299, 169), Some(pixel(299, 169)));
+        let mut dec = Decoder::new(reader(std::io::Cursor::new(&lzw)).unwrap()).unwrap();
+        let DecodingResult::F32(ours) = super::super::lzw::chunk(&mut dec, 0).unwrap() else { panic!("not Float32") };
+        assert_eq!(ours[129], pixel(1, 1));
+        // Every overview too, whether it says 0 is white or, as some writers have it, isn't.
+        for overview in [0, 1] {
+            let mut two = std::io::Cursor::new(Vec::new());
+            {
+                use tiff::encoder::{TiffEncoder, colortype};
+                let mut enc = TiffEncoder::new(&mut two).unwrap();
+                for (side, photometric) in [(64u32, 0u16), (32, overview)] {
+                    let mut img = enc.new_image::<colortype::Gray8>(side, side).unwrap();
+                    let e = img.encoder();
+                    if side == 32 {
+                        e.write_tag(Tag::NewSubfileType, 1u32).unwrap();
+                    }
+                    e.write_tag(Tag::PhotometricInterpretation, photometric).unwrap();
+                    img.write_data(&(0..side * side).map(|i| (i % 251) as u8).collect::<Vec<_>>()).unwrap();
+                }
+            }
+            let r = read_limited(reader(std::io::Cursor::new(two.into_inner())).unwrap(), "o", 2_000, None).unwrap();
+            assert_eq!((r.width, r.white_is_zero, r.value(0, 3, 0)), (32, true, Some(3.0)), "overview {overview}");
+        }
+        // Written again, plain or cloud-optimised, the file says so still, and holds the values.
+        let r = read(std::io::Cursor::new(&bytes), "w").unwrap();
+        for out in [write(&r, 0).unwrap(), super::super::cogwrite::write(&r, 0).unwrap()] {
+            let back = read(std::io::Cursor::new(&out), "back").unwrap();
+            assert!(back.white_is_zero);
+            assert_eq!(back.bands[0].data, r.bands[0].data);
+        }
+        // 0 as black says nothing.
+        assert!(!read(std::io::Cursor::new(&grey8(40, 16, &data, None)), "b").unwrap().white_is_zero);
     }
 
     /// The chunks a sparse file leaves out are no-data read whole, with one thread or several,
