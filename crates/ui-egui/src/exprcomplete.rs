@@ -403,7 +403,7 @@ pub(crate) fn expr_edit_lines(
     let at = cursor.filter(|_| !state.list.is_open());
     // Kept by its `(`, and anchored there; over the line, as under the box are its error and help.
     let about = call.map(|c| (c.open, c.open));
-    state.tip.show(ui, id.with("expr_tip"), &out, visible, at, about, TIP_ROWS, Side::Above, None, false, |ui, width, _| {
+    state.tip.show(ui, id.with("expr_tip"), &out, visible, at, about, TIP_ROWS, Side::Above, None, false, None, |ui, width, _| {
         if let Some(call) = &call {
             draw_call(ui, call, width);
         }

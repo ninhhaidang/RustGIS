@@ -1911,7 +1911,9 @@ help shows beside the Script pane, level with the line, so the script stays in v
 either side it shows by the cursor, short: the signature, cut off past two lines, and the parameter
 the cursor is in, with **More** for the whole help and **Less** to go back (Ctrl+Shift+Space does
 either; on macOS too it is the Ctrl key); a command with no parameters keeps its whole help, with
-no button. Escape closes it. A quote that starts a key in a command's
+no button. Escape closes it. If the help is in the way, drag the grip at its top to move it: it
+shows there from then on, until you close the app, and a double-click on the grip puts it back
+where it goes by itself. A quote that starts a key in a command's
 braces opens the list of its keys not given yet, beside the highlighted key's description; accepting
 one closes it with its colon
 (`"size": `). The same goes in a key's own object, or in each object of its list, for the keys the
