@@ -284,21 +284,20 @@ pub fn commands() -> Vec<C> {
             // `to: null`: this call takes the line away.
             let clears = matches!(to, Some(None));
             let id = s.layer_id(p)?;
-            let held = held_geometries(s.map().layer(id).ok_or("no such layer")?);
+            let layer = s.map().layer(id).ok_or("no such layer")?;
+            let held = held_geometries(layer);
             let (points, lines, _) = held;
-            // On a layer with no points it would do nothing; off is taken anywhere.
-            if obstacle.is_some_and(|w| w > 0) && !points {
-                return Err("obstacleWeight is for layers with points: lines and polygons aren't obstacles yet".into());
-            }
-            if obstacle.is_some_and(|w| w > 0)
-                && let Some(layer) = s.map().layer(id)
-            {
-                if layer.graphics {
-                    return Err("obstacleWeight isn't for a graphics layer: its points are text and images, which draw no obstacle".into());
+            // On a layer whose points aren't obstacles it would do nothing; off is taken anywhere.
+            // The rule is the layer's, shared with the Labeling pane's row.
+            if obstacle.is_some_and(|w| w > 0) && !layer.takes_obstacle_weight() {
+                return Err(if !points {
+                    "obstacleWeight is for layers with points: lines and polygons aren't obstacles yet"
+                } else if layer.graphics {
+                    "obstacleWeight isn't for a graphics layer: its points are text and images, which draw no obstacle"
+                } else {
+                    "obstacleWeight isn't for a cluster or heat map layer: it draws no points"
                 }
-                if layer.aggregation.is_some() {
-                    return Err("obstacleWeight isn't for a cluster or heat map layer: it draws no points".into());
-                }
+                .into());
             }
             let guide = label_guide(s, p, s.map().layer(id).ok_or("no such layer")?)?;
             // A repeat or line offset given where it does nothing (not along a line), kept for
