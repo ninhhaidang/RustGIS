@@ -141,6 +141,15 @@ field changes the endpoint for providers other than ChatGPT; use the OpenAI-comp
 path (usually `/v1`) for local servers. Models that call tools well give the best results;
 small local models may stop early or skip steps.
 
+### Steps
+
+When the assistant takes several actions in a row, the conversation shows one line for them, such
+as **Worked through 16 actions · 2 failed**, with declined ones counted too. While it works, the
+line says how many so far and what the latest was. Select the line to see each action, and one of
+those to see the call and what came back. Messages, requests for approval, pauses, errors and notes
+are never inside it, so a retry or a pause partway through starts a new line. **Show every step**
+in the settings gives each action a line of its own.
+
 ### Long runs
 
 A step is one reply of the model's that uses tools. Where the provider bills each request, a run

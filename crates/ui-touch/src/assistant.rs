@@ -382,43 +382,10 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.label(RichText::new(hint).size(15.0).color(t.text_dim));
         return;
     }
-    for (i, e) in app.assistant.messages().iter().enumerate() {
-        match e {
-            // A message of pictures alone: its notes say them.
-            Entry::User(text) if text.is_empty() => {}
-            Entry::User(text) => {
-                ui.add_space(6.0);
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    egui::Frame::NONE.fill(t.selection).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
-                        ui.set_max_width(ui.available_width() * 0.85);
-                        ui.add(egui::Label::new(RichText::new(text).size(15.0).color(t.text)).halign(Align::LEFT));
-                    });
-                });
-                ui.add_space(4.0);
-            }
-            Entry::Assistant(text) => {
-                assistant::reply(ui, text, t);
-                ui.add_space(4.0);
-            }
-            Entry::Tool { name, summary, result, error } => {
-                let (mark, ink) = if *error { ("✗", t.red) } else { ("✓", t.green) };
-                let head =
-                    RichText::new(i18n::display(&format!("{mark} {}", assistant::plain_call(app, name, summary)))).size(14.0).color(ink);
-                egui::CollapsingHeader::new(head).id_salt(("touch_assistant_tool", i)).show(ui, |ui| {
-                    ui.label(RichText::new(summary).monospace().small());
-                    let shown: String = result.chars().take(2000).collect();
-                    ui.label(RichText::new(&shown).monospace().small().color(t.text_dim));
-                    let left = result.chars().count().saturating_sub(2000);
-                    if left > 0 {
-                        let more = i18n::fmt("… and {n} more characters.", &[("n", &left.to_string())]);
-                        ui.label(RichText::new(more).small().italics().color(t.text_dim));
-                    }
-                });
-            }
-            Entry::Error(e) => assistant::error(ui, e, t),
-            Entry::Note(n) => {
-                ui.label(RichText::new(i18n::note(n)).size(13.0).italics().color(t.text_dim));
-            }
+    for line in assistant::lines(app) {
+        match line {
+            assistant::Line::Entry(i, e) => entry(app, ui, t, i, e),
+            assistant::Line::Steps(steps) => shared_steps(app, ui, t, &steps),
         }
     }
     if !app.assistant.busy()
@@ -440,6 +407,65 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
         }
     }
+}
+
+/// One entry of the conversation, `i` its place in it.
+fn entry(app: &RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, e: &Entry) {
+    match e {
+        // A message of pictures alone: its notes say them.
+        Entry::User(text) if text.is_empty() => {}
+        Entry::User(text) => {
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                egui::Frame::NONE.fill(t.selection).corner_radius(8).inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() * 0.85);
+                    ui.add(egui::Label::new(RichText::new(text).size(15.0).color(t.text)).halign(Align::LEFT));
+                });
+            });
+            ui.add_space(4.0);
+        }
+        Entry::Assistant(text) => {
+            assistant::reply(ui, text, t);
+            ui.add_space(4.0);
+        }
+        Entry::Tool { name, summary, result, error } => {
+            let (mark, ink) = if *error { ("✗", t.red) } else { ("✓", t.green) };
+            let head = RichText::new(i18n::display(&format!("{mark} {}", assistant::plain_call(app, name, summary)))).size(14.0).color(ink);
+            egui::CollapsingHeader::new(head).id_salt(("touch_assistant_tool", i)).show(ui, |ui| {
+                ui.label(RichText::new(summary).monospace().small());
+                let shown: String = result.chars().take(2000).collect();
+                ui.label(RichText::new(&shown).monospace().small().color(t.text_dim));
+                let left = result.chars().count().saturating_sub(2000);
+                if left > 0 {
+                    let more = i18n::fmt("… and {n} more characters.", &[("n", &left.to_string())]);
+                    ui.label(RichText::new(more).small().italics().color(t.text_dim));
+                }
+            });
+        }
+        Entry::Error(e) => assistant::error(ui, e, t),
+        Entry::Note(n) => {
+            ui.label(RichText::new(i18n::note(n)).size(13.0).italics().color(t.text_dim));
+        }
+    }
+}
+
+/// The line calls share, which opens to a line for each.
+fn shared_steps(app: &RustGisApp, ui: &mut Ui, t: &Tokens, steps: &assistant::Steps<'_>) {
+    // Wrapped, so the counts are never cut off.
+    let room = (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(0.0);
+    let head = egui::WidgetText::from(RichText::new(assistant::steps_line(app, steps)).size(14.0).color(t.text_dim)).into_galley(
+        ui,
+        Some(egui::TextWrapMode::Wrap),
+        room,
+        egui::TextStyle::Button,
+    );
+    // By the first call's place, which stays as more join.
+    let first = steps.calls.first().map(|(i, _)| *i);
+    egui::CollapsingHeader::new(head).id_salt(("touch_assistant_steps", first)).show(ui, |ui| {
+        for (i, e) in &steps.calls {
+            entry(app, ui, t, *i, e);
+        }
+    });
 }
 
 /// The approval waiting, as a card: what would run, Stop, Decline and Allow a finger's height,
@@ -650,6 +676,10 @@ fn settings_form(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat
         let tokens = assistant::showing_tokens(app);
         if toggle_chip(ui, t, tl!("Show the tokens each message uses"), ui.available_width(), tokens) {
             assistant::show_tokens(app, !tokens);
+        }
+        let every = assistant::showing_every_step(app);
+        if toggle_chip(ui, t, tl!("Show every step"), ui.available_width(), every) {
+            assistant::show_every_step(app, !every);
         }
         label(ui, t, tl!("Pause long runs after this many steps"));
         let after = cfg.pause_after();
@@ -1086,6 +1116,36 @@ mod tests {
         held.frame(Vec::new());
         assert!(held.app.assistant.messages().iter().any(|e| matches!(e, Entry::User(t) if t == "Label the cities")));
         assert_eq!(held.app.assistant.input, "", "Enter sent it, adding no line");
+    }
+
+    /// The sheet's calls made in a row share a line, as the desktop's do, until every step is
+    /// asked for.
+    #[test]
+    fn calls_in_a_row_share_a_line_on_the_sheet() {
+        let mut held = Held::new();
+        provider(&mut held, "custom", "test");
+        let step = |id| command(id, "map.zoomIn", json!({}));
+        answering(&mut held, vec![step("a"), step("b"), say("Done zooming.")]);
+        raise(&held.ctx, Height::Full);
+        held.app.assistant.input = "Zoom in".into();
+        let send = held.find("Send").unwrap().center();
+        held.touch(&[send]);
+        for _ in 0..3 {
+            held.frame(Vec::new());
+        }
+        assert!(held.find("Done zooming.").is_some());
+        assert!(held.find("✓ Fixed Zoom In").is_none());
+        let line = held.find("Worked through 2 actions").expect("one line for both").center();
+        held.touch(&[line]);
+        // Opening it takes a few frames.
+        for _ in 0..6 {
+            held.frame(Vec::new());
+        }
+        assert!(held.find("✓ Fixed Zoom In").is_some());
+        assistant::show_every_step(&mut held.app, true);
+        held.frame(Vec::new());
+        assert!(held.find("Worked through 2 actions").is_none());
+        assert!(held.find("✓ Fixed Zoom In").is_some());
     }
 
     #[test]

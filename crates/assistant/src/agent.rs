@@ -39,6 +39,10 @@ all the main assistant sees. Don't ask questions; where something is unclear, ma
 /// This is not a whole-conversation/run allowance; [`Config::pause_after`] separately pauses a user run.
 pub const MAX_RETRIES: u32 = 3;
 
+/// What an [`Entry::Tool`] holds as its result when the user declined the call: it is marked as
+/// failed, and this tells it from one that was tried.
+pub const DECLINED: &str = "Declined";
+
 /// What the caller does next.
 #[derive(Debug, PartialEq)]
 pub enum Step {
@@ -1095,7 +1099,7 @@ impl Agent {
         } else {
             ("The user declined this action. Don't retry it; ask what they'd like instead.".to_string(), true, Vec::new())
         };
-        let shown = if allow { content.clone() } else { "Declined".to_string() };
+        let shown = if allow { content.clone() } else { DECLINED.to_string() };
         let key = (call.name.clone(), call.args.to_string());
         self.record(call, content, shown, error, images);
         // The user declining it isn't the call failing.

@@ -133,6 +133,14 @@ fn settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     {
         assistant::show_tokens(app, tokens);
     }
+    let mut every = assistant::showing_every_step(app);
+    if ui
+        .checkbox(&mut every, tl!("Show every step"))
+        .on_hover_text(tl!("Give each action of the assistant's a line of its own, instead of one line for those it takes in a row."))
+        .changed()
+    {
+        assistant::show_every_step(app, every);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     local_agents_setting(app, ui, t);
     #[cfg(not(target_arch = "wasm32"))]
@@ -867,6 +875,63 @@ pub fn error(ui: &mut Ui, e: &rustgis_assistant::Error, t: &Tokens) {
     show_error(ui, e, t);
 }
 
+/// One entry of the conversation, `i` its place in it.
+fn entry(app: &RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, e: &Entry) {
+    match e {
+        // A message of pictures alone: its notes say them.
+        Entry::User(text) if text.is_empty() => {}
+        Entry::User(text) => {
+            ui.add_space(6.0);
+            ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
+                egui::Frame::NONE.fill(t.selection).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
+                    ui.set_max_width(ui.available_width() * 0.85);
+                    ui.add(egui::Label::new(RichText::new(text).color(t.text)).halign(Align::LEFT));
+                });
+            });
+            ui.add_space(4.0);
+        }
+        Entry::Assistant(text) => {
+            markdown(ui, text, t);
+            ui.add_space(4.0);
+        }
+        Entry::Tool { name, summary, result, error } => {
+            let (mark, col) = if *error { ("✗", t.red) } else { ("✓", t.green) };
+            let head = format!("{mark} {}", assistant::plain_call(app, name, summary));
+            // A call's header never wraps: it is cut to the room there is. Opened, it shows the whole call.
+            let head = header(ui, &crate::i18n::display(&head), col, egui::TextWrapMode::Truncate);
+            egui::CollapsingHeader::new(head).id_salt(("assistant_tool", i, name, summary.as_str())).show(ui, |ui| {
+                ui.label(RichText::new(summary).monospace().small());
+                ui.label(RichText::new(result.chars().take(2000).collect::<String>()).monospace().small().color(t.text_dim));
+            });
+        }
+        Entry::Error(e) => show_error(ui, e, t),
+        Entry::Note(n) => {
+            ui.label(RichText::new(crate::i18n::note(n)).small().italics().color(t.text_dim));
+        }
+    }
+}
+
+/// The line calls share, which opens to a line for each.
+fn shared_steps(app: &RustGisApp, ui: &mut Ui, t: &Tokens, steps: &assistant::Steps<'_>) {
+    // Wrapped, so the counts are never cut off.
+    let head = header(ui, &assistant::steps_line(app, steps), t.text_dim, egui::TextWrapMode::Wrap);
+    // By the first call's place, which stays as more join.
+    let first = steps.calls.first().map(|(i, _)| *i);
+    egui::CollapsingHeader::new(head).id_salt(("assistant_steps", first)).show(ui, |ui| {
+        for (i, e) in &steps.calls {
+            entry(app, ui, t, *i, e);
+        }
+    });
+}
+
+/// A collapsing header's text, laid out in the room the header has.
+fn header(ui: &Ui, text: &str, color: egui::Color32, wrap: egui::TextWrapMode) -> std::sync::Arc<egui::Galley> {
+    let room = (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(0.0);
+    egui::WidgetText::from(RichText::new(text).small().color(color)).into_galley(ui, Some(wrap), room, egui::TextStyle::Button)
+}
+
+/// Suggestions while the conversation is empty; else its lines, the tokens line, the way on from a
+/// pause and the reply on its way.
 fn transcript(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context) {
     if app.assistant.config().is_none() {
         return;
@@ -887,46 +952,10 @@ fn transcript(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context
         }
         return;
     }
-    for e in app.assistant.messages() {
-        match e {
-            // A message of pictures alone: its notes say them.
-            Entry::User(text) if text.is_empty() => {}
-            Entry::User(text) => {
-                ui.add_space(6.0);
-                ui.with_layout(Layout::right_to_left(Align::Min), |ui| {
-                    egui::Frame::NONE.fill(t.selection).corner_radius(8).inner_margin(egui::Margin::symmetric(10, 6)).show(ui, |ui| {
-                        ui.set_max_width(ui.available_width() * 0.85);
-                        ui.add(egui::Label::new(RichText::new(text).color(t.text)).halign(Align::LEFT));
-                    });
-                });
-                ui.add_space(4.0);
-            }
-            Entry::Assistant(text) => {
-                markdown(ui, text, t);
-                ui.add_space(4.0);
-            }
-            Entry::Tool { name, summary, result, error } => {
-                let (mark, col) = if *error { ("✗", t.red) } else { ("✓", t.green) };
-                let head = format!("{mark} {}", assistant::plain_call(app, name, summary));
-                // A header never wraps: it is cut to the room there is. Opened, it shows the whole call.
-                let room = (ui.available_width() - ui.spacing().indent - ui.spacing().button_padding.x).max(0.0);
-                let head = egui::WidgetText::from(RichText::new(crate::i18n::display(&head)).small().color(col)).into_galley(
-                    ui,
-                    Some(egui::TextWrapMode::Truncate),
-                    room,
-                    egui::TextStyle::Button,
-                );
-                egui::CollapsingHeader::new(head).id_salt(("assistant_tool", name, summary.as_str(), result.len())).show(ui, |ui| {
-                    ui.label(RichText::new(summary).monospace().small());
-                    ui.label(RichText::new(result.chars().take(2000).collect::<String>()).monospace().small().color(t.text_dim));
-                });
-            }
-            Entry::Error(e) => {
-                show_error(ui, e, t);
-            }
-            Entry::Note(n) => {
-                ui.label(RichText::new(crate::i18n::note(n)).small().italics().color(t.text_dim));
-            }
+    for line in assistant::lines(app) {
+        match line {
+            assistant::Line::Entry(i, e) => entry(app, ui, t, i, e),
+            assistant::Line::Steps(steps) => shared_steps(app, ui, t, &steps),
         }
     }
     if !app.assistant.busy()
@@ -1495,6 +1524,107 @@ pub(crate) mod tests {
         h.run_steps(4);
         assert!(h.query_by_label("Tokens for this message: 1 234 in, 5 out").is_none());
         assert!(saved.lock().unwrap().contains(&("assistant_show_tokens".into(), "off".into())));
+    }
+
+    /// Calls made in a row share a line saying how many, how many failed or were declined and,
+    /// while the run goes on, the latest. A request for approval and the reply stay outside it, and
+    /// the setting, which is kept, gives each call a line of its own.
+    #[test]
+    fn calls_in_a_row_share_a_line_until_every_step_is_asked_for() {
+        use egui_kittest::kittest::Queryable;
+        use serde_json::json;
+        use std::sync::{Arc, Mutex};
+        let mut app = plan_app();
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let keep = saved.clone();
+        app.services.save_pref = Some(Box::new(move |k, v| keep.lock().unwrap().push((k.to_string(), v.to_string()))));
+        // Requests after the first are held back.
+        app.services.http = Some(Box::new(|_, _| {}));
+        let config =
+            Config { provider: "custom".into(), base_url: "http://localhost:1/v1".into(), model: "m".into(), ..Config::from_env("custom") };
+        let mut agent = Agent::new(config, &app.session);
+        agent.ask("hi", &app.session);
+        let call = |id: &str, name: &str, args: serde_json::Value| json!({"id": id, "type": "function", "function": {"name": name, "arguments": args.to_string()}});
+        let answer = |message: serde_json::Value| {
+            let body = json!({"choices": [{"message": message, "finish_reason": "stop"}]}).to_string().into_bytes();
+            Ok(HttpResponse { status: 200, body, headers: vec![] })
+        };
+        let calls = [
+            call("1", "list_layers", json!({})),
+            call("2", "run_command", json!({"command": "no.such", "params": {}})),
+            call("3", "run_command", json!({"command": "sql.query", "params": {"sql": "SELECT 1"}})),
+        ];
+        agent.receive(agent.generation(), answer(json!({"role": "assistant", "content": null, "tool_calls": calls})), &mut app.session);
+        app.assistant.agent = Some(agent);
+        // Open settings would leave the conversation no room to be clicked in.
+        app.assistant.settings = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 860.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        // Waiting for approval: the card is outside the line.
+        h.get_by_label("2 actions so far · 1 failed · ✗ no.such");
+        h.get_by_label("Allow this action?");
+        assert!(h.query_by_label("✓ Looked at the layers").is_none());
+        h.get_by_label("Decline").click();
+        h.run_steps(4);
+        h.get_by_label_contains("3 actions so far · 1 failed · 1 declined · ✗ ");
+        let app = h.state_mut();
+        let agent = app.assistant.agent.as_mut().unwrap();
+        agent.receive(agent.generation(), answer(json!({"role": "assistant", "content": "All checked."})), &mut app.session);
+        h.run_steps(4);
+        h.get_by_label("All checked.");
+        h.get_by_label("Worked through 3 actions · 1 failed · 1 declined").click();
+        h.run_steps(8);
+        h.get_by_label("✓ Looked at the layers");
+        h.get_by_label("✗ no.such");
+        toggle_settings(h.state_mut());
+        h.run_steps(4);
+        // Folded, the provider's settings leave the checkboxes below them in sight.
+        h.get_by_label("AI provider").click();
+        h.run_steps(4);
+        h.get_by_label("Show every step").click();
+        h.run_steps(4);
+        assert!(h.query_by_label_contains("Worked through").is_none());
+        h.get_by_label("✓ Looked at the layers");
+        assert!(saved.lock().unwrap().contains(&("assistant_show_every_step".into(), "on".into())));
+    }
+
+    /// A line of calls ends at a message, a note (a pause, a retry) and an error, and takes in
+    /// calls made either side of what the model said between them; one call alone keeps its own.
+    #[test]
+    fn a_line_of_calls_ends_at_messages_notes_and_errors() {
+        let mut app = plan_app();
+        let tool = || Entry::Tool { name: "list_layers".into(), summary: "list_layers {}".into(), result: "[]".into(), error: false };
+        app.assistant.agent.as_mut().unwrap().transcript = vec![
+            Entry::User("go".into()),
+            tool(),
+            Entry::Assistant("Now the rest.".into()),
+            tool(),
+            Entry::Note(rustgis_assistant::Note::new("Stopped.")),
+            tool(),
+            Entry::Error(String::from("no").into()),
+            tool(),
+            tool(),
+            Entry::Assistant("Done.".into()),
+        ];
+        let shape = |app: &RustGisApp| -> Vec<String> {
+            assistant::lines(app)
+                .iter()
+                .map(|line| match line {
+                    assistant::Line::Entry(i, _) => i.to_string(),
+                    assistant::Line::Steps(s) => format!("{:?}", s.calls.iter().map(|(i, _)| *i).collect::<Vec<_>>()),
+                })
+                .collect()
+        };
+        assert_eq!(shape(&app), ["0", "2", "[1, 3]", "4", "5", "6", "[7, 8]", "9"]);
+        app.assistant.every_step = true;
+        assert_eq!(shape(&app), ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]);
     }
 
     /// Steps in words: the command's name and its layer, what a search was for, a subagent's
