@@ -12,6 +12,9 @@
 //! downloaded whole instead.
 
 mod declared;
+mod table;
+
+pub use table::{ParquetTable, TABLE_FORMAT};
 
 use super::remote::{self, Remote};
 use super::{Batch, FeatureSource, Reproject, Request, Sampler, SourceInfo, clamp_limit};
@@ -246,6 +249,29 @@ impl ParquetSource {
     pub fn exact(mut self) -> Self {
         self.exact = true;
         self
+    }
+}
+
+/// Opens a Parquet file: a GeoParquet as a layer's source, and one with no geometry column at all
+/// as a standalone table's ([`ParquetTable`], #3539).
+pub fn open_any_path(path: &Path, name: &str) -> Result<Box<dyn FeatureSource>> {
+    match ParquetSource::open_path(path, name) {
+        Err(e) if declared::no_geometry(&e) => {
+            let reader = SerializedFileReader::new(crate::provenance::open(path)?).map_err(err)?;
+            Ok(Box::new(ParquetTable::new(Arc::new(reader), name, Some(path))))
+        }
+        opened => Ok(Box::new(opened?)),
+    }
+}
+
+/// [`open_any_path`], for a file held in memory.
+pub fn open_any_shared(bytes: super::Shared, name: &str) -> Result<Box<dyn FeatureSource>> {
+    match ParquetSource::open_shared(bytes.clone(), name) {
+        Err(e) if declared::no_geometry(&e) => {
+            let reader = SerializedFileReader::new(Bytes::from_owner(bytes)).map_err(err)?;
+            Ok(Box::new(ParquetTable::new(Arc::new(reader), name, None)))
+        }
+        opened => Ok(Box::new(opened?)),
     }
 }
 

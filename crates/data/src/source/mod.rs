@@ -731,7 +731,7 @@ pub fn open_path(path: &Path, layer: Option<&str>) -> Result<Box<dyn FeatureSour
 pub fn open_path_for_fields(path: &Path, layer: Option<&str>, saved: &[crate::Field]) -> Result<Box<dyn FeatureSource>> {
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     match ext(path).as_str() {
-        "parquet" | "geoparquet" => Ok(Box::new(parquet::ParquetSource::open_path(path, &name)?)),
+        "parquet" | "geoparquet" => parquet::open_any_path(path, &name),
         "fgb" => Ok(Box::new(fgb::FgbSource::open_path(path, &name)?)),
         "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_path(path, &name)?)),
         #[cfg(not(target_arch = "wasm32"))]
@@ -771,7 +771,7 @@ pub fn open_shared(file_name: &str, bytes: std::sync::Arc<Vec<u8>>, layer: Optio
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     let bytes = Shared(bytes);
     match ext(path).as_str() {
-        "parquet" | "geoparquet" => Ok(Box::new(parquet::ParquetSource::open_shared(bytes, &name)?)),
+        "parquet" | "geoparquet" => parquet::open_any_shared(bytes, &name),
         "fgb" => Ok(Box::new(fgb::FgbSource::open_shared(bytes, &name)?)),
         "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_bytes(bytes.as_ref(), &name)?)),
         // The desktop reads GeoPackages with SQLite (and its R-tree); the browser, which has no

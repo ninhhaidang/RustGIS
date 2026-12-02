@@ -6846,3 +6846,76 @@ fn a_streamed_geopackage_loads_its_index_in_runs() {
     assert_eq!(rows.iter().map(|r| r.0).collect::<Vec<_>>(), placed, "one entry for each feature with a place");
     assert_eq!(nodes, read(&files[1]).1, "the same layer builds the same index");
 }
+
+/// The plain table of #3539: a code, a rate, a name, a flag, a day and a moment, with no geometry.
+fn plain_parquet_table(rows: i64) -> Dataset {
+    let fields = vec![
+        Field::new("code", FieldType::Integer),
+        Field::new("rate", FieldType::Double),
+        Field::new("name", FieldType::Text),
+        Field::new("open", FieldType::Boolean),
+        Field::new("day", FieldType::Date),
+        Field::new("at", FieldType::DateTime),
+    ];
+    let mut ds = Dataset::new("srag", crate::GeometryType::None, fields);
+    for i in 0..rows {
+        let attrs = vec![
+            Value::Int(3_106_200 + i),
+            Value::Float(0.5 * i as f64),
+            Value::Text(format!("m{i}")),
+            Value::Bool(i % 2 == 0),
+            Value::Date(crate::Date::from_days(20_727 + i).unwrap()),
+            Value::DateTime(crate::DateTime::local(1_790_856_000_000_000 + i * 1_000_000).unwrap()),
+        ];
+        ds.features.push(crate::Feature { id: i as u64 + 1, geometry: None, attrs });
+    }
+    ds
+}
+
+/// A Parquet file with no geometry column opens as a standalone table: no geometry, every
+/// column with its type and every row (#3539).
+#[test]
+fn parquet_without_a_geometry_column_opens_as_a_table() {
+    let ds = plain_parquet_table(5);
+    let bytes = parquet::write(&ds).unwrap();
+    let src = open_bytes("srag.parquet", bytes, None).unwrap();
+    assert_eq!(src.info().geometry_type, crate::GeometryType::None);
+    assert_eq!(src.info().fields, ds.fields);
+    assert_eq!(src.info().count, Some(5));
+    let (table, _) = materialize(src.as_ref()).unwrap();
+    assert_eq!(table.geometry_type, crate::GeometryType::None);
+    assert_eq!(table.fields, ds.fields);
+    let rows: Vec<&Vec<Value>> = table.features.iter().map(|f| &f.attrs).collect();
+    assert_eq!(rows, ds.features.iter().map(|f| &f.attrs).collect::<Vec<_>>());
+    assert!(table.features.iter().all(|f| f.geometry.is_none()));
+}
+
+/// A file whose GeoParquet metadata names a geometry column it hasn't still fails as it did, and a
+/// GeoParquet still opens as a layer (#3539).
+#[test]
+fn parquet_naming_a_missing_geometry_column_still_fails() {
+    use ::parquet::data_type::Int64Type;
+    use ::parquet::file::metadata::KeyValue;
+    use ::parquet::file::{properties::WriterProperties, writer::SerializedFileWriter};
+    let schema = ::parquet::schema::parser::parse_message_type("message m { REQUIRED INT64 code; }").unwrap();
+    let geo = r#"{"version":"1.1.0","primary_column":"geom","columns":{"geom":{"encoding":"WKB"}}}"#;
+    let props = WriterProperties::builder().set_key_value_metadata(Some(vec![KeyValue::new("geo".into(), geo.to_string())])).build();
+    let mut bytes = Vec::new();
+    let mut w = SerializedFileWriter::new(&mut bytes, Arc::new(schema), Arc::new(props)).unwrap();
+    let mut rg = w.next_row_group().unwrap();
+    let mut col = rg.next_column().unwrap().unwrap();
+    col.typed::<Int64Type>().write_batch(&[1, 2], None, None).unwrap();
+    col.close().unwrap();
+    rg.close().unwrap();
+    w.close().unwrap();
+    let error = open_bytes("named.parquet", bytes, None).err().expect("a missing named geometry column is an error").to_string();
+    assert!(error.contains("no column 'geom'"), "{error}");
+
+    let mut points = Dataset::new("pts", crate::GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+    points.features.push(crate::Feature { id: 1, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: vec![Value::Int(7)] });
+    let src = open_bytes("pts.parquet", parquet::write(&points).unwrap(), None).unwrap();
+    assert_eq!((src.info().format, src.info().geometry_type), ("GeoParquet", crate::GeometryType::Point));
+    let batch = src.read(&Request::all()).unwrap();
+    assert_eq!(batch.features[0].attrs, [Value::Int(7)]);
+    assert!(batch.features[0].geometry.is_some());
+}

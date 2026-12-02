@@ -12,6 +12,14 @@ use crate::raster::wkt::clip;
 use parquet::basic::LogicalType;
 use serde_json::{Value, json};
 
+/// The error of a file with no geometry column at all, which opens as a standalone table (#3539).
+const NO_GEOMETRY: &str = "not a GeoParquet file: no geometry column";
+
+/// Whether `e` says the file has no geometry column at all ([`NO_GEOMETRY`]).
+pub(super) fn no_geometry(e: &DataError) -> bool {
+    matches!(e, DataError::Format(m) if m == NO_GEOMETRY)
+}
+
 /// The names taken for a geometry column's when nothing says which column it is.
 const USUAL_NAMES: [&str; 5] = ["geometry", "geom", "wkb_geometry", "the_geom", "wkb"];
 
@@ -87,7 +95,7 @@ impl Column {
                 let found = usual(&natives)
                     .or_else(|| natives.first().copied())
                     .or_else(|| usual(&named))
-                    .ok_or_else(|| DataError::Format("not a GeoParquet file: no geometry column".into()))?;
+                    .ok_or_else(|| DataError::Format(NO_GEOMETRY.into()))?;
                 if natives.len() > 1 {
                     notes.push(format!(
                         "it has {} geometry columns and nothing says which is the main one: '{}' is read",
