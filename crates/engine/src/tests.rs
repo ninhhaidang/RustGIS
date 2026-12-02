@@ -146,6 +146,9 @@ mod layout_panel_cut;
 #[path = "tests/layout_chart_notices.rs"]
 mod layout_chart_notices;
 
+#[path = "tests/layout_credits.rs"]
+mod layout_credits;
+
 #[path = "tests/layout_publication_parts.rs"]
 mod layout_publication_parts;
 

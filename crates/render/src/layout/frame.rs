@@ -10,7 +10,8 @@ pub fn frame_map(map: &mut Map, camera: rustgis_map::Camera, w: f64, h: f64, ppp
     let mut failed_source = None;
     let view = View { width: w, height: h, pixels_per_point: ppp, camera, sky: false };
     let over = FrameOver::default();
-    let result = frame_canvas(map, &view, false, &mut false, over, &mut failed_source, &Env::default()).map(Canvas::into_pixmap);
+    let result =
+        frame_canvas(map, &view, false, (&mut false, &mut false), over, &mut failed_source, &Env::default()).map(Canvas::into_pixmap);
     revisions.finish(map, failed_source, result, "could not draw the map frame")
 }
 
@@ -29,12 +30,13 @@ pub(super) struct FrameOver<'a> {
 /// frame can be kept as vectors (flat, north up, without view effects), else its pixels; with
 /// what goes `over` it drawn on it under the attribution.
 /// `pending` is set when some of its tiles, or a read of its streamed layers or rasters, were
-/// still on their way (in the browser, which doesn't wait for them).
+/// still on their way (in the browser, which doesn't wait for them); `cut` when its tile credits
+/// don't fit in it ([`finish_frame`]).
 pub(super) fn frame_canvas(
     map: &mut Map,
     view: &View,
     record: bool,
-    pending: &mut bool,
+    (pending, cut): (&mut bool, &mut bool),
     over: FrameOver,
     failed_source: &mut Option<u64>,
     env: &Env,
@@ -45,7 +47,9 @@ pub(super) fn frame_canvas(
     let img = img?;
     *pending |= img.tiles_pending || img.data_pending || shadows;
     let grid = over.grid.map(|(g, comma)| (&*map, view, g, comma));
-    Some(finish_frame(img, view.pixels_per_point, grid, over.sections, over.shape))
+    let (canvas, cut_here) = finish_frame(img, view.pixels_per_point, grid, over.sections, over.shape);
+    *cut |= cut_here;
+    Some(canvas)
 }
 
 /// [`frame_map`] without waiting for tiles still on their way, for a preview drawn while the
@@ -58,20 +62,20 @@ pub fn frame_map_preview(map: &mut Map, camera: rustgis_map::Camera, w: f64, h: 
 /// Map preview during a layout pan, using the same expression context as its page.
 pub fn frame_map_preview_with(map: &mut Map, camera: rustgis_map::Camera, w: f64, h: f64, ppp: f64, env: &Env) -> Option<Pixmap> {
     let view = View { width: w, height: h, pixels_per_point: ppp, camera, sky: false };
-    crate::render_cpu(map, &view, false, false, &mut None, env).map(|img| finish_frame(img, ppp, None, &[], None).into_pixmap())
+    crate::render_cpu(map, &view, false, false, &mut None, env).map(|img| finish_frame(img, ppp, None, &[], None).0.into_pixmap())
 }
 
 /// A rendered frame map with its labels, its `grid` (drawn on `map` in `view`, with a decimal
 /// comma or not), its section lines and its attribution drawn on it: on its recording when it was
 /// recorded, else on its pixels. The attribution keeps clear of the grid's labels and the sections'
-/// names.
+/// names. Also whether the attribution doesn't fit in the frame, so that its ends are cut off.
 pub(super) fn finish_frame(
     img: crate::Rendered,
     ppp: f64,
     grid: Option<(&Map, &View, &Grid, bool)>,
     sections: &[(&Section, SectionEnds)],
     shape: Option<&FrameShape>,
-) -> Canvas {
+) -> (Canvas, bool) {
     let crate::Rendered { pixmap, recorded, labels, unplaced, label_layers, attribution, .. } = img;
     let mut pm = recorded.unwrap_or_else(|| Canvas::from_pixmap(pixmap));
     crate::draw_labels(&mut pm, (&unplaced, &labels, &label_layers), ppp as f32);
@@ -83,12 +87,48 @@ pub(super) fn finish_frame(
     kept_clear.extend(draw_sections(&mut pm, sections, ppp));
     pm.layer(None);
     let (w, h) = (pm.width() as f32 / ppp as f32, pm.height() as f32 / ppp as f32);
-    let inset = crate::attribution_text(&attribution).map_or((0.0, 0.0), |(_, tw)| match shape {
+    let tw = crate::attribution_text(&attribution).map(|(_, tw)| tw);
+    let inset = tw.map_or((0.0, 0.0), |tw| match shape {
         Some(s) if !matches!(s, FrameShape::Rectangle) => attribution_in_shape((w, h), tw, s, &kept_clear),
         _ => attribution_inset((w, h), tw, &kept_clear),
     });
     crate::draw_attribution(&mut pm, &attribution, ppp as f32, inset);
-    pm
+    let cut = tw.is_some_and(|tw| credit_leaves_frame((w, h), tw, inset, shape));
+    (pm, cut)
+}
+
+/// Samples across the credit's box, per point of it, that [`credit_leaves_frame`] tests against the
+/// shape: its width and height are sampled by rows and columns of this many to the point, whatever
+/// the pixels the frame is drawn at, so an overhang is seen from a quarter of a point.
+const CREDIT_SAMPLES: f32 = 4.0;
+
+/// Whether the credit `tw` points wide that [`crate::draw_attribution`] writes `inset` further in
+/// (up, in) on a frame `w` × `h` points reaches outside the frame's `shape`, so that its ends are
+/// cut off. Judged on the credit as drawn, not on the search that placed it: its box is sampled
+/// ([`CREDIT_SAMPLES`] to the point, the samples spread evenly over the box so the last one is half
+/// a sample from its end) and any sample outside the shape cuts it, so an overhang over an eighth of
+/// a point goes unsaid at most, at any resolution. A rectangle's credit is cut when it is wider
+/// than the frame; `attribution_center` keeps it inside otherwise.
+pub(super) fn credit_leaves_frame((w, h): (f32, f32), tw: f32, (bottom, right): (f32, f32), shape: Option<&FrameShape>) -> bool {
+    // A credit with no width (empty texts) can't be cut.
+    if tw <= 0.0 {
+        return false;
+    }
+    if tw > w {
+        return true;
+    }
+    let Some(shape) = shape.filter(|s| !matches!(s, FrameShape::Rectangle)) else { return false };
+    let size = crate::ATTRIBUTION_SIZE;
+    // The box [`attribution_inset`] keeps clear of the labels: the credit's width, its height with
+    // its halo.
+    let (x0, y0, box_h) = (crate::attribution_center(w, tw, right) - tw / 2.0, h - bottom - size * 0.9 - size * 0.8, size * 1.6);
+    let (cols, rows) = ((tw * CREDIT_SAMPLES).ceil().max(1.0) as u32, (box_h * CREDIT_SAMPLES).ceil().max(1.0) as u32);
+    let (Some(mut mask), Some(path)) = (Mask::new(cols, rows), Rect::from_xywh(0.0, 0.0, w, h).and_then(|r| shape_path(shape, r))) else {
+        return false;
+    };
+    let to_samples = Transform::from_translate(-x0, -y0).post_scale(cols as f32 / tw, rows as f32 / box_h);
+    mask.fill_path(&path, FillRule::Winding, false, to_samples);
+    mask.data().contains(&0)
 }
 
 /// How far further in (up from the bottom, in from the right, in points) the attribution `tw`
@@ -145,7 +185,8 @@ pub(super) fn attribution_mask_scale((w, h): (f32, f32)) -> f32 {
 /// every one of the `labels`, against the right end of its room there. One that no row holds so
 /// is centred on the widest room clear of them (of rows with none, on the widest inside the
 /// shape), the lowest of those as wide; on a shape lower than the credit everywhere, which has
-/// no such row, it lies across the shape's middle.
+/// no such row, it lies across the shape's middle (see [`credit_leaves_frame`] for whether that
+/// leaves it cut off).
 pub(super) fn attribution_in_shape((w, h): (f32, f32), tw: f32, shape: &FrameShape, labels: &[(Edge, [f32; 4])]) -> (f32, f32) {
     let size = crate::ATTRIBUTION_SIZE;
     // The shape at a cell a point (fewer on a huge frame), cut as the frame's drawing is

@@ -22,6 +22,7 @@ use crate::{View, paint, point_marks, text};
 mod chart;
 mod colorbar;
 mod coverage;
+mod credit;
 mod dynamic_text;
 mod frame;
 mod grid;
@@ -39,6 +40,7 @@ mod textbox;
 pub use chart::*;
 pub use colorbar::*;
 pub use coverage::*;
+pub use credit::*;
 pub use dynamic_text::*;
 pub use frame::*;
 pub use grid::*;
@@ -472,7 +474,9 @@ fn draw_page(
                     sections.iter().filter_map(|s| Some((s, section_ends(map, &cam, (fw, fh), shape, s.line).ok()?))).collect();
                 let over = FrameOver { grid, sections: &sections, shape: Some(shape) };
                 let mut failed_source = None;
-                let Some(mut frame_pm) = frame_canvas(map, &view, pm.is_recording(), &mut pending.frames, over, &mut failed_source, env)
+                let mut cut_here = false;
+                let Some(mut frame_pm) =
+                    frame_canvas(map, &view, pm.is_recording(), (&mut pending.frames, &mut cut_here), over, &mut failed_source, env)
                 else {
                     if frame_requires_complete(map, &view) {
                         *source_error = failed_source_error(map, failed_source);
@@ -487,12 +491,16 @@ fn draw_page(
                     frame_pm.overflowed() || pm.recorded_cost().saturating_add(frame_pm.recorded_cost()) > crate::vector::max_cost();
                 if frame_pm.is_recording()
                     && too_large
-                    && let Some(pixels) = frame_canvas(map, &view, false, &mut pending.frames, over, &mut None, env)
+                    && let Some(pixels) = frame_canvas(map, &view, false, (&mut pending.frames, &mut cut_here), over, &mut None, env)
                 {
                     frame_pm = pixels;
                     if let Some(list) = record.as_deref_mut() {
                         list.push((e.id, e.name.clone()));
                     }
+                }
+                // Its tile credits' ends cut off, for an export to say ([`cut_credits`]).
+                if cut_here {
+                    credit_cut(e.id, &e.name, &layout.name);
                 }
                 // The extent indicators, in order, a later one over an earlier one.
                 let mut numbers = Vec::new();

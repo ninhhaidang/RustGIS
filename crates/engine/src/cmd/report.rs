@@ -1331,7 +1331,7 @@ fn report_pages_bytes(
     let (mut frames_pictured, mut pages_pictured) = (Vec::new(), Vec::new());
     // The legends its layouts' pages drew under a fit still cut, and the charts they drew, by
     // layout ([`keep_drawn`]).
-    let (mut unfitted, mut charts) = (Vec::new(), Vec::new());
+    let (mut unfitted, mut charts, mut credits) = (Vec::new(), Vec::new(), Vec::new());
     // The texts cut off on its layouts' pages, by layout and element.
     let mut clipped = ClippedTexts::new();
     // The tables its layouts' pages cut, by layout.
@@ -1356,14 +1356,16 @@ fn report_pages_bytes(
             }
         }
         if !pdf {
-            let (drawn, listed, shown) =
+            let (drawn, listed) =
                 listing(|| rustgis_render::report::draw_page(doc, pages, k, dpi, &s.project.layouts, &mut s.project.maps));
             let (img, ..) = drawn?;
             keep_tables(s, &mut tables, page_layout, dpi);
-            keep_drawn(&mut unfitted, page_layout, listed);
-            keep_drawn(&mut charts, page_layout, shown);
+            keep_drawn(&mut unfitted, page_layout, listed.legends);
+            keep_drawn(&mut charts, page_layout, listed.charts);
+            keep_drawn(&mut credits, page_layout, listed.credits);
             say_report_unfitted(s, &unfitted);
             say_report_charts(s, &charts);
+            say_report_credits(s, &credits);
             say_report_clipped(s, &clipped);
             say_report_tables(s, tables);
             say_sections_not_drawn(s, pages, 1);
@@ -1371,20 +1373,21 @@ fn report_pages_bytes(
             let png = super::exports::held_to(download, |limit| rustgis_render::png::within(&img, limit))?;
             return Ok((png, pages.len()));
         }
-        let (drawn, listed, shown) =
-            listing(|| rustgis_render::report::pdf_page(doc, pages, k, dpi, &s.project.layouts, &mut s.project.maps));
+        let (drawn, listed) = listing(|| rustgis_render::report::pdf_page(doc, pages, k, dpi, &s.project.layouts, &mut s.project.maps));
         let (page, pictured) = drawn?;
         keep_tables(s, &mut tables, page_layout, dpi);
-        keep_drawn(&mut unfitted, page_layout, listed);
-        keep_drawn(&mut charts, page_layout, shown);
+        keep_drawn(&mut unfitted, page_layout, listed.legends);
+        keep_drawn(&mut charts, page_layout, listed.charts);
+        keep_drawn(&mut credits, page_layout, listed.credits);
         if page.overflowed() {
             // Too large for vectors all the same: the page as one picture.
             pages_pictured.push(k + 1);
-            let (drawn, listed, shown) =
+            let (drawn, listed) =
                 listing(|| rustgis_render::report::draw_page(doc, pages, k, dpi, &s.project.layouts, &mut s.project.maps));
             let (img, w, h) = drawn?;
-            keep_drawn(&mut unfitted, page_layout, listed);
-            keep_drawn(&mut charts, page_layout, shown);
+            keep_drawn(&mut unfitted, page_layout, listed.legends);
+            keep_drawn(&mut charts, page_layout, listed.charts);
+            keep_drawn(&mut credits, page_layout, listed.credits);
             out.push(rustgis_render::pdf::Page::new(&img, w, h));
         } else {
             frames_pictured.extend(pictured);
@@ -1403,6 +1406,7 @@ fn report_pages_bytes(
     }
     say_report_unfitted(s, &unfitted);
     say_report_charts(s, &charts);
+    say_report_credits(s, &credits);
     say_report_clipped(s, &clipped);
     super::layout::pictured_notices(s, &frames_pictured, &pages_pictured);
     say_report_tables(s, tables);
@@ -1504,11 +1508,19 @@ fn say_report_pictures(s: &mut Session, pages: &[rustgis_render::report::Page], 
     super::layout::say_pictures_not_drawn(s, &gaps, "The report: ");
 }
 
-/// Runs `f`, and returns its result with the legends it drew under a fit still cut and the charts
-/// it drew.
-fn listing<T>(f: impl FnOnce() -> T) -> (T, Vec<rustgis_render::layout::UnfittedLegend>, Vec<rustgis_render::layout::DrawnChart>) {
-    let ((drawn, legends), charts) = rustgis_render::layout::drawn_charts(|| rustgis_render::layout::unfitted_legends(f));
-    (drawn, legends, charts)
+/// What a page drew that its report says: legends under a fit still cut, charts, and map frames
+/// whose tile credits are cut off.
+struct Listed {
+    legends: Vec<rustgis_render::layout::UnfittedLegend>,
+    charts: Vec<rustgis_render::layout::DrawnChart>,
+    credits: Vec<rustgis_render::layout::CutCredit>,
+}
+
+/// Runs `f`, and returns its result with what it drew that its report says.
+fn listing<T>(f: impl FnOnce() -> T) -> (T, Listed) {
+    let (((drawn, legends), charts), credits) =
+        rustgis_render::layout::cut_credits(|| rustgis_render::layout::drawn_charts(|| rustgis_render::layout::unfitted_legends(f)));
+    (drawn, Listed { legends, charts, credits })
 }
 
 /// Keeps what a page that draws the layout `layout` (by its index) `listed`, a legend cut under
@@ -1540,6 +1552,15 @@ fn say_report_charts(s: &mut Session, kept: &[(usize, rustgis_render::layout::Dr
     let drawn = kept.iter().filter_map(|(li, chart)| Some((Some(*li), s.project.layouts.get(*li)?, chart)));
     for note in super::layout::chart_notice_lines_in(drawn) {
         s.warn(note);
+    }
+}
+
+/// Says the map frames whose tile credits [`keep_drawn`] kept as cut off, each named with its
+/// layout, as a layout's export says its own: one notice however many layouts have one.
+fn say_report_credits(s: &mut Session, kept: &[(usize, rustgis_render::layout::CutCredit)]) {
+    let found: Vec<_> = kept.iter().map(|(_, c)| c.clone()).collect();
+    if let Some(note) = rustgis_render::layout::credit_notice(&found, true) {
+        s.warn(format!("The report: {note}"));
     }
 }
 

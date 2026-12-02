@@ -9665,10 +9665,12 @@ pub(crate) fn attribution_text(attribution: &[String]) -> Option<(String, f32)> 
 }
 
 /// Where [`draw_attribution`] centres a credit `tw` points wide across a canvas `w` points wide,
-/// `right` points further in from its right edge: one wider than the canvas is centred as if it
-/// were the canvas's width, so it runs past both edges.
+/// `right` points further in from its right edge: one that fits the canvas but not with its margin
+/// goes into the margin rather than past the left edge; one wider than the canvas is centred on
+/// it, so it runs past both edges.
 pub(crate) fn attribution_center(w: f32, tw: f32, right: f32) -> f32 {
-    w - right - tw.min(w) / 2.0 - ATTRIBUTION_MARGIN
+    let half = tw.min(w) / 2.0;
+    (w - right - half - ATTRIBUTION_MARGIN).max(half)
 }
 
 /// The tile layers' credits, small, in the bottom-right corner: `inset` points further in (up

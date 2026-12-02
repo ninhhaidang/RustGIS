@@ -109,9 +109,11 @@ pub(super) fn layout_page(
     if let Some(r) = region {
         profiles.retain(|n, _| layout.element(n.element).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
     }
-    let ((img, mut unfitted), mut charts) = rustgis_render::layout::drawn_charts(|| {
-        rustgis_render::layout::unfitted_legends(|| {
-            crate::cmd::share::saying_shadows(s, "The layout", |s| draw(&layout, &mut s.project.maps, &info))
+    let (((img, mut unfitted), mut charts), mut credits) = rustgis_render::layout::cut_credits(|| {
+        rustgis_render::layout::drawn_charts(|| {
+            rustgis_render::layout::unfitted_legends(|| {
+                crate::cmd::share::saying_shadows(s, "The layout", |s| draw(&layout, &mut s.project.maps, &info))
+            })
         })
     });
     let img = img?;
@@ -121,6 +123,7 @@ pub(super) fn layout_page(
         cut.retain(|t| layout.element(t.id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
         unfitted.retain(|l| layout.element(l.id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
         charts.retain(|(id, _)| layout.element(*id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
+        credits.retain(|c| layout.element(c.id).is_some_and(|e| rustgis_render::layout::meets(e, r, 0.0)));
     }
     if let Some(note) = rustgis_render::layout::clipped_text_notice(&layout, &clipped) {
         s.warn(note);
@@ -130,6 +133,9 @@ pub(super) fn layout_page(
         s.warn(note);
     }
     for note in chart_notice_lines(&layout, &charts) {
+        s.warn(note);
+    }
+    if let Some(note) = rustgis_render::layout::credit_notice(&credits, false) {
         s.warn(note);
     }
     if let Some(note) = rustgis_render::layout::sections_notice(&gaps, 1) {
@@ -339,8 +345,9 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     // export says them.
     // And the legends a fit drew that still don't fit, each once, whatever the page.
     // And what each chart drew, for its notices.
-    let (((result, said), unfitted), charts) =
-        rustgis_render::layout::drawn_charts(|| rustgis_render::layout::unfitted_legends(|| rustgis_render::shadows_said(render_pages)));
+    let ((((result, said), unfitted), charts), credits) = rustgis_render::layout::cut_credits(|| {
+        rustgis_render::layout::drawn_charts(|| rustgis_render::layout::unfitted_legends(|| rustgis_render::shadows_said(render_pages)))
+    });
     if result.is_ok() {
         for w in crate::cmd::share::shadow_warnings("The layout", &said) {
             s.warn(w);
@@ -367,6 +374,9 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         s.warn(note);
     }
     for note in chart_notice_lines(&saved, &charts) {
+        s.warn(note);
+    }
+    if let Some(note) = rustgis_render::layout::credit_notice(&credits, false) {
         s.warn(note);
     }
     pictured_notices(s, &frames_pictured, &pages_pictured);
@@ -602,10 +612,12 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     let gaps = rustgis_render::layout::sections_not_drawn(layout, &s.project.maps).into_iter().map(|g| (g, 1)).collect();
     let grey = rustgis_render::layout::pictures_not_drawn(layout);
     let profiles: ProfileNotes = rustgis_render::layout::profiles_not_drawn(layout, &s.project.maps).into_iter().map(|n| (n, 1)).collect();
-    let ((drawn, unfitted), charts) = rustgis_render::layout::drawn_charts(|| {
-        rustgis_render::layout::unfitted_legends(|| {
-            crate::cmd::exports::held_to(download, |limit| {
-                rustgis_render::svg::layout_svg_within(layout, &mut s.project.maps, dpi, &info, limit)
+    let (((drawn, unfitted), charts), credits) = rustgis_render::layout::cut_credits(|| {
+        rustgis_render::layout::drawn_charts(|| {
+            rustgis_render::layout::unfitted_legends(|| {
+                crate::cmd::exports::held_to(download, |limit| {
+                    rustgis_render::svg::layout_svg_within(layout, &mut s.project.maps, dpi, &info, limit)
+                })
             })
         })
     });
@@ -625,6 +637,9 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
         s.warn(note);
     }
     for note in chart_notes {
+        s.warn(note);
+    }
+    if let Some(note) = rustgis_render::layout::credit_notice(&credits, false) {
         s.warn(note);
     }
     pictured_notices(s, &pictured, &[]);
