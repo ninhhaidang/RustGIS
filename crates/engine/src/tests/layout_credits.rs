@@ -6,10 +6,10 @@ const CREDIT: &str = "© A tile provider whose credit is longer than a small map
 const ADVICE: &str = "its tile credits don't fit in it, so their ends are cut off; make it larger, or show fewer tile layers in it";
 
 /// A temporary directory of this thread's, removed however the test ends.
-struct Dir(std::path::PathBuf);
+pub(super) struct Dir(pub(super) std::path::PathBuf);
 
 impl Dir {
-    fn new(tag: &str) -> Self {
+    pub(super) fn new(tag: &str) -> Self {
         let dir = std::env::temp_dir().join(format!("rustgis-3474-{tag}-{}-{:?}", std::process::id(), std::thread::current().id()));
         std::fs::create_dir_all(&dir).unwrap();
         Dir(dir)
@@ -23,7 +23,12 @@ impl Drop for Dir {
 }
 
 /// The world with a one-tile MBTiles layer crediting `CREDIT`, and a blank layout "Credits".
-fn credited(dir: &Dir) -> Session {
+pub(super) fn credited(dir: &Dir) -> Session {
+    credited_with(dir, CREDIT)
+}
+
+/// [`credited`] with a credit of its own.
+pub(super) fn credited_with(dir: &Dir, credit: &str) -> Session {
     let path = dir.0.join("tiles.mbtiles");
     let mut tile = tiny_skia::Pixmap::new(256, 256).unwrap();
     tile.fill(tiny_skia::Color::from_rgba8(200, 220, 240, 255));
@@ -33,7 +38,7 @@ fn credited(dir: &Dir) -> Session {
          INSERT INTO metadata VALUES ('name', 'Blue'), ('format', 'png'), ('minzoom', '0'), ('maxzoom', '0');",
     )
     .unwrap();
-    db.execute("INSERT INTO metadata VALUES ('attribution', ?1)", [CREDIT]).unwrap();
+    db.execute("INSERT INTO metadata VALUES ('attribution', ?1)", [credit]).unwrap();
     db.execute("INSERT INTO tiles VALUES (0, 0, 0, ?1)", [tile.encode_png().unwrap()]).unwrap();
     drop(db);
     let mut s = world();

@@ -9956,7 +9956,7 @@ fn render_drawing_inner(map: &mut Map, view: &View, failed_source: &mut Option<u
     };
     draw_labels(&mut pm, (&r.unplaced, &r.labels, &r.label_layers), view.pixels_per_point as f32);
     text::scale_bar(&mut pm, view, map.ground_res_at(&view.camera));
-    draw_attribution(&mut pm, &r.attribution, view.pixels_per_point as f32, (0.0, 0.0));
+    draw_export_attribution(&mut pm, &r.attribution, view.pixels_per_point as f32);
     pm.into_drawing()
 }
 
@@ -10026,7 +10026,7 @@ fn exported_pixmap(map: &mut Map, view: &View) -> Result<Pixmap, String> {
         text::draw(&mut pm, l, view.pixels_per_point as f32);
     }
     text::scale_bar(&mut pm, view, map.ground_res_at(&view.camera));
-    draw_attribution(&mut pm, &r.attribution, view.pixels_per_point as f32, (0.0, 0.0));
+    draw_export_attribution(&mut pm, &r.attribution, view.pixels_per_point as f32);
     Ok(pm.into_pixmap())
 }
 
@@ -10114,14 +10114,15 @@ pub(crate) const ATTRIBUTION_SIZE: f32 = 9.0;
 /// How far in from the right edge they end, in points.
 pub(crate) const ATTRIBUTION_MARGIN: f32 = 4.0;
 
-/// The tile layers' credits as [`draw_attribution`] writes them, and their whole width in points;
-/// none when there are none.
+/// The tile layers' credits as [`draw_attribution`] writes them, and their width in points: that of
+/// the widest of their lines, as `text::draw` lays them out (a credit typed with line breaks is not
+/// one long run); none when there are none.
 pub(crate) fn attribution_text(attribution: &[String]) -> Option<(String, f32)> {
     if attribution.is_empty() {
         return None;
     }
     let text = attribution.join(" | ");
-    let tw = text::measure(&text, ATTRIBUTION_SIZE, false);
+    let tw = text::lines(&text).map(|line| text::measure(line, ATTRIBUTION_SIZE, false)).fold(0.0, f32::max);
     Some((text, tw))
 }
 
@@ -10132,6 +10133,35 @@ pub(crate) fn attribution_text(attribution: &[String]) -> Option<(String, f32)> 
 pub(crate) fn attribution_center(w: f32, tw: f32, right: f32) -> f32 {
     let half = tw.min(w) / 2.0;
     (w - right - half - ATTRIBUTION_MARGIN).max(half)
+}
+
+/// Whether a credit `tw` points wide runs past the edges of a canvas `w` points wide, so that its
+/// ends are cut off ([`attribution_center`] keeps one that fits inside).
+pub(crate) fn credit_cut_off(w: f32, tw: f32) -> bool {
+    tw > w
+}
+
+/// What an export says of a credit `over` points wider than the picture: by how many whole points
+/// (rounded up, so a small overrun never reads 0), and what would show it whole.
+pub(crate) fn credit_overrun_notice(over: f32) -> String {
+    let points = over.ceil().max(1.0) as u32;
+    let unit = if points == 1 { "point" } else { "points" };
+    format!(
+        "the tile credits are {points} {unit} wider than the picture, so their ends are cut off; fewer tile layers, or a wider picture, would show them whole"
+    )
+}
+
+/// [`draw_attribution`] on a map drawn for an export, which says when the credit is cut off, and by
+/// how many points it is wider than the picture (#3581). Said here, not in [`draw_attribution`],
+/// which a layout's frame draws with a notice of its own.
+fn draw_export_attribution(pm: &mut Canvas, attribution: &[String], ppp: f32) {
+    let w = pm.width() as f32 / ppp;
+    if let Some((_, tw)) = attribution_text(attribution)
+        && credit_cut_off(w, tw)
+    {
+        approximations::note("\0credits cut".to_string(), credit_overrun_notice(tw - w));
+    }
+    draw_attribution(pm, attribution, ppp, (0.0, 0.0));
 }
 
 /// The tile layers' credits, small, in the bottom-right corner: `inset` points further in (up

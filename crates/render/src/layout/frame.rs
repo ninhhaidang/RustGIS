@@ -114,7 +114,7 @@ pub(super) fn credit_leaves_frame((w, h): (f32, f32), tw: f32, (bottom, right): 
     if tw <= 0.0 {
         return false;
     }
-    if tw > w {
+    if crate::credit_cut_off(w, tw) {
         return true;
     }
     let Some(shape) = shape.filter(|s| !matches!(s, FrameShape::Rectangle)) else { return false };

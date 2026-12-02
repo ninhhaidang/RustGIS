@@ -656,32 +656,36 @@ fn animation_zip(s: &mut Session, p: &Value) -> Result<Vec<u8>, String> {
             m.camera.center = mc;
         }
         m.set_scale(scale);
-        let png = super::share::map_png(s, Some(w), Some(h), Some(96.0))?;
+        let png = super::share::map_png_unsaid(s, Some(w), Some(h), Some(96.0))?;
         n += 1;
         frames.push((format!("frame_{n:04}.png"), png));
         Ok(())
     };
-    let mut result = Ok(());
-    'frames: for pair in keys.windows(2) {
-        let [a, b2] = pair else { continue };
-        let steps = (b2.seconds * fps).round().max(1.0) as usize;
-        for i in 0..steps {
-            let t = i as f64 / steps as f64;
-            // Smooth in and out; scale changes geometrically.
-            let e = t * t * (3.0 - 2.0 * t);
-            let c = Coord::new(a.center.x + (b2.center.x - a.center.x) * e, a.center.y + (b2.center.y - a.center.y) * e);
-            let sc = rustgis_map::camera::scale_between(a.scale, b2.scale, e);
-            if let Err(e) = render(s, c, sc) {
-                result = Err(e);
-                break 'frames;
+    // What the frames say of their cast shadows and credits is said once, about the animation.
+    let result = super::share::saying_shadows(s, "The animation", |s| {
+        let mut result = Ok(());
+        'frames: for pair in keys.windows(2) {
+            let [a, b2] = pair else { continue };
+            let steps = (b2.seconds * fps).round().max(1.0) as usize;
+            for i in 0..steps {
+                let t = i as f64 / steps as f64;
+                // Smooth in and out; scale changes geometrically.
+                let e = t * t * (3.0 - 2.0 * t);
+                let c = Coord::new(a.center.x + (b2.center.x - a.center.x) * e, a.center.y + (b2.center.y - a.center.y) * e);
+                let sc = rustgis_map::camera::scale_between(a.scale, b2.scale, e);
+                if let Err(e) = render(s, c, sc) {
+                    result = Err(e);
+                    break 'frames;
+                }
             }
         }
-    }
-    if result.is_ok()
-        && let Some(last) = keys.last()
-    {
-        result = render(s, last.center, last.scale);
-    }
+        if result.is_ok()
+            && let Some(last) = keys.last()
+        {
+            result = render(s, last.center, last.scale);
+        }
+        result
+    });
     s.map_mut().camera = saved;
     s.view_size = saved_size;
     result?;
