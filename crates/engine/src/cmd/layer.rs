@@ -7036,6 +7036,7 @@ pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::
         rustgis_data::raster::Raster::new(&name, width, height, bands, transform, layout.crs, layout.nodata, color, layout.data_type)
             .map_err(|e| named(e.to_string()))?;
     r.white_is_zero = layout.white_is_zero;
+    r.sample_bits = layout.sample_bits;
     if rounded.iter().any(|n| *n > 0) {
         r.rounded = rounded;
     }

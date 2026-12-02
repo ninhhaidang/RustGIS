@@ -249,6 +249,8 @@ pub struct Layout {
     pub lost: crate::loss::Notes,
     /// The file says 0 is white, as [`super::Raster::white_is_zero`].
     pub white_is_zero: bool,
+    /// The bits a sample holds, when fewer than 8, as [`super::Raster::sample_bits`].
+    pub sample_bits: Option<u8>,
     /// Who holds the rights to the picture (its Copyright tag), as [`super::Raster::copyright`].
     pub copyright: Option<String>,
     /// The file is in strips, not tiles (#2592): each level's tiles are its strips, as wide as the
@@ -354,6 +356,8 @@ pub fn layout(bytes: &Sparse) -> Result<Parse> {
     }
 }
 
+/// Read the full image header without fetching its pixels, retaining the file metadata that
+/// whole-file and windowed reads need to choose the same default appearance.
 fn read_layout(r: Sparse) -> Result<Parse> {
     // The same bytes, to tell a tag not read yet from one that is broken.
     let seen = r.clone();
@@ -674,6 +678,7 @@ fn read_layout(r: Sparse) -> Result<Parse> {
         described,
         lost,
         white_is_zero,
+        sample_bits: u8::try_from(bits).ok().filter(|b| matches!(b, 1 | 2 | 4)),
         copyright,
         strips,
     })))

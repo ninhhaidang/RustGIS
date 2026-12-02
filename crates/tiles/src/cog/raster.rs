@@ -159,6 +159,7 @@ fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raste
                 }
                 r.lost = i.layout.lost.clone();
                 r.white_is_zero = i.layout.white_is_zero;
+                r.sample_bits = i.layout.sample_bits;
                 r.copyright.clone_from(&i.layout.copyright);
                 if let Some(described) = &i.layout.described {
                     r.apply_pam(described, rustgis_data::raster::pam::GDAL_METADATA);
@@ -413,6 +414,7 @@ pub fn window(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands
     )
     .map_err(|e| e.to_string())?;
     raster.white_is_zero = info.layout.white_is_zero;
+    raster.sample_bits = info.layout.sample_bits;
     Ok(Window { raster: Some(raster), pending, failed: waiting })
 }
 

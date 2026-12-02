@@ -867,6 +867,11 @@ pub struct Raster {
     /// The file says 0 is white (a TIFF's MinIsWhite): the values are as stored, and a stretch of
     /// them is drawn the other way round. A raster with other values made from it starts without.
     pub white_is_zero: bool,
+    /// The bits a sample holds in the file, when fewer than 8 (a TIFF's 1, 2 or 4). One-bit grey
+    /// defaults to black and white; 2- and 4-bit grey can still default to classes. Reprojecting,
+    /// clipping and imagery commands that keep its grey keep this too. Exporting to GeoTIFF
+    /// writes byte or float samples, not sub-byte samples, so that copy reopens without this mark.
+    pub sample_bits: Option<u8>,
     transformer: Transformer,
     extent: Extent,
 }
@@ -1057,6 +1062,7 @@ impl Raster {
             rounded_some: Vec::new(),
             copyright: None,
             white_is_zero: false,
+            sample_bits: None,
             transformer,
             extent: Extent::EMPTY,
         };
@@ -1333,6 +1339,7 @@ impl Raster {
             r.step = if exact { self.step } else { 1 };
             (r.source, r.lost, r.copyright) = (self.source, self.lost, self.copyright);
             r.white_is_zero = self.white_is_zero;
+            r.sample_bits = self.sample_bits;
             (r.rounded, r.rounded_some) = (self.rounded, self.rounded_some);
             r
         };

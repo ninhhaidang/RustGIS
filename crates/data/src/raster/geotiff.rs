@@ -1978,6 +1978,7 @@ fn read_image(
     let white_is_zero = r.first_white_is_zero();
     let limits = limits();
     let mut dec = Decoder::new(r).map_err(err)?.with_limits(limits.clone());
+    let sample_bits = u8::try_from(bits(&mut dec)).ok().filter(|b| matches!(b, 1 | 2 | 4));
     let (full_w, full_h) = dec.dimensions().map_err(err)?;
     let geo = geo_tags(&mut dec)?;
     // A turned image is resampled north up whole, and one without coordinates may be placed by a
@@ -2275,6 +2276,7 @@ fn read_image(
         let mut r = Raster::new(name, w, h, bands, super::unreferenced(w, h), Crs::LonLat, geo.nodata, color, data_type)?;
         r.georeferenced = false;
         r.white_is_zero = white_is_zero;
+        r.sample_bits = sample_bits;
         r.overview = overview;
         r.step = decimate_by.max(1);
         r.rounded = rounded;
@@ -2370,6 +2372,7 @@ fn read_image(
     };
     let mut r = Raster::new(name, w, h, bands, transform, crs, geo.nodata, color, data_type)?;
     r.white_is_zero = white_is_zero;
+    r.sample_bits = sample_bits;
     r.overview = overview;
     // A turned image is resampled to a grid of its own: its pixels are no longer the file's.
     r.step = if geo.affine.is_none() { decimate_by.max(1) } else { 1 };
@@ -5311,7 +5314,7 @@ mod tests {
                     let bytes = packed_tiff(37, 21, bits, layout, lsb_first, false, pixel);
                     let r = read(std::io::Cursor::new(&bytes), "packed").unwrap();
                     let at = format!("{bits} bits, {layout:?}, lsb first {lsb_first}");
-                    assert_eq!((r.width, r.height, r.data_type.as_str()), (37, 21, "UInt8"), "{at}");
+                    assert_eq!((r.width, r.height, r.data_type.as_str(), r.sample_bits), (37, 21, "UInt8", Some(bits as u8)), "{at}");
                     for (x, y) in [(0, 0), (1, 0), (8, 3), (36, 0), (36, 20), (17, 11)] {
                         assert_eq!(r.value(0, i64::from(x), i64::from(y)), Some(f32::from(pixel(x, y))), "{at}: {x}, {y}");
                     }
@@ -5908,11 +5911,13 @@ mod tests {
         let mut bytes = grey8(40, 16, &data, None);
         set_photometric(&mut bytes, 0);
         let r = read(std::io::Cursor::new(&bytes), "w").unwrap();
+        assert_eq!(r.sample_bits, None, "8 bits a sample");
         assert!(r.white_is_zero && r.color == ColorHint::Gray);
         assert_eq!(r.bands[0].data, data.iter().map(|v| f32::from(*v)).collect::<Vec<_>>());
         let header = Sparse::default().with(0, bytes.clone());
         let cog::Parse::Done(mut layout) = cog::layout(&header).unwrap() else { panic!("not read in place") };
         assert!(layout.white_is_zero);
+        assert_eq!(layout.sample_bits, None);
         layout.nodata = Some(f64::from(data[1]));
         let (at, n) = (layout.levels[0].offsets[0] as usize, layout.levels[0].counts[0] as usize);
         let strip = cog::decode_tile(&header, &layout, 0, 0, bytes[at..at + n].to_vec()).unwrap();

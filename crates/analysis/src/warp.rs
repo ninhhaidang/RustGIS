@@ -693,6 +693,7 @@ impl Canvas {
         }
         out.copyright = r.copyright.clone();
         out.white_is_zero = r.white_is_zero;
+        out.sample_bits = r.sample_bits;
         out.keep_rounded_mark(r);
         Ok(out)
     }
@@ -1193,6 +1194,15 @@ mod tests {
         assert_eq!([0, 1, 2, 3].map(|b| out.value(b, mid_c, mid_r)), [Some(200.0), Some(100.0), Some(50.0), Some(255.0)]);
         // The image's cells keep whole-number values.
         assert!(out.bands.iter().all(|b| b.data.iter().all(|v| v.fract() == 0.0)));
+    }
+
+    #[test]
+    fn a_reprojected_scan_keeps_its_sample_bits() {
+        let mut r = scan(2, 2, vec![vec![0.0, 1.0, 1.0, 0.0]], ColorHint::Gray, "UInt8");
+        r.sample_bits = Some(1);
+        let grid = Grid::snapped(Crs::LonLat, [0.0, 0.0, 2.0, 2.0], (1.0, 1.0), (0.0, 0.0)).unwrap();
+        let out = project(&r, &grid, Method::Sample(Resampling::Nearest), "warped".into()).unwrap();
+        assert_eq!(out.sample_bits, Some(1));
     }
 
     #[test]
