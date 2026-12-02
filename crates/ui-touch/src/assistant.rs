@@ -396,6 +396,16 @@ fn conversation(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat)
     egui::ScrollArea::vertical().id_salt("touch_assistant_messages").auto_shrink([false, false]).stick_to_bottom(true).show(ui, |ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
         messages(app, ui, t);
+        if assistant::can_continue(app) {
+            let ctx = ui.ctx().clone();
+            if action(ui, t, tl!("Continue"), ui.available_width(), true, true) {
+                assistant::resume(app, false, &ctx);
+            }
+            let limited = app.assistant.config().is_some_and(|c| c.pause_after().is_some());
+            if limited && action(ui, t, tl!("Continue and don't pause again"), ui.available_width(), false, true) {
+                assistant::resume(app, true, &ctx);
+            }
+        }
     });
 }
 
@@ -666,6 +676,25 @@ fn settings_form(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat
                     cfg.openrouter_private = !cfg.openrouter_private;
                 }
             }
+        }
+        label(ui, t, tl!("Pause long runs after this many steps"));
+        let after = cfg.pause_after();
+        // A number set elsewhere is offered among the usual ones.
+        let mut steps = vec![10, provider::METERED_STEPS, 200, 1000];
+        steps.extend(after);
+        steps.sort_unstable();
+        steps.dedup();
+        let mut list = vec![("off".to_string(), tl!("Never").to_string())];
+        list.extend(steps.iter().map(|n| (n.to_string(), n.to_string())));
+        let shown = after.map_or("off".to_string(), |n| n.to_string());
+        let mut chosen = shown.clone();
+        super::chips(ui, t, "touch_assistant_pause", &list, &mut chosen);
+        // A tap on the one chosen gives an empty value: the default, which follows the
+        // provider's billing.
+        if chosen.is_empty() {
+            cfg.pause = provider::Pause::ByBilling;
+        } else if chosen != shown {
+            assistant::pause_choice(&mut cfg, chosen.parse().ok());
         }
         if let Some(why) = cfg.missing() {
             ui.label(RichText::new(tl!(why)).size(14.0).color(t.amber));
@@ -1083,6 +1112,38 @@ mod tests {
         held.frame(Vec::new());
         assert!(held.app.assistant.messages().iter().any(|e| matches!(e, Entry::User(t) if t == "Label the cities")));
         assert_eq!(held.app.assistant.input, "", "Enter sent it, adding no line");
+    }
+
+    #[test]
+    fn a_paused_run_goes_on_from_the_sheet() {
+        let mut held = Held::new();
+        provider(&mut held, "custom", "test");
+        let ctx = held.ctx.clone();
+        let mut cfg = held.app.assistant.config().cloned().unwrap();
+        let before = (cfg.clone(), held.app.assistant.remember_key());
+        assistant::pause_choice(&mut cfg, Some(1));
+        assistant::apply_settings(&mut held.app, cfg, before, &ctx);
+        let step = |id| command(id, "map.zoomIn", json!({}));
+        answering(&mut held, vec![step("a"), step("b"), step("c"), say("Done zooming.")]);
+        raise(&held.ctx, Height::Full);
+        held.app.assistant.input = "Zoom in".into();
+        let send = held.find("Send").unwrap().center();
+        held.touch(&[send]);
+        held.frame(Vec::new());
+        assert!(held.find("Paused after 1 steps.").is_some());
+        let on = held.find("Continue").unwrap().center();
+        held.touch(&[on]);
+        held.frame(Vec::new());
+        // Paused again, until told not to.
+        assert!(assistant::can_continue(&held.app));
+        let on = held.find("Continue and don't pause again").unwrap().center();
+        held.touch(&[on]);
+        for _ in 0..4 {
+            held.frame(Vec::new());
+        }
+        assert_eq!(held.app.assistant.config().unwrap().pause_after(), None);
+        assert!(held.app.assistant.messages().iter().any(|e| matches!(e, Entry::Assistant(t) if t == "Done zooming.")));
+        assert!(held.find("Continue").is_none());
     }
 
     #[test]

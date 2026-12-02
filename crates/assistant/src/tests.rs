@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use rustgis_engine::{Project, Session};
 use serde_json::{Value, json};
 
-use crate::agent::{Agent, Entry, INTERNAL_ERROR, MAX_RETRIES, MAX_STEPS, Step, run_blocking};
+use crate::agent::{Agent, Entry, INTERNAL_ERROR, MAX_RETRIES, SAME_FAILURES, Step, run_blocking};
 use crate::chatgpt;
 use crate::provider::*;
 use crate::tools;
@@ -56,6 +56,7 @@ fn cfg(provider: &str) -> Config {
         reasoning: None,
         openrouter_private: true,
         tool_output_token_limit: crate::tools::DEFAULT_OUTPUT_TOKENS,
+        pause: Pause::ByBilling,
     }
 }
 
@@ -983,7 +984,7 @@ fn steps_are_bounded_and_stop_works() {
         },
         |_, _, _| true,
     );
-    assert_eq!(n, MAX_STEPS as usize);
+    assert_eq!(n, METERED_STEPS as usize);
     assert!(matches!(a.transcript.last(), Some(Entry::Note(_))));
     // A stale response (after a stop) is dropped.
     let Step::Send(_) = a.ask("again", &s) else { panic!("expected a request") };
@@ -991,6 +992,118 @@ fn steps_are_bounded_and_stop_works() {
     a.stop();
     assert_eq!(a.receive(g, ok(say("late")), &mut s), Step::Done);
     assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Assistant(t) if t == "late")));
+}
+
+#[test]
+fn runs_pause_by_steps_only_where_requests_are_billed_unless_set() {
+    let after = |provider: &str, url: &str| {
+        let mut c = cfg(provider);
+        if !url.is_empty() {
+            c.base_url = url.into();
+        }
+        c.pause_after()
+    };
+    let billed = Some(METERED_STEPS);
+    assert_eq!(after("anthropic", ""), billed);
+    assert_eq!(after("custom", "https://llm.example/v1"), billed);
+    assert_eq!(after("custom", "https://localhost.example/v1"), billed);
+    assert_eq!(after("custom", "http://localhost@llm.example/v1"), billed);
+    for url in ["", "http://127.0.0.1:1234/v1", "https://studio.local/v1", "http://192.168.1.4/v1", "http://[::1]:80/v1"] {
+        assert_eq!(after("custom", url), None, "{url}");
+    }
+    assert_eq!((after("ollama", ""), after("chatgpt", "")), (None, None));
+    let set = |text| Config { pause: Pause::from_pref(Some(text)), ..cfg("anthropic") }.pause_after();
+    assert_eq!((set("off"), set("7")), (None, Some(7)));
+    // What isn't a choice leaves the default.
+    assert_eq!((set(""), set("0"), set("-1"), set("10001"), set("soon")), (billed, billed, billed, billed, billed));
+    assert!(Pause::understood("default") && Pause::understood(" 9 ") && !Pause::understood("soon") && !Pause::understood("0"));
+    for p in [Pause::ByBilling, Pause::Never, Pause::After(12)] {
+        assert!(!p.to_pref().is_empty(), "an empty preference would be taken for unset");
+        assert_eq!(Pause::from_pref(Some(&p.to_pref())), p);
+    }
+}
+
+#[test]
+fn a_paused_run_continues_from_its_results_and_a_subagent_shares_its_steps() {
+    let mut s = sample();
+    let mut a = Agent::new(Config { pause: Pause::After(2), ..cfg("openai") }, &s);
+    let step = |id: &str| ok(call(id, "list_layers", json!({})));
+    let next = |a: &mut Agent, r, s: &mut Session| a.receive(a.generation(), r, s);
+    assert_eq!(a.resume(&s), Step::Done, "nothing to go on with");
+    a.ask("look", &s);
+    assert!(matches!(next(&mut a, step("1"), &mut s), Step::Send(_)) && !a.can_continue());
+    assert_eq!(next(&mut a, step("2"), &mut s), Step::Done);
+    assert!(a.can_continue());
+    let Step::Send(req) = a.resume(&s) else { panic!("expected a request") };
+    let messages = body(&req)["messages"].as_array().cloned().unwrap_or_default();
+    assert_eq!(messages.last().map(|m| m["role"].clone()), Some(json!("tool")), "no message of the user's is made up");
+    assert!(!a.can_continue());
+    // A subagent has what is left of the steps; its work ends with them, which the pause says once.
+    let delegate = ok(call("3", "delegate", json!({"task": "look around"})));
+    assert!(matches!(next(&mut a, delegate, &mut s), Step::Send(_)));
+    assert_eq!(next(&mut a, step("4"), &mut s), Step::Done);
+    assert!(matches!(a.transcript.last(), Some(Entry::Note(n)) if n.to_string() == "Paused after 2 steps."), "no step over");
+    let reported = a.transcript.iter().rev().find_map(|e| match e {
+        Entry::Tool { name, result, error, .. } if name == "delegate" => Some((result.clone(), *error)),
+        _ => None,
+    });
+    assert!(reported.is_some_and(|(r, error)| error && r.contains("steps ran out")));
+    let pauses = a.transcript.iter().filter(|e| matches!(e, Entry::Note(n) if n.template == "Paused after {steps} steps.")).count();
+    assert_eq!(pauses, 2);
+    // With no step left beside the reply's own, none starts, however many are asked for.
+    let two = json!({"choices": [{"message": {"role": "assistant", "content": null, "tool_calls": (0..2).map(|i| json!({"id": format!("t{i}"),
+        "type": "function", "function": {"name": "delegate", "arguments": json!({"task": format!("look {i}")}).to_string()}})).collect::<Vec<_>>()}}]});
+    a.resume(&s);
+    assert!(matches!(next(&mut a, step("6"), &mut s), Step::Send(_)));
+    assert_eq!(next(&mut a, ok(two), &mut s), Step::Done);
+    let refused =
+        a.transcript.iter().filter(|e| matches!(e, Entry::Tool { result, .. } if result.contains("before the subagent could start")));
+    assert_eq!(refused.count(), 2);
+    // Compacted while paused, it goes on from the summary.
+    assert!(matches!(a.compact(), Step::Send(_)));
+    assert_eq!(next(&mut a, ok(say("Looked at the layers; the study is left to do.")), &mut s), Step::Done);
+    assert!(a.can_continue());
+    let Step::Send(req) = a.resume(&s) else { panic!("expected a request") };
+    assert!(body(&req).to_string().contains("the study is left to do"));
+    for id in ["7", "8"] {
+        next(&mut a, step(id), &mut s);
+    }
+    // A stop ends a paused run, and so does a message instead of Continue.
+    assert!(a.can_continue());
+    a.stop();
+    assert!(!a.can_continue() && a.resume(&s) == Step::Done);
+    a.ask("something else", &s);
+    assert!(!a.can_continue());
+}
+
+#[test]
+fn a_run_without_a_limit_pauses_when_the_same_call_keeps_failing() {
+    let mut s = sample();
+    let mut a = Agent::new(cfg("ollama"), &s);
+    let bad = |id: &str, layer: &str| ok(call(id, "read_features", json!({"layer": layer})));
+    let next = |a: &mut Agent, r, s: &mut Session| a.receive(a.generation(), r, s);
+    a.ask("read", &s);
+    // Different calls that fail, however many, aren't a loop.
+    for i in 0..METERED_STEPS + 10 {
+        assert!(matches!(next(&mut a, bad(&format!("d{i}"), &format!("none {i}")), &mut s), Step::Send(_)), "{i}");
+    }
+    for i in 1..SAME_FAILURES {
+        assert!(matches!(next(&mut a, bad(&format!("s{i}"), "none"), &mut s), Step::Send(_)));
+        // Something that works in between doesn't hide it.
+        assert!(matches!(next(&mut a, ok(call(&format!("l{i}"), "list_layers", json!({}))), &mut s), Step::Send(_)));
+    }
+    assert_eq!(next(&mut a, bad("last", "none"), &mut s), Step::Done);
+    assert!(matches!(a.transcript.last(), Some(Entry::Note(n)) if n.to_string().contains("failed 3 times (read_features ")));
+    // Continue gives it as many tries again.
+    assert!(matches!(a.resume(&s), Step::Send(_)));
+    assert!(matches!(next(&mut a, bad("again", "none"), &mut s), Step::Send(_)));
+    // Declining isn't failing.
+    a.ask("export it", &s);
+    let export = || ok(call("x", "run_command", json!({"command": "share.exportMap", "params": {"path": "no-dir/declined.png"}})));
+    for _ in 0..SAME_FAILURES {
+        assert_eq!(next(&mut a, export(), &mut s), Step::Confirm);
+        assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)), "declined calls don't pause the run");
+    }
 }
 
 #[test]
