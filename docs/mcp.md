@@ -353,8 +353,8 @@ These behavioral tests in `crates/assistant/src/relay.rs` check the requirements
 | `search_docs` | Searches this documentation and returns the best matching sections |
 | `read_doc` | Reads a documentation page or section as Markdown; `offset` (1-based line) and `limit` (default 2000 lines) page through long results using `next_offset` |
 
-MCP exposes these twelve tools: the nine shared [AI Assistant](user-guide/assistant.md) tools,
-plus `view_map`, `snapshot` and `run`. The assistant-only `delegate` and `load_skill` tools are
+MCP exposes these twelve tools: the eleven shared with the [AI Assistant](user-guide/assistant.md),
+plus `snapshot`. The assistant-only `delegate` and `load_skill` tools are
 not exposed through MCP. Instead, enabled [skills](user-guide/assistant.md#skills) are offered
 as MCP prompts (`prompts/list` and `prompts/get`). Every built-in documentation page is also a
 resource (`rustgis://docs/cli.md`, `rustgis://docs/user-guide/maps.md`…) that a client can attach

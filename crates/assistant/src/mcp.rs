@@ -473,8 +473,8 @@ fn initialize(params: &Value, instructions: &str) -> Value {
     })
 }
 
-/// The tools this server adds to the assistant's.
-const TOOL_NAMES: &[&str] = &["run", "snapshot"];
+/// The tool this server adds to the assistant's.
+const TOOL_NAMES: &[&str] = &["snapshot"];
 
 /// Tools that only look: list, search, read, view. A snapshot can be saved over a file.
 fn read_only(name: &str) -> bool {
@@ -482,7 +482,7 @@ fn read_only(name: &str) -> bool {
 }
 
 /// The tools `tools/list` offers: the assistant's, with MCP's own wording where the server's
-/// rules differ (`--yes`), and MCP's own tools (`run`, `snapshot`).
+/// rules differ (`--yes`), and MCP's own tool (`snapshot`).
 fn tool_list() -> Vec<Value> {
     let mut out: Vec<Value> = tools::defs()
         .into_iter()
@@ -498,16 +498,6 @@ fn tool_list() -> Vec<Value> {
             json!({"name": d.name, "description": description, "inputSchema": d.schema, "annotations": annotations(d.name)})
         })
         .collect();
-    out.push(json!({
-        "name": "run",
-        "description": "Run several RustGIS commands in one call, as one undo step (none when its lines only read the project, moved the view, exported, left a request, or ran a command that reports it changed nothing, such as a move to where the layers already are; a line that sets a value to the one it has still counts): a script with one `command-id {json}` per line (# starts a comment), e.g. `map.basemap {\"name\": \"ocean\"}`. A failing line stops the script, nothing it did to the project is kept (a file an earlier line wrote stays written), and the error names the line. Returns {success, result (the last command's), lines, layersAdded, notices, losses ({code, kind, text, action} for each notice that reports lost data with a loss code), error, duration_s}. Each line follows the same rules as run_command.",
-        "inputSchema": {
-            "type": "object",
-            "properties": {"script": {"type": "string", "description": "One command per line: id {json}"}},
-            "required": ["script"]
-        },
-        "annotations": annotations("run"),
-    }));
     out.push(json!({
         "name": "snapshot",
         "description": "The map as a PNG image with JSON metadata (mode, size, lon/lat extent, centre, scale, projection, render_settled). mode \"screen\" is exactly what the user sees in the RustGIS window, after waiting up to wait_s for drawing and tiles to finish (desktop app relay only); \"render\" draws the same layers, view and styling offscreen at max_width, which works while the window is hidden; \"auto\" (default) captures the screen when the map is on it. save_path also writes the PNG to a file (needs --yes).",

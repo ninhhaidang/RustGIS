@@ -15,9 +15,10 @@ RustGIS commands and geoprocessing tools for you:
 - "Switch to a dark basemap and hide the rivers."
 
 Each step it takes shows in the conversation (click one to see its parameters and result).
-Project edits use the usual undo history, so Ctrl+Z takes them back; undo does not remove
-exported files or reverse actions outside the project. Check the tool results and map rather
-than relying only on the model's reply. Commands that would read or write files, connect to
+It can run several commands in one step, which one Ctrl+Z takes back together. Project edits use
+the usual undo history, so Ctrl+Z takes them back; undo does not remove exported files or reverse
+actions outside the project. Check the tool results and map rather than relying only on the
+model's reply. Commands that would read or write files, connect to
 an address on the internet, run a plugin, script, task or model, or replace the project wait
 for you: **Allow** or **Decline**. SQL queries also ask, because SQL can access files and the
 network. **Allow such actions for this conversation** remembers the exact command and all

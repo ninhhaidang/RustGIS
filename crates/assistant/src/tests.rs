@@ -1423,6 +1423,34 @@ fn mcp_run_runs_a_script_as_one_undo_step() {
     assert_eq!(s.map().layers.len(), layers, "one undo takes the whole script back");
 }
 
+/// The assistant is offered `run` too: project edits go at once as one undo step, and a line that
+/// needs approval holds back the lines before it.
+#[test]
+fn the_assistant_runs_several_commands_in_one_call() {
+    let mut s = sample();
+    let mut a = Agent::new(cfg("openai"), &s);
+    let Step::Send(req) = a.ask("add two layers", &s) else { panic!("expected a request") };
+    let offered = body(&req)["tools"].as_array().unwrap().iter().filter(|t| t["function"]["name"] == "run").count();
+    assert_eq!(offered, 1);
+    let (layers, undo) = (s.map().layers.len(), s.undo_depth());
+    let script = "layer.addSample {\"name\": \"countries\"}\nlayer.addSample {\"name\": \"cities\"}";
+    assert!(matches!(a.receive(a.generation(), ok(call("1", "run", json!({"script": script}))), &mut s), Step::Send(_)));
+    assert!(matches!(a.transcript.last(), Some(Entry::Tool { error: false, .. })), "{:?}", a.transcript.last());
+    assert_eq!((s.map().layers.len(), s.undo_depth()), (layers + 2, undo + 1));
+    let script = "layer.addSample {\"name\": \"rivers\"}\nlayer.addData {\"path\": \"no-such.geojson\"}";
+    assert_eq!(a.receive(a.generation(), ok(call("2", "run", json!({"script": script}))), &mut s), Step::Confirm);
+    assert_eq!(s.map().layers.len(), layers + 2);
+    assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
+    assert_eq!(s.map().layers.len(), layers + 2, "declined, no line ran");
+    // A subagent given other tools is refused it without the user being asked.
+    let task = json!({"task": "look", "tools": ["list_layers"]});
+    assert!(matches!(a.receive(a.generation(), ok(call("3", "delegate", task)), &mut s), Step::Send(_)));
+    assert!(matches!(a.receive(a.generation(), ok(call("4", "run", json!({"script": script}))), &mut s), Step::Send(_)));
+    assert!(
+        matches!(a.transcript.last(), Some(Entry::Tool { error: true, result, .. }) if result.contains("isn't one of this subagent's tools"))
+    );
+}
+
 /// A failing line stops the script, names its line, and leaves the project as it was.
 #[test]
 fn mcp_run_stops_at_a_failing_line_and_keeps_nothing() {
