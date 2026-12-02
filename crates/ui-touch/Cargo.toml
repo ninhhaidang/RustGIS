@@ -14,3 +14,8 @@ egui = { workspace = true }
 serde_json = { workspace = true }
 # Today's date and this moment, for the form's calendar.
 web-time = { workspace = true }
+
+[dev-dependencies]
+# The layout check, for the phone's surfaces.
+rustgis-ui-egui = { workspace = true, features = ["testing"] }
+egui_kittest = { workspace = true }

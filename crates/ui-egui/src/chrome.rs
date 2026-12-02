@@ -393,166 +393,14 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
             ui.painter().line_segment([pos2(r.min.x - 10.0, r.min.y), pos2(r.max.x + 10.0, r.min.y)], Stroke::new(1.0, t.border));
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
-                if let Some(jump) = &mut app.ui.history_jump {
-                    let action = if jump.command == "edit.undo" { tl_raw!("Undo") } else { tl_raw!("Redo") };
-                    ui.label(crate::i18n::fmt(
-                        "{action} {done} of {total}",
-                        &[("action", action), ("done", &jump.done.to_string()), ("total", &jump.total.to_string())],
-                    ));
-                    let cancel = ui.small_button(tl!("Cancel")).on_hover_text(tl!("Stop at the state reached so far"));
-                    // A press and its release may arrive in different frames.
-                    jump.cancel_pressed = cancel.is_pointer_button_down_on();
-                    if cancel.clicked() {
-                        app.ui.history_jump = None;
-                    }
-                    sep(ui, &t);
-                }
-                // Scale: typed (1:12,345, 12345, 25k, …) and set with Enter, or picked from the
-                // list. Esc, or clicking away, leaves the map's scale as it was.
-                let scale = app.session.scale();
-                let shown = rustgis_engine::map::graphics::scale_ratio(scale);
-                let mut text = app.ui.scale_text.take().unwrap_or_else(|| shown.clone());
-                let mut edit = egui::TextEdit::singleline(&mut text).id_salt("status_scale").desired_width(96.0).show(ui);
-                // Clicking in selects the scale, so typing replaces it.
-                if edit.response.gained_focus() {
-                    let end = edit.galley.text().chars().count();
-                    edit.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end))));
-                    edit.state.store(ui.ctx(), edit.response.id);
-                }
-                let r = edit.response.response.on_hover_text(tl!("Type a scale, such as 1:12,345, 12345 or 25k, and press Enter"));
-                // The box's own focus, not the window's: switching windows keeps a half-typed scale.
-                if ui.ctx().memory(|m| m.has_focus(r.id)) {
-                    app.ui.scale_text = Some(text);
-                } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text != shown {
-                    match parse_scale(&text) {
-                        Some(s) => {
-                            let _ = app.run("map.setScale", json!({"scale": s}));
-                        }
-                        None => app.session.notify(crate::i18n::fmt("'{text}' isn't a scale: type one such as 1:12,345", &[("text", &text)]), true),
-                    }
-                }
-                let presets = ui.add(egui::Button::new("▾").small().frame(false)).on_hover_text(tl!("Common scales"));
-                egui::Popup::menu(&presets).show(|ui| {
-                    for s in [
-                        5_000.0,
-                        25_000.0,
-                        100_000.0,
-                        500_000.0,
-                        1_000_000.0,
-                        5_000_000.0,
-                        10_000_000.0,
-                        25_000_000.0,
-                        50_000_000.0,
-                        100_000_000.0,
-                    ] {
-                        if ui.selectable_label(false, format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
-                            let _ = app.run("map.setScale", json!({"scale": s}));
-                            ui.close();
-                        }
-                    }
+                // The readouts take the room the right-hand group leaves (as wide as it was last
+                // frame) and scroll sideways past it in a narrow window, rather than run under it.
+                let right = egui::Id::unique("status_right_width");
+                let room = ui.available_width() - ui.data(|d| d.get_temp::<f32>(right)).unwrap_or(0.0) - 10.0;
+                let size = vec2(room.max(0.0), ui.available_height());
+                ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    crate::widgets::scrolling_row(ui, "status_readouts", |ui| readouts(app, ui, &t));
                 });
-                // The map's zoom level, bearing and pitch; clicking them on a turned or tilted map
-                // faces north and looks straight down again.
-                let cam = app.session.map().camera;
-                let zoom = app.session.zoom().map_or_else(|| "—".to_string(), |z| format!("{z:.1}"));
-                let text = crate::i18n::fmt(
-                    "Zoom {z} · Bearing {b}° · Pitch {p}°",
-                    // Rounded first, then + 0.0: a bearing just below zero reads 0, not -0.
-                    &[
-                        ("z", &zoom),
-                        ("b", &format!("{:.0}", cam.bearing.round() + 0.0)),
-                        ("p", &format!("{:.0}", cam.pitch.round() + 0.0)),
-                    ],
-                );
-                let level = cam.bearing.round() == 0.0 && cam.pitch.round() == 0.0;
-                let resp = ui.add(
-                    egui::Label::new(egui::RichText::new(text).monospace().size(11.5).color(if level { t.text_dim } else { t.accent_text }))
-                        .sense(Sense::click()),
-                );
-                let resp = resp.on_hover_text(tl!(
-                    "Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top of the map faces, clockwise from north. Pitch: the tilt from looking straight down. Click to reset bearing and pitch."
-                ));
-                if resp.clicked() && !level {
-                    let _ = app.run("map.resetNorth", json!({}));
-                }
-                // The pointer's coordinates and the map's coordinate system change on a click, so
-                // they are buttons, framed to look it. The two buttons' padding takes what the three
-                // narrower gaps give up, so the bar, full in a narrow window, stays about as wide.
-                let (gap, padding) = (ui.spacing().item_spacing.x, ui.spacing().button_padding.x);
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.spacing_mut().button_padding.x = 3.0;
-                sep(ui, &t);
-                // Pointer coordinates.
-                let format = app.map.coord_format;
-                let earth = app.session.map().body().is_earth();
-                // Kept after the pointer leaves the map, so a click here still shows the position;
-                // dimmed then, to tell it from a live one.
-                let kept = app.map.kept_pointer_lonlat(app.session.map().instance_id(), app.session.opened);
-                let live = app.map.pointer_lonlat.is_some();
-                // Layer coordinates name their system, the active layer's, which the map's beside
-                // them isn't.
-                let system = format.system(app.session.map(), app.session.active_layer);
-                let mut text = format.readout(kept, earth, system.as_ref());
-                // Named only beside a position: with none yet, the dash stands alone.
-                if let Some(s) = system.as_ref().filter(|_| format == crate::CoordReadout::Layer && kept.is_some()) {
-                    text = format!("{text}  {}", s.name());
-                }
-                // Dimmed, not disabled: in its frame, disabled text would look like a button that is off.
-                let color = if live { t.text } else { t.text_dim };
-                let resp = ui.add(egui::Button::new(egui::RichText::new(text).monospace().size(11.5).color(color)).small());
-                if resp.on_hover_text(format.hover()).clicked() {
-                    let _ = app.run("ui.coordinateFormat", Value::Null);
-                }
-                let projection = match &app.session.map().projection {
-                    rustgis_engine::map::Projection::Globe => tl!("WGS 84 / Globe").to_string(),
-                    rustgis_engine::map::Projection::WebMercator => tl!("WGS 84 / Web Mercator").to_string(),
-                    p => tl!(p.label().as_str()).to_string(),
-                };
-                let resp = ui.add(egui::Button::new(egui::RichText::new(projection).size(11.0)).small());
-                if resp.on_hover_text(tl!("Change the map's coordinate system")).clicked() {
-                    let _ = app.run("ui.dialog", json!({"name": "coordinateSystem"}));
-                }
-                ui.spacing_mut().item_spacing.x = gap;
-                ui.spacing_mut().button_padding.x = padding;
-                sep(ui, &t);
-                let n = app.session.map().selection_count();
-                ui.label(
-                    egui::RichText::new(crate::i18n::fmt("Selected Features: {n}", &[("n", &n.to_string())])).size(11.5).color(if n > 0 {
-                        t.accent_text
-                    } else {
-                        t.text_dim
-                    }),
-                );
-                if n > 0 {
-                    let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
-                    icons::paint(ui.painter(), r, "clear_sel", t.icon, t.accent);
-                    if resp.on_hover_text(tl!("Clear selection")).clicked() {
-                        let _ = app.run("select.clear", Value::Null);
-                    }
-                }
-                // An export writing its file: its progress and Cancel.
-                #[cfg(not(target_arch = "wasm32"))]
-                if app.export_job.is_some() {
-                    sep(ui, &t);
-                    crate::exportjob::status(app, ui, &t);
-                }
-                // A file read for Add Data, or a layer's features for Load All.
-                #[cfg(not(target_arch = "wasm32"))]
-                if crate::readjob::showing(app) {
-                    sep(ui, &t);
-                    crate::readjob::status(app, ui, &t);
-                }
-                #[cfg(not(target_arch = "wasm32"))]
-                source_open_status(app, ui, &t);
-                // Data cubes' summaries plugin commands left to read off the frame (#3183).
-                #[cfg(not(target_arch = "wasm32"))]
-                summaries_status(app, ui, &t);
-                crate::geocodeui::status(app, ui);
-                // Downloads and windows being read off the frame, each with its Cancel.
-                if !app.ui.downloads.is_empty() || window_reads_under_way(app) {
-                    sep(ui, &t);
-                    downloads_status(app, ui, &t);
-                }
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // The CPU/GPU backend toggle, then the frame rate (live while the map moves,
                     // "— fps" when idle), then the last render's cost.
@@ -633,6 +481,9 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                     if ui.small_button(tl!("Messages")).on_hover_text(tl!("Review messages and failed network requests")).clicked() {
                         app.ui.open_right(crate::RightPane::DiagnosticLog);
                     }
+                    // What the readouts leave room for: this group without the notice, which is cut to fit.
+                    let width = ui.min_rect().width();
+                    ui.data_mut(|d| d.insert_temp(right, width));
                     // Cut to the room left (the whole notice on hover), so it doesn't run
                     // over the selection count and coordinates. A click opens its history.
                     if let Some(running) = crate::pluginstart::running(app) {
@@ -654,6 +505,157 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                 });
             });
         });
+}
+
+/// The status bar's readouts and the work under way, left to right: the scale, the camera, the
+/// pointer's coordinates and the map's system, the selection, and jobs with their Cancel.
+fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+    ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
+    if let Some(jump) = &mut app.ui.history_jump {
+        let action = if jump.command == "edit.undo" { tl_raw!("Undo") } else { tl_raw!("Redo") };
+        ui.label(crate::i18n::fmt(
+            "{action} {done} of {total}",
+            &[("action", action), ("done", &jump.done.to_string()), ("total", &jump.total.to_string())],
+        ));
+        let cancel = ui.small_button(tl!("Cancel")).on_hover_text(tl!("Stop at the state reached so far"));
+        // A press and its release may arrive in different frames.
+        jump.cancel_pressed = cancel.is_pointer_button_down_on();
+        if cancel.clicked() {
+            app.ui.history_jump = None;
+        }
+        sep(ui, t);
+    }
+    // Scale: typed (1:12,345, 12345, 25k, …) and set with Enter, or picked from the
+    // list. Esc, or clicking away, leaves the map's scale as it was.
+    let scale = app.session.scale();
+    let shown = rustgis_engine::map::graphics::scale_ratio(scale);
+    let mut text = app.ui.scale_text.take().unwrap_or_else(|| shown.clone());
+    let mut edit = egui::TextEdit::singleline(&mut text).id_salt("status_scale").desired_width(96.0).show(ui);
+    // Clicking in selects the scale, so typing replaces it.
+    if edit.response.gained_focus() {
+        let end = edit.galley.text().chars().count();
+        edit.state.cursor.set_char_range(Some(egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end))));
+        edit.state.store(ui.ctx(), edit.response.id);
+    }
+    let r = edit.response.response.on_hover_text(tl!("Type a scale, such as 1:12,345, 12345 or 25k, and press Enter"));
+    // The box's own focus, not the window's: switching windows keeps a half-typed scale.
+    if ui.ctx().memory(|m| m.has_focus(r.id)) {
+        app.ui.scale_text = Some(text);
+    } else if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) && text != shown {
+        match parse_scale(&text) {
+            Some(s) => {
+                let _ = app.run("map.setScale", json!({"scale": s}));
+            }
+            None => app.session.notify(crate::i18n::fmt("'{text}' isn't a scale: type one such as 1:12,345", &[("text", &text)]), true),
+        }
+    }
+    let presets = ui.add(egui::Button::new("▾").small().frame(false)).on_hover_text(tl!("Common scales"));
+    egui::Popup::menu(&presets).show(|ui| {
+        for s in
+            [5_000.0, 25_000.0, 100_000.0, 500_000.0, 1_000_000.0, 5_000_000.0, 10_000_000.0, 25_000_000.0, 50_000_000.0, 100_000_000.0]
+        {
+            if ui.selectable_label(false, format!("1:{}", crate::ribbon::fmt_thousands(s))).clicked() {
+                let _ = app.run("map.setScale", json!({"scale": s}));
+                ui.close();
+            }
+        }
+    });
+    // The map's zoom level, bearing and pitch; clicking them on a turned or tilted map
+    // faces north and looks straight down again.
+    let cam = app.session.map().camera;
+    let zoom = app.session.zoom().map_or_else(|| "—".to_string(), |z| format!("{z:.1}"));
+    let text = crate::i18n::fmt(
+        "Zoom {z} · Bearing {b}° · Pitch {p}°",
+        // Rounded first, then + 0.0: a bearing just below zero reads 0, not -0.
+        &[("z", &zoom), ("b", &format!("{:.0}", cam.bearing.round() + 0.0)), ("p", &format!("{:.0}", cam.pitch.round() + 0.0))],
+    );
+    let level = cam.bearing.round() == 0.0 && cam.pitch.round() == 0.0;
+    let resp = ui.add(
+        egui::Label::new(egui::RichText::new(text).monospace().size(11.5).color(if level { t.text_dim } else { t.accent_text }))
+            .sense(Sense::click()),
+    );
+    let resp = resp.on_hover_text(tl!(
+        "Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top of the map faces, clockwise from north. Pitch: the tilt from looking straight down. Click to reset bearing and pitch."
+    ));
+    if resp.clicked() && !level {
+        let _ = app.run("map.resetNorth", json!({}));
+    }
+    // The pointer's coordinates and the map's coordinate system change on a click, so
+    // they are buttons, framed to look it. The two buttons' padding takes what the three
+    // narrower gaps give up, so the bar, full in a narrow window, stays about as wide.
+    let (gap, padding) = (ui.spacing().item_spacing.x, ui.spacing().button_padding.x);
+    ui.spacing_mut().item_spacing.x = 6.0;
+    ui.spacing_mut().button_padding.x = 3.0;
+    sep(ui, t);
+    // Pointer coordinates.
+    let format = app.map.coord_format;
+    let earth = app.session.map().body().is_earth();
+    // Kept after the pointer leaves the map, so a click here still shows the position;
+    // dimmed then, to tell it from a live one.
+    let kept = app.map.kept_pointer_lonlat(app.session.map().instance_id(), app.session.opened);
+    let live = app.map.pointer_lonlat.is_some();
+    // Layer coordinates name their system, the active layer's, which the map's beside
+    // them isn't.
+    let system = format.system(app.session.map(), app.session.active_layer);
+    let mut text = format.readout(kept, earth, system.as_ref());
+    // Named only beside a position: with none yet, the dash stands alone.
+    if let Some(s) = system.as_ref().filter(|_| format == crate::CoordReadout::Layer && kept.is_some()) {
+        text = format!("{text}  {}", s.name());
+    }
+    // Dimmed, not disabled: in its frame, disabled text would look like a button that is off.
+    let color = if live { t.text } else { t.text_dim };
+    let resp = ui.add(egui::Button::new(egui::RichText::new(text).monospace().size(11.5).color(color)).small());
+    if resp.on_hover_text(format.hover()).clicked() {
+        let _ = app.run("ui.coordinateFormat", Value::Null);
+    }
+    let projection = match &app.session.map().projection {
+        rustgis_engine::map::Projection::Globe => tl!("WGS 84 / Globe").to_string(),
+        rustgis_engine::map::Projection::WebMercator => tl!("WGS 84 / Web Mercator").to_string(),
+        p => tl!(p.label().as_str()).to_string(),
+    };
+    let resp = ui.add(egui::Button::new(egui::RichText::new(projection).size(11.0)).small());
+    if resp.on_hover_text(tl!("Change the map's coordinate system")).clicked() {
+        let _ = app.run("ui.dialog", json!({"name": "coordinateSystem"}));
+    }
+    ui.spacing_mut().item_spacing.x = gap;
+    ui.spacing_mut().button_padding.x = padding;
+    sep(ui, t);
+    let n = app.session.map().selection_count();
+    ui.label(egui::RichText::new(crate::i18n::fmt("Selected Features: {n}", &[("n", &n.to_string())])).size(11.5).color(if n > 0 {
+        t.accent_text
+    } else {
+        t.text_dim
+    }));
+    if n > 0 {
+        let (r, resp) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::click());
+        icons::paint(ui.painter(), r, "clear_sel", t.icon, t.accent);
+        if resp.on_hover_text(tl!("Clear selection")).clicked() {
+            let _ = app.run("select.clear", Value::Null);
+        }
+    }
+    // An export writing its file: its progress and Cancel.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.export_job.is_some() {
+        sep(ui, t);
+        crate::exportjob::status(app, ui, t);
+    }
+    // A file read for Add Data, or a layer's features for Load All.
+    #[cfg(not(target_arch = "wasm32"))]
+    if crate::readjob::showing(app) {
+        sep(ui, t);
+        crate::readjob::status(app, ui, t);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    source_open_status(app, ui, t);
+    // Data cubes' summaries plugin commands left to read off the frame (#3183).
+    #[cfg(not(target_arch = "wasm32"))]
+    summaries_status(app, ui, t);
+    crate::geocodeui::status(app, ui);
+    // Downloads and windows being read off the frame, each with its Cancel.
+    if !app.ui.downloads.is_empty() || window_reads_under_way(app) {
+        sep(ui, t);
+        downloads_status(app, ui, t);
+    }
 }
 
 /// How the strip of work running off the frame is drawn: in the desktop's status bar, or at a

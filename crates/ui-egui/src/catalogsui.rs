@@ -75,7 +75,7 @@ impl Default for State {
 }
 
 fn fetch(url: &str) -> Answer {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
     crate::layout_reach::downloaded();
     let slot: Answer = Slot::default();
     let land = slot.clone();

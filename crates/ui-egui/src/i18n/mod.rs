@@ -386,7 +386,7 @@ pub fn tr(lang: Lang, s: &str) -> &str {
         return t;
     }
     if lang == Lang::EN {
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
         if pseudo::on() {
             return pseudo::pad(s);
         }
@@ -421,7 +421,7 @@ pub fn tr_raw(lang: Lang, s: &str) -> &str {
         return t;
     }
     if lang == Lang::EN {
-        #[cfg(all(test, target_os = "linux"))]
+        #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
         if pseudo::on() {
             return pseudo::pad(s);
         }
@@ -753,15 +753,15 @@ macro_rules! tl_raw {
 
 #[cfg(test)]
 mod boundary_tests;
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
 pub(crate) mod pseudo;
 
 /// Whether the layout tests' long English is on, on this thread; never outside them.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn pseudo_on() -> bool {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
     return pseudo::on();
-    #[cfg(not(all(test, target_os = "linux")))]
+    #[cfg(not(all(any(test, feature = "testing"), target_os = "linux")))]
     false
 }
 #[cfg(test)]

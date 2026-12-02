@@ -4205,8 +4205,13 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
     // A plugin's pick waiting for the map says what it waits for instead.
     let hint = crate::pluginpanel::pick_hint(app).or_else(|| hint.filter(|_| !measuring).map(|h| tl!(h).to_string()));
     if let Some(h) = hint {
-        let g = p.layout_no_wrap(h, regular(12.0), Color32::WHITE);
-        let bg = Rect::from_center_size(pos2(rect.center().x, rect.max.y - 26.0), g.size() + vec2(22.0, 10.0));
+        // Clear of the scale bar at the bottom left: between it and the same room on the right,
+        // wrapped to fit; on a map too narrow for that, above it.
+        let room = rect.width() - 2.0 * SCALE_BAR_ROOM;
+        let (wrap, bottom) = if room >= 160.0 { (room - 22.0, rect.max.y - 13.5) } else { (rect.width() - 62.0, rect.max.y - 48.0) };
+        let g = p.layout(h, regular(12.0), Color32::WHITE, wrap.max(60.0));
+        let size = g.size() + vec2(22.0, 10.0);
+        let bg = Rect::from_min_size(pos2(rect.center().x - size.x / 2.0, bottom - size.y), size);
         p.rect_filled(bg, CornerRadius::same(12), Color32::from_black_alpha(160));
         p.galley(bg.center() - g.size() / 2.0, g, Color32::WHITE);
     }
@@ -4297,6 +4302,10 @@ fn scale_bar(app: &RustGisApp, p: &egui::Painter, rect: Rect, t: &Tokens) {
         t.text,
     );
 }
+
+/// How far from the map's left edge the scale bar reaches at most, with a gap: its bar is up to 130
+/// points long, from 18 in, on a background 10 wider.
+const SCALE_BAR_ROOM: f32 = 168.0;
 
 /// The shortest map with room for the north arrow (top left, to 51 points down) and the scale
 /// bar (its 42 points at the bottom left) apart.
@@ -4959,9 +4968,21 @@ fn model_tab_name(app: &RustGisApp) -> Option<String> {
     app.mb.open.then(|| if app.mb.name.trim().is_empty() { tl!("Untitled model").to_string() } else { app.mb.name.trim().to_string() })
 }
 
-/// A view tab's width: its name, icon, padding and close button.
-fn view_tab_w(ui: &Ui, name: &str) -> f32 {
-    crate::widgets::text_w(ui, name, regular(12.0)) + 46.0 + TAB_CLOSE_W
+/// A view tab's width: its name, icon, padding and close button, but no wider than `most`, the
+/// strip, so a map too narrow for the whole name still shows the tab (its name cut short).
+fn view_tab_w(ui: &Ui, name: &str, most: f32) -> f32 {
+    (crate::widgets::text_w(ui, name, regular(12.0)) + 46.0 + TAB_CLOSE_W).min(most)
+}
+
+/// A view tab's name after its icon, cut short with an ellipsis where the tab is too narrow for it.
+fn paint_tab_name(ui: &Ui, tr: Rect, name: &str, is: bool, t: &Tokens) {
+    let (font, color) = if is { (semibold(12.0), t.text) } else { (regular(12.0), t.text_dim) };
+    let mut job = egui::text::LayoutJob::simple_singleline(name.to_string(), font, color);
+    // From after the icon to a gap before the close button: a little more than the name measured
+    // in the regular face, as the tab in view draws it in semibold.
+    job.wrap = egui::text::TextWrapping::truncate_at_width((tr.width() - 28.0 - TAB_CLOSE_W - 6.0).max(0.0));
+    let galley = ui.painter().layout_job(job);
+    ui.painter().galley(pos2(tr.min.x + 28.0, tr.center().y - galley.size().y / 2.0), galley, color);
 }
 
 /// Takes the next view tab's room in the row, `w` wide, and returns its rectangle below the
@@ -4994,7 +5015,7 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let tabs = tabs.chain(p.layouts.iter().enumerate().map(|(i, l)| ((1, i), &l.name))).chain(model.iter().map(|n| ((2, 0), n)));
     let (mut start, mut span) = (0.0, (0.0, 0.0));
     for (tab, n) in tabs {
-        let w = view_tab_w(ui, n) + 2.0;
+        let w = view_tab_w(ui, n, room) + 2.0;
         if tab == in_view {
             span = (start, w);
         }
@@ -5010,7 +5031,7 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     let strip_area = crate::ribbon::arrow_scroll_area(&mut tabs_ui, t, "view_tabs", area, tips, |ui| {
         ui.horizontal(|ui| {
             ui.spacing_mut().item_spacing = vec2(2.0, 0.0);
-            close = view_tab_row(app, ui, t, follow);
+            close = view_tab_row(app, ui, t, follow, room);
         });
     });
     crate::widgets::yield_touch_drag(ui.ctx(), strip_area);
@@ -5031,16 +5052,16 @@ fn view_tabs(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
 }
 
-/// The view tabs in a row: maps, layouts, then Model Designer. The one in view scrolls into sight
-/// while `follow` says so. The map or layout whose close button was clicked, to confirm.
-fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> Option<Deletion> {
+/// The view tabs in a row: maps, layouts, then Model Designer, each at most `most` wide. The one in
+/// view scrolls into sight while `follow` says so. The map or layout whose close button was clicked, to confirm.
+fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool, most: f32) -> Option<Deletion> {
     let names: Vec<String> = app.session.project.maps.iter().map(|m| m.name.clone()).collect();
     let active = if app.session.active_layout.is_some() || app.mb.shown() { usize::MAX } else { app.session.project.active_map };
     // A tab's close button asks to delete its map or layout.
     let mut close: Option<Deletion> = None;
     let mut map_tabs = Vec::with_capacity(names.len());
     for (i, n) in names.iter().enumerate() {
-        let tr = alloc_view_tab(ui, view_tab_w(ui, n));
+        let tr = alloc_view_tab(ui, view_tab_w(ui, n, most));
         let resp = ui.interact(tr, egui::Id::unique(("maptab", i)), crate::widgets::reorder_sense(ui, true));
         // Painted, so named for screen readers (and tests).
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n));
@@ -5064,13 +5085,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
             ui.painter().rect_filled(tr, CornerRadius { nw: 6, ne: 6, sw: 0, se: 0 }, t.hover);
         }
         icons::paint(ui.painter(), Rect::from_center_size(pos2(tr.min.x + 15.0, tr.center().y), vec2(15.0, 15.0)), "map", t.icon, t.accent);
-        ui.painter().text(
-            pos2(tr.min.x + 28.0, tr.center().y),
-            Align2::LEFT_CENTER,
-            n,
-            if is { semibold(12.0) } else { regular(12.0) },
-            if is { t.text } else { t.text_dim },
-        );
+        paint_tab_name(ui, tr, n, is, t);
         // Over the tab's fill, so painted after it.
         if tab_close(ui, t, tr, egui::Id::unique(("maptab_close", i)), is, !last, tip) {
             close = Some(Deletion::Map(n.clone()));
@@ -5091,7 +5106,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
     let layouts: Vec<String> = app.session.project.layouts.iter().map(|l| l.name.clone()).collect();
     let mut layout_tabs = Vec::with_capacity(layouts.len());
     for (i, n) in layouts.iter().enumerate() {
-        let tr = alloc_view_tab(ui, view_tab_w(ui, n));
+        let tr = alloc_view_tab(ui, view_tab_w(ui, n, most));
         let resp = ui.interact(tr, egui::Id::unique(("layouttab", i)), crate::widgets::reorder_sense(ui, true));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, n));
         let dragging = drag_tab(ui, &resp, true, n);
@@ -5117,13 +5132,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
             t.icon,
             t.accent,
         );
-        ui.painter().text(
-            pos2(tr.min.x + 28.0, tr.center().y),
-            Align2::LEFT_CENTER,
-            n,
-            if is { semibold(12.0) } else { regular(12.0) },
-            if is { t.text } else { t.text_dim },
-        );
+        paint_tab_name(ui, tr, n, is, t);
         // Over the tab's fill, so painted after it.
         if tab_close(ui, t, tr, egui::Id::unique(("layouttab_close", i)), is, true, tl!("Delete Layout")) {
             close = Some(Deletion::Layout(n.clone()));
@@ -5140,7 +5149,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
     }
     // Model Designer, after the layouts.
     if let Some(n) = model_tab_name(app) {
-        let tr = alloc_view_tab(ui, view_tab_w(ui, &n));
+        let tr = alloc_view_tab(ui, view_tab_w(ui, &n, most));
         let resp = ui.interact(tr, egui::Id::unique("modeltab"), Sense::click());
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &n));
         let is = app.mb.shown();
@@ -5164,13 +5173,7 @@ fn view_tab_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, follow: bool) -> 
             t.icon,
             t.accent,
         );
-        ui.painter().text(
-            pos2(tr.min.x + 28.0, tr.center().y),
-            Align2::LEFT_CENTER,
-            &n,
-            if is { semibold(12.0) } else { regular(12.0) },
-            if is { t.text } else { t.text_dim },
-        );
+        paint_tab_name(ui, tr, &n, is, t);
         if tab_close(ui, t, tr, egui::Id::unique("modeltab_close"), is, true, tl!("Close Model Designer")) {
             let _ = app.run("ui.modelDesigner", json!({"close": true}));
         }

@@ -3697,7 +3697,7 @@ fn geolibre_card(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// (`shown_below`), not when the Locate… error drawn below it already says it.
 fn geolibre_passed_over(app: &RustGisApp, ui: &mut Ui, t: &Tokens, shown_below: bool) {
     // None under the layout tests, as `geolibre_status` says: what a machine has installed differs.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
     if crate::i18n::pseudo::on() {
         return;
     }
@@ -4788,7 +4788,11 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 _ => "proportional",
             };
             let sel = if app.ui.symbology_pending.is_some() { *code == "unique" } else { cur_kind == *label };
-            let (r, resp) = ui.allocate_exact_size(vec2(68.0, 56.0), Sense::click());
+            // The caption is the label's first word; the button grows to it where a language's
+            // first word runs long, and the row wraps.
+            let short = tl!(label).split(' ').next().unwrap_or(label);
+            let width = (crate::widgets::text_w(ui, short, regular(11.0)) + 12.0).max(68.0);
+            let (r, resp) = ui.allocate_exact_size(vec2(width, 56.0), Sense::click());
             resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, sel, tl!(*label)));
             ui.painter().rect_filled(
                 r,
@@ -4814,7 +4818,6 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 t.icon,
                 t.accent,
             );
-            let short = tl!(label).split(' ').next().unwrap_or(label);
             ui.painter().text(pos2(r.center().x, r.max.y - 11.0), Align2::CENTER_CENTER, short, regular(11.0), t.text);
             if resp.on_hover_text(tl!(*label)).clicked() && !sel {
                 if *code == "unique" && !all.is_empty() {
@@ -5386,7 +5389,7 @@ fn transparency_drag(app: &mut RustGisApp, ui: &Ui, r: &egui::Response, l: &Laye
 /// The GeoLibre runner's status, as `gp::geolibre_status` gives it. The layout tests see none
 /// installed on every machine, as most people first do.
 fn geolibre_status() -> Value {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
     if crate::i18n::pseudo::on() {
         return json!({"supported": true, "web": false, "available": false, "installed": false, "tools": 0});
     }
@@ -5396,7 +5399,7 @@ fn geolibre_status() -> Value {
 /// The GeoLibre runner's tools, as `gp::geolibre_tools` gives them: none under the layout tests,
 /// as [`geolibre_status`] says.
 pub(crate) fn geolibre_tools() -> &'static [rustgis_engine::analysis::ToolSpec] {
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
     if crate::i18n::pseudo::on() {
         return &[];
     }

@@ -238,6 +238,7 @@ pub(crate) fn strip(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 assistant::stop(app);
             }
             let (rect, response) = ui.allocate_exact_size(Vec2::new(ui.available_width(), TARGET), Sense::click());
+            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Show the Assistant")));
             let mut job = egui::text::LayoutJob::simple_singleline(doing(app), egui::FontId::proportional(14.0), t.text);
             job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
             let galley = ui.painter().layout_job(job);

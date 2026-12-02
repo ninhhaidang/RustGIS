@@ -1,0 +1,505 @@
+//! The desktop window's surfaces: each ribbon tab, Workflows section, listed pane, dialog and main
+//! view, and the start page.
+
+use super::*;
+use crate::{LeftPane, RightPane};
+use serde_json::json;
+
+/// A laptop's window, then the desktop app's smallest (`with_min_inner_size` in `apps/rustgis`).
+const SIZES: [Vec2; 2] = [vec2(1280.0, 720.0), vec2(900.0, 560.0)];
+/// The surfaces are tested in this many parts, side by side.
+const PARTS: usize = 4;
+
+/// Problems there are today, as [`problems`] names them. Only take lines out: a new problem is
+/// fixed, not listed, and a line whose problem is gone fails the test.
+const KNOWN: &[&str] = &[];
+
+/// The command that opens each pane. A new pane doesn't compile until it has one here, or `None`
+/// where it needs what the sample project hasn't got.
+fn pane_command(pane: RightPane) -> Option<&'static str> {
+    Some(match pane {
+        RightPane::Geoprocessing => "ui.pane.geoprocessing",
+        RightPane::Symbology => "ui.pane.symbology",
+        RightPane::History => "ui.pane.history",
+        RightPane::Editing => "ui.pane.editing",
+        RightPane::Annotation => "ui.pane.annotation",
+        RightPane::Design => "ui.pane.design",
+        RightPane::Script => "ui.pane.script",
+        RightPane::Tasks => "ui.pane.tasks",
+        RightPane::Jobs => "ui.pane.jobs",
+        RightPane::Profile => "ui.pane.profile",
+        RightPane::TimeSeries => "ui.pane.timeSeries",
+        RightPane::Diagnostics => "ui.pane.diagnostics",
+        RightPane::DiagnosticLog => "ui.pane.diagnosticLog",
+        RightPane::Infographics => "ui.pane.infographics",
+        RightPane::Report => "ui.pane.report",
+        RightPane::Presentation => "ui.pane.presentation",
+        RightPane::Notebook => "ui.pane.notebook",
+        RightPane::Assistant => "ui.pane.assistant",
+        RightPane::Shares => "ui.pane.shares",
+        RightPane::Sql => "ui.pane.sql",
+        RightPane::Directions => "ui.pane.directions",
+        RightPane::Bookmarks => "ui.pane.bookmarks",
+        RightPane::Format => "ui.pane.format",
+        RightPane::Labeling => "ui.pane.labeling",
+        RightPane::LayerProperties => "ui.pane.layerProperties",
+        // Opened by section, by service and by a plugin: the first two are surfaces of their own.
+        RightPane::Workflows | RightPane::WebData | RightPane::Plugin => return None,
+    })
+}
+
+const PANES: [RightPane; 25] = [
+    RightPane::Geoprocessing,
+    RightPane::Symbology,
+    RightPane::History,
+    RightPane::Editing,
+    RightPane::Annotation,
+    RightPane::Design,
+    RightPane::Script,
+    RightPane::Tasks,
+    RightPane::Jobs,
+    RightPane::Profile,
+    RightPane::TimeSeries,
+    RightPane::Diagnostics,
+    RightPane::DiagnosticLog,
+    RightPane::Infographics,
+    RightPane::Report,
+    RightPane::Presentation,
+    RightPane::Notebook,
+    RightPane::Assistant,
+    RightPane::Shares,
+    RightPane::Sql,
+    RightPane::Directions,
+    RightPane::Bookmarks,
+    RightPane::Format,
+    RightPane::Labeling,
+    RightPane::LayerProperties,
+];
+
+/// The dialogs that open on the sample project. Natural Earth isn't one: it downloads as it opens.
+const DIALOGS: &[&str] = &[
+    "selectByAttributes",
+    "goToXY",
+    "createPointXY",
+    "bookmark",
+    "addField",
+    "calculateField",
+    "calculateGeometry",
+    "renameLayer",
+    "renameMap",
+    "coordinateSystem",
+    "projectProperties",
+    "defineProjection",
+    "addShapefile",
+    "camera",
+    "addTiles",
+    "basemap",
+    "body",
+    "addSample",
+    "layerTemplate",
+    "addPolyline",
+    "addCsv",
+    "addDxf",
+    "findPlace",
+    "geocode",
+    "addUrl",
+    "addService",
+    "addDatabase",
+    "zarr",
+    "exportLayer",
+    "saveProject",
+    "exportOrbit",
+    "publicationWizard",
+    "opendata",
+    "sourcecoop",
+];
+
+/// The start page's pages tested.
+const START_PAGES: [&str; 2] = ["open", "about"];
+
+/// Every surface tested.
+fn surfaces() -> Vec<Surface> {
+    let cities = ("layer.select", json!({"layer": "Cities"}));
+    let mut all: Vec<Surface> = Vec::new();
+    // The Imagery extension's tab too: it is on by default.
+    let imagery = rustgis_engine::extensions::tab_id("imagery");
+    for tab in crate::ribbon::TABS.into_iter().map(String::from).chain([imagery]) {
+        let name = format!("ribbon {}", tab.trim_start_matches("extension:"));
+        // Home is the tab the bare window shows.
+        let home = tab == crate::ribbon::TABS[0];
+        let surface = Surface::new(name, vec![("ui.tab", json!({"tab": tab.clone()}))], move |a, _| a.ui.tab == tab);
+        all.push(if home { surface.bare() } else { surface.whole() });
+    }
+    for pane in PANES {
+        let commands = pane_command(pane).map(|id| vec![cities.clone(), (id, Value::Null)]).unwrap_or_default();
+        all.push(Surface::new(format!("pane {pane:?}"), commands, move |a, _| a.ui.right == Some(pane)));
+    }
+    for tab in ["general", "source", "display", "query", "time"] {
+        let topic = crate::layerprops::Topic::parse(tab);
+        all.push(Surface::new(
+            format!("layer properties {tab}"),
+            vec![cities.clone(), ("ui.pane.layerProperties", json!({"tab": tab}))],
+            move |a, _| a.ui.right == Some(RightPane::LayerProperties) && Some(a.ui.layer_properties_tab) == topic,
+        ));
+    }
+    for (section, _) in crate::analysispane::SECTIONS {
+        all.push(Surface::new(
+            format!("workflows {section}"),
+            vec![cities.clone(), ("ui.pane.workflows", json!({"section": section}))],
+            move |a, _| a.ui.right == Some(RightPane::Workflows) && a.workflow.section == *section,
+        ));
+    }
+    for name in DIALOGS {
+        let commands = vec![cities.clone(), ("ui.dialog", json!({"name": name, "layer": "Cities"}))];
+        // A Web Data service opens in the right pane.
+        all.push(match crate::panes::web_data_name(name) {
+            Some(service) => Surface::new(format!("dialog {name}"), commands, move |a, _| {
+                a.ui.right == Some(RightPane::WebData) && a.ui.web_data == service
+            }),
+            None => Surface::new(format!("dialog {name}"), commands, move |a, _| a.dialogs.open == Some(*name)),
+        });
+    }
+    let table = ("table.open", json!({"layer": "Cities"}));
+    let layout = ("layout.new", json!({"page": "a4", "template": "map"}));
+    let designer = ("ui.modelDesigner", Value::Null);
+    let symbology = ("ui.pane.symbology", Value::Null);
+    let with_pane = |a: &RustGisApp| a.ui.right.is_some();
+    // A script longer than the pane: the box grows to the buttons, which must stay in reach.
+    all.push(Surface::new("pane Script, long script", vec![("ui.pane.script", Value::Null)], |a, _| a.ui.right == Some(RightPane::Script)));
+    all.push(Surface::new("left catalog", vec![("ui.pane.catalog", Value::Null)], |a, _| a.ui.left == Some(LeftPane::Catalog)));
+    all.push(Surface::new("left sources", vec![("ui.pane.sources", Value::Null)], |a, _| a.ui.left == Some(LeftPane::Sources)));
+    all.push(Surface::new("view table", vec![table.clone()], |a, _| a.session.table_layer.is_some()));
+    all.push(Surface::new("view table, pane", vec![table, cities.clone(), symbology.clone()], move |a, _| {
+        a.session.table_layer.is_some() && with_pane(a)
+    }));
+    all.push(Surface::new("view layout", vec![layout.clone()], |a, _| a.session.active_layout.is_some()));
+    all.push(Surface::new("view layout, pane", vec![layout, ("ui.pane.format", Value::Null)], move |a, _| {
+        a.session.active_layout.is_some() && with_pane(a)
+    }));
+    all.push(Surface::new("view designer", vec![designer.clone()], |a, _| a.mb.shown()));
+    all.push(Surface::new("view designer, pane", vec![designer, cities, symbology], move |a, _| a.mb.shown() && with_pane(a)));
+    for page in START_PAGES {
+        let surface = Surface::new(format!("start {page}"), vec![("ui.backstage", json!({"open": true}))], move |a, _| {
+            a.ui.backstage && a.ui.backstage_page == page
+        });
+        all.push(surface.whole().then(move |a, _| a.ui.backstage_page = page));
+    }
+    all
+}
+
+type Harness<'a> = egui_kittest::Harness<'a, RustGisApp>;
+
+impl Window for Harness<'_> {
+    fn ctx(&self) -> &egui::Context {
+        &self.ctx
+    }
+
+    fn app(&mut self) -> &mut RustGisApp {
+        self.state_mut()
+    }
+
+    fn run_steps(&mut self, steps: usize) {
+        egui_kittest::Harness::run_steps(self, steps);
+    }
+
+    fn event(&mut self, event: Event) {
+        egui_kittest::Harness::event(self, event);
+    }
+
+    fn set_size(&mut self, size: Vec2) {
+        egui_kittest::Harness::set_size(self, size);
+    }
+}
+
+/// The app's window, keeping what the check reads of each frame.
+fn harness() -> Harness<'static> {
+    let mut h: Harness = egui_kittest::Harness::builder().with_size(SIZES[0]).with_step_dt(0.25).build_ui_state(
+        |ui, app: &mut RustGisApp| {
+            let ctx = ui.ctx().clone();
+            app.logic(&ctx);
+            app.ui(ui);
+            keep_frame(&ctx);
+        },
+        app("bare"),
+    );
+    h.run_steps(6);
+    h
+}
+
+/// Where the desktop's surfaces are tested.
+fn suite() -> Suite {
+    Suite { sizes: SIZES.to_vec(), known: KNOWN, min_controls: MIN_CONTROLS, app }
+}
+
+/// Tests every [`PARTS`]th surface.
+fn check(part: usize) {
+    run(&mut harness(), &suite(), surfaces().into_iter().skip(part).step_by(PARTS).collect());
+}
+
+/// The fewest controls read on a surface, on average: a map with a pane open shows more.
+const MIN_CONTROLS: usize = 60;
+
+/// The sample project's app, with what differs between machines or costs time taken out.
+fn app(surface: &str) -> RustGisApp {
+    let mut app = RustGisApp::with_sample();
+    // Drawing the map is half the time, and no control is in it. Infographics reads the layers shown.
+    if surface != format!("pane {:?}", RightPane::Infographics) {
+        for layer in &mut app.session.map_mut().layers {
+            layer.visible = false;
+        }
+        app.session.map_mut().basemap = Default::default();
+    } else {
+        // Its labels are the map's, placed by the labeling engine.
+        for layer in &mut app.session.map_mut().layers {
+            layer.labels.enabled = false;
+        }
+    }
+    app.assistant.agents_found = Some(Default::default());
+    if surface == "pane Script, long script" {
+        app.workflow.script = (0..80).map(|i| format!("map.zoomIn {{\"step\": {i}}}\n")).collect();
+    }
+    app.ui.left = Some(LeftPane::Contents);
+    app.ui.language = "en".into();
+    app
+}
+
+#[test]
+fn every_control_can_be_reached_0() {
+    check(0);
+}
+
+#[test]
+fn every_control_can_be_reached_1() {
+    check(1);
+}
+
+#[test]
+fn every_control_can_be_reached_2() {
+    check(2);
+}
+
+#[test]
+fn every_control_can_be_reached_3() {
+    check(3);
+}
+
+/// Every surface is named once, so [`KNOWN`] lines mean one thing, and every line names one.
+#[test]
+fn known_problems_name_surfaces() {
+    let names: Vec<String> = surfaces().into_iter().map(|s| s.name).collect();
+    assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
+    for line in KNOWN {
+        assert!(names.iter().any(|n| SIZES.iter().any(|s| line.starts_with(&format!("{n} at {}: ", s.x)))), "{line}: no such surface");
+    }
+    assert!(PANES.iter().all(|p| pane_command(*p).is_some()));
+}
+
+/// The test sees a problem of each kind, and a surface that doesn't open, so a test that stopped
+/// seeing them doesn't pass.
+#[test]
+fn problems_are_seen() {
+    let draw = |add: fn(&mut egui::Ui)| {
+        let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
+            move |ui, _: &mut RustGisApp| {
+                add(ui);
+                keep_frame(ui.ctx());
+            },
+            RustGisApp::with_sample(),
+        );
+        h.run_steps(3);
+        problems(&mut h, "start test", true, &Bare::default())
+    };
+    const LABELS: [&str; 3] = ["A first long label", "A second long label", "A third long label"];
+    let wide = |ui: &mut egui::Ui| {
+        ui.horizontal(|ui| LABELS.map(|l| ui.button(l)));
+    };
+    assert_eq!(draw(wide), ["start test at 300: cut off Button \"A third long label\""]);
+    // The same row is fine where it scrolls.
+    let scrolled = |ui: &mut egui::Ui| {
+        egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal(|ui| LABELS.map(|l| ui.button(l))));
+    };
+    assert_eq!(draw(scrolled), Vec::<String>::new());
+    let on_top = |ui: &mut egui::Ui| {
+        ui.put(Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Under"));
+        ui.put(Rect::from_min_size(egui::pos2(90.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Over"));
+        // A small button wholly on another is still on it.
+        ui.put(Rect::from_min_size(egui::pos2(20.0, 80.0), vec2(120.0, 30.0)), egui::Button::new("Wide"));
+        ui.put(Rect::from_min_size(egui::pos2(40.0, 86.0), vec2(16.0, 16.0)), egui::Button::new("x"));
+    };
+    // Two pairs of the same names: two lines.
+    let twice = |ui: &mut egui::Ui| {
+        for y in [20.0, 80.0] {
+            ui.put(Rect::from_min_size(egui::pos2(20.0, y), vec2(120.0, 30.0)), egui::Button::new("Delete"));
+            ui.put(Rect::from_min_size(egui::pos2(90.0, y), vec2(120.0, 30.0)), egui::Button::new("Rename"));
+        }
+    };
+    assert_eq!(
+        draw(twice),
+        [
+            "start test at 300: overlap Button \"Delete\" and Button \"Rename\"",
+            "start test at 300: overlap Button \"Delete\" and Button \"Rename\" (2)"
+        ]
+    );
+    // Named as a tab and its close button, but not one on the other's end: still on each other.
+    let named = |ui: &mut egui::Ui| {
+        ui.put(Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Project"));
+        ui.put(Rect::from_min_size(egui::pos2(90.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Close Project"));
+    };
+    assert_eq!(draw(named), ["start test at 300: overlap Button \"Project\" and Button \"Close Project\""]);
+    assert_eq!(
+        draw(on_top),
+        ["start test at 300: overlap Button \"Under\" and Button \"Over\"", "start test at 300: overlap Button \"Wide\" and Button \"x\""]
+    );
+    // Two buttons on each other below the scrolled-to part of a list, and a control taller than
+    // the list beside a short one further down: both found once scrolled to.
+    let list = |ui: &mut egui::Ui| {
+        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+            ui.add_space(400.0);
+            let at = ui.cursor().min;
+            ui.put(Rect::from_min_size(at, vec2(120.0, 30.0)), egui::Button::new("Lower"));
+            ui.put(Rect::from_min_size(at + vec2(60.0, 0.0), vec2(120.0, 30.0)), egui::Button::new("Upper"));
+            ui.add_space(40.0);
+        });
+    };
+    assert_eq!(draw(list), ["start test at 300: overlap Button \"Lower\" and Button \"Upper\""]);
+    // Two on each other between other rows below the visible part, which are the ones scrolled to.
+    let middle = |ui: &mut egui::Ui| {
+        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+            ui.add_space(300.0);
+            let at = ui.cursor().min;
+            ui.put(Rect::from_min_size(at, vec2(120.0, 30.0)), egui::Button::new("First"));
+            ui.put(Rect::from_min_size(at + vec2(60.0, 0.0), vec2(120.0, 30.0)), egui::Button::new("Second"));
+            ui.add_space(40.0);
+            let _ = ui.add_sized(vec2(120.0, 60.0), egui::Button::new("Tallest"));
+            for _ in 0..3 {
+                let _ = ui.button("Row");
+            }
+        });
+    };
+    assert_eq!(draw(middle), ["start test at 300: overlap Button \"First\" and Button \"Second\""]);
+    let tall = |ui: &mut egui::Ui| {
+        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+            let _ = ui.add_sized(vec2(120.0, 300.0), egui::Button::new("Tall"));
+            ui.add_space(40.0);
+            let _ = ui.add_sized(vec2(120.0, 30.0), egui::Button::new("Short"));
+        });
+    };
+    assert_eq!(draw(tall), ["start test at 300: cut off Button \"Tall\" and 1 more"]);
+    // On a surface other than the ribbon's, a control the bare window hasn't got, or has
+    // elsewhere, is checked wherever it is, at the top too.
+    let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
+        |ui, _: &mut RustGisApp| {
+            ui.horizontal(|ui| LABELS.map(|l| ui.button(l)));
+            keep_frame(ui.ctx());
+        },
+        RustGisApp::with_sample(),
+    );
+    h.run_steps(3);
+    assert_eq!(problems(&mut h, "pane test", false, &Bare::default()), ["pane test at 300: cut off Button \"A third long label\""]);
+    let bare = Bare::of(&h);
+    assert_eq!(
+        problems(&mut h, "pane test", false, &bare),
+        Vec::<String>::new(),
+        "what the bare window shows is left to the ribbon's surfaces"
+    );
+    // A control of the surface on one of the window's, which stays where it was, is on it.
+    let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
+        |ui, on: &mut RustGisApp| {
+            ui.put(Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Window's"));
+            if on.ui.backstage {
+                ui.put(Rect::from_min_size(egui::pos2(90.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Surface's"));
+            }
+            keep_frame(ui.ctx());
+        },
+        RustGisApp::with_sample(),
+    );
+    h.run_steps(3);
+    let bare = Bare::of(&h);
+    h.state_mut().ui.backstage = true;
+    h.run_steps(3);
+    assert_eq!(problems(&mut h, "pane test", false, &bare), ["pane test at 300: overlap Button \"Window's\" and Button \"Surface's\""]);
+    // And one it lies on only once scrolled to: a control of the window over the middle of a list.
+    let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
+        |ui, on: &mut RustGisApp| {
+            let top = ui.cursor().min;
+            if on.ui.backstage {
+                egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+                    ui.add_space(400.0);
+                    let _ = ui.add_sized(vec2(120.0, 30.0), egui::Button::new("Deep"));
+                    ui.add_space(400.0);
+                });
+            }
+            ui.put(Rect::from_min_size(top + vec2(0.0, 85.0), vec2(120.0, 30.0)), egui::Button::new("Window's"));
+            keep_frame(ui.ctx());
+        },
+        RustGisApp::with_sample(),
+    );
+    h.run_steps(3);
+    let bare = Bare::of(&h);
+    h.state_mut().ui.backstage = true;
+    h.run_steps(3);
+    assert_eq!(
+        problems(&mut h, "pane test", false, &bare),
+        ["pane test at 300: text \"Window's\" on text \"Deep\"", "pane test at 300: overlap Button \"Deep\" and Button \"Window's\""],
+        "their labels too, once scrolled to"
+    );
+    // Text painted on text, with no control: a caption run into the next.
+    let painted = |ui: &mut egui::Ui| {
+        let font = egui::FontId::proportional(14.0);
+        ui.painter().text(egui::pos2(20.0, 20.0), egui::Align2::LEFT_TOP, "First caption", font.clone(), egui::Color32::WHITE);
+        ui.painter().text(egui::pos2(70.0, 22.0), egui::Align2::LEFT_TOP, "Second caption", font, egui::Color32::WHITE);
+    };
+    assert_eq!(draw(painted), ["start test at 300: text \"First caption\" on text \"Second caption\""]);
+    // Captions on each other in a row of a list out of view, which no probe scrolls to: compared
+    // whole, as they are in the same scrolled area.
+    let hidden = |ui: &mut egui::Ui| {
+        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
+            ui.add_space(300.0);
+            let at = ui.cursor().min;
+            let font = egui::FontId::proportional(14.0);
+            ui.painter().text(at, egui::Align2::LEFT_TOP, "Hidden first", font.clone(), egui::Color32::WHITE);
+            ui.painter().text(at + vec2(40.0, 2.0), egui::Align2::LEFT_TOP, "Hidden second", font, egui::Color32::WHITE);
+            ui.add_space(300.0);
+        });
+    };
+    assert_eq!(draw(hidden), ["start test at 300: text \"Hidden first\" on text \"Hidden second\""]);
+    // A menu longer than the window, and a context menu with two items on each other: each found
+    // once it is opened.
+    let menu = |add: fn(&mut egui::Ui)| {
+        let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
+            move |ui, _: &mut RustGisApp| {
+                add(ui);
+                keep_frame(ui.ctx());
+            },
+            RustGisApp::with_sample(),
+        );
+        h.run_steps(3);
+        menus(&mut h, "pane test", false, &Bare::default())
+    };
+    let long = |ui: &mut egui::Ui| {
+        let button = ui.button("Long menu");
+        egui::Popup::menu(&button).show(|ui| {
+            for i in 0..40 {
+                let _ = ui.button(format!("Item {i}"));
+            }
+        });
+    };
+    let found = menu(long);
+    assert!(
+        !found.is_empty()
+            && found.iter().all(|f| f.starts_with("pane test at 300: in the menu of Button \"Long menu\": cut off Button \"Item ")),
+        "{found:?}"
+    );
+    let context = |ui: &mut egui::Ui| {
+        let _ = ui.button("Row").context_menu(|ui| {
+            let at = ui.cursor().min;
+            ui.put(Rect::from_min_size(at, vec2(120.0, 24.0)), egui::Button::new("Rename"));
+            ui.put(Rect::from_min_size(at + vec2(60.0, 0.0), vec2(120.0, 24.0)), egui::Button::new("Delete"));
+        });
+    };
+    assert_eq!(menu(context), ["pane test at 300: in the menu of Button \"Row\": overlap Button \"Rename\" and Button \"Delete\""]);
+    // A command that succeeds without showing what it should.
+    let mut h = harness();
+    let unopened = Surface::new("pane Tools", vec![("ui.tab", json!({"tab": "Data"}))], |a, _| a.ui.right.is_some());
+    assert_eq!(open(&mut h, &suite(), &unopened), Err("pane Tools: not shown".into()));
+}

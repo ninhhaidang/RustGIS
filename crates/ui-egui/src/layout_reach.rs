@@ -1,26 +1,110 @@
-//! Every control on a surface can be reached: none lies on another, and none is cut off where
-//! scrolling doesn't bring it into view. Drawn in a stand-in for a long language
-//! ([`crate::i18n::pseudo`]), at the smallest window the desktop app allows and at a laptop's.
+//! Every control on a surface can be reached: none lies on another, none is cut off where
+//! scrolling doesn't bring it into view, and no text is painted on other text; the same for each
+//! menu on it, opened in turn. Drawn in a stand-in for a long language ([`crate::i18n::pseudo`]).
+//!
+//! The desktop's surfaces are in `desktop`; the phone's, in `rustgis-ui-touch`, which reaches
+//! this through the `testing` feature and drives its own window ([`Window`]).
 //!
 //! It runs on Linux only: what a surface says differs a little by platform (shortcuts, tools found),
 //! and one is enough to see a row that doesn't fit.
 //!
-//! What it can't see: text painted without a widget, menus until they are opened, and the phone.
+//! What it can't see: text in an image (a map's labels are the map's), a menu within a menu, and a
+//! popup given an id of its own.
 
+use crate::RustGisApp;
 use crate::i18n::pseudo;
-use crate::{LeftPane, RightPane, RustGisApp};
 use egui::accesskit::{Action, ActionRequest, Role, TreeId};
 use egui::{Event, Id, LayerId, Rect, Vec2, vec2};
-use egui_kittest::kittest::NodeT;
-use serde_json::{Value, json};
-use std::cell::Cell;
-use std::collections::{BTreeSet, HashMap};
+use serde_json::Value;
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 thread_local! {
     /// Downloads started on this thread through `fetch_within` or the catalogs' `fetch`, so a
     /// surface that downloads that way as it opens fails however quickly the download ends. Code
     /// that calls `cache::download` itself isn't counted.
     static DOWNLOADS: Cell<usize> = const { Cell::new(0) };
+    /// The text painted in the last frame, read before the frame ends: its output has no layers.
+    static PAINTED: RefCell<Vec<Painted>> = const { RefCell::new(Vec::new()) };
+    /// The role and name of each widget the last frame gave one (`widget_info`).
+    static NAMED: RefCell<HashMap<Id, (Role, String)>> = RefCell::new(HashMap::new());
+}
+
+/// The window a surface is shown in: the app, run a frame at a time (as `egui_kittest`'s harness
+/// runs one), each frame ending in [`keep_frame`].
+pub trait Window {
+    /// The window's context.
+    fn ctx(&self) -> &egui::Context;
+    /// The app it shows.
+    fn app(&mut self) -> &mut RustGisApp;
+    /// Runs `steps` frames.
+    fn run_steps(&mut self, steps: usize);
+    /// Queues `event` for the next frame.
+    fn event(&mut self, event: Event);
+    /// Makes the window `size`.
+    fn set_size(&mut self, size: Vec2);
+}
+
+/// A line of text painted in a frame: a control's label, or text painted without one.
+#[derive(Clone, Debug)]
+struct Painted {
+    layer: LayerId,
+    text: String,
+    /// Where it is, cut to its clip rectangle: empty when it is out of view.
+    rect: Rect,
+    /// All of it, in view or not.
+    full: Rect,
+    /// What clips it: two lines clipped alike are in the same scrolled area.
+    clip: Rect,
+}
+
+/// Keeps what the check reads of this frame: the text painted, and each widget's role and name.
+/// The window calls it at the end of each frame, after the app has drawn.
+pub fn keep_frame(ctx: &egui::Context) {
+    let ids: Vec<Id> = ctx.viewport(|v| v.this_pass.widgets.layers().flat_map(|(_, w)| w.iter().map(|w| w.id)).collect());
+    let named = ids
+        .into_iter()
+        .filter(|id| ctx.has_accesskit_node(*id))
+        .filter_map(|id| {
+            let found = ctx.accesskit_node_builder(id, |node| {
+                let label = node.label().or_else(|| node.placeholder()).unwrap_or_default().to_string();
+                (node.role(), label)
+            });
+            found.map(|named| (id, named))
+        })
+        .collect();
+    NAMED.set(named);
+    let mut layers: HashSet<LayerId> = ctx.memory(|m| m.areas().visible_layer_ids().into_iter().collect());
+    layers.insert(LayerId::background());
+    ctx.viewport(|v| layers.extend(v.this_pass.widgets.layers().map(|(l, _)| *l)));
+    let mut out = Vec::new();
+    ctx.graphics(|g| {
+        for layer in layers {
+            for s in g.get(layer).into_iter().flat_map(|list| list.all_entries()) {
+                text_rows(layer, s.clip_rect, &s.shape, &mut out);
+            }
+        }
+    });
+    PAINTED.set(out);
+}
+
+/// The rows of text in `shape`, cut to `clip`.
+fn text_rows(layer: LayerId, clip: Rect, shape: &egui::Shape, out: &mut Vec<Painted>) {
+    match shape {
+        egui::Shape::Vec(shapes) => shapes.iter().for_each(|s| text_rows(layer, clip, s, out)),
+        egui::Shape::Text(t) if t.angle == 0.0 && t.opacity_factor > 0.0 => {
+            for row in &t.galley.rows {
+                let text: String = row.row.glyphs.iter().map(|g| g.chr).collect();
+                // Spaces before a label leave room for its icon, painted there.
+                let full = row.rect_without_leading_space().translate(t.pos.to_vec2());
+                let rect = full.intersect(clip);
+                if !text.trim().is_empty() && full.width() > SLACK && full.height() > SLACK {
+                    out.push(Painted { layer, text, rect, full, clip });
+                }
+            }
+        }
+        _ => {}
+    }
 }
 
 /// Counts a download started.
@@ -28,21 +112,8 @@ pub(crate) fn downloaded() {
     DOWNLOADS.set(DOWNLOADS.get() + 1);
 }
 
-type Harness<'a> = egui_kittest::Harness<'a, RustGisApp>;
-
-/// A laptop's window, then the desktop app's smallest (`with_min_inner_size` in `apps/rustgis`).
-const SIZES: [Vec2; 2] = [vec2(1280.0, 720.0), vec2(900.0, 560.0)];
-/// The surfaces are tested in this many parts, side by side.
-const PARTS: usize = 4;
 /// How much of a control may be covered or cut off: rounding and borders.
 const SLACK: f32 = 2.5;
-
-/// Problems there are today, as [`problems`] names them. Only take lines out: a new problem is
-/// fixed, not listed, and a line whose problem is gone fails the test.
-const KNOWN: &[&str] = &[
-    // A pane this wide leaves the map less room than one tab.
-    r#"pane Notebook at 900: cut off Button "World""#,
-];
 
 /// A control drawn in the last frame.
 #[derive(Clone)]
@@ -69,41 +140,21 @@ impl Control {
     }
 }
 
-/// Whether a user works a widget of this role.
+/// Whether a user works a widget of this role. Not an edge that resizes a panel or window: those
+/// lie along other controls by design, and meet at corners.
 fn interactive(role: Role) -> bool {
-    use Role::*;
-    matches!(
-        role,
-        Button
-            | CheckBox
-            | RadioButton
-            | ComboBox
-            | Link
-            | TextInput
-            | MultilineTextInput
-            | Slider
-            | SpinButton
-            | ColorWell
-            | Switch
-            | MenuItem
-            | Tab
-    )
+    egui::accessibility::is_input(role) && role != Role::Splitter
 }
 
 /// The controls drawn in the last frame.
-fn controls(h: &Harness) -> Vec<Control> {
-    let mut named = HashMap::new();
-    for node in h.root().children_recursive() {
-        let node = node.accesskit_node();
-        let label = node.label().or_else(|| node.placeholder().map(String::from)).unwrap_or_default();
-        named.insert(node.locate().0.0, (node.role(), label));
-    }
-    h.ctx.viewport(|v| {
+fn controls(h: &dyn Window) -> Vec<Control> {
+    let named = NAMED.with_borrow(|n| n.clone());
+    h.ctx().viewport(|v| {
         let widgets = v.prev_pass.widgets.layers().flat_map(|(layer, widgets)| widgets.iter().map(move |w| (*layer, w)));
         widgets
             .filter(|(_, w)| w.visible && w.rect.is_finite() && w.rect.width() > SLACK && w.rect.height() > SLACK)
             .filter_map(|(layer, w)| {
-                let (role, label) = named.get(&w.id.value())?.clone();
+                let (role, label) = named.get(&w.id)?.clone();
                 interactive(role).then_some(Control {
                     id: w.id,
                     parent: w.parent_id,
@@ -153,7 +204,7 @@ fn lie_on(a: &Control, b: &Control, both: Rect) -> bool {
 
 /// Scrolls the control into view, as a screen reader asks for it. `None` when it is gone then;
 /// else it where it is then, and the controls it lies on there.
-fn cut_after_scrolling(h: &mut Harness, id: Id) -> Option<(Control, Vec<Control>)> {
+fn cut_after_scrolling(h: &mut dyn Window, id: Id) -> Option<(Control, Vec<Control>)> {
     let request = ActionRequest { action: Action::ScrollIntoView, target_tree: TreeId::ROOT, target_node: id.accesskit_id(), data: None };
     h.event(Event::AccessKitActionRequest(request));
     h.run_steps(3);
@@ -166,25 +217,80 @@ fn cut_after_scrolling(h: &mut Harness, id: Id) -> Option<(Control, Vec<Control>
 /// may have. Each costs a scroll; a surface with more fails rather than leaving some unchecked.
 const MOST_CLIPS: usize = 80;
 
-/// Where each control of the bare window is, and what of it is in view.
-type Bare = HashMap<Id, (Rect, Rect)>;
+/// What the bare window shows: where each control is and what of it is in view, and the text
+/// painted, with where.
+#[derive(Default)]
+struct Bare {
+    controls: HashMap<Id, (Rect, Rect)>,
+    /// Each caption, by layer, text and place, with how many times it is painted there.
+    texts: HashMap<(LayerId, String, [i32; 4]), usize>,
+    /// Layers left out altogether: under a menu, what the surface shows.
+    under: HashSet<LayerId>,
+}
+
+impl Bare {
+    /// What the harness shows now.
+    fn of(h: &dyn Window) -> Self {
+        let controls = controls(h).iter().map(|c| (c.id, (c.rect, c.seen))).collect();
+        let mut texts = HashMap::new();
+        PAINTED.with_borrow(|p| p.iter().for_each(|t| *texts.entry((t.layer, t.text.clone(), corners(t.full))).or_default() += 1));
+        Bare { controls, texts, under: HashSet::new() }
+    }
+}
+
+/// `r`'s corners, to the pixel.
+fn corners(r: Rect) -> [i32; 4] {
+    [r.min.x, r.min.y, r.max.x, r.max.y].map(|v| v.round() as i32)
+}
 
 /// Whether `c` is where the bare window has it, so its own surfaces test it.
 fn unmoved(bare: &Bare, c: &Control) -> bool {
-    bare.get(&c.id).is_some_and(|(rect, seen)| {
+    bare.controls.get(&c.id).is_some_and(|(rect, seen)| {
         let same = |a: Rect, b: Rect| (a.min - b.min).length() < 0.5 && (a.max - b.max).length() < 0.5;
         same(*rect, c.rect) && same(*seen, c.seen)
     })
 }
 
+/// Text painted on other text in the last frame, in the part of each in view: a caption over a
+/// caption, a label run past its control's edge onto the next. Text the bare window shows where it
+/// shows it is left to the surfaces of the whole window, as its controls are.
+fn text_on_text(at: &str, whole_window: bool, bare: &Bare) -> BTreeSet<String> {
+    let texts: Vec<Painted> = PAINTED.with_borrow(|p| p.iter().filter(|t| !bare.under.contains(&t.layer)).cloned().collect());
+    // Which are the bare window's, each of its captions matched once: one more like it is new.
+    let mut left = bare.texts.clone();
+    let window: Vec<bool> = texts
+        .iter()
+        .map(|t| {
+            let n = left.get_mut(&(t.layer, t.text.clone(), corners(t.full)));
+            !whole_window && n.is_some_and(|n| std::mem::replace(n, n.saturating_sub(1)) > 0)
+        })
+        .collect();
+    let mut found = BTreeSet::new();
+    for (i, a) in texts.iter().enumerate() {
+        for (j, b) in texts.iter().enumerate().skip(i + 1) {
+            // In the same scrolled area, whole, wherever it is scrolled: a row out of view counts.
+            let both = if a.clip == b.clip { a.full.intersect(b.full) } else { a.rect.intersect(b.rect) };
+            // A halo or shadow is the same text again, a pixel or two off; the same text in the same
+            // place is two captions drawn on each other.
+            let apart = (a.full.center() - b.full.center()).length();
+            let halo = a.text == b.text && apart > 0.1 && apart < 3.0;
+            if a.layer != b.layer || both.width() <= SLACK || both.height() <= SLACK || halo || (window[i] && window[j]) {
+                continue;
+            }
+            let (a, b) = if (a.full.min.y, a.full.min.x) <= (b.full.min.y, b.full.min.x) { (a, b) } else { (b, a) };
+            found.insert(format!("{at}: text \"{}\" on text \"{}\"", pseudo::unpadded(&a.text), pseudo::unpadded(&b.text)));
+        }
+    }
+    found
+}
+
 /// The problems on the surface shown, each as `surface at width: what control`.
-fn problems(h: &mut Harness, surface: &str, bare: &Bare) -> Vec<String> {
-    let at = format!("{surface} at {}", h.ctx.content_rect().width());
+fn problems(h: &mut dyn Window, surface: &str, whole_window: bool, bare: &Bare) -> Vec<String> {
+    let at = format!("{surface} at {}", h.ctx().content_rect().width());
     let mut found = Vec::new();
-    let all = controls(h);
-    // What the bare window shows (the header, the ribbon, the Layers pane) is tested on the ribbon's
-    // own surfaces, not again on each of the rest, unless this surface moves or narrows it.
-    let whole_window = surface.starts_with("ribbon ") || surface.starts_with("start ");
+    let all: Vec<Control> = controls(h).into_iter().filter(|c| !bare.under.contains(&c.layer)).collect();
+    // What the bare window shows (the header, the ribbon, the Layers pane) is tested on the surfaces
+    // of the whole window, not again on each of the rest, unless this surface moves or narrows it.
     let here: Vec<&Control> = all.iter().filter(|c| whole_window || !unmoved(bare, c)).collect();
     // Each pair once, by its controls: two pairs of the same names are two problems.
     let mut overlaps: HashMap<(u64, u64), String> = HashMap::new();
@@ -240,11 +346,18 @@ fn problems(h: &mut Harness, surface: &str, bare: &Bare) -> Vec<String> {
             }
         }
     }
+    // Text painted on other text: before the probes, and after each for rows it scrolled into
+    // view.
+    let on_text = text_on_text(&at, whole_window, bare);
+    found.extend(on_text.iter().cloned());
     // Scrolled into view, a control is checked again for lying on another: one out of view had no
     // part in view to compare.
-    let mut probe = |h: &mut Harness, c: &Control, more: &str, found: &mut Vec<String>| match cut_after_scrolling(h, c.id) {
+    // Text on text each probe brings into view, before the next scrolls it away again.
+    let mut scrolled = BTreeSet::new();
+    let mut probe = |h: &mut dyn Window, c: &Control, more: &str, found: &mut Vec<String>| match cut_after_scrolling(h, c.id) {
         None => found.push(format!("{at}: gone when scrolled to {}{more}", c.name())),
         Some((now, on)) => {
+            scrolled.extend(text_on_text(&at, whole_window, bare));
             if now.cut().max_elem() > SLACK {
                 found.push(format!("{at}: cut off {}{more}", c.name()));
             }
@@ -277,6 +390,7 @@ fn problems(h: &mut Harness, surface: &str, bare: &Bare) -> Vec<String> {
             probe(h, tallest, "", &mut found);
         }
     }
+    found.extend(scrolled.difference(&on_text).cloned());
     let mut overlaps: Vec<String> = overlaps.into_values().collect();
     overlaps.sort();
     found.extend(overlaps);
@@ -292,463 +406,222 @@ fn problems(h: &mut Harness, surface: &str, bare: &Bare) -> Vec<String> {
         .collect()
 }
 
-/// The command that opens each pane. A new pane doesn't compile until it has one here, or `None`
-/// where it needs what the sample project hasn't got.
-fn pane_command(pane: RightPane) -> Option<&'static str> {
-    Some(match pane {
-        RightPane::Geoprocessing => "ui.pane.geoprocessing",
-        RightPane::Symbology => "ui.pane.symbology",
-        RightPane::History => "ui.pane.history",
-        RightPane::Editing => "ui.pane.editing",
-        RightPane::Annotation => "ui.pane.annotation",
-        RightPane::Design => "ui.pane.design",
-        RightPane::Script => "ui.pane.script",
-        RightPane::Tasks => "ui.pane.tasks",
-        RightPane::Jobs => "ui.pane.jobs",
-        RightPane::Profile => "ui.pane.profile",
-        RightPane::TimeSeries => "ui.pane.timeSeries",
-        RightPane::Diagnostics => "ui.pane.diagnostics",
-        RightPane::DiagnosticLog => "ui.pane.diagnosticLog",
-        RightPane::Infographics => "ui.pane.infographics",
-        RightPane::Report => "ui.pane.report",
-        RightPane::Presentation => "ui.pane.presentation",
-        RightPane::Notebook => "ui.pane.notebook",
-        RightPane::Assistant => "ui.pane.assistant",
-        RightPane::Shares => "ui.pane.shares",
-        RightPane::Sql => "ui.pane.sql",
-        RightPane::Directions => "ui.pane.directions",
-        RightPane::Bookmarks => "ui.pane.bookmarks",
-        RightPane::Format => "ui.pane.format",
-        RightPane::Labeling => "ui.pane.labeling",
-        RightPane::LayerProperties => "ui.pane.layerProperties",
-        // Opened by section, by service and by a plugin: the first two are surfaces of their own.
-        RightPane::Workflows | RightPane::WebData | RightPane::Plugin => return None,
-    })
+/// The menus on the surface shown, each opened in turn: the problems in each, as
+/// `surface at width: in the menu of control: what control`.
+///
+/// A menu is found by its popup: egui keeps a popup open only while it is drawn, so one opened for
+/// a control stays open only when the control has one (`Popup::menu`, a combo box, a context
+/// menu). A popup given an id of its own isn't found, nor a menu within a menu.
+fn menus(h: &mut dyn Window, surface: &str, whole_window: bool, bare: &Bare) -> Vec<String> {
+    let at = format!("{surface} at {}", h.ctx().content_rect().width());
+    let mut found = Vec::new();
+    let before = controls(h);
+    let mut shown = Bare::of(h);
+    // Every layer drawn on: a menu draws on one of its own.
+    let drawn = |h: &dyn Window| -> HashSet<LayerId> {
+        // An empty list (nothing to pick yet) is open too: its area is shown.
+        let mut layers: HashSet<LayerId> = h.ctx().memory(|m| m.areas().visible_layer_ids().into_iter().collect());
+        layers.extend(controls(h).iter().map(|c| c.layer));
+        layers.extend(PAINTED.with_borrow(|p| p.iter().map(|t| t.layer).collect::<Vec<_>>()));
+        layers
+    };
+    let layers = drawn(h);
+    shown.under = layers.clone();
+    let mut openers: Vec<Control> = before.iter().filter(|c| whole_window || !unmoved(bare, c)).cloned().collect();
+    openers.sort_by(|a, b| (a.rect.min.y, a.rect.min.x).partial_cmp(&(b.rect.min.y, b.rect.min.x)).unwrap_or(std::cmp::Ordering::Equal));
+    for c in openers {
+        let popup = c.id.with("popup");
+        egui::Popup::open_id(h.ctx(), popup);
+        // Opened, a long menu takes a few frames to settle: its first is laid out to measure it.
+        h.run_steps(4);
+        if !egui::Popup::is_id_open(h.ctx(), popup) {
+            continue;
+        }
+        // A context menu opens where it is clicked: open it so.
+        if drawn(h).is_subset(&layers) {
+            egui::Popup::close_all(h.ctx());
+            h.run_steps(1);
+            // Scrolled into view first, as a user would: checking the surface can have scrolled its
+            // list so the row is a sliver at the edge.
+            let Some((now, _)) = cut_after_scrolling(h, c.id) else { continue };
+            let pos = now.seen.center();
+            h.event(Event::PointerMoved(pos));
+            h.run_steps(1);
+            for pressed in [true, false] {
+                h.event(Event::PointerButton { pos, button: egui::PointerButton::Secondary, pressed, modifiers: Default::default() });
+                h.run_steps(1);
+            }
+            h.run_steps(4);
+        }
+        let menu = format!("{at}: in the menu of {}: ", c.name());
+        // Its own popup, open and drawn: a click that opened another's isn't this menu.
+        if !egui::Popup::is_id_open(h.ctx(), popup) || drawn(h).is_subset(&layers) {
+            found.push(format!("{menu}it doesn't open"));
+        } else {
+            // Only the menu's own controls and text: what was shown before is the surface's.
+            for p in problems(h, "menu", false, &shown) {
+                found.push(format!("{menu}{}", p.split_once(": ").map_or(p.as_str(), |(_, what)| what)));
+            }
+        }
+        egui::Popup::close_all(h.ctx());
+        h.event(Event::PointerGone);
+        h.run_steps(2);
+    }
+    found
 }
 
-const PANES: [RightPane; 25] = [
-    RightPane::Geoprocessing,
-    RightPane::Symbology,
-    RightPane::History,
-    RightPane::Editing,
-    RightPane::Annotation,
-    RightPane::Design,
-    RightPane::Script,
-    RightPane::Tasks,
-    RightPane::Jobs,
-    RightPane::Profile,
-    RightPane::TimeSeries,
-    RightPane::Diagnostics,
-    RightPane::DiagnosticLog,
-    RightPane::Infographics,
-    RightPane::Report,
-    RightPane::Presentation,
-    RightPane::Notebook,
-    RightPane::Assistant,
-    RightPane::Shares,
-    RightPane::Sql,
-    RightPane::Directions,
-    RightPane::Bookmarks,
-    RightPane::Format,
-    RightPane::Labeling,
-    RightPane::LayerProperties,
-];
+/// A surface: what a user sees at once, such as a pane, a dialog or a phone's sheet.
+pub struct Surface {
+    /// Its name, which starts each problem found on it.
+    pub name: String,
+    /// The commands that show it, run on a fresh app.
+    pub commands: Vec<(&'static str, Value)>,
+    /// What else readies it, after the commands: a page picked, a sheet raised in egui's memory.
+    pub then: Box<dyn Fn(&mut RustGisApp, &egui::Context)>,
+    /// Whether it is shown.
+    pub shown: Box<dyn Fn(&RustGisApp, &egui::Context) -> bool>,
+    /// It is the whole window (a ribbon tab, the start page): what the bare window shows is tested
+    /// on it, rather than left to the surfaces that are.
+    pub whole: bool,
+    /// It shows the window as it is with nothing opened (the first ribbon tab, the phone's map),
+    /// so it needn't show a control the bare window hasn't got.
+    pub bare: bool,
+}
 
-/// The dialogs that open on the sample project. Natural Earth isn't one: it downloads as it opens.
-const DIALOGS: &[&str] = &[
-    "selectByAttributes",
-    "goToXY",
-    "createPointXY",
-    "bookmark",
-    "addField",
-    "calculateField",
-    "calculateGeometry",
-    "renameLayer",
-    "renameMap",
-    "coordinateSystem",
-    "projectProperties",
-    "defineProjection",
-    "addShapefile",
-    "camera",
-    "addTiles",
-    "basemap",
-    "body",
-    "addSample",
-    "layerTemplate",
-    "addPolyline",
-    "addCsv",
-    "addDxf",
-    "findPlace",
-    "geocode",
-    "addUrl",
-    "addService",
-    "addDatabase",
-    "zarr",
-    "exportLayer",
-    "saveProject",
-    "exportOrbit",
-    "publicationWizard",
-    "opendata",
-    "sourcecoop",
-];
+impl Surface {
+    /// `name`, shown by `commands` and shown while `shown` says so.
+    pub fn new(
+        name: impl Into<String>,
+        commands: Vec<(&'static str, Value)>,
+        shown: impl Fn(&RustGisApp, &egui::Context) -> bool + 'static,
+    ) -> Self {
+        Surface { name: name.into(), commands, then: Box::new(|_, _| {}), shown: Box::new(shown), whole: false, bare: false }
+    }
 
-/// A surface: its name, the commands that show it, and how to tell it is shown.
-/// The start page's pages tested.
-const START_PAGES: [&str; 2] = ["open", "about"];
+    /// Readied by `then` after its commands.
+    pub fn then(mut self, then: impl Fn(&mut RustGisApp, &egui::Context) + 'static) -> Self {
+        self.then = Box::new(then);
+        self
+    }
 
-type Surface = (String, Vec<(&'static str, Value)>, Box<dyn Fn(&RustGisApp) -> bool>);
+    /// The whole window: see [`Surface::whole`].
+    pub fn whole(mut self) -> Self {
+        self.whole = true;
+        self
+    }
 
-/// Every surface tested: its name and the commands that show it.
-fn surfaces() -> Vec<Surface> {
-    let cities = ("layer.select", json!({"layer": "Cities"}));
-    let mut all: Vec<Surface> = Vec::new();
-    // The Imagery extension's tab too: it is on by default.
-    let imagery = rustgis_engine::extensions::tab_id("imagery");
-    for tab in crate::ribbon::TABS.into_iter().map(String::from).chain([imagery]) {
-        let name = format!("ribbon {}", tab.trim_start_matches("extension:"));
-        all.push((name, vec![("ui.tab", json!({"tab": tab.clone()}))], Box::new(move |a| a.ui.tab == tab)));
+    /// The bare window: see [`Surface::bare`].
+    pub fn bare(mut self) -> Self {
+        self.whole = true;
+        self.bare = true;
+        self
     }
-    for pane in PANES {
-        let commands = pane_command(pane).map(|id| vec![cities.clone(), (id, Value::Null)]).unwrap_or_default();
-        all.push((format!("pane {pane:?}"), commands, Box::new(move |a| a.ui.right == Some(pane))));
-    }
-    for tab in ["general", "source", "display", "query", "time"] {
-        let topic = crate::layerprops::Topic::parse(tab);
-        all.push((
-            format!("layer properties {tab}"),
-            vec![cities.clone(), ("ui.pane.layerProperties", json!({"tab": tab}))],
-            Box::new(move |a| a.ui.right == Some(RightPane::LayerProperties) && Some(a.ui.layer_properties_tab) == topic),
-        ));
-    }
-    for (section, _) in crate::analysispane::SECTIONS {
-        all.push((
-            format!("workflows {section}"),
-            vec![cities.clone(), ("ui.pane.workflows", json!({"section": section}))],
-            Box::new(move |a| a.ui.right == Some(RightPane::Workflows) && a.workflow.section == *section),
-        ));
-    }
-    for name in DIALOGS {
-        // A Web Data service opens in the right pane.
-        let shown: Box<dyn Fn(&RustGisApp) -> bool> = match crate::panes::web_data_name(name) {
-            Some(service) => Box::new(move |a| a.ui.right == Some(RightPane::WebData) && a.ui.web_data == service),
-            None => Box::new(move |a| a.dialogs.open == Some(*name)),
-        };
-        all.push((format!("dialog {name}"), vec![cities.clone(), ("ui.dialog", json!({"name": name, "layer": "Cities"}))], shown));
-    }
-    let table = ("table.open", json!({"layer": "Cities"}));
-    let layout = ("layout.new", json!({"page": "a4", "template": "map"}));
-    let designer = ("ui.modelDesigner", Value::Null);
-    let symbology = ("ui.pane.symbology", Value::Null);
-    let with_pane = |a: &RustGisApp| a.ui.right.is_some();
-    // A script longer than the pane: the box grows to the buttons, which must stay in reach.
-    all.push((
-        "pane Script, long script".into(),
-        vec![("ui.pane.script", Value::Null)],
-        Box::new(|a| a.ui.right == Some(RightPane::Script)),
-    ));
-    all.push(("left catalog".into(), vec![("ui.pane.catalog", Value::Null)], Box::new(|a| a.ui.left == Some(LeftPane::Catalog))));
-    all.push(("left sources".into(), vec![("ui.pane.sources", Value::Null)], Box::new(|a| a.ui.left == Some(LeftPane::Sources))));
-    all.push(("view table".into(), vec![table.clone()], Box::new(|a| a.session.table_layer.is_some())));
-    all.push((
-        "view table, pane".into(),
-        vec![table, cities.clone(), symbology.clone()],
-        Box::new(move |a| a.session.table_layer.is_some() && with_pane(a)),
-    ));
-    all.push(("view layout".into(), vec![layout.clone()], Box::new(|a| a.session.active_layout.is_some())));
-    all.push((
-        "view layout, pane".into(),
-        vec![layout, ("ui.pane.format", Value::Null)],
-        Box::new(move |a| a.session.active_layout.is_some() && with_pane(a)),
-    ));
-    all.push(("view designer".into(), vec![designer.clone()], Box::new(|a| a.mb.shown())));
-    all.push(("view designer, pane".into(), vec![designer, cities, symbology], Box::new(move |a| a.mb.shown() && with_pane(a))));
-    for page in START_PAGES {
-        all.push((
-            format!("start {page}"),
-            vec![("ui.backstage", json!({"open": true}))],
-            Box::new(move |a| a.ui.backstage && a.ui.backstage_page == page),
-        ));
-    }
-    all
+}
+
+/// Where surfaces are tested: the window's sizes, the problems known there, and the app.
+pub struct Suite {
+    /// The window's sizes, each surface shown at every one.
+    pub sizes: Vec<Vec2>,
+    /// Problems there are today, as the test names them. Only take lines out: a new problem is
+    /// fixed, not listed, and a line whose problem is gone fails the test.
+    pub known: &'static [&'static str],
+    /// The fewest controls read on a surface, on average: reading few would pass as few problems.
+    pub min_controls: usize,
+    /// A fresh app for the surface named.
+    pub app: fn(&str) -> RustGisApp,
 }
 
 /// Shows `surface` in a fresh app; an error when it isn't shown or starts a download.
-fn open(h: &mut Harness, (surface, commands, shown): &Surface) -> Result<(), String> {
+fn open(h: &mut dyn Window, suite: &Suite, surface: &Surface) -> Result<(), String> {
+    let name = &surface.name;
     let downloads = DOWNLOADS.get();
     // A fresh app in the same window: fonts are loaded once, and nothing stays open.
-    *h.state_mut() = app(surface);
-    h.ctx.memory_mut(|m| {
+    *h.app() = (suite.app)(name);
+    h.ctx().memory_mut(|m| {
         m.data.clear();
         m.reset_areas();
     });
-    h.set_size(SIZES[0]);
+    if let Some(size) = suite.sizes.first() {
+        h.set_size(*size);
+    }
     h.run_steps(3);
-    for (id, params) in commands {
-        h.state_mut().run(id, params.clone()).map_err(|e| format!("{surface}: {id}: {e}"))?;
+    for (id, params) in &surface.commands {
+        h.app().run(id, params.clone()).map_err(|e| format!("{name}: {id}: {e}"))?;
     }
-    if let Some(page) = START_PAGES.into_iter().find(|p| *surface == format!("start {p}")) {
-        h.state_mut().ui.backstage_page = page;
-    }
+    let ctx = h.ctx().clone();
+    (surface.then)(h.app(), &ctx);
     h.run_steps(4);
     if DOWNLOADS.get() > downloads {
-        return Err(format!("{surface}: it downloads as it opens"));
+        return Err(format!("{name}: it downloads as it opens"));
     }
-    if !shown(h.state()) { Err(format!("{surface}: not shown")) } else { Ok(()) }
+    if !(surface.shown)(h.app(), &ctx) { Err(format!("{name}: not shown")) } else { Ok(()) }
 }
 
-/// Shows every [`PARTS`]th surface at each size and compares the problems found with [`KNOWN`].
-fn check(part: usize) {
+/// Shows each surface in `window` at each of the suite's sizes, in a stand-in for a long language,
+/// and compares the problems found, on it and in its menus, with those the suite knows.
+///
+/// # Panics
+///
+/// On a problem found that the suite doesn't know, on one it knows that is gone, and on a surface
+/// that doesn't open: it is a test's body.
+pub fn run(window: &mut dyn Window, suite: &Suite, surfaces: Vec<Surface>) {
+    assert!(!suite.sizes.is_empty(), "a suite shows its surfaces at one size at least");
+    // Back as it was however this ends, a failed check included.
+    struct Restore(bool);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            pseudo::set(self.0);
+        }
+    }
+    let _restore = Restore(pseudo::on());
     pseudo::set(true);
-    let mut h = harness();
+    let h = window;
     // The window with nothing opened: a surface shows controls it hasn't got.
-    let bare: Surface = ("bare".into(), Vec::new(), Box::new(|_| true));
-    let opened = open(&mut h, &bare);
+    let opened = open(h, suite, &Surface::new("bare", Vec::new(), |_, _| true));
     assert!(opened.is_ok(), "{opened:?}");
-    let bare: Vec<Bare> = SIZES
+    let bare: Vec<Bare> = suite
+        .sizes
         .iter()
         .map(|size| {
             h.set_size(*size);
             h.run_steps(3);
-            controls(&h).iter().map(|c| (c.id, (c.rect, c.seen))).collect()
+            Bare::of(h)
         })
         .collect();
     let (mut found, mut tested, mut read) = (BTreeSet::new(), BTreeSet::new(), 0);
-    for surface in surfaces().into_iter().skip(part).step_by(PARTS) {
-        let opened = open(&mut h, &surface);
+    for surface in &surfaces {
+        let opened = open(h, suite, surface);
         assert!(opened.is_ok(), "{opened:?}");
-        let (name, _, shown) = &surface;
-        for (size, bare) in SIZES.into_iter().zip(&bare) {
-            h.set_size(size);
+        let name = &surface.name;
+        for (size, bare) in suite.sizes.iter().zip(&bare) {
+            h.set_size(*size);
             h.run_steps(3);
-            assert!(shown(h.state()), "{name} at {}: not shown", size.x);
-            let all = controls(&h);
-            // Home is the tab the bare window shows.
-            let own = *name == format!("ribbon {}", crate::ribbon::TABS[0]) || all.iter().any(|c| !bare.contains_key(&c.id));
+            let ctx = h.ctx().clone();
+            assert!((surface.shown)(h.app(), &ctx), "{name} at {}: not shown", size.x);
+            let all = controls(h);
+            let own = surface.bare || all.iter().any(|c| !bare.controls.contains_key(&c.id));
             assert!(own, "{name} at {}: shows no control of its own", size.x);
             read += all.len();
-            found.extend(problems(&mut h, name, bare));
+            found.extend(problems(h, name, surface.whole, bare));
+            found.extend(menus(h, name, surface.whole, bare));
         }
         tested.insert(name.clone());
     }
-    pseudo::set(false);
-    assert!(!tested.is_empty(), "part {part} has no surfaces");
+    assert!(!tested.is_empty(), "no surfaces to test");
+    assert_eq!(tested.len(), surfaces.len(), "two surfaces share a name");
     // Reading few of the controls would pass as few problems.
-    let each = read / (tested.len() * SIZES.len());
-    assert!(each >= MIN_CONTROLS, "only {each} controls were read on a surface, on average");
+    let each = read / (tested.len() * suite.sizes.len());
+    assert!(each >= suite.min_controls, "only {each} controls were read on a surface, on average");
     let known: BTreeSet<String> =
-        KNOWN.iter().filter(|k| tested.iter().any(|s| k.starts_with(&format!("{s} at ")))).map(|k| k.to_string()).collect();
+        suite.known.iter().filter(|k| tested.iter().any(|s| k.starts_with(&format!("{s} at ")))).map(|k| k.to_string()).collect();
     let new: Vec<&String> = found.difference(&known).collect();
     assert!(
         new.is_empty(),
-        "controls that overlap, or that scrolling doesn't bring into view. Let the row wrap, scroll or shrink; don't add it to KNOWN:\n{new:#?}"
+        "controls or text that overlap, or controls that scrolling doesn't bring into view. Let the row wrap, scroll or shrink; don't list it as known:\n{new:#?}"
     );
     let gone: Vec<&String> = known.difference(&found).collect();
-    assert!(gone.is_empty(), "no longer there: take these out of KNOWN:\n{gone:#?}");
+    assert!(gone.is_empty(), "no longer there: take these out of the known problems:\n{gone:#?}");
 }
 
-/// The app's window, with the sample project.
-fn harness() -> Harness<'static> {
-    let mut h: Harness = egui_kittest::Harness::builder().with_size(SIZES[0]).with_step_dt(0.25).build_ui_state(
-        |ui, app: &mut RustGisApp| {
-            let ctx = ui.ctx().clone();
-            app.logic(&ctx);
-            app.ui(ui);
-        },
-        RustGisApp::with_sample(),
-    );
-    h.run_steps(6);
-    h
-}
-
-/// The fewest controls read on a surface, on average: a map with a pane open shows more.
-const MIN_CONTROLS: usize = 60;
-
-/// The sample project's app, with what differs between machines or costs time taken out.
-fn app(surface: &str) -> RustGisApp {
-    let mut app = RustGisApp::with_sample();
-    // Drawing the map is half the time, and no control is in it. Infographics reads the layers shown.
-    if surface != format!("pane {:?}", RightPane::Infographics) {
-        for layer in &mut app.session.map_mut().layers {
-            layer.visible = false;
-        }
-        app.session.map_mut().basemap = Default::default();
-    }
-    app.assistant.agents_found = Some(Default::default());
-    if surface == "pane Script, long script" {
-        app.workflow.script = (0..80).map(|i| format!("map.zoomIn {{\"step\": {i}}}\n")).collect();
-    }
-    app.ui.left = Some(LeftPane::Contents);
-    app.ui.language = "en".into();
-    app
-}
-
-#[test]
-fn every_control_can_be_reached_0() {
-    check(0);
-}
-
-#[test]
-fn every_control_can_be_reached_1() {
-    check(1);
-}
-
-#[test]
-fn every_control_can_be_reached_2() {
-    check(2);
-}
-
-#[test]
-fn every_control_can_be_reached_3() {
-    check(3);
-}
-
-/// Every surface is named once, so [`KNOWN`] lines mean one thing, and every line names one.
-#[test]
-fn known_problems_name_surfaces() {
-    let names: Vec<String> = surfaces().into_iter().map(|(name, ..)| name).collect();
-    assert_eq!(names.iter().collect::<BTreeSet<_>>().len(), names.len());
-    for line in KNOWN {
-        assert!(names.iter().any(|n| SIZES.iter().any(|s| line.starts_with(&format!("{n} at {}: ", s.x)))), "{line}: no such surface");
-    }
-    assert!(PANES.iter().all(|p| pane_command(*p).is_some()));
-}
-
-/// The test sees a problem of each kind, and a surface that doesn't open, so a test that stopped
-/// seeing them doesn't pass.
-#[test]
-fn problems_are_seen() {
-    let draw = |add: fn(&mut egui::Ui)| {
-        let mut h: Harness = egui_kittest::Harness::builder()
-            .with_size(vec2(300.0, 400.0))
-            .build_ui_state(move |ui, _: &mut RustGisApp| add(ui), RustGisApp::with_sample());
-        h.run_steps(3);
-        problems(&mut h, "start test", &Bare::new())
-    };
-    const LABELS: [&str; 3] = ["A first long label", "A second long label", "A third long label"];
-    let wide = |ui: &mut egui::Ui| {
-        ui.horizontal(|ui| LABELS.map(|l| ui.button(l)));
-    };
-    assert_eq!(draw(wide), ["start test at 300: cut off Button \"A third long label\""]);
-    // The same row is fine where it scrolls.
-    let scrolled = |ui: &mut egui::Ui| {
-        egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal(|ui| LABELS.map(|l| ui.button(l))));
-    };
-    assert_eq!(draw(scrolled), Vec::<String>::new());
-    let on_top = |ui: &mut egui::Ui| {
-        ui.put(Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Under"));
-        ui.put(Rect::from_min_size(egui::pos2(90.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Over"));
-        // A small button wholly on another is still on it.
-        ui.put(Rect::from_min_size(egui::pos2(20.0, 80.0), vec2(120.0, 30.0)), egui::Button::new("Wide"));
-        ui.put(Rect::from_min_size(egui::pos2(40.0, 86.0), vec2(16.0, 16.0)), egui::Button::new("x"));
-    };
-    // Two pairs of the same names: two lines.
-    let twice = |ui: &mut egui::Ui| {
-        for y in [20.0, 80.0] {
-            ui.put(Rect::from_min_size(egui::pos2(20.0, y), vec2(120.0, 30.0)), egui::Button::new("Delete"));
-            ui.put(Rect::from_min_size(egui::pos2(90.0, y), vec2(120.0, 30.0)), egui::Button::new("Rename"));
-        }
-    };
-    assert_eq!(
-        draw(twice),
-        [
-            "start test at 300: overlap Button \"Delete\" and Button \"Rename\"",
-            "start test at 300: overlap Button \"Delete\" and Button \"Rename\" (2)"
-        ]
-    );
-    // Named as a tab and its close button, but not one on the other's end: still on each other.
-    let named = |ui: &mut egui::Ui| {
-        ui.put(Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Project"));
-        ui.put(Rect::from_min_size(egui::pos2(90.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Close Project"));
-    };
-    assert_eq!(draw(named), ["start test at 300: overlap Button \"Project\" and Button \"Close Project\""]);
-    assert_eq!(
-        draw(on_top),
-        ["start test at 300: overlap Button \"Under\" and Button \"Over\"", "start test at 300: overlap Button \"Wide\" and Button \"x\""]
-    );
-    // Two buttons on each other below the scrolled-to part of a list, and a control taller than
-    // the list beside a short one further down: both found once scrolled to.
-    let list = |ui: &mut egui::Ui| {
-        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-            ui.add_space(400.0);
-            let at = ui.cursor().min;
-            ui.put(Rect::from_min_size(at, vec2(120.0, 30.0)), egui::Button::new("Lower"));
-            ui.put(Rect::from_min_size(at + vec2(60.0, 0.0), vec2(120.0, 30.0)), egui::Button::new("Upper"));
-            ui.add_space(40.0);
-        });
-    };
-    assert_eq!(draw(list), ["start test at 300: overlap Button \"Lower\" and Button \"Upper\""]);
-    // Two on each other between other rows below the visible part, which are the ones scrolled to.
-    let middle = |ui: &mut egui::Ui| {
-        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-            ui.add_space(300.0);
-            let at = ui.cursor().min;
-            ui.put(Rect::from_min_size(at, vec2(120.0, 30.0)), egui::Button::new("First"));
-            ui.put(Rect::from_min_size(at + vec2(60.0, 0.0), vec2(120.0, 30.0)), egui::Button::new("Second"));
-            ui.add_space(40.0);
-            let _ = ui.add_sized(vec2(120.0, 60.0), egui::Button::new("Tallest"));
-            for _ in 0..3 {
-                let _ = ui.button("Row");
-            }
-        });
-    };
-    assert_eq!(draw(middle), ["start test at 300: overlap Button \"First\" and Button \"Second\""]);
-    let tall = |ui: &mut egui::Ui| {
-        egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-            let _ = ui.add_sized(vec2(120.0, 300.0), egui::Button::new("Tall"));
-            ui.add_space(40.0);
-            let _ = ui.add_sized(vec2(120.0, 30.0), egui::Button::new("Short"));
-        });
-    };
-    assert_eq!(draw(tall), ["start test at 300: cut off Button \"Tall\" and 1 more"]);
-    // On a surface other than the ribbon's, a control the bare window hasn't got, or has
-    // elsewhere, is checked wherever it is, at the top too.
-    let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
-        |ui, _: &mut RustGisApp| {
-            ui.horizontal(|ui| LABELS.map(|l| ui.button(l)));
-        },
-        RustGisApp::with_sample(),
-    );
-    h.run_steps(3);
-    assert_eq!(problems(&mut h, "pane test", &Bare::new()), ["pane test at 300: cut off Button \"A third long label\""]);
-    let bare = controls(&h).iter().map(|c| (c.id, (c.rect, c.seen))).collect();
-    assert_eq!(problems(&mut h, "pane test", &bare), Vec::<String>::new(), "what the bare window shows is left to the ribbon's surfaces");
-    // A control of the surface on one of the window's, which stays where it was, is on it.
-    let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
-        |ui, on: &mut RustGisApp| {
-            ui.put(Rect::from_min_size(egui::pos2(20.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Window's"));
-            if on.ui.backstage {
-                ui.put(Rect::from_min_size(egui::pos2(90.0, 20.0), vec2(120.0, 30.0)), egui::Button::new("Surface's"));
-            }
-        },
-        RustGisApp::with_sample(),
-    );
-    h.run_steps(3);
-    let bare = controls(&h).iter().map(|c| (c.id, (c.rect, c.seen))).collect();
-    h.state_mut().ui.backstage = true;
-    h.run_steps(3);
-    assert_eq!(problems(&mut h, "pane test", &bare), ["pane test at 300: overlap Button \"Window's\" and Button \"Surface's\""]);
-    // And one it lies on only once scrolled to: a control of the window over the middle of a list.
-    let mut h: Harness = egui_kittest::Harness::builder().with_size(vec2(300.0, 400.0)).build_ui_state(
-        |ui, on: &mut RustGisApp| {
-            let top = ui.cursor().min;
-            if on.ui.backstage {
-                egui::ScrollArea::vertical().max_height(200.0).show(ui, |ui| {
-                    ui.add_space(400.0);
-                    let _ = ui.add_sized(vec2(120.0, 30.0), egui::Button::new("Deep"));
-                    ui.add_space(400.0);
-                });
-            }
-            ui.put(Rect::from_min_size(top + vec2(0.0, 85.0), vec2(120.0, 30.0)), egui::Button::new("Window's"));
-        },
-        RustGisApp::with_sample(),
-    );
-    h.run_steps(3);
-    let bare = controls(&h).iter().map(|c| (c.id, (c.rect, c.seen))).collect();
-    h.state_mut().ui.backstage = true;
-    h.run_steps(3);
-    assert_eq!(problems(&mut h, "pane test", &bare), ["pane test at 300: overlap Button \"Deep\" and Button \"Window's\""]);
-    // A command that succeeds without showing what it should.
-    let mut h = harness();
-    let unopened: Surface = ("pane Tools".into(), vec![("ui.tab", json!({"tab": "Data"}))], Box::new(|a| a.ui.right.is_some()));
-    assert_eq!(open(&mut h, &unopened), Err("pane Tools: not shown".into()));
-}
+#[cfg(test)]
+mod desktop;

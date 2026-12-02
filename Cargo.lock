@@ -5566,6 +5566,7 @@ name = "rustgis-ui-touch"
 version = "0.9.0"
 dependencies = [
  "egui",
+ "egui_kittest",
  "rustgis-ui-egui",
  "serde_json",
  "web-time",

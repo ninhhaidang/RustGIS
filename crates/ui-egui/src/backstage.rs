@@ -175,8 +175,16 @@ fn card(ui: &mut Ui, t: &Tokens, title: &str, sub: &str, icon: &str) -> bool {
     let thumb = Rect::from_min_size(r.min + vec2(12.0, 12.0), vec2(176.0, 86.0));
     ui.painter().rect_filled(thumb, CornerRadius::same(6), t.canvas);
     icons::paint(ui.painter(), Rect::from_center_size(thumb.center(), vec2(48.0, 48.0)), icon, t.icon, t.accent);
-    ui.painter().text(pos2(r.min.x + 14.0, r.min.y + 116.0), Align2::LEFT_CENTER, tl!(title), semibold(13.5), t.text);
-    ui.painter().text(pos2(r.min.x + 14.0, r.min.y + 136.0), Align2::LEFT_CENTER, tl!(sub), regular(11.5), t.text_dim);
+    // Within the card: the title on one line, the line under it on two, cut short past that.
+    let fit = |text: &str, font: egui::FontId, color, rows: usize| {
+        let mut job = egui::text::LayoutJob::simple(text.to_string(), font, color, r.width() - 28.0);
+        job.wrap.max_rows = rows;
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    let title = fit(tl!(title), semibold(13.5), t.text, 1);
+    let below = pos2(r.min.x + 14.0, r.min.y + 116.0 - title.size().y / 2.0);
+    ui.painter().galley(below, title.clone(), t.text);
+    ui.painter().galley(below + vec2(0.0, title.size().y + 3.0), fit(tl!(sub), regular(11.5), t.text_dim, 2), t.text_dim);
     resp.clicked()
 }
 

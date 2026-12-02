@@ -1,4 +1,4 @@
-//! A stand-in for a long language: English with each line about 40% longer. Layout tests draw the
+//! A stand-in for a long language: English with each word about 40% longer. Layout tests draw the
 //! interface in it, so a label that only fits in English fails them without a translation or a
 //! font of its own.
 
@@ -21,19 +21,34 @@ pub(crate) fn set(on: bool) {
     ON.set(on);
 }
 
-/// `s` padded: each line grows by 40% of its length. A line with a placeholder is left alone,
+/// `s` padded: each word grows by 40% of its length. A line with a placeholder is left alone,
 /// since what fills it isn't translated.
 pub(crate) fn pad(s: &str) -> &'static str {
     PADDED.with_borrow_mut(|seen| {
         if let Some(done) = seen.get(s) {
             return *done;
         }
+        // Each word grows, as in a language whose words run long: a label cut to its first word
+        // grows too. Each word padded is kept as well, so a row wrapped mid-label is put back a
+        // word at a time.
+        let mut words: Vec<(String, String)> = Vec::new();
+        let mut word = |w: &str| match w.chars().any(char::is_alphabetic) {
+            true => {
+                let padded = format!("{w}{}", "o".repeat((w.chars().count() * 2).div_ceil(5)));
+                words.push((w.to_string(), padded.clone()));
+                padded
+            }
+            false => w.to_string(),
+        };
         let line = |l: &str| match l.trim().is_empty() || l.contains('{') {
             true => l.to_string(),
-            false => format!("{l}{}", "o".repeat((l.chars().count() * 2).div_ceil(5))),
+            false => l.split(' ').map(&mut word).collect::<Vec<_>>().join(" "),
         };
         let padded: &'static str = Box::leak(s.split('\n').map(line).collect::<Vec<_>>().join("\n").into_boxed_str());
         seen.insert(s.to_string(), padded);
+        for (w, p) in words {
+            seen.entry(w).or_insert_with(|| Box::leak(p.into_boxed_str()));
+        }
         padded
     })
 }
@@ -84,5 +99,9 @@ mod tests {
         assert_eq!(super::unpadded(long), "Goodbye");
         assert_eq!(super::unpadded(&format!("{short} {long}")), "Go Goodbye");
         assert_eq!(super::replace_words("GooGoo", "Goo", "Go"), "GooGoo");
+        // A row of a wrapped label holds some of its words: each is put back.
+        let words = super::pad("Single Symbol");
+        let first = words.split(' ').next().unwrap_or_default();
+        assert_eq!(super::unpadded(first), "Single");
     }
 }

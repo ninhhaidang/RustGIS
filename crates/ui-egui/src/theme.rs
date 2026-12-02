@@ -1036,7 +1036,7 @@ pub fn install_fonts(
     current: Option<rustgis_engine::render::fonts::ScriptFont>,
 ) {
     // Layout tests measure with egui's own faces: an installed face differs from machine to machine.
-    #[cfg(all(test, target_os = "linux"))]
+    #[cfg(all(any(test, feature = "testing"), target_os = "linux"))]
     if crate::i18n::pseudo::on() {
         let mut fonts = FontDefinitions::default();
         let mut regular = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();

@@ -692,9 +692,11 @@ fn toolbar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Pro
         }
         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
             // A shell with its own interface has no view tabs: the way back to the map comes first,
-            // finger-sized.
-            let back = egui::Button::new(tl!("Back to the map")).min_size(vec2(0.0, crate::chrome::FINGER));
-            if app.chrome.is_some() && ui.add(back).clicked() {
+            // finger-sized; its map icon alone where its words would leave the rest of the toolbar
+            // less room than one of its buttons, so they can still be scrolled into view.
+            let words = crate::widgets::text_w(ui, tl!("Back to the map"), egui::TextStyle::Button.resolve(ui.style()));
+            let narrow = ui.available_width() - words - 2.0 * ui.spacing().button_padding.x < 160.0;
+            if app.chrome.is_some() && finger_back(ui, t, narrow).clicked() {
                 app.mb.active = false;
                 // Opened over a layout, the layout would show in its place. A close that fails is
                 // said by `run`, as any command's failure is.
@@ -794,6 +796,21 @@ fn toolbar(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, problems: &[model::Pro
             });
         });
     });
+}
+
+/// The phone's way back to the map, a finger tall: in words, or its map icon alone when `narrow`.
+fn finger_back(ui: &mut Ui, t: &Tokens, narrow: bool) -> egui::Response {
+    let label = tl!("Back to the map");
+    if !narrow {
+        return ui.add(egui::Button::new(label).min_size(vec2(0.0, crate::chrome::FINGER)));
+    }
+    let side = crate::chrome::FINGER;
+    let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, label));
+    let fill = if resp.is_pointer_button_down_on() { t.pressed } else { t.input };
+    ui.painter().rect_filled(rect.shrink(2.0), egui::CornerRadius::same(8), fill);
+    icons::paint(ui.painter(), Rect::from_center_size(rect.center(), vec2(24.0, 24.0)), "map", t.icon, t.accent);
+    resp.on_hover_text(label)
 }
 
 /// The tools, by toolbox, to drag onto the canvas (or click to add).
@@ -998,13 +1015,12 @@ fn canvas_ui(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, t: &Tokens, problems
         }
     }
     if app.mb.graph.nodes.is_empty() {
-        painter.text(
-            rect.center(),
-            Align2::CENTER_CENTER,
-            tl!("Drag a tool from the palette to start building, or add an input layer."),
-            regular(13.0),
-            t.text_dim,
-        );
+        // Wrapped to the canvas, so a long language keeps it off the palette beside it.
+        let hint = tl!("Drag a tool from the palette to start building, or add an input layer.");
+        let mut job = egui::text::LayoutJob::simple(hint.to_string(), regular(13.0), t.text_dim, (rect.width() - 40.0).max(80.0));
+        job.halign = egui::Align::Center;
+        let galley = painter.layout_job(job);
+        painter.galley(rect.center() - vec2(0.0, galley.size().y / 2.0), galley, t.text_dim);
     }
     let z = view.zoom;
     let node_of = |g: &ModelGraph, id: &str| g.nodes.iter().position(|n| n.id == id);
