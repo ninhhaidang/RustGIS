@@ -440,3 +440,240 @@ fn a_mosaic_with_no_band_clear_of_its_numbers_is_as_an_unveiled_one() {
     let placed = |s: &Session| elements(s).iter().map(|e| (e.name.clone(), e.x, e.y, e.w, e.h)).collect::<Vec<_>>();
     assert_eq!(placed(&s), placed(&off));
 }
+
+// --- Panels with a label, a bookmark and a scale each (#3579) ---
+
+fn text_of(s: &Session, name: &str) -> String {
+    match &find(s, name).kind {
+        ElementKind::Text { text, .. } => text.clone(),
+        k => panic!("{name}: {k:?}"),
+    }
+}
+
+/// The ground a panel's frame shows, in longitude/latitude: west, south, east, north.
+fn shown_by(s: &Session, name: &str) -> [f64; 4] {
+    let e = find(s, name);
+    let ElementKind::MapFrame { center, scale, .. } = &e.kind else { panic!("{name} is no frame") };
+    let pt = rustgis_map::layout::PT_PER_MM;
+    let cam = rustgis_map::layout::frame_camera(s.map(), *center, *scale, 0.0, 0.0);
+    let (w, h) = (e.w * pt, e.h * pt);
+    let (a, b) = (cam.to_map(0.0, 0.0, w, h), cam.to_map(w, h, w, h));
+    let (a, b) = (s.map().to_lonlat(a).unwrap(), s.map().to_lonlat(b).unwrap());
+    [a.x, b.y, b.x, a.y]
+}
+
+fn same_frames(a: &Session, b: &Session) {
+    let frames =
+        |s: &Session| elements(s).iter().map(|e| (e.name.clone(), e.x, e.y, e.w, e.h, format!("{:?}", e.kind))).collect::<Vec<_>>();
+    assert_eq!(frames(a), frames(b));
+}
+
+#[test]
+fn a_panel_given_as_an_object_with_its_extent_is_the_same_as_the_list() {
+    let (by_list, _) = sheet(json!({}));
+    let objects: Vec<Value> = PANELS.iter().map(|p| json!({"extent": p})).collect();
+    let (by_object, _) = sheet(json!({"panels": objects}));
+    same_frames(&by_list, &by_object);
+}
+
+#[test]
+fn a_label_widens_its_panels_plate_and_follows_the_number() {
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "label": "Providencia"}, PANELS[1], PANELS[2]]}));
+    assert_eq!(text_of(&s, "Panel 1 Number"), "1 · Providencia");
+    assert_eq!(text_of(&s, "Panel 2 Number"), "2");
+    let (one, two) = (find(&s, "Panel 1 Box"), find(&s, "Panel 2 Box"));
+    assert!(one.w > two.w + 5.0 && (one.h - two.h).abs() < 1e-9, "{one:?} {two:?}");
+    assert!(inside(one, find(&s, "Panel 1")) && inside(find(&s, "Panel 1 Number"), one));
+    assert!(warnings(&r).iter().all(|w| !w.contains("label")), "{r}");
+}
+
+#[test]
+fn a_label_wider_than_its_panel_is_cut_and_said() {
+    let long = "A very long place name ".repeat(3);
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "label": long}, PANELS[1]]}));
+    let text = text_of(&s, "Panel 1 Number");
+    assert!(text.starts_with("1 · A very") && text.ends_with('…') && text.len() < long.len(), "{text}");
+    assert!(inside(find(&s, "Panel 1 Box"), find(&s, "Panel 1")));
+    assert!(warnings(&r).iter().any(|w| w.contains("panels[0]") && w.contains("label")), "{r}");
+}
+
+#[test]
+fn an_empty_label_is_no_label() {
+    let (plain, _) = sheet(json!({}));
+    let objects: Vec<Value> = PANELS.iter().map(|p| json!({"extent": p, "label": "   "})).collect();
+    let (blank, _) = sheet(json!({"panels": objects}));
+    same_frames(&plain, &blank);
+    assert_eq!(text_of(&blank, "Panel 1 Number"), "1");
+}
+
+#[test]
+fn a_bad_panel_object_is_named() {
+    let bad = [
+        (json!({"label": "no place"}), "takes an \"extent\" or a \"bookmark\""),
+        (json!({"extent": PANELS[1], "bookmark": "Home"}), "not both"),
+        (json!({"extent": PANELS[1], "scale": 0}), "scale is a number from 0.5 to"),
+        (json!({"extent": PANELS[1], "scale": -5}), "scale is a number from 0.5 to"),
+        (json!({"extent": PANELS[1], "scale": "big"}), "scale is a number from 0.5 to"),
+        (json!({"extent": PANELS[1], "scale": 0.1}), "scale is a number from 0.5 to"),
+        (json!({"extent": PANELS[1], "scale": 1e20}), "scale is a number from 0.5 to"),
+        (json!({"extent": PANELS[1], "label": 5}), "label is text"),
+        (json!({"extent": PANELS[1], "label": "x".repeat(81)}), "81 characters"),
+        (json!({"extent": [0, 0, 0, 1]}), "is [west, south, east, north] in degrees"),
+        (json!({"bookmark": 7}), "bookmark is a bookmark's name"),
+    ];
+    for (panel, said) in bad {
+        let mut s = world();
+        let err = publish(&mut s, json!({"panels": [PANELS[0], panel]})).unwrap_err();
+        assert!(err.contains("panels[1]") && err.contains(said), "{panel}: {err}");
+        assert!(s.project.layouts.is_empty());
+    }
+}
+
+#[test]
+fn a_bookmark_is_a_panel_showing_what_it_covers() {
+    let mut s = world();
+    s.run("map.zoomToExtent", &json!({"extent": PANELS[0]})).unwrap();
+    s.run("bookmark.add", &json!({"name": "Isla"})).unwrap();
+    s.run("map.zoomToExtent", &json!({"extent": [-60.0, -30.0, -30.0, 5.0]})).unwrap();
+    publish(&mut s, json!({"panels": [{"bookmark": "Isla"}, PANELS[1]]})).unwrap();
+    let [w, so, e, n] = shown_by(&s, "Panel 1");
+    let [pw, ps, pe, pn] = PANELS[0];
+    assert!(w <= pw && so <= ps && e >= pe && n >= pn, "the panel shows {w} {so} {e} {n}, not all of the bookmark's place");
+    // And not the whole map the view had when the sheet was made.
+    assert!(e - w < 20.0, "{w} {e}");
+    assert_outlines(&s, 2);
+}
+
+#[test]
+fn a_bookmark_that_is_not_there_lists_the_ones_that_are() {
+    let mut s = world();
+    s.run("bookmark.add", &json!({"name": "Isla"})).unwrap();
+    s.run("bookmark.add", &json!({"name": "Puerto"})).unwrap();
+    let err = publish(&mut s, json!({"panels": [PANELS[0], {"bookmark": "Playa"}]})).unwrap_err();
+    assert!(err.contains("panels[1]") && err.contains("Playa") && err.contains("Isla") && err.contains("Puerto"), "{err}");
+    assert!(s.project.layouts.is_empty());
+}
+
+#[test]
+fn a_scale_puts_the_panel_at_that_scale_centred_on_its_extent() {
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "scale": 12_000_000}, PANELS[1], PANELS[2]]}));
+    assert_eq!(scale_of(find(&s, "Panel 1")), 12_000_000.0);
+    let [w, so, e, n] = shown_by(&s, "Panel 1");
+    let [pw, ps, pe, pn] = PANELS[0];
+    assert!(((w + e) / 2.0 - (pw + pe) / 2.0).abs() < 0.1 && ((so + n) / 2.0 - (ps + pn) / 2.0).abs() < 0.3, "{w} {so} {e} {n}");
+    assert!(!warnings(&r).iter().any(|w| w.contains("panels[0]")), "{r}");
+    // The others keep the scale they fit.
+    assert_ne!(scale_of(find(&s, "Panel 2")), 12_000_000.0);
+}
+
+#[test]
+fn a_scale_that_does_not_hold_the_extent_is_kept_and_said() {
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "scale": 100_000}, PANELS[1], PANELS[2]]}));
+    assert_eq!(scale_of(find(&s, "Panel 1")), 100_000.0);
+    assert!(warnings(&r).iter().any(|w| w.contains("panels[0]") && w.contains("1:100000")), "{r}");
+}
+
+#[test]
+fn lists_objects_and_bookmarks_mix_in_order() {
+    let mut s = world();
+    s.run("bookmark.add", &json!({"name": "Isla"})).unwrap();
+    let r = publish(
+        &mut s,
+        json!({"panels": [PANELS[0], {"extent": PANELS[1], "label": "Dos"}, {"bookmark": "Isla", "label": "Tres", "scale": 30_000_000}]}),
+    )
+    .unwrap();
+    assert_outlines(&s, 3);
+    let texts: Vec<String> = (1..=3).map(|i| text_of(&s, &format!("Panel {i} Number"))).collect();
+    assert_eq!(texts, ["1", "2 · Dos", "3 · Tres"], "{r}");
+    assert_eq!(scale_of(find(&s, "Panel 3")), 30_000_000.0);
+}
+
+#[test]
+fn objects_in_panels_of_another_style_get_the_error_of_a_list() {
+    let err = publish(&mut world(), json!({"style": "classic", "panels": [{"extent": PANELS[0]}]})).unwrap_err();
+    assert!(err.contains("panels is for a sheet with \"style\": \"mosaic\""), "{err}");
+}
+
+#[test]
+fn panels_with_a_cut_label_are_one_warning() {
+    let long = "A very long place name ".repeat(3);
+    let (_, r) = sheet(json!({"panels": [{"extent": PANELS[0], "label": long}, {"extent": PANELS[1], "label": long}, PANELS[2]]}));
+    let cut: Vec<String> = warnings(&r).into_iter().filter(|w| w.contains("label")).collect();
+    assert_eq!(cut.len(), 1, "{r}");
+    assert!(
+        cut[0].starts_with("2 panels have their labels cut") && cut[0].contains("panels[0]") && cut[0].contains("panels[1]"),
+        "{cut:?}"
+    );
+}
+
+#[test]
+fn panels_at_a_scale_that_does_not_hold_are_one_warning() {
+    let (_, r) = sheet(json!({"panels": [{"extent": PANELS[0], "scale": 100_000}, PANELS[1], {"extent": PANELS[2], "scale": 200_000}]}));
+    let said: Vec<String> = warnings(&r).into_iter().filter(|w| w.contains("whole extent")).collect();
+    assert_eq!(said.len(), 1, "{r}");
+    assert!(
+        said[0].starts_with("2 panels are at scales")
+            && said[0].contains("panels[0] at 1:100000")
+            && said[0].contains("panels[2] at 1:200000"),
+        "{said:?}"
+    );
+}
+
+#[test]
+fn a_label_with_a_line_break_is_one_line() {
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "label": "Ab\n  cd"}, PANELS[1]]}));
+    assert_eq!(text_of(&s, "Panel 1 Number"), "1 · Ab cd");
+    assert!(warnings(&r).iter().all(|w| !w.contains("panels[0]")), "{r}");
+}
+
+#[test]
+fn a_scale_below_one_is_written_as_it_is() {
+    let (_, r) = sheet(json!({"panels": [{"extent": PANELS[0], "scale": 0.5}, PANELS[1]]}));
+    assert!(warnings(&r).iter().any(|w| w.contains("panels[0] at 1:0.5 (")), "{r}");
+}
+
+#[test]
+fn a_scale_that_shows_the_extent_with_no_spare_is_not_said_not_to() {
+    let (first, _) = sheet(json!({}));
+    let cell = find(&first, "Panel 1");
+    let [w, so, e, n] = PANELS[0];
+    let (_, fit) = rustgis_map::layout::fit_scale(first.map(), &rustgis_geom::Extent::new(w, so, e, n), cell.w, cell.h).unwrap();
+    // fit_scale keeps a tenth of spare: a scale a little under it still shows the extent whole.
+    let scale = (fit * 0.95).floor();
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "scale": scale}, PANELS[1], PANELS[2]]}));
+    assert_eq!(scale_of(find(&s, "Panel 1")), scale);
+    assert!(!warnings(&r).iter().any(|w| w.contains("panels[0]")), "{scale} shows the whole extent: {r}");
+}
+
+#[test]
+fn a_labels_tokens_are_measured_as_they_draw() {
+    // "{center}" is eight characters and draws nineteen: two of them are too wide for the panel.
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "label": "{center} {center}"}, PANELS[1], PANELS[2]]}));
+    assert!(warnings(&r).iter().any(|w| w.contains("panels[0]") && w.contains("cut")), "{r}");
+    assert!(inside(find(&s, "Panel 1 Box"), find(&s, "Panel 1")));
+    // Short enough as it draws: kept as typed.
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "label": "{center}"}, PANELS[1], PANELS[2]]}));
+    assert_eq!(text_of(&s, "Panel 1 Number"), "1 · {center}");
+    assert!(!warnings(&r).iter().any(|w| w.contains("panels[0]")), "{r}");
+}
+
+#[test]
+fn a_labels_layer_statistic_is_measured_as_the_figure_it_draws() {
+    // Three statistics are fifty-odd characters as typed and a few digits each as drawn.
+    let label = "{count:Countries} {count:Countries} {count:Countries}";
+    let (s, r) = sheet(json!({"panels": [{"extent": PANELS[0], "label": label}, PANELS[1], PANELS[2]]}));
+    assert_eq!(text_of(&s, "Panel 1 Number"), format!("1 · {label}"));
+    assert!(!warnings(&r).iter().any(|w| w.contains("panels[0]")), "{r}");
+}
+
+#[test]
+fn a_cut_label_never_ends_in_half_a_token() {
+    // Every cut of this label that the panel's width allows could land inside a "{center}".
+    for label in ["{center} {center} {center}", "ab{center}cd{center}{center}", "{count:Countries}{center}{center}", "a} {center} {center}"]
+    {
+        let (s, _) = sheet(json!({"panels": [{"extent": PANELS[0], "label": label}, PANELS[1], PANELS[2]]}));
+        let text = text_of(&s, "Panel 1 Number");
+        // No `{` is left open: the last brace of the displayed text isn't an opening one.
+        assert!(text.rfind('{') <= text.rfind('}'), "{label}: {text}");
+    }
+}

@@ -98,9 +98,13 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let (sheet, page_w, page_h) = (profile.sheet, profile.width, profile.height);
     let whole_globe = shows_whole_globe(s.map(), p);
     // Its error is raised once the style is known: another style is told panels isn't for it.
-    let panels = publication_panels(p);
+    let panels = publication_panels(s, p);
     let globe = s.map().projection.is_globe();
-    let around_panels = panels.as_ref().ok().and_then(|p| p.as_deref()).map(|p| panels_extent(p, globe));
+    let around_panels = panels
+        .as_ref()
+        .ok()
+        .and_then(|p| p.as_deref())
+        .map(|p| panels_extent(&p.iter().map(|panel| panel.extent).collect::<Vec<_>>(), globe));
     // An extent in the map's own system (#3322): `plane` is that rectangle, framed as it is, and
     // `extent` only says how large it is in degrees.
     let in_own = match crate::cmd::imagery::crs_param(s, p, "crs")? {
@@ -246,6 +250,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             .filter_map(|t| t.as_deref())
             .chain(sources.iter().chain(&reference).chain(&headings).map(String::as_str))
             .chain(headlines.iter().flat_map(|(value, label)| [Some(value), label.as_ref()]).flatten().map(String::as_str))
+            .chain(panels.iter().filter_map(|panel| panel.label.as_deref()))
             .collect();
         crate::render::layout::statistic_figures(s.map(), comma, &texts)
     };
@@ -1099,14 +1104,28 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let (inner_w, inner_h) = inner_frame((fw, fh), (room_side, room_end));
     let (center, scale) = fit_frame(s.map(), &extent, rectangle.as_ref(), whole_globe, (inner_w, inner_h))
         .ok_or("the extent can't be drawn on the map's projection")?;
-    let panel_views = panels
-        .iter()
-        .zip(&cells)
-        .enumerate()
-        .map(|(i, (e, &(.., w, h)))| {
-            fit_frame(s.map(), e, None, false, (w, h)).ok_or_else(|| format!("panels[{i}] can't be drawn on the map's projection"))
-        })
-        .collect::<Result<Vec<_>, _>>()?;
+    let mut panel_views = Vec::with_capacity(panels.len());
+    let mut too_small = Vec::new();
+    for (i, (panel, &(.., w, h))) in panels.iter().zip(&cells).enumerate() {
+        let (panel_center, fitted) = fit_frame(s.map(), &panel.extent, None, false, (w, h))
+            .ok_or_else(|| format!("panels[{i}] can't be drawn on the map's projection"))?;
+        // A scale given is kept, and said where it shows less than the panel's extent: nothing is
+        // cut without a word (#3579).
+        if let Some(scale) = panel.scale {
+            // `fit_scale` keeps a tenth of spare: a scale that shows the extent edge to edge holds it.
+            let holds = fit_scale(s.map(), &panel.extent, w, h)
+                .is_none_or(|(_, whole)| scale >= whole / rustgis_map::layout::FIT_MARGIN * (1.0 - 1e-9));
+            if !holds {
+                too_small.push(format!("panels[{i}] at 1:{scale} (1:{fitted:.0} does)"));
+            }
+        }
+        panel_views.push((panel_center, panel.scale.unwrap_or(fitted)));
+    }
+    warnings.extend(panels_warning(
+        &too_small,
+        "is at a scale that doesn't show its whole extent",
+        "are at scales that don't show their whole extents",
+    ));
     // A name given past the limit is refused, as layout.new refuses it, not cut (#2639).
     let given = crate::cmd::within("name", "a layout's name", ps(p, "name").unwrap_or(PUBLICATION_NAME).trim(), crate::cmd::MAX_NAME)?;
     let (name, name_cut) = unique_name(s, "New Publication Layout", "the name given", &given);
@@ -1142,7 +1161,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         },
     );
     if mosaic {
-        add_panels(&mut l, &s.map().name, frame, &cells, &panel_views, k, ink);
+        let labels: Vec<Option<String>> = panels.iter().map(|panel| panel.label.clone()).collect();
+        warnings.extend(add_panels(&mut l, &s.map().name, frame, &cells, &panel_views, &labels, &drawn, k, ink));
     }
     // Over the map, clear of the grid's labels (drawn inside the frame along its labelled
     // edges): the north arrow, the legend sized to what it lists, the scale bar with the numeric

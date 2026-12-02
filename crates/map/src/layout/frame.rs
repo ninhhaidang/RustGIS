@@ -9,6 +9,9 @@ pub const MIN_FRAME_SCALE: f64 = 0.5;
 /// The smallest: the whole world many times over.
 pub const MAX_FRAME_SCALE: f64 = 1e10;
 
+/// The spare [`fit_scale`] leaves around what it fits: a tenth more ground than the extent's.
+pub const FIT_MARGIN: f64 = 1.1;
+
 /// The outline of a map frame.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub enum FrameShape {
@@ -161,7 +164,7 @@ pub fn fit_scale_plane(map: &Map, ext: &rustgis_geom::Extent, w_mm: f64, h_mm: f
     // A lone point gets a metre around it; anything larger fits as it is, down to a find a
     // millimetre across (#902). Ground metres, whatever the projection's units.
     let floor_m = if ext.width() > 0.0 || ext.height() > 0.0 { 1e-3 } else { 1.0 };
-    let (gw, gh) = ((ext.width() * per).max(floor_m) * 1.1, (ext.height() * per).max(floor_m) * 1.1);
+    let (gw, gh) = ((ext.width() * per).max(floor_m) * FIT_MARGIN, (ext.height() * per).max(floor_m) * FIT_MARGIN);
     let scale = (gw / (w_mm / 1000.0)).max(gh / (h_mm / 1000.0));
     Some((center, scale.clamp(MIN_FRAME_SCALE, MAX_FRAME_SCALE)))
 }

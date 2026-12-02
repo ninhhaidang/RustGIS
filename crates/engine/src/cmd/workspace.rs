@@ -502,9 +502,16 @@ pub fn view_extent(s: &Session) -> Extent {
 }
 
 /// The longitude/latitude extent a `size` view of map `m` shows.
-pub fn view_extent_of(m: &rustgis_map::Map, (w, h): (f64, f64)) -> Extent {
+pub fn view_extent_of(m: &rustgis_map::Map, size: (f64, f64)) -> Extent {
+    camera_extent(m, &m.camera, size)
+}
+
+/// The longitude/latitude extent a `size` view through `camera` of map `m` shows: the places on a
+/// grid of 9 × 9 points over it (enough for its footprint on a flat or a curved map), those with no
+/// place on the Earth left out.
+pub(crate) fn camera_extent(m: &rustgis_map::Map, camera: &rustgis_map::Camera, (w, h): (f64, f64)) -> Extent {
     let mut ll = Extent::EMPTY;
-    for c in places_in(m, m.camera.extent(w, h), 8) {
+    for c in places_in(m, camera.extent(w, h), 8) {
         ll.expand(c);
     }
     ll
