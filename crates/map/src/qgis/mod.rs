@@ -15,6 +15,8 @@ mod expr;
 mod labels;
 mod layout;
 #[cfg(test)]
+mod layout_legend_tests;
+#[cfg(test)]
 mod layout_surround_tests;
 #[cfg(test)]
 mod layout_tests;
@@ -260,6 +262,10 @@ pub struct Style {
     /// The scaled diagram's original classification, for checking once the destination fields
     /// are known. Import metadata only, not a saved diagram setting.
     pub diagram_by: Option<String>,
+    /// Drawn by categories or rules, one of them QGIS's "all other values" (a category of an
+    /// empty or NULL value, an ELSE rule taken as the rest), whatever its symbol: a legend's
+    /// `<all other values>` row. Import metadata only, not a saved setting.
+    pub other_values: bool,
     /// 0 opaque to 100 invisible.
     pub transparency: Option<f32>,
     /// The field whose dates the time slider reads (QGIS's time settings). Not applied by
@@ -678,7 +684,6 @@ pub fn read_project(text: &str, dir: &str, images: &mut ReadImage, report: &mut 
     // are checked, and their groups.
     let mut tree = Tree::read(root);
     project_notes(root, report);
-    project.layouts = layout::read_layouts(root, dir, &project.title, report);
     // The map's rotation: one that doesn't read faces north, noted.
     if let Some(r) = canvas.and_then(|c| child(c, "rotation")).and_then(|r| r.text()).map(str::trim).filter(|r| !r.is_empty()) {
         match r.parse::<f64>().ok().filter(|r| r.is_finite()) {
@@ -799,6 +804,8 @@ pub fn read_project(text: &str, dir: &str, images: &mut ReadImage, report: &mut 
     layers.sort_by_key(|(at, _)| at.unwrap_or(usize::MAX));
     project.layers = layers.into_iter().map(|(_, l)| l).collect();
     resolve_virtual_layers(&mut project.layers, report);
+    // The print layouts, after the layers: their legends list the layers as the import made them.
+    project.layouts = layout::read_layouts(root, dir, (&project.title, &project.layers, project.main_annotations.as_ref()), report);
     group_notes(&tree, &blended, &effects, report);
     if !unkept.is_empty() {
         let names = unkept.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", ");

@@ -131,8 +131,8 @@ fn qgis_layout_items_without_a_place_are_noted() {
     let frame = l.first_frame().unwrap();
     assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::ScaleBar { frame: f, .. } if f == frame)));
     assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::NorthArrow { frame: f, .. } if f == frame)));
+    assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::Legend { frame: f, .. } if f == frame)));
     for part in [
-        "legends (1)",
         "north arrows (pictures turned with a map), drawn as RustGIS's arrow (1)",
         "attribute tables (1)",
         "HTML frames (1)",
@@ -557,7 +557,7 @@ fn a_full_layout_counts_only_pictures_that_would_come_in() {
     read(&qgs, &mut report);
     // The north arrows' map isn't in the layout: they are said as that, not counted past it.
     assert!(!said(&report, "elements past the 500"), "{:?}", report.notes);
-    assert!(said(&report, "scale bars and north arrows whose map isn't on their page, or is left out (3)"), "{:?}", report.notes);
+    assert!(said(&report, "scale bars, north arrows and legends whose map isn't on their page, or is left out (3)"), "{:?}", report.notes);
     assert!(said(&report, "pictures that can't be read (1;"), "{:?}", report.notes);
     // What doesn't come in isn't said as drawn otherwise.
     assert!(!said(&report, "blending modes"), "{:?}", report.notes);

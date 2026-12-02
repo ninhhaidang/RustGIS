@@ -5568,7 +5568,7 @@ fn qgis_import_codes_only_the_notes_that_lose_data() {
     // A memory layer opens empty, so its Z values and curves held no data: plain.
     assert_eq!(json_loss("Heights", "Z and M"), Some(None));
     assert_eq!(json_loss("Arcs", "curves read as lines"), Some(None));
-    assert_eq!(json_loss("", "print layouts' legends"), Some(None), "a layout is drawing, not data: no code");
+    assert_eq!(json_loss("", "legends whose map isn't on their page"), Some(None), "a layout is drawing, not data: no code");
     let said = s.notices_since(mark);
     let with = |code| said.iter().filter(|n| n.loss() == Some(code)).collect::<Vec<_>>();
     assert!(with(LossCode::DroppedFeature)[0].text.contains("Unsupported"), "{said:?}");

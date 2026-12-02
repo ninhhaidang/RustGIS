@@ -214,6 +214,7 @@ fn categorized(r: Node, layer: &str, style: &mut Style, report: &mut Report, sym
         for v in values {
             // An empty value is QGIS's "all other values".
             if v.is_empty() || v == "NULL" {
+                style.other_values = true;
                 other = c.symbol;
                 other_strokes = if c.stacked() { c.strokes.clone() } else { Vec::new() };
                 other_fills.clone_from(&c.fills);
@@ -453,6 +454,8 @@ fn unique(
     other: Option<&Converted>,
     other_label: Option<String>,
 ) {
+    // A rule for the rest: QGIS's "all other values".
+    style.other_values |= other.is_some();
     let mut class_strokes = BTreeMap::new();
     let mut class_fills = BTreeMap::new();
     let mut class_labels = BTreeMap::new();

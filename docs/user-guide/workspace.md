@@ -448,10 +448,16 @@ divisions, text size and unit label, each change noted; its division values chos
 its box, noted; a numeric scale bar as a text printing `{scale}`, the scale
 of the layout's first map (noted when it follows another); a north arrow (QGIS's is a picture) as
 RustGIS's arrow, noted; an overview as an extent indicator in its outline's colour, its fill
-noted. One whose map
-isn't on its page is left out, noted. Labels' and pictures' backgrounds and frames, a map's
-frame, hidden items and locked ones carry over. What a layout can't hold is
-noted: legends, tables, HTML and other items, map grids and
+noted. A legend lists the project's layers with every class, or, filtered by its map, what the
+map draws, or its own list of layers in its order (the project's others left out) under its own
+names for them; it takes its rows' text size and colour, its columns and its symbols' size, and
+shows `<all other values>` only where a layer has that category or an ELSE rule. Its groups
+(listed flat), its classes' own labels and rows, hidden layers it lists (unless filtered by its
+map), one of two layers of a name, a layer kept whole across columns and text styles of its own
+are noted; one QGIS hasn't sized yet is given room for a row a layer, and one of a map on another
+page shows its page's first map, noted. One on a page without a map is left out, noted. Labels' and pictures' backgrounds and frames, a map's frame,
+hidden items and locked ones carry over. What a layout can't hold is noted: tables, HTML and
+other items, map grids and
 the atlas, SVG pictures, scale bars' subdivisions and other styles, groups (their items kept on their own), turned maps, shapes and pictures
 (drawn upright), stretched or clipped pictures, a polygon's fill, a map's background colour, label
 styling RustGIS's text lacks (underlines, buffers, shadows), blending, and settings set by

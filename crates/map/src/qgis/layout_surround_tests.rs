@@ -217,7 +217,7 @@ fn a_surround_without_its_map_on_its_page_is_left_out() {
     assert!(p.layouts.iter().flat_map(|l| &l.layout.elements).all(|e| !matches!(e.kind, ElementKind::NorthArrow { .. })));
     let texts: Vec<&str> =
         report.notes.iter().filter(|n| !n.text.starts_with("print layouts of several pages")).map(|n| n.text.as_str()).collect();
-    assert_eq!(texts, ["its print layouts' scale bars and north arrows whose map isn't on their page, or is left out (3)"]);
+    assert_eq!(texts, ["its print layouts' scale bars, north arrows and legends whose map isn't on their page, or is left out (3)"]);
 }
 
 /// A north arrow's own settings are said as a north arrow's, not given to a picture: a hidden,
@@ -365,7 +365,7 @@ fn a_surround_of_a_map_that_doesnt_come_in_says_only_that() {
     assert_eq!(
         texts,
         [
-            "its print layouts' scale bars and north arrows whose map isn't on their page, or is left out (1)",
+            "its print layouts' scale bars, north arrows and legends whose map isn't on their page, or is left out (1)",
             "its print layouts' items whose place or shape doesn't read (1)"
         ]
     );
@@ -413,7 +413,7 @@ fn a_surround_whose_map_a_full_layout_leaves_out_says_only_that() {
     assert_eq!(
         texts,
         [
-            "its print layouts' scale bars and north arrows whose map isn't on their page, or is left out (1)",
+            "its print layouts' scale bars, north arrows and legends whose map isn't on their page, or is left out (1)",
             "its print layouts' elements past the 500 a layout keeps (1)"
         ]
     );
