@@ -612,6 +612,8 @@ fn draw_page(
                 show_counts,
                 subtitle,
                 sizes,
+                patch_width,
+                patch_height,
             } => {
                 if let Some(&(_, mi, cam, ..)) = frame(*f)
                     && let Some(map) = maps.get(mi)
@@ -652,6 +654,7 @@ fn draw_page(
                         size,
                         text_size: *text_size,
                         sizes: *sizes,
+                        patch: Patch::new(*patch_width, *patch_height),
                     };
                     // Whether a picture was still on its way when the rows were made: the very lookup
                     // that drew the legend, not an earlier one a retry or an eviction could outdate.
@@ -1137,6 +1140,8 @@ pub(crate) fn legend_pin_pages() -> Vec<(Layout, Vec<Map>)> {
             show_counts: Default::default(),
             subtitle: Default::default(),
             sizes: Default::default(),
+            patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
+            patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
         };
         f(&mut kind);
         l.add("Legend", at, kind);

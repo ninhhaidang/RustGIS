@@ -4,7 +4,7 @@ use super::*;
 
 /// A legend entry's symbol `s` of the layer `l` in the box (`x`, `y`, `w`, `h`), with its stacked
 /// `strokes` and `fills` (#2490): a point as [`point_swatch`] draws it, or a line or a filled box a
-/// swatch wide in the middle of the box (`across` pixels: [`LEGEND_SWATCH`] in the legend's size),
+/// swatch wide in the middle of the box (`across` pixels: the legend's [`Patch`] at its size),
 /// by the paths the map draws its features with, its widths at `ppp`. A line or polygon swatch's
 /// ink ([`swatch_ink`]) is held to its row's top and bottom and, at its sides, to the `room` (left,
 /// right, in pixels) its row leaves empty: left, its indent and what lies left of its column, none
@@ -18,7 +18,7 @@ pub(super) fn swatch(
     (s, strokes, fills): (&rustgis_map::Symbol, &[rustgis_map::LineStroke], &[rustgis_map::fills::FillLayer]),
     opacity: f32,
     scale: f64,
-    (ppp, across, (lead, gap)): (f32, f32, (f32, f32)),
+    (ppp, across, (lead, gap)): (f32, PatchSize, (f32, f32)),
 ) {
     let gt = l.geometry_type();
     let k = l.size_factor(scale);
@@ -50,7 +50,7 @@ pub(super) fn swatch(
     });
 }
 
-/// Where a line or polygon swatch drawn in `cell`, `across` pixels wide, its widths at `wppp`,
+/// Where a line or polygon swatch drawn in `cell`, `across` pixels, its widths at `wppp`,
 /// puts ink: a plain one's line stroked as [`flat_swatch`] strokes it (its joins too); a stacked
 /// line's `strokes` the map draws, as it strokes them ([`crate::line_stroke`]), an offset one as
 /// wide as its width and twice its offset, mitred, as its shifted line's corners are
@@ -61,7 +61,7 @@ pub(super) fn swatch_ink(
     cell: (f32, f32, f32, f32),
     gt: GeometryType,
     (s, strokes, fills): (&rustgis_map::Symbol, &[rustgis_map::LineStroke], &[rustgis_map::fills::FillLayer]),
-    (across, wppp): (f32, f32),
+    (across, wppp): (PatchSize, f32),
 ) -> Option<Rect> {
     let line = gt == GeometryType::Polyline;
     if (line && strokes.is_empty()) || (!line && fills.is_empty()) {
@@ -100,7 +100,7 @@ pub(super) fn swatch_ink(
 }
 
 /// A line swatch's zigzag ([`swatch_line`]) as a path.
-pub(super) fn swatch_line_path(cell: (f32, f32, f32, f32), across: f32) -> Option<tiny_skia::Path> {
+pub(super) fn swatch_line_path(cell: (f32, f32, f32, f32), across: PatchSize) -> Option<tiny_skia::Path> {
     let [a, b, c] = swatch_line(cell, across);
     let mut pb = PathBuilder::new();
     pb.move_to(a.0, a.1);
@@ -109,13 +109,13 @@ pub(super) fn swatch_line_path(cell: (f32, f32, f32, f32), across: f32) -> Optio
     pb.finish()
 }
 
-/// A plain line or polygon swatch's line, `across` pixels wide in the box: a line's zigzag or a
+/// A plain line or polygon swatch's line, `across` pixels in the box: a line's zigzag or a
 /// polygon's box, and the stroke it is drawn with, its width at `wppp`.
 pub(super) fn flat_swatch_outline(
     cell: (f32, f32, f32, f32),
     gt: GeometryType,
     s: &rustgis_map::Symbol,
-    (across, wppp): (f32, f32),
+    (across, wppp): (PatchSize, f32),
 ) -> Option<(tiny_skia::Path, Stroke)> {
     if gt == GeometryType::Polyline {
         Some((swatch_line_path(cell, across)?, Stroke { width: s.stroke_width.max(1.0) * wppp, ..Stroke::default() }))
@@ -124,27 +124,33 @@ pub(super) fn flat_swatch_outline(
     }
 }
 
-/// The part of the box (`x`, `w`) a line or polygon swatch `across` pixels wide takes, in its
+/// The part of the box (`x`, `w`) a line or polygon swatch `across` pixels takes, in its
 /// middle.
 pub(super) fn swatch_across(x: f32, w: f32, across: f32) -> (f32, f32) {
     (x + (w - across) / 2.0, across)
 }
 
-/// The three points of a line swatch `across` pixels wide in the box, in pixels.
-pub(super) fn swatch_line((x, y, w, h): (f32, f32, f32, f32), across: f32) -> [(f32, f32); 3] {
+/// How wide and how tall a line or polygon swatch is, in pixels, as `(width, height)` (#3559):
+/// its box's sides, a line's zigzag as wide and its bends within the same height.
+pub(super) type PatchSize = (f32, f32);
+
+/// The three points of a line swatch `across` pixels in the box, in pixels.
+pub(super) fn swatch_line((x, y, w, h): (f32, f32, f32, f32), (across, tall): PatchSize) -> [(f32, f32); 3] {
     let (x, w) = swatch_across(x, w, across);
     let cy = y + h / 2.0;
-    [(x, cy + h * 0.2), (x + w * 0.4, cy - h * 0.2), (x + w, cy + h * 0.1)]
+    // A third of the patch's height either way: 3 points at the default 9, the 3 a row of 15 always had.
+    let bend = tall / 3.0;
+    [(x, cy + bend), (x + w * 0.4, cy - bend), (x + w, cy + bend / 2.0)]
 }
 
-/// A polygon swatch's box, `across` pixels wide, in the box, in pixels.
-pub(super) fn swatch_box((x, y, w, h): (f32, f32, f32, f32), across: f32) -> Option<Rect> {
+/// A polygon swatch's box, `across` pixels, in the box, in pixels.
+pub(super) fn swatch_box((x, y, w, h): (f32, f32, f32, f32), (across, tall): PatchSize) -> Option<Rect> {
     let (x, w) = swatch_across(x, w, across);
-    Rect::from_xywh(x, y + h * 0.2, w, h * 0.6)
+    Rect::from_xywh(x, y + (h - tall) / 2.0, w, tall)
 }
 
-/// A line or polygon swatch of the symbol `s` alone, `across` pixels wide, its widths at `wppp`.
-pub(super) fn flat_swatch(pm: &mut Canvas, cell: (f32, f32, f32, f32), gt: GeometryType, s: &rustgis_map::Symbol, at: (f32, f32)) {
+/// A line or polygon swatch of the symbol `s` alone, in the box `cell`, drawn at the patch size and the widths' scale `at`.
+pub(super) fn flat_swatch(pm: &mut Canvas, cell: (f32, f32, f32, f32), gt: GeometryType, s: &rustgis_map::Symbol, at: (PatchSize, f32)) {
     let Some((p, stroke)) = flat_swatch_outline(cell, gt, s, at) else { return };
     if gt != GeometryType::Polyline {
         pm.fill_rect(p.bounds(), &paint(s.fill, 1.0), Transform::identity(), None);
@@ -161,7 +167,7 @@ pub(super) fn stacked_swatch(
     cell: (f32, f32, f32, f32),
     l: &rustgis_map::Layer,
     (s, strokes, fills): (&rustgis_map::Symbol, &[rustgis_map::LineStroke], &[rustgis_map::fills::FillLayer]),
-    (ppp, across): (f32, f32),
+    (ppp, across): (f32, PatchSize),
     k: f32,
 ) {
     let (w, h) = (f64::from(pm.width()) / f64::from(ppp), f64::from(pm.height()) / f64::from(ppp));

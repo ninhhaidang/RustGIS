@@ -133,6 +133,8 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
     ["columns", "showNoData", "labels", "classLabels", "fit", "showLayerNames", "showCounts", "subtitle", "sizes", "oneRow"]
         .iter()
         .any(|k| given(k))
+        || given("patchWidth")
+        || given("patchHeight")
         || p.get("textSize").is_some()
         || (watched && refitted)
         || given("columnBreaks")
@@ -164,6 +166,8 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         show_counts,
         subtitle,
         sizes,
+        patch_width,
+        patch_height,
         ..
     } = &e.kind
     else {
@@ -181,6 +185,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
     let layer_order = layer_order.clone();
     let column_breaks = column_breaks.clone();
     let sizes = *sizes;
+    let patch = (*patch_width, *patch_height);
     let one_row = *one_row;
     let found = shown
         .and_then(|(name, center, scale)| Some((s.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name))?, center, scale)));
@@ -203,6 +208,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         class_labels: &class_labels,
         show_counts,
         sizes,
+        patch,
     };
     // Broken into columns or in one row, how many it draws is the drawing's to say.
     let measured = if fit == LegendFit::Manual && column_breaks.is_empty() && !one_row {
@@ -335,6 +341,33 @@ pub(crate) fn legend_subtitle_param(p: &Value) -> Result<Option<String>, String>
     given_name(p, "subtitle", "text")?
         .map(|t| crate::cmd::within("subtitle", "a legend's subtitle", t, rustgis_map::layout::MAX_LEGEND_SUBTITLE_CHARS))
         .transpose()
+}
+
+/// The refusal for `patchWidth` and `patchHeight` on an element other than a legend.
+pub(in crate::cmd::layout) const ONLY_LEGEND_PATCH_WIDTH: &str = "only legends take patchWidth";
+pub(in crate::cmd::layout) const ONLY_LEGEND_PATCH_HEIGHT: &str = "only legends take patchHeight";
+
+/// The `"patchWidth"` a legend is given (#3559), in points at the default text size, 4 to 100
+/// (`null` is not given): the one reader the commands and the `layout-legend-patch-size`
+/// capability check share.
+pub(crate) fn legend_patch_width_param(p: &Value) -> Result<Option<f64>, String> {
+    patch_param(p, "patchWidth", &rustgis_map::layout::LEGEND_PATCH_WIDTH_RANGE)
+}
+
+/// The `"patchHeight"` a legend is given, 3 to 100: see [`legend_patch_width_param`].
+pub(crate) fn legend_patch_height_param(p: &Value) -> Result<Option<f64>, String> {
+    patch_param(p, "patchHeight", &rustgis_map::layout::LEGEND_PATCH_HEIGHT_RANGE)
+}
+
+fn patch_param(p: &Value, key: &str, range: &std::ops::RangeInclusive<f64>) -> Result<Option<f64>, String> {
+    match p.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_f64()
+            .filter(|v| range.contains(v))
+            .map(Some)
+            .ok_or_else(|| format!("{key} is a number of points, {} to {}", range.start(), range.end())),
+    }
 }
 
 /// The refusal for `sizes` on an element other than a legend.

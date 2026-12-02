@@ -38,6 +38,7 @@ fn options(sizes: LegendSizes) -> LegendOptions<'static> {
         size: 1.0,
         text_size: rustgis_map::layout::LEGEND_TEXT_PT,
         sizes,
+        patch: Default::default(),
     }
 }
 

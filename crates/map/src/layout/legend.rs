@@ -14,6 +14,30 @@ pub const MAX_LEGEND_LABEL_CHARS: usize = 200;
 /// The longest subtitle a legend keeps, in characters (#3324).
 pub const MAX_LEGEND_SUBTITLE_CHARS: usize = 200;
 
+/// The size of a legend's line and polygon patches at its default text size, in points (#3559):
+/// the width and height they have always been drawn at, and what each may be set to. They grow and
+/// shrink with the legend's text size, as its rows do.
+pub const LEGEND_PATCH_WIDTH_PT: f64 = 16.0;
+pub const LEGEND_PATCH_HEIGHT_PT: f64 = 9.0;
+pub const LEGEND_PATCH_WIDTH_RANGE: std::ops::RangeInclusive<f64> = 4.0..=100.0;
+pub const LEGEND_PATCH_HEIGHT_RANGE: std::ops::RangeInclusive<f64> = 3.0..=100.0;
+
+pub(super) fn legend_patch_width() -> f64 {
+    LEGEND_PATCH_WIDTH_PT
+}
+
+pub(super) fn is_legend_patch_width(width: &f64) -> bool {
+    *width == LEGEND_PATCH_WIDTH_PT
+}
+
+pub(super) fn legend_patch_height() -> f64 {
+    LEGEND_PATCH_HEIGHT_PT
+}
+
+pub(super) fn is_legend_patch_height(height: &f64) -> bool {
+    *height == LEGEND_PATCH_HEIGHT_PT
+}
+
 /// A legend's own labels for its layers' classes (#3187): by the layer's name (any case), the
 /// label the layer gives a class, and the text this legend shows instead.
 ///

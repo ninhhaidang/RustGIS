@@ -396,6 +396,15 @@ whose `subtitle` is text require it too; `""` and `null` need nothing. A saved `
 `report.existingTemplate` carrying such a legend requires it as well, and a layout file
 (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend whose line and polygon patches aren't at their default size
+(`patch_width` other than 16 or `patch_height` other than 9 on a legend element) require
+`layout-legend-patch-size`, so an older reader refuses them instead of drawing the patches at the
+default and saving the legend again without the size (#3559). Saved `layout.addElement` and
+`layout.update` commands whose `patchWidth` or `patchHeight` is a number other than the default
+require it too; `null` and the defaults need nothing. A saved `layout.import` or
+`report.existingTemplate` carrying such a legend requires it as well, and a layout file
+(`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that nests a layer's sizes (`"sizes": "nested"` on a legend element)
 require `layout-legend-nested-sizes`, so an older reader refuses them instead of drawing rows and
 saving the legend again without the setting (#3347). Saved `layout.addElement` and `layout.update`

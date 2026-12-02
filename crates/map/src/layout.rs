@@ -685,8 +685,14 @@ impl Layout {
                     show_counts,
                     subtitle,
                     sizes,
+                    patch_width,
+                    patch_height,
                     ..
                 } => {
+                    *patch_width = finite_or(*patch_width, LEGEND_PATCH_WIDTH_PT)
+                        .clamp(*LEGEND_PATCH_WIDTH_RANGE.start(), *LEGEND_PATCH_WIDTH_RANGE.end());
+                    *patch_height = finite_or(*patch_height, LEGEND_PATCH_HEIGHT_PT)
+                        .clamp(*LEGEND_PATCH_HEIGHT_RANGE.start(), *LEGEND_PATCH_HEIGHT_RANGE.end());
                     let end = subtitle.char_indices().nth(MAX_LEGEND_SUBTITLE_CHARS).map_or(subtitle.len(), |(i, _)| i);
                     cut |= end < subtitle.len();
                     subtitle.truncate(end);

@@ -560,6 +560,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         return Err(ONLY_LEGEND_SIZES.into());
     }
     let new_sizes = legend_sizes_param(p)?;
+    if gives(p, "patchWidth") && !is_legend {
+        return Err(ONLY_LEGEND_PATCH_WIDTH.into());
+    }
+    if gives(p, "patchHeight") && !is_legend {
+        return Err(ONLY_LEGEND_PATCH_HEIGHT.into());
+    }
+    let new_patch = (legend_patch_width_param(p)?, legend_patch_height_param(p)?);
     if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table && !is_colorbar {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }
@@ -748,10 +755,18 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             show_counts,
             subtitle,
             sizes,
+            patch_width,
+            patch_height,
             ..
         } => {
             if let Some(new) = new_sizes {
                 *sizes = new;
+            }
+            if let Some(width) = new_patch.0 {
+                *patch_width = width;
+            }
+            if let Some(height) = new_patch.1 {
+                *patch_height = height;
             }
             if let Some(text) = new_subtitle {
                 *subtitle = text;

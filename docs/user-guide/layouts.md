@@ -533,7 +533,7 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"subtitle"` or `"sizes"`, and,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"subtitle"`, `"sizes"`, `"patchWidth"` or `"patchHeight"`, and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
     what it lists changes. A legend in one column at the default size and with no fit is told so
     only when given one of those. A manual legend is checked when it is added or changed, as it always has been, not again
@@ -568,6 +568,16 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     outline (each such mark of a stack of markers) gets a thin one in the legend's ink. The markers
     keep the size the map draws them at, and the block is never split between columns. Class rows
     stay as rows.
+  - **Patch size** (`"patchWidth"` 4 to 100 and `"patchHeight"` 3 to 100, in points at the default
+    text size; 16 and 9 unless set): how wide and how tall the patch of a line or polygon row, or of a classified raster's class, is.
+    They grow and shrink with the legend's text size, as its rows do. A taller patch makes the
+    rows of lines, polygons and raster classes taller (a row is never shorter than the default's), and a wider one
+    widens the column of patches, so the labels stay lined up. A point symbol keeps the size the
+    map draws it at, and its column is as wide as the wider of it and the patch; a layer's name
+    and a web layer's legend picture don't change, and a nested block keeps its marker sizes, though its
+    markers and labels move with the widened column. The column is as wide as the patch even for a
+    legend of point layers only, which draws no patch: the width is the legend's, so it leaves that
+    room before the labels. `null` leaves each as it is.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
     beside its swatch, since that is what labels it; classes that carry no label of their own

@@ -529,6 +529,8 @@ mod tests {
                 show_counts: Default::default(),
                 subtitle: Default::default(),
                 sizes: Default::default(),
+                patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
+                patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             },
         );
         assert_eq!(picture_dpi(&layout, 600.0, |e| !written_as_svg(e)), 600.0);
@@ -580,6 +582,8 @@ mod tests {
                 show_counts: Default::default(),
                 subtitle: Default::default(),
                 sizes: Default::default(),
+                patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
+                patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             },
         );
         let info = PageInfo::default();

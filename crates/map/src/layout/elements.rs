@@ -201,6 +201,15 @@ pub enum ElementKind {
         /// before keep their bytes.
         #[serde(default, skip_serializing_if = "LegendSizes::is_rows")]
         sizes: LegendSizes,
+        /// How wide and how tall the patch of a line or polygon row is (#3559), in points at the
+        /// default text size within [`LEGEND_PATCH_WIDTH_RANGE`] and [`LEGEND_PATCH_HEIGHT_RANGE`]:
+        /// they grow with `text_size`, a point symbol keeps the size the map draws it at, and its
+        /// column is as wide as the widest. Each is left out at its default, so layouts saved
+        /// before keep their bytes.
+        #[serde(default = "legend_patch_width", skip_serializing_if = "is_legend_patch_width")]
+        patch_width: f64,
+        #[serde(default = "legend_patch_height", skip_serializing_if = "is_legend_patch_height")]
+        patch_height: f64,
     },
     /// The colour scale of a raster layer in a frame's map: a gradient bar for a stretch, steps
     /// for classes, a block per value for unique values and colour tables (#326).
@@ -741,6 +750,13 @@ impl ElementKind {
     /// for.
     pub fn legend_counts_features(&self) -> bool {
         matches!(self, ElementKind::Legend { show_counts, .. } if show_counts.shown())
+    }
+
+    /// Whether this is a legend whose patches aren't drawn at their default size: what a layout file
+    /// needs a newer reader for (#3559).
+    pub fn legend_patch_features(&self) -> bool {
+        matches!(self, ElementKind::Legend { patch_width, patch_height, .. }
+            if !is_legend_patch_width(patch_width) || !is_legend_patch_height(patch_height))
     }
 
     /// Whether this is a legend with a subtitle: what a layout file needs a newer reader for.
