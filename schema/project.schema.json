@@ -1330,7 +1330,8 @@
           "shaded-relief-flats",
           "layout-publication-crs",
           "shaded-relief-generalize",
-          "project-open-layout"
+          "project-open-layout",
+          "label-obstacles"
         ],
         "type": "string"
       },
@@ -1479,7 +1480,8 @@
     "shaded-relief-flats",
     "layout-publication-crs",
     "shaded-relief-generalize",
-    "project-open-layout"
+    "project-open-layout",
+    "label-obstacles"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

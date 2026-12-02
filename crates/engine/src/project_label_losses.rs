@@ -114,6 +114,8 @@ struct Labels {
     #[serde(default)]
     stretch: Option<serde_json::Value>,
     #[serde(default)]
+    obstacle_weight: Option<serde_json::Value>,
+    #[serde(default)]
     classes: Vec<Class>,
 }
 
@@ -280,6 +282,7 @@ fn count<'a>(
     let mut classes = ClassLosses::default();
     let (mut moves, mut callouts, mut offsets, mut flags, mut squares, mut stretches) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut guides, mut weights, mut clearances, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
+    let mut obstacles = 0usize;
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
     for layer in raw {
         diagrams = diagrams.plus(layer.diagram);
@@ -290,6 +293,8 @@ fn count<'a>(
         offsets = offsets.saturating_add(usize::from(adjusted_line_offset(labels.line_offset.as_ref())));
         flags = flags.saturating_add(usize::from(damaged_flag(labels.show_all.as_ref())));
         weights = weights.saturating_add(usize::from(adjusted_weight(labels.weight.as_ref())));
+        // An obstacle weight (#3526) is held to the same whole numbers.
+        obstacles = obstacles.saturating_add(usize::from(adjusted_weight(labels.obstacle_weight.as_ref())));
         clearances = clearances.saturating_add(usize::from(adjusted_clearance(labels.clearance.as_ref())));
         duplicates = duplicates.saturating_add(usize::from(adjusted_duplicates(labels.remove_duplicates.as_ref())));
         squares = squares.saturating_add(usize::from(adjusted_square_to(labels.square_to.as_ref())));
@@ -327,6 +332,10 @@ fn count<'a>(
     }
     if weights > 0 {
         messages.push(format!("{name}: {weights} label weight(s) not a whole number from 0 to 10 adjusted while opening {what}"));
+    }
+    if obstacles > 0 {
+        messages
+            .push(format!("{name}: {obstacles} label obstacle weight(s) not a whole number from 0 to 10 adjusted while opening {what}"));
     }
     if clearances > 0 {
         messages.push(format!("{name}: {clearances} label clearance(s) not a number from 0 to 100 points adjusted while opening {what}"));

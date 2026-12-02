@@ -44,7 +44,7 @@ use tiny_skia::Pixmap;
 
 use crate::gpu_scene::DrawCmd;
 use crate::tiles::TileOutput;
-use crate::{Backend, Candidate, PlacedLabel, Sprites, View};
+use crate::{Backend, Candidate, Gathered, Obstacle, PlacedLabel, Sprites, View};
 
 /// The most pixels the kept pictures hold together, checkpoints and layers alone, about 66 MB:
 /// two views of 3840 × 2160, or one with its layer alone; two views with their layers alone at
@@ -151,6 +151,7 @@ pub(crate) struct Checkpoint {
     /// asked for again ([`rustgis_tiles::cache::RETRY`]), as the next frame drawn whole would.
     pub taken: web_time::Instant,
     pub candidates: Vec<Candidate>,
+    pub obstacles: Vec<Obstacle>,
     pub fixed: Vec<PlacedLabel>,
     pub tiles: TileOutput,
 }
@@ -190,6 +191,7 @@ pub(crate) struct Alone {
     pub sprites: Sprites,
     pub bursts: f32,
     pub candidates: Vec<Candidate>,
+    pub obstacles: Vec<Obstacle>,
     pub fixed: Vec<PlacedLabel>,
     pub tiles: TileOutput,
 }
@@ -200,7 +202,7 @@ pub(crate) type Looks = Vec<((u32, usize), Option<LayerLook>)>;
 
 /// The label candidates each layer gave a frame, by the layer's id and place in the map's list,
 /// before any were placed.
-pub(crate) type LayerLabels = Vec<((u32, usize), Vec<Candidate>)>;
+pub(crate) type LayerLabels = Vec<((u32, usize), Gathered)>;
 
 /// A kept picture and what it was drawn from.
 struct Kept {
@@ -324,7 +326,7 @@ pub(crate) struct Plan {
 impl Plan {
     /// The label candidates the layer at place `place` in the map's list gave the frame kept, when
     /// they still stand. [`keep`] keeps them again for the frames after this one.
-    pub(crate) fn take_labels(&mut self, id: u32, place: usize) -> Option<Vec<Candidate>> {
+    pub(crate) fn take_labels(&mut self, id: u32, place: usize) -> Option<Gathered> {
         let i = self.labels.iter().position(|(k, _)| *k == (id, place))?;
         #[cfg(test)]
         REUSED.with_borrow_mut(|r| r.push(id));
@@ -464,7 +466,8 @@ pub(crate) fn keep(plan: Plan, captured: Option<(usize, Checkpoint)>, alone: Opt
     let mut bytes = 0;
     for (key, _) in &looks {
         if let Some((i, b)) = given.iter().position(|(k, _)| k == key).and_then(|i| {
-            let b = Candidate::bytes(&given.get(i)?.1);
+            let g = &given.get(i)?.1;
+            let b = Gathered::bytes(&g.candidates, &g.obstacles);
             (bytes + b <= MAX_LABEL_BYTES).then_some((i, b))
         }) {
             bytes += b;

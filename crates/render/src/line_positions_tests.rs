@@ -14,6 +14,7 @@ fn curved(line: &[(f32, f32)]) -> Candidate {
         priority: 1.0,
         row: 0,
         remove_duplicates: None,
+        marks_point: false,
         key: (1, 0, 0, 0),
         alternatives: Vec::new(),
         line: Some(LinePlaces::default()),
@@ -352,11 +353,11 @@ fn a_nearer_bands_unlayoutable_curve_does_not_claim_the_feature_key() {
     assert!(p.unplaced.is_empty(), "a successful later band replaces the failed preview");
     // Every physical camera band remains available, with a hard bound on excess siblings.
     let max = rustgis_map::camera::MAX_TILT_BANDS;
-    let candidates = std::iter::repeat_n(bad.clone(), max - 1).chain(std::iter::once(good.clone())).collect();
+    let candidates: Vec<_> = std::iter::repeat_n(bad.clone(), max - 1).chain(std::iter::once(good.clone())).collect();
     let p = place_tilted_labels(&map, &view, candidates, None);
     assert_eq!(p.labels.len(), 1);
     label_places::LAYOUTS.with(|n| n.set(0));
-    let candidates = std::iter::repeat_n(bad, 20_000).chain(std::iter::once(good)).collect();
+    let candidates: Vec<_> = std::iter::repeat_n(bad, 20_000).chain(std::iter::once(good)).collect();
     let p = place_tilted_labels(&map, &view, candidates, None);
     assert!(p.labels.is_empty());
     assert_eq!(p.unplaced.len(), 1);
@@ -541,8 +542,8 @@ fn hidden_unplaced_previews_do_not_change_placement() {
     let candidates: Vec<_> =
         (0..3000).map(|i| Candidate::from((PlacedLabel { y: 100.0, ..label("road", 100.0, None, 0.0) }, 1.0, (1, i, 0, 0)))).collect();
     let blocker = PlacedLabel { y: 100.0, ..label("BLOCKER", 100.0, None, 0.0) };
-    let shown = place_labels_with_previews(candidates.clone(), vec![blocker.clone()], 400.0, 200.0, false, true);
-    let hidden = place_labels_with_previews(candidates, vec![blocker], 400.0, 200.0, false, false);
+    let shown = place_labels_with_previews(candidates.clone(), vec![blocker.clone()], Vec::new(), 400.0, 200.0, false, true);
+    let hidden = place_labels_with_previews(candidates, vec![blocker], Vec::new(), 400.0, 200.0, false, false);
     assert_eq!(shown.unplaced.len(), 2000);
     assert!(hidden.unplaced.is_empty());
     assert_eq!(shown.labels, hidden.labels);

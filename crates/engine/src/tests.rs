@@ -58,6 +58,9 @@ mod cube_strips;
 #[path = "tests/plugin_summaries.rs"]
 mod plugin_summaries;
 
+#[path = "tests/label_obstacles.rs"]
+mod label_obstacles;
+
 #[path = "tests/permission_policy.rs"]
 mod permission_policy;
 

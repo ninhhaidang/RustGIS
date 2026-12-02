@@ -25,6 +25,8 @@ fn export_after_budgeted_interaction_matches_the_original_full_source() {
         let layer = map.layer_mut(id).unwrap();
         layer.labels.enabled = true;
         layer.labels.default.field = "label".into();
+        // Its points keep the labels off too (#3526), streamed or not.
+        layer.labels.obstacle_weight = 5;
         layer.transparency = 0.25;
         layer.definition_query = Some("label <> 'p3'".into());
     }

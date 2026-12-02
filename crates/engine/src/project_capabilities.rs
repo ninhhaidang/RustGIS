@@ -72,6 +72,10 @@ impl Project {
         if !required.contains(&UNIQUE_KEEP_ORDER) && self.styles.iter().any(|s| keeps_class_order(&s.renderer)) {
             required.push(UNIQUE_KEEP_ORDER);
         }
+        // And its obstacle weight (#3526): an older reader would apply the style without it.
+        if !required.contains(&"label-obstacles") && self.styles.iter().any(|s| s.labels.obstacle_weight > 0) {
+            required.push("label-obstacles");
+        }
         // And its labels' weights (#2803): an older reader would apply the style without them.
         if !required.contains(&"label-weight")
             && self.styles.iter().any(|s| s.labels.in_order().any(|c| c.weight != rustgis_map::symbology::DEFAULT_LABEL_WEIGHT))
@@ -200,6 +204,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
     ("label-weight", command_weighs_labels),
+    ("label-obstacles", command_sets_obstacles),
     ("label-clearance", command_clears_labels),
     ("label-duplicates", command_removes_duplicate_labels),
     ("layer-raster-mask", command_masks_by_raster),
@@ -326,7 +331,7 @@ fn command_sets_generalize(id: &str, params: &Value) -> bool {
         }
         // A style, layer, map or project given inline (`text` or `data`) that holds one (#3425
         // review); one read from a `"path"` is a file, whose header requires what it uses.
-        "style.add" | "style.import" | "layer.addLayerFile" | "map.import" => {
+        "style.add" | "style.import" | "layer.addLayerFile" | "map.import" | "project.fromTemplate" => {
             crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_generalizes(&t))
         }
         // It opens its `text` only, whatever else the step holds.
@@ -383,7 +388,7 @@ fn command_masks_by_raster(id: &str, params: &Value) -> bool {
 /// `keep_order` (or escapes, which could hide it).
 fn command_adds_kept_class_order(id: &str, params: &Value) -> bool {
     match id {
-        "style.add" | "style.import" | "layer.addLayerFile" | "map.import" => {
+        "style.add" | "style.import" | "layer.addLayerFile" | "map.import" | "project.fromTemplate" => {
             crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_keeps_class_order(&t))
         }
         // It opens its `text` only, whatever else the step holds.
@@ -410,6 +415,37 @@ fn may_hide_a_key(text: &str) -> bool {
 fn text_keeps_class_order(text: &str) -> bool {
     (text.contains("keep_order") || may_hide_a_key(text) || names_data(text))
         && serde_json::from_str::<Value>(text).is_ok_and(|v| holds_kept_class_order(&v))
+}
+
+/// Whether saved JSON text holds a layer that is an obstacle for labels (#3526). Read only when
+/// the text names `obstacle`, or could hide it ([`may_hide_a_key`], a step's base64 `data` or a
+/// notebook). A project is read as one ([`inline_project_requires`]), its steps' and notebooks'
+/// included.
+fn text_sets_obstacles(text: &str) -> bool {
+    let hidden = text.contains("obstacle") || may_hide_a_key(text) || names_data(text) || text.contains("\"notebooks\"");
+    let Some(v) = hidden.then(|| serde_json::from_str::<Value>(text).ok()).flatten() else { return false };
+    if v.get("maps").is_some()
+        && let Some(requires) = inline_project_requires(text, "label-obstacles")
+    {
+        return requires;
+    }
+    holds_obstacles(&v)
+}
+
+/// Whether saved JSON holds an obstacle weight other than none, wherever it is, in JSON text a
+/// string carries too; a saved step in it is read as the command reads it.
+fn holds_obstacles(v: &Value) -> bool {
+    match v {
+        Value::Object(o) => {
+            let step = ["command", "tool", "id"].iter().find_map(|k| o.get(*k).and_then(Value::as_str)).zip(o.get("params"));
+            o.get("obstacle_weight").and_then(Value::as_f64).is_some_and(|w| rustgis_map::symbology::label_weight(w) > 0)
+                || step.is_some_and(|(id, params)| command_sets_obstacles(id, params))
+                || o.values().any(holds_obstacles)
+        }
+        Value::Array(a) => a.iter().any(holds_obstacles),
+        Value::String(s) => text_sets_obstacles(s),
+        _ => false,
+    }
 }
 
 /// Whether JSON text holds a `data` key, written plain (`"data"`) or inside a string's JSON at any
@@ -522,6 +558,25 @@ fn command_clears_labels(id: &str, params: &Value) -> bool {
             .and_then(crate::cmd::labels::number)
             .is_some_and(|c| rustgis_map::symbology::label_clearance(c) != rustgis_map::symbology::DEFAULT_LABEL_CLEARANCE),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_clears_labels)),
+        _ => false,
+    }
+}
+
+/// A saved `labels.placement` that makes a layer an obstacle (#3526), read as the command reads
+/// it: an older reader runs it without the key, saying nothing. 0 or null is what it keeps.
+fn command_sets_obstacles(id: &str, params: &Value) -> bool {
+    match id {
+        "labels.placement" => {
+            params.get("obstacleWeight").and_then(crate::cmd::labels::number).is_some_and(|w| rustgis_map::symbology::label_weight(w) > 0)
+        }
+        // A style, layer, map, project or template given inline (`text` or `data`) that holds one; one
+        // read from a `"path"` is a file, whose header requires what it uses.
+        "style.add" | "style.import" | "layer.addLayerFile" | "map.import" | "project.fromTemplate" => {
+            crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_sets_obstacles(&t))
+        }
+        // It opens its `text` only, whatever else the step holds.
+        "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(text_sets_obstacles),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_obstacles)),
         _ => false,
     }
 }
@@ -706,6 +761,7 @@ fn command_uses_legend_one_row(id: &str, params: &Value) -> bool {
         "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"one_row\""], legend_in_one_row),
         // It opens its `text` only, whatever else the step holds.
         "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(text_lays_a_legend_in_one_row),
+        "project.fromTemplate" => crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_lays_a_legend_in_one_row(&t)),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_one_row)),
         _ => false,
     }
@@ -777,6 +833,7 @@ fn command_uses_legend_patch_size(id: &str, params: &Value) -> bool {
         }
         // It opens its `text` only, whatever else the step holds.
         "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(text_gives_legend_patch_size),
+        "project.fromTemplate" => crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_gives_legend_patch_size(&t)),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_patch_size)),
         _ => false,
     }
@@ -827,6 +884,7 @@ fn command_numbers_extents(id: &str, params: &Value) -> bool {
         "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"extent_numbers\""], extent_numbers_features),
         // It opens its `text` only, whatever else the step holds.
         "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(text_numbers_extents),
+        "project.fromTemplate" => crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_numbers_extents(&t)),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_numbers_extents)),
         _ => false,
     }
@@ -1347,6 +1405,9 @@ fn command_uses_north_arrow_font(id: &str, params: &Value) -> bool {
         "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"font"], north_arrows_with_font),
         // It opens its `text` only, whatever else the step holds.
         "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(|t| text_gives_font(t, "layout-north-arrow-font")),
+        "project.fromTemplate" => {
+            crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_gives_font(&t, "layout-north-arrow-font"))
+        }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_north_arrow_font)),
         _ => false,
     }
@@ -1370,6 +1431,9 @@ fn command_uses_scale_bar_font(id: &str, params: &Value) -> bool {
         "layout.addElement" => adds_with_font(params, "scaleBar"),
         "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"font"], scale_bars_with_font),
         "project.openText" => params.get("text").and_then(Value::as_str).is_some_and(|t| text_gives_font(t, "layout-scale-bar-font")),
+        "project.fromTemplate" => {
+            crate::cmd::items::inline_text(params).ok().flatten().is_some_and(|t| text_gives_font(&t, "layout-scale-bar-font"))
+        }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_scale_bar_font)),
         _ => false,
     }
@@ -1660,6 +1724,12 @@ fn label_guide(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.guide.is_some())
 }
 
+/// Whether a layer's points are obstacles for labels (#3526): an older reader would drop the
+/// weight, and place and save the labels as without it.
+fn label_obstacle(layer: &Layer) -> bool {
+    layer.labels.obstacle_weight > 0
+}
+
 /// Whether a layer's label classes weigh other than the default (#2803): an older reader would
 /// drop the weights, and place and save the labels as without them.
 fn label_weight(layer: &Layer) -> bool {
@@ -1731,6 +1801,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (keeps_class_order(&layer.renderer), UNIQUE_KEEP_ORDER),
         (label_guide(layer), "label-guide"),
         (label_weight(layer), "label-weight"),
+        (label_obstacle(layer), "label-obstacles"),
         (label_clearance(layer), "label-clearance"),
         (removes_duplicate_labels(layer), "label-duplicates"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
@@ -1761,6 +1832,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut polygon, mut svg, mut raster_mask, mut class_order, mut shared) = (false, false, false, false, false);
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped) =
         (false, false, false, false, false, false, false);
+    let mut obstructing = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     for map in maps {
@@ -1769,6 +1841,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         paper |= map.paper.is_some();
         guided |= map.layers.iter().any(label_guide);
         weighed |= map.layers.iter().any(label_weight);
+        obstructing |= map.layers.iter().any(label_obstacle);
         cleared |= map.layers.iter().any(label_clearance);
         deduped |= map.layers.iter().any(removes_duplicate_labels);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
@@ -1842,6 +1915,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (class_order, UNIQUE_KEEP_ORDER),
         (guided, "label-guide"),
         (weighed, "label-weight"),
+        (obstructing, "label-obstacles"),
         (cleared, "label-clearance"),
         (deduped, "label-duplicates"),
         (crisp, "tile-resampling"),
@@ -2090,6 +2164,7 @@ mod tests {
         s.wait_in_place_reads();
         while listener.accept().is_ok() {}
         assert!(command_uses_legend_one_row("project.openText", &json!({"text": text})));
+        assert!(command_uses_legend_one_row("project.fromTemplate", &json!({"text": text})));
         for _ in 0..20 {
             let nothing = listener.accept().err().map(|e| e.kind());
             assert_eq!(nothing, Some(std::io::ErrorKind::WouldBlock), "the raster was read");
@@ -2121,7 +2196,7 @@ mod tests {
             Project::default()
         };
         let mut s = crate::Session::new(base);
-        s.project.name = r"font generalize extent_numbers one_row \u0041".to_string();
+        s.project.name = r"font generalize extent_numbers one_row obstacle_weight \u0041".to_string();
         s.map_mut().add_raster("Scene".to_string(), rustgis_map::raster::RasterLayer::unread_in_place(scene.to_string()));
         s.run("layout.new", &json!({"template": "map"})).unwrap();
         let element = |s: &crate::Session, code: &str| s.project.layouts[0].elements.iter().find(|e| e.kind.code() == code).unwrap().id;
@@ -2141,6 +2216,11 @@ mod tests {
             "layout-scale-bar-font" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "scaleBar", "font": "serif"})).unwrap();
             }
+            "label-obstacles" if wanted => {
+                let points = rustgis_data::Dataset::new("pts", rustgis_data::GeometryType::Point, Vec::new());
+                let id = s.map_mut().add_dataset(points);
+                s.run("labels.placement", &json!({"layer": id, "obstacleWeight": 6})).unwrap();
+            }
             _ => {}
         }
         s.project
@@ -2150,7 +2230,8 @@ mod tests {
     /// as saved, without its header, from a script and from a step of a step (#3530).
     #[test]
     fn the_checks_of_an_inline_project_read_nothing_it_names() {
-        let checks: [(&str, CommandCheck); 5] = [
+        let checks: [(&str, CommandCheck); 6] = [
+            ("label-obstacles", command_sets_obstacles),
             ("shaded-relief-generalize", command_sets_generalize),
             ("layout-legend-patch-size", command_uses_legend_patch_size),
             ("layout-extent-numbers", command_numbers_extents),
@@ -2175,6 +2256,7 @@ mod tests {
                 while listener.accept().is_ok() {}
                 for text in [saved.clone(), headerless.to_string(), outer.to_string()] {
                     assert_eq!(check("project.openText", &json!({"text": text})), wanted, "{capability}");
+                    assert_eq!(check("project.fromTemplate", &json!({"text": text})), wanted, "{capability} in a template");
                     let script = format!("project.openText {}", json!({"text": text}));
                     assert_eq!(check("script.run", &json!({"script": script})), wanted, "{capability} in a script");
                 }
@@ -2546,6 +2628,9 @@ mod tests {
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),
             (&["label-weight"], "labels.placement", json!({"weight": 9})),
+            (&["label-obstacles"], "labels.placement", json!({"obstacleWeight": 9})),
+            // A template opened from text holds a project too.
+            (&["label-obstacles"], "project.fromTemplate", json!({"text": include_str!("../../../schema/fixtures/label_obstacles.rgis")})),
             (&["unique-keep-order"], "style.add", json!({"text": kept_order_style()})),
             (&["label-clearance"], "labels.placement", json!({"clearance": 9})),
             (&["label-duplicates"], "labels.placement", json!({"removeDuplicates": 20})),
@@ -2753,6 +2838,7 @@ mod tests {
             ("map.import", &map),
             ("map.import", text),
             ("project.openText", text),
+            ("project.fromTemplate", text),
         ];
         for (tool, text) in imports {
             assert_eq!(needs(tool, text), ["unique-keep-order"], "{tool} {}", &text[..40]);

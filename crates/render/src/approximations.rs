@@ -30,6 +30,9 @@ thread_local! {
     static SOLID_DASHES: Cell<u32> = const { Cell::new(0) };
     /// Distinct glyphs actually omitted while drawing, not characters merely measured.
     static MISSING_GLYPHS: RefCell<std::collections::BTreeSet<char>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+    /// How many points of each layer (by name) a frame left out of the obstacles for labels, since
+    /// they were last said ([`obstacles_left_out`]).
+    static OBSTACLES_LEFT: RefCell<std::collections::BTreeMap<String, usize>> = const { RefCell::new(std::collections::BTreeMap::new()) };
     static MORE_GLYPHS: Cell<bool> = const { Cell::new(false) };
     static MISSING_LABEL_TEXT: Cell<bool> = const { Cell::new(false) };
     /// Whether a selected feature's highlight is being drawn ([`Highlighting`]): its redraws of a
@@ -116,6 +119,7 @@ pub(crate) fn take() -> Vec<String> {
 pub(crate) fn keep() -> (Vec<Entry>, usize) {
     flush_missing_glyphs();
     flush_stray_dashes();
+    flush_obstacles_left();
     (SAID.with(|s| std::mem::take(&mut *s.borrow_mut())), TURNED_AWAY.with(|c| c.replace(0)))
 }
 
@@ -323,6 +327,41 @@ pub(crate) fn walls_left_plain(name: &str, n: usize) {
             "{name}: gradient and shapeburst fills aren't drawn on the block diagram's walls, so {n} of its polygons along them show there in their solid fill or the walls' colour"
         ),
     );
+}
+
+/// Counts `n` of layer `name`'s points in view left out of the obstacles for labels (#3526), as a
+/// frame holds only as many as memory allows. The count is of the layer's chunks and of a tilted
+/// view's bands together: said when what frames approximated is taken ([`flush_obstacles_left`]).
+pub(crate) fn obstacles_left_out(name: &str, n: usize) {
+    OBSTACLES_LEFT.with(|m| {
+        let mut m = m.borrow_mut();
+        let c = m.entry(name.to_string()).or_insert(0);
+        *c = c.saturating_add(n);
+    });
+}
+
+/// What [`obstacles_left_out`] has counted so far, to put back with [`obstacles_uncount`] when a
+/// frame drawn again forgets the attempt before it (nothing may take what frames approximated in
+/// between, as [`keep`] does).
+pub(crate) fn obstacles_counted() -> std::collections::BTreeMap<String, usize> {
+    OBSTACLES_LEFT.with(|m| m.borrow().clone())
+}
+
+/// Puts back what [`obstacles_counted`] gave.
+pub(crate) fn obstacles_uncount(counted: std::collections::BTreeMap<String, usize>) {
+    OBSTACLES_LEFT.with(|m| *m.borrow_mut() = counted);
+}
+
+/// Notes what [`obstacles_left_out`] counted, a notice for each layer, and forgets it.
+fn flush_obstacles_left() {
+    for (name, n) in OBSTACLES_LEFT.with(|m| std::mem::take(&mut *m.borrow_mut())) {
+        note(
+            format!("{name}\0obstacles"),
+            format!(
+                "{name}: {n} points in view aren't kept off by labels, as a frame holds only as many obstacles as memory allows; zoom in or filter the layer"
+            ),
+        );
+    }
 }
 
 /// What a block diagram's top band (#2607) drew of layer `name`: `n` of the polygons along it
