@@ -236,7 +236,9 @@ pub(super) fn long_commands(boundaries: bool) {
     read(&s, "raster.imageGrid", &json!({"layer": dem}));
     // A PDF's page is read on the same queue: the file, then its drawing, Cancel looked at between
     // (#2336).
-    s.run("layout.new", &json!({"page": "a4", "template": "map"})).unwrap();
+    // A small page: the sweep draws, measures and compares all its pixels at each check. At 50 mm it
+    // looks at Cancel as often as an A4 page does (32 times); at 25 mm, only 18.
+    s.run("layout.new", &json!({"width": 50, "height": 50, "template": "map"})).unwrap();
     s.run("layout.export", &json!({"path": out("page.pdf"), "dpi": 36, "allPages": false})).unwrap();
     read(&s, "layer.addData", &json!({"path": out("page.pdf")}));
     read(&s, "table.statistics", &json!({"layer": "Cities", "field": "pop_max"}));
