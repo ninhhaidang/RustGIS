@@ -1,6 +1,12 @@
 //! The wizard's style step.
 use super::*;
-use rustgis_engine::cmd::layout::PUBLICATION_STYLES;
+use rustgis_engine::cmd::layout::{PUBLICATION_MOSAIC, PUBLICATION_STYLES};
+
+/// Every style the wizard offers: those the menu makes from their name, and the mosaic, which the
+/// wizard asks the panels of.
+fn styles() -> impl Iterator<Item = (&'static str, &'static str)> {
+    PUBLICATION_STYLES.iter().copied().chain([PUBLICATION_MOSAIC])
+}
 
 /// The style step: each sheet style's outline, with the accent its sheet would show, by the name
 /// and description the menu gives it; a click on the outline picks the style, as on its name.
@@ -9,26 +15,35 @@ pub(super) fn style_step(ui: &mut egui::Ui, d: &mut Draft, app_accent: egui::Col
     let chosen = d.chosen_accent(app_accent);
     // Room for the picked style's frame, which the box the step scrolls in would cut.
     ui.add_space(4.0);
-    for (id, english) in PUBLICATION_STYLES {
-        let (name, about) = crate::ribbon::publication_style(id).unwrap_or_else(|| (tl!(*english), ""));
-        ui.horizontal(|ui| {
-            // Not focusable: it shows no focus, and the radio button is the keyboard's way.
-            let (rect, response) = ui.allocate_exact_size(OUTLINE, egui::Sense::CLICK);
-            // In logical order, as a screen reader reads it.
-            let label = i18n::fmt_raw("{style}: outline", &[("style", tl_raw!(*english))]);
-            response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
-            ui.painter().extend(outline(id, rect, chosen.unwrap_or_else(|| style_accent(id, app_accent))));
-            if d.style == *id {
-                let stroke = egui::Stroke::new(1.5, ui.visuals().selection.stroke.color);
-                ui.painter().rect_stroke(rect.expand(2.0), egui::CornerRadius::same(2), stroke, egui::StrokeKind::Outside);
+    // Two columns, a row of two styles after another: eight outlines, each with its description,
+    // don't fit the window's height in one (#3599). Each row is its own pair of columns, so a
+    // description that wraps to more lines in one leaves the next row level (a column of its own
+    // would let the rows drift apart), and Tab and a screen reader go along the rows.
+    let all: Vec<_> = styles().collect();
+    for row in all.chunks(2) {
+        ui.columns(2, |columns| {
+            for (ui, &(id, english)) in columns.iter_mut().zip(row) {
+                let (name, about) = crate::ribbon::publication_style(id).unwrap_or_else(|| (tl!(english), ""));
+                ui.horizontal(|ui| {
+                    // Not focusable: it shows no focus, and the radio button is the keyboard's way.
+                    let (rect, response) = ui.allocate_exact_size(OUTLINE, egui::Sense::CLICK);
+                    // In logical order, as a screen reader reads it.
+                    let label = i18n::fmt_raw("{style}: outline", &[("style", tl_raw!(english))]);
+                    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, &label));
+                    ui.painter().extend(outline(id, rect, chosen.unwrap_or_else(|| style_accent(id, app_accent))));
+                    if d.style == id {
+                        let stroke = egui::Stroke::new(1.5, ui.visuals().selection.stroke.color);
+                        ui.painter().rect_stroke(rect.expand(2.0), egui::CornerRadius::same(2), stroke, egui::StrokeKind::Outside);
+                    }
+                    if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
+                        d.style = id.to_string();
+                    }
+                    ui.vertical(|ui| {
+                        ui.radio_value(&mut d.style, id.to_string(), name);
+                        ui.label(egui::RichText::new(about).small().weak());
+                    });
+                });
             }
-            if response.on_hover_cursor(egui::CursorIcon::PointingHand).clicked() {
-                d.style = (*id).to_string();
-            }
-            ui.vertical(|ui| {
-                ui.radio_value(&mut d.style, (*id).to_string(), name);
-                ui.label(egui::RichText::new(about).small().weak());
-            });
         });
     }
     // If the swatch was only seeded from the previous style's default (never customised), follow
@@ -134,6 +149,24 @@ fn outline(style: &str, page: egui::Rect, accent: egui::Color32) -> Vec<egui::Sh
                 s.push(fill(at(x, 0.92, 0.24, 0.025), ink));
             }
         }
+        // A key map at the left, outlined in the accent, and the detail maps at the right, each with
+        // a number plate in the accent: the sheet's map area split once it is laid out.
+        "mosaic" => {
+            s.push(fill(at(0.3, 0.04, 0.4, 0.04), ink));
+            s.push(fill(at(0.38, 0.09, 0.24, 0.025), ink));
+            s.push(fill(at(0.06, 0.13, 0.4, 0.66), map));
+            for (x, y) in [(0.1, 0.2), (0.28, 0.45)] {
+                s.push(Shape::rect_stroke(at(x, y, 0.12, 0.1), CornerRadius::ZERO, Stroke::new(0.75, accent), StrokeKind::Inside));
+            }
+            for row in 0..3 {
+                for col in 0..2 {
+                    let (x, y) = (0.49 + 0.23 * col as f32, 0.13 + 0.225 * row as f32);
+                    s.push(fill(at(x, y, 0.21, 0.2), map));
+                    s.push(fill(at(x, y, 0.06, 0.04), accent));
+                }
+            }
+            s.extend(foot(0.83));
+        }
         // Classic, which takes the accent nowhere, and a style added without an outline of its own.
         _ => {
             s.push(fill(at(0.3, 0.04, 0.4, 0.04), ink));
@@ -162,7 +195,7 @@ mod tests {
         open(&mut app);
         app.dialogs.publication.as_mut().unwrap().step = Step::Style;
         let h = harness(app);
-        for (id, _) in rustgis_engine::cmd::layout::PUBLICATION_STYLES {
+        for (id, _) in styles() {
             let (name, about) = crate::ribbon::publication_style(id).unwrap();
             assert!(h.query_by_label(name).is_some(), "{id}");
             assert!(h.query_by_label(about).is_some(), "{id}");
@@ -201,7 +234,7 @@ mod tests {
     #[test]
     fn every_style_has_an_outline_of_its_own_inside_its_page() {
         let mut seen: Vec<String> = Vec::new();
-        for (id, _) in PUBLICATION_STYLES {
+        for (id, _) in styles() {
             let shapes = outline(id, page(), RED);
             assert!(!shapes.is_empty(), "{id}");
             for s in &shapes {
@@ -216,7 +249,7 @@ mod tests {
 
     /// The styles whose sheets are drawn in the accent: every one but Classic.
     fn accented() -> impl Iterator<Item = &'static str> {
-        PUBLICATION_STYLES.iter().map(|(id, _)| *id).filter(|id| *id != "classic")
+        styles().map(|(id, _)| id).filter(|id| *id != "classic")
     }
 
     /// An outline's filled rectangles, in fractions of its page, and their colours.
@@ -294,7 +327,7 @@ mod tests {
     /// least (the strokes are the sheet's edge and its boxes').
     #[test]
     fn every_filled_mark_of_an_outline_is_at_least_a_point_thick() {
-        for (id, _) in PUBLICATION_STYLES {
+        for (id, _) in styles() {
             for (r, c) in boxes(id) {
                 let thick = (r.width() * OUTLINE.x).min(r.height() * OUTLINE.y);
                 assert!(thick >= 1.0, "{id}: {c:?} {thick} pt thick");
@@ -371,7 +404,7 @@ mod tests {
     #[test]
     fn a_click_on_a_styles_outline_picks_it() {
         let mut h = at_the_style_step(|_| {});
-        for (id, _) in PUBLICATION_STYLES {
+        for (id, _) in styles() {
             let (name, _) = crate::ribbon::publication_style(id).unwrap();
             assert!(h.query_by_role_and_label(Role::Image, &format!("{name}: outline")).is_some(), "{id}");
         }
@@ -401,10 +434,10 @@ mod tests {
     #[test]
     fn tab_never_stops_at_an_outline() {
         let mut h = at_the_style_step(|_| {});
-        for _ in 0..3 * PUBLICATION_STYLES.len() {
+        for _ in 0..3 * styles().count() {
             h.key_press(egui::Key::Tab);
             h.run_steps(2);
-            for (id, _) in PUBLICATION_STYLES {
+            for (id, _) in styles() {
                 let (name, _) = crate::ribbon::publication_style(id).unwrap();
                 let label = format!("{name}: outline");
                 let outline = h.get_by_role_and_label(Role::Image, &label);

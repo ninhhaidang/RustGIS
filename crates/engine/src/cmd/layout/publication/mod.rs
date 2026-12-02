@@ -188,7 +188,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         );
     }
     let panels = match panels? {
-        None if mosaic => return Err(PANELS_WANTED.into()),
+        None if mosaic => return Err(panels_wanted()),
         panels => panels.unwrap_or_default(),
     };
     // White is the page's own colour, kept as none, as `layout.page` keeps it.

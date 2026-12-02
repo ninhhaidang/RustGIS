@@ -5,6 +5,7 @@ mod accent;
 mod arrange;
 mod elements;
 mod map;
+mod panels;
 mod review;
 mod size;
 mod sources;
@@ -17,13 +18,14 @@ use accent::accent_step;
 use arrange::{Arrangement, arrange_step};
 use elements::{Elements, elements_step};
 use map::{Area, Coords, area_extent, map_step};
+use panels::{PanelDraft, panels_held, panels_step};
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use review::land_left;
 use review::{Preview, drop_stale_preview, review_step};
 use rustgis_engine::Session;
 use rustgis_engine::cmd::layout::{
-    MAX_PUBLICATION_LINES, MAX_PUBLICATION_TEXT, PUBLICATION_HEADINGS, PUBLICATION_PROFILES, publication_default_reference,
-    publication_style_accent,
+    MAX_PUBLICATION_LINES, MAX_PUBLICATION_TEXT, PUBLICATION_HEADINGS, PUBLICATION_MAX_PANEL_LABEL, PUBLICATION_MAX_PANELS,
+    PUBLICATION_MOSAIC, PUBLICATION_PROFILES, publication_default_reference, publication_style_accent,
 };
 use rustgis_engine::geom::Extent;
 use rustgis_engine::map::Map;
@@ -40,6 +42,8 @@ pub enum Step {
     Size,
     Map,
     Style,
+    /// A mosaic sheet's detail maps.
+    Panels,
     /// What is drawn around the map.
     Elements,
     Placement,
@@ -119,6 +123,10 @@ pub struct Draft {
     /// The layout's name; empty leaves it to the command.
     pub name: String,
     pub style: String,
+    /// A mosaic sheet's detail maps, from 1 to [`PUBLICATION_MAX_PANELS`]; sent only with the mosaic style.
+    pub panels: Vec<PanelDraft>,
+    /// The identity the next panel added takes ([`PanelDraft::id`]).
+    pub next_panel: u64,
     pub title: String,
     /// Whether the title was typed; until then it is the active map's name, as the menu's.
     pub title_typed: bool,
@@ -176,6 +184,8 @@ impl Draft {
             coords: None,
             name: String::new(),
             style: "classic".into(),
+            panels: vec![PanelDraft::from_view(s, 0)],
+            next_panel: 1,
             title: s.map().name.clone(),
             title_typed: false,
             kicker: String::new(),
@@ -219,6 +229,20 @@ impl Draft {
     fn steps(&self) -> &'static [Step] {
         if self.figure() {
             return &[Step::Size, Step::Map, Step::Elements, Step::Placement, Step::Reference, Step::Review];
+        }
+        if self.mosaic() {
+            return &[
+                Step::Size,
+                Step::Map,
+                Step::Style,
+                Step::Panels,
+                Step::Elements,
+                Step::Placement,
+                Step::Texts,
+                Step::Sources,
+                Step::Accent,
+                Step::Review,
+            ];
         }
         &[Step::Size, Step::Map, Step::Style, Step::Elements, Step::Placement, Step::Texts, Step::Sources, Step::Accent, Step::Review]
     }
@@ -265,6 +289,9 @@ impl Draft {
             return p;
         }
         p["style"] = json!(self.style);
+        if self.mosaic() {
+            p["panels"] = json!(self.panels.iter().map(PanelDraft::value).collect::<Vec<_>>());
+        }
         p["title"] = json!(self.title.trim());
         for (key, text) in [("subtitle", &self.subtitle), ("note", &self.note), ("author", &self.author)] {
             if !text.trim().is_empty() {
@@ -310,6 +337,11 @@ impl Draft {
         (0..=last)
             .map(|i| if given(i) { self.headings[i].trim() } else { PUBLICATION_HEADINGS.get(i).copied().unwrap_or_default() })
             .collect()
+    }
+
+    /// A sheet in the mosaic style, the one that takes panels.
+    fn mosaic(&self) -> bool {
+        !self.figure() && self.style == PUBLICATION_MOSAIC.0
     }
 
     fn editorial(&self) -> bool {
@@ -449,6 +481,7 @@ fn step_name(step: Step) -> &'static str {
         Step::Size => tl_raw!("Size"),
         Step::Map => tl_raw!("Map"),
         Step::Style => tl_raw!("Style"),
+        Step::Panels => tl_raw!("Panels"),
         Step::Elements => tl_raw!("Elements"),
         Step::Placement => tl_raw!("Placement"),
         Step::Texts => tl_raw!("Texts"),
@@ -465,6 +498,7 @@ fn step_label(step: Step) -> &'static str {
         Step::Size => tl!("Size"),
         Step::Map => tl!("Map"),
         Step::Style => tl!("Style"),
+        Step::Panels => tl!("Panels"),
         Step::Elements => tl!("Elements"),
         Step::Placement => tl!("Placement"),
         Step::Texts => tl!("Texts"),
@@ -501,7 +535,7 @@ fn field_width(ui: &egui::Ui) -> f32 {
 }
 
 /// The size the window opens at, tall enough for the tallest step in English (the style step's
-/// seven styles, their outlines and descriptions), with room for the rounding a high-density
+/// eight styles, in two columns, with their outlines and descriptions), with room for the rounding a high-density
 /// screen adds to each line. A narrower screen narrows it (`dialog_width`); on a shorter one
 /// egui's window limits its height to the screen.
 const SIZE: egui::Vec2 = egui::vec2(600.0, 515.0);
@@ -545,6 +579,9 @@ fn step_list(ui: &mut egui::Ui, d: &mut Draft, height: f32) -> Option<Step> {
 /// resolves the area, which may walk a whole layer, so it runs only on those two.
 fn create_params(s: &Session, d: &Draft) -> Result<Value, String> {
     d.arrangement.held(s)?;
+    if d.mosaic() {
+        panels_held(&d.panels)?;
+    }
     let extent = area_extent(s, &d.area, d.coords.as_ref())?;
     let mut params = d.sent(s);
     if let Some(Coords { sides, crs }) = extent {
@@ -626,6 +663,7 @@ pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
                             Step::Size => size_step(ui, &mut d),
                             Step::Map => lost = map_step(ui, &app.session, &mut d),
                             Step::Style => style_step(ui, &mut d, t.accent),
+                            Step::Panels => panels_step(ui, &app.session, &mut d),
                             Step::Elements => elements_step(ui, &app.session, &mut d),
                             Step::Placement => arrange_step(ui, &app.session, &mut d),
                             Step::Texts => texts_step(ui, &mut d, app.session.map()),

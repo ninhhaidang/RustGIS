@@ -111,7 +111,7 @@ fn held<'a>(s: &'a Session, area: &Area, coords: Option<&Coords>) -> Result<Held
 }
 
 /// Whether sides name an area: West less than East, and South less than North.
-fn ordered([w, s, e, n]: [f64; 4]) -> bool {
+pub(super) fn ordered([w, s, e, n]: [f64; 4]) -> bool {
     w < e && s < n
 }
 
@@ -132,7 +132,7 @@ fn from_view(s: &Session) -> Coords {
 }
 
 /// `sides` in degrees as the fields start on them, kept to the Earth.
-fn in_degrees(sides: [f64; 4]) -> [f64; 4] {
+pub(super) fn in_degrees(sides: [f64; 4]) -> [f64; 4] {
     let [w, s, e, n] = outward(sides, false);
     [w.max(-180.0), s.max(-90.0), e.min(180.0), n.min(90.0)]
 }
@@ -243,11 +243,16 @@ fn number(text: &str) -> Option<f64> {
 
 /// The four fields of the coordinates, written to the draft as they change: no command runs, so a
 /// value holds even when Next is pressed while it is being typed.
-fn coordinate_fields(ui: &mut egui::Ui, coords: &mut Coords, unit: &'static str, res: f64) {
+pub(super) fn coordinate_fields(ui: &mut egui::Ui, coords: &mut Coords, unit: &'static str, res: f64, owner: Option<&str>) {
     let projected = coords.crs.is_some();
     egui::Grid::new("publication_wizard_coordinates").num_columns(2).spacing(egui::vec2(8.0, 4.0)).show(ui, |ui| {
         for (text, at, most) in [(tl!("West"), 0, 180.0), (tl!("East"), 2, 180.0), (tl!("South"), 1, 90.0), (tl!("North"), 3, 90.0)] {
             let label = ui.label(text);
+            // Fields of the same name in several places (a mosaic's panels) say whose they are.
+            if let Some(owner) = owner {
+                let name = i18n::fmt("{owner}: {field}", &[("owner", owner), ("field", text)]);
+                label.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &name));
+            }
             if let Some(v) = coords.sides.get_mut(at) {
                 // A decimal comma too, which egui's own parser reads as no number. Finite numbers
                 // only: the range would take NaN as a limit.
@@ -291,7 +296,12 @@ pub(super) fn map_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) -> Vec<&'s
     egui::Grid::new("publication_wizard_map").num_columns(2).spacing(egui::vec2(8.0, 8.0)).show(ui, |ui| {
         // A row for each choice, so the label sits beside the first one.
         ui.label(tl!("Map extent"));
-        if ui.radio(d.area == Area::View, tl!("View")).on_hover_text(tl!("What the map view shows.")).clicked() {
+        // A mosaic's key map holds its panels, unless an area is picked.
+        let (name, about) = match d.mosaic() {
+            true => (tl!("Around the panels"), tl!("The key map holds every panel.")),
+            false => (tl!("View"), tl!("What the map view shows.")),
+        };
+        if ui.radio(d.area == Area::View, name).on_hover_text(about).clicked() {
             picked_area = Some(Area::View);
         }
         ui.end_row();
@@ -379,7 +389,7 @@ pub(super) fn map_step(ui: &mut egui::Ui, s: &Session, d: &mut Draft) -> Vec<&'s
                     };
                 }
                 let unit = system.as_ref().map_or("", |s| crate::coordreadout::unit_of(s.1));
-                coordinate_fields(ui, coords, unit, map.camera.res);
+                coordinate_fields(ui, coords, unit, map.camera.res, None);
                 if let Some((crs, _)) = &system {
                     let line = match unit {
                         "" => i18n::fmt("Easting and northing in {crs}", &[("crs", crs)]),
@@ -441,7 +451,7 @@ pub(super) fn area_label(s: &Session, area: &Area, coords: Option<&Coords>) -> S
 
 /// `e` as `layout.publication` takes it: cut to ±180 and ±90, a side of no length widened to
 /// [`MIN_SIDE`]; none when nothing is left to frame.
-fn framed(e: Extent) -> Option<[f64; 4]> {
+pub(super) fn framed(e: Extent) -> Option<[f64; 4]> {
     if e.is_empty() {
         return None;
     }

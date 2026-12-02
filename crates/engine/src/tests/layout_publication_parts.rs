@@ -666,6 +666,19 @@ fn only_modular_and_poster_put_their_surrounds_on_cards() {
     assert!(!publication_style_cards("unknown"));
 }
 
+/// The mosaic is a style `"style"` takes that the one-click menu's list leaves out, as it needs
+/// `"panels"`; the limits the wizard reads are the command's (#3599).
+#[test]
+fn the_mosaic_is_a_style_the_command_takes_that_the_menu_list_leaves_out() {
+    use crate::cmd::layout::{PUBLICATION_MAX_PANELS, PUBLICATION_MOSAIC, PUBLICATION_STYLES};
+    assert!(PUBLICATION_STYLES.iter().all(|(id, _)| *id != PUBLICATION_MOSAIC.0));
+    let mut s = world();
+    let none = s.run("layout.publication", &serde_json::json!({"style": PUBLICATION_MOSAIC.0})).unwrap_err();
+    assert!(none.contains(&format!("1 to {PUBLICATION_MAX_PANELS} extents")), "{none}");
+    let many = vec![serde_json::json!([0.0, 0.0, 1.0, 1.0]); PUBLICATION_MAX_PANELS + 1];
+    assert!(s.run("layout.publication", &serde_json::json!({"style": "mosaic", "panels": many})).is_err());
+}
+
 /// A name is found as it is spelled first, so one with edge spaces is left out, not the layer of
 /// the trimmed name (#3234); a name no layer spells that way is still trimmed.
 #[test]

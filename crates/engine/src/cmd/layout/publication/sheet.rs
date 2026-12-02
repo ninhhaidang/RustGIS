@@ -55,6 +55,17 @@ pub const PUBLICATION_STYLES: &[(&str, &str)] = &[
     ("edge", "Edge"),
 ];
 
+/// The mosaic style, which `"style"` takes with a list of `"panels"`: not in [`PUBLICATION_STYLES`],
+/// which lists the styles that need no more than their name (the one-click menu makes those), and
+/// listed by the layout wizard, which asks for the panels.
+pub const PUBLICATION_MOSAIC: (&str, &str) = ("mosaic", "Mosaic");
+
+/// The most panels a mosaic takes: past six, A4's cells are too small to read.
+pub const PUBLICATION_MAX_PANELS: usize = 6;
+
+/// The most characters a mosaic panel's label takes.
+pub const PUBLICATION_MAX_PANEL_LABEL: usize = 80;
+
 /// The credit line `layout.publication` writes when `"author"` isn't given (`{date}` is filled
 /// with today's date when the layout is drawn).
 pub const PUBLICATION_DEFAULT_CREDIT: &str = "Made with RustGIS · {date}";
@@ -119,7 +130,7 @@ pub(in crate::cmd::layout) enum Style {
     /// rule.
     Edge,
     /// A classic sheet whose map area holds a key map and detail frames numbered on it (#3513).
-    /// Not in [`PUBLICATION_STYLES`], which lists the styles that need no more than their name:
+    /// Not in [`PUBLICATION_STYLES`], which lists the styles that need no more than their name (see [`PUBLICATION_MOSAIC`]):
     /// this one takes `"panels"`.
     Mosaic,
 }

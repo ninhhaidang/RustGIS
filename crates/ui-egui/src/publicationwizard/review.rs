@@ -1,6 +1,7 @@
 //! The wizard's review step.
 use super::elements::elements_value;
 use super::map::{area_label, name_label};
+use super::panels::panels_value;
 use super::*;
 use rustgis_engine::analysis::control::Control;
 use rustgis_engine::cmd::layout::{PublicationPreview, publication_preview_work};
@@ -29,7 +30,13 @@ fn picked_rows(ui: &mut egui::Ui, s: &Session, d: &Draft) {
             ui.end_row();
         };
         row(tl!("Size"), size_label(&d.size));
-        row(tl!("Map extent"), area_label(s, &d.area, d.coords.as_ref()));
+        // A mosaic's key map holds the panels when no area is picked.
+        let extent = if d.mosaic() && d.area == Area::View {
+            tl!("Around the panels").to_string()
+        } else {
+            area_label(s, &d.area, d.coords.as_ref())
+        };
+        row(tl!("Map extent"), extent);
         row(tl!("Name"), name_label(s, &d.name));
         if d.figure() {
             row(tl!("Elements"), elements_value(s, d));
@@ -45,6 +52,9 @@ fn picked_rows(ui: &mut egui::Ui, s: &Session, d: &Draft) {
         row(tl!("Orientation"), turned.to_string());
         let style = crate::ribbon::publication_style(&d.style).map(|s| s.0.to_string()).unwrap_or_else(|| d.style.clone());
         row(tl!("Style"), style);
+        if d.mosaic() {
+            row(tl!("Panels"), panels_value(d));
+        }
         row(tl!("Elements"), elements_value(s, d));
         placement_rows(&mut row, s, d);
         kicker_row(&mut row, d);

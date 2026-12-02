@@ -124,7 +124,8 @@ impl Draft {
 
     /// Whether the map frame shows the globe seen whole: on the globe, with no extent sent.
     fn whole_globe(&self, s: &Session) -> bool {
-        s.map().projection.is_globe() && self.area == Area::View
+        // A mosaic's panels say what its key map shows, as an extent does (the command's own rule).
+        s.map().projection.is_globe() && self.area == Area::View && !self.mosaic()
     }
 
     /// Whether the command draws a locator none is asked for: a sheet's, but of a whole globe.
@@ -822,6 +823,20 @@ mod tests {
         let layer = app.session.map().layers[0].instance_id();
         d.area = Area::Layer { map: crate::dialogs::MapOwner::of(&app.session), layer };
         assert_eq!(added(&app.session, &d), json!({"scaleBar": "none"}));
+    }
+
+    /// A mosaic on the globe is not the globe seen whole, as the command has it (its panels say
+    /// what the key map shows): the scale bar's choice is sent, as for an extent.
+    #[test]
+    fn a_mosaic_on_the_globe_is_not_the_whole_globe() {
+        let mut app = app();
+        globe(&mut app);
+        let mut d = Draft::new(&app.session);
+        d.style = "mosaic".into();
+        d.elements.scale_bar = false;
+        assert_eq!(added(&app.session, &d), json!({"scaleBar": "none"}));
+        d.style = "classic".into();
+        assert_eq!(added(&app.session, &d), json!({}), "a sheet of the whole globe draws none");
     }
 
     /// Elements with a look picked for each of the three.
