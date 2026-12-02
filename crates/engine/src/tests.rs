@@ -180,6 +180,9 @@ mod layout_legend_breaks;
 #[path = "tests/layout_legend_row.rs"]
 mod layout_legend_row;
 
+#[path = "tests/layout_legend_shared_names.rs"]
+mod layout_legend_shared_names;
+
 #[path = "tests/layout_legend_subtitle.rs"]
 mod layout_legend_subtitle;
 

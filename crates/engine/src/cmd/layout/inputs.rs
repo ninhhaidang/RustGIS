@@ -263,7 +263,8 @@ pub(in crate::cmd::layout) fn update_inputs(input: &crate::cmd::InputContext<'_>
 }
 
 /// The layers a legend's `exclude`, `layerOrder`, `columnBreaks`, `labels` and `classLabels` name,
-/// as inputs. Tile layers' names are stored selector text, not invented layer/table identities.
+/// as inputs: every layer of a name, in any case, as the legend applies its lists, each once. Tile
+/// layers' names are stored selector text, not invented layer/table identities.
 pub(in crate::cmd::layout) fn legend_inputs(
     inputs: &mut crate::cmd::Inputs,
     map: &Map,
@@ -279,7 +280,9 @@ pub(in crate::cmd::layout) fn legend_inputs(
         .chain(breaks.iter().flatten())
         .chain(labels.iter().flatten().map(|(n, _)| n))
         .chain(classes.iter().flatten().map(|(n, _)| n));
-    inputs.layers.extend(named.filter_map(|n| map.layer_by_name(n)).map(|l| (map.instance_id(), l.id)));
+    // Walking the map's layers, not the names, binds a layer two lists name once.
+    let reached = map.layers.iter().filter(|l| named.clone().any(|n| l.name.eq_ignore_ascii_case(n)));
+    inputs.layers.extend(reached.map(|l| (map.instance_id(), l.id)));
     inputs.state = json!({"exclude": names, "layerOrder": order, "columnBreaks": breaks, "labels": labels, "classLabels": classes});
 }
 
