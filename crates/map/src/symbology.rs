@@ -1073,6 +1073,24 @@ fn merge_alike(entries: Vec<LegendEntry>) -> Vec<LegendEntry> {
 
 /// Most unique-value classes created automatically.
 pub const MAX_UNIQUE: usize = 64;
+
+/// Validate a new class key shared by the attribute and its automatic colour rule.
+pub fn validate_class_name(name: &str) -> Result<(), &'static str> {
+    if name.trim().is_empty() {
+        return Err("Choose a non-empty class name.");
+    }
+    if name.trim() != name {
+        return Err("Remove leading or trailing whitespace from the class name.");
+    }
+    if name.chars().take(257).count() > 256 {
+        return Err("Class names may contain at most 256 characters.");
+    }
+    if rustgis_data::Value::is_null_marker(name) {
+        return Err("<Null> is reserved for missing values. Choose another class name.");
+    }
+    Ok(())
+}
+
 /// The most classes by an expression: a QGIS rule-based style's rules (one class each), kept when
 /// its classes are made again from the expression.
 pub const MAX_EXPRESSION_CLASSES: usize = 200;
