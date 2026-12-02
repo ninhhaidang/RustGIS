@@ -309,8 +309,9 @@ Reopened/imported polygons remain ordinary polygons: right-click and **Convert t
 exact circle or box, or use Edit Vertices. Selection never converts a polygon automatically.
 
 Select one annotation, choose the desired active class, then **Assign to selected annotation**.
-This edits only its class property, preserves its ID, geometry and constrained handles, and is
-undoable. Class defaults reset when changing target layer, project or map; a removed class field
+This edits only its class property and preserves its ID, geometry and constrained handles.
+To undo the class change, choose **Edit → Manage Edits → Undo**, or press **⌘Z** on macOS or **Ctrl+Z** on Windows.
+Class defaults reset when changing target layer, project or map; a removed class field
 must be restored or another field chosen before drawing with that default.
 Alternatively, right-click an annotation and choose **Change class** for a direct, undoable
 assignment from the same styled/recent classes. This changes only the clicked annotation and
