@@ -77,6 +77,9 @@ pub struct Review {
     pub explanation: (&'static str, Vec<(&'static str, String)>),
     /// Script line numbers and command ids needing review, for translated reason prefixes.
     pub lines: Vec<(usize, String)>,
+    /// What is shown has secrets taken out (a key, a password, a `CREATE SECRET`'s options), which
+    /// the request still runs with: a card says so, so the text isn't taken for all of it.
+    pub sql_hidden: bool,
 }
 pub(super) const MAX_NODES: usize = 1_000;
 const MAX_DEPTH: usize = 4;
@@ -1338,12 +1341,20 @@ impl Plan {
             return Err("too long to show in full; run it yourself or ask for a smaller request".into());
         }
         /// Lists every asking node and counts project-only edits without exposing private bindings.
-        fn shown(n: &Node, steps: &mut Vec<String>, edits: &mut usize, details: &mut Vec<ReviewDetail>) -> Result<(), String> {
+        fn shown(
+            n: &Node,
+            steps: &mut Vec<String>,
+            edits: &mut usize,
+            details: &mut Vec<ReviewDetail>,
+            sql_hidden: &mut bool,
+        ) -> Result<(), String> {
             if !n.display.targets.is_empty() || !n.display.places.is_empty() {
                 details.push(n.display.clone());
             }
             if n.effects.iter().any(|e| !matches!(e, Effect::Edits | Effect::History)) {
-                let mut line = format!("{} {}", n.id(), crate::project_log::review_params(&n.params)?);
+                let (reviewed, hidden) = shown_params(n)?;
+                *sql_hidden |= hidden;
+                let mut line = format!("{} {}", n.id(), reviewed);
                 if let Op::Plugin(_, p) = &n.op {
                     line.push_str(&format!(
                         " — {} {:?}, SHA-256 {}, permissions {:?}",
@@ -1369,14 +1380,15 @@ impl Plan {
                 *edits += 1;
             }
             for c in &n.children {
-                shown(c, steps, edits, details)?;
+                shown(c, steps, edits, details, sql_hidden)?;
             }
             Ok(())
         }
         let mut steps = Vec::new();
         let mut edits = 0;
         let mut details = Vec::new();
-        shown(&self.root, &mut steps, &mut edits, &mut details)?;
+        let mut sql_hidden = false;
+        shown(&self.root, &mut steps, &mut edits, &mut details, &mut sql_hidden)?;
         let defaults = self.picked.as_ref().map(|(active, selection)| {
             let name = |id: &u32| {
                 rustgis_data::diagnostics::Redacted::new(
@@ -1386,7 +1398,9 @@ impl Plan {
             };
             (active.as_ref().map(name), selection.iter().map(name).collect())
         });
-        let what = format!("{} {}", self.root.id(), crate::project_log::review_params(&self.root.params)?);
+        let (shown_root, root_hidden) = shown_params(&self.root)?;
+        sql_hidden |= root_hidden;
+        let what = format!("{} {}", self.root.id(), shown_root);
         /// Finds the strongest reason across all frozen steps, including nested tools.
         fn all_effects(n: &Node) -> Effects {
             n.children.iter().fold(n.effects, |e, c| e.union(all_effects(c)))
@@ -1414,7 +1428,7 @@ impl Plan {
         if bounded_size(&(&what, &why, &steps, &details, &defaults, &explanation, &lines), MAX_REVIEW).is_err() {
             return Err("too long to show in full; run it yourself or ask for a smaller request".into());
         }
-        Ok(Review { what, why, steps, remember, edits, defaults, explanation, details, lines })
+        Ok(Review { what, why, steps, remember, edits, defaults, explanation, details, lines, sql_hidden })
     }
 }
 
@@ -1513,6 +1527,81 @@ pub(super) fn tool_effect_node(name: &str, params: &Value) -> Result<Effects, St
         e = e.with(Effect::Unreviewed);
     }
     Ok(e)
+}
+
+/// A node's parameters as a review shows them, and whether anything was taken out of them for
+/// showing (a key, a password, a credential in an address or a query). A query is shown with what
+/// the SQL secret remover takes out too (a `SET … TO` key). Laying JSON in the text out again
+/// isn't taking anything out.
+fn shown_params(n: &Node) -> Result<(Value, bool), String> {
+    let mut params = n.params.clone();
+    if matches!(n.id(), "sql.query" | "layer.addSql")
+        && let Some(raw) = n.params.get("sql").and_then(Value::as_str)
+    {
+        params["sql"] = Value::String(crate::roles::sql_secrets_removed(raw));
+    }
+    // A script's queries likewise, line by line: the script's text is what the card heads with.
+    if let Some(script) = n.params.get("script").and_then(Value::as_str)
+        && let Ok(lines) = crate::cmd::workflows::script_commands(script)
+    {
+        // Each line keeps its own ending, and only a line with something taken out is written
+        // again: the rest stay as they were.
+        let mut text: Vec<String> = script.split_inclusive('\n').map(str::to_string).collect();
+        for (line, id, mut line_params) in lines {
+            let Some(raw) = line_params.get("sql").and_then(Value::as_str).filter(|_| matches!(id.as_str(), "sql.query" | "layer.addSql"))
+            else {
+                continue;
+            };
+            let clean = crate::roles::sql_secrets_removed(raw);
+            if clean != raw
+                && let Some(slot) = text.get_mut(line.saturating_sub(1))
+            {
+                let ending = &slot[slot.trim_end_matches(['\r', '\n']).len()..];
+                let ending = ending.to_string();
+                line_params["sql"] = Value::String(clean);
+                *slot = format!("{id} {line_params}{ending}");
+            }
+        }
+        params["script"] = Value::String(text.concat());
+    }
+    let reviewed = crate::project_log::review_params(&params)?;
+    let hidden = reviewed != laid_out_value(&n.params);
+    Ok((reviewed, hidden))
+}
+
+/// [`laid_out`] for each text in `v`.
+fn laid_out_value(v: &Value) -> Value {
+    match v {
+        Value::String(t) => Value::String(laid_out(t)),
+        Value::Array(a) => Value::Array(a.iter().map(laid_out_value).collect()),
+        Value::Object(o) => Value::Object(o.iter().map(|(k, v)| (k.clone(), laid_out_value(v))).collect()),
+        other => other.clone(),
+    }
+}
+
+/// `text` with the JSON in it laid out as a review shows it, nothing taken out: what a review's
+/// text is compared with to tell secrets removed from layout.
+fn laid_out(text: &str) -> String {
+    let mut out = String::new();
+    let mut rest = text;
+    while let Some(at) = rest.find(['{', '[']) {
+        let (before, from) = rest.split_at(at);
+        out.push_str(before);
+        let mut values = serde_json::Deserializer::from_str(from).into_iter::<Value>();
+        match values.next() {
+            Some(Ok(value @ (Value::Object(_) | Value::Array(_)))) => {
+                out.push_str(&value.to_string());
+                rest = from.get(values.byte_offset()..).unwrap_or("");
+            }
+            _ => {
+                let Some(first) = from.chars().next() else { break };
+                out.push(first);
+                rest = from.get(first.len_utf8()..).unwrap_or("");
+            }
+        }
+    }
+    out.push_str(rest);
+    out
 }
 
 impl Node {

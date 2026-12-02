@@ -994,6 +994,52 @@ fn steps_are_bounded_and_stop_works() {
     assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Assistant(t) if t == "late")));
 }
 
+/// An approval says when the SQL it shows has secrets taken out, which a marker in the text
+/// doesn't always show (a secret setting is emptied to ''), and doesn't when it hasn't.
+#[test]
+fn an_sql_approval_says_when_its_text_has_secrets_taken_out() {
+    let mut s = sample();
+    let mut shown = Vec::new();
+    let mut hidden = |sql: &str| {
+        let mut a = Agent::new(cfg("openai"), &s);
+        a.ask("query", &s);
+        let query = call("q", "run_command", json!({"command": "sql.query", "params": {"sql": sql}}));
+        assert_eq!(a.receive(a.generation(), ok(query), &mut s), Step::Confirm, "{sql}");
+        let review = a.pending_review()?;
+        shown.push(format!("{}\n{}", review.what, review.steps.join("\n")));
+        Some(review.sql_hidden)
+    };
+    assert_eq!(hidden("SET s3_secret_access_key = 'hunter2-secret'"), Some(true));
+    assert_eq!(hidden("SET s3_secret_access_key TO 'hunter2-secret'"), Some(true));
+    assert_eq!(hidden("CREATE SECRET s (TYPE s3, KEY_ID 'a', SECRET 'b')"), Some(true));
+    assert_eq!(hidden("SELECT name FROM 'cities.parquet' WHERE name = ''"), Some(false));
+    // Text laid out again for showing isn't a secret taken out.
+    assert_eq!(hidden("SELECT json_extract('{\"a\": 1}', '$.a')"), Some(false));
+    assert_eq!(hidden("SELECT json_extract('{\"password\": \"hunter2-secret\"}', '$.password')"), Some(true));
+    // What is shown never holds the secret.
+    assert!(shown.iter().all(|step| !step.contains("hunter2")), "{shown:?}");
+    // A secret in a script's query is said too.
+    {
+        let mut a = Agent::new(cfg("openai"), &s);
+        a.ask("script", &s);
+        for query in ["CREATE SECRET s (TYPE s3, KEY_ID 'a', SECRET 'hunter2-secret')", "SET s3_secret_access_key = 'hunter2-secret'"] {
+            let script = format!("# a query\nsql.query {}", json!({"sql": query}));
+            assert_eq!(a.receive(a.generation(), ok(call("r", "run", json!({"script": script}))), &mut s), Step::Confirm, "{query}");
+            let review = a.pending_review().unwrap();
+            assert!(review.sql_hidden && !review.what.contains("hunter2") && !review.steps.join(" ").contains("hunter2"), "{query}");
+            assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
+        }
+    }
+    // A clean script ending in a newline, or in Windows' line endings, says nothing.
+    for script in ["# look\nmap.zoomIn {}\n", "# look\r\nsql.query {\"sql\": \"SELECT 1\"}\r\n"] {
+        let mut a = Agent::new(cfg("openai"), &s);
+        a.ask("script", &s);
+        if a.receive(a.generation(), ok(call("c", "run", json!({"script": script}))), &mut s) == Step::Confirm {
+            assert!(!a.pending_review().unwrap().sql_hidden, "{script:?}");
+        }
+    }
+}
+
 #[test]
 fn runs_pause_by_steps_only_where_requests_are_billed_unless_set() {
     let after = |provider: &str, url: &str| {

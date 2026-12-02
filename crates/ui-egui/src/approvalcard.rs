@@ -3,6 +3,16 @@
 use egui::{RichText, Ui};
 use rustgis_engine::{Registry, policy::Review};
 
+/// The SQL a request runs, with the command that runs it, from the sanitized steps it asks about.
+fn sql(review: &Review) -> Vec<(String, String)> {
+    let query = |step: &String| {
+        let (id, params) = step.split_once(' ').filter(|(id, _)| matches!(*id, "sql.query" | "layer.addSql"))?;
+        let params: serde_json::Value = serde_json::from_str(params).ok()?;
+        Some((id.to_string(), params.get("sql")?.as_str()?.to_string()))
+    };
+    review.steps.iter().filter_map(query).collect()
+}
+
 /// Registry labels name operations without interpreting the request's script or parameters.
 fn operation(registry: &Registry, id: &str) -> String {
     registry.get(id).map_or_else(|| id.to_string(), |spec| tl_raw!(spec.label).to_string())
@@ -12,10 +22,12 @@ fn operation(registry: &Registry, id: &str) -> String {
 /// Callers bound the scroll area and keep their existing approval controls outside it.
 pub(crate) fn show(ui: &mut Ui, registry: &Registry, review: &Review) {
     ui.push_id((&review.what, &review.steps, &review.defaults, &review.lines), |ui| {
+        let queries = sql(review);
         let mut operations = Vec::new();
-        for id in review.details.iter().map(|d| &d.operation).chain(review.lines.iter().map(|(_, id)| id)) {
-            if !id.is_empty() && !operations.contains(id) {
-                operations.push(id.clone());
+        let asked = review.details.iter().map(|d| &d.operation).chain(review.lines.iter().map(|(_, id)| id)).cloned();
+        for id in asked.chain(queries.iter().map(|(id, _)| id.clone())) {
+            if !id.is_empty() && !operations.contains(&id) {
+                operations.push(id);
             }
         }
         let actions = if operations.is_empty() {
@@ -40,6 +52,15 @@ pub(crate) fn show(ui: &mut Ui, registry: &Registry, review: &Review) {
             );
         }
         ui.add(egui::Label::new(RichText::new(reason(review)).small()).wrap());
+        // What a query does is its text, so it isn't left under Details.
+        for (_, query) in &queries {
+            ui.add(egui::Label::new(RichText::new(query).monospace().small()).wrap().selectable(true));
+        }
+        // Secrets are left out of what is shown (a CREATE SECRET's options, a key): said, so the
+        // text isn't taken for the whole query.
+        if review.sql_hidden {
+            ui.label(RichText::new(tl!("Secret values are hidden here, but the request runs with them.")).small().italics());
+        }
         for detail in &review.details {
             let name = operation(registry, &detail.operation);
             if !detail.targets.is_empty() {

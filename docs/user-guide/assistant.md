@@ -21,7 +21,7 @@ actions outside the project. Check the tool results and map rather than relying 
 model's reply. Commands that would read or write files, connect to
 an address on the internet, run a plugin, script, task or model, or replace the project wait
 for you: **Allow** or **Decline**. SQL queries also ask, because SQL can access files and the
-network. **Allow such actions for this conversation** remembers the exact command and all
+network. **Don't ask again for exactly this action** remembers the exact command and all
 its parameters, not general access to a file or server. Plugin commands and tools, user automation and
 project replacement ask every time.
 
