@@ -4,12 +4,11 @@
 //! rectangles and ellipses those shapes, and its lines and polygons straight lines along their
 //! edges. Items are drawn in QGIS's order (its `zValue`), placed where QGIS draws them on their
 //! page in millimetres, a turned label turned about its centre as QGIS turns it. Its scale bars,
-//! north arrows, map overviews ([`surround`]) and legends ([`legend`]) show their map's frame
-//! (piece 12b).
+//! north arrows, map overviews ([`surround`]) and legends ([`legend`]) show their map's frame, and
+//! a map item's first grid becomes its frame's ([`grid`]) (piece 12b).
 //!
 //! What a RustGIS layout has no place for is noted, counted over all the layouts: tables, HTML
-//! and the other item kinds, map grids, the atlas, groups, blending, and settings set by
-//! expressions. A QGIS 2 composer isn't read.
+//! and the other item kinds, the atlas, groups, blending, and settings set by expressions. A QGIS 2 composer isn't read.
 
 use roxmltree::Node;
 
@@ -82,7 +81,9 @@ pub(super) struct Tally {
     other_kinds: Vec<String>,
     groups: usize,
     map_backgrounds: usize,
-    grids: usize,
+    grid: grid::Counts,
+    /// The project's coordinate system, which a map item without one of its own shows.
+    project_crs: Option<String>,
     atlases: usize,
     locked_layers: usize,
     turned_items: usize,
@@ -231,6 +232,7 @@ pub(super) struct Tally {
     bar_text_sizes: usize,
 }
 
+mod grid;
 mod legend;
 mod surround;
 
@@ -246,7 +248,7 @@ fn as_written(text: &str) -> String {
 pub fn read_layouts(
     root: Node,
     dir: &str,
-    (title, layers, annotations): (&str, &[super::ProjectLayer], Option<&super::ProjectLayer>),
+    (title, crs, layers, annotations): (&str, Option<&str>, &[super::ProjectLayer], Option<&super::ProjectLayer>),
     report: &mut Report,
 ) -> Vec<ProjectLayout> {
     let composers = root.children().filter(|c| c.has_tag_name("Composer")).count();
@@ -260,6 +262,7 @@ pub fn read_layouts(
     let title = Title { text: as_written(&title.chars().take(MAX_TEXT).collect::<String>()), cut, braced: title.contains(['{', '}']) };
     tally.title_len = title.text.len();
     tally.layers = legend::project_layers(layers, annotations);
+    tally.project_crs = child(root, "projectCrs").and_then(grid::readable_crs).or_else(|| crs.map(str::to_string));
     let mut out = Vec::new();
     let mut names = Vec::new();
     let all: Vec<Node> = list.children().filter(|c| c.has_tag_name("Layout")).collect();
@@ -790,14 +793,12 @@ fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut Project
     };
     let crs = child(item, "crs").and_then(super::crs_of);
     tally.own_crs += usize::from(crs.is_some());
-    for g in item.children().filter(|c| c.has_tag_name("ComposerMapGrid")) {
-        // A grid switched off is said as one, as an overview switched off is.
-        if g.attribute("show") == Some("0") {
-            tally.overviews_off += 1;
-        } else {
-            tally.grids += 1;
-        }
-    }
+    // Its grid, in the system it shows its extent in (its own, else the project's), a page
+    // millimetre being its extent's width over its own.
+    let map_crs = child(item, "crs").and_then(grid::readable_crs).or_else(|| tally.project_crs.clone());
+    let per_mm = (place.w > 0.0).then(|| (extent[2] - extent[0]) / place.w).filter(|v| v.is_finite() && *v > 0.0);
+    let turn = num(item, "mapRotation").filter(|r| r.is_finite()).unwrap_or(0.0);
+    let grid = grid::map_grid(item, map_crs.as_deref(), extent, per_mm, turn, tally);
     if item.attribute("keepLayerSet") == Some("true") || item.attribute("followPreset") == Some("true") {
         tally.locked_layers += 1;
     }
@@ -814,7 +815,7 @@ fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut Project
         center: rustgis_geom::Coord::new(0.0, 0.0),
         scale: 1.0,
         shape: Default::default(),
-        grid: None,
+        grid,
         sections: Vec::new(),
         extent_of: None,
         extent_color: INDICATOR_COLOR,
@@ -1370,7 +1371,6 @@ impl Tally {
             (self.tables, "attribute tables"),
             (self.html, "HTML frames"),
             (self.markers, "marker items"),
-            (self.grids, "map grids"),
             (self.atlases, "atlases"),
             (self.svg, "SVG pictures (RustGIS's pictures are PNG or JPEG)"),
             (self.no_picture, "pictures that name no file"),
@@ -1534,6 +1534,7 @@ impl Tally {
         }
         // What their symbols and sizes noted, as theirs.
         report.merge_as("print layouts", &self.notes);
+        self.grid.say(report);
         if self.unread_texts > 0 {
             report.skipped("", format!("its print layouts' labels' {} ({})", self.unread_text.join(", "), self.unread_texts));
         }

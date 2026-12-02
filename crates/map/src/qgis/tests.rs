@@ -1152,7 +1152,7 @@ fn every_corpus_file_reads() {
         }
     }
     let projects = files("generated/qgs", &["qgs", "qgz"]);
-    assert_eq!(projects.len(), 41, "project corpus changed: {projects:?}");
+    assert_eq!(projects.len(), 42, "project corpus changed: {projects:?}");
     for path in &projects {
         let bytes = std::fs::read(path).unwrap();
         let text = if path.extension().is_some_and(|e| e == "qgz") {

@@ -15,6 +15,8 @@ mod expr;
 mod labels;
 mod layout;
 #[cfg(test)]
+mod layout_grid_tests;
+#[cfg(test)]
 mod layout_legend_tests;
 #[cfg(test)]
 mod layout_surround_tests;
@@ -805,7 +807,12 @@ pub fn read_project(text: &str, dir: &str, images: &mut ReadImage, report: &mut 
     project.layers = layers.into_iter().map(|(_, l)| l).collect();
     resolve_virtual_layers(&mut project.layers, report);
     // The print layouts, after the layers: their legends list the layers as the import made them.
-    project.layouts = layout::read_layouts(root, dir, (&project.title, &project.layers, project.main_annotations.as_ref()), report);
+    project.layouts = layout::read_layouts(
+        root,
+        dir,
+        (&project.title, project.crs.as_deref(), &project.layers, project.main_annotations.as_ref()),
+        report,
+    );
     group_notes(&tree, &blended, &effects, report);
     if !unkept.is_empty() {
         let names = unkept.iter().take(8).map(String::as_str).collect::<Vec<_>>().join(", ");

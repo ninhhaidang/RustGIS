@@ -1524,6 +1524,78 @@ def layout_legends():
 
 
 attempt("layout legends", layout_legends)
+
+
+# A sheet with map grids (piece 12b): a measured grid in the map's own system, with ticks inside
+# and annotations inside the map (as RustGIS draws a grid), and a second grid on the same map,
+# which a RustGIS frame doesn't draw; and a graticule of crosses in degrees, minutes and seconds,
+# with a zebra frame and annotations outside, said as drawn differently.
+def layout_grids():
+    from qgis.core import QgsLayoutItemPage, QgsLayoutItemMapGrid, QgsLayoutExporter, QgsTextFormat
+    from qgis.PyQt.QtGui import QFont
+    mm = Qgis.LayoutUnit.Millimeters
+    G = QgsLayoutItemMapGrid
+    p = new_project()
+    p.relationManager().setPolymorphicRelations([])
+    p.setTitle("Grids")
+    pts, polys = layer("points"), layer("polygons")
+    p.addMapLayers([pts, polys])
+    lay = QgsPrintLayout(p)
+    lay.initializeDefaults()
+    lay.setName("Grids")
+    lay.pageCollection().page(0).setPageSize("A4", QgsLayoutItemPage.Orientation.Landscape)
+    fmt = QgsTextFormat()
+    fmt.setFont(QFont("DejaVu Sans"))
+    fmt.setSize(8)
+
+    def map_at(x, w):
+        m = QgsLayoutItemMap(lay)
+        lay.addLayoutItem(m)
+        m.attemptMove(QgsLayoutPoint(x, 20, mm))
+        m.attemptResize(QgsLayoutSize(w, 120, mm))
+        m.setExtent(QgsRectangle(2696300, 1261200, 2698000, 1262475))
+        m.setFrameEnabled(True)
+        return m
+
+    m = map_at(10, 120)
+    g = G("Measured", m)
+    m.grids().addGrid(g)
+    g.setIntervalX(500)
+    g.setIntervalY(500)
+    g.setFrameStyle(G.FrameStyle.InteriorTicks)
+    g.setFrameWidth(2)
+    g.setAnnotationEnabled(True)
+    g.setAnnotationPrecision(0)
+    g.setAnnotationTextFormat(fmt)
+    for side in (G.BorderSide.Left, G.BorderSide.Right, G.BorderSide.Top, G.BorderSide.Bottom):
+        g.setAnnotationPosition(G.AnnotationPosition.InsideMapFrame, side)
+    second = G("Second", m)
+    m.grids().addGrid(second)
+    second.setIntervalX(100)
+    second.setIntervalY(100)
+    off = G("Off", m)
+    m.grids().addGrid(off)
+    off.setEnabled(False)
+    n = map_at(160, 105)
+    d = G("Degrees", n)
+    n.grids().addGrid(d)
+    d.setCrs(QgsCoordinateReferenceSystem("EPSG:4326"))
+    d.setStyle(G.GridStyle.Cross)
+    d.setIntervalX(0.005)
+    d.setIntervalY(0.005)
+    d.setFrameStyle(G.FrameStyle.Zebra)
+    d.setAnnotationEnabled(True)
+    d.setAnnotationFormat(G.AnnotationFormat.DegreeMinuteSecond)
+    d.setAnnotationTextFormat(fmt)
+    p.layoutManager().addLayout(lay)
+    save_project(p, "layout-grids")
+    os.makedirs(os.path.join(OUT, "renders"), exist_ok=True)
+    settings = QgsLayoutExporter.ImageExportSettings()
+    settings.dpi = 96
+    QgsLayoutExporter(lay).exportToImage(os.path.join(OUT, "renders", "Grids.png"), settings)
+
+
+attempt("layout grids", layout_grids)
 attempt("all styles project", all_styles)
 
 

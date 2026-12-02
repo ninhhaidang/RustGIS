@@ -286,3 +286,33 @@ fn a_layouts_legends_name_the_imported_layers() {
     exported.unwrap();
     assert!(written > 0);
 }
+
+/// The corpus's grids come in on their frames as read (a measured grid in the project's system,
+/// a graticule), and the layout exports.
+#[test]
+fn a_layouts_grids_come_in_on_their_frames() {
+    use rustgis_map::layout::GridKind;
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/qgs/layout-grids.qgs");
+    let mut s = Session::new(Project::default());
+    s.run("project.importQgis", &json!({"path": path.display().to_string()})).unwrap();
+    let l = s.project.layouts.iter().find(|l| l.name == "Grids").unwrap();
+    let mut grids: Vec<(f64, GridKind, f64, Option<String>)> = l
+        .elements
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::MapFrame { grid: Some(g), .. } => Some((e.x, g.kind, g.step, g.crs.clone())),
+            _ => None,
+        })
+        .collect();
+    grids.sort_by(|a, b| a.0.total_cmp(&b.0));
+    let kinds: Vec<_> = grids.into_iter().map(|(_, k, step, crs)| (k, step, crs)).collect();
+    assert_eq!(kinds, [(GridKind::Measured, 500.0, Some("EPSG:2056".to_string())), (GridKind::Graticule, 0.005, None)]);
+    let dir = std::env::temp_dir().join(format!("rustgis-qgis-grids-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let png = dir.join("grids.png");
+    let exported = s.run("layout.export", &json!({"layout": "Grids", "path": png.display().to_string(), "dpi": 36}));
+    let written = std::fs::metadata(&png).map(|m| m.len()).unwrap_or(0);
+    let _ = std::fs::remove_dir_all(&dir);
+    exported.unwrap();
+    assert!(written > 0);
+}
