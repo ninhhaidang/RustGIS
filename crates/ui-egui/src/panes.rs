@@ -5347,9 +5347,15 @@ pub(crate) fn reference_scale_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) 
 /// (#1803) show it.
 pub(crate) fn transparency_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
     let mut tr = l.transparency;
-    ui.horizontal(|ui| {
+    // The slider goes under its label where the pane is too narrow for both.
+    ui.horizontal_wrapped(|ui| {
         let input_label = ui.label(tl!("Transparency"));
-        ui.spacing_mut().slider_width = 150.0;
+        // Its value box beside it.
+        const VALUE: f32 = 70.0;
+        if ui.available_size_before_wrap().x < 100.0 + VALUE {
+            ui.end_row();
+        }
+        ui.spacing_mut().slider_width = (ui.available_size_before_wrap().x - VALUE).clamp(60.0, 150.0);
         let r =
             ui.add(egui::Slider::new(&mut tr, 0.0..=100.0).update_while_editing(false).suffix(" %").integer()).labelled_by(input_label.id);
         transparency_drag(app, ui, &r, l, tr);

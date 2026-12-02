@@ -377,9 +377,10 @@ pub fn sourcecoop(app: &mut RustGisApp, ui: &mut egui::Ui) {
     let busy = app.ui.catalogs.waiting.is_some();
     let mut ask = None;
     if !locked {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let input_label = ui.label(tl!("Account"));
-            ui.add(egui::TextEdit::singleline(&mut app.ui.catalogs.account).hint_text(tl!("featured products")).desired_width(220.0))
+            let width = crate::widgets::fit(ui, 220.0);
+            ui.add(egui::TextEdit::singleline(&mut app.ui.catalogs.account).hint_text(tl!("featured products")).desired_width(width))
                 .labelled_by(input_label.id);
             if ui.add_enabled(!busy, egui::Button::new(tl!("List Products"))).clicked() {
                 let a = app.ui.catalogs.account.trim().to_string();

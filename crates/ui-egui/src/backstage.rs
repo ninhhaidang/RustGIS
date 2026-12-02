@@ -105,8 +105,9 @@ fn start(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.add_space(24.0);
     ui.label(egui::RichText::new(tl!("New Project")).font(semibold(15.0)));
     ui.add_space(8.0);
-    ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing = vec2(18.0, 0.0);
+    // The cards wrap to another row where the window is narrow.
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(18.0, 18.0);
         if card(ui, t, "Map", "A blank map with a basemap", "new_map") {
             let _ = app.run_by_user("project.new", Value::Null);
             if !crate::saveprompt::waiting(app) {

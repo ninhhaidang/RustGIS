@@ -292,7 +292,7 @@ fn classes(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class, t: &Tokens) 
     ui.add_enabled_ui(!editing, |ui| {
         let count = extras(l).count();
         let at = c.name.and_then(|n| extras(l).position(|k| k.name == n));
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let full = l.labels.classes.len() >= MAX_LABEL_CLASSES;
             let max = MAX_LABEL_CLASSES.to_string();
             let new = ui
@@ -331,7 +331,11 @@ fn classes(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class, t: &Tokens) 
                 }
             }
             // At the far end and in red: it is the one that deletes, and its name is close to
-            // Rename's.
+            // Rename's. On a row of its own where the pane is too narrow for it beside the rest.
+            let font = egui::TextStyle::Button.resolve(ui.style());
+            if ui.available_size_before_wrap().x < crate::widgets::text_w(ui, tl!("Remove"), font) + 2.0 * ui.spacing().button_padding.x {
+                ui.end_row();
+            }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let remove = ui
                     .add_enabled(at.is_some(), egui::Button::new(RichText::new(tl!("Remove")).color(t.red)))

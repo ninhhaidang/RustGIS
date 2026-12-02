@@ -447,76 +447,91 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
             );
             {
                 let ui = &mut header_ui;
-                let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                icons::paint(ui.painter(), r, "table", t.icon, t.accent);
-                ui.label(egui::RichText::new(&title).font(semibold(13.0)));
-                ui.label(
-                    egui::RichText::new(crate::i18n::fmt(
-                        "{n} of {total} selected",
-                        &[("n", &selected_n.to_string()), ("total", &total_n.to_string())],
-                    ))
-                    .size(11.5)
-                    .color(t.text_dim),
-                );
-                if hidden_n > 0
-                    && ui
-                        .add(egui::Button::new(
-                            egui::RichText::new(crate::i18n::fmt("Hidden columns: {n}", &[("n", &hidden_n.to_string())]))
-                                .size(11.5)
-                                .color(t.accent),
-                        ))
-                        .on_hover_text(tl!("Show All Columns"))
-                        .clicked()
-                {
-                    show_all = true;
-                }
-                ui.add_space(10.0);
-                if is_layer {
-                    small(
-                        ui,
-                        app,
-                        "select_attr",
-                        "Select By Attributes",
-                        "Select rows with a SQL expression.",
-                        "ui.dialog",
-                        json!({"name": "selectByAttributes"}),
-                        false,
-                    );
-                    small(ui, app, "zoom_sel", "", "Zoom to selection", "select.zoomTo", Value::Null, false);
-                    small(ui, app, "select", "", "Switch selection", "select.switch", Value::Null, false);
-                    small(ui, app, "clear_sel", "", "Clear selection", "select.clear", Value::Null, false);
-                    small(ui, app, "delete", "", "Delete selected rows", "edit.delete", Value::Null, false);
-                    small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField"}), false);
-                    small(ui, app, "calculate", "", "Calculate field", "ui.dialog", json!({"name": "calculateField"}), false);
-                    // The table's layer, even when another layer is active in Layers.
-                    small(
-                        ui,
-                        app,
-                        "calc_geom",
-                        "",
-                        "Calculate Geometry",
-                        "ui.dialog",
-                        json!({"name": "calculateGeometry", "layer": layer_id}),
-                        false,
-                    );
-                    ui.add_space(6.0);
-                    ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
-                } else if let ViewKey::Table(id) = key {
-                    // A standalone table: rows and fields, judged as the commands judge them.
-                    let add_row = json!({"table": id});
-                    let why = app.session.why_blocked("edit.addFeature", &add_row);
-                    small_for(ui, app, "new", "", "Add row", "edit.addFeature", add_row, why);
-                    small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField", "table": id}), false);
-                    small(ui, app, "calculate", "", "Calculate field", "ui.dialog", json!({"name": "calculateField", "table": id}), false);
-                    ui.add_space(6.0);
-                }
-                ui.add(egui::TextEdit::singleline(&mut app.table.filter).hint_text(tl!("Filter rows…")).desired_width(160.0));
+                // Close stays at the end in sight; the rest scrolls sideways where the view is
+                // narrower than the toolbar.
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if ui.add(egui::Button::new(tl!("×")).frame(false)).on_hover_text(tl!("Close table")).clicked() {
                         app.session.table_layer = None;
                         app.session.table_standalone = None;
                         app.table.editing = None;
                     }
+                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                        crate::widgets::scrolling_row(ui, "table_toolbar", |ui| {
+                            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                            icons::paint(ui.painter(), r, "table", t.icon, t.accent);
+                            ui.label(egui::RichText::new(&title).font(semibold(13.0)));
+                            ui.label(
+                                egui::RichText::new(crate::i18n::fmt(
+                                    "{n} of {total} selected",
+                                    &[("n", &selected_n.to_string()), ("total", &total_n.to_string())],
+                                ))
+                                .size(11.5)
+                                .color(t.text_dim),
+                            );
+                            if hidden_n > 0
+                                && ui
+                                    .add(egui::Button::new(
+                                        egui::RichText::new(crate::i18n::fmt("Hidden columns: {n}", &[("n", &hidden_n.to_string())]))
+                                            .size(11.5)
+                                            .color(t.accent),
+                                    ))
+                                    .on_hover_text(tl!("Show All Columns"))
+                                    .clicked()
+                            {
+                                show_all = true;
+                            }
+                            ui.add_space(10.0);
+                            if is_layer {
+                                small(
+                                    ui,
+                                    app,
+                                    "select_attr",
+                                    "Select By Attributes",
+                                    "Select rows with a SQL expression.",
+                                    "ui.dialog",
+                                    json!({"name": "selectByAttributes"}),
+                                    false,
+                                );
+                                small(ui, app, "zoom_sel", "", "Zoom to selection", "select.zoomTo", Value::Null, false);
+                                small(ui, app, "select", "", "Switch selection", "select.switch", Value::Null, false);
+                                small(ui, app, "clear_sel", "", "Clear selection", "select.clear", Value::Null, false);
+                                small(ui, app, "delete", "", "Delete selected rows", "edit.delete", Value::Null, false);
+                                small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField"}), false);
+                                small(ui, app, "calculate", "", "Calculate field", "ui.dialog", json!({"name": "calculateField"}), false);
+                                // The table's layer, even when another layer is active in Layers.
+                                small(
+                                    ui,
+                                    app,
+                                    "calc_geom",
+                                    "",
+                                    "Calculate Geometry",
+                                    "ui.dialog",
+                                    json!({"name": "calculateGeometry", "layer": layer_id}),
+                                    false,
+                                );
+                                ui.add_space(6.0);
+                                ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
+                            } else if let ViewKey::Table(id) = key {
+                                // A standalone table: rows and fields, judged as the commands judge them.
+                                let add_row = json!({"table": id});
+                                let why = app.session.why_blocked("edit.addFeature", &add_row);
+                                small_for(ui, app, "new", "", "Add row", "edit.addFeature", add_row, why);
+                                small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField", "table": id}), false);
+                                small(
+                                    ui,
+                                    app,
+                                    "calculate",
+                                    "",
+                                    "Calculate field",
+                                    "ui.dialog",
+                                    json!({"name": "calculateField", "table": id}),
+                                    false,
+                                );
+                                ui.add_space(6.0);
+                            }
+                            ui.add(egui::TextEdit::singleline(&mut app.table.filter).hint_text(tl!("Filter rows…")).desired_width(160.0));
+                        });
+                    });
                 });
             }
             // The grid borrows the data source (the toolbar's commands may have changed it) until

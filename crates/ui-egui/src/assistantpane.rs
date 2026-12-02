@@ -79,7 +79,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             .id_salt("assistant_settings_scroll")
             .auto_shrink([false, true])
             .min_scrolled_height(0.0)
-            .max_height((ui.available_height() - 8.0).max(0.0))
+            // The conversation keeps room for a few lines below, where it scrolls; in a short pane,
+            // less, so the settings keep most of it.
+            .max_height((ui.available_height() - 8.0 - CONVERSATION_ROOM.min(ui.available_height() * 0.3)).max(0.0))
             .show(ui, |ui| {
                 egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 4)).show(ui, |ui| settings(app, ui, t));
             });
@@ -94,6 +96,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         });
     });
 }
+
+/// The height the conversation keeps under open settings, at most: never over 30% of the pane.
+const CONVERSATION_ROOM: f32 = 96.0;
 
 fn composer_panel(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, busy: bool, ctx: &egui::Context) {
     egui::Panel::bottom("assistant_composer")
@@ -260,13 +265,14 @@ fn provider_settings(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, cfg: &mut Co
                 .labelled_by(address_label.id);
             ui.end_row();
             let key_label = ui.label(tl!("API key"));
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 let hint = if preset.is_some_and(|p| p.keyless) { tl!("not needed") } else { tl!("paste your key") };
+                let width = crate::widgets::fit(ui, 150.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut cfg.key)
                         .id(egui::Id::unique(FIELDS[2]))
                         .password(!app.assistant.show_key)
-                        .desired_width(150.0)
+                        .desired_width(width)
                         .hint_text(hint),
                 )
                 .labelled_by(key_label.id);
@@ -870,7 +876,8 @@ fn transcript(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, ctx: &egui::Context
         ui.add_space(8.0);
         let mut chosen = None;
         for s in SUGGESTIONS {
-            let b = egui::Button::new(RichText::new(tl!(s)).small()).corner_radius(12);
+            // Wrapped: a suggestion is wider than a narrow pane.
+            let b = egui::Button::new(RichText::new(tl!(s)).small()).corner_radius(12).wrap();
             if ui.add(b).clicked() {
                 chosen = Some(tl!(s).to_string());
             }
@@ -1480,6 +1487,10 @@ pub(crate) mod tests {
         );
         h.run_steps(4);
         h.get_by_label("Tokens for this message: 1 234 in, 5 out");
+        // Below the provider's settings, which leave the conversation its room: folded, they make
+        // room for it.
+        h.get_by_label("AI provider").click();
+        h.run_steps(4);
         h.get_by_label("Show the tokens each message uses").click();
         h.run_steps(4);
         assert!(h.query_by_label("Tokens for this message: 1 234 in, 5 out").is_none());

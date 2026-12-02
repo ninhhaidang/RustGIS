@@ -1828,10 +1828,9 @@ fn trend(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         });
     } else {
         let was_stack = f.stack;
-        ui.horizontal(|ui| {
-            ui.radio_value(&mut f.stack, true, tl!("Layers, a date each"));
-            ui.radio_value(&mut f.stack, false, tl!("One layer: a Zarr variable or a raster's bands"));
-        });
+        // One under the other: the second is too long to share a line in a narrow pane.
+        ui.radio_value(&mut f.stack, true, tl!("Layers, a date each"));
+        ui.radio_value(&mut f.stack, false, tl!("One layer: a Zarr variable or a raster's bands"));
         // Dates typed for one kind of series don't carry over to the other.
         if f.stack != was_stack {
             f.dates.clear();
@@ -1871,7 +1870,7 @@ fn trend(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         // A catalog's cube takes its dates from its items or its store.
         if f.cube.is_none() {
             let input_label = ui.label(tl!("Dates"));
-            ui.add(egui::TextEdit::singleline(&mut f.dates).hint_text(tl!("from the names")).desired_width(240.0))
+            ui.add(egui::TextEdit::singleline(&mut f.dates).hint_text(tl!("from the names")).desired_width(crate::widgets::fit(ui, 240.0)))
                 .labelled_by(input_label.id);
             ui.end_row();
         }
@@ -1885,7 +1884,8 @@ fn trend(app: &mut RustGisApp, ui: &mut Ui, rasters: &[String]) {
         let shown = tests.iter().find(|t| t.0 == f.test).map_or("", |t| t.1);
         egui::ComboBox::from_id_salt("trend_test")
             .selected_text(tl!(shown))
-            .width(240.0)
+            .width(crate::widgets::fit(ui, 240.0))
+            .truncate()
             .show_ui(ui, |ui| {
                 for (code, label) in tests {
                     ui.selectable_value(&mut f.test, code.to_string(), tl!(label));
@@ -2307,7 +2307,14 @@ fn script_below(app: &RustGisApp, ui: &Ui) -> f32 {
     let results = if app.workflow.script_out.is_empty() { 0.0 } else { script_out_height(ui) + gap };
     // The row that says where the cursor is (#2831).
     let cursor = script_cursor_height(ui) + gap;
-    ui.spacing().interact_size.y + gap * 3.0 + cursor + last + results
+    // The buttons' row: as tall as it was last drawn, which is more than a row where it wraps.
+    let actions = ui.data(|d| d.get_temp::<f32>(script_actions_key())).unwrap_or(0.0).max(ui.spacing().interact_size.y);
+    actions + gap * 3.0 + cursor + last + results
+}
+
+/// Where the Script pane keeps how tall its buttons' row was last drawn.
+fn script_actions_key() -> egui::Id {
+    egui::Id::unique("script_actions_height")
 }
 
 /// Runs the Script pane's `script`: on the desktop its tools on a thread of their own first, the
@@ -2579,7 +2586,7 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
                 .on_hover_text(tl!("The cursor's line and column, and how many characters are selected"));
         }
     });
-    ui.horizontal(|ui| {
+    let actions = ui.horizontal_wrapped(|ui| {
         // As egui reads the keys: ⌘ on a Mac, the browser's too (from its user agent).
         let mac = ui.ctx().os().is_mac();
         let shortcut = if mac { "⌘+Enter" } else { "Ctrl+Enter" };
@@ -2615,6 +2622,8 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
             clear_keeping_undo(app, ui, box_id);
         }
     });
+    // How tall the buttons' row was: it wraps in a narrow pane, and the box leaves it room.
+    ui.data_mut(|d| d.insert_temp(script_actions_key(), actions.response.rect.height()));
     // Above the results' scroll, so it stays in view: its number and how long it took, and on
     // the right when it started, as the Geoprocessing History tells it (UTC: the app has no time
     // zone).

@@ -60,6 +60,36 @@ impl<T: Copy + Default + PartialEq + Send + Sync + 'static> Dragged<T> {
     }
 }
 
+/// A box's width: `want`, or less where the row has less room, so it doesn't push past the pane.
+pub(crate) fn fit(ui: &Ui, want: f32) -> f32 {
+    ui.available_width().clamp(40.0, want)
+}
+
+/// Lays `add` out in a row that scrolls sideways where it is wider than the space: a toolbar of a
+/// fixed height, which can't wrap. Its scroll bar is a thin one under the row, not over the
+/// buttons, and a control reached with Tab is scrolled into view.
+pub(crate) fn scrolling_row<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.scope(|ui| {
+        ui.spacing_mut().scroll =
+            egui::style::ScrollStyle { bar_width: 3.0, bar_inner_margin: 1.0, bar_outer_margin: 0.0, ..egui::style::ScrollStyle::solid() };
+        egui::ScrollArea::horizontal()
+            .id_salt(id)
+            .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)
+            .show(ui, |ui| {
+                let out = ui.horizontal_centered(add).inner;
+                if let Some(focused) = ui.memory(|m| m.focused()).and_then(|id| ui.ctx().read_response(id))
+                    && focused.gained_focus()
+                    && ui.max_rect().intersects(focused.rect)
+                {
+                    focused.scroll_to_me(None);
+                }
+                out
+            })
+            .inner
+    })
+    .inner
+}
+
 /// What a row that can be dragged to another place (`reorder`) senses (#2958): clicks, and drags
 /// unless a finger is on the screen. While a finger is down the list's drag-to-scroll must win a
 /// swipe, so the row senses clicks only and `reorder_drag` arms its drag by a long press. The
@@ -885,7 +915,12 @@ pub fn ribbon_combo(ui: &mut Ui, id: &str, label: &str, current: &str, options: 
 pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, min_size: egui::Vec2) -> Response {
     let t = Tokens::get(ui.ctx());
     let font = semibold(13.0);
-    let size = vec2(min_size.x.max(text_w(ui, label, font.clone()) + 28.0), min_size.y.max(28.0));
+    // A label wider than the room wraps, and the button grows taller, rather than wider than its pane.
+    let room = ui.available_width().max(min_size.x);
+    let wrapped = ui.painter().layout(label.to_string(), font.clone(), egui::Color32::WHITE, (room - 28.0).max(40.0));
+    let lines = wrapped.rows.len();
+    let tall = if lines > 1 { wrapped.size().y + 12.0 } else { 0.0 };
+    let size = vec2(min_size.x.max((wrapped.size().x + 28.0).min(room)), min_size.y.max(28.0).max(tall));
     let (r, resp) = ui.allocate_exact_size(size, if enabled { Sense::click() } else { Sense::hover() });
     // Screen readers (and UI tests) find it by its label.
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label));
@@ -899,7 +934,11 @@ pub fn primary_button(ui: &mut Ui, label: &str, enabled: bool, min_size: egui::V
         t.green
     };
     ui.painter().rect_filled(r, CornerRadius::same(6), fill);
-    centred_label(ui, r, label, font, egui::Color32::WHITE);
+    if lines > 1 {
+        ui.painter().galley((r.center() - wrapped.size() / 2.0).round(), wrapped, egui::Color32::WHITE);
+    } else {
+        centred_label(ui, r, label, font, egui::Color32::WHITE);
+    }
     if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
 }
 
@@ -1076,6 +1115,28 @@ pub fn picked_colour(hsva: egui::ecolor::Hsva, before: egui::ecolor::Hsva, old: 
 #[cfg(test)]
 mod tests {
     use egui_kittest::kittest::Queryable;
+
+    /// A toolbar control reached with Tab past the row's visible part is scrolled into view, so
+    /// Enter doesn't press a button out of sight.
+    #[test]
+    fn a_control_reached_with_tab_scrolls_into_view() {
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(200.0, 60.0)).build_ui(|ui| {
+            super::scrolling_row(ui, "test_row", |ui| {
+                for label in ["First button", "Second button", "Third button", "Last button"] {
+                    let _ = ui.button(label);
+                }
+            });
+        });
+        h.run();
+        for _ in 0..4 {
+            h.key_press(egui::Key::Tab);
+            h.run();
+        }
+        let last = h.get_by_label("Last button");
+        assert!(last.is_focused(), "Tab reached the last button");
+        let rect = last.rect();
+        assert!(rect.max.x <= 200.0 + 0.5 && rect.min.x >= -0.5, "{rect:?} is out of view");
+    }
 
     /// #2958: a long press whose row is gone when the finger lifts arms no later press, even when
     /// the row comes back under a finger already down.
