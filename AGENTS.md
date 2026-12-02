@@ -192,6 +192,12 @@ command leaves the lists that name it, such as `ON_A_COPY`, the policy tables an
 at nothing. A literal that isn't a command goes in its `EXEMPT` list with a reason (file and host names
 ending in a `NOT_IDS` word need none), and an `EXEMPT` entry the source no longer
 holds fails it too.
+The tests `every_control_can_be_reached_*` (`crates/ui-egui/src/layout_reach.rs`, Linux) show each ribbon tab, Workflows section
+and listed pane, dialog and main view with English labels 40% longer (labels that hold a placeholder, and text
+that isn't passed through `tl!` or `tl_raw!`, keep their length), at 1280×720 and the smallest window,
+and fail on a control that lies on another or that scrolling doesn't bring into view: let the row wrap, scroll or
+shrink rather than listing it. `KNOWN` holds the problems there are; take lines out, don't add them. A new pane,
+dialog or main view goes in the test's lists, with how to tell it is shown.
 While you work, `cargo xtask changed` runs the same checks on only the packages your branch changes
 and those that depend on them (and `test-hygiene` on the whole workspace, and formatting, `layers`,
 `attribution` and `rows` when packages are checked; `attribution` also when only non-code files change), or everything when a

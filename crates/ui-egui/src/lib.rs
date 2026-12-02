@@ -77,6 +77,8 @@ mod mapview;
 mod markerimages;
 mod markerpick;
 pub use markerpick::{MarkerImage, marker_file_too_large};
+#[cfg(all(test, target_os = "linux"))]
+mod layout_reach;
 mod matchcount;
 mod measure_units;
 mod modeldesigner;
@@ -872,6 +874,8 @@ pub(crate) fn fetch_within(
     timeout: Option<std::time::Duration>,
     ceiling: Reach,
 ) -> Slot<Result<(Vec<u8>, Reach), String>> {
+    #[cfg(all(test, target_os = "linux"))]
+    crate::layout_reach::downloaded();
     let slot: Slot<Result<(Vec<u8>, Reach), String>> = Slot::default();
     let land = slot.clone();
     let done: cache::FetchedDone = Box::new(move |r| {

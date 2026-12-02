@@ -1035,6 +1035,17 @@ pub fn install_fonts(
     extra: &[(String, Arc<FontData>, Option<rustgis_engine::render::fonts::ScriptFont>)],
     current: Option<rustgis_engine::render::fonts::ScriptFont>,
 ) {
+    // Layout tests measure with egui's own faces: an installed face differs from machine to machine.
+    #[cfg(all(test, target_os = "linux"))]
+    if crate::i18n::pseudo::on() {
+        let mut fonts = FontDefinitions::default();
+        let mut regular = fonts.families.get(&FontFamily::Proportional).cloned().unwrap_or_default();
+        regular.push("Hack".into());
+        fonts.families.insert(FontFamily::Proportional, regular.clone());
+        fonts.families.insert(FontFamily::Name("semibold".into()), regular);
+        ctx.set_fonts(fonts);
+        return;
+    }
     let f = rustgis_engine::render::fonts::ui_fonts();
     let mut fonts = FontDefinitions::default();
     fonts.font_data.insert("ui".into(), Arc::new(FontData::from_owned(f.regular.clone())));

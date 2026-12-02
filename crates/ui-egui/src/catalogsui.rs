@@ -75,6 +75,8 @@ impl Default for State {
 }
 
 fn fetch(url: &str) -> Answer {
+    #[cfg(all(test, target_os = "linux"))]
+    crate::layout_reach::downloaded();
     let slot: Answer = Slot::default();
     let land = slot.clone();
     cache::download(url, Box::new(move |r| *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(r)));

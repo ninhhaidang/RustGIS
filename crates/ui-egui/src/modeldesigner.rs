@@ -823,7 +823,7 @@ fn palette_ui(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, canvas: Rect) {
     for tool in rustgis_engine::analysis::external_tools_of(rustgis_engine::plugins::tools::SOURCE).iter().filter(|x| matches(x)) {
         push(format!("{} › {}", tl!("Plugins"), tool.toolbox.rsplit(" › ").next().unwrap_or(tool.toolbox)), true, tool);
     }
-    let external = rustgis_engine::cmd::gp::geolibre_tools();
+    let external = crate::panes::geolibre_tools();
     for (k, tool) in external.iter().filter(|x| matches(x)).enumerate() {
         // A thousand tools: by category, closed until opened, and only the first matches.
         if !q.is_empty() && k >= 80 {
