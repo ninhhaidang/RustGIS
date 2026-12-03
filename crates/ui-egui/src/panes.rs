@@ -493,12 +493,83 @@ fn left_header(app: &mut RustGisApp, ui: &mut Ui, left: LeftPane, t: &Tokens) {
 // Contents
 
 /// Paints a character marker's character centred on `at`, `px` tall, in its installed family (the
-/// interface font until egui has it, or where the machine lacks it).
-fn glyph(p: &egui::Painter, at: egui::Pos2, g: Glyph, px: f32, c: egui::Color32) {
+/// interface font until egui has it, or where the machine lacks it), turned `turn` radians
+/// clockwise about its middle.
+fn glyph(p: &egui::Painter, at: egui::Pos2, g: Glyph, px: f32, c: egui::Color32, turn: f32) {
     use rustgis_engine::render::families;
     let font = families::find_ready(g.font.as_str());
     let family = crate::labelfonts::family(p.ctx(), font, false, false).map_or(egui::FontFamily::Proportional, |(f, _)| f);
-    p.text(at, Align2::CENTER_CENTER, g.ch, egui::FontId::new(px, family), c);
+    let font = egui::FontId::new(px, family);
+    if turn == 0.0 {
+        p.text(at, Align2::CENTER_CENTER, g.ch, font, c);
+        return;
+    }
+    let galley = p.layout_no_wrap(g.ch.to_string(), font, c);
+    let corner = Align2::CENTER_CENTER.anchor_size(at, galley.size()).min;
+    p.add(egui::epaint::TextShape::new(corner, galley, c).with_angle_and_anchor(turn, Align2::CENTER_CENTER));
+}
+
+/// Paints `marker` centred on `at`, `size` points across as the map sizes it (its radius half
+/// that), turned `angle` degrees clockwise, as the map draws it: a shape by the map's own outline
+/// of it ([`marker_outline`](rustgis_engine::render::marker_outline)), filled `fill` and outlined
+/// by `outline` (one of no width or colour draws none); a character `glyph_px` tall in its family
+/// (an outline-only one in its outline's colour); an image as itself, without the colours. The
+/// patches and the marks' previews all draw markers here, so they draw the shapes the map does.
+fn paint_marker(
+    p: &egui::Painter,
+    at: egui::Pos2,
+    marker: Marker,
+    size: f32,
+    angle: f32,
+    (fill, outline): (egui::Color32, Option<Stroke>),
+    glyph_px: f32,
+) {
+    let outline = outline.filter(|o| o.width > 0.0 && o.color.a() > 0);
+    let turn = angle.to_radians();
+    if let Some(image) = crate::markerimages::image(p.ctx(), marker) {
+        image.paint(p, at, size, turn);
+        return;
+    }
+    let r = size / 2.0;
+    match marker {
+        Marker::Char(g) => {
+            let col = match outline {
+                Some(o) if fill.a() == 0 => o.color,
+                _ => fill,
+            };
+            glyph(p, at, g, glyph_px, col, turn);
+        }
+        // A circle, and an image that doesn't draw, which the map draws as one.
+        Marker::Circle | Marker::Picture(_) => {
+            p.circle_filled(at, r, fill);
+            if let Some(o) = outline {
+                p.circle_stroke(at, r, o);
+            }
+        }
+        Marker::Square | Marker::Triangle | Marker::Diamond | Marker::Star => {
+            let rot = egui::emath::Rot2::from_angle(turn);
+            let points: Vec<egui::Pos2> =
+                rustgis_engine::render::marker_outline(marker, 0.0, 0.0, r).into_iter().map(|(x, y)| at + rot * vec2(x, y)).collect();
+            if marker != Marker::Star {
+                p.add(egui::Shape::convex_polygon(points, fill, outline.unwrap_or(Stroke::NONE)));
+                return;
+            }
+            // A star isn't convex, but is seen whole from its middle: filled as a fan from there,
+            // and its edge drawn over it (a hairline of its fill without an outline) to smooth it.
+            if fill.a() > 0 {
+                let mut fan = egui::Mesh::default();
+                fan.colored_vertex(at, fill);
+                let n = points.len() as u32;
+                for (i, q) in (0..n).zip(&points) {
+                    fan.colored_vertex(*q, fill);
+                    fan.add_triangle(0, i + 1, (i + 1) % n + 1);
+                }
+                p.add(fan);
+            }
+            let edge = outline.unwrap_or_else(|| Stroke::new(1.0 / p.pixels_per_point(), fill));
+            p.add(egui::Shape::closed_line(points, edge));
+        }
+    }
 }
 
 /// What a patch draws over its symbol, as the map does (#2490): a line's stacked strokes (a
@@ -534,12 +605,18 @@ pub fn patch(p: &egui::Painter, r: Rect, s: &Symbol, g: GeometryType, stack: Sta
 /// The one scale layer `l`'s size rows `sized` share, so the largest symbol, or its marks with
 /// their offsets, fills a patch's box (14 points) and the rows keep comparing.
 fn size_rows_scale(l: &Layer, sized: &[LegendEntry]) -> f32 {
-    let across = |e: &LegendEntry| {
+    // The scale that fits each row in half the box: marks scale whole, outlines included, while
+    // a plain symbol's outline keeps its width, so only its shape takes the scale.
+    let fits = |e: &LegendEntry| {
         let marks = Stack::of(l, &e.strokes, &e.fills).strokes;
-        if marks.is_empty() { e.symbol.size } else { 2.0 * marks_reach(marks, &e.symbol) }
+        if marks.is_empty() {
+            (7.0 - plain_outline(&e.symbol) / 2.0) / (e.symbol.size * upright_reach(e.symbol.marker))
+        } else {
+            7.0 / marks_reach(marks, &e.symbol)
+        }
     };
-    let top = sized.iter().map(across).fold(0.0, f32::max);
-    if top > 14.0 { 14.0 / top } else { 1.0 }
+    // A row of no size, or of a size no file should hold (negative, not a number), sets no scale.
+    sized.iter().map(fits).filter(|k| *k > 0.0).fold(1.0, f32::min)
 }
 
 /// [`patch`], its point scaled by `k` for rows whose sizes compare (size legends), else drawn
@@ -563,48 +640,15 @@ fn patch_sized(p: &egui::Painter, r: Rect, s: &Symbol, g: GeometryType, k: Optio
         }
         GeometryType::Polygon if !stack.fills.is_empty() => crate::fill_editor::preview(p, r.shrink(2.0), stack.fills, s),
         GeometryType::Point => {
-            let rad = size / 2.0;
-            let c = r.center();
-            // An image, without the symbol's colours, as on the map; one that doesn't draw is the
-            // circle below, as there.
-            if let Some(image) = crate::markerimages::image(p.ctx(), s.marker) {
-                image.paint(p, c, size);
-                return;
-            }
-            match s.marker {
-                Marker::Square => {
-                    p.rect_filled(Rect::from_center_size(c, vec2(rad * 1.8, rad * 1.8)), 0.0, c32(s.fill));
-                    p.rect_stroke(
-                        Rect::from_center_size(c, vec2(rad * 1.8, rad * 1.8)),
-                        0.0,
-                        Stroke::new(s.stroke_width.min(2.0), c32(s.stroke)),
-                        egui::StrokeKind::Middle,
-                    );
-                }
-                Marker::Triangle => {
-                    p.add(egui::Shape::convex_polygon(
-                        vec![c + vec2(0.0, -rad), c + vec2(rad, rad * 0.8), c + vec2(-rad, rad * 0.8)],
-                        c32(s.fill),
-                        Stroke::new(s.stroke_width.min(2.0), c32(s.stroke)),
-                    ));
-                }
-                Marker::Diamond => {
-                    p.add(egui::Shape::convex_polygon(
-                        vec![c + vec2(0.0, -rad), c + vec2(rad, 0.0), c + vec2(0.0, rad), c + vec2(-rad, 0.0)],
-                        c32(s.fill),
-                        Stroke::new(s.stroke_width.min(2.0), c32(s.stroke)),
-                    ));
-                }
-                // An outline-only character shows in its outline's colour.
-                Marker::Char(g) => {
-                    let col = if s.fill.a() == 0 && s.stroke_width > 0.0 { s.stroke } else { s.fill };
-                    glyph(p, c, g, glyph_px, c32(col));
-                }
-                _ => {
-                    p.circle_filled(c, rad, c32(s.fill));
-                    p.circle_stroke(c, rad, Stroke::new(s.stroke_width.min(2.0), c32(s.stroke)));
-                }
-            }
+            // At most 14 points tall (less in a shorter patch), as far as its shape and half its
+            // outline reach (a star's top point past its size). A shape is cut to the patch, as the
+            // marks are, for its outline's joins at sharp corners.
+            let w = plain_outline(s);
+            let fit = ((half.min(7.0) - w / 2.0) / upright_reach(s.marker)).max(1.0);
+            let size = if k.is_none() { size.min(fit) } else { size };
+            let outline = Stroke::new(w, c32(s.stroke));
+            let p = if matches!(s.marker, Marker::Char(_)) { p.clone() } else { p.with_clip_rect(r) };
+            paint_marker(&p, r.center(), s.marker, size, 0.0, (c32(s.fill), Some(outline)), glyph_px);
         }
         GeometryType::Polyline => {
             let a = pos2(r.min.x + 2.0, r.center().y + 3.0);
@@ -6301,9 +6345,9 @@ pub(crate) fn stroke_classes(r: &Renderer) -> Vec<(ClassRef, String, Symbol)> {
 }
 
 /// A stroke's markers along the editor's preview line, from `x.0` to `x.1` at `y`, scaled by `k`:
-/// markers as dots (squares as squares, images as themselves, unturned) with their outlines `w`
+/// markers in their shapes and turned by their angles ([`paint_marker`]) with their outlines `w`
 /// wide, as on the map, hash marks as ticks (at least half a point). A sketch, not the map's
-/// drawing: other shapes aren't shown, and inner placements are marked at the middle.
+/// drawing: inner placements are marked at the middle.
 fn marker_preview(p: &egui::Painter, m: &LineMarkers, x: (f32, f32), y: f32, k: f32, c: egui::Color32, w: f32) {
     let mut xs = Vec::new();
     if m.at.has(Placements::INTERVAL) {
@@ -6324,42 +6368,17 @@ fn marker_preview(p: &egui::Painter, m: &LineMarkers, x: (f32, f32), y: f32, k: 
         xs.push((x.0 + x.1) / 2.0);
     }
     let half = (m.size * k).max(1.0) / 2.0;
-    // An image, looked up once for all its places.
-    let image = if let LineMark::Marker(mark) = m.mark { crate::markerimages::image(p.ctx(), mark) } else { None };
     // (An outline the map draws: a colour to show and a width.)
     let outline = m.outline.filter(|o| o.a() > 0 && w > 0.0).map(|o| Stroke::new(w.max(0.5), c32(o)));
     for at in xs {
-        if let Some(image) = &image {
-            image.paint(p, pos2(at, y), 2.0 * half);
-            continue;
-        }
         match m.mark {
             LineMark::Hash => {
                 let (sin, cos) = m.angle.to_radians().sin_cos();
                 let (dx, dy) = (half * sin, half * cos);
                 p.line_segment([pos2(at - dx, y + dy), pos2(at + dx, y - dy)], Stroke::new(w.max(0.5), c));
             }
-            LineMark::Marker(Marker::Square) => {
-                let r = Rect::from_center_size(pos2(at, y), vec2(half * 1.8, half * 1.8));
-                p.rect_filled(r, CornerRadius::ZERO, c);
-                if let Some(o) = outline {
-                    p.rect_stroke(r, CornerRadius::ZERO, o, egui::StrokeKind::Middle);
-                }
-            }
-            // An outline-only character shows in its outline's colour, as a plain patch's does.
-            LineMark::Marker(Marker::Char(g)) => {
-                let col = match outline {
-                    Some(o) if c.a() == 0 => o.color,
-                    _ => c,
-                };
-                glyph(p, pos2(at, y), g, (2.0 * half).max(6.0), col);
-            }
-            LineMark::Marker(_) => {
-                p.circle_filled(pos2(at, y), half, c);
-                if let Some(o) = outline {
-                    p.circle_stroke(pos2(at, y), half, o);
-                }
-            }
+            // Turned by its angle, as along a line running east or at a point the map turns it.
+            LineMark::Marker(mark) => paint_marker(p, pos2(at, y), mark, 2.0 * half, m.angle, (c, outline), (2.0 * half).max(6.0)),
         }
     }
 }
@@ -6494,11 +6513,48 @@ fn symbol_mark(s: &Symbol) -> LineStroke {
     LineStroke { markers: Some(m), ..LineStroke::default() }
 }
 
-/// How far stroke `st`'s marker reaches from its middle, in points: its half size, and half its
-/// outline's width when it draws one (the stroke's width, else `base`'s).
+/// How far `marker` drawn 1 point in size reaches from its middle when turned `angle` degrees:
+/// a shape to its farthest corner, however it's turned (a star's points past its half size); a
+/// character or picture, which fills a square of its size, to that square's corner when it is
+/// turned off its axes; a circle half its size.
+fn marker_reach(marker: Marker, angle: f32) -> f32 {
+    match marker {
+        Marker::Square | Marker::Triangle | Marker::Diamond | Marker::Star => {
+            rustgis_engine::render::marker_outline(marker, 0.0, 0.0, 0.5).iter().map(|(x, y)| x.hypot(*y)).fold(0.5, f32::max)
+        }
+        Marker::Char(_) | Marker::Picture(_) if angle.rem_euclid(90.0) != 0.0 => std::f32::consts::FRAC_1_SQRT_2,
+        _ => 0.5,
+    }
+}
+
+/// The width of the outline a plain point symbol `s`'s patch draws: its stroke's, at most 2
+/// points, or none without a colour.
+fn plain_outline(s: &Symbol) -> f32 {
+    if s.stroke.a() > 0 { s.stroke_width.clamp(0.0, 2.0) } else { 0.0 }
+}
+
+/// How far `marker` drawn 1 point in size and not turned reaches above or below its middle: a
+/// shape to its highest or lowest corner (a star's top point past its half size), anything
+/// else half its size.
+fn upright_reach(marker: Marker) -> f32 {
+    match marker {
+        Marker::Square | Marker::Triangle | Marker::Diamond | Marker::Star => {
+            rustgis_engine::render::marker_outline(marker, 0.0, 0.0, 0.5).iter().map(|(_, y)| y.abs()).fold(0.0, f32::max)
+        }
+        _ => 0.5,
+    }
+}
+
+/// How far stroke `st`'s marker reaches from its middle, in points, as it's turned
+/// ([`marker_reach`]), and half its outline's width when it draws one (the stroke's width, else
+/// `base`'s).
 fn mark_reach(st: &LineStroke, m: &LineMarkers, base: &Symbol) -> f32 {
     let outline = if m.outline.is_some_and(|o| o.a() > 0) { st.resolve(base).1.max(0.0) } else { 0.0 };
-    (m.size + outline) / 2.0
+    let reach = match m.mark {
+        LineMark::Marker(marker) => marker_reach(marker, m.angle),
+        LineMark::Hash => 0.5,
+    };
+    m.size * reach + outline / 2.0
 }
 
 /// How far a point's marks reach from it, in points (at least 1): their offsets and
@@ -8442,11 +8498,199 @@ pub(crate) mod tests {
                 Shape::LineSegment { stroke, .. } => vec![stroke.color],
                 Shape::Rect(r) => vec![r.fill, r.stroke.color],
                 Shape::Circle(c) => vec![c.fill, c.stroke.color],
-                Shape::Path(p) => vec![p.fill],
+                Shape::Path(p) => vec![p.fill, solid(&p.stroke)],
+                Shape::Mesh(m) => m.vertices.first().map(|v| v.color).into_iter().collect(),
                 _ => Vec::new(),
             })
             .filter(|c| c.a() > 0)
             .collect()
+    }
+
+    /// A path's stroke colour (none for a gradient's).
+    fn solid(s: &egui::epaint::PathStroke) -> egui::Color32 {
+        match s.color {
+            egui::epaint::ColorMode::Solid(c) if s.width > 0.0 => c,
+            _ => egui::Color32::TRANSPARENT,
+        }
+    }
+
+    /// The shapes `marks` paint in an 18×14 patch of a point layer, cut to its box, and the box.
+    fn marks_shapes(marks: &[LineStroke], base: &Symbol) -> (Vec<egui::Shape>, Rect) {
+        let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(18.0, 14.0));
+        let stack = Stack { strokes: marks, ..Stack::default() };
+        let mut out = egui::Context::default()
+            .run_ui(egui::RawInput::default(), |ui| patch_sized(ui.painter(), r, base, GeometryType::Point, None, stack));
+        out.textures_delta.clear();
+        (out.shapes.into_iter().map(|c| c.shape).collect(), r)
+    }
+
+    /// The map's outline of `shape` `size` across at `at`, turned `angle` degrees clockwise.
+    fn map_outline(shape: Marker, at: egui::Pos2, size: f32, angle: f32) -> Vec<egui::Pos2> {
+        let rot = egui::emath::Rot2::from_angle(angle.to_radians());
+        rustgis_engine::render::marker_outline(shape, 0.0, 0.0, size / 2.0).into_iter().map(|(x, y)| at + rot * vec2(x, y)).collect()
+    }
+
+    /// Whether two outlines are the same, to a thousandth of a point.
+    fn same_outline(a: &[egui::Pos2], b: &[egui::Pos2]) -> bool {
+        a.len() == b.len() && a.iter().zip(b).all(|(p, q)| p.distance(*q) < 1e-3)
+    }
+
+    /// A class's marks show in their own shapes in its patch (the Layers pane's rows, the
+    /// Symbology pane's class rows) and the Marks preview, with the map's outline of each, not as
+    /// circles: a triangle, a diamond, a star, a turned square, and a diamond under a hash mark.
+    #[test]
+    fn marks_show_their_own_shapes() {
+        let (blue, green, white) =
+            (egui::Color32::from_rgb(0x15, 0x65, 0xC0), egui::Color32::from_rgb(0x2E, 0x7D, 0x32), egui::Color32::WHITE);
+        let mut app = RustGisApp::with_sample();
+        let text = "name,type,lon,lat\nA,triangle,0,0\nB,diamond,1,0\nC,star,2,0\nD,square 30°,3,0\n";
+        app.run("layer.addDataText", json!({"fileName": "Points.csv", "text": text})).unwrap();
+        app.run("layer.symbology", json!({"layer": "Points", "type": "unique", "field": "type"})).unwrap();
+        let classes = [
+            ("triangle", json!([{"color": "#1565C0", "width": 0.8, "markers": {"mark": "triangle", "size": 12, "outline": "#FFFFFF"}}])),
+            (
+                "diamond",
+                json!([
+                    {"color": "#2E7D32", "markers": {"mark": "diamond", "size": 12}},
+                    {"color": "#FFFFFF", "width": 1.5, "markers": {"mark": "hash", "size": 12, "angle": 45, "rotate": false}}
+                ]),
+            ),
+            ("star", json!([{"color": "#1565C0", "width": 0.8, "markers": {"mark": "star", "size": 12, "outline": "#FFFFFF"}}])),
+            ("square 30°", json!([{"color": "#1565C0", "markers": {"mark": "square", "size": 10, "angle": 30}}])),
+        ];
+        for (value, strokes) in classes {
+            app.run("layer.lineStrokes", json!({"layer": "Points", "value": value, "strokes": strokes})).unwrap();
+        }
+        let l = app.session.map().layer_by_name("Points").unwrap();
+        let base = l.renderer.base_symbol();
+        let marks = |v: &str| l.renderer.class_strokes(&ClassRef::Value(v.into())).unwrap().to_vec();
+        let paths = |shapes: &[egui::Shape]| -> Vec<egui::epaint::PathShape> {
+            shapes.iter().filter_map(|s| if let egui::Shape::Path(p) = s { Some(p.clone()) } else { None }).collect()
+        };
+        let circles = |shapes: &[egui::Shape]| shapes.iter().any(|s| matches!(s, egui::Shape::Circle(_)));
+
+        // The triangle, at the map's size (fits the box), filled blue and outlined white.
+        let (shapes, r) = marks_shapes(&marks("triangle"), &base);
+        let at = r.center();
+        let k = (7.0 / mark_reach(&marks("triangle")[0], &marks("triangle")[0].markers.unwrap(), &base)).min(1.0);
+        let tri = paths(&shapes);
+        assert!(!circles(&shapes), "no circle");
+        assert_eq!(tri.len(), 1);
+        assert!(same_outline(&tri[0].points, &map_outline(Marker::Triangle, at, 12.0 * k, 0.0)), "the map's triangle: {:?}", tri[0].points);
+        assert_eq!((tri[0].fill, solid(&tri[0].stroke)), (blue, white));
+
+        // The diamond, and the white hash mark over it at 45°.
+        let (shapes, _) = marks_shapes(&marks("diamond"), &base);
+        assert!(!circles(&shapes), "no circle");
+        let diamond = paths(&shapes);
+        assert_eq!(diamond.len(), 1);
+        assert_eq!(diamond[0].points.len(), 4, "a diamond's four corners");
+        assert_eq!(diamond[0].fill, green);
+        let Some(egui::Shape::LineSegment { points: [a, b], stroke }) = shapes.last() else { panic!("the hash mark last: {shapes:?}") };
+        assert_eq!(stroke.color, white, "over the diamond, in its colour");
+        let d = *b - *a;
+        assert!((d.x - (-d.y)).abs() < 1e-3 && d.x > 0.0, "turned 45° clockwise from upright: {d:?}");
+
+        // The star: a fan of its fill under the map's ten-pointed outline in white.
+        let (shapes, r) = marks_shapes(&marks("star"), &base);
+        assert!(!circles(&shapes), "no circle");
+        assert!(matches!(&shapes[0], egui::Shape::Mesh(m) if m.vertices.len() == 11 && m.vertices.iter().all(|v| v.color == blue)));
+        let star = paths(&shapes);
+        assert_eq!((star.len(), star[0].points.len(), solid(&star[0].stroke)), (1, 10, white));
+        let k = (7.0 / mark_reach(&marks("star")[0], &marks("star")[0].markers.unwrap(), &base)).min(1.0);
+        assert!(same_outline(&star[0].points, &map_outline(Marker::Star, r.center(), 12.0 * k, 0.0)));
+        // Its points reach past its half size, and stay in the box.
+        assert!(star[0].points.iter().all(|p| r.expand(0.01).contains(*p)), "the star's points in the box");
+
+        // A square turned by its angle, as the map turns it.
+        let (shapes, r) = marks_shapes(&marks("square 30°"), &base);
+        let square = paths(&shapes);
+        let k = (7.0 / mark_reach(&marks("square 30°")[0], &marks("square 30°")[0].markers.unwrap(), &base)).min(1.0);
+        assert!(same_outline(&square[0].points, &map_outline(Marker::Square, r.center(), 10.0 * k, 30.0)), "{:?}", square[0].points);
+
+        // Every shape but the circle draws without one, in the Marks preview too.
+        for shape in Marker::ALL {
+            let mark = [LineStroke {
+                color: Some(rustgis_engine::map::Rgba::rgb(0, 0, 255)),
+                markers: Some(LineMarkers { mark: LineMark::Marker(shape), size: 10.0, ..LineMarkers::default() }),
+                ..LineStroke::default()
+            }];
+            let mut preview = egui::Context::default()
+                .run_ui(egui::RawInput::default(), |ui| marks_preview(ui.painter(), pos2(50.0, 20.0), &mark, &base, 1.0));
+            preview.textures_delta.clear();
+            let shapes: Vec<egui::Shape> = preview.shapes.into_iter().map(|c| c.shape).collect();
+            assert_eq!(circles(&shapes), shape == Marker::Circle, "{shape:?}");
+        }
+    }
+
+    /// A point symbol's own marker (no marks) draws the map's outline of its shape too, through the
+    /// same painter as the marks, so the two can't differ.
+    #[test]
+    fn a_symbols_marker_shows_the_maps_shape() {
+        for shape in [Marker::Square, Marker::Triangle, Marker::Diamond] {
+            let base = Symbol { marker: shape, size: 10.0, ..Symbol::default_for(GeometryType::Point, 0) };
+            let (shapes, r) = marks_shapes(&[], &base);
+            let drawn: Vec<_> =
+                shapes.iter().filter_map(|s| if let egui::Shape::Path(p) = s { Some(p.points.clone()) } else { None }).collect();
+            assert_eq!(drawn.len(), 1, "{shape:?}");
+            assert!(same_outline(&drawn[0], &map_outline(shape, r.center(), 10.0, 0.0)), "{shape:?}: {:?}", drawn[0]);
+        }
+    }
+
+    /// A picture or character turned off its axes is given room for its corners, and a plain
+    /// symbol's shape at the largest size stays inside its patch, a star's top point too.
+    #[test]
+    fn turned_and_pointed_marks_fit_their_patches() {
+        let base = Symbol::default_for(GeometryType::Point, 0);
+        let glyph = rustgis_engine::map::Glyph { ch: 'A', font: Default::default() };
+        for marker in [Marker::Picture(rustgis_engine::map::Picture::default()), Marker::Char(glyph)] {
+            let reach = |angle: f32| {
+                let m = LineMarkers { mark: LineMark::Marker(marker), size: 14.0, angle, ..LineMarkers::default() };
+                mark_reach(&LineStroke { markers: Some(m), ..LineStroke::default() }, &m, &base)
+            };
+            assert!((reach(0.0) - 7.0).abs() < 1e-4 && (reach(90.0) - 7.0).abs() < 1e-4, "{:?}", (reach(0.0), reach(90.0)));
+            assert!((reach(45.0) - 7.0 * std::f32::consts::SQRT_2).abs() < 1e-4, "{}", reach(45.0));
+        }
+        for shape in [Marker::Star, Marker::Diamond, Marker::Triangle, Marker::Square] {
+            let base = Symbol { marker: shape, size: 14.0, ..Symbol::default_for(GeometryType::Point, 0) };
+            let (shapes, r) = marks_shapes(&[], &base);
+            let points: Vec<egui::Pos2> = shapes
+                .iter()
+                .flat_map(|s| match s {
+                    egui::Shape::Path(p) => p.points.clone(),
+                    egui::Shape::Mesh(m) => m.vertices.iter().map(|v| v.pos).collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert!(!points.is_empty(), "{shape:?}");
+            assert!(points.iter().all(|p| r.expand(1e-3).contains(*p)), "{shape:?}: {points:?} outside {r:?}");
+        }
+        // With the widest outline, the outline's half width fits too, and its joins are cut to the patch.
+        for shape in [Marker::Star, Marker::Diamond, Marker::Triangle, Marker::Square, Marker::Circle] {
+            let base = Symbol {
+                marker: shape,
+                size: 14.0,
+                stroke: rustgis_engine::map::Rgba::rgb(0, 0, 0),
+                stroke_width: 2.0,
+                ..Symbol::default_for(GeometryType::Point, 0)
+            };
+            let r = Rect::from_min_size(pos2(0.0, 0.0), vec2(18.0, 14.0));
+            let mut out = egui::Context::default()
+                .run_ui(egui::RawInput::default(), |ui| patch_sized(ui.painter(), r, &base, GeometryType::Point, None, Stack::default()));
+            out.textures_delta.clear();
+            assert!(!out.shapes.is_empty(), "{shape:?}");
+            assert!(out.shapes.iter().all(|c| r.contains_rect(c.clip_rect)), "{shape:?}: cut to the patch");
+            let inside = r.shrink(1.0 - 1e-3);
+            for c in &out.shapes {
+                let fits = match &c.shape {
+                    egui::Shape::Path(p) => p.points.iter().all(|q| inside.contains(*q)),
+                    egui::Shape::Mesh(m) => m.vertices.iter().all(|v| inside.contains(v.pos)),
+                    egui::Shape::Circle(dot) => inside.contains_rect(Rect::from_center_size(dot.center, vec2(2.0, 2.0) * dot.radius)),
+                    _ => true,
+                };
+                assert!(fits, "{shape:?}: {:?} reaches past {inside:?}", c.shape);
+            }
+        }
     }
 
     /// A row's patch shows the stack the map draws its features with, cut to its box (#2490): a
@@ -8507,6 +8751,36 @@ pub(crate) mod tests {
         };
         assert_eq!(size_rows_scale(cities, &[row(10.0, 4.0), row(20.0, 7.0)]), 1.0, "marks that fit as drawn");
         assert_eq!(size_rows_scale(cities, &[row(10.0, 14.0), row(20.0, 28.0)]), 0.5, "the largest marks, not the symbol");
+
+        // A plain symbol's outline keeps its width at the rows' scale: the largest circle, ringed
+        // 2 points wide, is scaled to leave room for it, and is drawn inside its box.
+        let plain = {
+            let mut l = cities.clone();
+            l.line_strokes.clear();
+            l
+        };
+        let ringed = |size: f32| LegendEntry {
+            symbol: Symbol {
+                marker: Marker::Circle,
+                size,
+                stroke: rustgis_engine::map::Rgba::rgb(0, 0, 0),
+                stroke_width: 2.0,
+                ..symbol("Cities")
+            },
+            strokes: Vec::new(),
+            ..row(size, 0.0)
+        };
+        let k = size_rows_scale(&plain, &[ringed(14.0), ringed(28.0)]);
+        assert!((k - 12.0 / 28.0).abs() < 1e-6, "{k}");
+        for odd in [0.0, -28.0, f32::NAN, f32::INFINITY] {
+            assert_eq!(size_rows_scale(&plain, &[ringed(odd), ringed(10.0)]), 1.0, "a row {odd} in size sets no scale");
+        }
+        let mut out = egui::Context::default().run_ui(egui::RawInput::default(), |ui| {
+            patch_sized(ui.painter(), r, &ringed(28.0).symbol, GeometryType::Point, Some(k), Stack::default())
+        });
+        out.textures_delta.clear();
+        let bounds = out.shapes.iter().map(|c| c.shape.visual_bounding_rect()).fold(Rect::NOTHING, |a, b| a.union(b));
+        assert!(r.expand(1e-3).contains_rect(bounds), "{bounds:?} outside {r:?}");
 
         // As the map: an outline-only mark shows its outline, and a line of no width isn't drawn.
         let blue = egui::Color32::from_rgb(0, 0, 255);

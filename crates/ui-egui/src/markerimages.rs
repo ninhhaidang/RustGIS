@@ -34,10 +34,17 @@ pub(crate) struct Image {
 impl Image {
     /// Paints the image whole within the `side` × `side` square centred on `at`, in its
     /// proportions: its longer side is `side` (the map draws it `side` wide, but a tall image
-    /// would leave a legend's row). Not turned: previews show no rotation.
-    pub(crate) fn paint(&self, p: &egui::Painter, at: Pos2, side: f32) {
+    /// would leave a legend's row), turned `turn` radians clockwise about `at`, as the map turns it.
+    pub(crate) fn paint(&self, p: &egui::Painter, at: Pos2, side: f32, turn: f32) {
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        p.image(self.texture.id(), fitted(at, side, self.aspect), uv, Color32::WHITE);
+        if turn == 0.0 {
+            p.image(self.texture.id(), fitted(at, side, self.aspect), uv, Color32::WHITE);
+            return;
+        }
+        let mut mesh = egui::Mesh::with_texture(self.texture.id());
+        mesh.add_rect_with_uv(fitted(at, side, self.aspect), uv, Color32::WHITE);
+        mesh.rotate(egui::emath::Rot2::from_angle(turn), at);
+        p.add(mesh);
     }
 }
 

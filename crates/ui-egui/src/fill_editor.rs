@@ -530,7 +530,7 @@ pub(crate) fn preview(p: &egui::Painter, r: Rect, fills: &[FillLayer], base: &Sy
                         let x = r.min.x + (col as f32 + 0.5) * dx + if row.rem_euclid(2) == 1 { shift[0] } else { 0.0 };
                         let y = r.min.y + (row as f32 + 0.5) * dy + if col.rem_euclid(2) == 1 { shift[1] } else { 0.0 };
                         match &image {
-                            Some(image) => image.paint(&p, pos2(x, y), size.max(1.0)),
+                            Some(image) => image.paint(&p, pos2(x, y), size.max(1.0), 0.0),
                             None => {
                                 p.circle_filled(pos2(x, y), (size / 2.0).max(0.5), c);
                             }
