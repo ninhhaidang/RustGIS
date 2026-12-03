@@ -262,6 +262,13 @@ pub(crate) fn place(s: &mut Session, mi: usize, clip: LayerClip, p: &Value) -> R
         new_groups.insert(old, gid);
         group_ids.push(gid);
     }
+    // Adding a group gathers its layers before its subgroups exist, which can reorder them: the
+    // copied order is put back, then each group (outermost first) gathered again, as a clipboard or
+    // layer file that splits a group with another layer would leave it split. A no-op otherwise.
+    m.restore_order(&pasted);
+    for g in &group_ids {
+        m.gather_group(*g);
+    }
     let map = m.name.clone();
     if mi == s.project.active_map
         && let Some(first) = pasted.first()

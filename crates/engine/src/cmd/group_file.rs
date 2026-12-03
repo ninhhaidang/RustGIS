@@ -287,6 +287,27 @@ mod tests {
         assert_eq!((names(&s), s.map().groups.len()), (before, 2));
     }
 
+    /// A file need not keep a group's layers together (a hand-edited one): its layers are added in
+    /// the file's order and each group's gathered (by Add Layer File's repair of the map, as when a
+    /// project opens), so the group's layers end up together (#3353).
+    #[test]
+    fn a_group_file_with_a_group_split_by_another_layer_adds_it_together() {
+        let mut s = sample();
+        let mut file = group_file(&s);
+        let rivers = serde_json::to_value(s.map().layer_by_name("Rivers").unwrap()).unwrap();
+        let layers = file["layers"].as_array().cloned().unwrap();
+        assert_eq!(layers.len(), 2);
+        file["layers"] = json!([layers[0].clone(), rivers, layers[1].clone()]);
+        s.run("map.new", &json!({"name": "Second"})).unwrap();
+        s.run("layer.addLayerFile", &json!({"text": file.to_string()})).unwrap();
+        let m = s.map();
+        let places = m.groups.iter().find(|g| g.name == "Places").map(|g| g.id).unwrap();
+        let inside: Vec<usize> =
+            m.layers.iter().enumerate().filter(|(_, l)| m.group_layers(places).contains(&l.id)).map(|(i, _)| i).collect();
+        assert_eq!(inside.len(), 2, "{:?}", names(&s));
+        assert_eq!(inside.last().copied(), inside.first().map(|i| i + 1), "the group's layers stay together: {:?}", names(&s));
+    }
+
     /// Add Data and a drop (`layer.addData` on the path) read it too, and `"group"` places it
     /// inside a group of the map.
     #[test]
