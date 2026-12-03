@@ -2382,7 +2382,7 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
         let mut p = json!({"url": url, "name": app.dialogs.a.trim()});
         for option in &options {
             if app.dialogs.list.iter().any(|k| k == option.key) {
-                p[option.key] = json!(true);
+                p[option.key] = option.value.clone();
             }
         }
         app.run("ui.addUrl", p).map(|_| ())
@@ -5634,6 +5634,66 @@ mod tests {
         let asked = asked.lock().unwrap();
         let first = asked.first().unwrap_or_else(|| panic!("nothing fetched: {:?}", h.state().dialogs.error));
         assert!(first.contains("/FeatureServer/0?") && !first.contains("/query"), "{asked:?}");
+    }
+
+    /// A JPEG's address added with Advanced's scan ticked is a raster to georeference; unticked it
+    /// stays a geotagged photo, and the tick isn't sent for another address (#3682).
+    #[test]
+    fn add_data_from_url_can_open_a_jpeg_as_a_scan() {
+        use base64::Engine as _;
+        use egui_kittest::kittest::Queryable;
+        const SCAN: &str = "Open as a scan (a picture with no coordinates)";
+        // A grey pixel with no EXIF, so no GPS position.
+        const PIXEL: &str = "/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAFA3PEY8MlBGQUZaVVBfeMiCeG5uePWvuZHI////////////////////////////////////////////////////wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAABP/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8Aa//Z";
+        let _turn = crate::fetching::turn();
+        let pixel = base64::engine::general_purpose::STANDARD.decode(PIXEL).unwrap();
+        let point = br#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[0,0]}}]}"#;
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
+            use rustgis_engine::render::rustgis_tiles::{address::Origin, cache};
+            let bytes = if url.ends_with(".jpg") { pixel.clone() } else { point.to_vec() };
+            let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
+            done(Ok(cache::Fetched { bytes, origin }));
+        });
+        // (address the box is ticked at, address added, whether it lands as a scan)
+        let jpeg = "https://x.org/plan.jpg";
+        for (ticked_at, added, scan) in [(Some(jpeg), jpeg, true), (None, jpeg, false), (Some(jpeg), "https://x.org/plan.geojson", false)] {
+            let mut app = RustGisApp::with_sample();
+            app.run("ui.addUrl", Value::Null).unwrap();
+            app.dialogs.text = ticked_at.unwrap_or(added).into();
+            app.dialogs.a = "Plan".into();
+            let mut h = app_harness(app);
+            h.run_steps(4);
+            if ticked_at.is_some() {
+                h.get_by_label("Advanced").click();
+                h.run_steps(8);
+                h.get_by_label(SCAN).click();
+                h.run_steps(4);
+                h.state_mut().dialogs.text = added.into();
+                h.run_steps(4);
+            }
+            h.get_by_label("Add").click();
+            h.run_steps(4);
+            // The download lands in the app's logic, which this harness doesn't run.
+            let ctx = h.ctx.clone();
+            for _ in 0..4 {
+                h.state_mut().logic(&ctx);
+                h.run_steps(1);
+            }
+            let said: Vec<String> = h.state().session.notices.iter().map(|n| n.text.clone()).collect();
+            let layer = h.state().session.map().layer_by_name("Plan");
+            let georeferenced = layer.and_then(|l| l.raster.as_ref()).and_then(|r| r.data.as_ref()).map(|d| d.georeferenced);
+            if scan {
+                assert_eq!(georeferenced, Some(false), "{added}: {said:?}");
+            } else if added == jpeg {
+                assert!(
+                    layer.is_none() && said.iter().any(|t| t.contains("photo left out")),
+                    "{added}: a photo without a position is left out: {said:?}"
+                );
+            } else {
+                // `"as": "scan"` would refuse a GeoJSON: the leftover tick isn't sent.
+                assert!(layer.is_some(), "{added}: {:?} {said:?}", h.state().dialogs.error);
+            }
+        }
     }
 
     /// A service's feature layer, downloaded in the background, keeps the listed address as its

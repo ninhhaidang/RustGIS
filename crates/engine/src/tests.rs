@@ -30442,6 +30442,29 @@ fn an_address_that_can_be_paged_offers_reading_every_page() {
     assert_eq!(s.take_url_requests()[0].params()["service"], json!(true));
 }
 
+/// Add Data From URL offers opening a JPEG's address as a scan under Advanced, by the
+/// address's file name (#3682): other pictures without coordinates open as scans anyway.
+#[test]
+fn a_jpeg_address_offers_opening_it_as_a_scan() {
+    use crate::cmd::layer::url_options;
+    let offered = |url: &str| url_options(url).into_iter().map(|o| (o.key, o.value)).collect::<Vec<_>>();
+    for url in ["https://x.org/a.jpg", " https://x.org/maps/A.JPEG ", "https://x.org/a.jpg?width=1920#top"] {
+        assert_eq!(offered(url), [("as", json!("scan"))], "{url}");
+    }
+    for url in [
+        "https://x.org/a.png",
+        "https://x.org/a.tif",
+        "https://x.org/a.geojson",
+        "https://x.org/photo",
+        "https://x.org/{date:YYYY}.jpg",
+        "https://a.jpg",
+        "",
+    ] {
+        assert_eq!(offered(url), [], "{url}");
+    }
+    assert_eq!(offered("https://x.org/collections/a/items"), [("allPages", json!(true))]);
+}
+
 /// A where clause is encoded as one query value, combined with the area and kept by every
 /// page. Omitting it retains the whole-layer query; a rejected clause fails without a layer.
 #[test]
