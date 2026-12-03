@@ -1,7 +1,8 @@
 //! Reads the desktop app makes on a thread of its own before a command adds what they read
 //! (#1291 step 3): Add Data's whole-file reads (a raster, a raster GDAL converts, a GeoJSON,
 //! delimited text or spreadsheet read whole, a ZIP or CityJSON/CityGML model's layers, the opening
-//! of a large Shapefile or GeoJSON file read in place, #2446), Repair/Reload Data, Load All
+//! of a large Shapefile or GeoJSON file read in place, #2446), a Parquet file's contents given to
+//! Add Data from file contents (#3539), Repair/Reload Data, Load All
 //! Features, Convert To Annotation's read of a layer read in place, native models or scripts, the
 //! Error Inspector's topology check (#1291), Source File State's hashing of a layer's file, Column Statistics' count of a column, Import QGIS Style's file and images, and Import QGIS Project's import on a copy of the session. [`read_ahead`]
 //! takes what the read needs of the session, [`ReadAhead::run`] reads on the thread, and [`read_land`]
@@ -316,6 +317,7 @@ pub(crate) const IN_BACKGROUND: &[(&str, &str)] = &[
     ("service.layers", "List Service Layers"),
     ("service.add", "Add Service Layer"),
     ("layer.addData", "Add Data"),
+    ("layer.addDataBytes", "Add Data"),
     ("layer.loadAll", "Load All Features"),
     ("labels.convert", "Convert To Annotation"),
     ("layer.repairSource", "Repair Data Source"),
@@ -380,6 +382,7 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
             (work, None)
         }
         "layer.addData" => (super::layer::add_data_ahead(params), None),
+        "layer.addDataBytes" => (super::raster::add_bytes_ahead(params), None),
         "layer.loadAll" => {
             let layer = s.map().layer(s.layer_id(params)?).ok_or("no such layer")?;
             (super::layer::load_all_ahead(s, params), layer.source.clone())

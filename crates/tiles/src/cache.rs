@@ -1634,9 +1634,14 @@ pub fn split_download_limit(url: &str) -> (&str, Option<usize>) {
 /// Whether the browser gives up a fetch of `url` that stalls, as an installed fetcher is handed it
 /// with `ceiling`. Tiles and documents are given up. So is a download kept to internet addresses
 /// ([`download_public_limited`]): its address comes from data, like a picture for the pop-up.
-/// A download the user named is not given up.
+/// A part of a file read in place (a byte range, or its last bytes) is given up too, as each read
+/// holds its place in the app's reads under way until its parts land (#3539). A whole download
+/// the user named is not given up.
 pub fn gives_up_when_stalled(url: &str, ceiling: crate::address::Reach) -> bool {
-    url.starts_with(TILE_SAMPLE) || split_download_limit(url).1.is_none() || ceiling == crate::address::Reach::Public
+    let (rest, limit) = split_download_limit(url);
+    let (rest, tail) = split_tail(rest);
+    let part = tail.is_some() || split_range(rest).1.is_some();
+    url.starts_with(TILE_SAMPLE) || limit.is_none() || part || ceiling == crate::address::Reach::Public
 }
 
 pub(crate) fn download_address(url: &str, max: usize) -> String {
@@ -4915,8 +4920,9 @@ mod tests {
         assert_eq!(*ceilings.lock().unwrap(), [Reach::Public, Reach::Local]);
     }
 
-    /// A picture for the pop-up is given up in the browser when it stalls, as a tile is; a
-    /// download the user named, with or without a smaller budget, is not.
+    /// A picture for the pop-up is given up in the browser when it stalls, as a tile is, and so is
+    /// a part of a file read in place; a whole download the user named, with or without a smaller
+    /// budget, is not.
     #[test]
     fn only_downloads_the_user_named_wait_out_a_stall() {
         use crate::address::Reach;
@@ -4952,6 +4958,12 @@ mod tests {
             ]
         );
         assert!(gives_up_when_stalled("https://tiles.example/1/2/3.png", crate::address::Reach::Local));
+        // A part of a file read in place is given up; the whole file the user named is not.
+        let file = "https://data.example/t.parquet";
+        for part in [format!("{DOWNLOAD}{file}{RANGE}0-99"), format!("{DOWNLOAD}{file}{TAIL}8")] {
+            assert!(gives_up_when_stalled(&part, Reach::Local), "{part}");
+        }
+        assert!(!gives_up_when_stalled(&format!("{DOWNLOAD}{file}"), Reach::Local));
     }
 
     #[test]

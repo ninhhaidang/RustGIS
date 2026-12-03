@@ -264,6 +264,20 @@ pub(super) fn long_commands(boundaries: bool) {
     s.run("layout.new", &json!({"width": 50, "height": 50, "template": "map"})).unwrap();
     s.run("layout.export", &json!({"path": out("page.pdf"), "dpi": 36, "allPages": false})).unwrap();
     read(&s, "layer.addData", &json!({"path": out("page.pdf")}));
+    // A Parquet table's contents, decoded and read whole ahead (#3539).
+    {
+        use base64::Engine;
+        let mut table = rustgis_data::Dataset::new(
+            "t",
+            rustgis_data::GeometryType::None,
+            vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)],
+        );
+        for i in 0..64 {
+            table.features.push(rustgis_data::Feature { id: i + 1, geometry: None, attrs: vec![rustgis_data::Value::Int(i as i64)] });
+        }
+        let data = base64::engine::general_purpose::STANDARD.encode(rustgis_data::source::parquet::write(&table).unwrap());
+        read(&s, "layer.addDataBytes", &json!({"fileName": "t.parquet", "data": data}));
+    }
     read(&s, "table.statistics", &json!({"layer": "Cities", "field": "pop_max"}));
     read(&s, "data.similar", &json!({"layer": "Cities", "row": 0, "fields": ["pop_max"], "count": 2}));
     // The topology worker evaluates the primary query before its geometric check.

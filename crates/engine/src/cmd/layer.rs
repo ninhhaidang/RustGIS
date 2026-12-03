@@ -2647,6 +2647,34 @@ fn streams_by_count(count: Option<u64>) -> bool {
     count.is_none_or(|c| c > rustgis_map::source::STREAM_ABOVE)
 }
 
+/// A source opened, and its rows when [`add_source_read`] would read them whole.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type OpenedRead =
+    (Box<dyn rustgis_data::source::FeatureSource>, Option<rustgis_data::Result<(rustgis_data::Dataset, rustgis_data::ReadReport)>>);
+
+/// The Parquet file `name` holds in `bytes`, opened, and read as [`add_source_read`] reads it: a
+/// standalone table whole, with the columns `fields` names; a GeoParquet whole unless it is read
+/// in place (`stream`, or by its count). A GeoParquet with `fields` is left to the command's refusal.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn open_read(
+    name: &str,
+    bytes: std::sync::Arc<Vec<u8>>,
+    fields: Option<&[String]>,
+    stream: Option<bool>,
+) -> rustgis_data::Result<OpenedRead> {
+    use rustgis_data::source;
+    let mut src = source::open_shared(name, bytes, None)?;
+    let info = src.info();
+    let whole = if info.format == source::parquet::TABLE_FORMAT {
+        Some(keep_chosen(src.as_mut(), fields).and_then(|()| source::materialize(src.as_ref())))
+    } else if fields.is_none() && !stream.unwrap_or(streams_by_count(info.count)) {
+        Some(source::materialize(src.as_ref()))
+    } else {
+        None
+    };
+    Ok((src, whole))
+}
+
 /// Whether Add Data asks whether to copy the file at `path` into the project or link to it
 /// (#2350): a `.geojson` file, a Shapefile, and a source read in place
 /// ([`rustgis_data::source::EXTENSIONS`]) but LiDAR. The one list of those formats: the dialog
@@ -2753,7 +2781,7 @@ impl Opened {
 }
 
 /// Whether `path` names a Parquet file, which Add Data opens ahead ([`in_place_ahead`]).
-pub(super) fn is_parquet_name(path: &str) -> bool {
+pub(crate) fn is_parquet_name(path: &str) -> bool {
     let lower = path.to_ascii_lowercase();
     lower.ends_with(".parquet") || lower.ends_with(".geoparquet")
 }
@@ -3602,7 +3630,7 @@ fn add_source_with(
 
 /// [`add_source_with`], with the open source's features already read whole (`whole`, made ahead
 /// on the read thread, #2446) when it is loaded rather than kept in place.
-fn add_source_read(
+pub(crate) fn add_source_read(
     s: &mut Session,
     p: &Value,
     origin: Origin<'_>,

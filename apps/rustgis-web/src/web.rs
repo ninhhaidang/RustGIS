@@ -708,8 +708,8 @@ fn read_bitmap(bitmap: &web_sys::ImageBitmap, w: u32, h: u32) -> Result<Vec<u8>,
 /// How long a tile or document fetch may go without anything coming in: the answer's headers,
 /// or the next part of its body. A slow but steady answer is never cut off; one that stalls is
 /// given up, so it doesn't stay under way forever, holding its server's place in the queue.
-/// So is a picture the pop-up fetches. Downloads the user asked for have none
-/// (`cache::gives_up_when_stalled`).
+/// So are a picture the pop-up fetches and the parts of a file read in place. Whole downloads
+/// the user asked for have none (`cache::gives_up_when_stalled`).
 const STALL_MS: i32 = 30_000;
 
 /// What a step of a fetch waits for, or `None` once it has gone [`STALL_MS`] with nothing (the

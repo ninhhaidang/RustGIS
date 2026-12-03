@@ -578,6 +578,7 @@ fn start(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Stri
                 | "layer.sizeBy"
                 | "data.similar"
                 | "topology.validate"
+                | "layer.addDataBytes"
         ) || rustgis_engine::cmd::edit::table_edit_in_background(asked.command).is_some()
         {
             let why = crate::i18n::fmt("The background worker could not start ({error}). Retry the command.", &[("error", &e.to_string())]);
@@ -939,6 +940,45 @@ mod tests {
             assert!(std::time::Instant::now() < end, "the reads never landed");
             std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: legacy polling for background read completion
         }
+    }
+
+    /// A Parquet file's contents added in the app are decoded, opened and read on the read thread,
+    /// not on the frame: a standalone table and a GeoParquet land as the command adds them (#3539).
+    #[test]
+    fn parquet_contents_are_read_off_the_frame() {
+        use base64::Engine;
+        use rustgis_engine::data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value as V};
+        let encoded = |geometry: GeometryType| {
+            let mut ds = Dataset::new("t", geometry, vec![Field::new("n", FieldType::Integer)]);
+            for i in 0..3u32 {
+                let at = (geometry == GeometryType::Point).then(|| Geometry::Point(rustgis_engine::geom::Coord::new(f64::from(i), 1.0)));
+                ds.features.push(Feature { id: u64::from(i) + 1, geometry: at, attrs: vec![V::Int(i64::from(i))] });
+            }
+            base64::engine::general_purpose::STANDARD.encode(rustgis_engine::data::source::parquet::write(&ds).unwrap())
+        };
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.reads_off_frame = true;
+        app.run("layer.addDataBytes", json!({"fileName": "table.parquet", "data": encoded(GeometryType::None), "fields": ["n"]})).unwrap();
+        app.run("layer.addDataBytes", json!({"fileName": "points.parquet", "data": encoded(GeometryType::Point)})).unwrap();
+        assert!(app.reads.job.is_some(), "read on a thread of its own");
+        assert!(app.session.map().layer_by_name("points").is_none() && app.session.project.tables.is_empty());
+        landed(&mut app, 60);
+        assert_eq!(app.session.project.tables.iter().map(|t| t.name.as_str()).collect::<Vec<_>>(), ["table"]);
+        let points = app.session.map().layer_by_name("points").expect("the GeoParquet is added");
+        assert_eq!(points.dataset.features.len(), 3);
+        // A scan asked of one is refused at once, with nothing read.
+        let p = json!({"fileName": "scan.parquet", "data": encoded(GeometryType::None), "as": "scan"});
+        let e = app.run("layer.addDataBytes", p).unwrap_err();
+        assert!(e.contains("\"as\": \"scan\"") && app.reads.job.is_none(), "{e}");
+        // A read whose thread can't start isn't decoded on the frame instead: it is refused, to retry.
+        app.reads.fail_spawn = true;
+        let e = app.run("layer.addDataBytes", json!({"fileName": "again.parquet", "data": encoded(GeometryType::None)})).unwrap_err();
+        assert!(e.contains("worker could not start") && app.reads.job.is_none(), "{e}");
+        assert_eq!(app.session.project.tables.len(), 1, "nothing added");
+        app.reads.fail_spawn = false;
+        // Other files' contents are added where the command runs, as before.
+        app.run("layer.addDataBytes", json!({"fileName": "a.csv", "data": "bgoxCg=="})).unwrap();
+        assert!(app.reads.job.is_none());
     }
 
     #[test]

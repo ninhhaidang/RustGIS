@@ -20,6 +20,30 @@ pub const OVER_BUDGET: &str = "more than one read takes";
 /// The format a [`ParquetTable`]'s [`SourceInfo`] gives, which tells it from a GeoParquet.
 pub const TABLE_FORMAT: &str = "Parquet";
 
+/// The least a read may hold of a table's rows, however much RustGIS holds already.
+const READ_FLOOR: usize = 256 << 20;
+
+/// Most bytes a table's read may hold now: what [`crate::memory::planned`] leaves of
+/// [`MAX_READ_BYTES`] (#2431), from [`READ_FLOOR`] up, and never more than `most`. Where the
+/// computer's memory isn't known (the browser), [`MAX_READ_BYTES`] as before.
+fn planned_read_bytes(most: u64) -> u64 {
+    let ceiling = usize::try_from(MAX_READ_BYTES).unwrap_or(usize::MAX);
+    let planned = crate::memory::physical().map(|_| crate::memory::planned(READ_FLOOR, ceiling, 1));
+    read_budget(planned.map(|n| u64::try_from(n).unwrap_or(u64::MAX)), most)
+}
+
+/// A read's budget from what is `planned` for it (`None`: the memory isn't known), within `most`.
+fn read_budget(planned: Option<u64>, most: u64) -> u64 {
+    planned.unwrap_or(MAX_READ_BYTES).min(most)
+}
+
+/// The least memory a row of `columns` values holds, as [`crate::source::memory::feature_bytes`]
+/// counts it: their slots, before any text in them.
+fn least_row_bytes(columns: usize) -> u64 {
+    let row = Feature { id: 0, geometry: None, attrs: vec![crate::Value::Null; columns] };
+    crate::source::memory::feature_bytes(&row) as u64
+}
+
 /// A Parquet file with no geometry column, whose rows have no place.
 pub struct ParquetTable {
     /// The local file, observed again at each read.
@@ -29,6 +53,7 @@ pub struct ParquetTable {
     /// Leaf column index of each field, in `info.fields` order.
     field_cols: Vec<usize>,
     /// Most bytes the rows read may hold, across all row groups: [`MAX_READ_BYTES`], lowered by tests.
+    /// A read holds less once RustGIS holds much of the memory ([`planned_read_bytes`]).
     read_bytes: u64,
     /// A file by its web address: a read fetches the chunks of the columns kept, and no others.
     remote: Option<Arc<Remote>>,
@@ -124,7 +149,9 @@ impl FeatureSource for ParquetTable {
     }
 
     /// The first rows up to the request's limit, in the file's order; a read by place meets none.
-    /// A table whose rows would hold more than [`MAX_READ_BYTES`] is refused as it passes them.
+    /// A table whose rows would hold more than [`planned_read_bytes`] is refused: before a row group's
+    /// columns are decoded when its rows' slots alone pass it, else as its rows pass it. Cancel
+    /// is looked at between row groups, between columns, and every [`super::BATCH`] values or rows.
     fn read(&self, req: &Request) -> Result<Batch> {
         if let Some(path) = &self.path {
             crate::provenance::path(path);
@@ -157,12 +184,24 @@ impl FeatureSource for ParquetTable {
                 return Err(remote::need());
             }
         }
+        let most = planned_read_bytes(self.read_bytes);
+        let too_much = || {
+            DataError::Format(format!(
+                "{}: the table holds more than the {} MiB read at once: add a file with fewer rows or columns",
+                self.info.name,
+                most >> 20
+            ))
+        };
         let (mut base, mut held) = (0u64, 0u64);
         for g in 0..md.num_row_groups() {
             crate::progress::check()?;
             let rows = whole_group(g, md.row_group(g).num_rows(), super::MAX_GROUP_ROWS)?;
             batch.matched = batch.matched.saturating_add(rows as u64);
             let wanted = rows.min(limit.saturating_sub(batch.features.len()));
+            // The rows' slots are known before their values are decoded: a group they pass is refused then.
+            if wanted > 0 && held.saturating_add(least_row_bytes(self.field_cols.len()).saturating_mul(wanted as u64)) > most {
+                return Err(too_much());
+            }
             if wanted > 0 {
                 let take: Vec<bool> = (0..rows).map(|r| r < wanted).collect();
                 let rg = self.reader.get_row_group(g).map_err(err)?;
@@ -173,6 +212,9 @@ impl FeatureSource for ParquetTable {
                     return Err(DataError::Format(format!("Parquet: row group {g} has columns shorter than its rows")));
                 }
                 for k in 0..wanted {
+                    if k % super::BATCH == 0 {
+                        crate::progress::check()?;
+                    }
                     let attrs = attrs
                         .iter()
                         .enumerate()
@@ -180,12 +222,8 @@ impl FeatureSource for ParquetTable {
                         .collect();
                     let feature = Feature { id: base.saturating_add(k as u64 + 1), geometry: None, attrs };
                     held = held.saturating_add(crate::source::memory::feature_bytes(&feature) as u64);
-                    if held > self.read_bytes {
-                        return Err(DataError::Format(format!(
-                            "{}: the table holds more than the {} MiB read at once: add a file with fewer rows or columns",
-                            self.info.name,
-                            self.read_bytes >> 20
-                        )));
+                    if held > most {
+                        return Err(too_much());
                     }
                     batch.features.push(feature);
                 }
@@ -234,6 +272,52 @@ mod tests {
         probe.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         let _g = crate::progress::install(Some(probe));
         assert!(matches!(table.read(&Request::all()), Err(DataError::Cancelled)));
+    }
+
+    /// Where the memory isn't known (the browser), a read keeps the whole budget it had before
+    /// rather than the floor; where it is, it takes what is planned.
+    #[test]
+    fn a_read_where_memory_isnt_known_keeps_the_whole_budget() {
+        assert_eq!(read_budget(None, u64::MAX), MAX_READ_BYTES);
+        assert_eq!(read_budget(Some(READ_FLOOR as u64), u64::MAX), READ_FLOOR as u64);
+        assert_eq!(read_budget(None, 10), 10, "a test's lower budget still holds");
+    }
+
+    /// A table of `rows` integers, in one row group.
+    fn integers(rows: u64) -> ParquetTable {
+        let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
+        for i in 0..rows {
+            ds.features.push(Feature { id: i + 1, geometry: None, attrs: vec![Value::Int(i as i64)] });
+        }
+        let reader = SerializedFileReader::new(bytes::Bytes::from(super::super::write(&ds).unwrap())).unwrap();
+        assert_eq!(reader.metadata().num_row_groups(), 1);
+        ParquetTable::new(Arc::new(reader), "t", None)
+    }
+
+    /// Cancel stops a read inside a row group, not only between them.
+    #[test]
+    fn a_read_cancelled_inside_a_row_group_stops() {
+        let table = integers(3 * super::super::BATCH as u64);
+        // The first check (the row group's) passes; the next, inside it, finds the read cancelled.
+        let probe = Arc::new(crate::progress::tests::Counted { after_checks: Some(1), ..Default::default() });
+        let _g = crate::progress::install(Some(probe.clone()));
+        assert!(matches!(table.read(&Request::all()), Err(DataError::Cancelled)));
+        assert_eq!(probe.checks.load(std::sync::atomic::Ordering::Relaxed), 2);
+    }
+
+    /// A row group whose rows' slots alone pass the budget is refused before any value is decoded.
+    #[test]
+    fn rows_past_the_budget_by_their_slots_are_refused_before_decoding() {
+        let rows = 1000;
+        let table = ParquetTable { read_bytes: least_row_bytes(1) * rows - 1, ..integers(rows) };
+        let probe = Arc::new(crate::progress::tests::Counted::default());
+        let _g = crate::progress::install(Some(probe.clone()));
+        let error = table.read(&Request::all()).unwrap_err().to_string();
+        assert!(error.contains("t: the table holds more than") && error.contains("fewer rows or columns"), "{error}");
+        assert_eq!(probe.checks.load(std::sync::atomic::Ordering::Relaxed), 1, "only the row group's check, no column's");
+        // Within the budget it is read whole.
+        let table = ParquetTable { read_bytes: least_row_bytes(1) * rows, ..integers(rows) };
+        assert_eq!(table.read(&Request::all()).unwrap().features.len(), 1000);
     }
 
     /// A table of three columns, a (integer), b (text) and c (float), and two rows.

@@ -2256,6 +2256,8 @@ fn read_column_with<T: PqType>(
     let mut values = Vec::new();
     let mut i = 0;
     while i < take.len() && out.len() < wanted {
+        // Cancel is looked at between runs and between calls, not only between row groups.
+        crate::progress::check()?;
         let on = take.get(i).copied().unwrap_or(false);
         let mut j = i;
         while j < take.len() && take.get(j).copied().unwrap_or(false) == on {
@@ -2265,6 +2267,8 @@ fn read_column_with<T: PqType>(
         i = j;
         if !on {
             while left > 0 {
+                // One call may pass over a whole run (#2913): Cancel is looked at before each.
+                crate::progress::check()?;
                 let asked = pace.skip(left);
                 #[cfg(test)]
                 LARGEST_SKIP.with(|largest| largest.set(largest.get().max(asked)));
@@ -2278,6 +2282,7 @@ fn read_column_with<T: PqType>(
             continue;
         }
         while left > 0 {
+            crate::progress::check()?;
             defs.clear();
             values.clear();
             let (records, _, levels) = r.read_records(pace.take(left), Some(&mut defs), None, &mut values).map_err(|e| err_in(place, e))?;
