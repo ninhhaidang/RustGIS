@@ -941,7 +941,9 @@ pub fn added_by(id: &str, p: &Value) -> Option<Source> {
                 extra.insert("layer".into(), json!(l));
             }
             for flag in URL_FLAGS {
-                if p.get(flag).and_then(crate::cmd::bool_value) == Some(true) {
+                // `"allPages"` is recorded under its older name, which saved lists know.
+                let on = |k: &str| p.get(k).and_then(crate::cmd::bool_value) == Some(true);
+                if on(flag) || (flag == "service" && on("allPages")) {
                     extra.insert(flag.into(), json!(FLAG_ON));
                 }
             }

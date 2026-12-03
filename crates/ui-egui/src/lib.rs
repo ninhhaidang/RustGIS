@@ -6502,6 +6502,8 @@ impl RustGisApp {
         // A project replaced past the app since the last frame retires its reads first: the lists
         // hold only the open project's reads, so the next frame keeps what this one starts.
         self.follow_project_reads();
+        let paged = rustgis_engine::cmd::layer::paged_params(p);
+        let p = paged.as_ref();
         let claim = match request {
             Some(request) => Some(self.session.download_started_for(request)?),
             None => existing,

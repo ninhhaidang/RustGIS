@@ -2357,12 +2357,35 @@ fn add_url(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
             .labelled_by(input_label.id);
         ui.end_row();
     });
-    buttons(app, ui, "Add", |app| {
+    // What the address can be asked besides itself, as the engine lists it; the ticked ones are
+    // kept by key, so an option the address no longer has isn't sent.
+    let options = rustgis_engine::cmd::layer::url_options(&app.dialogs.text);
+    egui::CollapsingHeader::new(tl!("Advanced")).id_salt("url_advanced").show(ui, |ui| {
+        if options.is_empty() {
+            ui.label(egui::RichText::new(tl!("This address has no advanced options.")).weak());
+        }
+        for option in &options {
+            let mut on = app.dialogs.list.iter().any(|k| k == option.key);
+            if ui.checkbox(&mut on, tl!(option.label)).on_hover_text(tl!(option.help)).changed() {
+                app.dialogs.list.retain(|k| k != option.key);
+                if on {
+                    app.dialogs.list.push(option.key.to_string());
+                }
+            }
+        }
+    });
+    buttons(app, ui, "Add", move |app| {
         let url = app.dialogs.text.trim().to_string();
         if url.is_empty() {
             return Err(tl!("Give the file's web address").to_string());
         }
-        app.run("ui.addUrl", json!({"url": url, "name": app.dialogs.a.trim()})).map(|_| ())
+        let mut p = json!({"url": url, "name": app.dialogs.a.trim()});
+        for option in &options {
+            if app.dialogs.list.iter().any(|k| k == option.key) {
+                p[option.key] = json!(true);
+            }
+        }
+        app.run("ui.addUrl", p).map(|_| ())
     })
 }
 
@@ -5578,6 +5601,39 @@ mod tests {
         assert!(h.state().session.map().tiles.iter().all(|t| t.url != url), "Remove took the tile layer off the map");
         assert!(h.query_by_label("Add").is_some());
         assert!(h.query_by_label("Remove").is_none(), "nothing is left to remove");
+    }
+
+    /// Add Data From URL's Advanced section offers reading every page only for an address that can
+    /// be paged; ticked, the layer is read as a service's, its description first (#3618).
+    #[test]
+    fn add_data_from_url_offers_reading_every_page_under_advanced() {
+        use egui_kittest::kittest::Queryable;
+        const EVERY: &str = "Read every page (up to the limit)";
+        let _turn = crate::fetching::turn();
+        let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let log = asked.clone();
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher_with_origin(move |url, _, done, _| {
+            log.lock().unwrap().push(url.to_string());
+            done(Err("not served".into()));
+        });
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.addUrl", Value::Null).unwrap();
+        app.dialogs.text = "https://x.org/zones.geojson".into();
+        let mut h = app_harness(app);
+        h.run_steps(4);
+        h.get_by_label("Advanced").click();
+        h.run_steps(8);
+        assert!(h.query_by_label(EVERY).is_none());
+        let url = "https://x.org/arcgis/rest/services/Z/FeatureServer/0/query?where=1%3D1&f=geojson";
+        h.state_mut().dialogs.text = url.into();
+        h.run_steps(4);
+        h.get_by_label(EVERY).click();
+        h.run_steps(4);
+        h.get_by_label("Add").click();
+        h.run_steps(4);
+        let asked = asked.lock().unwrap();
+        let first = asked.first().unwrap_or_else(|| panic!("nothing fetched: {:?}", h.state().dialogs.error));
+        assert!(first.contains("/FeatureServer/0?") && !first.contains("/query"), "{asked:?}");
     }
 
     /// A service's feature layer, downloaded in the background, keeps the listed address as its

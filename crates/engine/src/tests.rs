@@ -30314,6 +30314,93 @@ fn a_service_query_added_by_address_is_read_in_pages_without_the_app() {
     assert_eq!(asked, [" ", "/query 0", "/query 2", "/query 4"]);
 }
 
+/// `"allPages": true` reads every page, as `"service": true` (its older name) does, and is
+/// recorded so that adding the address again does too; without it a cut answer is added as it came
+/// and says so, with how to read the rest (#3618).
+#[test]
+fn a_query_added_by_address_reads_every_page_when_asked_and_says_so_when_not() {
+    use ogc_server::{Route, Server, arcgis_page};
+    let q = "where=1%3D1&outFields=*&returnGeometry=true&outSR=4326&f=geojson";
+    let blocks = "/arcgis/rest/services/B/MapServer/0";
+    let page = |offset: u32| format!("{blocks}/query?{q}&resultOffset={offset}&resultRecordCount=2&orderByFields=OBJECTID");
+    let described = json!({"currentVersion": 11.5, "maxRecordCount": 2, "advancedQueryCapabilities": {"supportsPagination": true},
+        "fields": [{"name": "OBJECTID", "type": "esriFieldTypeOID"}]})
+    .to_string();
+    let server = Server::new(vec![
+        Route::new(&format!("{blocks}/query?{q}"), &arcgis_page(&[0, 1], true)),
+        Route::new(blocks, &described),
+        Route::new(&page(0), &arcgis_page(&[0, 1], true)),
+        Route::new(&page(2), &arcgis_page(&[2], false)),
+    ]);
+    let url = format!("{}{blocks}/query?{q}", server.base);
+    let mut s = Session::new(Project::default());
+    let cut = |s: &Session| s.notices.iter().filter(|n| n.text.contains("record limit")).map(|n| n.text.clone()).collect::<Vec<_>>();
+    for (name, asked) in [("Plain", Value::Null), ("Off", json!(false))] {
+        s.notices.clear();
+        s.run("layer.addUrl", &json!({"url": url, "name": name, "allPages": asked})).unwrap();
+        assert_eq!(s.map().layer_by_name(name).unwrap().dataset.features.len(), 2);
+        let said = cut(&s);
+        assert!(said.len() == 1 && said[0].starts_with(&format!("{name}: ")) && said[0].contains("\"allPages\": true"), "{said:?}");
+        let code = Some(rustgis_data::loss::LossCode::DroppedOverLimit);
+        assert!(s.notices.iter().any(|n| n.text == said[0] && n.loss() == code), "{:?}", s.notices);
+    }
+    s.notices.clear();
+    s.run("layer.addUrl", &json!({"url": url, "name": "All", "allPages": true})).unwrap();
+    assert_eq!(s.map().layer_by_name("All").unwrap().dataset.features.len(), 3);
+    assert_eq!(s.map().layer_by_name("All").unwrap().dataset.source.as_deref(), Some(url.as_str()));
+    assert!(cut(&s).is_empty(), "{:?}", cut(&s));
+    let recent = &s.run("sources.list", &Value::Null).unwrap()["recent"][0];
+    assert_eq!(recent["addWith"], "layer.addUrl {url, service: true}");
+    // The app's finished download of a plain add says so too.
+    s.notices.clear();
+    let id = s.download_started();
+    assert!(s.download_landed(id, arcgis_page(&[0, 1], true).into_bytes()));
+    s.run("layer.addDownload", &json!({"id": id, "url": url, "name": "Landed"})).unwrap();
+    assert!(cut(&s).len() == 1 && cut(&s)[0].contains("allPages"), "{:?}", cut(&s));
+    // Said as a loss, with its code, so a strict run sees it.
+    let code = Some(rustgis_data::loss::LossCode::DroppedOverLimit);
+    assert!(s.notices.iter().any(|n| n.text.starts_with("Landed: ") && n.loss() == code), "{:?}", s.notices);
+    // The app's finished download is judged the same way: a total between large members is said,
+    // a whole answer isn't.
+    let wfs = "https://x.org/wfs?SERVICE=WFS&REQUEST=GetFeature&VERSION=2.0.0&TYPENAMES=a&outputFormat=json&COUNT=1";
+    for (total, cut_said) in [(2, true), (1, false)] {
+        s.notices.clear();
+        let pad = "x".repeat(70 * 1024);
+        let answer = format!(
+            r#"{{"type":"FeatureCollection","a":"{pad}","totalFeatures":{total},"b":"{pad}","features":[{{"type":"Feature","properties":{{}},"geometry":{{"type":"Point","coordinates":[0,0]}}}}]}}"#
+        );
+        let id = s.download_started();
+        assert!(s.download_landed(id, answer.into_bytes()));
+        s.run("layer.addDownload", &json!({"id": id, "url": wfs, "name": format!("Total {total}")})).unwrap();
+        assert_eq!(s.notices.iter().any(|n| n.text.contains("1 of 2 WFS features read")), cut_said, "{:?}", s.notices);
+    }
+    // A value that isn't true or false is read as off, and named.
+    s.notices.clear();
+    s.run("layer.addUrl", &json!({"url": url, "name": "Typo", "allPages": "yes please"})).unwrap();
+    assert_eq!(s.map().layer_by_name("Typo").unwrap().dataset.features.len(), 2);
+    assert!(s.notices.iter().any(|n| n.text.contains("allPages")), "{:?}", s.notices);
+}
+
+/// What Add Data From URL offers under Advanced for an address, and the request a plugin's
+/// command leaves to the app, which reads it as a service's.
+#[test]
+fn an_address_that_can_be_paged_offers_reading_every_page() {
+    use crate::cmd::layer::{paged_params, url_options};
+    let keys = |url: &str| url_options(url).iter().map(|o| o.key).collect::<Vec<_>>();
+    assert_eq!(keys("https://x.org/arcgis/rest/services/A/FeatureServer/2/query?f=pbf"), ["allPages"]);
+    assert_eq!(keys("https://x.org/collections/a/items"), ["allPages"]);
+    assert!(keys("https://x.org/a.geojson").is_empty() && keys("").is_empty());
+    let asked = |p: Value| paged_params(&p).get("service").cloned();
+    assert_eq!(asked(json!({"allPages": true})), Some(json!(true)));
+    assert_eq!(asked(json!({"allPages": true, "service": false})), Some(json!(true)));
+    assert_eq!(asked(json!({"allPages": false})), None);
+    assert_eq!(asked(json!({"url": "x"})), None);
+    // A command that leaves the download to the app asks it for a service's read.
+    let mut s = Session::new(Project::default());
+    s.run_leaving_downloads("layer.addUrl", &json!({"url": "https://x.org/collections/a/items", "allPages": true})).unwrap();
+    assert_eq!(s.take_url_requests()[0].params()["service"], json!(true));
+}
+
 /// A where clause is encoded as one query value, combined with the area and kept by every
 /// page. Omitting it retains the whole-layer query; a rejected clause fails without a layer.
 #[test]
