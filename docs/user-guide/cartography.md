@@ -695,25 +695,30 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   win over the towns' without moving the river layer above them, which would change what draws
   on top (`labels.placement={"layer": "Rivers", "weight": 8}`; a fraction is rounded and a number
   past 0 or 10 brought to it, with a notice; `null` is 5).
-- **Obstacle weight** (Labeling pane › Position, under Weight, for a layer with points): how
-  much labels keep off a layer's points (0 to 10, 0 to start with: no obstacle). A label whose
-  class's **Weight** isn't above it isn't placed over one of those points: it tries its other
-  places where its class has them or its callout, else it is left out and shows in View Unplaced.
-  A heavier label goes over them. A label never keeps off its own feature's point, nor, for a
-  point's label, one in the same place on the screen in any layer (an annotation goes over the
-  point it came from); it keeps off the other points, of its layer too.
-  Only the points drawn count (a clustered or heat map layer draws none), whether or not their
-  layer's labels are on; vector tile labels keep off them too. Points that show nothing (a wholly
-  transparent layer or symbol) are none. Points in one point of the screen count as one, so a
-  dense layer takes room as the view does, not as its rows do, and a marker counts as no more
-  than 32 points from its centre. A frame holds only as many obstacles as memory allows (never
-  fewer than 250,000): past that, the layer's remaining points aren't kept off, and a notice says
-  how many. Points a layer mask hides still count. The points of a graphics layer (its text and
-  images) are no obstacle. A label moved by hand, one with Show all labels and locked labels are
-  drawn where they go, over them or not. Layers with points only for now; the row is the same for
-  every class of the layer, and a command sets it too
-  (`labels.placement={"layer": "Hospitals", "obstacleWeight": 5}`; a fraction is rounded and a
-  number past 0 or 10 brought to it, with a notice; `0` or `null` turns it off).
+- **Obstacle weight** (Labeling pane › Position, under Weight, for a layer with points or lines):
+  how much labels keep off a layer's points and lines (0 to 10, 0 to start with: no obstacle). A
+  label whose class's **Weight** isn't above it isn't placed over one of those points or lines: it
+  tries its other places where its class has them or its callout, else it is left out and shows in
+  View Unplaced. A heavier label goes over them. A line counts as wide as its stroke, along its
+  drawn length and as far as 512 points from the view; a line with no visible stroke is none. A
+  stroke shifted sideways counts where it is drawn, on its side of the line, a dashed one across its
+  gaps, and a stroke of marks only where each mark is drawn. A label never keeps off its own
+  feature's point or line, nor, for a point's label, one in the same place on the screen in any
+  layer (an annotation goes over the point it came from); it keeps off the other points, of its
+  layer too. Only the points and lines drawn count (a clustered or heat map layer draws none),
+  whether or not their layer's labels are on; vector tile labels keep off them too. Points and lines
+  that show nothing (a wholly transparent layer, symbol or stroke) are none. Points in one point of
+  the screen count as one, so a dense layer takes room as the view does, not as its rows do, and a
+  marker or a line's stroke counts as no more than 32 points from its centre. A frame holds only as
+  many obstacles as memory allows (never fewer than 250,000), and walks no more than 8 million
+  samples of its lines: past either, the layer's remaining points and lines aren't kept off, and a
+  notice says how many. Points a layer mask hides still count; the stretches of a line a mask or the
+  swipe divider hides don't. The points of a graphics layer (its text and images) are no obstacle. A
+  label moved by hand, one with Show all labels and locked labels are drawn where they go, over them
+  or not. Layers with points or lines for now (polygons come later); the row is the same for every
+  class of the layer, and a command sets it too (`labels.placement={"layer": "Hospitals",
+  "obstacleWeight": 5}`; a fraction is rounded and a number past 0 or 10 brought to it, with a
+  notice; `0` or `null` turns it off).
 - **Clearance** (Labeling pane › Position): the room, in points, a class's labels keep free of
   other labels (0 to 100, 2 to start with, the room every label kept before). Two labels keep
   both their clearances apart: a river's name with 10 keeps a town's with 2 at least 12 points

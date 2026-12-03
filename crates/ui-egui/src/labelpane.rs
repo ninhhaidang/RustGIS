@@ -989,7 +989,7 @@ fn square_to(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
 /// weight, the heavier winning where labels compete; its clearance, the room its labels keep free
 /// of others; whether it removes duplicates, one label of a text where its features lie closer than
 /// so far (#2847); callouts, which move a crowded label to a free spot nearby with a line back
-/// to its feature, no longer than so far; and, for a layer with points, the weight of its points as
+/// to its feature, no longer than so far; and, for a layer with points or lines, the weight of those as
 /// obstacles for labels: the layer's, whichever class is shown (#3526).
 fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     use rustgis_engine::map::symbology::{
@@ -1024,10 +1024,10 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
             }
         });
         ui.end_row();
-        // The layer's points as obstacles (#3526), for the layers the engine takes it for, whatever
+        // The layer's points or lines as obstacles (#3526, #3613), for the layers the engine takes it for, whatever
         // the class shown; 0 is none.
         if l.takes_obstacle_weight() {
-            let input_label = ui.label(tl!("Labels keep off these points: weight"));
+            let input_label = ui.label(tl!("Labels keep off this layer: weight"));
             // As the weight: scoped to its layer, written when let go.
             ui.push_id(("label_obstacle_weight", l.instance_id()), |ui| {
                 let mut v = f64::from(l.labels.obstacle_weight);
@@ -1036,7 +1036,7 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                     .add(egui::DragValue::new(&mut v).update_while_editing(false).range(LABEL_WEIGHT).speed(0.05).max_decimals(0))
                     .labelled_by(input_label.id)
                     .on_hover_text(tl!(
-                        "A label whose class's weight isn't above this isn't placed over one of this layer's points, except its own feature's. 0: the points are no obstacle."
+                        "A label whose class's weight isn't above this isn't placed over one of this layer's points or lines, except its own feature's. 0: they are no obstacle."
                     ));
                 if drag.settled(ui, &r, &mut v) && label_weight(v) != l.labels.obstacle_weight {
                     run(app, "labels.placement", c.params(json!({"obstacleWeight": label_weight(v)})));
@@ -1847,12 +1847,12 @@ mod tests {
         assert_eq!(h.state().session.undo_depth(), steps, "nothing to undo");
     }
 
-    /// A point layer's obstacle weight (#3526) is shown and set in Position, under Weight: typed,
-    /// a fraction rounded; a layer of lines has no such row.
+    /// A point or line layer's obstacle weight (#3526, #3613) is shown and set in Position, under
+    /// Weight: typed, a fraction rounded; a layer of polygons has no such row.
     #[test]
     fn an_obstacle_weight_is_set_in_the_pane() {
         use egui::accesskit::Role;
-        const LABEL: &str = "Labels keep off these points: weight";
+        const LABEL: &str = "Labels keep off this layer: weight";
         let mut h = harness(with_cities());
         h.run();
         let cities = layer_id(h.state(), "Cities");
@@ -1874,12 +1874,12 @@ mod tests {
         // The class's own weight is left alone.
         let class_weight = h.state().session.map().layer_by_name("Cities").unwrap().labels.default.weight;
         assert_eq!(class_weight, rustgis_engine::map::symbology::DEFAULT_LABEL_WEIGHT);
-        // A layer of lines takes no obstacle weight, so the row isn't shown.
+        // A layer of lines takes it too.
         let rivers = layer_id(h.state(), "Rivers");
         h.state_mut().session.run("layer.select", &json!({"layer": rivers})).unwrap();
         h.run();
-        assert!(h.query_by_role_and_label(Role::SpinButton, LABEL).is_none(), "no row for lines");
-        // Nor for polygons, a graphics layer, or a cluster or heat map layer: the engine takes the
+        assert!(h.query_by_role_and_label(Role::SpinButton, LABEL).is_some(), "a row for lines");
+        // Not for polygons, a graphics layer, or a cluster or heat map layer: the engine takes the
         // weight of none of them.
         let countries = layer_id(h.state(), "Countries");
         h.state_mut().session.run("layer.select", &json!({"layer": countries})).unwrap();

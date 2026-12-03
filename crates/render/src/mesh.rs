@@ -482,7 +482,7 @@ pub(crate) fn estimate_vertices(g: &Geometry, s: &Symbol, wireframe: bool) -> us
 pub(crate) fn stroke_reach(g: &Geometry, s: &Symbol, wireframe: bool, ppp: f32, map_per_px: f64) -> f64 {
     let width_px = match g {
         Geometry::Point(_) | Geometry::MultiPoint(_) => return 0.0,
-        Geometry::Line(_) if s.stroke.a() > 0 => (s.stroke_width * ppp).max(0.5),
+        Geometry::Line(_) if s.stroke.a() > 0 => (s.stroke_width * ppp).max(crate::MIN_STROKE_PX),
         Geometry::Line(_) => return 0.0,
         Geometry::Polygon(_) if wireframe => s.stroke_width.max(1.0) * ppp,
         Geometry::Polygon(_) if s.stroke_width > 0.0 && s.stroke.a() > 0 => s.stroke_width * ppp,

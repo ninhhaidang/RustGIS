@@ -1,5 +1,5 @@
-//! A point layer's points as obstacles for labels (#3526): a label whose class's weight isn't
-//! above the layer's obstacle weight isn't placed over one of them.
+//! A point or line layer's points or lines as obstacles for labels (#3526, #3613): a label whose
+//! class's weight isn't above the layer's obstacle weight isn't placed over one of them.
 
 use super::*;
 use rustgis_data::{Dataset, Field, FieldType, Value};
@@ -700,7 +700,7 @@ fn obstacles_past_the_limit_are_left_out_and_said() {
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
     assert_eq!(made, 3);
-    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points in view aren't kept off by labels")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points or lines in view aren't kept off by labels")), "{said:?}");
 }
 
 /// A layer's points far from the view aren't projected: its rows are skipped by their extent,
@@ -855,7 +855,7 @@ fn bands_that_pass_the_limit_together_say_what_they_left_out() {
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
     assert!(out.obstacles.len() <= one + 2, "{}", out.obstacles.len());
-    let lost = format!("clinics: {} points in view aren't kept off by labels", one - 2);
+    let lost = format!("clinics: {} points or lines in view aren't kept off by labels", one - 2);
     assert!(said.iter().any(|t| t.starts_with(&lost)), "{lost}: {said:?}");
 }
 
@@ -867,8 +867,8 @@ fn what_is_left_out_is_said_as_one_total() {
     approximations::obstacles_left_out("hospitals", 4);
     approximations::obstacles_left_out("clinics", 1);
     let said = approximations::take();
-    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points in view")), "{said:?}");
-    assert!(said.iter().any(|t| t.starts_with("clinics: 1 points in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points or lines in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("clinics: 1 points or lines in view")), "{said:?}");
     assert!(approximations::take().is_empty(), "said once, then forgotten");
 }
 
@@ -891,7 +891,7 @@ fn standing_markers_share_the_frames_limit_and_are_none_when_paused() {
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
     assert!(rest.len() <= 2, "{}", rest.len());
-    assert!(said.iter().any(|t| t.starts_with("hospitals: ") && t.contains("points in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: ") && t.contains("points or lines in view")), "{said:?}");
     m.label_display.paused = true;
     assert!(upright_obstacles(&m, &shown, &markers, 0).is_empty());
 }
@@ -908,7 +908,7 @@ fn a_fallback_does_not_count_what_it_left_out_twice() {
     approximations::obstacles_uncount(before);
     approximations::obstacles_left_out("hospitals", 4);
     let said = approximations::take();
-    assert!(said.iter().any(|t| t.starts_with("hospitals: 8 points in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: 8 points or lines in view")), "{said:?}");
     assert!(!said.iter().any(|t| t.starts_with("clinics")), "{said:?}");
 }
 
@@ -967,4 +967,724 @@ fn a_stopped_frame_stops_gathering_obstacles() {
     assert_eq!(rows(false), 5000);
     let stopped = rows(true);
     assert!(stopped <= crate::cancel::EVERY, "{stopped} rows gathered after a stop");
+}
+
+// Lines as obstacles (#3613).
+
+/// A layer, its labels off, with one 6 point line from `a` to `b` and the obstacle weight `weight`.
+fn road(m: &mut Map, a: Coord, b: Coord, weight: u8) -> u32 {
+    let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    d.push(Some(Geometry::Line(vec![vec![a, b]])), vec![Value::Null]);
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 6.0, ..l.symbol(0) });
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = weight;
+    id
+}
+
+/// A road of the weight `weight` straight across the view through the screen place `p`.
+fn road_through(m: &mut Map, v: &View, p: (f32, f32), weight: u8) -> u32 {
+    road(m, at(v, (p.0 - 300.0, p.1)), at(v, (p.0 + 300.0, p.1)), weight)
+}
+
+#[test]
+fn a_line_layer_with_no_obstacle_weight_moves_nothing() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    road_through(&mut m, &v, here, 0);
+    assert!(near(placed(&mut m, &v).unwrap(), here));
+}
+
+#[test]
+fn a_label_no_heavier_than_the_line_tries_another_place() {
+    let (mut m, id) = town();
+    m.layer_mut(id).unwrap().labels.default.other_positions = true;
+    let v = view();
+    let here = free(&m, &v);
+    road_through(&mut m, &v, here, 5);
+    let r = render(&mut m, &v).unwrap();
+    assert!(label_of(&r).is_some() && !covers(&r, here), "{:?}", label_of(&r));
+}
+
+#[test]
+fn with_no_other_place_a_label_over_a_line_is_unplaced() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    road_through(&mut m, &v, here, 5);
+    m.label_display.show_unplaced = true;
+    let r = render(&mut m, &v).unwrap();
+    assert!(label_of(&r).is_none(), "{:?}", label_of(&r));
+    assert_eq!(r.unplaced.iter().filter(|l| l.text == "Town").count(), 1);
+}
+
+#[test]
+fn a_heavier_label_goes_over_the_line() {
+    let (mut m, id) = town();
+    m.layer_mut(id).unwrap().labels.default.weight = 6;
+    let v = view();
+    let here = free(&m, &v);
+    road_through(&mut m, &v, here, 5);
+    assert!(near(placed(&mut m, &v).unwrap(), here));
+}
+
+#[test]
+fn a_label_moved_by_hand_or_showing_all_goes_over_the_line() {
+    let v = view();
+    let (base, id) = town();
+    let here = free(&base, &v);
+    let mut shown = base.clone();
+    shown.layer_mut(id).unwrap().labels.default.show_all = true;
+    road_through(&mut shown, &v, here, 10);
+    assert!(near(placed(&mut shown, &v).unwrap(), here));
+    let mut moved = base;
+    road_through(&mut moved, &v, here, 10);
+    let to = at(&v, here);
+    let layer = moved.layer_mut(id).unwrap();
+    let feature = layer.dataset.features.first().unwrap().id;
+    layer.labels.default.moved = vec![rustgis_map::symbology::MovedLabel { id: feature, at: [to.x, to.y] }];
+    assert!(near(placed(&mut moved, &v).unwrap(), here));
+}
+
+#[test]
+fn a_line_nobody_sees_is_no_obstacle() {
+    let v = view();
+    let (base, _) = town();
+    let here = free(&base, &v);
+    let hide: [(&str, fn(&mut rustgis_map::Layer)); 4] = [
+        ("a clear stroke", |l| {
+            l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 0), ..l.symbol(0) });
+        }),
+        ("hidden", |l| l.visible = false),
+        ("out of its scale range", |l| l.min_scale = Some(1.0)),
+        ("a transparent layer", |l| l.transparency = 100.0),
+    ];
+    for (case, set) in hide {
+        let mut m = base.clone();
+        let id = road_through(&mut m, &v, here, 10);
+        set(m.layer_mut(id).unwrap());
+        assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)), "{case}");
+    }
+}
+
+#[test]
+fn a_line_longer_than_the_view_is_still_an_obstacle_where_it_crosses_it() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    road(&mut m, at(&v, (here.0 - 5.0e6, here.1)), at(&v, (here.0 + 5.0e6, here.1)), 5);
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
+}
+
+#[test]
+fn a_label_of_the_line_is_not_kept_off_its_own_line() {
+    let mut m = Map::new("Map");
+    let v = view();
+    let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    d.push(Some(Geometry::Line(vec![vec![at(&v, (100.0, 300.0)), at(&v, (700.0, 300.0))]])), vec![Value::Text("Road".into())]);
+    let road_id = m.add_dataset(d);
+    let l = m.layer_mut(road_id).unwrap();
+    l.labels.enabled = true;
+    l.labels.default.field = "name".into();
+    l.labels.obstacle_weight = 10;
+    let r = render(&mut m, &v).unwrap();
+    // The name lies on the line, which is as heavy as it: placed by the exemption alone.
+    assert!(r.labels.iter().any(|l| l.text == "Road"), "{:?}", r.labels.iter().map(|l| &l.text).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_line_layer_takes_an_obstacle_weight() {
+    let (mut m, _) = town();
+    let v = view();
+    let id = road_through(&mut m, &v, (400.0, 300.0), 5);
+    assert!(m.layer(id).unwrap().takes_obstacle_weight());
+}
+
+/// A layer of many lines costs what a layer of as many points does, not its vertices: its frame
+/// holds no more obstacles than the limit and says what it left out.
+#[test]
+fn a_layer_of_many_long_lines_says_what_the_limit_left_out() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    for i in 0..20_000 {
+        let (x0, y0) = ((i % 200) as f32 * 4.0 - 50.0, (i / 200) as f32 * 6.0 - 50.0);
+        let part: Vec<Coord> = (0..50).map(|k| at(&v, (x0 + k as f32 * 20.0, y0 + (k % 3) as f32 * 5.0))).collect();
+        d.push(Some(Geometry::Line(vec![part])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    OBSTACLE_LIMIT.with(|l| l.set(Some(50_000)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    OBSTACLE_LIMIT.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: ") && t.contains("points or lines")), "{said:?}");
+}
+
+/// A line of no width is drawn half a pixel wide, so it is an obstacle as that line.
+#[test]
+fn a_line_of_no_width_is_drawn_as_a_hairline_and_is_an_obstacle() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    let id = road_through(&mut m, &v, here, 5);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 0.0, ..l.symbol(0) });
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
+}
+
+#[test]
+fn another_line_of_its_own_layer_is_an_obstacle() {
+    let v = view();
+    let (alone, _) = town();
+    let here = free(&alone, &v);
+    // The town's layer has a line through where its name would go.
+    let mut m = Map::new("Map");
+    let mut d = Dataset::new("towns", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    d.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Text("Town".into())]);
+    d.push(Some(Geometry::Line(vec![vec![at(&v, (here.0 - 300.0, here.1)), at(&v, (here.0 + 300.0, here.1))]])), vec![Value::Null]);
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = true;
+    l.labels.default.field = "name".into();
+    assert!(near(placed(&mut m, &v).unwrap(), here), "weight 0");
+    m.layer_mut(id).unwrap().labels.obstacle_weight = 5;
+    assert_eq!(placed(&mut m, &v), None);
+}
+
+#[test]
+fn turned_and_tilted_views_keep_off_a_line_too() {
+    for (bearing, pitch) in [(90.0, 0.0), (0.0, 30.0), (30.0, 30.0)] {
+        let (mut m, _) = town();
+        let mut v = view();
+        (v.camera.bearing, v.camera.pitch) = (bearing, pitch);
+        let here = free(&m, &v);
+        road_through(&mut m, &v, here, 5);
+        let r = render(&mut m, &v).unwrap();
+        assert!(label_of(&r).is_none(), "turned {bearing}, tilted {pitch}: {:?}", label_of(&r));
+    }
+}
+
+/// A frame drawn from a kept picture keeps off a line as one drawn whole does.
+#[test]
+fn a_frame_drawn_from_a_kept_one_keeps_off_a_line_too() {
+    let v = view();
+    let (mut m, towns) = town();
+    let here = free(&m, &v);
+    let roads = road_through(&mut m, &v, here, 5);
+    m.layers.swap(0, 1);
+    for (i, id) in [towns, towns, towns, towns, roads, towns].into_iter().enumerate() {
+        let l = m.layer_mut(id).unwrap();
+        let size = 16.0 + (i % 2) as f32;
+        l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { size, ..l.symbol(0) });
+        assert_eq!(placed(&mut m, &v), None, "frame {i}");
+    }
+}
+
+#[test]
+fn a_layer_of_lines_in_the_limit_says_nothing() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    road_through(&mut m, &v, here, 5);
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    assert!(!said.iter().any(|t| t.contains("aren't kept off")), "{said:?}");
+}
+
+#[test]
+fn a_layer_with_points_and_lines_keeps_both_off() {
+    let v = view();
+    let (base, _) = town();
+    let here = free(&base, &v);
+    for (case, line) in [("a point", false), ("a line", true)] {
+        let mut m = base.clone();
+        let mut d = Dataset::new("mixed", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+        if line {
+            d.push(Some(Geometry::Line(vec![vec![at(&v, (here.0 - 300.0, here.1)), at(&v, (here.0 + 300.0, here.1))]])), vec![Value::Null]);
+            d.push(Some(Geometry::Point(at(&v, (10.0, 10.0)))), vec![Value::Null]);
+        } else {
+            d.push(Some(Geometry::Point(at(&v, here))), vec![Value::Null]);
+            d.push(Some(Geometry::Line(vec![vec![at(&v, (10.0, 10.0)), at(&v, (20.0, 10.0))]])), vec![Value::Null]);
+        }
+        let id = m.add_dataset(d);
+        let l = m.layer_mut(id).unwrap();
+        l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { size: 16.0, stroke_width: 6.0, ..l.symbol(0) });
+        l.labels.enabled = false;
+        l.labels.obstacle_weight = 5;
+        assert_eq!(placed(&mut m, &v), None, "{case}");
+    }
+}
+
+/// A stroke wider than an obstacle counts as reaching leaves no gap along it: its samples are as
+/// close as the obstacles they make are wide.
+#[test]
+fn a_very_wide_line_leaves_no_gap_along_it() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    let id = road(&mut m, at(&v, (here.0 - 100.0, here.1)), at(&v, (here.0 + 100.0, here.1)), 5);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 400.0, ..l.symbol(0) });
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
+}
+
+#[test]
+fn a_lines_reach_covers_its_markers_and_its_hairline() {
+    let (mut m, _) = town();
+    let id = road(&mut m, Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), 5);
+    let sym = rustgis_map::Symbol { stroke_width: 0.0, ..m.layer(id).unwrap().symbol(0) };
+    // Half a pixel, whatever the points in it.
+    assert_eq!(line_obstacle_lanes(&sym, &[], 2.0), [(0.0, 0.125)]);
+    let marked: rustgis_map::LineStroke = serde_json::from_value(serde_json::json!({"markers": {"size": 20.0}})).unwrap();
+    assert!(mark_obstacle_reach(&sym, &marked).unwrap() >= 12.0, "a 20 point circle reaches past half its size");
+}
+
+/// Once a frame is full, a line that doesn't come near it isn't counted as left out.
+#[test]
+fn a_line_that_misses_the_frame_is_not_counted_as_left_out() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    for (a, b) in [((100.0, 100.0), (700.0, 100.0)), ((-2000.0, 300.0), (400.0, -2000.0))] {
+        d.push(Some(Geometry::Line(vec![vec![at(&v, a), at(&v, b)]])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    OBSTACLE_LIMIT.with(|l| l.set(Some(3)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    OBSTACLE_LIMIT.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
+}
+
+#[test]
+fn a_vertex_two_stretches_share_is_sampled_once() {
+    let mut xs = Vec::new();
+    let part = [(0.0, 0.0), (10.0, 0.0), (20.0, 0.0)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    sample_line(&[part], &|c| Some((c.x, c.y)), 5.0, [-100.0, -100.0, 100.0, 100.0], &mut |x, _| {
+        xs.push(x);
+        true
+    });
+    assert_eq!(xs, [0.0, 5.0, 10.0, 15.0, 20.0]);
+}
+
+/// On a globe a long edge is drawn along its great circle, and its obstacles lie on that arc, not
+/// on the straight line between its ends on the screen.
+#[test]
+fn a_long_line_on_a_globe_is_kept_off_along_the_arc_it_draws() {
+    let mut m = Map::new("Map");
+    // The middle of the great circle from 60° west to 60° east at 40° north.
+    let middle = Coord::new(0.0, (40.0_f64.to_radians().tan() / 60.0_f64.to_radians().cos()).atan().to_degrees());
+    let id = points(&mut m, "towns", &[(middle, Some("Town"))]);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = true;
+    l.labels.default.field = "name".into();
+    m.projection = rustgis_map::Projection::Globe;
+    let mut v = view();
+    (v.camera.center, v.camera.res) = (lonlat_to_merc(Coord::new(0.0, 45.0)), 20_000.0);
+    assert!(placed(&mut m, &v).is_some(), "the label shows without the line");
+    let roads = road(&mut m, Coord::new(-60.0, 40.0), Coord::new(60.0, 40.0), 5);
+    let l = m.layer_mut(roads).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 60.0, ..l.symbol(0) });
+    assert_eq!(placed(&mut m, &v), None);
+}
+
+/// A segment with ends far past any view is sampled no more than the view's diagonal holds: the
+/// rounding of where it is cut grows with its length (this one was cut to 5,395 samples).
+#[test]
+fn a_stretch_with_ends_far_off_is_sampled_no_more_than_the_view_holds() {
+    let part = vec![Coord::new(1.82138025360104e19, 1.6849219897048633e19), Coord::new(-1.2442822639079865e20, -1.1510603256586877e20)];
+    let mut count = 0usize;
+    sample_line(&[part], &|c| Some((c.x, c.y)), 1.0, [-512.0, -512.0, 1312.0, 1112.0], &mut |_, _| {
+        count += 1;
+        true
+    });
+    // The diagonal of the rectangle (1,824 by 1,624 points) is 2,442.2: at most 2,443 steps of a
+    // point, and a sample more than steps.
+    assert!(count <= 2_444, "{count}");
+}
+
+/// Ends so far apart that the stretch between them overflows give no sample that isn't a place.
+#[test]
+fn a_stretch_too_long_to_measure_gives_no_place_that_is_not_a_number() {
+    let part = vec![Coord::new(-f64::MAX, 100.0), Coord::new(f64::MAX, 100.0)];
+    let mut bad = 0usize;
+    sample_line(&[part], &|c| Some((c.x, c.y)), 1.0, [-512.0, -512.0, 1312.0, 1112.0], &mut |x, y| {
+        bad += usize::from(!x.is_finite() || !y.is_finite());
+        true
+    });
+    assert_eq!(bad, 0);
+}
+
+/// Marks drawn in a clear colour without an outline show nothing, so keep nothing off; an outline
+/// shows, and reaches past the mark by half the stroke.
+#[test]
+fn a_marked_stroke_reaches_only_as_it_shows() {
+    let (mut m, _) = town();
+    let id = road(&mut m, Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), 5);
+    let sym = rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 0), stroke_width: 4.0, ..m.layer(id).unwrap().symbol(0) };
+    let mut marked: rustgis_map::LineStroke = serde_json::from_value(serde_json::json!({"markers": {"size": 20.0}})).unwrap();
+    assert_eq!(mark_obstacle_reach(&sym, &marked), None);
+    let bare = {
+        let sym = rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 255), ..sym };
+        mark_obstacle_reach(&sym, &marked).unwrap()
+    };
+    marked.markers.as_mut().unwrap().outline = Some(Rgba::new(0, 0, 0, 255));
+    assert_eq!(mark_obstacle_reach(&sym, &marked), Some(bare + 2.0));
+}
+
+/// The lines of a layer of points standing up over a tilted view aren't drawn there, so they are
+/// no obstacle: a label is never kept off what doesn't show.
+#[test]
+fn the_undrawn_lines_of_a_layer_standing_up_in_a_tilted_view_are_no_obstacle() {
+    let (mut m, _) = town();
+    let mut v = view();
+    v.camera.pitch = 30.0;
+    let here = free(&m, &v);
+    let mut d = Dataset::new("mixed", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    d.push(Some(Geometry::Point(at(&v, (-3000.0, 580.0)))), vec![Value::Null]);
+    d.push(Some(Geometry::Line(vec![vec![at(&v, (here.0 - 300.0, here.1)), at(&v, (here.0 + 300.0, here.1))]])), vec![Value::Null]);
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke: Rgba::new(255, 0, 0, 255), stroke_width: 8.0, ..l.symbol(0) });
+    l.labels.enabled = false;
+    let red = |m: &mut Map| {
+        let r = render(m, &v).unwrap();
+        r.pixmap.pixels().iter().filter(|p| p.red() > 200 && p.green() < 60 && p.blue() < 60).count()
+    };
+    // Flat, the line shows; tilted, nothing of it does.
+    let mut flat = v;
+    flat.camera.pitch = 0.0;
+    let shown =
+        render(&mut m.clone(), &flat).unwrap().pixmap.pixels().iter().filter(|p| p.red() > 200 && p.green() < 60 && p.blue() < 60).count();
+    assert!(shown > 500, "{shown}");
+    assert_eq!(red(&mut m), 0, "drawn in the tilted view");
+    m.layer_mut(id).unwrap().labels.obstacle_weight = 5;
+    assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)));
+}
+
+/// A plain line the drawing culls, off the view but near enough a label's reach, is no obstacle.
+#[test]
+fn a_plain_line_the_drawing_culls_is_no_obstacle() {
+    let (mut m, _) = town();
+    let v = view();
+    road(&mut m, at(&v, (100.0, -400.0)), at(&v, (700.0, -400.0)), 5);
+    // A frame that may hold none says so of anything it gathers.
+    OBSTACLE_LIMIT.with(|l| l.set(Some(0)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    OBSTACLE_LIMIT.with(|l| l.set(None));
+    assert!(!said.iter().any(|t| t.starts_with("roads: ")), "{said:?}");
+}
+
+/// A stacked stroke of no width isn't drawn, unlike a plain line of none: no obstacle.
+#[test]
+fn a_stacked_stroke_of_no_width_is_no_obstacle() {
+    let (mut m, _) = town();
+    let id = road(&mut m, Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), 5);
+    let sym = rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 255), ..m.layer(id).unwrap().symbol(0) };
+    let flat: rustgis_map::LineStroke = serde_json::from_value(serde_json::json!({"width": 0.0})).unwrap();
+    assert!(line_obstacle_lanes(&sym, &[flat], 1.0).is_empty());
+}
+
+/// Marks that are a blank character draw nothing along a line, so keep nothing off.
+#[test]
+fn blank_character_marks_along_a_line_are_no_obstacle() {
+    let (mut m, _) = town();
+    let id = road(&mut m, Coord::new(0.0, 0.0), Coord::new(0.1, 0.0), 5);
+    let sym = rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 255), ..m.layer(id).unwrap().symbol(0) };
+    let mut marked: rustgis_map::LineStroke = serde_json::from_value(serde_json::json!({"markers": {"size": 20.0}})).unwrap();
+    let letter = |ch| rustgis_map::LineMark::Marker(Marker::Char(rustgis_map::symbology::Glyph::new(ch, "")));
+    marked.markers.as_mut().unwrap().mark = letter(' ');
+    assert_eq!(mark_obstacle_reach(&sym, &marked), None);
+    marked.markers.as_mut().unwrap().mark = letter('A');
+    assert!(mark_obstacle_reach(&sym, &marked).is_some());
+}
+
+/// A line of many vertices close together on the screen is sampled by its length there, not once
+/// a vertex: each sample is at least half a step from the one before.
+#[test]
+fn a_line_of_many_vertices_is_sampled_by_its_length_on_the_screen() {
+    let part: Vec<Coord> = (0..=10_000).map(|i| Coord::new(f64::from(i) * 0.01, 0.0)).collect();
+    let mut xs: Vec<f32> = Vec::new();
+    sample_line(&[part], &|c| Some((c.x, c.y)), 5.0, [-512.0, -512.0, 1312.0, 1112.0], &mut |x, _| {
+        xs.push(x);
+        true
+    });
+    assert!(xs.len() <= 41, "{}", xs.len());
+    // And leaves no gap of more than a step and a half along it.
+    assert!(xs.windows(2).all(|w| w[1] - w[0] <= 7.5), "{xs:?}");
+    assert!(xs.first().is_some_and(|x| *x == 0.0) && xs.last().is_some_and(|x| *x >= 97.5), "{xs:?}");
+}
+
+/// A part of one vertex isn't drawn as a line, so is no obstacle.
+#[test]
+fn a_part_of_one_vertex_is_no_obstacle() {
+    let mut count = 0usize;
+    sample_line(&[vec![Coord::new(10.0, 10.0)]], &|c| Some((c.x, c.y)), 1.0, [-512.0, -512.0, 1312.0, 1112.0], &mut |_, _| {
+        count += 1;
+        true
+    });
+    assert_eq!(count, 0);
+}
+
+/// A road of one stroke of marks 20 points wide, from `a` to `b`, marked where `markers` says.
+fn marked_road(m: &mut Map, v: &View, a: (f32, f32), b: (f32, f32), markers: serde_json::Value) -> u32 {
+    let id = road(m, at(v, a), at(v, b), 5);
+    let stroke: rustgis_map::LineStroke =
+        serde_json::from_value(serde_json::json!({ "color": [0, 0, 0, 255], "markers": markers })).unwrap();
+    m.layer_mut(id).unwrap().line_strokes = vec![stroke];
+    id
+}
+
+/// Marks keep labels off where each is drawn, and the line between them is bare.
+#[test]
+fn marks_keep_labels_off_where_they_are_drawn_alone() {
+    let v = view();
+    let (base, _) = town();
+    let here = free(&base, &v);
+    for (case, a, b, markers, blocked) in [
+        ("a last mark there", -300.0, 0.0, serde_json::json!({"size": 20.0, "at": ["last"]}), true),
+        ("a last mark far off", -300.0, 300.0, serde_json::json!({"size": 20.0, "at": ["last"]}), false),
+        ("between two marks at intervals", -100.0, 300.0, serde_json::json!({"size": 8.0, "at": ["interval"], "interval": 200.0}), false),
+        ("a mark at an interval there", -200.0, 300.0, serde_json::json!({"size": 20.0, "at": ["interval"], "interval": 200.0}), true),
+    ] {
+        let mut m = base.clone();
+        marked_road(&mut m, &v, (here.0 + a, here.1), (here.0 + b, here.1), markers);
+        let stays = placed(&mut m, &v).is_some_and(|p| near(p, here));
+        assert_eq!(!stays, blocked, "{case}");
+    }
+}
+
+/// A line's stretches a mask hides keep nothing off.
+#[test]
+fn a_masked_off_stretch_of_a_line_is_no_obstacle() {
+    let v = view();
+    let (mut m, _) = town();
+    let here = free(&m, &v);
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring: Vec<Coord> = [(10.0, 10.0), (100.0, 10.0), (100.0, 590.0), (10.0, 590.0), (10.0, 10.0)].map(|p| at(&v, p)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = road_through(&mut m, &v, here, 5);
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)), "unmasked");
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)), "masked away there");
+}
+
+/// A frame walks only so much of its lines: past that it says what it left out.
+#[test]
+fn lines_past_the_frames_samples_are_left_out_and_said() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    for _ in 0..4 {
+        d.push(Some(Geometry::Line(vec![vec![at(&v, (100.0, 100.0)), at(&v, (700.0, 100.0))]])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    // The first line's samples fill the budget; they merge, so no obstacle limit is near.
+    LINE_SAMPLES.with(|l| l.set(Some(700)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    LINE_SAMPLES.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: 3 points or lines")), "{said:?}");
+}
+
+/// Once a globe's frame is full, a line shown only by its arcs, no vertex of two in a row facing
+/// the viewer, is still counted as left out.
+#[test]
+fn a_full_globe_frame_counts_a_line_cut_at_the_horizon() {
+    let mut m = Map::new("Map");
+    m.projection = rustgis_map::Projection::Globe;
+    let mut v = view();
+    (v.camera.center, v.camera.res) = (lonlat_to_merc(Coord::new(0.0, 0.0)), 20_000.0);
+    let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    d.push(Some(Geometry::Line(vec![[-130.0, 0.0, 130.0].map(|x| Coord::new(x, 0.0)).to_vec()])), vec![Value::Null]);
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    OBSTACLE_LIMIT.with(|l| l.set(Some(0)));
+    approximations::take();
+    // Twice the line, so the second meets a full frame.
+    let line = m.layer(id).unwrap().dataset.features[0].geometry.clone();
+    m.layer_mut(id).unwrap().dataset.push(line, vec![Value::Null]);
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    OBSTACLE_LIMIT.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: 2 points or lines")), "{said:?}");
+}
+
+/// A mask showing any of a wide stroke, a strip off its centre between its sides too, keeps the
+/// obstacle there; one showing nothing within its reach drops it.
+#[test]
+fn a_strip_of_a_wide_stroke_a_mask_shows_is_found() {
+    let shown = |rows: std::ops::Range<usize>| {
+        let mut mask = tiny_skia::Mask::new(100, 100).unwrap();
+        for row in rows {
+            mask.data_mut()[row * 100..(row + 1) * 100].fill(255);
+        }
+        mask_shows(&mask, 50.0, 50.0, 20.0, 1.0).0
+    };
+    assert!(shown(59..61), "a strip below its centre");
+    assert!(shown(31..32), "a strip near its edge");
+    assert!(!shown(75..80), "past its reach");
+}
+
+/// Samples a mask hides cost the frame's walk as the ones it shows do.
+#[test]
+fn masked_off_samples_count_against_the_frames_walk() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring: Vec<Coord> = [(0.0, 500.0), (10.0, 500.0), (10.0, 510.0), (0.0, 500.0)].map(|p| at(&v, p)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = road(&mut m, at(&v, (100.0, 100.0)), at(&v, (700.0, 100.0)), 5);
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    LINE_SAMPLES.with(|l| l.set(Some(10)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    LINE_SAMPLES.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
+}
+
+/// A shifted stroke of marks under a reference scale keeps labels off where its marks are drawn:
+/// shifted by its offset at that scale's size, once.
+#[test]
+fn shifted_marks_at_a_reference_scale_are_where_they_are_drawn() {
+    let v = view();
+    let (base, _) = town();
+    let here = free(&base, &v);
+    let scale = base.ground_res_at(&v.camera) / rustgis_geom::PIXEL_M;
+    // Drawn twice as large: the line 40 points above the label, its marks 20 points under it at 1.
+    for (shift, blocked) in [(20.0, true), (40.0, false)] {
+        let mut m = base.clone();
+        let y = here.1 - shift;
+        let id = marked_road(&mut m, &v, (here.0 - 300.0, y), (here.0, y), serde_json::json!({"size": 8.0, "at": ["last"]}));
+        let l = m.layer_mut(id).unwrap();
+        l.line_strokes[0].offset = 10.0;
+        l.reference_scale = Some(2.0 * scale);
+        let stays = placed(&mut m, &v).is_some_and(|p| near(p, here));
+        assert_eq!(!stays, blocked, "a line {shift} points above");
+    }
+}
+
+/// Marks off the picture don't use up the marks a stroke may draw before those in it.
+#[test]
+fn marks_off_the_picture_leave_room_for_those_in_it() {
+    let marks: rustgis_map::LineStroke = serde_json::from_value(serde_json::json!({"markers": {"size": 2.0, "at": ["first"]}})).unwrap();
+    let mut runs: Vec<line_markers::Run> = (0..20_000).filter_map(|_| line_markers::Run::new([(-100.0, 100.0), (-99.0, 100.0)])).collect();
+    runs.extend(line_markers::Run::new([(100.0, 100.0), (110.0, 100.0)]));
+    let got = line_markers::mark_places(&runs, &marks.markers.unwrap(), 1.0, 0.0, 1.0, (800.0, 600.0));
+    assert_eq!(got, [(100.0, 100.0)]);
+}
+
+/// A tilted view's bands share what a frame may walk of its lines, as they share its limit.
+#[test]
+fn a_tilted_views_bands_share_the_walk_of_their_lines() {
+    let (mut m, _) = town();
+    let v = view();
+    let id = road(&mut m, at(&v, (100.0, 100.0)), at(&v, (700.0, 100.0)), 5);
+    m.layer_mut(id).unwrap().labels.enabled = false;
+    // Enough for one band's samples of the road, not for two.
+    LINE_SAMPLES.with(|l| l.set(Some(300)));
+    approximations::take();
+    let shown = tilted();
+    let mut out = Gathered::default();
+    for _ in 0..2 {
+        render_frame(&mut m, &v, false, Backend::Cpu, Labels::Tilted(&shown, &mut out), false, &mut None, &Env::default()).unwrap();
+    }
+    let said = approximations::take();
+    LINE_SAMPLES.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: ")), "{said:?}");
+}
+
+/// A mark refused is left out for its whole line, though a later mark of it merges into one kept.
+#[test]
+fn a_refused_mark_stays_said_when_a_later_one_merges() {
+    let (mut m, _) = town();
+    let v = view();
+    let mark = |at: &str| {
+        serde_json::from_value::<rustgis_map::LineStroke>(
+            serde_json::json!({"color": [0, 0, 0, 255], "markers": {"size": 4.0, "at": [at]}}),
+        )
+        .unwrap()
+    };
+    let mut d = Dataset::new("roads", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+    for (a, b) in [(100.0, 300.0), (100.0, 500.0)] {
+        d.push(Some(Geometry::Line(vec![vec![at(&v, (a, 100.0)), at(&v, (b, 100.0))]])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    // The last marks first: the second line's is new and refused, its first mark merges.
+    l.line_strokes = vec![mark("last"), mark("first")];
+    OBSTACLE_LIMIT.with(|l| l.set(Some(2)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    OBSTACLE_LIMIT.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
+}
+
+/// A stroke shifted further than an obstacle reaches keeps labels off where it is drawn, on its
+/// side of the line only.
+#[test]
+fn a_far_shifted_stroke_keeps_labels_off_where_it_is_drawn() {
+    let v = view();
+    let (base, _) = town();
+    let here = free(&base, &v);
+    // Eastward, a positive shift is below the line on the screen.
+    for (shift, blocked) in [(60.0_f32, true), (-60.0, false)] {
+        let mut m = base.clone();
+        let id = road(&mut m, at(&v, (here.0 - 300.0, here.1 - 60.0)), at(&v, (here.0 + 300.0, here.1 - 60.0)), 5);
+        let stroke: rustgis_map::LineStroke =
+            serde_json::from_value(serde_json::json!({"color": [0, 0, 0, 255], "width": 4.0, "offset": shift})).unwrap();
+        m.layer_mut(id).unwrap().line_strokes = vec![stroke];
+        let stays = placed(&mut m, &v).is_some_and(|p| near(p, here));
+        assert_eq!(!stays, blocked, "shifted {shift}");
+    }
+}
+
+/// Reading a mask round a wide stroke's samples costs the frame's walk by what it reads.
+#[test]
+fn reading_a_mask_round_wide_samples_counts_against_the_walk() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring: Vec<Coord> = [(0.0, 500.0), (10.0, 500.0), (10.0, 510.0), (0.0, 500.0)].map(|p| at(&v, p)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = road(&mut m, at(&v, (100.0, 100.0)), at(&v, (700.0, 100.0)), 5);
+    let l = m.layer_mut(id).unwrap();
+    l.mask = Some("area".into());
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 60.0, ..l.symbol(0) });
+    // Far more than its samples, far less than the pixels read round them.
+    LINE_SAMPLES.with(|l| l.set(Some(300)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    LINE_SAMPLES.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
 }

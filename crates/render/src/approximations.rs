@@ -436,7 +436,7 @@ pub(crate) fn walls_left_plain(name: &str, n: usize) {
     );
 }
 
-/// Counts `n` of layer `name`'s points in view left out of the obstacles for labels (#3526), as a
+/// Counts `n` of layer `name`'s points (or lines) in view left out of the obstacles for labels (#3526), as a
 /// frame holds only as many as memory allows. The count is of the layer's chunks and of a tilted
 /// view's bands together: said when what frames approximated is taken ([`flush_obstacles_left`]).
 pub(crate) fn obstacles_left_out(name: &str, n: usize) {
@@ -465,7 +465,7 @@ fn flush_obstacles_left() {
         note(
             format!("{name}\0obstacles"),
             format!(
-                "{name}: {n} points in view aren't kept off by labels, as a frame holds only as many obstacles as memory allows; zoom in or filter the layer"
+                "{name}: {n} points or lines in view aren't kept off by labels, as a frame holds only as many obstacles as memory allows and walks only so much of its lines; zoom in or filter the layer"
             ),
         );
     }

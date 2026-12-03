@@ -207,6 +207,32 @@ fn places(run: &Run, m: &LineMarkers, ppp: f64, near: Window, room: usize) -> Ve
     out
 }
 
+/// The part of a `w` by `h` picture's surroundings, in device pixels, where a mark of `m` may
+/// show: those whose place is outside it aren't drawn, and take none of [`MAX_MARKS`].
+fn draw_window(m: &LineMarkers, width: f32, offset: f32, ppp: f32, (w, h): (f64, f64)) -> Window {
+    // A character can reach past its size (a shape stays within it).
+    let extent = match m.mark {
+        LineMark::Marker(shape) => 2.0 * marker_reach(shape).max(0.5),
+        LineMark::Hash => 1.0,
+    };
+    let reach = f64::from(m.size.max(0.0) * ppp * extent + width * ppp) + f64::from(offset * ppp).abs() + 2.0;
+    Window { x0: -reach, y0: -reach, x1: w + reach, y1: h + reach }
+}
+
+/// Where along `runs` (device pixels) the marks `m` of a stroke `width` points wide and shifted
+/// `offset` points are drawn on a picture of `size` device pixels, in turn: those [`draw`] draws.
+pub(crate) fn mark_places(runs: &[Run], m: &LineMarkers, width: f32, offset: f32, ppp: f32, size: (f64, f64)) -> Vec<(f64, f64)> {
+    let near = draw_window(m, width, offset, ppp, size);
+    let offset = f64::from(offset * ppp);
+    let mut out = Vec::new();
+    for run in runs {
+        for ((x, y), (dx, dy)) in places(run, m, f64::from(ppp), near, MAX_MARKS.saturating_sub(out.len())) {
+            out.push((x - dy * offset, y + dx * offset));
+        }
+    }
+    out
+}
+
 /// Which of a line's two drawings its strokes are: a selected line's halo, under it, or the line.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(crate) enum Pass {
@@ -241,16 +267,9 @@ pub(crate) fn draw(pm: &mut Canvas, runs: &[Run], m: &LineMarkers, color: Rgba, 
         }
     };
     let Some(shape) = shape else { return };
-    let stroke = Stroke { width: (width * ppp).max(0.5), line_cap: LineCap::Butt, ..Stroke::default() };
+    let stroke = Stroke { width: (width * ppp).max(crate::MIN_STROKE_PX), line_cap: LineCap::Butt, ..Stroke::default() };
     let offset = f64::from(offset * ppp);
-    // A character can reach past its size (a shape stays within it).
-    let extent = match m.mark {
-        LineMark::Marker(shape) => 2.0 * marker_reach(shape).max(0.5),
-        LineMark::Hash => 1.0,
-    };
-    let reach = f64::from(size * extent + width * ppp) + offset.abs() + 2.0;
-    let (w, h) = (f64::from(pm.width()), f64::from(pm.height()));
-    let near = Window { x0: -reach, y0: -reach, x1: w + reach, y1: h + reach };
+    let near = draw_window(m, width, (offset / f64::from(ppp)) as f32, ppp, (f64::from(pm.width()), f64::from(pm.height())));
     let mut room = MAX_MARKS;
     for run in runs {
         for ((x, y), (dx, dy)) in places(run, m, f64::from(ppp), near, room) {
