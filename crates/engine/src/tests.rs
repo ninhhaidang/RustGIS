@@ -24587,6 +24587,45 @@ fn plugin_tools_run_in_the_geoprocessing_pane() {
     rustgis_plugins::unload("eng-tools");
 }
 
+/// A generator with an optional input can create the first layer, both through the command
+/// and the desktop Tools pane's background path (#3561).
+#[test]
+fn plugin_tools_run_on_an_empty_map() {
+    use crate::cmd::gp::{plugin_complete, plugin_start};
+    use rustgis_plugins::tools::Control;
+    #[cfg(not(target_arch = "wasm32"))]
+    if isolate_process_test("tests::plugin_tools_run_on_an_empty_map") {
+        return;
+    }
+    let mut pkg = rustgis_plugins::Package::from_zip(&rustgis_plugins::testing::package("eng-empty-map", &[])).unwrap();
+    pkg.manifest.tools[0].params[0].required = false;
+    rustgis_plugins::load(pkg, "test").unwrap();
+    let mut empty = Session::new(Project::default());
+    let error = empty.run("gp.run", &json!({"tool": "buffer", "params": {"distance": 50}})).unwrap_err();
+    assert!(error.contains("required"), "{error}");
+    let tool = "plugin:eng-empty-map/m";
+    for background in [false, true] {
+        let mut s = Session::new(Project::default());
+        let missing = json!({"input": "Missing"});
+        let error = if background {
+            plugin_start(&mut s, tool, &missing).err().unwrap()
+        } else {
+            s.run("gp.run", &json!({"tool": tool, "params": missing})).unwrap_err()
+        };
+        assert!(error.contains("Missing"), "{error}");
+        assert!(s.map().layers.is_empty());
+        if background {
+            let run = plugin_start(&mut s, tool, &json!({})).unwrap();
+            plugin_complete(&mut s, run.id, run.run(&Control::default())).unwrap();
+            s.run("gp.finish", &json!({"id": run.id})).unwrap();
+        } else {
+            s.run("gp.run", &json!({"tool": tool, "params": {}})).unwrap();
+        }
+        assert_eq!(s.map().layer_by_name("Made").unwrap().dataset.features.len(), 1);
+    }
+    rustgis_plugins::unload("eng-empty-map");
+}
+
 #[test]
 fn plugin_tools_run_off_the_session() {
     // This snapshot-fitting scenario needs stable accounts; connection tests rotate the

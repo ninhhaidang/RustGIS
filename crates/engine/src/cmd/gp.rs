@@ -14,7 +14,7 @@ use crate::{CmdResult, CommandSpec as C, GpRecord, Session};
 
 pub fn commands() -> Vec<C> {
     vec![
-        C::new("gp.run", "Run Tool", "Analyze › Geoprocessing", run).roles(&[crate::ParamRole { key: "params", role: crate::Role::ToolParams }]).effects(crate::policy::Effects::NONE).when(need_layers).params(r#"{"tool": tool id, "params": {...} (a layer by name; a standalone table by name or id)}"#),
+        C::new("gp.run", "Run Tool", "Analyze › Geoprocessing", run).roles(&[crate::ParamRole { key: "params", role: crate::Role::ToolParams }]).effects(crate::policy::Effects::NONE).params(r#"{"tool": tool id, "params": {...} (a layer by name; a standalone table by name or id)}"#),
         // A batch reads files it names (inputs, a folder) and runs a tool many times, which the
         // reviewed plan doesn't expand item by item: it stays the user's to run, asked each time.
         C::new("gp.batch", "Batch Run", "Analyze › Geoprocessing", batch)
