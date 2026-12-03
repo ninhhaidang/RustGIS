@@ -353,6 +353,11 @@ such a bar and a saved `project.openText` whose project needs it. A saved `layou
 for the reason given for a north arrow's font. A halo turned off keeps its colour and width without
 requiring it: an older reader draws the same bar and, saving it again, forgets only those.
 
+Projects with a layout north arrow whose halo is on (`halo.on` on a north arrow) require
+`layout-north-arrow-halo`, so an older reader refuses them instead of drawing the `N` bare and
+saving the arrow again without (#3645). Saved commands require it as for a scale bar's halo, and a
+saved `layout.update` doesn't, for the reason given for a north arrow's font.
+
 Projects with a layout scale bar whose labels have a font of their own (`font` or `font_name` on a
 scale bar) require `layout-scale-bar-font`, so an older reader refuses them instead of drawing the
 sans-serif and saving the bar again without (#3468). Saved `layout.addElement` commands for a scale

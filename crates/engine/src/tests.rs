@@ -250,6 +250,10 @@ mod layout_scale_font;
 #[path = "tests/layout_scale_halo.rs"]
 mod layout_scale_halo;
 
+/// A north arrow's halo (#3645).
+#[path = "tests/layout_north_halo.rs"]
+mod layout_north_halo;
+
 /// A mosaic publication sheet (#3513).
 #[path = "tests/layout_mosaic.rs"]
 mod layout_mosaic;

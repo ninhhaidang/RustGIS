@@ -473,7 +473,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   properties pick its **Style** (classic arrow, compass rose, triangle or star) and its **Fill**
   and **Outline** colours (`"style":"compass","fill":"#B91C1C"`), and the **Font** of its N
   (sans-serif by default), with its **Fallback**, both chosen as a text's are (`"font":"serif"`,
-  or an installed family's name, with `"fallback"` if wanted). A scale bar's pick its
+  or an installed family's name, with `"fallback"` if wanted). Over a dark or busy map, tick
+  **Halo** to draw one behind the N (not the arrow): its **Halo color** is automatic (white behind
+  a dark N, dark behind a light one) unless picked, and its **Halo width** is how far it reaches
+  beyond the letter (0 to 10 points, 1 by default). From a command, `"halo":true`, `"haloColor"`
+  and `"haloWidth"`; turned off, the colour and width are kept. PDF and SVG keep the halo as text.
+  A scale bar's pick its
   **Style** (alternating bar, stepped line or single line), its **Units** (metres or kilometres
   to suit the scale, or kilometres, metres, miles or feet), its **Divisions** (1 to 10), each
   labelled where there is room (the ends always are; where labels would touch, those between

@@ -175,12 +175,12 @@ fn a_bad_halo_is_refused() {
 #[test]
 fn other_elements_take_no_halo() {
     let (mut s, _) = barred(json!({}));
-    for kind in ["text", "legend", "northArrow", "rectangle"] {
+    for kind in ["text", "legend", "rectangle"] {
         let id = s.run("layout.addElement", &json!({"kind": kind, "text": null})).unwrap()["element"].clone();
         for key in [("halo", json!(true)), ("haloColor", json!("#ffffff")), ("haloWidth", json!(2))] {
             let mut change = json!({"element": id});
             change[key.0] = key.1.clone();
-            refused(&mut s, "layout.update", change, "only scale bars take a halo");
+            refused(&mut s, "layout.update", change, "only scale bars and north arrows take a halo");
             let mut add = json!({"kind": kind});
             add[key.0] = key.1;
             refused(&mut s, "layout.addElement", add, key.0);

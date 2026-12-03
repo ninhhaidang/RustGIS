@@ -39,8 +39,8 @@ fn changed_indicators(kind: &ElementKind, v: &Value) -> Result<Vec<ExtentIndicat
 /// or when `p` has none. A bad value is an error, leaving nothing changed.
 pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<Option<ElementKind>, String> {
     match kind {
-        ElementKind::NorthArrow { frame, style, fill, outline, font, font_name } => {
-            if ["style", "fill", "outline", "font", "fallback"].iter().all(|k| p.get(k).is_none()) {
+        ElementKind::NorthArrow { frame, style, fill, outline, font, font_name, halo } => {
+            if ["style", "fill", "outline", "font", "fallback"].iter().chain(HALO_KEYS.iter()).all(|k| p.get(k).is_none()) {
                 return Ok(None);
             }
             let style = match given_name(p, "style", "classic, compass, triangle or star")? {
@@ -49,6 +49,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 None => *style,
             };
             let (font, font_name) = text_font(p, (*font, font_name.clone()))?;
+            let halo = text_halo(p, *halo)?;
             Ok(Some(ElementKind::NorthArrow {
                 frame: *frame,
                 style,
@@ -56,6 +57,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 outline: color(p, "outline", *outline)?,
                 font,
                 font_name,
+                halo,
             }))
         }
         ElementKind::ScaleBar {
@@ -439,7 +441,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ if gives_text_block(p) => return Err(ONLY_TEXT_BLOCK.into()),
         _ => None,
     };
-    if !bar && HALO_KEYS.iter().any(|k| gives(p, k)) {
+    if !bar && !matches!(kind_now, Some(ElementKind::NorthArrow { .. })) && HALO_KEYS.iter().any(|k| gives(p, k)) {
         return Err(ONLY_HALO.into());
     }
     // "unitLabel": null too, since it means something on a scale bar.

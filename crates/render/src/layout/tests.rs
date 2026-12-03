@@ -6779,6 +6779,7 @@ fn north_arrow_styles_differ_and_take_their_colours() {
                 fill,
                 Rgba::rgb(0x22, 0x22, 0x22),
                 crate::text::Face { bold: true, ..Default::default() },
+                Default::default(),
                 1.0,
                 0.0,
             )
@@ -6792,6 +6793,58 @@ fn north_arrow_styles_differ_and_take_their_colours() {
         assert!(filled > 50, "{:?} uses the fill colour", ArrowStyle::ALL[i]);
         for b in &all[i + 1..] {
             assert_ne!(a.data(), b.data(), "each style draws differently");
+        }
+    }
+}
+
+/// An arrow's halo (#3645) shows round its upright `N` in its colour, where the `N` is on a
+/// turned map too, and under the arrow: no pixel the plain arrow inks solid is painted over.
+#[test]
+fn a_north_arrows_halo_is_drawn_round_its_n_and_under_the_arrow() {
+    let draw = |on: bool, bearing: f64| {
+        let mut pm = Pixmap::new(80, 120).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        let halo = rustgis_map::layout::TextHalo { on, color: Some(Rgba::rgb(255, 0, 255)), width: 10.0 };
+        crate::canvas::with_canvas(&mut pm, |c| {
+            north_arrow(
+                c,
+                Rect::from_xywh(0.0, 0.0, 80.0, 120.0).unwrap(),
+                ArrowStyle::Triangle,
+                Rgba::rgb(0x22, 0x22, 0x22),
+                Rgba::rgb(0x22, 0x22, 0x22),
+                crate::text::Face { bold: true, ..Default::default() },
+                halo,
+                1.0,
+                bearing,
+            )
+        });
+        pm
+    };
+    let magenta = |p: &tiny_skia::PremultipliedColorU8| p.red() > 200 && p.green() < 60 && p.blue() > 200;
+    let ink = |p: &tiny_skia::PremultipliedColorU8| p.alpha() == 255 && p.red() == 0x22 && p.green() == 0x22 && p.blue() == 0x22;
+    // The mean position of the halo's pixels, as an offset from the middle of the arrow.
+    let lean = |pm: &Pixmap| {
+        let at: Vec<(f64, f64)> = (0..120)
+            .flat_map(|y| (0..80).map(move |x| (x, y)))
+            .filter(|&(x, y)| pm.pixel(x, y).is_some_and(|p| magenta(&p)))
+            .map(|(x, y)| (f64::from(x), f64::from(y)))
+            .collect();
+        assert!(at.len() > 50, "{}", at.len());
+        let n = at.len() as f64;
+        (at.iter().map(|p| p.0).sum::<f64>() / n - 40.0, at.iter().map(|p| p.1).sum::<f64>() / n - 60.0)
+    };
+    for bearing in [0.0, 90.0] {
+        let (plain, haloed) = (draw(false, bearing), draw(true, bearing));
+        assert!(!plain.pixels().iter().any(magenta));
+        for (before, after) in plain.pixels().iter().zip(haloed.pixels()) {
+            assert!(!ink(before) || ink(after), "{before:?} became {after:?}");
+        }
+        let (x, y) = lean(&haloed);
+        // North up the N is over the arrow; east up it is left of it.
+        if bearing == 0.0 {
+            assert!(x.abs() < 3.0 && y < -30.0, "{x}, {y}");
+        } else {
+            assert!(x < -30.0 && y.abs() < 3.0, "{x}, {y}");
         }
     }
 }
@@ -6812,6 +6865,7 @@ fn a_north_arrow_turns_with_its_frame() {
                 Rgba::rgb(0xFF, 0, 0),
                 Rgba::rgb(0x22, 0x22, 0x22),
                 crate::text::Face { bold: true, ..Default::default() },
+                Default::default(),
                 1.0,
                 bearing,
             )

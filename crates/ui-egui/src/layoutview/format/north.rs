@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 /// A north arrow's rows in the grid.
 pub(super) fn north_arrow_rows(app: &mut RustGisApp, ui: &mut Ui, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::NorthArrow { style, fill, outline, font, font_name, .. } = &e.kind else { return };
+    let ElementKind::NorthArrow { style, fill, outline, font, font_name, halo, .. } = &e.kind else { return };
     let id = e.id;
     let input_label = ui.label(tl!("Style"));
     egui::ComboBox::from_id_salt(("arrow_style", id))
@@ -42,4 +42,5 @@ pub(super) fn north_arrow_rows(app: &mut RustGisApp, ui: &mut Ui, e: &Element, u
         };
         update(app, change);
     }
+    crate::textform::halo_rows(app, ui, egui::Id::unique(("arrow_halo", id)), halo, *outline, update);
 }

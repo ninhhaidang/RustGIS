@@ -118,6 +118,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-north-arrow-font",
     "layout-scale-bar-font",
     "layout-scale-bar-halo",
+    "layout-north-arrow-halo",
     "field-generation",
     "field-package",
     FIELD_CONFLICTS,
