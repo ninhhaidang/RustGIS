@@ -616,6 +616,7 @@ impl Bridge<'_> {
             fields: l.dataset.fields.clone(),
             features,
             source: None,
+            dbf_encoding: None,
             crs: l.dataset.crs,
             crs_incomplete: false,
             zm_dropped: false,

@@ -2326,11 +2326,8 @@ fn a_streamed_shapefile_says_text_that_isnt_utf8_once_and_in_its_exports() {
     let dir = Dir(std::env::temp_dir().join(format!("rustgis-streamed-not-utf8-{}-{nanos}", std::process::id())));
     std::fs::create_dir_all(&dir.0).unwrap();
     // What the notice must carry: the count, the field and the replacement, not its wording.
-    // `encoding` is what the text was read in, and the end of the note says why: no `.cpg` named
-    // another encoding for UTF-8, or that the file declares the code page.
     let says = |t: &str, encoding: &str| {
-        let why = if encoding == "UTF-8" { "no .cpg file names another encoding".to_string() } else { format!("declares {encoding}") };
-        ["1 text value", "'NAME'", "U+FFFD", ".cpg", &format!("isn't valid {encoding}"), &why].iter().all(|k| t.contains(k))
+        ["1 text value", "'NAME'", "U+FFFD", ".cpg", &format!("isn't valid {encoding}")].iter().all(|k| t.contains(k))
     };
     // 臺北101 in Big5, and as many bytes of ASCII. The last value is named Big5 by its language
     // driver (0x4F) and ends in a lead byte; the one before it is valid Big5 and says nothing.
@@ -68032,4 +68029,124 @@ fn a_linked_geoparquet_that_lost_its_geometry_is_not_reopened() {
     let e = linked.error.clone().unwrap_or_default();
     assert!(!linked.is_open() && e.contains("no geometry column"), "{e}");
     std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn dbf_encoding_override_is_kept_across_add_data_routes() {
+    use base64::Engine;
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Cell, loss::LossCode};
+
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-dbf-encoding-{}-{nanos}", std::process::id())));
+    std::fs::create_dir(&dir.0).unwrap();
+    let dbf_path = dir.0.join("places.dbf");
+    let project_path = dir.0.join("places.rgis");
+    let expected = Cell::Text("東京".into());
+    let mut data = Dataset::new("places", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    data.push_next(Some(Geometry::Point(Coord::new(139.0, 35.0))), vec![Cell::Text("test".into())]);
+    let (mut parts, _) = rustgis_data::io::shapefile_parts(&data).unwrap();
+    let dbf = &mut parts.iter_mut().find(|(ext, _)| *ext == "dbf").unwrap().1;
+    dbf[29] = 0;
+    let row = u16::from_le_bytes([dbf[8], dbf[9]]) as usize;
+    dbf[row + 1..row + 5].copy_from_slice(&[0x93, 0x8c, 0x8b, 0x9e]);
+    let dbf = dbf.clone();
+    std::fs::write(&dbf_path, &dbf).unwrap();
+
+    let mut s = Session::new(Project::default());
+    for encoding in [json!(null), json!("UTF-8"), json!(" ")] {
+        let mark = s.notice_mark();
+        let added = s.run("layer.addData", &json!({"path": dbf_path, "encoding": encoding})).unwrap();
+        let fallback = &s.project.table(added["id"].as_u64().unwrap() as u32).unwrap().dataset;
+        assert_ne!(fallback.value(0, 0), &expected);
+        let losses: Vec<_> = s.notices_since(mark).iter().filter(|n| n.loss().is_some()).collect();
+        assert_eq!(losses.len(), 1, "{losses:?}");
+        assert_eq!(losses[0].loss(), Some(LossCode::ChangedEncoding));
+        assert!(losses[0].text.contains("name") && losses[0].text.contains("1 text"));
+    }
+
+    // An unusable declaration reports an assumption only when it must be consulted.
+    std::fs::write(dbf_path.with_extension("cpg"), "x-unknown").unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": dbf_path})).unwrap();
+    assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::AssumedEncoding)).count(), 1);
+    let mark = s.notice_mark();
+    let added = s.run("layer.addData", &json!({"path": dbf_path, "encoding": "CP932"})).unwrap();
+    let error = s.run("layer.addData", &json!({"path": dbf_path, "encoding": "unknown"})).unwrap_err();
+    assert!(error.contains("unsupported dBASE encoding") && error.contains("932"), "{error}");
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
+    s.project.save(&project_path).unwrap();
+    let reopened = Project::load(&project_path).unwrap();
+    let decoded = &reopened.table(added["id"].as_u64().unwrap() as u32).unwrap().dataset;
+    assert_eq!(decoded.value(0, 0), &expected);
+    assert_eq!(decoded.dbf_encoding.as_deref(), Some("CP932"));
+
+    // A conflicting .cpg in the archive also loses to the supplied code page.
+    let zip =
+        rustgis_data::zip::write(&parts.iter().map(|(ext, bytes)| (format!("places.{ext}"), bytes.clone())).collect::<Vec<_>>()).unwrap();
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run(
+        "layer.addDataBytes",
+        &json!({"fileName": "places.zip", "data": base64::engine::general_purpose::STANDARD.encode(&zip), "encoding": 932}),
+    )
+    .unwrap();
+    let id = s.download_started();
+    assert!(s.download_landed(id, dbf.clone()));
+    s.run("layer.addDownload", &json!({"id": id, "url": "https://example.org/places.dbf", "encoding": 932})).unwrap();
+    assert_eq!(s.map().layers[0].dataset.value(0, 0), &expected);
+    assert_eq!(s.project.tables[0].dataset.value(0, 0), &expected);
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
+
+    let (base, _) = serve_file(dbf, false);
+    let mark = s.notice_mark();
+    // A code page written as a decimal is the same code page; a fraction is no code page.
+    let error = s.run("layer.addUrl", &json!({"url": format!("{base}/remote.DBF?download=1"), "encoding": 932.5})).unwrap_err();
+    assert!(error.contains("unsupported dBASE encoding"), "{error}");
+    let added = s.run("layer.addUrl", &json!({"url": format!("{base}/remote.DBF?download=1"), "encoding": 932.0})).unwrap();
+    let table = s.project.table(added["id"].as_u64().unwrap() as u32).unwrap();
+    assert_eq!(table.dataset.value(0, 0), &expected);
+    assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none() && !n.text.contains("encoding was ignored")));
+
+    let (base, _) = serve_file(br#"{"type":"Point","coordinates":[1,2]}"#.to_vec(), false);
+    let mark = s.notice_mark();
+    s.run("layer.addUrl", &json!({"url": format!("{base}/point.geojson"), "encoding": "unknown"})).unwrap();
+    let ignored: Vec<_> =
+        s.notices_since(mark).iter().filter(|n| n.text == "encoding was ignored because the data has no Shapefile or dBASE text").collect();
+    assert_eq!(ignored.len(), 1);
+    assert_eq!(ignored[0].loss(), None);
+
+    let mark = s.notice_mark();
+    s.run("layer.addDataBytes", &json!({"fileName": "point.geojson", "data": base64::engine::general_purpose::STANDARD.encode(br#"{"type":"Point","coordinates":[1,2]}"#), "encoding": "unknown"})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.loss().is_none() && n.text.contains("encoding was ignored")));
+
+    for (ext, bytes) in &parts {
+        std::fs::write(dbf_path.with_extension(ext), bytes).unwrap();
+    }
+    let mut s = Session::new(Project::default());
+    let params = json!({"path": dbf_path.with_extension("shp"), "stream": true, "encoding": "Shift_JIS"});
+    let read = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &params).unwrap();
+    assert!(read.reads());
+    let read = read.run(&rustgis_analysis::control::Control::new()).unwrap();
+    crate::cmd::reads::read_land(&mut s, read).unwrap();
+    s.project.save(&project_path).unwrap();
+    let reopened = Project::load(&project_path).unwrap();
+    let source = reopened.maps[0].layers[0].source.as_ref().unwrap();
+    let (decoded, report) = source.read_all().unwrap();
+    assert_eq!(decoded.value(0, 0), &expected);
+    assert!(report.messages.iter().all(|note| note.loss.is_none()));
+}
+
+#[test]
+fn dbf_encoding_rejects_values_of_the_wrong_type() {
+    let mut s = Session::new(Project::default());
+    for encoding in [json!(true), json!([]), json!({})] {
+        let error = s.run("layer.addDataBytes", &json!({"fileName": "places.dbf", "data": "", "encoding": encoding})).unwrap_err();
+        assert!(error.contains("\"encoding\" must be a string or number"), "{encoding}: {error}");
+    }
 }

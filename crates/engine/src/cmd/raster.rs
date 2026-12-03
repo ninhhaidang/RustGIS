@@ -38,7 +38,7 @@ pub fn commands() -> Vec<C> {
             .inputs(crate::cmd::Inputs::single_layer).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).view()
             .params(r#"{"layer"?:name|id}"#),
         C::new("layer.addDataBytes", "Add Data (from file contents)", "Home › Add", add_bytes::<MAX_UPLOAD_BYTES>).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData)}"#),
+            .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData)}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: 1.., "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?, "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
@@ -1014,6 +1014,7 @@ pub(crate) fn bytes_is_jpeg2000(p: &Value) -> bool {
 /// Imports base64 file contents, applying the platform's upload cap before decoding.
 fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
     use base64::Engine;
+    let encoding = super::layer::dbf_encoding(p)?;
     let raw_name = ps(p, "fileName").ok_or("fileName is required")?;
     let name = bytes_file_name(raw_name).ok_or("fileName is required")?.to_string();
     let data = ps(p, "data").ok_or("data is required")?;
@@ -1023,7 +1024,7 @@ fn add_bytes<const LIMIT: usize>(s: &mut Session, p: &Value) -> CmdResult {
         return Err(rustgis_data::io::file_size_error(&name, LIMIT as u64));
     }
     let bytes = base64::engine::general_purpose::STANDARD.decode(data.as_bytes()).map_err(|e| format!("data: {e}"))?;
-    add_named_bytes(s, p, name, bytes, b(p, "zoom"))
+    add_named_bytes_read(s, p, name, bytes, b(p, "zoom"), ByteRead { encoding: encoding.as_deref(), ..Default::default() })
 }
 
 /// The system a WCS coverage was asked for in, for an answer that doesn't say its own: the one
@@ -1072,7 +1073,7 @@ pub(crate) fn coverage_system(s: &mut Session, p: &Value, url: &str) -> Option<r
 /// drops are read by path on the read queue, so a caller here is the command line, Python or a
 /// script, with no window to hold.
 pub(crate) fn add_named_bytes(s: &mut Session, p: &Value, name: String, bytes: Vec<u8>, zoom: Option<bool>) -> CmdResult {
-    add_named_bytes_read(s, p, name, bytes, zoom, None, None)
+    add_named_bytes_read(s, p, name, bytes, zoom, ByteRead::default())
 }
 
 /// [`add_named_bytes`] of a WCS coverage's answer asked for in `asked`, its own system: a GeoTIFF
@@ -1085,21 +1086,30 @@ pub(crate) fn add_coverage_bytes(
     bytes: Vec<u8>,
     asked: Option<rustgis_data::raster::Crs>,
 ) -> CmdResult {
-    add_named_bytes_read(s, p, name, bytes, None, None, asked)
+    add_named_bytes_read(s, p, name, bytes, None, ByteRead { asked, ..Default::default() })
 }
 
-/// [`add_named_bytes`], with a PDF's page drawn already off the frame (a download's,
-/// [`read_download_shared_page`]) instead of here, and a WCS coverage's own system it was asked
-/// for in (`asked`, for an answer that doesn't say it).
+/// Options supplied by the command that imports these bytes.
+#[derive(Default)]
+pub(crate) struct ByteRead<'a> {
+    pub drawn: Option<DownloadRead>,
+    pub asked: Option<rustgis_data::raster::Crs>,
+    pub encoding: Option<&'a str>,
+}
+
+/// Like [`add_named_bytes`], also accepts a PDF page drawn off the frame, a WCS coverage's
+/// requested CRS for an answer that doesn't say it, and an explicit dBASE encoding.
 pub(crate) fn add_named_bytes_read(
     s: &mut Session,
     p: &Value,
     name: String,
     bytes: Vec<u8>,
     zoom: Option<bool>,
-    drawn: Option<DownloadRead>,
-    asked: Option<rustgis_data::raster::Crs>,
+    ByteRead { drawn, asked, encoding }: ByteRead<'_>,
 ) -> CmdResult {
+    if !super::layer::takes_dbf_encoding(&name) {
+        super::layer::dbf_encoding_ignored(s, encoding);
+    }
     // A downloaded file of another kind would be read whole, its "fields" unheard (#3539).
     if super::layer::fields_given(p).is_some() && !super::layer::is_parquet_name(&name) {
         return Err(format!("{name}: {}", super::layer::ONLY_PARQUET_TABLES));
@@ -1173,7 +1183,7 @@ pub(crate) fn add_named_bytes_read(
     }
     // Files of several layers: zipped Shapefiles, KML/KMZ, GPX, GeoRSS, LandXML, CityJSON, CityGML.
     if rustgis_data::io::is_multi_layer_name(&name) {
-        return super::layer::add_layers(s, p, &name, &bytes, zoom, false);
+        return super::layer::add_layers(s, p, &name, &bytes, zoom, false, encoding);
     }
     // GeoParquet and FlatGeobuf uploads (binary vector files).
     if rustgis_data::source::is_source_name(&name) {
@@ -1181,7 +1191,7 @@ pub(crate) fn add_named_bytes_read(
     }
     // A standalone dBASE table is binary too, and uses the usual non-spatial table path.
     if name.to_ascii_lowercase().ends_with(".dbf") {
-        let read = rustgis_data::io::read_bytes(&name, &bytes).map_err(|e| e.to_string())?;
+        let read = rustgis_data::io::read_bytes_with_encoding(&name, &bytes, encoding).map_err(|e| e.to_string())?;
         return super::layer::add_read(s, p, read, zoom);
     }
     if name.to_ascii_lowercase().ends_with(".gz") && !rustgis_data::io::is_gzip_text_name(&name) {

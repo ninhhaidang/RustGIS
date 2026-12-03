@@ -473,11 +473,8 @@ pub fn not_utf8_note(fields: &[crate::Field], counts: &[usize], encoding: &str) 
         return None;
     }
     // A GeoPackage's text is UTF-8 by its standard: no file chooses another.
-    let (encoding, cause) = if encoding == GEOPACKAGE_TEXT {
-        ("UTF-8", "a GeoPackage holds its text in UTF-8".to_string())
-    } else {
-        (encoding, crate::dbf::cause(encoding))
-    };
+    let (encoding, cause) =
+        if encoding == GEOPACKAGE_TEXT { ("UTF-8", "a GeoPackage holds its text in UTF-8") } else { (encoding, crate::dbf::ENCODING_HINT) };
     let what = if total == 1 {
         format!("1 text value isn't valid {encoding} and was")
     } else {

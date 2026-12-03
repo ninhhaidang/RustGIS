@@ -304,7 +304,17 @@ code-only identifiers and GeoTIFF's coordinate transformation 17 don't name the 
 nothing. The datum's ellipsoid is retained for datum transformations and
 exported coordinate system definitions.
 
-Shapefile text uses a supported `.cpg` encoding, otherwise the `.dbf` code page, with UTF-8 as
+For a loose Shapefile on the desktop, enter a **dBASE encoding** in the Add Data dialog to
+override the file's encoding. Leave it blank to use the file metadata. The `encoding` command
+parameter also works for standalone dBASE tables and Shapefiles or dBASE tables inside a ZIP.
+For example, add a Japanese Shapefile without encoding metadata using
+`layer.addData {"path":"places.shp","encoding":932}` or Python
+`project.add_data("places.shp", encoding="Shift_JIS")`. For a browser upload, pass `encoding`
+to `layer.addDataBytes` with the dBASE file or zipped Shapefile. For a web address, use
+`layer.addUrl {"url":"https://example.org/places.dbf","encoding":932}`. An app completing a
+download can pass the same option to `layer.addDownload`. Saved projects keep the choice.
+
+Without an override, Shapefile text uses a supported `.cpg` encoding, otherwise the `.dbf` code page, with UTF-8 as
 the fallback. Keep the sidecar files together. RustGIS does not decode using `.cst`. When neither
 a usable `.cpg` nor a supported DBF language driver declares the encoding, an accompanying
 `.cst` produces an advisory: if you trust its encoding label, write that label to a

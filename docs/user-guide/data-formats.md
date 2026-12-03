@@ -55,8 +55,12 @@ GeoParquet or FlatGeobuf text column holding `<Null>` keeps it as text. Number, 
 fields read past the spaces (`' 2535'` in a number column is 2535). To clean the spaces, use
 `trim()` in Calculate Field; text typed into the attribute table is trimmed.
 
-Shapefile text uses the encoding in its `.cpg` sidecar first, then the language-driver code in
-the `.dbf` header. Include the `.cpg` when picking or dropping loose files in the web app.
+For Shapefile and standalone dBASE text, an explicit `encoding` (for example, `"Shift_JIS"`
+or `932`) takes precedence over file metadata. Use it in `layer.addData` or `layer.addDataBytes`
+for loose or zipped dBASE data. The host can also supply it in the internal
+`layer.addDownload` completion command. Other formats report that they ignored the option.
+Without an override, Shapefile text uses a supported `.cpg` first, then the language-driver
+code in the `.dbf` header. Include the `.cpg` when picking or dropping loose files in the web app.
 UTF-8 (including `65001`), DOS code pages such as CP437 and CP850 (numeric, `CP` or `IBM`
 labels), Windows code pages such as `1252`, `CP1252` and `Windows-1252`, ISO-8859 encodings
 and common East Asian encodings are supported. The Esri `0x57` DBF marker

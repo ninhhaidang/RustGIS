@@ -135,6 +135,16 @@ impl ShpSource {
     /// Opens a Shapefile with an optional source CRS replacing its `.prj`. The spatial index
     /// stays in native coordinates; requests and results use the chosen CRS for conversion.
     pub fn open_path_in(path: &Path, name: &str, crs: Option<crate::raster::Crs>) -> Result<ShpSource> {
+        Self::open_path_with_encoding(path, name, crs, None)
+    }
+
+    /// Opens a linked Shapefile with optional CRS and dBASE encoding overrides.
+    pub fn open_path_with_encoding(
+        path: &Path,
+        name: &str,
+        crs: Option<crate::raster::Crs>,
+        override_name: Option<&str>,
+    ) -> Result<ShpSource> {
         if let Some(c) = crs {
             c.transformer().map_err(DataError::Format)?;
         }
@@ -146,9 +156,13 @@ impl ShpSource {
         let stamps = [Stamp::of(path), Stamp::of(&dbf)];
         let mut notes = crate::loss::Notes::new();
         let table = read_table(&dbf)?;
-        let cpg = crate::dbf::read_cpg(path, table.ldid, &mut notes)?;
-        crate::dbf::unused_cst(cpg.as_deref(), table.ldid, || crate::dbf::has_cst(path), &mut notes);
-        let encoding = crate::dbf::encoding(cpg.as_deref(), table.ldid, &mut notes);
+        let encoding = match override_name {
+            Some(label) => crate::dbf::DbfEncoding::parse(label)?,
+            None => {
+                let cpg = crate::dbf::cpg_for_read(path, table.ldid, None, &mut notes)?;
+                crate::dbf::encoding(cpg.as_deref(), table.ldid, &mut notes)
+            }
+        };
         let shp_len = std::fs::metadata(path)?.len();
         if shp_len > u64::from(u32::MAX) {
             return Err(bad("the .shp is larger than the format's 4 GB"));

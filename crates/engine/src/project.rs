@@ -143,6 +143,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-legend-column-breaks",
     "layout-legend-one-row",
     "layout-picture-source",
+    DBF_ENCODING,
     "layout-scale-bar-details",
     "label-guide",
     "label-weight",
@@ -180,6 +181,8 @@ pub(crate) const PROJECT_CRS: &str = "project-crs";
 /// A project saved with a layout open (`Project::open_layout`, #3446): an older reader would
 /// save it again without it.
 pub(crate) const PROJECT_OPEN_LAYOUT: &str = "project-open-layout";
+/// A layer or table keeping the explicit encoding used to read its dBASE text.
+pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// Independent marker sizes alongside classified point colours (`Layer::size_by`).
 pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
 /// The most entries a document's `requires` may list: past it the document is refused without
@@ -632,6 +635,8 @@ struct TableFile {
     #[serde(default)]
     source: Option<String>,
     #[serde(default)]
+    dbf_encoding: Option<String>,
+    #[serde(default)]
     crs: Option<rustgis_data::raster::Crs>,
     #[serde(default)]
     crs_incomplete: bool,
@@ -645,7 +650,7 @@ struct TableFile {
 impl From<TableFile> for Table {
     /// Loads stored data under a fresh runtime identity, never one supplied by the file.
     fn from(t: TableFile) -> Self {
-        let TableFile { id, name, geometry_type, fields, features, source, crs, crs_incomplete, zm_dropped, held_in } = t;
+        let TableFile { id, name, geometry_type, fields, features, source, dbf_encoding, crs, crs_incomplete, zm_dropped, held_in } = t;
         Table {
             id,
             instance_id: next_table_instance(),
@@ -655,6 +660,7 @@ impl From<TableFile> for Table {
                 fields,
                 features: features.into(),
                 source,
+                dbf_encoding,
                 crs,
                 crs_incomplete,
                 zm_dropped,
@@ -3040,6 +3046,7 @@ impl Durable for Table {
             fields: _,
             features: _,
             source: provenance,
+            dbf_encoding: _,
             crs: _,
             crs_incomplete: _,
             zm_dropped: _,

@@ -74,17 +74,7 @@ fn named_parts(field: &[u8], text: &[u8], ldid: u8, cpg: Option<&[u8]>, rows: us
         .collect()
 }
 
-/// Why text was read as UTF-8, as the notes of text that isn't UTF-8 end.
-const NO_OTHER_ENCODING: &str = "no .cpg file names another encoding RustGIS reads (a .cpg file containing 950 names Big5)";
-
-/// The end of a notice of text that isn't valid in `encoding`: UTF-8 is read when no `.cpg` names
-/// another, so it says that; another encoding was declared, so it names it.
-fn cause(encoding: &str) -> String {
-    match encoding {
-        "UTF-8" => NO_OTHER_ENCODING.to_string(),
-        other => format!("the .cpg or the .dbf's language driver declares {other}"),
-    }
-}
+const ENCODING_HINT: &str = "if the file uses another code page, supply it with encoding or a .cpg file";
 
 /// What a read of `places` says of `values` text values of its field `field` that aren't valid in `encoding`.
 fn invalid_note(values: usize, field: &str, encoding: &str) -> String {
@@ -92,14 +82,13 @@ fn invalid_note(values: usize, field: &str, encoding: &str) -> String {
         1 => format!("1 text value isn't valid {encoding} and was"),
         n => format!("{n} text values aren't valid {encoding} and were"),
     };
-    format!("places: {what} read with U+FFFD in place of the bytes that can't be read, in '{field}'; {}", cause(encoding))
+    format!("places: {what} read with U+FFFD in place of the bytes that can't be read, in '{field}'; {ENCODING_HINT}")
 }
 
 /// What opening a `.dbf` says of its one field name that isn't valid in `encoding`, the first column.
 fn invalid_name_note(encoding: &str) -> String {
     format!(
-        "1 field name isn't valid {encoding} and was read with U+FFFD in place of the bytes that can't be read, in field 1; {}",
-        cause(encoding)
+        "1 field name isn't valid {encoding} and was read with U+FFFD in place of the bytes that can't be read, in field 1; {ENCODING_HINT}"
     )
 }
 
@@ -523,6 +512,18 @@ fn dos_support_preserves_other_encodings_and_lossy_utf8_fallback() {
         let said = if replaced { vec![not_utf8_note(1, "name")] } else { Vec::new() };
         assert_eq!(texts(&layers[0].1.messages), said, "{expected}");
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn dbf_encoding_override_survives_reading_a_zip_by_path() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("places.zip");
+    let files = parts(b"\x93\x8c\x8b\x9e", 0, Some(b"UTF-8"));
+    std::fs::write(&path, rustgis_data::zip::write(&files).unwrap()).unwrap();
+    let (ds, report) = io::read_path_with_encoding(&path, Some("CP932")).unwrap();
+    assert_eq!(ds.value(0, 0), &Value::Text("東京".into()));
+    assert!(report.messages.iter().all(|note| note.loss.is_none()), "{:?}", report.messages);
 }
 
 #[cfg(not(target_arch = "wasm32"))]

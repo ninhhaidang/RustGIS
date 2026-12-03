@@ -206,6 +206,7 @@ fn layer_geojson(inputs: &dyn Inputs, name: &str) -> Result<Value, String> {
         fields: ds.fields.clone(),
         features: sel.iter().filter_map(|&i| ds.features.get(i).cloned()).collect(),
         source: None,
+        dbf_encoding: None,
         crs: None,
         crs_incomplete: false,
         zm_dropped: false,

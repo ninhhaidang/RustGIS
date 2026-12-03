@@ -1,6 +1,7 @@
 # Shapefile DBF language drivers
 
-A valid `.cpg` takes precedence over the language driver ID (LDID, byte 29 of the `.dbf`
+An explicit `encoding` in Add Data takes precedence over both declarations. Otherwise,
+a valid `.cpg` takes precedence over the language driver ID (LDID, byte 29 of the `.dbf`
 header). Without a usable `.cpg`, the following inventory describes RustGIS's LDID decoding.
 All numbers in the marker column are hexadecimal. These are language-driver identifiers,
 not the numeric code-page labels accepted in a `.cpg`.
@@ -65,8 +66,7 @@ fields, and another counts such field names. A file whose text is all valid UTF-
 
 Text read in a code page that is decoded here (932 Shift_JIS, 936 GBK, 949 EUC-KR, 950 Big5, the
 Windows pages and the rest) is counted the same way when its bytes aren't valid in that page: the
-notices say how many values and field names, in which fields, and that the `.cpg` or the `.dbf`'s
-language driver declares it. The DOS pages (437, 850, 852, 861, 865) give every byte a
+notices name the encoding, the affected fields and the count of changed values and field names. The DOS pages (437, 850, 852, 861, 865) give every byte a
 character, so nothing in them is replaced.
 
 The existing transitive `yore` 1.4.0 package has CP737, CP857, CP860 and CP863 decoders,

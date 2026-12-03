@@ -288,11 +288,11 @@ fn read_city_member(file_name: &str, bytes: &[u8], crs: Option<Crs>) -> Result<V
 /// LandXML, RSS, Atom, GeoRSS, XML that isn't a city model) stays within [`BYTES_FLOOR`], as
 /// before #2408; the others take [`max_bytes`].
 pub fn read_layers(file_name: &str, bytes: &[u8]) -> Result<Vec<LayerRead>> {
-    read_layers_inner(file_name, bytes, true)
+    read_layers_inner(file_name, bytes, true, None)
 }
 
 /// Keeps the loose-file GML fallback off when reading archive members.
-fn read_layers_inner(file_name: &str, bytes: &[u8], gml_application_members: bool) -> Result<Vec<LayerRead>> {
+fn read_layers_inner(file_name: &str, bytes: &[u8], gml_application_members: bool, encoding: Option<&str>) -> Result<Vec<LayerRead>> {
     let ext = Path::new(file_name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     // KML and KMZ, LandXML, RSS, Atom, GeoRSS and other XML that isn't a city model are read as
     // they are added, on the desktop's UI thread, never ahead: within [`BYTES_FLOOR`] whatever the
@@ -306,7 +306,7 @@ fn read_layers_inner(file_name: &str, bytes: &[u8], gml_application_members: boo
     let plain =
         |v: Vec<(Dataset, ReadReport)>| v.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new() }).collect();
     let mut out: Vec<LayerRead> = match ext.as_str() {
-        "zip" => read_zip_layers(file_name, bytes, &CsvOptions::default())?,
+        "zip" => read_zip_layers_with_encoding(file_name, bytes, &CsvOptions::default(), encoding)?,
         "kml" | "kmz" => crate::kml::read(file_name, bytes)?
             .into_iter()
             .map(|l| LayerRead { dataset: l.dataset, report: l.report, styles: l.styles })
@@ -424,8 +424,8 @@ pub fn sniff_extension(bytes: &[u8]) -> Option<&'static str> {
 }
 
 /// The first layer of a file holding several ([`read_layers`]), saying what else it holds.
-fn first_layer(file_name: &str, bytes: &[u8]) -> Result<(Dataset, ReadReport)> {
-    let layers = read_layers(file_name, bytes)?;
+fn first_layer(file_name: &str, bytes: &[u8], encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
+    let layers = read_layers_inner(file_name, bytes, true, encoding)?;
     let rest: Vec<String> = layers.iter().skip(1).map(|l| l.dataset.name.clone()).collect();
     let first = layers.into_iter().next().ok_or_else(|| DataError::Format(format!("{file_name}: empty")))?;
     let mut first = (first.dataset, first.report);
@@ -440,6 +440,11 @@ fn first_layer(file_name: &str, bytes: &[u8]) -> Result<(Dataset, ReadReport)> {
 /// file name's extension. A Shapefile needs its sidecar files, so it comes zipped (`.zip`, whose
 /// first layer is read).
 pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<(Dataset, ReadReport)> {
+    read_bytes_with_encoding(file_name, bytes, None)
+}
+
+/// Reads an upload, optionally choosing the encoding for dBASE text in a table or ZIP.
+pub fn read_bytes_with_encoding(file_name: &str, bytes: &[u8], encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
     let path = Path::new(file_name);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
@@ -451,8 +456,8 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<(Dataset, ReadReport)
     let mut out = match ext.as_str() {
         // A CityJSON model or a TopoJSON topology named .json: its first layer, saying what else
         // it holds.
-        "json" if is_cityjson(file_name, bytes) => return first_layer(file_name, bytes),
-        "json" if crate::topojson::looks_like_topojson(text()?) => return first_layer(file_name, bytes),
+        "json" if is_cityjson(file_name, bytes) => return first_layer(file_name, bytes, encoding),
+        "json" if crate::topojson::looks_like_topojson(text()?) => return first_layer(file_name, bytes, encoding),
         "geojson" | "json" => read_geojson(text()?, &name)?,
         "csv" | "tsv" | "txt" | "dat" => read_delimited_bytes(file_name, bytes, &CsvOptions::default())?,
         "gz" => read_gzip_text(bytes, file_name, &CsvOptions::default())?,
@@ -464,13 +469,13 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<(Dataset, ReadReport)
                 "shp on its own: add it together with its .dbf, which it needs, and its .shx and .prj if it has them (pick or drop them at once), or add them zipped".into(),
             ));
         }
-        "dbf" => read_dbf(bytes.to_vec(), None, &name, &mut csv_memory_budget())?,
+        "dbf" => read_dbf(bytes.to_vec(), None, &name, &mut csv_memory_budget(), encoding)?,
         "shx" | "prj" | "cpg" => {
             return Err(DataError::Unsupported(format!("{ext} on its own: it is part of a Shapefile; add it together with its .shp")));
         }
         // The first layer (`read_layers` reads them all), saying what else the file holds.
-        "xml" if is_citygml(file_name, bytes) => return first_layer(file_name, bytes),
-        "zip" | "kml" | "kmz" | "gpx" | "gml" | "dxf" | "pbf" | "topojson" => return first_layer(file_name, bytes),
+        "xml" if is_citygml(file_name, bytes) => return first_layer(file_name, bytes, encoding),
+        "zip" | "kml" | "kmz" | "gpx" | "gml" | "dxf" | "pbf" | "topojson" => return first_layer(file_name, bytes, encoding),
         "las" | "laz" => crate::lidar::read_bytes(bytes, &name, None)?,
         // A copy, since only borrowed bytes are given; `read_owned` takes them without one.
         e if crate::source::EXTENSIONS.contains(&e) => return read_owned(file_name, bytes.to_vec()),
@@ -502,8 +507,13 @@ pub fn read_owned(file_name: &str, bytes: Vec<u8>) -> Result<(Dataset, ReadRepor
 
 /// Reads a vector file by extension.
 pub fn read_path(path: &Path) -> Result<(Dataset, ReadReport)> {
+    read_path_with_encoding(path, None)
+}
+
+/// Reads a vector file, optionally overriding the dBASE encoding of a loose or zipped Shapefile or table.
+pub fn read_path_with_encoding(path: &Path, encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
     if let Some(shp) = shapefile_for_dbf(path) {
-        return read_path(&shp);
+        return read_path_with_encoding(&shp, encoding);
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
@@ -514,7 +524,7 @@ pub fn read_path(path: &Path) -> Result<(Dataset, ReadReport)> {
             // A CityJSON model or a TopoJSON topology named .json, as read_bytes reads it.
             let leaf = path.file_name().and_then(|n| n.to_str()).unwrap_or("layer.json");
             if ext == "json" && (is_cityjson(leaf, text.as_bytes()) || crate::topojson::looks_like_topojson(&text)) {
-                first_layer(leaf, text.as_bytes())?
+                first_layer(leaf, text.as_bytes(), None)?
             } else {
                 read_geojson(&text, &name)?
             }
@@ -533,16 +543,15 @@ pub fn read_path(path: &Path) -> Result<(Dataset, ReadReport)> {
             let mut notes = crate::loss::Notes::new();
             let bytes = std::fs::read(path)?;
             let ldid = bytes.get(29).copied().unwrap_or(0);
-            let cpg = crate::dbf::read_cpg(path, ldid, &mut notes)?;
-            crate::dbf::unused_cst(cpg.as_deref(), ldid, || crate::dbf::has_cst(path), &mut notes);
-            let (ds, mut report) = read_dbf(bytes, cpg.as_deref(), &name, &mut csv_memory_budget())?;
+            let cpg = crate::dbf::cpg_for_read(path, ldid, encoding, &mut notes)?;
+            let (ds, mut report) = read_dbf(bytes, cpg.as_deref(), &name, &mut csv_memory_budget(), encoding)?;
             report.messages.extend(notes.prefixed(&name));
             (ds, report)
         }
-        "shp" => read_shapefile_in(path, &name, None)?,
+        "shp" => read_shapefile_with_encoding(path, &name, None, encoding)?,
         "zip" | "kml" | "kmz" | "gpx" | "gml" | "dxf" | "pbf" | "topojson" => {
             check_size(path)?;
-            read_bytes(&path.display().to_string(), &crate::provenance::read(path)?)?
+            read_bytes_with_encoding(&path.display().to_string(), &crate::provenance::read(path)?, encoding)?
         }
         "xml" => {
             check_size(path)?;
@@ -4310,6 +4319,11 @@ pub fn dbf_sidecar(path: &Path) -> std::path::PathBuf {
 /// Reads a Shapefile with an optional source CRS replacing its `.prj`, before any geometry is
 /// converted. This changes only interpretation; the files on disk are never modified.
 pub fn read_shapefile_in(path: &Path, name: &str, crs: Option<Crs>) -> Result<(Dataset, ReadReport)> {
+    read_shapefile_with_encoding(path, name, crs, None)
+}
+
+/// Reads a Shapefile with optional CRS and dBASE encoding overrides.
+pub fn read_shapefile_with_encoding(path: &Path, name: &str, crs: Option<Crs>, encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
     check_size_with(path, shapefile_size_error)?;
     let dbf = dbf_sidecar(path);
     if !dbf.is_file() {
@@ -4326,10 +4340,9 @@ pub fn read_shapefile_in(path: &Path, name: &str, crs: Option<Crs>) -> Result<(D
     let dbf = crate::provenance::read(dbf)?;
     // The `.dbf`'s language driver, for what an unreadable `.cpg` falls back to.
     let ldid = dbf.get(29).copied().unwrap_or(0);
-    let cpg = crate::dbf::read_cpg(path, ldid, &mut notes)?;
-    crate::dbf::unused_cst(cpg.as_deref(), ldid, || crate::dbf::has_cst(path), &mut notes);
+    let cpg = crate::dbf::cpg_for_read(path, ldid, encoding, &mut notes)?;
     let parts = ShapefileParts { shp, shx, dbf, prj: crate::raster::read_prj(path), cpg };
-    let (ds, mut report) = read_shapefile_parts(parts, name, crs)?;
+    let (ds, mut report) = read_shapefile_parts_with_encoding(parts, name, crs, encoding)?;
     report.messages.extend(notes.prefixed(name));
     Ok((ds, report))
 }
@@ -4565,7 +4578,12 @@ pub fn read_zip_in(file_name: &str, bytes: &[u8], crs: Option<Crs>) -> Result<Ve
 /// as [`read_zip_in`] says. A table that lacks a column named is read without them, with a notice
 /// naming it and the column; other members ignore the columns and the delimiter.
 pub fn read_zip_layers(file_name: &str, bytes: &[u8], opts: &CsvOptions) -> Result<Vec<LayerRead>> {
-    read_zip_layers_budget(file_name, bytes, opts, &mut csv_memory_budget())
+    read_zip_layers_with_encoding(file_name, bytes, opts, None)
+}
+
+/// Reads the layers of a ZIP, optionally overriding the encoding of its dBASE members.
+pub fn read_zip_layers_with_encoding(file_name: &str, bytes: &[u8], opts: &CsvOptions, encoding: Option<&str>) -> Result<Vec<LayerRead>> {
+    read_zip_layers_budget(file_name, bytes, opts, &mut csv_memory_budget(), encoding)
 }
 
 /// Whether a zip member's path ends as a vector tile set's do, `…/<z>/<x>/<y>.pbf`.
@@ -4578,7 +4596,7 @@ fn is_tile_path(n: &str) -> bool {
 
 /// [`read_zip_layers_budget`] without the styles.
 fn read_zip_budget(file_name: &str, bytes: &[u8], crs: Option<Crs>, budget: &mut usize) -> Result<Vec<(Dataset, ReadReport)>> {
-    Ok(read_zip_layers_budget(file_name, bytes, &CsvOptions { crs, ..Default::default() }, budget)?
+    Ok(read_zip_layers_budget(file_name, bytes, &CsvOptions { crs, ..Default::default() }, budget, None)?
         .into_iter()
         .map(|l| (l.dataset, l.report))
         .collect())
@@ -4586,7 +4604,13 @@ fn read_zip_budget(file_name: &str, bytes: &[u8], crs: Option<Crs>, budget: &mut
 
 /// Delimited, dBASE, workbook, LandXML and multi-layer members (KML, GPX and the like) share one
 /// allowance, including gzip members whose text is nested in ZIP.
-fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budget: &mut usize) -> Result<Vec<LayerRead>> {
+fn read_zip_layers_budget(
+    file_name: &str,
+    bytes: &[u8],
+    opts: &CsvOptions,
+    budget: &mut usize,
+    encoding: Option<&str>,
+) -> Result<Vec<LayerRead>> {
     let crs = opts.crs;
     // The tables' options: not every member holds the columns given.
     let member = CsvOptions { columns_optional: true, ..opts.clone() };
@@ -4620,6 +4644,9 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
             return false;
         }
         let e = ext_of(n);
+        if encoding.is_some() && matches!(e.as_str(), "cpg" | "cst") {
+            return false;
+        }
         if e == "cst" && !is_resource_fork(n) {
             cst_names.borrow_mut().insert(lower(n));
             return false; // Presence only: never inflate or validate this optional member.
@@ -4642,6 +4669,11 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
     let stem = |n: &str| lower(n.get(..n.len().saturating_sub(ext_of(n).len() + 1)).unwrap_or(n));
     // Entries are taken out as they're used, so no file's bytes are copied.
     let mut entries: Vec<Option<(String, Vec<u8>)>> = entries.into_iter().map(Some).collect();
+    if let Some(encoding) = encoding
+        && entries.iter().flatten().any(|(name, _)| ext_of(name) == "dbf")
+    {
+        crate::dbf::DbfEncoding::parse(encoding)?;
+    }
     let mut shps: Vec<String> = entries.iter().flatten().filter(|(n, _)| ext_of(n) == "shp").map(|(n, _)| n.clone()).collect();
     shps.sort();
     let shp_stems: Vec<_> = shps.iter().map(|n| stem(n)).collect();
@@ -4672,13 +4704,15 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
             continue;
         };
         let mut advisory = crate::loss::Notes::new();
-        crate::dbf::unused_cst(
-            cpg.as_deref(),
-            dbf.get(29).copied().unwrap_or(0),
-            || cst_names.contains(&format!("{base}.cst")),
-            &mut advisory,
-        );
-        match read_shapefile_parts(ShapefileParts { shp, shx, dbf, prj, cpg }, &name, crs) {
+        if encoding.is_none() {
+            crate::dbf::unused_cst(
+                cpg.as_deref(),
+                dbf.get(29).copied().unwrap_or(0),
+                || cst_names.contains(&format!("{base}.cst")),
+                &mut advisory,
+            );
+        }
+        match read_shapefile_parts_with_encoding(ShapefileParts { shp, shx, dbf, prj, cpg }, &name, crs, encoding) {
             Ok((mut dataset, mut report)) => {
                 report.messages.extend(advisory.prefixed(&name));
                 dataset.source = Some(format!("{file_name}/{n}"));
@@ -4750,13 +4784,15 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
             let cpg = take(&mut entries, &stem(&n), "cpg").map(|(_, b)| b);
             let name = Path::new(leaf).file_stem().and_then(|s| s.to_str()).unwrap_or("table");
             let mut advisory = crate::loss::Notes::new();
-            crate::dbf::unused_cst(
-                cpg.as_deref(),
-                b.get(29).copied().unwrap_or(0),
-                || cst_names.contains(&format!("{}.cst", stem(&n))),
-                &mut advisory,
-            );
-            read_dbf(b, cpg.as_deref(), name, budget).map(|(ds, mut report)| {
+            if encoding.is_none() {
+                crate::dbf::unused_cst(
+                    cpg.as_deref(),
+                    b.get(29).copied().unwrap_or(0),
+                    || cst_names.contains(&format!("{}.cst", stem(&n))),
+                    &mut advisory,
+                );
+            }
+            read_dbf(b, cpg.as_deref(), name, budget, encoding).map(|(ds, mut report)| {
                 report.messages.extend(advisory.prefixed(name));
                 plain(vec![(ds, report)])
             })
@@ -4800,7 +4836,7 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
                     Err(e) => skipped.push(format!("{n}'s ground overlays, which couldn't be counted ({e})")),
                 }
             }
-            read_layers_inner(leaf, &b, false).and_then(|layers| {
+            read_layers_inner(leaf, &b, false, None).and_then(|layers| {
                 // A KML's styles stay with its layers.
                 let styles = layers.iter().flat_map(|l| &l.styles).fold(0usize, |sum, (id, _)| {
                     sum.saturating_add(std::mem::size_of::<(String, crate::kml::Style)>()).saturating_add(id.capacity())
@@ -4890,6 +4926,15 @@ fn read_zip_layers_budget(file_name: &str, bytes: &[u8], opts: &CsvOptions, budg
             cap(tables_lacking).join("; ")
         ));
     }
+    if encoding.is_some()
+        && out.iter().all(|layer| layer.dataset.dbf_encoding.is_none())
+        && let Some(first) = out.first_mut()
+    {
+        first
+            .report
+            .messages
+            .push(format!("{file_name}: encoding was ignored because the archive has no readable Shapefile or dBASE data"));
+    }
     if let Some(first) = out.first_mut()
         && !skipped.is_empty()
     {
@@ -4954,10 +4999,13 @@ struct DbfRead {
 
 /// Opens dBASE attributes with the Shapefile reader's code-page and date/number handling.
 /// `name` is the layer's, for the error of a `.dbf` it can't open.
-fn dbf_reader(mut bytes: Vec<u8>, cpg: Option<&[u8]>, name: &str) -> Result<DbfRead> {
+fn dbf_reader(mut bytes: Vec<u8>, cpg: Option<&[u8]>, name: &str, override_name: Option<&str>) -> Result<DbfRead> {
     use std::io::Cursor;
     let mut declared = crate::loss::Notes::new();
-    let encoding = crate::dbf::encoding(cpg, bytes.get(29).copied().unwrap_or(0), &mut declared);
+    let encoding = match override_name {
+        Some(label) => crate::dbf::DbfEncoding::parse(label)?,
+        None => crate::dbf::encoding(cpg, bytes.get(29).copied().unwrap_or(0), &mut declared),
+    };
     let mut encoding_notes = declared;
     // Counted before a date column is marked a character one below: its values aren't text.
     let (names, not_utf8) = crate::dbf::not_utf8(&bytes, &encoding);
@@ -5001,9 +5049,16 @@ fn dbf_reader(mut bytes: Vec<u8>, cpg: Option<&[u8]>, name: &str) -> Result<DbfR
 /// Charges retained rows and cell allocations, with room for vector capacity, against the
 /// same budget as delimited tables; archive members share the remaining allowance.
 /// The bounded file read and header decoding finish before cancellation can be observed.
-fn read_dbf(bytes: Vec<u8>, cpg: Option<&[u8]>, name: &str, budget: &mut usize) -> Result<(Dataset, ReadReport)> {
-    let DbfRead { mut reader, fields, decimals, mut report, not_utf8, deleted, encoding } = dbf_reader(bytes, cpg, name)?;
+fn read_dbf(
+    bytes: Vec<u8>,
+    cpg: Option<&[u8]>,
+    name: &str,
+    budget: &mut usize,
+    override_name: Option<&str>,
+) -> Result<(Dataset, ReadReport)> {
+    let DbfRead { mut reader, fields, decimals, mut report, not_utf8, deleted, encoding } = dbf_reader(bytes, cpg, name, override_name)?;
     let mut ds = Dataset::new(name, GeometryType::None, fields);
+    ds.dbf_encoding = override_name.map(str::to_owned);
     let mut counts = DbfCounts::new(ds.fields.len(), not_utf8, encoding);
     let allowance = *budget;
     let mut left = allowance;
@@ -5181,18 +5236,24 @@ pub(crate) struct ShapefileParts {
 
 /// Decodes attributes and shapes together, tracking geometry lost during CRS conversion so
 /// a later projection definition cannot silently repair an incomplete layer.
-pub(crate) fn read_shapefile_parts(parts: ShapefileParts, name: &str, crs: Option<Crs>) -> Result<(Dataset, ReadReport)> {
+pub(crate) fn read_shapefile_parts_with_encoding(
+    parts: ShapefileParts,
+    name: &str,
+    crs: Option<Crs>,
+    override_name: Option<&str>,
+) -> Result<(Dataset, ReadReport)> {
     use shapefile::Shape;
     use std::io::Cursor;
     let fmt = |e: shapefile::Error| DataError::Format(format!("Shapefile: {e}"));
     let DbfRead { reader: mut dbf, fields, decimals, mut report, not_utf8, deleted, encoding } =
-        dbf_reader(parts.dbf, parts.cpg.as_deref(), name)?;
+        dbf_reader(parts.dbf, parts.cpg.as_deref(), name, override_name)?;
     let mut shapes = match parts.shx {
         Some(shx) => shapefile::ShapeReader::with_shx(Cursor::new(parts.shp), Cursor::new(shx)),
         None => shapefile::ShapeReader::new(Cursor::new(parts.shp)),
     }
     .map_err(fmt)?;
     let mut ds = Dataset::new(name, GeometryType::None, fields);
+    ds.dbf_encoding = override_name.map(str::to_owned);
     // A system given or in a `.prj` (even one that can't be used, said on its own) isn't one
     // RustGIS assumed.
     let declared = crs.is_some() || parts.prj.is_some();
@@ -11067,11 +11128,11 @@ mod tests {
         let (parts, _) = shapefile_parts(&ds).unwrap();
         let bytes = &parts.iter().find(|(ext, _)| *ext == "dbf").unwrap().1;
         let mut left = 1 << 20;
-        let (table, report) = read_dbf(bytes.clone(), None, "small", &mut left).unwrap();
+        let (table, report) = read_dbf(bytes.clone(), None, "small", &mut left, None).unwrap();
         assert_eq!(table.features.len(), 32);
         assert!(report.messages.is_empty());
         let cost = (1 << 20) - left;
-        let error = read_dbf(bytes.clone(), None, "small", &mut (cost - 1)).unwrap_err();
+        let error = read_dbf(bytes.clone(), None, "small", &mut (cost - 1), None).unwrap_err();
         assert!(matches!(error, DataError::Format(_)) && error.to_string().contains("memory budget"), "{error}");
         let zip = crate::zip::write(&[("a.dbf".into(), bytes.clone()), ("b.dbf".into(), bytes.clone())]).unwrap();
         let limited = read_zip_budget("tables.zip", &zip, None, &mut { cost }).unwrap();

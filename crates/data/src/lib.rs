@@ -477,6 +477,9 @@ pub struct Dataset {
     /// Where it was read from, if anywhere.
     #[serde(default)]
     pub source: Option<String>,
+    /// Explicit dBASE encoding used to interpret the source text.
+    #[serde(default)]
+    pub dbf_encoding: Option<String>,
     /// The coordinate system it was read in, when that isn't longitude/latitude: what an export
     /// writes by default. Its geometry is in [`Dataset::held_in`], which is this system for a file
     /// read now or a project saved by this release, and longitude/latitude for one a project saved
@@ -528,6 +531,7 @@ impl Dataset {
             fields: _,
             features: _,
             source: _,
+            dbf_encoding: _,
             crs,
             crs_incomplete: _,
             zm_dropped: _,
@@ -785,7 +789,7 @@ impl Serialize for Dataset {
     /// Saves CRS recovery and dropped Z/M state with the dataset, but omits disposable streamed rows.
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeStruct;
-        let mut st = s.serialize_struct("Dataset", 8)?;
+        let mut st = s.serialize_struct("Dataset", 10)?;
         st.serialize_field("name", &self.name)?;
         st.serialize_field("geometry_type", &self.geometry_type)?;
         st.serialize_field("fields", &self.fields)?;
@@ -793,6 +797,11 @@ impl Serialize for Dataset {
         // In the system it holds them in, exactly, as it reads them back (`held_in`, below).
         st.serialize_field("features", if self.windowed { none } else { self.features.as_slice() })?;
         st.serialize_field("source", &self.source)?;
+        if let Some(encoding) = &self.dbf_encoding {
+            st.serialize_field("dbf_encoding", encoding)?;
+        } else {
+            st.skip_field("dbf_encoding")?;
+        }
         if let Some(crs) = &self.crs {
             st.serialize_field("crs", crs)?;
         } else {
@@ -1147,6 +1156,7 @@ impl Dataset {
             fields,
             features: Features::default(),
             source: None,
+            dbf_encoding: None,
             crs: None,
             crs_incomplete: false,
             zm_dropped: false,

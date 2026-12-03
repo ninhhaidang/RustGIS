@@ -48,6 +48,17 @@ impl DbfEncoding {
         }
     }
 
+    pub(crate) fn parse(name: &str) -> crate::Result<Self> {
+        if name.len() <= MAX_CPG_BYTES
+            && let Some(encoding) = Self::from_name(name.trim())
+        {
+            return Ok(encoding);
+        }
+        Err(crate::DataError::Format(
+            "unsupported dBASE encoding; use an ASCII-compatible WHATWG encoding name (such as UTF-8, Shift_JIS, GBK, EUC-KR, Big5 or windows-1252) or code page 437, 850, 852, 861, 865, 866, 874, 932, 936, 949, 950, 10000, 10007, 1250–1258 or 65001".into(),
+        ))
+    }
+
     fn from_number(number: u16) -> Option<Self> {
         // DOS 437, 850, 852, 861 and 865 go to dbase's OEM adapter; DOS 866 and the other pages
         // decoded here keep encoding_rs, because dbase's yore adapter is strict for those and can
@@ -192,17 +203,8 @@ fn page_name(page: u16) -> Option<&'static str> {
     })
 }
 
-/// The end of each note of text that isn't UTF-8: why a `.dbf`'s text was read as UTF-8, and what
-/// names another encoding. A `.cpg` comes before the code page, so text is read as UTF-8 only when
-/// no `.cpg` names another encoding RustGIS reads: the file names none, names UTF-8, or names a
-/// code page RustGIS can't decode.
-pub(crate) const NO_OTHER_ENCODING: &str = "no .cpg file names another encoding RustGIS reads (a .cpg file containing 950 names Big5)";
-
-/// The end of each note of text that isn't valid in `encoding`: for UTF-8, why the text was read as
-/// it ([`NO_OTHER_ENCODING`]); for another, that the file declares it.
-pub(crate) fn cause(encoding: &str) -> String {
-    if encoding == "UTF-8" { NO_OTHER_ENCODING.to_string() } else { format!("the .cpg or the .dbf's language driver declares {encoding}") }
-}
+/// Advice in a loss notice for DBF text that could not be decoded.
+pub(crate) const ENCODING_HINT: &str = "if the file uses another code page, supply it with encoding or a .cpg file";
 
 /// What opening a `.dbf` says of its field names that aren't valid in its `encoding` ([`not_utf8`]),
 /// naming the first five by their column (from 1). `None` when there are none.
@@ -214,11 +216,8 @@ pub(crate) fn not_utf8_names_note(columns: &[usize], encoding: &str) -> Option<c
     };
     let named: Vec<String> = columns.iter().take(5).map(usize::to_string).collect();
     let more = if columns.len() > 5 { format!(" and {} more", columns.len() - 5) } else { String::new() };
-    let text = format!(
-        "{what} read with U+FFFD in place of the bytes that can't be read, in {label} {}{more}; {}",
-        named.join(", "),
-        cause(encoding)
-    );
+    let text =
+        format!("{what} read with U+FFFD in place of the bytes that can't be read, in {label} {}{more}; {ENCODING_HINT}", named.join(", "));
     Some(crate::loss::Note::loss(crate::loss::LossCode::ChangedEncoding, text))
 }
 
@@ -520,6 +519,21 @@ pub(crate) fn unused_cst(cpg: Option<&[u8]>, ldid: u8, present: impl FnOnce() ->
     if cpg_encoding(cpg).is_none() && ldid_code_page(ldid).and_then(DbfEncoding::from_number).is_none() && present() {
         notes.push(crate::loss::Note::plain("an unused .cst sidecar exists; RustGIS does not read .cst encoding declarations. If its encoding label is trusted, write that label to a same-basename .cpg (replacing an unusable declaration if present) and reopen the data; otherwise confirm the encoding with the provider"));
     }
+}
+
+/// Reads sidecars only when the caller relies on their declarations.
+pub(crate) fn cpg_for_read(
+    path: &std::path::Path,
+    ldid: u8,
+    override_name: Option<&str>,
+    notes: &mut crate::loss::Notes,
+) -> crate::Result<Option<Vec<u8>>> {
+    if override_name.is_some() {
+        return Ok(None);
+    }
+    let cpg = read_cpg(path, ldid, notes)?;
+    unused_cst(cpg.as_deref(), ldid, || has_cst(path), notes);
+    Ok(cpg)
 }
 
 /// The decoder named by a bounded UTF-8 CPG label, with its optional BOM and padding removed.
@@ -1002,7 +1016,7 @@ mod tests {
         let two = two.as_str();
         assert!(two.starts_with("2 field names aren't valid UTF-8 and were read with U+FFFD"), "{two}");
         assert!(two.contains("in fields 3, 7;"), "{two}");
-        assert!(two.ends_with(NO_OTHER_ENCODING), "{two}");
+        assert!(two.ends_with(ENCODING_HINT), "{two}");
         let many = not_utf8_names_note(&[1, 2, 3, 4, 5, 6, 7], "UTF-8").unwrap();
         let many = many.as_str();
         assert!(many.contains("in fields 1, 2, 3, 4, 5 and 2 more;"), "{many}");
@@ -1010,7 +1024,7 @@ mod tests {
         assert_eq!(
             not_utf8_names_note(&[1], "Big5").as_ref().map(crate::loss::Note::as_str),
             Some(
-                "1 field name isn't valid Big5 and was read with U+FFFD in place of the bytes that can't be read, in field 1; the .cpg or the .dbf's language driver declares Big5"
+                "1 field name isn't valid Big5 and was read with U+FFFD in place of the bytes that can't be read, in field 1; if the file uses another code page, supply it with encoding or a .cpg file"
             )
         );
     }

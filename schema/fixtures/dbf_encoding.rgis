@@ -1,0 +1,18 @@
+{
+  "format": 2,
+  "requires": ["dbf-encoding"],
+  "name": "dBASE encoding override",
+  "maps": [],
+  "active_map": 0,
+  "tables": [
+    {
+      "id": 1,
+      "name": "Places",
+      "geometry_type": "None",
+      "fields": [{"name": "name", "ty": "Text"}],
+      "features": [{"id": 1, "geometry": null, "attrs": [{"Text": "東京"}]}],
+      "source": "places.dbf",
+      "dbf_encoding": "932"
+    }
+  ]
+}

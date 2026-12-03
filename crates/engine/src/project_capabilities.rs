@@ -63,6 +63,9 @@ impl Project {
         if !required.contains(&super::NATIVE_COORDINATES) && self.tables.iter().any(|t| held_natively(&t.dataset)) {
             required.push(super::NATIVE_COORDINATES);
         }
+        if !required.contains(&super::DBF_ENCODING) && self.tables.iter().any(|t| t.dataset.dbf_encoding.is_some()) {
+            required.push(super::DBF_ENCODING);
+        }
         if self.coordinate_system.is_some() || self.crs_from_first_layer {
             required.push(super::PROJECT_CRS);
         }
@@ -482,6 +485,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-column-breaks", command_uses_legend_column_breaks),
     ("layout-legend-one-row", command_uses_legend_one_row),
     ("layout-picture-source", command_uses_picture_source),
+    (super::DBF_ENCODING, command_uses_dbf_encoding),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
     ("label-weight", command_weighs_labels),
@@ -1929,6 +1933,10 @@ fn shares_embedded_files(map: &Map) -> bool {
     map.layers.iter().filter_map(|l| l.raster.as_ref()?.embedded.as_ref()).any(|f| !seen.insert(std::sync::Arc::as_ptr(f)))
 }
 
+fn has_dbf_encoding(layer: &Layer) -> bool {
+    layer.dataset.dbf_encoding.is_some() || layer.source.as_ref().is_some_and(|s| s.dbf_encoding.is_some())
+}
+
 /// The capabilities a layer needs, in [`map_capabilities`]'s order.
 fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
     [
@@ -1952,6 +1960,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (label_clearance(layer), "label-clearance"),
         (removes_duplicate_labels(layer), "label-duplicates"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
+        (has_dbf_encoding(layer), super::DBF_ENCODING),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -1980,6 +1989,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped) =
         (false, false, false, false, false, false, false);
     let mut obstructing = false;
+    let mut dbf_encoding = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
@@ -1993,6 +2003,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         obstructing |= map.layers.iter().any(label_obstacle);
         cleared |= map.layers.iter().any(label_clearance);
         deduped |= map.layers.iter().any(removes_duplicate_labels);
+        dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
         // An older reader doesn't know the MGRS graticule (#1042 piece 8): it refuses the
@@ -2072,6 +2083,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (offline_area_id, "offline-map-area-id"),
         (paper, "blank-paper"),
         (native, super::NATIVE_COORDINATES),
+        (dbf_encoding, super::DBF_ENCODING),
         (mgrs, "graticule-mgrs"),
         (on_top, "graticule-on-top"),
         (grid_color, "graticule-color"),
@@ -2289,6 +2301,20 @@ fn group_file_requires(layers: &[Layer]) -> Vec<&'static str> {
         }
     }
     requires
+}
+
+fn command_uses_dbf_encoding(id: &str, params: &Value) -> bool {
+    use crate::cmd::layer::{dbf_encoding, takes_dbf_encoding, url_may_take_dbf_encoding};
+    let text = |key| params.get(key).and_then(Value::as_str);
+    match id {
+        "script.run" => return text("script").is_some_and(|s| script_uses(s, command_uses_dbf_encoding)),
+        "layer.addData" if text("path").is_some_and(takes_dbf_encoding) => {}
+        "layer.addDataBytes" if text("fileName").and_then(crate::cmd::raster::bytes_file_name).is_some_and(takes_dbf_encoding) => {}
+        "layer.addUrl" if text("url").is_some_and(url_may_take_dbf_encoding) => {}
+        "layer.addDownload" if url_may_take_dbf_encoding(text("url").unwrap_or("data")) => {}
+        _ => return false,
+    }
+    dbf_encoding(params).is_ok_and(|encoding| encoding.is_some())
 }
 
 /// Only executable export options require the capability, not fields in unrelated data.
@@ -3113,6 +3139,25 @@ mod tests {
         }
     }
 
+    #[test]
+    fn dbf_encoding_capability_follows_saved_imports() {
+        for (command, params, needs) in [
+            ("layer.addData", json!({"path": "places.geojson", "encoding": 932}), false),
+            ("layer.addData", json!({"path": "places.dbf", "encoding": true}), false),
+            ("layer.addDataBytes", json!({"fileName": "places.PNG", "encoding": 932}), false),
+            ("layer.addDataBytes", json!({"fileName": " places.ZIP ", "encoding": 932}), true),
+            ("layer.addDownload", json!({"url": "https://example.org/places.parquet", "encoding": 932}), false),
+            ("layer.addDownload", json!({"url": "https://example.org/download", "encoding": 932}), true),
+            ("layer.addUrl", json!({"url": "https://example.org/places.DBF?file=other.csv", "encoding": 932}), true),
+            ("layer.addUrl", json!({"url": "https://example.org/map.tif", "encoding": 932}), false),
+        ] {
+            let requires = needs.then(|| json!([crate::project::DBF_ENCODING]));
+            for saved in saved_requires_of_inline(command, &params) {
+                assert_eq!(saved, requires, "{command} {params}");
+            }
+        }
+    }
+
     /// A node of an inline graph is checked as a step of a saved model is, by every capability: one
     /// sample for each entry of `COMMAND_CAPABILITIES`, each requiring exactly its own name, so an
     /// entry added later without a sample fails here. The walk takes a node's id and parameters as
@@ -3178,6 +3223,7 @@ mod tests {
             (&["layout-legend-column-breaks"], "layout.update", json!({"element": 1, "columnBreaks": ["a"]})),
             (&["layout-legend-one-row"], "layout.update", json!({"element": 1, "oneRow": true})),
             (&["layout-picture-source"], "layout.update", json!({"element": 1, "path": "logo.png"})),
+            (&[crate::project::DBF_ENCODING], "layer.addData", json!({"path": "places.shp", "encoding": 932})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),
             (&["label-weight"], "labels.placement", json!({"weight": 9})),

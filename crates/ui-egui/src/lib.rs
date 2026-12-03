@@ -6638,7 +6638,7 @@ impl RustGisApp {
             // How the bytes are read, as `layer.addData` takes it (a command asking by
             // address, such as a plugin's: the dialog gives none of these).
             // "fields": a Parquet table's columns read (#3539).
-            for k in ["x", "y", "wkt", "delimiter", "paperSpace", "blocks", "stream", "as", "fields"] {
+            for k in ["x", "y", "wkt", "encoding", "delimiter", "paperSpace", "blocks", "stream", "as", "fields"] {
                 if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
                     q[k] = v.clone();
                 }
@@ -9548,6 +9548,20 @@ mod record_tests {
         let kept: Vec<serde_json::Value> = app.ui.downloads.iter().map(|d| d.params["coverageCrs"].clone()).collect();
         assert_eq!(kept, [json!("EPSG:2056"), serde_json::Value::Null]);
         assert!(app.ui.downloads.iter().all(|d| d.params["coverage"] == true));
+    }
+
+    #[test]
+    fn a_dbf_download_keeps_the_requested_encoding() {
+        let _turn = crate::fetching::turn();
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|_, _| {});
+        let mut app = RustGisApp::with_sample();
+        let url = "https://encoding.invalid/places.dbf";
+        let encodings = [json!(932), json!("Shift_JIS")];
+        for encoding in &encodings {
+            app.run("ui.addUrl", json!({"url": url, "encoding": encoding})).unwrap();
+        }
+        let kept: Vec<_> = app.ui.downloads.iter().map(|d| d.params["encoding"].clone()).collect();
+        assert_eq!(kept, encodings);
     }
 
     /// A window read off the frame is a step all the same: the command that reads it, with its box,

@@ -310,6 +310,11 @@ Projects saved with a layout open (`open_layout`) require `project-open-layout`,
 reader refuses them instead of saving them again without it (#3446). A project saved on the map
 view has no such key and requires nothing for it.
 
+Projects with a dBASE encoding override in a layer, table or saved command that may read
+dBASE text require `dbf-encoding`. Older readers refuse the project before they can drop the
+setting or read a linked Shapefile with a different decoder. An override on a command whose
+source names a format that ignores it adds no requirement.
+
 Projects with a layout table whose columns are chosen (`fields` on a table element), whose text
 isn't 8 points (`text_size`) or whose header is off (`header`) require `layout-table-look`, so an
 older reader refuses them instead of drawing the whole table and saving it again without (#3409).
