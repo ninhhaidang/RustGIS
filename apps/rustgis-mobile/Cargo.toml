@@ -31,6 +31,8 @@ type_complexity = "allow"
 
 [dev-dependencies]
 rustgis-ui-touch = { workspace = true }
+# A test plugin package, to see one installed in an earlier run load at start.
+rustgis-plugins = { workspace = true, features = ["testing"] }
 eframe = { workspace = true, features = ["default_fonts", "wgpu", "x11", "wayland"] }
 serde_json = { workspace = true }
 log = { workspace = true }

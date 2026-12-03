@@ -873,6 +873,13 @@ pub fn pushed(dir: Option<PathBuf>, app: &mut RustGisApp) -> Vec<PathBuf> {
     files
 }
 
+/// Loads the installed plugins where plugins can be installed (`installs`, from
+/// `rustgis_plugins::INSTALLS`); returns what failed to load. Not where they can't (iOS): no plugin
+/// code runs there.
+fn load_plugins(installs: bool) -> Vec<String> {
+    if installs { rustgis_engine::cmd::plugins::load_installed() } else { Vec::new() }
+}
+
 /// Makes the front end with the sample project and recovery in the phone's private storage.
 pub fn front_end(root: Option<&Path>, secrets: Option<Arc<dyn SecretStore>>) -> RustGisApp {
     // Datum grids: the app's own folder, where downloaded ones are kept (#2032 A4);
@@ -880,7 +887,14 @@ pub fn front_end(root: Option<&Path>, secrets: Option<Arc<dyn SecretStore>>) -> 
     if root.is_some() {
         rustgis_engine::data::raster::crs::use_grid_folders();
     }
+    // Installed plugins, before the first session lists commands and tools, as on the desktop:
+    // without this a plugin installed in the Plugin Manager is gone at the next start (#3576).
+    let plugin_errors = load_plugins(rustgis_engine::plugins::INSTALLS);
     let mut app = RustGisApp::with_sample().with_services(services(root.is_some(), secrets));
+    for e in plugin_errors {
+        log::warn!("{e}");
+        app.session.notify(e, true);
+    }
     if let Some(root) = root {
         match FolderStore::open(&root.join("recovery")) {
             Ok(store) => app = app.with_edit_recovery(Box::new(store)),
@@ -1230,6 +1244,49 @@ mod tests {
         let said = std::mem::take(&mut *settings_notices());
         assert_eq!(said.len(), 2, "{said:?}");
         assert!(said[1].ends_with("kept as /data/settings/prefs.json.bad."), "{said:?}");
+    }
+
+    /// A plugin installed in an earlier run is loaded when the app starts again, and one that
+    /// can't be loaded is said (#3576).
+    #[test]
+    fn installed_plugins_load_at_start() {
+        let dir = std::env::temp_dir().join(format!("rustgis-mobile-test-plugins-{}", std::process::id()));
+        /// Puts the plugins folder and the loaded plugin back, also when a write or an assert fails.
+        struct Restore(PathBuf);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                rustgis_plugins::unload("mob-restart");
+                rustgis_plugins::store::set_dir(None);
+                let _ = std::fs::remove_dir_all(&self.0);
+            }
+        }
+        let _restore = Restore(dir.clone());
+        // Emptied first: a run cut short may have left this process id's folder with packages in it.
+        match std::fs::remove_dir_all(&dir) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => panic!("{}: {e}", dir.display()),
+            _ => {}
+        }
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("mob-restart.rgplugin"), rustgis_plugins::testing::package("mob-restart", &[])).unwrap();
+        std::fs::write(dir.join("mob-broken.rgplugin"), b"not a package").unwrap();
+        rustgis_plugins::store::set_dir(Some(dir.clone()));
+        rustgis_plugins::unload("mob-restart");
+        // Where none can be installed (iOS), none is loaded and nothing is said.
+        assert!(load_plugins(false).is_empty());
+        assert!(rustgis_plugins::get("mob-restart").is_none(), "loaded where plugins can't be installed");
+        let app = front_end(None, None);
+        // A load error names its package's path: the broken package is the only one said.
+        let folder = dir.display().to_string();
+        let said: Vec<_> = app.session.notices_since(0).iter().map(|n| n.text.clone()).filter(|t| t.contains(&folder)).collect();
+        if rustgis_engine::plugins::INSTALLS {
+            assert!(rustgis_plugins::get("mob-restart").is_some_and(|p| p.enabled), "the installed plugin is loaded");
+            assert_eq!(said.len(), 1, "{said:?}");
+            assert!(said[0].contains("mob-broken"), "{said:?}");
+        } else {
+            // Where none can be installed (iOS), none is loaded, and nothing is said about the folder.
+            assert!(rustgis_plugins::get("mob-restart").is_none());
+            assert!(said.is_empty(), "{said:?}");
+        }
     }
 
     #[test]

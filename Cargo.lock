@@ -5445,6 +5445,7 @@ dependencies = [
  "objc2-uniform-type-identifiers 0.3.2",
  "png",
  "rustgis-engine",
+ "rustgis-plugins",
  "rustgis-ui-egui",
  "rustgis-ui-touch",
  "serde_json",
