@@ -213,11 +213,12 @@ pub(crate) fn forget_keys(app: &mut RustGisApp, id: &str) -> Result<(), String> 
     app.run("connection.forgetSavedKeys", json!({"id": id})).map(|_| ()).map_err(|e| translated(&e))
 }
 
-pub(crate) const KINDS: [(&str, &str); 13] = [
+pub(crate) const KINDS: [(&str, &str); 14] = [
     ("postgres", "PostgreSQL/PostGIS"),
     ("mysql", "MySQL/MariaDB"),
     ("sqlserver", "SQL Server"),
     ("service", "Web service (detected)"),
+    ("xyz", "XYZ tiles"),
     ("wms", "WMS"),
     ("wmts", "WMTS"),
     ("wfs", "WFS"),
@@ -235,8 +236,15 @@ pub(crate) fn icon(kind: &str) -> &'static str {
         kind if DATABASE_KINDS.contains(&kind) => "database",
         "stac" => "search",
         "s3" => "bucket",
+        "xyz" => "basemap",
         _ => "globe_view",
     }
+}
+
+/// A saved connection's icon: tiles for any connection whose address is a tile template, an
+/// older `service` row that holds one included.
+pub(crate) fn connection_icon(c: &Connection) -> &'static str {
+    if rustgis_engine::connections::is_xyz(c) { "basemap" } else { icon(&c.kind) }
 }
 
 /// The kinds Add From Service connects to.
@@ -1754,6 +1762,7 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
                 "stac" => "https://…/stac/v1",
                 "arcgis" => "https://…/rest/services",
                 "csw" => "https://…/csw",
+                "xyz" => "https://…/{z}/{x}/{y}.png",
                 _ => "https://…",
             };
             changed |= ui
@@ -2064,6 +2073,14 @@ pub fn dialog(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     close
 }
 
+/// Adds an XYZ tiles connection's tiles to the map, read with its login: the one entry
+/// `connection.browse` lists for it, as the Data Sources tree adds it.
+fn add_tiles(app: &mut RustGisApp, c: &Connection) -> Result<(), String> {
+    let listed = app.session.run("connection.browse", &json!({"id": c.id})).map_err(|e| translated(&e))?;
+    let child = listed["children"].get(0).cloned().ok_or_else(|| tl!("Nothing to add here").to_string())?;
+    crate::connectiontree::add_from(app, &child, None, Some(&c.name), Some(&c.id))
+}
+
 pub fn open_connection(app: &mut RustGisApp, c: &Connection) -> Result<(), String> {
     if web::is_service(c)
         && !c.auth.is_empty()
@@ -2071,6 +2088,9 @@ pub fn open_connection(app: &mut RustGisApp, c: &Connection) -> Result<(), Strin
     {
         password_prompt(app, &c.id, password_request(app, &c.id), Some(e));
         return Ok(());
+    }
+    if rustgis_engine::connections::is_xyz(c) {
+        return add_tiles(app, c);
     }
     let (kind, extra) = match c.kind.as_str() {
         "postgres" | "mysql" | "sqlserver" => {
@@ -3108,6 +3128,38 @@ mod tests {
         assert_eq!(app.session.map().tiles[0].connection, a.id);
         let applied = rustgis_engine::render::rustgis_tiles::logins::apply(&app.session.map().tiles[0].url).unwrap().unwrap();
         assert_eq!(applied.header.unwrap().1, "secret-A");
+    }
+
+    #[test]
+    fn opening_an_xyz_connection_adds_its_tiles_with_its_login() {
+        let mut app = RustGisApp::with_sample();
+        let url = "https://xyz-open.example/{z}/{x}/{y}.png";
+        let made =
+            app.run("connection.new", json!({"kind":"xyz","name":"Relief","address":url,"auth":"header","keyName":"X-Key"})).unwrap();
+        let id = made["id"].as_str().unwrap().to_string();
+        app.run("connection.login", json!({"id":id,"apiKey":"secret-xyz"})).unwrap();
+        let c = app.session.connections.find(&id).unwrap().clone();
+        let before = app.session.map().tiles.len();
+        open_connection(&mut app, &c).unwrap();
+        assert_eq!(app.session.map().tiles.len(), before + 1);
+        let t = app.session.map().tiles.iter().find(|t| t.name == "Relief").unwrap();
+        assert_eq!((t.connection.as_str(), t.overlay), (id.as_str(), true));
+        let applied = rustgis_engine::render::rustgis_tiles::logins::apply(&t.url).unwrap().unwrap();
+        assert_eq!(applied.header.unwrap().1, "secret-xyz");
+        assert_eq!(app.dialogs.open, None, "the tiles are added without a dialog");
+    }
+
+    #[test]
+    fn a_tile_template_connection_shows_the_tiles_icon_whatever_its_kind() {
+        let template = "https://tiles.example/{z}/{x}/{y}.png";
+        let of = |kind: &str, address: &str| {
+            connection_icon(&Connection { kind: kind.into(), address: address.into(), ..Connection::default() })
+        };
+        assert_eq!(icon("xyz"), "basemap");
+        assert_eq!(of("xyz", template), "basemap");
+        assert_eq!(of("service", template), "basemap", "an older service row holding a template");
+        assert_eq!(of("service", "https://maps.example/wms"), "globe_view");
+        assert_eq!(of("postgres", "postgresql://db.example/gis"), "database");
     }
 
     #[test]

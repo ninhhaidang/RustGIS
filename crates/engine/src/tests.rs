@@ -40888,6 +40888,104 @@ fn connection_test_expands_xyz_templates() {
 }
 
 #[test]
+fn connection_xyz_kind_is_saved_detected_and_checked() {
+    use crate::connections::XYZ_ADDRESS;
+    let mut s = Session::new(Project::default());
+    let url = "https://tiles.example/{z}/{x}/{y}.png";
+    let added = s.run("connection.new", &json!({"kind":"xyz","address":url})).unwrap();
+    assert_eq!(
+        (added["kind"].as_str(), added["name"].as_str(), added["address"].as_str()),
+        (Some("xyz"), Some("tiles.example"), Some(url))
+    );
+    // Detection: a service address that is a tile template is an XYZ connection; another isn't.
+    let detected = s.run("connection.new", &json!({"kind":"service","address":"https://relief.example/{z}/{x}/{-y}.jpg"})).unwrap();
+    assert_eq!(detected["kind"], "xyz");
+    let quadkeys = s.run("connection.new", &json!({"kind":"service","address":"https://aerial.example/t/{q}.jpg"})).unwrap();
+    assert_eq!(quadkeys["kind"], "xyz");
+    let capabilities = s.run("connection.new", &json!({"kind":"service","address":"https://maps.example/wms"})).unwrap();
+    assert_eq!(capabilities["kind"], "service");
+    // An address that isn't a tile template is refused, on saving and on editing.
+    for address in ["https://maps.example/wms", "https://tiles.example/{z}/{x}.png"] {
+        assert_eq!(s.run("connection.new", &json!({"kind":"xyz","address":address})).unwrap_err(), XYZ_ADDRESS, "{address}");
+    }
+    let ftp = s.run("connection.new", &json!({"kind":"xyz","address":"ftp://tiles.example/{z}/{x}/{y}.png"})).unwrap_err();
+    assert!(ftp.contains("http:// or https://"), "{ftp}");
+    let edited = s.run("connection.edit", &json!({"id":added["id"],"address":"https://maps.example/wms"})).unwrap_err();
+    assert_eq!(edited, XYZ_ADDRESS);
+    assert_eq!(s.connections.find(added["id"].as_str().unwrap()).unwrap().address, url, "a refused edit changes nothing");
+    let listed = s.run("connection.list", &json!({"kind":"xyz"})).unwrap();
+    assert_eq!(listed["connections"].as_array().unwrap().len(), 3);
+    // A query login's key is left out of the template and given to connection.login, as for a service.
+    let keyed = s
+        .run("connection.new", &json!({"kind":"xyz","address":"https://keyed.example/{z}/{x}/{y}.png?api_key=zqxyzsecret757","auth":"query","keyName":"api_key"}))
+        .unwrap();
+    assert_eq!(keyed["address"], "https://keyed.example/{z}/{x}/{y}.png");
+    assert!(!s.connections.to_json().contains("zqxyzsecret757"));
+}
+
+#[test]
+fn connection_xyz_browses_to_its_tiles_and_adds_them_with_its_login() {
+    let mut s = Session::new(Project::default());
+    let url = "https://keyed.example/{z}/{x}/{y}.png";
+    let c = s.run("connection.new", &json!({"kind":"xyz","address":url,"name":"Relief","auth":"query","keyName":"api_key"})).unwrap();
+    let id = c["id"].as_str().unwrap().to_string();
+    let mark = s.notice_mark();
+    // Browsing reads nothing: the app has no address to fetch.
+    let probe = s.run("connection.browse", &json!({"id":id,"probe":true})).unwrap();
+    assert_eq!(probe["fetch"], Value::Null);
+    let listed = s.run("connection.browse", &json!({"id":id})).unwrap();
+    let children = listed["children"].as_array().unwrap();
+    assert_eq!(children.len(), 1);
+    assert_eq!((children[0]["name"].as_str(), children[0]["what"].as_str()), (Some("Relief"), Some("map")));
+    let add = &children[0]["add"];
+    assert_eq!(add["command"], "map.addTiles");
+    assert_eq!(add["params"], json!({"url":url,"name":"Relief","overlay":true,"connection":id}));
+    assert!(s.notices_since(mark).is_empty(), "{:?}", s.notices_since(mark));
+    // An XYZ connection has no other node.
+    let node = json!({"id":id,"node":"service:auto:https://keyed.example/wms"});
+    assert!(s.run("connection.browse", &node).is_err());
+    // Without a login it adds nothing; logged in, its add command adds the tiles, recording the
+    // connection whose login reads them (the key stays out of the layer).
+    let before = s.map().tiles.len();
+    assert!(s.run("map.addTiles", &add["params"]).unwrap_err().contains("login is required"));
+    assert_eq!(s.map().tiles.len(), before);
+    s.run("connection.login", &json!({"id":id,"apiKey":"zqxyzkey757"})).unwrap();
+    s.run("map.addTiles", &add["params"]).unwrap();
+    assert_eq!(s.map().tiles.len(), before + 1);
+    let t = s.map().tiles.iter().find(|t| t.name == "Relief").unwrap();
+    assert!(t.url.ends_with(&format!(":{url}")), "read through the connection's login: {}", t.url);
+    assert_eq!((t.connection.as_str(), t.overlay), (id.as_str(), true));
+    assert!(!s.run("map.tiles", &json!({})).unwrap().to_string().contains("zqxyzkey757"));
+    // Vector tiles are listed as such.
+    let vector = s.run("connection.new", &json!({"kind":"xyz","address":"https://vt.example/{z}/{x}/{y}.pbf"})).unwrap();
+    let listed = s.run("connection.browse", &json!({"id":vector["id"]})).unwrap();
+    assert_eq!(listed["children"][0]["what"], "vectorTiles");
+}
+
+#[test]
+fn connection_with_a_tile_template_browses_to_its_tiles_whatever_its_kind() {
+    let mut s = Session::new(Project::default());
+    let url = "https://tiles.example/wmts/{z}/{x}/{y}.png";
+    // A WMTS connection given its tiles' address, and one saved as a detected service before the
+    // xyz kind: neither asks a tile template for a capabilities document.
+    let wmts = s.run("connection.new", &json!({"kind":"wmts","address":url})).unwrap();
+    let (legacy, _) = s
+        .connections
+        .add(crate::connections::Connection { kind: "service".into(), address: url.into(), ..Default::default() }, false)
+        .unwrap();
+    assert_eq!(legacy.kind, "service", "a saved definition keeps its kind");
+    for id in [wmts["id"].as_str().unwrap(), legacy.id.as_str()] {
+        assert_eq!(s.run("connection.browse", &json!({"id":id,"probe":true})).unwrap()["fetch"], Value::Null);
+        let listed = s.run("connection.browse", &json!({"id":id})).unwrap();
+        assert_eq!(listed["children"][0]["add"]["params"]["url"], url);
+    }
+    // Clean input browses as before: a capabilities address is read for a WMTS connection.
+    let plain = s.run("connection.new", &json!({"kind":"wmts","address":"https://tiles.example/wmts"})).unwrap();
+    let probe = s.run("connection.browse", &json!({"id":plain["id"],"probe":true})).unwrap();
+    assert!(probe["fetch"].as_str().unwrap().contains("GetCapabilities"), "{probe}");
+}
+
+#[test]
 fn connection_xyz_default_name_and_path_key_notice() {
     let mut s = Session::new(Project::default());
     let mark = s.notice_mark();

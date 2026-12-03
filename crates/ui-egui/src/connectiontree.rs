@@ -308,7 +308,7 @@ pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
 /// Adds one dataset a listing offers. Each branch is one command, so each is one undo step.
 /// `origin` names the connection in Recent; `connection` is its saved web-service id, kept
 /// through asynchronous discovery, signing and downloads so the resulting layer records it.
-fn add_from(
+pub(crate) fn add_from(
     app: &mut RustGisApp,
     child: &Value,
     source: Option<&ServiceSource>,

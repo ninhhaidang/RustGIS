@@ -331,7 +331,7 @@ fn connection_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, c: &Connection)
 
 /// A connection's icon, name, kind and menu. True when the name was clicked.
 fn connection_header(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, c: &Connection, unavailable: bool) -> bool {
-    let icon = crate::connectionui::icon(&c.kind);
+    let icon = crate::connectionui::connection_icon(c);
     let (r, _) = ui.allocate_exact_size(vec2(16.0, 16.0), Sense::hover());
     icons::paint(ui.painter(), r, icon, t.icon, t.accent);
     let response = if unavailable {

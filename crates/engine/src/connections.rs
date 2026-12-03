@@ -49,10 +49,12 @@ pub const MAX_CONNECTIONS: usize = 200;
 const MAX_TEXT: usize = 2048;
 const MAX_NAME: usize = 200;
 pub const KINDS: &[&str] =
-    &["postgres", "mysql", "sqlserver", "service", "wms", "wmts", "wfs", "wcs", "ogcapi", "arcgis", "csw", "stac", "s3"];
+    &["postgres", "mysql", "sqlserver", "service", "xyz", "wms", "wmts", "wfs", "wcs", "ogcapi", "arcgis", "csw", "stac", "s3"];
 pub const DATABASE_KINDS: &[&str] = &["postgres", "mysql", "sqlserver"];
 /// The web-service kinds, which can log in with a [`SERVICE_AUTH`] method.
-pub const SERVICE_KINDS: &[&str] = &["service", "wms", "wmts", "wfs", "wcs", "ogcapi", "arcgis", "csw", "stac"];
+pub const SERVICE_KINDS: &[&str] = &["service", "xyz", "wms", "wmts", "wfs", "wcs", "ogcapi", "arcgis", "csw", "stac"];
+/// Why an `xyz` connection's address was refused: it isn't a tile template.
+pub const XYZ_ADDRESS: &str = "an XYZ tiles connection needs a tile address with {z}, {x} and {y} (or {-y}), or {q} for quadkeys, such as https://tiles.example/{z}/{x}/{y}.png";
 /// How a web-service connection logs in: not at all, HTTP basic authentication (a user name and a
 /// password), an API key in a header, an API key in a query parameter, or an ArcGIS token (pasted,
 /// or generated from a user name and password, and sent as the request's `token` parameter).
@@ -432,6 +434,20 @@ pub(crate) fn collateral_parameters(given: &str, saved: &str, hint: Option<&str>
     (count, names)
 }
 
+/// Whether `c` serves XYZ tiles: an `xyz` connection, or another web-service connection whose
+/// address is a tile template (one saved as `service` before the `xyz` kind, or a WMTS or OGC API
+/// connection given its tiles' address). It is tested with a sample tile and browses to its tiles,
+/// never to a capabilities document.
+pub fn is_xyz(c: &Connection) -> bool {
+    c.kind == "xyz" || (SERVICE_KINDS.contains(&c.kind.as_str()) && tile_test::is_template(&c.address))
+}
+
+/// The kind `connection.new` saves a definition as: one left to detection (`service`) whose
+/// address is a tile template is an `xyz` connection.
+pub fn saved_kind<'a>(kind: &'a str, address: &str) -> &'a str {
+    if kind == "service" && tile_test::is_template(address) { "xyz" } else { kind }
+}
+
 /// The origin (`scheme://host[:port]`) a web-service connection's login goes to: the only one.
 pub fn login_origin(c: &Connection) -> Option<String> {
     crate::render::rustgis_tiles::logins::origin(&c.address)
@@ -478,13 +494,16 @@ pub fn clean(mut c: Connection) -> Result<(Connection, bool), String> {
             return Err(format!("a {} connection needs an http:// or https:// address", c.kind));
         }
     }
+    if c.kind == "xyz" && !tile_test::is_template(&stored) {
+        return Err(XYZ_ADDRESS.into());
+    }
     c.address = stored;
     let stripped = clean_login(&mut c)? || stripped;
     c.name = name_text(&c.name);
     if c.name.is_empty() {
         c.name = if c.kind == "s3" && c.address.is_empty() {
             "AWS S3".into()
-        } else if SERVICE_KINDS.contains(&c.kind.as_str()) && tile_test::is_template(&c.address) {
+        } else if is_xyz(&c) {
             login_origin(&c)
                 .or_else(|| {
                     let (scheme, tail) = c.address.split_once("://")?;
