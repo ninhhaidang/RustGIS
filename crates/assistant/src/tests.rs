@@ -5200,6 +5200,23 @@ fn a_reasoning_refusal_is_the_model_it_was_sent_to() {
     assert_eq!(body(&back)["reasoning_effort"], "none");
 }
 
+/// #3386: a layer with a definition query lists what the map draws beside the table's totals, and
+/// the tool description says which is which.
+#[test]
+fn list_layers_gives_a_filtered_layers_shown_count_and_extent() {
+    let mut s = sample();
+    let call = ToolCall { id: "x".into(), name: "list_layers".into(), args: json!({"name_filter": "Cities", "include_fields": false}) };
+    let out: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+    assert!(out["layers"][0].get("shown").is_none(), "{out}");
+    s.run("layer.definitionQuery", &json!({"layer": "Cities", "where": "pop_max > 1000000"})).unwrap();
+    let out: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+    let cities = &out["layers"][0];
+    assert!(cities["shown"].as_u64().zip(cities["features"].as_u64()).is_some_and(|(shown, all)| 0 < shown && shown < all), "{out}");
+    assert!(cities["shownExtent"].as_array().is_some_and(|e| e.len() == 4), "{out}");
+    let described = tools::defs().into_iter().find(|d| d.name == "list_layers").map(|d| d.description);
+    assert!(described.is_some_and(|d| d.contains("shownExtent")));
+}
+
 #[test]
 fn list_layers_includes_web_tile_layers() {
     // #401: WMS overlays added from a service are tile layers, not map layers, and list_layers

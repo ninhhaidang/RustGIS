@@ -264,8 +264,9 @@ with `"whole": true`. A download of more than 100,000 features is then read in p
 downloaded copy like a large local file, so `"whole"` saves the range requests, not memory.
 `info.project` gives such a layer's `features` as the source's total (null when the source doesn't
 say, as for a FlatGeobuf whose header says 0; an estimate for a large PostGIS table) and `loaded` as
-the features held now. Load All Features and the geoprocessing tools fetch the whole file on the
-desktop, while in the web app they need the file downloaded first.
+the features held now. With a definition query, `shown` counts the loaded features it lets through
+(`"shownOf": "loaded"`), not the file's. Load All Features and the geoprocessing tools fetch the whole
+file on the desktop, while in the web app they need the file downloaded first.
 
 On desktop, `layer.addUrl` waits for downloads, up to a minute; the From URL… dialog (`ui.addUrl`)
 and a plugin's `layer.addUrl` work in the background. In the web app the same dialog handles asynchronous downloads.

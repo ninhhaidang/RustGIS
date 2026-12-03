@@ -48335,6 +48335,76 @@ fn project_info_describes_the_whole_project() {
     assert!(layers[0].get("fields").is_none(), "{some}");
 }
 
+/// A layer with a definition query lists `shown` and `shownExtent` (what the map draws and Zoom To
+/// Layer frames) beside the table's own `features` and `extent` (#3386); without one, neither key.
+#[test]
+fn project_info_gives_a_filtered_layers_shown_count_and_extent() {
+    let mut s = world();
+    let layer = |s: &mut Session| {
+        let info = s.run("info.project", &json!({"nameFilter": "Countries", "includeFields": false})).unwrap();
+        info["layers"][0].clone()
+    };
+    let whole = layer(&mut s);
+    assert!(whole.get("shown").is_none() && whole.get("shownExtent").is_none() && whole.get("shownOf").is_none(), "{whole}");
+    let query = "continent = 'South America'";
+    s.run("layer.definitionQuery", &json!({"layer": "Countries", "where": query})).unwrap();
+    let l = layer(&mut s);
+    // The table's totals stay the whole table's.
+    assert_eq!((&l["features"], &l["extent"]), (&whole["features"], &whole["extent"]), "{l}");
+    let id = s.map().layers.iter().find(|l| l.name == "Countries").map(|l| l.id).unwrap();
+    let kept = s.map().layer(id).unwrap().visible_rows().iter().filter(|v| **v).count();
+    assert!(kept > 0 && (kept as u64) < whole["features"].as_u64().unwrap(), "{kept}");
+    assert_eq!(l["shown"], json!(kept), "{l}");
+    let expected = crate::cmd::project::bbox(s.map().layer(id).unwrap().shown_extent());
+    assert_eq!(l["shownExtent"], expected, "{l}");
+    let (shown, all) = (l["shownExtent"].as_array().unwrap(), whole["extent"].as_array().unwrap());
+    assert!(shown[0].as_f64() > all[0].as_f64() && shown[2].as_f64() < all[2].as_f64(), "{l}");
+    assert!(l.get("shownOf").is_none(), "a layer held in memory counts them all: {l}");
+    // Zoom To Layer frames that box: the view covers it and is narrower than the whole layer.
+    s.view_size = (1000.0, 600.0);
+    s.run("layer.zoomTo", &json!({"layer": "Countries"})).unwrap();
+    let view = s.run("info.project", &json!({"nameFilter": "Countries"})).unwrap()["extent"].clone();
+    let side = |v: &Value, i: usize| v[i].as_f64().unwrap();
+    assert!(side(&view, 0) <= side(&l["shownExtent"], 0) && side(&view, 1) <= side(&l["shownExtent"], 1), "{view} {l}");
+    assert!(side(&view, 2) >= side(&l["shownExtent"], 2) && side(&view, 3) >= side(&l["shownExtent"], 3), "{view} {l}");
+    assert!(side(&view, 2) - side(&view, 0) < side(&whole["extent"], 2) - side(&whole["extent"], 0), "{view} {whole}");
+    // A query that matches nothing, and one that doesn't read (it hides nothing).
+    s.run("layer.definitionQuery", &json!({"layer": "Countries", "where": "continent = 'Atlantis'"})).unwrap();
+    let none = layer(&mut s);
+    assert_eq!((&none["shown"], &none["shownExtent"]), (&json!(0), &Value::Null), "{none}");
+    if let Some(l) = s.map_mut().layers.iter_mut().find(|l| l.id == id) {
+        l.definition_query = Some("continent = = 'x'".into());
+    }
+    let bad = layer(&mut s);
+    assert_eq!((&bad["shown"], &bad["shownExtent"]), (&whole["features"], &whole["extent"]), "{bad}");
+    // Cleared, the keys go.
+    s.run("layer.definitionQuery", &json!({"layer": "Countries", "where": ""})).unwrap();
+    let cleared = layer(&mut s);
+    assert!(cleared.get("shown").is_none() && cleared.get("shownExtent").is_none(), "{cleared}");
+}
+
+/// A layer read in place counts only the features loaded, and says so (#3386).
+#[test]
+fn project_info_counts_a_filtered_streamed_layer_by_what_is_loaded() {
+    isolate_plugins();
+    let dir = std::env::temp_dir().join(format!("rustgis-shown-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let pts: Vec<(f64, f64, f64, u8)> = (0..200).map(|i| (10.0 + f64::from(i) / 200.0, 50.5, 300.0, 2)).collect();
+    let path = dir.join("scan.las");
+    std::fs::write(&path, las_bytes(&pts)).unwrap();
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    s.run("layer.definitionQuery", &json!({"layer": "scan", "where": "z > 100"})).unwrap();
+    let info = s.run("info.project", &json!({"nameFilter": "scan"})).unwrap();
+    let scan = &info["layers"][0];
+    assert_eq!((&scan["features"], &scan["streamed"]), (&json!(200), &json!(true)), "{scan}");
+    // Nothing is loaded yet, so counting the loaded rows differs from counting the file's.
+    assert!(scan["loaded"].as_u64() < scan["features"].as_u64(), "{scan}");
+    assert_eq!((&scan["shown"], &scan["shownOf"]), (&scan["loaded"], &json!("loaded")), "{scan}");
+    assert!(scan.get("shownExtent").is_some(), "{scan}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// A script refuses scripts, notebooks and `ui.*` commands, by the one rule the Script pane marks
 /// its lines with (#653).
 #[test]

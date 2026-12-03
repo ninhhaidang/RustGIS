@@ -1201,6 +1201,10 @@ pub(crate) fn bbox(e: rustgis_geom::Extent) -> Value {
 /// whose name holds it (ignoring case); `includeFields: false` leaves out their fields.
 /// A feature layer's `features` is its size: for a layer read in place (`streamed`) its source's
 /// total, `null` when the source doesn't say or isn't open; `loaded` is what is in memory now.
+/// With a definition query, `shown` is how many features it lets through and `shownExtent` their
+/// longitude/latitude box (null when it lets none through), as the map draws and `layer.zoomTo` frames (`features` and `extent` stay the
+/// table's); for a layer read in place `shown` counts the features loaded now (`shownOf: "loaded"`) and
+/// `shownExtent` is the source's whole extent, which a query doesn't narrow.
 /// Project inventory; additive element addresses leave existing map-frame summaries intact.
 fn info(s: &mut Session, p: &Value) -> CmdResult {
     let filter = ps(p, "nameFilter").map(|f| f.trim().to_lowercase()).filter(|f| !f.is_empty());
@@ -1250,6 +1254,15 @@ fn info(s: &mut Session, p: &Value) -> CmdResult {
                 o.insert("transparency".into(), json!(percent(l.transparency)));
                 o.insert("source".into(), json!(source(l)));
                 o.insert("extent".into(), bbox(l.extent()));
+                // A definition query: what the map draws, beside the table's own `features` and `extent`.
+                if l.raster.is_none() && l.definition_query.as_deref().is_some_and(|q| !q.trim().is_empty()) {
+                    // ponytail: runs the query once for the count and again inside `shown_extent`; O(rows) per filtered layer.
+                    o.insert("shown".into(), json!(l.visible_rows().iter().filter(|v| **v).count()));
+                    o.insert("shownExtent".into(), bbox(l.shown_extent()));
+                    if l.is_streamed() {
+                        o.insert("shownOf".into(), json!("loaded"));
+                    }
+                }
                 if !fields {
                     o.remove("fields");
                 }
