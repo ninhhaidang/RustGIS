@@ -127,7 +127,7 @@ pub(super) fn draw(
     (l, block): (&rustgis_map::Layer, &[(LegendEntry, Ink)]),
     (opacity, scale): (f32, f64),
     (size, ppp): (f32, f32),
-    (text_x, ink): (f32, Rgba),
+    (text_x, ink, face): (f32, Rgba, crate::text::Face),
 ) {
     let (base, middles, height) = places(&heights(block), LINE * size);
     let (cx, base) = (x + column / 2.0, y + base * ppp);
@@ -167,7 +167,7 @@ pub(super) fn draw(
         if let Some(path) = leader.finish() {
             pm.stroke_path(&path, &paint(ink, 1.0), &stroke, Transform::identity(), None);
         }
-        text::text_at(pm, &en.label, text_x, middle, LEGEND_LABEL_PT * size * 1.33 * ppp, ink, false, text::Align::Left, false);
+        super::legend_line(pm, &en.label, (text_x, middle), LEGEND_LABEL_PT * size * 1.33 * ppp, ink, face);
     }
 }
 

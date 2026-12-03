@@ -216,7 +216,7 @@ pub fn commands() -> Vec<C> {
                 r##""valign"?: "top"|"middle"|"bottom" (text, dynamicText: where its block of lines sits down its box; default top; a block taller than its box is drawn from the top, its last lines left out, which a warning says; refused for other kinds), "##,
                 r##""lineSpacing"?: 0.5 to 3 (text, dynamicText: the distance between its lines, a multiple of the usual; default 1; refused outside that range, and for other kinds), "##,
                 r##""case"?: "none"|"upper"|"lower" (text, dynamicText: drawn in upper or lower case once its dynamic text is filled in, its text kept as typed; default none; refused for other kinds), "##,
-                r##""font"?: "sans"|"serif"|an installed font family's name, as labels.fonts lists them (text, dynamicText, a northArrow's N and a scaleBar's labels; a family not installed here is drawn in its fallback, and a serif where none is installed in the sans, with a warning; refused for other kinds), "##,
+                r##""font"?: "sans"|"serif"|an installed font family's name, as labels.fonts lists them (text, dynamicText, a northArrow's N, a scaleBar's labels and a legend's texts; a family not installed here is drawn in its fallback, and a serif where none is installed in the sans, with a warning; refused for other kinds), "##,
                 r##""fallback"?: "sans"|"serif" (a named font's, where it isn't installed; default its own class, else sans), "##,
                 r##""title"?: legend title (default "Legend"); chart: its own title ("" for none; default: its field, or the statistic of its field by the group); profile: written over its curve ("" for none; default its layer's name), "##,
                 r##""subtitle"?: text (legend: one line under its title, at the rows' text size, up to 200 characters; "" for none, the default; refused for other kinds), "##,
@@ -339,8 +339,8 @@ pub fn commands() -> Vec<C> {
                 r##""valign"?, "##,
                 r##""lineSpacing"?, "##,
                 r##""case"? (text, as in layout.addElement; null leaves each as it is; refused for other elements), "##,
-                r##""font"?: "sans"|"serif"|an installed font family's name (text, dynamicText, a northArrow's N, a scaleBar's labels), "##,
-                r##""fallback"?: "sans"|"serif" (text, dynamicText, a northArrow's N, a scaleBar's labels, as in layout.addElement; refused for other elements), "##,
+                r##""font"?: "sans"|"serif"|an installed font family's name (text, dynamicText, a northArrow's N, a scaleBar's labels, a legend's texts), "##,
+                r##""fallback"?: "sans"|"serif" (text, dynamicText, a northArrow's N, a scaleBar's labels, a legend's texts, as in layout.addElement; refused for other elements), "##,
                 r##""title"? (legend, colorbar; chart: its own title ("" for none; null giving it the title it is given again)), "##,
                 r##""subtitle"?: text (legend, as in layout.addElement; "" takes it away, null leaves it as it is), "##,
                 r##""allClasses"?: bool (legend), "##,
@@ -678,6 +678,8 @@ pub(crate) fn new_layout(s: &mut Session, p: &Value) -> CmdResult {
                     sizes: Default::default(),
                     patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
                     patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+                    font: Default::default(),
+                    font_name: None,
                 },
             );
             l.add("North Arrow", (side + sw / 2.0 - 8.0, m + 16.0 + fh * 0.62, 16.0, 24.0), ElementKind::north_arrow(frame));

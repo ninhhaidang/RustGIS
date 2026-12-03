@@ -2,13 +2,13 @@
 
 use super::*;
 
-/// What an export of a layout whose texts, north arrows or scale bars name installed families is told
+/// What an export of a layout whose texts, north arrows, scale bars or legends name installed families is told
 /// while the app is still indexing the fonts (its first seconds; the app's exports don't wait for them): those texts
 /// are drawn in their fallbacks. A script or the command line indexes them at once.
 pub(in crate::cmd::layout) fn named_fonts_unread(layout: &Layout) -> Option<&'static str> {
     let named = layout.elements.iter().any(|e| e.kind.named_font().is_some());
     (named && rustgis_render::families::available().is_none()).then_some(
-        "the installed fonts are still being read, so texts, north arrows and scale bars in a named font family are drawn in their fallback: export again in a moment",
+        "the installed fonts are still being read, so texts, north arrows, scale bars and legends in a named font family are drawn in their fallback: export again in a moment",
     )
 }
 

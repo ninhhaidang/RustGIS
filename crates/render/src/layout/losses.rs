@@ -185,14 +185,14 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     )
                 }
                 // Its title at the size it is drawn at, its legend's text size (#2581).
-                ElementKind::Legend { title, frame, text_size, .. } => {
+                ElementKind::Legend { title, frame, text_size, font, font_name, .. } => {
                     let ElementKind::MapFrame { map, .. } = &layout.element(*frame)?.kind else { return None };
                     map_index(maps, map)?;
                     let size = LEGEND_TITLE_PT * legend_size(*text_size);
                     (
                         title.clone(),
                         size,
-                        text::Face { bold: true, ..Default::default() },
+                        text::Face { bold: true, ..legend_face(*font, font_name.as_deref()) },
                         TextAlign::Left,
                         0.0,
                         0.0,
@@ -296,13 +296,14 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                 cy += px * 1.25 * block.1;
             }
             // A legend's subtitle, one line under its title, can run off the page too (#3324).
-            if let ElementKind::Legend { title, subtitle, text_size, .. } = &e.kind
+            if let ElementKind::Legend { title, subtitle, text_size, font, font_name, .. } = &e.kind
                 && !subtitle.is_empty()
             {
                 let size = legend_size(*text_size);
                 let row = LEGEND_ROW * size * ppp;
                 let cy = r.y() + if title.is_empty() { 0.0 } else { row * LEGEND_TITLE_ROWS } + row / 2.0;
-                let ink = text::styled_bounds(subtitle, LEGEND_LABEL_PT * size * 1.33 * ppp, text::Face::default(), 0.0);
+                let face = legend_face(*font, font_name.as_deref());
+                let ink = text::styled_bounds(subtitle, LEGEND_LABEL_PT * size * 1.33 * ppp, face, 0.0);
                 off_page |= ink.is_some_and(|ink| {
                     r.x() + ink.left() < 0.0 || r.x() + ink.right() > w as f32 || cy + ink.top() < 0.0 || cy + ink.bottom() > h as f32
                 });

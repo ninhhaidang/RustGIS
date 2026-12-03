@@ -214,6 +214,13 @@ pub enum ElementKind {
         patch_width: f64,
         #[serde(default = "legend_patch_height", skip_serializing_if = "is_legend_patch_height")]
         patch_height: f64,
+        /// The family of all its texts (#3639), as a text's `font`; left out when sans, so layouts
+        /// saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "is_sans")]
+        font: FontFamily,
+        /// An installed family for them, as a text's `font_name`.
+        #[serde(default, deserialize_with = "crate::symbology::de_font", skip_serializing_if = "Option::is_none")]
+        font_name: Option<String>,
     },
     /// The colour scale of a raster layer in a frame's map: a gradient bar for a stretch, steps
     /// for classes, a block per value for unique values and colour tables (#326).
@@ -1005,12 +1012,14 @@ impl ElementKind {
         matches!(self, ElementKind::Colorbar { text_size, decimals, .. } if !is_colorbar_text_pt(text_size) || decimals.is_some())
     }
 
-    /// The installed family a text, a north arrow's `N` or a scale bar's labels are set in by name.
+    /// The installed family a text, a north arrow's `N`, a scale bar's labels or a legend's texts
+    /// are set in by name.
     pub fn named_font(&self) -> Option<&str> {
         match self {
-            ElementKind::Text { font_name, .. } | ElementKind::NorthArrow { font_name, .. } | ElementKind::ScaleBar { font_name, .. } => {
-                font_name.as_deref()
-            }
+            ElementKind::Text { font_name, .. }
+            | ElementKind::NorthArrow { font_name, .. }
+            | ElementKind::ScaleBar { font_name, .. }
+            | ElementKind::Legend { font_name, .. } => font_name.as_deref(),
             _ => None,
         }
     }
@@ -1025,6 +1034,12 @@ impl ElementKind {
     /// labels in the sans and save it again without.
     pub fn scale_bar_uses_font(&self) -> bool {
         matches!(self, ElementKind::ScaleBar { font, font_name, .. } if !is_sans(font) || font_name.is_some())
+    }
+
+    /// Whether this is a legend with a font of its own (#3639): an older reader would draw its
+    /// texts in the sans and save it again without.
+    pub fn legend_uses_font(&self) -> bool {
+        matches!(self, ElementKind::Legend { font, font_name, .. } if !is_sans(font) || font_name.is_some())
     }
 
     /// Whether a chart uses what a chart had none of before (grouping, its statistic, its order,

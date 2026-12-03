@@ -410,13 +410,18 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     // A colour that isn't text is refused, as `color` does when adding.
     let col = given_color(p, "color")?;
+    // A legend's font, checked before anything changes.
+    let new_legend_font = match s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind) {
+        Some(ElementKind::Legend { font, font_name, .. }) if gives_font(p) => Some(text_font(p, (*font, font_name.clone()))?),
+        _ => None,
+    };
     // A text element's italic, alignment and spacing, checked before anything changes.
     let new_text_style = match s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind) {
         Some(ElementKind::Text { italic, align, letter_spacing, font, font_name, .. }) => {
             Some((text_style(p, *italic, *align, *letter_spacing)?, text_font(p, (*font, font_name.clone()))?))
         }
-        // A north arrow's and a scale bar's are read with their look, by `restyle`.
-        Some(ElementKind::NorthArrow { .. } | ElementKind::ScaleBar { .. }) => None,
+        // A north arrow's and a scale bar's are read with their look, by `restyle`, a legend's below.
+        Some(ElementKind::NorthArrow { .. } | ElementKind::ScaleBar { .. } | ElementKind::Legend { .. }) => None,
         _ if gives_font(p) => return Err(ONLY_TEXT_FONT.into()),
         _ => None,
     };
@@ -455,9 +460,11 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         (None, Some(ElementKind::ScaleBar { font, font_name, .. })) => Some((*font, font_name.as_deref(), (false, false))),
         _ => None,
     };
-    let font_told = asked
-        .filter(|_| gives_font(p))
-        .and_then(|(f, n, style)| font_warning(f, n, p.get("fallback").is_some_and(|v| !v.is_null()), style));
+    let fallback_given = p.get("fallback").is_some_and(|v| !v.is_null());
+    let font_told = match &new_legend_font {
+        Some((f, n)) => legend_font_warning(*f, n.as_deref(), fallback_given),
+        None => asked.filter(|_| gives_font(p)).and_then(|(f, n, style)| font_warning(f, n, fallback_given, style)),
+    };
     if p.get("radius").is_some_and(|v| !v.is_null())
         && !matches!(s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind), Some(ElementKind::Rectangle { .. }))
     {
@@ -763,8 +770,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             sizes,
             patch_width,
             patch_height,
+            font,
+            font_name,
             ..
         } => {
+            if let Some((family, name)) = &new_legend_font {
+                (*font, *font_name) = (*family, name.clone());
+            }
             if let Some(new) = new_sizes {
                 *sizes = new;
             }

@@ -344,6 +344,8 @@ pub(super) fn legend_item(
         sizes: Default::default(),
         patch_width,
         patch_height,
+        font: Default::default(),
+        font_name: None,
     };
     // Sized to its content (QGIS sizes it as it draws it): one not drawn yet has no size, and is
     // given room for its title and a row a layer, said.

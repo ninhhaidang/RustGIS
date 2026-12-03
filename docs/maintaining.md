@@ -418,6 +418,15 @@ require it too; `null` and the defaults need nothing. A saved `layout.import` or
 `report.existingTemplate` carrying such a legend requires it as well, and a layout file
 (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend in a font of its own (`font` other than the sans, or `font_name`, on a
+legend element) require `layout-legend-font`, so an older reader refuses them instead of drawing
+its texts in the sans and saving the legend again without the font (#3639). Saved
+`layout.addElement` commands that add a legend with a `font` other than the sans require it too. A
+saved `layout.update` isn't told what kind of element it changes, so it requires nothing: an older
+reader refuses a font on a legend when the step runs. A saved `layout.import` or
+`report.existingTemplate` carrying such a legend requires it as well, and a layout file
+(`.rgislayout`) with one lists it in its header.
+
 Projects with a legend that nests a layer's sizes (`"sizes": "nested"` on a legend element)
 require `layout-legend-nested-sizes`, so an older reader refuses them instead of drawing rows and
 saving the legend again without the setting (#3347). Saved `layout.addElement` and `layout.update`

@@ -135,6 +135,7 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
         .any(|k| given(k))
         || given("patchWidth")
         || given("patchHeight")
+        || super::text::gives_font(p)
         || p.get("textSize").is_some()
         || (watched && refitted)
         || given("columnBreaks")
@@ -168,6 +169,8 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         sizes,
         patch_width,
         patch_height,
+        font,
+        font_name,
         ..
     } = &e.kind
     else {
@@ -186,6 +189,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
     let column_breaks = column_breaks.clone();
     let sizes = *sizes;
     let patch = (*patch_width, *patch_height);
+    let (font, font_name) = (*font, font_name.clone());
     let one_row = *one_row;
     let found = shown
         .and_then(|(name, center, scale)| Some((s.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name))?, center, scale)));
@@ -209,6 +213,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         show_counts,
         sizes,
         patch,
+        font: (font, font_name.as_deref()),
     };
     // Broken into columns or in one row, how many it draws is the drawing's to say.
     let measured = if fit == LegendFit::Manual && column_breaks.is_empty() && !one_row {
@@ -291,6 +296,16 @@ pub(in crate::cmd::layout) const BAR_FIT_KEYS: [&str; 12] = [
     "font",
     "fallback",
 ];
+
+/// What a legend given a font is told when it isn't drawn as asked: its labels are regular, and
+/// its title and the names over its classes bold, so both faces are looked at.
+pub(in crate::cmd::layout) fn legend_font_warning(
+    font: rustgis_map::layout::FontFamily,
+    name: Option<&str>,
+    fallback_given: bool,
+) -> Option<String> {
+    [false, true].into_iter().find_map(|bold| super::text::font_warning(font, name, fallback_given, (bold, false)))
+}
 
 /// The `"columns"` a legend is given, refused outside 1 to [`MAX_LEGEND_COLUMNS`]: the one reader
 /// the commands and the `layout-legend-fit` capability check share.

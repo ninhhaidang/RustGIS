@@ -39,6 +39,7 @@ fn options(sizes: LegendSizes) -> LegendOptions<'static> {
         text_size: rustgis_map::layout::LEGEND_TEXT_PT,
         sizes,
         patch: Default::default(),
+        face: Default::default(),
     }
 }
 
@@ -289,7 +290,7 @@ fn every_mark_stands_on_the_base_and_its_leader_meets_its_top() {
                 let mut pm = Pixmap::new(800, 800).unwrap();
                 pm.fill(tiny_skia::Color::WHITE);
                 crate::canvas::with_canvas(&mut pm, |c| {
-                    draw(c, (0.0, 0.0, 400.0), (l, &block), (opacity, 1e6), (1.0, 4.0), (500.0, none));
+                    draw(c, (0.0, 0.0, 400.0), (l, &block), (opacity, 1e6), (1.0, 4.0), (500.0, none, Default::default()));
                 });
                 let rows: Vec<u32> = (0..800).filter(|&y| (0..800).any(|x| pm.pixel(x, y).unwrap().green() < 235)).collect();
                 let (top, bottom) = (rows[0] as f32, rows[rows.len() - 1] as f32 + 1.0);
@@ -383,4 +384,24 @@ fn a_mark_that_does_not_show_gets_no_edge() {
     assert_eq!(edged(&entry.symbol, &[], 1.0, INK).0, entry.symbol);
     let LegendRow::Sizes(_, plain) = block(l, vec![entry], 1e6) else { panic!() };
     assert_eq!(plain[0].1.height(), 0.0);
+}
+
+#[test]
+fn a_nested_blocks_labels_are_drawn_in_the_legends_face() {
+    if !crate::fonts::serif_available() {
+        return;
+    }
+    let map = circles(8.0, 40.0, 0.0);
+    let draw = |face: crate::text::Face| {
+        let mut pm = Pixmap::new(200, 200).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        crate::canvas::with_canvas(&mut pm, |c| {
+            let r = Rect::from_xywh(0.0, 0.0, 200.0, 200.0).unwrap();
+            let opts = LegendOptions { face, ..options(LegendSizes::Nested) };
+            legend_missing(c, r, &map, (("", ""), 1, LegendFit::Manual), None, opts, INK, 1.0);
+        });
+        pm
+    };
+    let serif = draw(crate::text::Face { serif: true, ..Default::default() });
+    assert!(draw(Default::default()).data() != serif.data());
 }
