@@ -875,7 +875,11 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         say_chart_losses(s, i, id);
     }
     say_table_cut(s, i, id);
-    say_text_fit(s, i, id, true);
+    // A legend's title lines its box has no height for are said when it is given a title or a
+    // subtitle (#3129), as `layout.update` does; a legend given neither says nothing, as before.
+    if kind != "legend" || ["title", "subtitle"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) {
+        say_text_fit(s, i, id, true);
+    }
     say_text_statistics(s, i, id);
     if let Some(said) = empty_colorbar {
         s.warn(said);

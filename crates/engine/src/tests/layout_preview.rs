@@ -103,13 +103,15 @@ fn the_copy_previewed_on_keeps_the_sessions_settings() {
 #[test]
 fn a_preview_says_what_the_drawing_leaves_out() {
     let mut s = world();
-    let params = json!({"profile": "a4-portrait", "legend": {"title": "W".repeat(150)}});
+    let params = json!({"profile": "figure-1col", "legend": {"title": "W".repeat(200)}});
     let warned = preview(&s, params.clone()).warnings;
     s.run("layout.publication", &params).unwrap();
     let seen = s.notices_since(0).len();
     layout_png(&mut s, 0, PREVIEW_DPI, None).unwrap();
     let said = s.notices_since(0)[seen..].to_vec();
-    assert!(!said.is_empty(), "the export says the legend's title is cut");
+    assert!(!said.is_empty(), "the export says the legend's title lines are left out");
+    // The text-loss notice the sheet says as it is made is the preview's too.
+    assert!(warned.iter().any(|w| w.contains("don't fit its box and aren't")), "{warned:?}");
     for n in said {
         assert!(warned.contains(&n.text), "{}: {warned:?}", n.text);
     }

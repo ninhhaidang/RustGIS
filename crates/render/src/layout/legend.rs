@@ -1382,10 +1382,17 @@ pub(super) fn legend_missing(
     let ppp = ppp as f32;
     let mut y = r.y();
     if !title.is_empty() {
+        // Wrapped to the box (#3129), as a colorbar's is: the rows start under its last line.
+        let lines = legend_title_lines_in(title, f64::from(r.width()) / (f64::from(ppp) * PT_PER_MM), opts.text_size, opts.face);
+        let drawn = legend_title_drawn(lines.len(), r.height(), opts.size, ppp);
         let line = LEGEND_ROW * opts.size * ppp;
+        let pitch = title_pitch(opts.size, ppp);
         let bold = text::Face { bold: true, ..opts.face };
-        legend_line(pm, title, (r.x(), y + line / 2.0), LEGEND_TITLE_PT * opts.size * 1.33 * ppp, ink, bold);
-        y += line * LEGEND_TITLE_ROWS;
+        for (i, text) in lines.iter().take(drawn).enumerate() {
+            let at = (r.x(), y + line / 2.0 + pitch * i as f32);
+            legend_line(pm, text, at, LEGEND_TITLE_PT * opts.size * 1.33 * ppp, ink, bold);
+        }
+        y += title_block(drawn, opts.size, ppp);
     }
     if !subtitle.is_empty() {
         // At the legend's own size, as the title is: a fit shrinks the rows alone.
@@ -1778,7 +1785,7 @@ fn measure_mm(m: Measured, columns: usize) -> (f64, f64) {
 
 /// The columns and text size the legend `asked` of `map` at the renderer's scale denominator
 /// `scale` is drawn at under its `fit` from its `columns`, in a room of `room_mm` (its box less its
-/// title, as [`legend_title_mm`] gives it), and whether it is still wider or taller than that: the
+/// wrapped title block, as [`legend_title_block_mm`] gives it), and whether it is still wider or taller than that: the
 /// drawing's own rule ([`fit_legend_patched`]). `None` when a listed layer's complete source can't be read.
 pub fn legend_fitted_mm(
     map: &mut Map,
@@ -1800,10 +1807,79 @@ pub fn legend_title_width_mm(title: &str, text_size: f64) -> f64 {
     f64::from(text::measure(title, LEGEND_TITLE_PT * legend_size(text_size), true)) / PT_PER_MM
 }
 
-/// The height in mm [`legend`] gives a title above its rows, which [`legend_sizes_mm`] leaves out,
-/// in a legend whose text is `text_size` points (#2581).
+/// The height in mm [`legend`] gives a title of one line above its rows, which [`legend_sizes_mm`]
+/// leaves out, in a legend whose text is `text_size` points (#2581).
 pub fn legend_title_mm(text_size: f64) -> f64 {
     f64::from(LEGEND_ROW * legend_size(text_size)) * f64::from(LEGEND_TITLE_ROWS) * 25.4 / 96.0
+}
+
+/// The distance between two lines of a legend's title, in pixels at `ppp`, for a legend `size`
+/// times the default ([`line_pitch_mm`]'s, at the title's size).
+fn title_pitch(size: f32, ppp: f32) -> f32 {
+    (line_pitch_mm(f64::from(LEGEND_TITLE_PT * size)) * PT_PER_MM) as f32 * ppp
+}
+
+/// The room in pixels a title of `lines` lines takes above a legend's rows: [`LEGEND_TITLE_ROWS`]
+/// rows for one, and a line's pitch more for each line past the first (#3129).
+pub(super) fn title_block(lines: usize, size: f32, ppp: f32) -> f32 {
+    LEGEND_ROW * size * ppp * LEGEND_TITLE_ROWS + lines.saturating_sub(1) as f32 * title_pitch(size, ppp)
+}
+
+/// A legend's title as the lines it is drawn in (#3129): broken at spaces to fit `width_mm`, a
+/// word wider than that across lines, as a colorbar's title is ([`colorbar_title_lines`]), at one
+/// resolution whatever it is drawn at, in a legend whose text is `text_size` points. A title with
+/// no text is one empty line, which takes the room it always took; none for no title.
+pub fn legend_title_lines(title: &str, width_mm: f64, text_size: f64) -> Vec<String> {
+    legend_title_lines_in(title, width_mm, text_size, text::Face::default())
+}
+
+/// [`legend_title_lines`] of a legend whose texts are in `face` (its title is that face's bold,
+/// as it is drawn), so a wider family wraps where the sans doesn't.
+pub(super) fn legend_title_lines_in(title: &str, width_mm: f64, text_size: f64, face: text::Face) -> Vec<String> {
+    if title.is_empty() {
+        return Vec::new();
+    }
+    let bold = text::Face { bold: true, ..face };
+    let lines = title_lines(title, width_mm, f64::from(LEGEND_TITLE_PT * legend_size(text_size)), bold);
+    if lines.is_empty() { vec![String::new()] } else { lines }
+}
+
+/// How many of a legend title's `lines` it draws in a box `height` pixels high, its text `size`
+/// times the default (#3129): the first always, as a title is always drawn, each further one only
+/// when the title's block, with the room it leaves the rows, still ends inside the box; at most 200.
+/// The page's cut-off check ([`text_losses`]) counts the lines left out the same way.
+pub(super) fn legend_title_drawn(lines: usize, height: f32, size: f32, ppp: f32) -> usize {
+    let most = lines.min(MAX_TEXT_LINES);
+    if most == 0 {
+        return 0;
+    }
+    // A thousandth of a row's slack, as the rows have: a translated `Rect` stores its edges, so its
+    // height is off by a rounding from the one it was made with.
+    let height = height + LEGEND_ROW * size * ppp * 1e-3;
+    1 + (2..=most).take_while(|n| title_block(*n, size, ppp) <= height).count()
+}
+
+/// The height in mm [`legend`] gives a title above its rows in a box `w` × `h` mm, in a legend
+/// whose text is `text_size` points: [`legend_title_mm`] for one line, a line's pitch more for each
+/// line it wraps to that the box has the height to draw (#3129). 0 for no title.
+pub fn legend_title_block_mm(title: &str, (w, h): (f64, f64), text_size: f64) -> f64 {
+    legend_title_block_in_mm(title, (w, h), text_size, (Default::default(), None))
+}
+
+/// [`legend_title_block_mm`] of a legend in `font` (a family, and the installed one it names).
+pub fn legend_title_block_in_mm(
+    title: &str,
+    (w, h): (f64, f64),
+    text_size: f64,
+    font: (rustgis_map::layout::FontFamily, Option<&str>),
+) -> f64 {
+    let lines = legend_title_lines_in(title, w, text_size, legend_face(font.0, font.1)).len();
+    if lines == 0 {
+        return 0.0;
+    }
+    let size = legend_size(text_size);
+    let drawn = legend_title_drawn(lines, (h * PT_PER_MM) as f32, size, 1.0);
+    legend_title_mm(text_size) + drawn.saturating_sub(1) as f64 * line_pitch_mm(f64::from(LEGEND_TITLE_PT * size))
 }
 
 /// The height in mm [`legend`] gives what is above its rows, in a legend whose text is

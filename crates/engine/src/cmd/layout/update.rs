@@ -1042,7 +1042,12 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     // After the scale box is refitted: a text is measured in the box it is saved with, and a text
     // or scale bar moved, whose ink can then run off the page, too.
-    if shown || TEXT_FIT_KEYS.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) || BAR_FIT_KEYS.iter().any(|k| p.get(*k).is_some()) {
+    // A legend's title or subtitle too: its lines may not fit the box they are wrapped to (#3129).
+    if shown
+        || TEXT_FIT_KEYS.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()))
+        || BAR_FIT_KEYS.iter().any(|k| p.get(*k).is_some())
+        || given(&["title", "subtitle"])
+    {
         say_text_fit(s, li, id, true);
     } else if given(&["x", "y", "rotation", "valign"]) {
         // A move, a turn or a block alignment changes no line a text breaks into, but can take its
