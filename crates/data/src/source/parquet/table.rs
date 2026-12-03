@@ -3,7 +3,8 @@
 //! limits of a GeoParquet's row groups.
 
 use super::{
-    Budget, ColumnValues, FileReader, chunks_size, column_kind, err, field_type, max_decoded_bytes, read_values, want_chunks, whole_group,
+    Budget, ColumnValues, FileReader, chunks_size, column_kind, err, field_type, max_decoded_bytes, read_values, rounded_decimals_note,
+    want_chunks, whole_group,
 };
 use crate::source::remote::{self, Remote};
 use crate::source::{Batch, FeatureSource, MAX_READ_BYTES, Request, SourceInfo, clamp_limit};
@@ -68,6 +69,9 @@ impl ParquetTable {
             &left_out,
             ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
         );
+        if let Some(note) = rounded_decimals_note(md, &info.fields, &field_cols) {
+            info.notes.push(note);
+        }
         ParquetTable { path: path.map(std::path::Path::to_path_buf), info, reader, field_cols, read_bytes: MAX_READ_BYTES, remote: None }
     }
 
@@ -105,7 +109,13 @@ impl FeatureSource for ParquetTable {
         if fields.is_empty() {
             return Err(DataError::Format(format!("{}: \"fields\" names no column to read", self.info.name)));
         }
+        // Only the columns kept may be rounded.
+        let said = rounded_decimals_note(self.reader.metadata(), &self.info.fields, &self.field_cols);
+        self.info.notes.retain(|n| Some(n) != said.as_ref());
         (self.info.fields, self.field_cols) = (fields, cols);
+        if let Some(note) = rounded_decimals_note(self.reader.metadata(), &self.info.fields, &self.field_cols) {
+            self.info.notes.push(note);
+        }
         Ok(true)
     }
 
@@ -298,5 +308,46 @@ mod tests {
         let read = remote::drive_blocking(file, Arc::new(move || super::super::read_table_now(&f, "t", None).map(|r| r.is_some())));
         let error = read.unwrap_err().to_string();
         assert!(error.contains("no column 'geom'"), "{error}");
+    }
+
+    /// A decimal column stored as 64-bit integers is said to be read rounded when its values pass
+    /// 2^53 before the scale, or may (no statistics, more than 15 digits); one within, or left out
+    /// by "fields", says nothing (#3539).
+    #[test]
+    fn decimals_a_number_field_may_round_are_said() {
+        use parquet::data_type::{Int32Type, Int64Type};
+        use parquet::file::properties::{EnabledStatistics, WriterProperties};
+        use parquet::schema::types::ColumnPath;
+        let schema = parquet::schema::parser::parse_message_type(
+            "message m { REQUIRED INT64 big (DECIMAL(18,2)); REQUIRED INT64 small (DECIMAL(18,2)); \
+             REQUIRED INT64 bare (DECIMAL(18,2)); REQUIRED INT64 short (DECIMAL(12,2)); REQUIRED INT32 d (DECIMAL(9,2)); }",
+        )
+        .unwrap();
+        let off = |p: WriterProperties, c: &str| -> WriterProperties {
+            p.into_builder().set_column_statistics_enabled(ColumnPath::from(c), EnabledStatistics::None).build()
+        };
+        let props = off(off(WriterProperties::builder().build(), "bare"), "short");
+        let mut w = parquet::file::writer::SerializedFileWriter::new(Vec::new(), Arc::new(schema), Arc::new(props)).unwrap();
+        let mut rg = w.next_row_group().unwrap();
+        for values in [[(1i64 << 53) + 1, 5], [12_345, -50], [1, 2], [1, 2]] {
+            let mut col = rg.next_column().unwrap().unwrap();
+            col.typed::<Int64Type>().write_batch(&values, None, None).unwrap();
+            col.close().unwrap();
+        }
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<Int32Type>().write_batch(&[1, 2], None, None).unwrap();
+        col.close().unwrap();
+        rg.close().unwrap();
+        let reader: Arc<dyn FileReader> = Arc::new(SerializedFileReader::new(bytes::Bytes::from(w.into_inner().unwrap())).unwrap());
+        let said = |t: &ParquetTable| -> Vec<String> { t.info().notes.iter().map(|n| n.text.clone()).collect() };
+        let rule = "a number field holds whole numbers exactly only up to 2^53 (9007199254740992), before the decimal point is placed";
+        let t = ParquetTable::new(reader.clone(), "t", None);
+        assert_eq!(said(&t), [format!("2 decimal columns may be read rounded ('big', 'bare'): {rule}")]);
+        let mut t = ParquetTable::new(reader.clone(), "t", None);
+        t.keep_fields(&["small".into(), "short".into(), "d".into()]).unwrap();
+        assert_eq!(said(&t), Vec::<String>::new());
+        let mut t = ParquetTable::new(reader, "t", None);
+        t.keep_fields(&["big".into(), "small".into()]).unwrap();
+        assert_eq!(said(&t), [format!("1 decimal column may be read rounded ('big'): {rule}")]);
     }
 }

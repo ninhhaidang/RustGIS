@@ -6607,6 +6607,40 @@ fn geoparquet_field_range_refuses_unsigned_and_missing_statistics() {
     assert!(i128::from(big) <= hi as i128 && lo as i128 <= -i128::from(big), "{lo} {hi}");
 }
 
+/// A GeoParquet's decimal attribute whose values pass 2^53 before the scale is said to be read
+/// rounded; one within says nothing (#3539).
+#[test]
+fn geoparquet_decimals_past_2_53_are_said_to_be_read_rounded() {
+    use ::parquet::data_type::{ByteArray, ByteArrayType, Int64Type};
+    use ::parquet::file::writer::SerializedFileWriter;
+    let rounded = |values: [i64; 2]| -> Vec<String> {
+        let schema =
+            ::parquet::schema::parser::parse_message_type("message m { REQUIRED BINARY geometry; REQUIRED INT64 price (DECIMAL(18,2)); }")
+                .unwrap();
+        let mut bytes = Vec::new();
+        let mut w = SerializedFileWriter::new(&mut bytes, Arc::new(schema), Arc::default()).unwrap();
+        let mut rg = w.next_row_group().unwrap();
+        let geom = ByteArray::from(wkb::encode(&Geometry::Point(Coord::new(0.0, 0.0))));
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<ByteArrayType>().write_batch(&[geom.clone(), geom], None, None).unwrap();
+        col.close().unwrap();
+        let mut col = rg.next_column().unwrap().unwrap();
+        col.typed::<Int64Type>().write_batch(&values, None, None).unwrap();
+        col.close().unwrap();
+        rg.close().unwrap();
+        w.close().unwrap();
+        let source = parquet::ParquetSource::open_bytes(bytes, "m").unwrap();
+        source.info().notes.iter().filter(|n| n.loss == Some(crate::loss::LossCode::ChangedRounded)).map(|n| n.text.clone()).collect()
+    };
+    assert_eq!(
+        rounded([-(1 << 53) - 1, 5]),
+        [
+            "1 decimal column may be read rounded ('price'): a number field holds whole numbers exactly only up to 2^53 (9007199254740992), before the decimal point is placed"
+        ]
+    );
+    assert_eq!(rounded([12_345, -50]), Vec::<String>::new());
+}
+
 /// Row groups whose statistics hold their smallest and largest value in order are joined; one that
 /// gives them reversed leaves the range unknown, whatever the others give.
 #[test]

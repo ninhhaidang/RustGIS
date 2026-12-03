@@ -213,6 +213,7 @@ impl ParquetSource {
     pub fn with_columns(mut self, paths: &[&str]) -> Self {
         let reader = self.reader.clone();
         let schema = reader.metadata().file_metadata().schema_descr();
+        let said = rounded_decimals_note(reader.metadata(), &self.info.fields, &self.field_cols);
         for p in paths.iter().take(64) {
             if self.info.fields.iter().any(|f| f.name == *p) {
                 continue;
@@ -226,6 +227,11 @@ impl ParquetSource {
                 self.info.fields.push(Field::new(p.to_string(), ty));
                 self.field_cols.push(i);
             }
+        }
+        // A nested decimal column added may be rounded too.
+        self.info.notes.retain(|n| Some(n) != said.as_ref());
+        if let Some(note) = rounded_decimals_note(reader.metadata(), &self.info.fields, &self.field_cols) {
+            self.info.notes.push(note);
         }
         self
     }
@@ -424,6 +430,9 @@ impl ParquetSource {
             &left_out,
             ["of a type RustGIS has no field for was left out", "of types RustGIS has no field for were left out"],
         );
+        if let Some(note) = rounded_decimals_note(md, &info.fields, &field_cols) {
+            info.notes.push(note);
+        }
         // An empty file loses nothing.
         if zm && count != Some(0) {
             info.drop_zm(if all_zm { count } else { None });
@@ -2045,6 +2054,46 @@ fn decimal_scale(c: &ColumnDescPtr) -> Option<i32> {
         _ if c.converted_type() == ConvertedType::DECIMAL => Some(c.type_scale()),
         _ => None,
     }
+}
+
+/// The note for the decimal fields a Double may round (#3539): those stored as 64-bit integers
+/// whose values, before the scale, pass 2^53 in a row group's statistics, or may (a row group
+/// without them, and a precision of more than 15 digits). `cols` holds each field's leaf column.
+/// `None` when no field may be rounded.
+pub(super) fn rounded_decimals_note(md: &ParquetMetaData, fields: &[Field], cols: &[usize]) -> Option<crate::loss::Note> {
+    const EXACT: u64 = 1 << 53;
+    let schema = md.file_metadata().schema_descr();
+    let counts: Vec<usize> = cols
+        .iter()
+        .map(|&col| {
+            let c = schema.column(col);
+            if c.physical_type() != Physical::INT64 || decimal_scale(&c).is_none() {
+                return 0;
+            }
+            let precision = match c.logical_type_ref() {
+                Some(LogicalType::Decimal(d)) => d.precision,
+                _ => c.type_precision(),
+            };
+            let past = |rg: &parquet::file::metadata::RowGroupMetaData| match rg.columns().get(col).and_then(|m| m.statistics()) {
+                Some(Statistics::Int64(v)) => match (v.min_opt(), v.max_opt()) {
+                    (Some(lo), Some(hi)) => lo.unsigned_abs() > EXACT || hi.unsigned_abs() > EXACT,
+                    _ => precision > 15,
+                },
+                _ => precision > 15,
+            };
+            usize::from(md.row_groups().iter().any(past))
+        })
+        .collect();
+    let n: usize = counts.iter().sum();
+    if n == 0 {
+        return None;
+    }
+    let text = format!(
+        "{n} decimal column{} may be read rounded ({}): a number field holds whole numbers exactly only up to 2^53 (9007199254740992), before the decimal point is placed",
+        if n == 1 { "" } else { "s" },
+        crate::io::named_fields(fields, &counts),
+    );
+    Some(crate::loss::Note::loss(crate::loss::LossCode::ChangedRounded, text))
 }
 
 /// What a top-level column not read as a field holds, for the note saying it was left out: a
