@@ -476,9 +476,22 @@ fn draw_page(
                 let over = FrameOver { grid, sections: &sections, shape: Some(shape) };
                 let mut failed_source = None;
                 let mut cut_here = false;
-                let Some(mut frame_pm) =
-                    frame_canvas(map, &view, pm.is_recording(), (&mut pending.frames, &mut cut_here), over, &mut failed_source, env)
-                else {
+                let drawn = match frame_canvas(
+                    map,
+                    &view,
+                    pm.is_recording(),
+                    (&mut pending.frames, &mut cut_here),
+                    over,
+                    &mut failed_source,
+                    env,
+                ) {
+                    Ok(drawn) => drawn,
+                    Err(why) => {
+                        *source_error = Some(why);
+                        return None;
+                    }
+                };
+                let Some(mut frame_pm) = drawn else {
                     if frame_requires_complete(map, &view) {
                         *source_error = failed_source_error(map, failed_source);
                         return None;
@@ -490,13 +503,19 @@ fn draw_page(
                 // drawn as a picture instead.
                 let too_large =
                     frame_pm.overflowed() || pm.recorded_cost().saturating_add(frame_pm.recorded_cost()) > crate::vector::max_cost();
-                if frame_pm.is_recording()
-                    && too_large
-                    && let Some(pixels) = frame_canvas(map, &view, false, (&mut pending.frames, &mut cut_here), over, &mut None, env)
-                {
-                    frame_pm = pixels;
-                    if let Some(list) = record.as_deref_mut() {
-                        list.push((e.id, e.name.clone()));
+                if frame_pm.is_recording() && too_large {
+                    match frame_canvas(map, &view, false, (&mut pending.frames, &mut cut_here), over, &mut None, env) {
+                        Ok(Some(pixels)) => {
+                            frame_pm = pixels;
+                            if let Some(list) = record.as_deref_mut() {
+                                list.push((e.id, e.name.clone()));
+                            }
+                        }
+                        Ok(None) => {}
+                        Err(why) => {
+                            *source_error = Some(why);
+                            return None;
+                        }
                     }
                 }
                 // Its tile credits' ends cut off, for an export to say ([`cut_credits`]).

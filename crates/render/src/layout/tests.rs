@@ -3331,7 +3331,7 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
     let mut r = (**rl.data.as_ref().unwrap()).clone();
     r.overview = Some((1000, 10));
     rl.data = Some(std::sync::Arc::new(r));
-    let (_, said) = crate::shadows_said(|| colorbar_page(&map, Orientation::Horizontal, false, ""));
+    let (_, said) = crate::shadows_said(|| crate::without_shadow_wait(|| colorbar_page(&map, Orientation::Horizontal, false, "")));
     // And that its picture is less than the page needs: its file can't be read here.
     let undrawn = "a layer couldn't be drawn in full, so parts of it may be empty or coarse: dem: dem.tif: ";
     let said = said.notices;
@@ -3370,10 +3370,9 @@ fn a_refused_export_says_the_refused_layers_own_reason() {
     assert_eq!(refused, "dem: dem.tif: only http:// and https:// addresses are fetched, so the image isn't written");
 }
 
-/// A map PDF says a raster read in place that is drawn from less than it needs: unlike a PNG or a
-/// GeoTIFF, it doesn't refuse one.
+/// A map PDF refuses an incomplete raster, preserving its reason and its drawing notice.
 #[test]
-fn a_map_pdf_says_a_raster_read_in_place_drawn_from_less() {
+fn a_map_pdf_refuses_a_raster_read_in_place_drawn_from_less() {
     let mut map = ramp_map(rustgis_map::raster::RasterRenderer::Rgb { red: 0, green: 0, blue: 0 }, rustgis_map::raster::Stretch::MinMax);
     let rl = map.layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
     rl.in_place = true;
@@ -3383,9 +3382,39 @@ fn a_map_pdf_says_a_raster_read_in_place_drawn_from_less() {
     let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.995)), res: 100.0, bearing: 0.0, pitch: 0.0 };
     let view = crate::View { width: 64.0, height: 64.0, pixels_per_point: 1.0, camera, sky: false };
     let (pdf, said) = crate::shadows_said(|| crate::render_drawing(&mut map, &view));
-    assert!(pdf.is_ok());
+    assert_eq!(pdf.err().unwrap(), "dem: dem.tif: only http:// and https:// addresses are fetched, so the drawing isn't written");
     let undrawn = "a layer couldn't be drawn in full, so parts of it may be empty or coarse: dem: dem.tif: ";
     assert_eq!(said.notices.iter().filter(|n| n.starts_with(undrawn)).count(), 1, "{:?}", said.notices);
+}
+
+/// Failed in-place bands must not become successful frame, page-image or page-vector exports.
+#[test]
+fn layout_exports_refuse_incomplete_in_place_rasters() {
+    let mut map = ramp_map(rustgis_map::raster::RasterRenderer::Rgb { red: 0, green: 0, blue: 0 }, rustgis_map::raster::Stretch::MinMax);
+    let rl = map.layers.iter_mut().find_map(|l| l.raster.as_mut()).unwrap();
+    rl.in_place = true;
+    let mut r = (**rl.data.as_ref().unwrap()).clone();
+    r.overview = Some((1000, 10));
+    rl.data = Some(std::sync::Arc::new(r));
+    let camera = rustgis_map::Camera { center: rustgis_geom::lonlat_to_merc(Coord::new(0.5, 0.995)), res: 100.0, bearing: 0.0, pitch: 0.0 };
+    let why = "dem: dem.tif: only http:// and https:// addresses are fetched";
+    let result = frame_map(&mut map, camera, 64.0, 64.0, 1.0);
+    assert!(result.is_err(), "an incomplete frame was exported");
+    assert!(result.unwrap_err().starts_with(why));
+    let mut layout = Layout::new("Incomplete raster", 64.0, 64.0);
+    let kind = serde_json::from_value(serde_json::json!({"MapFrame": {
+        "map": map.name, "center": {"x": 0.5, "y": 0.995}, "scale": 100.0 / rustgis_geom::PIXEL_M
+    }}))
+    .unwrap();
+    layout.add("Raster", (0.0, 0.0, 64.0, 64.0), kind);
+    let mut maps = vec![map];
+    let result = render(&layout, &mut maps, 72.0, &PageInfo::default());
+    assert!(result.is_err(), "an incomplete page image was exported");
+    assert!(result.unwrap_err().starts_with(why));
+    let result = render_drawing(&layout, &mut maps, 72.0, &PageInfo::default());
+    assert!(result.is_err(), "an incomplete page drawing was exported");
+    assert!(result.err().unwrap().starts_with(why));
+    assert!(render_pending(&layout, &mut maps, 72.0, &PageInfo::default()).is_ok(), "previews retain the drawing notices");
 }
 
 /// A page with maps showing copies of one relief (each layer the first of its map, so with the
