@@ -205,8 +205,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.scope.outputs.run == 'true'
         with:
-          # Only main saves the cache (see test-rust.yml).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # `select`'s cache: the same settings, and it builds xtask too. Saving none of its own
+          # leaves room in the repository's 10 GB of caches for every platform's.
+          shared-key: select
+          save-if: false
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         if: steps.scope.outputs.run == 'true'
         with:
@@ -449,8 +451,6 @@ jobs:
     env:
       RUSTFLAGS: -D warnings -C linker=clang -C link-arg=-fuse-ld=mold
       CARGO_PROFILE_DEV_DEBUG: line-tables-only
-      RUSTGIS_REQUIRE_GDAL: "1"
-      RUSTGIS_REQUIRE_DUCKDB: "1"
       # GDAL comes from the runner's packages (RustGIS needs 3.8 or later; the install step prints
       # the version). DuckDB's command line program is pinned by checksum.
       DUCKDB_VERSION: 2.0.1
@@ -491,8 +491,11 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         if: steps.scope.outputs.run == 'true'
         with:
-          # Only main saves the cache (see test-rust.yml).
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # The test job's cache (test-rust.yml): the same settings, and its dependencies include
+          # these. Saving none of its own leaves room in the repository's 10 GB of caches for every
+          # platform's.
+          shared-key: test
+          save-if: false
       - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
         if: steps.scope.outputs.run == 'true'
         with:
@@ -502,6 +505,11 @@ jobs:
         run: rm -f target/nextest/ci/junit.xml
       - name: Tests
         if: steps.scope.outputs.run == 'true'
+        # On this step, not the job: rust-cache keys its cache by every `RUST*` variable it sees,
+        # and the job shares the test job's cache.
+        env:
+          RUSTGIS_REQUIRE_GDAL: "1"
+          RUSTGIS_REQUIRE_DUCKDB: "1"
         run: cargo nextest run -p rustgis-data -p rustgis-engine --locked --profile ci
       # As in test-rust.yml: a test that passed only on a retry goes in the summary, and on a push to
       # main to the `flaky` job. `test` skips these tests, so only this job can see them.
