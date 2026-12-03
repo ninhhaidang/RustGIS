@@ -1,6 +1,13 @@
 //! The tokens a layout's texts hold: page, scale and a layer's statistics.
 
 use super::*;
+use std::collections::{HashMap, HashSet};
+
+#[cfg(test)]
+thread_local! {
+    /// The passes [`figures_of`] has made over a layer on this thread.
+    pub(super) static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// A scale as `{scale}` prints it: `1:6,300,000`, or `1:6.300.000` with a decimal comma.
 pub fn scale_ratio_text(scale: f64, comma: bool) -> String {
@@ -54,6 +61,12 @@ pub fn expand(t: &str, layout: &Layout, info: &PageInfo, frame: Option<(&Map, ru
 /// a figure over a layer read in place, which covers only the features loaded, has a line for that
 /// as well.
 pub fn statistic_notices(layout: &Layout, maps: &[Map], text: &str) -> Vec<String> {
+    statistic_notices_each(layout, maps, &[text]).pop().unwrap_or_default()
+}
+
+/// [`statistic_notices`] of each of `texts`, their figures read together: one pass over each layer
+/// they name, however many of them name it.
+pub fn statistic_notices_each(layout: &Layout, maps: &[Map], texts: &[&str]) -> Vec<Vec<String>> {
     let map = layout.first_frame().and_then(|f| match &layout.element(f)?.kind {
         ElementKind::MapFrame { map, .. } => maps.get(map_index(maps, map)?),
         _ => None,
@@ -62,26 +75,38 @@ pub fn statistic_notices(layout: &Layout, maps: &[Map], text: &str) -> Vec<Strin
         Some(_) => "the map of the layout's first frame is not in the project",
         None => "the layout has no map frame whose map it would read",
     };
-    notices_over(map.ok_or(no_map), "the map of the layout's first frame", text)
+    notices_over(map.ok_or(no_map), "the map of the layout's first frame", texts)
 }
 
 /// [`statistic_notices`] for a text whose figures are read from `map`, which the notices call
 /// `whose`: a presentation map page's title, drawn over that page's own map.
 pub fn map_statistic_notices(map: &Map, whose: &str, text: &str) -> Vec<String> {
-    notices_over(Ok(map), whose, text)
+    notices_over(Ok(map), whose, &[text]).pop().unwrap_or_default()
 }
 
-/// The notices of `text`'s figures over `map`, or why there is none to read.
-pub(super) fn notices_over(map: Result<&Map, &str>, whose: &str, text: &str) -> Vec<String> {
+/// The notices of each of `texts`' figures over `map`, or why there is none to read.
+fn notices_over(map: Result<&Map, &str>, whose: &str, texts: &[&str]) -> Vec<Vec<String>> {
+    let tokens = distinct_stat_tokens(texts, true);
+    // Each layer's figures in one pass, whatever their number and the texts that hold them.
+    let figures: HashMap<&str, Figure> = match map {
+        Ok(m) => tokens.iter().map(|t| t.token).zip(figures_of(m, &tokens)).collect(),
+        Err(_) => HashMap::new(),
+    };
+    texts.iter().map(|text| notices_of(map, whose, &distinct_stat_tokens(&[text], true), &figures)).collect()
+}
+
+/// The notices of one text, which holds `tokens`, with `figures` those [`figures_of`] found.
+fn notices_of(
+    map: Result<&Map, &str>,
+    whose: &str,
+    tokens: &[rustgis_map::layout::StatToken<'_>],
+    figures: &HashMap<&str, Figure>,
+) -> Vec<String> {
     use rustgis_map::layout::StatMissing;
     let mut said: Vec<String> = Vec::new();
-    let tokens = distinct_stat_tokens(text, true);
-    // Each layer's figures in one pass, whatever their number.
-    let figures: Vec<Option<Option<(bool, Result<f64, StatMissing>)>>> = match map {
-        Ok(m) => figures_of(m, &tokens).into_iter().map(Some).collect(),
-        Err(_) => vec![None; tokens.len()],
-    };
-    for (t, found) in tokens.iter().zip(figures) {
+    for t in tokens {
+        // Nothing read: there is no map.
+        let found = figures.get(t.token).copied();
         let (layer, field) = (t.layer, t.field.unwrap_or_default());
         // A layer read in place holds only what is loaded, so its figure is partial, and one with
         // no number yet gets some as more is loaded.
@@ -117,7 +142,7 @@ pub(super) fn statistics(t: &str, comma: bool, map: Option<&Map>) -> String {
     let mut out = t.to_string();
     // `replace` below puts in every occurrence, so a repeated token is worked out once, and the
     // figures of one layer in one pass over it.
-    let tokens = distinct_stat_tokens(t, false);
+    let tokens = distinct_stat_tokens(&[t], false);
     for (s, figure) in tokens.iter().zip(figures_of(m, &tokens)) {
         if let Some((_, Ok(v))) = figure {
             out = out.replace(s.token, &decimal(rustgis_map::layout::chart_value_text(v, None), comma));
@@ -130,55 +155,48 @@ pub(super) fn statistics(t: &str, comma: bool, map: Option<&Map>) -> String {
 /// pairs for the tokens that have a figure, each token once: what a publication measures its texts
 /// with, so a box is sized for the figures it will show, not for the tokens written.
 pub fn statistic_figures(map: &Map, comma: bool, texts: &[&str]) -> Vec<(String, String)> {
-    let mut pairs: Vec<(String, String)> = Vec::new();
-    for text in texts {
-        let tokens = distinct_stat_tokens(text, false);
-        for (s, figure) in tokens.iter().zip(figures_of(map, &tokens)) {
-            if let Some((_, Ok(v))) = figure
-                && !pairs.iter().any(|(token, _)| token == s.token)
-            {
-                pairs.push((s.token.to_string(), decimal(rustgis_map::layout::chart_value_text(v, None), comma)));
-            }
-        }
-    }
-    pairs
-}
-
-/// The statistic tokens of `text`, each once, in the order they come; with `gaps`, the figures
-/// written without their field too.
-pub(super) fn distinct_stat_tokens(text: &str, gaps: bool) -> Vec<rustgis_map::layout::StatToken<'_>> {
-    let mut tokens: Vec<rustgis_map::layout::StatToken<'_>> = Vec::new();
-    let read = if gaps { rustgis_map::layout::stat_tokens_and_gaps(text) } else { rustgis_map::layout::stat_tokens(text) };
-    for t in read {
-        if !tokens.iter().any(|seen| seen.token == t.token) {
-            tokens.push(t);
-        }
-    }
+    let tokens = distinct_stat_tokens(texts, false);
     tokens
+        .iter()
+        .zip(figures_of(map, &tokens))
+        .filter_map(|(s, figure)| {
+            let v = figure?.1.ok()?;
+            Some((s.token.to_string(), decimal(rustgis_map::layout::chart_value_text(v, None), comma)))
+        })
+        .collect()
 }
 
-/// The figure of each of `tokens` in `map`, with whether its layer is read in place; none for a token
-/// whose layer the map lacks. The figures of one layer are worked out in one pass over its rows
-/// ([`rustgis_map::layout::layer_statistics`]), so a text with many figures costs a pass for each
+/// The statistic tokens of `texts`, each once, in the order they come; with `gaps`, the figures
+/// written without their field too.
+pub(super) fn distinct_stat_tokens<'a>(texts: &[&'a str], gaps: bool) -> Vec<rustgis_map::layout::StatToken<'a>> {
+    let read = if gaps { rustgis_map::layout::stat_tokens_and_gaps } else { rustgis_map::layout::stat_tokens };
+    let mut seen = HashSet::new();
+    texts.iter().flat_map(|text| read(text)).filter(|t| seen.insert(t.token)).collect()
+}
+
+/// A token's figure in a map, with whether its layer is read in place; none where the map lacks the
+/// layer.
+type Figure = Option<(bool, Result<f64, rustgis_map::layout::StatMissing>)>;
+
+/// The [`Figure`] of each of `tokens` in `map`. The figures of one layer are worked out in one pass
+/// over its rows ([`rustgis_map::layout::layer_statistics`]), so many figures cost a pass for each
 /// layer, not for each figure.
-pub(super) fn figures_of(
-    map: &Map,
-    tokens: &[rustgis_map::layout::StatToken<'_>],
-) -> Vec<Option<(bool, Result<f64, rustgis_map::layout::StatMissing>)>> {
+pub(super) fn figures_of(map: &Map, tokens: &[rustgis_map::layout::StatToken<'_>]) -> Vec<Figure> {
+    // A layer is named without regard to case.
+    let mut layers: HashMap<String, Vec<usize>> = HashMap::new();
+    for (i, t) in tokens.iter().enumerate() {
+        layers.entry(t.layer.to_ascii_lowercase()).or_default().push(i);
+    }
     let mut out = vec![None; tokens.len()];
-    let mut done = vec![false; tokens.len()];
-    for i in 0..tokens.len() {
-        if done[i] {
-            continue;
-        }
-        let same: Vec<usize> = (i..tokens.len()).filter(|j| !done[*j] && tokens[*j].layer.eq_ignore_ascii_case(tokens[i].layer)).collect();
-        for j in &same {
-            done[*j] = true;
-        }
-        let Some(layer) = map.layer_by_name(tokens[i].layer) else { continue };
-        let wanted: Vec<_> = same.iter().map(|j| (tokens[*j].stat, tokens[*j].field)).collect();
-        for (j, figure) in same.iter().zip(rustgis_map::layout::layer_statistics(layer, &wanted)) {
-            out[*j] = Some((layer.is_streamed(), figure));
+    for same in layers.values() {
+        let Some(layer) = same.first().and_then(|i| map.layer_by_name(tokens.get(*i)?.layer)) else { continue };
+        let wanted: Vec<_> = same.iter().filter_map(|i| tokens.get(*i)).map(|t| (t.stat, t.field)).collect();
+        #[cfg(test)]
+        PASSES.with(|n| n.set(n.get() + 1));
+        for (i, figure) in same.iter().zip(rustgis_map::layout::layer_statistics(layer, &wanted)) {
+            if let Some(slot) = out.get_mut(*i) {
+                *slot = Some((layer.is_streamed(), figure));
+            }
         }
     }
     out

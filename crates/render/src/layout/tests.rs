@@ -5,6 +5,7 @@ mod legend_breaks;
 mod legend_patch;
 mod legend_row;
 mod scale_bar_labels;
+mod statistic_passes;
 
 thread_local! {
     /// How often [`LegendRow::symbol_side`] measured a row on this thread, and

@@ -189,17 +189,21 @@ pub(in crate::cmd::layout) fn first_frame_map(s: &Session, li: usize) -> Option<
     }
 }
 
-/// [`say_text_statistics`] for every text of the layout `li`, a publication's or an import's, which
-/// come with their texts already in it.
+/// What [`say_text_statistics`] says, for every text of the layout `li`, a publication's or an
+/// import's, which come with their texts already in it; their figures read together, one pass over
+/// each layer.
 pub(in crate::cmd::layout) fn say_layout_text_statistics(s: &mut Session, li: usize) {
-    let texts: Vec<u32> = s
-        .project
-        .layouts
-        .get(li)
-        .map(|l| l.elements.iter().filter(|e| matches!(e.kind, ElementKind::Text { .. })).map(|e| e.id).collect())
-        .unwrap_or_default();
-    for id in texts {
-        say_text_statistics(s, li, id);
+    let Some(l) = s.project.layouts.get(li) else { return };
+    let texts: Vec<&str> = l
+        .elements
+        .iter()
+        .filter_map(|e| match &e.kind {
+            ElementKind::Text { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    for w in rustgis_render::layout::statistic_notices_each(l, &s.project.maps, &texts).into_iter().flatten() {
+        s.warn(w);
     }
 }
 
