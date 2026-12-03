@@ -69,9 +69,24 @@ pub(crate) fn fit(ui: &Ui, want: f32) -> f32 {
 /// fixed height, which can't wrap. Its scroll bar is a thin one under the row, not over the
 /// buttons, and a control reached with Tab is scrolled into view.
 pub(crate) fn scrolling_row<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    scrolling_row_inner(ui, id, false, add)
+}
+
+/// A row inside a fixed-height strip: its scroll bar floats over the bottom instead of taking
+/// height from its controls as it appears.
+pub(crate) fn floating_scrolling_row<R>(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui) -> R) -> R {
+    scrolling_row_inner(ui, id, true, add)
+}
+
+fn scrolling_row_inner<R>(ui: &mut Ui, id: &str, floating_bar: bool, add: impl FnOnce(&mut Ui) -> R) -> R {
     ui.scope(|ui| {
-        ui.spacing_mut().scroll =
-            egui::style::ScrollStyle { bar_width: 3.0, bar_inner_margin: 1.0, bar_outer_margin: 0.0, ..egui::style::ScrollStyle::solid() };
+        ui.spacing_mut().scroll = egui::style::ScrollStyle {
+            floating: floating_bar,
+            bar_width: 3.0,
+            bar_inner_margin: 1.0,
+            bar_outer_margin: 0.0,
+            ..egui::style::ScrollStyle::solid()
+        };
         egui::ScrollArea::horizontal()
             .id_salt(id)
             .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::VisibleWhenNeeded)

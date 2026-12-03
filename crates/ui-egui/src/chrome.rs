@@ -391,6 +391,11 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
         .show(ui, |ui| {
             let r = ui.max_rect();
             ui.painter().line_segment([pos2(r.min.x - 10.0, r.min.y), pos2(r.max.x + 10.0, r.min.y)], Stroke::new(1.0, t.border));
+            // Changing readouts never resize the map: layout and paint stay inside the fixed
+            // strip even when a system font or a coordinate needs more room.
+            let mut content = ui.new_child(egui::UiBuilder::new().max_rect(r));
+            content.shrink_clip_rect(r);
+            let ui = &mut content;
             ui.horizontal_centered(|ui| {
                 ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
                 // The readouts take the room the right-hand group leaves (as wide as it was last
@@ -399,7 +404,7 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                 let room = ui.available_width() - ui.data(|d| d.get_temp::<f32>(right)).unwrap_or(0.0) - 10.0;
                 let size = vec2(room.max(0.0), ui.available_height());
                 ui.allocate_ui_with_layout(size, egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                    crate::widgets::scrolling_row(ui, "status_readouts", |ui| readouts(app, ui, &t));
+                    crate::widgets::floating_scrolling_row(ui, "status_readouts", |ui| readouts(app, ui, &t));
                 });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     // The CPU/GPU backend toggle, then the frame rate (live while the map moves,
@@ -2655,6 +2660,30 @@ mod tests {
         ] {
             assert_eq!(parse_scale(text), None, "{text}");
         }
+    }
+
+    #[test]
+    fn scrolling_status_readouts_keep_the_map_height() {
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(975.0, 550.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                // A taller font reproduces the system-font metrics on Windows.
+                ui.style_mut().text_styles.insert(egui::TextStyle::Body, crate::theme::regular(18.0));
+                app.ui(ui);
+            },
+            RustGisApp::with_sample(),
+        );
+        for _ in 0..10 {
+            h.step();
+        }
+        let before = h.state().map.view_rect.expect("map").0;
+        h.input_mut().events.push(egui::Event::PointerMoved(before.center()));
+        for _ in 0..10 {
+            h.step();
+            assert_eq!(h.state().map.view_rect.expect("map").0, before, "a readout must not resize the map");
+        }
+        assert!(h.state().map.pointer_lonlat.is_some(), "the pointer reached the map");
     }
 
     /// Runs the real toolbar and advances queued history steps on the following frames.
