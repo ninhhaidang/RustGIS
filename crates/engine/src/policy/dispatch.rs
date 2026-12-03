@@ -71,7 +71,7 @@ struct Cursor {
 }
 /// Workflows the planner can expand before any of their steps run.
 fn preflights_automation(scope: &Scope, node: &Node) -> bool {
-    matches!(scope.kind, Kind::Assistant(AssistantAccess::Full | AssistantAccess::ProjectFolder))
+    matches!(scope.access_level(), Some(AssistantAccess::Full | AssistantAccess::ProjectFolder))
         && matches!(node.id(), "script" | "script.run" | "task.run" | "notebook.run" | "model.run")
 }
 
@@ -389,7 +389,9 @@ impl Session {
     pub(crate) fn policy_allows_reserved(&self) -> bool {
         match &self.scope().kind {
             Kind::User | Kind::Agent { access: super::AgentAccess::Full, .. } => true,
-            Kind::Assistant(_) => self.policy.nodes.last().is_some_and(|n| n.effects.contains(super::Effect::Reserved)),
+            Kind::Assistant(_) | Kind::Agent { access: super::AgentAccess::Level(_), .. } => {
+                self.policy.nodes.last().is_some_and(|n| n.effects.contains(super::Effect::Reserved))
+            }
             Kind::Peer | Kind::Agent { .. } | Kind::Item { .. } | Kind::Plugin { .. } => false,
         }
     }
@@ -446,7 +448,7 @@ impl Session {
         let result = (|| {
             let node = self.call_node(scope, call)?;
             let context = DecisionContext::default();
-            let full_access = matches!(scope.kind, Kind::Assistant(AssistantAccess::Full));
+            let full_access = scope.access_level() == Some(AssistantAccess::Full);
             let (plan, decision) = if node.decision_with(self, scope, &context)? == Decision::Allow {
                 if !preflights_automation(scope, &node) {
                     return Ok(Outcome::Allowed);
@@ -490,7 +492,7 @@ impl Session {
                 let decision = plan.root.decision_with(self, scope, context)?;
                 Ok(Some((plan, decision)))
             }
-            Err(super::plan::PlanError::TooLarge) if matches!(scope.kind, Kind::Assistant(AssistantAccess::Full)) => Ok(None),
+            Err(super::plan::PlanError::TooLarge) if scope.access_level() == Some(AssistantAccess::Full) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }

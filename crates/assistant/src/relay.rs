@@ -9,8 +9,8 @@
 //! Safety: the listener binds 127.0.0.1 only ([`Relay::bind`] refuses any other address before
 //! opening a socket). Each run draws a token from the operating system's random source and writes
 //! it to a private file ([`token_path`]); a connection is dropped unless its first message is the
-//! relay's `rustgis/attach` carrying that token. The attach's `access` flag then decides what that
-//! connection allows; the existing [`Server::refusal`] policy still runs per call.
+//! relay's `rustgis/attach` carrying that token. The desktop app sets each connection's access
+//! level; the engine checks it per call.
 //!
 //! Limits: connections, unauthenticated connections, queued messages, the first line before the
 //! token is checked, and every read and write wait are bounded. A command whose reply does not
@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use rustgis_engine::Session;
-use rustgis_engine::policy::{AgentAccess, Effect, Effects, Outcome, Pending, Revocation, Scope};
+use rustgis_engine::policy::{AgentAccess, AssistantAccess, Effect, Effects, Outcome, Pending, Revocation, Scope};
 use serde_json::Value;
 
 use crate::framing::{self, MAX_LINE, Oversize, read_message_max};
@@ -179,8 +179,11 @@ struct Shared {
     full_access: AtomicBool,
     /// Run-scoped tokens and what each allows ([`Relay::grant`]), by token.
     grants: Mutex<HashMap<String, (GrantKind, PathBuf)>>,
-    /// Local-agent grants require RustGIS approval unless their explicit auto setting is on.
-    reviewed: Mutex<HashMap<String, bool>>,
+    /// Access policies on agent-window grants, separate from the ordinary relay token.
+    run_access: Mutex<HashMap<String, AgentAccess>>,
+    /// The desktop app's connected-agent level, separate from ACP run grants.
+    /// Only a relay started for a legacy library caller has no level.
+    connected_access: Mutex<Option<AssistantAccess>>,
     approvals: Mutex<Vec<Approval>>,
     /// The connections attached with a grant, by connection id, so revoking it closes them.
     granted: Mutex<HashMap<u64, String>>,
@@ -301,6 +304,33 @@ impl Shared {
     fn access(&self, token: &str, asked: bool) -> Option<bool> {
         self.grant_kind(token, asked).map(|kind| matches!(kind, GrantKind::Agent { access: true }))
     }
+    fn request_access(&self, token: &str, asked: bool) -> Option<AgentAccess> {
+        let access = self.access(token, asked)?;
+        if same_token(token, &self.token) {
+            if let Some(level) = *lock(&self.connected_access) {
+                return Some(AgentAccess::Level(level));
+            }
+            if self.full_access.load(SeqCst) {
+                return Some(AgentAccess::Full);
+            }
+        }
+        lock(&self.run_access).get(token).copied().or(Some(if access { AgentAccess::Allow } else { AgentAccess::Refuse }))
+    }
+
+    fn approvals_for(&self, token: &str) -> Vec<Approval> {
+        lock(&self.approvals)
+            .iter()
+            .filter(|a| a.token == token && a.state.load(SeqCst) == PENDING && a.decision.load(SeqCst) == PENDING)
+            .cloned()
+            .collect()
+    }
+
+    fn decide_for(&self, token: &str, id: u64, allow: bool) {
+        for a in lock(&self.approvals).iter().filter(|a| a.token == token && a.id == id && a.state.load(SeqCst) == PENDING) {
+            let _ = a.decision.compare_exchange(PENDING, if allow { RUNNING } else { CANCELLED }, SeqCst, SeqCst);
+        }
+        self.notify();
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -319,31 +349,33 @@ pub struct Grant {
 }
 
 impl Grant {
-    /// Updates the opt-in automatic approval policy for this run only.
+    /// Updates the legacy automatic approval policy for this run only.
     pub fn set_auto(&self, auto: bool) {
+        self.set_policy(if auto { AgentAccess::Allow } else { AgentAccess::Review });
+    }
+
+    /// Updates this agent window's access without changing another run's grant.
+    pub fn set_access(&self, level: AssistantAccess) {
+        self.set_policy(AgentAccess::Level(level));
+    }
+
+    fn set_policy(&self, access: AgentAccess) {
         if let Some(shared) = self.shared.upgrade()
-            && let Some(value) = lock(&shared.reviewed).get_mut(&self.token)
+            && let Some(value) = lock(&shared.run_access).get_mut(&self.token)
         {
-            *value = auto;
+            *value = access;
         }
     }
 
     pub fn pending(&self) -> Vec<Approval> {
-        let Some(shared) = self.shared.upgrade() else { return Vec::new() };
-        lock(&shared.approvals)
-            .iter()
-            .filter(|a| a.token == self.token && a.state.load(SeqCst) == PENDING && a.decision.load(SeqCst) == PENDING)
-            .cloned()
-            .collect()
+        self.shared.upgrade().map_or_else(Vec::new, |shared| shared.approvals_for(&self.token))
     }
 
     /// The id belongs to this grant, and an expired/revoked request can never be revived.
     pub fn decide(&self, id: u64, allow: bool) {
-        let Some(shared) = self.shared.upgrade() else { return };
-        for a in lock(&shared.approvals).iter().filter(|a| a.token == self.token && a.id == id && a.state.load(SeqCst) == PENDING) {
-            let _ = a.decision.compare_exchange(PENDING, if allow { RUNNING } else { CANCELLED }, SeqCst, SeqCst);
+        if let Some(shared) = self.shared.upgrade() {
+            shared.decide_for(&self.token, id, allow);
         }
-        shared.notify();
     }
 
     /// The token's file, private to this user.
@@ -357,7 +389,7 @@ impl Drop for Grant {
         let _ = std::fs::remove_file(&self.file);
         let Some(shared) = self.shared.upgrade() else { return };
         lock(&shared.grants).remove(&self.token);
-        lock(&shared.reviewed).remove(&self.token);
+        lock(&shared.run_access).remove(&self.token);
         lock(&shared.approvals).retain(|a| a.token != self.token);
         let ids: Vec<u64> = lock(&shared.granted).iter().filter(|(_, t)| **t == self.token).map(|(id, _)| *id).collect();
         let streams = lock(&shared.streams);
@@ -564,7 +596,7 @@ impl Relay {
     /// Binds `addr`. Anything but a loopback address is refused before a socket is opened, so a
     /// relay can never be reached from another computer.
     pub fn bind(addr: SocketAddr) -> Result<Self, String> {
-        Self::bind_with(addr, REPLY_WAIT, BUSY_AFTER)
+        Self::bind_with(addr, REPLY_WAIT, BUSY_AFTER, None)
     }
 
     /// Binds 127.0.0.1:`port`; 0 asks the system for a free port.
@@ -572,8 +604,17 @@ impl Relay {
         Self::bind(SocketAddr::from(([127, 0, 0, 1], port)))
     }
 
-    /// [`Relay::bind`] with the time a request waits for the app before it is cancelled.
-    fn bind_with(addr: SocketAddr, reply_wait: Duration, busy_after: Duration) -> Result<Self, String> {
+    /// Starts the desktop relay with its policy in place before its token can be used.
+    pub fn start_connected(port: u16, level: AssistantAccess) -> Result<Self, String> {
+        Self::bind_with(SocketAddr::from(([127, 0, 0, 1], port)), REPLY_WAIT, BUSY_AFTER, Some(level))
+    }
+
+    fn bind_with(
+        addr: SocketAddr,
+        reply_wait: Duration,
+        busy_after: Duration,
+        connected_access: Option<AssistantAccess>,
+    ) -> Result<Self, String> {
         if !addr.ip().is_loopback() {
             return Err(format!("{addr}: the MCP relay listens on the loopback interface only"));
         }
@@ -609,7 +650,8 @@ impl Relay {
             allow_access: AtomicBool::new(false),
             full_access: AtomicBool::new(false),
             grants: Mutex::new(HashMap::new()),
-            reviewed: Mutex::new(HashMap::new()),
+            run_access: Mutex::new(HashMap::new()),
+            connected_access: Mutex::new(connected_access),
             approvals: Mutex::new(Vec::new()),
             granted: Mutex::new(HashMap::new()),
             grant_ids: AtomicU64::new(0),
@@ -832,8 +874,8 @@ impl Relay {
     }
 
     /// Lets agents attached with the relay's own token use files and the network without asking
-    /// (`--yes`), or goes back to what each asked. The desktop app allows it while the user has
-    /// agents turned on. It applies to their next call.
+    /// (`--yes`), or goes back to what each asked. It applies to the next call on a legacy
+    /// relay started without a connected-agent access level.
     pub fn set_allow_access(&self, allow: bool) {
         self.owner.shared.allow_access.store(allow, SeqCst);
     }
@@ -848,7 +890,24 @@ impl Relay {
 
     /// Whether agents have full access ([`Relay::set_full_access`]).
     pub fn full_access(&self) -> bool {
-        self.owner.shared.full_access.load(SeqCst)
+        match *lock(&self.owner.shared.connected_access) {
+            Some(level) => level == AssistantAccess::Full,
+            None => self.owner.shared.full_access.load(SeqCst),
+        }
+    }
+
+    /// Sets the app's policy for connected agents, independent of client flags and ACP grants.
+    pub fn set_connected_access(&self, level: AssistantAccess) {
+        *lock(&self.owner.shared.connected_access) = Some(level);
+    }
+
+    /// Requests using the desktop relay's token, excluding requests shown in agent windows.
+    pub fn connected_approvals(&self) -> Vec<Approval> {
+        self.owner.shared.approvals_for(&self.owner.shared.token)
+    }
+
+    pub fn decide_connected(&self, id: u64, allow: bool) {
+        self.owner.shared.decide_for(&self.owner.shared.token, id, allow);
     }
 
     /// A run-scoped token for an agent the app starts itself: connections that attach with it may
@@ -884,12 +943,21 @@ impl Relay {
     /// With automatic approval off, gated MCP messages attached with this grant wait for
     /// RustGIS-side approval. Neither --yes nor the global relay checkbox widens the grant.
     pub fn grant_reviewed(&self, auto: bool) -> Result<Grant, String> {
+        self.grant_with_policy(if auto { AgentAccess::Allow } else { AgentAccess::Review })
+    }
+
+    /// Gives an agent window its own token and live access level.
+    pub fn grant_with_access(&self, level: AssistantAccess) -> Result<Grant, String> {
+        self.grant_with_policy(AgentAccess::Level(level))
+    }
+
+    fn grant_with_policy(&self, access: AgentAccess) -> Result<Grant, String> {
         let grant = self.grant(true)?;
         let grants = lock(&self.owner.shared.grants);
         if self.owner.shared.stopped.load(SeqCst) || !grants.contains_key(&grant.token) {
             return Err("the MCP relay has stopped".into());
         }
-        lock(&self.owner.shared.reviewed).insert(grant.token.clone(), auto);
+        lock(&self.owner.shared.run_access).insert(grant.token.clone(), access);
         drop(grants);
         Ok(grant)
     }
@@ -915,7 +983,7 @@ impl Relay {
             if req.state.load(SeqCst) != PENDING {
                 continue;
             }
-            let Some(access) = self.owner.shared.access(&req.token, req.asked) else {
+            let Some(mode) = self.owner.shared.request_access(&req.token, req.asked) else {
                 req.state.store(CANCELLED, SeqCst);
                 continue;
             };
@@ -928,89 +996,56 @@ impl Relay {
                 }
                 continue;
             }
-            // Serialize policy changes with claiming the request: turning auto approval off
-            // wins unless this request has already become in-flight.
-            let policy = lock(&self.owner.shared.reviewed);
-            let reviewed = policy.get(&req.token).copied() == Some(false);
-            if reviewed && access {
-                if !req.approval_required
-                    && let Some((summary, plans)) = {
-                        let layers = self.enter_agent(s, &req.token);
-                        let scope = self.request_scope(&req, AgentAccess::Review, s.actor.clone());
-                        let result = approval_plans(s, &req.line, &scope, &req.id.to_string());
-                        self.leave_agent(s, &req.token, layers, false);
-                        result
-                    }
-                {
-                    req.plans = plans;
-                    req.approval_required = true;
-                    req.held.store(true, SeqCst);
-                    lock(&self.owner.shared.approvals).push(Approval {
-                        id: req.id,
-                        summary,
-                        reviews: req.plans.iter().map(|(_, p)| p.review().clone()).collect(),
-                        token: req.token.clone(),
-                        state: Arc::clone(&req.state),
-                        decision: Arc::clone(&req.decision),
-                    });
+            let reviewed = matches!(mode, AgentAccess::Review | AgentAccess::Level(_));
+            if reviewed
+                && !req.approval_required
+                && let Some((summary, plans)) = {
+                    let layers = self.enter_agent(s, &req.token);
+                    let scope = self.request_scope(&req, mode, s.actor.clone());
+                    let result = approval_plans(s, &req.line, &scope, &req.id.to_string());
+                    self.leave_agent(s, &req.token, layers, false);
+                    result
                 }
-                if req.approval_required {
-                    match req.decision.load(SeqCst) {
-                        PENDING => {
-                            lock(&self.owner.shared.requests).push_back(req);
-                            continue;
-                        }
-                        CANCELLED => {
-                            if req.state.compare_exchange(PENDING, RUNNING, SeqCst, SeqCst).is_ok() {
-                                let declined = declined_reply(&req.line);
-                                self.audit(&req.line, Some(&declined), Duration::ZERO);
-                                let _ = req.reply.send(Some(declined));
-                                ran += 1;
-                            }
-                            continue;
-                        }
-                        _ => {}
-                    }
-                }
+            {
+                req.plans = plans;
+                req.approval_required = true;
+                req.held.store(true, SeqCst);
+                lock(&self.owner.shared.approvals).push(Approval {
+                    id: req.id,
+                    summary,
+                    reviews: req.plans.iter().map(|(_, p)| p.review().clone()).collect(),
+                    token: req.token.clone(),
+                    state: Arc::clone(&req.state),
+                    decision: Arc::clone(&req.decision),
+                });
+            }
+            // Once shown, an unanswered request remains held even if the level changes.
+            if req.approval_required && req.decision.load(SeqCst) == PENDING {
+                lock(&self.owner.shared.requests).push_back(req);
+                continue;
+            }
+            // A decline can race with the queue claim.
+            if req.decision.load(SeqCst) == CANCELLED {
+                lock(&self.owner.shared.requests).push_back(req);
+                continue;
             }
             if req.state.compare_exchange(PENDING, RUNNING, SeqCst, SeqCst).is_err() {
                 continue;
             }
-            drop(policy);
             // Claimed first, then checked: a stop that came before the claim keeps the whole
             // batch from running (its connections are already closed).
             if self.owner.shared.stopped.load(SeqCst) {
                 req.state.store(CANCELLED, SeqCst);
                 continue;
             }
-            // Decided now, not when it was queued; a grant revoked meanwhile cancels it.
-            let Some(allow_access) = self.owner.shared.access(&req.token, req.asked) else {
-                req.state.store(CANCELLED, SeqCst);
-                continue;
-            };
-            // The session is the user's open project: commands that replace it stay theirs.
-            let full_access = self.owner.shared.full_access.load(SeqCst) && same_token(&req.token, &self.owner.shared.token);
-            let mut server = Server { users_project: true, full_access, ..Server::new(allow_access) };
+            let mut server = Server { users_project: true, ..Server::new(false) };
             if asks_for_skills(&req.line) {
                 server.skills = skills.get_or_insert_with(crate::skills::installed).clone();
             }
             // A snapshot of the screen: the app captures its window over the next frames
             // ([`Relay::finish_screen`]), and the rest wait their turn.
-            if let Some((id, args)) = screen_call(&req.line, self.owner.shared.screen.load(SeqCst))
-                && server
-                    .refusal(s, &crate::provider::ToolCall { id: String::new(), name: "snapshot".into(), args: args.clone() })
-                    .is_none()
-            {
+            if let Some((id, args)) = screen_call(&req.line, self.owner.shared.screen.load(SeqCst)) {
                 let wait = Duration::from_secs_f64(crate::mcp::snapshot_wait(&args));
-                let mode = if full_access {
-                    AgentAccess::Full
-                } else if reviewed && allow_access {
-                    AgentAccess::Review
-                } else if allow_access {
-                    AgentAccess::Allow
-                } else {
-                    AgentAccess::Refuse
-                };
                 let scope = self.request_scope(&req, mode, None);
                 let call = crate::provider::ToolCall {
                     id: crate::mcp::request_key(&req.id.to_string(), 0),
@@ -1045,18 +1080,8 @@ impl Relay {
             // The agent works with its own active layer and is named in the undo history; the
             // user's selection is theirs again afterwards.
             let layers = self.enter_agent(s, &req.token);
-            let mode = if full_access {
-                AgentAccess::Full
-            } else if reviewed && allow_access {
-                AgentAccess::Review
-            } else if allow_access {
-                AgentAccess::Allow
-            } else {
-                AgentAccess::Refuse
-            };
             let scope = self.request_scope(&req, mode, s.actor.clone());
-            let permits =
-                if reviewed { std::mem::take(&mut req.plans).into_iter().map(|(id, p)| (id, p.allow())).collect() } else { Vec::new() };
+            let permits = std::mem::take(&mut req.plans).into_iter().map(|(id, p)| (id, p.allow())).collect();
             let started = Instant::now();
             let out = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 server.start_archive_batch(s, &req.line, scope, permits, &req.id.to_string())
@@ -1505,14 +1530,7 @@ fn connection(stream: TcpStream, slot: &mut Slot) {
             }
             continue;
         }
-        // Waiting for the user's approval: the user takes their time, within a limit of its own.
-        while matches!(answer, Err(RecvTimeoutError::Timeout))
-            && held.load(SeqCst)
-            && state.load(SeqCst) == PENDING
-            && asked_at.elapsed() < APPROVAL_WAIT
-        {
-            answer = wait_reply(&rx, &shared, wait.min(APPROVAL_WAIT.saturating_sub(asked_at.elapsed())));
-        }
+        answer = wait_for_approval(answer, &rx, &shared, wait, asked_at, &state, &held);
         let reply = match answer {
             Ok(reply) => reply,
             Err(RecvTimeoutError::Timeout) => {
@@ -1588,6 +1606,26 @@ fn wait_or_busy(
     }
 }
 
+/// A held request gives the user the same bounded approval window over either transport.
+fn wait_for_approval(
+    mut answer: Result<Option<String>, RecvTimeoutError>,
+    rx: &Receiver<Option<String>>,
+    shared: &Shared,
+    wait: Duration,
+    asked_at: Instant,
+    state: &AtomicU8,
+    held: &AtomicBool,
+) -> Result<Option<String>, RecvTimeoutError> {
+    while matches!(answer, Err(RecvTimeoutError::Timeout))
+        && held.load(SeqCst)
+        && state.load(SeqCst) == PENDING
+        && asked_at.elapsed() < APPROVAL_WAIT
+    {
+        answer = wait_reply(rx, shared, wait.min(APPROVAL_WAIT.saturating_sub(asked_at.elapsed())));
+    }
+    answer
+}
+
 /// Waits up to `wait` for a request's reply, checking every [`STOP_POLL`] whether the relay
 /// stopped: a stop ends the wait at once as `Disconnected`, even while the app is still running
 /// the request, so no connection thread outlives a stop by more than that.
@@ -1618,8 +1656,8 @@ fn request_id(msg: &Value) -> Value {
     msg.get("id").filter(|id| id.is_string() || id.is_number()).cloned().unwrap_or(Value::Null)
 }
 
-/// Preflight the exact tool calls in a message, including batches. Reserved commands still go
-/// through Server::refusal and remain unavailable even after approval.
+/// Preflight the exact tool calls in a message, including batches. Every call still goes through
+/// the engine at dispatch, when its access and targets may have changed.
 fn approval_plans(s: &Session, line: &str, scope: &Scope, request: &str) -> Option<(String, Vec<(String, Pending)>)> {
     let msg: Value = serde_json::from_str(line).ok()?;
     let messages = msg.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&msg));
@@ -1695,21 +1733,20 @@ impl Revocation for GrantLive {
         if shared.stopped.load(SeqCst) {
             return false;
         }
-        let Some(access) = shared.access(&self.token, self.asked) else {
+        let Some(current) = shared.request_access(&self.token, self.asked) else {
             return false;
         };
-        if (effects.contains(Effect::Reserved) || effects.contains(Effect::Automation) || effects.contains(Effect::Replaces))
-            && (!shared.full_access.load(SeqCst) || !same_token(&self.token, &shared.token))
-        {
-            return false;
+        // Recheck the chosen level at each late stage. Legacy relay callers keep their
+        // per-effect checks.
+        if matches!(current, AgentAccess::Level(_)) || matches!(self.access, AgentAccess::Level(_)) {
+            return current == self.access;
+        }
+        if effects.contains(Effect::Reserved) || effects.contains(Effect::Automation) || effects.contains(Effect::Replaces) {
+            return current == AgentAccess::Full;
         }
         if effects.contains(Effect::Files) || effects.contains(Effect::Network) || effects.contains(Effect::Plugin) {
-            if !access {
-                return false;
-            }
-            if self.access == AgentAccess::Allow && lock(&shared.reviewed).get(&self.token) == Some(&false) {
-                return false;
-            }
+            return shared.access(&self.token, self.asked) == Some(true)
+                && !(self.access == AgentAccess::Allow && current == AgentAccess::Review);
         }
         true
     }
@@ -2097,6 +2134,65 @@ mod tests {
         reply(client)
     }
 
+    #[test]
+    fn connected_levels_hold_batches_and_follow_the_saved_project() {
+        let relay = Relay::start_connected(0, AssistantAccess::Ask).unwrap();
+        let temp = tempfile::tempdir().unwrap();
+        let mut s = sample();
+        s.run("project.saveAs", &json!({"path":temp.path().join("atlas.rgis")})).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
+        attach(&mut client, &relay, true);
+        let file = temp.path().join("cities.geojson");
+        let export = |id| command(id, "share.exportLayer", json!({"layer":"Cities","path":file}));
+        let batch = json!([command(1, "layer.addSample", json!({"name":"rivers"})), export(2)]);
+        let layers = s.map().layers.len();
+        writeln!(client, "{batch}").unwrap();
+        wait_until("the connected agent's approval", || {
+            relay.poll(&mut s);
+            !relay.connected_approvals().is_empty()
+        });
+        assert_eq!(s.map().layers.len(), layers, "--yes must not run even a batch's project edit before review");
+        assert!(!file.exists());
+        let id = relay.connected_approvals()[0].id;
+        relay.decide_connected(id, false);
+        settle(&relay, &mut s);
+        assert!(reply(&client).as_array().unwrap()[1]["result"]["content"][0]["text"].as_str().unwrap().contains("declined"));
+        assert!(!file.exists());
+
+        relay.set_connected_access(AssistantAccess::ProjectFolder);
+        let created = call(&mut client, &relay, &mut s, export(3));
+        assert_eq!(created["result"]["isError"], false, "{created}");
+        assert!(file.is_file());
+        writeln!(client, "{}", export(4)).unwrap();
+        wait_until("overwrite approval", || {
+            relay.poll(&mut s);
+            !relay.connected_approvals().is_empty()
+        });
+        relay.decide_connected(relay.connected_approvals()[0].id, true);
+        settle(&relay, &mut s);
+        assert_eq!(reply(&client)["result"]["isError"], false);
+    }
+
+    #[test]
+    fn agent_window_full_access_still_asks_about_sql() {
+        let relay = Relay::start(0).unwrap();
+        let grant = relay.grant_with_access(AssistantAccess::Full).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
+        attach_with(&mut client, &grant.token, true);
+        let mut s = sample();
+        writeln!(client, "{}", command(1, "sql.query", json!({"sql":"SELECT 1"}))).unwrap();
+        wait_until("the agent window's SQL approval", || {
+            relay.poll(&mut s);
+            !grant.pending().is_empty()
+        });
+        assert!(relay.connected_approvals().is_empty());
+        let approval = &grant.pending()[0];
+        assert!(approval.summary.contains("SELECT 1"));
+        grant.decide(approval.id, false);
+        settle(&relay, &mut s);
+        assert_eq!(reply(&client)["result"]["isError"], true);
+    }
+
     /// The agent and the user each have their own active layer: what the agent selects doesn't
     /// move the user's selection, and what the user selects doesn't redirect the agent's
     /// commands that name no layer.
@@ -2258,7 +2354,8 @@ mod tests {
     /// well before its timeout, and never runs; an app that was merely idle before is not busy.
     #[test]
     fn relay_says_the_app_is_busy_early() {
-        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(30), Duration::from_millis(1500)).unwrap();
+        let relay =
+            Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(30), Duration::from_millis(1500), None).unwrap();
         let mut s = sample();
         let layers = s.map().layers.len();
         // Idle before the request: the request wakes the app, which runs it.
@@ -2290,7 +2387,8 @@ mod tests {
     /// A client's `timeout_s` sets how long its requests wait for the app, within the limits.
     #[test]
     fn relay_waits_as_long_as_the_client_asks() {
-        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(60), Duration::from_secs(60)).unwrap();
+        let relay =
+            Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(60), Duration::from_secs(60), None).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
         let hello =
             json!({"jsonrpc": "2.0", "method": "rustgis/attach", "params": {"access": false, "token": token(&relay), "timeout_s": 1}});
@@ -2701,7 +2799,7 @@ mod tests {
     fn approval_held_requests_wait_for_the_user() {
         // Once allowed, the export runs on this thread while the client waits at most two reply
         // waits: render once first (fonts load on the first render), and give the run a second.
-        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(1), BUSY_AFTER).unwrap();
+        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(1), BUSY_AFTER, None).unwrap();
         let grant = relay.grant_reviewed(false).unwrap();
         let root = tempfile::tempdir().unwrap();
         let out = root.path().join("held.png");
@@ -2734,7 +2832,7 @@ mod tests {
     /// next frame does not run it.
     #[test]
     fn relay_cancels_a_timed_out_command_so_it_never_runs() {
-        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_millis(100), BUSY_AFTER).unwrap();
+        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_millis(100), BUSY_AFTER, None).unwrap();
         let mut s = sample();
         let layers = s.map().layers.len();
         let mut client = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
@@ -2978,7 +3076,7 @@ mod tests {
     /// cancelled, and the wait still ends.
     #[test]
     fn relay_reports_a_running_command_past_its_wait_as_unknown() {
-        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(1), BUSY_AFTER).unwrap();
+        let relay = Relay::bind_with(SocketAddr::from(([127, 0, 0, 1], 0)), Duration::from_secs(1), BUSY_AFTER, None).unwrap();
         let mut client = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
         attach(&mut client, &relay, false);
         writeln!(client, "{}", add_sample_call(5)).unwrap();

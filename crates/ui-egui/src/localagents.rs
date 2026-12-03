@@ -14,8 +14,8 @@ use std::sync::mpsc::{SyncSender, sync_channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
-use rustgis_assistant::acp;
 use rustgis_assistant::framing::{Error as FramingError, MAX_LINE, Oversize, read_message_max};
+use rustgis_assistant::{AssistantAccess, acp};
 
 /// Windows' flag for a console program started without a console window.
 #[cfg(windows)]
@@ -121,11 +121,12 @@ impl Run {
         relay: &rustgis_assistant::relay::Relay,
         cli: &std::path::Path,
         work: PathBuf,
-        auto: bool,
+        access: AssistantAccess,
         ctx: egui::Context,
     ) -> Result<Run, String> {
         // Its own token: what it may do on the map is this run's, whatever other agents may.
-        let grant = relay.grant_reviewed(auto)?;
+        let grant = relay.grant_with_access(access)?;
+        let auto = access == AssistantAccess::Full;
         let mcp = vec![
             cli.display().to_string(),
             "mcp".into(),
@@ -133,7 +134,6 @@ impl Run {
             relay.port().to_string(),
             "--token-file".into(),
             grant.token_file().display().to_string(),
-            "--yes".into(),
         ];
         let (session, init) = acp::Session::new(spec.label, task, &work.display().to_string(), mcp, auto);
         let (program, args) = command.split_first().ok_or("no command")?;
@@ -273,8 +273,9 @@ impl Run {
 
     /// Apply the current shared setting and start a follow-up under one session lock, then
     /// queue their lines in order. A reply cannot release work between those two decisions.
-    pub fn follow_up(&self, task: &str, auto: bool) -> bool {
-        self._grant.set_auto(auto);
+    pub fn follow_up(&self, task: &str, access: AssistantAccess) -> bool {
+        self._grant.set_access(access);
+        let auto = access == AssistantAccess::Full;
         let Ok(mut s) = self.session.lock() else { return false };
         let (mut lines, mut new) = s.set_auto(auto);
         let accepted = if let Some((follow, events)) = s.follow_up(task) {
@@ -310,8 +311,9 @@ impl Run {
 
     /// Apply the shared approval setting immediately, forwarding cancellation and mode changes
     /// in session order. A turn already running unsafely is stopped with a visible report.
-    pub fn set_auto(&self, auto: bool) {
-        self._grant.set_auto(auto);
+    pub fn set_access(&self, access: AssistantAccess) {
+        self._grant.set_access(access);
+        let auto = access == AssistantAccess::Full;
         if let Ok(mut s) = self.session.lock() {
             let (lines, mut new) = s.set_auto(auto);
             for line in lines {
@@ -434,7 +436,7 @@ mod tests {
     use rustgis_assistant::acp::{AgentSpec, Choice, Event};
     use serde_json::{Value, json};
 
-    use super::Run;
+    use super::{AssistantAccess, Run};
 
     /// The argument that makes this binary the fake agent (also a test filter matching nothing).
     const CHILD_MARK: &str = "rustgis-acp-child-mode";
@@ -634,7 +636,7 @@ mod tests {
             &relay,
             &exe,
             work.path().to_path_buf(),
-            true,
+            AssistantAccess::Full,
             ctx.clone(),
         )
         .unwrap();
@@ -647,10 +649,10 @@ mod tests {
         let mut h = crate::assistantpane::tests::local_agents_harness(app);
         h.run_steps(3);
         wait_mark(&events, "held:agent-full-access");
-        h.get_by_label("Approve agents' actions without asking").click();
+        h.get_by_label("Ask").click();
         h.step();
-        assert!(!h.state().assistant.agents_auto);
-        assert!(prefs.lock().unwrap().contains(&("assistant_agents_auto".into(), "off".into())));
+        assert_eq!(h.state().assistant.agents_access, AssistantAccess::Ask);
+        assert!(prefs.lock().unwrap().contains(&(crate::assistant::AGENT_WINDOWS_ACCESS.into(), "ask".into())));
         // No agentthreads poll occurs between the real checkbox callback and this reply.
         let control =
             |method: &str, name: &str| super::send(&input, &json!({"method": method, "params": {"name": name}}).to_string()).unwrap();
@@ -668,9 +670,9 @@ mod tests {
 
         // Queue a real parent-Agent follow-up while auto is on, then change the checkbox
         // before poll consumes that queue. The Run must use the current shared flag.
-        h.get_by_label("Approve agents' actions without asking").click();
+        h.get_by_label("Full access").click();
         h.step();
-        assert!(h.state().assistant.agents_auto);
+        assert_eq!(h.state().assistant.agents_access, AssistantAccess::Full);
         control("test/full_mode", "");
         control("test/barrier", "full-between-turns");
         assert_eq!(wait_mark(&events, "full-between-turns:"), "full-between-turns:1");
@@ -700,9 +702,9 @@ mod tests {
         a.thread_report("goose-1", "Done".into(), false);
         delegate(&mut a, &mut app.session, Some("goose-1"));
         app.assistant.agent = Some(a);
-        h.get_by_label("Approve agents' actions without asking").click();
+        h.get_by_label("Ask").click();
         h.step();
-        assert!(!h.state().assistant.agents_auto);
+        assert_eq!(h.state().assistant.agents_access, AssistantAccess::Ask);
         crate::agentthreads::poll(h.state_mut(), &ctx);
         control("test/barrier", "queued-follow-up");
         assert_eq!(wait_mark(&events, "queued-follow-up:"), "queued-follow-up:1", "a queued follow-up waits for asking mode");
@@ -746,15 +748,15 @@ mod tests {
         let work = std::env::temp_dir().join(format!("rustgis-acp-test-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
         let spec = AgentSpec::from_id("goose").unwrap();
-        let run = Run::start(spec, &command, "Say hi", &relay, &exe, work.clone(), false, egui::Context::default()).unwrap();
+        let run = Run::start(spec, &command, "Say hi", &relay, &exe, work.clone(), AssistantAccess::Ask, egui::Context::default()).unwrap();
         // The first task: its message, whole, and its report.
         let ev = until_done(&run);
         assert!(ev.contains(&Event::Text("Did the task.".into())), "{ev:?}");
         assert_eq!(report(&ev), Some(("Did the task.".into(), false)));
         assert!(!run.finished());
         // A follow-up that asks for permission: allowed.
-        assert!(run.follow_up("ASK to fetch", false));
-        assert!(!run.follow_up("one at a time", false), "a working thread takes no second task");
+        assert!(run.follow_up("ASK to fetch", AssistantAccess::Ask));
+        assert!(!run.follow_up("one at a time", AssistantAccess::Ask), "a working thread takes no second task");
         let ev = until_done(&run);
         assert!(ev.contains(&Event::Tool("Fetch the gauges".into())), "{ev:?}");
         let Some(Event::Permission(p)) = ev.iter().find(|e| matches!(e, Event::Permission(_))).cloned() else {
@@ -764,14 +766,14 @@ mod tests {
         run.answer(&p, Choice::Allow);
         assert_eq!(report(&until_done(&run)), Some(("Allowed: fetched 3 gauges.".into(), false)));
         // Declined.
-        assert!(run.follow_up("ASK again", false));
+        assert!(run.follow_up("ASK again", AssistantAccess::Ask));
         let Some(Event::Permission(p)) = until_done(&run).into_iter().find(|e| matches!(e, Event::Permission(_))) else {
             panic!("no request")
         };
         run.answer(&p, Choice::Reject);
         assert_eq!(report(&until_done(&run)), Some(("Declined.".into(), false)));
         // Its relay token is its own, revoked with it; Stop ends a task that never would.
-        assert!(run.follow_up("HANG", false));
+        assert!(run.follow_up("HANG", AssistantAccess::Ask));
         std::thread::sleep(Duration::from_millis(300)); // test-wait: legacy delay before stopping the hung agent
         let pid = run.pid;
         let grant_file = run._grant.token_file().to_path_buf();
@@ -805,9 +807,17 @@ mod tests {
         ];
         let work = std::env::temp_dir().join(format!("rustgis-acp-reaped-{}", std::process::id()));
         std::fs::create_dir_all(&work).unwrap();
-        let mut run =
-            Run::start(AgentSpec::from_id("goose").unwrap(), &command, "Hi", &relay, &exe, work.clone(), false, egui::Context::default())
-                .unwrap();
+        let mut run = Run::start(
+            AgentSpec::from_id("goose").unwrap(),
+            &command,
+            "Hi",
+            &relay,
+            &exe,
+            work.clone(),
+            AssistantAccess::Ask,
+            egui::Context::default(),
+        )
+        .unwrap();
         assert!(report(&until_done(&run)).is_some());
         {
             let mut children = run.child.lock().unwrap();
@@ -849,7 +859,7 @@ mod tests {
             &relay,
             &exe,
             work.clone(),
-            false,
+            AssistantAccess::Ask,
             egui::Context::default(),
         )
         .unwrap();
@@ -899,7 +909,7 @@ mod tests {
             &relay,
             &std::env::current_exe().unwrap(),
             work.clone(),
-            false,
+            AssistantAccess::Ask,
             egui::Context::default(),
         )
         .unwrap();

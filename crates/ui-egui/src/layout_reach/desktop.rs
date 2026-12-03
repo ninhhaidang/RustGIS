@@ -169,6 +169,25 @@ fn surfaces() -> Vec<Surface> {
     all.push(Surface::new("assistant connect", vec![("ui.pane.assistant", json!({"connect": true}))], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.view
     }));
+    all.push(
+        Surface::new("connected agent approval", vec![], |_, ctx| {
+            ctx.memory(|m| m.area_rect(Id::unique("connected_agent_approval")).is_some())
+        })
+        .then(|app, ctx| {
+            use rustgis_engine::policy::{Call, Effects, Outcome, Revocation, Scope};
+            struct Live;
+            impl Revocation for Live {
+                fn allows(&self, _: Effects) -> bool {
+                    true
+                }
+            }
+            let scope = Scope::assistant(1, std::sync::Arc::new(Live));
+            let call = Call::command("share.exportLayer", json!({"layer":"Cities","path":"output.geojson"}));
+            if let Outcome::NeedsApproval(pending) = app.session.review(&scope, &call) {
+                ctx.data_mut(|d| d.insert_temp(Id::unique("connected_agent_approval_fixture"), pending.review().clone()));
+            }
+        }),
+    );
     all.push(Surface::new("assistant offer", vec![("ui.pane.assistant", Value::Null)], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.detected.as_ref().is_some_and(|names| !names.is_empty())
     }));
@@ -224,6 +243,10 @@ fn harness() -> Harness<'static> {
             let ctx = ui.ctx().clone();
             app.logic(&ctx);
             app.ui(ui);
+            if let Some(review) = ctx.data(|d| d.get_temp::<rustgis_engine::policy::Review>(Id::unique("connected_agent_approval_fixture")))
+            {
+                crate::connectui::show_approval(&ctx, &app.session.registry, &[review], 1, egui::IdSalt::new(("bridge", 0)));
+            }
             keep_frame(&ctx);
         },
         app("bare"),

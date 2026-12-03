@@ -426,6 +426,7 @@ fn submit(shared: &Arc<Shared>, line: String) -> Submitted {
     let expects = expects_reply(&line);
     let state = Arc::new(AtomicU8::new(PENDING));
     let (tx, rx) = sync_channel(1);
+    let held = Arc::new(AtomicBool::new(false));
     {
         let mut queue = lock(&shared.requests);
         // Checked under the lock `shutdown` drains, as for an attached client.
@@ -438,7 +439,7 @@ fn submit(shared: &Arc<Shared>, line: String) -> Submitted {
         queue.push_back(Request {
             plans: Vec::new(),
             approval_required: false,
-            held: Arc::new(AtomicBool::new(false)),
+            held: Arc::clone(&held),
             id: shared.next_id.fetch_add(1, SeqCst),
             decision: Arc::new(AtomicU8::new(PENDING)),
             line,
@@ -452,7 +453,9 @@ fn submit(shared: &Arc<Shared>, line: String) -> Submitted {
     if !expects {
         return Submitted::Accepted;
     }
-    let answer = match wait_reply(&rx, shared, shared.reply_wait) {
+    let asked_at = Instant::now();
+    let first = wait_reply(&rx, shared, shared.reply_wait);
+    let answer = match wait_for_approval(first, &rx, shared, shared.reply_wait, asked_at, &state, &held) {
         Err(RecvTimeoutError::Timeout) => {
             if state.compare_exchange(PENDING, CANCELLED, SeqCst, SeqCst).is_ok() {
                 return Submitted::Failed("503 Service Unavailable", "the app did not run the request in time; it was cancelled".into());

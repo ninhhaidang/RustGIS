@@ -9,8 +9,10 @@ documentation. RustGIS needs no model API key in this mode: the MCP client suppl
 ```sh
 rustgis-cli mcp --sample                # the World Atlas sample
 rustgis-cli mcp --data parcels.geojson  # your own data (--data more than once, or --project p.rgis)
-rustgis-cli mcp --yes                   # also allow file and network access
-rustgis-cli mcp --attach [--yes]        # the desktop app that is already open (its MCP Relay)
+rustgis-cli mcp --access project        # use the saved project's folder
+rustgis-cli mcp --access full           # Full access in a private session
+rustgis-cli mcp --yes                   # file, network and plugin calls within the original --yes grant
+rustgis-cli mcp --attach                # the desktop app that is already open (its MCP Relay)
 ```
 
 The server talks over standard input and output, so you don't start it yourself: you tell your
@@ -93,10 +95,8 @@ standard Homebrew installation of `rustgis-cli`. See [Installation](installation
 A passed test confirms that RustGIS answers through the CLI. Give the copied configuration
 to your agent to connect it.
 
-While it's ticked, attached agents may also read and
-write files and use the network, without `--yes`. RustGIS remembers the choice and starts the
-relay with the app. The **MCP Relay** command (Help menu, or Command Search with Ctrl+K) starts the
-relay too, without that: attached agents then have the access their `--yes` asks for.
+RustGIS remembers whether agents can connect and starts the relay with the app. The **MCP Relay**
+command (Help menu, or Command Search with Ctrl+K) also starts the relay.
 The relay is off until the box is ticked or that command runs. While it runs, the status bar shows `MCP relay · n attached`,
 where n is the number of authenticated agents. The connection test is excluded from that count.
 For ten seconds after an attached agent runs a
@@ -105,18 +105,18 @@ hovering shows `Stop MCP relay` and the last call with its parameters, and click
 relay. Agents attached through the relay are told, when they connect, that this is the project you
 have open and that you watch the map change as they work.
 
-Under it, **Full access for connected agents** (off unless you tick it, for this session only)
-lifts every refusal for agents attached with the relay's own token. They may then also run
-scripts, tasks and models, and install, remove and run plugins: what you could do yourself in
-RustGIS. It isn't remembered: it's off again at the next launch, and when agents are turned off.
-While it's on, the status bar reads
-`MCP relay · full access · n attached` in red. Full access also lifts the project-replacement
-and undo-ownership refusals described below; it is not just file and network access.
-Agents the app starts itself keep their own grants' rules.
+**Connected agent access** applies to the relay and the file bridge. Choose **Ask**, **Project
+folder**, or **Full access**. RustGIS remembers Ask or Project folder; Full access lasts until
+RustGIS closes or you turn agents off. These are the same
+[levels the built-in assistant uses](user-guide/assistant.md#access). At Full access, SQL,
+protected files, file operations with unresolved paths and app settings still need approval.
+When an operation needs approval, answer in the **Connected agent approval** window in RustGIS.
+Existing attach commands with `--yes` still connect and the desktop setting sets what they can do.
+Agent windows use their own level. An agent's own shell, files and web access follow that agent's permissions.
 
 ```sh
 rustgis-cli mcp --attach                 # the open app on 127.0.0.1:8767
-rustgis-cli mcp --attach 9000 --yes      # another port, with file and network access
+rustgis-cli mcp --attach 9000            # another port
 rustgis-cli mcp --attach --timeout 300   # wait up to 5 minutes for each call (5 to 600 seconds)
 ```
 
@@ -138,14 +138,13 @@ it behind: check that its `pid` is still running before trusting it.
   "mcpServers": {
     "rustgis-app": {
       "command": "rustgis-cli",
-      "args": ["mcp", "--attach", "--yes"]
+      "args": ["mcp", "--attach"]
     }
   }
 }
 ```
 
-Attached calls run on the open app's session through the same tools and refusal policy as the
-private server. `snapshot` additionally supports a real window capture with `mode: "screen"`.
+Attached calls run on the open app's session through the same tools as the private server. `snapshot` additionally supports a real window capture with `mode: "screen"`.
 If the map is not on screen, it falls back to an offscreen render and explains why in `note`.
 The relay holds a screen request until the app has taken the picture, and runs nothing else
 meanwhile. Direct `run_command` calls to `map.reloadTiles` and `map.repairTiles` validate local
@@ -157,17 +156,11 @@ still owns the resulting undo step. Arbitrary `run` scripts and file-bridge scri
 existing synchronous execution contract; this does not move their child commands to the worker.
 Notebook cells, task steps and Script pane scripts validate reload and repair inline on the window
 thread, without reload status or cancellation during validation.
-File and network commands need `--yes`, unless **Let your Agents Control RustGIS** is ticked.
-The default raster style (`raster.setDefaultStyle`) is an app-wide setting. Changing it requires
-the attached agent to use the relay's own token with **Full access** enabled.
-
-Without **Full access**, an attached agent cannot replace the open project:
-`project.new`, `project.open`, `project.openText`, `project.sample` and `project.fromTemplate`
-are refused, with or without `--yes`. Commands are recorded in your undo history as
-`agent 1`, `agent 2`… with the relay run's identity. An agent's `edit.undo` and `edit.redo`
-work only on its own steps: when the top step is yours or another agent's, they are refused.
-They run on their own through `run_command`, or as a one-line `run` script. You can still undo
-anything. Full access lifts both these restrictions for the relay's own token.
+The default raster style (`raster.setDefaultStyle`) is an app-wide setting and needs approval.
+Replacing the open project also needs approval. Commands are recorded in your undo history as
+`agent 1`, `agent 2`… with the relay run's identity. At every access level, an agent's
+`edit.undo` and `edit.redo` work only on its own top step. They run on their own through
+`run_command`, or as a one-line `run` script. You can still undo anything.
 
 Undo ownership and the active layer are scoped to a token, not a client connection.
 Ordinary `--attach` clients share the relay's token, so they share one agent identity and
@@ -245,9 +238,10 @@ Only one RustGIS at a time runs the bridge: a second copy's is refused while the
 isn't run. While the bridge is on, `bridge-ready.json` there holds its `pid`, the two files' paths,
 `started_at`, the app `version` and a `schema` number. The folder is readable by this user only,
 like the relay's token. Scripts run through the bridge are written to the audit log (`source:
-"file"`), and **Full access** applies to them as to agents attached with the relay's own token. The bridge is
-named `file bridge` in your undo history. Without Full access, a script's `edit.undo`
-(alone on its line) takes back only the bridge's own steps. It also keeps its own active layer.
+"file"`). They use **Connected agent access**. A script that needs approval waits in RustGIS
+and is superseded if the command file changes. The bridge is named `file bridge` in your undo
+history. A script's `edit.undo` (alone on its line) takes back only the bridge's own steps. It
+also keeps its own active layer.
 
 ### Relay requirements
 
@@ -265,10 +259,9 @@ named `file bridge` in your undo history. Without Full access, a script's `edit.
   must be a regular file owned by the current user, without group or other access. A file
   that is a symlink is refused. `rustgis-cli mcp --attach` reads it with `read_token(port)`.
   The token never appears on a command line. The file is removed when the relay stops.
-- **App-granted access.** `Relay::set_allow_access(true)` lets connections attached with the relay's
-  own token use files and the network whether or not they asked; the desktop app sets it while
-  **Let your Agents Control RustGIS** is ticked. This includes any process running as the same
-  user that can read that token, not just agents launched by RustGIS. It is checked for every call.
+- **App-granted access.** **Let your Agents Control RustGIS** starts the relay and file bridge.
+  Each request using the desktop relay's own token follows **Connected agent access**. Any process
+  running as the same user that can read that token uses the same level.
   Turning the setting off stops the relay and disconnects its clients, including a relay started
   manually. If the relay fails but the file bridge starts, the saved setting stays on and the
   app reports the relay error; if both fail, the setting is cleared.
@@ -280,8 +273,9 @@ named `file bridge` in your undo history. Without Full access, a script's `edit.
 - **Attach first.** A connection's first non-empty line must be a `rustgis/attach` message
   carrying the token. It must arrive within 5 seconds, measured from connection, and be at most
   4096 bytes including its newline. The token is compared without early exit. A connection that fails
-  this is closed. The `access` flag sets what that connection may do; the per-call refusal
-  policy still applies. A repeat attach may change `access`.
+  this is closed. The desktop relay's own token uses **Connected agent access**. An agent-window
+  token uses its run grant's **Agent window access**. The legacy `access` flag applies only to
+  relays embedded without an access level, where a repeat attach may change it.
 - **Handshake and idle limits.** Attached clients that send nothing for 300 seconds are closed.
   A reply write that takes longer than 10 seconds closes the connection.
 - **Connection caps.** At most 16 open connections, and at most 4 that have not attached. A
@@ -382,20 +376,16 @@ per result. Read large documentation results in sections or continue with `next_
 
 ## What the agent may do
 
-Your MCP client's approval settings determine when it asks you. The server adds its own limits:
+The standalone stdio server starts at **Ask**. Choose a level with `--access ask`,
+`--access project` or `--access full`. Start it with `--project path/to/atlas.rgis` to give
+Project folder a saved project. The standalone server returns an error wherever the level
+requires interactive approval. It can start a new project or load the sample in its own session at
+any level. Use the desktop relay to approve requests to replace the open desktop project.
 
-- Commands that read or write files, connect to an address on the internet or run a plugin's
-  command run only when the server was started with `--yes`, as does opening a project from
-  text (it could bring in web layers). Without it, the agent can still work with the data you
-  gave the server and with the built-in sample, basemaps and geoprocessing. `view_map` draws
-  the web tile layers the project you opened already has, fetching their tiles.
-- Plugin management, scripts, tasks, models and the GeoLibre runner are never run from here,
-  unless you turned on **Full access** for agents in the desktop app. That applies only to agents
-  attached to it with the relay's own token.
-- In private-server mode, replacing and undoing in the project are allowed: it is the agent's
-  own. With `--attach`, project replacement and undo ownership follow the desktop restrictions
-  above, unless Full access is enabled. `ui.*` commands that only open panes and dialogs are
-  unavailable to the tools.
+The existing standalone `--yes` option still grants file, network and plugin access in a
+private session, subject to the protected-path and SQL checks. It keeps the original restrictions
+on automation and app settings. `ui.*` commands that open panes and dialogs are unavailable
+to MCP tools.
 
 Installed [plugins](plugins.md) load first, as with the other subcommands (`--no-plugins` skips
 them). Notes such as "MCP server ready" go to standard error; standard output carries only the
@@ -408,14 +398,11 @@ These rules govern requests authenticated with the run's token. Local agent prog
 your operating-system account and their own tool permissions; a program allowed to read the main
 relay token can use its native-client access described above.
 
-Local agents launched by the assistant use `Relay::grant_reviewed(auto)`, not an unrestricted
-run grant. With automatic approval off, gated tool calls wait in a RustGIS-side queue scoped to
-that grant and exact message, including all tool calls in a batch. `--yes` and the general relay
-checkbox do not bypass it. An approval cannot revive an expired request; revoking the grant or
-stopping the relay cancels pending work. The approval wait has a separate 15-minute bound;
-other clients' reads can still run while it waits. Explicit automatic approval bypasses this
-extra queue for that run, but not the reserved-command refusals. Ordinary MCP clients retain
-the access policy described above.
+Agent windows launched by the assistant get a run grant with their **Agent window access**
+level. A gated call waits in the agent window for approval, including at Full access when the
+operation still asks. The grant and the exact message identify what is approved.
+Revoking the grant, stopping the relay or letting the approval expire cancels pending work.
+The approval wait has a separate 15-minute bound. Other clients can keep working while it waits.
 
 The displayed batch is frozen with its effective parameters, targets and runtime loads. If
 those change while it waits, RustGIS refuses it and the agent must request it again. Delayed

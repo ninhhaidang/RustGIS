@@ -1884,6 +1884,22 @@ fn mcp_limits_what_the_agent_may_do() {
 }
 
 #[test]
+fn mcp_access_levels_allow_replacing_a_private_project() {
+    use rustgis_engine::policy::AssistantAccess;
+    for level in [AssistantAccess::Ask, AssistantAccess::ProjectFolder, AssistantAccess::Full] {
+        let server = mcp::Server { access_level: Some(level), ..mcp::Server::default() };
+        let mut s = sample();
+        for command in ["project.new", "project.sample"] {
+            let (err, text) = call_tool(&server, &mut s, "run_command", json!({"command": command}));
+            assert!(!err, "{level:?}, {command}: {text}");
+        }
+        let attached = mcp::Server { users_project: true, ..server };
+        let (err, text) = call_tool(&attached, &mut s, "run_command", json!({"command": "project.new"}));
+        assert!(err && text.contains("approval"), "{level:?}: {text}");
+    }
+}
+
+#[test]
 fn mcp_serves_the_docs() {
     let (server, mut s) = (mcp::Server::default(), sample());
     let (err, text) = call_tool(&server, &mut s, "search_docs", json!({"query": "graduated colours"}));

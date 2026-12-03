@@ -103,8 +103,10 @@ using it in its own terminal or app, with its own sign-in, and have it work on t
 open. On the desktop, if settings opened, click the **Assistant settings** gear at the top of
 the pane to close them. Then click **Connect my agent** under the model name. The view
 has the switch that lets agents in (off until you tick it), the commands to copy, a
-connection test, and who is connected. **Full access for connected agents** applies to these
-agents. The built-in assistant uses its own [**Access** choice](#access). See
+connection test, and who is connected. **Connected agent access** uses the same Ask, Project
+folder and Full access levels as the built-in assistant. It remembers Ask or Project folder;
+Full access lasts until RustGIS closes or you turn agents off. The app
+shows approvals for connected agents and file bridge scripts in a separate window. See
 [Managing the open desktop app](../mcp.md#managing-the-open-desktop-app).
 
 When one of these agents is installed on your computer, an empty conversation offers to show you
@@ -458,7 +460,7 @@ works on the map open here through RustGIS's tools, and with its own: calling a 
 doesn't have, running a script, writing files. It suits tasks RustGIS's own tools can't do.
 
 It is off until you turn it on: in the settings, tick **Let the assistant hand tasks to agents on
-this computer**. The settings list the agents found. Starting a task or sending a follow-up waits for your approval in the assistant, unless automatic approval is enabled. Then ask, for example: "Have Claude Code
+this computer**. The settings list the agents found. Starting a task or sending a follow-up waits for your approval in the assistant, unless Agent window access is set to Full access. Then ask, for example: "Have Claude Code
 fetch the USGS stream gauges in Texas and add them to the map."
 
 - **It works in the background.** The assistant hands over the task and carries on talking with
@@ -472,21 +474,17 @@ fetch the USGS stream gauges in Texas and add them to the map."
 - **You approve what it does.** Each action the agent asks to take (a command, a web request, a
   file it writes) waits for **Allow**, **Always allow** (when the agent offers it) or
   **Decline** in its window. **Allow** never becomes a persistent approval: if no once-only
-  option exists, use the explicitly labelled **Always allow** or decline. **Approve agents' actions without asking** lets them through
-  instead. Turn it on only if you trust the agent with your computer. With it off, RustGIS
-  sends a task only after confirming an asking or read-only mode; an agent with unknown or
-  missing modes must first report a compatible mode. Turning the setting off during a turn
-  that bypasses approval cancels that turn and requests an asking mode where available.
-  Cancellation cannot recall actions the agent already performed.
-- **RustGIS checks its own tools.** File, network, plugin-command and project-replacement
-  requests from a local agent wait for a separate **Allow** or **Decline** in its window.
-  Approval applies only to that exact MCP message and that agent's run; a batch is approved or
-  declined as a whole. The agent's `--yes` and the general relay checkbox cannot bypass this
-  queue. Requests that expire, or whose agent ends, never run. Plugin management, scripts and
-  other user-only commands remain unavailable through MCP.
-  **Approve agents' actions without asking** explicitly bypasses this queue for these local
-  agents and allows subsequent delegations without confirmation; turn it on only if you trust
-  the agent and its inputs. It also selects the agent's own full-access mode where available.
+  option exists, use the explicitly labelled **Always allow** or decline. **Agent window access**
+  at **Full access** automatically accepts requests that offer one-time approval and selects
+  the agent's full-access mode where available. Choose it only for an agent you trust.
+  At **Ask** or **Project folder**, RustGIS confirms an asking or read-only mode before starting
+  a task. Changing away from Full access during a turn that bypasses approvals cancels the turn
+  and requests an asking mode where available. Cancellation cannot recall actions the agent
+  already performed. An agent's own shell, files and web access follow that agent's permissions.
+- **RustGIS checks its own tools.** Agent windows use the same [access levels](#access) for
+  RustGIS actions as the built-in assistant and remember their own choice. An action that
+  needs approval appears in its agent window. Approval applies to the exact MCP message
+  and the agent's run. Requests that expire or whose agent ends never run.
 - **Its work is kept.** Each task gets a folder in `Documents/RustGIS/Agent work`, and what the
   agent adds to the map comes from there. The assistant's reply names the folder.
 - **Its relay token carries its thread's permission.** It reaches the map through the MCP relay

@@ -4884,13 +4884,13 @@ fn agents_on_this_computer_switches_tick_and_stick() {
     h.get_by_label("Let the assistant hand tasks to agents on this computer").click();
     h.step();
     h.step();
-    h.get_by_label("Approve agents' actions without asking").click();
+    h.get_by_label("Full access").click();
     h.step();
     h.step();
     let s = saved.lock().unwrap().clone();
     assert!(s.iter().any(|(k, v)| k == "assistant_local_agents" && v == "on"), "{s:?}");
-    assert!(s.iter().any(|(k, v)| k == "assistant_agents_auto" && v == "on"), "the override didn't take: {s:?}");
-    assert!(h.query_by_label("Agents then run commands, change files and use the web on this computer without asking you.").is_some());
+    assert!(!s.iter().any(|(k, _)| k == "assistant_agent_windows_access"), "full access lasts until RustGIS closes: {s:?}");
+    assert!(h.query_by_label("Agent windows also automatically allow requests from the agent that offer a one-time approval.").is_some());
 }
 
 #[path = "../../../tests/support/ogc_server.rs"]

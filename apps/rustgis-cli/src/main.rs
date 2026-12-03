@@ -20,7 +20,7 @@
 //! rustgis-cli ask --remove-account CLIENT_ID             # sign out and forget a saved registration
 //! rustgis-cli ask --login [--another-account]            # sign in with ChatGPT to use your ChatGPT plan
 //! rustgis-cli ask --logout
-//! rustgis-cli mcp [--sample | --project p.rgis | --data f.geojson …] [--yes]   # an MCP server on stdio
+//! rustgis-cli mcp [--sample | --project p.rgis | --data f.geojson …] [--yes | --access ask|project|full]   # an MCP server on stdio
 //! rustgis-cli mcp --attach [PORT] [--yes]   # the same, on the desktop app already open (its MCP Relay)
 //! rustgis-cli mcp-register [--client claude] [--name N] [--port P]   # register the open app's MCP over HTTP
 //! rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id>
@@ -51,7 +51,7 @@ use serde_json::{Map, Value, json};
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  rustgis-cli commands | tools\n  rustgis-cli explain [CODE]\n  rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id> | browse | get <id> | prepare <id>] [--registry URL]\n  rustgis-cli skills [add <SKILL.md|folder|.zip> | remove <name> | enable <name> | disable <name>]\n  rustgis-cli info <data>\n  rustgis-cli logo <out.png|out.ico|out.bmp> [--size N] [--canvas WxH --at X,Y (.bmp only)]\n  rustgis-cli render <data|project> <out.png> [--basemap NAME] [--tiles URL] [--width N] [--height N] [--dpi N] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli run [--sample] [--project P] [--data F]… --cmd 'id={{json}}'… [--save P] [--strict [--allow KIND|CODE]…] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli ask [--sample] [--project P] [--data F]… \"request\" [--image PICTURE]… [--provider P] [--model M] [--base-url URL] [--yes] [--save P]\n  rustgis-cli ask --models [--provider P]\n  rustgis-cli ask --login [--another-account] [--account CLIENT_ID] | --logout\n  rustgis-cli ask --accounts | --account CLIENT_ID | --remove-account CLIENT_ID\n  common options: --use-saved-secrets (use the connections, passwords, keys, ChatGPT sign-in and Earthdata Login token the RustGIS app saved; reads the system keychain), --threads N (the most threads one piece of work uses, 1-1024; default: the cores, up to 16)\n  rustgis-cli mcp [--sample] [--project P] [--data F]… [--yes] [--attach [PORT] [--token-file FILE] [--timeout SECONDS (5-600)]]\n  rustgis-cli mcp-register [--client claude] [--name NAME] [--port PORT]"
+        "usage:\n  rustgis-cli commands | tools\n  rustgis-cli explain [CODE]\n  rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id> | browse | get <id> | prepare <id>] [--registry URL]\n  rustgis-cli skills [add <SKILL.md|folder|.zip> | remove <name> | enable <name> | disable <name>]\n  rustgis-cli info <data>\n  rustgis-cli logo <out.png|out.ico|out.bmp> [--size N] [--canvas WxH --at X,Y (.bmp only)]\n  rustgis-cli render <data|project> <out.png> [--basemap NAME] [--tiles URL] [--width N] [--height N] [--dpi N] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli run [--sample] [--project P] [--data F]… --cmd 'id={{json}}'… [--save P] [--strict [--allow KIND|CODE]…] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli ask [--sample] [--project P] [--data F]… \"request\" [--image PICTURE]… [--provider P] [--model M] [--base-url URL] [--yes] [--save P]\n  rustgis-cli ask --models [--provider P]\n  rustgis-cli ask --login [--another-account] [--account CLIENT_ID] | --logout\n  rustgis-cli ask --accounts | --account CLIENT_ID | --remove-account CLIENT_ID\n  common options: --use-saved-secrets (use the connections, passwords, keys, ChatGPT sign-in and Earthdata Login token the RustGIS app saved; reads the system keychain), --threads N (the most threads one piece of work uses, 1-1024; default: the cores, up to 16)\n  rustgis-cli mcp [--sample] [--project P] [--data F]… [--yes | --access ask|project|full] [--attach [PORT] [--token-file FILE] [--timeout SECONDS (5-600)]]\n  rustgis-cli mcp-register [--client claude] [--name NAME] [--port PORT]"
     );
     ExitCode::from(2)
 }
@@ -284,6 +284,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--at",
     "--token-file",
     "--timeout",
+    "--access",
     "--threads",
     "--image",
     "--client",
@@ -864,8 +865,8 @@ fn attach_port(args: &[String]) -> Result<Option<u16>, String> {
 
 /// `mcp --attach [PORT]`: the same MCP server, on the desktop app that is already open. The
 /// app's session runs the calls (its MCP Relay command started the listener on 127.0.0.1); this
-/// process relays the protocol only. `--yes` goes along with the connection, so the app applies
-/// the same file and network refusals as the private server does here.
+/// process relays the protocol only. The desktop app applies its configured access level.
+/// The attach flag is sent for compatibility with legacy relays.
 fn attach(port: u16, allow_access: bool, token_file: Option<&str>, timeout: Option<f64>) -> Result<(), String> {
     // The relay wrote the run's token where only this user can read it; carrying it in the
     // attach message is what proves this is the user's own client, so nothing is pasted. An
@@ -881,11 +882,11 @@ fn attach(port: u16, allow_access: bool, token_file: Option<&str>, timeout: Opti
     if let (Some(secs), Some(params)) = (timeout, hello.get_mut("params").and_then(Value::as_object_mut)) {
         params.insert("timeout_s".into(), json!(secs));
     }
-    writeln!(stream, "{hello}").map_err(|e| format!("telling the app what --yes allows: {e}"))?;
-    eprintln!(
-        "rustgis-cli: MCP server ready (the open RustGIS app at 127.0.0.1:{port}; file and network access {})",
-        if allow_access { "allowed" } else { "off, --yes allows it" }
-    );
+    writeln!(stream, "{hello}").map_err(|e| format!("sending the attach request to the relay: {e}"))?;
+    if allow_access {
+        eprintln!("rustgis-cli: --yes applies only to legacy relays. The desktop app uses its Connected agent access setting.");
+    }
+    eprintln!("rustgis-cli: MCP server ready (the open RustGIS app at 127.0.0.1:{port})");
     let mut input = std::io::BufReader::new(stream.try_clone().map_err(|e| format!("opening the app's replies: {e}"))?);
     let mut stdin = std::io::stdin().lock();
     let mut stdout = std::io::stdout().lock();
@@ -994,8 +995,16 @@ fn read_error(why: rustgis_assistant::framing::Error, source: &str) -> String {
 /// standard error. `--attach [PORT]` serves the same protocol on the desktop app's session
 /// instead of a private one.
 fn mcp(s: &mut Session, args: &[String]) -> Result<(), String> {
+    use rustgis_assistant::AssistantAccess;
     let allow_access = args.iter().any(|a| a == "--yes");
+    let level = opt(args, "--access");
+    if allow_access && level.is_some() {
+        return Err("mcp: choose either --yes or --access".into());
+    }
     if let Some(port) = attach_port(args)? {
+        if level.is_some() {
+            return Err("mcp --attach uses the desktop app's Connected agent access setting".into());
+        }
         if args.iter().any(|a| matches!(a.as_str(), "--sample" | "--project" | "--data")) {
             return Err("mcp --attach manages the project open in the app; --sample, --project and --data make a private one".into());
         }
@@ -1015,11 +1024,21 @@ fn mcp(s: &mut Session, args: &[String]) -> Result<(), String> {
     }
     let mut server = rustgis_assistant::mcp::Server::new(allow_access);
     server.skills = rustgis_assistant::skills::installed();
+    server.access_level = match level {
+        Some("ask") | None if !allow_access => Some(AssistantAccess::Ask),
+        Some("project") => Some(AssistantAccess::ProjectFolder),
+        Some("full") => Some(AssistantAccess::Full),
+        Some(_) => return Err("mcp --access expects ask, project or full".into()),
+        None => None,
+    };
     eprintln!(
-        "rustgis-cli: MCP server ready ({} layers; file and network access {})",
+        "rustgis-cli: MCP server ready ({} layers; access: {})",
         s.map().layers.len(),
-        if server.allow_access { "allowed" } else { "off, --yes allows it" }
+        level.unwrap_or(if allow_access { "--yes" } else { "ask" })
     );
+    if level == Some("project") && s.assistant_project_folder().is_err() {
+        eprintln!("rustgis-cli: the project has no saved folder of its own, so files and the internet ask (and are refused here)");
+    }
     // The longest message read (a project's JSON can be large); longer lines are refused.
     let mut stdin = std::io::stdin().lock();
     let mut stdout = std::io::stdout().lock();

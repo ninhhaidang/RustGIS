@@ -12,7 +12,7 @@
 //! network use left is drawing web tile layers that the project the user opened already has.
 
 use rustgis_engine::Session;
-use rustgis_engine::policy::{AgentAccess, Effects, Outcome, Permit, Scope};
+use rustgis_engine::policy::{AgentAccess, AssistantAccess, Effects, Outcome, Permit, Scope};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -37,14 +37,14 @@ const INSTRUCTIONS: &str = "RustGIS is a desktop GIS. This server holds one Rust
 - read_features reads attribute rows of a layer or a standalone table, with a where clause.\n\
 - search_docs and read_doc look things up in the RustGIS documentation.\n\
 Open data with the layer.addData command ({\"path\": …}) and save with project.saveAs ({\"path\": \"*.rgis\"}); \
-file and network access works only when the server was started with --yes.";
+the server checks access before running operations.";
 
 /// Added to [`INSTRUCTIONS`] on the desktop app's relay, where the session is the user's own.
 const LIVE: &str = "\nThis is the project the user has open in RustGIS, and they watch the map change as you work.\n\
 - Call list_layers before acting on a project you haven't seen; name layers in your commands rather than relying on the one the user has selected.\n\
 - Call view_map after any visual change and check it before you say it worked.\n\
 - Each command is a step in the user's own undo history; don't undo what you didn't do.\n\
-- Replacing the project (project.new, project.open…) is the user's to do.\n\
+- The desktop app sets what can run without asking. When a call waits for approval, let the user answer in RustGIS.\n\
 - A long geoprocessing run keeps the app busy: say what you are about to run first.";
 
 /// The server: the session's access policy. The session itself is the caller's.
@@ -61,6 +61,8 @@ pub struct Server {
     /// user's own automation (scripts, tasks, models, plugin commands and management) included,
     /// as from a scripting console.
     pub full_access: bool,
+    /// Explicit access level for a standalone stdio server. Approvals require the desktop app.
+    pub access_level: Option<AssistantAccess>,
 }
 
 impl Default for Server {
@@ -227,7 +229,7 @@ impl Server {
     /// A server with the built-in skills. `rustgis-cli mcp` and the desktop's relay replace them
     /// with the skills switched on (`skills::installed`): the user's, the plugins' and shared ones.
     pub fn new(allow_access: bool) -> Self {
-        Self { allow_access, skills: crate::skills::built_in(), users_project: false, full_access: false }
+        Self { allow_access, skills: crate::skills::built_in(), users_project: false, full_access: false, access_level: None }
     }
 
     /// Handles one message (a line of JSON): the reply to send, or `None` for a notification or
@@ -416,13 +418,18 @@ impl Server {
 
     /// What the model is told about the server when it connects.
     pub fn instructions(&self) -> String {
-        if self.users_project { format!("{INSTRUCTIONS}{LIVE}") } else { INSTRUCTIONS.to_string() }
+        if self.users_project {
+            format!("{INSTRUCTIONS}{LIVE}")
+        } else if self.access_level.is_some() {
+            format!(
+                "{INSTRUCTIONS}\nThis server uses the access level selected at startup. It refuses operations that need interactive approval."
+            )
+        } else {
+            INSTRUCTIONS.to_string()
+        }
     }
 
-    /// Why this server won't run a call, if it won't. With [`Server::full_access`] there is no
-    /// refusal at all, by design: the user opted in to agents doing anything they could, project
-    /// commands, files and the network included. A refusal added below is lifted by it too, so a
-    /// rule that must hold even then belongs before this check.
+    /// Why this server will not run the call without approval under its configured policy.
     pub fn refusal(&self, s: &Session, call: &ToolCall) -> Option<String> {
         match tools::policy_call(call) {
             Err(e) => Some(e),
@@ -436,10 +443,12 @@ impl Server {
     }
     /// Captures this server's named ingress; nested work inherits it through Session::run.
     fn scope(&self, s: &Session) -> Scope {
-        let access = if self.full_access {
+        let access = if let Some(level) = self.access_level {
+            AgentAccess::Level(level)
+        } else if self.full_access {
             AgentAccess::Full
         } else if self.allow_access {
-            AgentAccess::Allow
+            if self.users_project { AgentAccess::Allow } else { AgentAccess::CliYes }
         } else {
             AgentAccess::Refuse
         };
@@ -482,13 +491,13 @@ fn read_only(name: &str) -> bool {
 }
 
 /// The tools `tools/list` offers: the assistant's, with MCP's own wording where the server's
-/// rules differ (`--yes`), and MCP's own tool (`snapshot`).
+/// rules differ, and MCP's own tool (`snapshot`).
 fn tool_list() -> Vec<Value> {
     let mut out: Vec<Value> = tools::defs()
         .into_iter()
         .map(|d| {
             let description = match d.name {
-                "run_command" => "Run a RustGIS command by id with JSON parameters (see search_commands for ids and parameters). Each run that changes the project is one undo step (edit.undo undoes it). Commands that read or write files or use the network run only when the server was started with --yes. A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess.".to_string(),
+                "run_command" => "Run a RustGIS command by id with JSON parameters (see search_commands for ids and parameters). Each run that changes the project is one undo step (edit.undo undoes it). File and network commands follow the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant). A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess.".to_string(),
                 "read_doc" => {
                     let pages: Vec<&str> = docs::PAGES.iter().map(|p| p.path).collect();
                     format!("Read a RustGIS documentation page or section as Markdown. Use next_offset to continue budgeted results. Pages: {}.", pages.join(", "))
@@ -500,7 +509,7 @@ fn tool_list() -> Vec<Value> {
         .collect();
     out.push(json!({
         "name": "snapshot",
-        "description": "The map as a PNG image with JSON metadata (mode, size, lon/lat extent, centre, scale, projection, render_settled). mode \"screen\" is exactly what the user sees in the RustGIS window, after waiting up to wait_s for drawing and tiles to finish (desktop app relay only); \"render\" draws the same layers, view and styling offscreen at max_width, which works while the window is hidden; \"auto\" (default) captures the screen when the map is on it. save_path also writes the PNG to a file (needs --yes).",
+        "description": "The map as a PNG image with JSON metadata (mode, size, lon/lat extent, centre, scale, projection, render_settled). mode \"screen\" is exactly what the user sees in the RustGIS window, after waiting up to wait_s for drawing and tiles to finish (desktop app relay only); \"render\" draws the same layers, view and styling offscreen at max_width, which works while the window is hidden; \"auto\" (default) captures the screen when the map is on it. save_path writes the PNG to a file and follows the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant).",
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -535,11 +544,6 @@ fn resource_list() -> Vec<Value> {
             })
         })
         .collect()
-}
-
-/// Where a snapshot is to be saved, if anywhere.
-fn save_path(a: &Value) -> Option<&str> {
-    a.get("save_path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty())
 }
 
 /// How long a screen snapshot may wait for drawing to finish (`wait_s`, clamped).
@@ -578,7 +582,7 @@ pub(crate) fn snapshot_result_checked(
 ) -> Result<Value, String> {
     use base64::Engine;
     scope.check_live(Effects::NONE)?;
-    let saved = match save_path(a) {
+    let saved = match rustgis_engine::policy::snapshot_save_path(a) {
         Some(path) => {
             scope.check_live(Effects::NONE.with(rustgis_engine::policy::Effect::Files))?;
             std::fs::write(path, png).map_err(|e| format!("could not save the snapshot to '{path}': {e}"))?;

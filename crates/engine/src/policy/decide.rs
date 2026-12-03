@@ -55,39 +55,13 @@ fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decisi
                 Deny
             }
         }
-        Kind::Assistant(access) => {
-            let full = *access == AssistantAccess::Full;
-            #[cfg(not(target_arch = "wasm32"))]
-            let folder = (*access == AssistantAccess::ProjectFolder && node.effects.contains(Files))
-                .then(|| s.assistant_project_folder().ok())
-                .flatten();
-            #[cfg(target_arch = "wasm32")]
-            let folder: Option<std::path::PathBuf> = None;
-            if (full || folder.is_some()) && node.id().starts_with("connection.") && !node.effects.contains(Unreviewed) {
-                return Ask;
+        Kind::Assistant(access) => at_level(s, *access, node, context, false),
+        Kind::Agent { access: AgentAccess::Level(access), users_project, actor } => {
+            if node.effects.contains(History) && !owns_history(s, node, *users_project, actor.as_deref()) {
+                Deny
+            } else {
+                at_level(s, *access, node, context, !users_project)
             }
-            if (full || folder.is_some())
-                && node.effects.contains(Files)
-                && !node.effects.contains(Unreviewed)
-                && (full_access_asks(node.id()) || context.file_access_needs_approval(node))
-            {
-                return Ask;
-            }
-            let in_folder = folder.as_deref().is_some_and(|folder| super::folder::stays_inside(s, node, folder));
-            node.effects
-                .iter()
-                .map(|e| match e {
-                    Edits | History => Allow,
-                    Files if in_folder => Allow,
-                    Files | Network | Plugin | Automation if full && !full_access_asks(node.id()) => Allow,
-                    Files | Network if full => Ask,
-                    Reserved if full && full_access_runs(node.id()) => Allow,
-                    Files | Network => Remember,
-                    Plugin | Automation | Reserved | Replaces => Ask,
-                    Unreviewed => Deny,
-                })
-                .max()
-                .unwrap_or(Allow)
         }
         Kind::Agent { access: AgentAccess::Full, .. } => Allow,
         Kind::Agent { access, users_project, actor } => node
@@ -98,7 +72,9 @@ fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decisi
                 Files | Network | Plugin => match access {
                     AgentAccess::Refuse => Deny,
                     AgentAccess::Review => Ask,
-                    AgentAccess::Allow | AgentAccess::Full => Allow,
+                    AgentAccess::CliYes if full_access_asks(node.id()) || e == Files && context.file_access_needs_approval(node) => Ask,
+                    AgentAccess::Allow | AgentAccess::CliYes | AgentAccess::Full => Allow,
+                    AgentAccess::Level(level) => at_level(s, *level, node, context, !users_project),
                 },
                 Automation | Reserved | Unreviewed => Deny,
                 Replaces => {
@@ -108,17 +84,8 @@ fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decisi
                         Allow
                     }
                 }
-                History => {
-                    let top = match &node.op {
-                        Op::Command(spec) if spec.id == "edit.undo" => s.undo_actor(),
-                        _ => s.redo_actor(),
-                    };
-                    if (*users_project && actor.is_none()) || actor.as_deref().is_some_and(|me| top.is_some_and(|by| by != Some(me))) {
-                        Deny
-                    } else {
-                        Allow
-                    }
-                }
+                History if owns_history(s, node, *users_project, actor.as_deref()) => Allow,
+                History => Deny,
             })
             .max()
             .unwrap_or(Allow),
@@ -162,6 +129,53 @@ fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decisi
         }
     }
 }
+/// Agents take back only their own top step in a shared project.
+fn owns_history(s: &Session, node: &Node, users_project: bool, actor: Option<&str>) -> bool {
+    if users_project && actor.is_none() {
+        return false;
+    }
+    let top = if node.id() == "edit.undo" { s.undo_actor() } else { s.redo_actor() };
+    actor.is_none_or(|me| top.is_none_or(|by| by == Some(me)))
+}
+
+/// The same dispositions apply wherever the user chooses an access level.
+fn at_level(s: &Session, access: AssistantAccess, node: &Node, context: &DecisionContext, private_project: bool) -> Decision {
+    use Decision::*;
+    use Effect::*;
+    let full = access == AssistantAccess::Full;
+    #[cfg(not(target_arch = "wasm32"))]
+    let folder =
+        (access == AssistantAccess::ProjectFolder && node.effects.contains(Files)).then(|| s.assistant_project_folder().ok()).flatten();
+    #[cfg(target_arch = "wasm32")]
+    let folder: Option<std::path::PathBuf> = None;
+    if (full || folder.is_some()) && node.id().starts_with("connection.") && !node.effects.contains(Unreviewed) {
+        return Ask;
+    }
+    if (full || folder.is_some())
+        && node.effects.contains(Files)
+        && !node.effects.contains(Unreviewed)
+        && (full_access_asks(node.id()) || context.file_access_needs_approval(node))
+    {
+        return Ask;
+    }
+    let in_folder = folder.as_deref().is_some_and(|folder| super::folder::stays_inside(s, node, folder));
+    node.effects
+        .iter()
+        .map(|e| match e {
+            Edits | History => Allow,
+            Files if in_folder => Allow,
+            Files | Network | Plugin | Automation if full && !full_access_asks(node.id()) => Allow,
+            Files | Network if full => Ask,
+            Reserved if full && full_access_runs(node.id()) => Allow,
+            Files | Network => Remember,
+            Replaces if private_project => Allow,
+            Plugin | Automation | Reserved | Replaces => Ask,
+            Unreviewed => Deny,
+        })
+        .max()
+        .unwrap_or(Allow)
+}
+
 /// Names the strongest external effect for an approval/refusal.
 pub(super) fn reason(effects: Effects) -> &'static str {
     use Effect::*;

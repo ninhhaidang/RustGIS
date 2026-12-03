@@ -10,7 +10,10 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use egui::{Align, Layout, RichText, Ui, vec2};
-use rustgis_assistant::acp::{Choice, Event, Permission};
+use rustgis_assistant::{
+    AssistantAccess,
+    acp::{Choice, Event, Permission},
+};
 
 use crate::RustGisApp;
 use crate::localagents::Run;
@@ -69,9 +72,9 @@ impl Threads {
     }
 
     /// Publish the shared approval setting synchronously to every live ACP session.
-    pub(crate) fn set_auto(&self, auto: bool) {
+    pub(crate) fn set_access(&self, access: AssistantAccess) {
         for t in &self.runs {
-            t.run.set_auto(auto);
+            t.run.set_access(access);
         }
     }
 }
@@ -119,8 +122,9 @@ pub(crate) fn cli() -> Option<PathBuf> {
 /// and gives the assistant the reports once it's free.
 pub fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
     // Apply restored/programmatic setting changes before queued tasks or follow-ups start.
-    let auto = app.assistant.agents_auto;
-    app.assistant.threads.set_auto(auto);
+    let access = app.assistant.agents_access;
+    let auto = access == AssistantAccess::Full;
+    app.assistant.threads.set_access(access);
     let delegations = app.assistant.agent.as_mut().map(|a| a.take_delegations()).unwrap_or_default();
     for d in delegations {
         start(app, d, ctx);
@@ -188,10 +192,11 @@ fn deliver(app: &mut RustGisApp, ctx: &egui::Context) {
 
 /// Starts a thread on a task, or sends a follow-up to one.
 fn start(app: &mut RustGisApp, d: rustgis_assistant::agent::Delegation, ctx: &egui::Context) {
+    crate::assistant::notice_agent_access_upgrade(app);
     if d.follow_up {
-        let auto = app.assistant.agents_auto;
+        let access = app.assistant.agents_access;
         let sent = app.assistant.threads.runs.iter_mut().find(|t| t.id == d.thread).is_some_and(|t| {
-            let sent = !t.working && t.run.follow_up(&d.task, auto);
+            let sent = !t.working && t.run.follow_up(&d.task, access);
             if sent {
                 t.working = true;
                 t.window = true;
@@ -209,10 +214,10 @@ fn start(app: &mut RustGisApp, d: rustgis_assistant::agent::Delegation, ctx: &eg
     if app.relay.is_none() {
         app.assistant.threads.relay_ours = app.run("ui.mcpRelay", serde_json::json!({})).is_ok() && app.relay.is_some();
     }
-    let auto = app.assistant.agents_auto;
+    let access = app.assistant.agents_access;
     let started = match (app.relay.as_ref(), rustgis_assistant::acp::command(d.agent), cli()) {
         (Some(relay), Some(command), Some(cli)) => crate::localagents::work_folder(d.agent.id)
-            .and_then(|work| Run::start(d.agent, &command, &d.task, relay, &cli, work, auto, ctx.clone())),
+            .and_then(|work| Run::start(d.agent, &command, &d.task, relay, &cli, work, access, ctx.clone())),
         (None, _, _) => Err("the MCP relay couldn't start".to_string()),
         (_, None, _) => Err(format!("{} can't be started here (it, or Node.js for its ACP adapter, wasn't found)", d.agent.label)),
         (_, _, None) if cfg!(target_os = "macos") => {
@@ -355,37 +360,12 @@ pub fn windows(app: &mut RustGisApp, ctx: &egui::Context) {
                         }
                     });
                 });
-                if let Some(p) = th.run.map_approvals().first() {
+                let pending = th.run.map_approvals();
+                if let Some(p) = pending.first() {
                     egui::Frame::NONE.fill(t.amber.gamma_multiply(0.15)).corner_radius(6).inner_margin(8).show(ui, |ui| {
-                        ui.label(RichText::new(tl!("Allow this agent's RustGIS action?")).strong());
-                        if th.run.map_approvals().len() > 1 {
-                            ui.label(crate::i18n::fmt("{count} requests waiting", &[("count", &th.run.map_approvals().len().to_string())]));
-                        }
-                        // Overview and exact Details share one scroll area; controls stay outside.
-                        egui::ScrollArea::vertical().max_height(160.0).id_salt(("acp_approval", p.id)).show(ui, |ui| {
-                            if p.reviews.is_empty() {
-                                ui.label(RichText::new(&p.summary).monospace().small());
-                            } else {
-                                for (index, review) in p.reviews.iter().enumerate() {
-                                    ui.push_id(index, |ui| {
-                                        if p.reviews.len() > 1 {
-                                            ui.separator();
-                                            ui.label(crate::i18n::fmt(
-                                                "Request {current} of {count}",
-                                                &[("current", &(index + 1).to_string()), ("count", &p.reviews.len().to_string())],
-                                            ));
-                                        }
-                                        crate::approvalcard::show(ui, &app.session.registry, review);
-                                    });
-                                }
-                            }
-                        });
-                        ui.horizontal(|ui| {
-                            if ui.button(tl!("Allow")).clicked() {
-                                th.run.answer_map(p.id, true);
-                            }
-                            if ui.button(tl!("Decline")).clicked() {
-                                th.run.answer_map(p.id, false);
+                        ui.push_id(p.id, |ui| {
+                            if let Some(allow) = crate::approvalcard::agent_request(ui, &app.session.registry, &p.reviews, pending.len()) {
+                                th.run.answer_map(p.id, allow);
                             }
                         });
                     });

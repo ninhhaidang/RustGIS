@@ -112,3 +112,28 @@ fn reason(review: &Review) -> String {
         .join("; ");
     crate::i18n::fmt("{steps}: {reason}", &[("steps", &steps), ("reason", &reason)])
 }
+
+/// A bounded approval card shared by agent windows, the connected relay and the file bridge.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn agent_request(ui: &mut Ui, registry: &Registry, reviews: &[Review], waiting: usize) -> Option<bool> {
+    ui.label(RichText::new(tl!("Allow this agent's RustGIS action?")).strong());
+    if waiting > 1 {
+        ui.label(crate::i18n::fmt("{count} requests waiting", &[("count", &waiting.to_string())]));
+    }
+    egui::ScrollArea::vertical().max_height(160.0).show(ui, |ui| {
+        for (index, review) in reviews.iter().enumerate() {
+            ui.push_id(index, |ui| {
+                if reviews.len() > 1 {
+                    ui.separator();
+                }
+                show(ui, registry, review);
+            });
+        }
+    });
+    ui.horizontal_wrapped(|ui| {
+        let allow = ui.button(tl!("Allow")).clicked();
+        let decline = ui.button(tl!("Decline")).clicked();
+        if allow { Some(true) } else { decline.then_some(false) }
+    })
+    .inner
+}

@@ -572,8 +572,9 @@ fn waiting_for_browser(ui: &mut Ui, t: &Tokens, url: &str) -> (bool, bool) {
 /// the user's approval, unless they choose otherwise.
 #[cfg(not(target_arch = "wasm32"))]
 fn local_agents_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+    assistant::notice_agent_access_upgrade(app);
     if let Some(a) = app.assistant.agent.as_mut() {
-        a.set_agents_auto(app.assistant.agents_auto);
+        a.set_agents_auto(app.assistant.agents_access == AssistantAccess::Full);
     }
     if ui.checkbox(&mut app.assistant.local_agents, tl!("Let the assistant hand tasks to agents on this computer")).changed() {
         app.assistant.agents_found = None;
@@ -592,18 +593,7 @@ fn local_agents_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         let names: Vec<&str> = found.iter().map(|(spec, _)| spec.label).collect();
         let names = names.join(", ");
         let names = [("names", names.as_str())];
-        // "It asks you" isn't said beside the switch that turns asking off, when that is on.
-        if app.assistant.agents_auto {
-            crate::i18n::fmt(
-                "Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work.",
-                &names,
-            )
-        } else {
-            crate::i18n::fmt(
-                "Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.",
-                &names,
-            )
-        }
+        crate::i18n::fmt("Found: {names}. Agent work is kept in Documents › RustGIS › Agent work.", &names)
     };
     ui.label(RichText::new(note).small().color(t.text_dim));
     if found.iter().any(|(spec, command)| {
@@ -625,21 +615,25 @@ fn local_agents_setting(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 .color(t.amber),
         );
     }
-    if app.assistant.local_agents && ui.checkbox(&mut app.assistant.agents_auto, tl!("Approve agents' actions without asking")).changed() {
-        // Publish the change before returning from the widget: a held ACP reply can arrive
-        // before the next frame polls threads.
-        app.assistant.threads.set_auto(app.assistant.agents_auto);
-        save_pref(app, "assistant_agents_auto", if app.assistant.agents_auto { "on" } else { "off" });
-        if let Some(a) = app.assistant.agent.as_mut() {
-            a.set_agents_auto(app.assistant.agents_auto);
+    if app.assistant.local_agents {
+        if let Some(level) = assistant::outside_access_picker(ui, tl!("Agent window access"), app.assistant.agents_access) {
+            app.assistant.agents_access = level;
+            app.assistant.threads.set_access(level);
+            assistant::save_outside_access(app, assistant::AGENT_WINDOWS_ACCESS, level);
+            if let Some(a) = app.assistant.agent.as_mut() {
+                a.set_agents_auto(level == AssistantAccess::Full);
+            }
         }
-    }
-    if app.assistant.local_agents && app.assistant.agents_auto {
         ui.label(
-            RichText::new(tl!("Agents then run commands, change files and use the web on this computer without asking you."))
-                .small()
-                .color(t.red),
+            RichText::new(tl!("An agent's own shell, files and web access follow that agent's permissions.")).small().color(t.text_dim),
         );
+        if app.assistant.agents_access == AssistantAccess::Full {
+            ui.label(
+                RichText::new(tl!("Agent windows also automatically allow requests from the agent that offer a one-time approval."))
+                    .small()
+                    .color(t.red),
+            );
+        }
     }
 }
 
@@ -1634,7 +1628,7 @@ pub(crate) mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn local_agents_harness(mut app: RustGisApp) -> egui_kittest::Harness<'static, RustGisApp> {
         app.assistant.local_agents = true;
-        app.assistant.agents_auto = true;
+        app.assistant.agents_access = AssistantAccess::Full;
         app.assistant.agents_found = Some((Vec::new(), Vec::new()));
         let mut fonts = false;
         egui_kittest::Harness::builder().with_size(vec2(700.0, 350.0)).build_ui_state(
@@ -1649,6 +1643,38 @@ pub(crate) mod tests {
             },
             app,
         )
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn agent_window_settings_retire_legacy_auto_approval_once() {
+        use std::sync::{Arc, Mutex};
+
+        let saved = Arc::new(Mutex::new(std::collections::HashMap::from([("assistant_agents_auto".to_string(), "on".to_string())])));
+        let mut app = plan_app();
+        let read = saved.clone();
+        app.services.load_pref = Some(Box::new(move |key| read.lock().unwrap().get(key).cloned()));
+        let write = saved.clone();
+        app.services.save_pref = Some(Box::new(move |key, value| {
+            write.lock().unwrap().insert(key.to_string(), value.to_string());
+        }));
+        let level = assistant::outside_access(&app, assistant::AGENT_WINDOWS_ACCESS);
+        assert_eq!(level, AssistantAccess::Ask);
+        let mut h = local_agents_harness(app);
+        h.state_mut().assistant.agents_access = level;
+        h.run();
+        let said = |app: &RustGisApp| app.session.notices.iter().filter(|n| n.text.contains("Agent windows now start at Ask")).count();
+        assert_eq!(said(h.state()), 1);
+        assert_eq!(saved.lock().unwrap().get("assistant_agents_auto").map(String::as_str), Some("off"));
+        h.run();
+        assert_eq!(said(h.state()), 1);
+
+        // The old switch is cleared even when a saved level already supersedes it.
+        saved.lock().unwrap().insert("assistant_agents_auto".into(), "on".into());
+        assistant::save_outside_access(h.state(), assistant::AGENT_WINDOWS_ACCESS, AssistantAccess::ProjectFolder);
+        let saved = saved.lock().unwrap();
+        assert_eq!(saved.get("assistant_agents_auto").map(String::as_str), Some("off"));
+        assert_eq!(saved.get(assistant::AGENT_WINDOWS_ACCESS).map(String::as_str), Some("project"));
     }
 
     /// A model chosen that doesn't offer the effort asked for is said, once, and one that does

@@ -77,11 +77,14 @@ fn too_broad(folder: &Path, home: Option<&Path>) -> bool {
 /// Whether `node` is a command that only reads files in the project's folder, or only makes new
 /// ones there.
 pub(super) fn stays_inside(s: &Session, node: &Node, folder: &Path) -> bool {
-    let Op::Command(spec) = &node.op else { return false };
-    let Some((how, extensions)) = file_command(spec.id) else { return false };
     if !node.children.is_empty() || node.effects.iter().any(|e| !matches!(e, Effect::Files | Effect::Edits | Effect::History)) {
         return false;
     }
+    // Use the owner's binding, including inputs an export reopens.
+    let Some(bound) = &node.file_places else { return false };
+    let Some(saved_folder) = s.path.as_deref().and_then(Path::parent) else { return false };
+    let Op::Command(spec) = &node.op else { return false };
+    let Some((how, extensions)) = file_command(spec.id) else { return false };
     let Some(params) = node.params.as_object() else { return false };
     let Some(text) = params.get("path").and_then(Value::as_str) else { return false };
     let places = super::effects::PLACE_KEYS;
@@ -92,11 +95,7 @@ pub(super) fn stays_inside(s: &Session, node: &Node, folder: &Path) -> bool {
     {
         return false;
     }
-    // Use the owner's binding, including inputs an export reopens. A generated or unresolved
-    // input cannot be substituted for a path that was checked here.
-    let Some(bound) = &node.file_places else { return false };
     let path = Path::new(text);
-    let Some(saved_folder) = s.path.as_deref().and_then(Path::parent) else { return false };
     if !bound.iter().any(|place| place == path)
         || !path.extension().and_then(|ext| ext.to_str()).is_some_and(|ext| extensions.iter().any(|known| ext.eq_ignore_ascii_case(known)))
     {

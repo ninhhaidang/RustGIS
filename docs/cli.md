@@ -224,9 +224,14 @@ VS Code, which then run commands, look at the map and search the documentation t
 claude mcp add rustgis -- rustgis-cli mcp --sample
 ```
 
+The private server starts at Ask. Use `--access project` to use the saved project's folder
+or `--access full` for Full access. It refuses actions that need interactive approval. It can
+start a new project or load the sample in its own session at any level.
+
 To use the already-open desktop project instead, enable its MCP Relay and register
 `rustgis-cli mcp --attach`. Do not combine `--attach` with `--sample`, `--project` or `--data`.
-File and network commands require `--yes` unless the app's agent-control setting grants access.
+Attached commands follow the desktop app's **Connected agent access** setting. With
+`--attach`, `--yes` applies only to legacy relays.
 
 `mcp-register --client claude` registers the open desktop app's MCP over HTTP with Claude Code,
 for when agents are turned on in the app. Without `--client`, it prints the configuration;

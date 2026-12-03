@@ -46,10 +46,14 @@ pub enum AgentAccess {
     Refuse,
     Review,
     Allow,
+    /// Standalone MCP’s original --yes grant, subject to the level policy’s file and SQL limits.
+    CliYes,
     Full,
+    /// Apply the same levels as the built-in assistant, with agent undo ownership.
+    Level(AssistantAccess),
 }
-/// How much the assistant built into RustGIS does without asking. Connected agents have their own
-/// [`AgentAccess`]. Never saved with a project; a new [`Scope::assistant`] asks.
+/// How much an assistant or connected agent does through RustGIS without asking.
+/// Never saved with a project; a new [`Scope::assistant`] asks.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum AssistantAccess {
     /// Project edits run; files and the internet ask, and may be remembered; the rest asks.
@@ -58,7 +62,7 @@ pub enum AssistantAccess {
     /// Also adds data from files in the saved project's folder and exports to new files there
     /// ([`crate::Session::assistant_project_folder`]); without a folder, as [`Self::Ask`].
     ProjectFolder,
-    /// Files, the internet, SQL, scripts and installed plugins run too. Installing plugins and
+    /// Files, the internet, scripts and installed plugins run too. SQL and protected files still ask. Installing plugins and
     /// other programs, sign-ins, saved credentials, app settings and replacing the project still ask.
     Full,
 }
@@ -88,6 +92,13 @@ pub(super) struct Owner {
     pub id: String,
 }
 impl Scope {
+    /// The access level shared by assistant and agent ingress.
+    pub(super) fn access_level(&self) -> Option<AssistantAccess> {
+        match self.kind {
+            Kind::Assistant(level) | Kind::Agent { access: AgentAccess::Level(level), .. } => Some(level),
+            _ => None,
+        }
+    }
     /// Undo attribution follows the initiating agent through plugin/item narrowing.
     pub(super) fn actor(&self) -> Option<String> {
         fn actor(kind: &Kind) -> Option<&str> {

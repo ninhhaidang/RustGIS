@@ -198,7 +198,7 @@ pub fn policy_call(call: &ToolCall) -> Result<Option<Call>, String> {
         "run_tool" => Some(Call::tool(&str_arg(&call.args, "tool").ok_or("tool is required")?, params_arg(&call.args)?)),
         "run" => Some(Call::script(call.args.get("script").and_then(Value::as_str).ok_or("script is required")?)),
         "snapshot" | "view_map" => {
-            let files = call.name == "snapshot" && call.args.get("save_path").and_then(Value::as_str).is_some_and(|p| !p.trim().is_empty());
+            let files = call.name == "snapshot" && rustgis_engine::policy::snapshot_save_path(&call.args).is_some();
             let effects = if files {
                 rustgis_engine::policy::Effects::NONE.with(rustgis_engine::policy::Effect::Files)
             } else {

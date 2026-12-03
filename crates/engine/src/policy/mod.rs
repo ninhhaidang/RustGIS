@@ -56,3 +56,8 @@ pub(crate) fn imported_heuristic(id: &str, p: &serde_json::Value) -> bool {
 pub(crate) fn input_source(layer: &rustgis_map::Layer) -> serde_json::Value {
     plan::private_source(layer)
 }
+
+/// The output path used by the MCP snapshot adapter and its engine plan.
+pub fn snapshot_save_path(params: &serde_json::Value) -> Option<&str> {
+    params.get("save_path").and_then(serde_json::Value::as_str).map(str::trim).filter(|path| !path.is_empty())
+}
