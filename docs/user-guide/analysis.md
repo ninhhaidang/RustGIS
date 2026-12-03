@@ -64,6 +64,13 @@ map are unchanged. The toolbar says how many columns are hidden, and clicking it
 Hiding the column the rows are sorted by clears the sort. The order and hidden columns are kept
 per table until another project is opened, and are not saved in the project.
 
+**Rename Column…** in the same menu opens the column's name for typing: press Enter to show the
+column by the new name, or click elsewhere (including Close Table) to keep it. Escape cancels the
+rename. Only the name shown changes (the field's alias): expressions, symbology, labels and exported files still use the field's own name, which
+the header's tooltip gives. Clear the name and press Enter to show the field's name again. A
+renamed column is saved with the project and kept when Reload Data reads the layer again, and
+Undo takes the rename back. Scripts and the Assistant rename a column with `edit.fieldAlias`.
+
 **Statistics…** in the same menu shows the count, sum, mean, minimum, maximum and standard
 deviation of a number column in a small window, without making a table. With **Selected only** on
 it covers the selected rows, otherwise every row; the window says which. Empty values are counted

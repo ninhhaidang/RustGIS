@@ -98,6 +98,7 @@ edit.deleteField layer? table? field
 edit.elevation mode z? units? surface?
 edit.enable on?
 edit.explode
+edit.fieldAlias layer? table? field alias?
 edit.flip
 edit.groundToGrid on? scale? rotation?
 edit.merge

@@ -2399,8 +2399,12 @@ impl Session {
         layer: Option<u32>,
         table: Option<u32>,
     ) -> Result<Option<RoomMade>, String> {
-        // Paste Special makes a layer of its own: it copies none of the active one's rows.
-        if !(mutates && edits_features(id)) || id == "edit.pasteSpecial" || self.depth > 0 || self.undo_memory.memory.is_none() {
+        // Paste Special makes its own layer; an alias changes only fields. Neither copies rows.
+        if !(mutates && edits_features(id))
+            || matches!(id, "edit.pasteSpecial" | "edit.fieldAlias")
+            || self.depth > 0
+            || self.undo_memory.memory.is_none()
+        {
             return Ok(None);
         }
         let target = match table {

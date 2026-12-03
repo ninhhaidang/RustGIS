@@ -557,6 +557,34 @@ mod tests {
     }
 
     #[test]
+    fn a_field_alias_does_not_reserve_a_row_copy() {
+        for table in [false, true] {
+            let mut s = session(4096);
+            let rows = s.map().layer_by_name("rows").unwrap().dataset.features.clone();
+            let mut target = if table {
+                let data = s.map().layer_by_name("rows").unwrap().dataset.clone();
+                json!({"table": s.project.add_table(data)})
+            } else {
+                json!({"layer": "rows"})
+            };
+            let held = s.undo_memory.held(&s.project, &[], &[]);
+            s.undo_memory.memory = Some(((held + 64) * 4).div_ceil(3) + 4);
+            s.undo_memory.limit = 1 << 30;
+            target["field"] = json!("text");
+            target["alias"] = json!("Caption");
+            s.run("edit.fieldAlias", &target).expect("field-only rename must not reserve rows");
+            let data = if table { &s.project.tables[0].dataset } else { &s.map().layer_by_name("rows").unwrap().dataset };
+            assert_eq!(data.fields[0].alias.as_deref(), Some("Caption"));
+            assert!(data.features.shares(&rows));
+            assert_eq!(s.undo_depth(), 1);
+            s.run("edit.undo", &json!({})).unwrap();
+            let data = if table { &s.project.tables[0].dataset } else { &s.map().layer_by_name("rows").unwrap().dataset };
+            assert_eq!(data.fields[0].alias, None);
+            assert!(data.features.shares(&rows));
+        }
+    }
+
+    #[test]
     fn an_edit_that_fits_beside_the_history_drops_nothing() {
         let mut session = session(4096);
         session.undo_memory.limit = 1 << 30;

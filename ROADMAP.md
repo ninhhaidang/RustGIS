@@ -232,7 +232,6 @@ And alongside it:
 - Traverse closure for `edit.traverse`: a misclosure report, an optional compass-rule adjustment,
   curve legs and a form.
 - Editor tracking fields (created/edited by and at).
-- Attribute table columns: rename (hide and reorder are done) _(open)_.
 - Attribute forms: widgets, constraints and conditional visibility, on top of domains and
   subtypes.
 

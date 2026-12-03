@@ -38,6 +38,9 @@ pub fn commands() -> Vec<C> {
         C::new("edit.deleteField", "Delete Field", "Data › Data Design › Fields", delete_field).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused)}"#),
+        C::new("edit.fieldAlias", "Rename Column", "Attribute Table", field_alias).roles(&[]).effects(crate::policy::Effects::NONE)
+            .when(need_layer_or_table)
+            .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "alias"?: string|null (the column's display name, at most 255 characters; the field keeps its name; empty, null or left out shows the name again)}"#),
         C::new("edit.convertField", "Convert Field to Dates", "Attribute Table", convert_field).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "type": "date"|"datetime", "format"?: "iso" (default)|strftime numeric pattern|"excel1900"|"excel1904", "pivotYear"?: first year of the 100-year window for %y}"#),
@@ -1329,6 +1332,33 @@ fn to_dates(ds: &mut Dataset, fi: usize, ty: FieldType, reader: &rustgis_data::d
         f.ty = ty;
     }
     Ok(out)
+}
+
+/// The longest field alias `edit.fieldAlias` takes, in characters (GeoPackage's and the File
+/// Geodatabase's alias columns hold 255).
+const ALIAS_MAX: usize = 255;
+
+/// `edit.fieldAlias`: names the field's column for display (the attribute table's header, layout
+/// tables, search results) without renaming the field, so expressions, symbology, labels and the
+/// file keep reading it by its name. An empty alias, null, or the field's own name shows the name
+/// again. Only the field list changes, so a table's rows are never scanned and the edit runs on
+/// the frame for every caller.
+fn field_alias(s: &mut Session, p: &Json) -> CmdResult {
+    let t = target(s, p)?;
+    let fi = field_of(s, t, ps(p, "field").ok_or("field is required")?)?;
+    let alias = match p.get("alias") {
+        None | Some(Json::Null) => None,
+        Some(Json::String(a)) => Some(a.trim()),
+        Some(_) => return Err("alias is text, or null to show the field's name".into()),
+    };
+    if let Some(a) = alias
+        && a.chars().count() > ALIAS_MAX
+    {
+        return Err(format!("an alias is at most {ALIAS_MAX} characters"));
+    }
+    let field = data_mut(s, t)?.fields.get_mut(fi).ok_or("no such field")?;
+    field.alias = alias.filter(|a| !a.is_empty() && *a != field.name).map(str::to_string);
+    Ok(json!({"field": field.name, "alias": field.alias}))
 }
 
 /// `edit.deleteField`: removes a field and the references to it (symbology and its expressions
@@ -2680,6 +2710,76 @@ mod tests {
                     assert!(said.iter().all(|n| !n.contains("deleted field")), "{case}");
                 }
             }
+        }
+    }
+
+    /// A column renamed by `edit.fieldAlias` shows its alias while the field keeps its name, on a
+    /// layer and a standalone table; an empty alias, null or the field's own name shows the name
+    /// again; Undo and Redo take it back and forth; it is saved with the project; and a bad call
+    /// changes nothing.
+    #[test]
+    fn a_renamed_column_keeps_its_field_name() {
+        for table in [false, true] {
+            let mut s = Session::new(crate::Project::default());
+            let fields =
+                vec![Field::new("pop", FieldType::Integer), Field::new("Name", FieldType::Text), Field::new("name", FieldType::Text)];
+            let mut ds = Dataset::new("towns", GeometryType::None, fields);
+            ds.push(None, vec![Value::Int(5), Value::Text("a".into()), Value::Text("b".into())]);
+            let target = if table { json!({"table": s.project.add_table(ds)}) } else { json!({"layer": s.map_mut().add_dataset(ds)}) };
+            let t = super::target(&s, &target).unwrap();
+            let with = |extra: Json| {
+                let mut p = target.clone();
+                for (k, v) in extra.as_object().unwrap() {
+                    p[k] = v.clone();
+                }
+                p
+            };
+            let shown = |s: &Session| -> Vec<String> { data(s, t).unwrap().fields.iter().map(|f| f.display().to_string()).collect() };
+            let names = |s: &Session| -> Vec<String> { data(s, t).unwrap().fields.iter().map(|f| f.name.clone()).collect() };
+
+            let answer = s.run("edit.fieldAlias", &with(json!({"field": "pop", "alias": "  Population  "}))).unwrap();
+            assert_eq!(answer, json!({"field": "pop", "alias": "Population"}), "table {table}");
+            assert_eq!(shown(&s), ["Population", "Name", "name"], "table {table}");
+            assert_eq!(names(&s), ["pop", "Name", "name"], "table {table}");
+
+            // Saved with the project, and read back.
+            let saved = crate::Project::from_json(&serde_json::to_string(&s.project).unwrap()).unwrap();
+            let reopened = match t {
+                Target::Layer(id) => saved.maps[0].layer(id).map(|l| l.dataset.fields[0].display().to_string()),
+                Target::Table(i) => saved.tables.get(i).map(|t| t.dataset.fields[0].display().to_string()),
+            };
+            assert_eq!(reopened.as_deref(), Some("Population"), "table {table}");
+
+            // Undo shows the name again; Redo the alias.
+            s.run("edit.undo", &json!({})).unwrap();
+            assert_eq!(shown(&s), ["pop", "Name", "name"], "undo, table {table}");
+            s.run("edit.redo", &json!({})).unwrap();
+            assert_eq!(shown(&s), ["Population", "Name", "name"], "redo, table {table}");
+
+            // An empty alias, null, a missing alias or the field's own name clears it.
+            for clear in [json!({"alias": "   "}), json!({"alias": null}), json!({}), json!({"alias": "pop"})] {
+                s.run("edit.fieldAlias", &with(json!({"field": "pop", "alias": "Population"}))).unwrap();
+                let mut p = with(clear.clone());
+                p["field"] = json!("pop");
+                s.run("edit.fieldAlias", &p).unwrap();
+                assert_eq!(data(&s, t).unwrap().fields[0].alias, None, "{clear}, table {table}");
+            }
+
+            // The exact case twin is renamed; one matching neither exactly, an unknown field, an
+            // alias that isn't text or one too long are refused, changing nothing.
+            s.run("edit.fieldAlias", &with(json!({"field": "name", "alias": "Second"}))).unwrap();
+            assert_eq!(shown(&s), ["pop", "Name", "Second"], "twin, table {table}");
+            for bad in [
+                json!({"field": "NAME", "alias": "X"}),
+                json!({"field": "nothing", "alias": "X"}),
+                json!({"field": "pop", "alias": 5}),
+                json!({"field": "pop", "alias": "x".repeat(ALIAS_MAX + 1)}),
+                json!({"alias": "X"}),
+            ] {
+                assert!(s.run("edit.fieldAlias", &with(bad.clone())).is_err(), "{bad}, table {table}");
+                assert_eq!(shown(&s), ["pop", "Name", "Second"], "{bad}, table {table}");
+            }
+            s.run("edit.fieldAlias", &with(json!({"field": "pop", "alias": "é".repeat(ALIAS_MAX)}))).unwrap();
         }
     }
 
