@@ -2,6 +2,57 @@
 
 use super::*;
 
+/// How far a layout element's halo reaches beyond its letters unless set, in points.
+pub const TEXT_HALO_PT: f64 = 1.0;
+
+/// The halo behind a layout element's text (#3633), as a map label's. Off, it keeps its colour
+/// and width.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct TextHalo {
+    #[serde(default, deserialize_with = "de_halo_on")]
+    pub on: bool,
+    /// None picks one that stands out from the text ([`crate::symbology::auto_halo`]).
+    #[serde(default, deserialize_with = "crate::symbology::de_halo_color", skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgba>,
+    /// Points beyond the letters, within [`crate::symbology::HALO_WIDTH`].
+    #[serde(default = "text_halo_pt", deserialize_with = "de_text_halo_width")]
+    pub width: f64,
+}
+
+impl Default for TextHalo {
+    fn default() -> Self {
+        TextHalo { on: false, color: None, width: TEXT_HALO_PT }
+    }
+}
+
+impl TextHalo {
+    /// The colour and width drawn behind text of colour `text`; `None` when nothing shows. Clear
+    /// text takes none, rather than showing as a halo alone.
+    pub fn drawn(&self, text: Rgba) -> Option<(Rgba, f64)> {
+        let color = self.color.unwrap_or_else(|| crate::symbology::auto_halo(text));
+        (self.on && self.width > 0.0 && color.a() > 0 && text.a() > 0).then_some((color, self.width))
+    }
+}
+
+fn text_halo_pt() -> f64 {
+    TEXT_HALO_PT
+}
+
+fn de_halo_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
+    Ok(crate::symbology::lenient::<D, bool>(d)?.unwrap_or(false))
+}
+
+fn de_text_halo_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
+    let range = crate::symbology::HALO_WIDTH;
+    let width = crate::symbology::lenient::<D, f64>(d)?.filter(|w| w.is_finite());
+    Ok(width.map_or(TEXT_HALO_PT, |w| w.clamp(*range.start(), *range.end())))
+}
+
+/// An element's halo; one that can't be read (a damaged file's) is none, so the project opens.
+pub(super) fn de_text_halo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TextHalo, D::Error> {
+    Ok(crate::symbology::lenient::<D, TextHalo>(d)?.unwrap_or_default())
+}
+
 /// Where a text element's lines sit across it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextAlign {

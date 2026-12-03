@@ -197,6 +197,8 @@ pub(super) struct BarOptions<'a> {
     pub(super) fit: ScaleBarFit,
     /// The face its labels are drawn and measured in.
     pub(super) face: text::Face,
+    /// The halo behind its labels.
+    pub(super) halo: TextHalo,
 }
 
 impl<'a> BarOptions<'a> {
@@ -216,6 +218,7 @@ impl<'a> BarOptions<'a> {
             fit,
             font,
             font_name,
+            halo,
             ..
         } = kind
         else {
@@ -235,6 +238,7 @@ impl<'a> BarOptions<'a> {
             text_size: *text_size,
             fit: *fit,
             face,
+            halo: *halo,
         })
     }
 }
@@ -552,6 +556,27 @@ pub(super) fn scale_bar(pm: &mut Canvas, r: Rect, ground_per_pt: f64, bar: &BarO
         return;
     };
     let (dark, light) = colors;
+    // Labels at the divisions, over or under the bar, and the unit label where it is asked: each a
+    // line in the bar's face, placed across as its alignment says.
+    let texts: Vec<(f32, String, f32, text::Align)> = labels
+        .into_iter()
+        .map(|(x, s)| (x, s, label_y, text::Align::Center))
+        .chain(unit.map(|BarUnit { x, y, text, align }| (x, text, y, align)))
+        .collect();
+    let left_of = |s: &str, x: f32, align: text::Align| {
+        let w = || text::measure_in(s, px / 1.33, bar.face);
+        match align {
+            text::Align::Left => x,
+            text::Align::Center => x - w() / 2.0,
+            text::Align::Right => x - w(),
+        }
+    };
+    // Their halos first, under the bar and every label, so a wide one covers neither.
+    if let Some(halo) = bar.halo.drawn(dark) {
+        for (x, s, y, align) in &texts {
+            text::styled_halo_at(pm, s, left_of(s, *x, *align), *y, px, bar.face, halo, ppp as f32);
+        }
+    }
     let seg = len / divs as f32;
     let zero_x = x0 + seg * before as f32;
     // Where the first division after zero is cut into its subdivisions.
@@ -621,22 +646,9 @@ pub(super) fn scale_bar(pm: &mut Canvas, r: Rect, ground_per_pt: f64, bar: &BarO
             }
         }
     }
-    // Labels at the divisions, over or under the bar, and the unit label where it is asked.
-    // A line of it, placed across as `align` says, in the bar's face.
-    let draw_label = |pm: &mut Canvas, s: &str, x: f32, y: f32, align: text::Align| {
-        let w = || text::measure_in(s, px / 1.33, bar.face);
-        let left = match align {
-            text::Align::Left => x,
-            text::Align::Center => x - w() / 2.0,
-            text::Align::Right => x - w(),
-        };
-        text::styled_at(pm, s, left, y, px, dark, bar.face, 0.0);
-    };
-    for (x, s) in &labels {
-        draw_label(pm, s, *x, label_y, text::Align::Center);
-    }
-    if let Some(BarUnit { x, y, text: shown, align }) = unit {
-        draw_label(pm, &shown, x, y, align);
+    for (x, s, y, align) in &texts {
+        let left = left_of(s, *x, *align);
+        text::styled_at(pm, s, left, *y, px, dark, bar.face, 0.0);
     }
 }
 

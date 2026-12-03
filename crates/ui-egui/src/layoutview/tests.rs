@@ -1859,6 +1859,43 @@ fn a_colorbar_takes_its_text_size_and_decimals_in_the_format_pane() {
     assert_eq!(h.state().session.undo_depth(), undo + 2, "one step");
 }
 
+/// A scale bar's halo (#3633) is set in the Format pane, its colour and width shown once on.
+#[test]
+fn a_scale_bar_takes_a_halo_in_the_format_pane() {
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::layout::{ElementKind, TextHalo};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name": "Bar", "template": "map"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let bar = app.session.project.layouts[li].elements.iter().find(|e| matches!(e.kind, ElementKind::ScaleBar { .. })).unwrap().id;
+    app.layout.selected = Some(bar);
+    let mut fonts = false;
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+        move |ui, app: &mut RustGisApp| {
+            if !fonts {
+                crate::theme::install_fonts(ui.ctx(), &[], None);
+                fonts = true;
+                return;
+            }
+            with_format(app, ui);
+        },
+        app,
+    );
+    h.run_steps(3);
+    let halo = |h: &egui_kittest::Harness<'_, RustGisApp>| match &h.state().session.project.layouts[li].element(bar).unwrap().kind {
+        ElementKind::ScaleBar { halo, .. } => *halo,
+        _ => panic!("a scale bar"),
+    };
+    assert!(h.query_by_label("Halo width").is_none());
+    h.get_by_label("Halo").click();
+    h.run_steps(3);
+    assert_eq!(halo(&h), TextHalo { on: true, ..TextHalo::default() });
+    assert!(h.query_by_label("Halo width").is_some());
+    h.get_by_label("Automatic");
+    h.state_mut().run("edit.undo", json!({})).unwrap();
+    assert_eq!(halo(&h), TextHalo::default());
+}
+
 /// A scale bar's details are set in the Format pane through layout.update, each one undo step.
 #[test]
 fn a_scale_bar_takes_its_details_in_the_format_pane() {

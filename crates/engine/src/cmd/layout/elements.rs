@@ -1180,6 +1180,9 @@ const ADD_SCALE_BAR_KEYS: &[&str] = &[
     "fill",
     "font",
     "fallback",
+    "halo",
+    "haloColor",
+    "haloWidth",
 ];
 
 /// Keys read by `layout.addElement` for a legend (#3074).

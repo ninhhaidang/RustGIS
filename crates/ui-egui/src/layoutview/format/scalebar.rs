@@ -35,6 +35,7 @@ pub(super) fn scale_bar_rows(
         fit,
         font,
         font_name,
+        halo,
         ..
     } = &e.kind
     else {
@@ -96,6 +97,7 @@ pub(super) fn scale_bar_rows(
         };
         update(app, change);
     }
+    crate::textform::halo_rows(app, ui, egui::Id::unique(("scale_halo", id)), halo, *color, update);
     // Each division split into parts, and divisions left of zero.
     for (label, key, current, max) in [
         (tl!("Subdivisions"), "subdivisions", *subdivisions, MAX_SCALE_SUBDIVISIONS),

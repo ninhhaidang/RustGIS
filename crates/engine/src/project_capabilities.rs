@@ -418,6 +418,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-colorbar-labels", command_uses_colorbar_labels),
     ("layout-north-arrow-font", command_uses_north_arrow_font),
     ("layout-scale-bar-font", command_uses_scale_bar_font),
+    ("layout-scale-bar-halo", command_uses_scale_bar_halo),
     ("blank-paper", command_uses_blank_paper),
     ("layout-frame-border", command_uses_frame_border),
     ("layout-section", command_uses_section),
@@ -1616,6 +1617,24 @@ fn command_uses_scale_bar_font(id: &str, params: &Value) -> bool {
     }
 }
 
+fn scale_bars_with_halo(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.scale_bar_uses_halo()
+}
+
+/// A layout command that turns a scale bar's halo on (#3633), read as
+/// [`command_uses_north_arrow_font`] reads a north arrow's font.
+fn command_uses_scale_bar_halo(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" => {
+            params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("scaleBar"))
+                && params.get("halo").and_then(Value::as_bool) == Some(true)
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"halo"], scale_bars_with_halo),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_scale_bar_halo)),
+        _ => false,
+    }
+}
+
 /// Whether a `layout.addElement` of a `kind` element gives it a family other than the sans.
 fn adds_with_font(params: &Value, kind: &str) -> bool {
     params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case(kind))
@@ -2246,6 +2265,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(colorbars_with_labels), "layout-colorbar-labels"),
         (elements().any(north_arrows_with_font), "layout-north-arrow-font"),
         (elements().any(scale_bars_with_font), "layout-scale-bar-font"),
+        (elements().any(scale_bars_with_halo), "layout-scale-bar-halo"),
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
@@ -2691,6 +2711,9 @@ mod tests {
             "layout-scale-bar-font" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "scaleBar", "font": "serif"})).unwrap();
             }
+            "layout-scale-bar-halo" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "scaleBar", "halo": true})).unwrap();
+            }
             "label-obstacles" if wanted => {
                 let points = rustgis_data::Dataset::new("pts", rustgis_data::GeometryType::Point, Vec::new());
                 let id = s.map_mut().add_dataset(points);
@@ -2712,6 +2735,7 @@ mod tests {
             "layout-extent-numbers",
             "layout-north-arrow-font",
             "layout-scale-bar-font",
+            "layout-scale-bar-halo",
         ];
         let mut listeners = Vec::new();
         for capability in checks {
@@ -3172,6 +3196,7 @@ mod tests {
             (&["layout-colorbar-labels"], "layout.addElement", json!({"kind": "colorbar", "decimals": 2})),
             (&["layout-north-arrow-font"], "layout.addElement", json!({"kind": "northArrow", "font": "serif"})),
             (&["layout-scale-bar-font"], "layout.addElement", json!({"kind": "scaleBar", "font": "serif"})),
+            (&["layout-scale-bar-halo"], "layout.addElement", json!({"kind": "scaleBar", "halo": true})),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (capability, id, params) in samples {
@@ -3476,6 +3501,7 @@ mod tests {
             "layout-colorbar-labels",
             "layout-north-arrow-font",
             "layout-scale-bar-font",
+            "layout-scale-bar-halo",
             "layout-frame-border",
             "layout-text-size",
             "layout-scale-bar-details",
@@ -4742,6 +4768,35 @@ mod tests {
                 let has = saved["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-north-arrow-font")));
                 assert_eq!(has, required, "{id} {params}");
             }
+        }
+    }
+
+    /// A scale bar's halo (#3633) requires `layout-scale-bar-halo` only while it is on.
+    #[test]
+    fn scale_bar_halo_capability_follows_saved_layouts() {
+        use rustgis_map::layout::ElementKind;
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_scale_bar_halo.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["layout-scale-bar-halo"]));
+        let mut off = fixture;
+        for e in &mut off.layouts[0].elements {
+            if let ElementKind::ScaleBar { halo, .. } = &mut e.kind {
+                halo.on = false;
+            }
+        }
+        assert!(serde_json::to_value(&off).unwrap().get("requires").is_none());
+        let mut headerless = saved;
+        headerless.as_object_mut().unwrap().remove("requires");
+        for (id, params, required) in [
+            ("project.openText", json!({"text": headerless.to_string()}), true),
+            ("project.openText", json!({"text": serde_json::to_value(&off).unwrap().to_string()}), false),
+            ("layout.import", json!({"text": headerless["layouts"][0].to_string()}), true),
+        ] {
+            let mut document = serde_json::to_value(&off).unwrap();
+            document["tasks"] = json!([{"name": "Task", "steps": [{"title": "Bar", "command": id, "params": params}]}]);
+            let kept = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
+            let has = kept["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-scale-bar-halo")));
+            assert_eq!(has, required, "{id} {params}");
         }
     }
 

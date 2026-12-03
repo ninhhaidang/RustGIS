@@ -961,26 +961,17 @@ fn draw_upright(pm: &mut Canvas, l: &PlacedLabel, ppp: f32, ink: Ink) {
                 let r = (halo_reach(width) * 1.33 * ppp).min(MAX_HALO_PX);
                 // Its reach, and room for a slant's overhang (the lines' rows already hold the
                 // letters' height).
-                let (pad, x0, x1) = (
-                    r + 0.4 * px + 2.0,
+                let bounds = [
                     placed.iter().map(|p| p.1).fold(f32::MAX, f32::min),
+                    top - line_h,
                     placed.iter().map(|p| p.1 + p.2).fold(f32::MIN, f32::max),
-                );
-                let (y0, y1) = (top - line_h, top + n as f32 * line_h);
-                // Only what can show: the picture's part of it, and its halo's reach beyond.
-                let (pw, ph) = (pm.width() as f32, pm.height() as f32);
-                let (x0, y0) = ((x0 - pad).max(-pad).floor(), (y0 - pad).max(-pad).floor());
-                let (x1, y1) = ((x1 + pad).min(pw + pad).ceil(), (y1 + pad).min(ph + pad).ceil());
-                // (None at all for a halo no wider than nothing.)
-                if let Some(mut mask) = (r > 0.0 && x1 > x0 && y1 > y0).then(|| Canvas::new((x1 - x0) as u32, (y1 - y0) as u32)).flatten() {
+                    top + n as f32 * line_h,
+                ];
+                spread_halo(pm, bounds, px, r, h, |mask, offset| {
                     for line in &placed {
-                        put(&mut mask, line, Rgba::rgb(0, 0, 0), (-x0, -y0));
+                        put(mask, line, Rgba::rgb(0, 0, 0), offset);
                     }
-                    let (w, cover) = (mask.width() as usize, spread(mask.pixmap(), r));
-                    for (i, c) in cover.into_iter().enumerate() {
-                        blend(pm.pixels(), x0 as i32 + (i % w) as i32, y0 as i32 + (i / w) as i32, h, c);
-                    }
-                }
+                });
             }
             None => {
                 let r = 1.2 * ppp;
@@ -1254,6 +1245,47 @@ fn keep_glyphs(
             decorative: false,
         });
     }
+}
+
+/// Paints `color` over the letters `draw` puts on a mask, spread `r` pixels all round, in one
+/// coat: `draw` is given the offset to draw them at, and `bounds` (left, top, right, bottom) holds
+/// them, `px` pixels tall.
+fn spread_halo(pm: &mut Canvas, bounds: [f32; 4], px: f32, r: f32, color: Rgba, draw: impl FnOnce(&mut Canvas, (f32, f32))) {
+    // Their reach, and room for a slant's overhang (the bounds already hold the letters' height).
+    let pad = r + 0.4 * px + 2.0;
+    let [x0, y0, x1, y1] = bounds;
+    // Only what can show: the picture's part of it, and its halo's reach beyond.
+    let (pw, ph) = (pm.width() as f32, pm.height() as f32);
+    let (x0, y0) = ((x0 - pad).max(-pad).floor(), (y0 - pad).max(-pad).floor());
+    let (x1, y1) = ((x1 + pad).min(pw + pad).ceil(), (y1 + pad).min(ph + pad).ceil());
+    // (None at all for a halo no wider than nothing.)
+    if let Some(mut mask) = (r > 0.0 && x1 > x0 && y1 > y0).then(|| Canvas::new((x1 - x0) as u32, (y1 - y0) as u32)).flatten() {
+        draw(&mut mask, (-x0, -y0));
+        let (w, cover) = (mask.width() as usize, spread(mask.pixmap(), r));
+        for (i, c) in cover.into_iter().enumerate() {
+            blend(pm.pixels(), x0 as i32 + (i % w) as i32, y0 as i32 + (i / w) as i32, color, c);
+        }
+    }
+}
+
+/// The halo [`styled_at`] is drawn over, for a layout element's text (#3633): `color` reaching
+/// `width` points beyond the letters, `ppp` pixels a logical point (a point is 1.33); kept as text on a recording, as a
+/// label's is.
+pub fn styled_halo_at(pm: &mut Canvas, text: &str, left: f32, cy: f32, px: f32, face: Face, (color, width): (Rgba, f64), ppp: f32) {
+    let r = (halo_reach(width as f32) * 1.33 * ppp).min(MAX_HALO_PX);
+    if !(left.is_finite() && cy.is_finite() && px.is_finite() && r > 0.0) || px <= 0.0 {
+        return;
+    }
+    if pm.is_recording() {
+        if !pm.overflowed() {
+            keep_halo(pm, r, color, |c, color| styled_at(c, text, left, cy, px, color, face, 0.0));
+        }
+        return;
+    }
+    let bounds = [left, cy - px, left + measure_in(text, px / 1.33, face), cy + px];
+    spread_halo(pm, bounds, px, r, color, |mask, (dx, dy)| {
+        styled_at(mask, text, left + dx, cy + dy, px, Rgba::rgb(0, 0, 0), face, 0.0);
+    });
 }
 
 /// Keeps a halo `r` pixels wide in `color` round the text `draw` sets (given the colour to set it

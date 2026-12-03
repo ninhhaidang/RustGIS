@@ -7,9 +7,11 @@
 
 use egui::{Color32, Ui, vec2};
 use rustgis_engine::map::layout::{
-    FontFamily, MAX_LETTER_SPACING, MAX_LINE_SPACING, MIN_LETTER_SPACING, MIN_LINE_SPACING, TextAlign, TextCase, TextVAlign,
+    FontFamily, MAX_LETTER_SPACING, MAX_LINE_SPACING, MIN_LETTER_SPACING, MIN_LINE_SPACING, TextAlign, TextCase, TextHalo, TextVAlign,
 };
+use rustgis_engine::map::symbology::{HALO_WIDTH, auto_halo};
 use rustgis_engine::render::families;
+use serde_json::json;
 
 use crate::widgets::Dragged;
 
@@ -385,6 +387,55 @@ pub fn show(
         }
     });
     out
+}
+
+/// An element's halo rows (#3633): whether it has one and, with one, its colour (automatic: white
+/// or dark, whichever stands out from text of `ink`) and its width, each change given to `update`
+/// as `layout.update`'s keys.
+pub(crate) fn halo_rows(
+    app: &mut crate::RustGisApp,
+    ui: &mut Ui,
+    id: egui::Id,
+    halo: &TextHalo,
+    ink: rustgis_engine::map::Rgba,
+    update: &dyn Fn(&mut crate::RustGisApp, serde_json::Value),
+) {
+    let input_label = ui.label(tl!("Halo"));
+    let mut on = halo.on;
+    if ui.checkbox(&mut on, "").labelled_by(input_label.id).changed() {
+        update(app, json!({"halo": on}));
+    }
+    ui.end_row();
+    if !halo.on {
+        return;
+    }
+    let shown = halo.color.unwrap_or_else(|| auto_halo(ink));
+    ui.label(tl!("Halo color"));
+    ui.horizontal(|ui| {
+        let mut auto = halo.color.is_none();
+        if ui.checkbox(&mut auto, tl!("Automatic")).on_hover_text(tl!("White behind dark text, dark behind light.")).changed() {
+            update(app, json!({"haloColor": if auto { String::new() } else { shown.hex() }}));
+        }
+        if !auto {
+            let mut c = crate::theme::c32(shown);
+            let r = crate::widgets::color_button(ui, &mut c);
+            if r.changed() {
+                crate::widgets::one_step_per_press(app, &r);
+                update(app, json!({"haloColor": crate::theme::rgba(c).hex()}));
+            }
+        }
+    });
+    ui.end_row();
+    let input_label = ui.label(tl!("Halo width"));
+    let mut width = halo.width;
+    let drag = crate::widgets::Dragged::lend(ui, id.with("halo_width"), &mut width);
+    let r = ui
+        .add(egui::DragValue::new(&mut width).update_while_editing(false).range(HALO_WIDTH).speed(0.05).suffix(" pt"))
+        .labelled_by(input_label.id);
+    if drag.settled(ui, &r, &mut width) && (width - halo.width).abs() > 1e-6 {
+        update(app, json!({"haloWidth": width}));
+    }
+    ui.end_row();
 }
 
 /// A grid's Font row, its Fallback row for a named family, and the note when the family isn't drawn

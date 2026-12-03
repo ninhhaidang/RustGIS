@@ -349,6 +349,36 @@ pub(crate) fn text_block_settings(p: &Value, current: (TextVAlign, f64, TextCase
     Ok((valign, spacing, case))
 }
 
+/// The keys a scale bar's halo is given by (#3633).
+pub(in crate::cmd::layout) const HALO_KEYS: [&str; 3] = ["halo", "haloColor", "haloWidth"];
+
+/// What halo keys given for an element that takes none are told.
+pub(in crate::cmd::layout) const ONLY_HALO: &str = "only scale bars take a halo";
+
+/// An element's halo from [`HALO_KEYS`] in `p` over `current`, its colour and width read as
+/// `labels.style` reads a label's: ""/null the automatic colour, a width held to its range and
+/// null the default one.
+pub(in crate::cmd::layout) fn text_halo(p: &Value, current: TextHalo) -> Result<TextHalo, String> {
+    let on = match p.get("halo") {
+        None | Some(Value::Null) => current.on,
+        Some(Value::Bool(on)) => *on,
+        Some(_) => return Err("halo is true or false".into()),
+    };
+    let color = match p.get("haloColor") {
+        None => current.color,
+        Some(Value::Null) => None,
+        Some(Value::String(c)) if c.trim().is_empty() => None,
+        Some(v) => Some(v.as_str().and_then(Rgba::from_hex).ok_or("haloColor must be #RRGGBB or #RRGGBBAA")?),
+    };
+    let range = rustgis_map::symbology::HALO_WIDTH;
+    let width = match p.get("haloWidth") {
+        None => current.width,
+        Some(Value::Null) => TEXT_HALO_PT,
+        Some(_) => f(p, "haloWidth").ok_or("haloWidth must be a number of points, or null")?.clamp(*range.start(), *range.end()),
+    };
+    Ok(TextHalo { on, color, width })
+}
+
 /// What a `font` given for an element that draws no text of a chosen family is told.
 pub(in crate::cmd::layout) const ONLY_TEXT_FONT: &str = "only text elements, north arrows and scale bars take a font or a fallback";
 

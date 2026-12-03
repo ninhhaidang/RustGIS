@@ -75,8 +75,9 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
             fit,
             font,
             font_name,
+            halo,
         } => {
-            let keys = SCALE_BAR_LOOK_KEYS.iter().chain(SCALE_BAR_KEYS.iter()).chain(["font", "fallback"].iter());
+            let keys = SCALE_BAR_LOOK_KEYS.iter().chain(SCALE_BAR_KEYS.iter()).chain(["font", "fallback"].iter()).chain(HALO_KEYS.iter());
             if keys.into_iter().all(|k| p.get(k).is_none()) {
                 return Ok(None);
             }
@@ -126,6 +127,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 Some(_) => return Err("unitLabel is text, or null for the unit's abbreviation".into()),
             };
             let (font, font_name) = text_font(p, (*font, font_name.clone()))?;
+            let halo = text_halo(p, *halo)?;
             Ok(Some(ElementKind::ScaleBar {
                 frame: *frame,
                 units,
@@ -143,6 +145,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 fit,
                 font,
                 font_name,
+                halo,
             }))
         }
         ElementKind::Rectangle { fill, outline, width, dash, .. } | ElementKind::Ellipse { fill, outline, width, dash } => {
@@ -431,6 +434,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ if gives_text_block(p) => return Err(ONLY_TEXT_BLOCK.into()),
         _ => None,
     };
+    if !bar && HALO_KEYS.iter().any(|k| gives(p, k)) {
+        return Err(ONLY_HALO.into());
+    }
     // "unitLabel": null too, since it means something on a scale bar.
     if !bar && (gives_scale_bar_details(p) || p.get("unitLabel").is_some()) {
         return Err(ONLY_SCALE_BAR_DETAILS.into());

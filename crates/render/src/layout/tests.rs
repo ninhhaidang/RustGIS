@@ -9856,3 +9856,45 @@ fn a_colorbars_larger_labels_take_room_from_its_bar() {
     assert!(colorbar_bar_room(1.0, Orientation::Horizontal, 20.0) > colorbar_bar_room(1.0, Orientation::Horizontal, 8.0));
     assert!(colorbar_bar_room(1.0, Orientation::Vertical, 20.0) > colorbar_bar_room(1.0, Orientation::Vertical, 8.0));
 }
+
+/// A bar's halo (#3633) shows round its labels in its colour, under them and the bar: no pixel
+/// the plain bar inks solid is painted over.
+#[test]
+fn a_scale_bars_halo_is_drawn_under_its_labels_and_bar() {
+    let plain = BarOptions::default();
+    let mut haloed = ElementKind::scale_bar(0);
+    if let ElementKind::ScaleBar { halo, .. } = &mut haloed {
+        *halo = rustgis_map::layout::TextHalo { on: true, color: Some(Rgba::rgb(255, 0, 255)), width: 10.0 };
+    }
+    let (a, b) = (draw_bar(&plain, 300), draw_bar(&BarOptions::of(&haloed).unwrap(), 300));
+    let magenta = |p: &tiny_skia::PremultipliedColorU8| p.red() > 200 && p.green() < 60 && p.blue() > 200;
+    assert!(!a.pixels().iter().any(magenta));
+    assert!(b.pixels().iter().filter(|p| magenta(p)).count() > 100);
+    let ink = |p: &tiny_skia::PremultipliedColorU8| p.alpha() == 255 && p.red() == 0x22 && p.green() == 0x22 && p.blue() == 0x22;
+    for (before, after) in a.pixels().iter().zip(b.pixels()) {
+        assert!(!ink(before) || ink(after), "{before:?} became {after:?}");
+    }
+}
+
+/// A bar's halo (#3633) reaches as far beyond its letters as a label's of that width: its points
+/// at 1.33 pixels each, a pixel a logical point.
+#[test]
+fn a_scale_bars_halo_reaches_its_width_in_points() {
+    // Away from the picture's left side, so neither the first label nor its halo is cut by it.
+    let r = Rect::from_xywh(30.0, 0.0, 300.0, 60.0).unwrap();
+    let above = bar_layout(r, 100.0, &BarOptions::default(), 1.0, false).unwrap().y0 as u32 - 1;
+    let leftmost = |width: f64| {
+        let mut haloed = ElementKind::scale_bar(0);
+        if let ElementKind::ScaleBar { halo, .. } = &mut haloed {
+            *halo = rustgis_map::layout::TextHalo { on: true, color: Some(Rgba::rgb(255, 0, 255)), width };
+        }
+        let mut pm = Pixmap::new(340, 60).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        crate::canvas::with_canvas(&mut pm, |c| scale_bar(c, r, 100.0, &BarOptions::of(&haloed).unwrap(), DEFAULT_COLORS, 1.0, false));
+        let magenta = |p: tiny_skia::PremultipliedColorU8| p.red() > 200 && p.green() < 128;
+        (0..pm.width()).find(|&x| (0..above).any(|y| pm.pixel(x, y).is_some_and(magenta))).unwrap()
+    };
+    // Six points more are eight pixels more.
+    let wider = leftmost(6.0) as i32 - leftmost(12.0) as i32;
+    assert!((7..=9).contains(&wider), "6 points are 8 pixels, not {wider}");
+}

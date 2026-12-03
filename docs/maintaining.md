@@ -340,6 +340,14 @@ north arrow with a font other than the sans require it too. A saved `layout.impo
 `project.openText` whose project needs it. A saved `layout.update` doesn't: it names no element
 kind, and an older reader refuses a font on a north arrow when the step runs.
 
+Projects with a layout scale bar whose halo is on (`halo.on` on a scale bar) require
+`layout-scale-bar-halo`, so an older reader refuses them instead of drawing the labels bare and
+saving the bar again without (#3633). Saved `layout.addElement` commands for a scale bar with
+`"halo": true` require it too, as do a saved `layout.import` or `report.existingTemplate` carrying
+such a bar and a saved `project.openText` whose project needs it. A saved `layout.update` doesn't,
+for the reason given for a north arrow's font. A halo turned off keeps its colour and width without
+requiring it: an older reader draws the same bar and, saving it again, forgets only those.
+
 Projects with a layout scale bar whose labels have a font of their own (`font` or `font_name` on a
 scale bar) require `layout-scale-bar-font`, so an older reader refuses them instead of drawing the
 sans-serif and saving the bar again without (#3468). Saved `layout.addElement` commands for a scale
