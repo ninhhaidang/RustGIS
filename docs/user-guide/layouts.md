@@ -602,11 +602,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     markers and labels move with the widened column. The column is as wide as the patch even for a
     legend of point layers only, which draws no patch: the width is the legend's, so it leaves that
     room before the labels. `null` leaves each as it is.
-  - **Font** (`"font"` and `"fallback"`, sans-serif by default): the family of all its texts, the
-    title, subtitle, layer names, class labels and counts, chosen as a text's is (`"font":"serif"`,
-    or a family's name, kept and drawn in its `"fallback"` where it isn't installed). The columns, a **Fit** and the
-    warnings about a legend that doesn't fit measure in it, so a wider family takes more room. A
-    web layer's legend picture and a publication's legend don't change.
+  - **Font** (`"font"` and `"fallback"`, sans-serif by default; **Font** and **Fallback** in the
+    Format pane): the family of all its texts, the title, subtitle, layer names, class labels and
+    counts, chosen as a text's is (`"font":"serif"`, or a family's name, kept and drawn in its
+    `"fallback"` where it isn't installed). The columns, a **Fit** and the warnings about a legend
+    that doesn't fit measure in it, so a wider family takes more room. A web layer's legend picture
+    and a publication's legend don't change.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
     beside its swatch, since that is what labels it; classes that carry no label of their own

@@ -33,6 +33,8 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         sizes,
         patch_width,
         patch_height,
+        font,
+        font_name,
         ..
     } = &e.kind
     else {
@@ -187,6 +189,16 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     // Its names' and labels' points; the title, rows and swatches follow (#2581).
     if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
         update(app, json!({"textSize": pt}));
+    }
+    // The font of all its texts, chosen as a text's is.
+    let (mut family, mut named) = (*font, font_name.clone());
+    if crate::textform::font_rows(ui, egui::Id::unique(("legend_font", id)), &mut family, &mut named, true) {
+        // A named family with its fallback, else the generic one.
+        let change = match &named {
+            Some(n) => json!({"font": n, "fallback": family.code()}),
+            None => json!({"font": family.code()}),
+        };
+        update(app, change);
     }
 }
 
