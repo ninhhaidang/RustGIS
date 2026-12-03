@@ -14,7 +14,7 @@
 mod declared;
 mod table;
 
-pub use table::{ParquetTable, TABLE_FORMAT};
+pub use table::{OVER_BUDGET, ParquetTable, TABLE_FORMAT};
 
 use super::remote::{self, Remote};
 use super::{Batch, FeatureSource, Reproject, Request, Sampler, SourceInfo, clamp_limit};

@@ -13,6 +13,10 @@ use rustgis_geom::Extent;
 use std::collections::HashSet;
 use std::sync::Arc;
 
+/// What a read by web address says when its columns are more than one read takes
+/// ([`remote::READ_BUDGET`]): the app downloads such a file whole instead.
+pub const OVER_BUDGET: &str = "more than one read takes";
+
 /// The format a [`ParquetTable`]'s [`SourceInfo`] gives, which tells it from a GeoParquet.
 pub const TABLE_FORMAT: &str = "Parquet";
 
@@ -144,7 +148,7 @@ impl FeatureSource for ParquetTable {
             let cost: u64 = used.iter().map(|&g| chunks_size(md, g, &self.field_cols)).sum();
             if cost > remote::READ_BUDGET {
                 return Err(DataError::Format(format!(
-                    "{}: the columns read are {} MB of the file, more than one read takes: name fewer in \"fields\", or download the file",
+                    "{}: the columns read are {} MB of the file, {OVER_BUDGET}: name fewer in \"fields\", or download the file",
                     self.info.name,
                     cost >> 20
                 )));

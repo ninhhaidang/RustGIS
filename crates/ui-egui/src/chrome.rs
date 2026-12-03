@@ -669,7 +669,7 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     summaries_status(app, ui, t);
     crate::geocodeui::status(app, ui);
     // Downloads and windows being read off the frame, each with its Cancel.
-    if !app.ui.downloads.is_empty() || window_reads_under_way(app) {
+    if !app.ui.downloads.is_empty() || reads_under_way(app) {
         sep(ui, t);
         downloads_status(app, ui, t);
     }
@@ -790,7 +790,7 @@ pub(crate) fn background_busy(app: &RustGisApp) -> bool {
     if app.export_job.is_some() || crate::readjob::showing(app) || sources_opening(app) || !app.session.plugin_summaries().is_empty() {
         return true;
     }
-    !app.ui.downloads.is_empty() || window_reads_under_way(app)
+    !app.ui.downloads.is_empty() || reads_under_way(app)
 }
 
 /// That work's progress and Cancel, as the status bar draws them, for a shell without one.
@@ -808,7 +808,7 @@ pub(crate) fn background_status(app: &mut RustGisApp, ui: &mut Ui) {
     source_open_status(app, ui, &t);
     #[cfg(not(target_arch = "wasm32"))]
     summaries_status(app, ui, &t);
-    if !app.ui.downloads.is_empty() || window_reads_under_way(app) {
+    if !app.ui.downloads.is_empty() || reads_under_way(app) {
         downloads_status(app, ui, &t);
     }
 }
@@ -819,15 +819,16 @@ fn sources_opening(app: &RustGisApp) -> bool {
     app.session.project.maps.iter().flat_map(|m| &m.layers).filter_map(|l| l.source.as_ref()).any(|s| s.opening_progress().is_some())
 }
 
-/// Whether windows or PDF pages are being read off the frame (none in the browser).
-fn window_reads_under_way(app: &RustGisApp) -> bool {
+/// Whether Parquet tables are being read by range, or windows or PDF pages off the frame (none
+/// in the browser).
+fn reads_under_way(app: &RustGisApp) -> bool {
+    if !app.ui.table_reads.is_empty() {
+        return true;
+    }
     #[cfg(not(target_arch = "wasm32"))]
     return !app.ui.window_reads.is_empty() || !app.ui.page_reads.is_empty() || !app.ui.page_queue.is_empty();
     #[cfg(target_arch = "wasm32")]
-    {
-        let _ = app;
-        false
-    }
+    false
 }
 
 /// The downloads under way in the status bar, each with how far it has come and its Cancel

@@ -67613,6 +67613,22 @@ fn a_parquet_table_reads_only_the_fields_named() {
     std::fs::remove_dir_all(&dir).ok();
 }
 
+/// A malformed `"fields"` is refused by `layer.addUrl` before the address is left to the app, so
+/// no request is claimed for a read that would be refused (#3539).
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn malformed_fields_are_refused_before_an_address_is_left_to_the_app() {
+    let mut s = Session::new(Project::default());
+    s.leave_downloads = true;
+    for bad in [json!("a"), json!(false), json!([1])] {
+        let e = s.run("layer.addUrl", &json!({"url": "https://example.com/t.parquet", "fields": bad})).unwrap_err();
+        assert_eq!(e, "https://example.com/t.parquet: \"fields\" is a list of column names", "{bad}");
+    }
+    assert!(s.take_url_requests().is_empty());
+    s.run("layer.addUrl", &json!({"url": "https://example.com/t.parquet", "fields": ["a"]})).unwrap();
+    assert_eq!(s.take_url_requests().len(), 1);
+}
+
 /// `"fields"` is refused by an address that isn't a Parquet file (a cloud-optimised GeoTIFF, read
 /// in place), rather than left unheard; `"fields": null` is as if left out (#3539).
 #[test]

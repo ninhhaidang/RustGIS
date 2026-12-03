@@ -2718,8 +2718,26 @@ pub(super) fn fields_given(p: &Value) -> Option<&Value> {
     p.get("fields").filter(|v| !v.is_null())
 }
 
+/// Refuses `"fields"` for an address `url` it would go unheard for, and one that isn't a list of
+/// names ([`chosen_fields`]): only a Parquet file reads chosen columns, and these keys send the
+/// address to another reader (a GeoTIFF, a GRIB range, a tile cube, a scan, a service).
+/// `layer.addUrl` checks it so before it leaves the address to the app, and the app before its
+/// probe.
+pub fn url_fields_heard(p: &Value, url: &str) -> Result<(), String> {
+    chosen_fields(p).map_err(|e| format!("{}: {e}", crate::sources::address_in_message(url)))?;
+    let file = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or_default();
+    let other = ["cog", "bbox", "bytes", "format", "cube", "as", "service", "coverage"]
+        .iter()
+        .any(|k| p.get(*k).is_some_and(|v| !v.is_null() && *v != false));
+    if fields_given(p).is_some() && (other || !is_parquet_name(file)) {
+        return Err(format!("{}: {ONLY_PARQUET_TABLES}", crate::sources::address_in_message(url)));
+    }
+    Ok(())
+}
+
 /// The columns `layer.addData`'s `"fields"` names, to read only those of a Parquet table (#3539).
-fn chosen_fields(p: &Value) -> Result<Option<Vec<String>>, String> {
+/// The app reads them so too, before it reads a table by its web address.
+pub fn chosen_fields(p: &Value) -> Result<Option<Vec<String>>, String> {
     let Some(v) = fields_given(p) else { return Ok(None) };
     let names: Option<Vec<String>> = v.as_array().and_then(|a| a.iter().map(|n| n.as_str().map(str::to_string)).collect());
     names.map(Some).ok_or_else(|| "\"fields\" is a list of column names".to_string())
@@ -5451,16 +5469,7 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
         return Err("\"document\" is internal to service.add: leave it out".into());
     }
     let url = ps(p, "url").map(str::trim).filter(|u| !u.is_empty()).ok_or("url is required")?;
-    // Only a Parquet file reads chosen columns; any other address, or one these keys send to
-    // another reader (a GeoTIFF, a GRIB range, a tile cube, a scan, a service), would leave
-    // "fields" unheard.
-    let file = url.split(['?', '#']).next().unwrap_or(url).rsplit('/').next().unwrap_or_default();
-    let other = ["cog", "bbox", "bytes", "format", "cube", "as", "service", "coverage"]
-        .iter()
-        .any(|k| p.get(*k).is_some_and(|v| !v.is_null() && *v != false));
-    if fields_given(p).is_some() && (other || !is_parquet_name(file)) {
-        return Err(format!("{}: {ONLY_PARQUET_TABLES}", crate::sources::address_in_message(url)));
-    }
+    url_fields_heard(p, url)?;
     // A plugin command run again once the download it left to the app was added (#1202): what
     // adding it answered, as often as the run asks for it (the app downloaded and added it once).
     // Answering it changes nothing (the layer is its own undo step).
