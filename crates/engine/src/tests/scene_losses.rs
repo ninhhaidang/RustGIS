@@ -1,5 +1,6 @@
 use super::{mesh_feature, mesh_session, square};
 use crate::{Project, Session};
+use rustgis_data::loss::LossCode;
 use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
 use serde_json::{Value, json};
 
@@ -29,10 +30,10 @@ fn positions(doc: &Value) -> u64 {
 
 #[test]
 fn web_scene_reports_degenerate_parts_and_preserves_clean_geometry() {
-    let short = json!({"type":"Polygon", "coordinates":[[[0.0,0.0],[0.01,0.01],[0.0,0.0]]]});
+    let short = json!({"type":"MultiPolygon", "coordinates":[[[[0.0,0.0],[0.01,0.01],[0.0,0.0]]], []]});
     let hole = json!({"type":"Polygon", "coordinates":[
         [[0.0,0.0],[0.01,0.0],[0.01,0.01],[0.0,0.01],[0.0,0.0]],
-        [[0.002,0.002],[0.003,0.003],[0.002,0.002]]
+        [[0.002,0.002],[0.003,0.003],[0.002,0.002]], []
     ]});
     let line = json!({"type":"LineString", "coordinates":[[0.0,0.0]]});
     let mut s = mesh_session(json!([
@@ -42,12 +43,12 @@ fn web_scene_reports_degenerate_parts_and_preserves_clean_geometry() {
         mesh_feature(square(0.02, false), 30.0)
     ]));
     let doc = scene(&mut s, "parts");
-    for expected in [
-        "Skipped 1 polygon(s) whose outer ring has fewer than 3 vertices",
-        "Dropped 1 hole(s) with fewer than 3 vertices",
-        "Skipped 1 line part(s) with a single vertex",
+    for (expected, code) in [
+        ("Skipped 1 polygon(s) whose outer ring has fewer than 3 vertices", LossCode::DroppedGeometry),
+        ("Dropped 1 hole(s) with fewer than 3 vertices", LossCode::DroppedRing),
+        ("Skipped 1 line part(s) with a single vertex", LossCode::DroppedGeometry),
     ] {
-        assert_eq!(s.notices.iter().filter(|n| n.text == expected).count(), 1, "{expected}: {:?}", s.notices);
+        assert_eq!(s.notices.iter().filter(|n| n.text == expected && n.loss() == Some(code)).count(), 1, "{expected}: {:?}", s.notices);
     }
     assert_eq!(positions(&doc), 8, "the two valid squares, with the short hole omitted");
     let mut clean = mesh_session(json!([mesh_feature(square(0.0, false), 30.0)]));

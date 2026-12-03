@@ -28,7 +28,7 @@ A map service offered legend pictures that RustGIS does not show, so they were l
 
 A polygon ring was left out. Rings that could not be read, or that have no area, are skipped, and a format with no holes keeps only the outer edge of each polygon.
 
-**Where you see it:** reading GeoRSS, GML, DXF or MapInfo data, or feature service answers in PBF; exporting polygons to GPX (their holes are left out).
+**Where you see it:** reading GeoRSS, GML, DXF or MapInfo data, or feature service answers in PBF; exporting polygons to GPX, or exporting 3D models and web scenes.
 
 **What to do:** Correct the unreadable polygon ring in the source, or write to a format that holds holes, such as GeoPackage.
 
@@ -116,7 +116,7 @@ The date the coordinates are valid at (the coordinate epoch) was not kept, so po
 
 Whole features, rows or items were left out because they could not be read or are not supported.
 
-**Where you see it:** reading GeoRSS, OpenStreetMap, spreadsheet, GRIB or point-cloud (LAS and LAZ) files.
+**Where you see it:** reading GeoRSS, OpenStreetMap, spreadsheet, GRIB or point-cloud (LAS and LAZ) files, and running the Geostatistical Wizard, IDW Interpolation, Ordinary Kriging or Kernel Density.
 
 **What to do:** Correct those features in the source, or read the source in the way the notice suggests.
 
@@ -124,17 +124,25 @@ Whole features, rows or items were left out because they could not be read or ar
 
 A feature's geometry could not be read or written. The feature was kept without its place, or the place was left out.
 
-**Where you see it:** reading CSV with WKT, GPX, TopoJSON or MapInfo data; exporting layers with a place the target coordinate system cannot hold; Repair Geometry.
+**Where you see it:** reading CSV with WKT, GPX, TopoJSON or MapInfo data; exporting layers with a place the target coordinate system cannot hold; exporting 3D models and web scenes, or running Repair Geometry, IDW Interpolation, Ordinary Kriging or Kernel Density.
 
 **What to do:** Correct the geometry in the source; when the notice names a coordinate system, give the one its coordinates are in.
 
+### `dropped.mask` { #dropped.mask }
+
+A layer's mask was cleared because the destination map has no compatible mask layer by that name.
+
+**Where you see it:** Paste Layers and Add Layer File.
+
+**What to do:** Copy or add the mask layer with the layer it masks.
+
 ### `dropped.over-limit` { #dropped.over-limit }
 
-RustGIS read only part of the data because it is past a size limit.
+RustGIS included only part of the data because it is past a size limit.
 
-**Where you see it:** reading point-cloud (LAS and LAZ), DXF, GML, KML or photo data, or a raster with a very long list of class names.
+**Where you see it:** reading point-cloud (LAS and LAZ), DXF, GML, KML or photo data, a raster with a very long list of class names, or sharing a web map, web layer viewer, web scene or locator.
 
-**What to do:** Read less at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it.
+**What to do:** Use less data at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it.
 
 ### `dropped.glyph` { #dropped.glyph }
 
@@ -178,7 +186,7 @@ A field name was changed to fit the format it was written to, or prefixed with a
 
 Text was cut short to fit a format or a limit.
 
-**Where you see it:** exporting to Shapefile (254 bytes per value); labels and annotations; reading raster band or class names.
+**Where you see it:** exporting to Shapefile (254 bytes per value); labels and annotations; reading raster band or class names; Paste Layers and Add Layer File.
 
 **What to do:** Shorten the text or name in the source; on export, to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage.
 

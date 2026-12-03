@@ -44462,8 +44462,11 @@ fn layers_are_copied_and_pasted_between_maps() {
     let copy = second.layer_by_name("Cities copy").unwrap();
     assert_eq!((copy.mask.as_deref(), second.group_of(copy.id).is_none()), (Some("Countries"), true));
     s.run("map.new", &json!({"name": "Third"})).unwrap();
+    let mark = s.notice_mark();
     let r = s.run("layer.paste", &Value::Null).unwrap();
     assert_eq!((r["unmasked"].clone(), s.map().layers[0].mask.clone()), (json!(["Cities"]), None));
+    assert!(s.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedMask)
+        && n.text == "Cities lost its mask: Third has no polygon layer by that name"));
     // Only a polygon layer masks (as the renderer finds it): a point layer of that name doesn't.
     s.run("layer.rename", &json!({"layer": "Cities", "name": "Countries"})).unwrap();
     let r = s.run("layer.paste", &Value::Null).unwrap();
@@ -59701,7 +59704,12 @@ fn layer_meshes_report_single_vertex_lines_and_skip_heights_of_empty_features() 
         s.notices.clear();
         crate::cmd::items::item_bytes(&mut s, kind, &json!({"heightField": "h"})).unwrap();
         let said = |part: &str| s.notices.iter().any(|n| n.text.contains(part));
-        assert!(said("Skipped 1 line part(s) with a single vertex"), "{kind}");
+        assert!(
+            s.notices.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedGeometry)
+                && n.text == "Skipped 1 line part(s) with a single vertex"),
+            "{kind}: {:?}",
+            s.notices
+        );
         assert!(!said("default height"), "{kind}");
     }
     // A layer whose only line has one vertex says why STL has nothing.
@@ -59712,23 +59720,34 @@ fn layer_meshes_report_single_vertex_lines_and_skip_heights_of_empty_features() 
 
 #[test]
 fn layer_meshes_say_what_they_leave_out_or_default() {
-    // A hole of two vertices is dropped, and a height that isn't a number takes the default.
+    // Count a hole of two vertices and a short polygon part. Empty rings and
+    // parts contain nothing to lose. A nonnumeric height takes the default.
     let two_vertex_hole = json!({"type": "Polygon", "coordinates": [
         [[0.0, 0.0], [0.01, 0.0], [0.01, 0.01], [0.0, 0.01], [0.0, 0.0]],
-        [[0.002, 0.002], [0.003, 0.003], [0.002, 0.002]]]});
+        [[0.002, 0.002], [0.003, 0.003], [0.002, 0.002]], []]});
+    use rustgis_data::loss::LossCode;
+    let short = json!({"type": "MultiPolygon", "coordinates": [[[[0.04, 0.0], [0.05, 0.01], [0.04, 0.0]]], []]});
     let mut s = mesh_session(json!([
         mesh_feature(two_vertex_hole, 30.0),
+        mesh_feature(short, 30.0),
         {"type": "Feature", "geometry": square(0.02, false), "properties": {"h": "tall"}},
     ]));
-    crate::cmd::items::item_bytes(&mut s, "stl", &json!({"heightField": "h"})).unwrap();
-    let said = |part: &str| s.notices.iter().any(|n| n.text.contains(part));
-    assert!(said("Dropped 1 hole(s)"));
-    assert!(said("used the default height"));
+    for kind in ["obj", "stl"] {
+        s.notices.clear();
+        crate::cmd::items::item_bytes(&mut s, kind, &json!({"heightField": "h"})).unwrap();
+        for (prefix, code) in [
+            ("Dropped 1 hole(s)", Some(LossCode::DroppedRing)),
+            ("Skipped 1 polygon(s)", Some(LossCode::DroppedGeometry)),
+            ("1 feature(s) without a numeric height", None),
+        ] {
+            assert!(s.notices.iter().any(|n| n.text.starts_with(prefix) && n.loss() == code), "{kind}: {:?}", s.notices);
+        }
+    }
     // Clean input says neither, for OBJ or STL.
     let mut clean = mesh_session(json!([mesh_feature(square(0.0, false), 30.0)]));
     crate::cmd::items::item_bytes(&mut clean, "obj", &json!({"heightField": "h"})).unwrap();
     crate::cmd::items::item_bytes(&mut clean, "stl", &json!({"heightField": "h"})).unwrap();
-    assert!(!clean.notices.iter().any(|n| n.text.contains("hole") || n.text.contains("default height")));
+    assert!(clean.notices.iter().all(|n| n.loss().is_none() && !n.text.contains("default height")), "{:?}", clean.notices);
 }
 
 #[test]
@@ -61205,10 +61224,13 @@ fn interpolation_says_the_features_it_leaves_out() {
     let mark = s.notice_mark();
     let v = s.run("analysis.interpolate", &json!({"layer": "lossy wells", "field": "depth", "cellSize": 0.5})).unwrap();
     assert_eq!(v["skipped"], json!({"noPoint": 2, "noValue": 1}), "{v}");
-    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).map(|n| n.text.clone()).collect();
+    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).map(|n| (n.text.as_str(), n.loss())).collect();
     assert_eq!(
         said,
-        ["lossy wells: features left out of the surface: 2 with no geometry or no usable point, 1 whose depth isn't a number"]
+        [(
+            "lossy wells: features left out of the surface: 2 with no geometry or no usable point, 1 whose depth isn't a number",
+            Some(rustgis_data::loss::LossCode::DroppedFeature),
+        )]
     );
 
     // A surface with no usable points left fails, and the error says what was left out.
@@ -61362,7 +61384,8 @@ fn interpolation_in_a_projected_coordinate_system() {
         polar.push(Some(Geometry::Point(Coord::new(x, y))), vec![V::Float(depth)]);
     }
     crate::cmd::layer::add_dataset(&mut s, polar);
-    let (crs, _, notices) = surface(&mut s, json!({"layer": "polar", "field": "depth", "crs": "EPSG:3857"}));
+    let mark = s.notice_mark();
+    let (crs, _, _) = surface(&mut s, json!({"layer": "polar", "field": "depth", "crs": "EPSG:3857"}));
     assert_eq!(crs, Crs::WebMercator);
     // Both points left make it: its values reach from near one's to near the other's.
     let polar = s.map().layer_by_name("polar_depth_idw").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
@@ -61371,7 +61394,11 @@ fn interpolation_in_a_projected_coordinate_system() {
     assert!(low < 12.0 && high > 18.0 && high <= 20.0, "{low}..{high}");
     let label = Crs::WebMercator.label();
     let beyond = format!("polar: 1 point(s) beyond what {label} can hold (past 85.05° of latitude) were left out");
-    assert!(notices.contains(&beyond), "{notices:?}");
+    assert!(
+        s.notices_since(mark).iter().any(|n| n.text == beyond && n.loss() == Some(rustgis_data::loss::LossCode::DroppedFeature)),
+        "{:?}",
+        s.notices_since(mark)
+    );
     // A run that fails still names an environment cell size it didn't use.
     let mut arctic = Dataset::new("arctic", GeometryType::Point, vec![Field::new("depth", FieldType::Double)]);
     for (x, y, depth) in [(0.0, 88.0, 1.0), (10.0, 89.0, 2.0)] {

@@ -550,10 +550,11 @@ fn web_map_and_locator_notify_when_feature_limit_is_reached() {
         "webMap must emit counted limit notice: {web_notices:?}"
     );
 
-    // Rows the locator would leave out anyway (no geometry, an empty one) aren't counted as cut by
-    // the limit.
+    // Rows the locator would leave out anyway (no geometry, an empty one, a point with a NaN
+    // coordinate) aren't counted as cut by the limit.
     let places = &mut big.map_mut().layers[0].dataset;
-    for (id, geometry) in [(300_001, None), (300_002, Some(Geometry::MultiPoint(Vec::new())))] {
+    let nan = Some(Geometry::Point(Coord::new(f64::NAN, 1.0)));
+    for (id, geometry) in [(300_001, None), (300_002, Some(Geometry::MultiPoint(Vec::new()))), (300_003, nan)] {
         places.features.push(Feature { id, geometry, attrs: vec![AttrValue::Text("p".into())] });
     }
     let mark = big.notice_mark();

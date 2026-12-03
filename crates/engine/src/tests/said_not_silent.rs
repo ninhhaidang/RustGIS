@@ -82,7 +82,9 @@ fn numbered_bookmarks_and_pasted_layers_say_their_cuts() {
     s.run("layer.copy", &json!({"layer": [layer, "Rivers"]})).unwrap();
     let mark = s.notice_mark();
     s.run("layer.paste", &json!({})).unwrap();
-    assert!(says(&s, mark, "Paste Layers: 1 copied name(s) cut"), "{:?}", said(&s, mark));
+    let notices = s.notices_since(mark);
+    assert!(notices.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::ChangedCut)
+        && n.text.starts_with("Paste Layers: 1 copied name(s) cut")), "{notices:?}");
     let mark = s.notice_mark();
     s.run("layer.copy", &json!({"layer": "Rivers"})).unwrap();
     s.run("layer.paste", &json!({})).unwrap();

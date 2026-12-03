@@ -143,11 +143,17 @@ loss_codes! {
         "A feature's geometry could not be read or written. The feature was kept without its place, or the place was left out.",
         "Correct the geometry in the source; when the notice names a coordinate system, give the one its coordinates are in."
     ),
+    DroppedMask => (
+        "dropped.mask",
+        Dropped,
+        "A layer's mask was cleared because the destination map has no compatible mask layer by that name.",
+        "Copy or add the mask layer with the layer it masks."
+    ),
     DroppedOverLimit => (
         "dropped.over-limit",
         Dropped,
-        "RustGIS read only part of the data because it is past a size limit.",
-        "Read less at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it."
+        "RustGIS included only part of the data because it is past a size limit.",
+        "Use less data at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it."
     ),
     DroppedGlyph => (
         "dropped.glyph",

@@ -2397,13 +2397,16 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
                 why.push(format!("{no_value} whose {field_name} isn't a number"));
             }
             if !why.is_empty() {
-                s.notify(format!("{layer_name}: features left out of the surface: {}", why.join(", ")), false);
+                s.notify_loss(
+                    rustgis_data::loss::LossCode::DroppedFeature,
+                    format!("{layer_name}: features left out of the surface: {}", why.join(", ")).into(),
+                );
                 if let Some(o) = v.as_object_mut() {
                     o.insert("skipped".into(), json!({"noPoint": no_point, "noValue": no_value}));
                 }
             }
             if let Some(note) = beyond_note {
-                s.notify(format!("{layer_name}: {note}"), false);
+                s.notify_loss(rustgis_data::loss::LossCode::DroppedFeature, format!("{layer_name}: {note}").into());
             }
             // It names the layer itself.
             if let Some(note) = crs_note {

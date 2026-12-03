@@ -125,8 +125,12 @@ fn a_pasted_layer_takes_its_raster_mask_to_the_raster_of_that_name() {
     let mark = s.notice_mark();
     let r = s.run("layer.paste", &Value::Null).unwrap();
     assert_eq!((r["unmasked"].clone(), mask_of(&s, "Countries")), (json!(["Countries"]), None));
-    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
-    assert!(said.iter().any(|n| n.contains("Countries lost its mask") && n.contains("no raster layer")), "{said:?}");
+    let said = s.notices_since(mark);
+    assert!(
+        said.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedMask)
+            && n.text == "Countries lost its mask: Second has no raster layer by that name"),
+        "{said:?}"
+    );
 }
 
 /// A pasted layer is never its own mask: renamed on paste to its mask's name, it isn't found as

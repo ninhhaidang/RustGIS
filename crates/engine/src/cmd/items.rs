@@ -1375,9 +1375,9 @@ struct Mesh {
     keep_lines: bool,
     /// The estimated size it stops at, and why.
     most: (usize, String),
-    /// Polygons left out because their outer ring has fewer than 3 vertices.
+    /// Polygon parts with coordinates left out because their outer ring has fewer than 3 vertices.
     skipped: usize,
-    /// Holes left out because they have fewer than 3 vertices, so their areas stay solid.
+    /// Nonempty holes left out because they have fewer than 3 vertices.
     holes_dropped: usize,
     /// Polygons and points of zero height left out of STL, which holds solids, not flat sheets,
     /// that had an area or a point to lose.
@@ -1588,16 +1588,15 @@ fn layer_mesh(s: &Session, p: &Value, keep_lines: bool, out: Output<'_>) -> Resu
                     // A degenerate outer ring drops the polygon (a hole mustn't become solid);
                     // degenerate holes are left out.
                     if open.first().is_none_or(|r| r.len() < 3) {
-                        mesh.skipped += 1;
+                        mesh.skipped += usize::from(open.iter().any(|r| !r.is_empty()));
                         continue;
                     }
-                    let rings_before = open.len();
+                    mesh.holes_dropped += open.iter().skip(1).filter(|r| !r.is_empty() && r.len() < 3).count();
                     let mut k = 0;
                     open.retain(|r| {
                         k += 1;
                         k == 1 || r.len() >= 3
                     });
-                    mesh.holes_dropped += rings_before - open.len();
                     let Some(outer) = open.first() else { continue };
                     let n: usize = open.iter().map(Vec::len).sum();
                     let v = mesh.vertices;
@@ -1767,14 +1766,18 @@ pub(crate) fn stl_with_cap(s: &Session, p: &Value, cap: usize) -> Result<usize, 
 
 /// Says what a layer's mesh left out, or used in place of a feature's own value.
 fn mesh_notices(s: &mut Session, mesh: &Mesh) {
+    use rustgis_data::loss::LossCode;
     if mesh.skipped > 0 {
-        s.notify(format!("Skipped {} polygon(s) whose outer ring has fewer than 3 vertices", mesh.skipped), false);
+        s.notify_loss(
+            LossCode::DroppedGeometry,
+            format!("Skipped {} polygon(s) whose outer ring has fewer than 3 vertices", mesh.skipped).into(),
+        );
     }
     if mesh.holes_dropped > 0 {
-        s.notify(format!("Dropped {} hole(s) with fewer than 3 vertices: their areas are filled in", mesh.holes_dropped), false);
+        s.notify_loss(LossCode::DroppedRing, format!("Dropped {} hole(s) with fewer than 3 vertices", mesh.holes_dropped).into());
     }
     if mesh.short_lines > 0 {
-        s.notify(format!("Skipped {} line part(s) with a single vertex", mesh.short_lines), false);
+        s.notify_loss(LossCode::DroppedGeometry, format!("Skipped {} line part(s) with a single vertex", mesh.short_lines).into());
     }
     if let Some(note) = rustgis_data::unplaced_note("The 3D model", &mesh.layer, mesh.unplaced) {
         s.say(note);
