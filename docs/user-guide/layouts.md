@@ -296,10 +296,12 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     around them; the panels whose middle lies outside what the key map shows, which it can't
     number, are named in one warning. Panels stay in degrees where `"extent"` is given with `"crs"`.
     The Layout Wizard offers it as the eighth style, with a **Panels** step after it: 1 to 6 panels,
-    each its west, south, east and north in degrees (on any map), an optional label and an optional
-    scale. On a mosaic its Map step's first choice reads **Around the panels**, and the review lists
-    the panels; one whose sides are out of order is said in its step, and Create says which and makes
-    nothing.
+    each its west, south, east and north in degrees (on any map) or a bookmark of the map, an
+    optional label and an optional scale. A bookmark is followed by its name, as `layout.publication`
+    takes it: one updated, or made again under that name, moves the panel. On a mosaic its Map
+    step's first choice reads **Around the panels**, and the review lists the panels; one whose
+    sides are out of order, or whose bookmark was deleted or renamed, or was picked in a map or
+    project since switched or renamed, is said in its step, and Create says which and makes nothing.
     A panel may also be an object: `{"extent": [w, s, e, n]}` or `{"bookmark": "name"}` (what that
     bookmark of the map covers, as a map view of the app's size shows it: the sheet can differ
     where the view's size does), with a `"label"` and a `"scale"` if it

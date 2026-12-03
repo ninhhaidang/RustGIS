@@ -580,7 +580,7 @@ fn step_list(ui: &mut egui::Ui, d: &mut Draft, height: f32) -> Option<Step> {
 fn create_params(s: &Session, d: &Draft) -> Result<Value, String> {
     d.arrangement.held(s)?;
     if d.mosaic() {
-        panels_held(&d.panels)?;
+        panels_held(s, &d.panels)?;
     }
     let extent = area_extent(s, &d.area, d.coords.as_ref())?;
     let mut params = d.sent(s);

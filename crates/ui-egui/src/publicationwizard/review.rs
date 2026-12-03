@@ -53,7 +53,7 @@ fn picked_rows(ui: &mut egui::Ui, s: &Session, d: &Draft) {
         let style = crate::ribbon::publication_style(&d.style).map(|s| s.0.to_string()).unwrap_or_else(|| d.style.clone());
         row(tl!("Style"), style);
         if d.mosaic() {
-            row(tl!("Panels"), panels_value(d));
+            row(tl!("Panels"), panels_value(s, d));
         }
         row(tl!("Elements"), elements_value(s, d));
         placement_rows(&mut row, s, d);
