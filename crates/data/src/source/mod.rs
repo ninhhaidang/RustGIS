@@ -853,6 +853,15 @@ pub fn open_url_blocking(url: &str) -> Result<Box<dyn FeatureSource>> {
     remote::drive_blocking(file, std::sync::Arc::new(move || open_file_now(f.clone())))
 }
 
+/// A Parquet table by its web address, read by range with only the columns `fields` names, waiting
+/// for it ([`parquet::read_table_now`], #3539): `None` for a file with a geometry column.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_table_url_blocking(url: &str, fields: Option<Vec<String>>) -> Result<Option<(Dataset, ReadReport)>> {
+    let file = remote::file(url);
+    let (f, name) = (file.clone(), url_name(file.url()));
+    remote::drive_blocking(file, std::sync::Arc::new(move || parquet::read_table_now(&f, &name, fields.as_deref())))
+}
+
 /// What a [`query_url`] read: the fields (the file's, then the nested columns asked for) and the
 /// rows.
 pub type Queried = (Vec<crate::Field>, Batch);

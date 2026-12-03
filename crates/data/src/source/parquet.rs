@@ -195,7 +195,12 @@ impl ParquetSource {
     /// place ([`remote::READ_WHOLE`]).
     pub fn open_remote(file: Arc<Remote>, name: &str) -> Result<Self> {
         let reader = remote_reader(&file)?;
-        let src = Self::new(reader, name, Some(file))?;
+        // A table (no geometry column) is read whole: by range only its columns, through
+        // [`read_table_now`] (#3539), or downloaded.
+        let src = Self::new(reader, name, Some(file)).map_err(|e| match declared::no_geometry(&e) {
+            true => DataError::Unsupported(format!("{TABLE_BY_ADDRESS} {}", remote::READ_WHOLE)),
+            false => e,
+        })?;
         if src.covering.is_none() {
             return Err(DataError::Unsupported(format!("a GeoParquet without a bbox covering {}", remote::READ_WHOLE)));
         }
@@ -273,6 +278,28 @@ pub fn open_any_shared(bytes: super::Shared, name: &str) -> Result<Box<dyn Featu
         }
         opened => Ok(Box::new(opened?)),
     }
+}
+
+/// What opening a Parquet table by its web address as a layer says: it is read whole instead,
+/// by range ([`read_table_now`]) or downloaded.
+pub const TABLE_BY_ADDRESS: &str = "a Parquet file with no geometry column (a table)";
+
+/// A Parquet file by its web address with no geometry column, read whole as a table by range: its
+/// footer, then only the chunks of the columns `fields` names (all without), #3539. `None` for a
+/// file with a geometry column, which is a layer. Fails with [`remote::NEED`] until fetched.
+pub fn read_table_now(file: &Arc<Remote>, name: &str, fields: Option<&[String]>) -> Result<Option<(crate::Dataset, crate::ReadReport)>> {
+    let reader = remote_reader(file)?;
+    // A declaration that names no column (or a version not read) says so, as for a layer.
+    match declared::Column::find(reader.metadata()) {
+        Err(e) if declared::no_geometry(&e) => {}
+        Err(e) => return Err(e),
+        Ok(_) => return Ok(None),
+    }
+    let mut table = ParquetTable::by_address(reader, name, file.clone());
+    if let Some(names) = fields {
+        table.keep_fields(names)?;
+    }
+    super::materialize(&table).map(Some)
 }
 
 /// The metadata of a file by its web address, from its footer: fails with [`remote::NEED`] until

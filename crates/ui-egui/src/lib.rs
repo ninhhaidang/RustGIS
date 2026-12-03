@@ -6568,7 +6568,8 @@ impl RustGisApp {
             }
             // How the bytes are read, as `layer.addData` takes it (a command asking by
             // address, such as a plugin's: the dialog gives none of these).
-            for k in ["x", "y", "wkt", "delimiter", "paperSpace", "blocks", "stream", "as"] {
+            // "fields": a Parquet table's columns read (#3539).
+            for k in ["x", "y", "wkt", "delimiter", "paperSpace", "blocks", "stream", "as", "fields"] {
                 if let Some(v) = p.get(k).filter(|v| !v.is_null()) {
                     q[k] = v.clone();
                 }
@@ -10023,6 +10024,38 @@ mod record_tests {
                 assert_eq!(layer.connection, id.as_str().unwrap());
             }
         }
+    }
+
+    /// A Parquet table the app downloads whole keeps the columns asked for ("fields", #3539): the
+    /// download is added with them, not with every column.
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_downloaded_parquet_table_keeps_the_fields_asked_for() {
+        let _turn = crate::fetching::turn();
+        use rustgis_engine::data::{Dataset, Feature, Field, FieldType, GeometryType, Value as Cell};
+        use rustgis_engine::render::rustgis_tiles::cache;
+        use std::io::{Read, Write};
+        let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("a", FieldType::Integer), Field::new("b", FieldType::Text)]);
+        ds.features.push(Feature { id: 1, geometry: None, attrs: vec![Cell::Int(7), Cell::Text("x".into())] });
+        let body = rustgis_engine::data::source::parquet::write(&ds).unwrap();
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let origin = format!("http://{}", server.local_addr().unwrap());
+        let reply = std::thread::spawn(move || {
+            let mut stream = crate::fetching::accept(&server).unwrap();
+            stream.set_read_timeout(Some(std::time::Duration::from_secs(5))).unwrap();
+            let mut chunk = [0; 1024];
+            let _ = stream.read(&mut chunk).unwrap();
+            write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+            stream.write_all(&body).unwrap();
+        });
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.addUrl", json!({"url": format!("{origin}/kept.parquet"), "whole": true, "fields": ["b"]})).unwrap();
+        cache::wait(std::time::Duration::from_secs(5));
+        app.poll_data_downloads();
+        reply.join().unwrap();
+        let table = app.session.project.tables.iter().find(|t| t.name == "kept").expect("the table");
+        let names: Vec<&str> = table.fields.iter().map(|f| f.name.as_str()).collect();
+        assert_eq!(names, ["b"]);
     }
 }
 
