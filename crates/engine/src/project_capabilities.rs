@@ -490,6 +490,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-duplicates", command_removes_duplicate_labels),
     ("layer-raster-mask", command_masks_by_raster),
     ("tile-resampling", command_resamples_tiles),
+    ("tile-style-file", command_adds_style_file),
     ("layout-page-color", command_colours_the_page),
     ("layout-text-statistics", command_uses_text_statistics),
     ("layout-publication-parts", command_sets_publication_parts),
@@ -641,6 +642,18 @@ fn command_removes_duplicate_labels(id: &str, params: &Value) -> bool {
     match id {
         "labels.placement" => params.get("removeDuplicates").and_then(crate::cmd::labels::number).is_some(),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_removes_duplicate_labels)),
+        _ => false,
+    }
+}
+
+/// An older reader cannot keep a local style added directly. Inline imports use the shared
+/// bounded walk in [`collect_opened_project`], without restarting it here.
+fn command_adds_style_file(id: &str, params: &Value) -> bool {
+    match id {
+        "map.addTiles" => params.get("url").and_then(Value::as_str).map(str::trim).is_some_and(|url| {
+            rustgis_map::tiles::is_local_style(url) && crate::cmd::tiles::add_kind(params, url) == Ok(rustgis_map::tiles::TileKind::Style)
+        }),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_adds_style_file)),
         _ => false,
     }
 }
@@ -1969,7 +1982,9 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut obstructing = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
+    let mut style_file = false;
     for map in maps {
+        style_file |= map.tiles.iter().any(|t| t.kind == rustgis_map::tiles::TileKind::Style && t.local_file().is_some());
         offline_area_id |= map.offline_area_id.is_some();
         // A blank basemap's paper colour (#2532), which an older reader would draw and save white.
         paper |= map.paper.is_some();
@@ -2053,6 +2068,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (cleared, "label-clearance"),
         (deduped, "label-duplicates"),
         (crisp, "tile-resampling"),
+        (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
         (paper, "blank-paper"),
         (native, super::NATIVE_COORDINATES),
@@ -2786,6 +2802,71 @@ mod tests {
         serde_json::from_slice(bytes).unwrap()
     }
 
+    /// A local style needs a capable reader; a web style remains readable by older versions.
+    #[test]
+    fn local_style_fixture_requires_a_reader_that_keeps_its_layer() {
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/tile_style_file.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["tile-style-file"]));
+        let reopened = Project::from_json(&saved.to_string()).unwrap();
+        assert_eq!(reopened.maps[0].tiles[0].url, "/data/maps/style.json");
+        let mut plain = fixture;
+        plain.maps[0].tiles[0].url = "https://example.test/style.json".into();
+        assert!(serde_json::to_value(&plain).unwrap().get("requires").is_none());
+        assert!(command_adds_style_file("map.addTiles", &json!({"url": "/data/maps/style.json"})));
+        assert!(!command_adds_style_file("map.addTiles", &json!({"url": "/data/maps/archive.pmtiles"})));
+        for kind in ["Style", "maplibre"] {
+            assert!(command_adds_style_file("map.addTiles", &json!({"url": " /data/maps/style.json ", "kind": kind})));
+        }
+        let mut relative = saved;
+        relative["maps"][0]["tiles"][0]["url"] = json!("styles/topo.json");
+        let opened = Project::from_json(&relative.to_string()).unwrap();
+        assert_eq!(opened.maps[0].tiles.len(), 1);
+        assert!(opened.maps[0].tiles[0].error.as_ref().is_some_and(|e| e.contains("folder")));
+        assert_eq!(serde_json::to_value(&opened).unwrap()["maps"][0]["tiles"][0]["url"], "styles/topo.json");
+    }
+
+    /// The outer saved task protects headerless inline documents, including base64 imports and
+    /// a project whose own task opens another project. Web-only styles need no new capability.
+    #[test]
+    fn saved_inline_local_styles_require_a_reader_that_keeps_them() {
+        use base64::Engine;
+        let mut local: Value = serde_json::from_str(include_str!("../../../schema/fixtures/tile_style_file.rgis")).unwrap();
+        local.as_object_mut().unwrap().remove("requires");
+        let mut web = local.clone();
+        web["maps"][0]["tiles"][0]["url"] = json!("https://example.test/style.json");
+        let needs = |id: &str, params: Value| {
+            let mut outer = serde_json::to_value(Project::default()).unwrap();
+            outer["tasks"] = json!([{"name":"Open", "steps":[{"title":"Open", "command":id, "params":params}]}]);
+            let project = Project::from_json(&outer.to_string()).unwrap();
+            serde_json::to_value(project).unwrap().get("requires").cloned().unwrap_or(json!([]))
+        };
+        for (id, local, web) in [
+            ("project.openText", local.to_string(), web.to_string()),
+            ("map.import", local["maps"][0].to_string(), web["maps"][0].to_string()),
+            ("map.import", local.to_string(), web.to_string()),
+            ("project.fromTemplate", local.to_string(), web.to_string()),
+        ] {
+            assert_eq!(needs(id, json!({"text":local})), json!(["tile-style-file"]), "{id}");
+            assert_eq!(needs(id, json!({"text":web})), json!([]), "{id}");
+            let (local_data, web_data) =
+                (base64::engine::general_purpose::STANDARD.encode(&local), base64::engine::general_purpose::STANDARD.encode(&web));
+            let text_wins = id == "project.openText";
+            assert_eq!(needs(id, json!({"text":local,"data":web_data})), if text_wins { json!(["tile-style-file"]) } else { json!([]) });
+            assert_eq!(needs(id, json!({"text":web,"data":local_data})), if text_wins { json!([]) } else { json!(["tile-style-file"]) });
+        }
+        let mut nested = web;
+        nested["tasks"] =
+            json!([{"name":"Inner", "steps":[{"title":"Open", "command":"project.openText", "params":{"text":local.to_string()}}]}]);
+        assert_eq!(needs("project.openText", json!({"text":nested.to_string()})), json!(["tile-style-file"]));
+        // The shared file walk checks the whole project before map import selects its maps.
+        assert_eq!(needs("map.import", json!({"text":nested.to_string()})), json!(["tile-style-file"]));
+        assert_eq!(
+            needs("script.run", json!({"script":format!("project.openText {}", json!({"text":local.to_string()}))})),
+            json!(["tile-style-file"])
+        );
+    }
+
     /// A tile layer drawn nearest (#2804) reads back as it was and saving names `tile-resampling`;
     /// one drawn blended, as an older reader would, names nothing. So does a saved step setting it.
     #[test]
@@ -3105,6 +3186,7 @@ mod tests {
             (&["label-clearance"], "labels.placement", json!({"clearance": 9})),
             (&["label-duplicates"], "labels.placement", json!({"removeDuplicates": 20})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
+            (&["tile-style-file"], "map.addTiles", json!({"url": "/data/maps/style.json"})),
             (&["layout-page-color"], "layout.page", json!({"color": "#0B1B2B"})),
             (&["layout-text-statistics"], "layout.addElement", json!({"kind": "text", "text": "{count:Cities}"})),
             (&["layout-publication-parts"], "layout.publication", json!({"grid": "none"})),

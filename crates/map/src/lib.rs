@@ -2505,7 +2505,7 @@ impl Map {
     pub fn file_paths_mut(&mut self) -> Vec<(&mut String, bool)> {
         let mut paths = Vec::new();
         for tile in &mut self.tiles {
-            if tile.archive_file().is_some() {
+            if tile.local_file().is_some() {
                 paths.push((&mut tile.url, false));
             }
         }

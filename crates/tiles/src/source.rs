@@ -6,6 +6,9 @@
 //! step fetches through the cache, so resolving answers [`Resolve::Pending`] until the
 //! documents have arrived, then the same resolved style every time.
 
+#[cfg(not(target_arch = "wasm32"))]
+mod local_style;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
@@ -151,6 +154,8 @@ const MAX_RESOLVED: usize = 64;
 
 /// Forgets the resolved styles, so their documents are read again (with [`crate::cache::clear`]).
 pub(crate) fn forget() {
+    #[cfg(not(target_arch = "wasm32"))]
+    local_style::forget();
     resolved().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
@@ -159,6 +164,19 @@ pub(crate) fn forget_archive(archive: &str) {
     let pm = format!("{:?}|{}:{archive}|", Kind::PmTiles, archive.len());
     let mb = format!("{:?}|{}:{archive}|", Kind::MbTiles, archive.len());
     resolved().lock().unwrap_or_else(|e| e.into_inner()).retain(|key, _| !key.starts_with(&pm) && !key.starts_with(&mb));
+}
+
+/// Only desktop local styles periodically reread their backing file.
+fn local_style_expired(style: &Resolved) -> bool {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        style.made.lock().unwrap_or_else(|e| e.into_inner()).elapsed() >= local_style::REFRESH
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = style;
+        false
+    }
 }
 
 /// The built-in style for vector tiles without one: it knows the OpenMapTiles, Protomaps and
@@ -179,6 +197,10 @@ pub fn resolve(spec: &Spec) -> Resolve {
         mbtiles::check(&spec.url)
     } else if local {
         pmtiles::check_local(&spec.url)
+    } else if spec.kind == Kind::Style && is_local_style(&spec.url) {
+        // The decoded path: an address writes its own text encoded, so file:///maps/topo%2Ejson
+        // names the same `.json` file that the reading below opens.
+        local_path(&spec.url).and_then(|p| pmtiles::check_local_path(&p, "a style file", &["json"]))
     } else {
         address::check(&spec.url, None)
     };
@@ -186,7 +208,9 @@ pub fn resolve(spec: &Spec) -> Resolve {
         return Resolve::Failed(e);
     }
     let cached = resolved().lock().unwrap_or_else(|e| e.into_inner()).get(&key).cloned();
-    if let Some(r) = cached.as_ref().filter(|r| r.current()) {
+    if let Some(r) =
+        cached.as_ref().filter(|r| r.current() && !(spec.kind == Kind::Style && is_local_style(&spec.url) && local_style_expired(r)))
+    {
         return Resolve::Ready(r.clone());
     }
     let anew = resolve_anew(spec, key.clone(), epoch);
@@ -225,78 +249,94 @@ fn settle_failure_log(url: &str, err: &str) -> String {
 /// Reads `spec`'s style and resolves its sources, keeping the result under `key`.
 fn resolve_anew(spec: &Spec, key: String, epoch: u64) -> Resolve {
     let mut base = address::Origin::named(&spec.url);
-    let doc = match spec.kind {
-        Kind::Raster => raster_style(spec),
-        Kind::Vector => match vector_style(spec) {
-            Some(d) => d,
-            None => return Resolve::Failed("the built-in vector style could not be read".into()),
-        },
-        Kind::Style => match fetch_json(&spec.url, None) {
-            Ok(Some((d, reached))) => {
-                base = reached;
-                d
-            }
+    let local = spec.kind == Kind::Style && is_local_style(&spec.url);
+    let mut style = if local {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            base = address::Origin { url: spec.url.clone(), reach: address::Reach::Public };
+        }
+        #[cfg(target_arch = "wasm32")]
+        return Resolve::Failed("style files on this computer open in the desktop app; give the style's web address here".into());
+        #[cfg(not(target_arch = "wasm32"))]
+        match local_style::get(&spec.url) {
+            Ok(Some(style)) => (*style).clone(),
             Ok(None) => return Resolve::Pending,
             Err(e) => return Resolve::Failed(e),
-        },
-        Kind::PmTiles => match pmtiles::info(&spec.url) {
-            Ok(Some(info)) => {
-                let archive = Archive {
-                    tiles: pmtiles::template(&spec.url),
-                    vector: info.tile_type.is_vector(),
-                    min_zoom: info.min_zoom,
-                    max_zoom: info.max_zoom,
-                    attribution: info.attribution(),
-                    layers: info.vector_layers().to_vec(),
-                };
-                match archive_style(spec, archive) {
-                    Some(d) => d,
-                    None => return Resolve::Failed("the built-in vector style could not be read".into()),
+        }
+    } else {
+        let doc = match spec.kind {
+            Kind::Raster => raster_style(spec),
+            Kind::Vector => match vector_style(spec) {
+                Some(d) => d,
+                None => return Resolve::Failed("the built-in vector style could not be read".into()),
+            },
+            Kind::Style => match fetch_json(&spec.url, None) {
+                Ok(Some((d, reached))) => {
+                    base = reached;
+                    d
                 }
-            }
-            Ok(None) => return Resolve::Pending,
+                Ok(None) => return Resolve::Pending,
+                Err(e) => return Resolve::Failed(e),
+            },
+            Kind::PmTiles => match pmtiles::info(&spec.url) {
+                Ok(Some(info)) => {
+                    let archive = Archive {
+                        tiles: pmtiles::template(&spec.url),
+                        vector: info.tile_type.is_vector(),
+                        min_zoom: info.min_zoom,
+                        max_zoom: info.max_zoom,
+                        attribution: info.attribution(),
+                        layers: info.vector_layers().to_vec(),
+                    };
+                    match archive_style(spec, archive) {
+                        Some(d) => d,
+                        None => return Resolve::Failed("the built-in vector style could not be read".into()),
+                    }
+                }
+                Ok(None) => return Resolve::Pending,
+                Err(e) => return Resolve::Failed(crate::logins::scrub(&rustgis_data::diagnostics::message_with_address(&spec.url, &e))),
+            },
+            Kind::Cog => match cog::info(&spec.url) {
+                Ok(Some(info)) => {
+                    let archive = Archive {
+                        tiles: cog::template(&spec.url),
+                        vector: false,
+                        min_zoom: info.min_zoom,
+                        max_zoom: info.max_zoom,
+                        attribution: String::new(),
+                        layers: Vec::new(),
+                    };
+                    match archive_style(spec, archive) {
+                        Some(d) => d,
+                        None => return Resolve::Failed("the raster style could not be made".into()),
+                    }
+                }
+                Ok(None) => return Resolve::Pending,
+                Err(e) => return Resolve::Failed(e),
+            },
+            Kind::MbTiles => match mbtiles::info_ready(&spec.url, web_time::Duration::ZERO) {
+                Ok(Some(info)) => {
+                    let archive = Archive {
+                        tiles: mbtiles::template(&spec.url),
+                        vector: info.format.is_vector(),
+                        min_zoom: info.min_zoom,
+                        max_zoom: info.max_zoom,
+                        attribution: info.attribution.clone(),
+                        layers: info.vector_layers().to_vec(),
+                    };
+                    match archive_style(spec, archive) {
+                        Some(d) => d,
+                        None => return Resolve::Failed("the built-in vector style could not be read".into()),
+                    }
+                }
+                Ok(None) => return Resolve::Pending,
+                Err(e) => return Resolve::Failed(e),
+            },
+        };
+        match Style::parse(&doc) {
+            Ok(s) => s,
             Err(e) => return Resolve::Failed(crate::logins::scrub(&rustgis_data::diagnostics::message_with_address(&spec.url, &e))),
-        },
-        Kind::Cog => match cog::info(&spec.url) {
-            Ok(Some(info)) => {
-                let archive = Archive {
-                    tiles: cog::template(&spec.url),
-                    vector: false,
-                    min_zoom: info.min_zoom,
-                    max_zoom: info.max_zoom,
-                    attribution: String::new(),
-                    layers: Vec::new(),
-                };
-                match archive_style(spec, archive) {
-                    Some(d) => d,
-                    None => return Resolve::Failed("the raster style could not be made".into()),
-                }
-            }
-            Ok(None) => return Resolve::Pending,
-            Err(e) => return Resolve::Failed(e),
-        },
-        Kind::MbTiles => match mbtiles::info_ready(&spec.url, web_time::Duration::ZERO) {
-            Ok(Some(info)) => {
-                let archive = Archive {
-                    tiles: mbtiles::template(&spec.url),
-                    vector: info.format.is_vector(),
-                    min_zoom: info.min_zoom,
-                    max_zoom: info.max_zoom,
-                    attribution: info.attribution.clone(),
-                    layers: info.vector_layers().to_vec(),
-                };
-                match archive_style(spec, archive) {
-                    Some(d) => d,
-                    None => return Resolve::Failed("the built-in vector style could not be read".into()),
-                }
-            }
-            Ok(None) => return Resolve::Pending,
-            Err(e) => return Resolve::Failed(e),
-        },
-    };
-    let mut style = match Style::parse(&doc) {
-        Ok(s) => s,
-        Err(e) => return Resolve::Failed(crate::logins::scrub(&rustgis_data::diagnostics::message_with_address(&spec.url, &e))),
+        }
     };
     if !spec.hidden_layers.is_empty() {
         style.layers.retain(|l| l.source_layer.as_ref().is_none_or(|s| !spec.hidden_layers.contains(s)));
@@ -608,6 +648,55 @@ pub fn archive_holds_vectors(kind: Kind, url: &str) -> Result<Option<bool>, Stri
         },
         _ => Ok(None),
     }
+}
+
+/// The largest style document read from a file: far more than any published style.
+#[cfg(not(target_arch = "wasm32"))]
+const MAX_LOCAL_STYLE: u64 = 32 << 20;
+
+/// Whether a style's address is a file on this computer rather than a web address (as
+/// `rustgis_map::tiles::is_local_style` decides it, which a layer's address went through).
+pub fn is_local_style(url: &str) -> bool {
+    if !pmtiles::is_local(url) {
+        return false;
+    }
+    let p = url.strip_prefix("file://").unwrap_or(url);
+    let drive = p.as_bytes().get(1) == Some(&b':') && p.as_bytes().first().is_some_and(u8::is_ascii_alphabetic);
+    url.starts_with("file://") || p.starts_with('/') || p.starts_with('\\') || drive
+}
+
+/// The path a style's address names on this computer. A `file://` address is percent-decoded, as
+/// RFC 8089 writes a file name's spaces and the like encoded, so `file:///maps/topo%20style.json`
+/// reads `/maps/topo style.json`; a path the user typed is its own text, `%` and all. The slash a
+/// `file://` address puts before a Windows drive isn't part of the path (as
+/// `rustgis_map::paths::local_path` has it).
+fn local_path(url: &str) -> Result<String, String> {
+    rustgis_data::address::local_file_path(url).map_err(str::to_string)
+}
+
+/// Reads a bounded `.json` document on the style worker. One OS read and JSON parse cannot
+/// be interrupted; the worker checks cancellation before reading and after parsing.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_local_style(path: &str) -> Result<Value, String> {
+    let p = local_path(path)?;
+    pmtiles::check_local_path(&p, "a style file", &["json"])?;
+    let too_big = || format!("{p}: a style file is at most {} MB", MAX_LOCAL_STYLE >> 20);
+    let len = std::fs::metadata(&p).map_err(|e| format!("{p}: {e}"))?.len();
+    if len > MAX_LOCAL_STYLE {
+        return Err(too_big());
+    }
+    // Read no more than the limit allows, however large the file has grown since it was measured.
+    let mut text = Vec::new();
+    let file = std::fs::File::open(&p).map_err(|e| format!("{p}: {e}"))?;
+    std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_LOCAL_STYLE + 1), &mut text).map_err(|e| format!("{p}: {e}"))?;
+    if text.len() as u64 > MAX_LOCAL_STYLE {
+        return Err(too_big());
+    }
+    let doc: Value = serde_json::from_slice(&text).map_err(|e| format!("{p}: not a JSON document ({e})"))?;
+    if !doc.is_object() {
+        return Err(format!("{p}: a MapLibre style is a JSON object"));
+    }
+    Ok(doc)
 }
 
 /// The document at `url`: `Ok(None)` while it is on its way.
@@ -931,6 +1020,139 @@ mod tests {
                 assert!(tiles.iter().all(|t| t.contains("{-y}") && !t.contains("{s}")), "{tiles:?}");
             }
             _ => panic!("no vector source"),
+        }
+    }
+
+    /// A MapLibre style saved on this computer (#2388) is read from its file, without a web
+    /// server, and its sources' web addresses are fetched as a web style's are. A file that
+    /// isn't there, isn't a style or isn't given by its full path says why.
+    #[test]
+    fn a_style_file_on_this_computer_resolves_its_web_sources() {
+        /// Waits on counted I/O, matching the export path rather than assuming an immediate read.
+        fn settled(spec: &Spec) -> Resolve {
+            for _ in 0..4 {
+                match super::resolve(spec) {
+                    Resolve::Pending => cache::wait(std::time::Duration::from_secs(2)),
+                    result => return result,
+                }
+            }
+            panic!("local style did not settle after counted reads");
+        }
+
+        let _turn = cache::turn();
+        let tilejson = "https://local-style.example/tiles.json";
+        cache::set_fetcher(move |url, done| {
+            done(Ok(if url == tilejson {
+                json!({"tiles": ["https://local-style.example/{z}/{x}/{y}.pbf"], "attribution": "Basemap"})
+            } else {
+                json!({})
+            }
+            .to_string()
+            .into_bytes()));
+        });
+        let dir = std::env::temp_dir().join(format!("rustgis-local-style-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // A `#` in the name is part of it, not a fragment of an address.
+        let file = dir.join("topo #50k.json");
+        let style = json!({
+            "version": 8,
+            "sources": {"v": {"type": "vector", "url": tilejson}},
+            "layers": [
+                {"id": "bg", "type": "background", "paint": {"background-color": "#fff"}},
+                {"id": "roads", "type": "line", "source": "v", "source-layer": "roads"}
+            ]
+        });
+        std::fs::write(&file, style.to_string()).unwrap();
+        let path = file.display().to_string();
+        assert!(is_local_style(&path), "{path}");
+        let mut ready = None;
+        for _ in 0..3 {
+            match resolve(&spec(Kind::Style, &path)) {
+                Resolve::Ready(r) => {
+                    ready = Some(r);
+                    break;
+                }
+                Resolve::Pending => cache::wait(std::time::Duration::from_secs(2)),
+                Resolve::Failed(e) => panic!("{path}: {e}"),
+            }
+        }
+        let r = ready.expect("the style file resolves");
+        assert_eq!(r.style.layers.len(), 2);
+        match r.style.sources.first().map(|s| &s.1) {
+            Some(Source::Vector { tiles, .. }) => assert_eq!(tiles, &["https://local-style.example/{z}/{x}/{y}.pbf"]),
+            _ => panic!("no vector source"),
+        }
+        // A `file://` address reads the file it names, a space in the name written encoded.
+        let spaced = dir.join("topo style.json");
+        std::fs::write(&spaced, style.to_string()).unwrap();
+        let shown = spaced.display().to_string();
+        let uri = if cfg!(windows) {
+            format!("file:///{}", shown.replace('\\', "/").replace(' ', "%20"))
+        } else {
+            format!("file://{}", shown.replace(' ', "%20"))
+        };
+        let Resolve::Ready(r) = settled(&spec(Kind::Style, &uri)) else { panic!("{uri} must resolve") };
+        assert_eq!(r.style.layers.len(), 2);
+        // An encoded extension names the same file: the first check reads the decoded path too.
+        let stem = uri.strip_suffix(".json").expect("the address ends in .json");
+        let dotted = format!("{stem}%2Ejson");
+        let Resolve::Ready(r) = settled(&spec(Kind::Style, &dotted)) else { panic!("{dotted} must resolve") };
+        assert_eq!(r.style.layers.len(), 2);
+        // A network share written encoded into a `file://` address is refused once decoded.
+        let hidden = "file:///%2F%2Fserver%2Fshare%2Ftopo.json";
+        assert!(matches!(settled(&spec(Kind::Style, hidden)), Resolve::Failed(_)));
+        // What can't be drawn says so, with the file it is about.
+        let missing = dir.join("gone.json").display().to_string();
+        let Resolve::Failed(e) = settled(&spec(Kind::Style, &missing)) else { panic!("a missing file must fail") };
+        assert!(e.contains("gone.json"), "{e}");
+        let array = dir.join("array.json");
+        std::fs::write(&array, "[]").unwrap();
+        let Resolve::Failed(e) = settled(&spec(Kind::Style, &array.display().to_string())) else { panic!("not a style") };
+        assert!(e.contains("JSON object"), "{e}");
+        let text = dir.join("style.txt");
+        std::fs::write(&text, style.to_string()).unwrap();
+        let Resolve::Failed(e) = settled(&spec(Kind::Style, &text.display().to_string())) else { panic!("not a .json file") };
+        assert!(e.contains(".json"), "{e}");
+        // A relative path is judged as a web address, and refused as one.
+        assert!(!is_local_style("styles/topo.json"));
+        assert!(matches!(settled(&spec(Kind::Style, "styles/topo.json")), Resolve::Failed(_)));
+        // Windows reads mixed separators as a share too, and `C:topo.json` from the drive's current folder.
+        for path in ["/\\server\\share\\topo.json", "\\/server/share/topo.json", "file:///\\server\\share\\topo.json", "C:topo.json"] {
+            assert!(pmtiles::check_local_path(path, "a style file", &["json"]).is_err(), "{path}");
+            assert!(matches!(settled(&spec(Kind::Style, path)), Resolve::Failed(_)), "{path}");
+        }
+        for path in ["C:\\Maps\\topo.json", "C:/Maps/topo.json", "/home/me/maps/topo.json"] {
+            assert!(pmtiles::check_local_path(path, "a style file", &["json"]).is_ok(), "{path}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A `file://` address names its file by encoded text (RFC 8089): it is decoded before the
+    /// file is checked and read, and the slash before a Windows drive dropped, while a path the
+    /// user typed is its own text.
+    #[test]
+    fn a_file_address_names_the_path_it_encodes() {
+        assert!(local_path("file:///home/me/%FF.json").is_err());
+        assert!(local_path("file:///C:topo.json").is_err());
+        assert!(local_path("file://server/share/topo.json").is_err());
+        for (written, read) in [
+            ("/home/me/maps/topo.json", "/home/me/maps/topo.json"),
+            ("/home/me/maps/100% plain.json", "/home/me/maps/100% plain.json"),
+            ("C:\\Maps\\topo.json", "C:\\Maps\\topo.json"),
+            ("file:///home/me/maps/topo%20style.json", "/home/me/maps/topo style.json"),
+            ("file:///home/me/maps/day%23night.json", "/home/me/maps/day#night.json"),
+            ("file:///home/me/100%25ish.json", "/home/me/100%ish.json"),
+            // Not an escape: it stays as written.
+            ("file:///home/me/a%zz.json", "/home/me/a%zz.json"),
+            ("file:///C:/Maps/topo%20style.json", "C:/Maps/topo style.json"),
+            ("file:///C:\\Maps\\topo.json", "C:\\Maps\\topo.json"),
+            ("file:///home/me/maps/topo%2Ejson", "/home/me/maps/topo.json"),
+        ] {
+            assert_eq!(local_path(written).unwrap(), read, "{written}");
+        }
+        // A share written encoded, or with the extra slash, is a share once decoded.
+        for share in ["file:////server/share/topo.json", "file:///%2F%2Fserver%2Fshare%2Ftopo.json"] {
+            assert!(local_path(share).is_err(), "{share}");
         }
     }
 

@@ -75,6 +75,29 @@ pub fn percent_decode(s: &str) -> String {
     String::from_utf8_lossy(&decode_pass(s.as_bytes(), DecodeMode::Value)).into_owned()
 }
 
+/// Decodes a local file URI once without changing ordinary paths or replacing invalid UTF-8.
+/// A URI's extra slash before a Windows drive is removed; callers still validate local access.
+pub fn local_file_path(address: &str) -> Result<String, &'static str> {
+    let Some(path) = address.strip_prefix("file://") else {
+        return Ok(address.to_string());
+    };
+    let decoded =
+        String::from_utf8(decode_pass(path.as_bytes(), DecodeMode::Value)).map_err(|_| "the file address contains invalid UTF-8")?;
+    let path = decoded.strip_prefix('/').unwrap_or(&decoded);
+    let drive = path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic)
+        && path.as_bytes().get(1) == Some(&b':')
+        && matches!(path.as_bytes().get(2), Some(b'/' | b'\\'));
+    if path.as_bytes().first().is_some_and(u8::is_ascii_alphabetic) && path.as_bytes().get(1) == Some(&b':') && !drive {
+        return Err("a file address must use the drive's full rooted path");
+    }
+    // Reject an authority before removing the URI prefix, including encoded network shares.
+    let sep = |b: Option<&u8>| matches!(b, Some(b'/' | b'\\'));
+    if !decoded.starts_with('/') || (sep(decoded.as_bytes().first()) && sep(decoded.as_bytes().get(1))) {
+        return Err("a file address must name a file on this computer, not a network share");
+    }
+    Ok(if drive { path.to_string() } else { decoded })
+}
+
 /// [`percent_decode`] for a query string or form body, where `+` is a space.
 pub fn form_decode(s: &str) -> String {
     String::from_utf8_lossy(&decode_pass(s.as_bytes(), DecodeMode::FormValue)).into_owned()

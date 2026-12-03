@@ -1,0 +1,29 @@
+{
+  "format": 2,
+  "name": "Local style",
+  "requires": [
+    "tile-style-file"
+  ],
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {
+        "center": {
+          "x": 0,
+          "y": 0
+        },
+        "res": 30000
+      },
+      "tiles": [
+        {
+          "name": "Local style",
+          "kind": "style",
+          "url": "/data/maps/style.json"
+        }
+      ]
+    }
+  ],
+  "active_map": 0
+}

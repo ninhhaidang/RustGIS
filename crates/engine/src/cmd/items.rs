@@ -540,7 +540,7 @@ fn left_linked<'a>(what: &str, maps: impl IntoIterator<Item = &'a Map>) -> Optio
     let (mut names, mut edited) = (Vec::new(), Vec::new());
     for m in maps {
         names.extend(m.layers.iter().filter(|l| l.linked_file().is_some()).map(|l| l.name.as_str()));
-        names.extend(m.tiles.iter().filter(|t| t.archive_file().is_some()).map(|t| t.name.as_str()));
+        names.extend(m.tiles.iter().filter(|t| t.local_file().is_some()).map(|t| t.name.as_str()));
         edited.extend(m.layers.iter().filter(|l| l.edits_saved_outside()).map(|l| l.name.as_str()));
     }
     linked_said(what, "the package", &names, &edited)
@@ -2239,4 +2239,23 @@ pub(crate) fn project_inputs(input: &super::InputContext<'_>, _: &Value) -> Resu
     inputs.maps.extend(s.project.maps.iter().map(|m| m.instance_id()));
     inputs.tables.extend(s.project.tables.iter().map(|t| t.id));
     Ok(inputs)
+}
+
+#[cfg(test)]
+mod local_style_tests {
+    use super::*;
+
+    #[test]
+    fn packages_name_local_style_files_left_outside_and_web_styles_need_no_notice() {
+        let mut map = Map::new("Map");
+        map.tiles.push(rustgis_map::tiles::TileLayer::new("Local style", rustgis_map::tiles::TileKind::Style, "/data/maps/style.json"));
+        let notice = left_linked("Package Project", [&map]).unwrap();
+        assert!(notice.contains("1 layer(s)"), "{notice}");
+        assert!(notice.contains("Local style"), "{notice}");
+        let paths = map.file_paths_mut();
+        assert_eq!(paths.len(), 1);
+        assert_eq!(paths[0].0, "/data/maps/style.json");
+        map.tiles[0].url = "https://example.test/style.json".into();
+        assert!(left_linked("Package Project", [&map]).is_none());
+    }
 }
