@@ -297,6 +297,22 @@ impl Agent {
         self.access
     }
 
+    /// The map as the model is told of it, with the folder Project folder access works in: it
+    /// needs full paths to name files there.
+    fn map_context(&self, s: &Session) -> String {
+        let mut context = tools::context(s);
+        if self.access == AssistantAccess::ProjectFolder
+            && let Ok(folder) = s.assistant_project_folder()
+            && let Some(folder) = folder.to_str()
+        {
+            context.push_str(&format!(
+                "\nProject folder access: adding data from files in {} and exporting to new files there need no approval; give full paths. Overwriting a file, hidden files and files elsewhere ask.",
+                serde_json::json!(folder)
+            ));
+        }
+        compact::escape_user(&context)
+    }
+
     fn local_delegation(&self, call: &ToolCall) -> bool {
         if call.name != "delegate"
             || self.depth != 0
@@ -357,7 +373,7 @@ impl Agent {
                 ));
             }
             // The agent may have changed the map: its context goes along when it did.
-            let ctx = compact::escape_user(&tools::context(s));
+            let ctx = a.map_context(s);
             let message = if ctx == a.last_context { message } else { format!("<map>\n{ctx}\n</map>\n\n{message}") };
             a.last_context = ctx;
             // A user turn still waiting (a summary, or a message whose request failed) takes the
@@ -636,7 +652,7 @@ impl Agent {
             self.transcript.push(Entry::Note(Note::new(PICTURES_AS_NAMES)));
         }
         let text = compact::escape_user(text);
-        let ctx = compact::escape_user(&tools::context(s));
+        let ctx = self.map_context(s);
         let message = if ctx == self.last_context { text.to_string() } else { format!("<map>\n{ctx}\n</map>\n\n{text}") };
         self.last_context = ctx;
         // After a compaction the summary waits in a user turn of its own, and after a failed

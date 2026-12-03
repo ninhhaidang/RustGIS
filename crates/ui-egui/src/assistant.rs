@@ -17,6 +17,7 @@
 //! browser's fetch) on the web. Their replies are taken in by [`RustGisApp::logic`] each frame.
 
 use rustgis_assistant::{Agent, AssistantAccess, Config, Entry, HttpRequest, HttpResponse, Step, chatgpt, provider};
+use rustgis_engine::policy::NoProjectFolder;
 
 use crate::{RustGisApp, Slot};
 
@@ -110,8 +111,11 @@ pub struct AssistantState {
     pub(crate) retry: Option<(u64, web_time::Instant)>,
     /// The user lets the assistant hand tasks to local agents (Claude Code, Codex).
     pub(crate) local_agents: bool,
-    /// What the assistant runs without asking ([`set_access`]). Never saved: a launch asks.
+    /// What the assistant runs without asking ([`set_access`]). Full access is never saved.
     access: AssistantAccess,
+    /// Whether the project saved at this path gives Project folder access a folder, looked up
+    /// when the path changes rather than each frame.
+    folder: Option<(Option<std::path::PathBuf>, Result<(), NoProjectFolder>)>,
     /// The tokens a message took are left out of the conversation (shown unless the user says).
     pub(crate) hide_tokens: bool,
     /// Each call has a line of its own instead of sharing one ([`lines`]).
@@ -281,19 +285,65 @@ pub fn access(app: &RustGisApp) -> AssistantAccess {
     app.assistant.access
 }
 
-/// Chooses what the assistant runs without asking, from its next call on. Only the user's own
-/// controls call this: it is no command, so nothing the assistant or an agent runs can widen it.
-/// It isn't saved, and it leaves connected agents and agent threads as their settings have them.
+/// The preference that remembers Ask or Project folder ("project"). Full access is not one.
+const ACCESS_PREF: &str = "assistant_access";
+
+/// The level a launch starts at: Project folder where that was the choice, else Ask. A value
+/// this version doesn't know asks, and is kept until another choice is made.
+fn remembered_access(app: &RustGisApp) -> AssistantAccess {
+    match pref(app, ACCESS_PREF).as_deref() {
+        Some("project") if !cfg!(target_arch = "wasm32") => AssistantAccess::ProjectFolder,
+        _ => AssistantAccess::Ask,
+    }
+}
+
+/// Chooses what the assistant runs without asking, from its next call on, and remembers a choice
+/// other than full access. Only the user's own controls call this: it is no command, so nothing
+/// the assistant or an agent runs can widen it. It leaves connected agents and agent threads as
+/// their settings have them.
 pub fn set_access(app: &mut RustGisApp, access: AssistantAccess) {
+    match access {
+        AssistantAccess::Ask => save_pref(app, ACCESS_PREF, "ask"),
+        AssistantAccess::ProjectFolder => save_pref(app, ACCESS_PREF, "project"),
+        AssistantAccess::Full => {}
+    }
+    apply_access(app, access);
+}
+
+/// [`set_access`] without remembering it.
+fn apply_access(app: &mut RustGisApp, access: AssistantAccess) {
     app.assistant.access = access;
     if let Some(agent) = app.assistant.agent.as_mut() {
         agent.set_access(access);
     }
 }
 
-/// The access levels offered, with their names.
-pub fn access_choices() -> [(AssistantAccess, &'static str); 2] {
-    [(AssistantAccess::Ask, tl!("Ask")), (AssistantAccess::Full, tl!("Full access, for this session"))]
+/// The access levels offered, with their names. A browser has no project folder.
+pub fn access_choices() -> Vec<(AssistantAccess, &'static str)> {
+    let mut choices = vec![(AssistantAccess::Ask, tl!("Ask"))];
+    if !cfg!(target_arch = "wasm32") {
+        choices.push((AssistantAccess::ProjectFolder, tl!("Project folder")));
+    }
+    choices.push((AssistantAccess::Full, tl!("Full access, for this session")));
+    choices
+}
+
+/// Why the chosen level acts as Ask just now, if it does: Project folder without a folder.
+pub fn access_note(app: &mut RustGisApp) -> Option<&'static str> {
+    if app.assistant.access != AssistantAccess::ProjectFolder {
+        return None;
+    }
+    if app.assistant.folder.as_ref().is_none_or(|(path, _)| *path != app.session.path) {
+        let found = app.session.assistant_project_folder().map(|_| ());
+        app.assistant.folder = Some((app.session.path.clone(), found));
+    }
+    match app.assistant.folder.as_ref()?.1 {
+        Ok(()) => None,
+        Err(NoProjectFolder::Unsaved) => Some(tl!("This project isn't saved, so it has no folder: the assistant asks, as at Ask.")),
+        Err(NoProjectFolder::TooBroad) => {
+            Some(tl!("The project is saved in your home folder or above it, so the assistant asks, as at Ask."))
+        }
+    }
 }
 
 /// What a level lets run without asking, for the control's explanation.
@@ -302,6 +352,9 @@ pub fn access_explanation(access: AssistantAccess) -> &'static str {
         AssistantAccess::Ask => {
             tl!("Project edits run without asking. Files, the internet, SQL, scripts and plugins wait for your approval.")
         }
+        AssistantAccess::ProjectFolder => tl!(
+            "Adding data from files in the saved project's folder, and exporting maps, layers and tables to new files there, run without asking. It still asks before overwriting a file, using files elsewhere or hidden ones, the internet, SQL, scripts and plugins. The assistant is told the folder's path. This choice is remembered."
+        ),
         #[cfg(not(target_arch = "wasm32"))]
         AssistantAccess::Full => tl!(
             "The assistant can use files, the internet, scripts and installed plugins without asking. It still asks about protected or unidentified file paths, SQL queries, plugin installs, connections, sign-ins, saved credentials, app settings and replacing the project. It lasts until RustGIS closes."
@@ -455,6 +508,7 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     // The skills switched on (the plugins' too), and the local agents the user allows (desktop).
     agent.set_skills(rustgis_assistant::skills::installed());
+    app.assistant.access = remembered_access(app);
     agent.set_access(app.assistant.access);
     #[cfg(not(target_arch = "wasm32"))]
     agent.set_agents_auto(app.assistant.agents_auto);
@@ -917,9 +971,11 @@ pub(crate) fn turned_off(app: &mut RustGisApp) {
     let signing_in = false;
     // A message not sent yet stays in the message box.
     app.assistant.hold();
-    // Full access ends with the assistant: turned on again, it asks.
+    // Full access ends with the assistant: turned on again, it is back at the remembered level.
     let had_full = app.assistant.access == AssistantAccess::Full;
-    set_access(app, AssistantAccess::Ask);
+    if had_full {
+        apply_access(app, remembered_access(app));
+    }
     if let Some(agent) = app.assistant.agent.as_mut() {
         agent.suspend();
     }
@@ -931,7 +987,7 @@ pub(crate) fn turned_off(app: &mut RustGisApp) {
         || app.assistant.pictures.any();
     let mut said = Vec::new();
     if had_full {
-        said.push(tl!("The AI Assistant's full access ended: turned on again, it asks.").to_string());
+        said.push(tl!("The AI Assistant's full access ended.").to_string());
     }
     if busy {
         said.push(tl!("The AI Assistant's running request was stopped; what it had already done stays.").to_string());

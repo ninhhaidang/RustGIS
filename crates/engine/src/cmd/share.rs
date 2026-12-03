@@ -31,18 +31,24 @@ fn map_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, S
 /// Binds the streamed input and the output files used by the feature export.
 fn layer_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let mut inputs = super::whole::read_inputs(s, p)?;
-    let path = Path::new(ps(p, "path").ok_or("path is required")?);
-    inputs.file_places = inputs.file_places.and_then(|mut places| {
-        let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
-        match ext.as_str() {
-            "gpkg" => places.extend(super::gpkg::file_places(path)),
-            // The declaration comparison also reads existing sidecars with case variants.
-            "shp" => return None,
-            _ => places.push(path.to_path_buf()),
-        }
-        Some(places)
+    ps(p, "path").ok_or("path is required")?;
+    inputs.file_places = inputs.file_places.zip(export_file_places(p)).map(|(mut source, dest)| {
+        source.extend(dest);
+        source
     });
     Ok(inputs)
+}
+
+/// The writer's local destinations, including possible GeoPackage companions.
+pub(crate) fn export_file_places(p: &Value) -> Option<Vec<std::path::PathBuf>> {
+    let path = Path::new(ps(p, "path")?);
+    let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+    match ext.as_str() {
+        "gpkg" => Some(super::gpkg::file_places(path)),
+        // The declaration comparison also reads existing sidecars with case variants.
+        "shp" => None,
+        _ => Some(vec![path.to_path_buf()]),
+    }
 }
 
 pub fn commands() -> Vec<C> {

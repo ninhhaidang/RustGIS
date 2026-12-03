@@ -6167,3 +6167,28 @@ fn full_access_applies_from_the_next_call_to_the_assistant_and_its_subagent() {
     a.clear();
     assert_eq!(a.access(), crate::AssistantAccess::Full);
 }
+
+/// Project folder access tells the model the saved project's folder and runs an export to a new
+/// file there, in a subagent too; a file elsewhere still asks.
+#[test]
+fn project_folder_access_says_the_folder_and_runs_new_files_in_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let project = dir.path().join("project");
+    std::fs::create_dir(&project).unwrap();
+    let mut s = sample();
+    s.run("project.saveAs", &json!({"path": project.join("atlas.rgis")})).unwrap();
+    let mut a = Agent::new(cfg("openai"), &s);
+    a.set_access(crate::AssistantAccess::ProjectFolder);
+    let export = |path: std::path::PathBuf| calls("run_command", json!({"command": "share.exportMap", "params": {"path": path}}));
+    let Step::Send(req) = a.ask("export maps", &s) else { panic!("expected a request") };
+    let sent = body(&req)["messages"][1]["content"].as_str().unwrap_or_default().to_string();
+    assert!(sent.contains("Project folder access") && sent.contains(&json!(project.canonicalize().unwrap()).to_string()), "{sent}");
+    assert!(matches!(a.receive(a.generation(), ok(export(project.join("a.png"))), &mut s), Step::Send(_)));
+    assert!(project.join("a.png").is_file());
+    let delegate = calls("delegate", json!({"task": "Export two maps"}));
+    assert!(matches!(a.receive(a.generation(), ok(delegate), &mut s), Step::Send(_)));
+    assert!(matches!(a.receive(a.generation(), ok(export(project.join("b.png"))), &mut s), Step::Send(_)));
+    assert!(project.join("b.png").is_file());
+    assert_eq!(a.receive(a.generation(), ok(export(dir.path().join("c.png"))), &mut s), Step::Confirm);
+    assert!(!dir.path().join("c.png").exists());
+}

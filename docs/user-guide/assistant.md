@@ -54,15 +54,31 @@ From the command line, `rustgis-cli ask` sends one request (see
 | Level | Runs without asking | Still asks |
 | --- | --- | --- |
 | **Ask** | Project edits | Files, the internet, SQL, scripts, tasks, notebooks, models, plugins, app settings and replacing the project |
+| **Project folder** | Also Add Data (and listing a file's layers or columns) for files in the saved project's folder, and Export Map, Export Features and Export Table to new files there | Everything else Ask asks about: overwriting a file, files elsewhere, hidden or linked ones, every other file command, the internet, SQL, scripts and plugins |
 | **Full access, for this session** | Also file operations with known, ordinary inputs and destinations, the internet, scripts, tasks, notebooks, models and installed plugins | Protected file paths, operations whose file inputs or destinations RustGIS cannot fully identify in advance, SQL queries, and changes to plugins, the GeoLibre tools, connections, sign-ins, saved credentials or app settings. The session log, S3 bucket listings that use a connection, and replacing the project also require approval. |
 
-Full access is never saved: RustGIS always starts at **Ask**, and turning the assistant off also
-returns to it. While it is on, a warning above the message box and **Assistant: full access** in
+**Project folder** needs a saved project: it works in the folder holding the `.rgis` file, and the
+assistant is told that folder's path. An unsaved project (or one opened from a package) has no
+folder, and one saved in your home folder or above it is too broad: the level then asks as **Ask**
+does, and says so under the choice. Use full paths inside that folder tree, without parent
+traversals, hidden names or links. An export needs an unused basename. Every file the operation
+might open, including a linked layer's source that an export reopens, must be identified and
+inside the tree. Protected app files and paths that cannot be identified need fresh approval.
+
+Add Data runs without approval for CSV, TSV, TXT, DAT, XLSX, GeoJSON, JSON, GPX, GeoPackage,
+FlatGeobuf and Parquet files within the folder. Formats with unresolved companion files or
+external references, such as Shapefile, GeoTIFF and KML, still ask. Saving a project directly in
+Documents makes the whole Documents tree available for these operations. Checks are made just
+before the command runs. They exclude hard-linked files on Unix, and cannot prevent concurrent
+changes to files or links after the check. Ask is the default, and RustGIS remembers Project
+folder if you choose it. The browser has no project folder to offer.
+
+Full access is never saved: a launch returns to the remembered level, and turning the assistant off ends it. While it is on, a warning above the message box and **Assistant: full access** in
 the status bar say so; **Back to Ask**, or a click on the status bar, ends it, from the
 assistant's next action on. On a phone, a warning and **Back to Ask** also appear above the bar
 when the assistant is idle and its sheet is closed. Subagents work at the same level.
 
-Both levels ask before changing the default raster style (`raster.setDefaultStyle`), which is an
+All levels ask before changing the default raster style (`raster.setDefaultStyle`), which is an
 app setting. When an operation still asks at Full access, it needs fresh approval even if you
 previously approved it in Ask. Import QGIS and GeoLibre projects yourself because the files and
 web addresses they name cannot be reviewed before opening them.
@@ -90,7 +106,7 @@ dictation), then **Send**. The sheet stands half up, to see the map with the con
 for reading and typing: the arrow beside its **×** switches, and a swipe up or down on its heading
 moves it a step. Lowered while the assistant works, a strip over the bar says what it is doing and
 has **Stop**; tap its words to raise the sheet again. Approvals are a card with **Allow** and
-**Decline**. The two [Access](#access) buttons are above the message box. With Full access, the
+**Decline**. The [Access](#access) buttons are above the message box. With Full access, the
 sheet shows a warning and **Back to Ask**. The gear in the heading opens settings. Set up ChatGPT
 sign-in in the desktop interface.
 

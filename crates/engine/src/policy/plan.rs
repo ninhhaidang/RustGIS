@@ -995,6 +995,14 @@ impl<'a> Builder<'a> {
                     Ok(i) => {
                         if let Some(t) = self.s.project.tables.get(i) {
                             n.targets.push(Target::Table { id: t.id, source: reads.then(|| json!(t.dataset.source)) });
+                            // Export Table writes the resident rows through the same writer as
+                            // Export Features. A table produced by this plan is not bound yet.
+                            if n.id() == "share.exportTable" && n.wires.is_empty() {
+                                n.file_places = crate::cmd::share::export_file_places(params);
+                                for path in n.file_places.iter().flatten() {
+                                    self.charge(&path.to_string_lossy())?;
+                                }
+                            }
                         }
                     }
                     Err(e)

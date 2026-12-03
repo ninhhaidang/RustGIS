@@ -7,6 +7,8 @@ mod dispatch;
 pub(crate) mod downloads;
 pub use downloads::WINDOW_KEYS;
 mod effects;
+mod folder;
+pub use folder::NoProjectFolder;
 pub mod handler;
 mod plan;
 #[cfg(not(target_arch = "wasm32"))]

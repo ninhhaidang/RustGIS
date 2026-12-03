@@ -57,16 +57,28 @@ fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decisi
         }
         Kind::Assistant(access) => {
             let full = *access == AssistantAccess::Full;
-            if full && node.id().starts_with("connection.") && !node.effects.contains(Unreviewed) {
+            #[cfg(not(target_arch = "wasm32"))]
+            let folder = (*access == AssistantAccess::ProjectFolder && node.effects.contains(Files))
+                .then(|| s.assistant_project_folder().ok())
+                .flatten();
+            #[cfg(target_arch = "wasm32")]
+            let folder: Option<std::path::PathBuf> = None;
+            if (full || folder.is_some()) && node.id().starts_with("connection.") && !node.effects.contains(Unreviewed) {
                 return Ask;
             }
-            if full && node.effects.contains(Files) && !node.effects.contains(Unreviewed) && context.file_access_needs_approval(node) {
+            if (full || folder.is_some())
+                && node.effects.contains(Files)
+                && !node.effects.contains(Unreviewed)
+                && (full_access_asks(node.id()) || context.file_access_needs_approval(node))
+            {
                 return Ask;
             }
+            let in_folder = folder.as_deref().is_some_and(|folder| super::folder::stays_inside(s, node, folder));
             node.effects
                 .iter()
                 .map(|e| match e {
                     Edits | History => Allow,
+                    Files if in_folder => Allow,
                     Files | Network | Plugin | Automation if full && !full_access_asks(node.id()) => Allow,
                     Files | Network if full => Ask,
                     Reserved if full && full_access_runs(node.id()) => Allow,

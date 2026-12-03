@@ -247,7 +247,7 @@ pub(crate) fn strip(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Show the Assistant")));
             let (doing, ink) = match assistant::access(app) {
                 AssistantAccess::Full => (i18n::fmt("Full access · {step}", &[("step", &doing(app))]), t.red),
-                AssistantAccess::Ask => (doing(app), t.text),
+                AssistantAccess::Ask | AssistantAccess::ProjectFolder => (doing(app), t.text),
             };
             let mut job = egui::text::LayoutJob::simple_singleline(doing, egui::FontId::proportional(14.0), ink);
             job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width().max(0.0));
@@ -366,8 +366,12 @@ fn full_access(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     });
 }
 
-/// What the assistant runs without asking, as two chips over the message box.
+/// What the assistant runs without asking, as chips over the message box, with why the chosen
+/// level asks when it has to.
 fn access_chips(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+    if let Some(note) = assistant::access_note(app) {
+        ui.add(egui::Label::new(RichText::new(note).size(13.0).color(t.amber)).wrap());
+    }
     let held = assistant::access(app);
     let choices = assistant::access_choices();
     ui.horizontal(|ui| {
@@ -378,7 +382,8 @@ fn access_chips(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             let text = RichText::new(name).size(13.0).color(if on { t.accent_text } else { t.text });
             // Wrapped in its share of the row, so a long name never pushes the sheet wider.
             let chip = egui::Button::new(text).fill(if on { t.checked } else { t.input }).wrap();
-            if ui.add_sized(Vec2::new(width, TARGET), chip).clicked() && !on {
+            // A tap saves even the level shown: Ask stands in for a value this version doesn't know.
+            if ui.add_sized(Vec2::new(width, TARGET), chip).clicked() {
                 assistant::set_access(app, level);
             }
         }
@@ -1603,5 +1608,23 @@ mod tests {
         held.frame(Vec::new());
         assert_eq!(assistant::access(&held.app), AssistantAccess::Ask);
         assert!(held.find(SAID).is_none());
+    }
+
+    /// The phone's third chip: Project folder, which says why it asks while the project has no file.
+    #[test]
+    fn project_folder_access_is_a_chip_that_says_when_it_asks() {
+        let mut held = Held::new();
+        provider(&mut held, "custom", "test");
+        raise(&held.ctx, Height::Full);
+        held.frame(Vec::new());
+        const UNSAVED: &str = "This project isn't saved, so it has no folder: the assistant asks, as at Ask.";
+        assert!(held.find(UNSAVED).is_none());
+        let chip = held.find("Project folder").expect("the chip");
+        let send = held.find("Send").expect("Send");
+        assert!(chip.max.x <= held.screen.x && send.max.x <= held.screen.x, "the chips fit: {chip:?}, {send:?}");
+        held.touch(&[chip.center()]);
+        held.frame(Vec::new());
+        assert_eq!(assistant::access(&held.app), AssistantAccess::ProjectFolder);
+        assert!(held.find(UNSAVED).is_some());
     }
 }

@@ -55,6 +55,9 @@ pub enum AssistantAccess {
     /// Project edits run; files and the internet ask, and may be remembered; the rest asks.
     #[default]
     Ask,
+    /// Also adds data from files in the saved project's folder and exports to new files there
+    /// ([`crate::Session::assistant_project_folder`]); without a folder, as [`Self::Ask`].
+    ProjectFolder,
     /// Files, the internet, SQL, scripts and installed plugins run too. Installing plugins and
     /// other programs, sign-ins, saved credentials, app settings and replacing the project still ask.
     Full,

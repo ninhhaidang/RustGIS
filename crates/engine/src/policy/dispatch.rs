@@ -70,8 +70,9 @@ struct Cursor {
     made_tables: Vec<u32>,
 }
 /// Workflows the planner can expand before any of their steps run.
-fn preflights_automation(node: &Node) -> bool {
-    matches!(node.id(), "script" | "script.run" | "task.run" | "notebook.run" | "model.run")
+fn preflights_automation(scope: &Scope, node: &Node) -> bool {
+    matches!(scope.kind, Kind::Assistant(AssistantAccess::Full | AssistantAccess::ProjectFolder))
+        && matches!(node.id(), "script" | "script.run" | "task.run" | "notebook.run" | "model.run")
 }
 
 impl Session {
@@ -447,10 +448,10 @@ impl Session {
             let context = DecisionContext::default();
             let full_access = matches!(scope.kind, Kind::Assistant(AssistantAccess::Full));
             let (plan, decision) = if node.decision_with(self, scope, &context)? == Decision::Allow {
-                if !full_access || !preflights_automation(&node) {
+                if !preflights_automation(scope, &node) {
                     return Ok(Outcome::Allowed);
                 }
-                let Some((plan, decision)) = self.plan_full_access(scope, call, &context)? else { return Ok(Outcome::Allowed) };
+                let Some((plan, decision)) = self.plan_assistant_workflow(scope, call, &context)? else { return Ok(Outcome::Allowed) };
                 if decision == Decision::Allow {
                     return Ok(Outcome::Allowed);
                 }
@@ -482,14 +483,14 @@ impl Session {
         })();
         result.unwrap_or_else(Outcome::Refused)
     }
-    /// Only the byte limit permits an otherwise allowed workflow to fall back to stage checks.
-    fn plan_full_access(&self, scope: &Scope, call: &Call, context: &DecisionContext) -> Result<Option<(Plan, Decision)>, String> {
+    /// Full access may fall back to stage checks at the byte limit. Project folder needs a complete plan.
+    fn plan_assistant_workflow(&self, scope: &Scope, call: &Call, context: &DecisionContext) -> Result<Option<(Plan, Decision)>, String> {
         match self.plan(scope, call) {
             Ok(plan) => {
                 let decision = plan.root.decision_with(self, scope, context)?;
                 Ok(Some((plan, decision)))
             }
-            Err(super::plan::PlanError::TooLarge) => Ok(None),
+            Err(super::plan::PlanError::TooLarge) if matches!(scope.kind, Kind::Assistant(AssistantAccess::Full)) => Ok(None),
             Err(error) => Err(error.into()),
         }
     }
@@ -622,17 +623,13 @@ impl Session {
         let scope = self.scope();
         let context = DecisionContext::default();
         let decision = node.decision_with(self, &scope, &context)?;
-        if self.policy.cursor.is_none()
-            && decision == Decision::Allow
-            && matches!(scope.kind, Kind::Assistant(AssistantAccess::Full))
-            && preflights_automation(&node)
-        {
+        if self.policy.cursor.is_none() && decision == Decision::Allow && preflights_automation(&scope, &node) {
             let call = match &node.op {
                 Op::Command(spec) => Call::command(spec.id, node.params.clone()),
                 Op::Adapter("script") => Call::script(node.params.get("script").and_then(Value::as_str).ok_or("script is required")?),
                 _ => return Err("this operation's steps cannot be planned".into()),
             };
-            if self.plan_full_access(&scope, &call, &context)?.is_some_and(|(_, decision)| decision != Decision::Allow) {
+            if self.plan_assistant_workflow(&scope, &call, &context)?.is_some_and(|(_, decision)| decision != Decision::Allow) {
                 return Err("this operation needs your approval".into());
             }
         }

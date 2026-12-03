@@ -2604,3 +2604,203 @@ fn permission_policy_assistant_full_access_protects_plugin_files() {
     std::fs::remove_dir_all(source_dir).unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// A saved project in a folder of its own: files in it, beside it, hidden and, where links can be
+/// made, linked out of it.
+#[cfg(not(target_arch = "wasm32"))]
+fn saved_in_a_folder(name: &str) -> (Session, std::path::PathBuf) {
+    let root = std::env::temp_dir().join(format!("rustgis-engine-folder-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let (project, outside) = (root.join("project"), root.join("outside"));
+    for dir in [project.join("sub"), project.join(".git"), outside.clone()] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    let csv = "name,lon,lat\na,1,2\n";
+    for file in ["project/data.csv", "project/sub/inner.csv", "project/parts.csv", "project/.secret.csv", "project/.git/x.csv"] {
+        std::fs::write(root.join(file), csv).unwrap();
+    }
+    std::fs::write(outside.join("out.csv"), csv).unwrap();
+    std::fs::write(project.join("refs.vrt"), "<VRTDataset/>").unwrap();
+    std::fs::write(project.join("overlays.kml"), "<kml/>").unwrap();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        symlink(outside.join("out.csv"), project.join("linked.csv")).unwrap();
+        std::fs::hard_link(outside.join("out.csv"), project.join("hardlink.csv")).unwrap();
+        symlink(&outside, project.join("elsewhere")).unwrap();
+        symlink(project.join("sub"), project.join("linked-inside")).unwrap();
+        symlink(&project, root.join("project-alias")).unwrap();
+        symlink(outside.join("new.geojson"), project.join("dangling.geojson")).unwrap();
+        symlink(outside.join("out.csv"), project.join("parts.prj")).unwrap();
+    }
+    let mut s = world();
+    s.run("project.saveAs", &json!({"path": project.join("atlas.rgis")})).unwrap();
+    (s, root)
+}
+
+/// Project folder access adds data from the saved project's folder and exports to new files there
+/// without asking; the default still asks for each, and so does an unsaved project.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_assistant_project_folder_reads_and_creates_inside() {
+    let (mut s, root) = saved_in_a_folder("inside");
+    let project = root.join("project");
+    assert_eq!(s.assistant_project_folder().unwrap(), project.canonicalize().unwrap());
+    let (ask, _) = assistant(35690);
+    let folder = ask.clone().with_access(AssistantAccess::ProjectFolder);
+    let at = |name: &str| project.join(name);
+    let rows = s.map().layer_by_name("Cities").unwrap().dataset.clone();
+    let table = s.project.add_table(rows);
+    let calls = [
+        Call::command("layer.addData", json!({"path": at("data.csv")})),
+        Call::command("info.fileLayers", json!({"path": at("data.csv")})),
+        Call::command("info.fileColumns", json!({"path": at("sub/inner.csv")})),
+        Call::command("share.exportLayer", json!({"layer": "Cities", "path": at("sub/new.geojson")})),
+        Call::command("share.exportMap", json!({"path": at("map.png")})),
+        Call::command("share.exportTable", json!({"table": table, "path": at("observations.csv")})),
+        Call::script(&format!("share.exportLayer {}", json!({"layer": "Cities", "path": at("second.geojson")}))),
+    ];
+    for call in &calls {
+        assert!(pending(&s, &ask, call).review().remember);
+        assert!(matches!(s.review(&folder, call), Outcome::Allowed));
+        s.run_scoped(folder.clone(), call).unwrap();
+    }
+    for made in ["sub/new.geojson", "map.png", "observations.csv", "second.geojson"] {
+        assert!(at(made).is_file(), "{made}");
+    }
+    // What was just made is there now: writing it again is overwriting.
+    pending(&s, &folder, &calls[3]);
+    // The same session with no file of its own has no folder.
+    let mut unsaved = world();
+    assert_eq!(unsaved.assistant_project_folder(), Err(crate::policy::NoProjectFolder::Unsaved));
+    pending(&unsaved, &folder, &calls[0]);
+    assert!(unsaved.run_scoped(folder.clone(), &calls[0]).is_err());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+/// Everything else still asks: elsewhere, `..`, links leading out, hidden files, files already
+/// there, other formats and other commands, the internet, SQL and scripts.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_assistant_project_folder_asks_about_the_rest() {
+    let (mut s, root) = saved_in_a_folder("rest");
+    let project = root.join("project");
+    let folder = assistant(35691).0.with_access(AssistantAccess::ProjectFolder);
+    let at = |name: &str| project.join(name).display().to_string();
+    let read = |path: String| Call::command("layer.addData", json!({ "path": path }));
+    let write = |path: String| Call::command("share.exportLayer", json!({"layer": "Cities", "path": path}));
+    #[cfg_attr(not(any(unix, windows)), expect(unused_mut, reason = "platform-specific hidden files and links"))]
+    let mut calls = vec![
+        read("data.csv".into()),
+        read(at("sub/../data.csv")),
+        read(at("../outside/out.csv")),
+        read(root.join("outside/out.csv").display().to_string()),
+        read(at(".secret.csv")),
+        read(at(".git/x.csv")),
+        read(format!("{} ", at("data.csv"))),
+        read(at("missing.csv")),
+        read(at("refs.vrt")),
+        read(at("overlays.kml")),
+        read(project.display().to_string()),
+        read("https://example.com/data.csv".into()),
+        write(root.join("outside/new.geojson").display().to_string()),
+        write(at("../outside/new.geojson")),
+        write(at("data.csv")),
+        // A file of the same name beside it: one of them could be a part the export writes.
+        write(at("data.geojson")),
+        write(at(".new.geojson")),
+        write(at("nowhere/new.geojson")),
+        write(at("new.txt")),
+        write(at("new")),
+        Call::command(
+            "share.exportLayer",
+            json!({"layer": "Cities", "path": at("extra.geojson"), "options": [{"output": at("../outside/extra.geojson")}]}),
+        ),
+        Call::command("project.save", Value::Null),
+        Call::command("project.saveAs", json!({"path": at("copy.rgis")})),
+        Call::command("layout.export", json!({"path": at("layout.png")})),
+        Call::command("map.addTiles", json!({"url": "https://example.com/{z}/{x}/{y}.png"})),
+        Call::command("sql.query", json!({"sql": format!("SELECT * FROM '{}'", at("data.csv"))})),
+        Call::command("script.run", json!({"script": "select.clear"})),
+        Call::script(&format!("layer.addData {}", json!({"path": root.join("outside/out.csv")}))),
+    ];
+    #[cfg(unix)]
+    calls.extend([
+        read(at("linked.csv")),
+        read(at("hardlink.csv")),
+        read(at("elsewhere/out.csv")),
+        read(at("linked-inside/inner.csv")),
+        read(root.join("project-alias/data.csv").display().to_string()),
+        // Its .prj is a link out of the folder.
+        read(at("parts.csv")),
+        write(at("dangling.geojson")),
+        write(at("elsewhere/new.geojson")),
+    ]);
+    #[cfg(windows)]
+    {
+        let hidden = project.join("hidden.csv");
+        std::fs::write(&hidden, b"name,lon,lat\na,1,2\n").unwrap();
+        assert!(std::process::Command::new("attrib").arg("+h").arg(&hidden).status().unwrap().success());
+        calls.push(read(at("hidden.csv")));
+    }
+    s.run("layout.new", &json!({"name":"Page"})).unwrap();
+    let layers = s.map().layers.len();
+    for (n, call) in calls.iter().enumerate() {
+        assert!(!matches!(s.review(&folder, call), Outcome::Allowed), "call {n} would run without asking");
+        assert!(s.run_scoped(folder.clone(), call).is_err(), "call {n} ran");
+    }
+    assert_eq!(s.map().layers.len(), layers);
+    assert!(!root.join("outside/new.geojson").exists());
+    assert!(!project.join("copy.rgis").exists());
+    std::fs::remove_dir_all(root).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_assistant_project_folder_checks_bound_sources_and_protected_files() {
+    if isolate_process_test("tests::permission_policy::permission_policy_assistant_project_folder_checks_bound_sources_and_protected_files")
+    {
+        return;
+    }
+    let (mut s, root) = saved_in_a_folder("bound");
+    let project = root.join("project");
+    let plugins = project.join("plugins");
+    std::fs::create_dir(&plugins).unwrap();
+    rustgis_plugins::store::set_dir(Some(plugins.clone()));
+    let folder = assistant(35692).0.with_access(AssistantAccess::ProjectFolder);
+    let fixture = grid_fgb("policy-project-folder-bound", 2);
+    for (dir, name) in [(&project, "Inside"), (&root.join("outside"), "Outside"), (&plugins, "Protected")] {
+        let path = dir.join("sites.fgb");
+        std::fs::copy(&fixture, &path).unwrap();
+        s.run("layer.addData", &json!({"path":path,"name":name,"stream":true})).unwrap();
+        assert!(s.map().layer_by_name(name).unwrap().is_streamed());
+    }
+    let dest = project.join("out.geojson");
+    let export = |layer| Call::command("share.exportLayer", json!({"layer":layer,"path":dest}));
+    pending(&s, &folder, &export("Outside"));
+    assert!(s.run_scoped(folder.clone(), &export("Outside")).is_err());
+    assert!(!pending(&s, &folder, &export("Protected")).review().remember);
+    assert!(s.run_scoped(folder.clone(), &export("Protected")).is_err());
+    let protected_dest = Call::command("share.exportLayer", json!({"layer":"Cities","path":plugins.join("out.geojson")}));
+    let ask = folder.clone().with_access(AssistantAccess::Ask);
+    let prior = pending(&s, &ask, &protected_dest).remember().unwrap();
+    assert!(s.run_remembered(folder.clone(), &prior, &protected_dest).is_err());
+    assert!(!dest.exists());
+    assert!(!plugins.join("out.geojson").exists());
+    assert!(matches!(s.review(&folder, &export("Inside")), Outcome::Allowed));
+    s.run_scoped(folder.clone(), &export("Inside")).unwrap();
+    assert!(dest.is_file());
+
+    let import = Call::command("project.importQgis", json!({"text":"<qgis/>"}));
+    assert!(matches!(s.review(&folder, &import), Outcome::Refused(why) if why.contains("import it yourself")));
+    let bad_script = Call::script(&format!(
+        "share.exportLayer {}\nlayer.rename {}",
+        json!({"layer":"Cities","path":project.join("partial.geojson")}),
+        json!({"layer":"Missing","name":"New"})
+    ));
+    assert!(matches!(s.review(&folder, &bad_script), Outcome::Refused(_)));
+    assert!(s.run_scoped(folder, &bad_script).is_err());
+    assert!(!project.join("partial.geojson").exists());
+    std::fs::remove_file(fixture).unwrap();
+    std::fs::remove_dir_all(root).unwrap();
+}
