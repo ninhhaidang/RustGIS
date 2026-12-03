@@ -92,9 +92,26 @@ project.
 In the browser there are no files on disk to read or write: exports download, and full access
 lasts until you close or reload the page.
 
-The choice covers only the assistant built into RustGIS. [Connected agents](../mcp.md) keep their
-own settings, and so do [agents on this computer](#agents-on-this-computer) that the assistant
-hands tasks to; handing one a task still asks unless you turned that off for them.
+The choice covers only the assistant built into RustGIS. [Connected agents](#connect-my-agent)
+keep their own settings, as do the [agents on this computer](#agents-on-this-computer) that the
+assistant hands tasks to. Handing one a task still asks unless you turned that off for them.
+
+## Connect my agent
+
+If you already use Claude Code, Codex, Cursor or another agent that speaks MCP, you can keep
+using it in its own terminal or app, with its own sign-in, and have it work on the map you have
+open. On the desktop, if settings opened, click the **Assistant settings** gear at the top of
+the pane to close them. Then click **Connect my agent** under the model name. The view
+has the switch that lets agents in (off until you tick it), the commands to copy, a
+connection test, and who is connected. **Full access for connected agents** applies to these
+agents. The built-in assistant uses its own [**Access** choice](#access). See
+[Managing the open desktop app](../mcp.md#managing-the-open-desktop-app).
+
+When one of these agents is installed on your computer, an empty conversation offers to show you
+how to connect it. Nothing is turned on for you, and **Not now** keeps the offer from coming back.
+
+The entry isn't in the web app or the phone's touch interface: a web page can't be reached by an
+agent on your computer, and the agents don't run on a phone.
 
 ## On a phone
 

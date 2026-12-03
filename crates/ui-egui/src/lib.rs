@@ -5761,14 +5761,37 @@ impl RustGisApp {
             "ui.pane.presentation" => toggle_right(&mut self.ui, RightPane::Presentation),
             "ui.pane.notebook" => toggle_right(&mut self.ui, RightPane::Notebook),
             // `{"ask": text}` opens the pane and sends the text.
-            "ui.pane.assistant" => match p.get("ask").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty()) {
-                Some(text) => {
-                    // Sent on the next frame, as a suggestion is.
-                    self.assistant.ask(text)?;
-                    self.ui.open_right(RightPane::Assistant);
+            "ui.pane.assistant" => {
+                let ask = p.get("ask").and_then(Value::as_str).map(str::trim).filter(|t| !t.is_empty());
+                let connect = match p.get("connect") {
+                    None | Some(Value::Bool(false)) => false,
+                    Some(Value::Bool(true)) => true,
+                    Some(_) => return Err(tl!("ui.pane.assistant's connect is true or false").to_string()),
+                };
+                match ask {
+                    Some(_) if connect => return Err(tl!("ui.pane.assistant takes ask or connect, not both").to_string()),
+                    Some(text) => {
+                        // Sent on the next frame, as a suggestion is, where the conversation shows.
+                        self.assistant.ask(text)?;
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            self.connect.view = false;
+                        }
+                        self.ui.open_right(RightPane::Assistant);
+                    }
+                    // "Connect my agent", the pane's view for an agent the user already has.
+                    None if connect => {
+                        #[cfg(target_arch = "wasm32")]
+                        return Err(tl!("Connecting your own agent needs the desktop app: a web page can't be reached by it.").to_string());
+                        #[cfg(not(target_arch = "wasm32"))]
+                        {
+                            connectui::open_view(self);
+                            self.ui.open_right(RightPane::Assistant);
+                        }
+                    }
+                    None => toggle_right(&mut self.ui, RightPane::Assistant),
                 }
-                None => toggle_right(&mut self.ui, RightPane::Assistant),
-            },
+            }
             "ui.pane.shares" => toggle_right(&mut self.ui, RightPane::Shares),
             // Share As: to a file (recorded under Status › Jobs), or a download in the browser.
             "ui.share" => {

@@ -4794,7 +4794,7 @@ fn dialogs_can_be_moved() {
     assert!((after.left_top() - (before.left_top() + (to - from))).length() < 2.0, "{before:?} → {after:?}");
 }
 
-/// "Let your Agents Control RustGIS", in the AI Assistant settings: ticking it starts the relay,
+/// "Let your Agents Control RustGIS", in the assistant's "Connect my agent" view: ticking it starts the relay,
 /// lets attached agents use files and the network, shows what an agent needs to connect and is
 /// remembered; unticking it stops the relay.
 #[cfg(not(target_arch = "wasm32"))]
@@ -4809,9 +4809,8 @@ fn letting_agents_control_rustgis_starts_the_relay_and_shows_how_to_connect() {
             s.push((k.to_string(), v.to_string()));
         }
     }));
-    app.run("ui.pane.assistant", json!({})).expect("opens the assistant");
-    // The connection instructions expand below the checkbox: keep the settings above the
-    // bottom composer so both pointer clicks reach the checkbox.
+    app.run("ui.pane.assistant", json!({"connect": true})).expect("opens the assistant");
+    // A tall window, so the instructions below the checkbox are all laid out.
     let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 2000.0)).with_max_steps(64).build_ui_state(
         |ui, app: &mut RustGisApp| {
             let ctx = ui.ctx().clone();
@@ -4820,10 +4819,7 @@ fn letting_agents_control_rustgis_starts_the_relay_and_shows_how_to_connect() {
         },
         app,
     );
-    // The first frame loads the assistant's settings and closes the form when they're complete (a
-    // key in the environment): open it after that.
     h.step();
-    h.state_mut().assistant.settings = true;
     h.step();
     assert!(h.state().relay.is_none(), "off until the user turns it on");
     assert!(h.query_by_label("Add this MCP server to your agent:").is_none(), "nothing to connect to while it's off");

@@ -16,7 +16,7 @@
 //! token is checked, and every read and write wait are bounded. A command whose reply does not
 //! come in time is cancelled before the app can run it. Stopping the relay, or dropping its last
 //! owner, closes the listener and every client and removes the token file.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::io::{Read, Write};
 use std::net::{Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -159,6 +159,8 @@ struct Shared {
     preauth: AtomicUsize,
     /// Authenticated connections.
     attached: AtomicUsize,
+    /// What the attached clients call themselves (MCP's `clientInfo.name`), by connection id.
+    clients: Mutex<BTreeMap<u64, String>>,
     /// How long a request waits for the app before it is cancelled, unless its client asked for
     /// another time.
     reply_wait: Duration,
@@ -176,7 +178,7 @@ struct Shared {
     /// Agents attached with the relay's own token may run any command ([`Relay::set_full_access`]).
     full_access: AtomicBool,
     /// Run-scoped tokens and what each allows ([`Relay::grant`]), by token.
-    grants: Mutex<HashMap<String, (bool, PathBuf)>>,
+    grants: Mutex<HashMap<String, (GrantKind, PathBuf)>>,
     /// Local-agent grants require RustGIS approval unless their explicit auto setting is on.
     reviewed: Mutex<HashMap<String, bool>>,
     approvals: Mutex<Vec<Approval>>,
@@ -287,15 +289,24 @@ impl Shared {
         self.notify();
     }
 
-    /// Whether a connection attached with `token` may use files and the network, given whether
-    /// it asked (`--yes`): the relay's own token as it asked, or always when the app allows it; a
-    /// grant as the grant says. `None` for a token that isn't (or is no longer) valid.
-    fn access(&self, token: &str, asked: bool) -> Option<bool> {
+    /// The connection type and access given by a valid token and whether the agent asked
+    /// for file and network access (`--yes`).
+    fn grant_kind(&self, token: &str, asked: bool) -> Option<GrantKind> {
         if same_token(token, &self.token) {
-            return Some(asked || self.allow_access.load(SeqCst));
+            return Some(GrantKind::Agent { access: asked || self.allow_access.load(SeqCst) });
         }
-        lock(&self.grants).iter().find(|(t, _)| same_token(token, t)).map(|(_, (access, _))| *access)
+        lock(&self.grants).iter().find(|(t, _)| same_token(token, t)).map(|(_, (kind, _))| *kind)
     }
+
+    fn access(&self, token: &str, asked: bool) -> Option<bool> {
+        self.grant_kind(token, asked).map(|kind| matches!(kind, GrantKind::Agent { access: true }))
+    }
+}
+
+#[derive(Clone, Copy)]
+enum GrantKind {
+    Agent { access: bool },
+    Probe,
 }
 
 /// A run-scoped token ([`Relay::grant`]): its file, for `rustgis-cli mcp --attach PORT
@@ -589,6 +600,7 @@ impl Relay {
             next_id: AtomicU64::new(0),
             preauth: AtomicUsize::new(0),
             attached: AtomicUsize::new(0),
+            clients: Mutex::new(BTreeMap::new()),
             reply_wait,
             busy_after,
             last_poll: Mutex::new(Instant::now()),
@@ -627,10 +639,16 @@ impl Relay {
         !self.owner.shared.stopped.load(SeqCst)
     }
 
-    /// How many authenticated clients are attached right now. Unauthenticated connections are
-    /// not counted.
+    /// How many authenticated agents are attached right now, excluding connection tests.
     pub fn attached_clients(&self) -> usize {
         self.owner.shared.attached.load(SeqCst)
+    }
+
+    /// The names the attached clients gave in their `initialize`, oldest connection first. One
+    /// that hasn't sent it isn't listed. A client's own word, for the user to read, never to
+    /// decide anything by.
+    pub fn client_names(&self) -> Vec<String> {
+        lock(&self.owner.shared.clients).values().cloned().collect()
     }
 
     /// Writes a request and how it went to the audit log, if there is one.
@@ -836,6 +854,16 @@ impl Relay {
     /// A run-scoped token for an agent the app starts itself: connections that attach with it may
     /// use files and the network only if `access`. Dropping the [`Grant`] revokes it.
     pub fn grant(&self, access: bool) -> Result<Grant, String> {
+        self.issue_grant(GrantKind::Agent { access })
+    }
+
+    /// A temporary token for a connection test. Its pings go through the app's frame,
+    /// and its connection does not count as an attached agent.
+    pub fn grant_probe(&self) -> Result<Grant, String> {
+        self.issue_grant(GrantKind::Probe)
+    }
+
+    fn issue_grant(&self, kind: GrantKind) -> Result<Grant, String> {
         let shared = &self.owner.shared;
         let token = random_token()?;
         let n = shared.grant_ids.fetch_add(1, SeqCst);
@@ -848,7 +876,7 @@ impl Relay {
             let _ = std::fs::remove_file(&file);
             return Err("the MCP relay has stopped".into());
         }
-        grants.insert(token.clone(), (access, file.clone()));
+        grants.insert(token.clone(), (kind, file.clone()));
         drop(grants);
         Ok(Grant { token, file, shared: Arc::downgrade(shared) })
     }
@@ -1183,6 +1211,30 @@ fn asks_for_skills(line: &str) -> bool {
     }
 }
 
+/// The most characters of a client's name kept.
+const MAX_CLIENT_NAME: usize = 60;
+
+/// What an `initialize` message calls its client: one line, without control or invisible formatting characters, cut to
+/// [`MAX_CLIENT_NAME`].
+fn client_name(msg: &Value) -> Option<String> {
+    if msg.get("method").and_then(Value::as_str) != Some("initialize") {
+        return None;
+    }
+    let name = msg.pointer("/params/clientInfo/name").and_then(Value::as_str)?;
+    let name: String = name
+        .chars()
+        .filter(|c| {
+            !c.is_control()
+                && !matches!(
+                    c,
+                    '\u{AD}' | '\u{061C}' | '\u{200B}'..='\u{200F}' | '\u{2028}'..='\u{202E}' | '\u{2060}'..='\u{2069}' | '\u{FEFF}'
+                )
+        })
+        .take(MAX_CLIENT_NAME)
+        .collect();
+    Some(name.trim().to_string()).filter(|n| !n.is_empty())
+}
+
 /// Accepts connections until the relay is stopped, then closes the listener.
 fn accept_loop(listener: TcpListener, shared: Arc<Shared>) {
     while !shared.stopped.load(SeqCst) {
@@ -1204,6 +1256,7 @@ struct Slot {
     id: u64,
     preauth: bool,
     attached: bool,
+    probe: bool,
 }
 
 impl Drop for Slot {
@@ -1212,10 +1265,11 @@ impl Drop for Slot {
     fn drop(&mut self) {
         lock(&self.shared.streams).remove(&self.id);
         lock(&self.shared.granted).remove(&self.id);
+        lock(&self.shared.clients).remove(&self.id);
         if self.preauth {
             self.shared.preauth.fetch_sub(1, SeqCst);
         }
-        if self.attached {
+        if self.attached && !self.probe {
             self.shared.attached.fetch_sub(1, SeqCst);
             self.shared.notify();
         }
@@ -1228,7 +1282,8 @@ fn admit(stream: TcpStream, shared: &Arc<Shared>) {
         shared.preauth.fetch_sub(1, SeqCst);
         return;
     }
-    let mut slot = Slot { shared: Arc::clone(shared), id: shared.next_id.fetch_add(1, SeqCst), preauth: true, attached: false };
+    let mut slot =
+        Slot { shared: Arc::clone(shared), id: shared.next_id.fetch_add(1, SeqCst), preauth: true, attached: false, probe: false };
     if stream.set_nonblocking(false).is_err() {
         return;
     }
@@ -1332,6 +1387,11 @@ fn connection(stream: TcpStream, slot: &mut Slot) {
             Err(_) if slot.attached => None,
             Err(_) => return,
         };
+        // A diagnostic connection can only ping. It cannot initialize as an agent, re-attach,
+        // or submit any other request, including a batch.
+        if slot.probe && msg.as_ref().and_then(|m| m.get("method")).and_then(Value::as_str) != Some("ping") {
+            return;
+        }
         if let Some(msg) = &msg {
             // The first non-empty message must be a valid attach: the run's token, or the
             // connection goes. A repeat attach still carries the token (it may update what the
@@ -1339,7 +1399,12 @@ fn connection(stream: TcpStream, slot: &mut Slot) {
             let is_attach = msg.get("method").and_then(Value::as_str) == Some(ATTACH);
             if !slot.attached || is_attach {
                 let given = msg.get("params").and_then(|p| p.get("token")).and_then(Value::as_str).unwrap_or("");
-                if !is_attach || shared.access(given, false).is_none() {
+                if !is_attach {
+                    return;
+                }
+                let Some(kind) = shared.grant_kind(given, false) else { return };
+                let probe = matches!(kind, GrantKind::Probe);
+                if slot.attached && probe {
                     return;
                 }
                 token = given.to_string();
@@ -1360,11 +1425,14 @@ fn connection(stream: TcpStream, slot: &mut Slot) {
                 }
                 if !slot.attached {
                     slot.attached = true;
+                    slot.probe = probe;
                     slot.preauth = false;
                     shared.preauth.fetch_sub(1, SeqCst);
-                    shared.attached.fetch_add(1, SeqCst);
                     input.get_mut().deadline = None;
-                    shared.notify();
+                    if !probe {
+                        shared.attached.fetch_add(1, SeqCst);
+                        shared.notify();
+                    }
                 }
                 continue;
             }
@@ -1375,6 +1443,9 @@ fn connection(stream: TcpStream, slot: &mut Slot) {
         // A revoked grant ends the connection.
         if shared.access(&token, asked).is_none() {
             return;
+        }
+        if let Some(name) = msg.as_ref().and_then(client_name) {
+            lock(&shared.clients).insert(slot.id, name);
         }
         let expects = expects_reply(&line);
         let id = msg.as_ref().map_or(Value::Null, request_id);
@@ -2678,6 +2749,55 @@ mod tests {
         assert_eq!(relay.poll(&mut s), 0, "a cancelled command ran");
         assert_eq!(s.map().layers.len(), layers, "a cancelled command changed the session");
         relay.stop();
+    }
+
+    /// An attached client is named by its `initialize`, in one clipped line, until it leaves.
+    #[test]
+    fn relay_names_its_clients_while_they_stay() {
+        let relay = Relay::start(0).unwrap();
+        let mut client = TcpStream::connect(("127.0.0.1", relay.port())).unwrap();
+        attach(&mut client, &relay, false);
+        wait_until("the attach", || relay.attached_clients() == 1);
+        assert!(relay.client_names().is_empty(), "no name before initialize");
+        let name = format!("claude-code\n\u{7}\u{061C}\u{200B}\u{200D}\u{2028}\u{202E}\u{2066}\u{2069}\u{FEFF}{}", "x".repeat(200));
+        let hello = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"clientInfo": {"name": name}}});
+        writeln!(client, "{hello}").unwrap();
+        // The app answers it, and the connection reads on.
+        settle(&relay, &mut Session::new(Project::default()));
+        assert_eq!(relay.client_names(), vec![format!("claude-code{}", "x".repeat(49))]);
+        drop(client);
+        wait_until("the disconnect", || relay.attached_clients() == 0);
+        assert!(relay.client_names().is_empty());
+        relay.stop();
+    }
+
+    #[test]
+    fn a_connection_test_pings_without_counting_or_acting_as_an_agent() {
+        let relay = Relay::start(0).unwrap();
+        let address = ("127.0.0.1", relay.port());
+        let mut agent = TcpStream::connect(address).unwrap();
+        attach(&mut agent, &relay, false);
+        wait_until("the agent attach", || relay.attached_clients() == 1);
+        assert!(relay.client_names().is_empty()); // The agent hasn't initialized.
+
+        let grant = relay.grant_probe().unwrap();
+        let probe_token = read_token_file(grant.token_file()).unwrap();
+        let mut probe = TcpStream::connect(address).unwrap();
+        probe.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        attach_with(&mut probe, &probe_token, true);
+        let mut session = sample();
+        let ping = json!({"jsonrpc": "2.0", "method": "ping", "id": 1});
+        writeln!(probe, "{ping}").unwrap();
+        settle(&relay, &mut session);
+        assert_eq!(reply(&probe), json!({"jsonrpc": "2.0", "id": 1, "result": {}}));
+        assert_eq!(relay.attached_clients(), 1, "only the unnamed agent counts while the probe is attached");
+
+        writeln!(probe, "{}", add_sample_call(2)).unwrap();
+        assert_eq!(BufReader::new(probe).read_line(&mut String::new()).unwrap(), 0, "a probe cannot call tools");
+        assert_eq!(relay.poll(&mut session), 0, "nothing from the probe reached the session after the ping");
+        assert_eq!(relay.attached_clients(), 1, "the probe's disconnect leaves the agent counted");
+        drop(agent);
+        wait_until("the agent disconnect", || relay.attached_clients() == 0);
     }
 
     /// Stopping closes the listener and every client, removes the token, and drops the

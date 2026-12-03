@@ -41,6 +41,15 @@ pub(crate) fn show(ui: &mut Ui, registry: &Registry, review: &Review) {
             count => crate::i18n::fmt("{actions} · {count} project edits", &[("actions", &actions), ("count", &count.to_string())]),
         };
         ui.add(egui::Label::new(RichText::new(title).strong()).wrap());
+        // What a query does is its text, so it isn't left under Details.
+        for (_, query) in &queries {
+            ui.add(egui::Label::new(RichText::new(query).monospace().small()).wrap().selectable(true));
+        }
+        // Secrets are left out of what is shown (a CREATE SECRET's options, a key): said, so the
+        // text isn't taken for the whole query.
+        if review.sql_hidden {
+            ui.label(RichText::new(tl!("Secret values are hidden here, but the request runs with them.")).small().italics());
+        }
         // These are starting defaults, not an exhaustive target list for a composite request.
         if let Some((active, selected)) = &review.defaults {
             ui.add(
@@ -52,15 +61,6 @@ pub(crate) fn show(ui: &mut Ui, registry: &Registry, review: &Review) {
             );
         }
         ui.add(egui::Label::new(RichText::new(reason(review)).small()).wrap());
-        // What a query does is its text, so it isn't left under Details.
-        for (_, query) in &queries {
-            ui.add(egui::Label::new(RichText::new(query).monospace().small()).wrap().selectable(true));
-        }
-        // Secrets are left out of what is shown (a CREATE SECRET's options, a key): said, so the
-        // text isn't taken for the whole query.
-        if review.sql_hidden {
-            ui.label(RichText::new(tl!("Secret values are hidden here, but the request runs with them.")).small().italics());
-        }
         for detail in &review.details {
             let name = operation(registry, &detail.operation);
             if !detail.targets.is_empty() {

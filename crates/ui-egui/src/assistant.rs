@@ -86,6 +86,8 @@ pub struct AssistantState {
     pub(crate) always: bool,
     /// The approval [`Self::always`] was ticked for.
     pub(crate) always_for: Option<rustgis_assistant::Asking>,
+    /// Show the start of the details when Review it opens the full approval card.
+    pub(crate) reset_approval_scroll: bool,
     pub(crate) loaded: bool,
     /// Settings changed and not yet saved: they are saved once no settings field is being typed in.
     pub(crate) unsaved: bool,
@@ -532,6 +534,12 @@ pub(crate) fn toggle_settings(app: &mut RustGisApp) {
     #[cfg(not(target_arch = "wasm32"))]
     {
         app.assistant.settings_pending = None;
+        // Asked for from the connect view: the settings show, whether or not they were open
+        // under it.
+        if std::mem::take(&mut app.connect.view) {
+            app.assistant.settings = true;
+            return;
+        }
     }
     app.assistant.settings = !app.assistant.settings;
 }
@@ -1537,6 +1545,10 @@ fn to_box(state: &mut AssistantState, text: &str) {
 /// be sent ([`AssistantState::sending_when_ready`]) isn't sent into the new one: it stays in the
 /// box.
 pub fn new_conversation(app: &mut RustGisApp) {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        app.connect.view = false;
+    }
     if let Some(a) = app.assistant.agent.as_mut() {
         a.clear();
     }
