@@ -281,7 +281,7 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn a_workers_approximations_reach_the_map_view_of_the_project_it_was_started_for() {
-        use rustgis_engine::data::{Dataset, Geometry, GeometryType};
+        use rustgis_engine::data::{Dataset, Geometry, GeometryType, loss::Note};
         use rustgis_engine::geom::Coord;
         use rustgis_engine::map::{Basemap, LineStroke, symbology::Dash};
         let ctx = egui::Context::default();
@@ -295,7 +295,7 @@ mod tests {
         }
         let camera = Camera { center: rustgis_engine::geom::lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
         let view = View { width: 64.0, height: 48.0, pixels_per_point: 1.0, camera, sky: false };
-        let ours = |said: Vec<(String, String)>| said.into_iter().filter(|(_, e)| e.starts_with("settled road: ")).count();
+        let ours = |said: Vec<(String, Note)>| said.into_iter().filter(|(_, e)| e.starts_with("settled road: ")).count();
         let settle = |forget: bool| {
             let mut s = TiltSettle::default();
             let started_with = s.relay.clone();

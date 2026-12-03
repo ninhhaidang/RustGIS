@@ -13,13 +13,69 @@
 //! map view's [`Relay`] for the map view to take with its own.
 
 use std::cell::{Cell, RefCell};
+use std::collections::BTreeSet;
 
-/// The most notices a thread (or the relay) keeps unread: a thread whose frames nobody reads (a
-/// pass drawn and thrown away) never holds more.
+use rustgis_data::loss::{LossCode, Note};
+
+/// The most individual notices a thread (or the relay) keeps unread. Glyph losses from further
+/// subjects share one extra notice so a full store still reports their loss code.
 const KEPT: usize = 64;
+const EXTRA_GLYPHS: &str = "\0more-missing-glyphs";
 
 /// One thing approximated: its kind (the layer and what), and what to say of it.
-type Entry = (String, String);
+type Entry = (String, Detail);
+
+#[derive(Debug)]
+pub(crate) enum Detail {
+    Text(String),
+    Glyphs { subject: String, missing: MissingGlyphs },
+}
+
+impl Detail {
+    fn into_note(self) -> Note {
+        match self {
+            Self::Text(text) => Note::plain(text),
+            Self::Glyphs { subject, missing } => {
+                let sample = missing.chars.iter().take(8).map(|c| format!("U+{:04X}", u32::from(*c))).collect::<Vec<_>>().join(", ");
+                let count = if missing.more { format!("at least {}", missing.chars.len()) } else { missing.chars.len().to_string() };
+                let skipped = if missing.label_left_out { "Label text was left out. " } else { "" };
+                Note::loss(
+                    LossCode::DroppedGlyph,
+                    format!(
+                        "{subject}: {skipped}{count} distinct characters couldn't be drawn because their glyphs aren't available in the current fonts ({sample}). {}",
+                        LossCode::DroppedGlyph.spec().action,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+/// Distinct omitted characters, bounded even when a layer contains many scripts.
+#[derive(Debug, Default)]
+pub(crate) struct MissingGlyphs {
+    chars: BTreeSet<char>,
+    more: bool,
+    label_left_out: bool,
+}
+
+impl MissingGlyphs {
+    fn add(&mut self, chars: impl IntoIterator<Item = char>) {
+        for c in chars {
+            if self.chars.len() < 256 {
+                self.chars.insert(c);
+            } else if !self.chars.contains(&c) {
+                self.more = true;
+            }
+        }
+    }
+
+    fn merge(&mut self, other: Self) {
+        self.add(other.chars);
+        self.more |= other.more;
+        self.label_left_out |= other.label_left_out;
+    }
+}
 
 thread_local! {
     /// What frames drawn on this thread approximated, each kind once, since [`take`].
@@ -28,13 +84,15 @@ thread_local! {
     static LAYER: RefCell<Option<String>> = const { RefCell::new(None) };
     /// How many dashed lines of [`LAYER`] were drawn solid ([`dashes_drawn_solid`]).
     static SOLID_DASHES: Cell<u32> = const { Cell::new(0) };
-    /// Distinct glyphs actually omitted while drawing, not characters merely measured.
-    static MISSING_GLYPHS: RefCell<std::collections::BTreeSet<char>> = const { RefCell::new(std::collections::BTreeSet::new()) };
+    /// Distinct glyphs omitted while drawing. `None` while a layout probe draws.
+    static MISSING_GLYPHS: RefCell<Option<MissingGlyphs>> = const { RefCell::new(Some(MissingGlyphs {
+        chars: BTreeSet::new(), more: false, label_left_out: false,
+    })) };
+    /// The layout element responsible for text drawn outside a map layer.
+    static ELEMENT: RefCell<Option<String>> = const { RefCell::new(None) };
     /// How many points of each layer (by name) a frame left out of the obstacles for labels, since
     /// they were last said ([`obstacles_left_out`]).
     static OBSTACLES_LEFT: RefCell<std::collections::BTreeMap<String, usize>> = const { RefCell::new(std::collections::BTreeMap::new()) };
-    static MORE_GLYPHS: Cell<bool> = const { Cell::new(false) };
-    static MISSING_LABEL_TEXT: Cell<bool> = const { Cell::new(false) };
     /// Whether a selected feature's highlight is being drawn ([`Highlighting`]): its redraws of a
     /// line already drawn aren't counted again.
     static HIGHLIGHTING: Cell<bool> = const { Cell::new(false) };
@@ -74,28 +132,41 @@ impl Relay {
     }
 }
 
-/// Adds `entry` to `to`, unless its kind is there already; `false` when `to` holds [`KEPT`] and
-/// the kind is turned away.
+/// Adds or merges an entry. Past [`KEPT`] subjects, glyph losses share a coded summary at the
+/// end of `to`; other entries are turned away (returns `false`).
 fn add(to: &mut Vec<Entry>, entry: Entry) -> bool {
-    if to.iter().any(|(k, _)| *k == entry.0) {
+    if let Some((_, detail)) = to.iter_mut().find(|(k, _)| *k == entry.0) {
+        if let (Detail::Glyphs { missing, .. }, Detail::Glyphs { missing: other, .. }) = (detail, entry.1) {
+            missing.merge(other);
+        }
         return true;
     }
-    if to.len() >= KEPT {
-        return false;
+    let has_summary = to.last().is_some_and(|(key, _)| key == EXTRA_GLYPHS);
+    let kept = to.len() - usize::from(has_summary);
+    if kept < KEPT && entry.0 != EXTRA_GLYPHS {
+        to.insert(kept, entry);
+        return true;
     }
-    to.push(entry);
+    let Detail::Glyphs { missing, .. } = entry.1 else {
+        return false;
+    };
+    if let Some((_, Detail::Glyphs { missing: total, .. })) = to.last_mut().filter(|(key, _)| key == EXTRA_GLYPHS) {
+        total.merge(missing);
+    } else {
+        to.push((EXTRA_GLYPHS.to_string(), Detail::Glyphs { subject: "Additional drawing text".to_string(), missing }));
+    }
     true
 }
 
 /// What to say of `n` kinds turned away, as one more entry of its own.
 fn turned_away(n: usize) -> Entry {
-    ("\0more".to_string(), format!("{n} more kind(s) of approximation in the map's frames weren't kept to be said"))
+    ("\0more".to_string(), Detail::Text(format!("{n} more kind(s) of approximation in the map's frames weren't kept to be said")))
 }
 
 /// Keeps `text` under kind `key`, unless this thread keeps that kind already; past [`KEPT`] kinds,
 /// it is counted as turned away instead, and the count said when they are taken.
 pub(crate) fn note(key: String, text: String) {
-    if !SAID.with(|s| add(&mut s.borrow_mut(), (key, text))) {
+    if !SAID.with(|s| add(&mut s.borrow_mut(), (key, Detail::Text(text)))) {
         turn_away(1);
     }
 }
@@ -107,9 +178,9 @@ fn turn_away(n: usize) {
 
 /// What frames drawn on this thread approximated since the last call, each kind once (and how
 /// many kinds were turned away, as one more notice), and forgets it.
-pub(crate) fn take() -> Vec<String> {
+pub(crate) fn take() -> Vec<Note> {
     let (entries, n) = keep();
-    entries.into_iter().chain((n > 0).then(|| turned_away(n))).map(|(_, t)| t).collect()
+    entries.into_iter().chain((n > 0).then(|| turned_away(n))).map(|(_, detail)| detail.into_note()).collect()
 }
 
 /// What frames drawn on this thread approximated so far, with their kinds, and how many kinds were
@@ -126,7 +197,7 @@ pub(crate) fn keep() -> (Vec<Entry>, usize) {
 /// [`take`] with each notice's kind, and what workers handed over to `relays` ([`Relay`]), the
 /// kinds turned away by all said in one more notice: for the map view, which says each kind once
 /// a project.
-pub(crate) fn take_keyed(relays: &[&Relay]) -> Vec<Entry> {
+pub(crate) fn take_keyed(relays: &[&Relay]) -> Vec<(String, Note)> {
     let (mut out, mut n) = keep();
     for relay in relays {
         let (entries, m) = relay.take();
@@ -140,7 +211,7 @@ pub(crate) fn take_keyed(relays: &[&Relay]) -> Vec<Entry> {
     if n > 0 {
         out.push(turned_away(n));
     }
-    out
+    out.into_iter().map(|(key, detail)| (key, detail.into_note())).collect()
 }
 
 /// Puts what [`keep`] took back in front of what frames said since: what a caller took to read on
@@ -221,14 +292,9 @@ fn flush_stray_dashes() {
 /// Counts distinct unavailable glyphs actually omitted from text or replaced by a marker's
 /// fallback shape. Deduplication also prevents halos and repeated painting from inflating counts.
 pub(crate) fn missing_glyphs(chars: impl IntoIterator<Item = char>) {
-    MISSING_GLYPHS.with(|missing| {
-        let mut missing = missing.borrow_mut();
-        for c in chars {
-            if missing.len() < 256 {
-                missing.insert(c);
-            } else if !missing.contains(&c) {
-                MORE_GLYPHS.with(|more| more.set(true));
-            }
+    MISSING_GLYPHS.with(|pending| {
+        if let Some(missing) = pending.borrow_mut().as_mut() {
+            missing.add(chars);
         }
     });
 }
@@ -236,35 +302,76 @@ pub(crate) fn missing_glyphs(chars: impl IntoIterator<Item = char>) {
 /// Records that unsupported text was filtered before tile placement, without counting duplicate
 /// copies of the same label from adjacent tiles.
 pub(crate) fn missing_label_line() {
-    MISSING_LABEL_TEXT.with(|c| c.set(true));
+    MISSING_GLYPHS.with(|pending| {
+        if let Some(missing) = pending.borrow_mut().as_mut() {
+            missing.label_left_out = true;
+        }
+    });
 }
 
-/// Carries actual missing-glyph notices through the existing frame/export relay, once per layer.
+/// Suspends glyph collection for trial drawings, saving the caller's pending characters.
+pub(crate) struct IgnoreMissingGlyphs(Option<MissingGlyphs>);
+
+impl IgnoreMissingGlyphs {
+    pub(crate) fn start() -> Self {
+        Self(MISSING_GLYPHS.with(|pending| pending.replace(None)))
+    }
+}
+
+impl Drop for IgnoreMissingGlyphs {
+    fn drop(&mut self) {
+        MISSING_GLYPHS.with(|pending| pending.replace(self.0.take()));
+    }
+}
+
+/// Attributes text outside nested map layers to the layout element actually drawn.
+pub(crate) struct GlyphElement(Option<String>);
+
+impl GlyphElement {
+    pub(crate) fn new(layout: &rustgis_map::layout::Layout, element: &rustgis_map::layout::Element) -> Self {
+        flush_missing_glyphs();
+        let name = if element.name.trim().is_empty() { element.kind.code() } else { &element.name };
+        let subject = format!("Layout {:?}, {name} ({})", layout.name, element.id);
+        Self(ELEMENT.with(|e| e.replace(Some(subject))))
+    }
+}
+
+impl Drop for GlyphElement {
+    fn drop(&mut self) {
+        flush_missing_glyphs();
+        ELEMENT.with(|e| e.replace(self.0.take()));
+    }
+}
+
+/// Records characters under the layer or element that drew them. Later runs of the same layer's
+/// labels, or later pages with the same element, add distinct characters to the same notice.
 fn flush_missing_glyphs() {
-    let missing = MISSING_GLYPHS.with(|c| std::mem::take(&mut *c.borrow_mut()));
-    let more = MORE_GLYPHS.with(|c| c.replace(false));
-    let lines = MISSING_LABEL_TEXT.with(|c| c.replace(false));
-    if missing.is_empty() {
+    let Some(missing) = MISSING_GLYPHS.with(|pending| pending.borrow_mut().as_mut().map(std::mem::take)) else {
+        return;
+    };
+    if missing.chars.is_empty() {
         return;
     }
-    let name = LAYER.with(|l| l.borrow().clone()).unwrap_or_else(|| "Text outside any layer".into());
-    let sample = missing.iter().take(8).map(|c| format!("U+{:04X}", u32::from(*c))).collect::<Vec<_>>().join(", ");
-    let count = if more { format!("at least {}", missing.len()) } else { missing.len().to_string() };
-    let skipped = if lines { "Label text was left out; " } else { "" };
-    note(
-        format!("{name}\0missing-glyphs"),
-        format!(
-            "{name}: {skipped}{count} distinct characters couldn't be drawn because their glyphs aren't available in the current fonts ({sample})."
-        ),
-    );
+    let layer = LAYER.with(|l| l.borrow().clone());
+    let element = ELEMENT.with(|e| e.borrow().clone());
+    let (key, subject) = match (layer, element) {
+        (Some(name), _) => (format!("\0layer\0{name}\0missing-glyphs"), name),
+        (None, Some(element)) => (format!("\0element\0{element}\0missing-glyphs"), element),
+        (None, None) => ("\0missing-glyphs".to_string(), "Text outside any layer".to_string()),
+    };
+    if !SAID.with(|s| add(&mut s.borrow_mut(), (key, Detail::Glyphs { subject, missing }))) {
+        turn_away(1);
+    }
 }
 
 /// Forgets the layer being drawn and what it approximated so far, unsaid: a frame stopped
 /// part-way (an error, a cancel) leaves it for no one ([`LayerScope`]).
 fn discard() {
-    MISSING_GLYPHS.with(|c| c.borrow_mut().clear());
-    MORE_GLYPHS.with(|c| c.set(false));
-    MISSING_LABEL_TEXT.with(|c| c.set(false));
+    MISSING_GLYPHS.with(|pending| {
+        if let Some(missing) = pending.borrow_mut().as_mut() {
+            *missing = MissingGlyphs::default();
+        }
+    });
     SOLID_DASHES.with(|c| c.set(0));
     LAYER.with(|l| *l.borrow_mut() = None);
 }
@@ -555,7 +662,7 @@ mod tests {
         ground_without_height(ground_without_height_text(0.004));
         let kept = keep();
         walls_left_plain("Geology", 3);
-        restore(kept.clone());
+        restore(kept);
         let said = take();
         assert_eq!(said.len(), 2);
         assert!(said.first().is_some_and(|s| s.contains("under 1%")), "{said:?}");
@@ -616,6 +723,26 @@ mod missing_font_tests {
     use super::*;
 
     #[test]
+    fn glyph_loss_survives_a_store_full_of_wall_notices() {
+        let (_, said) = crate::shadows_said(|| {
+            for i in 0..KEPT {
+                walls_left_plain(&format!("Layer {i}"), 1);
+            }
+            layer(Some("First labels"));
+            missing_glyphs(['\u{10fffd}', '\u{10fffd}']);
+            layer(Some("Second labels"));
+            missing_glyphs(['\u{10fffd}', '\u{10fffe}']);
+            layer(None);
+        });
+        let losses: Vec<_> = said.notices.iter().filter(|n| n.loss == Some(LossCode::DroppedGlyph)).collect();
+        assert_eq!(losses.len(), 1, "{:?}", said.notices);
+        assert!(losses[0].contains("2 distinct characters"), "{losses:?}");
+        assert!(losses[0].contains("U+10FFFD") && losses[0].contains("U+10FFFE"), "{losses:?}");
+        assert!(losses[0].contains(LossCode::DroppedGlyph.spec().action), "{losses:?}");
+        assert_eq!(said.notices.len(), KEPT + 1, "{:?}", said.notices);
+    }
+
+    #[test]
     fn missing_glyph_notices_count_distinct_characters_in_their_layer() {
         let _ = take();
         layer(Some("Places"));
@@ -624,7 +751,8 @@ mod missing_font_tests {
         layer(None);
         let notes = take();
         assert_eq!(notes.len(), 1, "{notes:?}");
-        assert!(notes[0].contains("Places: Label text was left out; 2 distinct characters"), "{notes:?}");
+        assert!(notes[0].contains("Places: Label text was left out. 2 distinct characters"), "{notes:?}");
+        assert_eq!(notes[0].loss, Some(LossCode::DroppedGlyph));
         assert!(notes[0].contains("U+0985") && notes[0].contains("U+0E81"), "{notes:?}");
         assert!(take().is_empty());
         layer(Some("Clean"));

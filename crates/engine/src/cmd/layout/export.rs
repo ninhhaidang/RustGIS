@@ -349,8 +349,8 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         rustgis_render::layout::drawn_charts(|| rustgis_render::layout::unfitted_legends(|| rustgis_render::shadows_said(render_pages)))
     });
     if result.is_ok() {
-        for w in crate::cmd::share::shadow_warnings("The layout", &said) {
-            s.warn(w);
+        for w in crate::cmd::share::shadow_warnings("The layout", said) {
+            s.say_warning(w);
         }
     }
     // Stepping through the series moved the frame; put the layout back however that went.
@@ -612,11 +612,13 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     let gaps = rustgis_render::layout::sections_not_drawn(layout, &s.project.maps).into_iter().map(|g| (g, 1)).collect();
     let grey = rustgis_render::layout::pictures_not_drawn(layout);
     let profiles: ProfileNotes = rustgis_render::layout::profiles_not_drawn(layout, &s.project.maps).into_iter().map(|n| (n, 1)).collect();
-    let (((drawn, unfitted), charts), credits) = rustgis_render::layout::cut_credits(|| {
+    let ((((drawn, said), unfitted), charts), credits) = rustgis_render::layout::cut_credits(|| {
         rustgis_render::layout::drawn_charts(|| {
             rustgis_render::layout::unfitted_legends(|| {
-                crate::cmd::exports::held_to(download, |limit| {
-                    rustgis_render::svg::layout_svg_within(layout, &mut s.project.maps, dpi, &info, limit)
+                rustgis_render::shadows_said(|| {
+                    crate::cmd::exports::held_to(download, |limit| {
+                        rustgis_render::svg::layout_svg_within(layout, &mut s.project.maps, dpi, &info, limit)
+                    })
                 })
             })
         })
@@ -625,6 +627,9 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     let chart_notes = chart_notice_lines(layout, &charts);
     // After drawing, as the other exports count.
     let cut = rustgis_render::layout::tables_cut(layout, &s.project.maps, dpi);
+    for note in crate::cmd::share::shadow_warnings("The layout", said) {
+        s.say_warning(note);
+    }
     for note in [note, rustgis_render::layout::sections_notice(&gaps, 1)].into_iter().flatten() {
         s.warn(note);
     }

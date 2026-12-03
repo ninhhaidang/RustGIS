@@ -1149,3 +1149,62 @@ fn export_declarations_count_all_changed_columns_of_a_wide_table() {
     let notice = s.notices_since(mark).iter().find(|n| n.text == expected).unwrap();
     assert_eq!(notice.translated(|key, _| key.to_owned()), Some("{target}: changed {count} column declarations ({columns})".into()));
 }
+
+#[test]
+fn exports_report_missing_glyphs_for_named_text() {
+    if std::env::var_os("RUSTGIS_TEST_EXPORT_GLYPHS").is_none() {
+        let test = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "tests::write_notices::exports_report_missing_glyphs_for_named_text", "--nocapture"])
+            .env("RUSTGIS_TEST_EXPORT_GLYPHS", "1")
+            .env("RUSTGIS_BUILTIN_FONTS", "1")
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&test.stdout);
+        let stderr = String::from_utf8_lossy(&test.stderr);
+        assert!(test.status.success() && stdout.contains("1 passed"), "{stdout}\n{stderr}");
+        return;
+    }
+
+    use rustgis_data::loss::LossCode;
+
+    let files = Files::new();
+    let mut failures = Vec::new();
+    for (text, count) in [("Tokyo", 0), ("東京", 1)] {
+        let mut s = Session::new(Project::default());
+        let mut places = Dataset::new("Places", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        places.crs = rustgis_data::raster::Crs::from_epsg(4326);
+        places.push(Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), vec![Cell::Text(text.into())]);
+        s.map_mut().add_dataset(places);
+        s.run("labels.enable", &json!({"layer":"Places", "on":true})).unwrap();
+        s.run("layout.new", &json!({"template":"blank", "width":100, "height":80})).unwrap();
+        s.run("layout.addElement", &json!({"kind":"text", "text":text, "x":10, "y":10, "w":60, "h":20})).unwrap();
+        s.run("layout.update", &json!({"element":1, "name":"Heading"})).unwrap();
+
+        for (command, file, subject, count) in [
+            ("share.exportMap", "map.png", "Places", count),
+            ("share.exportMap", "map.tif", "Places", count),
+            ("layout.export", "sheet.png", "Heading (1)", count),
+            ("layout.export", "sheet.pdf", "Heading (1)", count),
+            ("layout.export", "sheet.svg", "Heading (1)", 0),
+        ] {
+            let path = files.path().join(file);
+            let mark = s.notice_mark();
+            s.run(command, &json!({"path":path, "width":320, "height":240, "dpi":72})).unwrap();
+            assert!(path.is_file(), "{file}");
+            if file.ends_with(".svg") {
+                // The SVG viewer supplies fonts for editable text.
+                assert!(std::fs::read_to_string(&path).unwrap().contains(text));
+            }
+            let notes = s.notices_since(mark);
+            let losses: Vec<_> = notes.iter().filter(|n| n.loss() == Some(LossCode::DroppedGlyph)).collect();
+            if losses.len() != count
+                || losses
+                    .iter()
+                    .any(|n| !n.text.contains(subject) || !n.text.contains("2 distinct characters") || !n.text.contains("Noto Sans CJK"))
+            {
+                failures.push(format!("{file} / {text}, expected {count} glyph loss(es) for {subject}: {notes:?}"));
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}

@@ -141,6 +141,7 @@ pub fn frame_coverage_judged_on(
         anchors: std::mem::take(&mut map.label_lock_line_anchors),
         map,
     };
+    let _ignore_glyphs = crate::approximations::IgnoreMissingGlyphs::start();
     let pm = crate::render(&mut *aside.map, &view)?.pixmap;
     drop(aside);
     let (gw, gh) = (pm.width(), pm.height());
@@ -189,6 +190,7 @@ pub fn frame_plain_under(
         }
     }
     let lock = Lock { lock: map.label_lock.take(), anchors: std::mem::take(&mut map.label_lock_line_anchors), map };
+    let _ignore_glyphs = crate::approximations::IgnoreMissingGlyphs::start();
     let Some(img) = crate::render(&mut *lock.map, &view) else { return false };
     drop(lock);
     // A streamed layer still reading, or a raster read in place whose tiles are on their way or
@@ -199,7 +201,7 @@ pub fn frame_plain_under(
     // The labels are drawn apart from the features, as the frame draws them over its map.
     let crate::Rendered { pixmap, labels, unplaced, label_layers, .. } = img;
     let mut canvas = Canvas::from_pixmap(pixmap);
-    crate::draw_labels(&mut canvas, (&unplaced, &labels, &label_layers), ppp as f32);
+    crate::draw_labels(&mut canvas, (&unplaced, &labels, &label_layers), map, ppp as f32);
     let pm = canvas.into_pixmap();
     let (gw, gh) = (pm.width() as usize, pm.height() as usize);
     // Every cell the rectangle touches, partly too.

@@ -2017,7 +2017,7 @@ fn say_approximations(app: &mut RustGisApp) {
     let relays = [&app.map.tilt_settle.relay, &app.map.motion_frame.relay, &app.map.tilt_drape.relay];
     for (kind, e) in rustgis_engine::render::take_approximations(&relays) {
         if app.map.tile_errors.insert(rustgis_engine::render::notice_key(&kind)) {
-            app.session.warn(e);
+            app.session.say_warning(e);
         }
     }
 }

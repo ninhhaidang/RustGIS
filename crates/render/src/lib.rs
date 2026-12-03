@@ -597,9 +597,28 @@ pub struct Rendered {
     pub pending_in_place: Vec<u32>,
     /// The frame kept as vectors, when it was recorded ([`render_complete_recorded`]).
     pub(crate) recorded: Option<Canvas>,
-    /// When recorded, each of `labels`' map layer, by id and name (`u32::MAX` and no name for
-    /// a label of no layer's), for [`draw_labels`]; else empty.
-    pub(crate) label_layers: Vec<(u32, String)>,
+    /// For exports, the layer that supplied each label, for [`draw_labels`].
+    pub(crate) label_layers: LabelLayers,
+}
+
+#[derive(Default)]
+pub(crate) struct LabelLayers {
+    /// `u32::MAX` marks graphics text and graticule labels, which have no label layer.
+    placed: Vec<u32>,
+    unplaced: Vec<u32>,
+}
+
+impl LabelLayers {
+    fn of(placement: &Placement, keep: bool) -> Self {
+        if !keep {
+            return Self::default();
+        }
+        let fixed = placement.labels.len().saturating_sub(placement.keys.len());
+        Self {
+            placed: std::iter::repeat_n(u32::MAX, fixed).chain(placement.keys.iter().map(|(key, _)| key.0)).collect(),
+            unplaced: placement.unplaced_layers.clone(),
+        }
+    }
 }
 
 /// Which rasteriser [`render_backend`] targets: the tiny-skia CPU pixmap (the default, and the
@@ -3102,6 +3121,7 @@ fn render_tilted(
             draw_icon(&mut pm, icon, view.pixels_per_point as f32);
         }
     }
+    let label_layers = LabelLayers::of(&placed, full_res_rasters);
     let unplaced = if map.label_display.show_unplaced { placed.unplaced } else { Vec::new() };
     let absent = absences.finish();
     tile_errors.extend(absent.iter().cloned());
@@ -3117,7 +3137,7 @@ fn render_tilted(
         partial,
         pending_in_place,
         recorded: None,
-        label_layers: Vec::new(),
+        label_layers,
     })
 }
 
@@ -7766,16 +7786,8 @@ fn render_frame(
         lock.is_some(),
         display.show_unplaced,
     );
-    // Each placed label's map layer, for a recording to keep each layer's labels together: the
-    // fixed labels (graphics text) come first, then one for each key.
-    let label_layers: Vec<(u32, String)> = if pm.is_recording() {
-        let fixed = placed.labels.len().saturating_sub(placed.keys.len());
-        let names: std::collections::HashMap<u32, String> = map.layers.iter().map(|l| (l.id, layer_name(l))).collect();
-        let name = |id: u32| names.get(&id).cloned().unwrap_or_default();
-        std::iter::repeat_n((u32::MAX, String::new()), fixed).chain(placed.keys.iter().map(|((id, ..), _)| (*id, name(*id)))).collect()
-    } else {
-        Vec::new()
-    };
+    let keep_label_layers = full_res_rasters || pm.is_recording();
+    let mut label_layers = LabelLayers::of(&placed, keep_label_layers);
     // (The lock is never taken from a tilted view: its labels' places out of sight are dropped,
     // so the numbers of the places they take aren't those of their class's.)
     if display.locked && map.label_lock.is_none() && !matches!(labels_to, Labels::Tilted(..)) {
@@ -7805,7 +7817,6 @@ fn render_frame(
         post::apply(pm.pixels(), &map.view.effects, vision, &lonlat);
     }
     let mut labels = placed.labels;
-    let mut label_layers = label_layers;
     // The MGRS graticule's names (#1042), over the placed labels and apart from their collisions,
     // with no layer of their own in a recording, in the graticule's color made opaque. A tilted
     // view's bands draw none: their places would repeat from band to band. Paused labels pause
@@ -7848,8 +7859,8 @@ fn render_frame(
                 glyphs: Vec::new(),
                 background: None,
             });
-            if pm.is_recording() {
-                label_layers.push((u32::MAX, String::new()));
+            if keep_label_layers {
+                label_layers.placed.push(u32::MAX);
             }
         }
     }
@@ -8986,6 +8997,7 @@ fn halo_for(text: Rgba) -> Rgba {
 struct Placement {
     labels: Vec<PlacedLabel>,
     unplaced: Vec<PlacedLabel>,
+    unplaced_layers: Vec<u32>,
     /// The key of each placed label, and the place it took.
     keys: Vec<(rustgis_map::LabelKey, rustgis_map::LockedPlace)>,
     line_anchors: Vec<(rustgis_map::LabelKey, Coord)>,
@@ -9134,7 +9146,8 @@ fn place_labels_with_previews(
         let (text, icon) = label_boxes(l);
         text.iter().chain(&icon).for_each(|b| grid.insert(*b));
     }
-    let mut out = Placement { labels: fixed, unplaced: Vec::new(), keys: Vec::new(), line_anchors: Vec::new() };
+    let mut out =
+        Placement { labels: fixed, unplaced: Vec::new(), unplaced_layers: Vec::new(), keys: Vec::new(), line_anchors: Vec::new() };
     let outside = |b: &[f32; 4]| b[2] < 0.0 || b[3] < 0.0 || b[0] > w || b[1] > h;
     let (mut searches, mut spots) = (MAX_CALLOUT_SEARCHES, MAX_CALLOUT_SPOTS);
     // Same work bound as 20,000 heads with eight positions, shared across all bands.
@@ -9288,8 +9301,7 @@ fn place_labels_with_previews(
             }
             if !show_text && !show_icon {
                 if show_unplaced && has_text && unplaced.len() < 2000 && pending.is_none() {
-                    pending =
-                        Some((grouped.then_some(key), PlacedLabel { color: UNPLACED, halo: Some(halo_for(UNPLACED)), icon: None, ..l }));
+                    pending = Some((key, grouped, PlacedLabel { color: UNPLACED, halo: Some(halo_for(UNPLACED)), icon: None, ..l }));
                 }
                 continue;
             }
@@ -9322,10 +9334,11 @@ fn place_labels_with_previews(
             out.labels.push(l);
             out.keys.push((key, rustgis_map::LockedPlace { place: u8::try_from(i).unwrap_or(u8::MAX), callout: moved_by }));
         }
-        if let Some((key, preview)) = pending
-            && key.is_none_or(|k| !placed_groups.contains(&k))
+        if let Some((key, grouped, preview)) = pending
+            && (!grouped || !placed_groups.contains(&key))
         {
             unplaced.push(preview);
+            out.unplaced_layers.push(key.0);
         }
     }
     out.unplaced = unplaced;
@@ -9718,7 +9731,7 @@ pub struct ShadowsSaid {
     /// Why layers were drawn without them, each once, named by the layer ("Relief: its cast
     /// shadows aren't drawn: …"); then what else the frames drew otherwise than their layers
     /// ask, each once ("Roads: dashed lines are drawn solid …", see `approximations`).
-    pub notices: Vec<String>,
+    pub notices: Vec<rustgis_data::loss::Note>,
     /// What each of [`Self::notices`] is, in the same order, for whoever says them once each:
     /// a cast-shadow notice by its text, an approximation by its kind
     /// (`approximated\0{kind}`, as the map view keys them), whose text carries a count that
@@ -9742,8 +9755,8 @@ pub fn shadows_said<T>(f: impl FnOnce() -> T) -> (T, ShadowsSaid) {
 /// What frames drawn on this thread since the last call said of their cast shadows, and what
 /// else they approximated ([`approximations::take`]).
 fn take_said() -> ShadowsSaid {
-    let mut notices = take_shadow_notices();
-    let mut keys = notices.clone();
+    let mut keys = take_shadow_notices();
+    let mut notices: Vec<_> = keys.iter().map(rustgis_data::loss::Note::from).collect();
     for (kind, e) in approximations::take_keyed(&[]) {
         let key = notice_key(&kind);
         if !keys.contains(&key) {
@@ -9767,7 +9780,7 @@ pub fn notice_key(kind: &str) -> String {
 /// drawn on worker threads handed over to `relays` ([`ApproximationRelay::hand_over`]), each kind
 /// once, as (kind, notice): what the map view says after each frame it shows, each kind once a
 /// project (see `approximations`). Exports and pages read it through [`shadows_said`] instead.
-pub fn take_approximations(relays: &[&ApproximationRelay]) -> Vec<(String, String)> {
+pub fn take_approximations(relays: &[&ApproximationRelay]) -> Vec<(String, rustgis_data::loss::Note)> {
     approximations::take_keyed(relays)
 }
 
@@ -9954,7 +9967,7 @@ fn render_drawing_inner(map: &mut Map, view: &View, failed_source: &mut Option<u
             c
         }
     };
-    draw_labels(&mut pm, (&r.unplaced, &r.labels, &r.label_layers), view.pixels_per_point as f32);
+    draw_labels(&mut pm, (&r.unplaced, &r.labels, &r.label_layers), map, view.pixels_per_point as f32);
     text::scale_bar(&mut pm, view, map.ground_res_at(&view.camera));
     draw_export_attribution(&mut pm, &r.attribution, view.pixels_per_point as f32);
     pm.into_drawing()
@@ -9970,28 +9983,39 @@ fn layer_name(layer: &rustgis_map::Layer) -> String {
 /// as a layer of their own, "Labels: <layer>" (#1815): drawn in the placement's order, as the
 /// pixels draw them (labels can overlap: pinned ones, a class that shows all), each run of one
 /// layer's labels is marked as that layer, so one layer can be several runs.
-pub(crate) fn draw_labels(pm: &mut Canvas, (unplaced, labels, layers): (&[PlacedLabel], &[PlacedLabel], &[(u32, String)]), ppp: f32) {
-    for l in unplaced {
-        text::draw(pm, l, ppp);
-    }
-    // Recorded, there is a layer for each label (see `render_frame`); without, no layers.
-    if !pm.is_recording() || layers.len() != labels.len() {
-        for l in labels {
-            text::draw(pm, l, ppp);
-        }
-        return;
-    }
-    let mut shown = None;
-    for (l, (id, name)) in labels.iter().zip(layers) {
-        if shown != Some(*id) {
-            if *id == u32::MAX {
-                pm.layer(None);
-            } else {
-                pm.layer_with_id(&format!("Labels: {name}"), u64::from(*id));
+pub(crate) fn draw_labels(
+    pm: &mut Canvas,
+    (unplaced, labels, layers): (&[PlacedLabel], &[PlacedLabel], &LabelLayers),
+    map: &Map,
+    ppp: f32,
+) {
+    let names: std::collections::HashMap<_, _> = if layers.placed.is_empty() && layers.unplaced.is_empty() {
+        Default::default()
+    } else {
+        map.layers.iter().map(|layer| (layer.id, layer_name(layer))).collect()
+    };
+    for (labels, ids, record) in [(unplaced, &layers.unplaced, false), (labels, &layers.placed, pm.is_recording())] {
+        let mut layer = None;
+        let mut shown = None;
+        for (at, label) in labels.iter().enumerate() {
+            let id = ids.get(at).copied().filter(|id| *id != u32::MAX);
+            if shown != id {
+                // Flush the previous layer before entering this one. The label order is the
+                // placement's order, so a layer can occur in several separate runs.
+                drop(layer.take());
+                let name = id.and_then(|id| names.get(&id));
+                layer = name.map(|name| approximations::NamedLayer::new(name));
+                if record {
+                    if let (Some(id), Some(name)) = (id, name) {
+                        pm.layer_with_id(&format!("Labels: {name}"), u64::from(id));
+                    } else {
+                        pm.layer(None);
+                    }
+                }
+                shown = id;
             }
-            shown = Some(*id);
+            text::draw(pm, label, ppp);
         }
-        text::draw(pm, l, ppp);
     }
     pm.layer(None);
 }
@@ -10022,9 +10046,7 @@ pub fn render_pixmap(map: &mut Map, view: &View) -> Result<Pixmap, String> {
 fn exported_pixmap(map: &mut Map, view: &View) -> Result<Pixmap, String> {
     let r = render_exported(map, view)?;
     let mut pm = Canvas::from_pixmap(r.pixmap);
-    for l in r.unplaced.iter().chain(&r.labels) {
-        text::draw(&mut pm, l, view.pixels_per_point as f32);
-    }
+    draw_labels(&mut pm, (&r.unplaced, &r.labels, &r.label_layers), map, view.pixels_per_point as f32);
     text::scale_bar(&mut pm, view, map.ground_res_at(&view.camera));
     draw_export_attribution(&mut pm, &r.attribution, view.pixels_per_point as f32);
     Ok(pm.into_pixmap())
@@ -10040,7 +10062,7 @@ pub struct Placed {
     /// ran out, tile layers that couldn't be drawn. In a picture placed on the ground a gap looks
     /// like data, so an export says these. And what it drew otherwise than its layers ask (a
     /// dashed line drawn solid, see `approximations`), which it says too.
-    pub gaps: Vec<String>,
+    pub gaps: Vec<rustgis_data::loss::Note>,
 }
 
 /// A map drawn as data, for an image placed on the ground (a GeoTIFF of the view): its layers
@@ -10057,9 +10079,7 @@ pub fn render_placed(map: &mut Map, view: &View) -> Result<Placed, String> {
     let r = render_exported(map, view).map(|mut r| {
         // Label drawing can report omissions too; keep them inside this export's notice scope.
         let mut pm = Canvas::from_pixmap(r.pixmap);
-        for l in r.unplaced.iter().chain(&r.labels) {
-            text::draw(&mut pm, l, view.pixels_per_point as f32);
-        }
+        draw_labels(&mut pm, (&r.unplaced, &r.labels, &r.label_layers), map, view.pixels_per_point as f32);
         r.pixmap = pm.into_pixmap();
         r
     });
@@ -10069,21 +10089,20 @@ pub fn render_placed(map: &mut Map, view: &View) -> Result<Placed, String> {
     approximations::restore(approximated_before);
     let r = r?;
     // Tile layers that couldn't be drawn are among what it approximated (see `complete`).
-    let mut gaps = shadows;
+    let mut gaps: Vec<_> = shadows.into_iter().map(rustgis_data::loss::Note::from).collect();
     gaps.extend(approximated);
     if to_come {
         gaps.push(
             "made without the cast shadows or sky visibility still being worked out, as the window doesn't wait for them: once the map shows them, draw or export it again"
-                .to_string(),
+                .into(),
         );
     }
     if r.tiles_pending {
-        gaps.push("some tiles were still on their way when the export stopped waiting, so parts of tile layers are empty: export again once the map has drawn them".to_string());
+        gaps.push("some tiles were still on their way when the export stopped waiting, so parts of tile layers are empty: export again once the map has drawn them".into());
     }
     if r.data_pending {
         gaps.push(
-            "streamed layers were still reading the view, so some features are missing: export again once the map has drawn them"
-                .to_string(),
+            "streamed layers were still reading the view, so some features are missing: export again once the map has drawn them".into(),
         );
     }
     revisions.finish(map, None, Some(Placed { pixmap: r.pixmap, credits: r.attribution, gaps }), "could not draw the map")
@@ -10230,10 +10249,13 @@ mod tests {
     fn overlapping_labels_of_two_layers_keep_their_order() {
         use crate::vector::Item;
         let labels = [label("Aa", 10.0, None, 0.0), label("Bb", 12.0, None, 0.0), label("Cc", 14.0, None, 0.0)];
-        let layers = [(1, "Rios".to_string()), (2, "Cidades".to_string()), (1, "Rios".to_string())];
+        let mut map = Map::new("Map");
+        let rivers = map.add_dataset(Dataset::new("Rios", GeometryType::Polyline, Vec::new()));
+        let cities = map.add_dataset(Dataset::new("Cidades", GeometryType::Point, Vec::new()));
+        let layers = LabelLayers { placed: vec![rivers, cities, rivers], ..Default::default() };
         let record = || {
             let mut pm = Canvas::recording(120, 40).unwrap();
-            draw_labels(&mut pm, (&[], &labels, &layers), 1.0);
+            draw_labels(&mut pm, (&[], &labels, &layers), &map, 1.0);
             pm.into_drawing().unwrap()
         };
         let (_, _, items) = record().finish();

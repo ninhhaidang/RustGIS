@@ -792,6 +792,29 @@ pub(crate) fn drawn(
     })
 }
 
+/// [`drawn`] with the renderer's warnings and coded losses, reported only for a completed output.
+pub(crate) fn drawn_with_notes(
+    maps: &[rustgis_map::Map],
+    mut diagnostics: Vec<(rustgis_data::diagnostics::Severity, String)>,
+    notes: Vec<rustgis_data::loss::Note>,
+    written: Result<Value, String>,
+    path: String,
+) -> Result<Wrote, String> {
+    let mut coded = rustgis_data::loss::Notes::new();
+    if written.is_ok() {
+        for note in notes {
+            if note.loss.is_some() {
+                coded.push(note);
+            } else {
+                diagnostics.push((rustgis_data::diagnostics::Severity::Warning, note.text));
+            }
+        }
+    }
+    let mut wrote = drawn(maps, diagnostics, written, path)?;
+    wrote.notes = coded;
+    Ok(wrote)
+}
+
 /// [`drawn`] for an export drawn on `copy`, a copy of the session: what drawing it said, a loss
 /// kept with its code and said with the export's notes ([`copy_notices_coded`]).
 pub(crate) fn drawn_on(copy: &mut Session, written: Result<Value, String>, path: String) -> Result<Wrote, String> {

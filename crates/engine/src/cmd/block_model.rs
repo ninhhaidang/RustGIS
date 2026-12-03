@@ -104,6 +104,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
     let exaggeration = t.exaggeration;
     Ok(Box::new(move || {
         let mut notes = Vec::new();
+        let mut draw_notes = Vec::new();
         let written = (|| {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             if round {
@@ -157,11 +158,15 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes).map_err(|e| format!("{path}: {e}"))?;
             let warn = rustgis_data::diagnostics::Severity::Warning;
-            for gap in &placed.gaps {
-                notes.push((warn, format!("{path}: the texture: {gap}")));
-            }
-            for gap in &flat.gaps {
-                notes.push((warn, format!("{path}: the walls' texture: {gap}")));
+            for (part, gaps) in [("the texture", placed.gaps), ("the walls' texture", flat.gaps)] {
+                let target = format!("{path}: {part}");
+                for note in gaps.into_iter().map(|note| note.prefixed(&target)) {
+                    if note.loss.is_some() {
+                        draw_notes.push(note);
+                    } else {
+                        notes.push((warn, note.text));
+                    }
+                }
             }
             if flat.squeeze < 1.0 {
                 notes.push((
@@ -201,7 +206,7 @@ pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work
         if written.is_err() {
             notes.clear();
         }
-        super::exports::drawn(std::slice::from_ref(&map), notes, written, path)
+        super::exports::drawn_with_notes(std::slice::from_ref(&map), notes, draw_notes, written, path)
     }))
 }
 

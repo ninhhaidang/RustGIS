@@ -149,6 +149,12 @@ loss_codes! {
         "RustGIS read only part of the data because it is past a size limit.",
         "Read less at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it."
     ),
+    DroppedGlyph => (
+        "dropped.glyph",
+        Dropped,
+        "Text characters were left out of a drawing because the fonts available to RustGIS do not have glyphs for them.",
+        "Make a font that covers those characters available to RustGIS and draw or export again. For Japanese, Chinese or Korean, try Noto Sans CJK.",
+    ),
     ChangedCsvGuard => (
         "changed.csv-guard",
         Changed,

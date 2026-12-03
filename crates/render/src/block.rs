@@ -2243,7 +2243,7 @@ pub struct FlatWalls {
     /// How many stretches of the walls run through water (#2317): the pictures leave its section out.
     pub water: usize,
     /// What the drawing approximated, as the map view says it (gradient fills left plain).
-    pub gaps: Vec<String>,
+    pub gaps: Vec<rustgis_data::loss::Note>,
 }
 
 /// The walls of box `b` on `map` as `draw_walls` colours them, unlit and unfogged (a 3D viewer
@@ -2271,7 +2271,7 @@ pub fn flat_walls(map: &Map, ground: &Ground, b: &Block, res: f64, per_unit: f64
     // The walls' top band (#2607) is the map view's only.
     let top = map.view.terrain.as_ref().and_then(|t| t.block.as_ref()).and_then(|t| t.walls_top.as_ref());
     if let Some(top) = top.filter(|t| crate::terrain::walls_layer(map, &t.layer).is_some()) {
-        gaps.push(format!("the walls' top band from '{}' is drawn on the map view only, not on the model's walls", top.layer));
+        gaps.push(format!("the walls' top band from '{}' is drawn on the map view only, not on the model's walls", top.layer).into());
     }
     let water = water_runs(map, b, ground, res, scale, &env).iter().map(Vec::len).sum();
     let mut out = FlatWalls { pictures: None, squeeze: 1.0, water, gaps };
@@ -2298,7 +2298,7 @@ pub fn flat_walls(map: &Map, ground: &Ground, b: &Block, res: f64, per_unit: f64
         // Both sides are 1 to `MAX_SIDE` pixels, which a pixmap and a mask take, unless the
         // box's geometry is broken (NaN): then the walls stay plain, said.
         let (Some(mut pm), Some(mut mask)) = (Pixmap::new(w as u32, h as u32), Mask::new(w as u32, h as u32)) else {
-            out.gaps.push(format!("the walls' {w} by {h} pixel pictures can't be drawn, so they are their plain colour"));
+            out.gaps.push(format!("the walls' {w} by {h} pixel pictures can't be drawn, so they are their plain colour").into());
             return out;
         };
         // Across as the view lays a pattern out: Web Mercator along the side over `res`, left to

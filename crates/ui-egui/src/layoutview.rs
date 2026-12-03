@@ -58,9 +58,9 @@ pub(crate) fn say_frame_shadows(app: &mut RustGisApp, said: &rustgis_engine::ren
     // carries a count that changes as the page is drawn again, and the map view and a page say
     // each kind once between them.
     for (i, e) in said.notices.iter().enumerate() {
-        let key = said.keys.get(i).cloned().unwrap_or_else(|| e.clone());
+        let key = said.keys.get(i).cloned().unwrap_or_else(|| e.text.clone());
         if app.map.tile_errors.insert(key) {
-            app.session.warn(e.clone());
+            app.session.say_warning(e.clone());
         }
     }
 }

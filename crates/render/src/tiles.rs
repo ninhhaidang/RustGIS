@@ -1907,7 +1907,7 @@ pub(crate) mod tests {
     }
 
     /// What a PNG export of `tiles` (name, address) says.
-    fn export_says(tiles: &[(&str, &str)]) -> Vec<String> {
+    fn export_says(tiles: &[(&str, &str)]) -> Vec<rustgis_data::loss::Note> {
         serve();
         let camera = Camera { center: lonlat_to_merc(Coord::new(11.25, 50.0)), res: 2000.0, bearing: 0.0, pitch: 0.0 };
         let view = View { width: 200.0, height: 100.0, pixels_per_point: 1.0, camera, sky: false };

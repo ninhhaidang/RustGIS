@@ -136,6 +136,16 @@ RustGIS read only part of the data because it is past a size limit.
 
 **What to do:** Read less at once, such as by filtering or clipping the source first, or keep fewer fields (columns) in it.
 
+### `dropped.glyph` { #dropped.glyph }
+
+Text characters were left out of a drawing because the fonts available to RustGIS do not have glyphs for them.
+
+**Where you see it:** drawing maps, layouts and reports on screen or exporting them. A whole label
+may be left out, or a fallback shape may be used for a character marker.
+
+**What to do:** Make a font that covers those characters available to RustGIS and draw or export again.
+For Japanese, Chinese or Korean, try Noto Sans CJK.
+
 ## Changed
 
 Changed means data is still there but was altered, such as cut short or rounded.
