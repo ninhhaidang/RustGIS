@@ -7,7 +7,7 @@ use base64::Engine;
 
 /// Every project fixture with a `requires` header: its text without the header, and the
 /// capabilities the header names.
-fn fixtures() -> Vec<(String, String, Vec<String>)> {
+pub(super) fn fixtures() -> Vec<(String, String, Vec<String>)> {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../schema/fixtures");
     let mut found = Vec::new();
     for entry in std::fs::read_dir(dir).unwrap() {
@@ -31,11 +31,11 @@ fn fixtures() -> Vec<(String, String, Vec<String>)> {
     found
 }
 
-const PLACES: [&str; 4] = ["a model step", "a task", "a script", "a project's task"];
+pub(super) const PLACES: [&str; 4] = ["a model step", "a task", "a script", "a project's task"];
 
 /// The four places a saved step is read: a recorded model step, a task's step, a line of a script
 /// and a project holding the task. Each answers what the step requires.
-fn needs(id: &str, params: Value) -> [Vec<String>; 4] {
+pub(super) fn needs(id: &str, params: Value) -> [Vec<String>; 4] {
     let own = |v: Vec<&'static str>| v.into_iter().map(String::from).collect::<Vec<_>>();
     let line = format!("{id} {params}");
     let step =
@@ -130,17 +130,17 @@ fn jupyter_file(language: &str, source: &str) -> String {
     .to_string()
 }
 
-fn encoded(text: &str) -> String {
+pub(super) fn encoded(text: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(text)
 }
 
-fn assert_all_need(id: &str, params: Value, capability: &str) {
+pub(super) fn assert_all_need(id: &str, params: Value, capability: &str) {
     for (place, found) in PLACES.iter().zip(needs(id, params.clone())) {
         assert!(found.iter().any(|f| f == capability), "{id} {params:.80} in {place}: {found:?}");
     }
 }
 
-fn assert_none_needs(id: &str, params: Value) {
+pub(super) fn assert_none_needs(id: &str, params: Value) {
     for (place, found) in PLACES.iter().zip(needs(id, params.clone())) {
         assert!(found.is_empty(), "{id} {params:.80} in {place}: {found:?}");
     }

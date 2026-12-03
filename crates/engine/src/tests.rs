@@ -232,6 +232,10 @@ mod layout_open;
 #[path = "tests/capabilities_inline_project.rs"]
 mod capabilities_inline_project;
 
+/// A saved step that gives a style, a layer or a map in its text (#3589).
+#[path = "tests/capabilities_inline_items.rs"]
+mod capabilities_inline_items;
+
 /// A north arrow's font (#3467).
 #[path = "tests/layout_north_font.rs"]
 mod layout_north_font;

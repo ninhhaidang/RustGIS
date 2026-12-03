@@ -162,6 +162,11 @@ fn read(text: &str) -> Result<GroupFile, String> {
     Ok(file)
 }
 
+/// The layers of the group file in `text`, with nothing said of what reading them changed.
+pub(crate) fn layers_in(text: &str) -> Result<Vec<Layer>, String> {
+    read(text).map(|file| file.layers)
+}
+
 /// The name of the file's first outermost group, which notices name it by.
 fn outermost(file: &GroupFile) -> &str {
     file.groups.iter().find(|g| g.parent.is_none()).map_or("group", |g| g.name.as_str())
