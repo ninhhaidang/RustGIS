@@ -607,7 +607,7 @@ mod tests {
         assert!(pm.pixels().iter().any(|p| p.alpha() > 0), "the title still uses the frame context");
         let (mut base, mut maps, _) = page();
         let mut expected = crate::layout::render(&base, &mut maps, 72.0, &info).unwrap();
-        assert!(pm.width() < expected.width() / 2 && pm.height() < expected.height() / 2, "only the surround's bounds are allocated");
+        assert!(pm.width() < expected.width() / 2 && pm.height() < expected.height() / 2, "the picture is cut to the surround's bounds");
         let (image, [x, y, ..]) =
             render_element(&layout, legend, &mut maps, 72.0, (&info, &Default::default()), &mut None).unwrap().unwrap();
         let k = PT_PER_MM * 72.0 / 96.0;
@@ -639,6 +639,159 @@ mod tests {
         assert!(group.contains("data:image/png;base64,"), "the frame as a picture");
     }
 
+    /// An element drawn as a picture keeps what it draws outside its box (#3673): a north arrow
+    /// turned with its map, a halo behind labels, a frame's border.
+    #[test]
+    fn an_element_picture_keeps_what_it_draws_outside_its_box() {
+        let halo = serde_json::json!({"on": true, "width": 10, "color": [255, 0, 255, 255]});
+        let arrow = |halo: &serde_json::Value| serde_json::json!({"NorthArrow": {"frame": 1, "halo": halo}});
+        let bar = |halo: &serde_json::Value| serde_json::json!({"ScaleBar": {"frame": 1, "halo": halo}});
+        let none = serde_json::json!({"on": false});
+        let (tall, wide) = ((60.0, 30.0, 16.0, 24.0), (20.0, 40.0, 60.0, 12.0));
+        let cases = [
+            ("north arrow", 0.0, tall, arrow(&none)),
+            ("north arrow, map at 90", 90.0, tall, arrow(&none)),
+            ("north arrow, map at 45", 45.0, tall, arrow(&none)),
+            ("north arrow, map at 225", 225.0, wide, arrow(&none)),
+            ("north arrow with a halo", 0.0, tall, arrow(&halo)),
+            ("north arrow with a halo, map at 135", 135.0, tall, arrow(&halo)),
+            ("scale bar", 0.0, wide, bar(&none)),
+            ("scale bar with a halo", 0.0, wide, bar(&halo)),
+            ("north arrow at the page's corner", 90.0, (0.0, 0.0, 16.0, 24.0), arrow(&halo)),
+            (
+                "frame with a wide border",
+                0.0,
+                wide,
+                serde_json::json!({"MapFrame": {
+                    "map": "Map", "center": {"x": 0, "y": 0}, "scale": 100000000, "border_width": 4.0
+                }}),
+            ),
+            (
+                "frame with a sharp corner",
+                0.0,
+                (20.0, 30.0, 40.0, 24.0),
+                serde_json::json!({"MapFrame": {
+                    "map": "Map", "center": {"x": 0, "y": 0}, "scale": 100000000, "border_width": 4.0,
+                    "shape": {"Polygon": [[0.0, 0.0], [1.0, 0.5], [0.0, 1.0]]}
+                }}),
+            ),
+            (
+                "scale bar, large letters in a low box",
+                0.0,
+                (20.0, 40.0, 60.0, 8.0),
+                serde_json::json!({"ScaleBar": {"frame": 1, "text_size": 40.0}}),
+            ),
+            ("scale bar in a narrow box", 0.0, (40.0, 40.0, 12.0, 12.0), serde_json::json!({"ScaleBar": {"frame": 1, "text_size": 20.0}})),
+            (
+                "legend title wider than its box",
+                0.0,
+                (40.0, 20.0, 10.0, 30.0),
+                serde_json::json!({"Legend": {"frame": 1, "title": "A very long legend title here", "text_size": 20.0}}),
+            ),
+            (
+                "legend in a low box",
+                0.0,
+                (20.0, 40.0, 40.0, 3.0),
+                serde_json::json!({"Legend": {"frame": 1, "title": "Legend", "text_size": 30.0}}),
+            ),
+            ("colorbar in a tiny box", 0.0, (40.0, 30.0, 4.0, 4.0), serde_json::json!({"Colorbar": {"frame": 1}})),
+            ("legend", 0.0, tall, serde_json::json!({"Legend": {"frame": 1, "title": "Legend"}})),
+            ("colorbar", 0.0, tall, serde_json::json!({"Colorbar": {"frame": 1}})),
+            ("picture", 0.0, tall, serde_json::json!({"Picture": {"image": ""}})),
+        ];
+        let info = PageInfo::default();
+        let k = PT_PER_MM * 72.0 / 96.0;
+        let mut leaks = Vec::new();
+        for (what, turn, rect, kind) in cases {
+            let (mut layout, mut maps, frame) = page();
+            let map = layout.element_mut(frame).unwrap();
+            map.visible = false;
+            if let ElementKind::MapFrame { bearing, .. } = &mut map.kind {
+                *bearing = turn;
+            }
+            let id = layout.add(what, rect, serde_json::from_value(kind).unwrap());
+            let full = crate::layout::render(&layout, &mut maps, 72.0, &info).unwrap();
+            let (pm, [x, y, ..]) = render_element(&layout, id, &mut maps, 72.0, (&info, &Default::default()), &mut None).unwrap().unwrap();
+            assert!(x >= 0.0 && y >= 0.0, "{what}: placed on the page");
+            let (x0, y0) = ((x * k).round() as u32, (y * k).round() as u32);
+            assert!(x0 + pm.width() <= full.width() && y0 + pm.height() <= full.height(), "{what}: within the page");
+            let lost = (0..full.height())
+                .flat_map(|py| (0..full.width()).map(move |px| (px, py)))
+                .filter(|&(px, py)| {
+                    let p = full.pixel(px, py).unwrap();
+                    let inked = p.red() < 250 || p.green() < 250 || p.blue() < 250;
+                    inked && !((x0..x0 + pm.width()).contains(&px) && (y0..y0 + pm.height()).contains(&py))
+                })
+                .count();
+            if lost > 0 {
+                leaks.push((what, lost));
+            }
+        }
+        assert!(leaks.is_empty(), "inked pixels outside the element's picture: {leaks:?}");
+    }
+
+    /// Ink further from its box than the margin a picture is first drawn with is kept too (#3673),
+    /// also where nothing joins it to the rest: a compass's `N` over a tall box turned with its map
+    /// stands clear of the rose.
+    #[test]
+    fn a_picture_keeps_ink_far_from_its_box() {
+        use rustgis_map::layout::ArrowStyle;
+        for (style, rect) in [(ArrowStyle::Classic, (149.0, 30.0, 2.0, 240.0)), (ArrowStyle::Compass, (140.0, 30.0, 20.0, 240.0))] {
+            let (mut layout, mut maps, frame) = page();
+            layout.width = 300.0;
+            layout.height = 300.0;
+            let map = layout.element_mut(frame).unwrap();
+            map.visible = false;
+            if let ElementKind::MapFrame { bearing, .. } = &mut map.kind {
+                *bearing = 90.0;
+            }
+            let mut arrow = ElementKind::north_arrow(frame);
+            if let ElementKind::NorthArrow { style: s, .. } = &mut arrow {
+                *s = style;
+            }
+            // 240 mm tall, turned: it reaches some 110 mm either side of its box.
+            let id = layout.add("N", rect, arrow);
+            let info = PageInfo::default();
+            let full = crate::layout::render(&layout, &mut maps, 36.0, &info).unwrap();
+            let (pm, [x, ..]) = render_element(&layout, id, &mut maps, 36.0, (&info, &Default::default()), &mut None).unwrap().unwrap();
+            let k = PT_PER_MM * 36.0 / 96.0;
+            let x0 = (x * k).round() as u32;
+            let inked: Vec<u32> = (0..full.height())
+                .flat_map(|py| (0..full.width()).map(move |px| (px, py)))
+                .filter(|&(px, py)| full.pixel(px, py).is_some_and(|p| p.red() < 250))
+                .map(|(px, _)| px)
+                .collect();
+            let (first, last) = (*inked.iter().min().unwrap(), *inked.iter().max().unwrap());
+            assert!(f64::from(first) / k < rect.0 - 50.0, "{style:?}: past the margin: {}", f64::from(first) / k);
+            assert!(x0 <= first && last < x0 + pm.width(), "{style:?}: {x0}+{} holds {first}..={last}", pm.width());
+        }
+    }
+
+    /// The margin a picture is drawn with doubles while ink reaches into its outer half, up to the
+    /// page: ink a little past it never takes a canvas the size of the page (#3673).
+    #[test]
+    fn a_pictures_margin_grows_with_its_ink() {
+        use tiny_skia::IntRect;
+        let own = IntRect::from_xywh(1000, 1000, 10, 10).unwrap();
+        // The widths of the areas drawn, and the ink's, for ink reaching `past` the box's right side.
+        let drawn = |past: i32| {
+            let mut widths = Vec::new();
+            let ((), area, ink) = crate::layout::with_room(own, (10_000, 10_000), 100, |area| {
+                widths.push(area.width());
+                let right = (own.right() + past).min(area.right());
+                Some(((), IntRect::from_ltrb(own.left(), own.top(), right, own.bottom())?))
+            })
+            .unwrap();
+            assert!(area.left() <= ink.left() && ink.right() <= area.right(), "{area:?} {ink:?}");
+            (widths, ink.width())
+        };
+        assert_eq!(drawn(0), (vec![210], 10));
+        assert_eq!(drawn(150), (vec![210, 410, 810], 160));
+        // To the page's edge, and no further.
+        let (widths, ink) = drawn(20_000);
+        assert_eq!((widths.last(), ink), (Some(&10_000), 9_000));
+    }
+
     #[test]
     fn cropped_images_use_their_actual_pixel_bounds() {
         let (mut layout, mut maps, _) = page();
@@ -648,12 +801,14 @@ mod tests {
         let [x, y, w, h] = bounds;
         let k = PT_PER_MM * 36.0 / 96.0;
         assert_eq!(x, 0.0);
-        assert!((y * k - (70.2 * k).floor()).abs() < 1e-9);
+        // From the pixel above its box's top one, which the placeholder's edge line reaches (#3673).
+        let top = (70.2 * k).floor();
+        assert!((y * k - (top - 1.0)).abs() < 1e-9, "{}", y * k);
         assert!((w * k - f64::from(pm.width())).abs() < 1e-9);
         assert!((h * k - f64::from(pm.height())).abs() < 1e-9);
         let (svg, _) = layout_svg(&layout, &mut maps, 36.0, &info).unwrap();
-        // Placed at its pixel bounds, as its picture would be.
-        assert!(svg.contains(&format!(r#"<g transform="translate({} {}) scale("#, num(x), num(y))), "{svg}");
+        // Kept as vectors, placed at its box's pixel bounds: a recording cuts nothing at them.
+        assert!(svg.contains(&format!(r#"<g transform="translate({} {}) scale("#, num(x), num(top / k))), "{svg}");
         layout.element_mut(id).unwrap().x = 110.0;
         assert!(render_element(&layout, id, &mut maps, 36.0, (&info, &Default::default()), &mut None).unwrap().is_none());
         assert!(layout_svg(&layout, &mut maps, 36.0, &info).is_ok(), "an off-page image is harmless");

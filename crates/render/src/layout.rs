@@ -335,8 +335,18 @@ pub fn page_scale_notice(layout: &Layout, dpi: f64, format: &str) -> Option<Stri
     })
 }
 
-/// One element on transparency, allocating only its on-page pixel bounds.
-/// Outer `None` means rendering failed; inner `None` means the element is off-page.
+/// How far beyond its box, in millimetres, an element is first drawn for a picture
+/// ([`render_element`]), besides half its longer side: past where labels and halos reach, so one
+/// drawing is enough for most.
+const PICTURE_MARGIN_MM: f64 = 50.0;
+
+/// One element on transparency, cut to the on-page pixel bounds of its box and of whatever it
+/// draws past it (a turned north arrow, a halo, labels wider than their box), so the picture can be
+/// larger than the box (#3673). It is drawn with a margin round its box, and again with more while
+/// it draws far into that margin ([`with_room`]). The first margin is [`PICTURE_MARGIN_MM`] plus
+/// half the box's longer side, which holds whatever is turned about the box's middle, joined to the
+/// rest or not (a compass's `N` over a tall box stands clear of its rose).
+/// Outer `None` means rendering failed; inner `None` means the element's box is off the page.
 /// A fatal source error is retained for the composed SVG's revision check and error report.
 pub(crate) fn render_element(
     layout: &Layout,
@@ -346,9 +356,65 @@ pub(crate) fn render_element(
     page: (&PageInfo, &Env),
     source_error: &mut Option<String>,
 ) -> Option<Option<(Pixmap, [f64; 4])>> {
-    let Some((bounds, k, mm)) = element_bounds(layout, id, dpi)? else { return Some(None) };
-    let pm = draw_page(layout, maps, page, k, bounds, Some(id), None, (&mut PagePending::default(), true), source_error)?.into_pixmap();
-    Some(Some((pm, mm)))
+    let Some((own, k, _)) = element_bounds(layout, id, dpi)? else { return Some(None) };
+    let (w, h, _) = page_geometry(layout, dpi);
+    let longer = layout.element(id).map_or(0.0, |e| e.w.max(e.h));
+    let margin = ((PICTURE_MARGIN_MM + longer / 2.0) * k).ceil() as i32;
+    let (pm, area, ink) = with_room(own, (w as i32, h as i32), margin, |area| {
+        let pm = draw_page(layout, maps, page, k, area, Some(id), None, (&mut PagePending::default(), true), source_error)?.into_pixmap();
+        let box_on_area = tiny_skia::IntRect::from_xywh(own.x() - area.x(), own.y() - area.y(), own.width(), own.height())?;
+        let found = with_ink(&pm, box_on_area)?;
+        let on_page = tiny_skia::IntRect::from_xywh(found.x() + area.x(), found.y() + area.y(), found.width(), found.height())?;
+        Some((pm, on_page))
+    })?;
+    let cut = pm.as_ref().clone_rect(tiny_skia::IntRect::from_xywh(ink.x() - area.x(), ink.y() - area.y(), ink.width(), ink.height())?)?;
+    let mm = [f64::from(ink.x()) / k, f64::from(ink.y()) / k, f64::from(ink.width()) / k, f64::from(ink.height()) / k];
+    Some(Some((cut, mm)))
+}
+
+/// Draws the box `own` of a `w` × `h` page with `margin` pixels round it, as far as the page goes:
+/// `draw` is given that area and gives back what it drew and where on the page the box and its ink
+/// are. While the ink reaches into the outer half of a side of the margin the page goes on past,
+/// where more of it could lie beyond, it is drawn again with twice the margin, one drawing held at
+/// a time. Gives the last drawing, its area and the ink's place.
+pub(crate) fn with_room<T>(
+    own: tiny_skia::IntRect,
+    (w, h): (i32, i32),
+    mut margin: i32,
+    mut draw: impl FnMut(tiny_skia::IntRect) -> Option<(T, tiny_skia::IntRect)>,
+) -> Option<(T, tiny_skia::IntRect, tiny_skia::IntRect)> {
+    loop {
+        let area = tiny_skia::IntRect::from_ltrb(
+            own.left().saturating_sub(margin).max(0),
+            own.top().saturating_sub(margin).max(0),
+            own.right().saturating_add(margin).min(w),
+            own.bottom().saturating_add(margin).min(h),
+        )?;
+        let (drawn, ink) = draw(area)?;
+        let outer_half = margin / 2;
+        let beyond = (area.left() > 0 && ink.left() < area.left() + outer_half)
+            || (area.top() > 0 && ink.top() < area.top() + outer_half)
+            || (area.right() < w && ink.right() > area.right() - outer_half)
+            || (area.bottom() < h && ink.bottom() > area.bottom() - outer_half);
+        if !beyond {
+            return Some((drawn, area, ink));
+        }
+        margin = margin.saturating_mul(2).max(2);
+    }
+}
+
+/// `own` widened to every pixel of `pm` that isn't clear.
+fn with_ink(pm: &Pixmap, own: tiny_skia::IntRect) -> Option<tiny_skia::IntRect> {
+    let (mut left, mut top, mut right, mut bottom) = (own.left(), own.top(), own.right(), own.bottom());
+    let inked = |p: &tiny_skia::PremultipliedColorU8| p.alpha() > 0;
+    for (y, row) in (0..).zip(pm.pixels().chunks_exact(pm.width() as usize)) {
+        if let Some(first) = row.iter().position(inked) {
+            let last = row.iter().rposition(inked).unwrap_or(first);
+            (left, right) = (left.min(first as i32), right.max(last as i32 + 1));
+            (top, bottom) = (top.min(y), bottom.max(y + 1));
+        }
+    }
+    tiny_skia::IntRect::from_ltrb(left, top, right, bottom)
 }
 
 /// [`render_element`] kept as vectors (see [`render_drawing`]): the element alone, recorded in
