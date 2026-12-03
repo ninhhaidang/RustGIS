@@ -302,11 +302,37 @@ fn render_drawing_inner(
 
 /// Page pixel dimensions and the shared millimetre scale, capped to the renderer's budget.
 pub(crate) fn page_geometry(layout: &Layout, dpi: f64) -> (u32, u32, f64) {
-    let ppp = (if dpi.is_finite() { dpi } else { 96.0 } / 96.0).clamp(0.25, 8.0);
-    let k = PT_PER_MM * ppp;
+    let k = asked_scale(dpi);
     let k = k.min((MAX_PIXELS / (layout.width * layout.height).max(1.0)).sqrt());
     let (w, h) = ((layout.width * k).clamp(1.0, MAX_SIDE), (layout.height * k).clamp(1.0, MAX_SIDE));
     (w as u32, h as u32, k.min(w / layout.width).min(h / layout.height))
+}
+
+/// The pixels a millimetre `dpi` asks for, as a page is drawn at it before its budget cuts it.
+fn asked_scale(dpi: f64) -> f64 {
+    PT_PER_MM * (if dpi.is_finite() { dpi } else { 96.0 } / 96.0).clamp(0.25, 8.0)
+}
+
+/// What a page's budget ([`MAX_SIDE`], `MAX_PIXELS`) does to an export of `format` ("PNG", "PDF" or
+/// "SVG") at `dpi` (#3463): `None` when the page is drawn at the resolution asked, else the
+/// notice that it is drawn at a lower one, with that dpi. A page that can't be drawn at all is an
+/// error where it is drawn, so it has none.
+pub fn page_scale_notice(layout: &Layout, dpi: f64, format: &str) -> Option<String> {
+    let asked = asked_scale(dpi);
+    let (w, h, k) = page_geometry(layout, dpi);
+    // Not `k < asked`: the side limits give `k` back an ulp short on every ordinary page.
+    if !(k.is_finite() && k > 0.0 && k < asked * (1.0 - 1e-6)) {
+        return None;
+    }
+    let dpi_of = |k: f64| k * 96.0 / PT_PER_MM;
+    // The dpi drawn at is floored, as Capture To Clipboard says it; the one asked is rounded.
+    let (drawn, wanted) = (dpi_of(k).floor(), dpi_of(asked).round());
+    let limits = format!("a page holds at most {MAX_SIDE:.0} pixels a side and {:.0} million pixels in all", MAX_PIXELS / 1e6);
+    Some(if format == "PNG" {
+        format!("The PNG is drawn at {drawn} dpi, not the {wanted} dpi asked: {limits}, so it is {w} × {h} pixels")
+    } else {
+        format!("The {format}'s pictures and the detail of its vectors are drawn at {drawn} dpi, not the {wanted} dpi asked: {limits}")
+    })
 }
 
 /// One element on transparency, allocating only its on-page pixel bounds.
@@ -1362,3 +1388,7 @@ mod tests;
 #[cfg(test)]
 #[path = "layout/extent_tests.rs"]
 mod extent_tests;
+
+#[cfg(test)]
+#[path = "layout/page_scale_tests.rs"]
+mod page_scale_tests;

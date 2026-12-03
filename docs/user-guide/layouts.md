@@ -1162,6 +1162,10 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   page. In the browser and on phones, **Export** opens a menu: pick the resolution (96, 150 or
   300 dpi; 150 at first) and then **PDF**, **PNG** or **SVG**, which downloads the layout in that
   format. The `ui.exportLayout` command takes the same choices as `"format"` and `"dpi"`.
+  A page that would pass 12,000 pixels a side, or 60 million pixels in all (25 million in the
+  browser), is drawn at a lower dpi, and the export says which, with the loss code
+  [`approximated.resolution`](loss-codes.md#approximated.resolution): a PNG at that dpi, a PDF's or
+  SVG's pictures and the detail of its vectors.
   **Print** opens the PDF in the system viewer on desktop; **Save Layout File** and
   **Import Layout** move layouts between projects (`.rgislayout`).
 - **Capture To Clipboard** copies an image of the current page at 192 dpi, with any text still being

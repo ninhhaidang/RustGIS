@@ -154,6 +154,8 @@ mod layout_chart_notices;
 
 #[path = "tests/layout_credits.rs"]
 mod layout_credits;
+#[path = "tests/layout_page_scale.rs"]
+mod layout_page_scale;
 #[path = "tests/map_credits.rs"]
 mod map_credits;
 

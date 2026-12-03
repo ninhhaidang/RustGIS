@@ -61,7 +61,7 @@ fn layout_bytes_for(
 /// millimetres from the page's top left), drawn at that `dpi` rather than cut out of the whole
 /// page: what the assistant's `view_map` shows of a layout. It says what exporting the page says
 /// of it: texts cut off, named fonts still being read, frames drawn without their cast shadows,
-/// pictures drawn as a grey box, charts' notices.
+/// pictures drawn as a grey box, charts' notices, and a whole page drawn at a lower dpi than asked.
 pub fn layout_png(s: &mut Session, li: usize, dpi: f64, region: Option<[f64; 4]>) -> Result<Vec<u8>, String> {
     let img = layout_page(s, li, dpi, region, |layout, maps, info| match region {
         Some(r) => rustgis_render::layout::render_region(layout, maps, dpi, info, r),
@@ -144,6 +144,10 @@ pub(super) fn layout_page(
     say_pictures_not_drawn(s, &grey, "");
     for note in rustgis_render::layout::profiles_notice(&profiles, 1) {
         s.warn(note);
+    }
+    // A region has a budget of its own: only the whole page is said.
+    if region.is_none() {
+        say_page_scale(s, rustgis_render::layout::page_scale_notice(&layout, dpi, "PNG"));
     }
     Ok(img)
 }
@@ -380,6 +384,7 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         s.warn(note);
     }
     pictured_notices(s, &frames_pictured, &pages_pictured);
+    say_page_scale(s, rustgis_render::layout::page_scale_notice(&saved, dpi, if pdf { "PDF" } else { "PNG" }));
     georeference_notices(s, &left_out, &by_corners, pages.len());
     if !pdf {
         return png.ok_or_else(|| "nothing to draw".to_string());
@@ -388,6 +393,14 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         crate::cmd::exports::held_to(download, |limit| rustgis_render::pdf::write_with_within(&pages, &saved.name, options, limit))?;
     outlined_notice(s, &outlined);
     Ok(bytes)
+}
+
+/// Says that a page past the renderer's budget is drawn at a lower dpi than asked (#3463), as the
+/// approximation it is: once, whatever the pages of a series.
+fn say_page_scale(s: &mut Session, note: Option<String>) {
+    if let Some(note) = note {
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedResolution, note.into());
+    }
 }
 
 /// Says which faces a PDF set in outlines though its text was to be in fonts (#1815), with why:
@@ -609,6 +622,7 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     let layout = s.project.layouts.get(li).ok_or("no layout")?;
     let clipped = rustgis_render::layout::clipped_text(layout, &s.project.maps, dpi, &info);
     let note = rustgis_render::layout::clipped_text_notice(layout, &clipped);
+    let scale = rustgis_render::layout::page_scale_notice(layout, dpi, "SVG");
     let gaps = rustgis_render::layout::sections_not_drawn(layout, &s.project.maps).into_iter().map(|g| (g, 1)).collect();
     let grey = rustgis_render::layout::pictures_not_drawn(layout);
     let profiles: ProfileNotes = rustgis_render::layout::profiles_not_drawn(layout, &s.project.maps).into_iter().map(|n| (n, 1)).collect();
@@ -648,5 +662,6 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
         s.warn(note);
     }
     pictured_notices(s, &pictured, &[]);
+    say_page_scale(s, scale);
     Ok(text)
 }
