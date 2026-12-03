@@ -2535,3 +2535,15 @@ fn a_tables_sort_of_text_keeps_the_comparators_order() {
         }
     }
 }
+
+/// A map series' page shows a feature with its margin alone, however small (a parcel isn't lost
+/// in a kilometre around it); a lone point, with no size to take a margin of, 0.01° around it.
+#[test]
+fn a_series_page_shows_a_small_feature_with_its_margin_alone() {
+    let parcel = rustgis_geom::Extent::new(7.0, 46.0, 7.002, 46.001);
+    let shown = series_extent(&parcel, 0.1);
+    assert!((shown.width() - 0.0024).abs() < 1e-12 && (shown.height() - 0.0012).abs() < 1e-12, "{shown:?}");
+    let point = rustgis_geom::Extent::new(7.0, 46.0, 7.0, 46.0);
+    let shown = series_extent(&point, 0.1);
+    assert!((shown.width() - 0.02).abs() < 1e-12 && (shown.height() - 0.02).abs() < 1e-12, "{shown:?}");
+}

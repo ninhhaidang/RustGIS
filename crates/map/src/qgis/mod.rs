@@ -15,6 +15,8 @@ mod expr;
 mod labels;
 mod layout;
 #[cfg(test)]
+mod layout_atlas_tests;
+#[cfg(test)]
 mod layout_grid_tests;
 #[cfg(test)]
 mod layout_legend_tests;
@@ -42,7 +44,10 @@ use crate::effects::Blend;
 use crate::symbology::{Labeling, LineStroke, MarkerRotation, Renderer};
 pub use annotation::{Annotation, MAX_ITEMS as MAX_ANNOTATIONS};
 pub use expr::{reads_measure, to_sql};
-pub use layout::{LayoutFrame, LayoutPicture, LayoutTable, MAX_LAYOUTS, ProjectLayout, picture_named, unquoted_field};
+pub use layout::{
+    ATLAS_TEXTS_LEFT, LayoutFrame, LayoutPicture, LayoutSeries, LayoutTable, MAX_LAYOUTS, ProjectLayout, atlas_texts, picture_named,
+    unquoted_field,
+};
 use rustgis_data::loss::LossCode;
 pub use source::{
     ImageSource, MAX_MEMORY_FIELDS, Source, VirtualFrom, WebOptions, check_resolved_image_source, is_drive_relative, is_relative,

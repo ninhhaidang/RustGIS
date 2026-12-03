@@ -286,6 +286,15 @@ pub struct MapSeries {
     pub page: usize,
 }
 
+/// What a map series' frame shows of a page's feature extent `e` (longitude/latitude): it with
+/// `margin` of its width and height on each side. A lone point, which has no size to take a
+/// margin of, gets 0.01° around it; a feature of any size gets its margin alone, however small it
+/// is.
+pub fn series_extent(e: &rustgis_geom::Extent, margin: f64) -> rustgis_geom::Extent {
+    let point = e.width() <= 0.0 && e.height() <= 0.0;
+    e.padded(margin, if point { 0.01 } else { 0.0 })
+}
+
 /// The index layer currently cannot resolve map series rows.
 #[derive(Clone, Debug)]
 pub struct IncompleteSeriesIndex<'a> {

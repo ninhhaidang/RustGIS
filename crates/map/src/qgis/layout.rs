@@ -6,10 +6,11 @@
 //! page in millimetres, a turned label turned about its centre as QGIS turns it. Its scale bars,
 //! north arrows, map overviews ([`surround`]) and legends ([`legend`]) show their map's frame, and
 //! a map item's first grid becomes its frame's ([`grid`]) (piece 12b). An attribute table's first
-//! frame becomes a table of its layer ([`table`], piece 12c).
+//! frame becomes a table of its layer ([`table`], piece 12c), and its atlas a map series of the
+//! first map following it on each page ([`atlas`]).
 //!
 //! What a RustGIS layout has no place for is noted, counted over all the layouts: HTML and the
-//! other item kinds, the atlas, groups, blending, and settings set by expressions. A QGIS 2
+//! other item kinds, groups, blending, and settings set by expressions. A QGIS 2
 //! composer isn't read.
 
 use roxmltree::Node;
@@ -50,6 +51,26 @@ pub struct ProjectLayout {
     pub pictures: Vec<LayoutPicture>,
     /// Its attribute tables and the layers they list.
     pub tables: Vec<LayoutTable>,
+    /// Its map series, of the QGIS layout's atlas: the engine finds its layer and page names.
+    pub series: Option<LayoutSeries>,
+}
+
+/// The map series a [`ProjectLayout`] has from its QGIS layout's atlas, before the engine finds
+/// the layer it steps through as it came in, and the field naming its pages.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutSeries {
+    /// The map frame it steps: the first map item following the atlas on its page.
+    pub frame: u32,
+    /// The coverage layer, by its index in [`super::Project::layers`].
+    pub layer: usize,
+    /// Its page name expression, as QGIS writes it: a field's name, raw or in double quotes,
+    /// names its pages; empty, none (QGIS prints an empty name).
+    pub name: String,
+    /// The space around each page's feature, as a map series takes it (each side's share of the
+    /// feature's extent).
+    pub margin: f64,
+    /// The first page of its atlas made a series: an atlas is counted in the notes there.
+    pub first: bool,
 }
 
 /// An attribute table of a [`ProjectLayout`] and the project's layer it lists: the engine lists
@@ -98,7 +119,15 @@ pub(super) struct Tally {
     grid: grid::Counts,
     /// The project's coordinate system, which a map item without one of its own shows.
     project_crs: Option<String>,
-    atlases: usize,
+    /// The atlas of the QGIS layout being read, and what the layouts' atlases count.
+    atlas_of: Option<atlas::Atlas>,
+    atlas: atlas::Counts,
+    /// Whether the label being read is on a page with a map following the atlas, and that atlas
+    /// names its pages.
+    atlas_here: Option<bool>,
+    /// The QGIS layout being read has an atlas switched on that is left out: its labels print
+    /// its page as written.
+    atlas_left: bool,
     locked_layers: usize,
     turned_items: usize,
     blended: usize,
@@ -281,11 +310,20 @@ pub(super) struct Tally {
     bar_text_sizes: usize,
 }
 
+mod atlas;
 mod grid;
 mod legend;
 mod surround;
 mod table;
+pub use atlas::{ATLAS_TEXTS_LEFT, atlas_texts};
 pub use table::unquoted_field;
+
+/// The map series' margin for a QGIS atlas map's, and whether it was brought within a series',
+/// for the tests.
+#[cfg(test)]
+pub(super) fn atlas_margin(qgis: f64) -> (f64, bool) {
+    atlas::series_margin_of(qgis)
+}
 
 /// The most columns of an attribute table read ([`table::MAX_TABLE_COLUMNS`]), for the tests.
 #[cfg(test)]
@@ -406,9 +444,6 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
         let (paper, paper_rough) = collection_paper;
         pages = vec![Slot { top: Some(0.0), page: Some(Page { top: 0.0, w: 210.0, h: 297.0 }), paper, paper_rough, layout: None }];
     }
-    if child(node, "Atlas").is_some_and(|a| a.attribute("enabled") == Some("1")) {
-        tally.atlases += 1;
-    }
     let mut layouts: Vec<ProjectLayout> = Vec::new();
     for (i, slot) in pages.iter_mut().enumerate() {
         let Some(p) = &slot.page else { continue };
@@ -431,7 +466,7 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
         layout.paper = slot.paper;
         tally.papers += usize::from(slot.paper_rough);
         slot.layout = Some(n);
-        layouts.push(ProjectLayout { layout, frames: Vec::new(), pictures: Vec::new(), tables: Vec::new() });
+        layouts.push(ProjectLayout { layout, frames: Vec::new(), pictures: Vec::new(), tables: Vec::new(), series: None });
     }
     // The items bottom first, as QGIS draws them (by `zValue`, ties in the file's order, which
     // lists them top first).
@@ -454,9 +489,13 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
     tally.maps.clear();
     tally.linked.clear();
     tally.known = surround::known_maps(&items, &pages, dpi);
+    // Its atlas, read before its items: a label prints its page where a map follows it.
+    tally.atlas_left = false;
+    tally.atlas_of = atlas::read(node, &items, &pages, dpi, tally);
     for (_, _, item) in items {
         read_item(item, &pages, &mut layouts, &multiframes, dir, dpi, tally);
     }
+    atlas::finish(&mut layouts, tally);
     // Its scale bars, north arrows and overviews, each with its map's frame on its page.
     surround::link(&mut layouts, tally);
     // A page without a map shows the project's title as written (a frame shows its map's name).
@@ -915,6 +954,7 @@ fn map_item(item: Node, place: &Placed, id: Option<String>, target: &mut Project
     }
     let element = target.layout.add(name_or(id, "Map"), (place.x, place.y, place.w, place.h), kind);
     target.frames.push(LayoutFrame { element, extent, crs });
+    atlas::drive(item, element, target, tally);
     // The surrounds and overviews of its map find its frame by its id.
     if let Some(uuid) = item.attribute("uuid").map(str::trim).filter(|u| !u.is_empty()) {
         tally.maps.entry((uuid.to_string(), place.page)).or_insert(element);
@@ -946,7 +986,9 @@ fn label_item(
     let plain = if html { annotation::plain(raw) } else { raw.to_string() };
     let titles = tally.project_title;
     tally.stopped = false;
+    tally.atlas_here = tally.atlas_of.as_ref().filter(|a| a.pages.contains(&place.page)).map(atlas::Atlas::named);
     let text = tokens(&plain, tally, (place.number, place.pages), layout);
+    tally.atlas_here = None;
     let (titles, stopped) = (tally.project_title - titles, tally.stopped);
     // Counted once per label, however many times it shows the title.
     tally.project_title -= titles.saturating_sub(1);
@@ -1103,10 +1145,15 @@ pub(super) fn tokens(text: &str, tally: &mut Tally, (page, pages): (usize, usize
         let expr = after[..close].trim();
         let compact: String = expr.chars().filter(|c| !c.is_whitespace()).collect::<String>().to_ascii_lowercase();
         // A layout of several pages is a layout a page: its page's number, and how many.
+        // On a map series' page, `{page}` and `{pages}` count its features: the layout's page
+        // is its number.
         let (number, count) = ((page + 1).to_string(), pages.to_string());
+        let numbered = pages > 1 || tally.atlas_here.is_some();
+        // An atlas's page on a page without its map: kept as written, said as that.
+        let elsewhere = tally.atlas_here.is_none() && tally.atlas_of.is_some();
         let token = match compact.as_str() {
-            "@layout_page" => Some(if pages > 1 { number.as_str() } else { "{page}" }),
-            "@layout_numpages" => Some(if pages > 1 { count.as_str() } else { "{pages}" }),
+            "@layout_page" => Some(if numbered { number.as_str() } else { "{page}" }),
+            "@layout_numpages" => Some(if numbered { count.as_str() } else { "{pages}" }),
             "@layout_name" => {
                 // Written out within what an import writes of names and titles, charged for the
                 // part a text keeps (its characters before this at least those of `out` without
@@ -1125,7 +1172,11 @@ pub(super) fn tokens(text: &str, tally: &mut Tally, (page, pages): (usize, usize
                     Some(name.as_str())
                 }
             }
-            "@atlas_pagename" => Some("{pageName}"),
+            "@atlas_pagename" | "@atlas_featurenumber" | "@atlas_totalfeatures" if elsewhere || tally.atlas_left => None,
+            // QGIS prints an empty name for an atlas without a page name expression.
+            "@atlas_pagename" => Some(if tally.atlas_here == Some(false) { "" } else { "{pageName}" }),
+            "@atlas_featurenumber" if tally.atlas_here.is_some() => Some("{page}"),
+            "@atlas_totalfeatures" if tally.atlas_here.is_some() => Some("{pages}"),
             "@map_scale" => {
                 tally.formats += 1;
                 Some("{scale}")
@@ -1159,7 +1210,12 @@ pub(super) fn tokens(text: &str, tally: &mut Tally, (page, pages): (usize, usize
         match token {
             Some(t) => out.push_str(t),
             None => {
-                tally.expressions += 1;
+                let atlas = matches!(compact.as_str(), "@atlas_pagename" | "@atlas_featurenumber" | "@atlas_totalfeatures");
+                if elsewhere && atlas {
+                    tally.atlas.texts += 1;
+                } else {
+                    tally.expressions += 1;
+                }
                 written(&mut out, &rest[open..open + 2 + close + 2], tally);
             }
         }
@@ -1450,7 +1506,6 @@ impl Tally {
             (self.table_cells, "attribute tables' background colours and cell styles"),
             (self.html, "HTML frames"),
             (self.markers, "marker items"),
-            (self.atlases, "atlases"),
             (self.svg, "SVG pictures (RustGIS's pictures are PNG or JPEG)"),
             (self.no_picture, "pictures that name no file"),
             (self.unplaced, "items whose place or shape doesn't read"),
@@ -1670,6 +1725,7 @@ impl Tally {
         // What their symbols and sizes noted, as theirs.
         report.merge_as("print layouts", &self.notes);
         self.grid.say(report);
+        self.atlas.say(report);
         if self.unread_texts > 0 {
             report.skipped("", format!("its print layouts' labels' {} ({})", self.unread_text.join(", "), self.unread_texts));
         }

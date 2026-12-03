@@ -45318,6 +45318,7 @@ mod ogc_server;
 
 mod ogc_dataset;
 
+mod qgis_atlas;
 mod qgis_import_ahead;
 mod qgis_layouts;
 mod qgis_services;

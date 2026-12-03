@@ -89,7 +89,7 @@ pub(in crate::cmd::layout) fn series_page(s: &mut Session, p: &Value) -> CmdResu
     let e = layer.rows_extent([page]);
     let name = if page < n { rustgis_map::layout::series_page_name(layer, field, page) } else { String::new() };
     if !e.is_empty() {
-        set_frame(s, li, sr.frame, &e.padded(sr.margin, 0.01))?;
+        set_frame(s, li, sr.frame, &rustgis_map::layout::series_extent(&e, sr.margin))?;
     }
     if let Some(sr) = s.project.layouts.get_mut(li).and_then(|l| l.series.as_mut()) {
         sr.page = page;

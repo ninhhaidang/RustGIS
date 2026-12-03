@@ -1198,8 +1198,9 @@ first page; the displayed `{page}` starts at 1.
 
 The frame fits each feature's extent anew, so its scale varies by page. `margin` is a fraction
 of the feature's longitude/latitude extent added on **each side**: `0.1` (the default) adds
-10% of its width on the left and right, and 10% of its height above and below, with at least
-0.01° on each side. Bind a scale bar to the series frame; `{scale}` text uses the layout's first
+10% of its width on the left and right, and 10% of its height above and below, however small
+the feature; a lone point, which has no size to take a margin of, shows 0.01° around it. Bind a
+scale bar to the series frame; `{scale}` text uses the layout's first
 map frame, so keep the series on that frame when using it. A feature without geometry or with
 an empty extent leaves the frame at the preceding view.
 

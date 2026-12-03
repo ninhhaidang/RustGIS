@@ -1669,6 +1669,58 @@ def layout_tables():
 
 
 attempt("layout tables", layout_tables)
+
+
+# A layout's atlas (piece 12c of #882, second part): the polygons as its coverage layer, its pages
+# named by their "name", a map following it at its margin and an overview map that doesn't, and a
+# label printing the page's name, its number and how many pages there are.
+def layout_atlas():
+    from qgis.core import QgsLayoutItemPage, QgsLayoutExporter
+    mm = Qgis.LayoutUnit.Millimeters
+    p = new_project()
+    p.setTitle("Atlas")
+    pts, polys = layer("points"), layer("polygons")
+    p.addMapLayers([pts, polys])
+    lay = QgsPrintLayout(p)
+    lay.initializeDefaults()
+    lay.setName("Atlas")
+    lay.pageCollection().page(0).setPageSize("A4", QgsLayoutItemPage.Orientation.Landscape)
+    m = QgsLayoutItemMap(lay)
+    lay.addLayoutItem(m)
+    m.attemptMove(QgsLayoutPoint(10, 20, mm))
+    m.attemptResize(QgsLayoutSize(180, 150, mm))
+    m.setExtent(QgsRectangle(2696300, 1261200, 2698000, 1262475))
+    m.setFrameEnabled(True)
+    m.setAtlasDriven(True)
+    m.setAtlasMargin(0.25)
+    m.setAtlasScalingMode(QgsLayoutItemMap.AtlasScalingMode.Auto)
+    o = QgsLayoutItemMap(lay)
+    lay.addLayoutItem(o)
+    o.attemptMove(QgsLayoutPoint(200, 20, mm))
+    o.attemptResize(QgsLayoutSize(87, 70, mm))
+    o.setExtent(QgsRectangle(2696300, 1261200, 2698000, 1262475))
+    o.setFrameEnabled(True)
+    title = QgsLayoutItemLabel(lay)
+    lay.addLayoutItem(title)
+    title.setText("[% @atlas_pagename %], page [% @atlas_featurenumber %] of [% @atlas_totalfeatures %]")
+    title.attemptMove(QgsLayoutPoint(10, 5, mm))
+    title.attemptResize(QgsLayoutSize(180, 10, mm))
+    atlas = lay.atlas()
+    atlas.setCoverageLayer(polys)
+    atlas.setPageNameExpression('"name"')
+    atlas.setEnabled(True)
+    p.layoutManager().addLayout(lay)
+    save_project(p, "layout-atlas")
+    os.makedirs(os.path.join(OUT, "renders"), exist_ok=True)
+    settings = QgsLayoutExporter.ImageExportSettings()
+    settings.dpi = 96
+    atlas.beginRender()
+    atlas.seekTo(0)
+    QgsLayoutExporter(lay).exportToImage(os.path.join(OUT, "renders", "Atlas.png"), settings)
+    atlas.endRender()
+
+
+attempt("layout atlas", layout_atlas)
 attempt("all styles project", all_styles)
 
 
