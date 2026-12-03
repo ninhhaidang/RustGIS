@@ -155,7 +155,7 @@ fn hide_zero(sym: Symbol) -> Symbol {
 }
 
 /// Scales point marks and their offsets together, for both map drawing and size legends.
-fn scaled_marks(strokes: &[LineStroke], k: f32) -> Vec<LineStroke> {
+pub(crate) fn scaled_marks(strokes: &[LineStroke], k: f32) -> Vec<LineStroke> {
     strokes
         .iter()
         .map(|st| {
@@ -357,6 +357,15 @@ impl<'a> Styler<'a> {
         }
     }
 
+    /// The row's size from a Proportional Symbols renderer: the marks scale with it as with an
+    /// expression's size. None under another renderer, or where it isn't a finite number.
+    fn proportional_size(&self, row: usize) -> Option<f32> {
+        matches!(self.layer.renderer, crate::Renderer::Proportional { .. })
+            .then(|| self.layer.symbol(row).size)
+            .filter(|s| s.is_finite())
+            .map(|s| s.clamp(0.0, MAX_SIZE))
+    }
+
     /// The class's symbol sized by the size mapping, then with the expressions' values.
     fn apply(&self, row: usize, mut sym: Symbol) -> Symbol {
         if let Some(size) = self.mapped_size(row) {
@@ -366,7 +375,8 @@ impl<'a> Styler<'a> {
             Some(b) => b.apply(&self.layer.dataset, row, sym),
             None => sym,
         };
-        if self.sized.is_some() { hide_zero(sym) } else { sym }
+        // A size mapping's or Proportional Symbols' size of 0 draws nothing.
+        if self.sized.is_some() || matches!(self.layer.renderer, crate::Renderer::Proportional { .. }) { hide_zero(sym) } else { sym }
     }
 
     pub fn symbol(&self, row: usize) -> Symbol {
@@ -390,7 +400,7 @@ impl<'a> Styler<'a> {
     }
 
     /// A point's marks (`strokes`, as [`Styler::style`] gives them) scaled with the size its
-    /// expression (else its size mapping) gives, against the symbol's own, as QGIS scales a marker
+    /// expression (else its size mapping, else its Proportional Symbols) gives, against the symbol's own, as QGIS scales a marker
     /// of several layers: their sizes and offsets. None at size 0. The marks as they are without
     /// either, or when the symbol's own size is 0 and there is nothing to scale against.
     pub fn marks(&self, row: usize, strokes: &'a [LineStroke]) -> std::borrow::Cow<'a, [LineStroke]> {
@@ -398,9 +408,11 @@ impl<'a> Styler<'a> {
         if strokes.is_empty() {
             return Cow::Borrowed(strokes);
         }
-        // The expression's size, else the size mapping's.
+        // The expression's size, else the size mapping's, else Proportional Symbols'.
         let by = self.by.as_ref().filter(|b| b.points).and_then(|b| b.number(&b.size, &self.layer.dataset, row));
-        let Some(size) = by.map(|v| (v as f32).clamp(0.0, MAX_SIZE)).or_else(|| self.mapped_size(row)) else {
+        let Some(size) =
+            by.map(|v| (v as f32).clamp(0.0, MAX_SIZE)).or_else(|| self.mapped_size(row)).or_else(|| self.proportional_size(row))
+        else {
             // A row the mapping leaves at its class's size: a class of size 0 is hidden, marks too.
             if self.sized.is_some() && self.base_symbol(row).size == 0.0 {
                 return Cow::Owned(Vec::new());
@@ -410,13 +422,14 @@ impl<'a> Styler<'a> {
         if size == 0.0 {
             return Cow::Owned(Vec::new());
         }
-        // The size the marks are drawn for: a Proportional renderer's base symbol's (it sizes the
-        // symbol per feature, not the marks), else the feature's class's.
+        // The size the marks are set for: a Proportional renderer's base symbol's (each feature's
+        // proportional size then scales them against it), else the feature's class's.
         let base = match &self.layer.renderer {
             crate::Renderer::Proportional { .. } => self.layer.renderer.base_symbol().size,
             _ => self.base_symbol(row).size,
         };
-        if base.is_nan() || base <= 0.0 {
+        // Already the size the marks are set for: nothing to scale.
+        if base.is_nan() || base <= 0.0 || size == base {
             return Cow::Borrowed(strokes);
         }
         Cow::Owned(scaled_marks(strokes, size / base))
@@ -537,8 +550,8 @@ mod tests {
         // Sized 0: none.
         l.symbol_by.size = Some("0".into());
         assert!(l.styler(None).marks(0, &l.line_strokes).is_empty());
-        // Proportional symbols size the symbol per feature, not the marks: they scale against the
-        // renderer's base size.
+        // Proportional symbols scale the marks with each feature's size, against the renderer's
+        // base size.
         let base_sym = l.symbol(0);
         l.renderer = crate::Renderer::Proportional {
             field: "pop".into(),
@@ -552,6 +565,71 @@ mod tests {
         let st = l.styler(None);
         assert_ne!(l.symbol(0).size, 10.0, "sized per feature");
         assert_eq!(st.marks(0, &l.line_strokes).first().and_then(|m| m.markers).map(|m| m.size), Some(20.0));
+    }
+
+    /// Proportional Symbols size a point's marks with its value, on the map and in the legend (#3400).
+    #[test]
+    fn proportional_symbols_scale_a_points_marks_with_each_features_size() {
+        use crate::symbology::{LineMark, LineMarkers, Marker};
+        let mut l = points();
+        let mark = |size: f32, along: f32| LineStroke {
+            markers: Some(LineMarkers { mark: LineMark::Marker(Marker::Circle), size, offset_along: along, ..LineMarkers::default() }),
+            offset: 1.0,
+            ..LineStroke::default()
+        };
+        l.line_strokes = vec![mark(10.0, 0.0), mark(2.0, 3.0)];
+        let base = Symbol { size: 10.0, ..l.symbol(0) };
+        let proportional = |min_size: f32, max_size: f32, base: Symbol| crate::Renderer::Proportional {
+            field: "pop".into(),
+            base,
+            min_size,
+            max_size,
+            min: 0.0,
+            max: 2e6,
+        };
+        l.renderer = proportional(5.0, 40.0, base);
+        let st = l.styler(None);
+        let shape = |row: usize| -> Vec<(f32, f32, f32)> {
+            st.marks(row, &l.line_strokes).iter().filter_map(|s| Some((s.markers?.size, s.markers?.offset_along, s.offset))).collect()
+        };
+        // 2e6 is the largest value, drawn 40 across: the stack four times its own size.
+        assert_eq!(shape(0), [(40.0, 0.0, 4.0), (8.0, 12.0, 4.0)]);
+        // 5e5 is a quarter of the range: 5 + 35 * 0.5.
+        assert_eq!(st.marks(2, &l.line_strokes).first().and_then(|m| m.markers).map(|m| m.size), Some(10.0 * 22.5 / 10.0));
+        // No value: the symbol's own size, the marks as they are.
+        assert!(matches!(st.marks(1, &l.line_strokes), std::borrow::Cow::Borrowed(_)));
+        // A size expression still wins.
+        l.symbol_by.size = Some("20".into());
+        assert_eq!(l.styler(None).marks(0, &l.line_strokes).first().and_then(|m| m.markers).map(|m| m.size), Some(20.0));
+        l.symbol_by.size = None;
+        // The legend's three sizes carry the marks at each size.
+        let rows = l.with_size_legend(l.renderer.legend());
+        let first: Vec<f32> = rows.iter().map(|e| e.strokes.first().and_then(|s| s.markers).map_or(-1.0, |m| m.size)).collect();
+        assert!((first[0] - 5.0).abs() < 1e-4 && (first[2] - 40.0).abs() < 1e-4 && first[0] < first[1] && first[1] < first[2], "{first:?}");
+        assert!(rows.iter().all(|e| e.strokes.len() == 2));
+        // Nothing to scale against, or no marks: the rows keep none of their own.
+        l.renderer = proportional(5.0, 40.0, Symbol { size: 0.0, ..base });
+        assert!(l.with_size_legend(l.renderer.legend()).iter().all(|e| e.strokes.is_empty()));
+        l.renderer = proportional(5.0, 40.0, base);
+        l.graphics = true;
+        assert!(l.with_size_legend(l.renderer.legend()).iter().all(|e| e.strokes.is_empty()));
+        l.graphics = false;
+        l.line_strokes.clear();
+        assert!(l.with_size_legend(l.renderer.legend()).iter().all(|e| e.strokes.is_empty()));
+        l.line_strokes = vec![mark(10.0, 0.0)];
+        // Hostile sizes leave the marks as they are, and a size of 0 draws nothing at all.
+        for hostile in [f32::NAN, f32::INFINITY] {
+            l.renderer = proportional(hostile, 40.0, base);
+            let st = l.styler(None);
+            assert!(st.marks(1, &l.line_strokes).iter().all(|s| s.markers.is_some_and(|m| m.size.is_finite())));
+            assert!(st.marks(0, &l.line_strokes).iter().all(|s| s.markers.is_some_and(|m| m.size.is_finite())));
+        }
+        l.renderer = proportional(0.0, 40.0, base);
+        l.dataset.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Float(0.0), Value::Text("z".into()), Value::Null]);
+        let (st, zero) = (l.styler(None), l.dataset.features.len() - 1);
+        assert!(st.marks(zero, &l.line_strokes).is_empty());
+        let gone = st.symbol(zero);
+        assert_eq!((gone.size, gone.fill.a(), gone.stroke.a()), (0.0, 0, 0));
     }
 
     #[test]

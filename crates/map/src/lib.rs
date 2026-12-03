@@ -2034,7 +2034,8 @@ impl Layer {
     /// A legend's colour classes with the sizes of [`Layer::size_by`] after them, where it applies:
     /// the smallest, middle and largest value, drawn as the first class is. No size rows for a field
     /// the layer doesn't have, which the map can't size by either, under a Size expression, or while
-    /// its points are aggregated into bins, which are drawn instead of them.
+    /// its points are aggregated into bins, which are drawn instead of them. Proportional Symbols'
+    /// own rows carry the layer's marks at each size.
     pub fn with_size_legend(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
         // Not under a Size expression either: where it gives a value it wins, so the rows would
         // show sizes the map doesn't draw.
@@ -2048,6 +2049,17 @@ impl Layer {
             let like = entries.first().map_or_else(|| self.renderer.base_symbol(), |e| e.symbol);
             let strokes = entries.first().map(|e| e.strokes.as_slice()).filter(|s| !s.is_empty()).unwrap_or(&self.line_strokes);
             entries.extend(s.legend(like, strokes));
+        }
+        // Proportional Symbols' rows draw the layer's marks at each size, as the map does.
+        if let Renderer::Proportional { base, .. } = &self.renderer
+            && !self.graphics
+            && !self.line_strokes.is_empty()
+            && base.size.is_finite()
+            && base.size > 0.0
+        {
+            for en in entries.iter_mut().filter(|e| e.sized && e.strokes.is_empty()) {
+                en.strokes = symbol_by::scaled_marks(&self.line_strokes, en.symbol.size / base.size);
+            }
         }
         entries
     }

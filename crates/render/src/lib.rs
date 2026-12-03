@@ -16979,6 +16979,34 @@ mod tests {
         assert!(kinds.contains(&"image") && !kinds.contains(&"points"), "{kinds:?}");
     }
 
+    /// Proportional Symbols size a point layer's stacked marks with each feature's value (#3400).
+    #[test]
+    fn proportional_symbols_draw_a_point_layers_marks_at_each_features_size() {
+        use rustgis_map::{LineMark, LineMarkers, Marker};
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let mut d = Dataset::new("p", GeometryType::Point, vec![rustgis_data::Field::new("a", rustgis_data::FieldType::Double)]);
+        for (x, v) in [(-0.6, 0.0), (0.6, 100.0)] {
+            d.push(Some(Geometry::Point(Coord::new(x, 0.0))), vec![rustgis_data::Value::Float(v)]);
+        }
+        let id = m.add_dataset(d);
+        let base = Symbol { size: 10.0, ..Symbol::default_for(GeometryType::Point, 0) };
+        let circle = LineMarkers { mark: LineMark::Marker(Marker::Circle), size: 10.0, ..LineMarkers::default() };
+        if let Some(l) = m.layer_mut(id) {
+            l.renderer =
+                rustgis_map::Renderer::Proportional { field: "a".into(), base, min_size: 5.0, max_size: 40.0, min: 0.0, max: 100.0 };
+            l.line_strokes =
+                vec![LineStroke { color: Some(Rgba::rgb(255, 0, 0)), width: Some(0.0), markers: Some(circle), ..LineStroke::default() }];
+        }
+        let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 1500.0, bearing: 0.0, pitch: 0.0 };
+        let view = View { width: 200.0, height: 200.0, pixels_per_point: 1.0, camera, sky: false };
+        let r = render(&mut m, &view).unwrap();
+        // The red pixels across the row through the points, left of the centre and right of it.
+        let red = |x: u32| r.pixmap.pixel(x, 100).is_some_and(|p| p.red() > 200 && p.green() < 60 && p.alpha() > 200);
+        let (small, large) = ((0..100).filter(|&x| red(x)).count(), (100..200).filter(|&x| red(x)).count());
+        assert!((3..=8).contains(&small) && (34..=42).contains(&large), "small {small}, large {large} px across");
+    }
+
     #[test]
     fn a_character_marker_draws_its_character_where_qgis_does_and_on_the_cpu() {
         use ab_glyph::Font;
