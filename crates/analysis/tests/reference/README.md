@@ -11,7 +11,11 @@ symmetric difference. Ring order, orientation and redundant vertices do not affe
 Boundary-only GEOS results and empty polygons count as absent. The comparison checks output
 validity and uses the fixed corpus's 0.1 ppm tolerance, scaled by the combined input area
 because rounding depends on the inputs even when the answer is tiny or empty. It counts
-polygon parts above that same area limit.
+polygon parts above that same area limit. If those counts differ, it also compares the interiors
+after eroding each answer by one step of the overlay grid, bounded by the combined input extent.
+Connections about two grid steps wide cannot determine the part count: each rounding moves a
+side by up to half a step, and Union's uncovered rows round twice. Area and validity still use
+the original, uneroded answers.
 
 From the repository root, build the reference test and pass the executable printed by Cargo:
 
@@ -35,5 +39,6 @@ overlay run that fails without a finding opens its own issue, which closes when 
 
 The default run also checks the inputs in `overlay-regressions/`. The Union fixture checks
 that a polygon touching the zone boundary leaves the correct number of pieces. The Clip
-fixture records a known split where individually rounded masks should meet. The default
-run permits that specific difference, and `--case` reports it as a failure.
+fixture checks that individually rounded masks leave no gap where their edges meet.
+The sub-grid neck fixture checks Erase and Union where projection leaves a connection narrower
+than one overlay grid step, which rounding collapses to a point.

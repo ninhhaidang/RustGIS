@@ -15,7 +15,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
-use geo::{Area, BooleanOps, Euclidean, HausdorffDistance, Length, MultiLineString, MultiPolygon};
+use geo::{Area, BooleanOps, CoordsIter, Euclidean, HausdorffDistance, Length, MultiLineString, MultiPolygon};
 use rustgis_analysis::convert::{to_multiline, to_multipolygon};
 use rustgis_analysis::{Inputs, Output};
 use rustgis_data::{Dataset, Geometry, Value};
@@ -394,7 +394,12 @@ fn generated_overlay_batch() {
         let projected = |name: &str| {
             layers.0[name].features.iter().map(|f| overlay_coordinates(f.geometry.as_ref().expect("generated polygon"))).collect::<Vec<_>>()
         };
-        let mut reply = serde_json::json!({"a": projected("a"), "b": projected("b")});
+        // Every operation's grid step is at most the step for the combined input extent. Use
+        // that bound so the oracle does not demand connections narrower than production's grid.
+        let polygons: Vec<_> =
+            layers.0.values().flat_map(|ds| ds.features.iter().filter_map(|f| f.geometry.as_ref()).filter_map(to_multipolygon)).collect();
+        let step = rustgis_data::overlay::grid_step(polygons.iter().flat_map(|m| m.coords_iter().map(|c| (c.x, c.y))));
+        let mut reply = serde_json::json!({"a": projected("a"), "b": projected("b"), "grid_step": step});
         for tool in case["tools"].as_array().expect("overlay tools").iter().map(|t| t.as_str().expect("tool id")) {
             let mask = match tool {
                 "clip" | "erase" => tool,

@@ -111,6 +111,16 @@ def clip_mask_seam(parts, mask, count):
     return len(polygon_parts(shapely.union_all([p.buffer(step) for p in parts]))) == count
 
 
+def resolved_parts(g, step, limit):
+    """Count substantial interiors after removing connections about two grid steps wide.
+
+    Area alone cannot resolve topology: two large pieces can share a sub-grid neck. Erode
+    both answers by one step only for the count; validity and unshared area use the originals.
+    Each rounding moves a side by up to half a step; Union's uncovered rows round twice.
+    """
+    return sum(p.area > limit for p in polygon_parts(g.buffer(-step, join_style="mitre")))
+
+
 def compare(tool, reply, a, b):
     """Return the first difference per tool. Area ignores ring direction, start and subdivisions."""
     rows = reply[tool]
@@ -144,6 +154,9 @@ def compare(tool, reply, a, b):
         parts = [p for p in actual.geoms if p.area > limit]
         n, m = len(parts), sum(p.area > limit for p in expected.geoms)
         if n != m:
+            step = reply["grid_step"]
+            if step and resolved_parts(actual, step, limit) == resolved_parts(expected, step, limit):
+                continue
             kind = MASK_SEAM if tool == "clip" and clip_mask_seam(parts, b, m) else "parts"
             return kind, f"{key}: {n} polygon parts, GEOS {m} (above {limit:.9g} m²)"
     return None
