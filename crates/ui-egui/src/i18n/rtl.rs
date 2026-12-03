@@ -34,7 +34,7 @@
 //! the screen can be put back in logical order.
 
 use rustgis_engine::data::display_marks::{back_to_front, strong, visual_line};
-pub use rustgis_engine::data::display_marks::{has_rtl, visual};
+pub use rustgis_engine::data::display_marks::{has_rtl, has_rtl_letter, visual};
 
 /// `s` broken into lines whose display form is no wider than `max_width`, so the
 /// toolkit's own wrapping never has to: it fills rows from the start of a
@@ -76,7 +76,7 @@ fn fit_line(line: &str, max_width: f32, width: &dyn Fn(&str) -> f32, rows: &mut 
         // back, and the right-to-left words in it would read backwards: the row
         // ends before the first word that holds right-to-left text.
         if words[start..end].iter().find_map(|w| w.chars().find_map(strong)) == Some(false)
-            && let Some(cut) = (start + 1..end).find(|&i| has_rtl(words[i]))
+            && let Some(cut) = (start + 1..end).find(|&i| has_rtl_letter(words[i]))
         {
             end = cut;
         }
@@ -182,11 +182,40 @@ mod tests {
     }
 
     #[test]
+    fn a_message_of_digits_alone_is_put_in_display_form() {
+        let chars = |s: &str| s.chars().count() as f32;
+        // The toolkit lays out a line that starts with a Persian or Arabic digit back to front,
+        // so a message of those digits alone is rewritten the way one that holds a letter is.
+        assert_eq!(visual("۱۲۳"), "۳۲۱");
+        assert_eq!(visual("١٢٣"), "٣٢١");
+        assert_eq!(visual("۱۲۳\nabc"), "۳۲۱\nabc");
+        assert_ne!(super::visual("۱۲۳"), "۱۲۳", "the form is marked, so it can be put back");
+        assert_eq!(fit("۱۲۳ ۴۵۶", 30.0, &chars), "۶۵۴ ۳۲۱");
+        // One digit reads the same either way; ASCII digits and left-to-right lines stay.
+        assert_eq!(visual("۱"), "۱");
+        assert_eq!(visual("123"), "123");
+        assert_eq!(visual("abc ۱۲۳"), "abc ۱۲۳");
+        assert_eq!(visual(""), "");
+        // A line that holds a mark of its data's own stays as it is.
+        assert_eq!(super::visual("\u{2063}۱۲۳"), "\u{2063}۱۲۳");
+        assert!(super::has_rtl("۱۲۳") && super::has_rtl("١٢٣"));
+        assert!(!super::has_rtl("123") && !super::has_rtl("abc"));
+    }
+
+    #[test]
     fn a_row_of_digits_alone_is_put_in_display_form() {
         let chars = |s: &str| s.chars().count() as f32;
         // Persian and Arabic digits are laid out back to front, with no letter beside them.
         assert_eq!(fit("سلام ۱۲۳", 4.0, &chars), "سلام\n۳۲۱");
         assert_eq!(fit("سلام ١٢٣", 4.0, &chars), "سلام\n٣٢١");
+    }
+
+    #[test]
+    fn a_latin_row_keeps_the_digits_that_fit_on_it() {
+        let chars = |s: &str| s.chars().count() as f32;
+        // Digits in a row laid out front to back read in logical order, so only a right-to-left
+        // letter ends such a row: the year stays on the row of "Natural Earth".
+        assert_eq!(fit("سلامسلامسلام Natural Earth ۲۰۲۴", 18.0, &chars), "سلامسلامسلام\nNatural Earth ۲۰۲۴");
     }
 
     #[test]

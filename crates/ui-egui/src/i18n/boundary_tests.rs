@@ -296,6 +296,12 @@ fn data_identical_to_a_display_form_is_read_as_one() {
     assert_eq!(logical(&rtl::visual(text)).as_deref(), Some(text));
 }
 
+/// A message of digits alone is rewritten for display, and text leaving the screen puts it back.
+#[test]
+fn a_message_of_digits_alone_comes_back_in_logical_order() {
+    assert_eq!(logical(&rtl::visual("۱۲۳")).as_deref(), Some("۱۲۳"));
+}
+
 /// A message put around a display form (a `tl!` or `fmt` result as an argument) is shaped as
 /// one made of the logical parts; beside data with marks, the line stays as it was made.
 #[test]
