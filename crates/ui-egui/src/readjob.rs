@@ -566,7 +566,8 @@ fn start(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Stri
     if let Err(e) = spawned {
         if matches!(
             asked.command,
-            "map.reloadTiles"
+            "identify"
+                | "map.reloadTiles"
                 | "map.repairTiles"
                 | "project.importQgis"
                 | "service.add"

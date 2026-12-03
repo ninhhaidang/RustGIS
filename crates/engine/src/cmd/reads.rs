@@ -18,8 +18,8 @@ use crate::{CmdResult, Session};
 
 /// A prepared value accessible only while its original admitted command runs.
 pub(crate) struct Ready {
-    key: String,
-    value: Box<dyn Any + Send>,
+    pub(super) key: String,
+    pub(super) value: Box<dyn Any + Send>,
 }
 
 /// What a read gave, together with the command and authority that alone may consume it.
@@ -39,7 +39,25 @@ pub struct Read {
 pub(crate) struct ReadWork {
     name: &'static str,
     key: String,
-    work: Box<dyn FnOnce() -> Box<dyn Any + Send> + Send>,
+    work: Work,
+}
+
+type Answer = Box<dyn Any + Send>;
+#[cfg(target_arch = "wasm32")]
+type AsyncWork = Box<dyn FnOnce(Box<dyn FnOnce(Answer) + Send>) + Send>;
+enum Work {
+    Blocking(Box<dyn FnOnce() -> Answer + Send>),
+    #[cfg(target_arch = "wasm32")]
+    Async(AsyncWork),
+}
+impl Work {
+    fn run(self) -> Result<Answer, String> {
+        match self {
+            Self::Blocking(work) => Ok(work()),
+            #[cfg(target_arch = "wasm32")]
+            Self::Async(_) => Err("use the asynchronous read path in the browser".into()),
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -60,6 +78,9 @@ pub struct ReadAhead {
     owner: Continuation,
     source: Option<rustgis_map::source::SourceLayer>,
     work: Option<ReadWork>,
+    // Candidates prepared without I/O land without repeating their hit tests or notices.
+    ready: Option<Ready>,
+    identify: Option<Value>,
     capture_inputs: bool,
     /// A table write retains its admitted project and table identity across queue waits.
     table: Option<(u64, u32, u64)>,
@@ -79,6 +100,11 @@ impl ReadAhead {
             _ => None,
         }
     }
+    /// Identify candidates prepared by this admitted read, before pixel values arrive.
+    pub fn identify_candidates(&self) -> Option<&Value> {
+        self.identify.as_ref()
+    }
+
     /// Whether this command has a read to make before it lands; otherwise landing runs it inline.
     pub fn reads(&self) -> bool {
         self.work.is_some()
@@ -165,28 +191,59 @@ impl ReadAhead {
         rustgis_data::raster::crs::waiting_for_grids(|| self.run(control))
     }
 
+    /// Runs an asynchronous admitted read without holding the browser thread. The callback
+    /// returns the same owned read record as `run`; landing still validates its original owner.
+    #[cfg(target_arch = "wasm32")]
+    pub fn run_async(self, then: Box<dyn FnOnce(Result<Read, String>) + Send>) {
+        let ReadAhead { op, owner, source, work, ready, room, reservation, .. } = self;
+        if let Err(error) = owner.check() {
+            then(Err(error));
+            return;
+        }
+        let Some(ReadWork { key, work, .. }) = work else {
+            then(Ok(Read { op, owner, source, ready, inputs: Vec::new(), room, reservation }));
+            return;
+        };
+        let Work::Async(work) = work else {
+            then(Err("this read has no asynchronous browser path".into()));
+            return;
+        };
+        let current = owner.clone();
+        let still = std::sync::Arc::new(move || current.check().is_ok());
+        let done = Box::new(move |value| {
+            let result =
+                owner.check().map(|_| Read { op, owner, source, ready: Some(Ready { key, value }), inputs: Vec::new(), room, reservation });
+            then(result);
+        });
+        crate::render::rustgis_tiles::cache::with_still(still, || work(done));
+    }
+
     /// Reads, blocking until it's done; `control` stops it and counts its progress (see
     /// [`rustgis_analysis::control`]). A read that fails gives its failure to the command, which
     /// says it as it would have; only a cancelled run (or a bug in a reader) is an error here.
     pub fn run(self, control: &std::sync::Arc<rustgis_analysis::control::Control>) -> Result<Read, String> {
         let inputs = self.capture_inputs.then(rustgis_data::provenance::Capture::start);
-        let ReadAhead { name, op, owner, source, work, room, reservation, .. } = self;
+        let ReadAhead { name, op, owner, source, work, mut ready, room, reservation, .. } = self;
         owner.check()?;
         let current = owner.clone();
         let still = std::sync::Arc::new(move || current.check().is_ok());
-        let mut ready = None;
         // A bug in a reader must not take the app down.
         let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             crate::render::rustgis_tiles::cache::with_still(still, || {
                 rustgis_analysis::run_under(name, control, || {
-                    ready = work.map(|ReadWork { key, work, .. }| {
-                        // History set aside for this edit is freed just before it copies.
-                        let value = match &room {
-                            Some(room) => rustgis_data::before_rows_copy(room.free_on_copy(), work).0,
-                            None => work(),
-                        };
-                        Ready { key, value }
-                    });
+                    if work.is_none() {
+                        return Ok(());
+                    }
+                    ready = work
+                        .map(|ReadWork { key, work, .. }| {
+                            // History set aside for this edit is freed just before it copies.
+                            let value = match &room {
+                                Some(room) => rustgis_data::before_rows_copy(room.free_on_copy(), || work.run()).0,
+                                None => work.run(),
+                            }?;
+                            Ok::<_, String>(Ready { key, value })
+                        })
+                        .transpose()?;
                     Ok(())
                 })
             })
@@ -255,6 +312,7 @@ pub fn read_ahead_scanned(s: &mut Session, p: &Value, scan: super::qgis::ImportS
 /// (`edit::TABLE_EDITS`). The cancel tests (`tests/cancellation.rs`) exercise every one, or name
 /// why not.
 pub(crate) const IN_BACKGROUND: &[(&str, &str)] = &[
+    ("identify", "Read Full-resolution Pixels"),
     ("service.layers", "List Service Layers"),
     ("service.add", "Add Service Layer"),
     ("layer.addData", "Add Data"),
@@ -298,7 +356,15 @@ pub(crate) fn not_in_background(command: &str) -> String {
 pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continuation) -> Result<ReadAhead, String> {
     let CommandOp::Registered { spec, params } = op.op() else { return Err("not a registered read command".into()) };
     let name = in_background(spec.id).ok_or_else(|| not_in_background(spec.id))?;
+    let mut identify = None;
+    let mut ready = None;
     let (work, source) = match spec.id {
+        "identify" => {
+            let plan = super::select::identify_ahead(s, params)?;
+            identify = plan.info;
+            ready = plan.ready;
+            (plan.work, None)
+        }
         "service.layers" => {
             #[cfg(not(target_arch = "wasm32"))]
             let work = super::service::listing_ahead(s, params)?;
@@ -390,7 +456,21 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
     let rows = (work.is_some() && table.is_none() && spec.mutates && crate::edits_features(spec.id))
         .then(|| s.layer_id(params).ok().and_then(|id| s.map().layer(id)).map(|l| l.dataset.features.allocation_key()))
         .flatten();
-    Ok(ReadAhead { name, op, owner, source, work, table, preview: None, capture_inputs: s.log.on(), room: None, reservation: None, rows })
+    Ok(ReadAhead {
+        name,
+        op,
+        owner,
+        source,
+        work,
+        ready,
+        identify,
+        table,
+        preview: None,
+        capture_inputs: s.log.on(),
+        room: None,
+        reservation: None,
+        rows,
+    })
 }
 
 /// Consumes a completed read under its initiating owner, with ordinary command history and undo.
@@ -409,7 +489,14 @@ pub fn archive_target(s: &Session, p: &Value) -> Option<(usize, rustgis_map::Til
 
 /// `work` as a read for the command to take under `key`.
 pub(crate) fn ahead<T: Send + 'static>(name: &'static str, key: String, work: impl FnOnce() -> T + Send + 'static) -> ReadWork {
-    ReadWork { name, key, work: Box::new(move || Box::new(work()) as Box<dyn Any + Send>) }
+    let still = crate::render::rustgis_tiles::cache::current_still();
+    ReadWork {
+        name,
+        key,
+        work: Work::Blocking(Box::new(move || {
+            crate::render::rustgis_tiles::cache::with_optional_still(still, || Box::new(work()) as Answer)
+        })),
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -420,6 +507,22 @@ pub(crate) fn taking<T: Send + 'static>(s: &mut Session, key: &str, value: T, ru
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(s)));
     s.read_ahead = previous;
     result.unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn ahead_async<T: Send + 'static>(
+    name: &'static str,
+    key: String,
+    start: impl FnOnce(Box<dyn FnOnce(T) + Send>) + Send + 'static,
+) -> ReadWork {
+    let still = crate::render::rustgis_tiles::cache::current_still();
+    ReadWork {
+        name,
+        key,
+        work: Work::Async(Box::new(move |done| {
+            crate::render::rustgis_tiles::cache::with_optional_still(still, || start(Box::new(move |answer| done(Box::new(answer)))))
+        })),
+    }
 }
 
 /// The read placed for `key`, taken: `None` when none was, so the caller reads here.

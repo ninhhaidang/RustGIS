@@ -161,6 +161,12 @@ pub(crate) fn apply_with<B: Borrow<Feature>>(s: &mut Session, id: u32, changes: 
         }
         _ => None,
     };
+    let overview_surface = match &elevation {
+        Elevation::Surface(name) if !new_rows.is_empty() => surface_layer(s, name)
+            .filter(|l| l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|r| r.overview.is_some()))
+            .map(|l| l.name.clone()),
+        _ => None,
+    };
     let z_of = |s: &Session, g: &Geometry| -> Result<Option<f64>, String> {
         match &elevation {
             Elevation::None => Ok(None),
@@ -309,6 +315,18 @@ pub(crate) fn apply_with<B: Borrow<Feature>>(s: &mut Session, id: u32, changes: 
             let drop = archive.len() - MAX_ARCHIVE;
             archive.drain(..drop);
         }
+    }
+    let approximated = zs.iter().filter(|(_, z)| z.is_some()).count();
+    if let Some(name) = overview_surface
+        && approximated > 0
+    {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedOverview,
+            crate::notice_text::NoticeText::format(
+                "{layer}: surface elevation for {count} added features uses the overview's values, not full-resolution samples",
+                [("layer", name.into()), ("count", approximated.to_string().into())],
+            ),
+        );
     }
     let e = s.edit_counts.entry(id).or_default();
     e.added += counts.added;

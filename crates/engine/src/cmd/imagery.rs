@@ -1423,6 +1423,28 @@ fn spectral(s: &mut Session, p: &Value) -> CmdResult {
         (false, false) => None,
     };
     let v = spectral_read(s, p, &r, zone)?;
+    let count = v
+        .get("profiles")
+        .and_then(Value::as_array)
+        .map_or(1, |profiles| profiles.iter().filter(|profile| profile.get("pixel").is_some_and(|pixel| !pixel.is_null())).count());
+    if count > 0 && r.overview.is_some() {
+        let kind = if zone.is_some() { "spectral zone" } else { "spectral point" };
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ApproximatedOverview,
+            crate::notice_text::NoticeText::format(
+                if count == 1 {
+                    "{layer}: {count} {kind} read uses the overview's values, not full-resolution samples"
+                } else {
+                    "{layer}: {count} {kind} reads use the overview's values, not full-resolution samples"
+                },
+                [
+                    ("layer", s.map().layer(s.layer_id(p)?).map(|l| l.name.clone()).unwrap_or_else(|| r.name.clone()).into()),
+                    ("kind", crate::notice_text::NoticeText::term(kind)),
+                    ("count", count.to_string().into()),
+                ],
+            ),
+        );
+    }
     if let Some(what) = left_out {
         let read = if zone.is_some() { "the zone's mean is read" } else { "points are read" };
         s.notify(format!("{}: {what} left out: {read}", r.name), false);
@@ -1432,6 +1454,7 @@ fn spectral(s: &mut Session, p: &Value) -> CmdResult {
 
 /// [`spectral`]'s answer: the mean in the polygon layer `zone` when given, else the points'
 /// profiles, else one point's.
+/// Values use `Raster::value`: non-finite measurements are excluded, unlike Identify's raw pixel text.
 fn spectral_read(s: &mut Session, p: &Value, r: &Arc<Raster>, zone: Option<&str>) -> CmdResult {
     let all: Vec<usize> = (0..r.band_count()).collect();
     let names: Vec<String> = r.bands.iter().map(|b| b.name.clone()).collect();

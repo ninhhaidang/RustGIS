@@ -121,7 +121,7 @@ impl ArchiveBatch {
     /// admission: the queue may run user work or other reads first.
     pub(crate) fn begin_landing(&mut self, s: &Session) {
         if let Some((_, completion)) = &mut self.pending {
-            *completion = tools::CommandCompletion::capture(s);
+            completion.resume(s);
         }
     }
     pub(crate) fn finish(mut self, s: &mut Session, result: Result<Value, String>) -> ArchiveStep {
@@ -164,7 +164,8 @@ impl ArchiveBatch {
                     || !matches!(
                         args.get("command").and_then(Value::as_str).map(str::trim),
                         Some(
-                            "map.reloadTiles"
+                            "identify"
+                                | "map.reloadTiles"
                                 | "map.repairTiles"
                                 | "table.statistics"
                                 | "data.similar"
@@ -181,12 +182,13 @@ impl ArchiveBatch {
             })();
             if let Some((id, call)) = archive {
                 let permit = self.permits.iter().position(|(key, _)| key == &request).map(|i| self.permits.remove(i).1);
-                let completion = tools::CommandCompletion::capture(s);
+                let mut completion = tools::CommandCompletion::capture(s);
                 let admitted = tools::policy_call(&call)
                     .and_then(|call| call.ok_or_else(|| "missing archive adapter".to_string()))
                     .and_then(|call| s.start_scoped_archive_read(self.scope.clone(), &call, permit));
                 match admitted {
                     Ok(ahead) => {
+                        completion.prepared(s);
                         self.pending = Some((id, completion));
                         self.ahead = Some(ahead);
                         return ArchiveStep::Read(Box::new(self));
@@ -667,5 +669,53 @@ struct FixedLive;
 impl rustgis_engine::policy::Revocation for FixedLive {
     fn allows(&self, _: Effects) -> bool {
         true
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod identify_tests {
+    use super::*;
+
+    #[test]
+    fn mcp_identify_preserves_preparation_notices_and_excludes_wait_notices() {
+        let mut s = Session::new(rustgis_engine::Project::default());
+        let mut wms = rustgis_engine::map::tiles::TileLayer::new(
+            "refused WMS",
+            rustgis_engine::map::tiles::TileKind::Raster,
+            "https://point-reader.example/wms",
+        );
+        wms.feature_info = Some(rustgis_engine::data::ogc::FeatureInfo {
+            url: "http://127.0.0.1:9/wms".into(),
+            layer: "refused".into(),
+            formats: vec!["application/json".into()].into(),
+            ..Default::default()
+        });
+        wms.feature_info_public = true;
+        s.map_mut().tiles.push(wms);
+        let mut server = Server::new(true);
+        server.full_access = true;
+        let scope = server.scope(&s);
+        let mark = s.notice_mark();
+        let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+            "name":"run_command","arguments":{"command":"identify","params":{"lon":10.5,"lat":45.5,"mode":"visible"}}
+        }})
+        .to_string();
+        let ArchiveStep::Read(mut batch) = server.start_archive_batch(&mut s, &message, scope, vec![], "test") else {
+            panic!("Identify must pause for its admitted read");
+        };
+        let notices = s.notices_since(mark);
+        assert_eq!(notices.len(), 1, "one WMS reach refusal");
+        let refusal = notices[0].text.clone();
+        assert!(refusal.contains("refused WMS"), "{refusal}");
+        s.notify("unrelated while reading", false);
+        let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
+        batch.begin_landing(&s);
+        let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
+        let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing reply") };
+        let reply: Value = serde_json::from_str(&reply).unwrap();
+        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+        assert!(text.contains(&refusal), "{text}");
+        assert!(!text.contains("unrelated while reading"), "{text}");
+        assert_eq!(text.matches(&refusal).count(), 1);
     }
 }

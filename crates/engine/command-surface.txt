@@ -177,7 +177,7 @@ group.scaleRange group min? max?
 group.set group name? visible? transparency?
 group.setParent group parent before?
 group.ungroup group
-identify lon lat tolerancePx? mode?
+identify lon lat tolerancePx? defer? mode?
 identify.featureInfo layer lon? lat? text? url? capabilities? request?
 imagery.hostedImagery layer path minZoom? maxZoom?
 imagery.mesh layer path? step?

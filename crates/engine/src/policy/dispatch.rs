@@ -129,12 +129,13 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
+                "only standalone identify, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
             );
         };
         if !matches!(
             id.as_str(),
-            "map.reloadTiles"
+            "identify"
+                | "map.reloadTiles"
                 | "map.repairTiles"
                 | "table.statistics"
                 | "data.similar"
@@ -144,7 +145,7 @@ impl Session {
                 | "layer.sizeBy"
         ) {
             return Err(
-                "only standalone archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
+                "only standalone identify, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
@@ -159,7 +160,19 @@ impl Session {
         }
     }
     /// Private pre-handler capture shared by native reads and the exact scoped archive entry.
+    /// Preparation runs outside command dispatch and needs its own last-resort panic guard.
     fn capture_read(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
+        let label = self.registry.get(command).map(|spec| spec.label).unwrap_or(command);
+        let prepared = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.capture_read_inner(command, params)))
+            .unwrap_or_else(|payload| Err(crate::bug(label, payload.as_ref())));
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            self.import_opened = None;
+        }
+        prepared
+    }
+
+    fn capture_read_inner(&mut self, command: &str, params: &Value) -> Result<crate::cmd::reads::ReadAhead, String> {
         if crate::cmd::reads::in_background(command).is_none() {
             return Err(crate::cmd::reads::not_in_background(command));
         }
@@ -197,7 +210,7 @@ impl Session {
         }
         // The opened import is let go on every way out, refused or prepared: logins it opened end
         // again unless the import holding them lands (`service_logins::reclaim_held`).
-        let prepared = (|s: &mut Self| -> Result<crate::cmd::reads::ReadAhead, String> {
+        (|s: &mut Self| -> Result<crate::cmd::reads::ReadAhead, String> {
             let mut op = s.authorize(command, &Value::Object(params))?;
             s.check_read_command(&op)?;
             let copy_command = matches!(command, "model.run" | "script.run") && s.policy_user();
@@ -220,12 +233,7 @@ impl Session {
             let current = owner.clone();
             let still = Arc::new(move || current.check().is_ok());
             s.with_node(node, |s| crate::render::rustgis_tiles::cache::with_still(still, || crate::cmd::reads::prepare(s, op, owner)))
-        })(self);
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            self.import_opened = None;
-        }
-        prepared
+        })(self)
     }
     /// Lands only the original read invocation; no result can be claimed by another command.
     pub(crate) fn finish_read(&mut self, read: crate::cmd::reads::Read) -> CmdResult {

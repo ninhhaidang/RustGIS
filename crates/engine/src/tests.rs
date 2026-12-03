@@ -60451,6 +60451,30 @@ fn reads_made_ahead_are_taken_by_the_command() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn read_ahead_preparation_panics_return_incident_errors() {
+    use crate::policy::{Call, Scope};
+    for scoped in [false, true] {
+        let mut s = Session::new(Project::default());
+        let index = s.registry.commands.iter().position(|spec| spec.id == "identify").unwrap();
+        let inputs = s.registry.commands[index].inputs;
+        s.registry.commands[index].inputs = Some(|_, _| panic!("read preparation regression"));
+        let params = json!({"lon":10.5,"lat":45.5});
+        let result = if scoped {
+            s.start_scoped_archive_read(Scope::peer(), &Call::command("identify", params.clone()), None)
+        } else {
+            crate::cmd::reads::read_ahead(&mut s, "identify", &params)
+        };
+        let error = result.err().expect("a preparation panic becomes a command error");
+        assert!(error.starts_with("Identify failed unexpectedly, a bug in RustGIS (incident "), "{error}");
+        assert!(!error.contains("read preparation regression"), "panic details stay in the incident");
+        assert_eq!(rustgis_data::incident::named(&error).unwrap().message, "read preparation regression");
+        assert!(s.policy_user(), "the scoped entry restores the original caller");
+        s.registry.commands[index].inputs = inputs;
+        assert!(crate::cmd::reads::read_ahead(&mut s, "identify", &params).is_ok(), "a caught panic does not poison later reads");
+    }
+}
+
 /// Read admission, the first real source read and delivery retain one revocable owner.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

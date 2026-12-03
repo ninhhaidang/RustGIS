@@ -24,6 +24,8 @@ use crate::{RustGisApp, Slot};
 /// The desktop pane's pieces another interface draws the conversation with.
 pub use crate::assistantpane::{approval_details, error, reply};
 
+type PointRead = (u64, Slot<Result<rustgis_engine::cmd::reads::Read, String>>, std::sync::Arc<rustgis_engine::analysis::control::Control>);
+
 /// Where a response lands.
 pub(crate) type Reply = Slot<Result<HttpResponse, rustgis_assistant::Error>>;
 /// A streamed reply's pieces, as they arrive.
@@ -55,6 +57,7 @@ pub struct AssistantState {
     pub(crate) late_pictures: usize,
     /// The request out: its generation and where its response lands.
     pub(crate) inflight: Option<(u64, Reply)>,
+    point_read: Option<PointRead>,
     /// The pieces of the request out's reply, as they stream in (desktop).
     pub(crate) chunks: Option<(u64, Chunks)>,
     /// The settings form is open.
@@ -933,6 +936,9 @@ pub(crate) fn apply_config(app: &mut RustGisApp, cfg: Config) {
 
 /// Forgets the request out: its response, the pieces of it and a retry waiting.
 fn drop_request(state: &mut AssistantState) {
+    if let Some((_, _, control)) = state.point_read.take() {
+        control.cancel();
+    }
     state.inflight = None;
     state.chunks = None;
     state.retry = None;
@@ -1001,6 +1007,38 @@ pub(crate) fn follow(app: &mut RustGisApp, step: Step, ctx: &egui::Context) {
     // A command it ran, approved, may have turned its own extension off: nothing more is sent,
     // and the next frame stops the run.
     if !app.session.extensions().is_on(rustgis_engine::extensions::ASSISTANT.id) {
+        return;
+    }
+    if step == Step::Read {
+        let Some(agent) = &mut app.assistant.agent else {
+            return;
+        };
+        let generation = agent.generation();
+        let Some(ahead) = agent.take_read() else {
+            return;
+        };
+        let control = rustgis_engine::analysis::control::Control::stoppable();
+        let slot = Slot::default();
+        let out = slot.clone();
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            let ctl = control.clone();
+            let diagnostics = app.session.diagnostics.capture();
+            crate::work_off_frame("assistant-identify", &slot, move || {
+                let _diagnostics = diagnostics.enter();
+                *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(ahead.run(&ctl));
+            });
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let wake = ctx.clone();
+            ahead.run_async(Box::new(move |answer| {
+                *out.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(answer);
+                wake.request_repaint();
+            }));
+        }
+        app.assistant.point_read = Some((generation, slot, control));
+        ctx.request_repaint();
         return;
     }
     if let Step::Retry(after) = step {
@@ -1164,6 +1202,18 @@ pub(crate) fn poll(app: &mut RustGisApp, ctx: &egui::Context) {
         if !app.assistant.asked.is_empty() {
             app.assistant.hold();
             app.session.notify(tl!("The assistant is busy; stop it or wait for it to finish."), true);
+        }
+    }
+    if let Some((generation, slot, _)) = &app.assistant.point_read {
+        let generation = *generation;
+        let answer = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        if let Some(answer) = answer {
+            app.assistant.point_read = None;
+            if let Some(step) = with_agent(app, |agent, s| agent.finish_read(generation, answer, s)) {
+                follow(app, step, ctx);
+            }
+        } else {
+            ctx.request_repaint_after(web_time::Duration::from_millis(100));
         }
     }
     // The reply's text so far, as it streams in.
@@ -1879,4 +1929,23 @@ pub(crate) fn peer_replaced(app: &mut RustGisApp) {
     // Not sent into the peer's project: it stays in the box.
     app.assistant.hold();
     app.assistant.always = false;
+}
+
+#[cfg(test)]
+mod point_read_tests {
+    use super::*;
+
+    #[test]
+    fn identify_pending_point_read_uses_bounded_polling() {
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.assistant.point_read = Some((0, crate::Slot::default(), rustgis_engine::analysis::control::Control::stoppable()));
+        let ctx = egui::Context::default();
+        let mut delay = std::time::Duration::ZERO;
+        for _ in 0..3 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| poll(&mut app, ui.ctx()));
+            output.textures_delta.clear();
+            delay = output.viewport_output[&egui::ViewportId::ROOT].repaint_delay;
+        }
+        assert!(delay >= std::time::Duration::from_millis(50) && delay <= std::time::Duration::from_millis(100), "{delay:?}");
+    }
 }

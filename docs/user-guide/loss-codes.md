@@ -242,6 +242,14 @@ Curves, circles, rotated boxes or edges that follow the Earth's curve were read,
 
 **What to do:** Keep the source file where exact curves matter: RustGIS draws curves as straight segments.
 
+### `approximated.overview` { #approximated.overview }
+
+An in-place raster's overview values were used instead of full-resolution samples.
+
+**Where you see it:** reading spectral points, spectral zones or surface elevations from an in-place raster.
+
+**What to do:** Load the whole raster before reading spectral zones or assigning surface elevations when full-resolution values matter.
+
 ### `approximated.resolution` { #approximated.resolution }
 
 A page was drawn at a lower resolution than asked, because a page holds at most 12,000 pixels a side and 60 million pixels in all (25 million in the browser).

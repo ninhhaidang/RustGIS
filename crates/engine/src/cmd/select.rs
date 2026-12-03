@@ -88,8 +88,8 @@ pub fn commands() -> Vec<C> {
             Ok(json!({"layer": nid}))
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?: name|id (default: the active layer, which need not be the layer last selected in)}"#)
         .when(need_selection),
-        C::new("identify", "Identify", "Home › Inspect", identify).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
-            r#"{"lon", "lat", "tolerancePx"?, "mode"?: "topmost"|"visible"|"selectable"|"selectedInContents"|"none" (the map's pop-up mode when omitted; the mode picks the layers, and every feature under the point in them, up to 100, is in "results"; topmost and visible take each raster's pixel there too (with "raster": true), ranked with the features by the drawing order, so a raster drawn over a polygon answers for it (a pixel found alone answers without "results"), while selectable and selectedInContents give the topmost raster's pixel only when no feature is found; topmost and visible take vector tile layers' features too, with "tileLayer" and "sourceLayer", from the tiles drawn there: one not loaded yet is asked for, and its features come on a later identify; and they list in "featureInfo" the WMS layers drawn there to ask, each {tileLayer, url} (its GetFeatureInfo request) or {tileLayer, capabilities} (its service's, when the layer doesn't know its request): identify.featureInfo reads what they answer; selectedInContents does both for the tile layer picked in the Layers pane (map.selectTiles) alone, whichever it is, a basemap or MapLibre style too)}"#,
+        C::new("identify", "Identify", "Home › Inspect", identify).inputs(identify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
+            r#"{"lon", "lat", "tolerancePx"?, "defer"?: bool (default false: wait for level-zero values of all bands of in-place rasters; pixelState is value, no-data or failed, rounded counts bands rounded to f32; true returns pending candidates without numbers or file reads, for an admitted asynchronous identify read), "mode"?: "topmost"|"visible"|"selectable"|"selectedInContents"|"none" (the map's pop-up mode when omitted; the mode picks the layers, and every feature under the point in them, up to 100, is in "results"; topmost and visible take each raster's pixel there too (with "raster": true), ranked with the features by the drawing order, so a raster drawn over a polygon answers for it (a pixel found alone answers without "results"), while selectable and selectedInContents give the topmost raster's pixel only when no feature is found; topmost and visible take vector tile layers' features too, with "tileLayer" and "sourceLayer", from the tiles drawn there: one not loaded yet is asked for, and its features come on a later identify; and they list in "featureInfo" the WMS layers drawn there to ask, each {tileLayer, url} (its GetFeatureInfo request) or {tileLayer, capabilities} (its service's, when the layer doesn't know its request): identify.featureInfo reads what they answer; selectedInContents does both for the tile layer picked in the Layers pane (map.selectTiles) alone, whichever it is, a basemap or MapLibre style too)}"#,
         ),
         C::new("map.popupMode", "Pop-up Mode", "Home › Navigate", popup_mode).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"mode": "topmost"|"visible"|"selectable"|"selectedInContents"|"none"}"#),
@@ -361,7 +361,76 @@ fn at_point(s: &mut Session, p: &Value) -> CmdResult {
 /// The most features one identify reports, so a click on a dense spot stays quick.
 const MAX_IDENTIFIED: usize = 100;
 
+fn identify_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    if ps(p, "mode").and_then(PopupMode::from_code).unwrap_or(s.map().popup_mode) == PopupMode::None {
+        return Ok(super::Inputs::layers(std::iter::empty()));
+    }
+    let point = Coord::new(f(p, "lon").ok_or("lon is required")?, f(p, "lat").ok_or("lat is required")?);
+    let map = s.map();
+    Ok(super::Inputs::layers(
+        map.layers
+            .iter()
+            .filter(|l| {
+                map.draws_at(l, s.scale())
+                    && (!l.is_raster() || l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|r| r.pixel_at(point).is_some()))
+            })
+            .map(|l| (map, l)),
+    ))
+}
+
 fn identify(s: &mut Session, p: &Value) -> CmdResult {
+    if super::b(p, "defer") == Some(true) {
+        return identify_candidates(s, p);
+    }
+    let prepared = match super::reads::take::<Result<point::Prepared, String>>(s, &point::key(p)) {
+        Some(prepared) => prepared?,
+        None => {
+            let plan = point::prepare(s, p)?;
+            #[cfg(not(target_arch = "wasm32"))]
+            if plan.needs_read() && s.statistics_window_thread == Some(std::thread::current().id()) {
+                return Err("full-resolution identify needs the desktop background read queue; run identify directly instead of inside this command".into());
+            }
+            plan.read()?
+        }
+    };
+    prepared.land(s)
+}
+
+pub(super) struct IdentifyAhead {
+    pub(super) work: Option<super::reads::ReadWork>,
+    pub(super) info: Option<Value>,
+    pub(super) ready: Option<super::reads::Ready>,
+}
+
+pub(super) fn identify_ahead(s: &mut Session, p: &Value) -> Result<IdentifyAhead, String> {
+    if super::b(p, "defer") == Some(true) {
+        return Ok(IdentifyAhead { work: None, info: None, ready: None });
+    }
+    let plan = point::prepare(s, p)?;
+    let info = Some(plan.prepared.info.clone());
+    if !plan.needs_read() {
+        let ready = super::reads::Ready { key: point::key(p), value: Box::new(Ok::<_, String>(plan.prepared)) };
+        return Ok(IdentifyAhead { work: None, info, ready: Some(ready) });
+    }
+    let key = point::key(p);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Ok(IdentifyAhead { work: Some(super::reads::ahead("Read Full-resolution Pixels", key, move || plan.read())), info, ready: None })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(IdentifyAhead {
+            work: Some(super::reads::ahead_async("Read Full-resolution Pixels", key, move |done| plan.read_async(done))),
+            info,
+            ready: None,
+        })
+    }
+}
+
+#[path = "select_point.rs"]
+mod point;
+
+fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
     let mode = match ps(p, "mode") {
         Some(m) => PopupMode::from_code(m).ok_or_else(|| format!("unknown pop-up mode '{m}'"))?,
         None => s.map().popup_mode,

@@ -153,7 +153,11 @@ identify and the raster tools work on it as on a file's. The layer holds an over
 (every band, about two million values), from which its statistics, histograms and tools read, as a
 file too large to hold whole is opened from an overview; zoomed in past it, the map reads the part
 in view at the resolution it needs as it draws, and draws it with the layer's style and the
-overview's statistics, so the image looks the same at every zoom. Until a part's tiles arrive, the
+overview's statistics, so the image looks the same at every zoom. Identify reads the original,
+full-resolution pixel of every band, even where the overview has no data. Its pop-up says it is
+reading until the values arrive, and reports no-data or a failed read without substituting overview
+values. Values rounded to 32-bit floats are labelled. Spectral point picks, spectral zones and
+surface elevation still use the held overview and give a notice when they do. Until a part's tiles arrive, the
 level zoomed from stands in for them. A turned layer (Rotation in the Symbology pane) is drawn from
 the overview it holds: zoomed in past it, the map says so and an export refuses it. The Source tab
 of its properties says the image's full size and that it is read in place. The desktop app adds the

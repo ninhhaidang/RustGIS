@@ -246,6 +246,17 @@ pub(super) fn long_commands(boundaries: bool) {
     }
     // Original TIFF headers share the read queue and both cancellation sweeps.
     read(&s, "raster.imageGrid", &json!({"layer": dem}));
+    {
+        let mut point = Session::new(s.project.clone());
+        let id = point.map().layers.iter().find(|l| l.name == dem).unwrap().id;
+        let layer = point.map_mut().layer_mut(id).unwrap();
+        let raster = layer.raster.as_mut().unwrap();
+        raster.in_place = true;
+        raster.path = Some(out("tile.tif"));
+        let r = raster.data.as_ref().unwrap();
+        let at = r.crs.transformer().unwrap().to_lonlat(r.transform.to_world(0.5, 0.5)).unwrap();
+        read(&point, "identify", &json!({"lon": at.x, "lat": at.y, "mode": "visible"}));
+    }
     // A PDF's page is read on the same queue: the file, then its drawing, Cancel looked at between
     // (#2336).
     // A small page: the sweep draws, measures and compares all its pixels at each check. At 50 mm it

@@ -1912,7 +1912,7 @@ fn geotiff_note(r: &Raster, bi: usize, cog: bool, band_hint: &str) -> Result<Str
 /// A pixel's value in full, as the shortest text that reads back the same `f32`: not a legend's
 /// rounded number, which gave 10602 as "11K" (#2761). One too large or too small to read as plain
 /// digits has an exponent.
-fn pixel_text(v: f32) -> String {
+pub(super) fn pixel_text(v: f32) -> String {
     if v == 0.0 || (1e-5..1e16).contains(&v.abs()) { v.to_string() } else { format!("{v:e}") }
 }
 
@@ -1925,6 +1925,8 @@ pub fn identify(s: &Session, lon: f64, lat: f64) -> Option<Value> {
 /// a value there, with the raster's index in the map's layers, the one drawn on top first (the
 /// map's drawing order, a higher depth priority above whatever the order); with `first`, the
 /// topmost raster's alone. Identify ranks them with the features by that order (#2488).
+/// Identify reports what the file holds, including infinities as text; spectral reads use
+/// `Raster::value` and exclude non-finite measurements from their numeric results.
 pub fn pixels_at(s: &Session, lon: f64, lat: f64, keep: impl Fn(&rustgis_map::Layer) -> bool, first: bool) -> Vec<(usize, Value)> {
     let scale = s.scale();
     let c = rustgis_geom::Coord::new(lon, lat);
@@ -1936,7 +1938,19 @@ pub fn pixels_at(s: &Session, lon: f64, lat: f64, keep: impl Fn(&rustgis_map::La
     let pixels = drawn.filter(|(_, l)| l.is_raster() && keep(l) && map.draws_at(l, scale)).filter_map(|(i, l)| {
         let r = l.raster.as_ref()?.data.as_ref()?;
         let (col, row) = r.pixel_at(c)?;
-        let vals: Vec<Option<f32>> = (0..r.band_count()).map(|b| r.value(b, col, row)).collect();
+        if l.raster.as_ref().is_some_and(|r| r.reads_in_place()) {
+            return Some((i, json!({"layer": l.name, "layerId": l.id, "raster": true, "pixelState": "pending"})));
+        }
+        let vals: Vec<Option<f32>> = r
+            .bands
+            .iter()
+            .map(|b| {
+                b.data
+                    .get(row as usize * r.width as usize + col as usize)
+                    .copied()
+                    .filter(|v| !v.is_nan() && r.nodata.is_none_or(|d| *v != d as f32))
+            })
+            .collect();
         if vals.iter().all(Option::is_none) {
             return None;
         }

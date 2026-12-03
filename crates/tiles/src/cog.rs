@@ -1040,6 +1040,145 @@ fn with_stretch(info: Arc<Info>, file: String, look: Look, then: StretchThen) {
     );
 }
 
+/// A level-zero pixel, all bands in file order. Missing samples are `None`; precision lost
+/// converting a stored sample to f32 is marked on that band. Unrepresentable samples are errors.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Point {
+    pub col: u32,
+    pub row: u32,
+    pub values: Vec<Option<f32>>,
+    pub rounded: Vec<bool>,
+}
+
+/// Opens a point's source and reads it without blocking the caller, including in the browser.
+pub fn point_from_file(file: String, lonlat: Coord, then: Box<dyn FnOnce(Result<Option<Point>, String>) + Send>) {
+    let path = split(&file).0.to_string();
+    ask_again_if_dropped(&path);
+    with_any_info(
+        &path,
+        Box::new(move |answer| match answer {
+            Ok(info) => read_point(info, file, lonlat, then),
+            Err(error) => then(Err(error)),
+        }),
+    );
+}
+
+/// Reads one point asynchronously, on desktop or in the browser. It fetches each required
+/// chunk once, including files whose band planes are stored separately. The callback receives
+/// `None` only outside the full-resolution grid; an in-grid no-data pixel still has a Point.
+pub fn read_point(info: Arc<Info>, file: String, lonlat: Coord, then: Box<dyn FnOnce(Result<Option<Point>, String>) + Send>) {
+    let Some(level) = info.layout.levels.first() else {
+        then(Err("no full-resolution grid".into()));
+        return;
+    };
+    let Some(world) = info.transformer.from_lonlat(lonlat) else {
+        then(Err("the point cannot be transformed to the image coordinate system".into()));
+        return;
+    };
+    let (mut col, row) = info.layout.transform.to_pixel(world);
+    if info.transformer.is_geographic() && !(0.0..f64::from(level.width)).contains(&col) {
+        let turn = 360.0 / info.layout.transform.pixel_width.abs();
+        let wrapped = col.rem_euclid(turn);
+        if wrapped < f64::from(level.width) {
+            col = wrapped;
+        }
+    }
+    let (col, row) = (col.floor(), row.floor());
+    if !(col >= 0.0 && row >= 0.0 && col < f64::from(level.width) && row < f64::from(level.height)) {
+        then(Ok(None));
+        return;
+    }
+    let (col, row) = (col as u32, row as u32);
+    let (tw, th) = (level.tile_width.max(1), level.tile_height.max(1));
+    let samples = u64::from(tw).saturating_mul(u64::from(th)).saturating_mul(info.layout.bands.max(1) as u64);
+    let limit = rustgis_data::memory::planned(4 << 20, 64 << 20, 8) as u64;
+    if samples > limit {
+        then(Err(format!(
+            "the point needs {samples} decoded tile samples; this memory budget allows {limit}; use a file with smaller tiles"
+        )));
+        return;
+    }
+    let Some(tile) = (row / th).checked_mul(level.across()).and_then(|t| t.checked_add(col / tw)) else {
+        then(Err("the point's tile index is too large".into()));
+        return;
+    };
+    let index = (row % th) as usize * tw as usize + (col % tw) as usize;
+    let bands = (0..info.layout.bands.max(1)).collect();
+    let nodata = info.layout.nodata.map(|v| v as f32);
+    #[cfg(not(target_arch = "wasm32"))]
+    let revision = is_local_file(split(&file).0).then(|| (split(&file).0.to_string(), info.revision.get().cloned()));
+    fetch_bands(
+        info,
+        split(&file).0.to_string(),
+        0,
+        vec![tile],
+        bands,
+        Box::new(move |answer| {
+            then(answer.and_then(|picked| {
+                #[cfg(not(target_arch = "wasm32"))]
+                if let Some((path, before)) = revision {
+                    let now = rustgis_data::raster::FileRevision::of(std::path::Path::new(&path));
+                    match (before, now) {
+                        (Some(before), Some(now)) if before == now => {}
+                        (Some(_), Some(_)) => return Err(format!("{path}: the file changed while its pixel was read: identify again")),
+                        _ => {
+                            return Err(format!(
+                                "{path}: its modification details can't be read, so its pixel can't be checked: identify again"
+                            ));
+                        }
+                    }
+                }
+                let picked = picked.first().ok_or("the point's tile was not read")?;
+                let mut values = Vec::with_capacity(picked.len());
+                let mut rounded = Vec::with_capacity(picked.len());
+                for (chunk, band) in picked {
+                    let value = *chunk.get(*band).and_then(|v| v.get(index)).ok_or("the point's sample was not read")?;
+                    if !value.is_finite() && chunk.rounded_at(*band, index) {
+                        return Err(
+                            "the point has a sample outside f32 range or masked by rounding onto no-data; its value cannot be shown".into(),
+                        );
+                    }
+                    values.push((!value.is_nan() && Some(value) != nodata).then_some(value));
+                    rounded.push(chunk.rounded_at(*band, index));
+                }
+                Ok(Some(Point { col, row, values, rounded }))
+            }));
+        }),
+    );
+}
+
+/// Opens a point's source and waits on a worker, checking Cancel during the header read too.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn point_from_file_blocking(file: String, lonlat: Coord) -> Result<Option<Point>, String> {
+    wait_for_point(|done| point_from_file(file, lonlat, done))
+}
+
+/// Waits for [`read_point`] on a worker. Cancel is checked while waiting; a single chunk's
+/// decode cannot be interrupted. The browser uses the callback API instead of blocking.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn read_point_blocking(info: Arc<Info>, file: String, lonlat: Coord) -> Result<Option<Point>, String> {
+    wait_for_point(|done| read_point(info, file, lonlat, done))
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn wait_for_point(start: impl FnOnce(Box<dyn FnOnce(Result<Option<Point>, String>) + Send>)) -> Result<Option<Point>, String> {
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    start(Box::new(move |answer| {
+        let _ = tx.send(answer);
+    }));
+    let started = Instant::now();
+    loop {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        match rx.recv_timeout(Duration::from_millis(50)) {
+            Ok(answer) => return answer,
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return Err("the point read ended without an answer".into()),
+            Err(_) if started.elapsed() >= Duration::from_secs(120) => return Err("the point was not read in two minutes".into()),
+            Err(_) => {}
+        }
+    }
+}
+
 /// The bands of a tile a look shows: for each, the decoded chunk holding it and its place there.
 type Picked = Vec<(Bands, usize)>;
 
@@ -2189,6 +2328,134 @@ fn read_strips(
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn full_resolution_points_read_all_band_planes_and_mark_precision() {
+        let _turn = crate::cache::turn();
+        for (planar, wide) in [(false, false), (true, false), (false, true), (true, true)] {
+            let file = Arc::new(cog::example_with(&cog::Example { size: 64, tile: 16, bands: 3, planar, wide, ..cog::Example::default() }));
+            let bytes = file.clone();
+            crate::cache::set_fetcher(move |url, done| {
+                let (a, b) = crate::cache::split_range(&url).1.unwrap();
+                done(Ok(bytes[a as usize..((b + 1) as usize).min(bytes.len())].to_vec()));
+            });
+            let url = format!("https://point-reader.example/{planar}-{wide}.tif");
+            let info = info_blocking(&url).unwrap();
+            let at = info.transformer.to_lonlat(info.layout.transform.to_world(1.5, 0.5)).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            read_point(info.clone(), url.clone(), at, Box::new(move |answer| tx.send(answer).unwrap()));
+            let point = rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap().unwrap();
+            assert_eq!((point.col, point.row), (1, 0));
+            assert_eq!(
+                point.values,
+                if wide { vec![Some(16_777_216.), Some(16_777_228.), Some(16_777_236.)] } else { vec![Some(1.), Some(11.), Some(21.)] }
+            );
+            assert_eq!(point.rounded, vec![wide; 3]);
+            let clean_at = info.transformer.to_lonlat(info.layout.transform.to_world(2.5, 0.5)).unwrap();
+            let clean = read_point_blocking(info.clone(), url.clone(), clean_at).unwrap().unwrap();
+            assert_eq!(clean.rounded, vec![false; 3]);
+            assert!(read_point_blocking(info, url.clone(), Coord::new(0., 0.)).unwrap().is_none());
+            forget_file(&url);
+        }
+        crate::cache::clear_fetcher();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn full_resolution_points_distinguish_no_data_from_values_lost_in_f32() {
+        let _turn = crate::cache::turn();
+        let mut file = cog::example_with(&cog::Example { size: 32, tile: 16, wide: true, int8: true, ..cog::Example::default() });
+        // Replace the example's no-data tag with the exact even Int32 value. Adjacent odd
+        // samples round onto it: the decoder marks that loss separately from real no-data.
+        let ifd = u32::from_le_bytes(file[4..8].try_into().unwrap()) as usize;
+        let n = u16::from_le_bytes(file[ifd..ifd + 2].try_into().unwrap()) as usize;
+        let tag = (0..n).map(|i| ifd + 2 + i * 12).find(|i| u16::from_le_bytes(file[*i..*i + 2].try_into().unwrap()) == 42113).unwrap();
+        let marker = b"16777424\0";
+        let at = file.len() as u32;
+        file[tag + 4..tag + 8].copy_from_slice(&(marker.len() as u32).to_le_bytes());
+        file[tag + 8..tag + 12].copy_from_slice(&at.to_le_bytes());
+        file.extend_from_slice(marker);
+        let file = Arc::new(file);
+        serve_strips(file, Arc::new(AtomicU64::new(u64::MAX)), 0);
+        let url = "https://point-reader.example/precision-no-data.tif";
+        let info = info_blocking(url).unwrap();
+        let at = |x| info.transformer.to_lonlat(info.layout.transform.to_world(x, 0.5)).unwrap();
+        let error = read_point_blocking(info.clone(), url.into(), at(1.5)).unwrap_err();
+        assert!(error.contains("f32"), "{error}");
+        let missing = read_point_blocking(info.clone(), url.into(), at(2.5)).unwrap().unwrap();
+        assert_eq!(missing.values, vec![None]);
+        assert_eq!(missing.rounded, vec![false]);
+        let clean = read_point_blocking(info.clone(), url.into(), at(4.5)).unwrap().unwrap();
+        assert_eq!(clean.values, vec![Some(16_777_426.)]);
+        assert_eq!(clean.rounded, vec![false]);
+        forget_file(url);
+        crate::cache::clear_fetcher();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn point_identify_retries_only_dropped_headers() {
+        let _turn = crate::cache::turn();
+        let asked = Arc::new(AtomicU64::new(0));
+        let n = asked.clone();
+        let bytes = cog::example(32, 16);
+        crate::cache::set_fetcher(move |url, done| {
+            n.fetch_add(1, Ordering::SeqCst);
+            let (a, b) = crate::cache::split_range(&url).1.unwrap();
+            done(Ok(bytes[a as usize..((b + 1) as usize).min(bytes.len())].to_vec()));
+        });
+        let file = "https://point-reader.example/retry.tif";
+        let dropped = crate::failure::with_drops("io: Peer disconnected", 5);
+        for (why, retries) in [("http status: 503 (retry after 20 s)", false), (dropped.as_str(), true)] {
+            forget_file(file);
+            infos().lock().unwrap().insert(file.into(), State::Failed(why.into(), Instant::now(), crate::cache::ceiling_for(file)));
+            let answer = point_from_file_blocking(file.into(), Coord::new(0., 0.));
+            assert_eq!(answer.is_ok(), retries, "{answer:?}");
+            assert_eq!(asked.load(Ordering::SeqCst) > 0, retries);
+        }
+        forget_file(file);
+        crate::cache::clear_fetcher();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn point_identify_strips_local_cube_look() {
+        let _turn = crate::cache::turn();
+        let path = std::env::temp_dir().join(format!("rustgis-point-cube-{}.tif", std::process::id()));
+        std::fs::write(&path, cog::example(32, 16)).unwrap();
+        let url = path.display().to_string();
+        let info = info_blocking(&url).unwrap();
+        let at = info.transformer.to_lonlat(info.layout.transform.to_world(1.5, 0.5)).unwrap();
+        let expected = point_from_file_blocking(url.clone(), at).unwrap().unwrap();
+        forget_file(&url);
+        let actual = point_from_file_blocking(format!("{url}#cube=1"), at);
+        forget_file(&url);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(actual.unwrap().unwrap(), expected);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn point_identify_rejects_rewritten_local_file() {
+        let _turn = crate::cache::turn();
+        for cached in [false, true] {
+            let path = std::env::temp_dir().join(format!("rustgis-point-rewrite-{}-{cached}.tif", std::process::id()));
+            std::fs::write(&path, cog::example(32, 16)).unwrap();
+            let url = path.display().to_string();
+            let info = info_blocking(&url).unwrap();
+            let at = info.transformer.to_lonlat(info.layout.transform.to_world(1.5, 0.5)).unwrap();
+            if cached {
+                assert_eq!(read_point_blocking(info.clone(), url.clone(), at).unwrap().unwrap().values, [Some(1.)]);
+            }
+            std::fs::remove_file(&path).unwrap();
+            std::fs::write(&path, cog::example(64, 16)).unwrap();
+            let answer = read_point_blocking(info, url.clone(), at);
+            forget_file(&url);
+            std::fs::remove_file(path).unwrap();
+            assert!(answer.is_err_and(|e| e.contains("changed")), "stale header, cached tile: {cached}");
+        }
+    }
+
     /// Serves `file` by range to the reads of this test, counting the bytes and requests served;
     /// the first `drops` requests from `from` on are dropped by the fetch queue.
     #[cfg(not(target_arch = "wasm32"))]

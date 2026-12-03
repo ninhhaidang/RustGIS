@@ -221,6 +221,12 @@ loss_codes! {
         "Curves, circles, rotated boxes or edges that follow the Earth's curve were read, drawn or written as straight segments.",
         "Keep the source file where exact curves matter: RustGIS draws curves as straight segments."
     ),
+    ApproximatedOverview => (
+        "approximated.overview",
+        Approximated,
+        "An in-place raster's overview values were used instead of full-resolution samples.",
+        "Load the whole raster before reading spectral zones or assigning surface elevations when full-resolution values matter."
+    ),
     ApproximatedResolution => (
         "approximated.resolution",
         Approximated,

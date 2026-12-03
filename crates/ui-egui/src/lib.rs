@@ -3818,8 +3818,16 @@ impl RustGisApp {
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         // Names and values made from interface text are data from here on.
         i18n::unmark_params(&mut params);
+        #[cfg(target_arch = "wasm32")]
+        if let Some(answer) = self.browser_identify(id, &params) {
+            return answer;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.session.statistics_need_read_ahead(self.reads_off_frame);
+        #[cfg(not(target_arch = "wasm32"))]
+        if id == "identify" && self.reads_off_frame && params.get("defer").and_then(rustgis_engine::cmd::bool_value) != Some(true) {
+            return self.identify_in_popup(&params);
+        }
         #[cfg(not(target_arch = "wasm32"))]
         if self.reads_off_frame {
             if id == "service.layers" {
@@ -3920,6 +3928,32 @@ impl RustGisApp {
             }
         }
         self.run_with_prepared(id, params, AppDispatch::Direct)
+    }
+
+    /// Generic browser Identify uses the popup's asynchronous pixel reader, just as Explore does.
+    /// Explicitly deferred calls keep returning candidates without starting a read.
+    #[cfg(any(target_arch = "wasm32", test))]
+    fn browser_identify(&mut self, id: &str, params: &Value) -> Option<Result<Value, String>> {
+        if id != "identify" || params.get("defer").and_then(rustgis_engine::cmd::bool_value) == Some(true) {
+            return None;
+        }
+        Some(self.identify_in_popup(params))
+    }
+
+    fn identify_in_popup(&mut self, params: &Value) -> Result<Value, String> {
+        let mark = self.session.notice_mark();
+        let ahead = rustgis_engine::cmd::reads::read_ahead(&mut self.session, "identify", params)
+            .inspect_err(|error| self.command_failed("identify", error, mark))?;
+        let info = ahead.identify_candidates().cloned().unwrap_or(Value::Null);
+        let coord = |key| params.get(key).and_then(|v| v.as_f64().or_else(|| v.as_str().and_then(|s| s.trim().parse().ok())));
+        if let (false, Some(lon), Some(lat)) = (info.is_null(), coord("lon"), coord("lat")) {
+            let map = self.session.project.active_map;
+            self.map.popup = Some(mapview::Popup::new(info.clone(), rustgis_engine::geom::Coord::new(lon, lat), map, self.session.opened));
+            mapview::start_pixel_read(self, ahead);
+        } else {
+            self.map.popup = None;
+        }
+        Ok(info)
     }
 
     /// Reports failures before engine dispatch as well as execution, without repeating its notice.
@@ -5018,13 +5052,8 @@ impl RustGisApp {
             "ui.identify" => {
                 // The engine checks the coordinates; the popup reuses them.
                 let (lon, lat) = (p.get("lon").cloned().unwrap_or(Value::Null), p.get("lat").cloned().unwrap_or(Value::Null));
-                let v = self.session.run("identify", &json!({"lon": lon, "lat": lat, "tolerancePx": 5}))?;
-                if let (false, Some(lon), Some(lat)) = (v.is_null(), lon.as_f64(), lat.as_f64()) {
-                    let map = self.session.project.active_map;
-                    self.map.popup = Some(mapview::Popup::new(v, rustgis_engine::geom::Coord::new(lon, lat), map, self.session.opened));
-                } else {
-                    self.map.popup = None;
-                }
+                let params = json!({"lon": lon, "lat": lat, "tolerancePx": 5});
+                self.identify_in_popup(&params)?;
             }
             "ui.shortcuts.set" | "ui.shortcuts.reset" | "ui.shortcuts.export" | "ui.shortcuts.import" => {
                 return shortcutfile::run(self, id, p);
@@ -7644,6 +7673,7 @@ impl RustGisApp {
 
     /// Per-frame work that doesn't draw (theme, fonts, files that arrived).
     pub fn logic(&mut self, ctx: &egui::Context) {
+        mapview::follow_pixels(self, ctx);
         if ctx.plugin_opt::<i18n::LogicalOutput>().is_none() {
             ctx.add_plugin(i18n::LogicalOutput);
         }
