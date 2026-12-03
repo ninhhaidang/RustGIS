@@ -40,7 +40,7 @@ fn wait_for_frame(h: &mut egui_kittest::Harness<'_, RustGisApp>) {
         if !h.state().map.drawing() && cache::in_flight() == 0 && cache::generation() == tiles {
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(2)); // test-wait: legacy polling for a settled GPU frame
+        std::thread::yield_now();
     }
 }
 
@@ -276,57 +276,49 @@ fn tiled_camera_playback_does_not_start_settling_jobs() {
     }
 }
 
-/// A flat map with raster tiles stays sharp while it moves (#568): its tiles are placed on the
-/// GPU and move with the camera, as vector meshes do, rather than a picture of the view being
-/// shifted and stretched until the motion settles; zoomed in far enough, the tiles for the new
-/// zoom are placed mid-motion.
+/// A flat map places its live tiles for the moving camera, including across tile zooms.
 #[test]
 fn raster_tiles_move_with_the_camera_on_the_gpu() {
-    use rustgis_ui_egui::rustgis_engine::map::{TileKind, TileLayer};
+    use rustgis_ui_egui::rustgis_engine::{
+        map::{TileKind, TileLayer},
+        render::rustgis_tiles::template::zoom_for,
+    };
     let _serial = one_at_a_time();
     serve_planet_tiles();
     let Some(mut h) = harness() else { return };
     let m = h.state_mut().session.map_mut();
     m.layers.clear();
     m.graticule = false;
-    m.tiles.push(TileLayer::new("Tiles", TileKind::Raster, "https://flat.test/{z}/{x}/{y}.png"));
+    // Leave room for a small zoom within level 2 and a larger one into level 3.
+    m.camera.res = 30_000.0;
+    let tiles = TileLayer::new("Tiles", TileKind::Raster, "https://flat.test/{z}/{x}/{y}.png");
+    let (tile_size, max_zoom) = (tiles.tile_size, tiles.max_zoom);
+    m.tiles.push(tiles);
     // The harness drew a first frame of the sample: these edits bypass commands, so draw again.
     h.state_mut().map.invalidate();
     wait_for_frame(&mut h);
-    assert!(h.state().map.moves_on_gpu(), "the tiles are placed on the GPU, not drawn into a picture of the view");
+    assert!(h.state().map.moves_on_gpu() && h.state().map.shows_live_tiles(), "the GPU scene places live tiles");
     let before = h.state().map.full_frame_camera();
-    let wheel = |h: &mut egui_kittest::Harness<'_, RustGisApp>, steps: usize| {
-        for _ in 0..steps {
-            h.input_mut().events.push(egui::Event::PointerMoved(egui::pos2(450.0, 300.0)));
-            h.input_mut().events.push(egui::Event::MouseWheel {
-                unit: egui::MouseWheelUnit::Point,
-                delta: egui::vec2(0.0, 0.5),
-                phase: egui::TouchPhase::Move,
-                modifiers: Default::default(),
-                source: egui::MouseWheelSource::Wheel,
-            });
-            h.step();
+
+    for (factor, level) in [(1.05, 2), (1.35, 3)] {
+        let center = h.state().map.view_rect.expect("map rectangle").0.center();
+        h.input_mut().events.extend([egui::Event::PointerMoved(center), egui::Event::Zoom(factor)]);
+        h.step();
+        let app = h.state();
+        let camera = app.session.map().camera;
+        assert!(camera.res < before.res, "the gesture zoomed in");
+        assert_eq!(zoom_for(camera.res, tile_size, max_zoom), level, "tile level after zoom");
+        assert_eq!(app.map.scene_camera(), Some(camera), "the GPU scene followed the gesture immediately");
+        assert_eq!(app.map.full_frame_camera(), before, "the gesture reused the GPU scene");
+
+        if level == 3 {
+            // The first pass can place a parent while the new tile is requested, and uploads
+            // only advance during paints. Compare pixels once the new level is ready.
+            wait_for_frame(&mut h);
+            assert_eq!(h.state().map.full_frame_camera(), before, "the new tiles arrived in the same GPU scene");
         }
-    };
-    // A little: the same tiles, moved by the camera.
-    wheel(&mut h, 1);
-    let res = h.state().session.map().camera.res;
-    assert!(res < before.res && res > before.res / 1.1, "zoomed in a little: {} to {res}", before.res);
-    assert_eq!(h.state().map.full_frame_camera(), before, "the tiles move with the camera, not drawn again");
-    assert_gpu_picture_matches_cpu(&mut h);
-    // Further: the tiles for the new zoom, before the motion settles.
-    for _ in 0..200 {
-        if h.state().session.map().camera.res < before.res / 1.3 {
-            break;
-        }
-        wheel(&mut h, 1);
+        assert_gpu_picture_matches_cpu(&mut h);
     }
-    // Live tiles take the new zoom's tiles in the same scene (#635); otherwise a new scene does.
-    if !h.state().map.shows_live_tiles() {
-        assert_ne!(h.state().map.full_frame_camera(), before, "zoomed in past the tiles' own zoom, the new zoom's tiles are placed");
-    }
-    assert!(h.state().map.moves_on_gpu());
-    assert_gpu_picture_matches_cpu(&mut h);
 }
 
 /// Waiting for a live scene must include paints: tile uploads are paced in the GPU callback,
