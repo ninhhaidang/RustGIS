@@ -478,7 +478,7 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     if app.assistant.waiting() {
         match app.assistant.preview() {
             Some(text) => {
-                assistant::reply(ui, text, t);
+                assistant::reply(ui, text, t, app.assistant.messages().len());
                 ui.spinner();
             }
             None => {
@@ -507,7 +507,7 @@ fn entry(app: &RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, e: &Entry) {
             ui.add_space(4.0);
         }
         Entry::Assistant(text) => {
-            assistant::reply(ui, text, t);
+            assistant::reply(ui, text, t, i);
             ui.add_space(4.0);
         }
         Entry::Tool { name, summary, result, error } => {
