@@ -196,16 +196,16 @@ but not covered here, not necessarily a known bug. CRS assumptions remain separa
 
 | Reader dispatch | Paired corpus coverage | Remaining applicable families |
 | --- | --- | --- |
-| GeoJSON | Z, M (null-Z measure, later vertex), unreadable geometry | Members/holes, attributes |
-| TopoJSON | Z, missing arcs, bad quantized positions, nested members | M, other parts, attributes |
-| Delimited text (CSV/TSV/TXT/DAT, gzip wrapper) | CSV WKT Z, bad WKT/XY, later WKT members, extra cells | M, holes/curves, types/names/encoding, wrapper parity |
+| GeoJSON | Z, M (null-Z measure, later vertex), unreadable geometry, multi-member collections | holes, attributes |
+| TopoJSON | Z, M, missing arcs, bad quantized positions, nested members | other parts, attributes |
+| Delimited text (CSV/TSV/TXT/DAT, gzip wrapper) | CSV WKT Z and M, bad WKT/XY, later WKT members, extra cells | holes/curves, types/names/encoding, wrapper parity |
 | Shapefile | Point Z/M, line Z/ZM | Other shapes/parts, attributes; DBF encoding tracked in #2325 |
 | Standalone DBF | Invalid date read as Null | Other types/names/encoding; geometry and Z/M inapplicable |
 | KML/KMZ | Z, missing geometry, bad coordinate/hole/part, excess point coordinates | Other parts, attributes |
 | GPX | Bad waypoint, short track segment | Elevation attributes, other parts, attributes |
 | GeoRSS (RSS/Atom/GeoRSS, sniffed XML) | Unreadable place/hole, excess coordinate pairs | GML dimensions, other members, attributes |
 | LandXML (including sniffed XML) | Unreadable point, parcel without geometry | Elevations, curves/parts, attributes |
-| GML | Z | M, members/holes/curves, attributes |
+| GML | Z, M (4-D, with Z) | members/holes/curves, attributes |
 | CityGML / CityJSON (distinct parsers) | Varying line Z in each | Other dimensions, surfaces/members/holes, attributes |
 | DXF | Varying line Z, unreadable entity/vertex | Other entities/curves/parts, attributes |
 | MapInfo MIF/MID | Unreadable object, arc, short part/ring | Other geometry and attribute conversion |

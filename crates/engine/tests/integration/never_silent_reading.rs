@@ -246,12 +246,36 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             geojson(&[point, r#"{"type":"Point","coordinates":["x",2]}"#]),
             Said("unreadable geometry"),
         ),
+        case(
+            "GeoJSON: a geometry collection of two members",
+            "a.geojson",
+            geojson(&[point, point]),
+            geojson(&[
+                point,
+                r#"{"type":"GeometryCollection","geometries":[{"type":"Point","coordinates":[1,2]},{"type":"Point","coordinates":[3,4]}]}"#,
+            ]),
+            Expect::Classified(LossCode::DroppedFeature, "unreadable geometry"),
+        ),
         // TopoJSON.
         case(
             "TopoJSON: a height",
             "a.topojson",
             topo_line("[[0,0],[1,1]]"),
             topo_line("[[0,0,5],[1,1,6]]"),
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
+        case(
+            "TopoJSON: a measure",
+            "a.topojson",
+            topo_line("[[0,0],[1,1]]"),
+            topo_line("[[0,0,null,7],[1,1,null,8]]"),
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
+        case(
+            "TopoJSON: a measure on one position",
+            "a.topojson",
+            topo_line("[[0,0],[1,1]]"),
+            topo_line("[[0,0],[1,1,null,8]]"),
             Expect::Classified(LossCode::DroppedZm, "Z or M"),
         ),
         case(
@@ -288,6 +312,20 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             "a.csv",
             "wkt,id\n\"POINT(1 2)\",1\n",
             "wkt,id\n\"POINT Z(1 2 3)\",1\n",
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
+        case(
+            "CSV: a measure in WKT",
+            "a.csv",
+            "wkt,id\n\"POINT(1 2)\",1\n",
+            "wkt,id\n\"POINT M(1 2 4)\",1\n",
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
+        case(
+            "CSV: a measure on a WKT line",
+            "a.csv",
+            "wkt,id\n\"LINESTRING(0 0,1 1)\",1\n",
+            "wkt,id\n\"LINESTRING M(0 0 7,1 1 8)\",1\n",
             Expect::Classified(LossCode::DroppedZm, "Z or M"),
         ),
         case(
@@ -461,6 +499,16 @@ pub(super) fn cases(fixture_dir: &std::path::Path) -> Vec<Case> {
             gml(r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList>48 10 49 11</gml:posList></gml:LineString>"#),
             gml(
                 r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList srsDimension="3">48 10 5 49 11 6</gml:posList></gml:LineString>"#,
+            ),
+            Expect::Classified(LossCode::DroppedZm, "Z or M"),
+        ),
+        case(
+            // GML can't mark a 3-D position as XYM, so a measure comes with a height: a 4-D position.
+            "GML: a measure",
+            "a.gml",
+            gml(r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList>48 10 49 11</gml:posList></gml:LineString>"#),
+            gml(
+                r#"<gml:LineString srsName="urn:ogc:def:crs:EPSG::4326"><gml:posList srsDimension="4">48 10 5 7 49 11 6 8</gml:posList></gml:LineString>"#,
             ),
             Expect::Classified(LossCode::DroppedZm, "Z or M"),
         ),
