@@ -467,6 +467,27 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_layer)
         .params(r#"{"layer"?, "value": 0..100}"#),
+        C::new("layer.credit", "Credit", "Layer Properties › Source", |s, p| {
+            let credit = match p.get("credit") {
+                None => return Err("credit is required: text, \"\" for none, or null for what the file says".into()),
+                Some(Value::Null) => None,
+                Some(Value::String(t)) => {
+                    let t = t.trim();
+                    let n = t.chars().count();
+                    if n > rustgis_map::MAX_CREDIT {
+                        return Err(format!("credit is {n} characters; a layer's credit is at most {}", rustgis_map::MAX_CREDIT));
+                    }
+                    Some(t.to_string())
+                }
+                Some(_) => return Err("credit is text, \"\" for none, or null for what the file says".into()),
+            };
+            let id = s.layer_id(p)?;
+            let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+            l.credit = credit;
+            Ok(json!({"credit": l.credit_shown()}))
+        }).roles(&[]).effects(crate::policy::Effects::NONE)
+        .when(need_layer)
+        .params(r#"{"layer"?, "credit": text (at most 500 characters: who the data is from, shown in the map's credit line, map exports and layout map frames) | "" (none) | null (what the file says, such as a GeoTIFF's copyright)} → the credit the layer now shows"#),
         C::new("layer.scaleRange", "Visibility Range", "Style › Visibility Range", |s, p| {
             let min = f(p, "min").filter(|v| *v > 0.0);
             let max = f(p, "max").filter(|v| *v > 0.0);
@@ -7211,6 +7232,8 @@ pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::
             .map_err(|e| named(e.to_string()))?;
     r.white_is_zero = layout.white_is_zero;
     r.sample_bits = layout.sample_bits;
+    // Its credit, as when the file is read whole.
+    r.copyright.clone_from(&layout.copyright);
     if rounded.iter().any(|n| *n > 0) {
         r.rounded = rounded;
     }

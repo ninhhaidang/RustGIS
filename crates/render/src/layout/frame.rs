@@ -32,7 +32,7 @@ pub(super) struct FrameOver<'a> {
 /// frame can be kept as vectors (flat, north up, without view effects), else its pixels; with
 /// what goes `over` it drawn on it under the attribution.
 /// `pending` is set when some of its tiles, or a read of its streamed layers or rasters, were
-/// still on their way (in the browser, which doesn't wait for them); `cut` when its tile credits
+/// still on their way (in the browser, which doesn't wait for them); `cut` when its credits
 /// don't fit in it ([`finish_frame`]). Exports refuse incomplete in-place rasters;
 /// previews retain their drawing notices and pending status.
 pub(super) fn frame_canvas(
@@ -99,13 +99,22 @@ pub(super) fn finish_frame(
     kept_clear.extend(draw_sections(&mut pm, sections, ppp));
     pm.layer(None);
     let (w, h) = (pm.width() as f32 / ppp as f32, pm.height() as f32 / ppp as f32);
-    let tw = crate::attribution_text(&attribution).map(|(_, tw)| tw);
+    let credits = crate::attribution_text(&attribution);
+    let tw = credits.as_ref().map(|(_, tw, _)| *tw);
     let inset = tw.map_or((0.0, 0.0), |tw| match shape {
         Some(s) if !matches!(s, FrameShape::Rectangle) => attribution_in_shape((w, h), tw, s, &kept_clear),
         _ => attribution_inset((w, h), tw, &kept_clear),
     });
     crate::draw_attribution(&mut pm, &attribution, ppp as f32, inset);
     let cut = tw.is_some_and(|tw| credit_leaves_frame((w, h), tw, inset, shape));
+    // A credit left out of the line whole is a loss of its own, said as a map export says it.
+    if credits.is_some_and(|(_, _, n)| n > 0) {
+        crate::approximations::note_loss(
+            "\0credits left out of a frame".to_string(),
+            rustgis_data::loss::LossCode::DroppedCopyright,
+            crate::credits_left_out_of_a_frame_notice(),
+        );
+    }
     (pm, cut)
 }
 

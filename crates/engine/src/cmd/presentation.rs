@@ -530,7 +530,7 @@ fn export_within(s: &mut Session, i: usize, format: &str, dpi: f64, out: super::
         }))
     };
     let before = revision(s);
-    // The frames whose tile credits the pages cut off, each named by its page ([`page_credited`]).
+    // The frames whose credits the pages cut off, each named by its page ([`page_credited`]).
     let mut credits = Vec::new();
     let result = super::share::saying_shadows(s, "The presentation", |s| export_bytes_inner(s, i, format, dpi, out, &mut credits));
     let (bytes, pages) = before.finish_revision(revision(s), Some(result), "could not draw the presentation")??;
@@ -542,7 +542,7 @@ fn export_within(s: &mut Session, i: usize, format: &str, dpi: f64, out: super::
     Ok((bytes, pages))
 }
 
-/// `f`, drawing page `k` of presentation `i`, and the map frames of it whose tile credits were cut
+/// `f`, drawing page `k` of presentation `i`, and the map frames of it whose credits were cut
 /// off, added to `kept` named by their page: each page is a layout of its own, its elements
 /// numbered from 1 and its name its title, which two pages can share, so only the page's number
 /// tells the frames apart. A page drawn twice (a vector page too large, redrawn as a picture) is

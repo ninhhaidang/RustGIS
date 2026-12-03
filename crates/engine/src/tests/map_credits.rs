@@ -1,25 +1,25 @@
-//! A map export whose view is narrower than its tile credits says so (#3581).
+//! A map export whose view is narrower than its credits says so (#3581).
 
 use super::layout_credits::{Dir, credited, credited_with};
 use super::*;
 
 /// The notice, with the points the credit overruns by as `N` ([`credits_said`] writes it so).
-const SAID: &str = "the tile credits are N points wider than the picture, so their ends are cut off; fewer tile layers, or a wider picture, would show them whole";
+const SAID: &str = "the map's credits are N points wider than the picture, so their ends are cut off; fewer credited layers, or a wider picture, would show them whole";
 
-/// What the notices since `mark` say of the tile credits, each with its overrun written as `N`.
+/// What the notices since `mark` say of the map's credits, each with its overrun written as `N`.
 fn credits_said(s: &Session, mark: u64) -> Vec<String> {
     s.notices_since(mark).iter().filter_map(|n| overrun(&n.text).map(|(said, _)| said)).collect()
 }
 
 /// A tile-credit notice with its overrun in points written as `N`, and that overrun.
 fn overrun(text: &str) -> Option<(String, u32)> {
-    let at = text.find("the tile credits are ")? + "the tile credits are ".len();
+    let at = text.find("the map's credits are ")? + "the map's credits are ".len();
     let (points, tail) = text.get(at..)?.split_once(' ')?;
     let tail = tail.replacen("point wider", "points wider", 1);
     Some((format!("{}N {tail}", &text[..at]), points.parse().ok()?))
 }
 
-/// What `share.exportMap` to `name` at a view `width` points wide and `dpi` says of the tile credits.
+/// What `share.exportMap` to `name` at a view `width` points wide and `dpi` says of the map's credits.
 fn exported_at(s: &mut Session, dir: &Dir, name: &str, width: f64, dpi: f64) -> Vec<String> {
     let mark = s.notice_mark();
     s.run("share.exportMap", &json!({"path": dir.0.join(name), "width": width, "height": 100, "dpi": dpi})).unwrap();
@@ -109,7 +109,7 @@ fn many_frames_say_it_once() {
             rustgis_render::render_png(s.map_mut(), &view).unwrap();
         }
     });
-    assert_eq!(said.notices.iter().filter(|n| n.contains("tile credits")).count(), 1, "{:?}", said.notices);
+    assert_eq!(said.notices.iter().filter(|n| n.contains("map's credits")).count(), 1, "{:?}", said.notices);
 }
 
 /// An animation draws a frame for each step of each move, and says it once, not once a frame.

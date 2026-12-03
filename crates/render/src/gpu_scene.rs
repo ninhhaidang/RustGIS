@@ -49,7 +49,7 @@ pub struct GpuScene {
     pub labels: Vec<PlacedLabel>,
     /// Labels that didn't fit, when the map shows unplaced labels (drawn in red).
     pub unplaced: Vec<PlacedLabel>,
-    /// The credits the map's tile layers ask for.
+    /// The credits the map's tile layers ask for, and its other layers drawn give.
     pub attribution: Vec<String>,
     /// Tiles are still on their way: drawing again later shows more.
     pub tiles_pending: bool,

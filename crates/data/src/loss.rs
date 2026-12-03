@@ -92,8 +92,8 @@ loss_codes! {
     DroppedCopyright => (
         "dropped.copyright",
         Dropped,
-        "Copyright text could not be read or written in a raster's tag, or differs from the first input's and was not kept in the mosaic.",
-        "Keep the source credits and include the required attribution when sharing the raster."
+        "Copyright text could not be read or written in a raster's tag, or differs from the first input's and was not kept in the mosaic, or a credit was left out of a map's credit line.",
+        "Keep the source credits and include the required attribution when sharing the raster or map; shorten long layer credits (`layer.credit`) so the credit line holds them all."
     ),
     DroppedValue => (
         "dropped.value",

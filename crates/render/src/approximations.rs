@@ -28,13 +28,19 @@ type Entry = (String, Detail);
 #[derive(Debug)]
 pub(crate) enum Detail {
     Text(String),
-    Glyphs { subject: String, missing: MissingGlyphs },
+    /// A loss, with its code.
+    Loss(LossCode, String),
+    Glyphs {
+        subject: String,
+        missing: MissingGlyphs,
+    },
 }
 
 impl Detail {
     fn into_note(self) -> Note {
         match self {
             Self::Text(text) => Note::plain(text),
+            Self::Loss(code, text) => Note::loss(code, text),
             Self::Glyphs { subject, missing } => {
                 let sample = missing.chars.iter().take(8).map(|c| format!("U+{:04X}", u32::from(*c))).collect::<Vec<_>>().join(", ");
                 let count = if missing.more { format!("at least {}", missing.chars.len()) } else { missing.chars.len().to_string() };
@@ -167,6 +173,13 @@ fn turned_away(n: usize) -> Entry {
 /// it is counted as turned away instead, and the count said when they are taken.
 pub(crate) fn note(key: String, text: String) {
     if !SAID.with(|s| add(&mut s.borrow_mut(), (key, Detail::Text(text)))) {
+        turn_away(1);
+    }
+}
+
+/// [`note`], for a loss: said with its `code`.
+pub(crate) fn note_loss(key: String, code: LossCode, text: String) {
+    if !SAID.with(|s| add(&mut s.borrow_mut(), (key, Detail::Loss(code, text)))) {
         turn_away(1);
     }
 }

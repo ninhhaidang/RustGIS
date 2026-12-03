@@ -3,7 +3,7 @@
 ## Exporting
 
 **Publish › Output › Export Map** writes the map view as a PNG with labels, the scale bar and
-tile credits. The ribbon exports at 192 DPI; `share.exportMap` accepts `width` and `height`
+the map's credits. The ribbon exports at 192 DPI; `share.exportMap` accepts `width` and `height`
 in points, with the whole view fitted in them, and a `dpi` value (96 by default). A point is a
 pixel at 96 DPI, so `"width": 400` at 192 DPI is an image 800 pixels wide.
 

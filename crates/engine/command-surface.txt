@@ -233,6 +233,7 @@ layer.clearDiagram layer?
 layer.color layer? color
 layer.copy layer? group?
 layer.copyPath layer?
+layer.credit layer? credit
 layer.defineProjection layer? crs
 layer.definitionQuery layer? where
 layer.diagram layer? kind fields size? startAngle? labels? background? outline?

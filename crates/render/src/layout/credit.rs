@@ -1,8 +1,8 @@
-//! The map frames whose tile credits don't fit in them (#3474).
+//! The map frames whose credits don't fit in them (#3474).
 
 use super::*;
 
-/// A map frame a page drew whose tile credits don't fit in it ([`cut_credits`]): its element's id
+/// A map frame a page drew whose credits don't fit in it ([`cut_credits`]): its element's id
 /// and name, and the name of the layout it is in (a report or a presentation draws several, whose
 /// elements number from 1 each).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -30,7 +30,7 @@ impl Drop for CutList {
     }
 }
 
-/// `f`, and the map frames the pages it drew on this thread drew with their tile credits cut off
+/// `f`, and the map frames the pages it drew on this thread drew with their credits cut off
 /// (the credit is wider than the frame, or than every row of its shape), each once, in the order
 /// first drawn: what an export says of them. The credits are known only as the frame is drawn, so
 /// this costs nothing besides the drawing. A call inside another lists nothing and leaves its
@@ -74,7 +74,7 @@ pub fn credit_notice(found: &[CutCredit], with_layouts: bool) -> Option<String> 
     match found {
         [] => None,
         [c] => Some(format!(
-            "Map frame {}: its tile credits don't fit in it, so their ends are cut off; make it larger, or show fewer tile layers in it",
+            "Map frame {}: its credits don't fit in it, so their ends are cut off; make it larger, or show fewer credited layers in it",
             named(c, with_layouts)
         )),
         _ => {
@@ -83,7 +83,7 @@ pub fn credit_notice(found: &[CutCredit], with_layouts: bool) -> Option<String> 
                 each.push_str(&format!("; and {} more", found.len() - 10));
             }
             Some(format!(
-                "{} map frames don't hold their tile credits, so their ends are cut off: {each}; make them larger, or show fewer tile layers in them",
+                "{} map frames don't hold their credits, so their ends are cut off: {each}; make them larger, or show fewer credited layers in them",
                 found.len()
             ))
         }

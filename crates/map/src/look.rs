@@ -84,6 +84,7 @@ fn bare(layer: &Layer) -> Layer {
         synced: _,
         connection,
         anonymous,
+        credit,
         instance_id,
         replacement_rev,
         // Caches, emptied below.
@@ -164,6 +165,7 @@ fn bare(layer: &Layer) -> Layer {
         synced: None,
         connection: connection.clone(),
         anonymous: *anonymous,
+        credit: credit.clone(),
         instance_id: *instance_id,
         replacement_rev: *replacement_rev,
         projected: projected.clone(),
@@ -263,6 +265,8 @@ impl LayerLook {
             synced: _,
             connection: _,
             anonymous: _,
+            // Shown in the map's credit line, drawn over the layers, not in the layer's picture.
+            credit: _,
             instance_id,
             replacement_rev,
             // Caches worked out from the rows, which are compared themselves.

@@ -66,6 +66,7 @@ fn layer_changed(ui: &Ui, l: &Layer) -> f32 {
     } else {
         ui.data_mut(|d| {
             d.remove_temp::<String>(name_key(shown));
+            d.remove_temp::<String>(credit_key(shown));
             d.remove_temp::<(String, String)>(query_key(shown));
         });
         now
@@ -217,66 +218,106 @@ fn name_key(instance: u64) -> egui::Id {
     egui::Id::unique(("layer_properties_name", instance))
 }
 
+/// Where the credit being typed for the layer `instance` is kept.
+fn credit_key(instance: u64) -> egui::Id {
+    egui::Id::unique(("layer_properties_credit", instance))
+}
+
 /// The most characters `layer.rename` takes of a name: the box takes no more (a longer paste is
 /// cut to fit, and a note under the box says so), so a name typed here is never refused.
 const NAME_LIMIT: usize = rustgis_engine::cmd::layer::MAX_LAYER_NAME;
 
-/// The layer's name, renamed (`layer.rename`) when the box is left (a click elsewhere, another
-/// layer's included) or Enter is pressed, and put back as it was with Escape or when left empty. A
-/// press on the Layers pane lets go of the box before the pane is drawn
+/// The layer's name, renamed (`layer.rename`) when the box is left (see [`committed_text`]); an
+/// empty name puts it back as it was.
+fn name_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    let typed = ui.horizontal(|ui| {
+        let input_label = ui.label(tl!("Name"));
+        committed_text(ui, name_key(l.instance_id()), &l.name, NAME_LIMIT, input_label.id)
+    });
+    if let Some(name) = typed.inner.text.filter(|n| !n.is_empty() && *n != l.name) {
+        run(app, "layer.rename", json!({"layer": l.id, "name": name}));
+    }
+    // The box takes no more, and cuts a longer paste to fit: said, not done unseen.
+    if typed.inner.full {
+        ui.weak(tl!("Names keep up to 200 characters."));
+    }
+}
+
+/// What a box of [`committed_text`] gives back: the text when the box was left to keep it, and
+/// whether it holds as many characters as it takes.
+struct Typed {
+    text: Option<String>,
+    full: bool,
+}
+
+/// A box for a layer's text `now`, its draft kept under `key`, given back (trimmed) when the box
+/// is left (a click elsewhere, another layer's included) or Enter is pressed, and put back as it
+/// was with Escape. A press on the Layers pane lets go of the box before the pane is drawn
 /// (`widgets::let_go_on_panel_press`), so on that frame the box has lost its focus but the draft,
 /// kept the frame before, still names the layer it was typed for. A draft is kept only while the
-/// box has focus, so a rename from elsewhere (undo, a script) shows at once, and one older than the
-/// last frame (the pane was hidden mid-edit) is dropped, not shown as if it were the name. A draft
-/// begun from another name than the layer's (a script or the assistant renamed it meanwhile) is
-/// dropped too, so leaving the box never undoes that rename. The box is the layer's own: when the
+/// box has focus, so a change from elsewhere (undo, a script) shows at once, and one older than the
+/// last frame (the pane was hidden mid-edit) is dropped, not shown as if it were the text. A draft
+/// begun from other text than the layer's (a script or the assistant changed it meanwhile) is
+/// dropped too, so leaving the box never undoes that change. The box is the layer's own: when the
 /// layer changes without the box being left (a script, the assistant), the draft is dropped (see
 /// [`layer_changed`]).
-fn name_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
-    let key = name_key(l.instance_id());
+fn committed_text(ui: &mut Ui, key: egui::Id, now: &str, limit: usize, label: egui::Id) -> Typed {
     let (kept_at, from) = (key.with("pass"), key.with("from"));
     let pass = ui.ctx().cumulative_pass_nr();
     let fresh = ui.data(|d| d.get_temp::<u64>(kept_at)).is_some_and(|at| at + 1 >= pass)
-        && ui.data(|d| d.get_temp::<String>(from)).is_some_and(|n| n == l.name);
-    let mut draft = ui.data(|d| d.get_temp::<String>(key)).filter(|_| fresh).unwrap_or_else(|| l.name.clone());
+        && ui.data(|d| d.get_temp::<String>(from)).is_some_and(|n| n == now);
+    let mut draft = ui.data(|d| d.get_temp::<String>(key)).filter(|_| fresh).unwrap_or_else(|| now.to_string());
     // Read before the box, which may take the key for itself.
     let escape = ui.input(|i| i.key_pressed(egui::Key::Escape));
-    let full = ui.horizontal(|ui| {
-        let input_label = ui.label(tl!("Name"));
-        let edit = egui::TextEdit::singleline(&mut draft)
-            .id_salt(("layer_properties_name", l.instance_id()))
-            .char_limit(NAME_LIMIT)
-            .desired_width(f32::INFINITY);
-        let r = ui.add(edit).labelled_by(input_label.id);
-        let full = draft.chars().count() >= NAME_LIMIT;
-        if r.has_focus() {
-            ui.data_mut(|d| {
-                d.insert_temp(key, draft);
-                d.insert_temp(kept_at, pass);
-                d.insert_temp(from, l.name.clone());
-            });
-        } else {
-            ui.data_mut(|d| {
-                d.remove_temp::<String>(key);
-                d.remove_temp::<u64>(kept_at);
-                d.remove_temp::<String>(from);
-            });
-            let name = draft.trim();
-            if r.lost_focus() && !escape && !name.is_empty() && name != l.name {
-                run(app, "layer.rename", json!({"layer": l.id, "name": name}));
-            }
-        }
-        full
+    let edit = egui::TextEdit::singleline(&mut draft).id_salt(key).char_limit(limit).desired_width(f32::INFINITY);
+    let r = ui.add(edit).labelled_by(label);
+    let full = draft.chars().count() >= limit;
+    if r.has_focus() {
+        ui.data_mut(|d| {
+            d.insert_temp(key, draft);
+            d.insert_temp(kept_at, pass);
+            d.insert_temp(from, now.to_string());
+        });
+        return Typed { text: None, full };
+    }
+    ui.data_mut(|d| {
+        d.remove_temp::<String>(key);
+        d.remove_temp::<u64>(kept_at);
+        d.remove_temp::<String>(from);
     });
-    // The box takes no more, and cuts a longer paste to fit: said, not done unseen.
-    if full.inner {
-        ui.weak(tl!("Names keep up to 200 characters."));
+    let text = (r.lost_focus() && !escape).then(|| draft.trim().to_string());
+    Typed { text, full }
+}
+
+/// Who the layer's data is from (`layer.credit`), as the map's credit line, map exports and a
+/// publication layout's sources show it: the file's own (a GeoTIFF's copyright) until one is
+/// typed, and none once the box is left empty. A typed credit can be set back to the file's.
+fn credit_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer) {
+    let shown = l.credit_shown().unwrap_or("").to_string();
+    let typed = ui.horizontal(|ui| {
+        let input_label = ui.label(tl!("Credit")).on_hover_text(tl!("Who the data is from, shown in the map's credits"));
+        committed_text(ui, credit_key(l.instance_id()), &shown, rustgis_engine::map::MAX_CREDIT, input_label.id)
+    });
+    if let Some(credit) = typed.inner.text.filter(|c| *c != shown) {
+        run(app, "layer.credit", json!({"layer": l.id, "credit": credit}));
+    }
+    // The box takes no more than `layer.credit` keeps, and cuts a longer paste to fit: said.
+    if typed.inner.full {
+        ui.weak(tl!("Credits keep up to 500 characters."));
+    }
+    if l.credit.is_some()
+        && l.file_credit().is_some()
+        && ui.button(tl!("Use the File's Credit")).on_hover_text(tl!("Show the credit the file gives")).clicked()
+    {
+        run(app, "layer.credit", json!({"layer": l.id, "credit": null}));
     }
 }
 
 /// What the layer is read from, and the actions on its source: those the layer's menu has, each
 /// where the menu shows it, and Define Projection…, which is here only (#1803).
 fn source(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
+    credit_row(app, ui, l);
+    ui.add_space(8.0);
     crate::panes::source_details(ui, l, t);
     ui.add_space(8.0);
     ui.horizontal_wrapped(|ui| {
@@ -1263,6 +1304,35 @@ mod tests {
         assert_eq!(h.state().session.undo_depth(), steps + 1);
         // Escape lets go of the box, so no later click away can set what was escaped.
         assert!(!h.get_by_role_and_label(Role::TextInput, "Name").is_focused(), "Escape lets go of the box");
+    }
+
+    /// A credit typed on the Source tab is one `layer.credit`, on Enter; left empty, the layer
+    /// shows none.
+    #[test]
+    fn the_credit_box_sets_the_layers_credit() {
+        let app = with_cities();
+        let id = app.session.active_layer.unwrap();
+        let steps = app.session.undo_depth();
+        let mut h = harness(app);
+        h.run();
+        open_tab(&mut h, "Source");
+        h.get_by_role_and_label(Role::TextInput, "Credit").click();
+        h.run();
+        h.get_by_role_and_label(Role::TextInput, "Credit").type_text("Example Agency");
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().session.map().layer(id).unwrap().credit.as_deref(), Some("Example Agency"));
+        assert_eq!(h.state().session.undo_depth(), steps + 1, "one step");
+        h.get_by_role_and_label(Role::TextInput, "Credit").click();
+        h.run();
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.key_press(egui::Key::Backspace);
+        h.run();
+        h.key_press(egui::Key::Enter);
+        h.run();
+        assert_eq!(h.state().session.map().layer(id).unwrap().credit.as_deref(), Some(""), "none shown");
+        assert!(h.query_by_label("Use the File's Credit").is_none(), "Cities' file gives no credit");
     }
 
     /// The box takes no more characters than `layer.rename` keeps, and says so once it is full, so

@@ -963,6 +963,12 @@ ribbon and the layer's right-click menu. A tab per topic shows one part at a tim
   system, extent and fields; for a raster, its size, bands, statistics and coordinate system), with
   the actions on the source that the layer's menu has, where they apply: **Load All Features**,
   **Repair Data Source…**, **Reload Data** (desktop) and **Define Projection…**.
+  **Credit** says who the data is from: the map's credit line, PNG, SVG and PDF map exports and
+  layout map frames show it after the tile layers' credits, and a GeoTIFF of the view keeps it in
+  its Copyright tag. A credit too long for the credit line (500 characters) is left out of it,
+  and the export says so. A GeoTIFF's copyright fills it until you type one; left
+  empty, the layer shows none, and **Use the File's Credit** goes back to the file's
+  (`layer.credit`).
 - **Display**: the visibility range (**Out Beyond**, **In Beyond**, **Clear Limits**),
   **Transparency**, **Masking**, a raster's **Layer Blend** or a feature layer's **Reference
   scale**, and the **Depth priority** that View › Scene › Raise and Lower Priority change (a

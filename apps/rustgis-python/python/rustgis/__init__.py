@@ -320,6 +320,19 @@ class Layer:
         self.session.run("layer.transparency", layer=self.id, value=value)
         return self
 
+    def set_credit(self, credit: Optional[str]) -> "Layer":
+        """Sets who the layer's data is from, shown in the map's credits and map exports.
+
+        Args:
+            credit: Text of at most 500 characters; ``""`` for none; None for what the file
+                says (a GeoTIFF's copyright).
+
+        Returns:
+            The layer.
+        """
+        self.session.run("layer.credit", layer=self.id, credit=credit)
+        return self
+
     def filter(self, where: Optional[str]) -> "Layer":
         """Shows only the features matching a SQL where clause (a definition query).
 

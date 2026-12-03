@@ -154,6 +154,7 @@ pub const CAPABILITIES: &[&str] = &[
     "svg-markers",
     "label-duplicates",
     "layer-raster-mask",
+    "layer-credit",
     "unique-keep-order",
     "tile-resampling",
     "layout-page-color",

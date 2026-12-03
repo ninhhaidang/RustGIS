@@ -90,7 +90,7 @@ This guide walks through RustGIS by task. Each page covers one part of the app:
   The planet button above the list switches the map between the Earth and other celestial bodies.
 - **Map view**: one tab per map and layout. The buttons at the top right zoom in, zoom out and go
   to the full extent; the north arrow and scale bar sit in the corners (on a rotated or tilted
-  map, click the north arrow to face north and look straight down); tile credits at the bottom right.
+  map, click the north arrow to face north and look straight down); the credits of its tile layers and other layers at the bottom right.
 - **Panes** (right): Tools (geoprocessing), Symbology, Labeling, Layer Properties, History,
   Bookmarks, Editing, Workflows, Script, SQL, the AI Assistant and more. Open them from **View › Windows** or the commands that use
   them. Each pane opened gets a tab at the top, in the order opened: click a tab to show its pane,

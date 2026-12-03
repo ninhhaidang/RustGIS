@@ -152,6 +152,8 @@ mod layout_panel_cut;
 #[path = "tests/layout_chart_notices.rs"]
 mod layout_chart_notices;
 
+#[path = "tests/layer_credit.rs"]
+mod layer_credit;
 #[path = "tests/layout_credits.rs"]
 mod layout_credits;
 #[path = "tests/layout_page_scale.rs"]
@@ -37780,7 +37782,9 @@ fn cog_tile_layers_of_older_projects_open_as_rasters() {
     assert_eq!(names[names.len() - 2..], ["Scene", "Aerial"], "{names:?}");
     assert_eq!(t.map().tiles.iter().map(|x| x.name.as_str()).collect::<Vec<_>>(), ["Series"]);
     // Scene's settings a raster layer hasn't are said to be dropped, once; Aerial had none.
-    let said = |t: &Session| t.notices.iter().filter(|n| n.text.contains("which have no attribution, legend, overlay, zoom range")).count();
+    // Its attribution is the raster layer's credit now, kept rather than dropped.
+    assert_eq!(t.map().layers.iter().find(|l| l.name == "Scene").unwrap().credit.as_deref(), Some("© Example"));
+    let said = |t: &Session| t.notices.iter().filter(|n| n.text.contains("which have no legend, overlay, zoom range")).count();
     assert_eq!(said(&t), 1, "{:?}", t.notices.last());
     assert!(t.notices.iter().any(|n| n.text.contains("not kept for Scene") && !n.text.contains("Aerial")), "{:?}", t.notices.last());
     t.run("map.zoomIn", &Value::Null).unwrap();
@@ -37808,7 +37812,7 @@ fn a_cog_tile_layer_added_this_session_stays_one_until_the_project_opens_again()
     s.run("map.import", &json!({"text": serde_json::to_string(&other).unwrap()})).unwrap();
     assert_eq!(scene(&s), Some((TileKind::Cog, "© Example".to_string())), "converted by a repair");
     assert!(s.project.maps[0].layer_by_name("Scene").is_none());
-    assert!(!s.notices.iter().any(|n| n.text.contains("which have no attribution")), "{:?}", s.notices);
+    assert!(!s.notices.iter().any(|n| n.text.contains("raster layers read in place, which have no")), "{:?}", s.notices);
     // An older map file's plain COG tile layer opens as a raster layer read in place as it is
     // imported.
     let mut old = serde_json::to_value(rustgis_map::Map::new("Old")).unwrap();

@@ -1509,7 +1509,7 @@ fn say_report_pictures(s: &mut Session, pages: &[rustgis_render::report::Page], 
 }
 
 /// What a page drew that its report says: legends under a fit still cut, charts, and map frames
-/// whose tile credits are cut off.
+/// whose credits are cut off.
 struct Listed {
     legends: Vec<rustgis_render::layout::UnfittedLegend>,
     charts: Vec<rustgis_render::layout::DrawnChart>,
@@ -1555,7 +1555,7 @@ fn say_report_charts(s: &mut Session, kept: &[(usize, rustgis_render::layout::Dr
     }
 }
 
-/// Says the map frames whose tile credits [`keep_drawn`] kept as cut off, each named with its
+/// Says the map frames whose credits [`keep_drawn`] kept as cut off, each named with its
 /// layout, as a layout's export says its own: one notice however many layouts have one.
 fn say_report_credits(s: &mut Session, kept: &[(usize, rustgis_render::layout::CutCredit)]) {
     let found: Vec<_> = kept.iter().map(|(_, c)| c.clone()).collect();

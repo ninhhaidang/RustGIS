@@ -58,11 +58,11 @@ A column was left out because its type cannot be held, its name repeats an earli
 
 ### `dropped.copyright` { #dropped.copyright }
 
-Copyright text could not be read or written in a raster's tag, or differs from the first input's and was not kept in the mosaic.
+Copyright text could not be read or written in a raster's tag, or differs from the first input's and was not kept in the mosaic, or a credit was left out of a map's credit line.
 
-**Where you see it:** reading a GeoTIFF or COG; exporting a raster or map as GeoTIFF or COG; Mosaic Rasters.
+**Where you see it:** reading a GeoTIFF or COG; exporting a raster or map as GeoTIFF or COG; Mosaic Rasters; exporting a map whose credits are longer than its credit line holds (500 characters).
 
-**What to do:** Keep the source credits and include the required attribution when sharing the raster.
+**What to do:** Keep the source credits and include the required attribution when sharing the raster or map; shorten long layer credits (`layer.credit`) so the credit line holds them all.
 
 ### `dropped.value` { #dropped.value }
 

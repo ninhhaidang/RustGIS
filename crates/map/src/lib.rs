@@ -324,6 +324,11 @@ pub struct Layer {
     /// after saving and reopening the project.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub anonymous: bool,
+    /// Who the data is from, for the map's credit line and a publication's sources: `None` takes
+    /// what the file says (a GeoTIFF's Copyright tag), `Some("")` shows none, and other text
+    /// replaces it. At most [`MAX_CREDIT`] characters (`layer.credit`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub credit: Option<String>,
     /// Process-local identity, preserved by snapshots but never stored in a project.
     #[serde(skip, default = "next_layer_instance")]
     instance_id: u64,
@@ -460,6 +465,7 @@ impl Layer {
             synced: _,
             connection: _,
             anonymous: _,
+            credit: _,
             instance_id: _,
             replacement_rev: _,
             projected: _,
@@ -739,6 +745,7 @@ impl Layer {
             synced: None,
             connection: String::new(),
             anonymous: false,
+            credit: None,
             projected: Default::default(),
             projected_own: false,
             display: None,
@@ -770,6 +777,21 @@ impl Layer {
         l.labels.enabled = false;
         l.raster = Some(raster);
         l
+    }
+
+    /// The credit the map shows for this layer: its own (`credit`), or else [`Self::file_credit`];
+    /// `None` when there is none or it is set to show none.
+    pub fn credit_shown(&self) -> Option<&str> {
+        match &self.credit {
+            Some(c) => Some(c.trim()).filter(|c| !c.is_empty()),
+            None => self.file_credit(),
+        }
+    }
+
+    /// The credit the layer's file gives: a raster's Copyright tag.
+    pub fn file_credit(&self) -> Option<&str> {
+        let data = self.raster.as_ref().and_then(|r| r.data.as_ref())?;
+        data.copyright.as_deref().map(str::trim).filter(|c| !c.is_empty())
     }
 
     /// A graphics layer.
@@ -2243,6 +2265,9 @@ pub struct ServiceChild {
     pub collection: String,
     pub source_url: String,
 }
+
+/// The most characters a layer's credit holds, as a tile layer's (`TileLayer::repair`).
+pub const MAX_CREDIT: usize = 500;
 
 /// Most layer groups a map keeps (files are hostile).
 pub const MAX_GROUPS: usize = 2000;
@@ -4240,6 +4265,7 @@ impl Layer {
             synced: _,
             connection: _,
             anonymous: _,
+            credit: _,
             instance_id: _,
             projected: _,
             projected_own: _,

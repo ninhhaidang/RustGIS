@@ -1,9 +1,9 @@
-//! A map frame whose tile credits don't fit in it says so on export (#3474).
+//! A map frame whose credits don't fit in it says so on export (#3474).
 
 use super::*;
 
 const CREDIT: &str = "© A tile provider whose credit is longer than a small map frame holds";
-const ADVICE: &str = "its tile credits don't fit in it, so their ends are cut off; make it larger, or show fewer tile layers in it";
+const ADVICE: &str = "its credits don't fit in it, so their ends are cut off; make it larger, or show fewer credited layers in it";
 
 /// A temporary directory of this thread's, removed however the test ends.
 pub(super) struct Dir(pub(super) std::path::PathBuf);
@@ -58,7 +58,11 @@ fn frame(s: &mut Session, x: f64, w: f64) -> u64 {
 fn exported(s: &mut Session, dir: &Dir, ext: &str) -> Vec<String> {
     let mark = s.notice_mark();
     s.run("layout.export", &json!({"path": dir.0.join(format!("page.{ext}")), "dpi": 36})).unwrap();
-    s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("tile credits")).collect()
+    s.notices_since(mark)
+        .iter()
+        .map(|n| n.text.clone())
+        .filter(|t| t.contains("credits don't") || t.contains("hold their credits"))
+        .collect()
 }
 
 fn named(s: &Session, id: u64) -> String {
@@ -94,7 +98,7 @@ fn two_narrow_frames_are_said_in_one_notice() {
     let (a, b) = (frame(&mut s, 10.0, 20.0), frame(&mut s, 40.0, 20.0));
     let said = exported(&mut s, &dir, "png");
     assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].starts_with("2 map frames don't hold their tile credits"), "{said:?}");
+    assert!(said[0].starts_with("2 map frames don't hold their credits"), "{said:?}");
     assert!(said[0].contains(&format!("{}; {}", named(&s, a), named(&s, b))), "{said:?}");
 }
 
@@ -117,7 +121,12 @@ fn a_report_names_the_layout_whose_frame_cuts_its_credit() {
     // A PDF: a PNG is the report's first page, which is not this layout's (it follows the report's own).
     let mark = s.notice_mark();
     s.run("report.export", &json!({"report": "R", "path": dir.0.join("r.pdf"), "dpi": 36})).unwrap();
-    let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("tile credits")).collect();
+    let said: Vec<_> = s
+        .notices_since(mark)
+        .iter()
+        .map(|n| n.text.clone())
+        .filter(|t| t.contains("credits don't") || t.contains("hold their credits"))
+        .collect();
     let name = &s.project.layouts.last().unwrap().element(id as u32).unwrap().name;
     assert_eq!(said, [format!("The report: Map frame \"{name}\" ({id}) in \"Credits\": {ADVICE}")]);
 }
@@ -131,7 +140,11 @@ fn a_presentation_slide_narrower_than_its_credit_says_so() {
     let exported = |s: &mut Session, ext: &str| {
         let mark = s.notice_mark();
         s.run("presentation.export", &json!({"path": dir.0.join(format!("slides.{ext}")), "dpi": 36})).unwrap();
-        s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("tile credits")).collect::<Vec<_>>()
+        s.notices_since(mark)
+            .iter()
+            .map(|n| n.text.clone())
+            .filter(|t| t.contains("credits don't") || t.contains("hold their credits"))
+            .collect::<Vec<_>>()
     };
     // A slide of the usual size holds the credit.
     assert_eq!(exported(&mut s, "pdf"), Vec::<String>::new());
@@ -154,4 +167,28 @@ fn a_presentation_slide_narrower_than_its_credit_says_so() {
         said[0].contains("2 map frames") && said[0].contains(" in \"Map (page 2)\"") && said[0].contains(" in \"Map (page 3)\""),
         "{said:?}"
     );
+}
+
+/// A layer credit too long for a frame's credit line is left out of it whole and said as
+/// `dropped.copyright` on every page format, not as a credit whose ends are cut off.
+#[test]
+fn a_frame_says_a_credit_left_out_of_its_line() {
+    let dir = Dir::new("left-out");
+    let mut s = credited(&dir);
+    let long = "z".repeat(rustgis_map::MAX_CREDIT + 10);
+    let countries = s.map().layers.iter().position(|l| l.name == "Countries").unwrap();
+    s.map_mut().layers[countries].credit = Some(long);
+    // Two frames leave it out: said once.
+    frame(&mut s, 10.0, 200.0);
+    frame(&mut s, 10.0, 120.0);
+    for ext in ["png", "svg", "pdf"] {
+        let mark = s.notice_mark();
+        s.run("layout.export", &json!({"path": dir.0.join(format!("long.{ext}")), "dpi": 36})).unwrap();
+        let said: Vec<_> =
+            s.notices_since(mark).iter().filter(|n| n.text.contains("credit line")).map(|n| (n.text.clone(), n.loss())).collect();
+        assert_eq!(said.len(), 1, "{ext}: {said:?}");
+        assert!(said[0].0.contains("credits left out of a map frame's credit line"), "{ext}: {said:?}");
+        assert_eq!(said[0].1, Some(rustgis_data::loss::LossCode::DroppedCopyright), "{ext}");
+        assert_eq!(exported(&mut s, &dir, ext), Vec::<String>::new(), "{ext}: not said as cut off");
+    }
 }
