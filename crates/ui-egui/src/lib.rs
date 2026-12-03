@@ -1212,6 +1212,12 @@ pub struct UiState {
     /// Parquet tables by address being read by range off the frame (#3539), listed and cancelled
     /// as downloads are.
     pub table_reads: Vec<TableRead>,
+    /// Table reads cancelled or retired while their fetches were under way: each takes a place
+    /// under [`MAX_TABLE_READS`] until its read ends (its slot is let go then).
+    pub table_reads_ending: Vec<std::sync::Weak<std::sync::Mutex<Option<TableReadResult>>>>,
+    /// The project (`Session::opened`) the off-frame reads above are for: another one opened by
+    /// an agent or a script, which skips [`RustGisApp::reset_replaced_project`], retires them too.
+    pub reads_opened: u64,
     /// Windows of cloud-optimised GeoTIFFs (`"bbox"`), and the rows of a box of GRIB records
     /// (`"bytes"` with `"bbox"`, #3055), being read on threads: the session's download id, the
     /// address, the parameters to add it with, where the read lands, whether its project was
@@ -1443,6 +1449,8 @@ impl Default for UiState {
             probed_tables: Default::default(),
             read_table: false,
             table_reads: Vec::new(),
+            table_reads_ending: Vec::new(),
+            reads_opened: 0,
             #[cfg(not(target_arch = "wasm32"))]
             window_reads: Vec::new(),
             #[cfg(not(target_arch = "wasm32"))]
@@ -2001,6 +2009,8 @@ impl RustGisApp {
             keymap: keymap::Keymap::new(&s.registry),
             layout_favourite_saved: s.layout_favourite.clone(),
             layout_arrangements_saved: s.layout_arrangements.clone(),
+            // The project open now: reads registered before the first frame are for it.
+            reads_opened: s.opened,
             ..UiState::default()
         };
         RustGisApp {
@@ -3753,6 +3763,21 @@ impl RustGisApp {
         // A probe still under way is for an address added to the old project: dropped, so
         // its layer never lands in the new one, and said, as a download landing late is. A plugin
         // command waiting for it went with the old project's waits.
+        self.retire_reads_of_replaced_project();
+    }
+
+    /// Retires the off-frame reads ([`Self::retire_cog_probes`]) of a project an agent or a script
+    /// replaced (the MCP relay, the file bridge, a plugin's session), which skips
+    /// [`Self::reset_replaced_project`].
+    fn follow_project_reads(&mut self) {
+        if self.ui.reads_opened != self.session.opened {
+            self.retire_reads_of_replaced_project();
+        }
+    }
+
+    /// Retires the off-frame reads of the project just replaced, noting the one now open.
+    fn retire_reads_of_replaced_project(&mut self) {
+        self.ui.reads_opened = self.session.opened;
         self.retire_cog_probes();
     }
 
@@ -3760,8 +3785,10 @@ impl RustGisApp {
     /// ordinary or peer project replacement: dropped, a table's fetches stop at their next round.
     fn retire_cog_probes(&mut self) {
         self.ui.probed_tables.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        let ending = &mut self.ui.table_reads_ending;
         let tables = std::mem::take(&mut self.ui.table_reads).into_iter().map(|t| {
             rustgis_engine::data::source::remote::forget_file(&t.url);
+            ending.push(std::sync::Arc::downgrade(&t.slot));
             t.params
         });
         let probes: Vec<Value> = std::mem::take(&mut self.ui.cog_probes).into_iter().map(|(p, ..)| p).chain(tables).collect();
@@ -6472,6 +6499,9 @@ impl RustGisApp {
     /// reserved map or discarding failed reservations even when another map is active.
     /// A native dialog or an engine-issued deferred request. The claim rides outside JSON.
     fn add_url(&mut self, p: &Value, request: Option<&rustgis_engine::UrlRequest>, existing: Option<u64>) -> Result<Value, String> {
+        // A project replaced past the app since the last frame retires its reads first: the lists
+        // hold only the open project's reads, so the next frame keeps what this one starts.
+        self.follow_project_reads();
         let claim = match request {
             Some(request) => Some(self.session.download_started_for(request)?),
             None => existing,
@@ -6688,12 +6718,14 @@ impl RustGisApp {
             // A Parquet table its probe found (#3539): read by range off the frame instead, a few
             // at a time (each may fetch one read budget).
             if std::mem::take(&mut self.ui.read_table) {
-                if self.ui.table_reads.len() >= MAX_TABLE_READS {
+                // A cancelled or retired read keeps its place until it ends.
+                self.ui.table_reads_ending.retain(|read| read.strong_count() > 0);
+                if self.ui.table_reads.len() + self.ui.table_reads_ending.len() >= MAX_TABLE_READS {
                     if let Some(id) = claim {
                         self.session.download_failed(id);
                     }
                     return Err(i18n::fmt(
-                        "{url}: {count} tables are being read already: ask again once one has been added",
+                        "{url}: {count} tables are being read already, counting cancelled ones until their fetches end: ask again once one has ended",
                         &[("url", &rustgis_engine::sources::address_in_message(&url)), ("count", &MAX_TABLE_READS.to_string())],
                     ));
                 }
@@ -6990,6 +7022,7 @@ impl RustGisApp {
             let i = self.ui.table_reads.iter().position(|t| t.id == id)?;
             let t = self.ui.table_reads.remove(i);
             rustgis_engine::data::source::remote::forget_file(&t.url);
+            self.ui.table_reads_ending.push(std::sync::Arc::downgrade(&t.slot));
             Some((t.url, t.params))
         });
         #[cfg(not(target_arch = "wasm32"))]
@@ -7069,6 +7102,8 @@ impl RustGisApp {
     /// range, or whose columns are more than one read takes, is downloaded whole instead.
     fn poll_table_reads(&mut self) {
         use rustgis_engine::data::source::{parquet::OVER_BUDGET, remote::READ_WHOLE};
+        // Cancelled reads that ended give their places back.
+        self.ui.table_reads_ending.retain(|read| read.strong_count() > 0);
         let mut landed = Vec::new();
         self.ui.table_reads.retain_mut(|t| match t.slot.lock().unwrap_or_else(|e| e.into_inner()).take() {
             Some(r) => {
@@ -7080,14 +7115,15 @@ impl RustGisApp {
         for (id, url, probe, mut params, r) in landed {
             // Its parts are let go however it ended: the table is read, or downloaded whole.
             rustgis_engine::data::source::remote::forget_file(&url);
+            // The connection it was added from, named in Recent however it lands.
+            let origin = connectiontree::take_origin_key(&mut params);
             let why = match r {
                 Ok(Some((dataset, report))) => {
-                    let origin = connectiontree::take_origin_key(&mut params);
                     self.add_landed_read(serviceui::Landed { id, url, params, origin }, dataset, report);
                     continue;
                 }
                 Ok(None) => tl_raw!("it has a geometry column"),
-                Err(e) if e.contains(OVER_BUDGET) => tl_raw!("the columns asked for are more than one read takes"),
+                Err(e) if e.contains(OVER_BUDGET) => tl_raw!("the columns read are more than one read takes"),
                 Err(e) if e.contains(READ_WHOLE) => tl_raw!("its server stopped answering byte ranges"),
                 Err(e) => {
                     self.landed_failed(id, &url, &params, e);
@@ -7097,7 +7133,7 @@ impl RustGisApp {
             // Said, then downloaded whole with the same download id.
             let said = i18n::fmt("downloading the whole file instead of reading it by range: {why}", &[("why", why)]);
             self.session.notify(rustgis_engine::sources::message_with_address(&url, &said), false);
-            if let Err(e) = self.add_url(&probe, None, Some(id)) {
+            if let Err(e) = connectiontree::with_origin(self, origin.as_deref(), |app| app.add_url(&probe, None, Some(id))) {
                 self.landed_failed(id, &url, &params, e);
             }
         }
@@ -7710,6 +7746,7 @@ impl RustGisApp {
         }
         // A project an agent or a script opened, before the frame draws the old one's fields.
         layoutview::follow_project(self);
+        self.follow_project_reads();
         // A project's S3 sources waiting for a choice of saved connection: asked once.
         connectionui::follow_project(self);
         // Fonts installed last frame are active now.
@@ -10412,6 +10449,67 @@ mod record_tests {
         fetches.lock().unwrap().drain(..).for_each(|done| done(Err("the test ended".into())));
     }
 
+    /// A project an agent or a script opened (the MCP relay runs commands on the session, past
+    /// the app's own replacement) retires the table reads of the old one too (#3539).
+    #[test]
+    fn table_reads_of_a_project_replaced_past_the_app_are_retired() {
+        let mut app = RustGisApp::with_sample();
+        app.follow_project_reads();
+        let url = "https://example.com/old.parquet".to_string();
+        let params = json!({"url": url});
+        let id = app.session.download_started();
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.follow_project_reads();
+        assert_eq!(app.ui.table_reads.len(), 1, "kept while its project is open");
+        app.session.run("project.new", &json!({})).unwrap();
+        app.follow_project_reads();
+        assert!(app.ui.table_reads.is_empty());
+        let said = "https://example.com/old.parquet: its project was closed while it was read, so it wasn't added";
+        assert!(app.session.notices.iter().any(|n| n.text == said), "{said:?} in {:?}", app.session.notices);
+    }
+
+    /// An app started on a session whose project was replaced before (as a sample's is) keeps a
+    /// read registered before its first frame (#3539).
+    #[test]
+    fn reads_registered_before_the_first_frame_are_kept() {
+        let mut session = rustgis_engine::Session::new(rustgis_engine::Project::default());
+        session.run("project.new", &json!({})).unwrap();
+        assert!(session.opened > 0);
+        let mut app = RustGisApp::new(session);
+        let url = "https://example.com/early.parquet".to_string();
+        let params = json!({"url": url});
+        let id = app.session.download_started();
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.follow_project_reads();
+        assert_eq!(app.ui.table_reads.len(), 1, "{:?}", app.session.notices);
+    }
+
+    /// A read asked for right after a project replaced past the app, before the next frame,
+    /// belongs to the new project: only the old project's reads are retired (#3539).
+    #[test]
+    fn a_read_asked_for_right_after_a_replacement_is_kept() {
+        let _turn = crate::fetching::turn();
+        // Its probe's fetches are held: nothing connects.
+        let fetches = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let hold = fetches.clone();
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher(move |_, done| hold.lock().unwrap().push(done));
+        let mut app = RustGisApp::with_sample();
+        let url = "https://example.com/old.parquet".to_string();
+        let params = json!({"url": url});
+        let id = app.session.download_started();
+        app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        app.session.run("project.new", &json!({})).unwrap();
+        app.run("ui.addUrl", json!({"url": "https://example.com/new.tif"})).unwrap();
+        app.follow_project_reads();
+        assert!(app.ui.table_reads.is_empty(), "the old project's read is retired");
+        let probes: Vec<&serde_json::Value> = app.ui.cog_probes.iter().map(|(p, ..)| &p["url"]).collect();
+        assert_eq!(probes, [&json!("https://example.com/new.tif")], "{:?}", app.session.notices);
+        let closed: Vec<&str> =
+            app.session.notices.iter().filter(|n| n.text.contains("its project was closed")).map(|n| n.text.as_str()).collect();
+        assert_eq!(closed, ["https://example.com/old.parquet: its project was closed while it was read, so it wasn't added"]);
+        fetches.lock().unwrap().drain(..).for_each(|done| done(Err("the test ended".into())));
+    }
+
     /// Two probes of one address that found different things each go their own way: the one that
     /// found a table reads it by range, the other downloads the file whole (#3539).
     #[test]
@@ -10456,14 +10554,18 @@ mod record_tests {
         app.ui.probed_tables.lock().unwrap().push(std::sync::Arc::downgrade(&table));
         app.ui.cog_probes.push((json!({"url": url}), None, table));
         app.poll_data_downloads();
-        let said = format!("{url}: {} tables are being read already: ask again once one has been added", crate::MAX_TABLE_READS);
+        let said = format!(
+            "{url}: {} tables are being read already, counting cancelled ones until their fetches end: ask again once one has ended",
+            crate::MAX_TABLE_READS
+        );
         assert!(app.session.notices.iter().any(|n| n.text == said), "{said:?} in {:?}", app.session.notices);
         assert_eq!(app.ui.table_reads.len(), crate::MAX_TABLE_READS);
         assert!(app.ui.downloads.is_empty());
     }
 
     /// Cancel stops a Parquet table's read by range as it stops a download (#3539): it is said not
-    /// done, and nothing is added when its fetches come in after all.
+    /// done, nothing is added when its fetches come in after all, and it keeps its place under the
+    /// cap until then.
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_parquet_table_read_by_range_can_be_cancelled() {
@@ -10482,6 +10584,26 @@ mod record_tests {
         assert!(app.ui.table_reads.is_empty() && app.downloads_under_way().is_empty());
         let said = rustgis_engine::sources::message_with_address(&format!("{}/ranged.parquet", slow.origin), "cancelled");
         assert!(app.session.notices.iter().any(|n| n.text == said), "{said:?} in {:?}", app.session.notices);
+        // While its fetches are under way it keeps its place: with the others, another is refused.
+        for n in 1..crate::MAX_TABLE_READS {
+            let (url, params) = (format!("https://example.com/t{n}.parquet"), json!({"url": "https://example.com/t.parquet"}));
+            let id = app.session.download_started();
+            app.ui.table_reads.push(crate::TableRead { id, url, probe: params.clone(), params, slot: Default::default() });
+        }
+        let next = |app: &mut RustGisApp| {
+            let table: crate::Slot<Result<bool, String>> = std::sync::Arc::new(std::sync::Mutex::new(Some(Ok(true))));
+            app.ui.probed_tables.lock().unwrap().push(std::sync::Arc::downgrade(&table));
+            app.ui.cog_probes.push((json!({"url": format!("{}/ranged.parquet", slow.origin), "name": "next"}), None, table));
+            app.poll_data_downloads();
+        };
+        next(&mut app);
+        assert_eq!(app.ui.table_reads.len(), crate::MAX_TABLE_READS - 1);
+        let refused = format!(
+            "{}/ranged.parquet: {} tables are being read already, counting cancelled ones until their fetches end: ask again once one has ended",
+            slow.origin,
+            crate::MAX_TABLE_READS
+        );
+        assert!(app.session.notices.iter().any(|n| n.text == refused), "{refused:?} in {:?}", app.session.notices);
         // The held fetches come in, and the read lets go of where it would have landed.
         slow.open.store(true, Ordering::Relaxed);
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -10491,10 +10613,19 @@ mod record_tests {
         }
         app.poll_data_downloads();
         assert!(app.session.project.tables.iter().all(|t| t.name != "ranged"), "nothing is added");
+        // Ended, it gives its place back.
+        next(&mut app);
+        assert_eq!(app.ui.table_reads.len(), crate::MAX_TABLE_READS, "{:?}", app.session.notices);
+        // The new read lands before the test ends.
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while app.ui.table_reads.last().is_some_and(|t| t.slot.lock().unwrap_or_else(|e| e.into_inner()).is_none()) {
+            assert!(std::time::Instant::now() < deadline, "the next read didn't end");
+            std::thread::sleep(std::time::Duration::from_millis(20)); // test-wait: the next read lands off the frame
+        }
     }
 
     /// A table read whose columns are more than one read takes is said and downloaded whole
-    /// instead, under the same download (#3539).
+    /// instead, under the same download and for the same connection (#3539).
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn a_table_read_past_its_budget_is_said_and_downloaded_whole() {
@@ -10512,17 +10643,20 @@ mod record_tests {
             id,
             url: url.clone(),
             probe: json!({"url": url, "whole": true, "fields": ["a"]}),
-            params: json!({"url": url, "fields": ["a"]}),
+            params: json!({"url": url, "fields": ["a"], "_origin": "Open Data"}),
             slot: std::sync::Arc::new(std::sync::Mutex::new(Some(Err(over)))),
         });
         app.poll_data_downloads();
         let said = rustgis_engine::sources::message_with_address(
             &url,
-            "downloading the whole file instead of reading it by range: the columns asked for are more than one read takes",
+            "downloading the whole file instead of reading it by range: the columns read are more than one read takes",
         );
         assert!(app.session.notices.iter().any(|n| n.text == said), "{said:?} in {:?}", app.session.notices);
         let downloads: Vec<(u64, &str)> = app.ui.downloads.iter().map(|d| (d.id, d.url.as_str())).collect();
         assert_eq!(downloads, [(id, url.as_str())], "{:?}", app.session.notices);
+        // Named in Recent under its connection once it lands.
+        let origin = app.ui.downloads.first().map(|d| &d.params[crate::connectiontree::ORIGIN]);
+        assert_eq!(origin, Some(&json!("Open Data")));
         assert!(app.ui.table_reads.is_empty());
         assert_eq!(held.lock().unwrap().len(), 1, "its download asked for the file");
     }

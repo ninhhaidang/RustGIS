@@ -58,8 +58,13 @@ pub(crate) const ORIGIN: &str = "_origin";
 /// Runs `ui.addUrl` for a dataset of the connection named `origin` (none: for any other source):
 /// whichever way the download ends, the add is noted in Recent under that name.
 pub(crate) fn run_add_url(app: &mut RustGisApp, params: Value, origin: Option<&str>) -> Result<Value, String> {
+    with_origin(app, origin, |app| app.run("ui.addUrl", params))
+}
+
+/// Runs `add` (a `ui.addUrl` via `run_add_url`, or an `add_url` call) for a dataset of the connection named `origin`.
+pub(crate) fn with_origin<T>(app: &mut RustGisApp, origin: Option<&str>, add: impl FnOnce(&mut RustGisApp) -> T) -> T {
     app.ui.connection_tree.origin = origin.map(str::to_string);
-    let r = app.run("ui.addUrl", params);
+    let r = add(app);
     app.ui.connection_tree.origin = None;
     r
 }

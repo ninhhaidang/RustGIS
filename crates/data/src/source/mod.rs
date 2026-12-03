@@ -859,8 +859,10 @@ fn table_work(url: &str, fields: Option<Vec<String>>) -> (std::sync::Arc<remote:
     (
         file,
         std::sync::Arc::new(move || {
-            // Run on a fetch thread no command's catch reaches: a bug must not leave its read waiting
-            // forever, so it ends the read with the bug's message.
+            // Caught on the desktop wherever a round runs (the read's thread, or a fetch's): a bug must
+            // not leave its read waiting forever, so it ends the read with the bug's message. A round
+            // that asked for parts before it panicked has those fetched first, and a later round
+            // ends the read. The browser's build aborts on a panic, so nothing is caught there.
             std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| parquet::read_table_now(&f, &name, fields.as_deref())))
                 .unwrap_or_else(|payload| Err(crate::DataError::Format(crate::incident::bug("Reading the table", payload.as_ref()))))
         }),
