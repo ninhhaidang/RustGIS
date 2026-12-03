@@ -132,9 +132,18 @@ fn qgis_layout_items_without_a_place_are_noted() {
     assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::ScaleBar { frame: f, .. } if f == frame)));
     assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::NorthArrow { frame: f, .. } if f == frame)));
     assert!(l.elements.iter().any(|e| matches!(e.kind, ElementKind::Legend { frame: f, .. } if f == frame)));
+    // Its attribute table too, listing its points' columns (the engine leaves out `fid`, which
+    // RustGIS doesn't read as a field).
+    let table = l.elements.iter().find_map(|e| match &e.kind {
+        ElementKind::Table { frame: f, layer, fields, .. } if *f == frame => Some((layer.as_str(), fields.clone())),
+        _ => None,
+    });
+    assert_eq!(table, Some(("points", ["fid", "id", "name", "kind", "value", "angle", "day"].map(String::from).to_vec())));
+    // Its grid lines (QGIS's default) are drawn as RustGIS's banded rows, said; nothing else of it.
+    let tables: Vec<&str> = report.notes.iter().map(|n| n.text.as_str()).filter(|t| t.contains("attribute tables")).collect();
+    assert_eq!(tables, ["its print layouts' attribute tables' grid lines, drawn as RustGIS's banded rows (1)"]);
     for part in [
         "north arrows (pictures turned with a map), drawn as RustGIS's arrow (1)",
-        "attribute tables (1)",
         "HTML frames (1)",
         "marker items (1)",
         "atlases (1)",

@@ -2,7 +2,7 @@
 
 use super::*;
 use rustgis_data::query::Env;
-use rustgis_map::layout::{TABLE_TEXT_PT, TableRows, table_listing};
+use rustgis_map::layout::{TABLE_COLUMN_PT, TABLE_TEXT_PT, TableRows, table_listing};
 
 /// How a table is laid out: the rows and fields it shows, its text and whether it is headed.
 #[derive(Clone, Copy)]
@@ -35,7 +35,7 @@ pub(super) fn table_fit(r: Rect, look: TableLook, fields: usize, features: usize
     let px = pt * 1.33 * ppp;
     let row_h = px * 1.6;
     // 90 points wide at the default size, and in proportion at another.
-    let col_w = (90.0 * (pt / TABLE_TEXT_PT as f32) * ppp).min(r.width());
+    let col_w = (TABLE_COLUMN_PT as f32 * (pt / TABLE_TEXT_PT as f32) * ppp).min(r.width());
     let cols = ((r.width() / col_w).floor() as usize).clamp(1, asked_columns(look, fields).max(1));
     let head = usize::from(look.header);
     let rows = look.rows.min(features).min(((r.height() / row_h) as usize).saturating_sub(head));

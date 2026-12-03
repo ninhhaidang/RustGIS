@@ -105,6 +105,21 @@ counts!(
     data_defined,
     translucent,
     not_exported,
+    table_names,
+    table_columns,
+    table_headings,
+    table_sorts,
+    table_rows,
+    table_rows_raised,
+    table_text_sizes,
+    table_styles,
+    table_grid,
+    table_cells,
+    table_layout,
+    table_filters,
+    table_grow,
+    table_frames,
+    table_no_text,
 );
 
 /// The QGIS layout's map items that will come in, by (uuid, layout): those with an id, an extent
@@ -172,15 +187,22 @@ pub(super) fn link(layouts: &mut [ProjectLayout], tally: &mut Tally) {
             (Link::FirstFrame, _) => match target.layout.first_frame() {
                 Some(of) => {
                     if let Some(e) = target.layout.element_mut(l.element)
-                        && let ElementKind::Legend { frame, .. } = &mut e.kind
+                        && let ElementKind::Legend { frame, .. } | ElementKind::Table { frame, .. } = &mut e.kind
                     {
                         *frame = of;
                     }
                     counts.add_to(tally);
                 }
                 None => {
+                    // A table on a page whose map a full layout left out is said as one on a page
+                    // without a map.
+                    let table = target.layout.element(l.element).is_some_and(|e| matches!(e.kind, ElementKind::Table { .. }));
                     target.layout.remove(l.element);
-                    tally.unlinked += 1;
+                    if table {
+                        tally.tables_mapless += 1;
+                    } else {
+                        tally.unlinked += 1;
+                    }
                 }
             },
             // A legend whose map a full layout left out: its page's first map instead, every class

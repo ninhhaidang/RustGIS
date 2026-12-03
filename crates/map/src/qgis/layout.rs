@@ -5,18 +5,21 @@
 //! edges. Items are drawn in QGIS's order (its `zValue`), placed where QGIS draws them on their
 //! page in millimetres, a turned label turned about its centre as QGIS turns it. Its scale bars,
 //! north arrows, map overviews ([`surround`]) and legends ([`legend`]) show their map's frame, and
-//! a map item's first grid becomes its frame's ([`grid`]) (piece 12b).
+//! a map item's first grid becomes its frame's ([`grid`]) (piece 12b). An attribute table's first
+//! frame becomes a table of its layer ([`table`], piece 12c).
 //!
-//! What a RustGIS layout has no place for is noted, counted over all the layouts: tables, HTML
-//! and the other item kinds, the atlas, groups, blending, and settings set by expressions. A QGIS 2 composer isn't read.
+//! What a RustGIS layout has no place for is noted, counted over all the layouts: HTML and the
+//! other item kinds, the atlas, groups, blending, and settings set by expressions. A QGIS 2
+//! composer isn't read.
 
 use roxmltree::Node;
 
-use super::{Report, annotation, child, color, labels, listed, symbol};
+use super::{NoteKind, Report, annotation, child, color, labels, listed, symbol};
 use crate::Rgba;
 use crate::layout::{
     Background, ElementKind, FRAME_BORDER_COLOR, INDICATOR_COLOR, INDICATOR_WIDTH, Layout, LineDir, LineHead, TextAlign, TextVAlign,
 };
+use rustgis_data::loss::LossCode;
 
 /// The most layouts an import reads; those past it are noted.
 pub const MAX_LAYOUTS: usize = 200;
@@ -45,6 +48,18 @@ pub struct ProjectLayout {
     pub layout: Layout,
     pub frames: Vec<LayoutFrame>,
     pub pictures: Vec<LayoutPicture>,
+    /// Its attribute tables and the layers they list.
+    pub tables: Vec<LayoutTable>,
+}
+
+/// An attribute table of a [`ProjectLayout`] and the project's layer it lists: the engine lists
+/// that layer as it came in, and leaves the table out when it didn't.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LayoutTable {
+    /// The element: a table naming its layer as QGIS names it.
+    pub element: u32,
+    /// The layer, by its index in [`super::Project::layers`].
+    pub layer: usize,
 }
 
 /// A map frame of a [`ProjectLayout`] and the extent its QGIS map item shows.
@@ -74,7 +89,6 @@ pub struct LayoutPicture {
 #[derive(Default)]
 pub(super) struct Tally {
     north_arrows: usize,
-    tables: usize,
     html: usize,
     markers: usize,
     other: usize,
@@ -196,6 +210,41 @@ pub(super) struct Tally {
     /// [`legend::MAX_LEGEND_NAMES`].
     legend_names_kept: usize,
     legends_past: usize,
+    /// Attribute tables on a page without a map, of the atlas's feature or a relation's children,
+    /// of a layer that didn't come in, or showing no column: left out.
+    tables_mapless: usize,
+    table_sources: usize,
+    table_layers: usize,
+    table_empty: usize,
+    /// Attribute tables' frames past their first, and tables adding frames as their rows need them.
+    table_frames: usize,
+    table_grow: usize,
+    /// Each multi-frame's frames in the QGIS layout being read ([`table::frames_of`]).
+    table_frames_of: std::collections::HashMap<String, (usize, String)>,
+    /// The multi-frames whose table came in (or was read) in the QGIS layout being read.
+    tables_in: std::collections::HashSet<String>,
+    /// The columns all tables keep so far, and the tables left out past
+    /// [`table::MAX_TABLE_FIELDS`].
+    table_fields_kept: usize,
+    tables_past: usize,
+    /// Attribute tables with no text format RustGIS reads, drawn at QGIS's default.
+    table_no_text: usize,
+    /// Attribute tables of one of two layers of a name, with columns past those read, with their
+    /// own headings, sorted by several columns, with most rows past RustGIS's, with text sizes
+    /// past RustGIS's or styles of their own, with grids, cells, spacing or alignment of their
+    /// own, or filtered.
+    table_names: usize,
+    table_columns: usize,
+    table_headings: usize,
+    table_sorts: usize,
+    table_rows_raised: usize,
+    table_rows: usize,
+    table_text_sizes: usize,
+    table_styles: usize,
+    table_grid: usize,
+    table_cells: usize,
+    table_layout: usize,
+    table_filters: usize,
     /// The import's layers, as a legend lists them.
     layers: legend::ProjectLayers,
     /// Pages whose fill is more than a colour (several layers, a pattern, another kind).
@@ -235,6 +284,20 @@ pub(super) struct Tally {
 mod grid;
 mod legend;
 mod surround;
+mod table;
+pub use table::unquoted_field;
+
+/// The most columns of an attribute table read ([`table::MAX_TABLE_COLUMNS`]), for the tests.
+#[cfg(test)]
+pub(super) fn table_columns_read() -> usize {
+    table::MAX_TABLE_COLUMNS
+}
+
+/// The most columns all of an import's tables keep ([`table::MAX_TABLE_FIELDS`]), for the tests.
+#[cfg(test)]
+pub(super) fn table_fields_kept_read() -> usize {
+    table::MAX_TABLE_FIELDS
+}
 
 /// `text` written into a label as it reads: its braces as parentheses, as a brace starts one of
 /// RustGIS's tokens (`{date}`).
@@ -368,7 +431,7 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
         layout.paper = slot.paper;
         tally.papers += usize::from(slot.paper_rough);
         slot.layout = Some(n);
-        layouts.push(ProjectLayout { layout, frames: Vec::new(), pictures: Vec::new() });
+        layouts.push(ProjectLayout { layout, frames: Vec::new(), pictures: Vec::new(), tables: Vec::new() });
     }
     // The items bottom first, as QGIS draws them (by `zValue`, ties in the file's order, which
     // lists them top first).
@@ -380,13 +443,13 @@ fn read_layout(node: Node, dir: &str, title: &Title, room: usize, tally: &mut Ta
         .collect();
     items.sort_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
     // Each multi-frame's type, by its id: what a frame item shows.
-    let multiframes: std::collections::HashMap<&str, &str> = node
-        .children()
-        .filter(|c| c.has_tag_name("LayoutMultiFrame"))
-        .filter_map(|m| Some((m.attribute("uuid")?, m.attribute("type")?)))
-        .collect();
+    let multiframes: std::collections::HashMap<&str, Node> =
+        node.children().filter(|c| c.has_tag_name("LayoutMultiFrame")).filter_map(|m| Some((m.attribute("uuid")?, m))).collect();
     // `@layout_name` prints the QGIS layout's name as far as a text holds, not the layout's.
     let pages = Pages::new(pages, entries.max(1), given.chars().take(MAX_TEXT).collect());
+    tally.table_frames_of =
+        table::frames_of(node, &multiframes).into_iter().map(|(of, (n, first))| (of.to_string(), (n, first.to_string()))).collect();
+    tally.tables_in.clear();
     tally.titled.clear();
     tally.maps.clear();
     tally.linked.clear();
@@ -591,7 +654,7 @@ fn read_item(
     item: Node,
     pages: &Pages,
     layouts: &mut [ProjectLayout],
-    multiframes: &std::collections::HashMap<&str, &str>,
+    multiframes: &std::collections::HashMap<&str, Node>,
     dir: &str,
     dpi: f64,
     tally: &mut Tally,
@@ -609,12 +672,20 @@ fn read_item(
         }
         FRAME => {
             let of = item.attribute("multiFrame").unwrap_or_default();
-            match multiframes.get(of).copied() {
-                Some(HTML) => tally.html += 1,
-                Some(ATTRIBUTE_TABLE) => tally.tables += 1,
-                _ => tally.other += 1,
+            let multiframe = multiframes.get(of).copied();
+            match multiframe.and_then(|m| m.attribute("type")) {
+                // An attribute table's first frame comes in; its others are counted.
+                Some(ATTRIBUTE_TABLE) if table::first_frame(item, of, tally) => {}
+                Some(ATTRIBUTE_TABLE) => return,
+                Some(HTML) => {
+                    tally.html += 1;
+                    return;
+                }
+                _ => {
+                    tally.other += 1;
+                    return;
+                }
             }
-            return;
         }
         MAP | PICTURE | LABEL | SHAPE | POLYGON | POLYLINE | SCALE_BAR | LEGEND => {}
         other => {
@@ -636,6 +707,9 @@ fn read_item(
         return;
     }
     if kind == LEGEND && !legend::legend_on_page(&place, tally) {
+        return;
+    }
+    if kind == FRAME && !table::table_on_page(&place, tally) {
         return;
     }
     if kind != PICTURE && target.layout.elements.len() >= MAX_ELEMENTS {
@@ -661,6 +735,11 @@ fn read_item(
         SHAPE => shape_item(item, &place, id, fade, target, tally),
         SCALE_BAR => surround::scale_bar_item(item, &place, id, fade, target, tally),
         LEGEND => legend::legend_item(item, &place, id, fade, target, tally),
+        FRAME => {
+            if let Some(t) = multiframes.get(item.attribute("multiFrame").unwrap_or_default()) {
+                table::table_item(item, *t, &place, id, fade, target, tally);
+            }
+        }
         _ => line_item(item, kind, &place, id, fade, target, tally),
     }
     // Counted for what came in: a picture's said by the engine once its image reads.
@@ -1368,7 +1447,7 @@ impl Tally {
             (self.overviews_twice, "map overviews of a map their map item already outlines (kept once)"),
             (self.overviews_past, &format!("map overviews past the {} a frame outlines", crate::layout::MAX_EXTENT_INDICATORS)),
             (self.bar_subdivisions, "scale bars' subdivisions"),
-            (self.tables, "attribute tables"),
+            (self.table_cells, "attribute tables' background colours and cell styles"),
             (self.html, "HTML frames"),
             (self.markers, "marker items"),
             (self.atlases, "atlases"),
@@ -1395,6 +1474,43 @@ impl Tally {
                 ),
             ),
         ];
+        // Tables left out, their frames' rows and their columns: what they list of their layers'
+        // data, said with its code.
+        let lost = [
+            (
+                self.tables_mapless,
+                LossCode::DroppedFeature,
+                "attribute tables on a page without a map (a RustGIS table lists a layer of a map frame's map)",
+            ),
+            (self.table_sources, LossCode::DroppedFeature, "attribute tables of the atlas's feature or of a relation's children"),
+            (self.table_layers, LossCode::DroppedFeature, "attribute tables of a layer that didn't come in"),
+            (self.table_empty, LossCode::DroppedFeature, "attribute tables showing no column"),
+            (
+                self.tables_past,
+                LossCode::DroppedFeature,
+                &format!("attribute tables past the {} columns an import's tables keep", table::MAX_TABLE_FIELDS),
+            ),
+            (self.table_frames, LossCode::DroppedFeature, "attribute tables' frames past their first, their rows left out"),
+            (
+                self.table_grow,
+                LossCode::DroppedFeature,
+                "attribute tables adding frames as their rows need them, showing what their first frame holds",
+            ),
+            (self.table_rows, LossCode::DroppedFeature, "attribute tables' rows past the 500 RustGIS's table lists"),
+            (
+                self.table_columns,
+                LossCode::DroppedColumn,
+                &format!(
+                    "attribute tables' columns past the first {}, naming nothing, or longer than a field's name",
+                    table::MAX_TABLE_COLUMNS
+                ),
+            ),
+        ];
+        for (n, code, what) in lost {
+            if n > 0 {
+                report.lost("", NoteKind::Skipped, code, format!("its print layouts' {what} ({n})"));
+            }
+        }
         for (n, what) in skipped {
             if n > 0 {
                 report.skipped("", format!("its print layouts' {what} ({n})"));
@@ -1424,6 +1540,25 @@ impl Tally {
             ),
             (self.papers, "pages whose fill has several layers, a pattern, an outline or is of another kind, drawn as a plain colour"),
             (self.legend_text_sizes, "legends' text sizes outside 4 to 100 pt, drawn at the nearest"),
+            (self.table_names, "attribute tables of one of two layers of a name, listing the first"),
+            (self.table_rows_raised, "attribute tables showing no row, showing one"),
+            (self.table_headings, "attribute tables' columns headed in words of their own, headed by their fields' names"),
+            (self.table_sorts, "attribute tables sorted by several columns, by the first alone"),
+            (self.table_text_sizes, "attribute tables' text sizes outside 4 to 100 pt, drawn at the nearest"),
+            (
+                self.table_styles,
+                "attribute tables' text bold, italic, buffered or in a font of its own, or headers in a size or colour of their own, drawn in RustGIS's",
+            ),
+            (self.table_grid, "attribute tables' grid lines, drawn as RustGIS's banded rows"),
+            (
+                self.table_layout,
+                "attribute tables' column widths, alignment, margins, wrapping or what they show when empty, as RustGIS draws a table",
+            ),
+            (
+                self.table_filters,
+                "attribute tables filtered by an expression, their map's view, the atlas's feature or to unique rows, listing all their layer's features",
+            ),
+            (self.table_no_text, "attribute tables whose text format doesn't read, drawn at 10 pt in black"),
             (
                 self.legend_styles,
                 "legends' title, group and layer texts in sizes, faces or fonts of their own, in RustGIS's proportion to their rows",
@@ -1477,7 +1612,7 @@ impl Tally {
             (self.bar_text_sizes, "scale bars' text sizes outside 4 to 100 pt, drawn at the nearest"),
             (self.map_backgrounds, "map items' background colours, drawn as the map's own"),
             (self.locked_layers, "map items showing a set of layers or a map theme of their own, showing the map's layers"),
-            (self.turned_items, "turned maps, shapes, scale bars and north arrows, drawn upright"),
+            (self.turned_items, "turned maps, shapes, scale bars, north arrows and attribute tables, drawn upright"),
             (self.blended, "items' blending modes, drawn normally"),
             (self.translucent, "translucent maps, drawn opaque"),
             (self.data_defined, "items with settings set by expressions, drawn as set"),

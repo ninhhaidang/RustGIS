@@ -42,6 +42,23 @@ pub(super) struct ProjectLayers {
     several: bool,
 }
 
+impl ProjectLayers {
+    /// The layer of QGIS id `id`, as an index into the import's.
+    pub(super) fn by_id(&self, id: &str) -> Option<usize> {
+        self.by_id.get(id).copied()
+    }
+
+    /// The name of the import's layer `i`.
+    pub(super) fn layer_name(&self, i: usize) -> Option<&str> {
+        self.layers.get(i).map(|l| l.name.as_str())
+    }
+
+    /// How many of the import's layers have the name `name` (any ASCII case), as RustGIS matches one.
+    pub(super) fn named(&self, name: &str) -> usize {
+        self.by_name.get(&name.to_ascii_lowercase()).map_or(0, Vec::len)
+    }
+}
+
 /// The most layer names (left out, in order, labelled) all of an import's legends keep: past it
 /// a legend is left out, said, so a file of many legends can't hold a name list each.
 pub(super) const MAX_LEGEND_NAMES: usize = 100_000;

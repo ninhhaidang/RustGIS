@@ -21,6 +21,8 @@ mod layout_legend_tests;
 #[cfg(test)]
 mod layout_surround_tests;
 #[cfg(test)]
+mod layout_table_tests;
+#[cfg(test)]
 mod layout_tests;
 mod raster;
 mod renderer;
@@ -40,7 +42,7 @@ use crate::effects::Blend;
 use crate::symbology::{Labeling, LineStroke, MarkerRotation, Renderer};
 pub use annotation::{Annotation, MAX_ITEMS as MAX_ANNOTATIONS};
 pub use expr::{reads_measure, to_sql};
-pub use layout::{LayoutFrame, LayoutPicture, MAX_LAYOUTS, ProjectLayout, picture_named};
+pub use layout::{LayoutFrame, LayoutPicture, LayoutTable, MAX_LAYOUTS, ProjectLayout, picture_named, unquoted_field};
 use rustgis_data::loss::LossCode;
 pub use source::{
     ImageSource, MAX_MEMORY_FIELDS, Source, VirtualFrom, WebOptions, check_resolved_image_source, is_drive_relative, is_relative,

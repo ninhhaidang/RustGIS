@@ -237,7 +237,7 @@ fn a_north_arrows_settings_are_its_own() {
     assert!(matches!(a.kind, ElementKind::NorthArrow { fill, .. } if fill.a() < 200));
     let n = l.layout.elements.iter().find(|e| matches!(e.kind, ElementKind::Text { .. })).unwrap();
     assert!(matches!(n.kind, ElementKind::Text { rotation, .. } if rotation.abs() > 1.0));
-    assert!(said(&report, "turned maps, shapes, scale bars and north arrows, drawn upright (1)"), "{:?}", report.notes);
+    assert!(said(&report, "turned maps, shapes, scale bars, north arrows and attribute tables, drawn upright (1)"), "{:?}", report.notes);
     assert!(!said(&report, "translucent"), "{:?}", report.notes);
 }
 

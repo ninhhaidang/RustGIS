@@ -350,7 +350,7 @@ fn import_project(s: &mut Session, p: &Value) -> CmdResult {
     add_relations(s, &project, &came_in, &mut report);
     go_to_view(s, &project, degrees);
     add_bookmarks(s, &project, &mut report);
-    let layouts = add_layouts(s, &mut project, dir.as_deref(), &mut pictures, &mut report, !on_copy)?;
+    let layouts = add_layouts(s, &mut project, dir.as_deref(), &came_in, &mut pictures, &mut report, !on_copy)?;
     let notes: Vec<Value> = report.notes.iter().map(note_json).collect();
     if !report.notes.is_empty() {
         let left = report.notes.iter().filter(|n| n.kind == NoteKind::Skipped).count();
@@ -1282,6 +1282,7 @@ fn add_layouts(
     s: &mut Session,
     project: &mut qgis::Project,
     dir: Option<&str>,
+    came_in: &[CameIn],
     pictures: &mut Pictures,
     report: &mut Report,
     number: bool,
@@ -1295,6 +1296,7 @@ fn add_layouts(
     let (mut unplaced, mut over, mut too_many, mut unread, mut past_failed) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut repairs = rustgis_map::layout::LayoutRepairs::default();
     let (mut scaled, mut cut_names) = (0usize, 0usize);
+    let mut tables = Tables::default();
     // What the pictures that came in are drawn as otherwise than QGIS draws them, kind by kind.
     let mut picture_notes: Vec<(&'static str, usize)> = Vec::new();
     let mut first_error: Option<String> = None;
@@ -1373,6 +1375,7 @@ fn add_layouts(
                 }
             }
         }
+        land_tables(s.map(), &mut layout, &read.tables, came_in, &mut tables)?;
         if number {
             let (named, cut) = layout_named(&layout.name, |n| s.project.layouts.iter().any(|l| l.name.eq_ignore_ascii_case(n)));
             layout.name = named;
@@ -1417,6 +1420,7 @@ fn add_layouts(
     if too_many > 0 {
         report.skipped("", format!("its print layouts past the {} a project holds ({too_many})", crate::project::MAX_LAYOUTS));
     }
+    tables.say(report);
     if cut_names > 0 {
         report.approximated("", names_cut(cut_names));
     }
@@ -1435,6 +1439,149 @@ fn add_layouts(
         report.skipped("", format!("its print layouts' elements past what a layout holds ({})", repairs.elements_removed));
     }
     Ok(names)
+}
+
+/// What landing the layouts' attribute tables on the map's layers left out ([`land_tables`]).
+#[derive(Default)]
+struct Tables {
+    /// Tables whose layer isn't a feature layer of the map: left out.
+    unlayered: usize,
+    /// Columns that aren't a field of their layer (an expression, a field it doesn't have) or show
+    /// one again: left out.
+    columns: usize,
+    /// Tables left with no column: left out.
+    fieldless: usize,
+    /// Tables sorted by what isn't a field of their layer: in their layer's order.
+    sorts: usize,
+    /// Tables widened to hold their columns as RustGIS draws them.
+    widened: usize,
+    /// Columns past what their table's page holds: listed, but not drawn.
+    unfitted: usize,
+}
+
+impl Tables {
+    fn say(&self, report: &mut Report) {
+        // What they list of their layers' data, said with its code.
+        let skipped = [
+            (self.unlayered, LossCode::DroppedFeature, "attribute tables of a layer that didn't come in as a feature layer"),
+            (
+                self.columns,
+                LossCode::DroppedColumn,
+                "attribute tables' columns of an expression, of a field their layer hasn't (such as a GeoPackage's fid) or of a field shown again",
+            ),
+            (self.fieldless, LossCode::DroppedFeature, "attribute tables with no column of a field of their layer"),
+            (self.unfitted, LossCode::DroppedColumn, "attribute tables' columns past what their page holds, not drawn"),
+        ];
+        for (n, code, what) in skipped {
+            if n > 0 {
+                report.lost("", NoteKind::Skipped, code, format!("its print layouts' {what} ({n})"));
+            }
+        }
+        let approximated = [
+            (self.sorts, "attribute tables sorted by an expression or a field their layer hasn't, in their layer's order"),
+            (
+                self.widened,
+                "attribute tables widened to hold their columns as RustGIS draws them (QGIS sizes a table's columns to their text)",
+            ),
+        ];
+        for (n, what) in approximated {
+            if n > 0 {
+                report.approximated("", format!("its print layouts' {what} ({n})"));
+            }
+        }
+    }
+}
+
+/// The QGIS layout's attribute tables against the layers of `map` they list: a column that isn't
+/// a field of its layer is left out, a field kept as the layer spells it; a table of a layer that
+/// isn't a feature layer of the map, or with no column left, is left out; a sort by what isn't a
+/// field is dropped; a table narrower than its columns as RustGIS draws them (QGIS sizes its
+/// columns to their text, and its frame to them) is widened to hold them, within its page. Each
+/// counted in `tables`. Cancel is looked at before each table.
+fn land_tables(
+    map: &rustgis_map::Map,
+    layout: &mut rustgis_map::layout::Layout,
+    read: &[qgis::LayoutTable],
+    came_in: &[CameIn],
+    tables: &mut Tables,
+) -> Result<(), String> {
+    use rustgis_map::layout::ElementKind;
+    let ids: Vec<u32> = layout.elements.iter().filter(|e| matches!(e.kind, ElementKind::Table { .. })).map(|e| e.id).collect();
+    let page = layout.width;
+    for id in ids {
+        // The feature layer its QGIS layer came in as: of those added for it, the one of its name,
+        // else the topmost (a file of several layers adds them all). None when it didn't come in,
+        // even with another layer of its name on the map.
+        let from = read.iter().find(|t| t.element == id).and_then(|t| came_in.iter().find(|c| c.index == t.layer));
+        let Some(e) = layout.element_mut(id) else { continue };
+        let (x, w) = (e.x, e.w);
+        let ElementKind::Table { layer, fields, sort, descending, text_size, .. } = &mut e.kind else { continue };
+        let added = || from.into_iter().flat_map(|c| c.ids.iter()).filter_map(|i| map.layer(*i)).filter(|l| !l.is_raster());
+        let came = added().find(|l| l.name == *layer).or_else(|| added().next());
+        // The layer a table of its name lists, as it is drawn (the topmost of the name): another
+        // of the same name, listing the first, is said where it is read; one that isn't a
+        // feature layer leaves it out.
+        let Some(shown) = came.and_then(|c| map.layer_by_name(&c.name)).filter(|l| !l.is_raster()) else {
+            tables.unlayered += 1;
+            layout.remove(id);
+            continue;
+        };
+        layer.clone_from(&shown.name);
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let ds = &shown.dataset;
+        // The layer's fields by name, spelled exactly, else in any ASCII case, as `table_field`
+        // finds one (each name's first field): looked up once a column.
+        let mut exact: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+        let mut any_case: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+        for (i, f) in ds.fields.iter().enumerate() {
+            exact.entry(f.name.as_str()).or_insert(i);
+            any_case.entry(f.name.to_ascii_lowercase()).or_insert(i);
+        }
+        let named = |name: &str| exact.get(name).or_else(|| any_case.get(&name.to_ascii_lowercase())).and_then(|i| ds.fields.get(*i));
+        // A column as QGIS wrote it: a field of that name, else one named in double quotes.
+        let field = |name: &str| named(name).or_else(|| qgis::unquoted_field(name).and_then(|n| named(&n)));
+        let mut kept: Vec<String> = Vec::new();
+        let mut shown = std::collections::HashSet::new();
+        let mut dropped = 0usize;
+        for name in fields.iter() {
+            match field(name) {
+                Some(f) if shown.insert(f.name.as_str()) => kept.push(f.name.clone()),
+                _ => dropped += 1,
+            }
+        }
+        // Left out with no column of a field: said as that alone.
+        if kept.is_empty() {
+            tables.fieldless += 1;
+            layout.remove(id);
+            continue;
+        }
+        tables.columns += dropped;
+        if let Some(by) = sort.as_deref() {
+            match field(by) {
+                Some(f) => *sort = Some(f.name.clone()),
+                None => {
+                    tables.sorts += 1;
+                    (*sort, *descending) = (None, false);
+                }
+            }
+        }
+        // A hair over, so the columns' count isn't lost to rounding where it is drawn.
+        let column = rustgis_map::layout::table_column_mm(*text_size) * 1.001;
+        let need = column * kept.len() as f64;
+        let count = kept.len();
+        *fields = kept;
+        if w + 1e-6 < need {
+            // Up to the page's right edge (no narrower than it is): the columns past it are listed
+            // but not drawn (the renderer draws those that fit, at least one).
+            let room = (page - x).max(w);
+            tables.widened += usize::from(room > w + 1e-6);
+            // As the renderer fits them: by a column's own width (the hair over is for `need`).
+            let fit = ((room + 1e-6) / rustgis_map::layout::table_column_mm(*text_size)).floor().max(1.0) as usize;
+            tables.unfitted += count.saturating_sub(fit);
+            e.w = need.min(room);
+        }
+    }
+    Ok(())
 }
 
 /// `name` numbered as [`super::numbered`] numbers a name `taken` (`Plan 2`), a page's number kept
@@ -2916,10 +3063,10 @@ mod tests {
             );
             list.push(qgis::LayoutPicture { element, source: path.display().to_string(), notes: Vec::new() });
         }
-        project.layouts.push(qgis::ProjectLayout { layout, frames: Vec::new(), pictures: list });
+        project.layouts.push(qgis::ProjectLayout { layout, frames: Vec::new(), pictures: list, tables: Vec::new() });
         let mut s = Session::new(crate::Project::default());
         let mut report = Report::default();
-        add_layouts(&mut s, &mut project, None, &mut pictures, &mut report, true).unwrap();
+        add_layouts(&mut s, &mut project, None, &[], &mut pictures, &mut report, true).unwrap();
         std::fs::remove_dir_all(&dir).ok();
         // 600 bytes each: two are read (1,200 bytes, past the 1 KiB of tests), two aren't.
         assert_eq!(pictures.failed, 1200);
@@ -2963,10 +3110,11 @@ mod tests {
                 layout,
                 frames: Vec::new(),
                 pictures: vec![qgis::LayoutPicture { element, source, notes: vec![turned] }],
+                tables: Vec::new(),
             });
             let mut s = Session::new(crate::Project::default());
             let mut report = Report::default();
-            add_layouts(&mut s, &mut project, None, &mut Pictures::default(), &mut report, true).unwrap();
+            add_layouts(&mut s, &mut project, None, &[], &mut Pictures::default(), &mut report, true).unwrap();
             let said = |part: &str| report.notes.iter().any(|n| n.text.contains(part));
             assert_eq!(said(&format!("{turned} (1)")), comes_in, "{:?}", report.notes);
             assert!(!said("someone"), "{:?}", report.notes);
@@ -2989,10 +3137,11 @@ mod tests {
                 layout: rustgis_map::layout::Layout::new(format!("Q{i}"), 210.0, 297.0),
                 frames: Vec::new(),
                 pictures: Vec::new(),
+                tables: Vec::new(),
             });
         }
         let mut report = Report::default();
-        let names = add_layouts(&mut s, &mut read, None, &mut Pictures::default(), &mut report, false).unwrap();
+        let names = add_layouts(&mut s, &mut read, None, &[], &mut Pictures::default(), &mut report, false).unwrap();
         assert_eq!(names.len(), crate::project::MAX_LAYOUTS);
         let note = format!("its print layouts past the {} a project holds (1)", crate::project::MAX_LAYOUTS);
         assert!(report.notes.iter().any(|n| n.text.contains(&note)), "{:?}", report.notes);
@@ -3003,11 +3152,12 @@ mod tests {
             layout: rustgis_map::layout::Layout::new("R".to_string(), 210.0, 297.0),
             frames: Vec::new(),
             pictures: Vec::new(),
+            tables: Vec::new(),
         });
         let mut s = Session::new(crate::Project::default());
         s.project.layouts =
             (0..crate::project::MAX_LAYOUTS).map(|i| rustgis_map::layout::Layout::new(format!("L{i}"), 210.0, 297.0)).collect();
-        assert!(add_layouts(&mut s, &mut again, None, &mut Pictures::default(), &mut report, true).unwrap().is_empty());
+        assert!(add_layouts(&mut s, &mut again, None, &[], &mut Pictures::default(), &mut report, true).unwrap().is_empty());
     }
 
     #[test]

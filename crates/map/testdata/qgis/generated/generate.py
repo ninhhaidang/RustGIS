@@ -1596,6 +1596,79 @@ def layout_grids():
 
 
 attempt("layout grids", layout_grids)
+
+
+# Print layouts' attribute tables (piece 12c): a table of the points as QGIS makes one (every
+# field, the GeoPackage's fid among them); one of a heading of its own, an expression column, the
+# five largest values first and a second frame; and one on a page without a map.
+def layout_tables():
+    from qgis.core import QgsLayoutItemPage, QgsLayoutExporter, QgsLayoutTableColumn, QgsLayoutMultiFrame
+    from qgis.PyQt.QtGui import QFont
+    from qgis.PyQt.QtCore import Qt
+    mm = Qgis.LayoutUnit.Millimeters
+    p = new_project()
+    p.relationManager().setPolymorphicRelations([])
+    p.setTitle("Tables")
+    pts, polys = layer("points"), layer("polygons")
+    p.addMapLayers([pts, polys])
+    lay = QgsPrintLayout(p)
+    lay.initializeDefaults()
+    lay.setName("Tables")
+    lay.pageCollection().page(0).setPageSize("A4", QgsLayoutItemPage.Orientation.Landscape)
+    page = QgsLayoutItemPage(lay)
+    page.setPageSize("A4", QgsLayoutItemPage.Orientation.Landscape)
+    lay.pageCollection().addPage(page)
+    m = QgsLayoutItemMap(lay)
+    lay.addLayoutItem(m)
+    m.attemptMove(QgsLayoutPoint(10, 10, mm))
+    m.attemptResize(QgsLayoutSize(120, 90, mm))
+    m.setExtent(QgsRectangle(2696300, 1261200, 2698000, 1262475))
+    m.setFrameEnabled(True)
+    fmt = QgsTextFormat()
+    fmt.setFont(QFont("DejaVu Sans"))
+    fmt.setSize(8)
+
+    def table(x, y, w, h, page=0):
+        t = QgsLayoutItemAttributeTable.create(lay)
+        t.setVectorLayer(pts)
+        t.setHeaderTextFormat(fmt)
+        t.setContentTextFormat(fmt)
+        lay.addMultiFrame(t)
+        f = QgsLayoutFrame(lay, t)
+        f.attemptMove(QgsLayoutPoint(x, y, mm), page=page)
+        f.attemptResize(QgsLayoutSize(w, h, mm))
+        t.addFrame(f)
+        return t
+
+    table(140, 10, 145, 90).refresh()
+    t = table(10, 110, 100, 30)
+    name = QgsLayoutTableColumn("Place")
+    name.setAttribute("name")
+    value = QgsLayoutTableColumn("value")
+    value.setAttribute("value")
+    twice = QgsLayoutTableColumn("Twice")
+    twice.setAttribute('"value" * 2')
+    t.setColumns([name, value, twice])
+    by = QgsLayoutTableColumn()
+    by.setAttribute("value")
+    by.setSortOrder(Qt.SortOrder.DescendingOrder)
+    t.setSortColumns([by])
+    t.setMaximumNumberOfFeatures(5)
+    f2 = QgsLayoutFrame(lay, t)
+    f2.attemptMove(QgsLayoutPoint(120, 110, mm))
+    f2.attemptResize(QgsLayoutSize(100, 30, mm))
+    t.addFrame(f2)
+    t.refresh()
+    table(10, 10, 145, 90, page=1).refresh()
+    p.layoutManager().addLayout(lay)
+    save_project(p, "layout-tables")
+    os.makedirs(os.path.join(OUT, "renders"), exist_ok=True)
+    settings = QgsLayoutExporter.ImageExportSettings()
+    settings.dpi = 96
+    QgsLayoutExporter(lay).exportToImage(os.path.join(OUT, "renders", "Tables.png"), settings)
+
+
+attempt("layout tables", layout_tables)
 attempt("all styles project", all_styles)
 
 

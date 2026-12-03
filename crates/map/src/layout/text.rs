@@ -378,6 +378,14 @@ pub(super) fn is_legend_text_pt(size: &f64) -> bool {
 /// A table's text, in points, unless set.
 pub const TABLE_TEXT_PT: f64 = 8.0;
 
+/// A table's columns' width, in layout points, at [`TABLE_TEXT_PT`]; in proportion at another size.
+pub const TABLE_COLUMN_PT: f64 = 90.0;
+
+/// A table column's width in millimetres at text size `pt`, held within a layout's text sizes.
+pub fn table_column_mm(pt: f64) -> f64 {
+    TABLE_COLUMN_PT * layout_text_in_range(pt, TABLE_TEXT_PT) / TABLE_TEXT_PT / super::PT_PER_MM
+}
+
 pub(super) fn table_text_pt() -> f64 {
     TABLE_TEXT_PT
 }
