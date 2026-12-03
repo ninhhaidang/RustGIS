@@ -8,7 +8,7 @@ use crate::attach::Picture;
 use crate::provider::{self, Config, HttpRequest, HttpResponse, Note, ToolCall, ToolImage, ToolResult, Turn};
 use crate::{acp, compact, skills, tools};
 use rustgis_engine::Session;
-use rustgis_engine::policy::{Outcome, Pending, Permit, Remembered, Scope};
+use rustgis_engine::policy::{AssistantAccess, Outcome, Pending, Permit, Remembered, Scope};
 use std::sync::{
     Arc,
     atomic::{AtomicU64, Ordering},
@@ -159,6 +159,8 @@ pub struct Agent {
     summary_limit: usize,
     /// Explicit opt-in: local delegations and their MCP access need no RustGIS approval.
     agents_auto: bool,
+    /// What the commands run without asking; a subagent's is its parent's.
+    access: AssistantAccess,
     /// Bytes of summary input actually sent.
     summary_input_len: usize,
     /// A subagent doing a task this agent delegated ([`Agent::delegate_tool`]), while it works.
@@ -251,6 +253,7 @@ impl Agent {
             retrying_summary: None,
             summary_limit: compact::BUDGET,
             agents_auto: false,
+            access: AssistantAccess::Ask,
             summary_input_len: 0,
             child: None,
             child_shown: 0,
@@ -276,6 +279,22 @@ impl Agent {
 
     pub fn set_agents_auto(&mut self, auto: bool) {
         self.agents_auto = auto;
+    }
+
+    /// Chooses what runs without asking, from the next call on, a working subagent's included. A
+    /// new agent asks; the choice isn't part of the conversation and is never saved with it. It
+    /// doesn't reach agent threads on this computer, which ask by their own setting
+    /// ([`Agent::set_agents_auto`]).
+    pub fn set_access(&mut self, access: AssistantAccess) {
+        self.access = access;
+        if let Some(child) = self.child.as_mut() {
+            child.set_access(access);
+        }
+    }
+
+    /// What runs without asking ([`Agent::set_access`]).
+    pub fn access(&self) -> AssistantAccess {
+        self.access
     }
 
     fn local_delegation(&self, call: &ToolCall) -> bool {
@@ -371,6 +390,7 @@ impl Agent {
         child.allowed = allowed;
         child.always = self.always.clone();
         child.conversation = self.conversation;
+        child.access = self.access;
         child.no_reasoning = self.no_reasoning.clone();
         child.no_images = self.no_images.clone();
         // The budget is the main assistant's: what's left of it for this message.
@@ -484,7 +504,7 @@ impl Agent {
     }
 
     fn scope(&self) -> Scope {
-        Scope::assistant(self.conversation, self.live.clone())
+        Scope::assistant(self.conversation, self.live.clone()).with_access(self.access)
     }
 
     /// The tokens the last message's requests took so far, as the provider counts them. `None` when
@@ -1554,7 +1574,7 @@ guessing.
 it reads a tool's output table too. \
 Where clauses are SQL-like: pop_max > 1000000 AND continent = 'Asia'.
 - Every change can be undone (edit.undo), so act when the request is clear and ask only when it is ambiguous.
-- Commands that read or write files, use the internet or replace the project wait for the user's approval; they may decline.
+- Commands that read or write files, use the internet or replace the project may wait for the user's approval; they may decline.
 - Keep replies short. Markdown is fine: **bold**, `code`, lists and short tables.
 
 Common commands:",

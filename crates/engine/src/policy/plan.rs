@@ -1,6 +1,6 @@
 use super::{
     Effect, Effects,
-    decide::{self, Decision},
+    decide::{self, Decision, DecisionContext},
     scope::{Owner, Scope},
 };
 use crate::{CommandSpec, Session};
@@ -86,8 +86,34 @@ const MAX_DEPTH: usize = 4;
 const MAX_REVIEW: usize = 4_096;
 const MAX_PLAN_BYTES: usize = 64 * 1024;
 
+pub(super) enum PlanError {
+    TooLarge,
+    Refused(String),
+}
+
+impl From<String> for PlanError {
+    fn from(why: String) -> Self {
+        Self::Refused(why)
+    }
+}
+
+impl From<&str> for PlanError {
+    fn from(why: &str) -> Self {
+        Self::Refused(why.into())
+    }
+}
+
+impl From<PlanError> for String {
+    fn from(error: PlanError) -> Self {
+        match error {
+            PlanError::TooLarge => "this operation is too large to freeze for review; run it yourself or request fewer steps".into(),
+            PlanError::Refused(why) => why,
+        }
+    }
+}
+
 /// Measures serialized shape without allocating a second unbounded copy of hostile content.
-fn bounded_size(value: &impl serde::Serialize, limit: usize) -> Result<usize, String> {
+fn bounded_size(value: &impl serde::Serialize, limit: usize) -> Result<usize, PlanError> {
     struct Size {
         bytes: usize,
         limit: usize,
@@ -106,8 +132,12 @@ fn bounded_size(value: &impl serde::Serialize, limit: usize) -> Result<usize, St
         }
     }
     let mut size = Size { bytes: 0, limit };
-    serde_json::to_writer(&mut size, value)
-        .map_err(|_| "this operation is too large to freeze for review; run it yourself or request fewer steps".to_string())?;
+    match serde_json::to_writer(&mut size, value) {
+        Ok(()) => {}
+        // Size is the writer's only I/O failure.
+        Err(error) if error.is_io() => return Err(PlanError::TooLarge),
+        Err(error) => return Err(PlanError::Refused(error.to_string())),
+    }
     Ok(size.bytes)
 }
 #[derive(Clone, PartialEq)]
@@ -309,6 +339,7 @@ pub(crate) struct Node {
     pub(super) effects: Effects,
     pub(super) targets: Vec<Target>,
     pub(super) places: Vec<Value>,
+    pub(super) file_places: Option<Vec<std::path::PathBuf>>,
     pub(super) display: ReviewDetail,
     pub(super) children: Vec<Node>,
     pub(super) item: Option<(&'static str, String, bool, Value)>,
@@ -399,7 +430,7 @@ struct Builder<'a> {
 }
 impl Session {
     /// Expands a bounded ordered plan and binds project/defaults, namespaces and private identities.
-    pub(super) fn plan(&self, scope: &Scope, call: &Call) -> Result<Plan, String> {
+    pub(super) fn plan(&self, scope: &Scope, call: &Call) -> Result<Plan, PlanError> {
         let mut b = Builder {
             s: self,
             selection: crate::cmd::InputSource::input_context(self).selection(),
@@ -473,6 +504,7 @@ impl Session {
             dataset_outputs: Default::default(),
         }
         .call(scope, call)
+        .map_err(String::from)
     }
     /// Resolves one dispatch stage; only explicit approval planning expands automation recursively.
     pub(super) fn command_node(&self, id: &str, params: &Value) -> Result<Node, String> {
@@ -493,6 +525,7 @@ impl Session {
             dataset_outputs: Default::default(),
         }
         .command(id, params, 0)
+        .map_err(String::from)
     }
     /// Resolves a single checked tool stage from its immutable runtime schema.
     pub(super) fn tool_node(&self, name: &str, params: &Value) -> Result<Node, String> {
@@ -513,6 +546,7 @@ impl Session {
             dataset_outputs: Default::default(),
         }
         .tool(name, params)
+        .map_err(String::from)
     }
 }
 impl<'a> Builder<'a> {
@@ -521,7 +555,7 @@ impl<'a> Builder<'a> {
         crate::cmd::InputContext::at(self.s, self.selection)
     }
     /// Records only actual targets/defaults as possible later default sources, never a namespace.
-    fn capture_source(&mut self, key: LayerKey) -> Result<(), String> {
+    fn capture_source(&mut self, key: LayerKey) -> Result<(), PlanError> {
         if !self.sources.iter().any(|(k, _)| *k == key)
             && let Some(layer) = key.get(self.s)
         {
@@ -532,7 +566,7 @@ impl<'a> Builder<'a> {
         Ok(())
     }
     /// The same raw layer selection as the executor, qualified by map and incarnation.
-    fn default_target(&mut self) -> Result<Target, String> {
+    fn default_target(&mut self) -> Result<Target, PlanError> {
         let s = self.context();
         let active = s.active_layer.and_then(|id| s.map().layer(id)).map(|l| LayerKey::of(s.map(), l));
         let selected =
@@ -546,7 +580,7 @@ impl<'a> Builder<'a> {
         Ok(Target::Default { active, selected })
     }
     /// Shares execution parsing and whole-script refusal preflight with the approval planner.
-    fn call(&mut self, scope: &Scope, call: &Call) -> Result<Node, String> {
+    fn call(&mut self, scope: &Scope, call: &Call) -> Result<Node, PlanError> {
         Ok(match &call.kind {
             CallKind::Command { id, params } => self.command(id, params, 0)?,
             CallKind::Script(script) => {
@@ -587,14 +621,14 @@ impl<'a> Builder<'a> {
         })
     }
     /// Charges borrowed content before freezing copies, including repeatedly expanded items.
-    fn charge(&mut self, value: &impl serde::Serialize) -> Result<(), String> {
+    fn charge(&mut self, value: &impl serde::Serialize) -> Result<(), PlanError> {
         if self.strict {
             self.bytes += bounded_size(value, MAX_PLAN_BYTES.saturating_sub(self.bytes))?;
         }
         Ok(())
     }
     /// Bounds expanded operations and nesting before traversing another composite.
-    fn count(&mut self, depth: usize) -> Result<(), String> {
+    fn count(&mut self, depth: usize) -> Result<(), PlanError> {
         if self.strict && self.unresolved_transition {
             return Err("a later step follows a map change whose targets cannot be frozen; split the request or run it yourself".into());
         }
@@ -614,6 +648,7 @@ impl<'a> Builder<'a> {
             effects,
             targets: Vec::new(),
             places: Vec::new(),
+            file_places: None,
             display: ReviewDetail { operation: String::new(), targets: Vec::new(), places: Vec::new() },
             children: Vec::new(),
             item: None,
@@ -626,18 +661,21 @@ impl<'a> Builder<'a> {
         }
     }
     /// Parses each line through the execution parser and preserves its order in the plan.
-    fn script(&mut self, text: &str, depth: usize) -> Result<Vec<Node>, String> {
+    fn script(&mut self, text: &str, depth: usize) -> Result<Vec<Node>, PlanError> {
         crate::cmd::workflows::script_commands(text)?
             .into_iter()
             .map(|(line, id, p)| {
-                let mut node = self.command(&id, &p, depth + 1).map_err(|e| format!("line {line} ({id}): {e}"))?;
+                let mut node = self.command(&id, &p, depth + 1).map_err(|error| match error {
+                    PlanError::Refused(why) => PlanError::Refused(format!("line {line} ({id}): {why}")),
+                    PlanError::TooLarge => error,
+                })?;
                 node.line = Some(line);
                 Ok(node)
             })
             .collect()
     }
     /// Captures a registration or plugin command, then expands only reviewed composite vehicles.
-    fn command(&mut self, id: &str, params: &Value, depth: usize) -> Result<Node, String> {
+    fn command(&mut self, id: &str, params: &Value, depth: usize) -> Result<Node, PlanError> {
         self.count(depth)?;
         self.charge(params)?;
         if id.starts_with(rustgis_plugins::PREFIX) {
@@ -733,11 +771,11 @@ impl<'a> Builder<'a> {
         Ok(n)
     }
     /// Captures a tool without symbolic wiring.
-    fn tool(&mut self, name: &str, params: &Value) -> Result<Node, String> {
+    fn tool(&mut self, name: &str, params: &Value) -> Result<Node, PlanError> {
         self.tool_wired(name, params, Vec::new())
     }
     /// Freezes effective defaults and explicit in-run output references before binding inputs.
-    fn tool_wired(&mut self, name: &str, params: &Value, wires: Vec<Wire>) -> Result<Node, String> {
+    fn tool_wired(&mut self, name: &str, params: &Value, wires: Vec<Wire>) -> Result<Node, PlanError> {
         self.count(0)?;
         let pin = ToolPin::resolve(name)?;
         let params = pin.resolved.resolve_params(params)?;
@@ -779,7 +817,7 @@ impl<'a> Builder<'a> {
         Ok(n)
     }
     /// Binds dataset identities through executor resolvers and keeps private places separate from review.
-    fn bind(&mut self, n: &mut Node, params: &Value, tool: Option<&rustgis_analysis::ToolSpec>) -> Result<(), String> {
+    fn bind(&mut self, n: &mut Node, params: &Value, tool: Option<&rustgis_analysis::ToolSpec>) -> Result<(), PlanError> {
         let reads = n.effects.iter().any(|e| matches!(e, Effect::Files | Effect::Network | Effect::Plugin));
         let session = self.s;
         if reads {
@@ -846,7 +884,7 @@ impl<'a> Builder<'a> {
                         } else if let Some(&(producer, map)) = self.dataset_outputs.get(&name.to_ascii_lowercase()) {
                             n.targets.push(Target::ProducedDataset { producer, map, name: name.into() });
                         } else if self.strict && !self.outputs.contains(&(self.context().map().instance_id(), name.to_ascii_lowercase())) {
-                            return Err(format!("no layer or table named '{name}' and no earlier output"));
+                            return Err(format!("no layer or table named '{name}' and no earlier output").into());
                         } else {
                             n.targets.push(Target::MadeLayer { map: self.context().map().instance_id(), name: name.into() });
                         }
@@ -870,7 +908,7 @@ impl<'a> Builder<'a> {
                 let inputs = match inputs {
                     Ok(inputs) => inputs,
                     Err(_) if !self.strict => crate::cmd::Inputs::unresolved(),
-                    Err(e) => return Err(e),
+                    Err(e) => return Err(e.into()),
                 };
                 if self.strict && inputs.unresolved {
                     return Err("this operation's targets cannot be resolved before reading its file; run it yourself".into());
@@ -879,6 +917,12 @@ impl<'a> Builder<'a> {
                 self.charge(&inputs.state)?;
                 n.places.push(inputs.state);
                 n.display.places.extend(inputs.review_places);
+                if !inputs.unresolved && n.wires.is_empty() {
+                    for path in inputs.file_places.iter().flatten() {
+                        self.charge(&path.to_string_lossy())?;
+                    }
+                    n.file_places = inputs.file_places;
+                }
                 let uses_default = inputs.uses_default;
                 for name in inputs.future_layers {
                     if let Some(target) = self.symbol(&name) {
@@ -892,7 +936,7 @@ impl<'a> Builder<'a> {
                     } else if self.outputs.contains(&(self.context().map().instance_id(), name.to_ascii_lowercase())) {
                         n.targets.push(Target::MadeLayer { map: self.context().map().instance_id(), name });
                     } else if self.strict {
-                        return Err(format!("no layer '{name}' and no earlier output"));
+                        return Err(format!("no layer '{name}' and no earlier output").into());
                     }
                 }
                 for id in inputs.tables {
@@ -960,7 +1004,7 @@ impl<'a> Builder<'a> {
                                 .and_then(Value::as_str)
                                 .is_some_and(|n| self.table_outputs.contains(&n.to_ascii_lowercase())) =>
                     {
-                        return Err(e);
+                        return Err(e.into());
                     }
                     Err(_) => {
                         if let Some(name) = params.get("table").and_then(Value::as_str) {
@@ -1102,7 +1146,7 @@ impl<'a> Builder<'a> {
         self.context().layer_id(params).ok().and_then(|id| self.context().map().layer(id))
     }
     /// Uses Session's real name-before-id and numeric/default selector semantics.
-    fn layer_target_value(&self, value: &Value, reads: bool) -> Result<Target, String> {
+    fn layer_target_value(&self, value: &Value, reads: bool) -> Result<Target, PlanError> {
         if let Some(t) = value.as_str().and_then(|name| self.symbol(name)) {
             return Ok(self.bound_symbol(t, reads));
         }
@@ -1114,12 +1158,13 @@ impl<'a> Builder<'a> {
                         .as_str()
                         .is_some_and(|n| self.outputs.contains(&(self.context().map().instance_id(), n.to_ascii_lowercase()))) =>
             {
-                Err(error)
+                Err(error.into())
             }
             // An id names a layer already there: its error is the resolver's (#3509).
-            Err(error) => {
-                value.as_str().map(|n| Target::MadeLayer { map: self.context().map().instance_id(), name: n.into() }).ok_or(error)
-            }
+            Err(error) => value
+                .as_str()
+                .map(|n| Target::MadeLayer { map: self.context().map().instance_id(), name: n.into() })
+                .ok_or_else(|| error.into()),
         }
     }
     /// An approved rename retains the original incarnation and adds its source when later read.
@@ -1138,7 +1183,7 @@ impl<'a> Builder<'a> {
         }
     }
     /// Freezes selected task/cell/model content and provenance with bounded cycle-aware expansion.
-    fn item(&mut self, n: &mut Node, id: &str, params: &Value, depth: usize) -> Result<(), String> {
+    fn item(&mut self, n: &mut Node, id: &str, params: &Value, depth: usize) -> Result<(), PlanError> {
         let kind = id.split('.').next().unwrap_or("");
         let kind: &'static str = match kind {
             "task" => "task",
@@ -1183,7 +1228,7 @@ impl<'a> Builder<'a> {
                     .filter(|(i, _)| params.get("step").filter(|v| !v.is_null()).is_none_or(|v| v.as_u64() == Some(*i as u64)))
                 {
                     if st.command.starts_with("task.") {
-                        return Err(format!("step {} would run another task", i + 1));
+                        return Err(format!("step {} would run another task", i + 1).into());
                     }
                     n.children.push(self.command(&st.command, &st.params, depth + 1)?);
                 }
@@ -1251,7 +1296,7 @@ impl<'a> Builder<'a> {
                                 {
                                     OutputRef::ExistingTable(t.id)
                                 } else {
-                                    return Err(format!("no model input layer or table '{name}'"));
+                                    return Err(format!("no model input layer or table '{name}'").into());
                                 };
                                 outputs.insert(node.id.clone(), from);
                             }
@@ -1303,9 +1348,13 @@ impl<'a> Builder<'a> {
 impl Node {
     /// Checks every known child before a script's first irreversible operation, using one engine table.
     pub(super) fn decision(&self, s: &Session, scope: &Scope) -> Result<Decision, String> {
+        self.decision_with(s, scope, &DecisionContext::default())
+    }
+
+    pub(super) fn decision_with(&self, s: &Session, scope: &Scope, context: &DecisionContext) -> Result<Decision, String> {
         /// Visits ordered children under their content-bound item restriction.
-        fn visit(s: &Session, scope: &Scope, n: &Node) -> Result<Decision, String> {
-            let own = decide::decide(s, scope, n);
+        fn visit(s: &Session, scope: &Scope, n: &Node, context: &DecisionContext) -> Result<Decision, String> {
+            let own = decide::decide(s, scope, n, context);
             let mut d = Decision::Allow;
             let scope = if let Some((kind, name, false, _)) = &n.item {
                 let mut scope = scope.clone();
@@ -1317,13 +1366,13 @@ impl Node {
             // Report the actual pinned child operation before its vehicle's broad effects.
             // Both decisions still finish before the vehicle's first effect.
             for c in &n.children {
-                let child =
-                    visit(s, &scope, c).map_err(|e| c.line.map_or_else(|| e.clone(), |line| format!("line {line} ({}): {e}", c.id())))?;
+                let child = visit(s, &scope, c, context)
+                    .map_err(|e| c.line.map_or_else(|| e.clone(), |line| format!("line {line} ({}): {e}", c.id())))?;
                 d = d.max(child);
             }
             Ok(d.max(own?))
         }
-        visit(s, scope, self)
+        visit(s, scope, self, context)
     }
 }
 impl Plan {
@@ -1331,8 +1380,9 @@ impl Plan {
     pub(super) fn decision(&self, s: &Session, scope: &Scope) -> Result<Decision, String> {
         self.root.decision(s, scope)
     }
-    /// Produces a bounded sanitized display copy; raw equality data remains private.
-    pub(super) fn review(&self, remember: bool) -> Result<Review, String> {
+    /// Produces a bounded sanitized display copy; raw equality data remains private. At the
+    /// assistant's full access (`full_access`) the reason is one of the few that still ask there.
+    pub(super) fn review(&self, remember: bool, full_access: bool) -> Result<Review, String> {
         /// Refuses parameters too large to present before constructing an approval card.
         fn raw_size(n: &Node) -> usize {
             n.params.to_string().len().saturating_add(n.children.iter().map(raw_size).sum::<usize>())
@@ -1405,7 +1455,13 @@ impl Plan {
         fn all_effects(n: &Node) -> Effects {
             n.children.iter().fold(n.effects, |e, c| e.union(all_effects(c)))
         }
-        let explanation = self.root.explanation(all_effects(&self.root));
+        let all = all_effects(&self.root);
+        // At full access, an effect alone may not explain why approval is needed.
+        let explanation = match full_access {
+            true if all.contains(Effect::Replaces) => (decide::reason(Effects::NONE.with(Effect::Replaces)), vec![]),
+            true => ("this operation needs approval at Full access", vec![]),
+            false => self.root.explanation(all),
+        };
         let mut why = explanation.0.to_string();
         for (key, value) in &explanation.1 {
             why = why.replace(&format!("{{{key}}}"), value);

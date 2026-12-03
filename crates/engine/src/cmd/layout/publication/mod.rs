@@ -196,12 +196,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let kicker = one("kicker")?;
     let headlines = headline_figures(p)?;
     // Where the coverage grid the placement searches is written as an image (#1379).
-    let coverage_path = match p.get("coverage") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(path)) if path.trim().to_ascii_lowercase().ends_with(".png") => Some(path.trim().to_string()),
-        Some(_) => return Err("coverage is the path of a .png file to write the coverage grid to".into()),
-    };
-    if let Some(path) = coverage_path.as_deref().filter(|_| s.downloads_files()) {
+    let coverage_path = publication_coverage_path(p)?;
+    if let Some(path) = coverage_path.filter(|_| s.downloads_files()) {
         return Err(format!("{path}: the web app can't write the coverage image to a path; leave out coverage, or use the desktop app"));
     }
     // No orientation asked: the one the area's map comes out larger on, from its extents east to
@@ -2241,7 +2237,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // why a surround moved (#1379). The layout is made by then (nothing below refuses it): a file
     // that can't be written is said, and the layout kept.
     let mut coverage_written = Value::Null;
-    if let Some(path) = &coverage_path {
+    if let Some(path) = coverage_path {
         let rects: Vec<Rect> = placed.iter().map(|(_, r)| *r).collect();
         let png = coverage
             .as_ref()

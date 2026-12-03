@@ -183,7 +183,16 @@ pub(in crate::cmd::layout) fn locator_orphan(input: &impl crate::cmd::InputSourc
     s.project.maps.iter().position(|x| x.projection.is_globe() && ours(&x.name) && !shown(&x.name) && x.name != src.name && made_here(x))
 }
 
-/// Binds the active shown inputs and the optional generated map replacement.
+/// Where the publication writes the coverage grid its placement searched.
+pub(in crate::cmd::layout) fn publication_coverage_path(p: &Value) -> Result<Option<&str>, String> {
+    match p.get("coverage") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(path)) if path.trim().to_ascii_lowercase().ends_with(".png") => Ok(Some(path.trim())),
+        Some(_) => Err("coverage is the path of a .png file to write the coverage grid to".into()),
+    }
+}
+
+/// Binds the active shown inputs, the optional output file and the generated map replacement.
 pub(in crate::cmd::layout) fn publication_inputs(input: &crate::cmd::InputContext<'_>, p: &Value) -> Result<crate::cmd::Inputs, String> {
     let s = input;
     let (_, profile) = publication_profile(p)?;
@@ -191,6 +200,12 @@ pub(in crate::cmd::layout) fn publication_inputs(input: &crate::cmd::InputContex
     let map = s.map();
     let mut inputs = crate::cmd::Inputs::layers(map.layers.iter().filter(|l| map.shows(l)).map(|l| (map, l)));
     inputs.maps.push(map.instance_id());
+    if let Some(path) = publication_coverage_path(p)? {
+        inputs.review_places.push(path.into());
+        if map.view.terrain.is_none() && !map.layers.iter().any(|l| map.shows(l) && (l.is_streamed() || l.is_raster())) {
+            inputs.file_places = Some(vec![path.into()]);
+        }
+    }
     if locators.contains(&Locator::Globe) {
         if let Some(old) = locator_orphan(input).and_then(|i| s.project.maps.get(i)) {
             inputs.maps.push(old.instance_id());

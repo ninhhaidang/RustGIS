@@ -1,7 +1,7 @@
 use super::{
     Effect, Effects,
     plan::{Node, Op},
-    scope::{AgentAccess, Kind, Scope},
+    scope::{AgentAccess, AssistantAccess, Kind, Scope},
 };
 use crate::Session;
 use rustgis_plugins::manifest::Permission;
@@ -12,11 +12,29 @@ pub(super) enum Decision {
     Ask,
     Deny,
 }
+/// Lazily resolves protected roots once for all nodes checked in this decision.
+#[derive(Default)]
+pub(super) struct DecisionContext {
+    #[cfg(not(target_arch = "wasm32"))]
+    protected_roots: std::cell::OnceCell<Option<Vec<std::path::PathBuf>>>,
+}
+
+impl DecisionContext {
+    fn file_access_needs_approval(&self, _node: &Node) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            super::protected_files::uses_protected_files(_node, &self.protected_roots)
+        }
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+}
+
 /// The one permission table. A new effect requires an explicit disposition here.
-pub(super) fn decide(s: &Session, scope: &Scope, node: &Node) -> Result<Decision, String> {
+pub(super) fn decide(s: &Session, scope: &Scope, node: &Node, context: &DecisionContext) -> Result<Decision, String> {
     // Base access refusal supplies actionable guidance even for an attached read-only caller.
     // An admitted operation still checks live settings and its captured load before any work.
-    let d = kind(s, &scope.kind, node);
+    let d = kind(s, &scope.kind, node, context);
     if d == Decision::Deny {
         return Err(refusal(s, &scope.kind, node));
     }
@@ -25,7 +43,7 @@ pub(super) fn decide(s: &Session, scope: &Scope, node: &Node) -> Result<Decision
     Ok(d)
 }
 /// Applies one table to the current principal and its narrowing intersections.
-fn kind(s: &Session, k: &Kind, node: &Node) -> Decision {
+fn kind(s: &Session, k: &Kind, node: &Node, context: &DecisionContext) -> Decision {
     use Decision::*;
     use Effect::*;
     match k {
@@ -37,17 +55,28 @@ fn kind(s: &Session, k: &Kind, node: &Node) -> Decision {
                 Deny
             }
         }
-        Kind::Assistant => node
-            .effects
-            .iter()
-            .map(|e| match e {
-                Edits | History => Allow,
-                Files | Network => Remember,
-                Plugin | Automation | Reserved | Replaces => Ask,
-                Unreviewed => Deny,
-            })
-            .max()
-            .unwrap_or(Allow),
+        Kind::Assistant(access) => {
+            let full = *access == AssistantAccess::Full;
+            if full && node.id().starts_with("connection.") && !node.effects.contains(Unreviewed) {
+                return Ask;
+            }
+            if full && node.effects.contains(Files) && !node.effects.contains(Unreviewed) && context.file_access_needs_approval(node) {
+                return Ask;
+            }
+            node.effects
+                .iter()
+                .map(|e| match e {
+                    Edits | History => Allow,
+                    Files | Network | Plugin | Automation if full && !full_access_asks(node.id()) => Allow,
+                    Files | Network if full => Ask,
+                    Reserved if full && full_access_runs(node.id()) => Allow,
+                    Files | Network => Remember,
+                    Plugin | Automation | Reserved | Replaces => Ask,
+                    Unreviewed => Deny,
+                })
+                .max()
+                .unwrap_or(Allow)
+        }
         Kind::Agent { access: AgentAccess::Full, .. } => Allow,
         Kind::Agent { access, users_project, actor } => node
             .effects
@@ -87,7 +116,7 @@ fn kind(s: &Session, k: &Kind, node: &Node) -> Decision {
                     Op::Tool(pin) => super::effects::imported("gp.run", &serde_json::json!({"tool":pin.spec().id,"params":node.params})),
                     _ => super::effects::imported(node.id(), &node.params),
                 };
-            if own { Deny } else { kind(s, within, node) }
+            if own { Deny } else { kind(s, within, node, context) }
         }
         Kind::Plugin { pin, within } => {
             if is_plugin_blocked_database_command(node.id()) {
@@ -110,14 +139,14 @@ fn kind(s: &Session, k: &Kind, node: &Node) -> Decision {
             // Approval of this plugin admits its manifest's host requests. Item restrictions
             // remain an intersection; the outer caller cannot grant an imported item authority.
             /// Retains imported-item restrictions inside an approved plugin manifest.
-            fn item(s: &Session, k: &Kind, n: &Node) -> Decision {
+            fn item(s: &Session, k: &Kind, n: &Node, context: &DecisionContext) -> Decision {
                 match k {
-                    Kind::Item { .. } => kind(s, k, n),
-                    Kind::Plugin { within, .. } => item(s, within, n),
+                    Kind::Item { .. } => kind(s, k, n, context),
+                    Kind::Plugin { within, .. } => item(s, within, n, context),
                     _ => Allow,
                 }
             }
-            item(s, within, node)
+            item(s, within, node, context)
         }
     }
 }
@@ -191,6 +220,34 @@ fn refusal(s: &Session, k: &Kind, n: &Node) -> String {
             reason(n.effects)
         ),
     }
+}
+
+/// File effects targeting the log or settings, or SQL whose sources cannot be inferred from
+/// a database parameter.
+fn full_access_asks(id: &str) -> bool {
+    matches!(
+        id,
+        "project.log" | "project.exportLog" | "sources.save" | "sources.favourite" | "sources.remove" | "sql.query" | "layer.addSql"
+    )
+}
+
+/// The `Reserved` commands the assistant's Full access runs without asking: they work with data,
+/// models and plugins already there. Every other one asks: installing, enabling or removing
+/// plugins and the GeoLibre runner, sign-ins, connections and their saved credentials, S3 listings
+/// that use a connection, extensions, the command log and other app settings. A new `Reserved`
+/// command asks until it is listed here.
+fn full_access_runs(id: &str) -> bool {
+    matches!(
+        id,
+        "gpkg.saveEdits"
+            | "pg.saveEdits"
+            | "layer.addDownload"
+            | "model.new"
+            | "model.save"
+            | "plugin.list"
+            | "plugin.registry"
+            | "plugin.panel"
+    )
 }
 
 /// Direct database and SQL commands are excluded from plugins even when a plugin holds `files`

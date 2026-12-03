@@ -103,6 +103,46 @@ fn write_state(st: &State) -> Result<(), String> {
     rustgis_data::io::replace_atomic(&path, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))
 }
 
+fn package_path(path: &Path) -> bool {
+    path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("rgplugin"))
+}
+
+/// Files and development folders used at startup. Permission checks use these paths even if
+/// a package is a link or a development folder couldn't be loaded. `None` means the caller
+/// should ask the user because the store could not be inspected within the inline budget.
+pub fn startup_paths() -> Option<Vec<PathBuf>> {
+    const MAX_INLINE_STATE_BYTES: u64 = 1 << 20;
+    const MAX_INLINE_ENTRIES: usize = 4096;
+    let Some(dir) = dir() else { return Some(Vec::new()) };
+    let state_path = dir.join("state.json");
+    let state = match std::fs::metadata(&state_path) {
+        Ok(metadata) if metadata.is_file() && metadata.len() <= MAX_INLINE_STATE_BYTES => read_state(),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => State::default(),
+        _ => return None,
+    };
+    if state.unreadable.is_some() {
+        return None;
+    }
+    let mut paths = vec![state_path, dir.join("blocklist.json"), dir.join("unpacked")];
+    paths.extend(state.folders.into_iter().map(PathBuf::from));
+    match std::fs::read_dir(&dir) {
+        Ok(entries) => {
+            for (index, entry) in entries.enumerate() {
+                if index >= MAX_INLINE_ENTRIES {
+                    return None;
+                }
+                let path = entry.ok()?.path();
+                if package_path(&path) {
+                    paths.push(path);
+                }
+            }
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(_) => return None,
+    }
+    Some(paths)
+}
+
 /// Loads every installed package and plugin folder (and the cached blocklist); returns what
 /// couldn't be loaded.
 pub fn load_installed() -> Vec<String> {
@@ -135,9 +175,8 @@ pub fn load_installed() -> Vec<String> {
         ));
         return errors;
     }
-    let mut paths: Vec<PathBuf> = std::fs::read_dir(&dir)
-        .map(|rd| rd.flatten().map(|e| e.path()).filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("rgplugin"))).collect())
-        .unwrap_or_default();
+    let mut paths: Vec<PathBuf> =
+        std::fs::read_dir(&dir).map(|rd| rd.flatten().map(|e| e.path()).filter(|p| package_path(p)).collect()).unwrap_or_default();
     paths.sort();
     // Folders after packages: a development copy wins over an installed one.
     paths.extend(st.folders.iter().map(PathBuf::from));

@@ -3,7 +3,7 @@
 //! conversation and what can be done with it are in [`crate::assistant`].
 
 use egui::{Align, Layout, RichText, Ui, vec2};
-use rustgis_assistant::{Config, Entry, PRESETS, chatgpt, provider};
+use rustgis_assistant::{AssistantAccess, Config, Entry, PRESETS, chatgpt, provider};
 
 #[cfg(not(target_arch = "wasm32"))]
 use crate::assistant::pref;
@@ -727,6 +727,48 @@ fn account_row(_app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, _cfg: &mut Config
     ui.label(RichText::new(tl!("Signing in with ChatGPT works in the desktop app.")).small().color(t.text_dim));
 }
 
+/// What the assistant runs without asking, above the message box, and while it has full access, a
+/// warning with the way back.
+fn access_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
+    let held = assistant::access(app);
+    let mut chosen = held;
+    let mine = tl!("For the assistant in this pane. Connected agents and agent windows keep their own settings.");
+    let explain = |level| crate::i18n::fmt("{access}\n{scope}", &[("access", assistant::access_explanation(level)), ("scope", mine)]);
+    ui.horizontal(|ui| {
+        let label = ui.label(RichText::new(tl!("Access")).small().color(t.text_dim)).on_hover_text(mine);
+        let name = assistant::access_choices().into_iter().find(|(a, _)| *a == held).map_or("", |(_, name)| name);
+        egui::ComboBox::from_id_salt("assistant_access")
+            .selected_text(RichText::new(name).small())
+            .width((ui.available_width() - ui.spacing().button_padding.x * 2.0).clamp(0.0, 200.0))
+            .truncate()
+            .show_ui(ui, |ui| {
+                for (level, name) in assistant::access_choices() {
+                    ui.selectable_value(&mut chosen, level, name).on_hover_text(explain(level));
+                }
+            })
+            .response
+            .labelled_by(label.id)
+            .on_hover_text(explain(held));
+    });
+    if held == AssistantAccess::Full {
+        egui::Frame::NONE.fill(t.red.gamma_multiply(0.12)).corner_radius(6).inner_margin(6).stroke(egui::Stroke::new(1.0, t.red)).show(
+            ui,
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(RichText::new(tl!("Full access: the assistant acts without asking.")).small().color(t.red))
+                        .on_hover_text(assistant::access_explanation(held));
+                    if ui.small_button(tl!("Back to Ask")).clicked() {
+                        chosen = AssistantAccess::Ask;
+                    }
+                });
+            },
+        );
+    }
+    if chosen != held {
+        assistant::set_access(app, chosen);
+    }
+}
+
 /// The input box's least height (two lines), and how tall it grows with text before it scrolls.
 const INPUT_HEIGHT: f32 = 44.0;
 const INPUT_GROWS: f32 = 160.0;
@@ -775,6 +817,7 @@ fn composer(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, busy: bool, ctx: &egu
     if app.assistant.config().is_some_and(|c| c.login() && !c.key.is_empty()) {
         plan_line(ui, t);
     }
+    access_row(app, ui, t);
     let id = egui::Id::unique("assistant_input");
     // Enter sends; Shift+Enter starts a new line.
     let focused = ui.memory(|m| m.has_focus(id));
@@ -2779,6 +2822,61 @@ pub(crate) mod tests {
             h.step();
         }
         h
+    }
+
+    /// Full access is picked by the message box, shown there and in the status bar, left by one
+    /// click on either, ended with the extension, and neither saved nor restored.
+    #[test]
+    fn full_access_is_chosen_shown_and_never_restored() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_assistant::AssistantAccess;
+        use std::sync::{Arc, Mutex};
+        let mut h = chat(Vec::new(), "m");
+        let saved = Arc::new(Mutex::new(Vec::new()));
+        let keep = saved.clone();
+        let app = h.state_mut();
+        app.services.load_pref = Some(Box::new(|key: &str| key.contains("access").then(|| "full".to_string())));
+        app.services.save_pref = Some(Box::new(move |k, v| keep.lock().unwrap().push((k.to_string(), v.to_string()))));
+        app.assistant.loaded = false;
+        app.assistant.agent = None;
+        h.run_steps(4);
+        let level = |h: &egui_kittest::Harness<'_, RustGisApp>| {
+            let app = h.state();
+            (assistant::access(app), app.assistant.agent.as_ref().unwrap().access())
+        };
+        assert_eq!(level(&h), (AssistantAccess::Ask, AssistantAccess::Ask), "a launch never restores full access");
+        const SAID: &str = "Full access: the assistant acts without asking.";
+        assert!(h.query_by_label(SAID).is_none() && h.query_by_label("Assistant: full access").is_none());
+        let choose = |h: &mut egui_kittest::Harness<'_, RustGisApp>| {
+            h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Access").click();
+            h.run_steps(4);
+            h.get_by_label("Full access, for this session").click();
+            h.run_steps(4);
+        };
+        choose(&mut h);
+        assert_eq!(level(&h), (AssistantAccess::Full, AssistantAccess::Full));
+        h.get_by_label(SAID);
+        h.get_by_label("Back to Ask").click();
+        h.run_steps(4);
+        assert_eq!(level(&h), (AssistantAccess::Ask, AssistantAccess::Ask));
+        assert!(h.query_by_label(SAID).is_none());
+        // The status bar says it with the pane closed, and ends it.
+        choose(&mut h);
+        h.state_mut().run("ui.pane.assistant", serde_json::Value::Null).unwrap();
+        h.run_steps(4);
+        assert!(h.query_by_label(SAID).is_none(), "the pane is closed");
+        h.get_by_label("Assistant: full access").click();
+        h.run_steps(4);
+        assert_eq!(level(&h), (AssistantAccess::Ask, AssistantAccess::Ask));
+        assert!(h.query_by_label("Assistant: full access").is_none());
+        // Turning the extension off ends it, and says so.
+        assistant::set_access(h.state_mut(), AssistantAccess::Full);
+        let mark = h.state().session.notice_mark();
+        h.state_mut().session.run("extension.disable", &serde_json::json!({"id": "assistant"})).unwrap();
+        h.run_steps(4);
+        assert_eq!(level(&h), (AssistantAccess::Ask, AssistantAccess::Ask));
+        assert!(h.state().session.notices_since(mark).iter().any(|n| n.text.contains("full access ended")));
+        assert!(!saved.lock().unwrap().iter().any(|(k, _)| k.contains("access")), "never saved");
     }
 
     /// #307: a reply wider than the pane pushed its edge off the window, so the map covered the

@@ -183,7 +183,7 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
             egui::ScrollArea::horizontal().show(ui, |ui| ui.horizontal_centered(|ui| app.background_status(ui)));
         });
     }
-    // The Assistant working with its sheet lowered: what it is doing, and Stop.
+    // The Assistant’s activity or Full access warning with its sheet closed.
     if assistant::strip_shown(app, &ctx) {
         let margin = egui::Margin::symmetric(12, 0);
         egui::Panel::bottom("touch_assistant_strip")
@@ -221,9 +221,12 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
         let groups = if shown == Sheet::More { MORE_GROUPS } else { 0 };
         let wanted = (rows + 1) as f32 * (TARGET + spacing) + groups as f32 * (GROUP + spacing) + 2.0 * SHEET_MARGIN;
         let share = if ctx.egui_wants_keyboard_input() { TYPING_SHARE } else { SHEET_SHARE };
+        let available = ui.available_height();
         let height = match shown {
-            Sheet::Assistant => ui.available_height() * assistant::height(&ctx).share().max(share),
-            _ => wanted.min(ui.available_height() * share),
+            Sheet::Assistant => {
+                (available * assistant::height(&ctx).share().max(share)).max(assistant::minimum_sheet_height(spacing)).min(available)
+            }
+            _ => wanted.min(available * share),
         };
         let margin = egui::Margin::symmetric(8, SHEET_MARGIN as i8);
         egui::Panel::bottom("touch_sheet").resizable(false).exact_size(height).frame(frame.inner_margin(margin)).show(

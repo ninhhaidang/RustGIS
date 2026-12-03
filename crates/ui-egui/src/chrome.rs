@@ -478,6 +478,18 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
                             sep(ui, &t);
                         }
                     }
+                    // The assistant's full access, shown with its pane closed too; a click ends it.
+                    if crate::assistant::access(app) == rustgis_assistant::AssistantAccess::Full
+                        && app.session.extensions().is_on(rustgis_engine::extensions::ASSISTANT.id)
+                    {
+                        let text = egui::RichText::new(tl!("Assistant: full access")).size(11.5).color(t.red);
+                        let resp = ui.add(egui::Label::new(text).sense(Sense::click()));
+                        let hover = tl!("The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask");
+                        if resp.on_hover_text(hover).clicked() {
+                            crate::assistant::set_access(app, rustgis_assistant::AssistantAccess::Ask);
+                        }
+                        sep(ui, &t);
+                    }
                     if ui.small_button(tl!("Messages")).on_hover_text(tl!("Review messages and failed network requests")).clicked() {
                         app.ui.open_right(crate::RightPane::DiagnosticLog);
                     }

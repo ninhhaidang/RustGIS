@@ -666,6 +666,8 @@ pub(crate) struct Inputs {
     pub unresolved: bool,
     /// Public destination data, separately sanitized for review; never private selector state.
     pub review_places: Vec<String>,
+    /// Complete local file inputs and outputs for Full access. Unknown or partial bindings are `None`.
+    pub file_places: Option<Vec<std::path::PathBuf>>,
     /// This owner actually selected the ordinary active/default layer.
     pub uses_default: bool,
 }
@@ -680,6 +682,7 @@ impl Inputs {
             state: serde_json::Value::Null,
             unresolved: false,
             review_places: Vec::new(),
+            file_places: None,
             uses_default: false,
         }
     }
@@ -733,6 +736,7 @@ impl Inputs {
             state: serde_json::Value::Null,
             unresolved: false,
             review_places: Vec::new(),
+            file_places: None,
             uses_default: !matches!(p.get("layer"), Some(serde_json::Value::String(_) | serde_json::Value::Number(_))),
         })
     }
@@ -753,6 +757,10 @@ impl Inputs {
         self.future_layers.extend(other.future_layers);
         self.unresolved |= other.unresolved;
         self.review_places.extend(other.review_places);
+        self.file_places = self.file_places.take().zip(other.file_places).map(|(mut ours, theirs)| {
+            ours.extend(theirs);
+            ours
+        });
         self.uses_default |= other.uses_default;
         if !other.state.is_null() {
             self.state = if self.state.is_null() { other.state } else { serde_json::json!([self.state, other.state]) };

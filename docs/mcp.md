@@ -142,6 +142,8 @@ existing synchronous execution contract; this does not move their child commands
 Notebook cells, task steps and Script pane scripts validate reload and repair inline on the window
 thread, without reload status or cancellation during validation.
 File and network commands need `--yes`, unless **Let your Agents Control RustGIS** is ticked.
+The default raster style (`raster.setDefaultStyle`) is an app-wide setting. Changing it requires
+the attached agent to use the relay's own token with **Full access** enabled.
 
 Without **Full access**, an attached agent cannot replace the open project:
 `project.new`, `project.open`, `project.openText`, `project.sample` and `project.fromTemplate`

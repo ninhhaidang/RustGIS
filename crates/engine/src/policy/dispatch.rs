@@ -1,7 +1,7 @@
 use super::plan::OutputRef;
 use super::{
-    Call, Node, Outcome, Pending, Permit, PluginPin, Remembered, Scope, ToolPin,
-    decide::{self, Decision},
+    AssistantAccess, Call, Node, Outcome, Pending, Permit, PluginPin, Remembered, Scope, ToolPin,
+    decide::{Decision, DecisionContext},
     plan::{CallKind, LayerKey, Op, Plan, Target},
     scope::{Continuation, Kind, Narrow},
 };
@@ -69,6 +69,11 @@ struct Cursor {
     made_layers: Vec<LayerKey>,
     made_tables: Vec<u32>,
 }
+/// Workflows the planner can expand before any of their steps run.
+fn preflights_automation(node: &Node) -> bool {
+    matches!(node.id(), "script" | "script.run" | "task.run" | "notebook.run" | "model.run")
+}
+
 impl Session {
     /// Holds a plugin command at the pre-handler UI queue boundary, inheriting the current scope.
     /// A handler or approved composite must run its children synchronously through normal dispatch.
@@ -383,7 +388,7 @@ impl Session {
     pub(crate) fn policy_allows_reserved(&self) -> bool {
         match &self.scope().kind {
             Kind::User | Kind::Agent { access: super::AgentAccess::Full, .. } => true,
-            Kind::Assistant => self.policy.nodes.last().is_some_and(|n| n.effects.contains(super::Effect::Reserved)),
+            Kind::Assistant(_) => self.policy.nodes.last().is_some_and(|n| n.effects.contains(super::Effect::Reserved)),
             Kind::Peer | Kind::Agent { .. } | Kind::Item { .. } | Kind::Plugin { .. } => false,
         }
     }
@@ -439,11 +444,22 @@ impl Session {
     pub fn review(&self, scope: &Scope, call: &Call) -> Outcome {
         let result = (|| {
             let node = self.call_node(scope, call)?;
-            if node.decision(self, scope)? == Decision::Allow {
-                return Ok(Outcome::Allowed);
-            }
-            let plan = self.plan(scope, call)?;
-            let decision = plan.decision(self, scope)?;
+            let context = DecisionContext::default();
+            let full_access = matches!(scope.kind, Kind::Assistant(AssistantAccess::Full));
+            let (plan, decision) = if node.decision_with(self, scope, &context)? == Decision::Allow {
+                if !full_access || !preflights_automation(&node) {
+                    return Ok(Outcome::Allowed);
+                }
+                let Some((plan, decision)) = self.plan_full_access(scope, call, &context)? else { return Ok(Outcome::Allowed) };
+                if decision == Decision::Allow {
+                    return Ok(Outcome::Allowed);
+                }
+                (plan, decision)
+            } else {
+                let plan = self.plan(scope, call)?;
+                let decision = plan.root.decision_with(self, scope, &context)?;
+                (plan, decision)
+            };
             /// Finds imports whose operations cannot be enumerated before external content is read.
             fn generated(n: &Node) -> Option<&str> {
                 if n.generated {
@@ -461,10 +477,21 @@ impl Session {
                     }
                 ));
             }
-            let review = plan.review(decision == Decision::Remember)?;
+            let review = plan.review(decision == Decision::Remember, full_access)?;
             Ok(Outcome::NeedsApproval(Pending { plan: Arc::new(plan), review: Box::new(review), request: call.request.clone() }))
         })();
         result.unwrap_or_else(Outcome::Refused)
+    }
+    /// Only the byte limit permits an otherwise allowed workflow to fall back to stage checks.
+    fn plan_full_access(&self, scope: &Scope, call: &Call, context: &DecisionContext) -> Result<Option<(Plan, Decision)>, String> {
+        match self.plan(scope, call) {
+            Ok(plan) => {
+                let decision = plan.root.decision_with(self, scope, context)?;
+                Ok(Some((plan, decision)))
+            }
+            Err(super::plan::PlanError::TooLarge) => Ok(None),
+            Err(error) => Err(error.into()),
+        }
     }
     /// Consumes one displayed approval after checking its queued request identity.
     pub fn run_permitted(&mut self, scope: Scope, permit: Permit, call: &Call) -> CmdResult {
@@ -475,6 +502,9 @@ impl Session {
     }
     /// Reuses consent only when the entire current operation equals the remembered plan.
     pub fn run_remembered(&mut self, scope: Scope, remembered: &Remembered, call: &Call) -> CmdResult {
+        if remembered.plan.decision(self, &scope)? != Decision::Remember {
+            return Err("this operation needs a new approval".into());
+        }
         self.run_plan(scope, remembered.plan.clone(), call)
     }
     /// Replans before any effect and consumes ordered frozen nodes during execution.
@@ -590,7 +620,22 @@ impl Session {
     /// Checks live authority, ordered operation, effective params and bound targets at each stage.
     fn admit(&mut self, mut node: Node) -> Result<Arc<Node>, String> {
         let scope = self.scope();
-        let decision = node.decision(self, &scope)?;
+        let context = DecisionContext::default();
+        let decision = node.decision_with(self, &scope, &context)?;
+        if self.policy.cursor.is_none()
+            && decision == Decision::Allow
+            && matches!(scope.kind, Kind::Assistant(AssistantAccess::Full))
+            && preflights_automation(&node)
+        {
+            let call = match &node.op {
+                Op::Command(spec) => Call::command(spec.id, node.params.clone()),
+                Op::Adapter("script") => Call::script(node.params.get("script").and_then(Value::as_str).ok_or("script is required")?),
+                _ => return Err("this operation's steps cannot be planned".into()),
+            };
+            if self.plan_full_access(&scope, &call, &context)?.is_some_and(|(_, decision)| decision != Decision::Allow) {
+                return Err("this operation needs your approval".into());
+            }
+        }
         let current_sources = self
             .project
             .maps
@@ -1194,6 +1239,7 @@ impl Session {
             effects,
             targets: Vec::new(),
             places: Vec::new(),
+            file_places: None,
             display: Default::default(),
             children: Vec::new(),
             item: None,
@@ -1204,7 +1250,7 @@ impl Session {
             fixed_tool: None,
             auth: None,
         };
-        if decide::decide(self, &self.scope(), &node)? != Decision::Allow {
+        if node.decision(self, &self.scope())? != Decision::Allow {
             return Err("this host request needs approval".into());
         }
         Ok(())

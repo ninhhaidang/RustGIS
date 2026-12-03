@@ -271,7 +271,10 @@ fn details(app: &mut RustGisApp, ui: &mut egui::Ui) {
                 .color(Tokens::get(ui.ctx()).red),
         );
     }
-    ui.label(RichText::new(tl!("This is for agents you connect. It doesn't change what the assistant in this pane asks about.")).small());
+    ui.label(
+        RichText::new(tl!("This is for agents you connect. The assistant in this pane has its own access choice, above its message box."))
+            .small(),
+    );
     // Agents that can't use MCP: a script written to a file.
     if let Some(bridge) = &app.file_bridge {
         let (command, result) = (bridge.command_path().display().to_string(), bridge.result_path().display().to_string());

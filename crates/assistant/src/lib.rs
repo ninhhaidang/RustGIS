@@ -39,3 +39,4 @@ pub mod tools;
 
 pub use agent::{Agent, Asking, DECLINED, Entry, Step};
 pub use provider::{Api, Config, HttpRequest, HttpResponse, Note, PRESETS, Preset};
+pub use rustgis_engine::policy::AssistantAccess;

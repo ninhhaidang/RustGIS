@@ -6135,3 +6135,35 @@ fn content_part_notes_are_bounded() {
     let notes = notes_for(json!([{"type":"a"}, {"type":"b"}]));
     assert_eq!(notes.len(), 2);
 }
+
+/// The chosen access holds from the next call: full access runs an export that asks by default,
+/// a subagent has its parent's level and loses it when the user goes back to asking, and neither
+/// installs a plugin without an approval.
+#[test]
+fn full_access_applies_from_the_next_call_to_the_assistant_and_its_subagent() {
+    let mut s = sample();
+    let mut a = Agent::new(cfg("openai"), &s);
+    assert_eq!(a.access(), crate::AssistantAccess::Ask);
+    let dir = tempfile::tempdir().unwrap();
+    let map = |name: &str| dir.path().join(name);
+    let export = |name: &str| calls("run_command", json!({"command": "share.exportMap", "params": {"path": map(name)}}));
+    assert!(matches!(a.ask("export maps", &s), Step::Send(_)));
+    a.set_access(crate::AssistantAccess::Full);
+    assert!(matches!(a.receive(a.generation(), ok(export("a.png")), &mut s), Step::Send(_)));
+    assert!(map("a.png").is_file());
+    let install = calls("run_command", json!({"command": "plugin.install", "params": {"path": map("plugin.zip")}}));
+    assert_eq!(a.receive(a.generation(), ok(install), &mut s), Step::Confirm);
+    assert!(matches!(answer(&mut a, false, false, &mut s), Step::Send(_)));
+    // The subagent exports without asking, until the user goes back to asking.
+    let delegate = calls("delegate", json!({"task": "Export two maps"}));
+    assert!(matches!(a.receive(a.generation(), ok(delegate), &mut s), Step::Send(_)));
+    assert!(matches!(a.receive(a.generation(), ok(export("b.png")), &mut s), Step::Send(_)));
+    assert!(map("b.png").is_file());
+    a.set_access(crate::AssistantAccess::Ask);
+    assert_eq!(a.receive(a.generation(), ok(export("c.png")), &mut s), Step::Confirm);
+    assert!(!map("c.png").exists());
+    // A new conversation keeps the choice, which is the user's and not the conversation's.
+    a.set_access(crate::AssistantAccess::Full);
+    a.clear();
+    assert_eq!(a.access(), crate::AssistantAccess::Full);
+}

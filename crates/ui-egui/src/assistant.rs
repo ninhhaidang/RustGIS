@@ -16,7 +16,7 @@
 //! Requests go out off the frame: on a thread on the desktop, through `Services::http` (the
 //! browser's fetch) on the web. Their replies are taken in by [`RustGisApp::logic`] each frame.
 
-use rustgis_assistant::{Agent, Config, Entry, HttpRequest, HttpResponse, Step, chatgpt, provider};
+use rustgis_assistant::{Agent, AssistantAccess, Config, Entry, HttpRequest, HttpResponse, Step, chatgpt, provider};
 
 use crate::{RustGisApp, Slot};
 
@@ -110,6 +110,8 @@ pub struct AssistantState {
     pub(crate) retry: Option<(u64, web_time::Instant)>,
     /// The user lets the assistant hand tasks to local agents (Claude Code, Codex).
     pub(crate) local_agents: bool,
+    /// What the assistant runs without asking ([`set_access`]). Never saved: a launch asks.
+    access: AssistantAccess,
     /// The tokens a message took are left out of the conversation (shown unless the user says).
     pub(crate) hide_tokens: bool,
     /// Each call has a line of its own instead of sharing one ([`lines`]).
@@ -274,6 +276,43 @@ fn typing(ctx: &egui::Context) -> bool {
     ctx.memory(|m| FIELDS.iter().any(|f| m.has_focus(egui::Id::unique(f))))
 }
 
+/// What the assistant in the pane runs without asking.
+pub fn access(app: &RustGisApp) -> AssistantAccess {
+    app.assistant.access
+}
+
+/// Chooses what the assistant runs without asking, from its next call on. Only the user's own
+/// controls call this: it is no command, so nothing the assistant or an agent runs can widen it.
+/// It isn't saved, and it leaves connected agents and agent threads as their settings have them.
+pub fn set_access(app: &mut RustGisApp, access: AssistantAccess) {
+    app.assistant.access = access;
+    if let Some(agent) = app.assistant.agent.as_mut() {
+        agent.set_access(access);
+    }
+}
+
+/// The access levels offered, with their names.
+pub fn access_choices() -> [(AssistantAccess, &'static str); 2] {
+    [(AssistantAccess::Ask, tl!("Ask")), (AssistantAccess::Full, tl!("Full access, for this session"))]
+}
+
+/// What a level lets run without asking, for the control's explanation.
+pub fn access_explanation(access: AssistantAccess) -> &'static str {
+    match access {
+        AssistantAccess::Ask => {
+            tl!("Project edits run without asking. Files, the internet, SQL, scripts and plugins wait for your approval.")
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        AssistantAccess::Full => tl!(
+            "The assistant can use files, the internet, scripts and installed plugins without asking. It still asks about protected or unidentified file paths, SQL queries, plugin installs, connections, sign-ins, saved credentials, app settings and replacing the project. It lasts until RustGIS closes."
+        ),
+        #[cfg(target_arch = "wasm32")]
+        AssistantAccess::Full => tl!(
+            "The internet, downloads of exported files, scripts and installed plugins run without asking. It still asks before installing plugins, changing connections, sign-ins, saved credentials or app settings, and replacing the project. It lasts until you close or reload this page."
+        ),
+    }
+}
+
 /// Reads a nonempty preference, including legacy keys awaiting migration.
 pub(crate) fn pref(app: &RustGisApp, key: &str) -> Option<String> {
     app.services.load_pref.as_ref().and_then(|l| l(key)).filter(|v| !v.is_empty())
@@ -416,6 +455,7 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     }
     // The skills switched on (the plugins' too), and the local agents the user allows (desktop).
     agent.set_skills(rustgis_assistant::skills::installed());
+    agent.set_access(app.assistant.access);
     #[cfg(not(target_arch = "wasm32"))]
     agent.set_agents_auto(app.assistant.agents_auto);
     app.assistant.skills_rev = rustgis_engine::plugins::revision();
@@ -877,6 +917,9 @@ pub(crate) fn turned_off(app: &mut RustGisApp) {
     let signing_in = false;
     // A message not sent yet stays in the message box.
     app.assistant.hold();
+    // Full access ends with the assistant: turned on again, it asks.
+    let had_full = app.assistant.access == AssistantAccess::Full;
+    set_access(app, AssistantAccess::Ask);
     if let Some(agent) = app.assistant.agent.as_mut() {
         agent.suspend();
     }
@@ -887,6 +930,9 @@ pub(crate) fn turned_off(app: &mut RustGisApp) {
         || !app.assistant.input.trim().is_empty()
         || app.assistant.pictures.any();
     let mut said = Vec::new();
+    if had_full {
+        said.push(tl!("The AI Assistant's full access ended: turned on again, it asks.").to_string());
+    }
     if busy {
         said.push(tl!("The AI Assistant's running request was stopped; what it had already done stays.").to_string());
     }

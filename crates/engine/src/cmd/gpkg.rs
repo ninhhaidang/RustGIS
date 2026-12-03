@@ -16,21 +16,53 @@ pub fn commands() -> Vec<C> {
         ),
         C::new("gpkg.pendingEdits", "GeoPackage Edits", "Edit › Manage Edits", pending_edits).roles(&[]).effects(crate::policy::Effects::NONE).view()
             .params(r#"{"layer"?: "a layer added with gpkg.addLayer (default: the active one)"}"#),
-        C::new("gpkg.saveEdits", "Save to GeoPackage", "Edit › Manage Edits", save_edits).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved))
+        C::new("gpkg.saveEdits", "Save to GeoPackage", "Edit › Manage Edits", save_edits).inputs(edit_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files))
             .params(r#"{"layer"?: "a layer added with gpkg.addLayer (default: the active one)"}"#),
-        C::new("gpkg.discardEdits", "Discard GeoPackage Edits", "Edit › Manage Edits", discard_edits).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("gpkg.discardEdits", "Discard GeoPackage Edits", "Edit › Manage Edits", discard_edits).inputs(edit_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .params(r#"{"layer"?: "a layer added with gpkg.addLayer (default: the active one)"}"#),
     ]
 }
 
-fn gpkg_layer(s: &Session, p: &Value) -> Result<(u32, String, rustgis_map::source::GpkgEdit), String> {
-    let id = s.layer_id(p)?;
-    let l = s.map().layer(id).ok_or("no such layer")?;
-    let edit = l
+fn selected_edit<'a>(
+    input: &super::InputContext<'a>,
+    p: &Value,
+) -> Result<(&'a rustgis_map::Layer, &'a rustgis_map::source::GpkgEdit), String> {
+    let id = input.layer_id(p)?;
+    let layer = input.map().layer(id).ok_or("no such layer")?;
+    let edit = layer
         .gpkg
-        .clone()
-        .ok_or_else(|| format!("{}: not a GeoPackage layer loaded for editing (Home › Add Data › Edit GeoPackage Table…)", l.name))?;
-    Ok((id, l.name.clone(), edit))
+        .as_ref()
+        .ok_or_else(|| format!("{}: not a GeoPackage layer loaded for editing (Home › Add Data › Edit GeoPackage Table…)", layer.name))?;
+    Ok((layer, edit))
+}
+
+/// Binds the stored file and table that save and discard actually open.
+fn edit_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    let (layer, edit) = selected_edit(input, p)?;
+    let mut inputs = super::Inputs::layers([(input.map(), layer)]);
+    inputs.review_places.push(edit.path.clone());
+    inputs.state = json!({"path": edit.path, "table": edit.table});
+    inputs.file_places = Some(file_places(std::path::Path::new(&edit.path)));
+    Ok(inputs)
+}
+
+/// SQLite can open companion files next to the database, including at the target of a link.
+pub(super) fn file_places(path: &std::path::Path) -> Vec<std::path::PathBuf> {
+    let mut paths = vec![path.to_path_buf()];
+    let resolved = path.canonicalize().ok().filter(|resolved| resolved != path);
+    for database in std::iter::once(path).chain(resolved.as_deref()) {
+        for suffix in ["-journal", "-wal", "-shm"] {
+            let mut file = database.as_os_str().to_os_string();
+            file.push(suffix);
+            paths.push(file.into());
+        }
+    }
+    paths
+}
+
+fn gpkg_layer(s: &Session, p: &Value) -> Result<(u32, String, rustgis_map::source::GpkgEdit), String> {
+    let (layer, edit) = selected_edit(&super::InputSource::input_context(s), p)?;
+    Ok((layer.id, layer.name.clone(), edit.clone()))
 }
 
 fn pending_edits(s: &mut Session, p: &Value) -> CmdResult {

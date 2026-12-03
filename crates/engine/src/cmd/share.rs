@@ -18,8 +18,30 @@ use super::{f, need_layer, ps};
 use crate::{CommandSpec as C, Session, notice_text::NoticeText};
 
 /// The map export binds exactly the map and tile routes the worker will copy.
-fn map_inputs(s: &super::InputContext<'_>, _: &Value) -> Result<super::Inputs, String> {
-    Ok(super::tiles::render_inputs(s.map()))
+fn map_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    let map = s.map();
+    let mut inputs = super::tiles::render_inputs(map);
+    if map.tiles.is_empty() && map.view.terrain.is_none() && !map.layers.iter().any(|l| l.is_streamed() || l.is_raster()) {
+        inputs.file_places = ps(p, "path").map(|path| vec![path.into()]);
+    }
+    Ok(inputs)
+}
+
+/// Binds the streamed input and the output files used by the feature export.
+fn layer_inputs(s: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
+    let mut inputs = super::whole::read_inputs(s, p)?;
+    let path = Path::new(ps(p, "path").ok_or("path is required")?);
+    inputs.file_places = inputs.file_places.and_then(|mut places| {
+        let ext = path.extension().and_then(|ext| ext.to_str()).unwrap_or("").to_ascii_lowercase();
+        match ext.as_str() {
+            "gpkg" => places.extend(super::gpkg::file_places(path)),
+            // The declaration comparison also reads existing sidecars with case variants.
+            "shp" => return None,
+            _ => places.push(path.to_path_buf()),
+        }
+        Some(places)
+    });
+    Ok(inputs)
 }
 
 pub fn commands() -> Vec<C> {
@@ -32,7 +54,7 @@ pub fn commands() -> Vec<C> {
         }).inputs(map_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
         .view()
             .params(r#"{"path": "*.png|*.tif|*.tiff", "width"?: "points (pixels at 96 dpi), the view fitted in it", "height"?: points, "dpi"?: "48..600 (default 96)", "fit"?: "true to lower the dpi until a side fits 8192 pixels, saying so", "cog"?: "true for a cloud-optimised GeoTIFF"}"#),
-        C::new("share.exportLayer", "Export Features", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportLayer")).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+        C::new("share.exportLayer", "Export Features", "Publish › Output", |s, p| super::exports::write_here(s, p, "share.exportLayer")).inputs(layer_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .view()
             .when(need_layer)
             .params(r#"{"layer"?, "path": "*.geojson|*.csv|*.fgb|*.gpkg|*.parquet|*.shp|*.zip|*.kml|*.kmz|*.gpx", "crs"?: "EPSG:… (or WKT) for a GeoPackage, Shapefile or FlatGeobuf, EPSG:… for a GeoParquet (default: the system the layer was read in, else EPSG:4326), or for a CSV's coordinate columns, x and y in a projected one (default: EPSG:4326)", "mode"?: "newFile (default: refuses an existing file) | addTable | replaceTable, for a GeoPackage", "tableName"?: "the GeoPackage table (default: the layer's name)"} Applies the layer's definition query and reports how many features it leaves out."#),
