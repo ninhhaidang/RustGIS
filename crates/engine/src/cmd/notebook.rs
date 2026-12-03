@@ -483,7 +483,7 @@ fn jupyter_outputs(outputs: &[Value]) -> (String, bool) {
 }
 
 /// A RustGIS or Jupyter notebook.
-fn parse(text: &str, fallback_name: &str) -> Result<Notebook, String> {
+pub(crate) fn parse(text: &str, fallback_name: &str) -> Result<Notebook, String> {
     let v: Value = serde_json::from_str(text).map_err(|e| format!("not a notebook: {e}"))?;
     // Jupyter notebooks must be nbformat 4: older ones keep cells in worksheets and newer ones
     // may hold structure RustGIS would lose on save.
