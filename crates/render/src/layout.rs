@@ -847,7 +847,7 @@ fn draw_page(
                 valign,
                 line_spacing,
                 case,
-                ..
+                halo,
             } => {
                 let first = layout.first_frame().and_then(frame);
                 let style =
@@ -856,10 +856,13 @@ fn draw_page(
                 let s = expand(t, layout, info, first.and_then(|f| maps.get(f.1).map(|m| (m, f.2))));
                 let s = drawn_text(s, *case, *wrap, e.w, *size, style);
                 if *rotation == 0.0 {
-                    text_block(&mut pm, r, &s, *size as f32, *color, style, ppp);
+                    text_block(&mut pm, r, &s, *size as f32, *color, *halo, style, ppp);
                 } else if let Some(area) = text_area(r, &s, *size as f32, style, ppp) {
+                    // Room for its halo, which may reach farther than the margin round its letters.
+                    let reach = halo.drawn(*color).map_or(0.0, |(_, w)| text::halo_reach(w as f32) * 1.33 * ppp as f32);
+                    let area = area.outset(reach, reach).unwrap_or(area);
                     draw_turned_box(&mut pm, r, *rotation as f32, area, |c, r, k| {
-                        text_block(c, r, &s, *size as f32, *color, style, ppp * k)
+                        text_block(c, r, &s, *size as f32, *color, *halo, style, ppp * k)
                     });
                 }
             }

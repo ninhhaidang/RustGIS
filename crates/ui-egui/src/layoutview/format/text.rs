@@ -7,9 +7,9 @@ use egui::Ui;
 use rustgis_engine::map::layout::{Element, ElementKind, Layout};
 use serde_json::{Value, json};
 
-/// A text's own rows in the grid: its turn.
+/// A text's own rows in the grid: its turn and its halo.
 pub(super) fn text_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::Text { rotation, .. } = &e.kind else { return };
+    let ElementKind::Text { rotation, halo, color, .. } = &e.kind else { return };
     let id = e.id;
     let drag_key = |field: &str| number_key(li, id, field);
     // Its text, size, colour and boldness are the shared form, below the grid.
@@ -32,6 +32,7 @@ pub(super) fn text_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Elemen
         }
     });
     ui.end_row();
+    crate::textform::halo_rows(app, ui, egui::Id::unique(("text_halo", id)), halo, *color, update);
 }
 
 /// The shared text form below the grid.

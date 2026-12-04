@@ -133,6 +133,7 @@ fn elements(
                 valign,
                 line_spacing,
                 case,
+                halo,
             } => {
                 let first = layout.first_frame().and_then(|id| layout.element(id)).and_then(|f| match &f.kind {
                     ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } => {
@@ -172,33 +173,51 @@ fn elements(
                     Some(n) => format!("'{}', {generic}", n.replace('\\', "\\\\").replace('\'', "\\'")),
                     None => generic.to_string(),
                 };
-                let _ = write!(
-                    s,
-                    r#"<text x="{}" y="{}" font-family="{}" font-size="{}" font-weight="{}" font-style="{}" text-anchor="{anchor}" letter-spacing="{}"{} xml:space="preserve""#,
-                    num(tx),
-                    num(lines.first().map_or(top + em * 0.6, |l| l.0)),
-                    esc(&family),
-                    num(em),
-                    if *bold { "bold" } else { "normal" },
-                    if *italic { "italic" } else { "normal" },
-                    num(*letter_spacing * 1.33 / PT_PER_MM),
-                    paint("fill", *color),
-                );
-                // Turned about the box's centre: clockwise, as SVG's `rotate` turns on a page whose
-                // y runs down.
-                if *rotation != 0.0 {
-                    let _ = write!(s, r#" transform="rotate({} {} {})""#, num(*rotation), num(x + w / 2.0), num(y + h / 2.0));
-                }
-                s.push('>');
-                match lines.as_slice() {
-                    [(_, only)] => s.push_str(&esc(only)),
-                    many => {
-                        for (ly, l) in many {
-                            let _ = write!(s, r#"<tspan x="{}" y="{}">{}</tspan>"#, num(tx), num(*ly), esc(l));
+                // The `<text>` painted by `paint_attrs`: itself, and under it the copy its halo is.
+                let element = |s: &mut String, paint_attrs: &str| {
+                    let _ = write!(
+                        s,
+                        r#"<text x="{}" y="{}" font-family="{}" font-size="{}" font-weight="{}" font-style="{}" text-anchor="{anchor}" letter-spacing="{}"{paint_attrs} xml:space="preserve""#,
+                        num(tx),
+                        num(lines.first().map_or(top + em * 0.6, |l| l.0)),
+                        esc(&family),
+                        num(em),
+                        if *bold { "bold" } else { "normal" },
+                        if *italic { "italic" } else { "normal" },
+                        num(*letter_spacing * 1.33 / PT_PER_MM),
+                    );
+                    // Turned about the box's centre: clockwise, as SVG's `rotate` turns on a page
+                    // whose y runs down.
+                    if *rotation != 0.0 {
+                        let _ = write!(s, r#" transform="rotate({} {} {})""#, num(*rotation), num(x + w / 2.0), num(y + h / 2.0));
+                    }
+                    s.push('>');
+                    match lines.as_slice() {
+                        [(_, only)] => s.push_str(&esc(only)),
+                        many => {
+                            for (ly, l) in many {
+                                let _ = write!(s, r#"<tspan x="{}" y="{}">{}</tspan>"#, num(tx), num(*ly), esc(l));
+                            }
                         }
                     }
+                    s.push_str("</text>\n");
+                };
+                // Its halo, as a PDF page keeps it (#1815): the text again under itself, filled and
+                // stroked in the halo's colour, in one coat at its alpha, and not read twice.
+                if let Some((behind, width)) = halo.drawn(*color) {
+                    let opaque = behind.with_alpha(255);
+                    let reach = f64::from(crate::text::halo_reach(width as f32)) * 1.33 / PT_PER_MM;
+                    let _ = writeln!(s, r#"<g aria-hidden="true" opacity="{}">"#, num(f64::from(behind.a()) / 255.0));
+                    let stroked = format!(
+                        r#"{}{} stroke-width="{}" stroke-linejoin="round""#,
+                        paint("fill", opaque),
+                        paint("stroke", opaque),
+                        num(2.0 * reach)
+                    );
+                    element(&mut s, &stroked);
+                    s.push_str("</g>\n");
                 }
-                s.push_str("</text>\n");
+                element(&mut s, &paint("fill", *color));
             }
             ElementKind::Rectangle { fill, outline, width, radius, dash } => {
                 let rx = radius.clamp(0.0, w.min(h) / 2.0);

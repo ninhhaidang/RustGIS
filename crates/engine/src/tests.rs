@@ -262,6 +262,10 @@ mod layout_scale_halo;
 #[path = "tests/layout_north_halo.rs"]
 mod layout_north_halo;
 
+/// A text's halo (#3690).
+#[path = "tests/layout_text_halo.rs"]
+mod layout_text_halo;
+
 /// A mosaic publication sheet (#3513).
 #[path = "tests/layout_mosaic.rs"]
 mod layout_mosaic;
@@ -63754,6 +63758,7 @@ fn the_footer_lines_up_with_a_legend_at_the_right() {
         valign: Default::default(),
         line_spacing: rustgis_map::layout::LINE_SPACING,
         case: Default::default(),
+        halo: Default::default(),
     };
     let card = || ElementKind::Rectangle {
         fill: rustgis_map::Rgba::new(0, 0, 0, 0),

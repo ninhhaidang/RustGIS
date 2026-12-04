@@ -40,7 +40,7 @@ pub(super) fn north_arrow(
     let left = nx - text::measure_in("N", px / 1.33, face) / 2.0;
     // Its halo first, under the arrow, so a wide one covers none of it.
     if let Some(halo) = halo.drawn(outline) {
-        text::styled_halo_at(pm, "N", left, ny, px, face, halo, ppp as f32);
+        text::styled_halo_at(pm, "N", left, ny, px, face, 0.0, halo, ppp as f32);
     }
     match style {
         ArrowStyle::Classic => {

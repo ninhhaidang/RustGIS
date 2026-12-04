@@ -1269,22 +1269,35 @@ fn spread_halo(pm: &mut Canvas, bounds: [f32; 4], px: f32, r: f32, color: Rgba, 
 }
 
 /// The halo [`styled_at`] is drawn over, for a layout element's text (#3633): `color` reaching
-/// `width` points beyond the letters, `ppp` pixels a logical point (a point is 1.33); kept as text on a recording, as a
-/// label's is.
-pub fn styled_halo_at(pm: &mut Canvas, text: &str, left: f32, cy: f32, px: f32, face: Face, (color, width): (Rgba, f64), ppp: f32) {
+/// `width` points beyond the letters, `ppp` pixels a logical point (a point is 1.33); kept as
+/// text on a recording, as a label's is.
+#[expect(clippy::too_many_arguments, reason = "the text's place, size, face and spacing, and its halo")]
+pub fn styled_halo_at(
+    pm: &mut Canvas,
+    text: &str,
+    left: f32,
+    cy: f32,
+    px: f32,
+    face: Face,
+    spacing: f32,
+    (color, width): (Rgba, f64),
+    ppp: f32,
+) {
     let r = (halo_reach(width as f32) * 1.33 * ppp).min(MAX_HALO_PX);
     if !(left.is_finite() && cy.is_finite() && px.is_finite() && r > 0.0) || px <= 0.0 {
         return;
     }
     if pm.is_recording() {
         if !pm.overflowed() {
-            keep_halo(pm, r, color, |c, color| styled_at(c, text, left, cy, px, color, face, 0.0));
+            keep_halo(pm, r, color, |c, color| styled_at(c, text, left, cy, px, color, face, spacing));
         }
         return;
     }
-    let bounds = [left, cy - px, left + measure_in(text, px / 1.33, face), cy + px];
+    // Where its letters ink, which spacing and an italic's lean take past its advance.
+    let (lo, hi) = styled_extent(text, px, face, spacing);
+    let bounds = [left + lo.min(0.0), cy - px, left + hi.max(measure_in(text, px / 1.33, face)), cy + px];
     spread_halo(pm, bounds, px, r, color, |mask, (dx, dy)| {
-        styled_at(mask, text, left + dx, cy + dy, px, Rgba::rgb(0, 0, 0), face, 0.0);
+        styled_at(mask, text, left + dx, cy + dy, px, Rgba::rgb(0, 0, 0), face, spacing);
     });
 }
 

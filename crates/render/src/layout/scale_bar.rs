@@ -574,7 +574,7 @@ pub(super) fn scale_bar(pm: &mut Canvas, r: Rect, ground_per_pt: f64, bar: &BarO
     // Their halos first, under the bar and every label, so a wide one covers neither.
     if let Some(halo) = bar.halo.drawn(dark) {
         for (x, s, y, align) in &texts {
-            text::styled_halo_at(pm, s, left_of(s, *x, *align), *y, px, bar.face, halo, ppp as f32);
+            text::styled_halo_at(pm, s, left_of(s, *x, *align), *y, px, bar.face, 0.0, halo, ppp as f32);
         }
     }
     let seg = len / divs as f32;

@@ -359,6 +359,11 @@ Projects with a layout north arrow whose halo is on (`halo.on` on a north arrow)
 saving the arrow again without (#3645). Saved commands require it as for a scale bar's halo, and a
 saved `layout.update` doesn't, for the reason given for a north arrow's font.
 
+Projects with a layout text whose halo is on (`halo.on` on a text) require `layout-text-halo`, so
+an older reader refuses them instead of drawing the text bare and saving it again without
+(#3690). Saved commands require it as for a scale bar's halo, and a saved `layout.update` doesn't,
+for the reason given for a north arrow's font.
+
 Projects with a layout scale bar whose labels have a font of their own (`font` or `font_name` on a
 scale bar) require `layout-scale-bar-font`, so an older reader refuses them instead of drawing the
 sans-serif and saving the bar again without (#3468). Saved `layout.addElement` commands for a scale

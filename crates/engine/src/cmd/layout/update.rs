@@ -441,9 +441,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ if gives_text_block(p) => return Err(ONLY_TEXT_BLOCK.into()),
         _ => None,
     };
-    if !bar && !matches!(kind_now, Some(ElementKind::NorthArrow { .. })) && HALO_KEYS.iter().any(|k| gives(p, k)) {
+    let takes_halo = bar || matches!(kind_now, Some(ElementKind::Text { .. } | ElementKind::NorthArrow { .. }));
+    if !takes_halo && HALO_KEYS.iter().any(|k| gives(p, k)) {
         return Err(ONLY_HALO.into());
     }
+    // A text's halo, checked before anything changes.
+    let new_halo = match kind_now {
+        Some(ElementKind::Text { halo, .. }) => Some(text_halo(p, *halo)?),
+        _ => None,
+    };
     // "unitLabel": null too, since it means something on a scale bar.
     if !bar && (gives_scale_bar_details(p) || p.get("unitLabel").is_some()) {
         return Err(ONLY_SCALE_BAR_DETAILS.into());
@@ -731,7 +737,11 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             valign,
             line_spacing,
             case,
+            halo,
         } => {
+            if let Some(h) = new_halo {
+                *halo = h;
+            }
             if let Some(((i, a, l), (f, n))) = new_text_style {
                 (*italic, *align, *letter_spacing, *font, *font_name) = (i, a, l, f, n);
             }

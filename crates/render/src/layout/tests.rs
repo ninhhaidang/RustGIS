@@ -8,6 +8,7 @@ mod legend_patch;
 mod legend_row;
 mod scale_bar_labels;
 mod statistic_passes;
+mod text_halo;
 
 thread_local! {
     /// How often [`LegendRow::symbol_side`] measured a row on this thread, and
@@ -3872,7 +3873,7 @@ fn styled_line(style: TextStyle) -> Pixmap {
     let mut pm = Pixmap::new(400, 60).unwrap();
     pm.fill(tiny_skia::Color::WHITE);
     let r = Rect::from_xywh(0.0, 0.0, 400.0, 60.0).unwrap();
-    crate::canvas::with_canvas(&mut pm, |c| text_block(c, r, "Oceano Atlântico", 20.0, Rgba::rgb(0, 0, 0), style, 1.0));
+    crate::canvas::with_canvas(&mut pm, |c| text_block(c, r, "Oceano Atlântico", 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0));
     pm
 }
 
@@ -4562,7 +4563,16 @@ fn text_takes_italic_alignment_and_letter_spacing() {
         pm.fill(tiny_skia::Color::WHITE);
         let r = Rect::from_xywh(40.0, 0.0, 80.0, 120.0).unwrap();
         crate::canvas::with_canvas(&mut pm, |c| {
-            text_block(c, r, "l", 60.0, Rgba::rgb(0, 0, 0), TextStyle { face: text::Face { italic, ..plain.face }, ..plain }, 1.0)
+            text_block(
+                c,
+                r,
+                "l",
+                60.0,
+                Rgba::rgb(0, 0, 0),
+                Default::default(),
+                TextStyle { face: text::Face { italic, ..plain.face }, ..plain },
+                1.0,
+            )
         });
         let (.., top, bottom) = text_ink(&pm);
         (top as i32 - bottom as i32, text_height(&pm))
@@ -4578,7 +4588,9 @@ fn text_takes_italic_alignment_and_letter_spacing() {
         let mut pm = Pixmap::new(400, 60).unwrap();
         pm.fill(tiny_skia::Color::WHITE);
         let r = Rect::from_xywh(0.0, 0.0, 300.0, 60.0).unwrap();
-        crate::canvas::with_canvas(&mut pm, |c| text_block(c, r, "Oceano Atlântico", 20.0, Rgba::rgb(0, 0, 0), style, 1.0));
+        crate::canvas::with_canvas(&mut pm, |c| {
+            text_block(c, r, "Oceano Atlântico", 20.0, Rgba::rgb(0, 0, 0), Default::default(), style, 1.0)
+        });
         let (l, r, ..) = text_ink(&pm);
         assert!((296..=300).contains(&r) && l < r, "inked {l}..{r} in a 300 px box");
     }
@@ -4587,7 +4599,16 @@ fn text_takes_italic_alignment_and_letter_spacing() {
     pm.fill(tiny_skia::Color::WHITE);
     let r = Rect::from_xywh(0.0, 0.0, 300.0, 60.0).unwrap();
     crate::canvas::with_canvas(&mut pm, |c| {
-        text_block(c, r, "MMMM", 2.0, Rgba::rgb(0, 0, 0), TextStyle { align: TextAlign::Right, spacing: -5.0, ..plain }, 4.0)
+        text_block(
+            c,
+            r,
+            "MMMM",
+            2.0,
+            Rgba::rgb(0, 0, 0),
+            Default::default(),
+            TextStyle { align: TextAlign::Right, spacing: -5.0, ..plain },
+            4.0,
+        )
     });
     let (l, r, ..) = text_ink(&pm);
     assert!(r <= 300 && l < r, "inked {l}..{r}");
