@@ -164,6 +164,11 @@ pub struct Element {
     /// layout saved before it draws as it did.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub background: Option<Background>,
+    /// Turned about the centre of its box, in degrees clockwise, as a text's `rotation` turns it
+    /// (a text keeps its own, in its kind; a map frame and a line don't turn). Left out when 0, so
+    /// layouts saved before keep their bytes.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub rotation: f64,
     pub kind: ElementKind,
 }
 
@@ -229,11 +234,22 @@ impl Element {
         (self.x - pad, self.y - pad, self.w + 2.0 * pad, self.h + 2.0 * pad)
     }
 
-    /// How far it is turned about its centre, in degrees clockwise: a text's `rotation`, else 0.
+    /// How far it is turned about its centre, in degrees clockwise: a text's `rotation`, 0 for a
+    /// map frame or a line, which don't turn, else the element's own.
     pub fn rotation(&self) -> f64 {
         match self.kind {
             ElementKind::Text { rotation, .. } => rotation,
-            _ => 0.0,
+            ElementKind::MapFrame { .. } | ElementKind::Line { .. } => 0.0,
+            _ => self.rotation,
+        }
+    }
+
+    /// Turns it to `degrees`, kept where its kind keeps it; a map frame and a line don't turn.
+    pub fn set_rotation(&mut self, degrees: f64) {
+        match &mut self.kind {
+            ElementKind::Text { rotation: own, .. } => *own = rotation(degrees),
+            ElementKind::MapFrame { .. } | ElementKind::Line { .. } => {}
+            _ => self.rotation = rotation(degrees),
         }
     }
 
@@ -448,7 +464,19 @@ impl Layout {
         self.next_id = id.saturating_add(1);
         // Templates on tiny pages can compute sizes near zero.
         let (w, h) = (finite_or(w, 1.0).clamp(MIN_ELEMENT_MM, 5000.0), finite_or(h, 1.0).clamp(MIN_ELEMENT_MM, 5000.0));
-        self.elements.push(Element { id, name: name.into(), x, y, w, h, visible: true, locked: false, background: None, kind });
+        self.elements.push(Element {
+            id,
+            name: name.into(),
+            x,
+            y,
+            w,
+            h,
+            visible: true,
+            locked: false,
+            background: None,
+            rotation: 0.0,
+            kind,
+        });
         id
     }
 
@@ -565,6 +593,7 @@ impl Layout {
         let mut mgrs_off = 0usize;
         let mut styles_unread = 0usize;
         let mut halos_unread = 0usize;
+        let mut turns_dropped = 0usize;
         for e in &mut self.elements {
             // A picture's image (often large) is never changed here, so it isn't copied.
             let mut before = Element {
@@ -574,6 +603,15 @@ impl Layout {
                     kind => kind.clone(),
                 },
                 ..*e
+            };
+            // A text keeps its turn in its kind, and a map frame and a line don't turn.
+            e.rotation = match e.kind {
+                ElementKind::Text { .. } | ElementKind::MapFrame { .. } | ElementKind::Line { .. } => {
+                    // Counted by `turns_dropped` and said as a loss: not an adjusted element too.
+                    turns_dropped += usize::from(std::mem::take(&mut before.rotation) != 0.0);
+                    0.0
+                }
+                _ => rotation(e.rotation),
             };
             // A bearing past half a turn names the same direction once normalized, and a pitch
             // too small to tilt is drawn flat: neither is a change.
@@ -841,6 +879,7 @@ impl Layout {
             changed.push((
                 kind_changed
                     || e.background != before.background
+                    || e.rotation != before.rotation
                     || (e.id, &e.name, e.x, e.y, e.w, e.h, e.visible, e.locked)
                         != (before.id, &before.name, before.x, before.y, before.w, before.h, before.visible, before.locked),
                 cut,
@@ -910,6 +949,7 @@ impl Layout {
             mgrs_off,
             styles_unread,
             halos_unread,
+            turns_dropped,
         }
     }
 }
@@ -935,6 +975,8 @@ pub struct LayoutRepairs {
     /// Elements whose halo couldn't be read in full: what couldn't be read was left at its default,
     /// and a width past its range brought into it.
     pub halos_unread: usize,
+    /// Texts, lines and map frames that gave the element a turn their kind doesn't keep, dropped.
+    pub turns_dropped: usize,
     /// Map frames whose grid had MGRS labels on a graticule or over a system other than a WGS 84
     /// UTM zone, turned off.
     pub mgrs_off: usize,

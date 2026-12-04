@@ -62,6 +62,15 @@ pub fn text_loss(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, id: u
     losses(layout, maps, dpi, info, Some(id)).pop()
 }
 
+/// Whether ink bounded by `[left, top, right, bottom]` pixels, in element `e` drawn upright in `r`
+/// and turned with it about the box's centre, crosses the edge of a page of `w` × `h` pixels.
+fn ink_off_page(e: &Element, r: Rect, [left, top, right, bottom]: [f32; 4], (w, h): (f32, f32)) -> bool {
+    let turn = Transform::from_rotate_at(e.rotation() as f32, r.x() + r.width() / 2.0, r.y() + r.height() / 2.0);
+    let mut corners = [(left, top), (right, top), (left, bottom), (right, bottom)].map(|(x, y)| tiny_skia::Point::from_xy(x, y));
+    turn.map_points(&mut corners);
+    corners.iter().any(|p| p.x < 0.0 || p.y < 0.0 || p.x > w || p.y > h)
+}
+
 /// Whether a scale bar `e` drawn in `r` puts a label's ink past the page's `size` in pixels, and
 /// whether its box is too small for its labels and bar ([`BarLayout::cramped`]), its labels placed
 /// by [`bar_layout`] as the drawing places them: their line's middle at `label_y`, each centred on
@@ -90,7 +99,7 @@ pub(super) fn bar_labels_cut(
     let off_page = drawn.into_iter().any(|(x, y, s, centred)| {
         let pen = if centred { x - text::measure_in(s, bar.px / 1.33, face) / 2.0 } else { x };
         text::styled_bounds(s, bar.px, face, 0.0)
-            .is_some_and(|ink| pen + ink.left() < 0.0 || y + ink.top() < 0.0 || pen + ink.right() > w || y + ink.bottom() > h)
+            .is_some_and(|ink| ink_off_page(e, r, [pen + ink.left(), y + ink.top(), pen + ink.right(), y + ink.bottom()], (w, h)))
     });
     Some((off_page, bar.cramped, bar.unit_cut))
 }
@@ -152,7 +161,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             // How tall a legend's first title row is, in pixels.
             let mut title_row = 0.0;
             // `fits`: how many of its lines the element draws, when it decides that itself.
-            let (s, size, face, align, spacing, rotation, title, broken, fits, block) = match &e.kind {
+            let (s, size, face, align, spacing, title, broken, fits, block) = match &e.kind {
                 ElementKind::Text {
                     text: t,
                     size,
@@ -163,7 +172,6 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     letter_spacing,
                     font,
                     font_name,
-                    rotation,
                     wrap,
                     valign,
                     line_spacing,
@@ -174,18 +182,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                         text_style(*bold, *italic, *font, font_name.as_deref(), *align, *letter_spacing).with_block(*valign, *line_spacing);
                     // Its lines as they are drawn: in its case, a wrapped text's broken to its box.
                     let s = drawn_text(expand(t, layout, info, first), *case, *wrap, e.w, *size, style);
-                    (
-                        s,
-                        *size as f32,
-                        style.face,
-                        *align,
-                        *letter_spacing as f32,
-                        *rotation as f32,
-                        false,
-                        *wrap,
-                        None,
-                        (style.valign, style.line_spacing),
-                    )
+                    (s, *size as f32, style.face, *align, *letter_spacing as f32, false, *wrap, None, (style.valign, style.line_spacing))
                 }
                 // Its title at the size it is drawn at, its legend's text size (#2581), in the
                 // lines it is wrapped to and draws in its box's height (#3129).
@@ -207,7 +204,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     title_row = LEGEND_ROW * legend_size(*text_size) * rows * ppp;
                     // A title smaller than usual keeps its lines as far apart.
                     let block = (TextVAlign::Top, USUAL_LINE_SPACING * (rows / factor));
-                    (lines.join("\n"), size, face, TextAlign::Left, 0.0, 0.0, true, true, Some(fits), block)
+                    (lines.join("\n"), size, face, TextAlign::Left, 0.0, true, true, Some(fits), block)
                 }
                 // A colorbar's title in the lines it is drawn in (#2493), when it draws one: its
                 // frame's map has a raster with a colour scale (else it draws a placeholder).
@@ -244,7 +241,6 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                         colorbar_title_style().face,
                         TextAlign::Left,
                         0.0,
-                        0.0,
                         false,
                         true,
                         Some(fits),
@@ -262,7 +258,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                 let shift = text_shift(block.0, f64::from(r.height()), f64::from(px), &s, f64::from(block.1)) as f32;
                 r.y() + shift + px * 0.6
             };
-            let turn = Transform::from_rotate_at(rotation, r.x() + r.width() / 2.0, r.y() + r.height() / 2.0);
+            let turn = Transform::from_rotate_at(e.rotation() as f32, r.x() + r.width() / 2.0, r.y() + r.height() / 2.0);
             let lines = s.lines();
             let (mut cut, mut left_out, mut below_box, mut past_limit, mut off_page) = (false, 0, false, false, false);
             for (i, line) in lines.enumerate() {
@@ -321,7 +317,8 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                 let face = legend_face(*font, font_name.as_deref());
                 let ink = text::styled_bounds(subtitle, LEGEND_LABEL_PT * size * 1.33 * ppp, face, 0.0);
                 off_page |= ink.is_some_and(|ink| {
-                    r.x() + ink.left() < 0.0 || r.x() + ink.right() > w as f32 || cy + ink.top() < 0.0 || cy + ink.bottom() > h as f32
+                    let at = [r.x() + ink.left(), cy + ink.top(), r.x() + ink.right(), cy + ink.bottom()];
+                    ink_off_page(e, r, at, (w as f32, h as f32))
                 });
             }
             // A wrapped text ends at the line past the 200 drawn ([`wrapped`]): it may go on.
@@ -502,11 +499,11 @@ pub struct OffPage {
 /// The box element `e` draws in, in millimetres from the page's top left (`x0, y0, x1, y1`): a
 /// line's stroke along its direction (its ends butt, as it is drawn) and its arrowheads, a shape's
 /// or a frame's box grown by half its outline, and its background's box (#2257), padding and half
-/// its outline included, turned with a text's rotation as it is drawn; a background with neither
+/// its outline included, all turned as the element is drawn; a background with neither
 /// fill nor outline to show draws nothing. A text's or a scale bar's own ink is measured where it
 /// is laid out ([`off_page_notice`]), so only its background counts here. `None` when it has no
 /// finite box, or for a text or scale bar without a background that shows.
-fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
+pub(super) fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
     let half = |pt: f64| if pt.is_finite() { pt.max(0.0) * MM_PER_PT / 2.0 } else { 0.0 };
     let (x0, y0, x1, y1) = (e.x, e.y, e.x + e.w, e.y + e.h);
     let (cx, cy) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
@@ -560,8 +557,41 @@ fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
         }
         _ => Some((x0, y0, x1, y1)),
     };
+    // Turned about the element's centre, its own box takes up the box of its turned corners; an
+    // ellipse, the box of its turned curve.
+    let own = own.map(|(x0, y0, x1, y1)| {
+        let (sin, cos) = e.rotation().to_radians().sin_cos();
+        if sin == 0.0 && cos > 0.0 {
+            return (x0, y0, x1, y1);
+        }
+        if matches!(e.kind, ElementKind::Ellipse { .. }) {
+            // The curve turned, and its outline's half width (`x1 - x0` past the box) all round.
+            let (a, b) = (e.w / 2.0, e.h / 2.0);
+            let s = ((x1 - x0) - e.w) / 2.0;
+            let (hw, hh) = ((a * cos).hypot(b * sin) + s, (a * sin).hypot(b * cos) + s);
+            return (cx - hw, cy - hh, cx + hw, cy + hh);
+        }
+        // A rounded box turns as its square part does, its corners as circles of their radius.
+        if let ElementKind::Rectangle { radius, .. } = e.kind
+            && radius > 0.0
+        {
+            let r = radius.min(e.w.min(e.h) / 2.0).max(0.0);
+            let s = ((x1 - x0) - e.w) / 2.0;
+            let (iw, ih) = (e.w - 2.0 * r, e.h - 2.0 * r);
+            let hw = (iw * cos.abs() + ih * sin.abs()) / 2.0 + r + s;
+            let hh = (iw * sin.abs() + ih * cos.abs()) / 2.0 + r + s;
+            return (cx - hw, cy - hh, cx + hw, cy + hh);
+        }
+        let turned = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| {
+            let (dx, dy) = (x - cx, y - cy);
+            (cx + dx * cos - dy * sin, cy + dx * sin + dy * cos)
+        });
+        turned.iter().fold((f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY), |b, p| {
+            (b.0.min(p.0), b.1.min(p.1), b.2.max(p.0), b.3.max(p.1))
+        })
+    });
     // A background fills the element's box and its padding, its corners rounded, its outline
-    // centred on that edge, all turned about the element's centre by a text's rotation.
+    // centred on that edge, all turned about the element's centre.
     let back = e.background.filter(|b| b.fill.a() > 0 || (b.width > 0.0 && b.outline.a() > 0)).map(|b| {
         let pad = if b.padding.is_finite() { b.padding.max(0.0) } else { 0.0 };
         let stroke = if b.width > 0.0 && b.outline.a() > 0 { half(b.width) } else { 0.0 };
@@ -596,6 +626,7 @@ pub fn element_off_page(layout: &Layout, e: &Element) -> Option<OffPage> {
     let near = |a: f64, b: f64| (a - b).abs() <= OFF_PAGE_SLACK_MM;
     if matches!(e.kind, ElementKind::Rectangle { .. })
         && e.background.is_none()
+        && e.rotation() == 0.0
         && near(e.x, 0.0)
         && near(e.y, 0.0)
         && near(e.x + e.w, pw)

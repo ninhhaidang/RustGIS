@@ -475,6 +475,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-north-arrow-halo", command_uses_north_arrow_halo),
     ("layout-text-halo", command_uses_text_halo),
     ("layout-legend-halo", command_uses_legend_halo),
+    ("layout-element-rotation", command_uses_element_rotation),
     ("blank-paper", command_uses_blank_paper),
     ("blank-paper-white", command_uses_white_blank_paper),
     ("layout-frame-border", command_uses_frame_border),
@@ -1755,6 +1756,29 @@ fn command_uses_legend_halo(id: &str, params: &Value) -> bool {
     }
 }
 
+/// Whether a layout element other than a text is turned: an older reader would draw it upright.
+fn turned_elements(e: &rustgis_map::layout::Element) -> bool {
+    use rustgis_map::layout::ElementKind;
+    e.rotation != 0.0 && !matches!(e.kind, ElementKind::Text { .. } | ElementKind::MapFrame { .. } | ElementKind::Line { .. })
+}
+
+/// A layout command that turns an element other than a text, read as
+/// [`command_uses_north_arrow_font`] reads a north arrow's font.
+fn command_uses_element_rotation(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" => {
+            let text = params
+                .get("kind")
+                .and_then(Value::as_str)
+                .is_some_and(|k| ["text", "dynamicText"].iter().any(|t| k.trim().eq_ignore_ascii_case(t)));
+            !text && crate::cmd::f(params, "rotation").is_some_and(|v| rustgis_map::layout::rotation(v) != 0.0)
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"rotation\""], turned_elements),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_element_rotation)),
+        _ => false,
+    }
+}
+
 /// Whether a `layout.addElement` of a `kind` element turns its halo on.
 fn adds_with_halo(params: &Value, kind: &str) -> bool {
     params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case(kind))
@@ -2293,6 +2317,7 @@ fn project_needs_wkt(project: &Project) -> bool {
         read_notices: _,
         styles_unread: _,
         halos_unread: _,
+        turns_dropped: _,
         format: _,
         name: _,
         origin_id: _,
@@ -2421,6 +2446,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(north_arrows_with_halo), "layout-north-arrow-halo"),
         (elements().any(texts_with_halo), "layout-text-halo"),
         (elements().any(legends_with_halo), "layout-legend-halo"),
+        (elements().any(turned_elements), "layout-element-rotation"),
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
@@ -2940,6 +2966,9 @@ mod tests {
             "layout-legend-halo" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "legend", "halo": true})).unwrap();
             }
+            "layout-element-rotation" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "rectangle", "rotation": 30})).unwrap();
+            }
             "label-obstacles" if wanted => {
                 let points = rustgis_data::Dataset::new("pts", rustgis_data::GeometryType::Point, Vec::new());
                 let id = s.map_mut().add_dataset(points);
@@ -2969,6 +2998,7 @@ mod tests {
             "layout-north-arrow-halo",
             "layout-text-halo",
             "layout-legend-halo",
+            "layout-element-rotation",
         ];
         let mut listeners = Vec::new();
         for capability in checks {
@@ -3528,6 +3558,7 @@ mod tests {
             (&["layout-north-arrow-halo"], "layout.addElement", json!({"kind": "northArrow", "halo": true})),
             (&["layout-text-halo"], "layout.addElement", json!({"kind": "text", "halo": true})),
             (&["layout-legend-halo"], "layout.addElement", json!({"kind": "legend", "halo": true})),
+            (&["layout-element-rotation"], "layout.addElement", json!({"kind": "rectangle", "rotation": 30})),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (capability, id, params) in samples {
@@ -3831,6 +3862,7 @@ mod tests {
             "layout-legend-level-size",
             "layout-north-arrow-halo",
             "layout-text-halo",
+            "layout-element-rotation",
             "layout-legend-halo",
             "layout-frame-border",
             "layout-text-size",
@@ -5308,6 +5340,34 @@ mod tests {
             document["tasks"] = json!([{"name": "Task", "steps": [{"title": "Legend", "command": id, "params": params}]}]);
             let kept = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
             let has = kept["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-legend-halo")));
+            assert_eq!(has, required, "{id} {params}");
+        }
+    }
+
+    /// A turned element requires `layout-element-rotation` in a layout and in a saved step that
+    /// imports or scripts one; an upright one requires nothing.
+    #[test]
+    fn element_rotation_capability_follows_saved_layouts_and_steps() {
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_element_rotation.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["layout-element-rotation"]));
+        let mut off = fixture;
+        off.layouts[0].elements[0].rotation = 0.0;
+        assert!(serde_json::to_value(&off).unwrap().get("requires").is_none());
+        let mut headerless = saved;
+        headerless.as_object_mut().unwrap().remove("requires");
+        let script = |turn: i32| format!("layout.addElement {}", json!({"kind": "rectangle", "rotation": turn}));
+        for (id, params, required) in [
+            ("layout.import", json!({"text": headerless["layouts"][0].to_string()}), true),
+            ("layout.import", json!({"text": serde_json::to_value(&off.layouts[0]).unwrap().to_string()}), false),
+            ("script.run", json!({"script": script(30)}), true),
+            ("script.run", json!({"script": script(0)}), false),
+            ("layout.addElement", json!({"kind": "text", "rotation": 30}), false),
+        ] {
+            let mut document = serde_json::to_value(&off).unwrap();
+            document["tasks"] = json!([{"name": "Task", "steps": [{"title": "Turn", "command": id, "params": params}]}]);
+            let kept = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
+            let has = kept["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-element-rotation")));
             assert_eq!(has, required, "{id} {params}");
         }
     }

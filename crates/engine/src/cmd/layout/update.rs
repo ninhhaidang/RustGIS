@@ -443,8 +443,8 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ if gives_font(p) => return Err(ONLY_TEXT_FONT.into()),
         _ => None,
     };
-    let new_rotation = match text_rotation(p)? {
-        Some(_) if !matches!(kind_now, Some(ElementKind::Text { .. })) => return Err(ONLY_TEXT_ROTATION.into()),
+    let new_rotation = match given_rotation(p)? {
+        Some(_) if matches!(kind_now, Some(ElementKind::MapFrame { .. } | ElementKind::Line { .. })) => return Err(NO_ROTATION.into()),
         r => r,
     };
     let new_wrap = match text_wrap(p)? {
@@ -697,6 +697,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(n) = new_name {
         e.name = n;
     }
+    if let Some(r) = new_rotation {
+        e.set_rotation(r);
+    }
     if let Some(v) = b(p, "visible") {
         e.visible = v;
     }
@@ -749,21 +752,18 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             letter_spacing,
             font,
             font_name,
-            rotation,
             wrap,
             valign,
             line_spacing,
             case,
             halo,
+            ..
         } => {
             if let Some(h) = new_halo {
                 *halo = h;
             }
             if let Some(((i, a, l), (f, n))) = new_text_style {
                 (*italic, *align, *letter_spacing, *font, *font_name) = (i, a, l, f, n);
-            }
-            if let Some(r) = new_rotation {
-                *rotation = r;
             }
             if let Some(w) = new_wrap {
                 *wrap = w;

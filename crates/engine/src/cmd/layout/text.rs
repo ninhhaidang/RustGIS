@@ -330,12 +330,12 @@ pub(crate) fn text_style(p: &Value, italic: bool, align: TextAlign, spacing: f64
     Ok((italic, align, spacing))
 }
 
-/// What a `rotation` given for an element that isn't a text is told.
-pub(in crate::cmd::layout) const ONLY_TEXT_ROTATION: &str = "only text elements take a rotation";
+/// What a `rotation` given for an element that doesn't turn is told.
+pub(in crate::cmd::layout) const NO_ROTATION: &str = "map frames, what is drawn on them, and lines don't take a rotation";
 
-/// A text's `rotation` when given: degrees clockwise, kept within -180..=180 (450 is 90); refused
+/// A `rotation` when given: degrees clockwise, kept within -180..=180 (450 is 90); refused
 /// when not a number, as the other numbers of a layout are.
-pub(in crate::cmd::layout) fn text_rotation(p: &Value) -> Result<Option<f64>, String> {
+pub(in crate::cmd::layout) fn given_rotation(p: &Value) -> Result<Option<f64>, String> {
     Ok(given_num(p, "rotation", "a number of degrees, clockwise")?.map(rustgis_map::layout::rotation))
 }
 

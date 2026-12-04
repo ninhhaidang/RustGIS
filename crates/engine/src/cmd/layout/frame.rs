@@ -350,7 +350,8 @@ pub(in crate::cmd::layout) fn refit_scale_box(s: &mut Session, li: usize, before
     let w = basis_width(l, m, &now);
     let x = if boxed.x + boxed.w / 2.0 > fr.x + fr.w / 2.0 { boxed.x + boxed.w - w } else { boxed.x };
     let covers = |(x, w): (f64, f64), e: &rustgis_map::layout::Element| {
-        x < e.x + e.w && e.x < x + w && boxed.y < e.y + e.h && e.y < boxed.y + boxed.h
+        let (ex, ey, ew, eh) = e.bounds();
+        x < ex + ew && ex < x + w && boxed.y < ey + eh && ey < boxed.y + boxed.h
     };
     let newly = l
         .elements

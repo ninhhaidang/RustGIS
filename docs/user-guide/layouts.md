@@ -924,7 +924,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   those. The element keeps its unturned box (X, Y, Width, Height), so moving and aligning work as
   before; its selection and handles follow the turned box. Every export draws it turned (PNG, PDF,
   GeoPDF, SVG). Scripts set `"rotation": 90` on `layout.addElement` and `layout.update`; an angle
-  outside -180 to 180 is kept as the same turn within it (450 is 90).
+  outside -180 to 180 is kept as the same turn within it (450 is 90). Scripts turn every other
+  element the same way, except map frames, lines, and the grids, extent indicators and section
+  lines drawn on a frame.
   **Wrap to the box** breaks a text into lines at spaces to fit the width of its box, for a note,
   a source line or a caption: the lines follow the box when it is resized and the text when it is
   edited or its size changes, so there are no line breaks to put in by hand. It is off by default,

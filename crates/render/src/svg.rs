@@ -117,6 +117,12 @@ fn elements(
         // below leaves it out (`draw_page` draws backgrounds only on the whole page).
         background(&mut s, e);
         let (x, y, w, h) = (e.x, e.y, e.w, e.h);
+        // Turned about its box's centre: what is written below, or its picture, is upright. A
+        // text writes its own turn.
+        let turned = crate::layout::turn_of(e);
+        if let Some(degrees) = turned {
+            let _ = writeln!(s, r#"<g transform="rotate({} {} {})">"#, num(degrees), num(x + w / 2.0), num(y + h / 2.0));
+        }
         match &e.kind {
             ElementKind::Text {
                 text: t,
@@ -264,6 +270,9 @@ fn elements(
                         let (_, _, items) = drawing.finish();
                         vectors::items(&mut s, defs, &items)?;
                         s.push_str("</g>\n");
+                        if turned.is_some() {
+                            s.push_str("</g>\n");
+                        }
                         s.push_str("</g>\n");
                         continue;
                     }
@@ -274,6 +283,9 @@ fn elements(
                 s.push_str(&place);
                 as_pictures.push(e.id);
             }
+        }
+        if turned.is_some() {
+            s.push_str("</g>\n");
         }
         s.push_str("</g>\n");
     }
@@ -320,13 +332,18 @@ fn written_as_svg(e: &rustgis_map::layout::Element) -> bool {
 /// together they would take more than twice the pixels of the page (surrounds usually sit on a map
 /// frame), in which case all of them are drawn at the resolution that fits, so many large frames
 /// don't grow the SVG without bound.
-fn picture_dpi(layout: &Layout, dpi: f64, drawn: impl Fn(&rustgis_map::layout::Element) -> bool) -> f64 {
+pub(crate) fn picture_dpi(layout: &Layout, dpi: f64, drawn: impl Fn(&rustgis_map::layout::Element) -> bool) -> f64 {
     let on_page = |start: f64, len: f64, page: f64| ((start + len).min(page) - start.max(0.0)).max(0.0);
     let area: f64 = layout
         .elements
         .iter()
         .filter(|e| e.visible && drawn(e))
-        .map(|e| on_page(e.x, e.w, layout.width) * on_page(e.y, e.h, layout.height))
+        .map(|e| match crate::layout::turn_of(e) {
+            // A turned element on the page is drawn whole (`render_element`); one off it, not at all.
+            Some(_) if crate::layout::inks_page(layout, e) => e.w * e.h,
+            Some(_) => 0.0,
+            None => on_page(e.x, e.w, layout.width) * on_page(e.y, e.h, layout.height),
+        })
         .sum();
     let k = page_geometry(layout, dpi).2;
     let fit = (2.0 * MAX_PIXELS / (area * k * k)).sqrt();

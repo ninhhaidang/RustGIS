@@ -389,6 +389,11 @@ Projects with a layout legend whose halo is on (`halo.on` on a legend) require
 saving it again without (#3722). Saved commands require it as for a scale bar's halo, and a saved
 `layout.update` doesn't, for the reason given for a north arrow's font.
 
+Projects with a layout element other than a text turned (`rotation` on the element) require
+`layout-element-rotation`, so an older reader refuses them instead of drawing it upright and
+saving it again without. Saved commands require it as for a scale bar's halo, and a saved
+`layout.update` doesn't, for the reason given for a north arrow's font.
+
 Projects with a layout scale bar whose labels have a font of their own (`font` or `font_name` on a
 scale bar) require `layout-scale-bar-font`, so an older reader refuses them instead of drawing the
 sans-serif and saving the bar again without (#3468). Saved `layout.addElement` commands for a scale

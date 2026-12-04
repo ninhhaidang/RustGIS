@@ -1,6 +1,7 @@
 use super::*;
 
 mod colorbar_labels;
+mod element_rotation;
 mod legend_breaks;
 mod legend_font;
 mod legend_halo;

@@ -137,6 +137,9 @@ mod layout_profiles;
 #[path = "tests/layout_sections.rs"]
 mod layout_sections;
 
+#[path = "tests/layout_rotation.rs"]
+mod layout_rotation;
+
 #[path = "tests/layout_title.rs"]
 mod layout_title;
 
@@ -49563,8 +49566,8 @@ fn lines_and_outlines_take_a_dash() {
 }
 
 /// Text elements turn by `rotation` (#1763): in degrees clockwise, kept within -180 to 180, not
-/// written when 0; a value that isn't a number is refused and changes nothing, as is a turn for an
-/// element that isn't a text.
+/// written when 0; a value that isn't a number is refused and changes nothing, as is a turn for a
+/// line.
 #[test]
 fn text_elements_take_a_rotation() {
     use rustgis_map::layout::Element;
@@ -49593,10 +49596,10 @@ fn text_elements_take_a_rotation() {
         matches!(&s.project.layouts[0].element(plain).unwrap().kind, rustgis_map::layout::ElementKind::Text { text, .. } if text == "Brasil")
     );
     assert!(s.run("layout.addElement", &json!({"kind": "text", "rotation": [90]})).unwrap_err().contains("rotation"));
-    // Only a text turns.
-    let rect = add(&mut s, json!({"kind": "rectangle", "x": 10, "y": 10, "w": 20, "h": 20}));
-    assert!(s.run("layout.update", &json!({"element": rect, "rotation": 45})).unwrap_err().contains("rotation"));
-    assert!(s.run("layout.addElement", &json!({"kind": "rectangle", "rotation": 45})).unwrap_err().contains("rotation"));
+    // A line doesn't turn.
+    let line = add(&mut s, json!({"kind": "line", "x": 10, "y": 10, "w": 20, "h": 20}));
+    assert!(s.run("layout.update", &json!({"element": line, "rotation": 45})).unwrap_err().contains("rotation"));
+    assert!(s.run("layout.addElement", &json!({"kind": "line", "rotation": 45})).unwrap_err().contains("rotation"));
     // null leaves it as it is.
     s.run("layout.update", &json!({"element": plain, "rotation": null})).unwrap();
     assert_eq!(turn(&s, plain), 90.0);

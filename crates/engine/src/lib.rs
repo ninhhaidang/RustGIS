@@ -3801,12 +3801,22 @@ impl Session {
         }
     }
 
-    /// [`Session::say_styles_unread`] and [`Session::say_halos_unread`] of the project just read.
+    /// Says, once, the layout elements a read dropped a turn from, naming their layouts.
+    pub(crate) fn say_turns_dropped(&mut self, layouts: &[(String, usize)]) {
+        if let Some(text) = crate::project::turns_dropped_notice(layouts) {
+            self.notify_loss(rustgis_data::loss::LossCode::DroppedValue, text);
+        }
+    }
+
+    /// [`Session::say_styles_unread`], [`Session::say_halos_unread`] and
+    /// [`Session::say_turns_dropped`] of the project just read.
     pub(crate) fn say_unread_styles(&mut self) {
         let legends = std::mem::take(&mut self.project.styles_unread);
         self.say_styles_unread(legends);
         let layouts = std::mem::take(&mut self.project.halos_unread);
         self.say_halos_unread(&layouts);
+        let layouts = std::mem::take(&mut self.project.turns_dropped);
+        self.say_turns_dropped(&layouts);
     }
 
     /// Counts a notice that remains true after rollback. Only static templates with `{n}` enter

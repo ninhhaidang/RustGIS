@@ -18,6 +18,7 @@ pub(in crate::cmd::layout) fn duplicate_element(s: &mut Session, p: &Value) -> C
     if let Some(c) = l.element_mut(copy) {
         c.visible = e.visible;
         c.background = e.background;
+        c.rotation = e.rotation;
     }
     // A profile's copy keeps beside the same frame: its box is the frame's side.
     l.fit_profiles();
@@ -441,9 +442,11 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if !matches!(kind, "line" | "arrow" | "section" | "rectangle" | "ellipse" | "circle") && p.get("dash").is_some() {
         return Err(ONLY_DASH.into());
     }
-    if !matches!(kind, "text" | "dynamicText") && gives(p, "rotation") {
-        return Err(ONLY_TEXT_ROTATION.into());
+    if matches!(kind, "line" | "arrow" | "section" | "grid" | "extentIndicator") && gives(p, "rotation") {
+        return Err(NO_ROTATION.into());
     }
+    // Read before anything is added; a text's is put in its kind below.
+    let turn = given_rotation(p)?;
     if !matches!(kind, "text" | "dynamicText") && gives(p, "wrap") {
         return Err(ONLY_TEXT_WRAP.into());
     }
@@ -627,7 +630,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             let size = f(p, "size").unwrap_or(12.0).clamp(*fonts.start(), *fonts.end());
             let (italic, align, letter_spacing) = text_style(p, false, TextAlign::Left, 0.0)?;
             let (font, font_name) = text_font(p, (FontFamily::Sans, None))?;
-            let rotation = text_rotation(p)?.unwrap_or(0.0);
+            let rotation = turn.unwrap_or(0.0);
             let wrap = text_wrap(p)?.unwrap_or(false);
             let (valign, line_spacing, case) = text_block_settings(p, (TextVAlign::Top, LINE_SPACING, TextCase::None))?;
             let k = ElementKind::Text {
@@ -889,6 +892,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     let id = l.add(name, rect, k);
     if let Some(e) = l.element_mut(id) {
         e.background = background;
+        if let Some(turn) = turn {
+            e.set_rotation(turn);
+        }
     }
     if l.element(id).is_some_and(|e| tells_legend_fit(&e.kind, p)) {
         say_legend_fit(s, i, id);
@@ -1242,6 +1248,7 @@ const ADD_NORTH_ARROW_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "style",
     "fill",
     "outline",
@@ -1262,6 +1269,7 @@ const ADD_SCALE_BAR_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "style",
     "units",
     "divisions",
@@ -1292,6 +1300,7 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "title",
     "subtitle",
     "allClasses",
@@ -1338,6 +1347,7 @@ const ADD_COLORBAR_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "layer",
     "title",
     "orientation",
@@ -1378,7 +1388,7 @@ const ADD_TEXT_KEYS: &[&str] = &[
 ];
 
 /// Keys read by `layout.addElement` for a picture (#3074).
-const ADD_PICTURE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "image", "path"];
+const ADD_PICTURE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "image", "path"];
 
 /// Keys read by `layout.addElement` for a table (#3074).
 const ADD_TABLE_KEYS: &[&str] = &[
@@ -1390,6 +1400,7 @@ const ADD_TABLE_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "layer",
     "rows",
     "color",
@@ -1411,6 +1422,7 @@ const ADD_CHART_KEYS: &[&str] = &[
     "w",
     "h",
     "background",
+    "rotation",
     "layer",
     "field",
     "color",
@@ -1438,10 +1450,11 @@ const ADD_CHART_KEYS: &[&str] = &[
 
 /// Keys read by `layout.addElement` for a rectangle (#3074).
 const ADD_RECTANGLE_KEYS: &[&str] =
-    &["layout", "kind", "x", "y", "w", "h", "background", "fill", "outline", "color", "width", "radius", "dash"];
+    &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "fill", "outline", "color", "width", "radius", "dash"];
 
 /// Keys read by `layout.addElement` for an ellipse or a circle (#3074).
-const ADD_ELLIPSE_KEYS: &[&str] = &["layout", "kind", "x", "y", "w", "h", "background", "fill", "outline", "color", "width", "dash"];
+const ADD_ELLIPSE_KEYS: &[&str] =
+    &["layout", "kind", "x", "y", "w", "h", "background", "rotation", "fill", "outline", "color", "width", "dash"];
 
 /// Keys read by `layout.addElement` for a line or an arrow (#3074).
 const ADD_LINE_KEYS: &[&str] =
@@ -1784,13 +1797,13 @@ mod tests {
         let err = s.run("layout.addElement", &json!({"kind": "northArrow", "bold": true})).unwrap_err();
         assert_eq!(
             err,
-            "layout.addElement: a north arrow takes no \"bold\" (it reads layout, kind, frame, x, y, w, h, background, style, fill, outline, font, fallback, halo, haloColor, haloWidth)"
+            "layout.addElement: a north arrow takes no \"bold\" (it reads layout, kind, frame, x, y, w, h, background, rotation, style, fill, outline, font, fallback, halo, haloColor, haloWidth)"
         );
 
         let err = s.run("layout.addElement", &json!({"kind": "rectangle", "angle": 30})).unwrap_err();
         assert_eq!(
             err,
-            "layout.addElement: a rectangle takes no \"angle\" (it reads layout, kind, x, y, w, h, background, fill, outline, color, width, radius, dash)"
+            "layout.addElement: a rectangle takes no \"angle\" (it reads layout, kind, x, y, w, h, background, rotation, fill, outline, color, width, radius, dash)"
         );
 
         // A picture's file is not read for a call that is refused anyway.

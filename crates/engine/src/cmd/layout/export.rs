@@ -150,10 +150,14 @@ pub(super) fn layout_page(
     for note in rustgis_render::layout::profiles_notice(&profiles, 1) {
         s.warn(note);
     }
-    // A region has a budget of its own: only the whole page is said.
-    if region.is_none() {
-        say_page_scale(s, rustgis_render::layout::page_scale_notice(&layout, dpi, "PNG"));
-    }
+    // A region has a budget of its own: of it, only what it draws a turned element below.
+    say_page_scale(
+        s,
+        match region {
+            None => rustgis_render::layout::page_scale_notice(&layout, dpi, "PNG"),
+            Some(at) => rustgis_render::layout::region_scale_notice(&layout, dpi, at, "PNG"),
+        },
+    );
     Ok(img)
 }
 

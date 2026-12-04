@@ -1,0 +1,24 @@
+{
+  "format": 2,
+  "name": "Element rotation",
+  "requires": ["layout-element-rotation"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Turned",
+      "width": 200,
+      "height": 100,
+      "elements": [
+        {"id": 1, "name": "Box", "x": 20, "y": 20, "w": 60, "h": 30, "rotation": 30, "kind": {"Rectangle": {"fill": [255, 255, 255, 255], "outline": [0, 0, 0, 255], "width": 1}}}
+      ]
+    }
+  ]
+}

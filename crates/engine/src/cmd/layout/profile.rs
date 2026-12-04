@@ -27,10 +27,10 @@ const PROFILE_KEYS: &[&str] = &[
     "color",
 ];
 /// What `layout.addElement` reads for a profile, besides [`PROFILE_KEYS`].
-const ADD_PROFILE_KEYS: &[&str] = &["layout", "kind", "frame", "background"];
+const ADD_PROFILE_KEYS: &[&str] = &["layout", "kind", "frame", "background", "rotation"];
 /// What `layout.update` reads for a profile, besides [`PROFILE_KEYS`]: `x`, `y`, `w` and `h` as its
 /// gap and thickness ([`Profile::take_rect`]).
-const UPDATE_PROFILE_KEYS: &[&str] = &["layout", "element", "name", "visible", "locked", "background", "x", "y", "w", "h"];
+const UPDATE_PROFILE_KEYS: &[&str] = &["layout", "element", "name", "visible", "locked", "background", "rotation", "x", "y", "w", "h"];
 
 /// Whether element `id` of layout `li` is a profile.
 pub(in crate::cmd::layout) fn is_profile(s: &Session, li: usize, id: u32) -> bool {
@@ -198,6 +198,7 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
         return Err("a profile's box is its frame's side: give it a gap and a thickness (mm), not x, y, w or h".into());
     }
     only_add_keys(p, "a profile", &keys, &["name"])?;
+    let turn = given_rotation(p)?;
     let background = match element_background(p, None)? {
         BackgroundParam::Set(b) => Some(b),
         BackgroundParam::Absent | BackgroundParam::Remove => None,
@@ -223,6 +224,7 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
     let id = l.add("Profile", rect, ElementKind::Profile(new));
     if let Some(e) = l.element_mut(id) {
         e.background = background;
+        e.set_rotation(turn.unwrap_or(0.0));
     }
     say_held(s, "Add Element", held);
     if gives(p, "name") {
@@ -256,6 +258,7 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         unlocked(l, id)?;
     }
     let new_name = crate::cmd::name_given(p, "an element's name", 200)?;
+    let new_rotation = given_rotation(p)?;
     let new_background = match element_background(p, e.background)? {
         BackgroundParam::Set(b) => Some(Some(b)),
         BackgroundParam::Remove => Some(None),
@@ -285,7 +288,10 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         }
     }
     let reread = ["section", "layer", "band", "side"].iter().any(|k| gives(p, k));
-    let before = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| (e.x, e.y, e.w, e.h, e.visible, e.background));
+    let drawn = |s: &Session| {
+        s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| (e.x, e.y, e.w, e.h, e.visible, e.background, e.rotation))
+    };
+    let before = drawn(s);
     let l = s.project.layouts.get_mut(li).ok_or("no layout")?;
     let e = l.element_mut(id).ok_or_else(|| format!("no element {id}"))?;
     e.kind = ElementKind::Profile(new);
@@ -301,6 +307,9 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
     if let Some(v) = new_background {
         e.background = v;
     }
+    if let Some(r) = new_rotation {
+        e.set_rotation(r);
+    }
     l.fit_profiles();
     say_held(s, "Element Properties", held);
     if reread {
@@ -308,7 +317,6 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
     }
     // A gap, a thickness or a side can take it past the page's edge, as can showing it or a
     // background (#3389): said when its drawn box changes.
-    let drawn = |s: &Session| s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| (e.x, e.y, e.w, e.h, e.visible, e.background));
     if drawn(s) != before {
         say_off_page(s, li, id);
     }
