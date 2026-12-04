@@ -130,6 +130,7 @@ pub const CAPABILITIES: &[&str] = &[
     "crs-wkt",
     "zarr-window",
     "blank-paper",
+    "blank-paper-white",
     "layout-frame-border",
     "layout-section",
     "layout-profile",

@@ -829,6 +829,9 @@ pub struct Session {
     /// A native transport answer scoped over one synchronous connection.browse dispatch.
     pub(crate) browse_response: Option<(String, String, crate::render::rustgis_tiles::address::Origin)>,
     pub project: Project,
+    pub(crate) basemap_choices: u64,
+    /// Basemap for new maps in a themed interface. Headless sessions inherit the active map's basemap.
+    pub new_map_basemap: Option<rustgis_map::Basemap>,
     pub path: Option<PathBuf>,
     /// What was run in this session (#797), whatever project was open: kept in memory only, so
     /// a saved or shared project carries none of it.
@@ -1502,6 +1505,8 @@ impl Session {
         let open_layout = project.saved_open_layout();
         let mut session = Session {
             project,
+            new_map_basemap: None,
+            basemap_choices: 0,
             path: None,
             log: project_log::SessionLog::default(),
             opened_package: None,
@@ -1999,6 +2004,12 @@ impl Session {
     pub fn map(&self) -> &Map {
         self.project.map()
     }
+
+    /// Counts explicit basemap commands, including those issued directly to the session.
+    pub fn basemap_choices(&self) -> u64 {
+        self.basemap_choices
+    }
+
     pub fn map_mut(&mut self) -> &mut Map {
         self.project.map_mut()
     }

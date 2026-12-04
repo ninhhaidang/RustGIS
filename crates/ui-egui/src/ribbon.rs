@@ -792,11 +792,15 @@ fn blank_paper(ui: &mut Ui, app: &mut RustGisApp) {
     if map.basemap != Basemap::Blank || !map.tiles.iter().all(|t| t.overlay) {
         return;
     }
-    let current = map.palette().0;
+    let fixed = map.paper;
     ui.add_space(6.0);
     egui::CollapsingHeader::new(tl!("Paper color")).id_salt("blank_paper").show(ui, |ui| {
+        let current = fixed.unwrap_or_else(|| crate::theme::rgba(Tokens::get(ui.ctx()).canvas));
         if let Some(c) = opaque_picker(ui, app, current) {
             let _ = app.run("map.basemap", json!({"name": "blank", "color": c.hex(), "keepTiles": true}));
+        }
+        if ui.add_enabled(fixed.is_some(), egui::Button::new(tl!("Use theme color"))).clicked() {
+            let _ = app.run("map.basemap", json!({"name": "blank", "color": null, "keepTiles": true}));
         }
     });
 }

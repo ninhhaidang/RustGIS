@@ -534,11 +534,16 @@ place names there. On the desktop, its optional `url` selects another Valhalla s
 </figure>
 
 **Home › Add › Basemap** offers five built-in basemaps drawn from a world outline (Paper, Midnight,
-Ocean, Atlas, Blank), which need no network, and web tile layers over them. On Blank, **Paper
-color** under the basemaps sets the colour the map draws where it would draw white, a tilted view's
-sky included, so a map frame sits on a coloured layout page without a white box around it
-(`map.basemap {"name": "blank", "color": "#F1EADF"}`). Choosing another basemap takes the paper
-colour off, as that basemap draws its own colours:
+Ocean, Atlas, Blank), which need no network. In the app, new maps start with Midnight in Dark mode
+and Paper in Light mode. In the CLI and Python, an additional map inherits the active map’s basemap. Opening a saved map restores its basemap.
+
+Blank uses the interface canvas colour around layers. To give a Blank map a fixed paper colour,
+including white, use **Paper color** in the basemap gallery
+(`map.basemap {"name": "blank", "color": "#F1EADF"}`). Choose **Use theme color** to reset it.
+Layouts and exports use the saved paper colour, or white when the map has no fixed colour.
+Choosing another built-in basemap clears the fixed paper colour.
+
+The gallery also offers these tile layers.
 
 - **Raster tiles** from an XYZ or TMS template (`https://…/{z}/{x}/{y}.png`; `{-y}` for rows
   from the south, `{s}` for subdomains, `{q}` for Bing-style quadkeys) or a WMS through

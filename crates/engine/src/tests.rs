@@ -22968,7 +22968,7 @@ fn a_blank_basemap_takes_a_paper_colour() {
     let inside = pm.pixel(71, 71).unwrap();
     assert_eq!((inside.red(), inside.green(), inside.blue()), (0xF1, 0xEA, 0xDF));
     s.run("map.basemap", &json!({"name": "blank", "color": "#ffffff"})).unwrap();
-    assert_eq!(s.map().paper, None, "white is the blank basemap's own paper");
+    assert_eq!(s.map().paper, Some(rustgis_map::Rgba::rgb(255, 255, 255)), "explicit white is fixed paper");
     s.run("map.basemap", &json!({"name": "blank", "color": "#F1EADF"})).unwrap();
     s.run("map.basemap", &json!({"name": "blank", "color": null})).unwrap();
     assert_eq!(s.map().paper, None, "null: white again");
