@@ -65,7 +65,13 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   first. Closing the pane or selecting another layer drops the retry.
 - **Proportional Symbols**: point size grows with a numeric field, chosen as for Graduated Colors.
   On a point layer with **Marks**, each feature's marks scale with its size, as under a **Size**
-  expression, and the legend's size rows draw them at each size.
+  expression, and the legend's size rows draw them at each size. **Values** sets the values drawn
+  smallest and largest (at first the field's range; give two maps the same ones to share a scale),
+  and **Sizes** the marker sizes they take, in points (at first 4 to 28). A marker's area grows
+  with its value, and values past either end take that end's size. Applying Proportional Symbols
+  again on the same field keeps the values and sizes. By command:
+  `layer.symbology {"type": "proportional", "field": "pop_max", "minSize": 2, "maxSize": 40}`, or
+  later `layer.sizeBy {"maxSize": 30}`, which also takes `min` and `max`.
 
 A point layer of Unique Values or Graduated Colors can also be sized by a number field, its classes
 keeping their colours: **Size by**, under **Rotation**, picks the field. Choose **Use field range**
@@ -235,8 +241,9 @@ draws; a large file read in place is not read at all outside them); points can b
 triangles, diamonds or stars. **Data › Definition Query** (the Query tab of the
 [Layer Properties pane](#layer-properties)) draws only the features matching a SQL
 clause; Unique Values, Graduated Colors and Proportional Symbols take their values, classes and
-sizes from those features when you apply them (apply the symbology again after changing the query),
-and **Full Extent** zooms to them. A layer with [subtypes](editing.md#data-design) can be symbolized
+sizes from those features when you apply them (apply the symbology again after changing the query;
+Proportional Symbols applied again on the same field keep their **Values**, so set those to the new
+range), and **Full Extent** zooms to them. A layer with [subtypes](editing.md#data-design) can be symbolized
 by them. **Style › Styles** saves symbology as styles to reuse on other layers and in other
 projects.
 

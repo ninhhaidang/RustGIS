@@ -5056,8 +5056,9 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             ui.add_space(6.0);
             legend_list(app, ui, &l, t);
         }
-        Renderer::Proportional { field, base, .. } => {
+        Renderer::Proportional { field, base, min, max, min_size, max_size } => {
             field_combo(app, ui, "Field", field, &numeric, "proportional");
+            proportional_size_rows(app, ui, l.id, [*min, *max], [*min_size, *max_size]);
             if symbol_editor(app, ui, *base, hidden_fill_opacity(&l, None), Stack::of(&l, &[], &[]), g, t) {
                 crate::markerpick::pick(app, crate::MarkerImage::symbol(l.id));
             }
@@ -6730,6 +6731,48 @@ fn width_samples(ui: &mut Ui, l: &rustgis_engine::map::Layer, t: &Tokens) {
         patch_sized(ui.painter(), pr, &e.symbol, l.geometry_type(), Some(k), Stack::of(l, &e.strokes, &e.fills));
         ui.painter().text(pos2(r.min.x + 28.0, r.center().y), Align2::LEFT_CENTER, &e.label, regular(11.5), t.text);
     }
+}
+
+/// Proportional Symbols' values and the marker sizes they stand for (#3387), set by
+/// `layer.sizeBy`. A value or size dragged past the other end isn't sent: the row keeps its last.
+fn proportional_size_rows(app: &mut RustGisApp, ui: &mut Ui, id: u32, values: [f64; 2], sizes: [f32; 2]) {
+    let ([mut lo, mut hi], [mut small, mut large]) = (values, sizes);
+    let set = |app: &mut RustGisApp, resp: &egui::Response, ok: bool, p: Value| {
+        if ok && crate::widgets::changed(resp) {
+            crate::widgets::one_step_per_press(app, resp);
+            let mut params = json!({"layer": id});
+            if let (Some(params), Some(p)) = (params.as_object_mut(), p.as_object()) {
+                params.extend(p.clone());
+            }
+            let _ = app.run("layer.sizeBy", params);
+        }
+    };
+    // A drag across the pane's width moves a value by about the range.
+    let speed = ((hi - lo).abs() / 200.0).max(0.1);
+    ui.horizontal(|ui| {
+        let input_label = ui.label(tl!("Values"));
+        let resp = ui.add(egui::DragValue::new(&mut lo).update_while_editing(false).speed(speed)).labelled_by(input_label.id);
+        set(app, &resp, lo < hi, json!({"min": lo}));
+        ui.label(tl!("to"));
+        let resp = ui.add(egui::DragValue::new(&mut hi).update_while_editing(false).speed(speed)).labelled_by(input_label.id);
+        set(app, &resp, lo < hi, json!({"max": hi}));
+    })
+    .response
+    .on_hover_text(tl!("The values drawn smallest and largest: give two maps the same ones to share a scale"));
+    ui.horizontal(|ui| {
+        let most = rustgis_engine::map::symbol_by::MAX_SIZE;
+        let input_label = ui.label(tl!("Sizes"));
+        let resp = ui.add(pt_size(&mut small, most)).labelled_by(input_label.id);
+        set(app, &resp, small < large, json!({"minSize": small}));
+        ui.label(tl!("to"));
+        let resp = ui.add(pt_size(&mut large, most)).labelled_by(input_label.id);
+        set(app, &resp, small < large, json!({"maxSize": large}));
+    });
+}
+
+/// A marker size in points, from 0 to `most`.
+fn pt_size(v: &mut f32, most: f32) -> egui::DragValue<'_> {
+    egui::DragValue::new(v).update_while_editing(false).range(0.0..=most).speed(0.5).suffix(" pt")
 }
 
 /// The field a classified point layer's markers are sized by (`layer.sizeBy`), beside its classes'
