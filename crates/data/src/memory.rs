@@ -11,7 +11,7 @@
 //! A phone ([`set_phone`]) plans the same way from what its system allows, which its app says in
 //! place of the memory read here, and takes the browser's floors where those are lower.
 
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
 
 /// A limit plans for a quarter of the physical memory: room for the layers already held, the
 /// drawing, and a second job running at the same time.
@@ -153,7 +153,7 @@ pub fn thread_scratch() -> usize {
     scaled(physical().map(|m| m / 4), SCRATCH_FLOOR, SCRATCH_CEILING, 1)
 }
 
-/// Feature storage kept only by undo and redo snapshots. On the desktop the history can use
+/// Estimated memory of Undo and Redo snapshots and data they alone retain. On desktop this is
 /// a quarter of physical memory, from 256 MiB up to 4 GiB. The browser and unknown hosts use
 /// the floor. A phone ([`on_phone`]) plans it from what is free too ([`planned`]), when a
 /// session starts.
@@ -246,11 +246,14 @@ fn within(share: Option<u64>, floor: usize, ceiling: usize, bytes: u64) -> usize
 
 /// What the process holds (#2431 fix 3): the sum of every [`Holding`]'s bytes, set by each
 /// session for its layers, tables, rasters and Undo history, and for copies still being made.
-static HELD: AtomicU64 = AtomicU64::new(0);
+// Keep the sum wider than any one contribution, so clamping what readers see still
+// lets a holder take back its full contribution without losing anyone else's.
+static HELD: Mutex<u128> = Mutex::new(0);
 
 /// The memory the process holds now: what every live [`Holding`] says.
 pub fn held() -> u64 {
-    HELD.load(Ordering::Relaxed)
+    let total = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    u64::try_from(*total).unwrap_or(u64::MAX)
 }
 
 /// One holder's part of [`held`]: what it sets is counted until it sets another amount or is
@@ -270,11 +273,10 @@ impl Holding {
 
     /// Counts `bytes` in place of what this holding counted before.
     pub fn set(&mut self, bytes: u64) {
-        let was = std::mem::replace(&mut self.bytes, bytes);
-        if bytes >= was {
-            HELD.fetch_add(bytes - was, Ordering::Relaxed);
-        } else {
-            HELD.fetch_sub(was - bytes, Ordering::Relaxed);
+        if bytes != self.bytes {
+            let mut total = HELD.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+            let was = std::mem::replace(&mut self.bytes, bytes);
+            replace_held(&mut total, was, bytes);
         }
     }
 
@@ -284,10 +286,13 @@ impl Holding {
     }
 }
 
+fn replace_held(total: &mut u128, was: u64, bytes: u64) {
+    *total = total.saturating_sub(u128::from(was)).saturating_add(u128::from(bytes));
+}
+
 impl Drop for Holding {
     fn drop(&mut self) {
-        // Only what `set` added is taken away, so the sum never goes below zero.
-        HELD.fetch_sub(self.bytes, Ordering::Relaxed);
+        self.set(0);
     }
 }
 
@@ -333,6 +338,15 @@ mod tests {
         assert_eq!(margin(16 * GIB), 16 * GIB / 20, "a twentieth");
         assert_eq!(margin(1024 * GIB), 2 * GIB, "at most 2 GiB");
         assert_eq!(within(share(Some(8 * GIB), 0, Some(0)), 100, 1 << 40, 8), 100, "never below the floor");
+    }
+
+    #[test]
+    fn a_huge_holding_can_be_removed_without_losing_the_rest() {
+        let mut total = 32;
+        replace_held(&mut total, 0, u64::MAX);
+        assert!(total > u128::from(u64::MAX));
+        replace_held(&mut total, u64::MAX, 0);
+        assert_eq!(total, 32);
     }
 
     #[test]

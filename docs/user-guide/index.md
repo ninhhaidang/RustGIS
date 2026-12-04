@@ -262,7 +262,8 @@ from a file is named after that file too. See [Project items](data.md#project-it
 other files RustGIS reads and writes.
 
 Changes to the project are commands, and each can be undone (++ctrl+z++) and redone
-(++ctrl+y++). Undo keeps the last 40 changes; starting or opening another project clears it.
+(++ctrl+y++). Undo and Redo keep up to 200 changes combined, within the [memory budget](analysis.md#analysis-workflows).
+Starting or opening another project clears the history.
 A number dragged or a colour picked in a picker is one change, however far it moves. A number
 typed into a control that changes the map or a layout right away is one change too: it is set
 when you press ++enter++ or click elsewhere, and ++esc++ brings back the value from before. A value

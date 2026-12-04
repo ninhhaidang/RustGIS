@@ -1,4 +1,4 @@
-//! Budget for feature allocations retained by live data, Undo/Redo and queued readers.
+//! Budget for Undo/Redo snapshots and data retained by them, the live project and queued readers.
 use crate::{Project, Step, notice_text::NoticeText};
 use rustgis_data::{Coord, Feature, Features, Geometry, Value};
 use std::{
@@ -12,8 +12,427 @@ use std::{
 
 type Key = Weak<Vec<Feature>>;
 
+// Every snapshot occupies a slot in a history stack, even if all its data is shared.
+const STEP_BYTES: usize = size_of::<Step>();
+
+/// Bound retained metadata copies and history traversal, alongside the estimated memory budget.
+const MAX_HISTORY_STEPS: usize = 200;
+
+fn step_bytes(step: &Step) -> usize {
+    STEP_BYTES.saturating_add(key_buffer_bytes(&step.8.rows)).saturating_add(step.8.owned_bytes)
+}
+
+fn key_buffer_bytes(keys: &Allocations) -> usize {
+    block(keys.capacity().saturating_mul(size_of::<Key>()))
+}
+
 /// The allocation identities in a snapshot. The project keeps the corresponding rows alive.
 pub(crate) type Allocations = Vec<Key>;
+
+/// Row identities and the cost of large owned buffers in a snapshot. Cache the latter so
+/// trimming and publishing do not revisit the contents of saved commands and models.
+pub(crate) struct SnapshotMemory {
+    rows: Allocations,
+    owned_bytes: usize,
+}
+
+impl SnapshotMemory {
+    pub(crate) fn of(project: &Project) -> Self {
+        Self { rows: allocations(project), owned_bytes: owned_buffer_bytes(project) }
+    }
+}
+
+/// Charge separately allocated payloads copied with the project. Marker images are interned,
+/// raster bytes and Jupyter attachments are shared, and layouts store font family names.
+fn owned_buffer_bytes(project: &Project) -> usize {
+    shallow_buffer_bytes(project).saturating_add(owned_parameter_bytes(project))
+}
+
+fn vec_bytes<T>(values: &Vec<T>) -> usize {
+    block(values.capacity().saturating_mul(size_of::<T>()))
+}
+
+// Tree maps expose entry counts, so the entry buffer is an estimate of their node storage.
+fn tree_bytes<K, V>(values: &std::collections::BTreeMap<K, V>) -> usize {
+    block(values.len().saturating_mul(size_of::<(K, V)>()))
+}
+
+fn custom_ramp_buffers(ramp: &rustgis_map::color::CustomRamp) -> usize {
+    // The public views expose lengths, which are what a cloned name and stop list allocate.
+    block(ramp.name().len()).saturating_add(block(std::mem::size_of_val(ramp.stops())))
+}
+
+fn labeling_buffers(labels: &rustgis_map::Labeling) -> usize {
+    let mut bytes = vec_bytes(&labels.classes);
+    let mut add = |cost| bytes = bytes.saturating_add(cost);
+    for class in std::iter::once(&labels.default).chain(&labels.classes) {
+        for text in [
+            Some(&class.name),
+            Some(&class.field),
+            class.where_.as_ref(),
+            class.font.as_ref(),
+            class.wrap_char.as_ref(),
+            class.by.text.as_ref(),
+            class.by.size.as_ref(),
+            class.by.color.as_ref(),
+            class.by.angle.as_ref(),
+            class.square_to.as_ref().map(|square| &square.layer),
+            class.guide.as_ref().map(|guide| &guide.layer),
+            class.guide.as_ref().and_then(|guide| guide.field.as_ref()),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            add(block(text.capacity()));
+        }
+        add(tree_bytes(&class.abbreviations));
+        for (word, abbreviation) in &class.abbreviations {
+            add(block(word.capacity()));
+            add(block(abbreviation.capacity()));
+        }
+        add(vec_bytes(&class.moved));
+    }
+    bytes
+}
+
+fn renderer_buffers(renderer: &rustgis_map::Renderer) -> usize {
+    use rustgis_map::Renderer;
+
+    fn class_buffers<K, V>(classes: &std::collections::BTreeMap<K, Vec<V>>) -> usize {
+        classes.values().fold(tree_bytes(classes), |bytes, class| bytes.saturating_add(vec_bytes(class)))
+    }
+
+    let mut bytes = match renderer {
+        Renderer::Unique { classes, class_labels, class_strokes, other_strokes, class_fills, other_fills, .. } => vec_bytes(classes)
+            .saturating_add(tree_bytes(class_labels))
+            .saturating_add(class_buffers(class_strokes))
+            .saturating_add(vec_bytes(other_strokes))
+            .saturating_add(class_buffers(class_fills))
+            .saturating_add(vec_bytes(other_fills)),
+        Renderer::Graduated { breaks, symbols, class_labels, class_strokes, class_fills, .. } => vec_bytes(breaks)
+            .saturating_add(vec_bytes(symbols))
+            .saturating_add(tree_bytes(class_labels))
+            .saturating_add(class_buffers(class_strokes))
+            .saturating_add(class_buffers(class_fills)),
+        _ => 0,
+    };
+    let mut add = |cost| bytes = bytes.saturating_add(cost);
+    let (field, ramp) = match renderer {
+        Renderer::Unique { field, ramp, .. } | Renderer::Graduated { field, ramp, .. } => (Some(field), Some(ramp)),
+        Renderer::Proportional { field, .. } => (Some(field), None),
+        Renderer::Single(_) => (None, None),
+    };
+    if let Some(field) = field {
+        add(block(field.capacity()));
+    }
+    if let Some(rustgis_map::color::Ramp::Custom(ramp)) = ramp {
+        add(block(size_of::<rustgis_map::color::CustomRamp>()));
+        add(custom_ramp_buffers(ramp));
+    }
+    match renderer {
+        Renderer::Unique { classes, class_labels, class_strokes, class_fills, other_label, expression, .. } => {
+            for text in classes
+                .iter()
+                .map(|(value, _)| value)
+                .chain(class_labels.iter().flat_map(|(key, label)| [key, label]))
+                .chain(class_strokes.keys())
+                .chain(class_fills.keys())
+                .chain(other_label)
+                .chain(expression)
+            {
+                add(block(text.capacity()));
+            }
+        }
+        Renderer::Graduated { class_labels, .. } => {
+            for label in class_labels.values() {
+                add(block(label.capacity()));
+            }
+        }
+        _ => {}
+    }
+    bytes
+}
+
+fn shallow_buffer_bytes(project: &Project) -> usize {
+    use rustgis_map::{layout::ElementKind, presentation::PageKind};
+
+    let mut bytes = 0usize;
+    let mut add = |cost| bytes = bytes.saturating_add(cost);
+    add(vec_bytes(&project.maps));
+    add(vec_bytes(&project.tables));
+    add(vec_bytes(&project.gp_history));
+    add(vec_bytes(&project.layouts));
+    add(vec_bytes(&project.folders));
+    add(vec_bytes(&project.styles));
+    add(vec_bytes(&project.ramps));
+    add(vec_bytes(&project.tasks));
+    add(vec_bytes(&project.models));
+    add(vec_bytes(&project.workspaces));
+    add(vec_bytes(&project.jobs));
+    add(vec_bytes(&project.offline_areas));
+    add(vec_bytes(&project.reports));
+    add(vec_bytes(&project.presentations));
+    add(vec_bytes(&project.notebooks));
+    add(vec_bytes(&project.dl_models));
+    add(vec_bytes(&project.shared));
+    add(vec_bytes(&project.data_stores));
+    add(vec_bytes(&project.read_notices));
+    add(vec_bytes(&project.first_layer.pending));
+    add(block(project.first_layer.considered.capacity().saturating_mul(size_of::<u64>())));
+    for folder in &project.folders {
+        add(block(folder.capacity()));
+    }
+    for ramp in &project.ramps {
+        add(custom_ramp_buffers(ramp));
+    }
+    for workspace in &project.workspaces {
+        add(vec_bytes(&workspace.images));
+        for text in [&workspace.name, &workspace.kind, &workspace.method].into_iter().chain(&workspace.images) {
+            add(block(text.capacity()));
+        }
+    }
+    for job in &project.jobs {
+        for text in [&job.name, &job.description, &job.status, &job.assigned] {
+            add(block(text.capacity()));
+        }
+    }
+    for report in &project.reports {
+        for text in [&report.name, &report.title, &report.layer, &report.where_clause]
+            .into_iter()
+            .chain(&report.fields)
+            .chain(&report.groups)
+            .chain(&report.sort)
+            .chain(&report.picture_field)
+            .chain(&report.attachments_field)
+        {
+            add(block(text.capacity()));
+        }
+        add(vec_bytes(&report.fields));
+        add(vec_bytes(&report.groups));
+        add(vec_bytes(&report.stats));
+        add(vec_bytes(&report.sections));
+        for stat in &report.stats {
+            add(block(stat.field.capacity()));
+        }
+        if let Some(chart) = &report.chart {
+            add(block(chart.category.capacity()));
+            add(chart.value.as_ref().map_or(0, |value| block(value.capacity())));
+        }
+        for section in &report.sections {
+            use rustgis_map::report::Section;
+            match section {
+                Section::Page { title, text, .. } => {
+                    add(block(title.capacity()));
+                    add(block(text.capacity()));
+                }
+                Section::Layout { layout, .. } => add(block(layout.capacity())),
+                Section::Related { report } => add(block(report.capacity())),
+                Section::Subreport { relationship, fields } => {
+                    add(block(relationship.capacity()));
+                    add(vec_bytes(fields));
+                    for field in fields {
+                        add(block(field.capacity()));
+                    }
+                }
+            }
+        }
+    }
+    for item in &project.shared {
+        for text in [&item.kind, &item.name, &item.source, &item.path] {
+            add(block(text.capacity()));
+        }
+    }
+    for store in &project.data_stores {
+        add(block(store.name.capacity()));
+        add(block(store.path.capacity()));
+    }
+    for area in &project.offline_areas {
+        add(vec_bytes(&area.returned));
+        add(vec_bytes(&area.conflicts));
+        add(tree_bytes(&area.ids));
+    }
+    for style in &project.styles {
+        add(block(style.name.capacity()));
+        add(renderer_buffers(&style.renderer));
+        add(labeling_buffers(&style.labels));
+    }
+    for record in &project.gp_history {
+        add(block(record.tool.capacity()));
+        add(block(record.id.capacity()));
+        add(record.command.as_ref().map_or(0, |(id, _)| block(id.capacity())));
+        add(vec_bytes(&record.messages));
+        add(vec_bytes(&record.outputs));
+        for text in record.messages.iter().chain(&record.outputs) {
+            add(block(text.capacity()));
+        }
+    }
+    for task in &project.tasks {
+        add(block(task.name.capacity()));
+        add(block(task.description.capacity()));
+        add(vec_bytes(&task.steps));
+        for step in &task.steps {
+            for text in [&step.title, &step.instructions, &step.command] {
+                add(block(text.capacity()));
+            }
+        }
+    }
+    for model in &project.models {
+        add(block(model.name.capacity()));
+        add(vec_bytes(&model.steps));
+        for step in &model.steps {
+            add(block(step.tool.capacity()));
+        }
+        if let Some(graph) = &model.graph {
+            add(vec_bytes(&graph.nodes));
+            add(vec_bytes(&graph.edges));
+            for node in &graph.nodes {
+                for text in std::iter::once(&node.id).chain(&node.layer).chain(&node.tool).chain(&node.name) {
+                    add(block(text.capacity()));
+                }
+            }
+            for edge in &graph.edges {
+                for text in [&edge.from, &edge.from_port, &edge.to, &edge.to_port] {
+                    add(block(text.capacity()));
+                }
+            }
+        }
+    }
+    add(project.thumbnail.as_ref().map_or(0, |image| block(image.capacity())));
+    let maps = || project.maps.iter().chain(project.offline_areas.iter().map(|area| &area.data));
+    for map in maps() {
+        add(vec_bytes(&map.layers));
+        add(vec_bytes(&map.service_groups));
+        add(vec_bytes(&map.groups));
+        add(vec_bytes(&map.tiles));
+        add(vec_bytes(&map.bookmarks));
+        add(vec_bytes(&map.animation));
+        add(vec_bytes(&map.editing.relationships));
+        add(vec_bytes(&map.editing.topology));
+        add(map.label_lock.as_ref().map_or(0, vec_bytes));
+        add(block(map.label_lock_line_anchors.capacity().saturating_mul(size_of::<(rustgis_map::LabelKey, rustgis_geom::Coord)>())));
+        for group in &map.groups {
+            add(vec_bytes(&group.children));
+        }
+        for group in &map.service_groups {
+            add(vec_bytes(&group.children));
+        }
+        add(block(map.name.capacity()));
+        add(map.thumbnail.as_ref().map_or(0, |image| block(image.capacity())));
+        for layer in &map.layers {
+            add(block(layer.name.capacity()));
+            add(vec_bytes(&layer.selection));
+            add(vec_bytes(&layer.display_filters));
+            add(vec_bytes(&layer.line_strokes));
+            add(vec_bytes(&layer.fill_layers));
+            add(renderer_buffers(&layer.renderer));
+            add(labeling_buffers(&layer.labels));
+        }
+    }
+    for dataset in
+        maps().flat_map(|map| map.layers.iter().map(|layer| &layer.dataset)).chain(project.tables.iter().map(|table| &table.dataset))
+    {
+        add(block(dataset.name.capacity()));
+        add(vec_bytes(&dataset.fields));
+        for field in &dataset.fields {
+            add(block(field.name.capacity()));
+            add(field.alias.as_ref().map_or(0, |alias| block(alias.capacity())));
+        }
+    }
+    for layout in &project.layouts {
+        add(vec_bytes(&layout.elements));
+        add(vec_bytes(&layout.guides.x));
+        add(vec_bytes(&layout.guides.y));
+    }
+    for element in project.layouts.iter().flat_map(|layout| &layout.elements) {
+        if let ElementKind::Picture { image: payload, .. } | ElementKind::Text { text: payload, .. } = &element.kind {
+            add(block(payload.capacity()));
+        }
+    }
+    for presentation in &project.presentations {
+        add(vec_bytes(&presentation.pages));
+    }
+    for page in project.presentations.iter().flat_map(|presentation| &presentation.pages) {
+        add(block(page.notes.capacity()));
+        match &page.kind {
+            PageKind::Image { image: payload, .. } | PageKind::Blank { text: payload, .. } => add(block(payload.capacity())),
+            PageKind::Video { poster: Some(image), .. } => add(block(image.capacity())),
+            _ => {}
+        }
+    }
+    for notebook in &project.notebooks {
+        add(vec_bytes(&notebook.cells));
+    }
+    for cell in project.notebooks.iter().flat_map(|notebook| &notebook.cells) {
+        add(block(cell.source.capacity()));
+        add(cell.output.as_ref().map_or(0, |text| block(text.capacity())));
+    }
+    for model in &project.dl_models {
+        let model = &model.model;
+        add(vec_bytes(&model.bands));
+        add(vec_bytes(&model.layers));
+        let weights = [&model.mean, &model.std].into_iter().chain(model.layers.iter().flat_map(|layer| [&layer.w, &layer.b]));
+        for buffer in weights {
+            add(vec_bytes(buffer));
+        }
+    }
+    bytes
+}
+
+#[cfg(test)]
+thread_local! {
+    static PARAMETER_WALKS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+fn owned_parameter_bytes(project: &Project) -> usize {
+    #[cfg(test)]
+    PARAMETER_WALKS.with(|walks| walks.set(walks.get() + 1));
+    let model_params = project.models.iter().flat_map(|model| {
+        model.steps.iter().map(|step| &step.params).chain(model.graph.iter().flat_map(|graph| graph.nodes.iter().map(|node| &node.params)))
+    });
+    let task_params = project.tasks.iter().flat_map(|task| task.steps.iter().map(|step| &step.params));
+    let gp_params =
+        project.gp_history.iter().flat_map(|record| std::iter::once(&record.params).chain(record.command.iter().map(|(_, params)| params)));
+    model_params.chain(task_params).chain(gp_params).fold(0usize, |total, params| total.saturating_add(json_heap_bytes(params)))
+}
+
+/// Estimate each owned JSON allocation. The iterator stack grows with nesting depth.
+fn json_heap_bytes(value: &serde_json::Value) -> usize {
+    use serde_json::Value;
+
+    enum Children<'a> {
+        Array(std::slice::Iter<'a, Value>),
+        Object(serde_json::map::Iter<'a>),
+    }
+
+    let mut pending = Vec::new();
+    let mut next = Some(value);
+    let mut bytes = 0usize;
+    loop {
+        match next.take() {
+            Some(Value::String(text)) => bytes = bytes.saturating_add(block(text.capacity())),
+            Some(Value::Array(values)) => {
+                bytes = bytes.saturating_add(vec_bytes(values));
+                pending.push(Children::Array(values.iter()));
+            }
+            Some(Value::Object(values)) => {
+                bytes = bytes.saturating_add(block(values.len().saturating_mul(size_of::<(String, Value)>())));
+                pending.push(Children::Object(values.iter()));
+            }
+            _ => {}
+        }
+        let Some(children) = pending.last_mut() else { return bytes };
+        next = match children {
+            Children::Array(values) => values.next(),
+            Children::Object(values) => values.next().map(|(key, value)| {
+                bytes = bytes.saturating_add(block(key.capacity()));
+                value
+            }),
+        };
+        if next.is_none() {
+            pending.pop();
+        }
+    }
+}
 
 /// Weak registrations let the budget count a queued reader without keeping its rows alive.
 #[derive(Clone, Default)]
@@ -49,6 +468,8 @@ pub(crate) struct Budget {
     // Dropping steps is said once a project: past the budget every further edit drops one, and
     // a message each time would only repeat the first. Another project says it again.
     said: bool,
+    // Reaching the step ceiling is a separate reason to say history was dropped.
+    ceiling_said: bool,
     /// The computer's memory the check before an edit plans with ([`rustgis_data::memory::physical`];
     /// tests pass fixed amounts). `None`: not known, as in the browser, and nothing is checked.
     pub(crate) memory: Option<u64>,
@@ -65,6 +486,7 @@ pub(crate) struct Budget {
     // the rows themselves alive. Copy-on-write gives changed rows a different key.
     estimates: HashMap<usize, (Key, usize)>,
     readers: Readers,
+    live_parameters: Option<(u64, usize)>,
 }
 
 impl Default for Budget {
@@ -73,6 +495,7 @@ impl Default for Budget {
             limit: rustgis_data::memory::undo_history(),
             deferred: false,
             said: false,
+            ceiling_said: false,
             memory: rustgis_data::memory::physical(),
             room_said: false,
             in_flight: Arc::default(),
@@ -81,6 +504,7 @@ impl Default for Budget {
             free: if cfg!(test) { || None } else { rustgis_data::memory::available },
             estimates: HashMap::new(),
             readers: Readers::default(),
+            live_parameters: None,
         }
     }
 }
@@ -91,13 +515,18 @@ impl Budget {
         // Clearing history must not discard the cached measurement of reader-only old rows.
         self.estimates.retain(|id, (key, _)| retained.contains(id) && key.strong_count() > 0);
         self.said = false;
+        self.ceiling_said = false;
         self.room_said = false;
+        self.invalidate_live_parameters();
     }
 
-    /// Keep a contiguous history around the current state. Count each step's rows and rasters
-    /// (pixels and embedded files); a shared allocation is counted only at its highest-priority
-    /// owner, and what the open project holds costs nothing, so the estimate falls only once its
-    /// last snapshot is evicted.
+    pub(crate) fn invalidate_live_parameters(&mut self) {
+        self.live_parameters = None;
+    }
+
+    /// Keep a contiguous history around the current state. Count each step's record and its
+    /// rows and rasters (pixels and embedded files). Count each shared data allocation only at its
+    /// highest-priority owner, with no charge for data the open project or a queued reader holds.
     pub(crate) fn trim(&mut self, live: &Project, undo: &mut Vec<Step>, redo: &mut Vec<Step>) -> Option<NoticeText> {
         let mut seen: HashSet<_> = rows(live).map(|features| features.allocation_key().as_ptr() as usize).collect();
         seen.extend(self.readers.allocations().iter().map(|key| key.as_ptr() as usize));
@@ -107,8 +536,11 @@ impl Budget {
         let mut used = 0u64;
         let undo_protected = usize::from(!undo.is_empty());
         let mut account = |step: &Step| {
-            let rows = self.private_bytes(&step.8, &mut seen) as u64;
-            used = used.saturating_add(rows).saturating_add(raster_bytes(std::iter::once(&step.0), &mut rasters_seen));
+            let rows = self.private_bytes(&step.8.rows, &mut seen) as u64;
+            used = used
+                .saturating_add(step_bytes(step) as u64)
+                .saturating_add(rows)
+                .saturating_add(raster_bytes(std::iter::once(&step.0), &mut rasters_seen));
             used <= self.limit as u64
         };
 
@@ -117,9 +549,10 @@ impl Budget {
         if let Some(newest) = undo.last() {
             account(newest);
         }
-        let redo_keep = redo.iter().rev().take_while(|step| account(step)).count();
+        let remaining = MAX_HISTORY_STEPS - undo_protected;
+        let redo_keep = redo.iter().rev().take(remaining).take_while(|step| account(step)).count();
         let undo_keep = if redo_keep == redo.len() {
-            undo_protected + undo.iter().rev().skip(undo_protected).take_while(|step| account(step)).count()
+            undo_protected + undo.iter().rev().skip(undo_protected).take(remaining - redo_keep).take_while(|step| account(step)).count()
         } else {
             undo_protected
         };
@@ -129,35 +562,64 @@ impl Budget {
         undo.drain(..undo_drop);
         redo.drain(..redo_drop);
         self.estimates.retain(|id, (key, _)| seen.contains(id) && key.strong_count() > 0);
-        if undo_drop + redo_drop == 0 || std::mem::replace(&mut self.said, true) {
+        if undo_drop + redo_drop == 0 {
             return None;
         }
-        let template = "Undo history is limited by memory: older steps are dropped as you edit, keeping Undo and Redo to about {limit}. The newest step is always kept.";
-        Some(NoticeText::format(template, [("limit", size_said(self.limit as u64).into())]))
+        if used > self.limit as u64 {
+            let template = "Undo history is limited by memory: older steps are dropped as you edit, keeping Undo and Redo to about {limit}. The newest step is always kept.";
+            (!std::mem::replace(&mut self.said, true))
+                .then(|| NoticeText::format(template, [("limit", size_said(self.limit as u64).into())]))
+        } else {
+            (!std::mem::replace(&mut self.ceiling_said, true)).then(|| {
+                NoticeText::format(
+                    "Undo and Redo keep up to {limit} steps. Older steps were dropped.",
+                    [("limit", MAX_HISTORY_STEPS.to_string().into())],
+                )
+            })
+        }
     }
 
-    /// What the session holds (#2431 fix 3): the rows of the open project and those only Undo and
-    /// Redo or queued readers keep, each allocation counted once however many snapshots share it,
-    /// and the pixels and embedded files of their rasters likewise. Rows are estimated as for the budget, from a
-    /// cache, so this visits allocations, not rows.
+    /// What the session holds (#2431 fix 3): history records and their allocation keys, owned
+    /// buffers, rows and rasters of the open project and history, and rows queued readers keep.
+    /// Count shared allocations once. Cached row estimates avoid walking the rows.
+    #[cfg(test)]
     pub(crate) fn held(&mut self, live: &Project, undo: &[Step], redo: &[Step]) -> u64 {
+        self.held_with_live_buffers(live, undo, redo, owned_buffer_bytes(live))
+    }
+
+    fn held_with_live_buffers(&mut self, live: &Project, undo: &[Step], redo: &[Step], live_buffers: usize) -> u64 {
         let mut seen = HashSet::new();
-        let mut bytes = self.private_bytes(&allocations(live), &mut seen);
+        let mut bytes = live_buffers.saturating_add(self.private_bytes(&allocations(live), &mut seen));
         for step in undo.iter().chain(redo) {
-            bytes = bytes.saturating_add(self.private_bytes(&step.8, &mut seen));
+            bytes = bytes.saturating_add(step_bytes(step)).saturating_add(self.private_bytes(&step.8.rows, &mut seen));
         }
         bytes = bytes.saturating_add(self.private_bytes(&self.readers.allocations(), &mut seen));
         let projects = std::iter::once(live).chain(undo.iter().chain(redo).map(|step| &step.0));
         (bytes as u64).saturating_add(raster_bytes(projects, &mut HashSet::new()))
     }
 
-    /// Says what the session holds ([`Self::held`]) to the process-wide figure the memory limits
+    fn live_buffer_bytes(&mut self, live: &Project, state: u64) -> usize {
+        let parameters = match self.live_parameters {
+            Some((cached_state, bytes)) if cached_state == state => bytes,
+            _ => {
+                let bytes = owned_parameter_bytes(live);
+                self.live_parameters = Some((state, bytes));
+                bytes
+            }
+        };
+        // Selection and thumbnail buffers can change without advancing the undo state.
+        shallow_buffer_bytes(live).saturating_add(parameters)
+    }
+
+    /// Says what the session holds to the process-wide figure the memory limits
     /// plan with ([`rustgis_data::memory::planned`], #2431 fix 3), after each command. Copies still
     /// being made count through their [`Reservation`]s. Nothing is measured where the memory isn't
     /// known (the browser), as no limit follows it there.
-    pub(crate) fn publish(&mut self, live: &Project, undo: &[Step], redo: &[Step]) {
-        if self.memory.is_some() {
-            let held = self.held(live, undo, redo);
+    pub(crate) fn publish(&mut self, live: &Project, undo: &[Step], redo: &[Step], state: u64) {
+        if let Some(memory) = self.memory {
+            // An estimate beyond physical memory already leaves no room in the planner.
+            let live_buffers = self.live_buffer_bytes(live, state);
+            let held = self.held_with_live_buffers(live, undo, redo, live_buffers).min(memory);
             self.holding.set(held);
             // Estimates of rows nothing holds any more go, as `trim` does, which runs only when the
             // history moves: a command that replaces rows without a step would otherwise leave them.
@@ -183,13 +645,16 @@ impl Budget {
         undo: &mut Vec<Step>,
         redo: &mut Vec<Step>,
         copy: u64,
+        state: u64,
     ) -> Result<Option<Aside>, NoRoom> {
         let Some(memory) = self.memory else { return Ok(None) };
         let Some(usable) = rustgis_data::memory::usable(Some(memory)) else { return Ok(None) };
         let running = self.in_flight.load(Ordering::Relaxed);
         let free = (self.free)();
         let margin = rustgis_data::memory::margin(memory);
-        let before = self.held(live, undo, redo);
+        // The open project does not change while steps are set aside.
+        let live_buffers = self.live_buffer_bytes(live, state);
+        let before = self.held_with_live_buffers(live, undo, redo, live_buffers);
         let planned = |held: u64| held.saturating_add(running).saturating_add(copy) <= usable;
         // What is set aside is added to what is free before the margin is taken off, so it
         // doesn't make up for less free than the margin.
@@ -199,14 +664,14 @@ impl Budget {
         if fits(before) {
             return Ok(None);
         }
-        let open = self.held(live, &[], &[]);
+        let open = self.held_with_live_buffers(live, &[], &[], live_buffers);
         if !fits(open) {
             // Said by what refuses it: the memory RustGIS plans to use, or what is free now.
             let free = if planned(open) { free } else { None };
             return Err(NoRoom { held: open.saturating_add(running), usable, free });
         }
         let mut aside = Aside::default();
-        while !fits(self.held(live, undo, redo)) {
+        while !fits(self.held_with_live_buffers(live, undo, redo, live_buffers)) {
             if !redo.is_empty() {
                 aside.redo.push(redo.remove(0));
             } else if undo.is_empty() {
@@ -215,7 +680,7 @@ impl Budget {
                 aside.undo.push(undo.remove(0));
             }
         }
-        let after = self.held(live, undo, redo);
+        let after = self.held_with_live_buffers(live, undo, redo, live_buffers);
         aside.held = Some(self.reserve(before.saturating_sub(after)));
         Ok(Some(aside).filter(|aside| aside.len() > 0))
     }
@@ -404,16 +869,21 @@ fn block(bytes: usize) -> usize {
 
 #[cfg(test)]
 mod tests {
+    use super::{STEP_BYTES, allocations, key_buffer_bytes, owned_buffer_bytes};
     use crate::Session;
     use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value};
     use serde_json::json;
+
+    fn snapshot_overhead(session: &Session) -> usize {
+        STEP_BYTES + key_buffer_bytes(&allocations(&session.project)) + owned_buffer_bytes(&session.project)
+    }
 
     fn session(text_len: usize) -> Session {
         let mut session = Session::new(crate::Project::default());
         let mut data = Dataset::new("rows", GeometryType::Point, vec![Field::new("text", FieldType::Text)]);
         data.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![Value::Text("a".repeat(text_len))]);
         session.map_mut().add_layer(rustgis_map::Layer::new(0, data));
-        session.undo_memory.limit = 2 << 10;
+        session.undo_memory.limit = (2 << 10) + 2 * snapshot_overhead(&session);
         // What the computer has free is left out unless a test sets it, so tests don't depend on
         // what else runs.
         session.undo_memory.free = || None;
@@ -429,14 +899,541 @@ mod tests {
     }
 
     #[test]
+    fn small_edits_can_be_undone_past_forty_steps() {
+        let mut session = session(1);
+        session.undo_memory.limit = 256 << 20;
+        for n in 0..45 {
+            edit(&mut session, &n.to_string());
+        }
+        assert_eq!(session.undo_depth(), 45);
+        for _ in 0..45 {
+            session.run("edit.undo", &json!({})).unwrap();
+        }
+        assert_eq!(value(&session), &Value::Text("a".into()));
+        assert!(!session.can_undo());
+        for _ in 0..45 {
+            session.run("edit.redo", &json!({})).unwrap();
+        }
+        assert_eq!(value(&session), &Value::Text("44".into()));
+        assert!(!session.can_redo());
+    }
+
+    #[test]
+    fn history_keeps_only_the_latest_two_hundred_small_edits() {
+        let mut session = session(1);
+        session.undo_memory.limit = 256 << 20;
+        let mark = session.notice_mark();
+        for n in 0..200 {
+            edit(&mut session, &n.to_string());
+        }
+        assert_eq!(session.undo_depth(), 200);
+        assert!(session.notices_since(mark).is_empty());
+        edit(&mut session, "200");
+        assert_eq!(session.undo_depth(), 200);
+        let notices = session.notices_since(mark);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert_eq!(notices[0].text, "Undo and Redo keep up to 200 steps. Older steps were dropped.");
+        assert_eq!(notices[0].loss(), None);
+        let mark = session.notice_mark();
+        edit(&mut session, "201");
+        assert!(session.notices_since(mark).is_empty());
+        for _ in 0..200 {
+            session.run("edit.undo", &json!({})).unwrap();
+        }
+        // The first two snapshots contain "a" and "0"; the ceiling dropped both.
+        assert_eq!(value(&session), &Value::Text("1".into()));
+        assert!(!session.can_undo());
+        assert_eq!(session.redo.len(), 200);
+    }
+
+    #[test]
+    fn a_large_selection_counts_in_held_and_can_trim_history() {
+        let mut session = session(1);
+        let layer = session.map_mut().layers.first_mut().unwrap();
+        for _ in 1..4096 {
+            layer.dataset.push(None, vec![Value::Null]);
+        }
+        layer.selection = (0..4096).collect();
+        let selection_bytes = layer.selection.len() * std::mem::size_of::<usize>();
+        session.undo_memory.limit = selection_bytes + selection_bytes / 2;
+
+        let mark = session.notice_mark();
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": false})).unwrap();
+        assert!(session.notices_since(mark).is_empty());
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        let held = session.undo_memory.held(&session.project, &session.undo, &[]);
+        assert!(held - open >= selection_bytes as u64);
+
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": true})).unwrap();
+        assert_eq!(session.undo_depth(), 1);
+        let notices = session.notices_since(mark);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].text.starts_with("Undo history is limited by memory"));
+    }
+
+    #[test]
+    fn project_collection_buffers_count_in_each_snapshot() {
+        let mut session = session(1);
+        let mut layout = rustgis_map::layout::Layout::new("Guides", 100.0, 100.0);
+        layout.guides.x = vec![1.0; 4096];
+        session.project.layouts.push(layout);
+        session.undo_memory.limit = 1 << 20;
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": false})).unwrap();
+        assert!(super::step_bytes(session.undo.last().unwrap()) >= 4096 * size_of::<f64>());
+    }
+
+    #[test]
+    fn workspace_image_paths_count_in_held_and_can_trim_history() {
+        let mut session = session(1);
+        let images: Vec<_> = (0..128).map(|i| format!("/imagery/{i}/{}.tif", "x".repeat(4096))).collect();
+        let paths: usize = images.iter().map(String::len).sum();
+        session.project.workspaces.push(crate::cmd::imagery::Workspace {
+            name: "Ortho".into(),
+            kind: "ortho".into(),
+            images,
+            cell_size: None,
+            crs: None,
+            projected_cell_size: None,
+            method: "first".into(),
+        });
+        session.undo_memory.limit = paths + paths / 2;
+        let mark = session.notice_mark();
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": false})).unwrap();
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        let held = session.undo_memory.held(&session.project, &session.undo, &[]);
+        assert!(held - open >= paths as u64);
+        assert!(session.notices_since(mark).is_empty());
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": true})).unwrap();
+        assert_eq!(session.undo_depth(), 1);
+        let notices = session.notices_since(mark);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].text.starts_with("Undo history is limited by memory"));
+    }
+
+    #[test]
+    fn named_project_collections_charge_their_owned_members() {
+        use crate::cmd::{
+            imagery::Workspace,
+            sharing::{DataStore, SharedItem},
+        };
+        use crate::project::{Job, Model, ModelEdge, ModelGraph, ModelNode, ModelStep, StyleItem, Task, TaskStep};
+        use rustgis_map::{
+            Labeling, Renderer, Rgba, Symbol,
+            color::{CustomRamp, Ramp},
+            report::{Report, ReportChart, Section, Stat},
+        };
+
+        let len = 64 << 10;
+        let text = || "x".repeat(len);
+        let ramp = || {
+            let mut ramp = CustomRamp::new("Ramp", Default::default(), vec![(None, Rgba([0, 0, 0, 255])); 256]).unwrap();
+            *ramp.name_mut() = text();
+            ramp
+        };
+        let mut missing = Vec::new();
+        for family in ["folders", "ramps", "workspaces", "jobs", "reports", "shared", "stores", "tasks", "models", "styles", "graduated"] {
+            let mut project = crate::Project::default();
+            let before = super::owned_buffer_bytes(&project);
+            let (copies, extra) = match family {
+                "folders" => {
+                    project.folders.push(text());
+                    (1, 0)
+                }
+                "ramps" => {
+                    project.ramps.push(ramp());
+                    (1, 256 * size_of::<(f64, Rgba)>())
+                }
+                "workspaces" => {
+                    project.workspaces.push(Workspace {
+                        name: text(),
+                        kind: text(),
+                        images: vec![text()],
+                        cell_size: None,
+                        crs: None,
+                        projected_cell_size: None,
+                        method: text(),
+                    });
+                    (4, 0)
+                }
+                "jobs" => {
+                    project.jobs.push(Job {
+                        id: 1,
+                        name: text(),
+                        description: text(),
+                        status: text(),
+                        assigned: text(),
+                        extent: None,
+                        created: 0.0,
+                        updated: 0.0,
+                    });
+                    (4, 0)
+                }
+                "reports" => {
+                    project.reports.push(Report {
+                        name: text(),
+                        title: text(),
+                        layer: text(),
+                        where_clause: text(),
+                        fields: vec![text()],
+                        groups: vec![text()],
+                        sort: Some(text()),
+                        stats: vec![Stat { field: text(), kind: Default::default() }],
+                        picture_field: Some(text()),
+                        attachments_field: Some(text()),
+                        chart: Some(ReportChart { category: text(), value: Some(text()) }),
+                        sections: vec![
+                            Section::Page { title: text(), text: text(), end: false },
+                            Section::Layout { layout: text(), end: false },
+                            Section::Related { report: text() },
+                            Section::Subreport { relationship: text(), fields: vec![text()] },
+                        ],
+                        ..Default::default()
+                    });
+                    (18, 0)
+                }
+                "shared" => {
+                    project.shared.push(SharedItem {
+                        id: 1,
+                        kind: text(),
+                        name: text(),
+                        source: text(),
+                        path: text(),
+                        created: 0.0,
+                        updated: 0.0,
+                        bytes: 0,
+                        this_session: false,
+                    });
+                    (4, 0)
+                }
+                "stores" => {
+                    project.data_stores.push(DataStore { name: text(), path: text(), this_session: false });
+                    (2, 0)
+                }
+                "tasks" => {
+                    project.tasks.push(Task {
+                        name: text(),
+                        description: text(),
+                        steps: vec![TaskStep { title: text(), instructions: text(), command: text(), params: json!({}) }],
+                    });
+                    (5, 0)
+                }
+                "models" => {
+                    project.models.push(Model {
+                        name: text(),
+                        steps: vec![ModelStep { tool: text(), params: json!({}) }],
+                        graph: Some(ModelGraph {
+                            nodes: vec![ModelNode {
+                                id: text(),
+                                layer: Some(text()),
+                                tool: Some(text()),
+                                name: Some(text()),
+                                ..Default::default()
+                            }],
+                            edges: vec![ModelEdge { from: text(), from_port: text(), to: text(), to_port: text() }],
+                        }),
+                    });
+                    (10, 0)
+                }
+                _ => {
+                    let data = Dataset::new("style", GeometryType::Point, Vec::new());
+                    let mut labels = Labeling::default_for(&data);
+                    let class = &mut labels.default;
+                    class.name = text();
+                    class.field = text();
+                    class.where_ = Some(text());
+                    class.font = Some(text());
+                    class.wrap_char = Some(text());
+                    class.by =
+                        rustgis_map::label_by::LabelBy { text: Some(text()), size: Some(text()), color: Some(text()), angle: Some(text()) };
+                    class.square_to = Some(rustgis_map::symbology::SquareTo { layer: text(), within: 1.0, side: Default::default() });
+                    class.guide = Some(rustgis_map::symbology::LabelGuide { layer: text(), field: Some(text()) });
+                    class.abbreviations.insert(text(), text());
+                    labels.classes.push(labels.default.clone());
+                    let symbol = Symbol::default_for(GeometryType::Point, 0);
+                    let renderer = if family == "graduated" {
+                        Renderer::Graduated {
+                            field: text(),
+                            breaks: vec![1.0],
+                            symbols: vec![symbol],
+                            ramp: Ramp::Custom(Box::new(ramp())),
+                            method: Default::default(),
+                            min: 0.0,
+                            classes: 1,
+                            class_labels: [(0, text())].into(),
+                            class_strokes: Default::default(),
+                            class_fills: Default::default(),
+                        }
+                    } else {
+                        Renderer::Unique {
+                            field: text(),
+                            classes: vec![(text(), symbol)],
+                            other: symbol,
+                            ramp: Ramp::Custom(Box::new(ramp())),
+                            class_labels: [(text(), text())].into(),
+                            other_label: Some(text()),
+                            class_strokes: [(text(), Vec::new())].into(),
+                            other_strokes: Vec::new(),
+                            class_fills: [(text(), Vec::new())].into(),
+                            other_fills: Vec::new(),
+                            expression: Some(text()),
+                            keep_order: false,
+                        }
+                    };
+                    project.styles.push(StyleItem { name: text(), geometry: GeometryType::Point, renderer, labels, transparency: 0.0 });
+                    (if family == "graduated" { 32 } else { 38 }, 256 * size_of::<(f64, Rgba)>())
+                }
+            };
+            let added = super::owned_buffer_bytes(&project) - before;
+            if added < copies * len + extra {
+                missing.push((family, added, copies * len + extra));
+            }
+        }
+        assert!(missing.is_empty(), "undercounted (family, charged, payload): {missing:?}");
+    }
+
+    #[test]
+    fn retained_history_text_counts_in_each_snapshot() {
+        for field in ["tool", "id", "command", "message", "output"] {
+            let mut session = session(1);
+            let text = "x".repeat(64 << 10);
+            let len = text.len();
+            let mut record = crate::GpRecord {
+                tool: "Test".into(),
+                id: String::new(),
+                params: json!({}),
+                command: None,
+                at: 0,
+                ok: true,
+                messages: Vec::new(),
+                millis: 0,
+                outputs: Vec::new(),
+            };
+            match field {
+                "tool" => record.tool = text,
+                "id" => record.id = text,
+                "command" => record.command = Some((text, json!({}))),
+                "message" => record.messages.push(text),
+                _ => record.outputs.push(text),
+            }
+            session.project.gp_history.push(record);
+            session.undo_memory.limit = 1 << 20;
+            session.run("layer.visibility", &json!({"layer": "rows", "visible": false})).unwrap();
+            assert!(super::step_bytes(session.undo.last().unwrap()) >= len, "field: {field}");
+        }
+    }
+
+    #[test]
+    fn rolling_back_a_savepoint_refreshes_live_parameter_memory() {
+        let mut session = session(1);
+        session.undo_memory.memory = Some(1 << 30);
+        let state = session.state();
+        let result = session.savepoint("Fail", |session| {
+            session.push_gp_record(crate::GpRecord {
+                tool: "Test".into(),
+                id: String::new(),
+                params: json!({"text": "x".repeat(64 << 10)}),
+                command: None,
+                at: 0,
+                ok: true,
+                messages: Vec::new(),
+                millis: 0,
+                outputs: Vec::new(),
+            });
+            session.undo_memory.publish(&session.project, &session.undo, &session.redo, session.state);
+            Err("failed".into())
+        });
+        assert!(result.is_err());
+        assert_eq!(session.state(), state);
+        assert!(session.project.gp_history.is_empty());
+        session.run("map.zoomIn", &json!({})).unwrap();
+        let actual = session.undo_memory.held(&session.project, &session.undo, &session.redo);
+        assert_eq!(session.undo_memory.holding.bytes(), actual);
+    }
+
+    #[test]
+    fn a_deep_model_parameter_string_counts_in_snapshot_bytes() {
+        let mut session = session(1);
+        let text = "x".repeat(64 << 10);
+        let len = text.len();
+        let params = (0..129).fold(json!(text), |value, _| serde_json::Value::Array(vec![value]));
+        session.project.models.push(crate::project::Model {
+            name: "Model".into(),
+            steps: vec![crate::project::ModelStep { tool: "buffer".into(), params }],
+            graph: None,
+        });
+        session.undo_memory.limit = 1 << 20;
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": false})).unwrap();
+        assert!(super::step_bytes(session.undo.last().unwrap()) >= len);
+    }
+
+    #[test]
+    fn live_parameter_accounting_reuses_the_walk_until_the_project_changes() {
+        let mut session = session(1);
+        session.undo_memory.memory = Some(1 << 30);
+        session.undo_memory.limit = 1 << 20;
+        session.project.gp_history.push(crate::GpRecord {
+            tool: "Test".into(),
+            id: String::new(),
+            params: json!({"text": "x".repeat(32 << 10)}),
+            command: None,
+            at: 0,
+            ok: true,
+            messages: Vec::new(),
+            millis: 0,
+            outputs: Vec::new(),
+        });
+        session.run("map.zoomIn", &json!({})).unwrap();
+        let walks = super::PARAMETER_WALKS.with(std::cell::Cell::get);
+        let held = session.undo_memory.holding.bytes();
+        let state = session.state();
+        session.run("map.zoomOut", &json!({})).unwrap();
+        assert_eq!(session.state(), state);
+        assert_eq!(super::PARAMETER_WALKS.with(std::cell::Cell::get), walks);
+
+        session.run("gp.clearHistory", &json!({})).unwrap();
+        // One walk for the snapshot that still holds the parameters and one for the
+        // changed live project. The former live payload is now held by just the snapshot.
+        assert_eq!(super::PARAMETER_WALKS.with(std::cell::Cell::get), walks + 2);
+        session.clear_history();
+        session.run("map.zoomIn", &json!({})).unwrap();
+        assert!(session.undo_memory.holding.bytes() < held);
+    }
+
+    #[test]
+    fn deep_history_params_leave_published_memory_and_undo_sane() {
+        let mut session = session(1);
+        let params = (0..128).fold(json!(0), |value, _| serde_json::Value::Array(vec![value]));
+        session.project.gp_history.push(crate::GpRecord {
+            tool: "Test".into(),
+            id: String::new(),
+            params,
+            command: None,
+            at: 0,
+            ok: true,
+            messages: Vec::new(),
+            millis: 0,
+            outputs: Vec::new(),
+        });
+        session.undo_memory.memory = Some(1 << 30);
+        session.undo_memory.limit = 64 << 10;
+        let mark = session.notice_mark();
+        for visible in [false, true, false] {
+            session.run("layer.visibility", &json!({"layer": "rows", "visible": visible})).unwrap();
+        }
+        let reported = session.undo_memory.holding.bytes();
+        assert!(reported < 1 << 20, "three small snapshots report {reported} bytes");
+        let process = rustgis_data::memory::held();
+        assert!((reported..=u64::MAX / 2).contains(&process), "process reports {process} bytes");
+        assert_eq!(session.undo_depth(), 3);
+        assert!(session.notices_since(mark).is_empty());
+    }
+
+    fn embedded_picture_layout() -> (rustgis_map::layout::Layout, usize) {
+        use base64::Engine;
+        use rustgis_map::layout::{ElementKind, Layout};
+
+        let mut png = Vec::new();
+        let mut noise = 1_u32;
+        rustgis_data::png::write_rgba(&mut png, 128, 128, |line| {
+            for pixel in line.as_chunks_mut::<4>().0 {
+                noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                *pixel = noise.to_le_bytes();
+            }
+        })
+        .unwrap();
+        let image = base64::engine::general_purpose::STANDARD.encode(png);
+        let picture_bytes = image.len();
+        assert!(picture_bytes > 32 << 10);
+        let mut layout = Layout::new("Picture", 100.0, 100.0);
+        layout.add("Embedded", (0.0, 0.0, 50.0, 50.0), ElementKind::Picture { image, source: None });
+        (layout, picture_bytes)
+    }
+
+    #[test]
+    fn an_embedded_layout_picture_counts_in_held_and_can_trim_history() {
+        let mut session = session(1);
+        let (layout, picture_bytes) = embedded_picture_layout();
+        session.project.layouts.push(layout);
+        session.undo_memory.limit = picture_bytes + picture_bytes / 2;
+
+        let mark = session.notice_mark();
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": false})).unwrap();
+        assert!(session.notices_since(mark).is_empty());
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        let held = session.undo_memory.held(&session.project, &session.undo, &[]);
+        assert!(held - open >= picture_bytes as u64);
+        session.run("layer.visibility", &json!({"layer": "rows", "visible": true})).unwrap();
+        assert_eq!(session.undo_depth(), 1);
+        let notices = session.notices_since(mark);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].text.starts_with("Undo history is limited by memory"));
+    }
+
+    #[test]
+    fn undo_restores_a_layout_picture_to_published_live_memory() {
+        let mut session = session(1);
+        let (layout, picture_bytes) = embedded_picture_layout();
+        session.project.layouts.push(layout);
+        session.undo_memory.limit = 1 << 20;
+        session.undo_memory.memory = Some(1 << 30);
+
+        session.run("layout.remove", &json!({"name": "Picture"})).unwrap();
+        assert!(session.project.layouts.is_empty());
+        let without_picture = session.undo_memory.holding.bytes();
+        session.run("edit.undo", &json!({})).unwrap();
+
+        assert_eq!(session.project.layouts.len(), 1);
+        let live = session.undo_memory.held(&session.project, &[], &[]);
+        let published = session.undo_memory.holding.bytes();
+        assert!(published >= without_picture, "live still holds the same bytes as the prior snapshot");
+        assert!(live >= picture_bytes as u64, "the live project holds the restored picture");
+    }
+
+    #[test]
+    fn held_and_trim_agree_on_the_cost_of_history_with_shared_rows() {
+        let mut session = session(1);
+        for visible in [false, true] {
+            session.run("layer.visibility", &json!({"layer": "rows", "visible": visible})).unwrap();
+        }
+        session.run("edit.undo", &json!({})).unwrap();
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        let total = session.undo_memory.held(&session.project, &session.undo, &session.redo);
+        let history = usize::try_from(total - open).unwrap();
+        assert!(history > 2 * STEP_BYTES, "both records and their key buffers are held");
+        session.undo_memory.limit = history;
+        session.trim_undo_memory();
+        assert_eq!((session.undo_depth(), session.can_redo()), (1, true));
+        session.undo_memory.limit -= 1;
+        session.trim_undo_memory();
+        assert_eq!((session.undo_depth(), session.can_redo()), (1, false));
+        assert!(session.notices.last().unwrap().text.contains("older steps are dropped"));
+    }
+
+    #[test]
+    fn steps_with_shared_rows_still_count_against_the_budget() {
+        let mut session = session(1);
+        session.undo_memory.limit = 2 * snapshot_overhead(&session);
+        let mark = session.notice_mark();
+        for visible in [false, true, false, true, false] {
+            session.run("layer.visibility", &json!({"layer": "rows", "visible": visible})).unwrap();
+        }
+        assert_eq!(session.undo_depth(), 2);
+        let notices = session.notices_since(mark);
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].text.contains("older steps are dropped"), "{notices:?}");
+    }
+
+    #[test]
     fn shared_snapshots_are_counted_once_and_dropping_is_said_once() {
         let mut session = session(1024);
+        let overhead = snapshot_overhead(&session);
+        session.undo_memory.limit = (2 << 10) + 3 * overhead;
         let mark = session.notice_mark();
         for visible in [false, true] {
             session.run("layer.visibility", &json!({"layer": "rows", "visible": visible})).unwrap();
         }
-        let b = "b".repeat(1024);
-        let c = "c".repeat(1024);
+        let b = "b".repeat(1024 + 2 * overhead);
+        let c = "c".repeat(b.len());
         edit(&mut session, &b);
         assert_eq!(session.undo_depth(), 3);
         assert!(session.notices_since(mark).is_empty());
@@ -523,10 +1520,12 @@ mod tests {
 
     #[test]
     fn raster_edits_count_their_pixels_against_the_undo_budget() {
-        // Each step keeps a 16 KiB copy of the pixels: 40 KiB holds two of them, not five (#2908).
-        let mut session = raster_session(40 << 10);
+        // Each step keeps 16 KiB of pixels. Leave room for two copies above the step overhead (#2908).
+        let mut session = raster_session(1 << 30);
         let mark = session.notice_mark();
-        for value in 2..7 {
+        paint(&mut session, 2.0);
+        session.undo_memory.limit = (40 << 10) + 2 * super::step_bytes(session.undo.last().unwrap());
+        for value in 3..7 {
             paint(&mut session, f64::from(value));
         }
         assert_eq!(session.undo_depth(), 2);
@@ -663,11 +1662,15 @@ mod tests {
         let readers = session.undo_memory.readers();
         let one = readers.retain(vec![key.clone()]);
         let two = readers.retain(vec![key.clone(), key.clone()]);
-        assert_eq!(session.undo_memory.held(&session.project, &[], &[]), size, "live and duplicate readers share rows");
+        assert_eq!(
+            session.undo_memory.held(&session.project, &[], &[]),
+            size + owned_buffer_bytes(&session.project) as u64,
+            "live and duplicate readers share rows"
+        );
         edit(&mut session, &"b".repeat(4096));
         session.clear_history();
         let live = session.map().layer_by_name("rows").unwrap().dataset.features.clone();
-        let live_size = session.undo_memory.rows_bytes(&live);
+        let live_size = session.undo_memory.rows_bytes(&live) + owned_buffer_bytes(&session.project) as u64;
         assert!(session.undo_memory.estimates.contains_key(&(key.as_ptr() as usize)), "reader-only size stays cached");
         assert_eq!(session.undo_memory.held(&session.project, &[], &[]), size + live_size);
         drop((one, first));
@@ -687,7 +1690,8 @@ mod tests {
         let live = session.map().layer_by_name("rows").unwrap().dataset.features.clone();
         let size = session.undo_memory.rows_bytes(&live);
         // Room for current rows and their copy, but not the old rows the reader still needs.
-        session.undo_memory.memory = Some(((2 * size + 64) * 4).div_ceil(3) + 4);
+        let open = super::Budget::default().held(&session.project, &[], &[]);
+        session.undo_memory.memory = Some(((open + size + 64) * 4).div_ceil(3) + 4);
         let p = json!({"layer":"rows", "row":0, "field":"text", "value":"c"});
         let error = session.run("edit.setValue", &p).unwrap_err();
         assert!(error.contains("not enough memory to edit rows"), "{error}");
@@ -785,6 +1789,104 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn cancelled_or_failed_background_edits_republish_restored_history() {
+        use crate::cmd::reads::read_ahead;
+        for failed in [false, true] {
+            let mut session = table_session();
+            session.run("edit.undo", &json!({})).unwrap();
+            session.undo_memory.memory = Some(room_for_one_table_copy(&mut session));
+            let field = if failed { "missing" } else { "n" };
+            let p = json!({"table": "calc", "row": 0, "field": field, "value": 3});
+            let ahead = read_ahead(&mut session, "edit.setValue", &p).ok().unwrap().refresh_table_input(&mut session).ok().unwrap();
+            assert_eq!((session.undo_depth(), session.can_redo()), (0, false));
+
+            // Publish the reduced history during an unrelated command while the edit is pending.
+            session.undo_memory.memory = Some(1 << 30);
+            session.run("map.zoomIn", &json!({})).unwrap();
+            let reduced = session.undo_memory.holding.bytes();
+            if failed {
+                // The worker fails before copying, so landing must return its set-aside history.
+                let read = ahead.run(&rustgis_analysis::control::Control::stoppable()).unwrap();
+                let error = session.finish_read(read).unwrap_err();
+                assert!(error.contains("no field named 'missing'"), "{error}");
+            } else {
+                drop(ahead);
+                session.reclaim_rooms();
+            }
+            assert_eq!((session.undo_depth(), session.can_redo()), (2, true));
+            let restored = session.undo_memory.held(&session.project, &session.undo, &session.redo);
+            assert!(restored > reduced);
+            assert_eq!(session.undo_memory.holding.bytes(), restored, "failed: {failed}");
+        }
+    }
+
+    #[test]
+    fn cancelling_after_undo_trims_the_restored_history() {
+        cancellation_after_undo("direct");
+    }
+
+    #[test]
+    fn cancelling_after_undo_trims_when_a_view_reclaims_history() {
+        cancellation_after_undo("view");
+    }
+
+    #[test]
+    fn cancelling_after_undo_trims_when_a_refused_command_reclaims_history() {
+        cancellation_after_undo("refused");
+    }
+
+    fn cancellation_after_undo(after: &str) {
+        let mut session = session(5 << 10);
+        session.undo_memory.memory = None;
+        session.undo_memory.limit = 1 << 20;
+        for (letter, len) in [("b", 5 << 10), ("c", 2 << 10), ("d", 7 << 10)] {
+            edit(&mut session, &letter.repeat(len));
+        }
+        let full = session.undo_memory.held(&session.project, &session.undo, &[]);
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        session.undo_memory.limit = (full - open) as usize;
+        let recent = session.undo_memory.held(&session.project, &session.undo[1..], &[]);
+        let features = session.map().layers[0].dataset.features.clone();
+        let copy = session.undo_memory.rows_bytes(&features);
+        drop(features);
+        // The copy needs the oldest of three steps set aside. Undo then replaces the
+        // small newest snapshot with the larger outgoing project without changing the stamp.
+        let usable = full + copy - (full - recent) / 2;
+        session.undo_memory.memory = Some((usable * 4).div_ceil(3) + 4);
+        let layer = session.map().layers[0].id;
+        let room = session.room_for_edit("edit.setValue", true, "Edit", Some(layer), None).unwrap().unwrap();
+        assert_eq!(room.count, 1);
+        session.remember_room(&room);
+        session.run("edit.undo", &json!({})).unwrap();
+        assert_eq!(session.history_stamp(), room.stamp);
+        assert_eq!((session.undo_depth(), session.redo.len()), (1, 1));
+
+        drop(room);
+        let mark = session.notice_mark();
+        match after {
+            "view" => {
+                session.run("map.zoomIn", &json!({})).unwrap();
+            }
+            "refused" => {
+                assert!(session.run("layer.visibility", &json!({"layer": "missing", "visible": false})).is_err());
+            }
+            _ => session.reclaim_rooms(),
+        }
+        assert!(!session.room_pending());
+        assert_eq!((session.undo_depth(), session.redo.len()), (1, 1));
+        let held = session.undo_memory.held(&session.project, &session.undo, &session.redo);
+        let open = session.undo_memory.held(&session.project, &[], &[]);
+        assert!(held - open <= session.undo_memory.limit as u64);
+        assert_eq!(session.undo_memory.holding.bytes(), held);
+        let notices: Vec<_> = session.notices_since(mark).iter().filter(|notice| !notice.error).collect();
+        assert_eq!(notices.len(), 1, "{notices:?}");
+        assert!(notices[0].text.starts_with("Undo history is limited by memory"));
+        session.run("edit.redo", &json!({})).unwrap();
+        assert_eq!(value(&session), &Value::Text("d".repeat(7 << 10)));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_background_table_edit_frees_the_history_when_it_copies_and_says_so() {
         use crate::cmd::reads::read_ahead;
         let mut session = table_session();
@@ -812,12 +1914,13 @@ mod tests {
         let tiny = session.project.tables.iter().find(|t| t.dataset.name == "tiny").unwrap().dataset.features.clone();
         let small = session.undo_memory.rows_bytes(&tiny);
         drop(tiny);
-        let rows = session.undo_memory.rows_bytes(&session.project.tables[0].dataset.features.clone());
+        // The first edit can keep the two newest steps. The second can fit if it sets
+        // those aside too, while the first edit's reservation still holds the older steps.
         let open = session.undo_memory.held(&session.project, &[], &[]);
-        // Room for the open rows, one step of `calc`'s rows (a step takes a little more than the
-        // rows) and two small copies: the first edit sets aside the oldest step with rows; the
-        // second, with the first's copy and steps still counted, would need the next one.
-        session.undo_memory.memory = Some(((open + rows + 2 * small + 1024) * 4).div_ceil(3) + 4);
+        let full = session.undo_memory.held(&session.project, &session.undo, &[]);
+        let recent = session.undo_memory.held(&session.project, &session.undo[2..], &[]);
+        let usable = recent.max(open + (full - recent)) + 2 * small;
+        session.undo_memory.memory = Some((usable * 4).div_ceil(3) + 4);
         let first = read_ahead(&mut session, "edit.setValue", &p).ok().unwrap().refresh_table_input(&mut session).ok().unwrap();
         let (depth, in_flight) = (session.undo_depth(), session.undo_memory.in_flight.load(std::sync::atomic::Ordering::Relaxed));
         assert_eq!(depth, 2, "calc's addition and first edit are aside");
