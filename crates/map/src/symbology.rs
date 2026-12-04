@@ -2958,9 +2958,9 @@ pub struct Labeling {
     pub default: LabelClass,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub classes: Vec<LabelClass>,
-    /// How much labels keep off this layer's points or lines (#3526, #3613): a label whose class's weight isn't
-    /// above it isn't placed over one. 0 to 10; 0: the layer is no obstacle. The layer's, not a
-    /// class's, and in force with its labels off too.
+    /// How much labels keep off this layer's points, lines or polygon outlines (#3526, #3613,
+    /// #3675): a label whose class's weight isn't above it isn't placed over one. 0 to 10; 0: the
+    /// layer is no obstacle. The layer's, not a class's, and in force with its labels off too.
     #[serde(default, skip_serializing_if = "is_no_obstacle")]
     pub obstacle_weight: u8,
 }

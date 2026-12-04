@@ -1436,14 +1436,20 @@ impl Layer {
         kind != GeometryType::None && (self.geometry_type() == kind || self.geometry_kinds.contains(&self.dataset.features, kind))
     }
 
-    /// Whether the layer's points or lines can be obstacles for labels (#3526, #3613): it has
-    /// some, draws them (not a graphics, cluster or heat map layer), so an obstacle weight above 0
-    /// means something.
+    /// Whether the layer is drawn as clusters or a heat map in place of its points: only a point
+    /// layer is, whatever else carries the setting.
+    pub fn bins_points(&self) -> bool {
+        self.aggregation.is_some() && self.geometry_type() == GeometryType::Point
+    }
+
+    /// Whether the layer's points, lines or polygon outlines can be obstacles for labels (#3526,
+    /// #3613, #3675): it has some and draws them (not a graphics layer, nor a point layer drawn as
+    /// clusters or a heat map, [`Self::bins_points`]), so an obstacle weight above 0 means something.
     /// The one rule for `labels.placement`'s `obstacleWeight` and the Labeling pane's row.
     pub fn takes_obstacle_weight(&self) -> bool {
         !self.graphics
-            && self.aggregation.is_none()
-            && (self.has_geometry(GeometryType::Point) || self.has_geometry(GeometryType::Polyline))
+            && !self.bins_points()
+            && [GeometryType::Point, GeometryType::Polyline, GeometryType::Polygon].into_iter().any(|k| self.has_geometry(k))
     }
 
     /// Copies of every geometry in a map projection's coordinates (`key` names the projection),

@@ -478,7 +478,7 @@ fn flush_obstacles_left() {
         note(
             format!("{name}\0obstacles"),
             format!(
-                "{name}: {n} points or lines in view aren't kept off by labels, as a frame holds only as many obstacles as memory allows and walks only so much of its lines; zoom in or filter the layer"
+                "{name}: {n} points, lines or polygons in view aren't kept off by labels, as a frame holds only as many obstacles as memory allows and walks only so much of its lines and outlines; zoom in or filter the layer"
             ),
         );
     }

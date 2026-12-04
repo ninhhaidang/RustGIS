@@ -1923,7 +1923,7 @@ fn label_guide(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.guide.is_some())
 }
 
-/// Whether a layer's points or lines are obstacles for labels (#3526, #3613): an older reader would drop the
+/// Whether a layer's features are obstacles for labels (#3526, #3613, #3675): an older reader would drop the
 /// weight, and place and save the labels as without it.
 fn label_obstacle(layer: &Layer) -> bool {
     layer.labels.obstacle_weight > 0

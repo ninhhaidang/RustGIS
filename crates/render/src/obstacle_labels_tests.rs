@@ -1,5 +1,5 @@
-//! A point or line layer's points or lines as obstacles for labels (#3526, #3613): a label whose
-//! class's weight isn't above the layer's obstacle weight isn't placed over one of them.
+//! A layer's points, lines or polygon outlines as obstacles for labels (#3526, #3613, #3675): a
+//! label whose class's weight isn't above the layer's obstacle weight isn't placed over one of them.
 
 use super::*;
 use rustgis_data::{Dataset, Field, FieldType, Value};
@@ -700,7 +700,7 @@ fn obstacles_past_the_limit_are_left_out_and_said() {
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
     assert_eq!(made, 3);
-    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points or lines in view aren't kept off by labels")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points, lines or polygons in view aren't kept off by labels")), "{said:?}");
 }
 
 /// A layer's points far from the view aren't projected: its rows are skipped by their extent,
@@ -855,7 +855,7 @@ fn bands_that_pass_the_limit_together_say_what_they_left_out() {
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
     assert!(out.obstacles.len() <= one + 2, "{}", out.obstacles.len());
-    let lost = format!("clinics: {} points or lines in view aren't kept off by labels", one - 2);
+    let lost = format!("clinics: {} points, lines or polygons in view aren't kept off by labels", one - 2);
     assert!(said.iter().any(|t| t.starts_with(&lost)), "{lost}: {said:?}");
 }
 
@@ -867,8 +867,8 @@ fn what_is_left_out_is_said_as_one_total() {
     approximations::obstacles_left_out("hospitals", 4);
     approximations::obstacles_left_out("clinics", 1);
     let said = approximations::take();
-    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points or lines in view")), "{said:?}");
-    assert!(said.iter().any(|t| t.starts_with("clinics: 1 points or lines in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: 7 points, lines or polygons in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("clinics: 1 points, lines or polygons in view")), "{said:?}");
     assert!(approximations::take().is_empty(), "said once, then forgotten");
 }
 
@@ -891,7 +891,7 @@ fn standing_markers_share_the_frames_limit_and_are_none_when_paused() {
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
     assert!(rest.len() <= 2, "{}", rest.len());
-    assert!(said.iter().any(|t| t.starts_with("hospitals: ") && t.contains("points or lines in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: ") && t.contains("points, lines or polygons in view")), "{said:?}");
     m.label_display.paused = true;
     assert!(upright_obstacles(&m, &shown, &markers, 0).is_empty());
 }
@@ -908,7 +908,7 @@ fn a_fallback_does_not_count_what_it_left_out_twice() {
     approximations::obstacles_uncount(before);
     approximations::obstacles_left_out("hospitals", 4);
     let said = approximations::take();
-    assert!(said.iter().any(|t| t.starts_with("hospitals: 8 points or lines in view")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("hospitals: 8 points, lines or polygons in view")), "{said:?}");
     assert!(!said.iter().any(|t| t.starts_with("clinics")), "{said:?}");
 }
 
@@ -1123,7 +1123,7 @@ fn a_layer_of_many_long_lines_says_what_the_limit_left_out() {
     render(&mut m, &v).unwrap();
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
-    assert!(said.iter().any(|t| t.starts_with("roads: ") && t.contains("points or lines")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("roads: ") && t.contains("points, lines or polygons")), "{said:?}");
 }
 
 /// A line of no width is drawn half a pixel wide, so it is an obstacle as that line.
@@ -1264,7 +1264,7 @@ fn a_line_that_misses_the_frame_is_not_counted_as_left_out() {
     render(&mut m, &v).unwrap();
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
-    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points, lines or polygons")), "{said:?}");
 }
 
 #[test]
@@ -1503,7 +1503,7 @@ fn lines_past_the_frames_samples_are_left_out_and_said() {
     render(&mut m, &v).unwrap();
     let said = approximations::take();
     LINE_SAMPLES.with(|l| l.set(None));
-    assert!(said.iter().any(|t| t.starts_with("roads: 3 points or lines")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("roads: 3 points, lines or polygons")), "{said:?}");
 }
 
 /// Once a globe's frame is full, a line shown only by its arcs, no vertex of two in a row facing
@@ -1528,7 +1528,7 @@ fn a_full_globe_frame_counts_a_line_cut_at_the_horizon() {
     render(&mut m, &v).unwrap();
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
-    assert!(said.iter().any(|t| t.starts_with("roads: 2 points or lines")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("roads: 2 points, lines or polygons")), "{said:?}");
 }
 
 /// A mask showing any of a wide stroke, a strip off its centre between its sides too, keeps the
@@ -1564,7 +1564,7 @@ fn masked_off_samples_count_against_the_frames_walk() {
     render(&mut m, &v).unwrap();
     let said = approximations::take();
     LINE_SAMPLES.with(|l| l.set(None));
-    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points, lines or polygons")), "{said:?}");
 }
 
 /// A shifted stroke of marks under a reference scale keeps labels off where its marks are drawn:
@@ -1644,7 +1644,7 @@ fn a_refused_mark_stays_said_when_a_later_one_merges() {
     render(&mut m, &v).unwrap();
     let said = approximations::take();
     OBSTACLE_LIMIT.with(|l| l.set(None));
-    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points, lines or polygons")), "{said:?}");
 }
 
 /// A stroke shifted further than an obstacle reaches keeps labels off where it is drawn, on its
@@ -1686,5 +1686,417 @@ fn reading_a_mask_round_wide_samples_counts_against_the_walk() {
     render(&mut m, &v).unwrap();
     let said = approximations::take();
     LINE_SAMPLES.with(|l| l.set(None));
-    assert!(said.iter().any(|t| t.starts_with("roads: 1 points or lines")), "{said:?}");
+    assert!(said.iter().any(|t| t.starts_with("roads: 1 points, lines or polygons")), "{said:?}");
+}
+
+/// A layer of the polygons of `rings` (screen places, closed here), one part each ring list, its
+/// labels off, outlined 4 points wide with no fill, and the obstacle weight `weight`.
+fn parcels(m: &mut Map, v: &View, rings: &[Vec<(f32, f32)>], weight: u8) -> u32 {
+    let mut d = Dataset::new("parcels", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let rings = rings.iter().map(|r| r.iter().chain(r.first()).map(|&p| at(v, p)).collect()).collect();
+    d.push(Some(Geometry::Polygon(vec![rings])), vec![Value::Null]);
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 4.0, fill: Rgba::new(0, 0, 0, 0), ..l.symbol(0) });
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = weight;
+    id
+}
+
+fn square((x, y): (f32, f32), half: f32) -> Vec<(f32, f32)> {
+    vec![(x - half, y - half), (x + half, y - half), (x + half, y + half), (x - half, y + half)]
+}
+
+/// A parcel 200 points wide whose lower edge runs through the screen place `p`.
+fn edge_through(m: &mut Map, v: &View, p: (f32, f32), weight: u8) -> u32 {
+    parcels(m, v, &[square((p.0, p.1 - 100.0), 100.0)], weight)
+}
+
+#[test]
+fn a_polygon_layer_with_no_obstacle_weight_moves_nothing() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    edge_through(&mut m, &v, here, 0);
+    assert!(near(placed(&mut m, &v).unwrap(), here));
+}
+
+#[test]
+fn a_label_no_heavier_than_the_outline_tries_another_place() {
+    let (mut m, id) = town();
+    m.layer_mut(id).unwrap().labels.default.other_positions = true;
+    let v = view();
+    let here = free(&m, &v);
+    edge_through(&mut m, &v, here, 5);
+    let r = render(&mut m, &v).unwrap();
+    assert!(label_of(&r).is_some() && !covers(&r, here), "{:?}", label_of(&r));
+}
+
+#[test]
+fn with_no_other_place_a_label_over_an_outline_is_unplaced() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    edge_through(&mut m, &v, here, 5);
+    m.label_display.show_unplaced = true;
+    let r = render(&mut m, &v).unwrap();
+    assert!(label_of(&r).is_none(), "{:?}", label_of(&r));
+    assert_eq!(r.unplaced.iter().filter(|l| l.text == "Town").count(), 1);
+}
+
+#[test]
+fn a_heavier_label_goes_over_the_outline() {
+    let (mut m, id) = town();
+    m.layer_mut(id).unwrap().labels.default.weight = 6;
+    let v = view();
+    let here = free(&m, &v);
+    edge_through(&mut m, &v, here, 5);
+    assert!(near(placed(&mut m, &v).unwrap(), here));
+}
+
+/// A polygon `name` over the view's middle, 200 points high, labelled, outlined, of the weight 10.
+fn named_parcel(v: &View, rings: &[(&str, Vec<(f32, f32)>)]) -> Map {
+    let mut m = Map::new("Map");
+    let mut d = Dataset::new("parcels", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    for (name, ring) in rings {
+        let ring = ring.iter().chain(ring.first()).map(|&p| at(v, p)).collect();
+        let name = if name.is_empty() { Value::Null } else { Value::Text((*name).into()) };
+        d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![name]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 4.0, ..l.symbol(0) });
+    l.labels.enabled = true;
+    l.labels.default.field = "name".into();
+    l.labels.obstacle_weight = 10;
+    m
+}
+
+#[test]
+fn a_label_is_not_kept_off_its_own_outline() {
+    let v = view();
+    // A sliver the name can only lie across.
+    let mut m = named_parcel(&v, &[("Parcel", vec![(300.0, 297.0), (500.0, 297.0), (500.0, 303.0), (300.0, 303.0)])]);
+    let r = render(&mut m, &v).unwrap();
+    assert!(r.labels.iter().any(|l| l.text == "Parcel"), "{:?}", r.labels.iter().map(|l| &l.text).collect::<Vec<_>>());
+}
+
+#[test]
+fn another_outline_of_its_own_layer_is_an_obstacle() {
+    let v = view();
+    let parcel = ("Parcel", square((400.0, 300.0), 100.0));
+    let mut alone = named_parcel(&v, std::slice::from_ref(&parcel));
+    assert!(render(&mut alone, &v).unwrap().labels.iter().any(|l| l.text == "Parcel"));
+    // A nameless sliver across where the name goes.
+    let mut m = named_parcel(&v, &[parcel, ("", vec![(300.0, 299.0), (500.0, 299.0), (500.0, 301.0), (300.0, 301.0)])]);
+    let r = render(&mut m, &v).unwrap();
+    assert!(!r.labels.iter().any(|l| l.text == "Parcel" && (l.y - 300.0).abs() < 4.0), "{:?}", r.labels.first());
+}
+
+#[test]
+fn a_label_inside_a_polygon_away_from_its_outline_is_placed() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    let id = parcels(&mut m, &v, &[square(here, 150.0)], 10);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { fill: Rgba::new(0, 128, 0, 255), ..l.symbol(0) });
+    assert!(near(placed(&mut m, &v).unwrap(), here), "interiors are not obstacles");
+}
+
+#[test]
+fn an_outline_nobody_sees_is_no_obstacle() {
+    let v = view();
+    let (base, _) = town();
+    let here = free(&base, &v);
+    let hide: [(&str, fn(&mut rustgis_map::Layer)); 6] = [
+        ("a clear stroke", |l| {
+            l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 0), ..l.symbol(0) });
+        }),
+        ("a stroke of no width", |l| {
+            l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 0.0, ..l.symbol(0) });
+        }),
+        ("hidden", |l| l.visible = false),
+        ("out of its scale range", |l| l.min_scale = Some(1.0)),
+        ("a transparent layer", |l| l.transparency = 100.0),
+        ("left out by its query", |l| l.definition_query = Some("name = 'none'".into())),
+    ];
+    for (case, set) in hide {
+        let mut m = base.clone();
+        let id = edge_through(&mut m, &v, here, 10);
+        set(m.layer_mut(id).unwrap());
+        assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)), "{case}");
+    }
+}
+
+/// A parcel's edge through where the town's name goes, extruded `height` metres (the view is 100 m
+/// a point), and whether the name still goes there.
+fn stays_by_an_extruded_edge(height: f64, pitch: f64, clear: bool) -> bool {
+    let (mut m, _) = town();
+    let mut v = view();
+    v.camera.pitch = pitch;
+    let here = free(&m, &v);
+    let id = edge_through(&mut m, &v, here, 10);
+    let l = m.layer_mut(id).unwrap();
+    l.extrusion = Some(rustgis_map::effects::Extrusion { height, ..Default::default() });
+    if clear {
+        l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 0), ..l.symbol(0) });
+    }
+    placed(&mut m, &v).is_some_and(|p| near(p, here))
+}
+
+#[test]
+fn a_raised_roof_leaves_no_outline_on_the_ground() {
+    assert!(stays_by_an_extruded_edge(3000.0, 0.0, false));
+}
+
+/// With no height, or one that raises the roof less than its outline reaches, the outline shows
+/// where the polygon is.
+#[test]
+fn an_extruded_outline_that_isnt_raised_past_itself_is_an_obstacle() {
+    for height in [0.0, 50.0] {
+        assert!(!stays_by_an_extruded_edge(height, 0.0, false), "{height} m");
+    }
+    assert!(stays_by_an_extruded_edge(0.0, 0.0, true), "a clear outline");
+}
+
+#[test]
+fn a_tilted_views_flat_roof_edge_is_an_obstacle_and_a_raised_one_isnt() {
+    let (m, _) = town();
+    let mut v = view();
+    v.camera.pitch = 30.0;
+    for (height, blocked) in [(0.0, true), (3000.0, false)] {
+        let mut m = m.clone();
+        let here = free(&m, &v);
+        let id = edge_through(&mut m, &v, here, 10);
+        m.layer_mut(id).unwrap().extrusion = Some(rustgis_map::effects::Extrusion { height, ..Default::default() });
+        let held = held(&gathered(&mut m, &v, v));
+        assert_eq!(!held.is_empty(), blocked, "{height} m: {} obstacles", held.len());
+    }
+}
+
+/// A mask that shows only the middle of a small outlined polygon hides all of its outline.
+#[test]
+fn a_masked_small_polygon_with_its_outline_hidden_is_no_obstacle() {
+    let v = view();
+    let mut m = Map::new("Map");
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring = square((400.0, 300.0), 1.0);
+    d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = parcels(&mut m, &v, &[square((400.0, 300.0), 3.5)], 5);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 1.0, ..l.symbol(0) });
+    assert_eq!(held(&gathered(&mut m, &v, v)).len(), 1, "unmasked");
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(kept.is_empty(), "{kept:?}");
+}
+
+#[test]
+fn a_wireframe_views_outlines_are_obstacles() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    let id = edge_through(&mut m, &v, here, 10);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke: Rgba::new(0, 0, 0, 0), stroke_width: 0.0, ..l.symbol(0) });
+    m.view.wireframe = true;
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
+}
+
+#[test]
+fn a_holes_ring_and_a_second_part_are_obstacles() {
+    let v = view();
+    let (base, _) = town();
+    let here = free(&base, &v);
+    let edge = square((here.0, here.1 - 40.0), 40.0);
+    let far = square((here.0, here.1), 250.0);
+    // The hole's lower edge runs through the label's place.
+    let mut holed = base.clone();
+    parcels(&mut holed, &v, &[far.clone(), edge.clone()], 10);
+    assert!(placed(&mut holed, &v).is_none_or(|p| !near(p, here)), "a hole");
+    let mut parts = base.clone();
+    let mut d = Dataset::new("parcels", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring = |r: &[(f32, f32)]| vec![r.iter().chain(r.first()).map(|&p| at(&v, p)).collect::<Vec<_>>()];
+    d.push(Some(Geometry::Polygon(vec![ring(&square((100.0, 100.0), 20.0)), ring(&edge)])), vec![Value::Null]);
+    let id = parts.add_dataset(d);
+    let l = parts.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 10;
+    assert!(placed(&mut parts, &v).is_none_or(|p| !near(p, here)), "a second part");
+}
+
+#[test]
+fn a_polygon_far_bigger_than_the_view_counts_where_its_outline_shows() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    parcels(&mut m, &v, &[vec![(here.0 - 5.0e6, here.1), (here.0 + 5.0e6, here.1), (here.0, here.1 - 5.0e6)]], 10);
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
+}
+
+/// A polygon under 8 points across, outlined, is one obstacle over all of it.
+#[test]
+fn a_small_polygon_is_one_obstacle_over_it() {
+    let v = view();
+    let mut m = Map::new("Map");
+    parcels(&mut m, &v, &[square((200.0, 200.0), 3.0)], 5);
+    let g = gathered(&mut m, &v, v);
+    let kept = held(&g);
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!((kept[0].x - 200.0).abs() < 1.0 && (kept[0].y - 200.0).abs() < 1.0 && kept[0].r >= 5.0, "{kept:?}");
+}
+
+#[test]
+fn turned_tilted_and_globe_views_keep_off_an_outline_too() {
+    for (bearing, pitch, globe) in [(90.0, 0.0, false), (0.0, 30.0, false), (30.0, 30.0, false), (0.0, 0.0, true)] {
+        let (mut m, _) = town();
+        if globe {
+            m.projection = rustgis_map::Projection::Globe;
+        }
+        let mut v = view();
+        (v.camera.bearing, v.camera.pitch) = (bearing, pitch);
+        let here = free(&m, &v);
+        edge_through(&mut m, &v, here, 5);
+        let r = render(&mut m, &v).unwrap();
+        assert!(label_of(&r).is_none(), "turned {bearing}, tilted {pitch}, globe {globe}: {:?}", label_of(&r));
+    }
+}
+
+#[test]
+fn a_frame_drawn_from_a_kept_one_keeps_off_an_outline_too() {
+    let v = view();
+    let (mut m, towns) = town();
+    let here = free(&m, &v);
+    let id = edge_through(&mut m, &v, here, 5);
+    m.layers.swap(0, 1);
+    for (i, id) in [towns, towns, towns, towns, id, towns].into_iter().enumerate() {
+        let l = m.layer_mut(id).unwrap();
+        let size = 16.0 + (i % 2) as f32;
+        l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { size, ..l.symbol(0) });
+        assert_eq!(placed(&mut m, &v), None, "frame {i}");
+    }
+}
+
+#[test]
+fn polygons_past_the_frames_samples_are_left_out_and_said() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("parcels", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    for _ in 0..4 {
+        let ring = square((400.0, 300.0), 90.0);
+        d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    // The first outline, 720 points round, fits the budget; they merge, so no obstacle limit is near.
+    LINE_SAMPLES.with(|l| l.set(Some(1000)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    LINE_SAMPLES.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("parcels: 3 points, lines or polygons")), "{said:?}");
+}
+
+/// An outline's stretches a mask hides keep nothing off.
+#[test]
+fn a_masked_off_stretch_of_an_outline_is_no_obstacle() {
+    let v = view();
+    let (mut m, _) = town();
+    let here = free(&m, &v);
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring: Vec<Coord> = [(10.0, 10.0), (100.0, 10.0), (100.0, 590.0), (10.0, 590.0), (10.0, 10.0)].map(|p| at(&v, p)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = edge_through(&mut m, &v, here, 5);
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)), "unmasked");
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)), "masked away there");
+}
+
+/// A layer of points that also holds a polygon keeps labels off its outline.
+#[test]
+fn a_mixed_layers_outlines_are_obstacles_too() {
+    let v = view();
+    let (mut m, _) = town();
+    let here = free(&m, &v);
+    let mut d = Dataset::new("mixed", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    d.push(Some(Geometry::Point(at(&v, (50.0, 50.0)))), vec![Value::Null]);
+    let ring = square((here.0, here.1 - 100.0), 100.0);
+    d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    assert!(l.takes_obstacle_weight());
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
+}
+
+/// At two device pixels a point, an outline keeps off where it is drawn.
+#[test]
+fn an_outline_keeps_off_at_two_pixels_a_point() {
+    let (mut m, _) = town();
+    let v = View { pixels_per_point: 2.0, ..view() };
+    let here = free(&m, &v);
+    edge_through(&mut m, &v, here, 5);
+    let r = render(&mut m, &v).unwrap();
+    assert!(label_of(&r).is_none(), "{:?}", label_of(&r));
+}
+
+/// A turned view gathers its obstacles north up and turns their places afterwards, so a small
+/// polygon's one obstacle reaches its corners however it is turned.
+#[test]
+fn a_small_polygons_obstacle_covers_it_however_it_is_turned() {
+    let v = view();
+    let mut m = Map::new("Map");
+    parcels(&mut m, &v, &[square((400.0, 300.0), 3.5)], 5);
+    let mut turned = v;
+    turned.camera.bearing = 45.0;
+    let kept = held(&gathered(&mut m, &v, turned));
+    let obstacles = Obstacles::new(kept, v.width as f32, v.height as f32);
+    // Just inside the turned corner's 4 point outline, which stands to the side of the middle.
+    assert!(obstacles.hits(&[406.0, 299.8, 406.4, 300.2], 5, (9, 9), None));
+}
+
+/// A small polygon's one obstacle is a square box of half its diagonal and its outline's reach,
+/// so it reaches its corners.
+#[test]
+fn a_small_polygons_obstacle_reaches_its_corners() {
+    let v = view();
+    let mut m = Map::new("Map");
+    parcels(&mut m, &v, &[square((400.0, 300.0), 3.5)], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    let obstacles = Obstacles::new(kept, v.width as f32, v.height as f32);
+    // Just past the 4 point outline's outer corner, along the diagonal.
+    let corner = [404.8, 304.8, 405.3, 305.3];
+    assert!(obstacles.hits(&corner, 5, (9, 9), None));
+}
+
+/// Only a point layer is drawn as clusters: a polygon layer carrying one draws its polygons.
+#[test]
+fn a_polygon_layer_carrying_an_aggregation_still_keeps_off_its_outlines() {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    let id = edge_through(&mut m, &v, here, 5);
+    let l = m.layer_mut(id).unwrap();
+    l.aggregation = Some(rustgis_map::effects::Aggregation { hexagons: true, size: 20.0 });
+    assert!(l.takes_obstacle_weight());
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
+}
+
+/// A polygon far bigger than the view is cut round the picture to be pathed: the cut's own edges
+/// are no outline.
+#[test]
+fn the_edges_a_big_polygons_path_is_cut_by_are_no_obstacle() {
+    let v = view();
+    let mut m = Map::new("Map");
+    parcels(&mut m, &v, &[square((400.0, 300.0), 50_000.0)], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(kept.is_empty(), "{} obstacles, as {:?}", kept.len(), kept.first());
 }

@@ -6112,7 +6112,7 @@ fn render_frame(
             let mut drawn_here = true;
             if !gpu_done {
                 let dest = if direct { &mut pm } else { &mut target };
-                let aggregate = layer.aggregation.filter(|_| layer.geometry_type() == GeometryType::Point);
+                let aggregate = layer.aggregation.filter(|_| layer.bins_points());
                 let extrude = layer.extrusion.as_ref().filter(|_| layer.geometry_type() == GeometryType::Polygon && globe.is_none());
                 if let Some(a) = aggregate {
                     bins.add((w, h), ctx, &geoms, &rows, a);
@@ -6401,8 +6401,9 @@ fn render_frame(
                 return Ok(());
             }
             let (first_label, first_obstacle) = (label_candidates.len(), label_obstacles.len());
-            // Its points and lines as obstacles for labels (#3526, #3613), whether or not it labels them: those
-            // drawn, as far as their markers reach. (Clusters and heat maps draw no points.)
+            // Its points, lines and polygon outlines as obstacles for labels (#3526, #3613, #3675),
+            // whether or not it labels them: those drawn, as far as their markers or strokes reach.
+            // (Clusters and heat maps draw no points.)
             // (A graphics layer's points are its text and images, no obstacle: its symbols draw none.)
             // A layer wholly transparent shows no points to keep off, and takes none of the room of those that do:
             // not gathered, nor kept, so that a kept frame gathers them when it shows again.
@@ -6412,7 +6413,7 @@ fn render_frame(
             if labels.obstacle_weight > 0
                 && !unseen
                 && !display.paused
-                && layer.aggregation.is_none()
+                && !layer.bins_points()
                 && !layer.graphics
                 && !upright.contains(&lid)
             {
@@ -6425,8 +6426,8 @@ fn render_frame(
                 // The system is asked for the memory left only by a frame with that many obstacles.
                 let ask_from = obstacle_check_from();
                 let mut left_out = 0usize;
-                // Whether the frame took all it may hold: a line left is only checked for a stretch near
-                // the view, to count it.
+                // Whether the frame took all it may hold: a line or outline left is only checked for a
+                // stretch near the view, to count it.
                 let mut full = false;
                 // Adds an obstacle within what a frame may hold.
                 let mut add = |o: Obstacle| {
@@ -6437,17 +6438,24 @@ fn render_frame(
                     };
                     obstacle_cells.add(&mut label_obstacles, o, limit)
                 };
+                // An extruded layer's roofs, as this frame's drawing raises them: not on the globe,
+                // nor in the drape of a moving tilted view, which draw its polygons flat.
+                let roofs = layer
+                    .extrusion
+                    .as_ref()
+                    .filter(|_| globe.is_none() && layer.geometry_type() == GeometryType::Polygon && !matches!(labels_to, Labels::Shared))
+                    .map(|x| (x, x.columns(ds_ptr), view.pixels_per_point / (map_ground_res(view, &flat) * body)));
+                let tilted_roofs = matches!(labels_to, Labels::Tilted(..));
                 for (row, g) in geoms.iter().enumerate() {
                     // A stopped frame goes no further, as the drawing loop below does (see `cancel`).
                     if row % cancel::EVERY == 0 && row > 0 && cancel::requested() {
                         break;
                     }
                     let Some(g) = g else { continue };
-                    let (points, line) = match g {
-                        Geometry::Point(c) => (std::slice::from_ref(c), None),
-                        Geometry::MultiPoint(v) => (v.as_slice(), None),
-                        Geometry::Line(parts) => (&[][..], Some(parts)),
-                        _ => continue,
+                    let (points, outlined) = match g {
+                        Geometry::Point(c) => (std::slice::from_ref(c), false),
+                        Geometry::MultiPoint(v) => (v.as_slice(), false),
+                        Geometry::Line(_) | Geometry::Polygon(_) => (&[][..], true),
                     };
                     if rows.get(row) != Some(&true) || (globe.is_none() && extents.get(row).is_some_and(|e| !e.intersects(&reach_cull))) {
                         continue;
@@ -6464,14 +6472,29 @@ fn render_frame(
                             }
                         });
                     }
-                    if line.is_some() {
-                        // The parts the drawing strokes: the view's thinned copy where it uses one, so a
-                        // line costs here what it costs there, and an obstacle follows what shows.
-                        let Some(Some(Geometry::Line(parts))) = drawn.get(row) else { continue };
-                        // A line's stretches near the view, as far as its stroke reaches. Once the frame is
-                        // full, a line is only checked for a stretch near the view, to count it.
+                    if outlined {
+                        // What the drawing strokes: the view's thinned copy where it uses one, so a line
+                        // or outline costs here what it costs there, and an obstacle follows what shows.
+                        // (An extrusion is drawn from the whole copy.)
+                        let raised = roofs.as_ref().filter(|_| matches!(g, Geometry::Polygon(_)));
+                        let Some(Some(shape)) = (if raised.is_some() { geoms.get(row) } else { drawn.get(row) }) else { continue };
+                        // Its stretches near the view, as far as its stroke reaches. Once the frame is
+                        // full, it is only checked for a stretch near the view, to count it.
                         let (sym, strokes) = styler.style(row);
-                        let lanes = line_obstacle_lanes(&sym, strokes, ctx.ppp);
+                        // (Stacked strokes are a line's: a polygon is outlined with its symbol's.)
+                        let (strokes, lanes) = match (shape, raised) {
+                            // An extruded polygon's roof edge counts only while the roof isn't raised
+                            // further than that edge reaches: raised past it, nothing shows on the
+                            // polygon.
+                            (Geometry::Polygon(_), Some(&(x, columns, px_per_m))) => {
+                                let lane = roof_obstacle_lane(&sym, tilted_roofs, ctx.ppp);
+                                let (base, height) = effects::raise(x, ds_ptr, row, columns, px_per_m);
+                                let up = (base + height) / ctx.view.pixels_per_point as f32;
+                                (&[][..], lane.into_iter().filter(|&(_, reach)| up <= reach * size_factor).collect())
+                            }
+                            (Geometry::Polygon(_), None) => (&[][..], outline_obstacle_lane(&sym, ctx.wireframe, ctx.ppp)),
+                            _ => (strokes, line_obstacle_lanes(&sym, strokes, ctx.ppp)),
+                        };
                         if lanes.is_empty() && !strokes.iter().any(|s| mark_obstacle_reach(&sym, s).is_some()) {
                             continue;
                         }
@@ -6520,6 +6543,62 @@ fn render_frame(
                             // A full frame's line is walked no further than its first stretch near the view.
                             kept_all = !full && add(Obstacle { owner, x, y, r, weight });
                             kept_all
+                        };
+                        let parts = match shape {
+                            Geometry::Line(parts) => parts,
+                            Geometry::Polygon(polys) => {
+                                if let Some(&(_, reach)) = lanes.first() {
+                                    let size = extents.get(row).map_or(f64::INFINITY, |e| e.width().max(e.height()) / ctx.view.camera.res);
+                                    let middle = extents.get(row).map(|e| Coord::new((e.min_x + e.max_x) / 2.0, (e.min_y + e.max_y) / 2.0));
+                                    // (A mask may hide all of a small one's outline and show its
+                                    // middle: walked along its rings, each place is asked.)
+                                    if globe.is_none()
+                                        && mask.is_none()
+                                        && size < SMALL_OBSTACLE_POLYGON
+                                        && let Some((x, y)) = middle.and_then(|c| ctx.screen(c))
+                                    {
+                                        // A small one is one obstacle over all of it: a dense layer of
+                                        // them would otherwise be a sample in nearly every point.
+                                        // As far as half its box's diagonal, however the view is turned:
+                                        // a turned view gathers north up and turns the places after.
+                                        let half =
+                                            extents.get(row).map_or(0.0, |e| e.width().hypot(e.height()) / 2.0 / ctx.view.camera.res);
+                                        take(x as f32, y as f32, half as f32 + reach * size_factor);
+                                    } else {
+                                        // Along its rings as the drawing paths them: cut to a box well
+                                        // round the picture, and on a globe to what faces the viewer.
+                                        // (One polygon's path is built whole, with no Cancel check, as
+                                        // the drawing builds it; the walk along it checks.)
+                                        let r = reach * size_factor;
+                                        let step = f64::from(if full { MAX_OBSTACLE_REACH } else { r.clamp(1.0, MAX_OBSTACLE_REACH) });
+                                        // (The oblique extrusion draws each part's outer ring alone.)
+                                        let path = if raised.is_some() && !tilted_roofs {
+                                            let mut pb = PathBuilder::new();
+                                            for ring in polys.iter().filter_map(|p| p.first()) {
+                                                ctx.ring_path(&mut pb, ring, true);
+                                            }
+                                            pb.finish()
+                                        } else {
+                                            ctx.polygon_path(polys)
+                                        };
+                                        if let Some(path) = path {
+                                            let rings = path_rings(&path, ctx.view.pixels_per_point);
+                                            // Short of the box the path is cut by, whose edges are no
+                                            // outline: nearer than `near` in a small view.
+                                            let short = near.min(-ctx.clip_box().min_x / ctx.view.pixels_per_point - 1.0);
+                                            let (w, h) = (ctx.view.width + short, ctx.view.height + short);
+                                            let rect = [-short, -short, w, h];
+                                            sample_line(&rings, &|c| Some((c.x, c.y)), step, rect, &mut |x, y| take(x, y, r));
+                                        }
+                                    }
+                                }
+                                if shows && !kept_all {
+                                    left_out += 1;
+                                    full = true;
+                                }
+                                continue;
+                            }
+                            _ => continue,
                         };
                         // Its marks, where each is drawn.
                         let mut runs = None;
@@ -9799,6 +9878,56 @@ fn line_obstacle_lanes(sym: &Symbol, strokes: &[LineStroke], px_per_point: f32) 
         }
     }
     lanes
+}
+
+/// A polygon under this many points across is one obstacle over it, not samples along its outline.
+const SMALL_OBSTACLE_POLYGON: f64 = 8.0;
+
+/// A polygon's outline as an obstacle, as [`line_obstacle_lanes`] has a line's strokes: how far it
+/// reaches from its rings. Empty where it isn't drawn: a clear colour or no width, but for a
+/// wireframe view, which outlines every polygon (`Ctx::feature`).
+fn outline_obstacle_lane(sym: &Symbol, wireframe: bool, px_per_point: f32) -> Vec<(f32, f32)> {
+    let (shown, width) = match wireframe {
+        true => (true, sym.stroke_width.max(1.0)),
+        false => (sym.stroke.a() > 0, sym.stroke_width),
+    };
+    let reach = width.max(MIN_STROKE_PX / px_per_point) / 2.0;
+    (shown && width > 0.0 && reach.is_finite()).then_some((0.0, reach)).into_iter().collect()
+}
+
+/// An extruded polygon's roof edge as an obstacle, as [`outline_obstacle_lane`] has a flat one's:
+/// the oblique view strokes it with the symbol's outline, half a point wide at least
+/// (`effects::extrude`); a tilted view edges every roof 0.6 points wide (`effects::extrude_tilted`).
+fn roof_obstacle_lane(sym: &Symbol, tilted: bool, px_per_point: f32) -> Option<(f32, f32)> {
+    let (shown, width) = if tilted { (true, 0.6) } else { (sym.stroke.a() > 0, sym.stroke_width.max(0.5)) };
+    let reach = width.max(MIN_STROKE_PX / px_per_point) / 2.0;
+    (shown && reach.is_finite()).then_some((0.0, reach))
+}
+
+/// The rings of a polygon's path (`Ctx::polygon_path`, in device pixels), closed, in points.
+fn path_rings(path: &tiny_skia::Path, px_per_point: f64) -> Vec<Vec<Coord>> {
+    let at = |p: tiny_skia::Point| Coord::new(f64::from(p.x) / px_per_point, f64::from(p.y) / px_per_point);
+    let mut rings: Vec<Vec<Coord>> = Vec::new();
+    for segment in path.segments() {
+        match segment {
+            tiny_skia::PathSegment::MoveTo(p) => rings.push(vec![at(p)]),
+            // (A polygon's path holds straight segments only.)
+            tiny_skia::PathSegment::LineTo(p) => {
+                if let Some(ring) = rings.last_mut() {
+                    ring.push(at(p));
+                }
+            }
+            tiny_skia::PathSegment::Close => {
+                if let Some(ring) = rings.last_mut()
+                    && let Some(&first) = ring.first()
+                {
+                    ring.push(first);
+                }
+            }
+            _ => {}
+        }
+    }
+    rings
 }
 
 /// Calls `emit` with points along `parts` (lines in map coordinates, put on the screen by

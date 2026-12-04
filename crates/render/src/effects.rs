@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::Canvas;
 use rustgis_data::{Dataset, Geometry};
-use rustgis_map::effects::{Aggregation, Extrusion};
+use rustgis_map::effects::{Aggregation, Extrusion, ExtrusionColumns};
 use rustgis_map::{Ramp, Rgba, Symbol};
 use tiny_skia::{FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform};
 
@@ -109,6 +109,15 @@ pub(crate) fn extrude(
     paint_shapes(pm, ctx, x, &shapes, true, true);
 }
 
+/// How far feature `row` is raised in the oblique view, in pixels at `px_per_m` a metre: where
+/// its walls start and how high they stand. The two together stay within the 4000 px cap; a base
+/// that comes out no number (a scale with no size) is the ground, so the height's cap is never NaN.
+pub(crate) fn raise(x: &Extrusion, ds: &Dataset, row: usize, columns: ExtrusionColumns, px_per_m: f64) -> (f32, f32) {
+    let bp = base_within(x.base_metres_at(ds, row, columns) * px_per_m, 4000.0);
+    let hp = (x.metres_at(ds, row, columns) * px_per_m).clamp(0.0, 4000.0 - bp) as f32;
+    (bp as f32, hp)
+}
+
 /// (base centre y, outer rings in pixels, height in pixels, base in pixels, symbol)
 type Shape = (f32, Vec<Vec<(f32, f32)>>, f32, f32, Symbol);
 
@@ -128,11 +137,7 @@ fn shapes(
         if rows.get(row) != Some(&true) {
             continue;
         }
-        // The base and the height together stay within the 4000 px cap; a base that comes out no
-        // number (a scale with no size) is the ground, so the height's cap is never NaN.
-        let bp = base_within(x.base_metres_at(ds, row, columns) * px_per_m, 4000.0);
-        let hp = (x.metres_at(ds, row, columns) * px_per_m).clamp(0.0, 4000.0 - bp) as f32;
-        let bp = bp as f32;
+        let (bp, hp) = raise(x, ds, row, columns, px_per_m);
         let rings: Vec<Vec<(f32, f32)>> = polys
             .iter()
             .filter_map(|p| p.first())
