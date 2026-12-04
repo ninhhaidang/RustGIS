@@ -7,7 +7,7 @@ use std::io::Cursor;
 
 use calamine::{Data, ExcelDateTime, ExcelDateTimeType, Reader, Sheets, Xls, open_workbook_auto_from_rs, open_workbook_from_rs};
 
-use crate::io::{Columns, CsvOptions, columns_of, read_rows};
+use crate::io::{Columns, CsvOptions, Workbook, columns_of, read_rows};
 use crate::{DataError, Dataset, Field, FieldType, ReadReport, Result};
 
 mod biff;
@@ -66,12 +66,13 @@ pub(crate) fn read_with_hint(
 ) -> Result<(Dataset, ReadReport)> {
     let g = grid(bytes, sheet)?;
     let title = if g.names.len() > 1 { format!("{name} {}", g.pick) } else { name.to_string() };
-    let (ds, mut report) = read_rows(&g.headers, &g.rows, 0, &title, opts, Some((&g.dates, &g.phantom_dates)))?;
+    // Serial date-times rounded to the microsecond are said with the date-time text rounded there.
+    let workbook = Workbook { types: &g.dates, phantom_dates: &g.phantom_dates, rounded_dates: &g.rounded_dates };
+    let (ds, mut report) = read_rows(&g.headers, &g.rows, 0, &title, opts, Some(workbook))?;
     let errors: usize = g.error_cells.iter().sum();
-    let rounded: usize = g.rounded_dates.iter().sum();
     let headings: usize = g.header_error_cells.iter().sum();
     let fields: Vec<Field> =
-        if errors > 0 || rounded > 0 || headings > 0 { g.headers.iter().map(|h| Field::new(h, FieldType::Text)).collect() } else { vec![] };
+        if errors > 0 || headings > 0 { g.headers.iter().map(|h| Field::new(h, FieldType::Text)).collect() } else { vec![] };
     // A heading that is an error is named by its column letter: the column's name, not its data.
     if headings > 0 {
         let what = if headings == 1 {
@@ -106,15 +107,6 @@ pub(crate) fn read_with_hint(
             )
         };
         report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedFeature, what));
-    }
-    if rounded > 0 {
-        report.messages.push(crate::loss::Note::loss(
-            crate::loss::LossCode::ChangedRounded,
-            format!(
-                "{rounded} serial date values were rounded to the nearest microsecond, in {}",
-                crate::io::named_fields(&fields, &g.rounded_dates)
-            ),
-        ));
     }
     let others: Vec<&str> = g.names.iter().filter(|n| **n != g.pick).map(String::as_str).take(20).collect();
     if !others.is_empty() {
@@ -184,23 +176,13 @@ fn grid_unguarded(mut wb: Sheets<Cursor<&[u8]>>, sheet: Option<&str>) -> Result<
     if h.saturating_mul(w) > MAX_CELLS {
         return Err(DataError::Format(format!("sheet '{pick}' is too large ({h} × {w} cells)")));
     }
-    let header_at = range.rows().position(|r| r.iter().any(|c| !cell(c).trim().is_empty())).unwrap_or(0);
-    let mut rounded_dates = vec![0usize; w];
-    for row in range.rows().skip(header_at + 1) {
+    // The first row with anything in it, looking at Cancel on each row passed.
+    let mut header_at = 0;
+    for (i, r) in range.rows().enumerate() {
         crate::progress::check()?;
-        for (k, d) in row.iter().enumerate() {
-            if let Data::DateTime(dt) = d {
-                let serial = dt.as_f64() + if is_1904(dt) { DAYS_1900_TO_1904 } else { 0.0 };
-                let adjusted = serial + if (1.0..60.0).contains(&serial) { 1.0 } else { 0.0 };
-                if !dt.is_duration()
-                    && serial >= 0.0
-                    && serial.floor() != 60.0
-                    && crate::date::serial_datetime(adjusted, -25_569).is_some_and(|(_, rounded)| rounded)
-                    && let Some(n) = rounded_dates.get_mut(k)
-                {
-                    *n += 1;
-                }
-            }
+        if r.iter().any(|c| !cell(c).trim().is_empty()) {
+            header_at = i;
+            break;
         }
     }
     let dates = (0..w)
@@ -211,7 +193,9 @@ fn grid_unguarded(mut wb: Sheets<Cursor<&[u8]>>, sheet: Option<&str>) -> Result<
                 crate::progress::check()?;
                 let Some(d) = row.get(i) else { continue };
                 let text = cell(d);
-                if text.trim().is_empty() {
+                // `<Null>` is read as empty (and counted), so it types a column no more than an
+                // empty cell does.
+                if text.trim().is_empty() || crate::Value::is_null_marker(&text) {
                     continue;
                 }
                 let temporal = matches!(d, Data::DateTime(t) if !t.is_duration()) || matches!(d, Data::DateTimeIso(_));
@@ -240,32 +224,58 @@ fn grid_unguarded(mut wb: Sheets<Cursor<&[u8]>>, sheet: Option<&str>) -> Result<
     // empty when it was all the row held.
     let mut phantom_dates = vec![0usize; w];
     let mut error_cells = vec![0usize; w];
-    // Error cells too are counted below the heading only: a title row's error is no cell of the
-    // table.
-    let mut rows = range.rows().enumerate().map(|(row, r)| {
-        let mut errors: Vec<usize> = Vec::new();
-        let mut phantom: Vec<usize> = Vec::new();
-        let cells = r
-            .iter()
-            .enumerate()
-            .map(|(k, d)| match (d, dates.get(k)) {
-                (Data::Error(_), _) => {
-                    errors.push(k);
-                    String::new()
-                }
-                (Data::DateTime(t), Some(None)) if is_phantom_day(t) => {
-                    phantom.push(k);
-                    String::new()
-                }
-                _ => cell(d),
-            })
-            .collect::<Vec<String>>();
-        (row, cells, errors, phantom)
-    });
+    // Serial date-times that held more than the microsecond, counted as their text is made.
+    let mut rounded_dates = vec![0usize; w];
+    // Error cells and rounded serials too are counted below the heading only: a title row's error
+    // is no cell of the table.
+    // Cancel is looked at once a row: the rows stop, and the read ends with it below.
+    let stopped = std::cell::Cell::new(None);
+    let mut rows = range
+        .rows()
+        .take_while(|_| match crate::progress::check() {
+            Ok(()) => true,
+            Err(e) => {
+                stopped.set(Some(e));
+                false
+            }
+        })
+        .enumerate()
+        .map(|(row, r)| {
+            let mut errors: Vec<usize> = Vec::new();
+            let mut phantom: Vec<usize> = Vec::new();
+            let mut rounded: Vec<usize> = Vec::new();
+            let cells = r
+                .iter()
+                .enumerate()
+                .map(|(k, d)| match (d, dates.get(k)) {
+                    (Data::Error(_), _) => {
+                        errors.push(k);
+                        String::new()
+                    }
+                    (Data::DateTime(t), Some(None)) if is_phantom_day(t) => {
+                        phantom.push(k);
+                        String::new()
+                    }
+                    (Data::DateTime(t), _) if !t.is_duration() => {
+                        let (text, held_more) = excel_date(t.as_f64(), is_1904(t), true);
+                        if held_more {
+                            rounded.push(k);
+                        }
+                        text
+                    }
+                    _ => cell(d),
+                })
+                .collect::<Vec<String>>();
+            (row, cells, errors, phantom, rounded)
+        });
     let (mut empty_error_rows, mut empty_phantom_rows) = (0, 0);
-    let keep = |(_, cells, _, _): &(usize, Vec<String>, Vec<usize>, Vec<usize>)| cells.iter().any(|c| !c.trim().is_empty());
+    let keep = |(_, cells, _, _, _): &(usize, Vec<String>, Vec<usize>, Vec<usize>, Vec<usize>)| cells.iter().any(|c| !c.trim().is_empty());
     // The first row with anything in it names the columns.
-    let (header_row, headers, _, _) = rows.by_ref().find(keep).unwrap_or_default();
+    let (header_row, headers, _, _, _) = rows.by_ref().find(keep).unwrap_or_default();
+    // Stopped before the header: not an empty sheet.
+    if let Some(e) = stopped.take() {
+        return Err(e);
+    }
     if headers.is_empty() {
         return Err(DataError::Format(format!("sheet '{pick}' is empty")));
     }
@@ -287,9 +297,14 @@ fn grid_unguarded(mut wb: Sheets<Cursor<&[u8]>>, sheet: Option<&str>) -> Result<
         })
         .collect();
     let rows = rows
-        .inspect(|(_, cells, errors, phantom)| {
+        .inspect(|(_, cells, errors, phantom, rounded)| {
             for k in errors {
                 if let Some(n) = error_cells.get_mut(*k) {
+                    *n += 1;
+                }
+            }
+            for k in rounded {
+                if let Some(n) = rounded_dates.get_mut(*k) {
                     *n += 1;
                 }
             }
@@ -309,8 +324,11 @@ fn grid_unguarded(mut wb: Sheets<Cursor<&[u8]>>, sheet: Option<&str>) -> Result<
             }
         })
         .filter(keep)
-        .map(|(_, cells, _, _)| cells)
+        .map(|(_, cells, _, _, _)| cells)
         .collect();
+    if let Some(e) = stopped.take() {
+        return Err(e);
+    }
     Ok(Grid {
         names,
         pick,
@@ -612,14 +630,14 @@ fn cell(d: &Data) -> String {
         Data::Float(f) if f.fract() == 0.0 && f.abs() < 1e15 => format!("{}", *f as i64),
         Data::Float(f) => f.to_string(),
         Data::DateTime(dt) if dt.is_duration() => duration(dt.as_f64()),
-        Data::DateTime(dt) => excel_date(dt.as_f64() + if is_1904(dt) { DAYS_1900_TO_1904 } else { 0.0 }, true),
+        Data::DateTime(dt) => excel_date(dt.as_f64(), is_1904(dt), true).0,
         Data::DateTimeIso(s) | Data::DurationIso(s) => s.clone(),
     }
 }
 
 /// Whether a date cell is serial 60, the 1900 system's 1900-02-29.
 fn is_phantom_day(dt: &ExcelDateTime) -> bool {
-    !dt.is_duration() && (dt.as_f64() + if is_1904(dt) { DAYS_1900_TO_1904 } else { 0.0 }).floor() == 60.0
+    !dt.is_duration() && !is_1904(dt) && dt.as_f64().floor() == 60.0
 }
 
 /// Days from the 1900 date system's day 0 to the 1904 one's (workbooks made on old Macs).
@@ -644,25 +662,34 @@ fn duration(days: f64) -> String {
     format!("{sign}{}:{:02}:{:02}", secs / 3600, secs / 60 % 60, secs % 60)
 }
 
-/// An Excel serial date (days since 1899-12-30) as `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SS` when it
-/// has a time of day; a time alone (a serial below 1) keeps fractional seconds as ISO text.
-fn excel_date(serial: f64, with_time: bool) -> String {
+/// An Excel serial date as stored (days since 1899-12-30, or since 1904-01-01 in a workbook of the
+/// 1904 system) as `YYYY-MM-DD`, or `YYYY-MM-DDTHH:MM:SS` when it has a time of day; a time alone (a
+/// serial below 1) keeps fractional seconds as ISO text. The boolean says the serial held more than
+/// the microsecond ([`crate::date::serial_datetime`]): the date system is applied in whole days,
+/// so the serial is judged as stored.
+fn excel_date(stored: f64, date1904: bool, with_time: bool) -> (String, bool) {
+    let serial = stored + if date1904 { DAYS_1900_TO_1904 } else { 0.0 };
     if !serial.is_finite() || !(0.0..3_000_000.0).contains(&serial) {
-        return serial.to_string();
+        return (stored.to_string(), false);
     }
+    // A time without a day is a serial below 1 in the 1900 system. In the 1904 system serial 0 is
+    // 1904-01-01, a real day (ECMA-376 Part 1, §18.17.4.1), and the cell's type here can't tell a
+    // time format from a date one, so it stays a date.
     if serial < 1.0 && with_time {
-        return crate::date::serial_datetime(serial, 0)
-            .and_then(|(t, _)| t.to_string().split_once('T').map(|(_, clock)| clock.to_string()))
-            .unwrap_or_else(|| serial.to_string());
+        return crate::date::serial_datetime(stored, 0)
+            .and_then(|(t, rounded)| t.to_string().split_once('T').map(|(_, clock)| (clock.to_string(), rounded)))
+            .unwrap_or_else(|| (stored.to_string(), false));
     }
-    // Serial 60 is the workbook's fictitious 1900-02-29. Keep that invalid spelling so
+    // Serial 60 is the 1900 system's fictitious 1900-02-29. Keep that invalid spelling so
     // a typed read reports it instead of silently changing it to a real day.
-    if serial.floor() == 60.0 {
-        return "1900-02-29".into();
+    if !date1904 && serial.floor() == 60.0 {
+        return ("1900-02-29".into(), false);
     }
-    let adjusted = serial + if serial < 60.0 { 1.0 } else { 0.0 };
-    let Some((t, _)) = crate::date::serial_datetime(adjusted, -25_569) else { return serial.to_string() };
-    if !with_time || t.is_date() { t.date().to_string() } else { t.to_string() }
+    // The 1904 system's day 0 is 1462 days after the 1900 one's; the 1900 system counts a day that
+    // never was, so its days before it are one day later than their count.
+    let epoch = -25_569 + if date1904 { DAYS_1900_TO_1904 as i64 } else { i64::from(serial < 60.0) };
+    let Some((t, rounded)) = crate::date::serial_datetime(stored, epoch) else { return (stored.to_string(), false) };
+    (if !with_time || t.is_date() { t.date().to_string() } else { t.to_string() }, rounded)
 }
 
 /// A column's letter name: A, B, …, Z, AA, AB…
@@ -758,15 +785,20 @@ mod tests {
 
     #[test]
     fn dates_and_letters() {
-        assert_eq!(excel_date(45_000.0, false), "2023-03-15");
-        assert_eq!(excel_date(25_569.5, true), "1970-01-01T12:00:00");
-        assert_eq!(excel_date(1.0, false), "1900-01-01");
-        assert_eq!(excel_date(59.0, false), "1900-02-28");
-        assert_eq!(excel_date(61.0, false), "1900-03-01");
-        assert_eq!(excel_date(45_000.999_999_9, true), "2023-03-15T23:59:59.991360", "fractional seconds are kept");
-        assert_eq!(excel_date(0.5, true), "12:00:00", "a time of day alone");
-        assert_eq!(excel_date(0.500_001, true), "12:00:00.086400", "clock fractions are kept");
-        assert_eq!(excel_date(0.0, true), "00:00:00");
+        assert_eq!(excel_date(45_000.0, false, false).0, "2023-03-15");
+        assert_eq!(excel_date(25_569.5, false, true).0, "1970-01-01T12:00:00");
+        assert_eq!(excel_date(1.0, false, false).0, "1900-01-01");
+        assert_eq!(excel_date(59.0, false, false).0, "1900-02-28");
+        assert_eq!(excel_date(61.0, false, false).0, "1900-03-01");
+        assert_eq!(excel_date(45_000.999_999_9, false, true).0, "2023-03-15T23:59:59.991360", "fractional seconds are kept");
+        assert_eq!(excel_date(0.5, false, true).0, "12:00:00", "a time of day alone");
+        assert_eq!(excel_date(0.500_001, false, true).0, "12:00:00.086400", "clock fractions are kept");
+        assert_eq!(excel_date(0.0, false, true).0, "00:00:00");
+        // Day 0 of the 1904 system is a real day, 1904-01-01, not a time alone.
+        assert_eq!(excel_date(0.0, true, false).0, "1904-01-01");
+        assert_eq!(excel_date(0.5, true, true).0, "1904-01-01T12:00:00");
+        assert_eq!(excel_date(1.5, true, true).0, "1904-01-02T12:00:00");
+        assert_eq!(excel_date(1.5, false, true).0, "1900-01-01T12:00:00");
         assert_eq!(duration(1.5), "36:00:00");
         assert_eq!(duration(-0.25), "-6:00:00");
         // A 1904-system date is the same day as its 1900-system serial plus 1462.
@@ -810,21 +842,234 @@ mod tests {
         assert_eq!(ds.value(0, 3), &Value::Text("2024-02-29".into()));
     }
 
+    /// A workbook's `book` with its cells styled by number format `fmt` (`<c s="0">`), of the 1904
+    /// date system when `date1904`.
+    fn styled_xlsx(book: &[u8], fmt: u32, date1904: bool) -> Vec<u8> {
+        let mut entries = crate::zip::read(book).unwrap();
+        let styles = format!(
+            r#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf numFmtId="{fmt}"/></cellXfs></styleSheet>"#
+        );
+        entries.push(("xl/styles.xml".into(), styles.into_bytes()));
+        if date1904 {
+            let at = entries.iter().position(|(n, _)| n == "xl/workbook.xml").unwrap();
+            let xml = String::from_utf8(entries[at].1.clone()).unwrap().replace("<sheets>", r#"<workbookPr date1904="1"/><sheets>"#);
+            entries[at].1 = xml.into_bytes();
+        }
+        crate::zip::write(&entries).unwrap()
+    }
+
+    /// Making a sheet's cells text looks at Cancel once a row, as typing its columns does, and a
+    /// Cancel at any look ends the read with it, never with the rows read so far.
+    #[test]
+    fn a_sheet_looks_at_cancel_once_a_row_as_its_cells_become_text() {
+        use crate::progress::tests::Counted;
+        let cells: Vec<String> = (0..20).map(|i| format!(r#"<c t="d"><v>2023-03-{:02}</v></c>"#, i + 1)).collect();
+        let mut rows: Vec<Vec<&str>> = vec![vec!["day"]];
+        rows.extend(cells.iter().map(|c| vec![c.as_str()]));
+        let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+        let book = xlsx(&[("Dates", &rows)]);
+        let counted = std::sync::Arc::new(Counted::default());
+        {
+            let _probe = crate::progress::install(Some(counted.clone()));
+            read(&book, "dates", None, &CsvOptions::default()).unwrap();
+        }
+        let looks = counted.checks.load(std::sync::atomic::Ordering::Relaxed);
+        // 20 rows typed, then 21 made text: the header and each row.
+        assert!(looks >= 41, "{looks}");
+        for n in 0..looks {
+            let _probe = crate::progress::install(Some(std::sync::Arc::new(Counted { after_checks: Some(n), ..Default::default() })));
+            let got = read(&book, "dates", None, &CsvOptions::default());
+            assert!(matches!(got, Err(DataError::Cancelled)), "look {n}: {:?}", got.map(|(d, r)| (d.features.len(), r)));
+        }
+    }
+
+    /// A `<Null>` cell among date cells is read as empty and said, and doesn't make the column
+    /// text (#1894); a column of dates alone says nothing.
+    #[test]
+    fn a_null_cell_does_not_make_a_date_column_text() {
+        let date = |d: &str| format!(r#"<c t="d"><v>{d}</v></c>"#);
+        let (a, b) = (date("2023-03-15"), date("2023-03-16"));
+        let book = xlsx(&[("Dates", &[&["day"], &[&a], &["&lt;Null&gt;"], &[&b]])]);
+        let (ds, report) = read(&book, "dates", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.fields[0].ty, FieldType::Date);
+        assert_eq!(ds.value(0, 0).to_string(), "2023-03-15");
+        assert!(ds.value(1, 0).is_null());
+        assert_eq!(ds.value(2, 0).to_string(), "2023-03-16");
+        assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 value written as Null was read as empty, in 'day'"]);
+        assert_eq!(report.unread_dates, None);
+        let book = xlsx(&[("Dates", &[&["day"], &[&a], &[&b]])]);
+        let (ds, report) = read(&book, "dates", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.fields[0].ty, FieldType::Date);
+        assert!(report.messages.is_empty(), "{report:?}");
+    }
+
+    /// An ISO date-time cell with seven fractional digits is rounded to the microsecond and said,
+    /// as a GPX time is; six are kept as they are.
+    #[test]
+    fn workbook_iso_times_past_the_microsecond_are_rounded_and_said() {
+        let cell = |t: &str| format!(r#"<c t="d"><v>{t}</v></c>"#);
+        let book = xlsx(&[("Times", &[&["moment"], &[&cell("2019-07-04T12:30:15.1234567Z")], &[&cell("2019-07-04T12:30:16Z")]])]);
+        let (ds, report) = read(&book, "times", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.fields[0].ty, FieldType::DateTime);
+        assert_eq!(ds.value(0, 0).to_string(), "2019-07-04T12:30:15.123457Z");
+        assert_eq!(
+            report.messages.texts().collect::<Vec<_>>(),
+            ["1 date-time was rounded to the microsecond, as more digits than that aren't kept, in 'moment'"]
+        );
+        // A serial cell that held more than the microsecond, in the same column, is said in the
+        // same notice.
+        let book =
+            xlsx(&[("Times", &[&["moment"], &[&cell("2019-07-04T12:30:15.1234567Z")], &[r#"<c s="0"><v>45000.000001428896</v></c>"#]])]);
+        let book = styled_xlsx(&book, 22, false);
+        let (ds, report) = read(&book, "times", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.fields[0].ty, FieldType::DateTime);
+        assert_eq!(
+            report.messages.texts().collect::<Vec<_>>(),
+            ["2 date-times were rounded to the microsecond, as more digits than that aren't kept, in 'moment'"]
+        );
+        let book = xlsx(&[("Times", &[&["moment"], &[&cell("2019-07-04T12:30:15.123456Z")]])]);
+        let (ds, report) = read(&book, "times", None, &CsvOptions::default()).unwrap();
+        assert_eq!(ds.value(0, 0).to_string(), "2019-07-04T12:30:15.123456Z");
+        assert!(report.messages.is_empty() && report.rounded_dates.is_none(), "{report:?}");
+    }
+
+    /// Whole minutes are never said to be rounded, in either date system: the system and the 1900
+    /// system's leap day are applied in whole days, not by adding to the serial, which would
+    /// round it again where the sum crosses a power of two (#1894).
+    #[test]
+    fn whole_minutes_are_not_rounded_in_either_date_system() {
+        // Stored days whose shifted sums cross a power of two: 1 and 3 in the 1900 system (one day
+        // is added before 1900-03-01), 16383 and 32767 in the 1904 system (1462 days are added).
+        for (day, date1904) in [(1i64, false), (3, false), (16_383, true), (32_767, true)] {
+            // The minute's serial as decimal text to 30 places, which the reader rounds once.
+            let serial = |minute: i64| format!(r#"<c s="0"><v>{}</v></c>"#, crate::date::serial_text(day, minute, 1440));
+            let cells: Vec<String> = (0..1440).map(serial).collect();
+            let mut rows: Vec<Vec<&str>> = vec![vec!["moment"]];
+            rows.extend(cells.iter().map(|c| vec![c.as_str()]));
+            let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+            let book = xlsx(&[("Dates", &rows)]);
+            let book = styled_xlsx(&book, 22, date1904);
+            let (ds, report) = read(&book, "dates", None, &CsvOptions::default()).unwrap();
+            assert_eq!(ds.fields[0].ty, FieldType::DateTime, "day {day}");
+            assert!(report.messages.is_empty() && report.rounded_dates.is_none(), "day {day}: {report:?}");
+            let micros = |row: usize| match ds.value(row, 0) {
+                Value::DateTime(t) => t.micros(),
+                v => panic!("day {day}, row {row}: {v:?}"),
+            };
+            for minute in 0..1440 {
+                assert_eq!(micros(minute) - micros(0), minute as i64 * 60_000_000, "day {day}, minute {minute}");
+            }
+        }
+    }
+
+    /// In a 1904 workbook, cells on day 0 (1904-01-01) are dates like any other, so a date column
+    /// stays one; in a 1900 workbook a serial below 1 is a time alone and stays text.
+    #[test]
+    fn day_0_of_a_1904_workbook_is_a_date() {
+        let book = |serials: &[&str], fmt: u32, date1904: bool| {
+            let cells: Vec<String> = serials.iter().map(|s| format!(r#"<c s="0"><v>{s}</v></c>"#)).collect();
+            let mut rows: Vec<Vec<&str>> = vec![vec!["day"]];
+            rows.extend(cells.iter().map(|c| vec![c.as_str()]));
+            let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+            let book = styled_xlsx(&xlsx(&[("Dates", &rows)]), fmt, date1904);
+            read(&book, "dates", None, &CsvOptions::default()).unwrap()
+        };
+        let (ds, report) = book(&["0", "1"], 14, true);
+        assert_eq!(ds.fields[0].ty, FieldType::Date, "{report:?}");
+        assert_eq!(ds.value(0, 0).to_string(), "1904-01-01");
+        let (ds, report) = book(&["0.5", "1.25"], 22, true);
+        assert_eq!(ds.fields[0].ty, FieldType::DateTime, "{report:?}");
+        assert_eq!(ds.value(0, 0).to_string(), "1904-01-01T12:00:00");
+        assert!(report.messages.is_empty(), "{report:?}");
+        let (ds, _) = book(&["0.5"], 22, false);
+        assert_eq!(ds.fields[0].ty, FieldType::Text);
+        assert_eq!(ds.value(0, 0).to_string(), "12:00:00");
+    }
+
+    /// A workbook of the 1904 date system has no 1900-02-29: its serial 60 is a real day, and its
+    /// serials read as they did before serials were judged as stored. A negative serial isn't
+    /// taken for the 1904 system (`is_1904` looks at serials from 0), so it reads as the number it
+    /// is, then as no date, as it always has.
+    #[test]
+    fn a_1904_workbook_has_no_phantom_leap_day() {
+        let book = |serials: &[&str]| {
+            let cells: Vec<String> = serials.iter().map(|s| format!(r#"<c s="0"><v>{s}</v></c>"#)).collect();
+            let mut rows: Vec<Vec<&str>> = vec![vec!["day"]];
+            rows.extend(cells.iter().map(|c| vec![c.as_str()]));
+            let rows: Vec<&[&str]> = rows.iter().map(Vec::as_slice).collect();
+            let book = styled_xlsx(&xlsx(&[("Dates", &rows)]), 14, true);
+            read(&book, "dates", None, &CsvOptions::default()).unwrap()
+        };
+        let (ds, report) = book(&["59", "60", "61"]);
+        assert_eq!(ds.fields[0].ty, FieldType::Date);
+        let days: Vec<String> = (0..3).map(|r| ds.value(r, 0).to_string()).collect();
+        assert_eq!(days, ["1904-02-29", "1904-03-01", "1904-03-02"]);
+        assert!(report.messages.is_empty(), "{report:?}");
+        // A negative serial: no date, and counted, as before.
+        let (ds, report) = book(&["-1000", "61"]);
+        assert_eq!(ds.fields[0].ty, FieldType::Date);
+        assert!(ds.value(0, 0).is_null(), "{:?}", ds.value(0, 0));
+        assert_eq!(ds.value(1, 0).to_string(), "1904-03-02");
+        assert_eq!(
+            report.unread_dates.as_ref().map(crate::loss::Note::as_str),
+            Some("1 value isn't a date and was read as empty, in 'day'")
+        );
+        assert_eq!(report.messages.texts().collect::<Vec<_>>(), ["1 value isn't a date and was read as empty, in 'day'"]);
+    }
+
+    /// A rounded serial in the WKT column isn't WKT, so its row has no geometry, and the bad-WKT
+    /// notice counts it.
+    #[test]
+    fn a_serial_in_the_wkt_column_is_counted_as_bad_wkt() {
+        let book = xlsx(&[("Dates", &[&["geom", "name"], &[r#"<c s="0"><v>45000.000001428896</v></c>"#, "a"]])]);
+        let book = styled_xlsx(&book, 22, false);
+        let opts = CsvOptions { wkt: Some("geom".into()), ..CsvOptions::default() };
+        let (ds, report) = read(&book, "dates", None, &opts).unwrap();
+        assert!(ds.features[0].geometry.is_none());
+        assert!(report.messages.iter().any(|m| m.as_str() == "1 rows had geometry that isn't readable WKT"), "{report:?}");
+    }
+
     /// Native numeric date styles reach the public reader's rounding notice, including
-    /// time-only text. Exact half days stay silent; non-dyadic serials report the field/count.
+    /// time-only text. A serial is said to be rounded only when it holds more than the
+    /// microsecond: 45000.1 isn't 45000.1 in binary, but it is the f64 02:24:00 makes, so nothing
+    /// finer was lost (#1894). 45000.123456789 is 15 significant digits, which hold the time here
+    /// only to 8.64 µs, so it is what a program writing 15 digits writes for its microsecond.
+    /// 0.123456789 days is 02:57:46.6665696, and 45000.000001428896 is 0.12345663 s past
+    /// midnight, which were rounded.
     #[test]
     fn workbook_serial_dates_report_rounding_and_keep_clock_fractions() {
-        for (serial, rounded) in [("45000.5", false), ("45000.1", true), ("0.5", false), ("0.500001", false), ("0.123456789", true)] {
+        let cases = [
+            ("45000.5", false),
+            ("45000.1", false),
+            ("0.5", false),
+            ("0.500001", false),
+            ("0.123456789", true),
+            ("45000.123456789", false),
+            ("45000.000001428896", true),
+        ];
+        for (serial, rounded) in cases {
             let cell = format!(r#"<c s="0"><v>{serial}</v></c>"#);
             let book = xlsx(&[("Dates", &[&["moment"], &[&cell]])]);
-            let mut entries = crate::zip::read(&book).unwrap();
-            entries.push(("xl/styles.xml".into(), br#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf numFmtId="22"/></cellXfs></styleSheet>"#.to_vec()));
-            let (ds, report) = read(&crate::zip::write(&entries).unwrap(), "dates", None, &CsvOptions::default()).unwrap();
-            let notices: Vec<_> = report.messages.iter().filter(|n| n.contains("rounded to the nearest microsecond")).collect();
+            let book = styled_xlsx(&book, 22, false);
+            let (ds, report) = read(&book, "dates", None, &CsvOptions::default()).unwrap();
+            let notices: Vec<_> = report.messages.iter().filter(|n| n.contains("rounded to the microsecond")).collect();
             assert_eq!(notices.len(), usize::from(rounded), "{serial}: {report:?}");
+            assert_eq!(report.rounded_dates.is_some(), rounded, "{serial}");
             if rounded {
-                assert!(notices[0].contains("1 serial date") && notices[0].contains("moment"));
+                // A time without a day stays text, so it is said as a time.
+                let what = if ds.fields[0].ty == FieldType::DateTime { "1 date-time was" } else { "1 date or time value was" };
+                assert_eq!(
+                    notices[0].as_str(),
+                    format!("{what} rounded to the microsecond, as more digits than that aren't kept, in 'moment'")
+                );
                 assert_eq!(notices[0].loss, Some(crate::loss::LossCode::ChangedRounded));
+                assert_eq!(ds.fields[0].ty == FieldType::DateTime, serial != "0.123456789");
+            }
+            if serial == "45000.123456789" {
+                assert_eq!(ds.value(0, 0).to_string(), "2023-03-15T02:57:46.666569");
+            }
+            if serial == "45000.000001428896" {
+                assert_eq!(ds.value(0, 0).to_string(), "2023-03-15T00:00:00.123457");
             }
             if serial == "0.500001" {
                 assert_eq!(ds.fields[0].ty, FieldType::Text);
@@ -832,6 +1077,9 @@ mod tests {
             }
             if serial == "0.123456789" {
                 assert_eq!(ds.value(0, 0).to_string(), "02:57:46.666570");
+            }
+            if serial == "45000.1" {
+                assert_eq!(ds.value(0, 0).to_string(), "2023-03-15T02:24:00");
             }
         }
     }
@@ -845,9 +1093,8 @@ mod tests {
             let rows: Vec<String> =
                 cells.iter().map(|c| if *c == "x" { (*c).to_string() } else { format!(r#"<c s="0"><v>{c}</v></c>"#) }).collect();
             let book = xlsx(&[("Dates", &[&["a"], &[&rows[0]], &[&rows[1]], &[&rows[2]]])]);
-            let mut entries = crate::zip::read(&book).unwrap();
-            entries.push(("xl/styles.xml".into(), br#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>"#.to_vec()));
-            read(&crate::zip::write(&entries).unwrap(), "dates", None, &CsvOptions::default()).unwrap()
+            let book = styled_xlsx(&book, 14, false);
+            read(&book, "dates", None, &CsvOptions::default()).unwrap()
         };
         // A column of dates: the cell is null and counted.
         let (ds, report) = book(["45000", "60", "45002"]);
@@ -872,10 +1119,9 @@ mod tests {
     fn the_phantom_leap_day_in_a_wkt_column_is_said() {
         let book = |second: &str| {
             let book = xlsx(&[("Places", &[&["name", "wkt"], &["a", "POINT (1 2)"], &["b", second]])]);
-            let mut entries = crate::zip::read(&book).unwrap();
-            entries.push(("xl/styles.xml".into(), br#"<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><cellXfs count="1"><xf numFmtId="14"/></cellXfs></styleSheet>"#.to_vec()));
+            let book = styled_xlsx(&book, 14, false);
             let opts = CsvOptions { wkt: Some("wkt".into()), ..CsvOptions::default() };
-            read(&crate::zip::write(&entries).unwrap(), "places", None, &opts).unwrap()
+            read(&book, "places", None, &opts).unwrap()
         };
         let (ds, report) = book(r#"<c s="0"><v>60</v></c>"#);
         assert_eq!(ds.features.len(), 2);

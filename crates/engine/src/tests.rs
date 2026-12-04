@@ -66727,6 +66727,46 @@ fn a_city_models_volumes_come_in_extruded() {
     assert!(s.map().layers.iter().all(|l| l.extrusion.is_none()), "only a reader that knows the type extrudes");
 }
 
+/// A GPX time or a workbook date-time cell with digits past the microsecond is said to be
+/// rounded once when the file is read, and an export of the layer doesn't say it again (#1894).
+#[test]
+fn a_rounded_time_is_said_once() {
+    use base64::Engine;
+    let gpx = r#"<gpx><wpt lat="1" lon="1"><time>2019-07-04T12:30:15.1234567Z</time></wpt></gpx>"#;
+    let book = rustgis_data::sheets::xlsx(&[(
+        "Times",
+        &[&["moment", "longitude", "latitude"], &[r#"<c t="d"><v>2019-07-04T12:30:15.1234567Z</v></c>"#, "10", "20"]],
+    )]);
+    // Removed when the test ends, passing or not (the engine's tests have no tempfile).
+    struct Dir(std::path::PathBuf);
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = Dir(std::env::temp_dir().join(format!("rustgis-rounded-{}-{nanos}", std::process::id())));
+    std::fs::create_dir_all(&dir.0).unwrap();
+    for (what, command, params) in [
+        ("gpx", "layer.addDataText", json!({"fileName": "trip.gpx", "text": gpx})),
+        (
+            "xlsx",
+            "layer.addDataBytes",
+            json!({"fileName": "times.xlsx", "data": base64::engine::general_purpose::STANDARD.encode(&book), "x": "longitude", "y": "latitude"}),
+        ),
+    ] {
+        let mut s = Session::new(Project::default());
+        let rounded = |s: &Session, mark| s.notices_since(mark).iter().filter(|n| n.text.contains("rounded to the microsecond")).count();
+        let mark = s.notice_mark();
+        s.run(command, &params).unwrap();
+        assert_eq!(rounded(&s, mark), 1, "{what}: {:?}", s.notices_since(mark));
+        let id = s.map().layers.first().unwrap().id;
+        let mark = s.notice_mark();
+        s.run("share.exportLayer", &json!({"layer": id, "path": dir.0.join(format!("{what}.csv"))})).unwrap();
+        assert_eq!(rounded(&s, mark), 0, "{what}: {:?}", s.notices_since(mark));
+    }
+}
+
 /// Files read as they are added, on the UI thread in the desktop app (a GeoJSON document that
 /// isn't a FeatureCollection, a KML), stay within 256 MiB whatever the memory (#2408), saying so.
 /// The KML is a sparse file. The GeoJSON is padded with 256 MiB of spaces, which it may end in: a

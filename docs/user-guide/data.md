@@ -167,16 +167,28 @@ and **Data › Layer Templates** adds empty layers with ready-made schemas to dr
 Dates and date-times remain typed when reading Shapefile, GeoPackage, GeoParquet, local
 FlatGeobuf, FileGDB, workbook date cells and GPX timestamps. Ordinary spreadsheet text that
 looks like a date stays text. A workbook column mixing date cells with ordinary text is read
-entirely as text; clean that column in the workbook before using date operations.
+entirely as text; clean that column in the workbook before using date operations. Empty cells and
+`<Null>` cells don't count as text there: they are read as empty values.
 Invalid dates become empty values with a notice naming the fields
 and counting the values; dates cover years 1–9999. Fractional seconds are kept to microseconds:
-digits past the sixth (nanosecond timestamps in Parquet, text read from a GeoPackage or FlatGeobuf, or
-converted by Convert Field) are rounded to the nearest microsecond, and a read says how many values it
-rounded and in which fields. Text typed in, kept in a project, read from GPX or compared in a
-where clause isn't rounded: with more digits than that it isn't a date. Floating-point serial dates in workbooks and FileGDB are rounded
-the same way, with a notice when rounding is needed. A workbook's 1900-02-29 (serial 60, a day
+digits past the sixth (nanosecond timestamps in Parquet, text read from a GeoPackage, FlatGeobuf,
+GPX timestamps or workbook date cells, or converted by Convert Field) are rounded to the nearest
+microsecond, and a read says how many values it rounded and in which fields. Text typed in, kept in a
+project or compared in a where clause isn't rounded: with more digits than that it isn't a date.
+Floating-point serial dates in workbooks and FileGDB are rounded the same way, with a notice only
+when the serial holds more than a microsecond can say (a whole minute or second isn't reported).
+A FileGDB serial is a binary number: it counts as holding no more than its microsecond when it is
+the nearest such number to it, or what a program computes for it (days plus the day's fraction,
+or seconds or milliseconds since 1970 turned into days). A workbook's serial may also be the
+number's 15-digit text, which holds a time to only a few microseconds: a whole second or
+millisecond written that way reads as itself, not the nearest microsecond, so a time stored to the
+microsecond near a whole second or millisecond may read as that second or millisecond, without a
+notice. How near depends on the day: about 4 microseconds before 2173, up to about 43 to the year
+4637, and up to about 432 after. A workbook's 1900-02-29 (serial 60, a day
 that never existed) is read as empty and counted, in a column of dates or any other.
-Times without a day stay text; Parquet clocks retain `Z` when declared UTC.
+Times without a day stay text. In a workbook of the 1904 date system, though, a time-only cell
+reads as a date-time on 1904-01-01: the reader can't tell a time format from a date format there.
+Parquet clocks retain `Z` when declared UTC.
 
 GeoParquet exports use native dates and microsecond timestamps. Zoned date-times are written
 as UTC instants, with a notice when their displayed offsets change; unzoned times stay unzoned.

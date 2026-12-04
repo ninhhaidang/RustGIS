@@ -492,6 +492,18 @@ pub fn not_utf8_note(fields: &[crate::Field], counts: &[usize], encoding: &str) 
 /// whole numbers past 2^53 to the nearest decimal number a Double field holds. Names the first five
 /// fields. `None` when there were none.
 pub fn rounded_dates_note(fields: &[crate::Field], counts: &[usize]) -> Option<crate::loss::Note> {
+    rounded_note(fields, counts, ("date-time", "date-times"))
+}
+
+/// [`rounded_dates_note`], for a reader whose serial dates may be kept as text (a time without a
+/// day): said as date or time values when a counted field isn't a date-time field.
+pub(crate) fn rounded_serials_note(fields: &[crate::Field], counts: &[usize]) -> Option<crate::loss::Note> {
+    let date_times = fields.iter().zip(counts).all(|(f, n)| *n == 0 || f.ty == crate::FieldType::DateTime);
+    rounded_note(fields, counts, if date_times { ("date-time", "date-times") } else { ("date or time value", "date or time values") })
+}
+
+/// [`rounded_dates_note`], its date-times called by `noun` (one, many).
+fn rounded_note(fields: &[crate::Field], counts: &[usize], noun: (&str, &str)) -> Option<crate::loss::Note> {
     let total: usize = counts.iter().sum();
     if total == 0 {
         return None;
@@ -512,7 +524,7 @@ pub fn rounded_dates_note(fields: &[crate::Field], counts: &[usize]) -> Option<c
             )
         }
         _ => {
-            let what = if total == 1 { "1 date-time was".to_string() } else { format!("{total} date-times were") };
+            let what = if total == 1 { format!("1 {} was", noun.0) } else { format!("{total} {} were", noun.1) };
             format!(
                 "{what} rounded to the microsecond, as more digits than that aren't kept, in {}",
                 crate::io::named_fields(fields, counts)
