@@ -35499,6 +35499,24 @@ fn serve_gated(
     serve_with(body, ranges, gate, 0, 0)
 }
 
+/// Reads a whole request head (up to the blank line) into `buf` and returns its length. One
+/// `read` can return only the first TCP segment, with the `Range` header still on its way, which
+/// answered a ranged request with the whole file. `after_read` is told how many bytes each `read`
+/// took, so a test can tell when a fragment has been consumed.
+fn read_request_head(s: &mut impl std::io::Read, buf: &mut [u8], mut after_read: impl FnMut(usize)) -> usize {
+    let mut read = 0;
+    while read < buf.len() && !buf[..read].windows(4).any(|w| w == b"\r\n\r\n") {
+        match s.read(&mut buf[read..]) {
+            Ok(0) | Err(_) => break,
+            Ok(n) => {
+                read += n;
+                after_read(read);
+            }
+        }
+    }
+    read
+}
+
 /// [`serve_gated`], refusing the first `refuse` requests (see [`serve_refusing_first`]), and every
 /// request from the `refuse_from`th on (see [`serve_refusing_from`]; 0 for none).
 fn serve_with(
@@ -35508,7 +35526,7 @@ fn serve_with(
     refuse: usize,
     refuse_from: usize,
 ) -> (String, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
-    use std::io::{Read, Write};
+    use std::io::Write;
     let refusals = std::sync::Arc::new(std::sync::Mutex::new(refuse));
     let seen = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
@@ -35524,8 +35542,8 @@ fn serve_with(
             let Ok(mut s) = stream else { continue };
             let (body, count, gate, refusals, seen) = (body.clone(), count.clone(), gate.clone(), refusals.clone(), seen.clone());
             std::thread::spawn(move || {
-                let mut buf = [0u8; 4096];
-                let read = s.read(&mut buf).unwrap_or(0);
+                let mut buf = [0u8; 8192];
+                let read = read_request_head(&mut s, &mut buf, |_| {});
                 // Refused from the `refuse_from`th request on: a file whose tiles can't be read.
                 let nth = seen.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                 if refuse_from > 0 && nth >= refuse_from {
@@ -35577,6 +35595,39 @@ fn serve_with(
         }
     });
     (format!("http://{addr}"), sent)
+}
+
+/// The fixture server reads a request head that arrives in pieces to its end, so a ranged request
+/// is not answered with the whole file because the `Range` header was still on its way.
+#[test]
+fn fixture_server_reads_a_request_head_that_arrives_in_pieces() {
+    use std::io::Write;
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = listener.local_addr().unwrap();
+    let (consumed_tx, consumed_rx) = std::sync::mpsc::channel::<usize>();
+    let (head_tx, head_rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let (mut s, _) = listener.accept().unwrap();
+        let mut buf = [0u8; 8192];
+        let read = read_request_head(&mut s, &mut buf, |n| {
+            let _ = consumed_tx.send(n);
+        });
+        let _ = head_tx.send(String::from_utf8_lossy(&buf[..read]).into_owned());
+    });
+    let first = b"GET /f HTTP/1.1\r\nHost: x\r\n";
+    let mut c = std::net::TcpStream::connect(addr).unwrap();
+    c.write_all(first).unwrap();
+    c.flush().unwrap();
+    // The second fragment goes out only once the server has consumed the whole first one, so the
+    // head cannot arrive in a single read.
+    let deadline = std::time::Duration::from_secs(10);
+    let mut consumed = 0;
+    while consumed < first.len() {
+        consumed = consumed_rx.recv_timeout(deadline).expect("the server read the first fragment");
+    }
+    c.write_all(b"Range: bytes=10-19\r\n\r\n").unwrap();
+    let head = head_rx.recv_timeout(deadline).expect("the server read the whole request head");
+    assert!(head.ends_with("Range: bytes=10-19\r\n\r\n"), "{head}");
 }
 
 /// A static collection laid out by date (JAXA Earth's) as a data cube: no search, the period's
