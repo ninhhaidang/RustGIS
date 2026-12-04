@@ -257,7 +257,7 @@ pub fn explode(g: &Geometry) -> Vec<Geometry> {
 fn polygons(ds: &Dataset, rows: &[usize]) -> Vec<(usize, geo::MultiPolygon<f64>, geo::Rect<f64>)> {
     rows.iter()
         .filter_map(|r| {
-            let mp = ds.features.get(*r)?.geometry.as_ref().and_then(to_multipolygon)?.orient(Direction::Default);
+            let mp = ds.features.geometry(*r).and_then(to_multipolygon)?.orient(Direction::Default);
             let bb = mp.bounding_rect()?;
             Some((*r, mp, bb))
         })
@@ -413,7 +413,7 @@ pub fn self_intersections(ds: &Dataset, rows: &[usize]) -> Checked {
             return Checked { errors: out, complete: false, skipped };
         }
         crate::control::reached(i);
-        let Some(g) = ds.features.get(*r).and_then(|f| f.geometry.as_ref()) else { continue };
+        let Some(g) = ds.features.geometry(*r) else { continue };
         let paths: Vec<(Vec<Coord>, bool)> = match g {
             Geometry::Line(parts) => parts.iter().map(|p| (p.clone(), false)).collect(),
             Geometry::Polygon(polys) => polys.iter().flatten().map(|r| (r.clone(), true)).collect(),
@@ -458,7 +458,7 @@ pub fn self_intersections(ds: &Dataset, rows: &[usize]) -> Checked {
 pub fn dangles(ds: &Dataset, rows: &[usize], tol_m: f64) -> Checked {
     let lines: Vec<(usize, Vec<Vec<Coord>>)> = rows
         .iter()
-        .filter_map(|r| match ds.features.get(*r)?.geometry.as_ref()? {
+        .filter_map(|r| match ds.features.geometry(*r)? {
             Geometry::Line(parts) => Some((*r, parts.iter().map(|p| p.iter().map(|c| to_plane(*c)).collect()).collect())),
             _ => None,
         })
@@ -1263,7 +1263,7 @@ pub fn not_covered(ds: &Dataset, rows: &[usize], by: &Dataset) -> Checked {
             return with_skipped(Checked::partial(out), &holds_north, &holds_south);
         }
         crate::control::reached(i);
-        let pts: Vec<Coord> = match ds.features.get(*r).and_then(|f| f.geometry.as_ref()) {
+        let pts: Vec<Coord> = match ds.features.geometry(*r) {
             Some(Geometry::Point(c)) => vec![*c],
             Some(Geometry::MultiPoint(v)) => v.clone(),
             _ => continue,

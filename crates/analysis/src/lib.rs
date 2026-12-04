@@ -920,7 +920,7 @@ fn pole_loop_note(spec: &ToolSpec, inputs: &dyn Inputs, p: &Value, read: impl Fn
                 Box::new(rows.into_iter())
             }
         };
-        let geometries = rows.take_while(|_| control::check().is_ok()).filter_map(|r| ds.features.get(r).and_then(|f| f.geometry.as_ref()));
+        let geometries = rows.take_while(|_| control::check().is_ok()).filter_map(|r| ds.features.geometry(r));
         let (r, f) = rustgis_data::pole_loop_count(geometries);
         if r > 0 {
             layers.push(ds.name.as_str());
@@ -977,7 +977,7 @@ pub fn validate_latitudes(ds: &rustgis_data::Dataset, rows: impl IntoIterator<It
         .into_iter()
         .filter(|&row| {
             let mut invalid = false;
-            if let Some(g) = ds.features.get(row).and_then(|f| f.geometry.as_ref()) {
+            if let Some(g) = ds.features.geometry(row) {
                 g.for_each_coord(|c| invalid |= c.y.abs() > 90.0);
             }
             invalid

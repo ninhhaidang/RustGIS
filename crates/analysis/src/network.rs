@@ -105,7 +105,7 @@ impl Network {
         for (i, r) in rows.iter().enumerate() {
             crate::control::check()?;
             crate::control::reached(i);
-            let Some(line @ Geometry::Line(held)) = ds.features.get(*r).and_then(|f| f.geometry.as_ref()) else { continue };
+            let Some(line @ Geometry::Line(held)) = ds.features.geometry(*r) else { continue };
             // A cost multiplies each edge's length; no value means 1, and zero or less closes the
             // line (impassable).
             let weight = match cost_field.map(|fi| ds.value(*r, fi).as_f64()) {
@@ -876,8 +876,8 @@ pub fn random_points(ds: &Dataset, rows: &[usize], per: usize, seed: u64) -> Vec
             break;
         }
         crate::control::reached(i);
-        let Some(Geometry::Polygon(polys)) = ds.features.get(*r).and_then(|f| f.geometry.as_ref()) else { continue };
-        let e = ds.features.get(*r).and_then(|f| f.geometry.as_ref()).map(|g| g.extent()).unwrap_or_default();
+        let Some(Geometry::Polygon(polys)) = ds.features.geometry(*r) else { continue };
+        let e = ds.features.geometry(*r).map(|g| g.extent()).unwrap_or_default();
         if !usable_polygon_extent(e) {
             continue;
         }
@@ -1208,7 +1208,7 @@ pub fn within_report(ds: &Dataset, rows: &[usize], at: Coord, radius_m: f64) -> 
     let mut out: Vec<(usize, f64)> = rows
         .iter()
         .filter_map(|r| {
-            let own = ds.features.get(*r)?.geometry.as_ref()?;
+            let own = ds.features.geometry(*r)?;
             let converted;
             let g = if lonlat.is_identity() {
                 own
