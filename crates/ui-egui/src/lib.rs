@@ -1631,6 +1631,8 @@ pub struct RustGisApp {
     pub ui: UiState,
     pub map: mapview::MapView,
     pub dialogs: dialogs::Dialogs,
+    /// The Query tab's preview and the last UI pass that requested it.
+    definition_query_count: Option<(u64, matchcount::Count)>,
     pub gp: panes::GpForm,
     /// While a command runs whose file is offered as a download ([`Self::run_offering`]): what is
     /// said once the host takes it.
@@ -2035,6 +2037,7 @@ impl RustGisApp {
             ui,
             map: mapview::MapView::default(),
             dialogs: dialogs::Dialogs::default(),
+            definition_query_count: None,
             gp: panes::GpForm::default(),
             offering: None,
             #[cfg(test)]
@@ -8264,6 +8267,9 @@ impl RustGisApp {
             egui::CentralPanel::default().frame(egui::Frame::NONE.fill(t.canvas)).show(ui, |ui| {
                 mapview::show(self, ui);
             });
+        }
+        if self.definition_query_count.as_ref().is_some_and(|(pass, _)| *pass != ctx.cumulative_pass_nr()) {
+            self.definition_query_count = None;
         }
         // Text typed into a layout element's field, or a text graphic's, the Format pane no
         // longer shows.

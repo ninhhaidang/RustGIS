@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use rustgis_engine::data::raster::Crs;
-use rustgis_engine::data::{Dataset, Feature, query};
+use rustgis_engine::data::{Dataset, Feature, GeometryType, query};
 
 use crate::Slot;
 
@@ -55,6 +55,7 @@ struct Key {
     fields: u64,
     windowed: bool,
     held_in: Crs,
+    geometry_type: GeometryType,
 }
 
 impl Key {
@@ -63,6 +64,7 @@ impl Key {
             && self.layer == layer
             && self.windowed == ds.windowed
             && self.held_in == ds.held_in
+            && self.geometry_type == ds.geometry_type
             && self.rows.ptr_eq(&ds.features.allocation_key())
             && self.fields == crate::exprcomplete::fields_key(ds)
     }
@@ -82,6 +84,9 @@ enum State {
 pub struct Count {
     key: Option<Key>,
     state: Option<State>,
+    validation: Option<Result<query::Expr, String>>,
+    #[cfg(test)]
+    pub(crate) validations: usize,
     stop: Arc<AtomicBool>,
     /// How many counts were started (a clause that doesn't read starts none): once per change, not
     /// once per frame.
@@ -103,10 +108,56 @@ impl Count {
     /// clause, layer or set of rows starts a count (and stops the one before); the answer is kept
     /// while they stay as they were. `off_frame`: count on a thread of its own, else here.
     pub(crate) fn of(&mut self, ctx: &egui::Context, text: &str, layer: &str, ds: &Dataset, off_frame: bool) -> Shown {
-        let current = self.key.as_ref().is_some_and(|k| k.is(text, layer, ds));
-        if !current {
-            self.start(ctx, text, layer, ds, off_frame);
-        } else if let Some(State::Counting(slot)) = &self.state {
+        if self.prepare(text, layer, ds) {
+            // Reject syntax errors here. Full geometry validation runs with the count.
+            if let Err(error) = query::parse_fields(text, ds) {
+                self.state = Some(State::Done(Answer::Invalid(error)));
+            } else {
+                let text = text.to_string();
+                self.launch(ctx, ds, off_frame, move |ds, stop| count(&text, ds, stop));
+            }
+        } else {
+            self.land();
+        }
+        self.shown(ctx)
+    }
+
+    /// A definition query must be validated before Apply is enabled, even if the count is hidden
+    /// or still pending. Keep the full parse for the same clause and rows and give it to the worker.
+    pub(crate) fn definition_query(
+        &mut self,
+        ctx: &egui::Context,
+        text: &str,
+        layer: &str,
+        ds: &Dataset,
+        show_count: bool,
+    ) -> Option<Shown> {
+        self.prepare(text, layer, ds);
+        let parsed = self.validation.get_or_insert_with(|| {
+            #[cfg(test)]
+            {
+                self.validations += 1;
+            }
+            query::parse(text, ds)
+        });
+        let expr = match parsed {
+            Ok(expr) => expr,
+            Err(error) => return Some(Shown::Invalid(error.clone())),
+        };
+        if !show_count {
+            return None;
+        }
+        if self.state.is_none() {
+            let expr = expr.clone();
+            self.launch(ctx, ds, !cfg!(target_arch = "wasm32"), move |ds, stop| count_expr(&expr, ds, stop, || {}));
+        } else {
+            self.land();
+        }
+        Some(self.shown(ctx))
+    }
+
+    fn land(&mut self) {
+        if let Some(State::Counting(slot)) = &self.state {
             let landed = slot.lock().unwrap_or_else(|e| e.into_inner()).take();
             match landed {
                 Some(Ok(a)) => self.state = Some(State::Done(a)),
@@ -114,6 +165,9 @@ impl Count {
                 None => {}
             }
         }
+    }
+
+    fn shown(&self, ctx: &egui::Context) -> Shown {
         match &self.state {
             Some(State::Done(Answer::Rows(n))) => Shown::Rows(*n),
             Some(State::Done(Answer::Invalid(e))) => Shown::Invalid(e.clone()),
@@ -126,10 +180,15 @@ impl Count {
         }
     }
 
-    fn start(&mut self, ctx: &egui::Context, text: &str, layer: &str, ds: &Dataset, off_frame: bool) {
-        // Whatever was counting is of a clause or rows no longer asked about.
+    /// Cancel any stale work and invalidate both the parse and the count.
+    fn prepare(&mut self, text: &str, layer: &str, ds: &Dataset) -> bool {
+        if self.key.as_ref().is_some_and(|key| key.is(text, layer, ds)) {
+            return false;
+        }
         self.stop.store(true, Ordering::Relaxed);
         self.stop = Arc::default();
+        self.state = None;
+        self.validation = None;
         self.key = Some(Key {
             layer: layer.to_string(),
             text: text.to_string(),
@@ -137,27 +196,31 @@ impl Count {
             fields: crate::exprcomplete::fields_key(ds),
             windowed: ds.windowed,
             held_in: ds.held_in,
+            geometry_type: ds.geometry_type,
         });
-        // The words and fields only: no geometry is read (`parse` reads them all for `$area`), so
-        // a clause that doesn't read is said at once and costs nothing. The full `parse` is the
-        // count's first step, so what it refuses is said as it always was.
-        if let Err(e) = query::parse_fields(text, ds) {
-            self.state = Some(State::Done(Answer::Invalid(e)));
-            return;
-        }
+        true
+    }
+
+    fn launch(
+        &mut self,
+        ctx: &egui::Context,
+        ds: &Dataset,
+        off_frame: bool,
+        count_rows: impl FnOnce(&Dataset, &AtomicBool) -> Option<Answer> + Send + 'static,
+    ) {
         #[cfg(test)]
         {
             self.starts += 1;
         }
         if !off_frame {
-            self.state = Some(State::Done(now(text, ds)));
+            self.state = Some(State::Done(answer_now(|| count_rows(ds, &self.stop))));
             return;
         }
         let slot: Slot<Result<Answer, String>> = Slot::default();
         let land = slot.clone();
-        let (owned, rows, stop, repaint) = (text.to_string(), ds.clone(), self.stop.clone(), ctx.clone());
+        let (rows, stop, repaint) = (ds.clone(), self.stop.clone(), ctx.clone());
         let work = move || {
-            if let Some(a) = guarded(|| count(&owned, &rows, &stop)) {
+            if let Some(a) = guarded(|| count_rows(&rows, &stop)) {
                 *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(Ok(a));
                 repaint.request_repaint();
             }
@@ -203,9 +266,8 @@ fn guarded(f: impl FnOnce() -> Option<Answer>) -> Option<Answer> {
 }
 
 /// The count at once, here (the browser's, on its one thread).
-fn now(text: &str, ds: &Dataset) -> Answer {
-    let never = AtomicBool::new(false);
-    guarded(|| count(text, ds, &never)).unwrap_or_else(|| Answer::Failed(tl!("Counting the matching rows failed unexpectedly").to_string()))
+fn answer_now(count_rows: impl FnOnce() -> Option<Answer>) -> Answer {
+    guarded(count_rows).unwrap_or_else(|| Answer::Failed(tl!("Counting the matching rows failed unexpectedly").to_string()))
 }
 
 /// How many rows `text` matches, as `query::select(text, ds)` has them: looks at `stop` before it
@@ -216,7 +278,7 @@ fn count(text: &str, ds: &Dataset, stop: &AtomicBool) -> Option<Answer> {
 }
 
 /// [`count`], calling `between` after each chunk (a test sets the stop there).
-fn count_between(text: &str, ds: &Dataset, stop: &AtomicBool, mut between: impl FnMut()) -> Option<Answer> {
+fn count_between(text: &str, ds: &Dataset, stop: &AtomicBool, between: impl FnMut()) -> Option<Answer> {
     // A count already superseded (a keystroke ago) doesn't start `parse`'s read of the geometries.
     if stop.load(Ordering::Relaxed) {
         return None;
@@ -225,6 +287,10 @@ fn count_between(text: &str, ds: &Dataset, stop: &AtomicBool, mut between: impl 
         Ok(e) => e,
         Err(e) => return Some(Answer::Invalid(e)),
     };
+    count_expr(&e, ds, stop, between)
+}
+
+fn count_expr(e: &query::Expr, ds: &Dataset, stop: &AtomicBool, mut between: impl FnMut()) -> Option<Answer> {
     let rows = ds.features.len();
     let mut n = 0;
     let mut from = 0;
@@ -233,7 +299,7 @@ fn count_between(text: &str, ds: &Dataset, stop: &AtomicBool, mut between: impl 
             return None;
         }
         let to = from.saturating_add(CHUNK).min(rows);
-        n += (from..to).filter(|r| query::eval(&e, ds, *r)).count();
+        n += (from..to).filter(|r| query::eval(e, ds, *r)).count();
         from = to;
         between();
     }
@@ -243,7 +309,11 @@ fn count_between(text: &str, ds: &Dataset, stop: &AtomicBool, mut between: impl 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgis_engine::data::{Field, FieldType, GeometryType, Value};
+    use rustgis_engine::data::{Field, FieldType, Value};
+
+    fn now(text: &str, ds: &Dataset) -> Answer {
+        answer_now(|| count(text, ds, &AtomicBool::new(false)))
+    }
 
     /// `rows` points with an integer field `n` counting up from 0.
     fn layer(rows: usize) -> Dataset {
