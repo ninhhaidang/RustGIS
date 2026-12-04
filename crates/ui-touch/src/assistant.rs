@@ -50,6 +50,7 @@ pub(crate) struct Chat {
     pub(crate) height: Height,
     /// The provider's settings are shown in place of the conversation.
     settings: bool,
+    reply_history: Option<usize>,
     /// The system's text field open for one of the sheet's fields: its id, the field, and the
     /// provider it was opened for (a provider's settings never take what was typed for another's).
     entering: Option<(String, Field, String)>,
@@ -89,6 +90,7 @@ fn set_chat(ctx: &egui::Context, chat: Chat) {
 pub(crate) fn raise(ctx: &egui::Context, height: Height) {
     let mut state = chat(ctx);
     state.height = height;
+    state.reply_history = None;
     set_chat(ctx, state);
     set_sheet(ctx, Sheet::Assistant);
 }
@@ -323,7 +325,49 @@ pub(crate) fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         }
         _ => conversation(app, ui, t, &mut state),
     }
+    if set_up == Setup::Ready
+        && !settings
+        && let Some(index) = state.reply_history
+    {
+        if reply_history_sheet(app, &ctx, t, index) {
+            state.reply_history = None;
+        }
+    } else {
+        state.reply_history = None;
+    }
     set_chat(&ctx, state);
+}
+
+fn reply_history_sheet(app: &mut RustGisApp, ctx: &egui::Context, t: &Tokens, index: usize) -> bool {
+    let Some(details) = assistant::reply_history_details(app, index) else { return true };
+    let id = egui::Id::unique("touch_assistant_reply_history");
+    let area = egui::Modal::default_area(id).anchor(egui::Align2::CENTER_BOTTOM, egui::vec2(0.0, -8.0));
+    let response = egui::Modal::new(id).area(area).show(ctx, |ui| {
+        let width = (ctx.content_rect().width() - 40.0).clamp(TARGET, 360.0);
+        ui.set_width(width);
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
+        ui.heading(details.label);
+        egui::ScrollArea::vertical().max_height((ctx.content_rect().height() - 160.0).max(TARGET)).show(ui, |ui| {
+            if !details.changes.is_empty() {
+                ui.label(&details.changes);
+            }
+            if let Some(note) = details.files_note {
+                ui.label(note);
+            }
+            if let Some(reason) = details.unavailable {
+                ui.label(reason);
+            }
+        });
+        let label = if details.redo { tl!("Redo") } else { tl!("Undo") };
+        let apply = action(ui, t, label, width, true, details.unavailable.is_none());
+        let close = action(ui, t, tl!("Close"), width, false, true);
+        (apply, close)
+    });
+    let (apply, close) = response.inner;
+    if apply {
+        assistant::apply_reply_history(app, index, ctx);
+    }
+    apply || close || response.should_close()
 }
 
 /// The sheet's heading: the button that makes it taller or shorter, the settings, a new
@@ -444,7 +488,9 @@ fn conversation(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat)
         .stick_to_bottom(true)
         .show(ui, |ui| {
             ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Wrap);
-            messages(app, ui, t);
+            if let Some(index) = messages(app, ui, t) {
+                state.reply_history = Some(index);
+            }
             if assistant::can_continue(app) {
                 let ctx = ui.ctx().clone();
                 if action(ui, t, tl!("Continue"), ui.available_width(), true, true) {
@@ -462,18 +508,38 @@ fn conversation(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat)
 }
 
 /// The conversation's messages, oldest first; the reply arriving, as it streams in.
-fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
+fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) -> Option<usize> {
     if app.assistant.messages().is_empty() && !app.assistant.waiting() {
         let hint = tl!(
             "Ask about the map, or tell the Assistant what to do with it. It runs RustGIS's commands for you. Changes to the project can be undone; files it writes can't."
         );
         ui.label(RichText::new(hint).size(15.0).color(t.text_dim));
-        return;
+        return None;
     }
+    let mut undo = None;
     for line in assistant::lines(app) {
-        match line {
-            assistant::Line::Entry(i, e) => entry(app, ui, t, i, e),
-            assistant::Line::Steps(steps) => shared_steps(app, ui, t, &steps),
+        let index = match line {
+            assistant::Line::Entry(i, Entry::Assistant(text)) => {
+                let clicked = assistant::complete_reply(app, ui, text, t, i, true);
+                ui.add_space(4.0);
+                if clicked {
+                    undo = Some(i);
+                }
+                None
+            }
+            assistant::Line::Entry(i, e) => {
+                entry(app, ui, t, i, e);
+                Some(i)
+            }
+            assistant::Line::Steps(steps) => {
+                shared_steps(app, ui, t, &steps);
+                steps.calls.last().map(|(i, _)| *i)
+            }
+        };
+        if let Some(index) = index
+            && assistant::reply_history_icon(app, ui, index, true)
+        {
+            undo = Some(index);
         }
     }
     if !app.assistant.busy()
@@ -484,7 +550,7 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     if app.assistant.waiting() {
         match app.assistant.preview() {
             Some(text) => {
-                assistant::reply(ui, text, t, app.assistant.messages().len(), false);
+                assistant::reply(ui, text, t, app.assistant.messages().len());
                 ui.spinner();
             }
             None => {
@@ -495,6 +561,7 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
             }
         }
     }
+    undo
 }
 
 /// One entry of the conversation, `i` its place in it.
@@ -512,10 +579,7 @@ fn entry(app: &RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, e: &Entry) {
             });
             ui.add_space(4.0);
         }
-        Entry::Assistant(text) => {
-            assistant::reply(ui, text, t, i, true);
-            ui.add_space(4.0);
-        }
+        Entry::Assistant(_) => {}
         Entry::Tool { name, summary, result, error } => {
             let (mark, ink) = if *error { ("✗", t.red) } else { ("✓", t.green) };
             let call = assistant::plain_call(app, name, summary);
@@ -1272,6 +1336,71 @@ mod tests {
         held.frame(Vec::new());
         assert!(held.find("Worked through 2 actions").is_none());
         assert!(held.find("✓ Fixed Zoom In").is_some());
+    }
+
+    #[test]
+    fn reply_history_icon_opens_a_phone_confirmation_sheet() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+
+        let mut app = RustGisApp::with_sample();
+        app.chrome = Some(crate::chrome);
+        let replies = std::cell::RefCell::new(std::collections::VecDeque::from([
+            command("rename", "layer.rename", json!({"layer": "Cities", "name": "Capital cities"})),
+            say("Renamed the Cities layer."),
+        ]));
+        app.services.http = Some(Box::new(move |request, slot| {
+            if request.method == "POST"
+                && let Some(reply) = replies.borrow_mut().pop_front()
+            {
+                *slot.lock().unwrap() = Some(Ok(HttpResponse { status: 200, body: reply.to_string().into_bytes(), headers: vec![] }));
+            }
+        }));
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(360.0, 760.0)).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                app.logic(ui.ctx());
+                app.ui(ui);
+            },
+            app,
+        );
+        let ctx = h.ctx.clone();
+        let app = h.state_mut();
+        assistant::open(app, &ctx);
+        let mut cfg = app.assistant.config().cloned().unwrap();
+        let previous = (cfg.clone(), app.assistant.remember_key());
+        assistant::choose_provider(app, &mut cfg, "custom", &ctx);
+        cfg.model = "test".into();
+        cfg.key.clear();
+        assistant::pause_choice(&mut cfg, None);
+        assistant::apply_settings(app, cfg, previous, &ctx);
+        raise(&h.ctx, Height::Full);
+        let before = h.state().session.state();
+        crate::run(h.state_mut(), "ui.pane.assistant", json!({"ask": "Rename the Cities layer."}));
+        h.run_steps(8);
+        let after = h.state().session.state();
+        assert_ne!(after, before);
+        let icon = h.get_by_role_and_label(egui::Role::Button, "Undo this reply");
+        assert!(icon.rect().height() >= 44.0 && icon.rect().width() >= 44.0);
+        icon.click();
+        h.run_steps(4);
+        assert_eq!(h.state().session.state(), after);
+        h.get_by_label("Rename");
+        h.get_by_role_and_label(egui::Role::Button, "Undo").click();
+        h.run_steps(6);
+        assert_eq!(h.state().session.state(), before);
+
+        h.get_by_role_and_label(egui::Role::Button, "Redo this reply").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::Button, "Redo").click();
+        h.run_steps(6);
+        assert_eq!(h.state().session.state(), after);
+
+        h.state_mut().run("layer.rename", json!({"layer": "Capital cities", "name": "User cities"})).unwrap();
+        h.set_size(egui::vec2(800.0, 360.0));
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::Role::Button, "Undo this reply").click();
+        h.run_steps(4);
+        h.get_by_label("Undo the later changes first.");
+        assert!(h.get_by_role_and_label(egui::Role::Button, "Undo").accesskit_node().is_disabled());
     }
 
     #[test]

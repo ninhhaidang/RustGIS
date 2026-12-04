@@ -191,6 +191,29 @@ pub fn target(call: &ToolCall) -> Option<(String, Value)> {
     }
 }
 
+/// An allowed call may leave files behind, even after its project edits are undone.
+pub(crate) fn may_touch_files(s: &Session, call: &ToolCall) -> bool {
+    use rustgis_engine::policy::{Effect, command_effects};
+
+    let touches_files = |id: &str, params: &Value| {
+        s.registry.get(id).map_or_else(
+            || id.starts_with(rustgis_engine::plugins::PREFIX),
+            |spec| {
+                let effects = command_effects(spec, params);
+                [Effect::Files, Effect::Plugin, Effect::Automation, Effect::Unreviewed].into_iter().any(|effect| effects.contains(effect))
+            },
+        )
+    };
+    match call.name.as_str() {
+        "snapshot" => rustgis_engine::policy::snapshot_save_path(&call.args).is_some(),
+        "run" => call.args.get("script").and_then(Value::as_str).is_some_and(|script| {
+            rustgis_engine::cmd::workflows::script_commands(script)
+                .is_ok_and(|lines| lines.iter().any(|(_, id, params)| touches_files(id, params)))
+        }),
+        _ => target(call).is_some_and(|(id, params)| touches_files(&id, &params)),
+    }
+}
+
 /// Whether a successfully executed tool explicitly chose a layer, even if it was already active.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn selects_layer(name: &str, args: &Value) -> bool {
@@ -490,6 +513,17 @@ pub fn run(s: &mut Session, call: &ToolCall, scope: Scope, permit: Option<Permit
 
 /// Runs a call with a per-result token estimate, capped by the absolute ceiling.
 pub fn run_with_budget(s: &mut Session, call: &ToolCall, tokens: usize, scope: Scope, permit: Option<Permit>) -> Result<String, String> {
+    run_tracking_pending(s, call, tokens, scope, permit).map(|(content, _)| content)
+}
+
+/// Tracks deferred edits before the provider's output budget can omit the pending marker.
+pub(crate) fn run_tracking_pending(
+    s: &mut Session,
+    call: &ToolCall,
+    tokens: usize,
+    scope: Scope,
+    permit: Option<Permit>,
+) -> Result<(String, bool), String> {
     // Script failures are structured JSON: clean their error field before serialization.
     if call.name == "run" {
         return run_script(s, call, tokens, scope, permit);
@@ -551,7 +585,13 @@ impl CommandCompletion {
 }
 
 /// Retains the initiating scope and one-use permit while assembling ordinary tool results.
-fn run_with_budget_inner(s: &mut Session, call: &ToolCall, tokens: usize, scope: Scope, permit: Option<Permit>) -> Result<String, Failure> {
+fn run_with_budget_inner(
+    s: &mut Session,
+    call: &ToolCall,
+    tokens: usize,
+    scope: Scope,
+    permit: Option<Permit>,
+) -> Result<(String, bool), Failure> {
     if matches!(call.name.as_str(), "run_command" | "run_tool") {
         if call.name == "run_command" && str_arg(&call.args, "command").is_some_and(|id| id.starts_with("ui.")) {
             return Err("ui.* commands only open panes and dialogs; the assistant can't use them".into());
@@ -563,12 +603,30 @@ fn run_with_budget_inner(s: &mut Session, call: &ToolCall, tokens: usize, scope:
             None => s.run_scoped(scope, &engine),
         }
         .map_err(|e| Failure::Clean(error_with_notices(e, s, &said, tokens)))?;
-        return Ok(command_result(s, result, &before, &said, tokens));
+        let pending = pending_call_edit(s, call, &result);
+        return Ok((command_result(s, result, &before, &said, tokens), pending));
     }
     if permit.is_some() {
         return Err("this approval is for an executable call".into());
     }
-    s.with_scope(scope, |s| run_read(s, call, tokens))?.map_err(Failure::Plain)
+    s.with_scope(scope, |s| run_read(s, call, tokens))?.map(|content| (content, false)).map_err(Failure::Plain)
+}
+
+pub(crate) fn pending_call_edit(s: &Session, call: &ToolCall, result: &Value) -> bool {
+    let id = if call.name == "run_tool" { "gp.run" } else { call.args.get("command").and_then(Value::as_str).unwrap_or_default().trim() };
+    if id == "script.run" { pending_script_edit(s, result) } else { pending_edit(s, id, result) }
+}
+
+fn pending_script_edit(s: &Session, result: &Value) -> bool {
+    result.get("ran").and_then(Value::as_array).into_iter().flatten().any(|line| {
+        let id = line.get("command").and_then(Value::as_str).unwrap_or_default();
+        line.get("result").is_some_and(|result| pending_edit(s, id, result))
+    })
+}
+
+fn pending_edit(s: &Session, id: &str, result: &Value) -> bool {
+    result.get("pending").and_then(Value::as_bool) == Some(true)
+        && s.registry.get(id).map_or_else(|| id.starts_with(rustgis_engine::plugins::PREFIX), |spec| spec.changes_project())
 }
 
 fn run_read(s: &mut Session, call: &ToolCall, tokens: usize) -> Result<String, String> {
@@ -866,7 +924,7 @@ fn with_new_layers(r: Value, s: &Session, before: &[(String, Vec<u32>)]) -> Valu
 /// to the project is kept (files it wrote stay). The answer is
 /// `{success, result, lines, layersAdded, notices, losses, error, duration_s}`, where `result` is the
 /// last command's; a failure is an `Err` holding the same JSON.
-fn run_script(s: &mut Session, call: &ToolCall, tokens: usize, scope: Scope, permit: Option<Permit>) -> Result<String, String> {
+fn run_script(s: &mut Session, call: &ToolCall, tokens: usize, scope: Scope, permit: Option<Permit>) -> Result<(String, bool), String> {
     let a = &call.args;
     // Untrimmed, so errors name the same lines the caller wrote.
     let script = a
@@ -888,12 +946,13 @@ fn run_script(s: &mut Session, call: &ToolCall, tokens: usize, scope: Scope, per
     match r {
         Ok(v) => {
             let ran = v.get("ran").and_then(Value::as_array);
+            let pending = pending_script_edit(s, &v);
             let last = ran.and_then(|r| r.last()).and_then(|l| l.get("result")).cloned().unwrap_or(Value::Null);
             let added = with_new_layers(json!({}), s, &before).get("layersAdded").cloned().unwrap_or_else(|| json!([]));
             let out = json!({"success": true, "result": last, "lines": ran.map_or(0, Vec::len), "layersAdded": added,
                 "notices": notices, "error": null, "duration_s": secs});
             let (out, withheld) = public_projection(out);
-            Ok(finish_with_losses(s, out, losses, tokens, withheld, true))
+            Ok((finish_with_losses(s, out, losses, tokens, withheld, true), pending))
         }
         Err(e) => {
             let e = public_error(&e);
@@ -1639,6 +1698,29 @@ pub fn context(s: &Session) -> String {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn pending_add_url_in_script_run_command_blocks_reply_undo() {
+        let mut s = Session::new(rustgis_engine::Project::default());
+        let params = json!({"script": r#"layer.addUrl {"url":"https://example.org/cities.geojson"}"#});
+        let result = s.run_leaving_downloads("script.run", &params).unwrap();
+        assert_eq!(result["ran"][0]["result"]["pending"], true);
+        let call = ToolCall { id: "script".into(), name: "run_command".into(), args: json!({"command": "script.run", "params": params}) };
+        assert!(pending_call_edit(&s, &call, &result));
+    }
+
+    #[test]
+    fn pending_token_requests_do_not_block_reply_undo() {
+        let mut s = Session::new(rustgis_engine::Project::default());
+        let pending = json!({"id": "test-connection", "pending": true});
+        for id in ["connection.generateToken", "connection.tokenStatus"] {
+            assert!(!pending_edit(&s, id, &pending), "{id} cannot edit the project");
+        }
+
+        let id = "layer.addUrl";
+        let pending = s.run_leaving_downloads(id, &json!({"url": "https://example.org/cities.geojson"})).unwrap();
+        assert!(pending_edit(&s, id, &pending));
+    }
+
     /// Returned tool and fetch errors are cleaned before active patterns can damage URLs;
     /// successful values and the original call remain outside the generated-error projection.
     #[cfg(not(target_arch = "wasm32"))]

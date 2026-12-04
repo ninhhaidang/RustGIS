@@ -343,6 +343,11 @@ impl HistoryJump {
     pub(crate) fn undo(position: (u64, u64), total: usize) -> Self {
         Self { command: "edit.undo", position, total, done: 0, cancel_pressed: false }
     }
+
+    /// Restores a reply with the same progress and cancellation as an Undo jump.
+    pub(crate) fn redo(position: (u64, u64), total: usize) -> Self {
+        Self { command: "edit.redo", position, total, done: 0, cancel_pressed: false }
+    }
 }
 
 /// Advances a jump within the frame budget. Each step uses the UI's normal undo/redo cleanup.
@@ -524,22 +529,36 @@ pub fn status_bar(app: &mut RustGisApp, ui: &mut Ui) {
         });
 }
 
+/// The jump's progress and Cancel on the desktop status bar or the phone's work strip.
+fn history_jump_status(app: &mut RustGisApp, ui: &mut Ui) -> bool {
+    let Some(jump) = &mut app.ui.history_jump else { return false };
+    let action = if jump.command == "edit.undo" { tl_raw!("Undo") } else { tl_raw!("Redo") };
+    let words = crate::i18n::fmt(
+        "{action} {done} of {total}",
+        &[("action", action), ("done", &jump.done.to_string()), ("total", &jump.total.to_string())],
+    );
+    let cancel = if app.chrome.is_some() {
+        let button = ui.add(egui::Button::new(egui::RichText::new(tl!("Cancel")).size(16.0)).min_size(vec2(FINGER_CANCEL, FINGER)));
+        ui.label(egui::RichText::new(words).size(14.0));
+        button
+    } else {
+        ui.label(words);
+        ui.small_button(tl!("Cancel"))
+    }
+    .on_hover_text(tl!("Stop at the state reached so far"));
+    // A press and its release may arrive in different frames.
+    jump.cancel_pressed = cancel.is_pointer_button_down_on();
+    if cancel.clicked() {
+        app.ui.history_jump = None;
+    }
+    true
+}
+
 /// The status bar's readouts and the work under way, left to right: the scale, the camera, the
 /// pointer's coordinates and the map's system, the selection, and jobs with their Cancel.
 fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     ui.spacing_mut().item_spacing = vec2(10.0, 0.0);
-    if let Some(jump) = &mut app.ui.history_jump {
-        let action = if jump.command == "edit.undo" { tl_raw!("Undo") } else { tl_raw!("Redo") };
-        ui.label(crate::i18n::fmt(
-            "{action} {done} of {total}",
-            &[("action", action), ("done", &jump.done.to_string()), ("total", &jump.total.to_string())],
-        ));
-        let cancel = ui.small_button(tl!("Cancel")).on_hover_text(tl!("Stop at the state reached so far"));
-        // A press and its release may arrive in different frames.
-        jump.cancel_pressed = cancel.is_pointer_button_down_on();
-        if cancel.clicked() {
-            app.ui.history_jump = None;
-        }
+    if history_jump_status(app, ui) {
         sep(ui, t);
     }
     // Scale: typed (1:12,345, 12345, 25k, …) and set with Enter, or picked from the
@@ -790,12 +809,15 @@ pub(crate) fn background_busy(app: &RustGisApp) -> bool {
     if app.export_job.is_some() || crate::readjob::showing(app) || sources_opening(app) || !app.session.plugin_summaries().is_empty() {
         return true;
     }
-    !app.ui.downloads.is_empty() || reads_under_way(app)
+    app.ui.history_jump.is_some() || !app.ui.downloads.is_empty() || reads_under_way(app)
 }
 
 /// That work's progress and Cancel, as the status bar draws them, for a shell without one.
 pub(crate) fn background_status(app: &mut RustGisApp, ui: &mut Ui) {
     let t = Tokens::get(ui.ctx());
+    if history_jump_status(app, ui) {
+        sep(ui, &t);
+    }
     #[cfg(not(target_arch = "wasm32"))]
     if app.export_job.is_some() {
         crate::exportjob::status(app, ui, &t);

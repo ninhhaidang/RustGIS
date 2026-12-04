@@ -415,6 +415,7 @@ fn undeclared_external_tools_refuse_by_id_and_display_name() {
             ("run", json!({"script": format!("gp.run {}", json!({"tool": tool, "params": {}}))})),
         ] {
             let c = ToolCall { id: "envelope".into(), name: name.into(), args: args.clone() };
+            assert!(tools::may_touch_files(&s, &c), "{name} must be conservative about unreviewed tools");
             if name == "run_command" {
                 assert_eq!(tools::target(&c), Some(("gp.run".into(), json!({"tool": tool, "params": {}}))));
             }
@@ -439,6 +440,7 @@ fn undeclared_external_tools_refuse_by_id_and_display_name() {
         args: json!({"tool": "Buffer", "params": {"input": "Cities", "distance": 10}}),
     };
     assert!(tools::gate(&s, &built_in).is_none(), "the built-in name wins");
+    assert!(!tools::may_touch_files(&s, &built_in));
     assert!(tools::policy_call(&built_in).is_ok());
 }
 
@@ -4459,6 +4461,25 @@ fn acp_agents_are_put_in_a_mode_that_works_and_asks_or_acts_alone() {
     s.line(r#"{"jsonrpc":"2.0","id":0,"result":{"protocolVersion":1}}"#);
     let (out, _) = s.line(r#"{"jsonrpc":"2.0","id":1,"result":{"sessionId":"g"}}"#);
     assert_eq!(method(&out[0])["method"], "session/prompt");
+}
+
+#[test]
+fn background_delegation_marks_the_reply_as_potentially_editing_later() {
+    let mut s = sample();
+    let mut a = Agent::new(cfg("openai"), &s);
+    a.set_harnesses(vec![crate::acp::AgentSpec::from_id("claude-code").unwrap()]);
+    a.set_agents_auto(true);
+    assert!(matches!(a.ask("Rename the cities and delegate the rest.", &s), Step::Send(_)));
+    let call = calls("delegate", json!({"task": "Update the map", "agent": "claude-code"}));
+    assert!(matches!(a.receive(a.generation(), ok(call), &mut s), Step::Send(_)));
+    assert_eq!(a.receive(a.generation(), ok(say("The agent is working on it.")), &mut s), Step::Done);
+    assert!(a.threads()[0].working);
+    assert!(a.turn_has_late_edit());
+
+    assert!(matches!(a.ask("Send a follow-up.", &s), Step::Send(_)));
+    let call = calls("delegate", json!({"task": "Update the map", "thread": "claude-code-1"}));
+    assert!(matches!(a.receive(a.generation(), ok(call), &mut s), Step::Send(_)));
+    assert!(!a.turn_has_late_edit(), "a refused follow-up did not start new work");
 }
 
 #[test]

@@ -18,7 +18,13 @@ Each step it takes shows in the conversation (click one to see its parameters an
 It can run several commands in one step, which one Ctrl+Z takes back together. Project edits use
 the usual undo history, so Ctrl+Z takes them back; undo does not remove exported files or reverse
 actions outside the project. Check the tool results and map rather than relying only on the
-model's reply. At the default [**Ask** access level](#access), choose **Allow** or **Decline**
+model's reply. The Undo arrow below a reply takes back its project edits together. Hover over it
+to see what changed, or tap the arrow on a phone to open the details and confirm. Undo any later
+changes first. If Undo History no longer reaches the whole reply, the details explain why the
+action is unavailable. Once the whole reply is undone, the Redo arrow restores its edits.
+The details for a reply that uses files say “Any files this reply touched stay where they are.”
+
+At the default [**Ask** access level](#access), choose **Allow** or **Decline**
 when a command would read or write files, connect to an address on the internet, run a plugin,
 script, task or model, or replace the project. SQL queries also ask because SQL can access files
 and the network. **Don't ask again for exactly this action** remembers the exact command and all

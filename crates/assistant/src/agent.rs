@@ -125,6 +125,9 @@ pub struct Agent {
     pub config: Config,
     turns: Vec<Turn>,
     pub transcript: Vec<Entry>,
+    turn_start: usize,
+    turn_touched_files: bool,
+    turn_has_late_edit: bool,
     state: State,
     steps: u32,
     /// The map context last given to the model (sent again only when it changes).
@@ -242,6 +245,9 @@ impl Agent {
             config,
             turns: Vec::new(),
             transcript: Vec::new(),
+            turn_start: 0,
+            turn_touched_files: false,
+            turn_has_late_edit: false,
             state: State::Idle,
             steps: 0,
             last_context: String::new(),
@@ -372,6 +378,7 @@ impl Agent {
             return None;
         }
         Some(self.guard(|a| {
+            a.start_transcript_turn();
             let mut message = String::from(
                 "(Not from the user: agent threads working in the background have reported. Tell the user briefly what came of it.)",
             );
@@ -474,6 +481,29 @@ impl Agent {
             Some(child) => child.waiting(),
             None => matches!(self.state, State::Waiting | State::Compacting { .. }),
         }
+    }
+
+    /// The first transcript index in the current turn, whether prompted by the user or by
+    /// an agent thread's report.
+    pub fn turn_start(&self) -> usize {
+        self.turn_start
+    }
+
+    fn start_transcript_turn(&mut self) {
+        self.turn_start = self.transcript.len();
+        self.turn_touched_files = false;
+        self.turn_has_late_edit = false;
+    }
+
+    /// Whether a tool in the current turn was allowed to access files. A file operation can
+    /// leave output even if it reports a failure.
+    pub fn turn_touched_files(&self) -> bool {
+        self.turn_touched_files
+    }
+
+    /// Whether this turn started an action whose project edits can land outside the agent's run.
+    pub fn turn_has_late_edit(&self) -> bool {
+        self.turn_has_late_edit
     }
 
     /// The call waiting for the user's approval: (summary, reason, whether it may be allowed for
@@ -598,6 +628,7 @@ impl Agent {
         self.summary_input_len = 0;
         self.turns.clear();
         self.transcript.clear();
+        self.start_transcript_turn();
         self.state = State::Idle;
         self.usage = provider::Usage::default();
         self.begin_run();
@@ -647,6 +678,7 @@ impl Agent {
         if !self.live.0.load(Ordering::SeqCst) {
             self.live = Arc::new(tools::Live::default());
         }
+        self.start_transcript_turn();
         self.transcript.push(Entry::User(text.to_string()));
         if pictures.len() > crate::attach::MAX_PER_MESSAGE {
             let left = pictures.split_off(crate::attach::MAX_PER_MESSAGE);
@@ -786,7 +818,7 @@ impl Agent {
 
     /// Runs a call: the agent's own tools, else the session's.
     fn run_tool(
-        &self,
+        &mut self,
         s: &mut Session,
         call: &ToolCall,
         tokens: usize,
@@ -805,7 +837,11 @@ impl Agent {
                 Err("this model doesn't read images: check the map with list_layers and read_features instead".into())
             }
             "view_map" => tools::view_map(s, call, self.scope(), permit).map(|(caption, image)| (caption, vec![image])),
-            _ => tools::run_with_budget(s, call, tokens, self.scope(), permit).map(|c| (c, Vec::new())),
+            _ => {
+                let (content, pending) = tools::run_tracking_pending(s, call, tokens, self.scope(), permit)?;
+                self.turn_has_late_edit |= pending;
+                Ok((content, Vec::new()))
+            }
         }
     }
 
@@ -1174,6 +1210,7 @@ impl Agent {
             };
             completion.resume(s);
             let answer = read.and_then(|read| rustgis_engine::cmd::reads::read_land(s, read));
+            a.turn_has_late_edit |= answer.as_ref().is_ok_and(|result| tools::pending_call_edit(s, &call, result));
             let answer = completion.finish_with_budget(s, answer, a.config.tool_output_token_limit);
             let (content, error) = match answer {
                 Ok(text) => (text, false),
@@ -1241,6 +1278,7 @@ impl Agent {
         }
         let was_on = s.extensions().is_on(rustgis_engine::extensions::ASSISTANT.id);
         let (content, error, images) = if allow {
+            self.turn_touched_files = self.turn_touched_files || tools::may_touch_files(s, &call);
             match self.run_tool(s, &call, tokens, permit) {
                 Ok((c, images)) => (c, false, images),
                 Err(e) => (tools::bounded_json(&serde_json::json!({"error": e}), tokens), true, Vec::new()),
@@ -1348,6 +1386,7 @@ impl Agent {
         }
         if agent != "subagent" || thread.is_some() {
             let (result, error) = self.delegate_to_thread(agent, thread, task);
+            self.turn_has_late_edit |= !error;
             self.record_front(result.clone(), result, error);
             return self.drain(s);
         }
@@ -1415,6 +1454,8 @@ impl Agent {
     /// Shows the subagent's work so far in this transcript: its calls (marked ↳), notes and errors.
     fn show_child(&mut self) {
         let Some(child) = &self.child else { return };
+        self.turn_touched_files |= child.turn_touched_files();
+        self.turn_has_late_edit |= child.turn_has_late_edit();
         for e in child.transcript.iter().skip(self.child_shown) {
             match e {
                 Entry::Tool { name, summary, result, error } => {
