@@ -897,6 +897,12 @@ pub struct Example {
     pub no_epsg: bool,
     /// In strips of `tile` rows as wide as the image (#2592), no overviews.
     pub strips: bool,
+    /// A whole turn (#3345): from this longitude (0 for a grid stored 0–360°, −180 for one stored
+    /// −180–180°) at 90° N, over 360° × 180°. Each pixel holds the value of the column the same
+    /// place has in a grid stored from 0°, so grids stored from either longitude show the same
+    /// places alike. Byte values repeat every 256 columns, so a `size` that is a multiple of 256
+    /// adds no step of its own at the seam (signed bytes repeat every 100 instead).
+    pub global: Option<f64>,
 }
 
 impl Default for Example {
@@ -923,6 +929,7 @@ impl Default for Example {
             rounded_down: false,
             no_epsg: false,
             strips: false,
+            global: None,
         }
     }
 }
@@ -939,7 +946,12 @@ pub fn example_with(e: &Example) -> Vec<u8> {
         let last = *sizes.last().unwrap_or(&tile);
         sizes.push(if e.rounded_down { last / 2 } else { last.div_ceil(2) });
     }
+    // A whole turn stored from another longitude than 0°: its column `x` is the one from 0° `shift`
+    // columns on.
+    let shift =
+        e.global.filter(|w| w.is_finite()).map_or(0, |w| ((w / 360.0 * f64::from(size)).round() as i64).rem_euclid(i64::from(size)) as u32);
     let value = |x: u32, y: u32, b: u32| -> u8 {
+        let x = (x + shift) % size;
         if e.int8 {
             if x == 0 && y == 0 { 0x80 } else { (((x + y + 10 * b) % 100) as i32 - 50) as i8 as u8 }
         } else {
@@ -1054,7 +1066,10 @@ pub fn example_with(e: &Example) -> Vec<u8> {
         }
         if i == 0 {
             let px = 1.0 / f64::from(size);
-            if e.bottom_up {
+            if let Some(west) = e.global.filter(|w| w.is_finite()) {
+                t.push((33550, V::D(vec![360.0 / f64::from(size), 180.0 / f64::from(size), 0.0])));
+                t.push((33922, V::D(vec![0.0, 0.0, 0.0, west, 90.0, 0.0])));
+            } else if e.bottom_up {
                 t.push((34264, V::D(vec![px, 0.0, 0.0, 10.0, 0.0, px, 0.0, 45.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0])));
             } else {
                 t.push((33550, V::D(vec![px, px, 0.0])));

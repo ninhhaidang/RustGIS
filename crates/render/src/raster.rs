@@ -561,13 +561,13 @@ fn draw_in_place_region(
         _ => ColorHint::Gray,
     };
     // Each strip read from the tiles kept, the missing ones asked for.
-    let (mut parts, mut pending, mut failed) = (Vec::new(), false, false);
+    let (mut strips, mut pending, mut failed) = (Vec::new(), false, false);
     for cols in cols {
         match rustgis_tiles::cog::raster::window(address, level, cols, rows, &read, color.clone()) {
             Ok(w) => {
                 pending |= w.pending;
                 failed |= w.failed;
-                parts.extend(w.raster);
+                strips.push(w.raster);
             }
             Err(e) => {
                 if band.is_none() {
@@ -585,6 +585,17 @@ fn draw_in_place_region(
             return Err("some of its tiles couldn't be read".into());
         }
     }
+    // Across a whole turn's seam, the strip from its first column (east of the seam) and the one to
+    // its last (west of it) drawn as one part, so a cell at the seam sees the cells across it, as
+    // the image read whole does (#3345).
+    let mut strips = strips.into_iter();
+    let parts: Vec<Raster> = match (strips.next(), strips.next()) {
+        (Some(Some(east)), Some(Some(west))) => match joined_at_seam(&west, &east) {
+            Some(joined) => vec![joined],
+            None => vec![east, west],
+        },
+        (a, b) => a.into_iter().chain(b).flatten().collect(),
+    };
     if parts.is_empty() {
         if band.is_none() {
             whole(pm);
@@ -640,6 +651,66 @@ fn draw_in_place_region(
         (false, false) if cut => Err(GENERALISE_CUT.into()),
         (false, false) => Ok(false),
     }
+}
+
+/// The two strips a geographic grid of one whole turn is read in across its seam (#3345), as one
+/// part: `west`, which ends at the grid's last column, then `east`, which starts at its first, so
+/// the part runs on past 360° and each cell at the seam has the cells across it as neighbours
+/// ([`Raster::wrap_col`] places its columns past the turn). `None` when they don't meet at the
+/// seam, a turn apart (a grid not exactly one turn wide), or don't hold the same rows and bands
+/// (they are read from the same rows and bands, so only a grid that isn't one turn gets here), or
+/// the copy can't be allocated: the strips are then drawn apart, as before, which loses nothing
+/// but the neighbours across the seam, so nothing is said.
+///
+/// Holds a copy of both strips while it joins them, so twice the part read for the view (each strip
+/// is at most what [`rustgis_tiles::cog::raster::fits`] allows), until the strips are dropped; not
+/// a multiple of the layer.
+fn joined_at_seam(west: &Raster, east: &Raster) -> Option<Raster> {
+    let (gw, ge) = (&west.transform, &east.transform);
+    // How far the east strip's west edge, a turn on, lies from the west strip's east edge.
+    let gap = ge.origin_x + 360.0 - (gw.origin_x + f64::from(west.width) * gw.pixel_width);
+    let same = west.height == east.height
+        && west.bands.len() == east.bands.len()
+        && west.transformer().is_geographic()
+        && gw.pixel_width > 0.0
+        && gw.pixel_width == ge.pixel_width
+        && gw.pixel_height == ge.pixel_height
+        && gw.origin_y == ge.origin_y;
+    // They meet to within a hundredth of a pixel (not when the gap isn't a number).
+    let meet = gap.abs() <= gw.pixel_width / 100.0;
+    if !same || !meet {
+        return None;
+    }
+    let (ww, we, h) = (west.width as usize, east.width as usize, west.height as usize);
+    let mut bands = Vec::with_capacity(west.bands.len());
+    for (a, b) in west.bands.iter().zip(&east.bands) {
+        if ww == 0 || we == 0 || a.data.len() != ww.checked_mul(h)? || b.data.len() != we.checked_mul(h)? {
+            return None;
+        }
+        let mut joined: Vec<f32> = Vec::new();
+        joined.try_reserve_exact(a.data.len().checked_add(b.data.len())?).ok()?;
+        for (l, r) in a.data.chunks_exact(ww).zip(b.data.chunks_exact(we)) {
+            joined.extend_from_slice(l);
+            joined.extend_from_slice(r);
+        }
+        bands.push(joined);
+    }
+    // Built anew, as a window is read, so its extent is the joined part's.
+    let mut joined = Raster::unmeasured(
+        west.name.clone(),
+        west.width.checked_add(east.width)?,
+        west.height,
+        bands,
+        west.transform,
+        west.crs,
+        west.nodata,
+        west.color.clone(),
+        west.data_type.clone(),
+    )
+    .ok()?;
+    joined.white_is_zero = west.white_is_zero;
+    joined.sample_bits = west.sample_bits;
+    Some(joined)
 }
 
 /// A renderer drawing the same bands of a raster holding only those, in its order (see
@@ -1093,7 +1164,10 @@ impl<'a> WaterCells<'a> {
     fn new(water: &'a Water, r: &Raster, grid: &[Option<(f64, f64)>]) -> WaterCells<'a> {
         let (mut c0, mut r0, mut c1, mut r1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
         for (c, row) in grid.iter().flatten() {
-            (c0, r0, c1, r1) = (c0.min(*c), r0.min(*row), c1.max(*c), r1.max(*row));
+            // In the raster's columns, a part of a whole turn's a turn on (#3345), as each pixel is
+            // read.
+            let c = if r.full_turn_width().is_none() { r.wrap_col(*c) } else { *c };
+            (c0, r0, c1, r1) = (c0.min(c), r0.min(*row), c1.max(c), r1.max(*row));
         }
         let clamp = |v: f64, n: u32| if v.is_finite() { (v.floor() as i64).clamp(0, i64::from(n)) } else { 0 };
         let (c0, c1) = (clamp(c0 - 2.0, r.width), clamp(c1 + 3.0, r.width));
@@ -1211,7 +1285,10 @@ impl FlatMeans {
 fn cells_reached(r: &Raster, grid: &[Option<(f64, f64)>], wrap_width: Option<i64>, margin: (i64, i64)) -> ((i64, i64), (i64, i64)) {
     let (mut c0, mut r0, mut c1, mut r1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
     for (c, row) in grid.iter().flatten() {
-        (c0, r0, c1, r1) = (c0.min(*c), r0.min(*row), c1.max(*c), r1.max(*row));
+        // A part of a whole turn (#3345) has its columns a turn on ([`Raster::wrap_col`]), as each
+        // pixel is read; a whole turn reaches past its edges below.
+        let c = if wrap_width.is_none() { r.wrap_col(*c) } else { *c };
+        (c0, r0, c1, r1) = (c0.min(c), r0.min(*row), c1.max(c), r1.max(*row));
     }
     let (w, h) = (i64::from(r.width), i64::from(r.height));
     let edge = |v: f64, lo: i64, hi: i64| if v.is_finite() { (v.floor() as i64).clamp(lo, hi) } else { 0 };
@@ -2497,6 +2574,34 @@ mod tests {
                 );
             }
         }
+    }
+
+    /// The strips a whole turn is read in across its seam (#3345) join into one part, west then
+    /// east, row by row, that runs on past 360° and covers the view across 0°; strips that don't
+    /// meet a turn apart, or differ in their rows or bands, stay apart.
+    #[test]
+    fn strips_across_a_whole_turns_seam_join_into_one_part() {
+        let strip = |x0: f64, w: u32, rows: u32, first: f32| {
+            let gt = GeoTransform { origin_x: x0, origin_y: 10.0, pixel_width: 1.0, pixel_height: -1.0 };
+            let data = (0..w * rows).map(|i| first + i as f32).collect();
+            Raster::new("strip", w, rows, vec![data], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap()
+        };
+        // Columns 357 to 360 and 0 to 2 of a grid of one-degree cells.
+        let (west, east) = (strip(357.0, 3, 2, 0.0), strip(0.0, 2, 2, 100.0));
+        let j = joined_at_seam(&west, &east).unwrap();
+        assert_eq!((j.width, j.height, j.transform.origin_x), (5, 2, 357.0));
+        assert_eq!(j.bands[0].data, [0.0, 1.0, 2.0, 100.0, 101.0, 3.0, 4.0, 5.0, 102.0, 103.0]);
+        // Its extent is the part's, across 0°, not the west strip's.
+        let e = j.extent();
+        assert!((e.min_x + 3.0).abs() < 1e-9 && (e.max_x - 2.0).abs() < 1e-9, "{e:?}");
+        // At 0.5° E it holds the east strip's first cell.
+        assert_eq!(j.wrap_col(j.transform.to_pixel(rustgis_geom::Coord::new(0.5, 9.5)).0).floor(), 3.0);
+        // A gap at the seam (a grid not one turn wide), other rows or other bands: apart.
+        assert!(joined_at_seam(&strip(356.0, 3, 2, 0.0), &east).is_none());
+        assert!(joined_at_seam(&west, &strip(0.0, 2, 3, 100.0)).is_none());
+        let mut two = east.clone();
+        two.bands.push(two.bands[0].clone());
+        assert!(joined_at_seam(&west, &two).is_none());
     }
 
     #[test]
