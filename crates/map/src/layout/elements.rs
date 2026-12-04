@@ -898,7 +898,8 @@ impl ElementKind {
     /// own scale) and `barOutline` (none), a legend's, scale bar's or table's `textSize` (#2581), a
     /// scale bar's `unitLabel` (its unit's abbreviation), a text's, north arrow's or scale bar's
     /// `haloColor` (automatic) and `haloWidth`, a table's `sort` (none), and a profile's `fill`
-    /// (none), `min` and `max` (its samples' own).
+    /// (none), `min` and `max` (its samples' own), and the weight, colour and size of each of a
+    /// legend's levels (#3676).
     pub fn null_resets(&self, key: &str) -> bool {
         (self.takes_ink() && key == "color")
             || (matches!(self, ElementKind::Chart { .. }) && matches!(key, "title" | "barColor" | "max" | "barOutline"))
@@ -911,6 +912,19 @@ impl ElementKind {
                 && matches!(key, "haloColor" | "haloWidth"))
             || (matches!(self, ElementKind::Table { .. }) && key == "sort")
             || (self.is_profile() && matches!(key, "fill" | "min" | "max"))
+            || (matches!(self, ElementKind::Legend { .. })
+                && matches!(
+                    key,
+                    "titleBold"
+                        | "titleColor"
+                        | "titleSizeFactor"
+                        | "layerNameBold"
+                        | "layerNameColor"
+                        | "layerNameSizeFactor"
+                        | "labelBold"
+                        | "labelColor"
+                        | "labelSizeFactor"
+                ))
     }
 
     /// Its ink, when it [takes one](ElementKind::takes_ink) and has one; `None` draws in [`INK`].

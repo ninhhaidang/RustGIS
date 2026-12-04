@@ -43,6 +43,8 @@ use frame::*;
 mod inputs;
 pub(crate) use inputs::*;
 mod legend;
+#[cfg(test)]
+pub(crate) use legend::LEGEND_LEVEL_KEYS;
 pub(in crate::cmd) use legend::say_unfitted_legends_in;
 use legend::*;
 pub(crate) use legend::{

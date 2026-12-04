@@ -471,3 +471,28 @@ fn a_larger_size_is_what_makes_a_legend_not_fit() {
         assert!(!said(&mut s, json!({key: null})), "{key} at {h} mm");
     }
 }
+
+/// `null` gives a level its own weight, ink or size back, so a locked legend refuses it.
+#[test]
+fn a_locked_legend_keeps_its_levels_through_a_null() {
+    let (mut s, legend) = laid_out();
+    let styled = json!({
+        "titleBold": false, "titleColor": "#DD0000", "titleSizeFactor": 2,
+        "layerNameBold": false, "layerNameColor": "#DD0000", "layerNameSizeFactor": 2,
+        "labelBold": true, "labelColor": "#DD0000", "labelSizeFactor": 2,
+    });
+    update(&mut s, legend, styled).unwrap();
+    update(&mut s, legend, json!({"locked": true})).unwrap();
+    let before = styles(&s, legend);
+    for key in crate::cmd::layout::LEGEND_LEVEL_KEYS.iter().flat_map(|&(bold, color, size)| [bold, color, size]) {
+        let err = update(&mut s, legend, json!({key: null})).expect_err(key);
+        assert!(err.contains("locked"), "{key}: {err}");
+        assert_eq!(styles(&s, legend), before, "{key}");
+    }
+    update(&mut s, legend, json!({"locked": false, "titleSizeFactor": null})).unwrap();
+    assert!(styles(&s, legend)["title"]["size"].is_null());
+    // To an element that isn't a legend the keys' null is no change, locked or not.
+    let text = s.run("layout.addElement", &json!({"kind": "text", "text": "a"})).unwrap()["element"].as_u64().unwrap();
+    update(&mut s, text, json!({"locked": true})).unwrap();
+    update(&mut s, text, json!({"labelSizeFactor": null})).unwrap();
+}

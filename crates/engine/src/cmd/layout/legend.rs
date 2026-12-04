@@ -398,7 +398,8 @@ fn patch_param(p: &Value, key: &str, range: &std::ops::RangeInclusive<f64>) -> R
 }
 
 /// The keys a legend's levels of text are styled by (#3676): each one's weight, colour and size,
-/// in the order of [`LegendStyles`].
+/// in the order of [`LegendStyles`]. `ElementKind::null_resets` lists each of them too, which the
+/// locked legend's test holds it to.
 pub(crate) const LEGEND_LEVEL_KEYS: [(&str, &str, &str); 3] = [
     ("titleBold", "titleColor", "titleSizeFactor"),
     ("layerNameBold", "layerNameColor", "layerNameSizeFactor"),
