@@ -72,6 +72,14 @@ A value could not be kept and was read or written as empty (null). Examples are 
 
 **What to do:** Correct the value in the source, or, on export, use a destination field that can hold it.
 
+### `dropped.cells` { #dropped.cells }
+
+Cells of a raster inside the area asked for were left out, because they could not be laid out in one grid with the rest of the area. An area across the antimeridian on a grid that does not go round the globe is one example.
+
+**Where you see it:** adding the rows of a box of a GRIB record (`layer.addUrl` with `"bytes"` and `"bbox"`).
+
+**What to do:** Where the notice says a box on each side reaches them, ask for one area on each side of the antimeridian; else read the whole raster.
+
 ### `dropped.calculation-result` { #dropped.calculation-result }
 
 A calculation gave no result for some rows, so the field was left empty there. The input may have no place that can be given in longitude and latitude, or the result may be too large to hold.

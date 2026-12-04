@@ -365,9 +365,9 @@ pub fn cut(r: Raster, bbox: [f64; 4]) -> Result<Raster> {
 fn cut_rows(r: Raster, top: f64, (row0, of): (usize, usize), bbox: [f64; 4], counted: Option<&str>) -> Result<Raster> {
     let (t, w, h) = (r.transform, r.width as usize, r.height as usize);
     let dy = -t.pixel_height;
-    let columns = span(t.origin_x, t.pixel_width, w, bbox[0], bbox[2]);
+    let (runs, left_out) = column_runs(t.origin_x, t.pixel_width, w, bbox[0], bbox[2]);
     let rows = span(-top, dy, of, -bbox[3], -bbox[1]).filter(|(a, b)| *a >= row0 && *b < row0 + h);
-    let (Some((c0, c1)), Some((r0, r1))) = (columns, rows) else {
+    let (Some(&(_, _, x0)), Some((r0, r1))) = (runs.first(), rows) else {
         return Err(bad(format!(
             "the box ({}, {}, {}, {}) is outside the record's grid ({}, {}, {}, {})",
             bbox[0],
@@ -380,27 +380,21 @@ fn cut_rows(r: Raster, top: f64, (row0, of): (usize, usize), bbox: [f64; 4], cou
             top
         )));
     };
+    let width: usize = runs.iter().map(|(c0, c1, _)| c1 - c0 + 1).sum();
     let mut bands = Vec::with_capacity(r.bands.len());
     for b in &r.bands {
-        let mut band = crate::raster::grid::<f32>(c1 - c0 + 1, r1 - r0 + 1)?;
+        let mut band = crate::raster::grid::<f32>(width, r1 - r0 + 1)?;
         for row in r0 - row0..=r1 - row0 {
-            band.extend_from_slice(b.data.get(row * w + c0..=row * w + c1).unwrap_or_default());
+            for (c0, c1, _) in &runs {
+                band.extend_from_slice(b.data.get(row * w + c0..=row * w + c1).unwrap_or_default());
+            }
         }
         bands.push(band);
     }
     let size = |n: usize| u32::try_from(n).map_err(|_| bad("the grid is too large"));
-    let transform = GeoTransform { origin_x: t.origin_x + c0 as f64 * t.pixel_width, origin_y: top - r0 as f64 * dy, ..t };
-    let mut out = Raster::new(
-        r.name.clone(),
-        size(c1 - c0 + 1)?,
-        size(r1 - r0 + 1)?,
-        bands,
-        transform,
-        r.crs,
-        r.nodata,
-        Default::default(),
-        "Float32",
-    )?;
+    let transform = GeoTransform { origin_x: x0, origin_y: top - r0 as f64 * dy, ..t };
+    let mut out =
+        Raster::new(r.name.clone(), size(width)?, size(r1 - r0 + 1)?, bands, transform, r.crs, r.nodata, Default::default(), "Float32")?;
     for (b, from) in out.bands.iter_mut().zip(&r.bands) {
         b.name.clone_from(&from.name);
     }
@@ -425,11 +419,98 @@ fn cut_rows(r: Raster, top: f64, (row0, of): (usize, usize), bbox: [f64; 4], cou
     }
     // A box that reaches more than a cell past the grid (a global grid's edges fall within one of
     // the world's): the layer is smaller than the box, and says so.
-    let (east, south) = (t.origin_x + w as f64 * t.pixel_width, top - of as f64 * dy);
-    if bbox[0] < t.origin_x - t.pixel_width || bbox[2] > east + t.pixel_width || bbox[1] < south - dy || bbox[3] > top + dy {
+    let (west, east) = as_one_run(bbox[0], bbox[2]);
+    let (end, south) = (x0 + width as f64 * t.pixel_width, top - of as f64 * dy);
+    if west < x0 - t.pixel_width || east > end + t.pixel_width || bbox[1] < south - dy || bbox[3] > top + dy {
         out.lost.push("the box reaches past the record's grid: the layer ends where the grid does".to_string());
     }
+    // Columns of the grid inside the box that don't meet the others across the antimeridian.
+    if let Some(gone) = left_out {
+        // Longitudes from −180° (not included) to 180°, so an edge at the antimeridian reads 180°.
+        let lon = |x: f64| super::round6(x - 360.0 * ((x - 180.0) / 360.0).ceil());
+        let n = gone.cells;
+        let what = if n == 1 { "1 column".to_string() } else { format!("{n} columns") };
+        let how = if gone.on_a_side {
+            "ask for a box on each side of it"
+        } else {
+            "a box on their side doesn't reach them where the grid lies, so read the whole record (without a box) to have them"
+        };
+        let said = format!(
+            "{what} of the record's grid inside the box ({}° to {}°) left out: they don't meet the box's other columns across the antimeridian in one grid; {how}",
+            lon(gone.from),
+            lon(gone.to)
+        );
+        out.lost.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedCells, said));
+    }
     Ok(out)
+}
+
+/// A box's west and east as one run of longitudes, west to east: east as given, or 360° on when
+/// the box crosses the antimeridian (west greater than east).
+fn as_one_run(west: f64, east: f64) -> (f64, f64) {
+    (west, if west > east { east + 360.0 } else { east })
+}
+
+/// The columns of a grid of `w` cells of `dx` from `x0` that a box's longitudes from `west` to
+/// `east` reach into, west to east: each run's first and last column and the longitude of its west
+/// edge. A box across the antimeridian (west greater than east) looks at the grid again 360° on
+/// past its ends, and a run there is kept with the one before only where they meet, within the
+/// rounding a grid round the globe is allowed ([`super::turn_tolerance`]): read across its seam.
+/// Else the run of more columns is kept, and the columns left out are given too ([`LeftOut`]), for
+/// the caller to say. Any other box is one run of the grid as laid out, as before.
+pub(super) fn column_runs(x0: f64, dx: f64, w: usize, west: f64, east: f64) -> (Vec<(usize, usize, f64)>, Option<LeftOut>) {
+    let across = west > east;
+    let (west, east) = as_one_run(west, east);
+    let end = x0 + w as f64 * dx;
+    let mut runs: Vec<(usize, usize, f64)> = Vec::new();
+    let mut left_out: Option<LeftOut> = None;
+    let seam = super::turn_tolerance(w, dx);
+    let cells = |runs: &[(usize, usize, f64)]| runs.iter().map(|(a, b, _)| b - a + 1).sum::<usize>();
+    // The copy 360° west only when the box starts west of the grid, the one 360° east only when it
+    // ends east of it: a box at the grid's own edge never reads a column from a copy.
+    let copies = [(across && west < x0 - dx * 1e-9, -360.0), (true, 0.0), (across && east > end + dx * 1e-9, 360.0)];
+    for (_, shift) in copies.into_iter().filter(|(look, _)| *look) {
+        let x = x0 + shift;
+        let Some((a, b)) = span(x, dx, w, west, east) else { continue };
+        let start = x + a as f64 * dx;
+        let meets = runs.last().is_some_and(|&(c0, c1, s)| (s + (c1 - c0 + 1) as f64 * dx - start).abs() <= seam);
+        if meets || runs.is_empty() {
+            runs.push((a, b, start));
+            continue;
+        }
+        // The shorter of the two is left out. A box of the usual kind (west less than east, within
+        // ±180°) reads the grid only as laid out: it can have the columns left out only where
+        // they lie within ±180° there.
+        let (n, kept) = (b - a + 1, cells(&runs));
+        let as_laid = |(a, b): (usize, usize)| x0 + a as f64 * dx >= -180.0 - seam && x0 + (b + 1) as f64 * dx <= 180.0 + seam;
+        let (gone, from, on_a_side) = if n > kept {
+            let from = runs.first().map_or(start, |r| r.2);
+            let on_a_side = runs.iter().all(|&(c0, c1, _)| as_laid((c0, c1)));
+            runs = vec![(a, b, start)];
+            (kept, from, on_a_side)
+        } else {
+            (n, start, as_laid((a, b)))
+        };
+        let was = left_out.unwrap_or(LeftOut { cells: 0, from, to: from, on_a_side: true });
+        left_out = Some(LeftOut {
+            cells: was.cells + gone,
+            from: was.from.min(from),
+            to: was.to.max(from + gone as f64 * dx),
+            on_a_side: was.on_a_side && on_a_side,
+        });
+    }
+    (runs, left_out)
+}
+
+/// The columns of a grid inside a box that [`column_runs`] leaves out: how many, the longitudes of
+/// their west and east edges, and whether a box on their side of the antimeridian (of the usual
+/// kind, west less than east) has them, or only the whole record does.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(super) struct LeftOut {
+    pub cells: usize,
+    pub from: f64,
+    pub to: f64,
+    pub on_a_side: bool,
 }
 
 /// The cells `a..=b`, of `n` cells of `step` from `origin`, that the interval from `lo` to `hi`

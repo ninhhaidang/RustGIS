@@ -101,6 +101,12 @@ loss_codes! {
         "A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number.",
         "Correct the value in the source, or, on export, use a destination field that can hold it.",
     ),
+    DroppedCells => (
+        "dropped.cells",
+        Dropped,
+        "Cells of a raster inside the area asked for were left out, because they could not be laid out in one grid with the rest of the area. An area across the antimeridian on a grid that does not go round the globe is one example.",
+        "Where the notice says a box on each side reaches them, ask for one area on each side of the antimeridian; else read the whole raster."
+    ),
     DroppedCalculationResult => (
         "dropped.calculation-result",
         Dropped,

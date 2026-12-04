@@ -58018,9 +58018,10 @@ fn the_rows_of_a_box_of_a_grib_record_are_asked_for_alone() {
     // Refused before anything is fetched.
     let before = count();
     for (bbox, more, said) in [
-        (json!([170, 0, -170, 10]), json!(null), "a box across the antimeridian"),
-        (json!([10, 20, 5, 30]), json!(null), "a box across the antimeridian"),
         (json!("here"), json!(null), "bbox is [west, south, east, north]"),
+        (json!([170, 0, -190, 10]), json!(null), "bbox is [west, south, east, north]"),
+        (json!([170, 10, -170, 0]), json!(null), "bbox is [west, south, east, north]"),
+        (json!([180, 0, -180, 10]), json!(null), "bbox is [west, south, east, north]"),
         (json!([10.6, 56.7, 12.4, 59.3]), json!(1000), "doesn't go with \"cellSize\""),
     ] {
         let e = s.run("layer.addUrl", &json!({"url": url, "bytes": [88, 4971], "bbox": bbox, "cellSize": more})).unwrap_err();
@@ -58035,6 +58036,30 @@ fn the_rows_of_a_box_of_a_grib_record_are_asked_for_alone() {
     let e = s.run("layer.addUrl", &json!({"url": url, "bytes": [88, 4971], "bbox": [10, 70, 12, 80]})).unwrap_err();
     assert!(e.contains("the box's latitudes (70° to 80°) are outside the record's grid (20.5° to 60.5°)"), "{e}");
     assert_eq!(count(), before + 4096);
+    // A box across the antimeridian (west greater than east): read by rows, the grid's cells east
+    // of its west edge (the grid ends at 69.5° E, short of the antimeridian), and said.
+    let mark = s.notice_mark();
+    let r = s.run("layer.addUrl", &json!({"url": url, "bytes": [88, 4971], "bbox": [60.6, 22.7, -170, 25.3], "name": "Across"})).unwrap();
+    let (w, h, x0, _, data) = cells(&s, &r);
+    assert_eq!((w, h, x0), (9, 3, 60.5));
+    assert_eq!(&data[..2], &[2151.0, 2152.0]);
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.iter().any(|n| n.contains("the box reaches past the record's grid")), "{said:?}");
+    assert!(said.contains(&"Across: read 3 of 40 rows (5 kB of 5 kB)".to_string()), "{said:?}");
+    // A box whose two sides both reach the grid but don't meet in one grid (the grid ends at
+    // 69.5° E, then begins again at 9.5° E 360° on): the side of fewer columns is left out, and the
+    // notice carries its code for `--strict`, Python and MCP.
+    let mark = s.notice_mark();
+    let r = s.run("layer.addUrl", &json!({"url": url, "bytes": [88, 4971], "bbox": [60.6, 22.7, 12.4, 25.3], "name": "Both"})).unwrap();
+    assert_eq!(cells(&s, &r).0, 9);
+    let left: Vec<(String, Option<rustgis_data::loss::LossCode>)> =
+        s.notices_since(mark).iter().filter(|n| n.text.contains("left out")).map(|n| (n.text.clone(), n.loss())).collect();
+    let said = "Both: 3 columns of the record's grid inside the box (9.5° to 12.5°) left out: they don't meet the box's other columns across the antimeridian in one grid; ask for a box on each side of it";
+    assert_eq!(left, vec![(said.to_string(), Some(rustgis_data::loss::LossCode::DroppedCells))]);
+    // As the notice says, a box on their side of the antimeridian has them.
+    let r = s.run("layer.addUrl", &json!({"url": url, "bytes": [88, 4971], "bbox": [-180, 22.7, 12.4, 25.3], "name": "West"})).unwrap();
+    let (w, _, x0, _, _) = cells(&s, &r);
+    assert_eq!((w, x0), (3, 9.5));
     // The app's check of a range takes the box: its rows are read off the frame.
     let asked = json!({"url": url, "bytes": [88, 4971], "bbox": [10.6, 56.7, 12.4, 59.3]});
     assert_eq!(crate::cmd::layer::byte_range(&asked, &url), Ok(Some((88, 4971))));

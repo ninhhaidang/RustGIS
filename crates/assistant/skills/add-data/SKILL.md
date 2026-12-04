@@ -17,7 +17,10 @@ and its limits are listed in `user-guide/data-formats.md`.
 - **A web address:** `layer.addUrl` `{"url": U}` for GeoJSON, CSV, GeoParquet, FlatGeobuf,
   GeoPackage, zipped Shapefiles, KML/KMZ, GPX, GeoTIFF, GRIB or a PMTiles archive. This uses the
   network, so the user is asked first. One record of a large GRIB file: `"bytes": [first, last]`,
-  the octets its `.inv` inventory gives (the record's offset to the next one's, less one).
+  the octets its `.inv` inventory gives (the record's offset to the next one's, less one). With
+  `"bbox": [west, south, east, north]` (degrees, or `"view"`) beside it, only the rows of that box
+  are downloaded and the layer holds the box's cells; west greater than east crosses the
+  antimeridian. A record that can't be read by rows is downloaded whole and cut, with a notice.
 - **SQL:** `layer.addSql` `{"sql": "SELECT … FROM read_parquet('…')"}` runs one DuckDB query
   (DuckDB Spatial's `ST_` functions; PostgreSQL through `"database"`). It needs DuckDB installed on
   the desktop.
