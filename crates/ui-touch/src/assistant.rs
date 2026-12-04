@@ -550,7 +550,7 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) -> Option<usize> {
     if app.assistant.waiting() {
         match app.assistant.preview() {
             Some(text) => {
-                assistant::reply(ui, text, t, app.assistant.messages().len());
+                assistant::reply(ui, text, t, app.assistant.messages().len(), true);
                 ui.spinner();
             }
             None => {
