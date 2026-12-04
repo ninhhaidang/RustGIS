@@ -2347,3 +2347,68 @@ fn bare_cells_past_the_frames_samples_stop_the_walk_and_are_said() {
     LINE_SAMPLES.with(|l| l.set(None));
     assert!(said.iter().any(|t| t.starts_with("strips: 8 points, lines or polygons")), "{said:?}");
 }
+
+/// A filled polygon under 8 points across keeps labels off wherever it falls on the grid, also
+/// where a mask applies and on the globe, which take no box from its extent.
+#[test]
+fn a_small_fill_between_cell_middles_is_an_obstacle_under_a_mask_and_on_the_globe() {
+    let v = view();
+    // A mask showing the place, one showing a point of the fill, one showing only from a point
+    // past it, and one showing another place.
+    for (shown_at, blocked) in [(200.0, true), (252.0, true), (254.0, false), (600.0, false)] {
+        let mut m = Map::new("Map");
+        let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+        let ring = square((shown_at, 200.0), 50.0);
+        d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+        let area = m.add_dataset(d);
+        m.layer_mut(area).unwrap().visible = false;
+        // Between the cells' middles at 196 and 204.
+        let id = lake(&mut m, &v, &[square((200.0, 200.0), 3.0)], 5);
+        m.layer_mut(id).unwrap().mask = Some("area".into());
+        let kept = held(&gathered(&mut m, &v, v));
+        assert_eq!(kept.len(), usize::from(blocked), "mask shown at {shown_at}: {kept:?}");
+        // Shown in part, the box is kept whole: half the diagonal of the square 6 across.
+        assert!(kept.iter().all(|o| o.r > 4.2), "{kept:?}");
+    }
+    // A triangle, under a mask showing only the corner of its box the triangle leaves bare.
+    let mut m = Map::new("Map");
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring = square((202.0, 198.0), 0.8);
+    d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = lake(&mut m, &v, &[vec![(197.0, 197.0), (203.0, 203.0), (197.0, 203.0)]], 5);
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(kept.is_empty(), "mask over the bare corner: {kept:?}");
+    for step in 0..8u8 {
+        let mut m = Map::new("Map");
+        m.projection = rustgis_map::Projection::Globe;
+        lake(&mut m, &v, &[square((400.0 + f32::from(step), 300.0), 2.5)], 5);
+        let kept = held(&gathered(&mut m, &v, v));
+        assert_eq!(kept.len(), 1, "globe, {step} points along: {kept:?}");
+    }
+}
+
+/// Which polygons are small: on a flat map the large ones aren't, however little of one the
+/// drawing's cut leaves; on the globe it is the size drawn that counts.
+#[test]
+fn a_small_fill_is_judged_by_its_own_size_on_a_flat_map_and_as_drawn_on_the_globe() {
+    // Two parts far apart: the end of one reaches into the margin the paths are cut to, off the
+    // view, and the other is past it.
+    let v = view();
+    let mut m = Map::new("Map");
+    let strip = vec![(-1000.0, 300.0), (-460.0, 300.0), (-460.0, 304.0), (-1000.0, 304.0)];
+    lake(&mut m, &v, &[strip, square((2000.0, 2000.0), 100.0)], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(kept.is_empty(), "{kept:?}");
+    // A degree across at 60° north on a whole globe: over 8 points tall on Mercator, drawn
+    // about 3 across.
+    let mut v = view();
+    v.camera.res = 20_000.0;
+    let mut m = Map::new("Map");
+    m.projection = rustgis_map::Projection::Globe;
+    lake(&mut m, &v, &[vec![(397.2, -125.6), (402.8, -125.6), (402.8, -114.4), (397.2, -114.4)]], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    assert!(matches!(kept.as_slice(), [o] if o.r < FILL_CELL / 2.0), "one box as drawn: {kept:?}");
+}

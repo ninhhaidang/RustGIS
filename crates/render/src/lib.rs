@@ -6881,14 +6881,34 @@ fn render_frame(
                                                 sample_line(&rings, &|c| Some((c.x, c.y)), step, rect, &mut |x, y| take(x, y, r));
                                             }
                                             if painted {
-                                                let view_size = (ctx.view.width, ctx.view.height);
-                                                let spent = fill_cells(&path, view_size, ctx.view.pixels_per_point, walked, &mut |x, y| {
-                                                    take(x, y, FILL_CELL / 2.0)
-                                                });
-                                                if spent {
-                                                    // As a line past the walk: said, whatever the
-                                                    // rest of it shows.
-                                                    (shows, kept_all) = (true, false);
+                                                let (b, ppp) = (path.bounds(), ctx.view.pixels_per_point as f32);
+                                                let (w, h) = (b.width() / ppp, b.height() / ppp);
+                                                // On a flat map a polygon's own size says whether
+                                                // it is small: the cut may leave little of a large
+                                                // one. The globe knows only the size drawn.
+                                                if (globe.is_some() || size < SMALL_OBSTACLE_POLYGON)
+                                                    && w.max(h) < SMALL_OBSTACLE_POLYGON as f32
+                                                {
+                                                    // A small one the shortcut above left (under a
+                                                    // mask, on the globe) may hold no cell's middle:
+                                                    // one box over it as drawn, kept whole while a mask
+                                                    // shows any of its fill (the box reaches past it).
+                                                    if mask.is_none_or(|m| mask_shows_fill(m, &path)) {
+                                                        let (x, y) =
+                                                            ((b.left() + b.right()) / 2.0 / ppp, (b.top() + b.bottom()) / 2.0 / ppp);
+                                                        take(x, y, w.hypot(h) / 2.0);
+                                                    }
+                                                } else {
+                                                    let view_size = (ctx.view.width, ctx.view.height);
+                                                    let spent =
+                                                        fill_cells(&path, view_size, ctx.view.pixels_per_point, walked, &mut |x, y| {
+                                                            take(x, y, FILL_CELL / 2.0)
+                                                        });
+                                                    if spent {
+                                                        // As a line past the walk: said, whatever
+                                                        // the rest of it shows.
+                                                        (shows, kept_all) = (true, false);
+                                                    }
                                                 }
                                             }
                                         }
@@ -10426,6 +10446,22 @@ fn mask_shows(mask: &tiny_skia::Mask, x: f32, y: f32, r: f32, px_per_point: f64)
         mask.data().get(row * w..(row + 1) * w).and_then(|line| line.get(across.clone())).is_some_and(|px| px.iter().any(|v| *v > 0))
     });
     (shown, read)
+}
+
+/// Whether `mask` shows any pixel of what `path` (a small polygon's, in device pixels) fills,
+/// even-odd: the fill is drawn into a mask as large as its bounds on the picture.
+fn mask_shows_fill(mask: &tiny_skia::Mask, path: &tiny_skia::Path) -> bool {
+    let b = path.bounds();
+    let span = |lo: f32, hi: f32, n: u32| ((lo.floor().max(0.0) as u32).min(n), (hi.ceil().max(0.0) as u32).min(n));
+    let ((left, right), (top, bottom)) = (span(b.left(), b.right(), mask.width()), span(b.top(), b.bottom(), mask.height()));
+    // (None for a path off the picture.)
+    let Some(mut fill) = tiny_skia::Mask::new(right - left, bottom - top) else { return false };
+    fill.fill_path(path, FillRule::EvenOdd, true, Transform::from_translate(-(left as f32), -(top as f32)));
+    let (across, full) = (fill.width() as usize, mask.width() as usize);
+    fill.data()
+        .chunks_exact(across)
+        .zip(mask.data().chunks_exact(full).skip(top as usize))
+        .any(|(filled, shown)| filled.iter().zip(shown.iter().skip(left as usize)).any(|(&f, &s)| f > 0 && s > 0))
 }
 
 /// The fewest obstacles a frame may hold, whatever memory is free: about 60 MB, more than any view
