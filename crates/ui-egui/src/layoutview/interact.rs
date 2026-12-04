@@ -359,36 +359,20 @@ pub(super) fn zoom_frame(app: &mut RustGisApp, layout: &Layout, li: usize, id: u
     let Some(m) = app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)) else { return };
     let cam = frame_camera(m, *center, *scale, *bearing, *pitch);
     let new_scale = (scale * k).clamp(MIN_FRAME_SCALE, MAX_FRAME_SCALE);
-    // A turned or tilted frame zooms as the map view does, about the anchor.
-    if cam.bearing != 0.0 || cam.pitch != 0.0 {
-        let (w, h) = (e.w * PT_PER_MM, e.h * PT_PER_MM);
-        // Not [`Camera::zoom_at`]: it stops at the map view's zoom limits, a frame at its own
-        // (#3362).
-        let (sx, sy) = ((ax - e.x) * PT_PER_MM, (ay - e.y) * PT_PER_MM);
-        // Over the sky of a tilted frame, about the centre.
-        let (sx, sy) = if cam.try_to_map(sx, sy, w, h).is_some() { (sx, sy) } else { (w / 2.0, h / 2.0) };
-        let anchor = cam.to_map(sx, sy, w, h);
-        let mut c = cam;
-        c.res *= new_scale / *scale;
-        let after = c.to_map(sx, sy, w, h);
-        c.center.x += anchor.x - after.x;
-        c.center.y += anchor.y - after.y;
-        // Keeps the centre within the map's bounds, as `zoom_at` does. It cuts the resolution too,
-        // which doesn't matter: only the centre is read below.
-        c.clamp();
-        if let Some(ll) = m.to_lonlat(c.center) {
-            let _ = app.run("layout.update", json!({"layout": li, "element": id, "scale": new_scale, "center": [ll.x, ll.y]}));
-        }
-        return;
-    }
-    // The anchor's offset from the frame's centre, in points; times the resolution, map units.
-    let (px, py) = ((ax - (e.x + e.w / 2.0)) * PT_PER_MM, -(ay - (e.y + e.h / 2.0)) * PT_PER_MM);
-    let target = rustgis_engine::geom::Coord::new(cam.center.x + px * cam.res, cam.center.y + py * cam.res);
+    let (w, h) = (e.w * PT_PER_MM, e.h * PT_PER_MM);
+    let (sx, sy) = ((ax - e.x) * PT_PER_MM, (ay - e.y) * PT_PER_MM);
+    // Over the sky of a tilted frame, about the centre.
+    let (sx, sy) = if cam.try_to_map(sx, sy, w, h).is_some() { (sx, sy) } else { (w / 2.0, h / 2.0) };
+    let target = cam.to_map(sx, sy, w, h);
+    // At fixed bearing/pitch and screen position, the ground offset scales with resolution.
+    // These offsets let the same latitude solve keep a rotated or tilted anchor fixed too.
+    let (px, py) = ((target.x - cam.center.x) / cam.res, (target.y - cam.center.y) / cam.res);
     // Centre the frame so the anchor's map point stays put. The resolution for a scale depends on
     // the centre's latitude (Web Mercator stretches away from the equator), so solve for the
     // centre's y by Newton's method, then place x with the resolution there.
-    let res_at =
-        |x: f64, y: f64| m.to_lonlat(rustgis_engine::geom::Coord::new(x, y)).map(|ll| frame_camera(m, ll, new_scale, 0.0, 0.0).res);
+    let res_at = |x: f64, y: f64| {
+        m.to_lonlat(rustgis_engine::geom::Coord::new(x, y)).map(|ll| frame_camera(m, ll, new_scale, cam.bearing, cam.pitch).res)
+    };
     let mut cx = cam.center.x;
     let mut cy = target.y - py * cam.res * new_scale / scale;
     for _ in 0..3 {
@@ -408,7 +392,16 @@ pub(super) fn zoom_frame(app: &mut RustGisApp, layout: &Layout, li: usize, id: u
         let Some(r) = res_at(cx, cy) else { return };
         cx = target.x - px * r;
     }
-    let Some(ll) = m.to_lonlat(rustgis_engine::geom::Coord::new(cx, cy)) else { return };
+    let mut center = rustgis_engine::geom::Coord::new(cx, cy);
+    if cam.bearing != 0.0 || cam.pitch != 0.0 {
+        // Retain the turned frame's map-boundary clamp. Its map-view resolution limit is
+        // irrelevant here: only the centre is saved, and a frame may be coarser (#3362).
+        let mut c = cam;
+        c.center = center;
+        c.clamp();
+        center = c.center;
+    }
+    let Some(ll) = m.to_lonlat(center) else { return };
     let _ = app.run("layout.update", json!({"layout": li, "element": id, "scale": new_scale, "center": [ll.x, ll.y]}));
 }
 

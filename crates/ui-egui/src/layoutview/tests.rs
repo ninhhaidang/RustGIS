@@ -955,6 +955,81 @@ fn zooming_a_turned_world_frame_keeps_the_map_under_the_pointer() {
     assert!((after.0.x - before.0.x).hypot(after.0.y - before.0.y) < after.1, "the anchor moved: {before:?} → {after:?}");
 }
 
+/// A frame's resolution changes with its new latitude, including when turned or tilted (#3402).
+#[test]
+fn zooming_a_turned_or_tilted_frame_keeps_the_anchor_after_latitude_changes() {
+    use rustgis_engine::map::layout::{ElementKind, PT_PER_MM, frame_camera};
+    for (bearing, pitch, scale, center, fraction, factor) in [
+        (90.0, 0.0, 6e8, [0.0, 0.0], (0.55, 0.5), 0.5),
+        (0.0, 30.0, 6e8, [0.0, 0.0], (0.5, 0.55), 0.5),
+        (35.0, 40.0, 1e8, [10.0, 40.0], (0.55, 0.55), 1.25),
+        (0.0, 0.0, 6e8, [0.0, 0.0], (0.55, 0.55), 0.5),
+    ] {
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name":"Zoom"})).unwrap();
+        let li = app.session.active_layout.unwrap();
+        let id = app.session.project.layouts[li].first_frame().unwrap();
+        app.run("layout.update", json!({"layout":li,"element":id,"scale":scale,"center":center,"bearing":bearing,"pitch":pitch})).unwrap();
+        let layout = app.session.project.layouts[li].clone();
+        let e = layout.element(id).unwrap();
+        let (w, h) = (e.w * PT_PER_MM, e.h * PT_PER_MM);
+        let (sx, sy) = (w * fraction.0, h * fraction.1);
+        let camera = |app: &RustGisApp| {
+            let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } =
+                &app.session.project.layouts[li].element(id).unwrap().kind
+            else {
+                panic!("not a map frame")
+            };
+            let m = app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)).unwrap();
+            frame_camera(m, *center, *scale, *bearing, *pitch)
+        };
+        let before = camera(&app);
+        let anchor = before.try_to_map(sx, sy, w, h).unwrap();
+        let undo = app.session.undo_depth();
+        let mark = app.session.notice_mark();
+        super::zoom_frame(&mut app, &layout, li, id, factor, (e.x + sx / PT_PER_MM, e.y + sy / PT_PER_MM));
+        let after = camera(&app);
+        let (x, y) = after.to_screen(anchor, w, h);
+        let drift = (x - sx).hypot(y - sy);
+        assert!(drift < 0.01, "bearing {bearing}, pitch {pitch}: anchor drifted {drift} points");
+        let ElementKind::MapFrame { scale: saved, .. } = app.session.project.layouts[li].element(id).unwrap().kind else {
+            panic!("not a frame")
+        };
+        assert_eq!(saved, scale * factor);
+        assert_eq!((after.bearing, after.pitch), (bearing, pitch));
+        assert_eq!(app.session.undo_depth(), undo + 1);
+        assert!(app.session.notices_since(mark).iter().all(|n| !n.error));
+        app.run("edit.undo", json!({})).unwrap();
+        assert_eq!(camera(&app), before);
+        app.run("edit.redo", json!({})).unwrap();
+        assert_eq!(camera(&app), after);
+    }
+}
+
+#[test]
+fn zooming_a_tilted_frame_over_sky_keeps_its_centre() {
+    use rustgis_engine::map::layout::{ElementKind, PT_PER_MM, frame_camera};
+    let mut app = RustGisApp::with_sample();
+    app.run("layout.new", json!({"name":"Sky"})).unwrap();
+    let li = app.session.active_layout.unwrap();
+    let id = app.session.project.layouts[li].first_frame().unwrap();
+    app.run("layout.update", json!({"element":id,"center":[10.0,20.0],"scale":1e8,"bearing":30,"pitch":75})).unwrap();
+    let layout = app.session.project.layouts[li].clone();
+    let e = layout.element(id).unwrap();
+    let cam = frame_camera(app.session.map(), rustgis_engine::geom::Coord::new(10.0, 20.0), 1e8, 30.0, 75.0);
+    assert!(cam.try_to_map(e.w * PT_PER_MM / 2.0, 0.0, e.w * PT_PER_MM, e.h * PT_PER_MM).is_none());
+    let undo = app.session.undo_depth();
+    let mark = app.session.notice_mark();
+    super::zoom_frame(&mut app, &layout, li, id, 0.5, (e.x + e.w / 2.0, e.y));
+    let ElementKind::MapFrame { center, scale, .. } = app.session.project.layouts[li].element(id).unwrap().kind else {
+        panic!("not a frame")
+    };
+    assert!((center.x - 10.0).hypot(center.y - 20.0) < 1e-9);
+    assert_eq!(scale, 5e7);
+    assert_eq!(app.session.undo_depth(), undo + 1);
+    assert!(app.session.notices_since(mark).iter().all(|n| !n.error));
+}
+
 /// Zoomed about a far corner of a frame many worlds wide, the centre stops at the map's edge, as
 /// the map view's does, rather than at a meridian turns away (#3362).
 #[test]
