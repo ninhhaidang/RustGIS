@@ -900,6 +900,12 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         held.extend(held_rows(p));
     }
     say_held(s, "Add Element", held);
+    if kind == "chart"
+        && let Some(v) = p.get("barOutline")
+        && let Some(said) = nested_ignored_keys("layout.addElement barOutline", v, OUTLINE_STYLE_KEYS)
+    {
+        s.warn(said);
+    }
     say_name_ignored(s, p, kind);
     say_frame_ignored(s, p, kind);
     let mut out = json!({"element": id});
@@ -1069,6 +1075,9 @@ pub(in crate::cmd::layout) fn say_section_not_drawn(s: &mut Session, li: usize, 
     }
 }
 
+/// Keys read by [`outline_style`] (`border` and `barOutline`).
+pub(in crate::cmd::layout) const OUTLINE_STYLE_KEYS: &[&str] = &["color", "width"];
+
 /// An outline's colour and width (points, kept within `range`) from `color` and `width` in `p`,
 /// each keeping `current`'s when not given.
 pub(in crate::cmd::layout) fn outline_style(p: &Value, (c, w): (Rgba, f64), range: (f64, f64)) -> Result<(Rgba, f64), String> {
@@ -1130,6 +1139,33 @@ pub(in crate::cmd::layout) fn gives(p: &Value, k: &str) -> bool {
 
 /// Keys read by `layout.addElement` for an extent indicator (#2890).
 pub(in crate::cmd::layout) const ADD_EXTENT_INDICATOR_KEYS: &[&str] = &["layout", "kind", "frame", "of", "color", "width"];
+
+/// Keys read by [`grid_params`] (`layout.update`'s `"grid"` object and `layout.publication`'s).
+pub(in crate::cmd::layout) const GRID_OPTION_KEYS: &[&str] = &[
+    "type",
+    "crs",
+    "step",
+    "short",
+    "mgrs",
+    "color",
+    "width",
+    "labels",
+    "labelSize",
+    "style",
+    "tickLength",
+    "format",
+    "hemisphere",
+    "edges",
+    "labelOrientation",
+];
+
+/// What `name` ("layout.update border") says of keys in `v` (when it is an object) that aren't in
+/// `known`, as [`crate::ignored_keys`] says a command's own unread parameters (#3412).
+pub(in crate::cmd::layout) fn nested_ignored_keys(name: &str, v: &Value, known: &[&str]) -> Option<String> {
+    let given = v.as_object()?;
+    let unknown = given.keys().map(String::as_str).filter(|k| !known.contains(k)).collect();
+    crate::ignored_keys(name, unknown, known)
+}
 
 /// Keys read by `layout.addElement` for a grid (#2890).
 pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
@@ -1834,5 +1870,122 @@ mod tests {
             assert!(!err.chars().any(char::is_control) && err.chars().count() < 600, "{kind}: {err}");
         }
         assert_eq!(s.project.layouts[0], before_layout);
+    }
+
+    #[test]
+    fn nested_object_unknown_keys_are_said_and_clean_ones_say_nothing() {
+        let (mut s, frame) = sample_layout();
+        let inset = s.run("layout.addFrame", &json!({"x": 10, "y": 10, "w": 60, "h": 40})).unwrap()["element"].as_u64().unwrap() as u32;
+        s.run("layout.addElement", &json!({"kind": "extentIndicator", "frame": inset, "of": frame})).unwrap();
+
+        let ignores = |s: &Session, mark: u64| -> Vec<String> {
+            s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains(" ignores ")).collect()
+        };
+
+        // extentIndicator: unknown keys warn; valid keys emit nothing; failing calls emit nothing.
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": inset, "extentIndicator": {"widht": 5}})).unwrap();
+        assert_eq!(ignores(&s, mark), ["layout.update extentIndicator ignores 'widht' (it reads of, color, width, remove)"]);
+
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": inset, "extentIndicator": {"of": frame, "remvoe": true}})).unwrap();
+        assert_eq!(ignores(&s, mark), ["layout.update extentIndicator ignores 'remvoe' (it reads of, color, width, remove)"]);
+        assert_eq!(s.project.layouts[0].element(inset).unwrap().kind.extent_indicators().len(), 1);
+
+        let mark = s.notice_mark();
+        s.run(
+            "layout.update",
+            &json!({"element": inset, "extentIndicator": {"of": frame, "color": "#112233", "width": 2.0, "remove": false}}),
+        )
+        .unwrap();
+        assert!(ignores(&s, mark).is_empty());
+
+        let mark = s.notice_mark();
+        assert!(s.run("layout.update", &json!({"element": inset, "extentIndicator": {"of": 999, "remvoe": true}})).is_err());
+        assert!(ignores(&s, mark).is_empty());
+
+        // border: unknown keys warn; clean keys emit nothing.
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": frame, "border": {"widht": 2}})).unwrap();
+        assert_eq!(ignores(&s, mark), ["layout.update border ignores 'widht' (it reads color, width)"]);
+
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": frame, "border": {"color": "#112233", "width": 1.0}})).unwrap();
+        assert!(ignores(&s, mark).is_empty());
+
+        // grid: unknown keys warn; clean keys emit nothing.
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": frame, "grid": {"stpe": 5}})).unwrap();
+        assert_eq!(
+            ignores(&s, mark),
+            [
+                "layout.update grid ignores 'stpe' (it reads type, crs, step, short, mgrs, color, width, labels, labelSize, style, tickLength, format, hemisphere, edges, labelOrientation)"
+            ]
+        );
+
+        let mark = s.notice_mark();
+        s.run(
+            "layout.update",
+            &json!({
+                "element": frame,
+                "grid": {
+                    "type": "graticule",
+                    "step": 10,
+                    "color": "#222222",
+                    "width": 0.5,
+                    "labels": true,
+                    "labelSize": 8,
+                    "style": "lines",
+                    "tickLength": 2,
+                    "format": "decimal",
+                    "hemisphere": true,
+                    "edges": ["bottom", "left"],
+                    "labelOrientation": "horizontal"
+                }
+            }),
+        )
+        .unwrap();
+        assert!(ignores(&s, mark).is_empty());
+
+        // barOutline in layout.addElement and layout.update.
+        let mark = s.notice_mark();
+        let chart = s
+            .run(
+                "layout.addElement",
+                &json!({"kind": "chart", "frame": frame, "layer": "Countries", "field": "pop_est", "barOutline": {"widht": 1}}),
+            )
+            .unwrap()["element"]
+            .as_u64()
+            .unwrap() as u32;
+        assert_eq!(ignores(&s, mark), ["layout.addElement barOutline ignores 'widht' (it reads color, width)"]);
+
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": chart, "barOutline": {"colr": "#000000"}})).unwrap();
+        assert_eq!(ignores(&s, mark), ["layout.update barOutline ignores 'colr' (it reads color, width)"]);
+
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": chart, "barOutline": {"color": "#000000", "width": 1}})).unwrap();
+        assert!(ignores(&s, mark).is_empty());
+
+        // panels[i] in layout.publication.
+        let mark = s.notice_mark();
+        s.run("layout.publication", &json!({"style": "mosaic", "panels": [{"extent": [0, 0, 10, 10], "lable": "A"}]})).unwrap();
+        assert_eq!(ignores(&s, mark), ["layout.publication panels[0] ignores 'lable' (it reads extent, bookmark, label, scale)"]);
+
+        let mark = s.notice_mark();
+        s.run("layout.publication", &json!({"style": "mosaic", "panels": [{"extent": [0, 0, 10, 10], "label": "A", "scale": 10_000_000}]}))
+            .unwrap();
+        assert!(ignores(&s, mark).is_empty());
+
+        // Many or control-character keys stay bounded and sanitized.
+        let mut junk = serde_json::Map::new();
+        for i in 0..200 {
+            junk.insert(format!("{i:03}\u{1b}[31m{}", "k".repeat(200)), Value::Null);
+        }
+        let mark = s.notice_mark();
+        s.run("layout.update", &json!({"element": frame, "border": Value::Object(junk)})).unwrap();
+        let got = ignores(&s, mark);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].len() < 500 && got[0].contains("195 more") && !got[0].chars().any(char::is_control), "{got:?}");
     }
 }

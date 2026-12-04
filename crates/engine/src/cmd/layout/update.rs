@@ -5,6 +5,9 @@ use super::*;
 /// A scale bar's keys beyond its details ([`SCALE_BAR_KEYS`]).
 pub(in crate::cmd::layout) const SCALE_BAR_LOOK_KEYS: [&str; 7] = ["style", "units", "divisions", "color", "fill", "textSize", "decimals"];
 
+/// Keys read by [`changed_indicators`] (`layout.update`'s `"extentIndicator"` object).
+const UPDATE_INDICATOR_KEYS: &[&str] = &["of", "color", "width", "remove"];
+
 /// A map frame's extent indicators with the one the object `v` names restyled, or removed with
 /// `"remove": true`. `of` is the frame it outlines; left out, the frame's only one (#3394).
 fn changed_indicators(kind: &ElementKind, v: &Value) -> Result<Vec<ExtentIndicator>, String> {
@@ -993,6 +996,18 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     let fit = tells_legend_fit(&e.kind, p);
     // `null` included: it gives a text size or the header back.
     let tells_table_fit = TABLE_FIT_KEYS.iter().any(|k| p.get(*k).is_some());
+    for (key, name, known) in [
+        ("extentIndicator", "layout.update extentIndicator", UPDATE_INDICATOR_KEYS),
+        ("border", "layout.update border", OUTLINE_STYLE_KEYS),
+        ("grid", "layout.update grid", GRID_OPTION_KEYS),
+        ("barOutline", "layout.update barOutline", OUTLINE_STYLE_KEYS),
+    ] {
+        if let Some(v) = p.get(key)
+            && let Some(said) = nested_ignored_keys(name, v, known)
+        {
+            s.warn(said);
+        }
+    }
     if unremembered {
         s.notify(picture_unremembered(), false);
     }

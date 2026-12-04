@@ -22,6 +22,15 @@ pub(super) struct Panel {
     pub(super) scale: Option<f64>,
 }
 
+/// Keys read by [`panel_of`] when a mosaic panel is given as an object.
+const PANEL_KEYS: &[&str] = &["extent", "bookmark", "label", "scale"];
+
+/// Warnings for unread keys in `"panels"` objects (#3412).
+pub(super) fn panel_ignored_keys(p: &Value) -> Vec<String> {
+    let Some(list) = p.get("panels").and_then(Value::as_array) else { return Vec::new() };
+    list.iter().enumerate().filter_map(|(i, v)| nested_ignored_keys(&format!("layout.publication panels[{i}]"), v, PANEL_KEYS)).collect()
+}
+
 /// The `"panels"` of a mosaic sheet; `None` when not given. Each is an extent `[west, south, east,
 /// north]`, or an object with an `"extent"` or a `"bookmark"` (of the map), and a `"label"` and a
 /// `"scale"` if it has them.
