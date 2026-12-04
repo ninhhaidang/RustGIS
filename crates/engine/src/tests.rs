@@ -57902,11 +57902,12 @@ fn the_rows_of_a_box_of_a_grib_record_are_asked_for_alone() {
     // Without a range too: the file is downloaded whole, never read as a window of a GeoTIFF.
     s.run("layer.addUrl", &json!({"url": url, "bbox": false})).unwrap();
     assert_eq!(count(), 4096 + 360 + 4096 + 88 + 88 + 4972);
-    // Two messages in the range: downloaded whole after the first read, cut to the box, and said.
+    // Two messages in the range: the rest downloaded after the first read (never its octets
+    // again), cut to the box, and said.
     let mark = s.notice_mark();
     let r = s.run("layer.addUrl", &json!({"url": url, "bytes": [0, 4971], "bbox": [9.6, 59.6, 10.4, 60.4], "name": "Two"})).unwrap();
     assert_eq!(cells(&s, &r).4, vec![1.0]);
-    assert_eq!(count(), 4096 + 360 + 4096 + 88 + 88 + 4972 + 4096 + 4972);
+    assert_eq!(count(), 4096 + 360 + 4096 + 88 + 88 + 4972 + 4972);
     let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
     let whole = "Two: a range that isn't one whole message of one field can't be read row by row: the whole record was downloaded (5 kB) and cut to the box";
     assert!(said.contains(&whole.to_string()), "{said:?}");
@@ -57993,6 +57994,112 @@ fn a_plugin_commands_grib_rows_are_read_off_the_frame() {
     assert!(s.take_url_requests().is_empty() && !s.plugin_retries_waiting());
     assert_eq!(sent.load(Relaxed), 4096 + 360, "nothing read again");
     rustgis_plugins::unload("eng-grib-rows-app");
+}
+
+/// A GRIB1 message of a 200 × 200 grid of 0.5° cells from 60° N, 10° E, north to south, with a
+/// bitmap that masks every seventh point (5,000 octets of bits, more than the 4,096 read first):
+/// the `k`th value kept is `k % 251`, 8 bits each.
+#[cfg(not(target_arch = "wasm32"))]
+fn grib1_masked_message() -> Vec<u8> {
+    let points = 200 * 200;
+    let kept = (0..points).filter(|k| k % 7 != 0).count();
+    let mut body = vec![0, 0, 28, 2, 7, 96, 255, 0xc0, 11, 105, 0, 2, 26, 11, 18, 6, 0, 1, 0, 0, 0, 0, 0, 0, 21, 0, 0, 0];
+    // Grid description: 200 × 200, 60° N 10° E to 39.5° S 109.5° E, 0.5°.
+    body.extend([0, 0, 32, 0, 255, 0, 0, 200, 0, 200, 0, 0xea, 0x60, 0, 0x27, 0x10, 0x80, 0x80, 0x9a, 0x4c, 0x01, 0xab, 0xbc]);
+    body.extend([0x01, 0xf4, 0x01, 0xf4, 0, 0, 0, 0, 0]);
+    // Bitmap: 6 octets, then the bits (5,000 octets, an even section).
+    body.extend([0, 0x13, 0x8e, 0, 0, 0]);
+    body.extend((0..points / 8).map(|o| (0..8).fold(0u8, |b, i| (b << 1) | u8::from((8 * o + i) % 7 != 0))));
+    // Binary data: 11 octets, then a value an octet (and one of padding when odd).
+    let size = 11 + kept + (11 + kept) % 2;
+    // Its flags (none) and unused bits: those of the padding octet, when there is one.
+    let unused = 8 * ((11 + kept) % 2) as u8;
+    body.extend([(size >> 16) as u8, (size >> 8) as u8, size as u8, unused, 0, 0, 0, 0, 0, 0, 8]);
+    body.extend((0..kept).map(|k| (k % 251) as u8));
+    body.resize(body.len() + (11 + kept) % 2, 0);
+    let len = 8 + body.len() + 4;
+    let mut m = b"GRIB".to_vec();
+    m.extend([(len >> 16) as u8, (len >> 8) as u8, len as u8, 1]);
+    m.extend(body);
+    m.extend(b"7777");
+    m
+}
+
+/// A record with a bitmap, its headers longer than the first read (#3055): the rest of its headers
+/// and the bitmap are read on, then the box's rows alone, the same cells as the whole record cut.
+/// Cancel between two reads asks for nothing more.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_rows_of_a_grib_record_with_a_bitmap_are_read_alone() {
+    use rustgis_data::raster::grib;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    let file = grib1_masked_message();
+    let last = file.len() as u64 - 1;
+    let (base, sent) = serve_ranges(file.clone());
+    let mut s = Session::new(Project::default());
+    let url = format!("{base}/run/PREC.grb");
+    let bbox = [100.6, -30.2, 105.2, -25.6];
+    let mark = s.notice_mark();
+    let p = json!({"url": url, "bytes": [0, last], "bbox": bbox, "name": "Masked"});
+    let r = s.run("layer.addUrl", &p).unwrap();
+    let got = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    let want = grib::cut(grib::read_bytes(&file, "t").unwrap(), bbox).unwrap();
+    assert_eq!((got.width, got.height, got.transform), (want.width, want.height, want.transform));
+    assert_eq!((got.width, got.height), (10, 10));
+    let same = |a: &f32, b: &f32| a.to_bits() == b.to_bits();
+    assert!(got.bands[0].data.iter().zip(&want.bands[0].data).all(|(a, b)| same(a, b)), "{:?}", got.bands[0].data);
+    assert!(got.bands[0].data.iter().any(|v| v.is_nan()) && got.bands[0].data.iter().any(|v| !v.is_nan()));
+    // The first 4,096 octets; the rest of the bitmap and 4,096 past it; ten rows of 200 points, a
+    // seventh of them masked: 1,715 octets, or fewer where the read on holds some.
+    let read = sent.load(Relaxed);
+    assert!(read <= 8 + 28 + 32 + 5006 + 4096 + 1715 && read < file.len() / 3, "{read} of {}", file.len());
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.iter().any(|n| n.starts_with("Masked: read 10 of 200 rows (")), "{said:?}");
+    assert!(!said.iter().any(|n| n.contains("whole record")), "{said:?}");
+    // A record that can't be read by rows once its headers are read on (here, a constant field):
+    // only the octets those reads don't hold are downloaded, never the record twice.
+    let mut constant = file.clone();
+    constant[8 + 28 + 32 + 5006 + 10] = 0;
+    let (base, sent) = serve_ranges(constant.clone());
+    let mark = s.notice_mark();
+    let p = json!({"url": format!("{base}/PREC.grb"), "bytes": [0, last], "bbox": bbox, "name": "Constant"});
+    s.run("layer.addUrl", &p).unwrap();
+    assert_eq!(sent.load(Relaxed), constant.len());
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    let whole = "Constant: a constant field has no rows to read: the whole record was downloaded (40 kB) and cut to the box";
+    assert!(said.contains(&whole.to_string()), "{said:?}");
+    // Cancel while the first read is answered: the headers aren't read on.
+    let stop = std::sync::Arc::new(AtomicBool::new(false));
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = format!("http://{}/PREC.grb", listener.local_addr().unwrap());
+    let (answered, cancel, body) = (std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0)), stop.clone(), file.clone());
+    let count = answered.clone();
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        for mut c in listener.incoming().flatten() {
+            let mut buf = [0u8; 4096];
+            let n = c.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(&buf[..n]).to_ascii_lowercase();
+            let Some((a, b)) = req.lines().find_map(|l| l.strip_prefix("range: bytes=")).and_then(|r| r.trim().split_once('-')) else {
+                continue;
+            };
+            let (a, b): (usize, usize) = (a.parse().unwrap(), b.parse().unwrap());
+            // The app's Cancel, while this answer is on its way.
+            cancel.store(true, Relaxed);
+            count.fetch_add(b - a + 1, Relaxed);
+            let head = format!(
+                "HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {a}-{b}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                body.len(),
+                b - a + 1
+            );
+            let _ = c.write_all(head.as_bytes()).and_then(|()| c.write_all(&body[a..=b]));
+        }
+    });
+    let p = json!({"url": held, "bytes": [0, last], "bbox": bbox});
+    let window = crate::cmd::layer::window_asked_in(&s, &p, None).unwrap();
+    let e = crate::cmd::layer::read_cog_window_until(&window, &stop).err().unwrap();
+    assert!(e.contains(crate::render::rustgis_tiles::cog::STOPPED), "{e}");
+    assert_eq!(answered.load(Relaxed), 4096, "the first read alone");
 }
 
 /// Each page of a map series is georeferenced with its own view, not the first page's (#1191).

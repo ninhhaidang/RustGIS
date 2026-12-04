@@ -51,7 +51,7 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"layer"?: name|id, "crs": "EPSG:… or WKT; reinterpret native coordinates, without rewriting the source file"}"#),
         C::new("layer.loadAll", "Load All Features", "Layers", load_all).inputs(super::whole::read_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_streamed).params(r#"{"layer"?: name|id}"#),
         C::new("layer.addUrl", "Add Data From URL", "Home › Add › Add Data", add_url).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
-            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.zip|.dbf|.shp (its .dbf fetched beside it, and its .shx, .prj and .cpg when there)|.kml|.kmz|.gpx|.tif|.grb|.grib|.grb2|.grib2 (GRIB)|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "bytes"?: "[first, last]: only these octets of a GRIB file (counted from 0, both included, as HTTP's Range and curl -r write them; at most 64 MiB), read as the file (desktop and command line): a record found in its wgrib inventory; with bbox (desktop and command line), only the rows of the box are downloaded from a record of simple packing without a bitmap, and any other record is downloaded whole and cut to the box, with a notice", "format"?: "grib: with bytes, the address is a GRIB file whatever its name says", "name"?: text, "layer"?: "one layer of a zip, KML or GPX", "zoom"?: "bool: true frames everything added; false keeps the view, even on an empty map; omitted, the first content on an empty map is framed (a GeoParquet, FlatGeobuf or cloud-optimised GeoTIFF read in place likewise; a PMTiles or MBTiles archive ignores zoom and is framed on its bounds unless it covers the whole world)", "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?: "scan" (a TIFF, PNG, JPEG or PDF as a picture with no coordinates; without it a JPEG address is read as a photo), "pdfLayers"?, "fields"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "bbox"?: "[west, south, east, north] in degrees | "view": a cloud-optimised GeoTIFF's window as a raster layer (desktop and command line), read by range at full resolution, in the file's coordinate system, with its colour table and class names; at most 64 million values (all bands); with bytes, the cells of a GRIB record the box touches", "cellSize"?: "with bbox: the coarsest overview whose cells are at most this size is read (the file's units; metres for longitude/latitude, a degree taken as 111.32 km); a GeoTIFF in strips, its overviews in strips too when it has some, then takes one strip and column in as many as that size holds on that level", "cube"?: "bool: a data cube's file: a tile layer that follows the time slider (stac.addCube adds them), kept one when the project opens again", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on", "connection"?: "the id of the saved web-service connection it comes from (as service.add)", "allPages"?: "bool: a web service's features (an ArcGIS query, WFS GetFeature, OGC API Features items): read every page, up to the limit, as service.add reads them, known by the address as its layers are, and an ArcGIS layer drawn as its description says; without it the first answer only is added, and a cut one is said", "service"?: "bool: the older name of allPages", "bounds"?: "with service: [west, south, east, north], the layer's longitude/latitude bounds its axes are checked against", "from"?: "the web document address that named url (internal: enforces public-address reach)", "fromDocument"?: bool, "anonymous"?: bool (internal: a plugin-origin download must never adopt a saved login), "coverage"?: bool (a WCS coverage's GetCoverage address, service.coverage's: a GeoTIFF, else the service's error; one that doesn't say its system is read in the one the address asks for), "coverageCrs"?: "EPSG:<code> (with coverage: the system it was asked in, service.coverage's coverageCrs, when the address doesn't say it)", "request"?: "number (internal: the download a plugin command left to the app, #1202)"}"#,
+            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.zip|.dbf|.shp (its .dbf fetched beside it, and its .shx, .prj and .cpg when there)|.kml|.kmz|.gpx|.tif|.grb|.grib|.grb2|.grib2 (GRIB)|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "bytes"?: "[first, last]: only these octets of a GRIB file (counted from 0, both included, as HTTP's Range and curl -r write them; at most 64 MiB), read as the file (desktop and command line): a record found in its wgrib inventory; with bbox (desktop and command line), only the headers (a bitmap with them) and the rows of the box are downloaded from a record of simple packing, and any other record is downloaded whole and cut to the box, with a notice", "format"?: "grib: with bytes, the address is a GRIB file whatever its name says", "name"?: text, "layer"?: "one layer of a zip, KML or GPX", "zoom"?: "bool: true frames everything added; false keeps the view, even on an empty map; omitted, the first content on an empty map is framed (a GeoParquet, FlatGeobuf or cloud-optimised GeoTIFF read in place likewise; a PMTiles or MBTiles archive ignores zoom and is framed on its bounds unless it covers the whole world)", "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?: "scan" (a TIFF, PNG, JPEG or PDF as a picture with no coordinates; without it a JPEG address is read as a photo), "pdfLayers"?, "fields"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "bbox"?: "[west, south, east, north] in degrees | "view": a cloud-optimised GeoTIFF's window as a raster layer (desktop and command line), read by range at full resolution, in the file's coordinate system, with its colour table and class names; at most 64 million values (all bands); with bytes, the cells of a GRIB record the box touches", "cellSize"?: "with bbox: the coarsest overview whose cells are at most this size is read (the file's units; metres for longitude/latitude, a degree taken as 111.32 km); a GeoTIFF in strips, its overviews in strips too when it has some, then takes one strip and column in as many as that size holds on that level", "cube"?: "bool: a data cube's file: a tile layer that follows the time slider (stac.addCube adds them), kept one when the project opens again", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on", "connection"?: "the id of the saved web-service connection it comes from (as service.add)", "allPages"?: "bool: a web service's features (an ArcGIS query, WFS GetFeature, OGC API Features items): read every page, up to the limit, as service.add reads them, known by the address as its layers are, and an ArcGIS layer drawn as its description says; without it the first answer only is added, and a cut one is said", "service"?: "bool: the older name of allPages", "bounds"?: "with service: [west, south, east, north], the layer's longitude/latitude bounds its axes are checked against", "from"?: "the web document address that named url (internal: enforces public-address reach)", "fromDocument"?: bool, "anonymous"?: bool (internal: a plugin-origin download must never adopt a saved login), "coverage"?: bool (a WCS coverage's GetCoverage address, service.coverage's: a GeoTIFF, else the service's error; one that doesn't say its system is read in the one the address asks for), "coverageCrs"?: "EPSG:<code> (with coverage: the system it was asked in, service.coverage's coverageCrs, when the address doesn't say it)", "request"?: "number (internal: the download a plugin command left to the app, #1202)"}"#,
         ),
         C::new("layer.addDownload", "Add Downloaded Data", "Home › Add", add_download).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files))
             .params(r#"{"id": a download the app finished (Home › Add › Add Data › From URL), "url": its address, "name"?: text, "layer"?: text, "zoom"?: bool, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "service"?: bool (a service's features: their axes (when they came as GeoJSON) and paging are checked, and the address is kept as the layer's source), "bounds"?: [west, south, east, north] (with service: the layer's longitude/latitude bounds from its capabilities, which its axes are checked against; without bounds they are left as they come; ignored without service), "coverage"?: bool (a WCS coverage: a GeoTIFF, else the service's error, and its request kept as the layer's source), "coverageCrs"?: "EPSG:<code>" (internal, with coverage: the system service.coverage's request asks it in (its coverageCrs), for an answer that doesn't say its own, when the address doesn't say it), "drawingInfo"?: object (internal, with service: an ArcGIS layer's drawingInfo from its description, which the layer is drawn with), "geolibreProject"?: bool (internal: downloaded project JSON), "geolibreLayer"?: {"token", "record"} (internal: reserved imported layer and its saved style), "geolibreZarr"?: bool (internal: an imported Zarr slice as GeoTIFF), "connection"?: "as layer.addUrl", "anonymous"?: bool (internal: preserves a plugin-origin download's anonymous reads), "request"?: number (internal: the download a plugin command left to the app, #1202), "window"?: {"bbox", "cellSize"?, "cog"?} (internal: what a cloud-optimised GeoTIFF's window the app read off the frame asked for, for a task to read it again, #1330)}"#),
@@ -6305,15 +6305,19 @@ fn rows_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>, publi
 }
 
 /// Reads the rows of a box of a GRIB record ([`rows_settled`]): the record's first octets
-/// ([`grib::HEAD`]), then one range for the rows of the box, cut to its columns. A record that
-/// can't be read by rows ([`grib::Plan::Whole`]) is downloaded whole and cut to the same box, and a
-/// note says why. The layer keeps the box's cells as a GeoTIFF, as a window of a cloud-optimised
+/// ([`grib::HEAD`]), then the rest of its headers and its bitmap where they go on past those
+/// ([`grib::Plan::More`], at most [`grib::HEAD_READS`] reads in all), then one range for the rows
+/// of the box, cut to its columns. A record that can't be read by rows ([`grib::Plan::Whole`]) is
+/// downloaded whole (the octets the headers' reads don't hold) and cut to the same box, and a note
+/// says why. The layer keeps the box's cells as a GeoTIFF, as a window of a cloud-optimised
 /// one does. Each request waits at most [`cache::BLOCKING_TIMEOUT`]. `stop` (the app's Cancel, or
 /// its project closed) is looked at before each request; the app also stops a transfer under way
 /// at its next bytes (the request's `Still`). Needs no [`Session`].
 ///
 /// [`grib::HEAD`]: rustgis_data::raster::grib::HEAD
 /// [`grib::Plan::Whole`]: rustgis_data::raster::grib::Plan::Whole
+/// [`grib::Plan::More`]: rustgis_data::raster::grib::Plan::More
+/// [`grib::HEAD_READS`]: rustgis_data::raster::grib::HEAD_READS
 /// [`cache::BLOCKING_TIMEOUT`]: crate::render::rustgis_tiles::cache::BLOCKING_TIMEOUT
 #[cfg(not(target_arch = "wasm32"))]
 fn read_grib_rows_until(asked: &WindowAsked, rows: &RowsAsked, stop: &std::sync::atomic::AtomicBool) -> Result<CogWindow, String> {
@@ -6346,14 +6350,30 @@ fn read_grib_rows_until(asked: &WindowAsked, rows: &RowsAsked, stop: &std::sync:
     };
     let len = range.1 - range.0 + 1;
     let head_end = range.0 + len.min(grib::HEAD) - 1;
-    let head = fetch(range.0, head_end)?;
+    let mut head = fetch(range.0, head_end)?;
     check_range_answer(&ranged_address(url, (range.0, head_end)), &head).map_err(named)?;
     let file = url_file_name(&ranged_address(url, range), &head).map_err(named)?;
     let stem = Path::new(&file).file_stem().and_then(|n| n.to_str()).unwrap_or("raster");
     let octets = |n: u64| if n >= 1_000_000 { format!("{:.1} MB", n as f64 / 1e6) } else { format!("{} kB", n.div_ceil(1000)) };
     let data = |e: rustgis_data::DataError| named(e.to_string());
-    let (r, note) = match grib::plan(&head, len, bbox).map_err(data)? {
-        grib::Plan::Rows(rows) => {
+    // Headers longer than the first read, or a bitmap: read on where the section lengths say,
+    // each read appended, at most `HEAD_READS` in all.
+    let mut reads = 1;
+    let plan = loop {
+        match grib::plan(&head, len, bbox).map_err(data)? {
+            grib::Plan::More(n) if reads < grib::HEAD_READS => {
+                let more = fetch(range.0 + head.len() as u64, range.0 + n - 1)?;
+                head.try_reserve_exact(more.len()).map_err(|_| named("the record's headers are more than memory allows".into()))?;
+                head.extend_from_slice(&more);
+                reads += 1;
+            }
+            grib::Plan::More(_) => break Err(format!("headers in more than {} reads can't be read row by row", grib::HEAD_READS)),
+            grib::Plan::Whole(why) => break Err(why),
+            grib::Plan::Rows(rows) => break Ok(rows),
+        }
+    };
+    let (r, note) = match plan {
+        Ok(rows) => {
             // A record no longer than its first read is all here already.
             let here = usize::try_from(rows.run.0).ok().zip(usize::try_from(rows.run.1).ok()).and_then(|(a, b)| head.get(a..=b));
             let (run, read) = match here {
@@ -6367,8 +6387,14 @@ fn read_grib_rows_until(asked: &WindowAsked, rows: &RowsAsked, stop: &std::sync:
             let r = rows.read(&run, stem).map_err(data)?;
             (r, format!("read {} of {} rows ({} of {})", rows.rows.0, rows.rows.1, octets(read as u64), octets(len)))
         }
-        grib::Plan::Whole(why) => {
-            let whole = if head.len() as u64 == len { head } else { fetch(range.0, range.1)? };
+        Err(why) => {
+            // The octets not read yet, after those the headers' reads hold: never read twice.
+            if (head.len() as u64) < len {
+                let rest = fetch(range.0 + head.len() as u64, range.1)?;
+                head.try_reserve_exact(rest.len()).map_err(|_| named("the record is more than memory allows".into()))?;
+                head.extend_from_slice(&rest);
+            }
+            let whole = head;
             let r = grib::read_bytes(&whole, stem).and_then(|r| grib::cut(r, bbox)).map_err(data)?;
             (r, format!("{why}: the whole record was downloaded ({}) and cut to the box", octets(len)))
         }

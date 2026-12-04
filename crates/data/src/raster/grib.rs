@@ -22,7 +22,7 @@
 mod complex;
 mod rows;
 
-pub use rows::{HEAD, Plan, Rows, cut, plan};
+pub use rows::{HEAD, HEAD_READS, Plan, Rows, cut, plan};
 
 use super::{Crs, Exact, GeoTransform, Raster, Uncounted, max_samples};
 use crate::{DataError, Result};

@@ -1602,26 +1602,48 @@ fn complex_packing_zero_width_and_length_bits_and_cancellation() {
     assert!(matches!(decoded.first(), Some(Err(Skip::Cancelled))), "expected Skip::Cancelled");
 }
 
+/// [`plan`] of `bbox` from `file`'s first [`HEAD`] octets, then from as many as each
+/// [`Plan::More`] says (always more than it was given, never more than the record): the plan,
+/// and the reads it took.
+fn planned(file: &[u8], bbox: [f64; 4]) -> (Plan, usize) {
+    let (mut n, mut reads) = (file.len().min(HEAD as usize), 1);
+    loop {
+        match plan(&file[..n], file.len() as u64, bbox).unwrap() {
+            Plan::More(m) => {
+                assert!(m as usize > n && m as usize <= file.len(), "{m} after {n} of {}", file.len());
+                (n, reads) = (m as usize, reads + 1);
+                assert!(reads <= HEAD_READS);
+            }
+            p => return (p, reads),
+        }
+    }
+}
+
 /// The rows of `bbox` of `file` (one record) as [`plan`] and [`Rows::read`] give them from its
-/// first octets and one run of the others, checked against the whole record read and [`cut`]:
+/// headers and one run of the others, checked against the whole record read and [`cut`]:
 /// the raster, and the octets of the run.
 fn by_rows(file: &[u8], bbox: [f64; 4]) -> (Raster, usize) {
-    let head = &file[..file.len().min(HEAD as usize)];
-    let Plan::Rows(rows) = plan(head, file.len() as u64, bbox).unwrap() else { panic!("read whole") };
+    let rows = match planned(file, bbox).0 {
+        Plan::Rows(rows) => rows,
+        Plan::Whole(why) => panic!("read whole: {why}"),
+        Plan::More(_) => panic!("more"),
+    };
     let run = &file[rows.run.0 as usize..=rows.run.1 as usize];
     let got = rows.read(run, "t").unwrap();
     let want = cut(read_bytes(file, "t").unwrap(), bbox).unwrap();
     assert_eq!((got.width, got.height, got.transform), (want.width, want.height, want.transform));
-    assert_eq!((&got.bands[0].data, &got.bands[0].name), (&want.bands[0].data, &want.bands[0].name));
+    // Bit for bit: a cell a bitmap masks is NaN in both.
+    let bits = |r: &Raster| r.bands[0].data.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+    assert_eq!((bits(&got), &got.bands[0].name), (bits(&want), &want.bands[0].name));
     assert_eq!(got.lost.texts().collect::<Vec<_>>(), want.lost.texts().collect::<Vec<_>>());
     (got, run.len())
 }
 
 /// Why `file` isn't read by rows.
 fn read_whole(file: &[u8]) -> String {
-    match plan(&file[..file.len().min(HEAD as usize)], file.len() as u64, [10.6, 56.7, 12.4, 59.3]).unwrap() {
+    match planned(file, [10.6, 56.7, 12.4, 59.3]).0 {
         Plan::Whole(why) => why,
-        Plan::Rows(_) => panic!("read by rows"),
+        _ => panic!("read by rows"),
     }
 }
 
@@ -1706,7 +1728,7 @@ fn values_past_f32_are_counted_in_the_box() {
     // Read whole and cut, the count would be the record's: said as the record's, without one.
     let whole = cut(read_bytes(&g.bytes(), "t").unwrap(), BOX).unwrap();
     let said =
-        "values past the range of 32-bit floats (±3.4 × 10^38) in the whole record have no value: any among the box's cells are empty";
+        "1 value past the range of 32-bit floats (±3.4 × 10^38) in the whole record has no value: any among the box's cells are empty";
     assert_eq!(past(&whole), vec![said.to_string()]);
     // Row 1, column 1 too: one of the two is in the box.
     x[6] = 1;
@@ -1720,15 +1742,27 @@ fn values_past_f32_are_counted_in_the_box() {
 #[test]
 fn records_that_cant_be_read_by_rows_say_why() {
     let x: Vec<u32> = (0..30).collect();
+    // A predefined bitmap (GRIB1's table reference, GRIB2's indicator), and one shorter than
+    // its grid.
     let mut masked = G1::new(5, 6, x[..29].to_vec());
     masked.keep = Some((0..30).map(|k| k != 7).collect());
-    assert_eq!(read_whole(&masked.bytes()), "a record with a bitmap isn't read row by row yet");
-    // Read whole and cut, the masked point (row 1, column 2) has no value.
-    let r = cut(read_bytes(&masked.bytes(), "t").unwrap(), [10.6, 56.7, 12.4, 59.3]).unwrap();
-    assert!(r.bands[0].data[1].is_nan() && r.bands[0].data[0] == 6.0, "{:?}", r.bands[0].data);
-    let mut masked = F2::new(5, 6, x[..29].to_vec());
-    masked.keep = Some((0..30).map(|k| k != 7).collect());
-    assert_eq!(read_whole(&grib2_message(&[masked])), "a record with a bitmap isn't read row by row yet");
+    let mut predefined = masked.bytes();
+    predefined[8 + 28 + 32 + 5] = 1;
+    assert_eq!(read_whole(&predefined), "a predefined bitmap can't be read row by row");
+    let mut f = F2::new(5, 6, x[..29].to_vec());
+    f.keep = Some((0..30).map(|k| k != 7).collect());
+    let mut predefined = grib2_message(&[f]);
+    // Section 6 after sections 0, 1, 3, 4 and 5: its indicator.
+    predefined[16 + 21 + 72 + 34 + 21 + 5] = 7;
+    assert_eq!(read_whole(&predefined), "a predefined bitmap can't be read row by row");
+    let mut short = G1::new(5, 6, x[..29].to_vec());
+    short.ni = 50;
+    short.lon2 = 10_000 + 49 * 1000;
+    short.keep = Some((0..30).map(|k| k != 7).collect());
+    assert_eq!(read_whole(&short.bytes()), "a bitmap shorter than its grid can't be read row by row");
+    let mut short = F2::new(50, 6, x[..29].to_vec());
+    short.keep = Some((0..30).map(|k| k != 7).collect());
+    assert_eq!(read_whole(&grib2_message(&[short])), "a bitmap shorter than its grid can't be read row by row");
     let complex = Cx::differenced(&[(0, 3, &[7, 0, 5, 7, 3]), (511, 0, &[0]), (0, 3, &[1])], &[100, 90], -4).message();
     assert_eq!(read_whole(&complex), "complex packing (template 5.3) can't be read row by row");
     let mut columns = G1::new(5, 6, x.clone());
@@ -1756,7 +1790,14 @@ fn records_that_cant_be_read_by_rows_say_why() {
 
 #[test]
 fn hostile_headers_never_panic_by_rows() {
-    for file in [G1::new(5, 6, (0..30).collect()).bytes(), grib2_message(&[F2::new(5, 6, (0..30).collect())])] {
+    let keep: Vec<bool> = (0..30).map(|k| k % 3 != 1).collect();
+    let mut g = G1::new(5, 6, (0..20).collect());
+    g.keep = Some(keep.clone());
+    let mut f = F2::new(5, 6, (0..20).collect());
+    f.keep = Some(keep);
+    let files =
+        [G1::new(5, 6, (0..30).collect()).bytes(), grib2_message(&[F2::new(5, 6, (0..30).collect())]), g.bytes(), grib2_message(&[f])];
+    for file in files {
         for bbox in [[10.6, 56.7, 12.4, 59.3], [-59.6, -9.3, -58.9, -8.4], [-180.0, -90.0, 180.0, 90.0]] {
             for n in 0..file.len() {
                 let _ = plan(&file[..n], file.len() as u64, bbox);
@@ -1765,6 +1806,12 @@ fn hostile_headers_never_panic_by_rows() {
                 for x in [0x00, 0x01, 0x20, 0x7f, 0x80, 0xff] {
                     let mut bad = file.clone();
                     bad[i] = x;
+                    // Fewer octets than the record: more is asked for within it, or none.
+                    for n in [HEAD as usize, 60, 120] {
+                        if let Ok(Plan::More(m)) = plan(&bad[..n.min(bad.len())], bad.len() as u64, bbox) {
+                            assert!(m as usize > n.min(bad.len()) && m as usize <= bad.len());
+                        }
+                    }
                     if let Ok(Plan::Rows(rows)) = plan(&bad, bad.len() as u64, bbox) {
                         let _ = rows.read(&[], "t");
                         let run = usize::try_from(rows.run.0).ok().zip(usize::try_from(rows.run.1).ok());
@@ -1776,4 +1823,76 @@ fn hostile_headers_never_panic_by_rows() {
             }
         }
     }
+}
+
+/// A record with a bitmap is read by rows: the values of a row start after those of the points
+/// its bits keep before it, whatever the octet they start in.
+#[test]
+fn the_rows_of_a_record_with_a_bitmap_are_the_whole_record_cut() {
+    const BOX1: [f64; 4] = [10.6, 56.7, 12.4, 59.3];
+    const BOX2: [f64; 4] = [-59.6, -9.3, -58.9, -8.4];
+    // Every third point masked, and row 2 masked whole.
+    let keep: Vec<bool> = (0..30).map(|k| k % 3 != 1 && !(10..15).contains(&k)).collect();
+    let n = keep.iter().filter(|k| **k).count();
+    for bits in [8, 12, 16] {
+        let x: Vec<u32> = (0..n as u32).map(|k| (k * 37 + 5) % (1 << bits)).collect();
+        for scan in [0, 0x10] {
+            let mut g = G1::new(5, 6, x.clone());
+            (g.bits, g.scan, g.keep) = (bits, scan, Some(keep.clone()));
+            let (r, _) = by_rows(&g.bytes(), BOX1);
+            assert_eq!((r.width, r.height), (2, 3), "{bits} bits");
+            // Row 2 is masked whole; the others keep what their bits say.
+            assert!(r.bands[0].data[2..4].iter().all(|v| v.is_nan()), "{:?}", r.bands[0].data);
+            let mut f = F2::new(5, 6, x.clone());
+            (f.bits, f.scan, f.keep) = (bits, 0x40 | scan, Some(keep.clone()));
+            by_rows(&grib2_message(&[f]), BOX2);
+        }
+    }
+    // Rows masked whole: no values to read, and every cell without one.
+    let mut g = G1::new(5, 6, (0..20).collect());
+    g.keep = Some((0..30).map(|k| !(10..20).contains(&k)).collect());
+    let (r, _) = by_rows(&g.bytes(), [10.6, 57.6, 12.4, 58.4]);
+    assert!(r.height == 1 && r.bands[0].data.iter().all(|v| v.is_nan()), "{:?}", r.bands[0].data);
+    // Values past `f32`'s range among the rows read: counted over them, not over the box's cells,
+    // since masked cells have no value either; none said for values in range.
+    let past = |r: &Raster| r.lost.texts().filter(|t| t.contains("32-bit floats")).map(String::from).collect::<Vec<_>>();
+    let rows_of = |file: &[u8]| {
+        let Plan::Rows(rows) = planned(file, BOX1).0 else { panic!("read whole") };
+        rows.read(&file[rows.run.0 as usize..=rows.run.1 as usize], "t").unwrap()
+    };
+    let mut g = G1::new(5, 6, vec![1; n]);
+    (g.e, g.keep) = (130, Some(keep.clone()));
+    // Rows 1 to 3 (points 5 to 19), masked: every third point and points 10 to 14; 7 kept.
+    let said =
+        "7 values past the range of 32-bit floats (±3.4 × 10^38) in the rows read have no value: any among the box's cells are empty";
+    assert_eq!(past(&rows_of(&g.bytes())), vec![said.to_string()]);
+    g.e = 0;
+    assert!(past(&rows_of(&g.bytes())).is_empty());
+}
+
+/// Headers longer than the first read (here, a bitmap of 5,000 octets): read on where the
+/// section lengths say, then the rows alone.
+#[test]
+fn headers_longer_than_the_first_read_are_read_on() {
+    let keep: Vec<bool> = (0..40_000).map(|k| k % 7 != 0).collect();
+    let n = keep.iter().filter(|k| **k).count();
+    let mut g = G1::new(200, 200, (0..n as u32).map(|k| k % 251).collect());
+    (g.bits, g.keep, g.di, g.dj, g.lat2, g.lon2) = (8, Some(keep.clone()), 500, 500, 60_000 - 199 * 500, 10_000 + 199 * 500);
+    let file = g.bytes();
+    let bbox = [100.6, -30.2, 105.2, -25.6];
+    assert!(matches!(plan(&file[..HEAD as usize], file.len() as u64, bbox).unwrap(), Plan::More(m) if m as usize > 8 + 28 + 32 + 5006));
+    assert_eq!(planned(&file, bbox).1, 2);
+    let (r, run) = by_rows(&file, bbox);
+    assert_eq!((r.width, r.height), (10, 10));
+    // Ten rows of 200 points, a seventh of them masked: about 1,700 octets of the 34,000.
+    assert!(run < 1800, "{run}");
+    let mut f = F2::new(200, 200, (0..n as u32).map(|k| k % 251).collect());
+    (f.bits, f.keep) = (8, Some(keep));
+    let file = grib2_message(&[f]);
+    assert_eq!(planned(&file, [-58.0, -1.0, -50.0, 3.0]).1, 2);
+    by_rows(&file, [-58.0, -1.0, -50.0, 3.0]);
+    // Sections that run past the record's end: never more than the record is asked for.
+    let mut long = G1::new(5, 6, (0..30).collect()).bytes();
+    long[8 + 28..8 + 28 + 3].copy_from_slice(&[0x10, 0, 0]);
+    assert_eq!(read_whole(&long), "a record whose sections run past its end can't be read row by row");
 }
