@@ -214,6 +214,8 @@ fn read(s: &mut Session, p: &Value) -> Result<(Value, Vec<(ServiceChild, Dataset
     }
     let mut bytes_read = 0usize;
     let mut reads = Vec::new();
+    // The layers whose answers are cut off, said in one notice once all are read.
+    let mut cuts = Vec::new();
     // `listing` returns one reach per layer it lists (`service_json` writes one entry per layer),
     // so the two never differ in length.
     for (layer, public) in layers.iter().zip(public) {
@@ -239,7 +241,8 @@ fn read(s: &mut Session, p: &Value) -> Result<(Value, Vec<(ServiceChild, Dataset
         }
         // The collection's bounds, from the listing: none read leaves the axes as they come.
         let bounds = super::bounds_of(layer.get("bbox")).ok().flatten();
-        let bytes = super::features_answer(s, name, url, bytes, bounds);
+        let (bytes, cut) = super::placed_answer(s, url, bytes, bounds);
+        cuts.extend(cut.map(|note| format!("{name}: {note}")));
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{name}: {e}"))?;
         let (mut dataset, report) = rustgis_data::io::read_geojson(text, name).map_err(|e| format!("{name}: {e}"))?;
         if dataset.features.is_empty() && !feature_collection(text) {
@@ -260,7 +263,27 @@ fn read(s: &mut Session, p: &Value) -> Result<(Value, Vec<(ServiceChild, Dataset
             layer.get("anonymous").and_then(Value::as_bool) == Some(true),
         ));
     }
+    say_cuts(s, &cuts);
     Ok((listing, reads))
+}
+
+/// The most cut layers one notice names; the rest are counted.
+const MAX_CUTS_NAMED: usize = 10;
+
+/// One notice for a group's cut layers (`cuts`, each its name and what it holds): by its name when
+/// there is one, else with how many they are.
+fn say_cuts(s: &mut Session, cuts: &[String]) {
+    let text = match cuts {
+        [] => return,
+        [one] => one.clone(),
+        _ => {
+            let named: Vec<&str> = cuts.iter().take(MAX_CUTS_NAMED).map(String::as_str).collect();
+            let more = cuts.len().saturating_sub(MAX_CUTS_NAMED);
+            let more = if more > 0 { format!("; and {more} more") } else { String::new() };
+            format!("{} service layers are only partly read: {}{more}", cuts.len(), named.join("; "))
+        }
+    };
+    super::say_cut(s, text);
 }
 
 /// Whether an answer with no features is a FeatureCollection whose `features` is an array (an

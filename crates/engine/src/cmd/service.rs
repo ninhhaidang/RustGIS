@@ -543,15 +543,28 @@ fn vet(mut svc: Service, reach: Reach, completing: bool, read: &std::collections
 /// [`place_answer`](rustgis_data::ogc::place_answer); none: left as they come), and a cut-off
 /// answer and a system assumed pointed out.
 pub fn features_answer(s: &mut Session, name: &str, url: &str, bytes: Vec<u8>, bounds: Option<[f64; 4]>) -> Vec<u8> {
-    if let Some(note) = rustgis_data::ogc::partial_note(&bytes) {
-        s.notify(format!("{name}: {note}"), false);
+    let (bytes, cut) = placed_answer(s, url, bytes, bounds);
+    if let Some(note) = cut {
+        say_cut(s, format!("{name}: {note}"));
     }
+    bytes
+}
+
+/// Says that a service's features are only partly read, as the loss it is.
+pub(crate) fn say_cut(s: &mut Session, text: String) {
+    s.say(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedOverLimit, text));
+}
+
+/// [`features_answer`] with the cut-off note handed back unsaid, for a command that reads several
+/// answers and says the kind once.
+pub(crate) fn placed_answer(s: &mut Session, url: &str, bytes: Vec<u8>, bounds: Option<[f64; 4]>) -> (Vec<u8>, Option<String>) {
+    let cut = rustgis_data::ogc::answer_cut(url, &bytes);
     let (bytes, assumed, unturned) = rustgis_data::ogc::place_answer(bytes, url, bounds);
     // Once per kind with a count over the command (a service group reads many answers).
     for assumed in [assumed, unturned].into_iter().flatten() {
         s.notify_counted(assumed.loss(), assumed.template(), 1);
     }
-    bytes
+    (bytes, cut)
 }
 
 /// The layers an add's result `r` names (`layer`, `layers`) marked as read from the service
