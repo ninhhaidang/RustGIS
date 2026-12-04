@@ -81,9 +81,21 @@ pub(super) fn legend_text(kind: &ElementKind, layer: &str, class: Option<&str>) 
     text.cloned().unwrap_or_default()
 }
 
-/// The `layout.update` parameters giving `field` the text `text`.
-pub(super) fn field_change(field: &Field, text: String) -> Value {
+/// A section line's place among its frame's, for the name box `field` is.
+pub(super) fn section_place(field: &Field) -> Option<usize> {
     match field {
+        Field::Own(f) => SECTION_NAMES.iter().position(|n| n == f),
+        Field::Label { .. } => None,
+    }
+}
+
+/// The `layout.update` parameters giving `field`, whose value is `current`, the text `text`.
+pub(super) fn field_change(field: &Field, current: &str, text: String) -> Value {
+    match field {
+        // A section line is told by its name; a grid's coordinate system is as the box sends it.
+        Field::Own(_) if section_place(field).is_some() => json!({"section": {"name": current, "newName": text}}),
+        // Trimmed again: the command reads the text as given, and `save_fields` already trimmed it.
+        Field::Own("crs") => json!({"grid": {"crs": text.trim()}}),
         // An emptied unit label gives the unit's abbreviation back.
         Field::Own("unitLabel") if text.is_empty() => json!({"unitLabel": Value::Null}),
         Field::Own(key) => json!({*key: text}),

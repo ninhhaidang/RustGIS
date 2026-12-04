@@ -352,7 +352,7 @@ pub(super) fn legend_layers(
                             ui.add(egui::Label::new(class.unwrap_or(tl!("Label"))).truncate());
                         });
                         if let Some(text) = label_box(app, ui, &key, &current, hint, &name) {
-                            texts.push(field_change(&key.2, text));
+                            texts.push(field_change(&key.2, &current, text));
                         }
                     });
                 };
