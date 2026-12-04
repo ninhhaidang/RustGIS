@@ -28,6 +28,8 @@ const DEFAULTS: &[(&str, &str, &str)] = &[
     ("Mod+Y", "edit.redo", ""),
     ("Mod+Shift+Z", "edit.redo", ""),
     ("Mod+T", "table.open", ""),
+    // Export Features for the active layer: the dialog asks for the format and the file.
+    ("Mod+E", "ui.exportLayer", ""),
     ("Mod+F1", "ui.ribbon", ""),
     ("Mod+Equals", "map.zoomIn", ""),
     ("Mod+Plus", "map.zoomIn", ""),
@@ -76,6 +78,7 @@ pub const MAP_TOOLS: &[(&str, &str)] = &[
 /// Labels of the `ui.*` commands that have a shortcut but no entry in Command Search.
 const UI_LABELS: &[(&str, &str)] = &[
     ("ui.commandSearch", "Command Search"),
+    ("ui.exportLayer", "Export Features…"),
     ("ui.convertShape", "Convert Polygon to Shape…"),
     ("ui.modelDesigner", "Model Designer"),
     ("ui.open", "Open Project…"),

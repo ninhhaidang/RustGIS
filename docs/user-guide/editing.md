@@ -23,7 +23,9 @@ The same operation is available through Command Search and `edit.addPoint`, for 
 `edit.addPoint {"x":14.3,"y":-41.2,"name":"Survey"}`.
 
 **Edit › Create** draws new points, lines and polygons into the layer selected in Layers: click once
-for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels).
+for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels;
+++backspace++ or ++ctrl+z++ removes the last vertex, a traced edge a point at a time, and Undo works
+as usual once none is left).
 **Delete** (++delete++) removes the selected features across the map's layers. Edit attributes in
 the attribute table (++ctrl+t++): double-click a cell to change it. **Data › Data Design** (and
 **Data › Fields**) adds and deletes fields and calculates a field from an expression; **Calculate

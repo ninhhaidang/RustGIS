@@ -831,6 +831,12 @@ impl MapView {
         self.sketch.push(point);
     }
 
+    /// Marks the sketch finished, as a double-click ends a measurement.
+    #[cfg(test)]
+    pub(crate) fn finish_sketch_for_tests(&mut self) {
+        self.sketch_done = true;
+    }
+
     #[cfg(test)]
     pub(crate) fn label_dragging_for_tests(&self) -> bool {
         self.moving_label.is_some()
@@ -853,6 +859,28 @@ impl MapView {
             self.drag = None;
         }
     }
+
+    /// Takes the last vertex off an unfinished line or polygon sketch (Backspace, or Undo while
+    /// drawing). An edge followed with Trace comes off a point at a time. `false` when there is
+    /// none to take: no sketch, or a finished measurement.
+    pub fn remove_last_sketch_vertex(&mut self) -> bool {
+        if self.sketch_done || self.sketch.pop().is_none() {
+            return false;
+        }
+        // The sketch may take more points again; an emptied one has no annotation class.
+        self.sketch_full_said = false;
+        if self.sketch.is_empty() {
+            self.sketch_class = None;
+        }
+        true
+    }
+
+    /// Whether a line or polygon is being drawn: vertices placed and not yet finished. A shape
+    /// being dragged out (a rectangle, circle, freehand line) is not: its points follow the pointer.
+    pub fn sketching(&self) -> bool {
+        !self.sketch.is_empty() && !self.sketch_done && !matches!(self.drag, Some((_, DragKind::Sketch)))
+    }
+
     pub fn sketch_len(&self) -> usize {
         self.sketch.len()
     }
