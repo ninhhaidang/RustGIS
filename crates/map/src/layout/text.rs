@@ -63,6 +63,30 @@ pub struct LegendLevel {
     /// None draws it in the legend's ink.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgba>,
+    /// How many times its usual size it is drawn at, within [`LEGEND_LEVEL_SIZE`]; None once.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub size: Option<f64>,
+}
+
+/// The sizes a legend's level may be drawn at, in times its usual one (#3676).
+pub const LEGEND_LEVEL_SIZE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
+
+impl LegendLevel {
+    /// The size a level keeps for `size` times its usual one: none for 1, which is the usual.
+    pub fn own_size(size: f64) -> Option<f64> {
+        (size != 1.0).then_some(size)
+    }
+
+    /// How many times its usual size the level's text is drawn at.
+    pub fn factor(self) -> f32 {
+        self.size.map_or(1.0, |s| s as f32)
+    }
+
+    /// How many times its usual height the level's rows take: a larger text's grow with it, a
+    /// smaller one's keep theirs.
+    pub fn row_factor(self) -> f32 {
+        self.factor().max(1.0)
+    }
 }
 
 /// A legend's levels of text (#3676): its title, its layers' names and its classes' labels.
@@ -79,6 +103,15 @@ pub struct LegendStyles {
     #[doc(hidden)]
     #[serde(skip)]
     pub damaged: bool,
+}
+
+impl LegendStyles {
+    /// Brings each level's size into [`LEGEND_LEVEL_SIZE`].
+    pub(super) fn clamp_sizes(&mut self) {
+        for level in [&mut self.title, &mut self.layer, &mut self.label] {
+            level.size = level.size.map(|s| s.clamp(*LEGEND_LEVEL_SIZE.start(), *LEGEND_LEVEL_SIZE.end()));
+        }
+    }
 }
 
 /// A legend's levels as a file holds them. What can't be read (a damaged file's) is unset, so the
@@ -109,6 +142,12 @@ pub(super) fn de_legend_styles<'de, D: serde::Deserializer<'de>>(d: D) -> Result
             None | Some(Value::Null) => {}
             Some(Value::Bool(bold)) => level.bold = Some(bold),
             Some(_) => *damaged = true,
+        }
+        if let Some(size) = values.remove("size").filter(|s| !s.is_null()) {
+            match size.as_f64() {
+                Some(size) => level.size = LegendLevel::own_size(size),
+                None => *damaged = true,
+            }
         }
         if let Some(color) = values.remove("color").filter(|c| !c.is_null()) {
             level.color = serde_json::from_value(color).ok();

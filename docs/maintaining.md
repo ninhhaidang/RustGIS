@@ -443,6 +443,14 @@ them (#3676). Saved `layout.addElement` and `layout.update` commands whose `titl
 `report.existingTemplate` carrying such a legend requires it as well, and a layout file
 (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend whose title, layer names or class labels have a size of their own
+(`styles.<level>.size` on a legend element) require `layout-legend-level-size` too, so a reader that
+knows only their weight and colour refuses them instead of drawing the usual sizes and saving the
+legend again without them (#3676). Saved `layout.addElement` and `layout.update` commands whose
+`titleSizeFactor`, `layerNameSizeFactor` or `labelSizeFactor` is a number other than 1 require it;
+`null` and 1 need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a legend requires it as
+well.
+
 Projects with a legend in a font of its own (`font` other than the sans, or `font_name`, on a
 legend element) require `layout-legend-font`, so an older reader refuses them instead of drawing
 its texts in the sans and saving the legend again without the font (#3639). Saved

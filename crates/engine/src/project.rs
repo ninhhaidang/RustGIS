@@ -139,6 +139,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-legend-patch-size",
     "layout-legend-font",
     "layout-legend-level-style",
+    "layout-legend-level-size",
     "layout-legend-nested-sizes",
     "layout-extent-indicators",
     "layout-extent-numbers",
@@ -2874,7 +2875,8 @@ impl Repaired {
 }
 
 /// The loss said for legends whose levels a read left unset (#3676), counted.
-pub(crate) const STYLES_UNREAD: &str = "{n} legend(s) whose title, layer-name or label weight or colour couldn't be read were left unset";
+pub(crate) const STYLES_UNREAD: &str =
+    "{n} legend(s) whose title, layer-name or label weight, colour or size couldn't be read were left unset";
 
 /// One notice per kind of change [`Project::repair`] made to the layouts of a project read from
 /// its file: layouts beyond the limit, elements brought into range or removed, page settings.

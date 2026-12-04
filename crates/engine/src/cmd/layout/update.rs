@@ -1065,7 +1065,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         || BAR_FIT_KEYS.iter().any(|k| p.get(*k).is_some())
         || given(&["title", "subtitle"])
         // `null` too, which gives the title its own weight or ink back (#3676).
-        || (is_legend && (p.get("titleBold").is_some() || p.get("titleColor").is_some()))
+        || (is_legend && ["titleBold", "titleColor", "titleSizeFactor"].iter().any(|k| p.get(*k).is_some()))
     {
         say_text_fit(s, li, id, true);
     } else if given(&["x", "y", "rotation", "valign"]) {

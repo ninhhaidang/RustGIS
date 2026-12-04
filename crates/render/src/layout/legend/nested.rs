@@ -128,9 +128,9 @@ pub(super) fn draw(
     (l, block): (&rustgis_map::Layer, &[(LegendEntry, Ink)]),
     (opacity, scale): (f32, f64),
     (size, ppp): (f32, f32),
-    (text_x, ink, label_ink, face): (f32, Rgba, Rgba, crate::text::Face),
+    (text_x, ink, label_ink, face, label): (f32, Rgba, Rgba, crate::text::Face, rustgis_map::layout::LegendLevel),
 ) {
-    let (base, middles, height) = places(&heights(block), LINE * size);
+    let (base, middles, height) = places(&heights(block), LINE * size * label.row_factor());
     let (cx, base) = (x + column / 2.0, y + base * ppp);
     let k = l.size_factor(scale);
     // Room round each marker's box for an edge it didn't have.
@@ -168,7 +168,7 @@ pub(super) fn draw(
         if let Some(path) = leader.finish() {
             pm.stroke_path(&path, &paint(ink, 1.0), &stroke, Transform::identity(), None);
         }
-        super::legend_line(pm, &en.label, (text_x, middle), LEGEND_LABEL_PT * size * 1.33 * ppp, label_ink, face);
+        super::legend_line(pm, &en.label, (text_x, middle), LEGEND_LABEL_PT * size * label.factor() * 1.33 * ppp, label_ink, face);
     }
 }
 

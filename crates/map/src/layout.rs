@@ -705,6 +705,7 @@ impl Layout {
                     ..
                 } => {
                     styles_unread = styles_unread.saturating_add(usize::from(std::mem::take(&mut styles.damaged)));
+                    styles.clamp_sizes();
                     *patch_width = finite_or(*patch_width, LEGEND_PATCH_WIDTH_PT)
                         .clamp(*LEGEND_PATCH_WIDTH_RANGE.start(), *LEGEND_PATCH_WIDTH_RANGE.end());
                     *patch_height = finite_or(*patch_height, LEGEND_PATCH_HEIGHT_PT)

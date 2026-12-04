@@ -1,6 +1,7 @@
 //! Legends and colorbars.
 
 use super::*;
+use rustgis_map::layout::LEGEND_LEVEL_SIZE;
 
 pub(in crate::cmd::layout) const ONLY_LEGEND_COLUMNS: &str = "only legends have columns";
 /// A legend's layer names given to another element.
@@ -136,8 +137,9 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
         .any(|k| given(k))
         || given("patchWidth")
         || given("patchHeight")
-        // A weight changes how wide the rows are, `null` too, which gives a level its own.
-        || LEGEND_LEVEL_KEYS.iter().any(|(bold, _)| p.get(*bold).is_some())
+        // A weight changes how wide the rows are, a size how tall too; `null` too, which gives a level
+        // its own.
+        || LEGEND_LEVEL_KEYS.iter().any(|(bold, _, size)| p.get(*bold).is_some() || p.get(*size).is_some())
         || super::text::gives_font(p)
         || p.get("textSize").is_some()
         || (watched && refitted)
@@ -395,14 +397,18 @@ fn patch_param(p: &Value, key: &str, range: &std::ops::RangeInclusive<f64>) -> R
     }
 }
 
-/// The keys a legend's levels of text are styled by (#3676): each one's weight and colour, in
-/// the order of [`LegendStyles`].
-pub(crate) const LEGEND_LEVEL_KEYS: [(&str, &str); 3] =
-    [("titleBold", "titleColor"), ("layerNameBold", "layerNameColor"), ("labelBold", "labelColor")];
+/// The keys a legend's levels of text are styled by (#3676): each one's weight, colour and size,
+/// in the order of [`LegendStyles`].
+pub(crate) const LEGEND_LEVEL_KEYS: [(&str, &str, &str); 3] = [
+    ("titleBold", "titleColor", "titleSizeFactor"),
+    ("layerNameBold", "layerNameColor", "layerNameSizeFactor"),
+    ("labelBold", "labelColor", "labelSizeFactor"),
+];
 
-/// The refusal for the first of [`LEGEND_LEVEL_KEYS`] given to an element other than a legend.
+/// The refusal for the first of [`LEGEND_LEVEL_KEYS`], a weight, a colour or a size, given to an
+/// element other than a legend.
 pub(in crate::cmd::layout) fn only_legend_levels(p: &Value) -> Result<(), String> {
-    let mut keys = LEGEND_LEVEL_KEYS.iter().flat_map(|&(bold, color)| [bold, color]);
+    let mut keys = LEGEND_LEVEL_KEYS.iter().flat_map(|&(bold, color, size)| [bold, color, size]);
     keys.find(|k| p.get(*k).is_some_and(|v| !v.is_null())).map_or(Ok(()), |k| Err(format!("only legends take {k}")))
 }
 
@@ -410,7 +416,7 @@ pub(in crate::cmd::layout) fn only_legend_levels(p: &Value) -> Result<(), String
 /// colour, give a level its own again. The one reader the commands and the
 /// `layout-legend-level-style` capability check share.
 pub(crate) fn legend_styles_param(p: &Value, current: LegendStyles) -> Result<LegendStyles, String> {
-    let level = |(bold, color): (&str, &str), current: LegendLevel| -> Result<LegendLevel, String> {
+    let level = |(bold, color, size): (&str, &str, &str), current: LegendLevel| -> Result<LegendLevel, String> {
         let weight = match p.get(bold) {
             None => current.bold,
             Some(Value::Null) => None,
@@ -423,7 +429,14 @@ pub(crate) fn legend_styles_param(p: &Value, current: LegendStyles) -> Result<Le
             Some(Value::String(c)) if c.trim().is_empty() => None,
             Some(v) => Some(v.as_str().and_then(Rgba::from_hex).ok_or_else(|| format!("{color} must be #RRGGBB or #RRGGBBAA"))?),
         };
-        Ok(LegendLevel { bold: weight, color: ink })
+        let times = match p.get(size) {
+            None => current.size,
+            Some(Value::Null) => None,
+            Some(v) => LegendLevel::own_size(v.as_f64().filter(|v| LEGEND_LEVEL_SIZE.contains(v)).ok_or_else(|| {
+                format!("{size} is a number of times its usual size, {} to {}", LEGEND_LEVEL_SIZE.start(), LEGEND_LEVEL_SIZE.end())
+            })?),
+        };
+        Ok(LegendLevel { bold: weight, color: ink, size: times })
     };
     let [title, layer, label] = LEGEND_LEVEL_KEYS;
     Ok(LegendStyles {

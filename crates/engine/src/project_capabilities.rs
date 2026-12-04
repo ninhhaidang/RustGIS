@@ -482,6 +482,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-patch-size", command_uses_legend_patch_size),
     ("layout-legend-font", command_uses_legend_font),
     ("layout-legend-level-style", command_uses_legend_level_style),
+    ("layout-legend-level-size", command_uses_legend_level_size),
     ("layout-legend-nested-sizes", command_uses_legend_nested_sizes),
     ("layout-extent-indicators", command_uses_extent_indicators),
     ("layout-extent-numbers", command_numbers_extents),
@@ -1600,6 +1601,22 @@ fn legends_with_styles(e: &rustgis_map::layout::Element) -> bool {
     e.kind.legend_uses_styles()
 }
 
+fn legends_with_sized_levels(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_uses_level_size()
+}
+
+/// A layout command that gives a level of a legend's texts a size (#3676): a reader that knows
+/// only their weight and colour ignores it, and saves the legend again without.
+fn command_uses_legend_level_size(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => crate::cmd::layout::legend_styles_param(params, Default::default())
+            .is_ok_and(|s| [s.title, s.layer, s.label].iter().any(|l| l.size.is_some())),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"styles\""], legends_with_sized_levels),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_level_size)),
+        _ => false,
+    }
+}
+
 /// A layout command that gives a level of a legend's texts a weight or a colour (#3676): an older
 /// reader ignores the keys, and saves the legend again without them. `null` asks for what it draws.
 fn command_uses_legend_level_style(id: &str, params: &Value) -> bool {
@@ -2311,6 +2328,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_patch_features), "layout-legend-patch-size"),
         (elements().any(legends_with_font), "layout-legend-font"),
         (elements().any(legends_with_styles), "layout-legend-level-style"),
+        (elements().any(legends_with_sized_levels), "layout-legend-level-size"),
         (elements().any(legend_nested_sizes_features), "layout-legend-nested-sizes"),
         (elements().any(extent_indicators_features), "layout-extent-indicators"),
         (elements().any(extent_numbers_features), "layout-extent-numbers"),
@@ -2793,6 +2811,9 @@ mod tests {
             "layout-legend-level-style" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "legend", "labelBold": true})).unwrap();
             }
+            "layout-legend-level-size" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "legend", "labelSizeFactor": 2})).unwrap();
+            }
             "layout-north-arrow-font" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "northArrow", "font": "serif"})).unwrap();
             }
@@ -2828,6 +2849,7 @@ mod tests {
             "layout-legend-patch-size",
             "layout-legend-font",
             "layout-legend-level-style",
+            "layout-legend-level-size",
             "layout-extent-numbers",
             "layout-north-arrow-font",
             "layout-scale-bar-font",
@@ -3304,6 +3326,7 @@ mod tests {
             (&["layout-legend-patch-size"], "layout.update", json!({"element": 1, "patchWidth": 20})),
             (&["layout-legend-font"], "layout.addElement", json!({"kind": "legend", "font": "serif"})),
             (&["layout-legend-level-style"], "layout.update", json!({"element": 1, "labelBold": true})),
+            (&["layout-legend-level-style", "layout-legend-level-size"], "layout.update", json!({"element": 1, "labelSizeFactor": 2})),
             (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
             (&["layout-legend-column-breaks"], "layout.update", json!({"element": 1, "columnBreaks": ["a"]})),
             (&["layout-legend-one-row"], "layout.update", json!({"element": 1, "oneRow": true})),
@@ -3686,6 +3709,7 @@ mod tests {
             "layout-scale-bar-halo",
             "layout-legend-font",
             "layout-legend-level-style",
+            "layout-legend-level-size",
             "layout-north-arrow-halo",
             "layout-text-halo",
             "layout-frame-border",

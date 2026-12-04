@@ -561,8 +561,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"` or
-    `"labelBold"` (each of these three also when it is `null`), and,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"`,
+    `"labelBold"`, `"titleSizeFactor"`, `"layerNameSizeFactor"` or `"labelSizeFactor"` (each of these six
+    also when it is `null`), and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
     what it lists changes. A legend in one column at the default size and with no fit is told so
     only when given one of those. A manual legend is checked when it is added or changed, as it always has been, not again
@@ -621,6 +622,11 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     to nested marker sizes keep the legend's ink. The columns, a **Fit** and the warnings measure
     in the weight drawn. `null`, or `""` for a colour, gives a level its own again. A project with a level set can't be
     opened by an older RustGIS.
+  - **Their sizes** (`"titleSizeFactor"`, `"layerNameSizeFactor"` and `"labelSizeFactor"`, 0.5 to 3,
+    set from scripts): how many times its usual size each of the three is drawn at, on top of the
+    legend's `"textSize"`, which a **Fit** still picks for all of them together. A larger level's
+    rows, and the room its title takes, grow with it; a smaller one's keep their height. `null`, or 1,
+    gives a level its usual size. A project with a size set can't be opened by an older RustGIS.
   - **Font** (`"font"` and `"fallback"`, sans-serif by default; **Font** and **Fallback** in the
     Format pane): the family of all its texts, the title, subtitle, layer names, class labels and
     counts, chosen as a text's is (`"font":"serif"`, or a family's name, kept and drawn in its

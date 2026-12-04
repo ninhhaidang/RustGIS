@@ -148,6 +148,8 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             }
             // A colorbar's labels left out for want of height, said with its title (#2638).
             let mut labels_cut = false;
+            // How tall a legend's first title row is, in pixels.
+            let mut title_row = 0.0;
             // `fits`: how many of its lines the element draws, when it decides that itself.
             let (s, size, face, align, spacing, rotation, title, broken, fits, block) = match &e.kind {
                 ElementKind::Text {
@@ -196,11 +198,15 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     }
                     let ElementKind::MapFrame { map, .. } = &layout.element(*frame)?.kind else { return None };
                     map_index(maps, map)?;
-                    let size = LEGEND_TITLE_PT * legend_size(*text_size);
+                    let (factor, rows) = (styles.title.factor(), styles.title.row_factor());
+                    let size = LEGEND_TITLE_PT * legend_size(*text_size) * factor;
                     let face = level_face(styles.title, legend_face(*font, font_name.as_deref()), true);
-                    let lines = if titled { legend_title_lines_in(title, e.w, *text_size, face) } else { Vec::new() };
-                    let fits = legend_title_drawn(lines.len(), r.height(), legend_size(*text_size), ppp);
-                    (lines.join("\n"), size, face, TextAlign::Left, 0.0, 0.0, true, true, Some(fits), (TextVAlign::Top, USUAL_LINE_SPACING))
+                    let lines = if titled { legend_title_lines_in(title, e.w, *text_size, (face, factor)) } else { Vec::new() };
+                    let fits = legend_title_drawn(lines.len(), r.height(), legend_size(*text_size) * rows, ppp);
+                    title_row = LEGEND_ROW * legend_size(*text_size) * rows * ppp;
+                    // A title smaller than usual keeps its lines as far apart.
+                    let block = (TextVAlign::Top, USUAL_LINE_SPACING * (rows / factor));
+                    (lines.join("\n"), size, face, TextAlign::Left, 0.0, 0.0, true, true, Some(fits), block)
                 }
                 // A colorbar's title in the lines it is drawn in (#2493), when it draws one: its
                 // frame's map has a raster with a colour scale (else it draws a placeholder).
@@ -250,7 +256,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
             // A legend's title sits in the middle of its first row, which grows with its size.
             // A text's first line, where its block alignment puts it ([`block_shift`]).
             let mut cy = if title {
-                r.y() + LEGEND_ROW * (size / LEGEND_TITLE_PT) * ppp / 2.0
+                r.y() + title_row / 2.0
             } else {
                 let shift = text_shift(block.0, f64::from(r.height()), f64::from(px), &s, f64::from(block.1)) as f32;
                 r.y() + shift + px * 0.6
@@ -306,7 +312,8 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
                     0.0
                 } else {
                     let face = level_face(styles.title, legend_face(*font, font_name.as_deref()), true);
-                    let lines = legend_title_lines_in(title, e.w, *text_size, face);
+                    let lines = legend_title_lines_in(title, e.w, *text_size, (face, styles.title.factor()));
+                    let size = size * styles.title.row_factor();
                     title_block(legend_title_drawn(lines.len(), r.height(), size, ppp), size, ppp)
                 };
                 let cy = r.y() + head + row / 2.0;

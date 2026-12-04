@@ -1078,6 +1078,12 @@ impl ElementKind {
         matches!(self, ElementKind::Legend { styles, .. } if LegendStyles { damaged: false, ..*styles } != LegendStyles::default())
     }
 
+    /// Whether this is a legend with a level of its texts sized (#3676): a reader that knows only
+    /// their weight and colour would leave the size out and save it again without.
+    pub fn legend_uses_level_size(&self) -> bool {
+        matches!(self, ElementKind::Legend { styles, .. } if [styles.title, styles.layer, styles.label].iter().any(|l| l.size.is_some()))
+    }
+
     /// Whether a chart uses what a chart had none of before (grouping, its statistic, its order,
     /// its limit, an "Other" bar): an older reader would draw it as one bar per feature, the 20
     /// largest, and save it again without them; a statistic kept while ungrouped is lost so too.

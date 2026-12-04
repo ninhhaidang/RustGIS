@@ -10384,10 +10384,10 @@ fn a_legends_title_wraps_in_its_own_font() {
     }
     let box_mm = wide(narrow).min(serif_w.max(sans_w)) / PT_PER_MM + 0.5 / PT_PER_MM;
     let bold = |face: text::Face| text::Face { bold: true, ..face };
-    assert_eq!(legend_title_lines_in(title, box_mm, 9.0, bold(narrow)).len(), 1);
-    let lines = legend_title_lines_in(title, box_mm, 9.0, bold(broad));
+    assert_eq!(legend_title_lines_in(title, box_mm, 9.0, (bold(narrow), 1.0)).len(), 1);
+    let lines = legend_title_lines_in(title, box_mm, 9.0, (bold(broad), 1.0));
     assert!(lines.len() >= 2, "{lines:?}");
     assert_eq!(lines.join(" "), title);
     // The default face is the sans a legend always drew in.
-    assert_eq!(legend_title_lines(title, box_mm, 9.0), legend_title_lines_in(title, box_mm, 9.0, bold(text::Face::default())));
+    assert_eq!(legend_title_lines(title, box_mm, 9.0), legend_title_lines_in(title, box_mm, 9.0, (bold(text::Face::default()), 1.0)));
 }

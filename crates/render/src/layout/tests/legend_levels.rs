@@ -7,7 +7,7 @@ const RED: Rgba = Rgba::rgb(220, 0, 0);
 const BLUE: Rgba = Rgba::rgb(0, 0, 220);
 
 fn level(bold: Option<bool>, color: Option<Rgba>) -> LegendLevel {
-    LegendLevel { bold, color }
+    LegendLevel { bold, color, size: None }
 }
 
 /// The legend of `map` titled `title` over `subtitle` in a blue ink, a pixel a point.
@@ -142,4 +142,119 @@ fn a_title_wraps_in_its_levels_weight() {
     let block = |bold| legend_title_block_in_mm(title, (box_mm, 100.0), 9.0, ((Default::default(), None), level(bold, None)));
     assert_eq!(block(Some(false)), legend_title_mm(9.0));
     assert!(block(None) > legend_title_mm(9.0) && block(Some(true)) == block(None));
+}
+
+fn sized(size: f64) -> LegendLevel {
+    LegendLevel { size: Some(size), ..Default::default() }
+}
+
+/// The heights of the rows of `map`'s legend at its default size, drawn as `look`.
+fn row_heights(map: &Map, opts: &LegendOptions<'_>, look: Look) -> Vec<f32> {
+    let rows = legend_rows(map, None, opts);
+    let sides = symbol_sides(&rows, opts.scale);
+    let sizes = RowSizes::of(&rows, &sides, 1.0, look);
+    Measured::new(&rows, &sides, &sizes).heights.to_vec()
+}
+
+fn with(styles: LegendStyles) -> Look {
+    Look { styles, ..Look::default() }
+}
+
+#[test]
+fn a_level_at_its_own_size_draws_as_unset() {
+    let own = LegendStyles { title: sized(1.0), layer: sized(1.0), label: sized(1.0), ..Default::default() };
+    for map in [classes_map(3), shape_legend_map(GeometryType::Polygon, |_| {})] {
+        let plain = drawn(&map, ("Legend", "Subtitle"), LegendStyles::default());
+        assert!(drawn(&map, ("Legend", "Subtitle"), own).data() == plain.data());
+    }
+}
+
+#[test]
+fn a_larger_title_is_drawn_taller_and_its_rows_start_under_it() {
+    let map = classes_map(3);
+    let title = LEGEND_ROW * LEGEND_TITLE_ROWS;
+    let styles = LegendStyles { title: LegendLevel { size: Some(2.0), ..level(None, Some(RED)) }, ..Default::default() };
+    let pm = drawn(&map, ("Legend", ""), styles);
+    let inked_rows: Vec<u32> = (0..300).filter(|&y| inked(&pm, RED, 0, y as f32..y as f32 + 1.0)).collect();
+    let tall = inked_rows.last().unwrap() - inked_rows.first().unwrap();
+    assert!(tall > 15, "the title's ink at twice its size: {tall}");
+    let styles = LegendStyles { title: sized(2.0), layer: level(None, Some(RED)), ..Default::default() };
+    let pm = drawn(&map, ("Legend", ""), styles);
+    assert!(!inked(&pm, RED, 0, 0.0..2.0 * title), "nothing of the rows over the title's block");
+    assert!(inked(&pm, RED, 0, 2.0 * title..2.0 * title + LEGEND_ROW), "the layer's name under it");
+}
+
+/// A larger title wraps at the size it is drawn at, and the box's height counts its taller lines.
+#[test]
+fn a_titles_size_is_what_it_wraps_and_is_measured_at() {
+    let title = "Population density";
+    let wide = f64::from(text::measure_in(title, LEGEND_TITLE_PT * legend_size(9.0), text::Face { bold: true, ..Default::default() }));
+    let box_mm = (wide + 2.0) / PT_PER_MM;
+    let block = |level, h| legend_title_block_in_mm(title, (box_mm, h), 9.0, ((Default::default(), None), level));
+    assert_eq!(block(LegendLevel::default(), 100.0), legend_title_mm(9.0));
+    assert!(block(sized(2.0), 100.0) > 2.0 * legend_title_mm(9.0) + 1.0, "two lines at twice the size");
+    // A box with no height for the second line gives the first its taller block alone.
+    assert!((block(sized(2.0), 1.0) - 2.0 * legend_title_mm(9.0)).abs() < 1e-9);
+    assert_eq!(block(sized(0.5), 100.0), legend_title_mm(9.0), "a smaller title keeps the block");
+}
+
+#[test]
+fn a_larger_level_makes_its_rows_taller_and_its_text_wider() {
+    let classes = classes_map(3);
+    let r = LEGEND_ROW;
+    let labels = with(LegendStyles { label: sized(1.5), ..Default::default() });
+    assert_eq!(row_heights(&classes, &opts(true), labels), [r, 1.5 * r, 1.5 * r, 1.5 * r]);
+    let names = with(LegendStyles { layer: sized(2.0), ..Default::default() });
+    assert_eq!(row_heights(&classes, &opts(true), names), [2.0 * r, r, r, r]);
+    let polygons = shape_legend_map(GeometryType::Polygon, |_| {});
+    assert_eq!(row_heights(&polygons, &opts(true), names), [2.0 * r]);
+    for row in legend_rows(&classes, None, &opts(true)) {
+        if let LegendRow::Class(_, entry) = &row {
+            assert_eq!(row.text_width(1.0, labels), text::measure_in(&entry.label, LEGEND_LABEL_PT * 1.5, Default::default()));
+        }
+    }
+    let name = &polygons.layers[0].name;
+    let rows = legend_rows(&polygons, None, &opts(true));
+    assert_eq!(rows[0].text_width(1.0, names), text::measure_in(name, LEGEND_NAME_PT * 2.0, Default::default()));
+}
+
+#[test]
+fn a_smaller_level_keeps_its_rows_height() {
+    let classes = classes_map(3);
+    let small = LegendStyles { layer: sized(0.5), label: sized(0.5), ..Default::default() };
+    assert_eq!(row_heights(&classes, &opts(true), with(small)), [LEGEND_ROW; 4]);
+    for row in legend_rows(&classes, None, &opts(true)) {
+        if let LegendRow::Class(_, entry) = &row {
+            assert_eq!(row.text_width(1.0, with(small)), text::measure_in(&entry.label, LEGEND_LABEL_PT * 0.5, Default::default()));
+        }
+    }
+    assert!(drawn(&classes, ("", ""), small).data() != drawn(&classes, ("", ""), LegendStyles::default()).data());
+}
+
+/// A patch taller than the larger text holds its row's height itself.
+#[test]
+fn a_tall_patch_keeps_its_row() {
+    let polygons = shape_legend_map(GeometryType::Polygon, |_| {});
+    let patch = Patch::new(20.0, 60.0);
+    let look = Look { patch, ..with(LegendStyles { layer: sized(1.5), ..Default::default() }) };
+    assert_eq!(row_heights(&polygons, &opts(true), look), [patch.row(1.0)]);
+}
+
+/// In one row every entry is as tall as the tallest, a larger name among them.
+#[test]
+fn a_legend_in_one_row_takes_the_larger_levels_height() {
+    let polygons = shape_legend_map(GeometryType::Polygon, |_| {});
+    let one = LegendOptions { one_row: true, ..opts(true) };
+    let heights = row_heights(&polygons, &one, with(LegendStyles { layer: sized(2.0), ..Default::default() }));
+    assert_eq!(heights.iter().copied().fold(0.0, f32::max), 2.0 * LEGEND_ROW);
+}
+
+#[test]
+fn a_fit_picks_its_size_by_the_larger_rows() {
+    let classes = classes_map(3);
+    let rows = legend_rows(&classes, None, &opts(true));
+    let picked =
+        |styles| fit_legend_patched(&rows, with(styles), (1, LegendFit::AdjustSize), (500.0, 4.0 * LEGEND_ROW), (1e6, 9.0)).text_size;
+    assert_eq!(picked(LegendStyles::default()), 9.0);
+    assert!(picked(LegendStyles { label: sized(1.5), ..Default::default() }) < 7.0);
 }
