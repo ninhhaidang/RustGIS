@@ -15,6 +15,9 @@ pub const MAX_BYTES: usize = 64 << 20;
 const MAX_ENTRIES: usize = 1000;
 /// JPEG segments looked at before the image data, at most.
 const MAX_SEGMENTS: usize = 256;
+/// How far into a JPEG the segments [`read_exif`] looks at can push its EXIF, for a caller that
+/// reads only the start of a file.
+pub(crate) const EXIF_REACH: u64 = MAX_SEGMENTS as u64 * (2 + u16::MAX as u64);
 
 /// What a photo's EXIF says.
 #[derive(Clone, Debug, Default, PartialEq)]

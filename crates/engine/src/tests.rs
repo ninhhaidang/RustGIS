@@ -64,6 +64,9 @@ mod plugin_summaries;
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
 
+#[path = "tests/scan_gps.rs"]
+mod scan_gps;
+
 #[path = "tests/permission_policy.rs"]
 mod permission_policy;
 

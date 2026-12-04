@@ -136,6 +136,14 @@ A layer's mask was cleared because the destination map has no compatible mask la
 
 **What to do:** Copy or add the mask layer with the layer it masks.
 
+### `dropped.photo-position` { #dropped.photo-position }
+
+A picture's EXIF held a GPS position that was not used: the picture was read as a raster without coordinates.
+
+**Where you see it:** adding a geotagged JPEG with `"as": "scan"`, and opening a project that holds it.
+
+**What to do:** To see where it was taken, add it without "as": "scan" and with no world file placing it, as a point in the photo layer; to place the picture itself, georeference it.
+
 ### `dropped.over-limit` { #dropped.over-limit }
 
 RustGIS included only part of the data because it is past a size limit.
