@@ -610,6 +610,121 @@ fn map_switch_and_remove_do_not_report_layers_added() {
     assert!(added.is_some_and(|a| !a.is_empty()), "buffer must name the layer it added: {buffered}");
 }
 
+#[test]
+fn read_features_computed_areas_are_sorted_without_editing() {
+    let mut s = Session::new(Project::default());
+    s.run(
+        "layer.addDataText",
+        &json!({"fileName": "Lakes.geojson", "text": json!({
+            "type": "FeatureCollection", "features": [
+                {"type": "Feature", "properties": {"name": "Small"}, "geometry": {
+                    "type": "Polygon", "coordinates": [[[0,0],[1,0],[1,1],[0,1],[0,0]]]
+                }},
+                {"type": "Feature", "properties": {"name": "Large"}, "geometry": {
+                    "type": "Polygon", "coordinates": [[[0,0],[2,0],[2,2],[0,2],[0,0]]]
+                }}
+            ]
+        }).to_string()}),
+    )
+    .unwrap();
+    let id = s.layer_id(&json!({"layer": "Lakes"})).unwrap();
+    s.run("select.rows", &json!({"layer": id, "rows": [0]})).unwrap();
+    let layer = s.map().layer(id).unwrap();
+    let before = (layer.dataset.fields.clone(), layer.selection.clone(), s.undo_depth());
+    let notice_mark = s.notice_mark();
+    let call = |args| ToolCall { id: "computed".into(), name: "read_features".into(), args };
+    let read = run_tool_call(
+        &mut s,
+        &call(json!({"layer": "Lakes", "fields": ["name"], "expressions": [{"name": "size", "expression": "area('km2')"}], "order_by": "size DESC", "limit": 1})),
+    )
+    .unwrap();
+    let read: Value = serde_json::from_str(&read).unwrap();
+    assert_eq!(read["matched"], 2);
+    assert_eq!(read["rows"].as_array().unwrap().len(), 1);
+    assert_eq!(read["rows"][0]["name"], "Large");
+    let area = read["rows"][0]["_computed"]["size"].as_f64().unwrap();
+    assert!((49_000.0..50_000.0).contains(&area), "{area}");
+
+    for (expression, reason) in [
+        ("area(", "cannot parse expression 'bad'"),
+        ("missing_field", "missing_field"),
+        ("1 / (2 - @row_number)", "row 1 because of a division by zero"),
+        ("'not numeric' - 1", "text that isn't a number"),
+    ] {
+        let error = run_tool_call(
+            &mut s,
+            &call(json!({"layer": "Lakes", "expressions": [{"name": "bad", "expression": expression}], "order_by": "bad", "limit": 1})),
+        )
+        .unwrap_err();
+        assert!(error.contains("bad") && error.contains(reason), "{error}");
+    }
+    let layer = s.map().layer(id).unwrap();
+    assert_eq!((layer.dataset.fields.clone(), layer.selection.clone(), s.undo_depth()), before);
+    assert!(s.notices_since(notice_mark).is_empty());
+}
+
+#[test]
+fn read_features_computed_sort_puts_nulls_last() {
+    let mut s = sample();
+    for (descending, expected) in [(false, [1, 2]), (true, [2, 1])] {
+        for limit in [2, 3] {
+            let call = ToolCall {
+                id: "null-sort".into(),
+                name: "read_features".into(),
+                args: json!({
+                    "layer": "Cities", "where": "@row_number <= 3", "fields": ["name"],
+                    "expressions": [{"name": "size", "expression": "CASE WHEN @row_number = 1 THEN NULL ELSE @row_number END"}],
+                    "order_by": "size", "descending": descending, "limit": limit
+                }),
+            };
+            let read: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+            let rows = read["rows"].as_array().unwrap();
+            assert_eq!(rows.len(), limit);
+            assert_eq!([&rows[0]["_row"], &rows[1]["_row"]], [&json!(expected[0]), &json!(expected[1])]);
+            if let Some(last) = rows.get(2) {
+                assert_eq!(last["_row"], 0);
+                assert_eq!(last["_computed"].get("size"), Some(&Value::Null));
+            }
+        }
+    }
+}
+
+#[test]
+fn read_features_orders_by_exact_expression_name_with_sort_suffix() {
+    let mut s = sample();
+    let call = ToolCall {
+        id: "exact-sort".into(),
+        name: "read_features".into(),
+        args: json!({
+            "layer": "Cities", "where": "@row_number <= 3", "limit": 1,
+            "expressions": [{"name": "size DESC", "expression": "-@row_number"}],
+            "order_by": "size DESC"
+        }),
+    };
+    let read: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+    assert_eq!(read["rows"][0]["_computed"]["size DESC"], -3);
+    assert_eq!(read["rows"][0]["_row"], 2);
+}
+
+#[test]
+fn read_features_clips_stored_and_computed_text() {
+    let mut s = Session::new(Project::default());
+    let source = json!({"fileName": "words.csv", "text": format!("id,label\n1,{}\n", "é".repeat(201))});
+    s.run("layer.addDataText", &source).unwrap();
+    let call = ToolCall {
+        id: "clip-text".into(),
+        name: "read_features".into(),
+        args: json!({
+            "table": "words", "limit": 1,
+            "expressions": [{"name": "text", "expression": "label"}]
+        }),
+    };
+    let read: Value = serde_json::from_str(&run_tool_call(&mut s, &call).unwrap()).unwrap();
+    let expected = format!("{}… (cut: 201 characters in all)", "é".repeat(200));
+    assert_eq!(read["rows"][0]["label"], expected);
+    assert_eq!(read["rows"][0]["_computed"]["text"], expected);
+}
+
 /// A pivot table answers "population by continent and income group" in two calls: `run_tool` names
 /// the table and `read_features` gives its rows, a field for each income group.
 #[test]
@@ -1441,6 +1556,9 @@ fn mcp_initializes_and_lists_tools() {
         let runs = matches!(t["name"].as_str(), Some("run_command" | "run_tool" | "run" | "snapshot"));
         assert_eq!(t["annotations"]["readOnlyHint"], !runs, "{}", t["name"]);
         assert_eq!(t["annotations"]["destructiveHint"], runs, "{}", t["name"]);
+        if t["name"] == "read_features" {
+            assert_eq!(t["inputSchema"]["properties"]["expressions"]["items"]["required"], json!(["name", "expression"]));
+        }
     }
 }
 
