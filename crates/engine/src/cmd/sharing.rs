@@ -890,13 +890,35 @@ pub(crate) fn note_label_classes(s: &mut Session, kind: &str, p: &Value) {
     if let Some(text) = classes {
         s.notify(text, false);
     }
-    // A size mapping has no MapLibre equivalent written for it: its points keep their classes' sizes.
+    // A size mapping has no MapLibre equivalent written for it: its points keep their classes'
+    // sizes. A line layer's widths are written growing in a straight line (#3684): grown by area
+    // on the map, that is an approximation.
+    let mut widths = None;
     let sized = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).and_then(|l| {
         let by = l.size_by.as_ref().filter(|_| rustgis_map::symbol_by::SizeBy::applies_to(l))?;
-        Some(format!("{}'s style draws its points at their classes' sizes: their sizes by {} aren't in it.", l.name, by.field))
+        if !rustgis_map::symbol_by::SizeBy::sets_widths(l) {
+            return Some(format!("{}'s style draws its points at their classes' sizes: their sizes by {} aren't in it.", l.name, by.field));
+        }
+        // Only where the style draws them: a field the layer lacks draws no widths in either.
+        l.dataset.field_index(&by.field)?;
+        if width_expression(l) {
+            widths = Some(format!(
+                "{}'s style draws its lines at their symbol's width: on the map its Width expression sets them, over their widths by {}, and neither is in the style.",
+                l.name, by.field
+            ));
+        } else if by.scaling != rustgis_map::symbol_by::SizeScaling::Radius && by.max > by.min {
+            widths = Some(format!(
+                "{}'s style draws its lines growing in a straight line from {} to {} points: their widths by {} grow by area on the map.",
+                l.name, by.min_size, by.max_size, by.field
+            ));
+        }
+        None
     });
     if let Some(text) = sized {
         s.notify(text, false);
+    }
+    if let Some(text) = widths {
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedStyle, text.into());
     }
     let Some(l) = s.layer_id(p).ok().and_then(|id| s.map().layer(id)).filter(|l| l.labels.enabled) else { return };
     let n = l.labels.classes.len().min(MAX_LABEL_CLASSES);
@@ -941,20 +963,50 @@ fn one_symbol(r: &Renderer, g: GeometryType) -> rustgis_map::Symbol {
     }
 }
 
+/// A web style's stand-in for a value that is no number: the smallest float, no field's value.
+const NO_NUMBER: f64 = f64::MIN;
+
+/// Whether `l` has a Width expression (`layer.symbolBy` `strokeWidth`), which the map applies
+/// over a width mapping.
+fn width_expression(l: &Layer) -> bool {
+    // One that draws: the map ignores one that doesn't parse, and draws the mapping's widths.
+    l.symbol_by.draws_stroke_width(&l.dataset)
+}
+
 /// A MapLibre (version 8) style for a layer, its symbology as expressions over a GeoJSON source.
 /// Its labels are the Default class's, none when it is hidden (see `note_label_classes`).
 pub fn web_style(l: &Layer) -> Value {
     let src = safe(&l.name);
     let gt = l.geometry_type();
     let prop = |field: &str| json!(["get", field]);
-    // A colour (fill or stroke) for the layer's renderer, as a constant or an expression.
-    let color = |pick: fn(&rustgis_map::Symbol) -> Rgba| -> Value {
+    // A field's value as the map reads it as a number (`Value::as_f64`): booleans and text too,
+    // finite ones only. NO_NUMBER where there is none (null, empty or other text, Infinity, NaN;
+    // text of spaces alone reads as 0 in MapLibre), which no conversion error stops the style at.
+    // NaN and infinities aren't below f64::MAX in size.
+    let number = |field: &str| -> Value {
+        let field = prop(field);
+        let num = json!(["to-number", field, NO_NUMBER]);
+        json!([
+            "case",
+            [
+                "all",
+                ["in", ["typeof", field], ["literal", ["number", "boolean", "string"]]],
+                ["!=", field, ""],
+                ["<", ["abs", num], f64::MAX]
+            ],
+            num,
+            NO_NUMBER
+        ])
+    };
+    // A value of the class symbols (a colour, a width) for the layer's renderer, as a constant or
+    // an expression; `none` for Graduated Colors without symbols.
+    let by_class = |pick: &dyn Fn(&rustgis_map::Symbol) -> Value, none: Value| -> Value {
         match &l.renderer {
-            Renderer::Single(sym) => json!(pick(sym).hex()),
+            Renderer::Single(sym) => pick(sym),
             // Classes by expression have no MapLibre expression written for them: one symbol, the
             // rest's, or the first class's where the rest isn't drawn (noted by
             // `note_label_classes`).
-            Renderer::Unique { expression: Some(_), .. } => json!(pick(&one_symbol(&l.renderer, l.geometry_type())).hex()),
+            Renderer::Unique { expression: Some(_), .. } => pick(&one_symbol(&l.renderer, l.geometry_type())),
             Renderer::Unique { field, classes, other, .. } => {
                 // MapLibre rejects repeated labels: the first class of a value wins.
                 let mut e = vec![json!("match"), json!(["to-string", prop(field)])];
@@ -962,29 +1014,32 @@ pub fn web_style(l: &Layer) -> Value {
                 for (v, sym) in classes {
                     if seen.insert(v.as_str()) {
                         e.push(json!(v));
-                        e.push(json!(pick(sym).hex()));
+                        e.push(pick(sym));
                     }
                 }
-                e.push(json!(pick(other).hex()));
-                if seen.is_empty() { json!(pick(other).hex()) } else { Value::Array(e) }
+                e.push(pick(other));
+                if seen.is_empty() { pick(other) } else { Value::Array(e) }
             }
             Renderer::Graduated { field, breaks, symbols, .. } => {
-                let first = symbols.first().map_or_else(|| "#888888".to_string(), |s| pick(s).hex());
-                let mut e = vec![json!("step"), json!(["to-number", prop(field)]), json!(first)];
+                let first = symbols.first().map_or(none, pick);
+                // A feature without a number draws as the first class, as on the map: NO_NUMBER is
+                // below every break.
+                let mut e = vec![json!("step"), number(field), first.clone()];
                 // Stops must ascend strictly.
                 let mut last = f64::NEG_INFINITY;
                 for (b, sym) in breaks.iter().zip(symbols.iter().skip(1)) {
                     if b.is_finite() && *b > last {
                         last = *b;
                         e.push(json!(b));
-                        e.push(json!(pick(sym).hex()));
+                        e.push(pick(sym));
                     }
                 }
-                if e.len() == 3 { json!(first) } else { Value::Array(e) }
+                if e.len() == 3 { first } else { Value::Array(e) }
             }
-            Renderer::Proportional { base, .. } => json!(pick(base).hex()),
+            Renderer::Proportional { base, .. } => pick(base),
         }
     };
+    let color = |pick: fn(&rustgis_map::Symbol) -> Rgba| by_class(&|s| json!(pick(s).hex()), json!("#888888"));
     let opacity = 1.0 - f64::from(l.transparency.clamp(0.0, 100.0)) / 100.0;
     let width = match &l.renderer {
         Renderer::Single(s) | Renderer::Proportional { base: s, .. } => f64::from(s.stroke_width),
@@ -999,13 +1054,43 @@ pub fn web_style(l: &Layer) -> Value {
             layers.push(json!({"id": format!("{src}-outline"), "type": "line", "source": src, "paint": {"line-color": color(|s| s.stroke), "line-width": width}}));
         }
         GeometryType::Polyline => {
-            layers.push(json!({"id": format!("{src}-line"), "type": "line", "source": src, "paint": {"line-color": color(|s| s.stroke), "line-width": width.max(1.0), "line-opacity": opacity}}))
+            // Widths by a field (#3684), from its smallest to its largest value in a straight line
+            // (a map's widths by area are said when the style is made); a feature without a number
+            // keeps its class's width, as on the map.
+            let by = l
+                .size_by
+                .as_ref()
+                .filter(|b| rustgis_map::symbol_by::SizeBy::applies_to(l) && b.max > b.min && l.dataset.field_index(&b.field).is_some())
+                // A Width expression sets the widths on the map, over the mapping: the style has
+                // neither (said when it is made).
+                .filter(|_| !width_expression(l));
+            let line_width = match by {
+                Some(b) => {
+                    let n = number(&b.field);
+                    // As the map draws them: between the ends as set; a feature without a number
+                    // at its class's width.
+                    let grows =
+                        json!(["interpolate", ["linear"], ["var", "n"], b.min, f64::from(b.min_size), b.max, f64::from(b.max_size)]);
+                    let own = by_class(&|s| json!(f64::from(s.stroke_width)), json!(1.0));
+                    json!(["let", "n", n, ["case", ["==", ["var", "n"], NO_NUMBER], own, grows]])
+                }
+                None => json!(width.max(1.0)),
+            };
+            layers.push(json!({"id": format!("{src}-line"), "type": "line", "source": src, "paint": {"line-color": color(|s| s.stroke), "line-width": line_width, "line-opacity": opacity}}))
         }
         _ => {
             let radius = match &l.renderer {
                 // A constant field (no range to interpolate over) gets one size.
                 Renderer::Proportional { field, min_size, max_size, min, max, .. } if min.is_finite() && max.is_finite() && min < max => {
-                    json!(["interpolate", ["linear"], ["to-number", prop(field)], min, f64::from(*min_size) / 2.0, max, f64::from(*max_size) / 2.0])
+                    json!([
+                        "interpolate",
+                        ["linear"],
+                        ["to-number", prop(field)],
+                        min,
+                        f64::from(*min_size) / 2.0,
+                        max,
+                        f64::from(*max_size) / 2.0
+                    ])
                 }
                 Renderer::Proportional { min_size, max_size, .. } => json!(f64::from(*min_size + *max_size) / 4.0),
                 Renderer::Single(s) => json!(f64::from(s.size) / 2.0),

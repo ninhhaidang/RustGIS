@@ -2063,17 +2063,31 @@ impl Layer {
     /// the smallest, middle and largest value, drawn as the first class is. No size rows for a field
     /// the layer doesn't have, which the map can't size by either, under a Size expression, or while
     /// its points are aggregated into bins, which are drawn instead of them. Proportional Symbols'
-    /// own rows carry the layer's marks at each size.
+    /// own rows carry the layer's marks at each size. A line layer's rows show its widths (none
+    /// under a Width expression): after its classes, or in place of its single symbol's row.
     pub fn with_size_legend(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {
+        let widths = symbol_by::SizeBy::sets_widths(self);
         // Not under a Size expression either: where it gives a value it wins, so the rows would
         // show sizes the map doesn't draw.
         let sized = self.size_by.as_ref().filter(|s| {
             symbol_by::SizeBy::applies_to(self)
-                && self.aggregation.is_none()
+                // Only points are binned: lines keep their widths under an aggregation setting.
+                && !(self.aggregation.is_some() && self.geometry_type() == GeometryType::Point)
                 && self.dataset.field_index(&s.field).is_some()
-                && self.symbol_by.size.is_none()
+                // Only one that draws: an expression that doesn't parse is ignored on the map.
+                && if widths { !self.symbol_by.draws_stroke_width(&self.dataset) } else { !self.symbol_by.draws_size(&self.dataset) }
         });
-        if let Some(s) = sized {
+        if let Some(s) = sized
+            && widths
+        {
+            let like = entries.first().map_or_else(|| self.renderer.base_symbol(), |e| e.symbol);
+            let strokes = entries.first().map(|e| e.strokes.clone()).filter(|s| !s.is_empty()).unwrap_or_else(|| self.line_strokes.clone());
+            let single = matches!(self.renderer, Renderer::Single(_));
+            if single {
+                entries.clear();
+            }
+            entries.extend(s.width_legend(like, &strokes, !single));
+        } else if let Some(s) = sized {
             let like = entries.first().map_or_else(|| self.renderer.base_symbol(), |e| e.symbol);
             let strokes = entries.first().map(|e| e.strokes.as_slice()).filter(|s| !s.is_empty()).unwrap_or(&self.line_strokes);
             entries.extend(s.legend(like, strokes));

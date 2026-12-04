@@ -605,6 +605,15 @@ pub fn patch(p: &egui::Painter, r: Rect, s: &Symbol, g: GeometryType, stack: Sta
 /// The one scale layer `l`'s size rows `sized` share, so the largest symbol, or its marks with
 /// their offsets, fills a patch's box (14 points) and the rows keep comparing.
 fn size_rows_scale(l: &Layer, sized: &[LegendEntry]) -> f32 {
+    // A line layer's rows are widths (#3684): the widest, or its stack with offsets and marks,
+    // fills the box's height.
+    if l.geometry_type() == GeometryType::Polyline {
+        let fits = |e: &LegendEntry| {
+            let strokes = Stack::of(l, &e.strokes, &e.fills).strokes;
+            if strokes.is_empty() { 14.0 / e.symbol.stroke_width } else { 7.0 / strokes_reach(strokes, &e.symbol) }
+        };
+        return sized.iter().map(fits).filter(|k| k.is_finite() && *k > 0.0).fold(1.0, f32::min);
+    }
     // The scale that fits each row in half the box: marks scale whole, outlines included, while
     // a plain symbol's outline keeps its width, so only its shape takes the scale.
     let fits = |e: &LegendEntry| {
@@ -635,7 +644,8 @@ fn patch_sized(p: &egui::Painter, r: Rect, s: &Symbol, g: GeometryType, k: Optio
             marks_preview(&p.with_clip_rect(r), r.center(), stack.strokes, s, k);
         }
         GeometryType::Polyline if !stack.strokes.is_empty() => {
-            let k = (half / strokes_reach(stack.strokes, s)).min(1.0);
+            // A width row's at the rows' one scale (#3684), smaller only to fit.
+            let k = k.unwrap_or(1.0).min(half / strokes_reach(stack.strokes, s));
             strokes_preview(&p.with_clip_rect(r), (r.min.x + 2.0, r.max.x - 2.0), r.center().y, stack.strokes, s, stack.levels, k);
         }
         GeometryType::Polygon if !stack.fills.is_empty() => crate::fill_editor::preview(p, r.shrink(2.0), stack.fills, s),
@@ -654,7 +664,13 @@ fn patch_sized(p: &egui::Painter, r: Rect, s: &Symbol, g: GeometryType, k: Optio
             let a = pos2(r.min.x + 2.0, r.center().y + 3.0);
             let b = pos2(r.center().x, r.center().y - 3.0);
             let c = pos2(r.max.x - 2.0, r.center().y + 1.0);
-            p.add(egui::Shape::line(vec![a, b, c], Stroke::new(s.stroke_width.clamp(1.0, 4.0), c32(s.stroke))));
+            // A width row (`k`) at its width, at the rows' one scale, so the rows compare (#3684);
+            // else between 1 and 4 points.
+            let width = match k {
+                Some(k) => (s.stroke_width * k).clamp(0.0, r.height()),
+                None => s.stroke_width.clamp(1.0, 4.0),
+            };
+            p.add(egui::Shape::line(vec![a, b, c], Stroke::new(width, c32(s.stroke))));
         }
         _ => {
             let rr = r.shrink(2.0);
@@ -2340,12 +2356,16 @@ fn layer_row(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, scale: f64, reorder: 
             Some(e) => e.to_string(),
             None => l.renderer.field().unwrap_or("").to_string(),
         };
-        ui.horizontal(|ui| {
-            ui.add_space(74.0);
-            ui.label(egui::RichText::new(field).size(11.0).color(t.text_dim));
-        });
         // At most 40 classes, then the size rows the legend ends with.
         let sizes = l.with_size_legend(Vec::new()).len().min(vector_legend.len());
+        // A single symbol's line widths by a field (#3684) have no classed field: their rows name
+        // it, so no empty heading. Any other layer keeps its heading line.
+        if !field.is_empty() || sizes == 0 {
+            ui.horizontal(|ui| {
+                ui.add_space(74.0);
+                ui.label(egui::RichText::new(field).size(11.0).color(t.text_dim));
+            });
+        }
         let (classes, sized) = vector_legend.split_at(vector_legend.len() - sizes);
         let k = size_rows_scale(l, sized);
         for (e, scale) in classes.iter().take(40).map(|e| (e, None)).chain(sized.iter().map(|e| (e, Some(k)))) {
@@ -5055,6 +5075,13 @@ fn symbology(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         ui.add_space(8.0);
         line_strokes_editor(app, ui, &l, t);
     }
+    // A line layer's widths by a field (#3684), as a stream network by its order: after its
+    // strokes, whose widths that follow the symbol follow it.
+    if g == GeometryType::Polyline && rustgis_engine::map::symbol_by::SizeBy::applies_to(&l) {
+        ui.add_space(8.0);
+        size_by_rows(app, ui, &l);
+        width_samples(ui, &l, t);
+    }
     if l.has_geometry(GeometryType::Polygon) && !l.graphics {
         ui.add_space(8.0);
         crate::fill_editor::fills_editor(app, ui, &l, t);
@@ -6677,11 +6704,41 @@ fn marker_rotation_row(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::ma
     });
 }
 
+/// A line layer's width rows as its legend has them: drawn as its first class is, with that
+/// class's own stroke stack where it has one, without the colour classes (edited above them).
+fn width_sample_rows(l: &rustgis_engine::map::Layer) -> Vec<rustgis_engine::map::symbology::LegendEntry> {
+    let mut rows = l.with_size_legend(l.renderer.legend());
+    rows.retain(|e| e.sized);
+    rows
+}
+
+/// A line layer's width rows (#3684) under its Width by controls: the legend's smallest, middle
+/// and largest value at their widths, as the Layers pane and a layout's legend draw them, so the
+/// widths set show where they are set. Nothing while no mapping draws (none set, its field gone,
+/// or a Width expression over it).
+fn width_samples(ui: &mut Ui, l: &rustgis_engine::map::Layer, t: &Tokens) {
+    let rows = width_sample_rows(l);
+    if rows.is_empty() {
+        return;
+    }
+    let k = size_rows_scale(l, &rows);
+    ui.label(egui::RichText::new(tl!("In the legend")).size(11.0).color(t.text_dim));
+    for e in &rows {
+        let (r, response) = ui.allocate_exact_size(vec2(ui.available_width(), 20.0), Sense::hover());
+        response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &e.label));
+        let pr = Rect::from_center_size(pos2(r.min.x + 12.0, r.center().y), vec2(18.0, 14.0));
+        patch_sized(ui.painter(), pr, &e.symbol, l.geometry_type(), Some(k), Stack::of(l, &e.strokes, &e.fills));
+        ui.painter().text(pos2(r.min.x + 28.0, r.center().y), Align2::LEFT_CENTER, &e.label, regular(11.5), t.text);
+    }
+}
+
 /// The field a classified point layer's markers are sized by (`layer.sizeBy`), beside its classes'
-/// colours: none, or one of its number fields, with the values and sizes at the two ends and how
-/// the size grows between them.
+/// colours, or a line layer's lines are widened by: none, or one of its number fields, with the
+/// values and sizes (widths) at the two ends and how the size grows between them.
 fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Layer) {
     use rustgis_engine::map::symbol_by::{MAX_SIZE, SizeBy, SizeScaling};
+    let lines = SizeBy::sets_widths(l);
+    let (most, small, large) = if lines { (MAX_SIZE, 0.5, 6.0) } else { (MAX_SIZE, 4.0, 24.0) };
     let cur = l.size_by.as_ref();
     let pending_id = egui::Id::unique(("size_by_pending", l.instance_id()));
     let mut pending = ui.data_mut(|d| d.get_temp::<(Option<SizeBy>, SizeBy)>(pending_id));
@@ -6690,7 +6747,7 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
         pending = None;
     }
     ui.horizontal(|ui| {
-        let input_label = ui.label(tl!("Size by"));
+        let input_label = ui.label(if lines { tl!("Width by") } else { tl!("Size by") });
         let selected = pending.as_ref().map(|(_, by)| by.clone()).or_else(|| cur.cloned());
         let shown = selected.as_ref().map_or_else(|| tl!("None").to_string(), |s| s.field.clone());
         egui::ComboBox::from_id_salt(("size_by", l.id))
@@ -6714,9 +6771,9 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
                                     field: f.name.clone(),
                                     min: 0.0,
                                     max: 100.0,
-                                    min_size: cur.map_or(4.0, |by| by.min_size),
-                                    max_size: cur.map_or(24.0, |by| by.max_size),
-                                    scaling: cur.map_or(SizeScaling::Area, |by| by.scaling),
+                                    min_size: cur.map_or(small, |by| by.min_size),
+                                    max_size: cur.map_or(large, |by| by.max_size),
+                                    scaling: cur.map_or(if lines { SizeScaling::Radius } else { SizeScaling::Area }, |by| by.scaling),
                                 },
                             ))
                         };
@@ -6724,7 +6781,11 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
                 }
             })
             .response
-            .on_hover_text(tl!("Size each point by a number field, keeping its class's colours"))
+            .on_hover_text(if lines {
+                tl!("Widen each line by a number field, such as a stream's order, keeping its colours")
+            } else {
+                tl!("Size each point by a number field, keeping its class's colours")
+            })
             .labelled_by(input_label.id);
     });
     let is_pending = pending.is_some();
@@ -6752,14 +6813,26 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
         set(app, &resp, json!({"max": by.max}));
     });
     ui.horizontal(|ui| {
-        let input_label = ui.label(tl!("Sizes"));
+        let input_label = ui.label(if lines { tl!("Widths") } else { tl!("Sizes") });
         let resp = ui
-            .add(egui::DragValue::new(&mut by.min_size).update_while_editing(false).range(0.0..=MAX_SIZE).suffix(" pt"))
+            .add(
+                egui::DragValue::new(&mut by.min_size)
+                    .update_while_editing(false)
+                    .range(0.0..=most)
+                    .speed(if lines { 0.1 } else { 1.0 })
+                    .suffix(" pt"),
+            )
             .labelled_by(input_label.id);
         set(app, &resp, json!({"minSize": by.min_size}));
         ui.label(tl!("to"));
         let resp = ui
-            .add(egui::DragValue::new(&mut by.max_size).update_while_editing(false).range(0.0..=MAX_SIZE).suffix(" pt"))
+            .add(
+                egui::DragValue::new(&mut by.max_size)
+                    .update_while_editing(false)
+                    .range(0.0..=most)
+                    .speed(if lines { 0.1 } else { 1.0 })
+                    .suffix(" pt"),
+            )
             .labelled_by(input_label.id);
         set(app, &resp, json!({"maxSize": by.max_size}));
     });
@@ -6767,6 +6840,7 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
         let input_label = ui.label(tl!("Scaling"));
         let name = |k: SizeScaling| match k {
             SizeScaling::Area => tl!("By area"),
+            SizeScaling::Radius if lines => tl!("In a straight line"),
             SizeScaling::Radius => tl!("By radius"),
         };
         egui::ComboBox::from_id_salt(("size_by_scaling", l.id))
@@ -6783,7 +6857,11 @@ fn size_by_rows(app: &mut RustGisApp, ui: &mut Ui, l: &rustgis_engine::map::Laye
                 }
             })
             .response
-            .on_hover_text(tl!("By area: a value twice another draws a marker of about twice the area. By radius: twice the size."))
+            .on_hover_text(if lines {
+                tl!("In a straight line: the width grows evenly from the smallest value to the largest. By area: the width grows with the square root of the value's place in the range.")
+            } else {
+                tl!("By area: a value twice another draws a marker of about twice the area. By radius: twice the size.")
+            })
             .labelled_by(input_label.id);
     });
     let mut keep_pending = is_pending;
@@ -10082,6 +10160,93 @@ pub(crate) mod tests {
         assert!(l.fill_layers.is_empty());
         assert!(l.symbol(2).fill.a() > 0);
         assert!(h.query_by_label("No Fill").is_some());
+    }
+
+    /// The Symbology pane shows a line layer's width rows (#3684) under its Width by controls,
+    /// and none without a mapping.
+    #[test]
+    fn the_symbology_pane_shows_the_width_rows() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::map::symbol_by::{SizeBy, SizeScaling};
+        for mapped in [true, false] {
+            let mut app = RustGisApp::with_sample();
+            let id = layer(&app, "Rivers");
+            if mapped {
+                let by =
+                    SizeBy { field: "scalerank".into(), min: 1.0, max: 5.0, min_size: 0.5, max_size: 6.0, scaling: SizeScaling::Radius };
+                app.session.map_mut().layer_mut(id).unwrap().size_by = Some(by);
+            }
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(400.0, 300.0)).with_max_steps(8).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    let l = app.session.map().layer(id).unwrap().clone();
+                    width_samples(ui, &l, &Tokens::get(ui.ctx()));
+                },
+                app,
+            );
+            h.run_steps(2);
+            let shown: Vec<_> =
+                ["scalerank 1", "scalerank 3", "scalerank 5"].into_iter().filter(|r| h.query_by_label(r).is_some()).collect();
+            if mapped {
+                assert_eq!(shown, ["scalerank 1", "scalerank 3", "scalerank 5"], "the widths where they are set");
+                assert!(h.query_by_label("In the legend").is_some());
+            } else {
+                assert!(shown.is_empty() && h.query_by_label("In the legend").is_none(), "nothing without a mapping");
+            }
+        }
+    }
+
+    /// The Symbology pane's width rows (#3684) are the legend's: drawn as the first class is, with
+    /// its own stroke stack, as the Layers pane draws them; no colour class rows among them.
+    #[test]
+    fn width_samples_take_the_first_class_strokes() {
+        use rustgis_engine::map::symbol_by::{SizeBy, SizeScaling};
+        use rustgis_engine::map::symbology::LineStroke;
+        let mut app = RustGisApp::with_sample();
+        let id = layer(&app, "Rivers");
+        app.session.run("layer.symbology", &serde_json::json!({"layer": "Rivers", "type": "graduated", "field": "scalerank"})).unwrap();
+        let l = app.session.map_mut().layer_mut(id).unwrap();
+        let stack = vec![LineStroke { width: Some(2.0), offset: 1.5, ..Default::default() }, LineStroke::default()];
+        let rustgis_engine::map::Renderer::Graduated { class_strokes, .. } = &mut l.renderer else { panic!("graduated") };
+        class_strokes.insert(0, stack.clone());
+        l.size_by =
+            Some(SizeBy { field: "scalerank".into(), min: 1.0, max: 5.0, min_size: 0.5, max_size: 6.0, scaling: SizeScaling::Radius });
+        let l = l.clone();
+        let rows = width_sample_rows(&l);
+        assert_eq!(rows.len(), 3, "the width rows alone");
+        assert!(rows.iter().all(|e| e.sized && e.strokes == stack), "the first class's own stack");
+        let mut unmapped = l;
+        unmapped.size_by = None;
+        assert!(width_sample_rows(&unmapped).is_empty(), "none without a mapping");
+    }
+
+    /// A line layer's width rows (#3684) are drawn at their widths, at one scale that fits the
+    /// widest in the patch, not clamped to 1 to 4 points as a single symbol's patch is.
+    #[test]
+    fn width_rows_draw_at_their_widths() {
+        use rustgis_engine::map::symbol_by::{SizeBy, SizeScaling};
+        let mut app = RustGisApp::with_sample();
+        let id = layer(&app, "Rivers");
+        let l = app.session.map_mut().layer_mut(id).unwrap();
+        let by = SizeBy { field: "scalerank".into(), min: 1.0, max: 5.0, min_size: 0.5, max_size: 6.0, scaling: SizeScaling::Radius };
+        l.size_by = Some(by.clone());
+        let l = l.clone();
+        let rows = l.with_size_legend(Vec::new());
+        assert_eq!(rows.iter().map(|e| e.symbol.stroke_width).collect::<Vec<_>>(), [0.5, 3.25, 6.0]);
+        assert_eq!(size_rows_scale(&l, &rows), 1.0, "up to 14 points: at their widths");
+        let mut wide = l.clone();
+        wide.size_by = Some(SizeBy { max_size: 28.0, ..by.clone() });
+        assert_eq!(size_rows_scale(&wide, &wide.with_size_legend(Vec::new())), 0.5, "the widest fills the patch's height");
+        // A stack of strokes, offset and following the width, fits whole: 7 + 6 / 2 reaches 10.
+        let mut stacked = l.clone();
+        stacked.line_strokes = vec![rustgis_engine::map::LineStroke { offset: 7.0, ..Default::default() }];
+        let rows = stacked.with_size_legend(Vec::new());
+        assert!((size_rows_scale(&stacked, &rows) - 0.7).abs() < 1e-6, "the stack's reach sets the one scale");
+        // A row drawn zero wide shows none of the layer's stack, as the map draws nothing there.
+        stacked.line_strokes = vec![rustgis_engine::map::LineStroke { width: Some(3.0), ..Default::default() }];
+        stacked.size_by = Some(SizeBy { min_size: 0.0, ..by });
+        let rows = stacked.with_size_legend(Vec::new());
+        let shown = rows.first().map(|e| Stack::of(&stacked, &e.strokes, &e.fills).strokes.to_vec()).unwrap_or_default();
+        assert!(!shown.is_empty() && shown.iter().all(|st| st.width == Some(0.0)), "{shown:?}");
     }
 
     /// A size field with no usable automatic range still exposes bounds and can be applied,

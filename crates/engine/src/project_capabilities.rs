@@ -2051,6 +2051,12 @@ fn has_dbf_encoding(layer: &Layer) -> bool {
     layer.dataset.dbf_encoding.is_some() || layer.source.as_ref().is_some_and(|s| s.dbf_encoding.is_some())
 }
 
+/// Whether a line layer's widths come from a field (#3684), which an older reader would keep
+/// unused. A mapping kept unused here too (a layer of graphics) draws alike in both.
+fn sizes_lines(layer: &Layer) -> bool {
+    layer.size_by.is_some() && rustgis_map::symbol_by::SizeBy::applies_to(layer) && rustgis_map::symbol_by::SizeBy::sets_widths(layer)
+}
+
 /// The capabilities a layer needs, in [`map_capabilities`]'s order.
 fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
     [
@@ -2062,6 +2068,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_flats(layer), "shaded-relief-flats"),
         (sets_generalize(layer), "shaded-relief-generalize"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
+        (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
         (layer.has_picture_markers(), "picture-markers"),
         (layer.any_picture(svg_picture), "svg-markers"),
         (zarr_window(layer), "zarr-window"),
@@ -2109,6 +2116,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
+    let mut widths = false;
     for map in maps {
         style_file |= map.tiles.iter().any(|t| t.kind == rustgis_map::tiles::TileKind::Style && t.local_file().is_some());
         offline_area_id |= map.offline_area_id.is_some();
@@ -2154,6 +2162,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         flats |= map.layers.iter().any(sets_flats);
         generalize |= map.layers.iter().any(sets_generalize);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
+        widths |= map.layers.iter().any(sizes_lines);
         pictures |= map.layers.iter().any(Layer::has_picture_markers);
         svg |= map.layers.iter().any(|layer| layer.any_picture(svg_picture));
         zarr |= map.layers.iter().any(zarr_window);
@@ -2185,6 +2194,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (generalize, "shaded-relief-generalize"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
+        (widths, super::LINE_WIDTH_BY_CAPABILITY),
         (pictures, "picture-markers"),
         (svg, "svg-markers"),
         (zarr, "zarr-window"),

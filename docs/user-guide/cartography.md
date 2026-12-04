@@ -91,6 +91,36 @@ A project, map or layer file containing this setting declares format 2 and the
 `classified-point-size` capability. Readers that cannot keep it refuse the file. Files without
 the setting don't list it; removing the last mapping removes the requirement.
 
+### Line width by a field
+
+A line layer's widths can grow with a number field, as a stream network is drawn wider with its
+Strahler order or a road layer with its traffic: **Width by**, in the Symbology pane under a
+**Single Symbol**, **Unique Values** or **Graduated Colors** line layer, picks the field. As for
+**Size by**, **Use field range** takes the field's smallest and largest values, or type the
+**Values** drawn narrowest and widest and click **Apply**; then set the **Widths** they take
+(points, 0.5 to 6 by default, at most 400). **Scaling** is **In a straight line** by default (a
+value halfway along the range draws a line halfway between the two widths) or **By area**. Values
+past either end take that end's width; a line whose value is empty or not a number keeps its
+symbol's width, and a width of 0 draws nothing. Each line keeps its colour: the single symbol's,
+or its class's, so **Graduated Colors** on the same field gives both colour and width. Stacked
+**Strokes** whose width is **From symbol** follow it; a stroke with a width of its own keeps it,
+unless the line is drawn 0 wide by its field, when none of its strokes draw.
+
+The legend shows the smallest, middle and largest value at their widths: in place of a single
+symbol's row, in its colour, or after the classes, in grey. A **Width** by expression, if set,
+wins over it. A layer's MapLibre style (a web layer's, or one exported alone) draws the widths in a
+straight line between the two values, and says so when the map grows them by area. By command:
+
+```text
+layer.sizeBy={"layer":"Drainage","field":"strahler"}
+layer.sizeBy={"layer":"Drainage","field":"strahler","min":1,"max":7,"minSize":0.5,"maxSize":5}
+layer.sizeBy={"layer":"Drainage","field":null}
+```
+
+A project, map or layer file with line widths by a field also lists the `line-width-by-field`
+capability, so a RustGIS from before it refuses the file instead of drawing every line at one
+width.
+
 A point's **Shape** is a circle, square, triangle, diamond or star, or a **Character**: any
 character of an installed font, picked under **Font**, as map signs often are (a symbol font's
 church, tree or mine). Its **Size** is the font's size, and the character sits as QGIS draws a

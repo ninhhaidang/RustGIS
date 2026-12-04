@@ -395,8 +395,8 @@ pub fn commands() -> Vec<C> {
         .when(need_points)
         .params(r#"{"layer"?, "field": numeric field name|null (each point's marker turned by the angle in it, in degrees; null: not turned), "counterclockwise"?: bool (the angles run counterclockwise, as in mathematics; default clockwise, as on a compass)}"#),
         C::new("layer.sizeBy", "Size by Field", "Style › Drawing", size_by).roles(&[]).effects(crate::policy::Effects::NONE)
-        .when(need_points)
-        .params(r#"{"layer"?, "field"?: numeric field name|null (each marker sized by its value, keeping its Unique Values or Graduated Colors class's colours; null: the classes' own sizes; left out: the mapping's field, to change its other settings), "min"?: number (the value drawn smallest; default the field's smallest, or the mapping's), "max"?: number (the value drawn largest, above min; default the field's largest, or the mapping's), "minSize"?: points (default 4, or the mapping's), "maxSize"?: points (default 24, or the mapping's), "scaling"?: "area"|"radius" (area: the marker's area grows with the value, as Proportional Symbols; radius: its size grows in a straight line, as MapLibre's; default area, or the mapping's)} (values past min or max take the end's size; a null or non-numeric value keeps its class's size)"#),
+        .when(need_lines_or_points)
+        .params(r#"{"layer"?, "field"?: numeric field name|null (point layers: each marker sized by its value, keeping its Unique Values or Graduated Colors class's colours; line layers: each line's width by its value, under a single symbol or those classes, as a stream network by its Strahler order; null: the classes' own sizes or widths; left out: the mapping's field, to change its other settings), "min"?: number (the value drawn smallest; default the field's smallest, or the mapping's), "max"?: number (the value drawn largest, above min; default the field's largest, or the mapping's), "minSize"?: points (the smallest marker size or line width; default 4 for points, 0.5 for lines, or the mapping's), "maxSize"?: points (the largest; default 24 for points, 6 for lines, or the mapping's; at most 400), "scaling"?: "area"|"radius" (area: the marker's area grows with the value, as Proportional Symbols; radius: its size or a line's width grows in a straight line, as MapLibre's; default area for points, radius for lines, or the mapping's)} (values past min or max take the end's size; a null or non-numeric value keeps its class's size or width)"#),
         C::new("layer.symbolBy", "Symbol by Expression", "Style › Drawing", symbol_by).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_feature_layer)
             .params(r#"{"layer"?, "size"?: expression|null (a point's marker size in points), "fill"?: expression|null (the fill colour: '#RRGGBB', a CSS colour name or 'r,g,b[,a]' as color_rgb gives it), "stroke"?: expression|null (the outline colour, a line's colour), "strokeWidth"?: expression|null (the outline's width in points, a line's width), "angle"?: expression|null (point layers: each marker turned by it, in degrees clockwise, in place of layer.markerRotation's field)} (each expression in the language of queries, per feature, @map_scale the map's scale, @page_feature_id, @page_name and @page_number the map series page (null off a series page); a key left out keeps its expression, null or "" removes it; where an expression gives null the symbol's own value is drawn)"#),
@@ -809,9 +809,10 @@ fn need_lines(s: &Session) -> Option<&'static str> {
     }
 }
 
-/// `layer.sizeBy`: sets (or removes) a classified point layer's marker size from a numeric
-/// field ([`rustgis_map::Layer::size_by`]). What isn't given keeps the mapping's, else the
-/// field's range, 4 to 24 points and area scaling. Desktop range scans use the background read
+/// `layer.sizeBy`: sets (or removes) a classified point layer's marker size, or a line layer's
+/// widths, from a numeric field ([`rustgis_map::Layer::size_by`]). What isn't given keeps the
+/// mapping's, else the field's range, 4 to 24 points and area scaling for points, 0.5 to 6 points
+/// growing in a straight line for lines. Desktop range scans use the background read
 /// queue with progress and Cancel; synchronous adapters must dispatch off their window thread.
 fn size_by(s: &mut Session, p: &Value) -> CmdResult {
     use rustgis_map::symbol_by::{MAX_SIZE, SizeBy, SizeScaling};
@@ -838,9 +839,11 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
     #[cfg(not(target_arch = "wasm32"))]
     let on_window = s.statistics_window_thread == Some(std::thread::current().id());
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-    if l.geometry_type() != GeometryType::Point || l.graphics {
-        return Err("this works on point layers".into());
+    if !matches!(l.geometry_type(), GeometryType::Point | GeometryType::Polyline) || l.graphics {
+        return Err("this works on line and point layers".into());
     }
+    // A line layer's mapping sets its lines' widths (#3684).
+    let lines = l.geometry_type() == GeometryType::Polyline;
     // A field given other than the mapping's own name, spelled as it is stored (which the
     // Symbology pane sends back); else the mapping's own, which keeps the field it reads. Another
     // spelling is a name given: with a case twin it is refused, as it would read the first twin.
@@ -853,7 +856,10 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
         l.size_by = None;
         return Ok(Value::Null);
     };
-    if !matches!(l.renderer, rustgis_map::Renderer::Unique { .. } | rustgis_map::Renderer::Graduated { .. }) {
+    if lines && !rustgis_map::symbol_by::SizeBy::applies_to(l) {
+        return Err("width by field goes with a single symbol, Unique Values or Graduated Colors".into());
+    }
+    if !lines && !matches!(l.renderer, rustgis_map::Renderer::Unique { .. } | rustgis_map::Renderer::Graduated { .. }) {
         return Err(
             "size by field goes with Unique Values or Graduated Colors; a single symbol sized by a field is Proportional Symbols".into()
         );
@@ -903,17 +909,21 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
     if !(max - min).is_finite() {
         return Err(format!("the range from {min} to {max} is too wide to scale sizes over"));
     }
+    // A line's width takes the ends a marker's size does, as the reader does: nothing it draws is cut.
+    let most = MAX_SIZE;
     let size = |v: Option<f64>, had: Option<f32>, default: f32, k: &str| -> Result<f32, String> {
         match v {
-            Some(v) if (0.0..=f64::from(MAX_SIZE)).contains(&v) => Ok(v as f32),
-            Some(_) => Err(format!("{k} is from 0 to {MAX_SIZE} points")),
-            None => Ok(had.unwrap_or(default)),
+            Some(v) if (0.0..=f64::from(most)).contains(&v) => Ok(v as f32),
+            Some(_) => Err(format!("{k} is from 0 to {most} points")),
+            None => Ok(had.unwrap_or(default).min(most)),
         }
     };
     let prev = l.size_by.as_ref();
-    let min_size = size(min_size, prev.map(|h| h.min_size), 4.0, "minSize")?;
-    let max_size = size(max_size, prev.map(|h| h.max_size), 24.0, "maxSize")?;
-    let scaling = scaling.or(prev.map(|h| h.scaling)).unwrap_or_default();
+    let (small, large) = if lines { (0.5, 6.0) } else { (4.0, 24.0) };
+    let min_size = size(min_size, prev.map(|h| h.min_size), small, "minSize")?;
+    let max_size = size(max_size, prev.map(|h| h.max_size), large, "maxSize")?;
+    // A line's width grows in a straight line with its value unless asked otherwise.
+    let scaling = scaling.or(prev.map(|h| h.scaling)).unwrap_or(if lines { SizeScaling::Radius } else { SizeScaling::Area });
     let by = SizeBy { field, min, max, min_size, max_size, scaling };
     let out = json!({"field": by.field, "min": by.min, "max": by.max, "minSize": by.min_size, "maxSize": by.max_size, "scaling": by.scaling.code()});
     l.size_by = Some(by);
@@ -925,14 +935,21 @@ fn size_by(s: &mut Session, p: &Value) -> CmdResult {
 /// which are drawn instead of them. Called by `layer.sizeBy` and `layer.aggregation`, whichever
 /// comes second, as for a diagram ([`super::diagram::hidden_notice`]).
 pub(crate) fn size_hidden_notice(s: &mut Session, id: u32) {
-    let text = s.map().layer(id).filter(|l| l.aggregation.is_some() && rustgis_map::symbol_by::SizeBy::applies_to(l)).and_then(|l| {
-        let by = l.size_by.as_ref()?;
-        Some(format!(
-            "Layer '{}': its sizes by {} don't show while its points are aggregated into bins; turn Aggregation off to see them",
-            crate::project::short_name(&l.name),
-            by.field
-        ))
-    });
+    let text = s
+        .map()
+        .layer(id)
+        .filter(|l| {
+            // Only points are binned: a line layer kept under an aggregation setting draws its widths.
+            l.aggregation.is_some() && l.geometry_type() == GeometryType::Point && rustgis_map::symbol_by::SizeBy::applies_to(l)
+        })
+        .and_then(|l| {
+            let by = l.size_by.as_ref()?;
+            Some(format!(
+                "Layer '{}': its sizes by {} don't show while its points are aggregated into bins; turn Aggregation off to see them",
+                crate::project::short_name(&l.name),
+                by.field
+            ))
+        });
     if let Some(text) = text {
         s.notify(text, false);
     }

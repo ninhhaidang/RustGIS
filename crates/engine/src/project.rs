@@ -173,6 +173,7 @@ pub const CAPABILITIES: &[&str] = &[
     "shaded-relief-generalize",
     PROJECT_OPEN_LAYOUT,
     "label-obstacles",
+    LINE_WIDTH_BY_CAPABILITY,
 ];
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.
@@ -191,6 +192,9 @@ pub(crate) const PROJECT_OPEN_LAYOUT: &str = "project-open-layout";
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// Independent marker sizes alongside classified point colours (`Layer::size_by`).
 pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
+/// Line widths from a numeric field (`Layer::size_by` on a line layer, #3684): an older reader
+/// would keep the mapping unused and draw every line at its symbol's width.
+pub(crate) const LINE_WIDTH_BY_CAPABILITY: &str = "line-width-by-field";
 /// The most entries a document's `requires` may list: past it the document is refused without
 /// the rest being read.
 pub(crate) const MAX_REQUIRES: usize = 256;

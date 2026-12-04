@@ -1348,7 +1348,8 @@
           "layout-publication-crs",
           "shaded-relief-generalize",
           "project-open-layout",
-          "label-obstacles"
+          "label-obstacles",
+          "line-width-by-field"
         ],
         "type": "string"
       },
@@ -1508,7 +1509,8 @@
     "layout-publication-crs",
     "shaded-relief-generalize",
     "project-open-layout",
-    "label-obstacles"
+    "label-obstacles",
+    "line-width-by-field"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2
