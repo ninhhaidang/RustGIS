@@ -478,7 +478,7 @@ fn messages(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     if app.assistant.waiting() {
         match app.assistant.preview() {
             Some(text) => {
-                assistant::reply(ui, text, t, app.assistant.messages().len());
+                assistant::reply(ui, text, t, app.assistant.messages().len(), false);
                 ui.spinner();
             }
             None => {
@@ -507,21 +507,15 @@ fn entry(app: &RustGisApp, ui: &mut Ui, t: &Tokens, i: usize, e: &Entry) {
             ui.add_space(4.0);
         }
         Entry::Assistant(text) => {
-            assistant::reply(ui, text, t, i);
+            assistant::reply(ui, text, t, i, true);
             ui.add_space(4.0);
         }
         Entry::Tool { name, summary, result, error } => {
             let (mark, ink) = if *error { ("✗", t.red) } else { ("✓", t.green) };
-            let head = RichText::new(i18n::display(&format!("{mark} {}", assistant::plain_call(app, name, summary)))).size(14.0).color(ink);
+            let call = assistant::plain_call(app, name, summary);
+            let head = RichText::new(i18n::display(&format!("{mark} {call}"))).size(14.0).color(ink);
             egui::CollapsingHeader::new(head).id_salt(("touch_assistant_tool", i)).show(ui, |ui| {
-                ui.label(RichText::new(summary).monospace().small());
-                let shown: String = result.chars().take(2000).collect();
-                ui.label(RichText::new(&shown).monospace().small().color(t.text_dim));
-                let left = result.chars().count().saturating_sub(2000);
-                if left > 0 {
-                    let more = i18n::fmt("… and {n} more characters.", &[("n", &left.to_string())]);
-                    ui.label(RichText::new(more).small().italics().color(t.text_dim));
-                }
+                assistant::tool_details(ui, t, &call, summary, result);
             });
         }
         Entry::Error(e) => assistant::error(ui, e, t),

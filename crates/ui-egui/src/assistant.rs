@@ -22,7 +22,7 @@ use rustgis_engine::policy::NoProjectFolder;
 use crate::{RustGisApp, Slot};
 
 /// The desktop pane's pieces another interface draws the conversation with.
-pub use crate::assistantpane::{approval_details, error, reply};
+pub use crate::assistantpane::{approval_details, error, reply, tool_details};
 
 type PointRead = (u64, Slot<Result<rustgis_engine::cmd::reads::Read, String>>, std::sync::Arc<rustgis_engine::analysis::control::Control>);
 
@@ -169,13 +169,7 @@ impl AssistantState {
             return None;
         }
         let usage = self.agent.as_ref().and_then(Agent::usage)?;
-        // Digits in threes, apart by a space, which reads the same in every language.
-        let count = |n: u64| {
-            let digits = n.to_string();
-            let threes: Vec<String> = digits.as_bytes().rchunks(3).rev().map(|c| String::from_utf8_lossy(c).into_owned()).collect();
-            threes.join(" ")
-        };
-        let counts = [("input", count(usage.input)), ("output", count(usage.output))];
+        let counts = [("input", count_text(usage.input)), ("output", count_text(usage.output))];
         let counts = counts.each_ref().map(|(k, v)| (*k, v.as_str()));
         Some(if usage.partial {
             crate::i18n::fmt("Tokens for this message: at least {input} in, {output} out (some requests didn't say)", &counts)
@@ -1407,6 +1401,19 @@ fn send_from(app: &mut RustGisApp, text: String, from_box: bool, ctx: &egui::Con
         app.assistant.sent = app.assistant.sent.wrapping_add(1);
     }
     follow(app, step, ctx);
+}
+
+/// Digits in threes, apart by a space, which reads the same in every language.
+pub(crate) fn count_text(n: u64) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            grouped.push(' ');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// A tool call in plain words: the command's name and the layer it is given, or what the tool does.
