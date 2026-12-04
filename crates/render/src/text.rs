@@ -1027,7 +1027,7 @@ const MAX_HALO_PX: f32 = 256.0;
 
 /// Whether pixel `(x, y)` of `cover` (`w` × `h`) is a seed [`spread`] measures halo distance from:
 /// every pixel the letters mostly cover (`>= 0.5`), and, on strokes thinner than a pixel (small
-/// text whose coverage stays below `0.5` with no `>= 0.5` neighbour), the 1-pixel spine along the
+/// text whose 8-connected ascent never reaches a `>= 0.5` stroke), the 1-pixel spine along the
 /// stroke's horizontal or vertical ridge.
 fn halo_seed(cover: &[f32], w: usize, h: usize, x: usize, y: usize) -> bool {
     let at = |cx: Option<usize>, cy: Option<usize>| match (cx.filter(|&cx| cx < w), cy.filter(|&cy| cy < h)) {
@@ -1038,29 +1038,48 @@ fn halo_seed(cover: &[f32], w: usize, h: usize, x: usize, y: usize) -> bool {
     if c >= 0.5 {
         return true;
     }
-    if c < 1.0 / 16.0 {
+    if !(1.0 / 16.0..0.5).contains(&c) {
         return false;
     }
-    let xs = [x.checked_sub(1), Some(x), x.checked_add(1)];
-    let ys = [y.checked_sub(1), Some(y), y.checked_add(1)];
-    for cy in ys {
-        for cx in xs {
-            if (cx != Some(x) || cy != Some(y)) && at(cx, cy) >= 0.5 {
-                return false;
+    let (left, right) = (at(x.checked_sub(1), Some(y)), at(x.checked_add(1), Some(y)));
+    let (up, down) = (at(Some(x), y.checked_sub(1)), at(Some(x), y.checked_add(1)));
+    // Across a thin stroke's width the pixel is a local peak; `>=` on one side and `>` on the
+    // other breaks an exact 50/50 two-pixel split to one column or row instead of a 2-px ribbon.
+    let (along_x, along_y) = (left + right, up + down);
+    let on_vertical_spine = c >= left && c > right && c >= 0.5 * up.max(down);
+    let on_horizontal_spine = c >= up && c > down && c >= 0.5 * left.max(right);
+    let on_spine = if along_y > along_x {
+        on_vertical_spine
+    } else if along_x > along_y {
+        on_horizontal_spine
+    } else {
+        on_vertical_spine && on_horizontal_spine
+    };
+    if !on_spine {
+        return false;
+    }
+    // Any monotone outer fringe of a `>= 0.5` stroke — including 2+ pixel soft ramps and corners —
+    // climbs into that stroke by 8-connected ascent and adds no seed of its own.
+    let (mut cx, mut cy, mut cur) = (x, y, c);
+    for _ in 0..16 {
+        let mut next = (cx, cy, cur);
+        for ny in [cy.checked_sub(1), Some(cy), cy.checked_add(1)].into_iter().flatten() {
+            for nx in [cx.checked_sub(1), Some(cx), cx.checked_add(1)].into_iter().flatten() {
+                let v = at(Some(nx), Some(ny));
+                if v > next.2 {
+                    next = (nx, ny, v);
+                }
             }
         }
+        if next.2 >= 0.5 {
+            return false;
+        }
+        if next.2 <= cur {
+            break;
+        }
+        (cx, cy, cur) = next;
     }
-    let (left, right, up, down) = (at(xs[0], Some(y)), at(xs[2], Some(y)), at(Some(x), ys[0]), at(Some(x), ys[2]));
-    let (along_x, along_y) = (left + right, up + down);
-    let x_peak = c >= left && c > right && c >= 0.5 * up.max(down);
-    let y_peak = c >= up && c > down && c >= 0.5 * left.max(right);
-    if along_y > along_x {
-        x_peak
-    } else if along_x > along_y {
-        y_peak
-    } else {
-        x_peak && y_peak
-    }
+    true
 }
 
 /// How much of each of `mask`'s pixels a halo `r` pixels wide covers: its letters' coverage spread
@@ -1072,8 +1091,7 @@ fn spread(mask: &Pixmap, r: f32) -> Vec<f32> {
     const FAR: f64 = 1e20;
     let (w, h) = (mask.width() as usize, mask.height() as usize);
     let cover: Vec<f32> = mask.pixels().iter().map(|p| f32::from(p.alpha()) / 255.0).collect();
-    let mut d: Vec<f64> =
-        (0..h).flat_map(|y| (0..w).map(move |x| (x, y))).map(|(x, y)| if halo_seed(&cover, w, h, x, y) { 0.0 } else { FAR }).collect();
+    let mut d: Vec<f64> = (0..w * h).map(|i| if halo_seed(&cover, w, h, i % w, i / w) { 0.0 } else { FAR }).collect();
     let mut edt = Edt::default();
     // Down each column, then along each row.
     let mut col = vec![FAR; h];
@@ -1398,8 +1416,9 @@ mod spread_tests {
     }
 
     /// Strokes thinner than a pixel (such as 4 pt text at 72 dpi on macOS and Windows, #3711)
-    /// spread from a 1-pixel spine even when split across two adjacent columns or rows, while the
-    /// antialiased fringe of a `>= 0.5` stroke never adds an extra seed.
+    /// spread from a 1-pixel spine even when split across two adjacent columns or rows, while
+    /// 1-pixel and multi-pixel soft outer ramps of `>= 0.5` strokes — and ordinary-sized glyph
+    /// masks — never add an extra seed.
     #[test]
     fn thin_strokes_below_half_coverage_spread_from_their_ridge_without_widening_thick_ones() {
         let with_pixels = |w: u32, h: u32, pts: &[(u32, u32, u8)]| {
@@ -1409,28 +1428,90 @@ mod spread_tests {
             }
             pm
         };
+        let seeds_of = |pm: &Pixmap| -> Vec<(usize, usize)> {
+            let (w, h) = (pm.width() as usize, pm.height() as usize);
+            let cover: Vec<f32> = pm.pixels().iter().map(|p| f32::from(p.alpha()) / 255.0).collect();
+            (0..w * h).map(|i| (i % w, i / w)).filter(|&(x, y)| halo_seed(&cover, w, h, x, y)).collect()
+        };
         let span = |out: &[f32], w: usize, row: usize| {
             let r = &out[row * w..(row + 1) * w];
             (r.iter().position(|&c| c >= 0.5).unwrap(), r.iter().rposition(|&c| c >= 0.5).unwrap())
         };
-        // Vertical 0.44-px stem centred in col 10 vs split 50/50 across cols 10 and 11: both keep
-        // one seed column and the same halo width.
+        // Vertical 0.39..0.44-px stem centred in col 10 vs split 50/50 across cols 10 and 11:
+        // `halo_seed` picks col 11 alone (`c >= left && c > right`) and both keep the same halo width.
+        let split_pm = with_pixels(24, 12, &[(10, 4, 50), (11, 4, 50), (10, 5, 56), (11, 5, 56), (10, 6, 52), (11, 6, 52)]);
+        assert_eq!(seeds_of(&split_pm), vec![(11, 4), (11, 5), (11, 6)]);
         let centred = spread(&with_pixels(24, 12, &[(10, 4, 100), (10, 5, 112), (10, 6, 104)]), 4.0);
-        let split = spread(&with_pixels(24, 12, &[(10, 4, 50), (11, 4, 50), (10, 5, 56), (11, 5, 56), (10, 6, 52), (11, 6, 52)]), 4.0);
+        let split = spread(&split_pm, 4.0);
         let ((cl, cr), (sl, sr)) = (span(&centred, 24, 5), span(&split, 24, 5));
         assert_eq!(cr - cl, sr - sl);
-        // Horizontal 0.44-px bar split across rows 5 and 6 keeps the same halo height.
-        let bar = spread(&with_pixels(24, 16, &[(9, 5, 50), (9, 6, 50), (10, 5, 56), (10, 6, 56), (11, 5, 52), (11, 6, 52)]), 4.0);
+        // Horizontal 0.39..0.44-px bar split across rows 5 and 6 seeds row 6 alone and keeps the same halo height.
+        let bar_pm = with_pixels(24, 16, &[(9, 5, 50), (9, 6, 50), (10, 5, 56), (10, 6, 56), (11, 5, 52), (11, 6, 52)]);
+        assert_eq!(seeds_of(&bar_pm), vec![(9, 6), (10, 6), (11, 6)]);
+        let bar = spread(&bar_pm, 4.0);
         let col: Vec<f32> = (0..16).map(|y| bar[y * 24 + 10]).collect();
         assert_eq!(col.iter().rposition(|&c| c >= 0.5).unwrap() - col.iter().position(|&c| c >= 0.5).unwrap(), cr - cl);
         // A dot split equally across 2 × 2 pixels keeps one seed pixel, like a centred dot.
+        let dot_split_pm = with_pixels(20, 20, &[(10, 10, 25), (11, 10, 25), (10, 11, 25), (11, 11, 25)]);
+        assert_eq!(seeds_of(&dot_split_pm), vec![(11, 11)]);
         let dot_centred = spread(&with_pixels(20, 20, &[(10, 10, 100)]), 4.0);
-        let dot_split = spread(&with_pixels(20, 20, &[(10, 10, 25), (11, 10, 25), (10, 11, 25), (11, 11, 25)]), 4.0);
+        let dot_split = spread(&dot_split_pm, 4.0);
         assert_eq!(span(&dot_centred, 20, 10).1 - span(&dot_centred, 20, 10).0, span(&dot_split, 20, 11).1 - span(&dot_split, 20, 11).0);
-        // Antialiased border pixels (`a = 110 < 128`) around a solid pixel (`a = 255`) add no seed.
+        // 1-pixel, 2-pixel corner, and 3-pixel radial soft outer ramps around `>= 0.5` strokes add
+        // no seed beyond `cover >= 0.5` and keep the hard-edged halo width.
         let bare = spread(&with_pixels(20, 20, &[(10, 10, 255)]), 3.0);
         let fringed = spread(&with_pixels(20, 20, &[(10, 10, 255), (11, 10, 110), (9, 10, 80), (10, 9, 110), (11, 9, 90)]), 3.0);
         assert_eq!(bare, fringed);
+        let mut hard_box = Vec::new();
+        let mut soft_box = Vec::new();
+        for y in 6..=14u32 {
+            for x in 10..=12u32 {
+                hard_box.push((x, y, 255u8));
+                soft_box.push((x, y, 255u8));
+            }
+            let end = if y == 6 || y == 14 { 115u8 } else { 255u8 };
+            soft_box.extend([(9, y, (115u16 * u16::from(end) / 255) as u8), (8, y, (58u16 * u16::from(end) / 255) as u8)]);
+            soft_box.extend([(13, y, (115u16 * u16::from(end) / 255) as u8), (14, y, (58u16 * u16::from(end) / 255) as u8)]);
+        }
+        let (hard_box_pm, soft_box_pm) = (with_pixels(24, 20, &hard_box), with_pixels(24, 20, &soft_box));
+        assert_eq!(seeds_of(&soft_box_pm), seeds_of(&hard_box_pm));
+        assert_eq!(span(&spread(&soft_box_pm, 4.0), 24, 10), span(&spread(&hard_box_pm, 4.0), 24, 10));
+        let mut soft_disc = Pixmap::new(28, 28).unwrap();
+        for y in 0..28u32 {
+            for x in 0..28u32 {
+                let d = ((x as f32 - 13.5).hypot(y as f32 - 13.5) - 3.0).max(0.0);
+                let a = ((1.0 - d / 5.0).clamp(0.0, 1.0) * 255.0).round() as u8;
+                soft_disc.pixels_mut()[(y * 28 + x) as usize] = tiny_skia::PremultipliedColorU8::from_rgba(0, 0, 0, a).unwrap();
+            }
+        }
+        let solid_disc: Vec<(usize, usize)> =
+            (0..28 * 28).filter(|&i| f32::from(soft_disc.pixels()[i].alpha()) / 255.0 >= 0.5).map(|i| (i % 28, i / 28)).collect();
+        assert_eq!(seeds_of(&soft_disc), solid_disc);
+        // Glyph masks whose strokes are at least a pixel thick keep the exact `cover >= 0.5` seed
+        // set, and at 16 px even a light face never seeds past its `>= 0.5` outer bounds.
+        for px in [16.0f32, 24.0, 32.0] {
+            let mut glyph_mask = Canvas::new(420, 64).unwrap();
+            super::styled_at(&mut glyph_mask, "World Atlas 0123456789!?", 8.0, 36.0, px, Rgba::rgb(0, 0, 0), Face::default(), 0.0);
+            let pm = glyph_mask.pixmap();
+            let (w, h) = (pm.width() as usize, pm.height() as usize);
+            let half: Vec<(usize, usize)> =
+                (0..w * h).filter(|&i| f32::from(pm.pixels()[i].alpha()) / 255.0 >= 0.5).map(|i| (i % w, i / w)).collect();
+            let got = seeds_of(pm);
+            assert!(!half.is_empty());
+            if px >= 24.0 {
+                assert_eq!(got, half, "px {px}");
+            } else {
+                let bounds = |pts: &[(usize, usize)]| {
+                    (
+                        pts.iter().map(|p| p.0).min().unwrap(),
+                        pts.iter().map(|p| p.1).min().unwrap(),
+                        pts.iter().map(|p| p.0).max().unwrap(),
+                        pts.iter().map(|p| p.1).max().unwrap(),
+                    )
+                };
+                assert_eq!(bounds(&got), bounds(&half));
+            }
+        }
     }
 
     /// A row longer than 65,536 pixels, whose last positions square past 32 bits, gives each
