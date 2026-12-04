@@ -40,6 +40,7 @@ pub(super) fn chart_rows(
         hide_labels,
         bar_outline,
         form,
+        percent,
         ..
     } = &e.kind
     else {
@@ -203,6 +204,15 @@ pub(super) fn chart_rows(
             update(app, json!({"decimals": v}));
         }
         ui.end_row();
+        // Shares of the whole, written on a form whose shapes are its parts (#2860 part 2).
+        if drawn.is_whole() {
+            let input_label = ui.label(tl!("As percentages"));
+            let mut on = *percent;
+            if ui.checkbox(&mut on, "").labelled_by(input_label.id).changed() {
+                update(app, json!({"percent": on}));
+            }
+            ui.end_row();
+        }
     }
     // Each bar in its features' colour on the map; the colour below for the rest (#2487).
     let input_label = ui.label(tl!("Color by class"));

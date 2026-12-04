@@ -233,6 +233,9 @@ pub struct ChartLook {
     pub bar_outline: Option<ChartOutline>,
     /// The form it is drawn in, as it is read ([`ElementKind::chart_form`]).
     pub form: ChartForm,
+    /// Its values written as their share of the whole ([`ChartData::share`]), as it is read: only
+    /// by a form whose shapes are parts of a whole; drawn only with `values` on (#2860 part 2).
+    pub percent: bool,
     /// What the page shows under it, opaque: its paper, or its element's background over that.
     /// White unless the page that draws it says otherwise; a treemap's ink is chosen over it.
     pub paper: Rgba,
@@ -279,6 +282,7 @@ impl Default for ChartLook {
             hide_labels: false,
             bar_outline: None,
             form: ChartForm::Bars,
+            percent: false,
             paper: Rgba::rgb(0xFF, 0xFF, 0xFF),
         }
     }
@@ -310,6 +314,21 @@ pub fn chart_value_text(v: f64, decimals: Option<u8>) -> String {
         out.push_str(f);
     }
     out
+}
+
+/// A share of a chart's whole ([`ChartData::share`], 0 to 1) as a percentage, as written on its
+/// shape (#2860 part 2): with `decimals` decimals, or none given, up to two with the zeros they end
+/// in dropped, as [`chart_value_text`] writes a value, then `%`. A share above zero that would be
+/// written as 0 is written as less than the least one shown (`< 0.1%` with one decimal).
+pub fn chart_share_text(share: f64, decimals: Option<u8>) -> String {
+    let pct = share * 100.0;
+    let text = chart_value_text(pct, decimals);
+    if pct > 0.0 && !text.bytes().any(|b| (b'1'..=b'9').contains(&b)) {
+        let d = decimals.unwrap_or(2).min(MAX_CHART_DECIMALS);
+        let least = 10f64.powi(-i32::from(d));
+        return format!("< {}%", chart_value_text(least, Some(d)));
+    }
+    format!("{text}%")
 }
 
 /// What a bar with no value of a chart's `group` field is labelled, as a report's chart does.
@@ -361,15 +380,61 @@ pub struct ChartData {
     pub whole: usize,
     /// Its stack field isn't in the layer (deleted since, say): its bars are drawn whole.
     pub stack_gone: bool,
+    /// The whole its shares are of (#2860 part 2, [`Self::share`]): every bar's own value above
+    /// zero, before its limit, those left out or gathered in an Other bar included, added up as
+    /// parts of `share_unit`.
+    pub whole_parts: f64,
+    /// The value `whole_parts` are parts of: the largest bar's own value above zero, before its
+    /// limit; 0 when not worked out (its bars' values are taken then).
+    pub share_unit: f64,
+    /// Drawn as parts of a whole, the bars gathered in its Other bar with a value of zero or below,
+    /// which add nothing to its box: they have no area ([`Self::without_area`]).
+    pub gathered_without_area: usize,
+    /// Drawn as parts of a whole, the values below zero its Other box leaves out, added up: its box
+    /// is its bars' values above zero, so its figure is this much above their net sum, which bars
+    /// draw. 0 without an Other box, or with none below zero.
+    pub gathered_below_zero: f64,
+    /// How many of the bars gathered in its Other box add up to `gathered_below_zero`: those with a
+    /// value below zero (not zero, nor one that isn't finite).
+    pub gathered_negative: usize,
 }
 
 impl ChartData {
     /// The bars whose value is zero or below, which a form drawing parts of a whole
-    /// ([`ChartForm::is_whole`]) draws no shape for: they have no area. A value that isn't finite
+    /// ([`ChartForm::is_whole`]) draws no shape for: they have no area; those gathered in its Other
+    /// bar too, which add nothing to its shape. A value that isn't finite
     /// is counted too, as [`treemap`] draws no box for it, though a chart's data holds none (its
     /// statistics past a number's range are left out and counted in `out_of_range`).
     pub fn without_area(&self) -> usize {
         self.bars.iter().filter(|(v, _)| !v.is_finite() || v.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)).count()
+            + self.gathered_without_area
+    }
+
+    /// The share of the whole that `v`, one of its bars' values, is (#2860 part 2), 0 to 1: of every
+    /// bar's own value above zero, those past its limit included, left out or gathered in an Other
+    /// bar ([`Self::whole_parts`]), so leaving bars out doesn't make the others' shares larger, nor
+    /// a value below zero gathered with them. Without a whole worked out, its bars' values above
+    /// zero. A share too small for a number is the smallest there is, never 0. None for a value of
+    /// zero or below, which has no shape in a form drawing parts of a whole, or one that isn't finite.
+    pub fn share(&self, v: f64) -> Option<f64> {
+        if !(v.is_finite() && v > 0.0) {
+            return None;
+        }
+        // As parts of the largest value, so values near the largest number add up without passing it.
+        let (unit, whole) = if self.share_unit > 0.0 {
+            (self.share_unit, self.whole_parts)
+        } else {
+            let positive = || self.bars.iter().map(|(b, _)| *b).filter(|b| b.is_finite() && *b > 0.0);
+            let unit = positive().fold(0.0, f64::max);
+            if unit.is_nan() || unit <= 0.0 {
+                return None;
+            }
+            (unit, positive().map(|b| b / unit).sum::<f64>())
+        };
+        if whole.is_nan() || whole <= 0.0 {
+            return None;
+        }
+        Some((v / unit / whole).clamp(f64::MIN_POSITIVE, 1.0))
     }
 }
 

@@ -317,6 +317,14 @@ that set `"form": "treemap"` require it too (only a chart takes the key); `"bars
 nothing. A saved `layout.import` whose `text` has such a chart requires it as well. Each further
 form takes a capability of its own (`ChartForm::capability`).
 
+Projects with a layout chart that writes its values as shares of the whole (`"percent": true` on a
+chart element) require `layout-chart-percent`, so an older reader refuses them instead of writing
+the values themselves and saving the chart again without (#2860 part 2). It is required whenever
+it is stored, even on a chart that doesn't read it (bars, or values off). Saved
+`layout.addElement` commands for a chart and `layout.update` commands that set `"percent": true`
+require it too (only a chart takes the key); `false` and `null` need nothing. A saved
+`layout.import` whose `text` has such a chart requires it as well.
+
 Projects saved with a layout open (`open_layout`) require `project-open-layout`, so an older
 reader refuses them instead of saving them again without it (#3446). A project saved on the map
 view has no such key and requires nothing for it.

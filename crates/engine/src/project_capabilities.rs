@@ -463,6 +463,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-chart-facing", command_uses_chart_facing),
     ("layout-chart-outline", command_uses_chart_outline),
     ("layout-chart-treemap", command_uses_chart_treemap),
+    ("layout-chart-percent", command_uses_chart_percent),
     ("layout-table-look", command_uses_table_look),
     ("layout-table-rows", command_uses_table_rows),
     ("layout-colorbar-labels", command_uses_colorbar_labels),
@@ -1509,6 +1510,25 @@ fn command_uses_chart_form(
     }
 }
 
+fn charts_percent(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.chart_uses_percent()
+}
+
+/// A layout command that writes a chart's values as shares of the whole (#2860 part 2): an older
+/// reader ignores the key, writes the values themselves and saves the chart again without it.
+/// `false` keeps a chart as an older reader draws it; only a chart takes the key, so a
+/// `layout.update` is read by it alone.
+fn command_uses_chart_percent(id: &str, params: &Value) -> bool {
+    let on = || params.get("percent").and_then(crate::cmd::bool_value) == Some(true);
+    match id {
+        "layout.addElement" => params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("chart")) && on(),
+        "layout.update" => on(),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"percent\""], charts_percent),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_chart_percent)),
+        _ => false,
+    }
+}
+
 fn tables_with_a_look(e: &rustgis_map::layout::Element) -> bool {
     e.kind.table_uses_look()
 }
@@ -2370,6 +2390,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(charts_facing), "layout-chart-facing"),
         (elements().any(charts_outlined), "layout-chart-outline"),
         (elements().any(charts_treemap), "layout-chart-treemap"),
+        (elements().any(charts_percent), "layout-chart-percent"),
         (elements().any(tables_with_a_look), "layout-table-look"),
         (elements().any(tables_with_rows), "layout-table-rows"),
         (elements().any(colorbars_with_labels), "layout-colorbar-labels"),
@@ -3373,6 +3394,7 @@ mod tests {
             (&["layout-chart-facing"], "layout.update", json!({"element": 1, "mirror": true})),
             (&["layout-chart-outline"], "layout.update", json!({"element": 1, "barOutline": {"width": 1}})),
             (&["layout-chart-treemap"], "layout.update", json!({"element": 1, "form": "treemap"})),
+            (&["layout-chart-percent"], "layout.update", json!({"element": 1, "percent": true})),
             (&["layout-table-look"], "layout.update", json!({"element": 1, "header": false})),
             (&["layout-table-rows"], "layout.update", json!({"element": 1, "selectedOnly": true})),
             (&["layout-scale-bar-details"], "layout.update", json!({"element": 1, "subdivisions": 2})),
@@ -3770,6 +3792,7 @@ mod tests {
             "layout-chart-facing",
             "layout-chart-outline",
             "layout-chart-treemap",
+            "layout-chart-percent",
             "layout-table-look",
             "layout-table-rows",
             "layout-colorbar-labels",
@@ -4940,6 +4963,54 @@ mod tests {
                 let saved = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
                 let expected = if required { json!(["layout-chart-treemap"]) } else { Value::Null };
                 assert_eq!(saved.get("requires").cloned().unwrap_or(Value::Null), expected, "{id} {params}");
+            }
+        }
+    }
+
+    /// A chart writing its values as shares (#2860 part 2) requires `layout-chart-percent`, in a
+    /// saved layout and in each command that sets it, also where it isn't read (bars); `false` and
+    /// `null` need nothing.
+    #[test]
+    fn chart_percent_capability_follows_saved_layouts_and_commands() {
+        use rustgis_map::layout::ElementKind;
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_chart_percent.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["layout-chart-look", "layout-chart-treemap", "layout-chart-percent"]));
+        // Off, it needs nothing and isn't written; kept on bars, it is still required.
+        let mut clean = fixture.clone();
+        let mut bars = fixture;
+        for (project, on) in [(&mut clean, false), (&mut bars, true)] {
+            for e in &mut project.layouts[0].elements {
+                if let ElementKind::Chart { percent, form, .. } = &mut e.kind {
+                    (*percent, *form) = (on, rustgis_map::layout::ChartForm::Bars);
+                }
+            }
+        }
+        let base = serde_json::to_value(&clean).unwrap();
+        assert_eq!(base["requires"], json!(["layout-chart-look"]));
+        assert!(!base["layouts"].to_string().contains("\"percent\""), "nor writes it");
+        assert_eq!(serde_json::to_value(&bars).unwrap()["requires"], json!(["layout-chart-look", "layout-chart-percent"]));
+        for (id, params, required) in [
+            ("layout.addElement", json!({"kind": "chart", "percent": true}), true),
+            ("layout.addElement", json!({"kind": "chart", "percent": false}), false),
+            ("layout.addElement", json!({"kind": "chart", "percent": null}), false),
+            ("layout.addElement", json!({"kind": "legend", "percent": true}), false),
+            ("layout.update", json!({"element": 2, "percent": true}), true),
+            ("layout.update", json!({"element": 2, "percent": false}), false),
+            ("layout.import", json!({"text": saved["layouts"][0].to_string()}), true),
+            ("report.existingTemplate", json!({"text": saved["layouts"][0].to_string()}), true),
+            ("layout.import", json!({"text": base["layouts"][0].to_string()}), false),
+        ] {
+            let script = format!("{id}= {params}");
+            for value in [
+                json!([{"name": "Task", "steps": [{"title": "Chart", "command": id, "params": params}]}]),
+                json!([{"name": "Script", "steps": [{"title": "Chart", "command": "script.run", "params": {"script": script}}]}]),
+            ] {
+                let mut document = base.clone();
+                document["tasks"] = value;
+                let saved = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
+                let requires = saved.get("requires").and_then(Value::as_array).cloned().unwrap_or_default();
+                assert_eq!(requires.contains(&json!("layout-chart-percent")), required, "{id} {params}: {requires:?}");
             }
         }
     }

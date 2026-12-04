@@ -723,6 +723,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 hide_labels: o.hide_labels,
                 bar_outline: o.bar_outline,
                 form: o.form,
+                percent: o.percent,
             };
             ("Chart Frame", place(p, l, (pw * 0.55, ph * 0.6, pw * 0.4, ph * 0.35))?, k)
         }
@@ -1432,6 +1433,7 @@ const ADD_CHART_KEYS: &[&str] = &[
     "hideLabels",
     "barOutline",
     "form",
+    "percent",
 ];
 
 /// Keys read by `layout.addElement` for a rectangle (#3074).

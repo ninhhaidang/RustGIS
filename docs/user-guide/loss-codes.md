@@ -183,11 +183,12 @@ Changed means data is still there but was altered, such as cut short or rounded.
 
 ### `dropped.chart-shape` { #dropped.chart-shape }
 
-A layout chart did not draw some of its values in full: a treemap draws no box for a value of zero or below, a box too small for its name without it, a box drawn under a point across not to its share, and nothing but its placeholder when its title leaves its boxes no room.
+A layout chart did not draw some of its values in full: a treemap draws no box for a value of zero or below, a box drawn under a point across not to its share, a line of its key wider than the chart cut short with an ellipsis, and nothing but its placeholder when its title or its key leaves its boxes no room.
 
 **Where you see it:** adding or changing a layout chart drawn as a treemap, and exporting a layout
-or a report that shows one. The notice says how many bars got no box, how many boxes have no
-name, how many are drawn under a point across, or that its title leaves its boxes no room.
+or a report that shows one. The notice says how many bars got no box, how many boxes are drawn
+under a point across, how many lines of its key are cut short, or that its title or its key leaves
+its boxes no room. A box too small for its text isn't a loss: the key under the boxes names it.
 
 **What to do:** Give the chart a larger box, a shorter title, shorter names or fewer bars (a lower "bars" count, with an Other bar). A chart of a bar per feature can leave its values of zero and below out with a definition query; a grouped chart can't, as the query changes each group's sum.
 

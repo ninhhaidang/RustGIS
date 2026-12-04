@@ -2693,3 +2693,96 @@ fn a_series_page_shows_a_small_feature_with_its_margin_alone() {
     let shown = series_extent(&point, 0.1);
     assert!((shown.width() - 0.02).abs() < 1e-12 && (shown.height() - 0.02).abs() < 1e-12, "{shown:?}");
 }
+
+/// A chart's shares are of every value above zero, those of the bars left out past its limit
+/// included (#2860 part 2), so leaving bars out doesn't make the others' larger; gathered in an
+/// Other bar, the boxes' shares add up to the whole. A value of zero or below has none, and values
+/// near the largest number add up without passing it.
+#[test]
+fn a_charts_shares_take_in_the_bars_left_out() {
+    let ds = places();
+    let group = |extra: serde_json::Value| {
+        let mut keys = serde_json::json!({"field": "people", "group": "region", "form": "treemap"});
+        if let (Some(k), Some(e)) = (keys.as_object_mut(), extra.as_object()) {
+            k.extend(e.clone());
+        }
+        chart(keys).chart_data(&ds).unwrap()
+    };
+    let all = group(serde_json::json!({}));
+    let whole: f64 = all.bars.iter().map(|(v, _)| *v).filter(|v| *v > 0.0).sum();
+    let cut = group(serde_json::json!({"bars": 2}));
+    assert_eq!(cut.left_out, 3);
+    let (first, _) = cut.bars[0];
+    assert!(cut.share(first).is_some_and(|s| (s - first / whole).abs() < 1e-12), "{:?}", cut.share(first));
+    // Gathered in an Other bar, the same whole: W's sum below zero doesn't take from it.
+    let other = group(serde_json::json!({"bars": 3, "other": true}));
+    assert!(other.share(first).is_some_and(|s| (s - first / whole).abs() < 1e-12), "{:?}", other.share(first));
+    // None for a value without area; values at the largest number halve the whole between them.
+    let near = ChartData { bars: vec![(f64::MAX, "a".into()), (f64::MAX, "b".into())], ..Default::default() };
+    assert_eq!(near.share(f64::MAX), Some(0.5));
+    for v in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(near.share(v), None, "{v}");
+    }
+    // Left out past the limit at the largest number too: a third each.
+    let past = ChartData { whole_parts: 3.0, share_unit: f64::MAX, ..near };
+    assert!(past.share(f64::MAX).is_some_and(|s| (s - 1.0 / 3.0).abs() < 1e-12));
+    // A share too small for a number is the smallest there is, written as less than the least shown.
+    let tiny = ChartData { bars: vec![(1e308, "a".into()), (1e-200, "b".into())], ..Default::default() };
+    assert_eq!(tiny.share(1e-200), Some(f64::MIN_POSITIVE));
+    assert_eq!(chart_share_text(f64::MIN_POSITIVE, None), "< 0.01%");
+}
+
+/// Drawn as parts of a whole, an Other box is its bars' own values above zero (#2860 part 2), as
+/// their own boxes would be: a value below zero gathered in it neither takes from its box nor from
+/// the whole, and has no area, which is counted. Its share and the others' add up to the whole.
+#[test]
+fn an_other_box_is_its_bars_values_above_zero() {
+    use rustgis_data::{Dataset, Field, FieldType, Value};
+    let of = |values: &[f64], form: &str| {
+        let mut ds = Dataset::new("t", rustgis_data::GeometryType::None, vec![Field::new("n", FieldType::Double)]);
+        for n in values {
+            ds.push(None, vec![Value::Float(*n)]);
+        }
+        chart(serde_json::json!({"field": "n", "form": form, "bars": 2, "other": true})).chart_data(&ds).unwrap()
+    };
+    let near = |a: Option<f64>, b: f64| a.is_some_and(|a| (a - b).abs() < 1e-12);
+    for rest in [-3.0, -5.0] {
+        let d = of(&[10.0, 5.0, rest], "treemap");
+        assert_eq!(bars(&d), vec![(10.0, ""), (5.0, CHART_OTHER)], "{rest}");
+        assert!(near(d.share(10.0), 10.0 / 15.0) && near(d.share(5.0), 5.0 / 15.0), "{rest}");
+        assert_eq!((d.without_area(), d.gathered_below_zero, d.gathered_negative), (1, rest, 1), "{rest}");
+    }
+    // Bars keep the net value.
+    assert_eq!(bars(&of(&[10.0, 5.0, -3.0], "bars")), vec![(10.0, ""), (2.0, CHART_OTHER)]);
+    // Nothing above zero to gather: no Other box, every bar it would gather counted.
+    let d = of(&[10.0, -1.0, -2.0], "treemap");
+    assert_eq!((bars(&d), d.without_area(), d.gathered_below_zero), (vec![(10.0, "")], 2, 0.0));
+}
+
+/// A share is written as a percentage with the chart's decimals (#2860 part 2), and one above
+/// zero that would be written as 0 as less than the least one shown.
+#[test]
+fn a_share_is_written_as_a_percentage() {
+    assert_eq!(chart_share_text(0.6, None), "60%");
+    assert_eq!(chart_share_text(0.123456, Some(1)), "12.3%");
+    assert_eq!(chart_share_text(0.123456, None), "12.35%");
+    assert_eq!(chart_share_text(1.0, Some(0)), "100%");
+    assert_eq!(chart_share_text(0.0004, Some(1)), "< 0.1%");
+    assert_eq!(chart_share_text(0.000_001, None), "< 0.01%");
+    assert_eq!(chart_share_text(0.004, Some(0)), "< 1%");
+    assert_eq!(chart_share_text(0.0, Some(1)), "0.0%");
+}
+
+/// `percent` is read only by a form whose shapes are parts of a whole (#2860 part 2); it is saved
+/// only when on, so layouts saved before keep their bytes, and kept on bars.
+#[test]
+fn percent_is_read_by_a_treemap_and_saved_only_when_on() {
+    let on = chart(serde_json::json!({"field": "people", "form": "treemap", "values": true, "percent": true}));
+    assert!(on.chart_look().is_some_and(|l| l.percent) && on.chart_uses_percent());
+    let bars = chart(serde_json::json!({"field": "people", "values": true, "percent": true}));
+    assert!(bars.chart_look().is_some_and(|l| !l.percent) && bars.chart_uses_percent());
+    let off = chart(serde_json::json!({"field": "people", "form": "treemap"}));
+    assert!(!off.chart_uses_percent());
+    assert!(!serde_json::to_string(&off).unwrap().contains("percent"));
+    assert!(serde_json::to_string(&on).unwrap().contains("\"percent\":true"));
+}

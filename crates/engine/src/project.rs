@@ -113,6 +113,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-chart-facing",
     "layout-chart-outline",
     "layout-chart-treemap",
+    "layout-chart-percent",
     "layout-table-look",
     "layout-table-rows",
     "layout-colorbar-labels",

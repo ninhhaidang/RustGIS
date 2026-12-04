@@ -333,8 +333,11 @@ fn a_charts_form_is_set_refused_and_let_go() {
     s.run("layout.update", &json!({"element": rect, "form": null})).unwrap();
 }
 
-/// A treemap says how many bars get no box (zero or below) and how many boxes have no room for
-/// their names, when added, resized and exported (#2860); a clean one says neither.
+/// What a treemap's key, under its boxes, says of a chart too small for it (#2860 part 2).
+const KEY: &str = "the chart's key, which names its boxes too small for their text, leaves its boxes no room: it draws as a placeholder until its box is larger";
+
+/// A treemap says how many bars get no box (zero or below), and when its title or key leaves its
+/// boxes no room, when added, resized and exported (#2860); a clean one says neither.
 #[test]
 fn a_treemap_says_what_it_leaves_out() {
     let mut s = shops();
@@ -367,17 +370,15 @@ fn a_treemap_says_what_it_leaves_out() {
     let head = "the chart's title leaves its boxes no room: it draws as a placeholder until its box is taller";
     let t: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
     assert!(t.iter().any(|(t, c)| t == head && *c == Some(rustgis_data::loss::LossCode::DroppedChartShape)), "{t:?}");
-    // Without its title, its box is too small for its name; with values, for its value too.
+    // Without its title, its boxes are too small for their names, which its key gives under them
+    // (#2860 part 2); in so small a box the key leaves them no room, which it says, as a loss.
     let t = said(&mut s, "layout.update", json!({"element": sites, "title": ""}));
-    let one = "1 box of the chart has no room for its name: it keeps its colour, unnamed, until the chart is larger or the names shorter";
-    assert!(t.iter().any(|t| t == one), "{t:?}");
+    assert!(t.iter().any(|t| t == KEY), "{t:?}");
     assert!(!t.iter().any(|t| t == head), "{t:?}");
-    let t = said(&mut s, "layout.update", json!({"element": sites, "values": true}));
-    assert!(t.iter().any(|t| t.contains("no room for its name and value") || t.contains("no room for their names and values")), "{t:?}");
     let all = exported(&mut s, "png");
-    // Both losses of the chart in one notice, each with its count.
+    // Both losses of the chart in one notice.
     let one = all.iter().filter(|t| t.starts_with(&of(&s, sites, ""))).collect::<Vec<_>>();
-    assert!(one.len() == 1 && one[0].contains(NO_BOX) && one[0].contains("no room for"), "{all:?}");
+    assert!(one.len() == 1 && one[0].contains(NO_BOX) && one[0].contains(KEY), "{all:?}");
     assert!(!all.iter().any(|t| t.contains(&format!("({clean})"))), "the clean one isn't named: {all:?}");
 }
 
@@ -423,13 +424,13 @@ fn a_treemaps_losses_carry_their_code() {
     let id = s.run("layout.addElement", &p).unwrap()["element"].as_u64().unwrap();
     let t = coded(&s, mark);
     assert!(t.iter().any(|(t, c)| t.contains("gets no box") && *c == Some(LossCode::DroppedChartShape)), "{t:?}");
-    assert!(t.iter().any(|(t, c)| t.contains("no room for") && *c == Some(LossCode::DroppedChartShape)), "{t:?}");
+    assert!(t.iter().any(|(t, c)| t.contains(KEY) && *c == Some(LossCode::DroppedChartShape)), "{t:?}");
     let mark = s.notice_mark();
     exported(&mut s, "png");
     let t = coded(&s, mark);
     // One coded notice for the chart, naming both of its losses.
     let losses: Vec<_> = t.iter().filter(|(_, c)| *c == Some(LossCode::DroppedChartShape)).collect();
-    assert!(losses.len() == 1 && losses[0].0.contains("gets no box") && losses[0].0.contains("no room for"), "{t:?}");
+    assert!(losses.len() == 1 && losses[0].0.contains("gets no box") && losses[0].0.contains(KEY), "{t:?}");
     // A box under a point across is drawn wider than its share, and says so with the code.
     let mut ds = Dataset::new("Wide", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
     for n in [10000.0, 1.0] {
@@ -467,8 +468,7 @@ fn a_treemaps_losses_carry_their_code() {
 }
 
 /// An export says a treemap's losses in one coded notice however many charts have them, each named
-/// with its own counts; an unlabelled chart's crowded boxes are said to lack room for their value,
-/// not a name it doesn't draw (#2860).
+/// with its own counts (#2860).
 #[test]
 fn an_export_says_each_kind_of_treemap_loss_once() {
     use rustgis_data::loss::LossCode;
@@ -494,17 +494,81 @@ fn an_export_says_each_kind_of_treemap_loss_once() {
         s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedChartShape)).map(|n| n.text.clone()).collect();
     assert_eq!(coded.len(), 1, "{coded:?}");
     assert!(coded[0].contains(&format!("({one})")) && coded[0].contains(&format!("({two})")), "{coded:?}");
-    // Unlabelled, with values, in a small box: its boxes lack room for their value.
-    let mut wide = Dataset::new("Wide", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
-    for n in [1000.0, 900.0, 800.0] {
-        wide.push(Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), vec![Data::Float(n)]);
+}
+
+/// A treemap's boxes too small for their text are named in its key under them, which loses nothing
+/// (#2860 part 2); a key line wider than the chart is cut short, said as a loss with its count.
+#[test]
+fn a_treemaps_key_names_its_small_boxes_and_says_the_lines_it_cuts() {
+    use rustgis_data::loss::LossCode;
+    let mut s = shops();
+    let mut ds =
+        Dataset::new("Classes", GeometryType::Point, vec![Field::new("class", FieldType::Text), Field::new("n", FieldType::Double)]);
+    for (i, n) in [400.0, 200.0, 100.0, 50.0, 20.0, 10.0, 5.0, 2.0].into_iter().enumerate() {
+        ds.push(Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), vec![Data::Text(format!("Class {i}")), Data::Float(n)]);
     }
-    s.map_mut().add_dataset(wide);
-    let t = said(
-        &mut s,
-        "layout.addElement",
-        json!({"kind": "chart", "layer": "Wide", "field": "n", "form": "treemap", "values": true, "title": "", "w": 6, "h": 6}),
-    );
-    assert!(t.iter().any(|t| t.contains("no room for their values") || t.contains("no room for its value:")), "{t:?}");
-    assert!(!t.iter().any(|t| t.contains("name and value") || t.contains("names and values")), "{t:?}");
+    s.map_mut().add_dataset(ds);
+    let p = json!({"kind": "chart", "layer": "Classes", "field": "n", "group": "class", "form": "treemap", "values": true, "percent": true, "title": "", "w": 60, "h": 60});
+    let mark = s.notice_mark();
+    let id = s.run("layout.addElement", &p).unwrap()["element"].as_u64().unwrap();
+    let coded = |s: &Session, mark: u64| -> Vec<String> {
+        s.notices_since(mark).iter().filter(|n| n.loss() == Some(LossCode::DroppedChartShape)).map(|n| n.text.clone()).collect()
+    };
+    assert!(coded(&s, mark).is_empty(), "{:?}", coded(&s, mark));
+    // So narrow its key's lines are cut: said, with their count, as a loss.
+    let mark = s.notice_mark();
+    s.run("layout.update", &json!({"element": id, "w": 9, "h": 120})).unwrap();
+    let t = coded(&s, mark);
+    assert!(t.iter().any(|t| t.contains("of the chart's key") && t.contains("cut short")), "{t:?}");
+}
+
+/// A treemap's Other box adds only the values above zero of the bars it gathers (#2860 part 2): the
+/// chart says how many gathered bars have no area and how much they leave out of its figure.
+#[test]
+fn a_treemaps_other_box_says_what_it_leaves_out() {
+    let mut s = shops();
+    let mut ds = Dataset::new("Gathered", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
+    for n in [10.0, 5.0, -3.0] {
+        ds.push(Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), vec![Data::Float(n)]);
+    }
+    s.map_mut().add_dataset(ds);
+    let p = json!({"kind": "chart", "layer": "Gathered", "field": "n", "form": "treemap", "bars": 2, "other": true, "w": 80, "h": 60});
+    let t = said(&mut s, "layout.addElement", p);
+    let note = "1 bar of the chart gets no box: its value is zero or below, with no area; 1 of them, gathered in its Other box below zero, leaves -3 out of it, which adds only the values above zero";
+    assert!(t.iter().any(|t| t == note), "{t:?}");
+    // A zero gathered with them has no area too, but leaves nothing out; a value below zero that
+    // rounds to 0 is written with an exponent.
+    let mut ds = Dataset::new("Zeros", GeometryType::Point, vec![Field::new("n", FieldType::Double)]);
+    for n in [10.0, 5.0, 0.0, -0.001] {
+        ds.push(Some(Geometry::Point(rustgis_data::Coord::new(0.0, 0.0))), vec![Data::Float(n)]);
+    }
+    s.map_mut().add_dataset(ds);
+    let p = json!({"kind": "chart", "layer": "Zeros", "field": "n", "form": "treemap", "bars": 2, "other": true, "w": 80, "h": 60});
+    let t = said(&mut s, "layout.addElement", p);
+    let note = "2 bars of the chart get no box: their values are zero or below, with no area; 1 of them, gathered in its Other box below zero, leaves -1.000e-3 out of it, which adds only the values above zero";
+    assert!(t.iter().any(|t| t == note), "{t:?}");
+    // As bars, Other is the net sum and nothing is left out.
+    let id = s.project.layouts[0].elements.last().unwrap().id as u64;
+    let t = said(&mut s, "layout.update", json!({"element": id, "form": "bars"}));
+    assert!(!t.iter().any(|t| t.contains("leaves")), "{t:?}");
+}
+
+/// `percent` writes a treemap's values as shares (#2860 part 2): a chart that doesn't read it
+/// keeps it and says so (bars, or values off); one that does says nothing of it.
+#[test]
+fn percent_is_said_where_it_isnt_read() {
+    let mut s = shops();
+    let bars = chart(&mut s, json!({"values": true}));
+    let t = said(&mut s, "layout.update", json!({"element": bars, "percent": true}));
+    assert!(t.iter().any(|t| t.contains("bars don't write their values as shares")), "{t:?}");
+    let tm = chart(&mut s, json!({"form": "treemap", "title": "", "w": 80, "h": 60}));
+    let t = said(&mut s, "layout.update", json!({"element": tm, "percent": true}));
+    assert!(t.iter().any(|t| t.contains("only with values on")), "{t:?}");
+    let t = said(&mut s, "layout.update", json!({"element": tm, "values": true, "percent": true}));
+    assert!(!t.iter().any(|t| t.contains("percent")), "{t:?}");
+    let kept = s.project.layouts[0].elements.iter().find(|e| u64::from(e.id) == bars).map(|e| e.kind.chart_uses_percent());
+    assert_eq!(kept, Some(true), "kept on bars");
+    assert!(s.run("layout.update", &json!({"element": tm, "percent": [1]})).unwrap_err().contains("percent must be true or false"));
+    let rect = s.run("layout.addElement", &json!({"kind": "rectangle"})).unwrap()["element"].as_u64().unwrap();
+    assert!(s.run("layout.update", &json!({"element": rect, "percent": true})).unwrap_err().contains("only charts"));
 }

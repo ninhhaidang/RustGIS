@@ -28,7 +28,7 @@ fn picture_label(source: Option<&str>) -> Option<&str> {
 
 /// `name` as it fits in `room`, measured by [`text::measure`] at `size`: whole when it fits, else
 /// the longest start of it, whole characters, that fits with "…" after it, else "…" alone.
-fn fitted_name(name: &str, room: f32, size: f32) -> String {
+pub(super) fn fitted_name(name: &str, room: f32, size: f32) -> String {
     let fits = |s: &str| text::measure(s, size, false) <= room;
     if fits(name) {
         return name.to_string();

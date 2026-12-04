@@ -450,6 +450,11 @@ pub enum ElementKind {
         /// layouts saved before keep their bytes.
         #[serde(default, skip_serializing_if = "is_default")]
         form: ChartForm,
+        /// Its values written as their share of the whole, a percentage (#2860 part 2): read with
+        /// `values` on, by a form whose shapes are parts of a whole ([`ChartLook::percent`]); kept
+        /// for one otherwise. Left out when off, so layouts saved before keep their bytes.
+        #[serde(default, skip_serializing_if = "is_false")]
+        percent: bool,
     },
     /// A rectangle drawn on the page (a neatline or a backdrop). `width` is the outline's, in
     /// points (0: none).
@@ -1327,7 +1332,16 @@ impl ElementKind {
         }
         let limit = (*bars).clamp(1, MAX_CHART_BARS);
         let mut left_out = 0;
+        // The whole a share is of (#2860 part 2): every bar's own value above zero, before the limit
+        // leaves bars out or gathers them, as parts of the largest.
+        let own = || drawn.iter().map(|(v, _)| *v).filter(|v| v.is_finite() && *v > 0.0);
+        let share_unit = own().fold(0.0, f64::max);
+        let whole_parts = if share_unit > 0.0 { own().map(|v| v / share_unit).sum() } else { 0.0 };
         let mut gathered = None;
+        // Drawn as parts of a whole, the bars an Other bar gathers with a value of zero or below.
+        let mut gathered_without_area = 0;
+        let mut gathered_below_zero = 0.0;
+        let mut gathered_negative = 0;
         // Stacked, the groups an Other bar gathers, whose stretches it adds up.
         let mut rest_groups: Vec<usize> = Vec::new();
         if drawn.len() > limit {
@@ -1344,8 +1358,26 @@ impl ElementKind {
                     }
                 }
                 gathered = t.value(stat);
-                // A gathered statistic past a number's range has no bar: its bars are said.
-                if gathered.is_none() {
+                // Drawn as parts of a whole (#2860 part 2), an Other box is its bars' own values above
+                // zero, as their own boxes would be: a value of zero or below has no area, and is said.
+                let mut none_above_zero = false;
+                if largest_first {
+                    let area = |v: &f64| v.is_finite() && *v > 0.0;
+                    gathered_without_area = rest.iter().filter(|(v, _)| !area(v)).count();
+                    let sum: f64 = rest.iter().map(|(v, _)| *v).filter(area).sum();
+                    none_above_zero = sum == 0.0;
+                    gathered = Some(sum).filter(|s| s.is_finite() && *s > 0.0);
+                    if gathered.is_some() {
+                        let below = || rest.iter().map(|(v, _)| *v).filter(|v| v.is_finite() && *v < 0.0);
+                        (gathered_below_zero, gathered_negative) = (below().sum(), below().count());
+                    }
+                }
+                if none_above_zero {
+                    // No Other box: every bar it would gather has no area, and is said so.
+                    gathered_without_area = rest.len();
+                } else if gathered.is_none() {
+                    // A gathered statistic past a number's range has no bar: its bars are said.
+                    gathered_without_area = 0;
                     out_of_range += rest.len();
                 } else if si.is_some() {
                     rest_groups = rest.iter().map(|(_, i)| *i).collect();
@@ -1421,6 +1453,11 @@ impl ElementKind {
             key_gathered,
             whole,
             stack_gone,
+            whole_parts,
+            share_unit,
+            gathered_without_area,
+            gathered_below_zero,
+            gathered_negative,
         })
     }
 
@@ -1450,8 +1487,15 @@ impl ElementKind {
     /// is given, and save it again without them.
     pub fn chart_uses_look_options(&self) -> bool {
         // Only part 2's options: facing another chart is its own capability ([`Self::chart_uses_facing`]).
-        let part_two =
-            |l: ChartLook| ChartLook { mirror: false, max: None, hide_labels: false, bar_outline: None, form: ChartForm::Bars, ..l };
+        let part_two = |l: ChartLook| ChartLook {
+            mirror: false,
+            max: None,
+            hide_labels: false,
+            bar_outline: None,
+            form: ChartForm::Bars,
+            percent: false,
+            ..l
+        };
         matches!(self, ElementKind::Chart { title: Some(_), .. }) || self.chart_look().is_some_and(|l| part_two(l) != ChartLook::default())
     }
 
@@ -1500,7 +1544,19 @@ impl ElementKind {
     /// How a chart draws its bars; `None` for another kind.
     pub fn chart_look(&self) -> Option<ChartLook> {
         let form = self.chart_form()?;
-        let ElementKind::Chart { orientation, values, decimals, bar_color, label_align, mirror, max, hide_labels, bar_outline, .. } = self
+        let ElementKind::Chart {
+            orientation,
+            values,
+            decimals,
+            bar_color,
+            label_align,
+            mirror,
+            max,
+            hide_labels,
+            bar_outline,
+            percent,
+            ..
+        } = self
         else {
             return None;
         };
@@ -1515,6 +1571,7 @@ impl ElementKind {
             hide_labels: *hide_labels,
             bar_outline: chart_outline(*bar_outline),
             form,
+            percent: *percent && form.is_whole(),
             // The page that draws it says what is under it.
             paper: ChartLook::default().paper,
         })
@@ -1526,6 +1583,13 @@ impl ElementKind {
     /// when the layout is read ([`Layout::clamp`]), so a stored one is always drawn to.
     pub fn chart_uses_facing(&self) -> bool {
         matches!(self, ElementKind::Chart { mirror, max, hide_labels, .. } if *mirror || *hide_labels || max.is_some())
+    }
+
+    /// Whether a chart is stored writing its values as shares of the whole, which a chart had no
+    /// way to before #2860 part 2: an older reader would write the values themselves, and save it
+    /// again without. Kept on a chart that doesn't read it (bars), so it still requires it.
+    pub fn chart_uses_percent(&self) -> bool {
+        matches!(self, ElementKind::Chart { percent: true, .. })
     }
 
     /// Whether a chart draws a line round its bars, which a chart had no way to before #2487 part
