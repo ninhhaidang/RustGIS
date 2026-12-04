@@ -3876,7 +3876,7 @@ const ALLOCATION_OVERHEAD: u64 = 16;
 /// The memory a point a tool writes takes once drawn, copying `own` into `width` attributes: the
 /// row, its values, its copy of `own`'s text, each allocation's overhead, and the map's cache of a
 /// drawn feature (its projected geometry and extent).
-fn point_bytes(own: &[Value], width: usize) -> u64 {
+fn point_bytes<'a>(own: impl IntoIterator<Item = &'a Value>, width: usize) -> u64 {
     let u = |x: usize| u64::try_from(x).unwrap_or(u64::MAX);
     let (mut text, mut allocations) = (0u64, 1u64);
     for v in own {

@@ -64,9 +64,9 @@ fn convert_row(
     skipped: &mut usize,
     pace: &mut crate::control::Pace,
 ) -> Result<(), String> {
-    let Some(f) = ds.features.get(row) else { return Ok(()) };
+    let Some(f) = ds.features.row(row) else { return Ok(()) };
     require_schema(f, ds.fields.len())?;
-    let Some(g) = &f.geometry else {
+    let Some(g) = f.geometry() else {
         *skipped += 1;
         return Ok(());
     };
@@ -93,12 +93,12 @@ fn convert_row(
                 }
             }
             if !parts.is_empty() {
-                out.push_next(Some(Geometry::Line(parts)), f.attrs.clone());
+                out.push_next(Some(Geometry::Line(parts)), f.values().cloned().collect());
             }
         }
         (Conversion::PolygonToLine, _) => {
             require_finite_paced(g, pace)?;
-            return Err(format!("{tool}: feature {} has an incompatible geometry", f.id));
+            return Err(format!("{tool}: feature {} has an incompatible geometry", f.id()));
         }
         _ => {
             let e = finite_extent_paced(g, pace)?;
@@ -108,7 +108,7 @@ fn convert_row(
             }
             let a = Coord::new(e.min_x, e.min_y);
             let ring = vec![a, Coord::new(e.max_x, e.min_y), Coord::new(e.max_x, e.max_y), Coord::new(e.min_x, e.max_y), a];
-            out.push_next(Some(Geometry::Polygon(vec![vec![ring]])), f.attrs.clone());
+            out.push_next(Some(Geometry::Polygon(vec![vec![ring]])), f.values().cloned().collect());
         }
     }
     Ok(())
@@ -130,7 +130,7 @@ const SEGMENT_EXTRA_BYTES: u64 = 2 * (size_of::<Vec<Coord>>() as u64 + 2 * size_
 /// Counts segments and skipped pieces before allocation. Text attributes are repeated for
 /// every segment; the browser estimate includes that expansion, not just coordinate storage.
 fn size_segments<'a>(
-    features: impl IntoIterator<Item = &'a Feature>,
+    features: impl IntoIterator<Item = rustgis_data::RowRef<'a>>,
     width: usize,
     estimate: bool,
 ) -> Result<(usize, Option<u64>, usize), String> {
@@ -139,17 +139,16 @@ fn size_segments<'a>(
     for f in features {
         crate::control::check()?;
         require_schema(f, width)?;
-        let Some(g) = &f.geometry else {
+        let Some(g) = f.geometry() else {
             skipped += 1;
             continue;
         };
         require_finite_paced(g, &mut pace)?;
-        let Geometry::Line(parts) = g else { return Err(format!("Split Line At Vertices: feature {} is not a line", f.id)) };
+        let Geometry::Line(parts) = g else { return Err(format!("Split Line At Vertices: feature {} is not a line", f.id())) };
         if parts.is_empty() {
             skipped += 1;
         }
-        let per_segment =
-            if estimate { point_bytes(f.attrs.get(..width).unwrap_or(&f.attrs), width).saturating_add(SEGMENT_EXTRA_BYTES) } else { 0 };
+        let per_segment = if estimate { point_bytes(f.values().take(width), width).saturating_add(SEGMENT_EXTRA_BYTES) } else { 0 };
         for part in parts {
             if pace.stop(crate::control::PACE_WORK / 1024) {
                 return Err(crate::control::Cancelled.into());
@@ -178,7 +177,12 @@ fn check_segment_room(n: usize, need: u64, has_room: impl FnOnce(u64) -> bool) -
 }
 
 /// Allocates each segment and its attributes fallibly, including long text values.
-fn segment_feature(id: u64, pair: &[Coord], own: &[Value], width: usize) -> Result<Feature, TryReserveError> {
+fn segment_feature<'a>(
+    id: u64,
+    pair: &[Coord],
+    own: impl IntoIterator<Item = &'a Value>,
+    width: usize,
+) -> Result<Feature, TryReserveError> {
     let mut coords = Vec::new();
     coords.try_reserve_exact(pair.len())?;
     coords.extend_from_slice(pair);
@@ -190,10 +194,10 @@ fn segment_feature(id: u64, pair: &[Coord], own: &[Value], width: usize) -> Resu
 }
 
 /// Copies schema-width attributes fallibly, including text, and pads missing values with null.
-fn clone_attrs(own: &[Value], width: usize) -> Result<Vec<Value>, TryReserveError> {
+fn clone_attrs<'a>(own: impl IntoIterator<Item = &'a Value>, width: usize) -> Result<Vec<Value>, TryReserveError> {
     let mut attrs = Vec::new();
     attrs.try_reserve_exact(width)?;
-    for v in own.iter().take(width) {
+    for v in own.into_iter().take(width) {
         attrs.push(try_clone_value(v)?);
     }
     attrs.resize(width, Value::Null);
@@ -209,7 +213,7 @@ pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     }
     let selected = inp.selection(s(p, "input"));
     let all = 0..if selected.is_empty() { ds.features.len() } else { 0 };
-    let features = || selected.iter().copied().chain(all.clone()).filter_map(|r| ds.features.get(r));
+    let features = || selected.iter().copied().chain(all.clone()).filter_map(|r| ds.features.row(r));
     let (n, need, skipped) = size_segments(features(), ds.fields.len(), cfg!(target_arch = "wasm32"))?;
     if let Some(need) = need {
         check_segment_room(n, need, web_has_room)?;
@@ -222,14 +226,14 @@ pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let mut pace = crate::control::Pace::default();
     for f in features() {
         crate::control::check()?;
-        let Some(Geometry::Line(parts)) = &f.geometry else { continue };
+        let Some(Geometry::Line(parts)) = f.geometry() else { continue };
         for pair in parts.iter().flat_map(|part| part.windows(2)) {
             if pace.stop(crate::control::PACE_WORK / 1024) {
                 return Err(crate::control::Cancelled.into());
             }
             let id =
                 u64::try_from(segments.len()).ok().and_then(|n| n.checked_add(1)).ok_or("Split Line At Vertices: too many segments")?;
-            match segment_feature(id, pair, &f.attrs, ds.fields.len()) {
+            match segment_feature(id, pair, f.values(), ds.fields.len()) {
                 Ok(feature) => {
                     segments.push(feature);
                     crate::control::advance(1);
@@ -247,9 +251,13 @@ pub(super) fn split(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
 }
 
 /// Rejects values without field definitions before output schema normalization could drop them.
-fn require_schema(f: &Feature, width: usize) -> Result<(), String> {
-    if f.attrs.len() > width {
-        return Err(format!("Geometry conversion: feature {} has attribute count {} exceeding schema width {width}", f.id, f.attrs.len()));
+fn require_schema(f: rustgis_data::RowRef<'_>, width: usize) -> Result<(), String> {
+    if f.values().len() > width {
+        return Err(format!(
+            "Geometry conversion: feature {} has attribute count {} exceeding schema width {width}",
+            f.id(),
+            f.values().len()
+        ));
     }
     Ok(())
 }
@@ -414,7 +422,7 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
         let incident = nodes.get(&endpoint(c))?;
         let [(a, _), (b, _)] = incident.as_slice() else { return None };
         let (a, b) = (edges.get(*a)?.1, edges.get(*b)?.1);
-        (0..ds.fields.len()).all(|i| a.get(i).unwrap_or(&Value::Null) == b.get(i).unwrap_or(&Value::Null)).then_some(incident)
+        (0..ds.fields.len()).all(|i| a.value(i) == b.value(i)).then_some(incident)
     };
     let mut used = vec![false; edges.len()];
     for cycles in [false, true] {
@@ -452,7 +460,8 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
                 id = other;
                 reverse = at_end;
             }
-            let attrs = clone_attrs(attrs, ds.fields.len()).map_err(|e| format!("Unsplit Line: not enough memory for attributes: {e}"))?;
+            let attrs =
+                clone_attrs(attrs.values(), ds.fields.len()).map_err(|e| format!("Unsplit Line: not enough memory for attributes: {e}"))?;
             out.features.try_reserve(1).map_err(|e| format!("Unsplit Line: not enough memory for output rows: {e}"))?;
             out.push_next(Some(Geometry::Line(vec![line])), attrs);
         }
@@ -463,20 +472,20 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
 fn unsplit_collect_row<'a>(
     ds: &'a Dataset,
     row: usize,
-    edges: &mut Vec<(&'a Vec<Coord>, &'a Vec<Value>)>,
+    edges: &mut Vec<(&'a Vec<Coord>, rustgis_data::RowRef<'a>)>,
     nodes: &mut HashMap<(u64, u64), Vec<(usize, bool)>>,
     skipped: &mut usize,
     pace: &mut crate::control::Pace,
 ) -> Result<(), String> {
-    let Some(f) = ds.features.get(row) else { return Ok(()) };
+    let Some(f) = ds.features.row(row) else { return Ok(()) };
     require_schema(f, ds.fields.len())?;
-    let Some(g) = &f.geometry else {
+    let Some(g) = f.geometry() else {
         *skipped += 1;
         return Ok(());
     };
     require_finite_paced(g, pace)?;
     let Geometry::Line(parts) = g else {
-        return Err(format!("Unsplit Line: feature {} is not a line", f.id));
+        return Err(format!("Unsplit Line: feature {} is not a line", f.id()));
     };
     if parts.is_empty() {
         *skipped += 1;
@@ -496,7 +505,7 @@ fn unsplit_collect_row<'a>(
         let id = edges.len();
         nodes.entry(endpoint(first)).or_default().push((id, false));
         nodes.entry(endpoint(last)).or_default().push((id, true));
-        edges.push((part, &f.attrs));
+        edges.push((part, f));
     }
     Ok(())
 }
@@ -509,7 +518,7 @@ mod tests {
     /// tested without allocating a huge output or relying on a real browser OOM.
     #[test]
     fn split_estimates_repeated_text_and_refuses_unavailable_memory() {
-        let features = [Feature {
+        let features: rustgis_data::Features = vec![Feature {
             id: 1,
             geometry: Some(Geometry::Line(vec![vec![
                 Coord::new(0.0, 0.0),
@@ -518,8 +527,9 @@ mod tests {
                 Coord::new(3.0, 0.0),
             ]])),
             attrs: vec![Value::Text("x".repeat(4096))],
-        }];
-        let (n, need, skipped) = size_segments(&features, 1, true).unwrap();
+        }]
+        .into();
+        let (n, need, skipped) = size_segments(features.rows(), 1, true).unwrap();
         assert_eq!((n, skipped), (3, 0));
         let need = need.unwrap();
         assert!(need >= 3 * (4096 + SEGMENT_EXTRA_BYTES));
@@ -531,7 +541,7 @@ mod tests {
             .is_ok()
         );
         assert!(check_segment_room(n, need, |_| false).unwrap_err().contains("3 segments"));
-        assert_eq!(size_segments(&features, 1, false).unwrap(), (3, None, 0));
+        assert_eq!(size_segments(features.rows(), 1, false).unwrap(), (3, None, 0));
     }
 
     struct One(Dataset);

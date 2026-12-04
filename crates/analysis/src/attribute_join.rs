@@ -328,9 +328,9 @@ pub(crate) fn join_field_prepared(
     let mut source_index: HashMap<JoinKey, usize> = HashMap::with_capacity(source.features.len());
     let mut duplicate_count = 0usize;
 
-    for (s_idx, s_feat) in source.features.iter().enumerate() {
+    for (s_idx, s_feat) in source.features.rows().enumerate() {
         crate::control::check()?;
-        let val = s_feat.attrs.get(source_key_idx).unwrap_or(&Value::Null);
+        let val = s_feat.value(source_key_idx);
         if let Some(key) = JoinKey::from_value_compared(val, comparison) {
             match source_index.entry(key) {
                 std::collections::hash_map::Entry::Occupied(mut occ) => {
@@ -360,9 +360,9 @@ pub(crate) fn join_field_prepared(
     // lost its zeros (`1001` for `"01001"`) doesn't match, and the report says so.
     let mut zero_padded_sources: HashMap<String, usize> = HashMap::new();
     if comparison == KeyComparison::NumberAsText {
-        for (s_idx, s_feat) in source.features.iter().enumerate() {
+        for (s_idx, s_feat) in source.features.rows().enumerate() {
             crate::control::check()?;
-            if let Some(Value::Text(text)) = s_feat.attrs.get(source_key_idx)
+            if let Value::Text(text) = s_feat.value(source_key_idx)
                 && let Some(digits) = without_leading_zeros(text)
             {
                 zero_padded_sources.entry(digits.to_string()).or_insert(s_idx);
@@ -370,7 +370,7 @@ pub(crate) fn join_field_prepared(
             crate::control::advance(1);
         }
     }
-    let source_key_value = |s_idx: usize| source.features.get(s_idx).and_then(|f| f.attrs.get(source_key_idx)).unwrap_or(&Value::Null);
+    let source_key_value = |s_idx: usize| source.features.value(s_idx, source_key_idx);
     let mut leading_zero_mismatches = 0usize;
     let mut leading_zero_example = None;
 
@@ -379,23 +379,23 @@ pub(crate) fn join_field_prepared(
     let mut matched_records = 0usize;
     let mut out_features = Vec::with_capacity(target_len);
 
-    for t_feat in &target.features {
+    for t_feat in target.features.rows() {
         crate::control::check()?;
-        if t_feat.attrs.len() > target.fields.len() {
+        if t_feat.values().len() > target.fields.len() {
             return Err(format!(
                 "target feature {} has {} attributes, exceeding schema field count {}",
-                t_feat.id,
-                t_feat.attrs.len(),
+                t_feat.id(),
+                t_feat.values().len(),
                 target.fields.len()
             ));
         }
         // Allocate the output row once. Growing a clone by a few columns can double its capacity.
         let mut new_attrs = Vec::with_capacity(out.fields.len());
-        new_attrs.extend_from_slice(&t_feat.attrs);
+        new_attrs.extend(t_feat.values().cloned());
         // Rows can hold fewer values than the schema has fields: pad so joined values line up.
         new_attrs.resize(target.fields.len(), Value::Null);
 
-        let t_val = t_feat.attrs.get(target_key_idx).unwrap_or(&Value::Null);
+        let t_val = t_feat.value(target_key_idx);
         let t_key = JoinKey::from_value_compared(t_val, comparison);
         let matching_s_idx = t_key.as_ref().and_then(|k| source_index.get(k).copied());
         if matching_s_idx.is_none()
@@ -415,9 +415,9 @@ pub(crate) fn join_field_prepared(
 
         if let Some(s_idx) = matching_s_idx {
             matched_records += 1;
-            let s_feat = source.features.get(s_idx);
+            let s_feat = source.features.row(s_idx);
             for &src_field_idx in &transfer_indices {
-                let attr_val = s_feat.and_then(|f| f.attrs.get(src_field_idx)).cloned().unwrap_or(Value::Null);
+                let attr_val = s_feat.map(|f| f.value(src_field_idx)).cloned().unwrap_or(Value::Null);
                 new_attrs.push(attr_val);
             }
         } else {
@@ -427,7 +427,7 @@ pub(crate) fn join_field_prepared(
             }
         }
 
-        out_features.push(rustgis_data::Feature { id: t_feat.id, geometry: t_feat.geometry.clone(), attrs: new_attrs });
+        out_features.push(rustgis_data::Feature { id: t_feat.id(), geometry: t_feat.geometry().cloned(), attrs: new_attrs });
         crate::control::advance(1);
     }
 
