@@ -2398,7 +2398,7 @@ fn clip_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, cache_bytes: Opti
     let nothing = |g: &Geometry| g.coord_count() == 0 || polygon_not_finite(g);
     // Input features without geometry, with an empty one, or a polygon with a coordinate that isn't
     // finite: nothing of them can be kept.
-    let without = input_rows.iter().filter(|&&r| ds.features.get(r).is_some_and(|f| f.geometry.as_ref().is_none_or(nothing))).count();
+    let without = input_rows.iter().filter(|&&r| ds.features.row(r).is_some_and(|f| f.geometry().is_none_or(nothing))).count();
     // The masks whose extents meet a feature's, and the poles' for a point at one.
     let near_of = |g: &Geometry| {
         let ext = projected_extent(g);
@@ -2517,9 +2517,9 @@ fn clip_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>, cache_bytes: Opti
             },
         )?;
         for (&r, c) in batch.iter().zip(clipped) {
-            let (Some(f), Some((c, sliver))) = (ds.features.get(r), c) else { continue };
+            let (Some(f), Some((c, sliver))) = (ds.features.row(r), c) else { continue };
             slivers += usize::from(sliver);
-            out.push(Some(c), f.attrs.clone());
+            out.push(Some(c), f.values().cloned().collect());
         }
     }
     let n = out.features.len();
@@ -2564,9 +2564,9 @@ fn erase_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
     let input_rows = rows(inp, p, "input", ds);
     let rests = outside_each(ds, &input_rows, &zones, (&index, &at_poles), threads)?;
     for (r, rest) in input_rows.into_iter().zip(rests) {
-        let Some(f) = ds.features.get(r) else { continue };
+        let Some(f) = ds.features.row(r) else { continue };
         if let Some(Some(rest)) = rest {
-            out.push_next(Some(rest), f.attrs.clone());
+            out.push_next(Some(rest), f.values().cloned().collect());
         }
     }
     let n = out.features.len();
@@ -2722,10 +2722,10 @@ fn overlay_schema(ds: &Dataset, ov: &Dataset, name: String, g: GeometryType) -> 
 
 /// A row of an overlay tool's output: the input feature's values, then the overlay feature's, each
 /// padded to its layer's fields (all empty for a side with no feature).
-fn overlay_row(ds: &Dataset, a: Option<&[Value]>, ov: &Dataset, b: Option<&[Value]>) -> Vec<Value> {
+fn overlay_row(ds: &Dataset, a: Option<rustgis_data::RowRef<'_>>, ov: &Dataset, b: Option<rustgis_data::RowRef<'_>>) -> Vec<Value> {
     let mut row = Vec::with_capacity(ds.fields.len() + ov.fields.len());
     for (values, n) in [(a, ds.fields.len()), (b, ov.fields.len())] {
-        row.extend((0..n).map(|i| values.and_then(|v| v.get(i)).cloned().unwrap_or(Value::Null)));
+        row.extend((0..n).map(|i| values.map(|v| v.value(i).clone()).unwrap_or(Value::Null)));
     }
     row
 }
@@ -2913,7 +2913,7 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
     let index = ExtentIndex::new(zones.iter().map(|z| z.ext));
     let at_poles = AtPoles::new(zones.iter().map(|z| poles(&z.ext)));
     let mut out = overlay_schema(ds, ov, out_name(p, format!("{}_{}", ds.name, op.suffix())), ds.geometry_type);
-    let zone_attrs = |z: &Zone| ov.features.get(z.row).map(|o| o.attrs.as_slice());
+    let zone_attrs = |z: &Zone| ov.features.row(z.row);
     // Each input feature is cut on its own: its parts in the zones it overlaps (the part only for
     // the tools that keep it, the zone's index for all) and its part outside them.
     let input_rows = rows(inp, p, "input", ds);
@@ -2935,17 +2935,17 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
     // For Union and Symmetrical Difference, the rows of the input polygons that overlap each zone.
     let mut covering: Vec<Vec<usize>> = vec![Vec::new(); zones.len()];
     for (&r, cut) in input_rows.iter().zip(cuts) {
-        let Some(f) = ds.features.get(r) else { continue };
+        let Some(f) = ds.features.row(r) else { continue };
         let Some((inside, rest)) = cut else {
             // All but Intersect keep every input feature: one without geometry, as it is.
             if op.keeps_outside() {
-                out.push_next(None, overlay_row(ds, Some(&f.attrs), ov, None));
+                out.push_next(None, overlay_row(ds, Some(f), ov, None));
             }
             continue;
         };
         for (zi, piece) in inside {
             if let Some(piece) = piece {
-                out.push_next(Some(piece), overlay_row(ds, Some(&f.attrs), ov, zones.get(zi).and_then(zone_attrs)));
+                out.push_next(Some(piece), overlay_row(ds, Some(f), ov, zones.get(zi).and_then(zone_attrs)));
             }
             if op.keeps_overlay_rest()
                 && let Some(c) = covering.get_mut(zi)
@@ -2954,7 +2954,7 @@ fn overlay_on(inp: &dyn Inputs, p: &Json, op: Overlay, threads: Option<usize>) -
             }
         }
         if let Some(rest) = rest {
-            out.push_next(Some(rest), overlay_row(ds, Some(&f.attrs), ov, None));
+            out.push_next(Some(rest), overlay_row(ds, Some(f), ov, None));
         }
     }
     if op.keeps_overlay_rest() {
@@ -3112,10 +3112,10 @@ fn update_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolR
     let input_rows = rows(inp, p, "input", ds);
     let rests = outside_each(ds, &input_rows, &zones, (&index, &at_poles), threads)?;
     for (r, rest) in input_rows.into_iter().zip(rests) {
-        let Some(f) = ds.features.get(r) else { continue };
+        let Some(f) = ds.features.row(r) else { continue };
         match rest {
-            None => out.push_next(None, f.attrs.clone()),
-            Some(Some(rest)) => out.push_next(Some(rest), f.attrs.clone()),
+            None => out.push_next(None, f.values().cloned().collect()),
+            Some(Some(rest)) => out.push_next(Some(rest), f.values().cloned().collect()),
             Some(None) => {}
         }
     }
@@ -3127,20 +3127,20 @@ fn update_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolR
     for (done, z) in zones.iter().enumerate() {
         crate::control::check()?;
         crate::control::reached(done);
-        let Some(u) = up.features.get(z.row) else { continue };
+        let Some(u) = up.features.row(z.row) else { continue };
         let attrs = ds
             .fields
             .iter()
             .zip(&from)
             .zip(&mut unfit)
             .map(|((f, i), unfit)| {
-                let Some(v) = i.and_then(|i| u.attrs.get(i)) else { return Value::Null };
+                let Some(v) = i.and_then(|i| u.values().nth(i)) else { return Value::Null };
                 let c = converted(v, f.ty);
                 unfit.add(v, &c, f.ty);
                 c
             })
             .collect();
-        out.push_next(u.geometry.clone(), attrs);
+        out.push_next(u.geometry().cloned(), attrs);
     }
     let added = out.features.len() - kept;
     let mut messages = vec![format!("Update: {kept} input features kept, {added} update features added")];
@@ -3304,14 +3304,14 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
     let mut by_key: HashMap<(bool, String), usize> = HashMap::new();
     for (zi, z) in zones.iter().enumerate() {
         crate::control::check()?;
-        let Some(f) = sp.features.get(z.row) else { continue };
-        let value = field.and_then(|i| f.attrs.get(i)).filter(|v| !v.is_null());
+        let Some(f) = sp.features.row(z.row) else { continue };
+        let value = field.and_then(|i| f.values().nth(i)).filter(|v| !v.is_null());
         // -0 is 0, in the key and the name alike.
         let value = value.map(|v| if let Value::Float(f) = v { Value::Float(f + 0.0) } else { v.clone() });
         let named = value.map(|v| (split_key(&v), split_name(&v.to_string()))).filter(|(_, name)| !name.is_empty());
         let (key, name) = match named {
             Some((key, name)) => ((true, key), name),
-            None => ((false, f.id.to_string()), f.id.to_string()),
+            None => ((false, f.id().to_string()), f.id().to_string()),
         };
         if let Some(g) = by_key.get(&key).and_then(|g| groups.get_mut(*g)) {
             g.1.push(zi);
@@ -3386,8 +3386,7 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
             }
             let Some(li) = cand_buf.get(position).copied() else { continue };
             if located.get(li).is_some_and(|(r, e)| {
-                ds.features.get(*r).is_some_and(|f| f.geometry.is_some())
-                    && (e.intersects(ext) || (point(*r) && meet_at_a_pole(poles(e), reached)))
+                ds.features.geometry(*r).is_some() && (e.intersects(ext) || (point(*r) && meet_at_a_pole(poles(e), reached)))
             }) {
                 if let Some(slot) = cand_buf.get_mut(kept) {
                     *slot = li;
@@ -3420,8 +3419,7 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
         }
     }
     let needed: Vec<usize> = needed.iter().enumerate().filter_map(|(li, &n)| n.then_some(li)).collect();
-    let largest_feature =
-        needed.iter().filter_map(|&li| ds.features.get(located.get(li)?.0)?.geometry.as_ref()).map(coord_bytes).max().unwrap_or(0);
+    let largest_feature = needed.iter().filter_map(|&li| ds.features.geometry(located.get(li)?.0)).map(coord_bytes).max().unwrap_or(0);
     let area_bytes = |polys: &[&Zone]| polys.iter().map(|z| kept_union_bytes(&[], &z.poly)).fold(0usize, usize::saturating_add);
     let largest_area = areas.iter().map(|(_, polys, ..)| area_bytes(polys)).max().unwrap_or(0);
     // Only an area of several polygons has its mask made (a union); one polygon's is borrowed.
@@ -3491,10 +3489,10 @@ fn split_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Result<ToolRe
                 },
             )?;
             for (&(ai, li), c) in work.iter().zip(parts) {
-                let (Some(out), Some(c), Some(f)) = (outs.get_mut(ai), c, located.get(li).and_then(|(r, _)| ds.features.get(*r))) else {
+                let (Some(out), Some(c), Some(f)) = (outs.get_mut(ai), c, located.get(li).and_then(|(r, _)| ds.features.row(*r))) else {
                     continue;
                 };
-                out.push_next(Some(c), f.attrs.clone());
+                out.push_next(Some(c), f.values().cloned().collect());
             }
             Ok(())
         };
@@ -3684,8 +3682,8 @@ fn convex_hull(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     // Each row once, however often a selection lists it, in the selection's order.
     let picked = each_once(rows(inp, p, "input", ds));
     // The features with a geometry, each with it; the rest are left out, and counted.
-    let features: Vec<(&Feature, &Geometry)> =
-        picked.iter().filter_map(|&r| ds.features.get(r).and_then(|f| Some((f, f.geometry.as_ref()?)))).collect();
+    let features: Vec<(rustgis_data::RowRef<'_>, &Geometry)> =
+        picked.iter().filter_map(|&r| ds.features.row(r).and_then(|f| Some((f, f.geometry()?)))).collect();
     // Features skipped: no geometry, or no point the hull can use.
     let mut skipped = picked.len().saturating_sub(features.len());
     // A hull with no area isn't a polygon (its ring would have fewer than the four positions one
@@ -3732,7 +3730,7 @@ fn convex_hull(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
             gaps += passed;
             poles += past;
             match hull.and_then(|hull| shape(hull, &mut flat)) {
-                Some(g) => out.push(Some(g), f.attrs.clone()),
+                Some(g) => out.push(Some(g), f.values().cloned().collect()),
                 None => skipped += 1,
             }
         }
@@ -3777,7 +3775,7 @@ fn convex_hull(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     }
     // The layer's type follows its hulls: points or lines when every hull is one (so a tool
     // taking points takes them), polygons otherwise, holding any points and lines among them.
-    let kinds: Vec<GeometryType> = out.features.iter().filter_map(|f| f.geometry.as_ref().map(Geometry::kind)).collect();
+    let kinds: Vec<GeometryType> = out.features.rows().filter_map(|f| f.geometry().map(Geometry::kind)).collect();
     if let Some(&first) = kinds.first()
         && first != GeometryType::Polygon
         && kinds.iter().all(|k| *k == first)
@@ -3849,17 +3847,13 @@ fn interior_point(g: &Geometry) -> Option<Geometry> {
 fn feature_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     let mut out = copy_schema(ds, out_name(p, format!("{}_Points", ds.name)), GeometryType::Point);
-    let features: Vec<&Feature> = rows(inp, p, "input", ds).into_iter().filter_map(|r| ds.features.get(r)).collect();
+    let features: Vec<rustgis_data::RowRef<'_>> = rows(inp, p, "input", ds).into_iter().filter_map(|r| ds.features.row(r)).collect();
     // Each feature's point made on several cores for many (#1252), placed in their order.
     crate::control::begin(features.len());
-    let points = crate::parallel::try_map(
-        &features,
-        PARALLEL_FEATURES,
-        || (),
-        |_, _, f| Ok::<_, String>(f.geometry.as_ref().and_then(interior_point)),
-    )?;
+    let points =
+        crate::parallel::try_map(&features, PARALLEL_FEATURES, || (), |_, _, f| Ok::<_, String>(f.geometry().and_then(interior_point)))?;
     for (f, point) in features.iter().zip(points) {
-        out.push(point, f.attrs.clone());
+        out.push(point, f.values().cloned().collect());
     }
     let n = out.features.len();
     result(out, format!("Feature To Point: {n} points"))
