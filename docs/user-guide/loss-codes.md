@@ -162,6 +162,21 @@ may be left out, or a fallback shape may be used for a character marker.
 **What to do:** Make a font that covers those characters available to RustGIS and draw or export again.
 For Japanese, Chinese or Korean, try Noto Sans CJK.
 
+### `dropped.off-page` { #dropped.off-page }
+
+Part of a layout element lies past the page's edge, so the export cut it there, or the whole element
+is off the page and the export left it out.
+
+**Where you see it:** exporting a layout to PNG, PDF or SVG (or a region of its page to PNG), a
+map series, or a report whose pages draw a layout, with a line or arrow, shape, picture, legend,
+north arrow, profile, table, chart or other element that runs past the page. A map frame is said
+only when more than half of it is off the page, as a frame may bleed past the edge on purpose. The
+ink of texts and scale bars that run off the page is said by their own notices; their background is
+said here. Placing, moving or resizing an element, or changing the page's size, says the same
+before any export, without a code.
+
+**What to do:** Move or resize the element so it lies inside the page, or make the page larger.
+
 ## Changed
 
 Changed means data is still there but was altered, such as cut short or rounded.

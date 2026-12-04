@@ -111,7 +111,8 @@ fn nested_sizes_fit_a_box_their_rows_do_not() {
     let said = |s: &mut Session, p: Value| {
         s.notices.clear();
         s.run("layout.update", &p).unwrap();
-        s.notices.iter().any(|n| n.text.to_lowercase().contains("legend"))
+        // The legend's fit: not that its growing box runs past the page's edge (#3389).
+        s.notices.iter().any(|n| n.text.to_lowercase().contains("legend") && !n.text.contains("mm past the page's"))
     };
     // Only the cities, whose rows are their name and three sizes.
     let others = ["Countries", "Lakes", "Rivers"];

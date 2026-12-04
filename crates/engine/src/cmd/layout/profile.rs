@@ -229,6 +229,8 @@ pub(in crate::cmd::layout) fn add_profile(s: &mut Session, p: &Value) -> CmdResu
         s.notify("Add Element ignores \"name\" for a profile: only a section takes one (layout.update names an element)", false);
     }
     say_profile_drawn(s, li, id);
+    // Along a frame near the page's edge, it can lie past it (#3389).
+    say_off_page(s, li, id);
     Ok(json!({"element": id}))
 }
 
@@ -283,6 +285,7 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
         }
     }
     let reread = ["section", "layer", "band", "side"].iter().any(|k| gives(p, k));
+    let before = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| (e.x, e.y, e.w, e.h, e.visible, e.background));
     let l = s.project.layouts.get_mut(li).ok_or("no layout")?;
     let e = l.element_mut(id).ok_or_else(|| format!("no element {id}"))?;
     e.kind = ElementKind::Profile(new);
@@ -302,6 +305,12 @@ pub(in crate::cmd::layout) fn update_profile(s: &mut Session, p: &Value, li: usi
     say_held(s, "Element Properties", held);
     if reread {
         say_profile_drawn(s, li, id);
+    }
+    // A gap, a thickness or a side can take it past the page's edge, as can showing it or a
+    // background (#3389): said when its drawn box changes.
+    let drawn = |s: &Session| s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| (e.x, e.y, e.w, e.h, e.visible, e.background));
+    if drawn(s) != before {
+        say_off_page(s, li, id);
     }
     Ok(Value::Null)
 }

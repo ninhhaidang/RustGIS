@@ -167,6 +167,12 @@ loss_codes! {
         "Text characters were left out of a drawing because the fonts available to RustGIS do not have glyphs for them.",
         "Make a font that covers those characters available to RustGIS and draw or export again. For Japanese, Chinese or Korean, try Noto Sans CJK.",
     ),
+    DroppedOffPage => (
+        "dropped.off-page",
+        Dropped,
+        "Part of a layout element lies past the page's edge, so the export cut it there, or the whole element is off the page and the export left it out.",
+        "Move or resize the element so it lies inside the page, or make the page larger.",
+    ),
     DroppedChartShape => (
         "dropped.chart-shape",
         Dropped,

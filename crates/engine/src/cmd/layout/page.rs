@@ -19,7 +19,44 @@ pub(in crate::cmd::layout) fn page(s: &mut Session, p: &Value) -> CmdResult {
         l.paper = paper.filter(|c| *c != Rgba::rgb(0xFF, 0xFF, 0xFF));
     }
     let color = l.paper.map(Rgba::hex);
-    Ok(json!({"width": w, "height": h, "decimal": if l.decimal_comma { "," } else { "." }, "color": color}))
+    let decimal = if l.decimal_comma { "," } else { "." };
+    // A page made smaller or turned can leave elements past its edge (#3389): their boxes, and
+    // the texts and scale bars whose ink now runs off it, in one notice.
+    if cur.is_some_and(|c| c != (w, h)) {
+        say_page_off_page(s, i);
+    }
+    Ok(json!({"width": w, "height": h, "decimal": decimal, "color": color}))
+}
+
+/// Says, in one counted notice, the elements of the layout `li` past its page's edge (#3389):
+/// those [`rustgis_render::layout::elements_off_page`] finds by their boxes, and the texts and
+/// scale bars whose ink crosses it, measured as [`say_text_fit`] measures them.
+fn say_page_off_page(s: &mut Session, li: usize) {
+    let Some(l) = s.project.layouts.get(li) else { return };
+    let mut off = rustgis_render::layout::elements_off_page(l);
+    let inked: Vec<u32> = l
+        .elements
+        .iter()
+        .filter(|e| e.visible && matches!(e.kind, ElementKind::Text { .. } | ElementKind::ScaleBar { .. }))
+        .map(|e| e.id)
+        .collect();
+    for id in inked {
+        // One whose background is past the edge is listed already.
+        if off.iter().any(|o| o.id == id) {
+            continue;
+        }
+        if let Some(loss) = text_fit_loss(s, li, id).filter(|loss| loss.off_page) {
+            off.push(rustgis_render::layout::OffPage { id, name: loss.name, past: [0.0; 4], whole: false, frame: false });
+        }
+    }
+    // In the layout's order, as its elements are listed.
+    if let Some(l) = s.project.layouts.get(li) {
+        let at = |id: u32| l.elements.iter().position(|e| e.id == id).unwrap_or(usize::MAX);
+        off.sort_by_key(|o| at(o.id));
+    }
+    if let Some(note) = rustgis_render::layout::elements_off_page_notice(&off) {
+        s.warn(note);
+    }
 }
 
 /// Sets a layout's ruler guides: the lists given replace those there.

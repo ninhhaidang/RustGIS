@@ -1334,6 +1334,8 @@ fn report_pages_bytes(
     let (mut unfitted, mut charts, mut credits) = (Vec::new(), Vec::new(), Vec::new());
     // The texts cut off on its layouts' pages, by layout and element.
     let mut clipped = ClippedTexts::new();
+    // The layouts its pages draw, for their elements off the page (#3389).
+    let mut drawn_layouts = std::collections::BTreeSet::new();
     // The tables its layouts' pages cut, by layout.
     let mut tables = Vec::new();
     // Counted, and stopped on Cancel, a page at a time.
@@ -1354,6 +1356,7 @@ fn report_pages_bytes(
             if !cut.is_empty() {
                 clipped.entry(li).or_default().extend(cut);
             }
+            drawn_layouts.insert(li);
         }
         if !pdf {
             let (drawn, listed) =
@@ -1367,6 +1370,7 @@ fn report_pages_bytes(
             say_report_charts(s, &charts);
             say_report_credits(s, &credits);
             say_report_clipped(s, &clipped);
+            say_report_off_page(s, &drawn_layouts);
             say_report_tables(s, tables);
             say_sections_not_drawn(s, pages, 1);
             say_report_pictures(s, pages, 1);
@@ -1408,6 +1412,7 @@ fn report_pages_bytes(
     say_report_charts(s, &charts);
     say_report_credits(s, &credits);
     say_report_clipped(s, &clipped);
+    say_report_off_page(s, &drawn_layouts);
     super::layout::pictured_notices(s, &frames_pictured, &pages_pictured);
     say_report_tables(s, tables);
     say_sections_not_drawn(s, pages, n);
@@ -1576,6 +1581,23 @@ fn say_report_clipped(s: &mut Session, clipped: &ClippedTexts) {
         let Some(note) = rustgis_render::layout::clipped_text_notice(layout, &texts) else { continue };
         let name = crate::project::short_name(&layout.name);
         s.warn(format!("The report, layout \"{name}\": {note}"));
+    }
+}
+
+/// Says the elements past the page's edge on the layouts the report's pages draw (#3389), as a
+/// layout's export says them: one `dropped.off-page` notice however many layouts have one, each
+/// element named with its layout.
+fn say_report_off_page(s: &mut Session, drawn: &std::collections::BTreeSet<usize>) {
+    let mut named = Vec::new();
+    for li in drawn {
+        let Some(layout) = s.project.layouts.get(*li) else { continue };
+        let name = crate::project::short_name(&layout.name);
+        for o in rustgis_render::layout::elements_off_page(layout) {
+            named.push(format!("\"{}\" ({}) on layout \"{name}\"", o.name, o.id));
+        }
+    }
+    if let Some(note) = rustgis_render::layout::named_off_page_notice(named) {
+        s.notify_loss(rustgis_data::loss::LossCode::DroppedOffPage, format!("The report: {note}").into());
     }
 }
 

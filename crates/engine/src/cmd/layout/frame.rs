@@ -36,6 +36,8 @@ pub(in crate::cmd::layout) fn add_frame(s: &mut Session, p: &Value) -> CmdResult
     let l = s.project.layouts.get_mut(i).ok_or("no layout")?;
     let first = l.first_frame();
     let id = l.add("Map Frame", rect, kind);
+    // Placed past the page's edge, it is said (#3389).
+    say_off_page(s, i, id);
     // The first frame decides the figures of the texts (#2853): a layout that had none reads them
     // from this one now, and what its map lacks is said.
     if first.is_none() {

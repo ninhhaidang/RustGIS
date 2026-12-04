@@ -62,12 +62,18 @@ fn a_box_given_to_a_profile_sets_its_gap_and_thickness() {
     assert!(notes.iter().any(|n| n.contains("x 5 not used")), "the frame's x kept, said: {notes:?}");
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": id, "x": x, "h": 45})).unwrap();
-    assert!(s.notices_since(mark).is_empty(), "its own x is no change");
+    // Its box, thinner, still past the A4 page's foot is said (#3389), but nothing of its x.
+    let notes = said(&s, mark);
+    assert!(
+        notes.len() == 1 && notes[0].contains(&format!("({id}) runs")) && notes[0].contains("past the page's bottom edge"),
+        "its own x is no change: {notes:?}"
+    );
     let err = s.run("layout.update", &json!({"element": id, "y": "far"})).unwrap_err();
     assert!(err.contains("y is a number of mm"), "{err}");
     let mark = s.notice_mark();
     s.run("layout.update", &json!({"element": frame, "x": 20})).unwrap();
-    assert!(s.notices_since(mark).is_empty(), "the frame takes its profile along");
+    // Taken along, it runs past the page's foot as far as before (#3389), which isn't said again.
+    assert!(said(&s, mark).is_empty(), "the frame takes its profile along: {:?}", said(&s, mark));
     assert_eq!(box_of(&s).map(|b| b.0), Some(20.0));
 }
 
@@ -125,7 +131,10 @@ fn a_profile_is_added_follows_its_frame_and_is_undone() {
     let id = s.run("layout.addElement", &json!({"kind": "profile", "unit": "m", "layout": 0, "text": null})).unwrap()["element"]
         .as_u64()
         .unwrap();
-    assert!(said(&s, mark).is_empty(), "{:?}", said(&s, mark));
+    // Below the template's frame it runs past the A4 page's foot, which is said (#3389); nothing
+    // else is.
+    let notes = said(&s, mark);
+    assert!(notes.len() == 1 && notes[0].contains(&format!("({id}) runs 21 mm past the page's bottom edge")), "{notes:?}");
     let (p, at) = profile(&s, id);
     assert_eq!(
         (p.section.as_str(), p.layer.as_str(), p.side, p.title.as_str(), p.unit.as_str()),
@@ -162,6 +171,8 @@ fn a_profile_is_added_follows_its_frame_and_is_undone() {
     let mark = s.notice_mark();
     s.run("layout.addElement", &json!({"kind": "profile"})).unwrap();
     let notes = said(&s, mark);
+    assert!(notes.iter().filter(|t| t.contains("past the page's")).count() == 1, "{notes:?}");
+    let notes: Vec<String> = notes.into_iter().filter(|t| !t.contains("past the page's")).collect();
     assert!(notes.len() == 1 && notes[0].contains("1 profile(s) not drawn") && notes[0].contains("tilted"), "{notes:?}");
 }
 

@@ -273,6 +273,10 @@ mod layout_text_halo;
 #[path = "tests/layout_mosaic.rs"]
 mod layout_mosaic;
 
+/// Layout elements past the page's edge (#3389).
+#[path = "tests/layout_off_page.rs"]
+mod layout_off_page;
+
 #[path = "tests/sde_connections.rs"]
 mod sde_connections;
 
@@ -15333,12 +15337,15 @@ fn legend_notices_and_publications_are_as_before() {
     .into_iter()
     .enumerate()
     {
+        // The legend's fit, word for word: not that its box runs past the page's edge (#3389),
+        // which came after.
+        let fit = |n: &&crate::Notice| !n.text.contains("mm past the page's");
         let mark = s.notice_mark();
         let id = s.run("layout.addElement", &p).unwrap()["element"].clone();
-        let added: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        let added: Vec<_> = s.notices_since(mark).iter().filter(fit).map(|n| n.text.clone()).collect();
         let mark = s.notice_mark();
         s.run("layout.update", &json!({"element": id, "h": 12})).unwrap();
-        let updated: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+        let updated: Vec<_> = s.notices_since(mark).iter().filter(fit).map(|n| n.text.clone()).collect();
         if i == 5 {
             assert!(added.len() == 1 && added.iter().all(|n| n.contains("close up")), "{added:?}");
         }

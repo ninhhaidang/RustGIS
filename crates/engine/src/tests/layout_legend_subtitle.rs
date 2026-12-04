@@ -123,7 +123,8 @@ fn a_subtitle_takes_the_rows_room_and_the_fit_says_so() {
     let said = |s: &mut Session, p: Value| {
         s.notices.clear();
         s.run("layout.update", &p).unwrap();
-        s.notices.iter().any(|n| n.text.to_lowercase().contains("legend"))
+        // The legend's fit: not that its growing box runs past the page's edge (#3389).
+        s.notices.iter().any(|n| n.text.to_lowercase().contains("legend") && !n.text.contains("mm past the page's"))
     };
     let mut h = 10.0;
     while said(&mut s, json!({"element": legend, "w": 90, "h": h, "textSize": 10})) {

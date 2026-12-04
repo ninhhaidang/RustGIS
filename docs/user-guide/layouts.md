@@ -836,8 +836,22 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   `layout.duplicateElement` copies it past the edge, and each advises moving it inside the page,
   resizing it or reducing its size. A move, a turn, an alignment or a copy alone says only that, not
   the lines again; a text turned within the page, or with no letter or ink to show, says nothing.
-  Resizing the page (`layout.page`) measures no text, so a text a smaller page cuts is told only
-  by the export and the layout view.
+  Resizing or turning the page (`layout.page`) names, in one notice, the texts and scale bars whose
+  ink the new page cuts, with the other elements it leaves past its edge.
+- **Elements past the page's edge** (#3389): a line, shape, picture, legend, chart, table or other
+  element whose drawn box (its outline or arrowheads, and its background with the padding,
+  included) crosses the page's edge is cut there by every export, and one wholly off the page is
+  left out; a text's or scale bar's background that shows counts too, turned with the text. A
+  rectangle the page's own size, a neatline, isn't said. `layout.addElement`, `layout.addFrame`,
+  `layout.duplicateElement`, and `layout.update` when it moves, resizes, turns, widens, outlines
+  or shows one (a frame's profiles moving with it), say how far past which edge it runs
+  (`"Rule" (7) runs 40.2 mm past the page's right edge…`) or that it is off the page; a change
+  that leaves it as far past, such as a colour, says nothing again. A smaller or turned page
+  (`layout.page`) names those it leaves past its edge. A map frame is said only when more than
+  half of it is off the page, as a frame may bleed past the edge on purpose. PNG, PDF and SVG
+  exports, a map series and a report that draws the layout say them again in one counted notice
+  with the loss code [`dropped.off-page`](loss-codes.md#dropped.off-page), which `--strict`
+  refuses.
 - **Text** and **Dynamic Text**: `{date}`, `{time}`, `{scale}`, `{map}`, `{crs}`, `{page}`,
   `{pages}`, `{pageName}` and `{layout}` fill in when the page is drawn; the Format pane's
   **Insert Dynamic Text** menu, under the text, lists each with what it shows. A layer's figures

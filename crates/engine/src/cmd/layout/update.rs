@@ -215,6 +215,11 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         ps(p, "text").map(|t| crate::cmd::within("text", "a text element's text", t, rustgis_map::layout::MAX_TEXT_CHARS)).transpose()?;
     let new_title = ps(p, "title").map(|t| crate::cmd::within("title", "a legend's, colorbar's or chart's title", t, 200)).transpose()?;
     let li = index(s, p)?;
+    // How the element and its frame's profiles run off the page before this change (#3389): said
+    // after it only where that changed, so a move, a resize, a turn, a wider stroke or an element
+    // shown again is told, and a colour picked step by step isn't told again.
+    let off_before = off_page(s, li, id);
+    let profiles_before: Vec<_> = frame_profiles(s, li, id).into_iter().map(|pid| (pid, off_page(s, li, pid))).collect();
     // What a publication's scale bar box was measured from, before this change.
     let basis = scale_box_basis(s, li);
     // Locked, it takes no change but being unlocked, which may come with other changes.
@@ -1136,6 +1141,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         }
         l.fit_profiles();
     }
+    if shown {
+        say_off_page(s, li, id);
+    } else {
+        say_off_page_changed(s, li, id, off_before.as_ref());
+    }
+    for pid in frame_profiles(s, li, id) {
+        let before = profiles_before.iter().find(|(p, _)| *p == pid).and_then(|(_, o)| o.as_ref());
+        say_off_page_changed(s, li, pid, before);
+    }
     say_held(s, "Element Properties", held);
     if let Some(w) = font_told {
         return Ok(json!({"warning": w}));
@@ -1257,5 +1271,12 @@ pub(in crate::cmd::layout) fn checked_update(
             }
             _ => None,
         }
+    })
+}
+
+/// The profiles that follow the frame `id` of the layout `li` (#2863): none when it isn't a frame.
+fn frame_profiles(s: &Session, li: usize, id: u32) -> Vec<u32> {
+    s.project.layouts.get(li).map_or_else(Vec::new, |l| {
+        l.elements.iter().filter(|e| matches!(&e.kind, ElementKind::Profile(pr) if pr.frame == id)).map(|e| e.id).collect()
     })
 }
