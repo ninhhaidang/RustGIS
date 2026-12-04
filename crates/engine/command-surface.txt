@@ -91,7 +91,7 @@ edit.convertField layer? table? field type format? pivotYear?
 edit.copy
 edit.cut
 edit.cutPolygon line
-edit.delete
+edit.delete table? rows?
 edit.deleteBox layer? row featureId?
 edit.deleteCircle layer? row featureId?
 edit.deleteField layer? table? field

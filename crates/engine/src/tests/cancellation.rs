@@ -365,6 +365,7 @@ pub(super) fn long_commands(boundaries: bool) {
         ("edit.deleteField", json!({"table": "calc", "field": "day"})),
         ("edit.convertField", json!({"table": "calc", "field": "day", "type": "date", "format": "%m/%d/%Y"})),
         ("edit.calculateField", json!({"table": "calc", "field": "n", "expression": "n * 2"})),
+        ("edit.delete", json!({"table": "calc", "rows": [0]})),
     ];
     assert_eq!(listed(&edits), crate::cmd::edit::TABLE_EDITS.iter().map(|(id, ..)| *id).collect(), "add a new table worker here");
     for (command, p) in edits {

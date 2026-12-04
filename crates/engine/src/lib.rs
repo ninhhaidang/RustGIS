@@ -2368,7 +2368,8 @@ impl Session {
     /// The standalone table `params` name for the conditions of command `spec`: their `"table"`,
     /// when the command takes one (its parameters list `"table"`) and they name no layer. Only
     /// the conditions of commands that edit a table read it (`need_editable_or_table`,
-    /// `need_layer_or_table`), so a `"table"` meaning something else (a GeoPackage's table)
+    /// `need_layer_or_table`, `need_editable_selection_or_table`), so a `"table"` meaning
+    /// something else (a GeoPackage's table)
     /// changes nothing.
     pub(crate) fn named_table(&self, spec: &CommandSpec, params: &Value) -> Option<u32> {
         if params.get("layer").is_some_and(|l| !l.is_null()) || !spec.param_keys().is_some_and(|k| k.contains(&"table")) {

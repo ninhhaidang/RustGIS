@@ -628,6 +628,28 @@ pub fn small_for(
     small_button(ui, app, icon, label, desc, id, params, false, why.is_none(), why)
 }
 
+/// [`small_for`], drawn the same, that runs nothing: whether it was clicked while available, for
+/// the caller to build parameters too costly to build each frame (a large selection's rows).
+/// `params` are those `why` was judged with, which the tooltip's shortcut is looked up by.
+pub fn small_for_clicked(
+    ui: &mut Ui,
+    app: &mut RustGisApp,
+    icon: &str,
+    label: &str,
+    desc: &str,
+    id: &str,
+    params: &Value,
+    why: Option<&'static str>,
+) -> bool {
+    small_drawn(ui, app, icon, label, desc, id, params, false, why.is_none(), why).clicked() && why.is_none()
+}
+
+/// A small icon button for what the interface keeps itself (a standalone table's selection), with
+/// no command behind it: whether it was clicked while `on`.
+pub fn small_local(ui: &mut Ui, app: &mut RustGisApp, icon: &str, desc: &str, on: bool, why: Option<&'static str>) -> bool {
+    small_drawn(ui, app, icon, "", desc, "", &Value::Null, false, on, why).clicked() && on
+}
+
 /// The small button [`small`] and [`small_for`] draw: `on` says whether it runs `id` when
 /// clicked, `why` why it doesn't, in its tooltip.
 fn small_button(
@@ -638,6 +660,26 @@ fn small_button(
     desc: &str,
     id: &str,
     params: Value,
+    checked: bool,
+    on: bool,
+    why: Option<&str>,
+) -> Response {
+    let resp = small_drawn(ui, app, icon, label, desc, id, &params, checked, on, why);
+    if resp.clicked() && on {
+        let _ = app.run_by_user(id, params);
+    }
+    resp
+}
+
+/// Draws [`small_button`] without running anything.
+fn small_drawn(
+    ui: &mut Ui,
+    app: &mut RustGisApp,
+    icon: &str,
+    label: &str,
+    desc: &str,
+    id: &str,
+    params: &Value,
     checked: bool,
     on: bool,
     why: Option<&str>,
@@ -661,11 +703,8 @@ fn small_button(
         );
     }
     let title = if label.is_empty() { desc } else { label };
-    let resp = tooltip_for(app, resp, title, if label.is_empty() { "" } else { desc }, id, &params, why);
-    crate::showme::ring(ui, app, r, id, &params);
-    if resp.clicked() && on {
-        let _ = app.run_by_user(id, params);
-    }
+    let resp = tooltip_for(app, resp, title, if label.is_empty() { "" } else { desc }, id, params, why);
+    crate::showme::ring(ui, app, r, id, params);
     resp
 }
 

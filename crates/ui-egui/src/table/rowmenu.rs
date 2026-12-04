@@ -45,6 +45,13 @@ pub(super) fn show(app: &mut RustGisApp, view: ViewKey, at: RowAt) {
         {
             let _ = app.run("select.rows", json!({"layer": layer, "rows": [at.row], "mode": "new"}));
         }
+        // A standalone table's selection is the view's own.
+        if let ViewKey::Table(id) = view
+            && let Some(table) = app.session.project.table(id)
+            && !super::table_rows(&app.table.table_selection, table).contains(&at.row)
+        {
+            app.table.select_table_rows(table, &[at.row], "new");
+        }
     }
     at.resp.context_menu(|ui| match view {
         ViewKey::Layer(_) => layer_rows(app, ui, view, at.row),
@@ -108,25 +115,52 @@ fn copy_value(app: &mut RustGisApp, ui: &mut Ui, text: String) {
     }
 }
 
-/// The menu of a standalone table's row: only Copy Value can act, as no command selects, copies or
-/// deletes such a row, and it has no shape on the map.
+/// The menu of a standalone table's row: Remove from Selection, Copy Value and Delete (the
+/// table's selection when the row is in it, else the row alone, as a layer's menu acts). Zoom To
+/// and Copy are greyed: the row has no shape on the map and isn't a feature to paste.
 fn table_row(app: &mut RustGisApp, ui: &mut Ui, view: ViewKey, table: u32, row: usize) {
     let cell = app.session.project.table(table).and_then(|t| {
         let feature = t.dataset.features.row(row)?;
         let col = opened_cell(app, view, Some(feature.id()))?;
-        Some(col.map_or_else(|| feature.id().to_string(), |c| cell_text(feature.value(c))))
+        let text = col.map_or_else(|| feature.id().to_string(), |c| cell_text(feature.value(c)));
+        // Counted, not copied: the menu is drawn each frame it is open, and a selection can be
+        // every row of a large table. The rows are copied only when Delete is chosen.
+        let selection = super::table_rows(&app.table.table_selection, t);
+        let selected = selection.binary_search(&row).is_ok();
+        Some((text, selected, if selected { selection.len() } else { 1 }))
     });
-    let Some(text) = cell else {
+    let Some((text, selected, count)) = cell else {
         ui.close();
         return;
     };
     greyed(ui, tl!("Zoom To"), tl!("A standalone table has no features on the map."));
-    greyed(ui, tl!("Remove from Selection"), tl!("A standalone table has no selection."));
+    let several = count > 1;
+    let remove = if several { tl!("Remove This Row from Selection") } else { tl!("Remove from Selection") };
+    if menu_row(ui, "", remove, "", selected).on_disabled_hover_text(tl!("This row isn't selected.")).clicked() {
+        if let Some(t) = app.session.project.table(table) {
+            app.table.select_table_rows(t, &[row], "remove");
+        }
+        ui.close();
+    }
     ui.separator();
     greyed(ui, tl!("Copy"), tl!("A standalone table's rows can't be copied as features."));
     copy_value(app, ui, text);
     ui.separator();
-    greyed(ui, tl!("Delete"), tl!("A standalone table's rows can't be deleted."));
+    let n = count.to_string();
+    let delete = if several { crate::i18n::fmt("Delete {n} Rows", &[("n", n.as_str())]) } else { tl!("Delete").to_string() };
+    // The Delete key deletes the table's selection: shown where that is what this row does.
+    let shortcut = if selected { shortcut_text(ui.ctx(), app, "edit.delete") } else { String::new() };
+    // Judged by the table alone, as the toolbar's Delete is: all the command's conditions read.
+    let why =
+        super::rows_moving(app, table).or_else(|| app.session.why_blocked("edit.delete", &json!({"table": table}))).map(|why| tl!(why));
+    if menu_row(ui, "", &delete, &shortcut, why.is_none()).on_disabled_hover_text(why.unwrap_or_default()).clicked() {
+        if selected {
+            super::delete_picked_rows(app, table);
+        } else {
+            let _ = app.run("edit.delete", json!({"table": table, "rows": [row]}));
+        }
+        ui.close();
+    }
 }
 
 /// What the menu of a layer's row shows, read from the layer as it is now.

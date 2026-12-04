@@ -55,8 +55,9 @@ editing is off and on a layer read in place from its file). A right-click on a r
 on it does. One on a selected row keeps the selection, and Zoom To, Copy and Delete then act on the
 layer's whole selection, as their labels count it and as the table's toolbar does (selected rows a
 filter hides are among them); choosing one of them clears any selection in other layers.
-**Remove from Selection** takes out only the row clicked. In a standalone table only Copy Value
-can be chosen; the other rows are greyed.
+**Remove from Selection** takes out only the row clicked. In a standalone table, Zoom To and Copy
+are greyed (its rows have no shape and aren't features to paste); Remove from Selection, Copy
+Value and Delete act on its own selection.
 
 Right-click a column header for **Hide Column**, **Move Left**, **Move Right** and **Show All
 Columns**. A hidden column is only left out of the table: export, selection, expressions and the
@@ -165,21 +166,40 @@ by case cannot be changed there.
 
 The `edit.*` commands take the table as `"table"` (its name or id) instead of `"layer"`:
 `edit.setValue`, `edit.addField`, `edit.deleteField`, `edit.convertField`, `edit.calculateField`,
-and `edit.addFeature` with `"attributes"` and no geometry, which adds a row. As for a layer, a
-notice says when a field can't hold a value whole (a fraction in a whole-number field), and when
-an attribute names no field. A new row's attributes match exact field names first, then a unique
-match ignoring case; an ambiguous name is refused. When two keys reach the same field, a notice
-names the key left out.
+`edit.addFeature` with `"attributes"` and no geometry, which adds a row, and `edit.delete` with
+`"rows"`, which deletes them. As for a layer, a notice says when a field can't hold a value whole
+(a fraction in a whole-number field), and when an attribute names no field. A new row's
+attributes match exact field names first, then a unique match ignoring case; an ambiguous name is
+refused. When two keys reach the same field, a notice names the key left out.
 
 A table's rows live in the project, as they were copied in when it was added: edits change the
 project, not the CSV or other file the table came from. **Export Table** writes the edited table
 to a file: right-click the table in the Layers pane, or search for it in Command Search (scripts
-use `share.exportTable`). Tables have no selection yet, so rows can't be deleted.
+use `share.exportTable`).
+
+Select a standalone table's rows as a layer's: click a row, Ctrl-click (⌘-click) to add or take
+one away, or press Ctrl+A (⌘A) for them all; **Selected only** then shows just those. While
+editing is on, **Delete selected rows** in the toolbar, **Delete** in a row's menu or the Delete
+key deletes them, and Undo brings them back. A table's selection belongs to its view: it isn't
+saved with the project, selecting isn't an Undo step, and it is forgotten whenever the table's
+rows change (a row added or deleted, a value edited, an Undo, by the view, a script or the
+command line), so it never points at another row. While the table is the pane in use (you last
+clicked in it), the Delete key deletes its selected rows and never the features selected on the
+map; click the map first to delete those. Ctrl+A selects the table's rows there even while a
+layout is open. While an earlier edit of the table is still being made, its rows can't be
+deleted, and a value typed in one of its cells isn't written, until that edit has finished: the
+row numbers would name other records once it has. Scripts and the command line delete rows by
+number with `edit.delete`, giving `"table"` and `"rows"`: row numbers from 0, and `[first, last]`
+for a run of rows, both ends included (`[0, 3, [5, 9]]` deletes rows 0, 3 and 5 to 9). If the
+selection contains too many separate ranges, delete it in smaller groups. As with
+the other table writes above, the AI Assistant and MCP clients can't delete a table's rows on the
+desktop.
 
 ```text
 edit.setValue={"table":"sites","row":0,"field":"street","value":"Rue Cler"}
 edit.addFeature={"table":"sites","attributes":{"id":3,"street":"Quai Branly"}}
 edit.calculateField={"table":"sites","field":"visits","expression":"visits + 1"}
+edit.delete={"table":"sites","rows":[0,[2,4]]}
 ```
 
 <figure markdown="span">

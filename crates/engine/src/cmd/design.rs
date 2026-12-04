@@ -117,6 +117,15 @@ pub(crate) fn need_editable_selection(s: &Session) -> Option<&'static str> {
     super::need_selection(s)
 }
 
+/// Editing is on and features are selected, or a standalone table is named (`edit.delete` with
+/// `"table"` deletes the `"rows"` it is given: a table's selection is the attribute table's own).
+pub(crate) fn need_editable_selection_or_table(s: &Session) -> Option<&'static str> {
+    if s.condition_table.is_some() && s.map().editing.settings.enabled {
+        return None;
+    }
+    need_editable_selection(s)
+}
+
 /// Most edits an archive keeps.
 const MAX_ARCHIVE: usize = 100_000;
 

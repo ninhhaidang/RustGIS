@@ -125,7 +125,7 @@ pub struct ReadAhead {
     /// Set when the edit starts ([`Self::refresh_table_input`]), carried to its landing.
     room: Option<crate::RoomMade>,
     reservation: Option<crate::undo_memory::Reservation>,
-    /// The rows a layer edit's worker copies, as they were when it was prepared.
+    /// The rows a layer edit copies or a standalone-table delete addresses, as prepared.
     rows: Option<std::sync::Weak<Vec<rustgis_data::Feature>>>,
 }
 
@@ -201,9 +201,14 @@ impl ReadAhead {
             }
         }
         if let Some(rows) = &self.rows {
-            let now = s.layer_id(params).ok().and_then(|id| s.map().layer(id)).map(|l| l.dataset.features.allocation_key());
+            let now = match self.table {
+                Some((_, id, _)) => s.project.table(id).map(|t| &t.dataset.features),
+                None => s.layer_id(params).ok().and_then(|id| s.map().layer(id)).map(|l| &l.dataset.features),
+            };
+            let now = now.map(rustgis_data::Features::allocation_key);
             if !now.is_some_and(|now| now.ptr_eq(rows)) {
-                return Err("the layer changed while the edit was waiting: run the edit again".into());
+                let target = if self.table.is_some() { "table" } else { "layer" };
+                return Err(format!("the {target} changed while the edit was waiting: run the edit again"));
             }
         }
         let Some((opened, table, instance)) = self.table else { return Ok(self) };
@@ -494,9 +499,13 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
         .and_then(|id| s.project.table(id).map(|t| (s.opened, id, t.instance_id())));
     // A layer edit's worker copies the rows taken here: they must still be the layer's when it
     // starts, so the memory checked then is what it copies (#2431).
-    let rows = (work.is_some() && table.is_none() && spec.mutates && crate::edits_features(spec.id))
-        .then(|| s.layer_id(params).ok().and_then(|id| s.map().layer(id)).map(|l| l.dataset.features.allocation_key()))
-        .flatten();
+    let rows = match table {
+        Some((_, id, _)) if spec.id == "edit.delete" => s.project.table(id).map(|t| t.dataset.features.allocation_key()),
+        None if work.is_some() && spec.mutates && crate::edits_features(spec.id) => {
+            s.layer_id(params).ok().and_then(|id| s.map().layer(id)).map(|l| l.dataset.features.allocation_key())
+        }
+        _ => None,
+    };
     Ok(ReadAhead {
         name,
         op,

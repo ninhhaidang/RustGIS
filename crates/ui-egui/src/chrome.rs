@@ -1177,9 +1177,15 @@ fn text_takes(chord: Option<crate::keymap::Chord>, typing: bool, text_field: boo
 
 /// Whether Select All's key is left alone, with `pane` in use: while text is typed or a text field
 /// has the focus (`in_text`: the key selects its text), and where there are no features to select
-/// (a layout, Model Designer, a standalone table's view).
+/// (a layout, Model Designer, an attribute table showing neither a layer nor a standalone table).
+/// A standalone table's rows are selected with it while its table is the pane in use, a layout
+/// open or not.
 fn select_all_left_alone(app: &RustGisApp, pane: Pane, in_text: bool) -> bool {
-    in_text || app.session.active_layout.is_some() || app.mb.shown() || (pane == Pane::Table && app.session.table_layer.is_none())
+    let standalone_in_use = pane == Pane::Table && app.session.table_layer.is_none() && app.session.table_standalone.is_some();
+    in_text
+        || (app.session.active_layout.is_some() && !standalone_in_use)
+        || app.mb.shown()
+        || (pane == Pane::Table && app.session.table_layer.is_none() && app.session.table_standalone.is_none())
 }
 
 /// Whether command `id` acts on what a click picks (the layer, the tab, the features). A frame
@@ -1263,9 +1269,12 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
             crate::circleedit::cancel(app);
             continue;
         }
+        // A Delete bound with its own target (a standalone table's "table" and "rows") deletes
+        // that wherever it is pressed: the contextual deletes below are the plain key's.
+        let targeted_delete = id == "edit.delete" && ["table", "rows"].iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
         // In the layer list, Delete removes the layers picked there, never the features selected
         // on the map, a layout's element or a vertex (#2945).
-        if id == "edit.delete" && pane == Pane::Layers {
+        if id == "edit.delete" && !targeted_delete && pane == Pane::Layers {
             remove_picked_layers(app);
             continue;
         }
@@ -1284,6 +1293,30 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
             let _ = app.run("select.all", json!({"layer": layer}));
             continue;
         }
+        // In a standalone table's view, Select All selects its rows and Delete deletes them, never
+        // the features selected on the map. Its selection is the view's own.
+        if pane == Pane::Table && id == "select.all" && p.get("layer").is_none() && crate::table::select_all_shown_table(app) {
+            continue;
+        }
+        if pane == Pane::Table
+            && id == "edit.delete"
+            && !targeted_delete
+            && let Some((table, rows)) = crate::table::shown_table_selection(app)
+        {
+            let params = json!({"table": table});
+            let why = if rows.is_empty() {
+                Some("nothing is selected")
+            } else {
+                crate::table::rows_moving(app, table).or_else(|| app.session.why_blocked("edit.delete", &params))
+            };
+            match why {
+                Some(why) => cannot_run(app, tl_raw!("Delete"), tl_raw!(why)),
+                None => {
+                    crate::table::delete_picked_rows(app, table);
+                }
+            }
+            continue;
+        }
         // On the tabs, and in a layout, Rename (F2) is for the map or layout in view, as a
         // double-click on its tab is; elsewhere it renames the active layer (below).
         if id == "layer.rename"
@@ -1296,6 +1329,7 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         }
         // With Edit Vertices, Delete removes the chosen vertex rather than the feature.
         if id == "edit.delete"
+            && !targeted_delete
             && app.session.active_layout.is_none()
             && app.session.tool == rustgis_engine::Tool::EditVertices
             && crate::vertexedit::delete_chosen(app)
@@ -1304,6 +1338,7 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         }
         // In a layout, Delete removes the selected element (and never the map's hidden features).
         if id == "edit.delete"
+            && !targeted_delete
             && let Some(li) = app.session.active_layout
         {
             // A locked element (or a frame with a locked surround) stays, and says why (#536).
@@ -1335,8 +1370,10 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         }
         // A command that can't run now says why, as its greyed ribbon button does (#456).
         // Running out of undo or redo needs no word.
+        // A targeted Delete is judged with the rows it names, not by the map's selection.
+        let why = if targeted_delete { crate::table::targeted_delete_refusal(app, &p) } else { why_disabled(app, id) };
         if !matches!(id, "edit.undo" | "edit.redo")
-            && let Some(why) = why_disabled(app, id)
+            && let Some(why) = why
         {
             let label = app.session.registry.get(id).map_or(id, |s| s.label);
             cannot_run(app, tl_raw!(label), tl_raw!(why));
@@ -2367,6 +2404,21 @@ pub fn notices(app: &mut RustGisApp, ctx: &egui::Context) {
 
 #[cfg(test)]
 mod tests {
+    /// Ctrl+A is a standalone table's while its table is the pane in use, a layout open or not;
+    /// elsewhere a layout still leaves the key alone, and so does typing.
+    #[test]
+    fn select_all_reaches_a_standalone_table_while_a_layout_is_open() {
+        use crate::inuse::Pane;
+        let mut app = crate::RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        let added = app.run("layer.addDataText", serde_json::json!({"fileName": "sites.csv", "text": "Name\nEcho\n"})).unwrap();
+        app.session.table_standalone = added["id"].as_u64().and_then(|t| u32::try_from(t).ok());
+        app.run("layout.new", serde_json::json!({"name": "Sheet"})).unwrap();
+        assert!(app.session.active_layout.is_some());
+        assert!(!super::select_all_left_alone(&app, Pane::Table, false), "the table's rows");
+        assert!(super::select_all_left_alone(&app, Pane::Table, true), "text being typed keeps the key");
+        assert!(super::select_all_left_alone(&app, Pane::View, false), "the layout's, elsewhere");
+    }
+
     use super::*;
 
     /// A command and the Workflows section it opens are one extension's or no extension's, so
