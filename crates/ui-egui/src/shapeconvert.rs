@@ -28,7 +28,7 @@ impl MenuTarget {
                     && l.geometry_rev == self.revision
                     && l.replacement_revision() == self.replacement
                     && l.selection == [self.row]
-                    && l.dataset.features.get(self.row).is_some_and(|f| f.id == self.feature)
+                    && l.dataset.features.row(self.row).is_some_and(|f| f.id() == self.feature)
             })
     }
 }
@@ -98,7 +98,7 @@ pub(crate) fn pick(app: &mut RustGisApp, c: Coord, alt: bool) {
     if let Some(&(layer, row)) = hits.get(index) {
         let _ = app.run("select.rows", json!({"layer":layer,"rows":[row],"mode":"new"}));
         if let Some(l) = app.session.map().layer(layer)
-            && let Some(f) = l.dataset.features.get(row)
+            && let Some(f) = l.dataset.features.row(row)
         {
             app.conversion.menu = Some(MenuTarget {
                 layer,
@@ -107,7 +107,7 @@ pub(crate) fn pick(app: &mut RustGisApp, c: Coord, alt: bool) {
                 instance: l.instance_id(),
                 revision: l.geometry_rev,
                 replacement: l.replacement_revision(),
-                feature: f.id,
+                feature: f.id(),
             });
         }
     } else if matches!(app.session.tool, rustgis_engine::Tool::Circle | rustgis_engine::Tool::RotatedBox) {

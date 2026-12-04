@@ -83,9 +83,8 @@ impl RowOrder {
         }) {
             let mut indices = selection.map_or_else(|| (0..ds.features.len()).collect::<Vec<_>>(), <[usize]>::to_vec);
             if !filter.is_empty() {
-                indices.retain(|r| {
-                    ds.features.get(*r).is_some_and(|ft| ft.attrs.iter().any(|v| v.to_string().to_lowercase().contains(&filter)))
-                });
+                indices
+                    .retain(|r| ds.features.row(*r).is_some_and(|ft| ft.values().any(|v| v.to_string().to_lowercase().contains(&filter))));
             }
             if let Some((c, asc)) = sort {
                 indices.sort_by(|a, b| {
@@ -792,7 +791,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                             };
                             let sel = selection.contains(&r);
                             row.set_selected(sel);
-                            let oid = ds.features.get(r).map(|f| f.id).unwrap_or(0);
+                            let oid = ds.features.row(r).map(|f| f.id()).unwrap_or(0);
                             // The row's cells and the text in them, one response for its menu,
                             // and the cell right-clicked.
                             let mut over: Option<egui::Response> = None;
@@ -1035,7 +1034,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                     ViewKey::Layer(_) => layer_id.and_then(|id| app.session.map().layer(id)).map(|l| &l.dataset.features),
                     ViewKey::Table(id) => app.session.project.table(id).map(|t| &t.dataset.features),
                 };
-                let live = rows.and_then(|rows| rows.iter().position(|f| f.id == fid));
+                let live = rows.and_then(|rows| rows.rows().position(|f| f.id() == fid));
                 let (Some(fd), Some(r)) = (field, live) else { continue };
                 if text == was {
                     continue;

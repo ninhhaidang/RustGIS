@@ -245,12 +245,12 @@ pub fn editing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let defaults: serde_json::Map<String, Value> = l
                     .selection
                     .first()
-                    .and_then(|r| l.dataset.features.get(*r))
+                    .and_then(|r| l.dataset.features.row(*r))
                     .map(|f| {
                         l.dataset
                             .fields
                             .iter()
-                            .zip(&f.attrs)
+                            .zip(f.values())
                             .filter(|(_, v)| !v.is_null())
                             .map(|(fd, v)| (fd.name.clone(), v.to_json()))
                             .collect()

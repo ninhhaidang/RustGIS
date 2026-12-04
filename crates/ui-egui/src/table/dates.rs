@@ -118,11 +118,12 @@ fn scan(
             DateFormat::new(pattern, year).ok().map(|reader| (reader, Choice { index, examples: Vec::new() }))
         })
         .collect();
-    for (row, f) in ds.features.iter().enumerate() {
+    for (row, f) in ds.features.rows().enumerate() {
         if cancel.load(Ordering::Relaxed) {
             return Err("cancelled".into());
         }
-        if let Some(value) = f.attrs.get(field).filter(|v| !v.asks_null()) {
+        let value = f.value(field);
+        if !value.asks_null() {
             let text = value.to_string();
             candidates.retain_mut(|(reader, choice)| {
                 let (v, _) = reader.parse(&text, ty);

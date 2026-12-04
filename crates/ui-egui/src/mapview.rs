@@ -2588,7 +2588,7 @@ pub(crate) fn text_graphic_at(app: &RustGisApp, ctx: &egui::Context, rect: Rect,
         // layer's coordinates can't be converted, as none of it is drawn then.
         let to_lonlat = l.dataset.lonlat_conversion().ok()?;
         (0..l.dataset.features.len()).rev().filter(|r| drawn.get(*r) == Some(&true)).find_map(|row| {
-            let g = l.dataset.features.get(row)?.geometry.as_ref()?;
+            let g = l.dataset.features.geometry(row)?;
             #[expect(
                 clippy::disallowed_methods,
                 reason = "View Clipping's draw distance: picks only what the renderer draws, by its test (`within_view_distance`)"
@@ -2625,7 +2625,7 @@ fn text_shown(
     let ds = &l.dataset;
     let text = graphics::expand(graphics::label(ds, row)?, tokens);
     // Its place in longitude/latitude, from the layer's own coordinates, as the map shows them.
-    let place = ds.features.get(row)?.geometry.as_ref()?.label_point()?;
+    let place = ds.features.geometry(row)?.label_point()?;
     let to_lonlat = ds.shown_conversion().ok()?;
     let place = if to_lonlat.is_identity() { place } else { to_lonlat.point(place)? };
     let at = lonlat_to_screen(app, rect, place)?;
@@ -4019,7 +4019,7 @@ fn overlays(app: &mut RustGisApp, ui: &mut Ui, p: &egui::Painter, rect: Rect, t:
         for l in app.session.map().layers.iter().filter(|l| !l.selection.is_empty() && !l.is_raster() && !l.graphics) {
             for r in &l.selection {
                 // In longitude/latitude, from the layer's own coordinates, as they are drawn.
-                if let Some(g) = l.dataset.features.get(*r).and_then(|f| f.geometry.as_ref())
+                if let Some(g) = l.dataset.features.geometry(*r)
                     && let Ok(g) = l.dataset.geometry_to_lonlat(g)
                 {
                     g.for_each_coord(|c| {
@@ -4481,8 +4481,9 @@ fn follow_popup(app: &mut RustGisApp) {
     }
     let mut found = std::collections::HashSet::new();
     for (id, fids) in &sought {
-        let features = map.layer(*id).map_or(&[][..], |l| l.dataset.features.as_slice());
-        found.extend(features.iter().filter(|f| fids.contains(&f.id)).map(|f| (*id, f.id)));
+        if let Some(layer) = map.layer(*id) {
+            found.extend(layer.dataset.features.rows().filter(|f| fids.contains(&f.id())).map(|f| (*id, f.id())));
+        }
     }
     let here: Vec<bool> = results
         .iter()
@@ -4954,7 +4955,7 @@ fn popup(app: &mut RustGisApp, ui: &mut Ui, rect: Rect) {
     // the undo history are left as they are.
     if let (true, Some((id, fid))) = (zoom, shown) {
         let extent =
-            app.session.map().layer(id).and_then(|l| l.dataset.features.iter().position(|f| f.id == fid).map(|row| l.rows_extent([row])));
+            app.session.map().layer(id).and_then(|l| l.dataset.features.rows().position(|f| f.id() == fid).map(|row| l.rows_extent([row])));
         if let Some(e) = extent.filter(|e| !e.is_empty()) {
             app.session.zoom_to(&e);
         }
@@ -4990,7 +4991,7 @@ fn select_shown(app: &mut RustGisApp) {
     let Some(pp) = &app.map.popup else { return };
     let shown = pp.info["results"].get(pp.index).and_then(|r| Some((u32::try_from(r["layerId"].as_u64()?).ok()?, r["fid"].as_u64()?)));
     let found = shown.and_then(|(id, fid)| {
-        let row = app.session.map().layer(id)?.dataset.features.iter().position(|f| f.id == fid)?;
+        let row = app.session.map().layer(id)?.dataset.features.rows().position(|f| f.id() == fid)?;
         Some((id, row))
     });
     if let Some((id, row)) = found {

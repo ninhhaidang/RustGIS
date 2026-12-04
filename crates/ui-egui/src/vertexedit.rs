@@ -123,7 +123,7 @@ impl DragOwner {
                 let flat = map.flat();
                 let placing = Placing::of(&flat, map.projection == Projection::Globe, layer)?;
                 let view = |c: Coord| placing.point(c);
-                let edges = shared_edges(layer.dataset.features.iter(), original);
+                let edges = shared_edges(layer.dataset.features.rows().map(|f| f.geometry()), original);
                 Some(SharedPreview {
                     original: view(original)?,
                     edges: edges.into_iter().filter_map(|(a, b)| Some((view(a)?, view(b)?))).collect(),
@@ -296,7 +296,7 @@ fn targets(app: &RustGisApp) -> Vec<(u32, usize, Cow<'_, Geometry>)> {
             if out.len() >= MAX_FEATURES {
                 return out;
             }
-            if let Some(g) = l.dataset.features.get(*r).and_then(|f| f.geometry.as_ref())
+            if let Some(g) = l.dataset.features.geometry(*r)
                 && let Some(g) = placing.geometry(g)
             {
                 out.push((l.id, *r, g));
@@ -593,8 +593,7 @@ fn commit(app: &mut RustGisApp, d: VertexDrag) {
             .session
             .map()
             .layer(d.layer)
-            .and_then(|l| l.dataset.features.get(d.row))
-            .and_then(|f| f.geometry.as_ref())
+            .and_then(|l| l.dataset.features.geometry(d.row))
             .is_some_and(|g| matches!(g, Geometry::Polygon(_)));
     // On a map in the layer's own system, a vertex placed by the pointer is written where it is,
     // in the layer's coordinates. A snapped one goes by longitude/latitude, so the place snapped
@@ -679,7 +678,7 @@ fn shared_origin(app: &RustGisApp, d: VertexDrag) -> Option<Coord> {
     if !app.map.move_shared_vertices || d.insert {
         return None;
     }
-    let g = app.session.map().layer(d.layer)?.dataset.features.get(d.row)?.geometry.as_ref()?;
+    let g = app.session.map().layer(d.layer)?.dataset.features.geometry(d.row)?;
     matches!(g, Geometry::Polygon(_)).then(|| g.vertex(d.vertex)).flatten()
 }
 
@@ -693,9 +692,9 @@ struct SharedPreview {
 /// Collects incident polygon edges once at press, stopping the lazy traversal at the overlay
 /// cap even within a large ring. Ring closure and short paths follow `Geometry::for_each_edge`.
 /// This cap never supplies or restricts the command's independently collected propagation set.
-fn shared_edges<'a>(features: impl Iterator<Item = &'a Feature>, original: Coord) -> Vec<(Coord, Coord)> {
+fn shared_edges<'a>(features: impl Iterator<Item = Option<&'a Geometry>>, original: Coord) -> Vec<(Coord, Coord)> {
     features
-        .filter_map(|f| match &f.geometry {
+        .filter_map(|f| match f {
             Some(Geometry::Polygon(polys)) => Some(polys),
             _ => None,
         })
@@ -1195,10 +1194,10 @@ mod tests {
             Feature { id: 0, geometry: Some(g), attrs: vec![] },
             Feature { id: 1, geometry: Some(Geometry::Line(vec![vec![o, a]])), attrs: vec![] },
         ];
-        assert_eq!(shared_edges(features.iter(), o), expected);
+        assert_eq!(shared_edges(features.iter().map(|f| f.geometry.as_ref()), o), expected);
         let dense = Feature { id: 2, geometry: Some(Geometry::Polygon(vec![vec![vec![o; MAX_HANDLES * 2]]])), attrs: vec![] };
         SCANNED_EDGES.set(0);
-        assert_eq!(shared_edges(std::iter::once(&dense), o).len(), MAX_HANDLES);
+        assert_eq!(shared_edges(std::iter::once(dense.geometry.as_ref()), o).len(), MAX_HANDLES);
         assert_eq!(SCANNED_EDGES.get(), MAX_HANDLES, "also stop inside one large ring");
     }
 }

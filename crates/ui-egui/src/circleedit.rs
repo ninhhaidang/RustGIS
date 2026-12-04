@@ -78,7 +78,7 @@ fn valid(app: &RustGisApp, g: &Gesture) -> bool {
             l.instance_id() == g.instance
                 && l.replacement_revision() == g.replacement
                 && g.rows.ptr_eq(&l.dataset.features.allocation_key())
-                && g.row.is_none_or(|row| l.dataset.features.get(row).map(|f| f.id) == g.feature)
+                && g.row.is_none_or(|row| l.dataset.features.row(row).map(|f| f.id()) == g.feature)
         })
 }
 pub(crate) fn cancel_stale(app: &mut RustGisApp) {
@@ -177,7 +177,7 @@ pub(crate) fn drag_start(app: &mut RustGisApp, rect: Rect, origin: Pos2, force_n
             replacement: l.replacement_revision(),
             rows: l.dataset.features.allocation_key(),
             row,
-            feature: row.and_then(|r| l.dataset.features.get(r).map(|f| f.id)),
+            feature: row.and_then(|r| l.dataset.features.row(r).map(|f| f.id())),
             original,
             attributes,
             start,
@@ -283,7 +283,7 @@ pub(crate) fn panel(app: &mut RustGisApp, ui: &mut egui::Ui) {
         return;
     }
     if let Some((layer, row, mut b)) = selected(app) {
-        let feature = app.session.map().layer(layer).and_then(|l| l.dataset.features.get(row)).map(|f| f.id);
+        let feature = app.session.map().layer(layer).and_then(|l| l.dataset.features.row(row)).map(|f| f.id());
         let name = app.session.map().layer(layer).map(|l| l.name.clone()).unwrap_or_default();
         let shown = feature.map(|id| id.to_string()).unwrap_or_default();
         ui.small(crate::i18n::fmt("Layer: {layer} · Feature {feature}", &[("layer", &name), ("feature", &shown)]));
