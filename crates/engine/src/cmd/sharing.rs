@@ -966,6 +966,16 @@ fn one_symbol(r: &Renderer, g: GeometryType) -> rustgis_map::Symbol {
 /// A web style's stand-in for a value that is no number: the smallest float, no field's value.
 const NO_NUMBER: f64 = f64::MIN;
 
+/// A plain line's width (points) as a web style's `line-width` (pixels at one a point), as the
+/// map draws it: half a pixel at least, the hairline it draws a thin or 0-wide line with
+/// (`rustgis_render`'s `MIN_STROKE_PX`), not a point (#3730).
+fn line_px(width: f64) -> f64 {
+    if width.is_finite() { width.max(MIN_LINE_PX) } else { MIN_LINE_PX }
+}
+
+/// The map's thinnest line in a web style, in pixels at one a point (`MIN_STROKE_PX`).
+const MIN_LINE_PX: f64 = 0.5;
+
 /// Whether `l` has a Width expression (`layer.symbolBy` `strokeWidth`), which the map applies
 /// over a width mapping.
 fn width_expression(l: &Layer) -> bool {
@@ -1064,17 +1074,23 @@ pub fn web_style(l: &Layer) -> Value {
                 // A Width expression sets the widths on the map, over the mapping: the style has
                 // neither (said when it is made).
                 .filter(|_| !width_expression(l));
+            // Each class at its own width, as the map draws it.
+            let own = by_class(&|s| json!(line_px(f64::from(s.stroke_width))), json!(1.0));
             let line_width = match by {
                 Some(b) => {
                     let n = number(&b.field);
-                    // As the map draws them: between the ends as set; a feature without a number
-                    // at its class's width.
-                    let grows =
-                        json!(["interpolate", ["linear"], ["var", "n"], b.min, f64::from(b.min_size), b.max, f64::from(b.max_size)]);
-                    let own = by_class(&|s| json!(f64::from(s.stroke_width)), json!(1.0));
+                    // As the map draws them: between the ends as set, half a pixel at least, and
+                    // none where the mapping makes it 0 wide; a feature without a number at its
+                    // class's width.
+                    let grows = json!([
+                        "let",
+                        "w",
+                        ["interpolate", ["linear"], ["var", "n"], b.min, f64::from(b.min_size), b.max, f64::from(b.max_size)],
+                        ["case", ["<=", ["var", "w"], 0.0], 0.0, ["max", MIN_LINE_PX, ["var", "w"]]]
+                    ]);
                     json!(["let", "n", n, ["case", ["==", ["var", "n"], NO_NUMBER], own, grows]])
                 }
-                None => json!(width.max(1.0)),
+                None => own,
             };
             layers.push(json!({"id": format!("{src}-line"), "type": "line", "source": src, "paint": {"line-color": color(|s| s.stroke), "line-width": line_width, "line-opacity": opacity}}))
         }

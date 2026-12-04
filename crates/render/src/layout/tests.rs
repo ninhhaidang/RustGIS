@@ -9257,6 +9257,21 @@ fn a_plain_line_or_polygon_keeps_its_swatch() {
     }
 }
 
+/// A plain line's swatch is as wide as the map strokes the line (#3730): half a pixel at least,
+/// the map's hairline for a thin or 0-wide line, not a point; wider ones at their width.
+#[test]
+fn a_line_swatch_is_as_thin_as_the_map_draws_it() {
+    let cell = (0.0, 0.0, LEGEND_SWATCH, LEGEND_ROW);
+    let across = (LEGEND_SWATCH, LEGEND_PATCH_HEIGHT);
+    for (width, ppp, drawn) in [(0.0, 1.0, 0.5), (0.3, 1.0, 0.5), (0.75, 1.0, 0.75), (2.0, 1.0, 2.0), (0.3, 2.0, 0.6), (f32::NAN, 1.0, 0.5)]
+    {
+        let s = rustgis_map::Symbol { stroke_width: width, ..rustgis_map::Symbol::default_for(GeometryType::Polyline, 0) };
+        let (_, stroke) = flat_swatch_outline(cell, GeometryType::Polyline, &s, (across, ppp)).unwrap();
+        assert!((stroke.width - drawn).abs() < 1e-6, "{width} points at {ppp} pixels a point: {} pixels", stroke.width);
+        assert_eq!(stroke.width, (width * ppp).max(crate::MIN_STROKE_PX), "as the map's line() strokes it");
+    }
+}
+
 /// A line's stacked strokes show in its swatch as on the map: a casing under its core, and
 /// dashes (#2490).
 #[test]

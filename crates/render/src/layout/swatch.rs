@@ -118,7 +118,9 @@ pub(super) fn flat_swatch_outline(
     (across, wppp): (PatchSize, f32),
 ) -> Option<(tiny_skia::Path, Stroke)> {
     if gt == GeometryType::Polyline {
-        Some((swatch_line_path(cell, across)?, Stroke { width: s.stroke_width.max(1.0) * wppp, ..Stroke::default() }))
+        // As wide as the map strokes it: half a pixel at least, so a thin or 0-wide line is the
+        // map's hairline, not a point wide (#3730).
+        Some((swatch_line_path(cell, across)?, Stroke { width: (s.stroke_width * wppp).max(crate::MIN_STROKE_PX), ..Stroke::default() }))
     } else {
         Some((PathBuilder::from_rect(swatch_box(cell, across)?), Stroke { width: s.stroke_width.max(0.5) * wppp, ..Stroke::default() }))
     }
