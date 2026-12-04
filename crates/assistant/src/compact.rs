@@ -6,7 +6,11 @@
 //!
 //! Plain functions over [`Turn`]s, without I/O: the agent sends the summary request like any other.
 
+use std::borrow::Cow;
+
 use serde_json::Value;
+
+use crate::mentions::{CONTEXT_CLOSE, CONTEXT_OPEN};
 
 use crate::attach::{CAPTION as PICTURE_CAPTION, Picture};
 use crate::provider::{Api, ToolImage, ToolResult, Turn};
@@ -248,9 +252,9 @@ fn render_turns(turns: &[Turn], upto: usize) -> String {
                 // theirs like every other user turn.
                 let end = summary_len(text).unwrap_or(0);
                 out.push_str(text.get(..end).unwrap_or_default());
-                let rest = text.get(end..).unwrap_or_default();
+                let rest = without_mention_context(text.get(end..).unwrap_or_default());
                 if !rest.is_empty() || !pictures.is_empty() {
-                    out.push_str(&format!("User: {}\n", clip(rest, 4_000)));
+                    out.push_str(&format!("User: {}\n", clip(&rest, 4_000)));
                 }
                 // Pictures no longer attached are named at the message's end: kept when the
                 // message is cut.
@@ -288,9 +292,27 @@ fn render_turns(turns: &[Turn], upto: usize) -> String {
     out
 }
 
-/// User-authored text cannot masquerade as an internal summary. Displayed transcript stays exact.
+/// Layer metadata helps answer the live request. The user's references are enough for a
+/// summary, so skip that generated block before applying the user-text limit.
+fn without_mention_context(text: &str) -> Cow<'_, str> {
+    let Some((before, after)) = text.split_once(CONTEXT_OPEN) else { return Cow::Borrowed(text) };
+    let Some((_, mut remaining)) = after.split_once(CONTEXT_CLOSE) else { return Cow::Borrowed(text) };
+    let mut user = before.to_string();
+    // A request that failed can leave several user messages in a single turn.
+    while let Some((before, after)) = remaining.split_once(CONTEXT_OPEN) {
+        let Some((_, after)) = after.split_once(CONTEXT_CLOSE) else { break };
+        user.push_str(before);
+        remaining = after;
+    }
+    user.push_str(remaining);
+    Cow::Owned(user)
+}
+
+/// User-authored text cannot masquerade as an internal block. Displayed transcript stays exact.
 pub fn escape_user(text: &str) -> String {
     text.replace(SUMMARY_OPEN, "&lt;summary of the earlier conversation>")
+        .replace(CONTEXT_OPEN.trim_end(), "&lt;mentioned_layers>")
+        .replace(CONTEXT_CLOSE.trim(), "&lt;/mentioned_layers>")
 }
 
 const SUMMARY_OPEN: &str = "<summary of the earlier conversation>";

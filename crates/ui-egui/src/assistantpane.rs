@@ -996,17 +996,29 @@ fn composer(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, busy: bool, ctx: &egu
         limit = limit.min((ui.available_height() - FOOTER_ROOM).max(INPUT_HEIGHT));
     }
     // The box grows with what is typed, past the height set, then scrolls.
-    egui::ScrollArea::vertical().id_salt("assistant_input_scroll").min_scrolled_height(INPUT_HEIGHT).max_height(limit).show(ui, |ui| {
-        ui.add(
+    let edit = egui::ScrollArea::vertical()
+        .id_salt("assistant_input_scroll")
+        .min_scrolled_height(INPUT_HEIGHT)
+        .max_height(limit)
+        .show(ui, |ui| {
             egui::TextEdit::multiline(&mut app.assistant.input)
                 .id(id)
                 .desired_rows(2)
                 .desired_width(f32::INFINITY)
                 .min_size(vec2(0.0, height.min(limit)))
                 .font(regular(13.0))
-                .hint_text(tl!("Ask about the map, or tell it what to do…")),
-        );
-    });
+                .hint_text(tl!("Ask about the map, or tell it what to do…"))
+                .show(ui)
+        })
+        .inner;
+    if !submit
+        && !busy
+        && !approving
+        && (focused || edit.response.response.has_focus())
+        && app.assistant.config().is_some_and(|config| config.missing().is_none())
+    {
+        crate::assistantmentions::for_edit(ui, &app.session, &mut app.assistant.input, &edit, 24.0);
+    }
     ui.horizontal(|ui| {
         // Room for the button; the hint gives way in long languages.
         let w = (ui.available_width() - 116.0).max(0.0);

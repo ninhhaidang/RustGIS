@@ -16,6 +16,7 @@ mod arcgisui;
 pub mod assistant;
 #[cfg(not(target_arch = "wasm32"))]
 mod assistantkeys;
+pub mod assistantmentions;
 mod assistantpane;
 mod assistantpictures;
 mod autosave;

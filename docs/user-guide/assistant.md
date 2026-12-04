@@ -44,6 +44,12 @@ message box is empty or showing a recalled message. Drag the grip above it to re
 **Stop** ends the current assistant run; background local-agent threads have their own Stop
 controls.
 
+Type `@` in the message box and pick a layer by name. For example, `@Countries` refers to
+Countries and `@"Major Roads"` refers to Major Roads. The mention stays in your message as text.
+When you send it, the Assistant gives the provider the named layer's type, feature count, fields
+and extent where available. You can type the same syntax with `rustgis-cli ask`. An unknown layer
+name stays in the message as typed.
+
 From the command line, `rustgis-cli ask` sends one request (see
 [Command Line](../cli.md#asking-the-ai-assistant)).
 
@@ -121,10 +127,11 @@ In the [touch interface](field-work.md#the-touch-interface) nothing of the assis
 a provider is set up: **Set Up the Assistant**, in the More sheet, chooses the provider, its model
 and its key. Then the bar has an **Assistant** button, which opens the conversation in a sheet.
 Tap the message box to type in the phone's own text field (with its paste, suggestions and
-dictation), then **Send**. The sheet stands half up, to see the map with the conversation, or full
-for reading and typing: the arrow beside its **×** switches, and a swipe up or down on its heading
-moves it a step. Lowered while the assistant works, a strip over the bar says what it is doing and
-has **Stop**; tap its words to raise the sheet again. Approvals are a card with **Allow** and
+dictation). Tap **Done** to pick a layer if the draft ends in an `@` mention, then tap **Send**.
+The sheet stands half up, to see the map with the conversation, or full for reading and typing.
+The arrow beside its **×** switches, and a swipe up or down on its heading moves it a step.
+Lowered while the assistant works, a strip over the bar says what it is doing and has **Stop**.
+Tap its words to raise the sheet again. Approvals are a card with **Allow** and
 **Decline**. The [Access](#access) buttons are above the message box. With Full access, the
 sheet shows a warning and **Back to Ask**. The gear in the heading opens settings. Set up ChatGPT
 sign-in in the desktop interface.

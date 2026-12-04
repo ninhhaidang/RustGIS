@@ -11,7 +11,7 @@ use egui::{Align, Layout, RichText, Sense, Stroke, Ui, Vec2};
 use rustgis_ui_egui::rustgis_assistant::{Asking, AssistantAccess, Entry, PRESETS, provider};
 use rustgis_ui_egui::rustgis_engine::platform::{TextEntry, TextKind, Typed};
 use rustgis_ui_egui::theme::Tokens;
-use rustgis_ui_egui::{RustGisApp, assistant, i18n, tl, tl_raw};
+use rustgis_ui_egui::{RustGisApp, assistant, assistantmentions, i18n, tl, tl_raw};
 
 use super::{Sheet, Swipe, TARGET, action, entry_box, heading_row, icon_button, set_sheet, sheet, toggle_chip};
 
@@ -223,7 +223,13 @@ pub(crate) fn take_typed(app: &mut RustGisApp, ctx: &egui::Context, typed: Vec<T
                     state.late_said = id;
                 }
             }
-            Typed::Closed { id, .. } if id == open => state.entering = None,
+            Typed::Closed { id, .. } if id == open => {
+                state.entering = None;
+                if field == Field::Message {
+                    // The composer can grow a row for the layer picker once the editor closes.
+                    ctx.request_repaint();
+                }
+            }
             Typed::Closed { .. } => {}
         }
     }
@@ -618,6 +624,8 @@ fn typing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat) {
     access_chips(app, ui, t);
     let id = egui::Id::unique("touch_assistant_input");
     let mut send = false;
+    let mut edit = None;
+    let focused = ui.memory(|m| m.has_focus(id));
     ui.horizontal(|ui| {
         let gap = ui.spacing().item_spacing.x;
         let button = 88.0;
@@ -650,16 +658,19 @@ fn typing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat) {
             if !busy && ui.memory(|m| m.has_focus(id)) && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)) {
                 send = true;
             }
-            let edit = egui::TextEdit::multiline(&mut app.assistant.input)
+            let input = egui::TextEdit::multiline(&mut app.assistant.input)
                 .id(id)
                 .desired_rows(1)
                 .hint_text(hint)
                 .font(egui::FontId::proportional(15.0))
                 .margin(egui::Margin::symmetric(8, 10));
-            let typed = ui.add_sized(size, edit);
-            if typed.gained_focus() {
+            // Keep add_sized's layout while retaining the cursor from TextEdit::show.
+            let layout = Layout::centered_and_justified(ui.layout().main_dir());
+            let typed = ui.allocate_ui_with_layout(size, layout, |ui| input.show(ui)).inner;
+            if typed.response.response.gained_focus() {
                 state.height = Height::Full;
             }
+            edit = Some(typed);
         }
         if busy || waiting {
             if action(ui, t, tl!("Stop"), button, false, true) {
@@ -669,6 +680,23 @@ fn typing(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, state: &mut Chat) {
             send = true;
         }
     });
+    if !busy && !waiting && !send && setup(app) == Setup::Ready {
+        if let Some(edit) = edit.filter(|edit| focused || edit.response.response.has_focus()) {
+            assistantmentions::for_edit(ui, &app.session, &mut app.assistant.input, &edit, TARGET);
+        } else if app.services.enter_text.is_some()
+            && state.entering.is_none()
+            && state.entered_sent == app.assistant.sent()
+            && !state.entered.is_empty()
+            && app.assistant.input.ends_with(&state.entered)
+        {
+            // Native text entry sends the text without a cursor. After Done, the picker can
+            // complete its final token while the draft is still in the composer.
+            let end = app.assistant.input.len();
+            if assistantmentions::pick(ui, &app.session, &mut app.assistant.input, end, TARGET).is_some() {
+                state.entered.clear();
+            }
+        }
+    }
     if send && !busy {
         // What the system's field still sends is of the message sent, not of the next:
         // `take_typed` tells by how many have gone.
@@ -1012,6 +1040,27 @@ mod tests {
         held.app.typed.push(Typed::Closed { id: entry.id, failed: None });
         held.frame(Vec::new());
         assert_eq!(held.app.assistant.input, "");
+    }
+
+    #[test]
+    fn layer_mentions_can_be_picked_after_native_text_entry() {
+        let mut held = Held::new();
+        provider(&mut held, "custom", "test");
+        let asked = native(&mut held);
+        raise(&held.ctx, Height::Half);
+        let bar = held.find("Ask, or say what to do…").unwrap().center();
+        held.touch(&[bar]);
+        let id = asked.borrow().last().unwrap().id.clone();
+        held.app.typed.push(Typed::Text { id: id.clone(), text: "Show @Cit".into() });
+        assert!(held.find("Cities").is_none(), "the native editor is still open");
+        held.app.typed.push(Typed::Closed { id, failed: None });
+        // The bottom panel measures its new height before laying out the picker in view.
+        held.frame(Vec::new());
+        let choice = held.find("Cities").expect("a layer choice in the composer after Done");
+        assert!(!choice.intersects(held.find("Send").unwrap()));
+        held.touch(&[choice.center()]);
+        assert_eq!(held.app.assistant.input, "Show @Cities ");
+        assert!(held.find("Cities").is_none());
     }
 
     /// Of several messages a command asks for in one frame, the first goes and, the Assistant busy
