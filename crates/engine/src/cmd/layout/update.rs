@@ -457,13 +457,14 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ if gives_text_block(p) => return Err(ONLY_TEXT_BLOCK.into()),
         _ => None,
     };
-    let takes_halo = bar || matches!(kind_now, Some(ElementKind::Text { .. } | ElementKind::NorthArrow { .. }));
+    let takes_halo =
+        bar || matches!(kind_now, Some(ElementKind::Text { .. } | ElementKind::NorthArrow { .. } | ElementKind::Legend { .. }));
     if !takes_halo && HALO_KEYS.iter().any(|k| gives(p, k)) {
         return Err(ONLY_HALO.into());
     }
-    // A text's halo, checked before anything changes.
+    // A text's or legend's halo, checked before anything changes.
     let new_halo = match kind_now {
-        Some(ElementKind::Text { halo, .. }) => Some(text_halo(p, *halo)?),
+        Some(ElementKind::Text { halo, .. } | ElementKind::Legend { halo, .. }) => Some(text_halo(p, *halo)?),
         _ => None,
     };
     // "unitLabel": null too, since it means something on a scale bar.
@@ -806,9 +807,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             font,
             font_name,
             styles,
+            halo,
             ..
         } => {
             *styles = legend_styles_param(p, *styles)?;
+            if let Some(h) = new_halo {
+                *halo = h;
+            }
             if let Some((family, name)) = &new_legend_font {
                 (*font, *font_name) = (*family, name.clone());
             }

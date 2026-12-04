@@ -744,6 +744,7 @@ fn draw_page(
                 font,
                 font_name,
                 styles,
+                halo,
             } => {
                 if let Some(&(_, mi, cam, ..)) = frame(*f)
                     && let Some(map) = maps.get(mi)
@@ -787,6 +788,7 @@ fn draw_page(
                         patch: Patch::new(*patch_width, *patch_height),
                         face: legend_face(*font, font_name.as_deref()),
                         styles: *styles,
+                        halo: *halo,
                     };
                     // Whether a picture was still on its way when the rows were made: the very lookup
                     // that drew the legend, not an earlier one a retry or an eviction could outdate.
@@ -1284,6 +1286,7 @@ pub(crate) fn legend_pin_pages() -> Vec<(Layout, Vec<Map>)> {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         };
         f(&mut kind);
         l.add("Legend", at, kind);

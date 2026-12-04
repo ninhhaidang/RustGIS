@@ -7,21 +7,25 @@ pub const TEXT_HALO_PT: f64 = 1.0;
 
 /// The halo behind a layout element's text (#3633), as a map label's. Off, it keeps its colour
 /// and width.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
 pub struct TextHalo {
-    #[serde(default, deserialize_with = "de_halo_on")]
     pub on: bool,
     /// None picks one that stands out from the text ([`crate::symbology::auto_halo`]).
-    #[serde(default, deserialize_with = "crate::symbology::de_halo_color", skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub color: Option<Rgba>,
     /// Points beyond the letters, within [`crate::symbology::HALO_WIDTH`].
-    #[serde(default = "text_halo_pt", deserialize_with = "de_text_halo_width")]
     pub width: f64,
+    /// A value read from a file could not be read and was left at its default, or was a width
+    /// brought into range: [`Layout::clamp`] clears this and counts the element in
+    /// [`LayoutRepairs::halos_unread`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub damaged: bool,
 }
 
 impl Default for TextHalo {
     fn default() -> Self {
-        TextHalo { on: false, color: None, width: TEXT_HALO_PT }
+        TextHalo { on: false, color: None, width: TEXT_HALO_PT, damaged: false }
     }
 }
 
@@ -34,23 +38,40 @@ impl TextHalo {
     }
 }
 
-fn text_halo_pt() -> f64 {
-    TEXT_HALO_PT
-}
-
-fn de_halo_on<'de, D: serde::Deserializer<'de>>(d: D) -> Result<bool, D::Error> {
-    Ok(crate::symbology::lenient::<D, bool>(d)?.unwrap_or(false))
-}
-
-fn de_text_halo_width<'de, D: serde::Deserializer<'de>>(d: D) -> Result<f64, D::Error> {
-    let range = crate::symbology::HALO_WIDTH;
-    let width = crate::symbology::lenient::<D, f64>(d)?.filter(|w| w.is_finite());
-    Ok(width.map_or(TEXT_HALO_PT, |w| w.clamp(*range.start(), *range.end())))
-}
-
-/// An element's halo; one that can't be read (a damaged file's) is none, so the project opens.
+/// An element's halo as a file holds it. What can't be read (a damaged file's) is left at its
+/// default and a width past its range brought into it, so the project opens, and marks it
+/// [`TextHalo::damaged`].
 pub(super) fn de_text_halo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TextHalo, D::Error> {
-    Ok(crate::symbology::lenient::<D, TextHalo>(d)?.unwrap_or_default())
+    use serde_json::Value;
+    let mut halo = TextHalo::default();
+    let mut values = match Value::deserialize(d)? {
+        Value::Null => return Ok(halo),
+        Value::Object(values) => values,
+        _ => return Ok(TextHalo { damaged: true, ..halo }),
+    };
+    match values.remove("on") {
+        None | Some(Value::Null) => {}
+        Some(Value::Bool(on)) => halo.on = on,
+        Some(_) => halo.damaged = true,
+    }
+    // "" is the automatic colour, as the commands take it.
+    if let Some(color) = values.remove("color").filter(|c| !c.is_null() && c.as_str().is_none_or(|c| !c.trim().is_empty())) {
+        halo.color = serde_json::from_value(color).ok();
+        halo.damaged |= halo.color.is_none();
+    }
+    if let Some(width) = values.remove("width").filter(|w| !w.is_null()) {
+        let range = crate::symbology::HALO_WIDTH;
+        match width.as_f64() {
+            Some(width) => {
+                halo.width = width.clamp(*range.start(), *range.end());
+                halo.damaged |= halo.width != width;
+            }
+            None => halo.damaged = true,
+        }
+    }
+    // An unknown key is left out of what is saved again, so it counts as damage too.
+    halo.damaged |= !values.is_empty();
+    Ok(halo)
 }
 
 /// How one level of a legend's texts is drawn (#3676); unset, as that level always has been.

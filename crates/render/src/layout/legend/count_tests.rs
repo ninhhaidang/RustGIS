@@ -412,6 +412,7 @@ fn counts_page(all_classes: bool) -> rustgis_map::layout::Layout {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         },
     );
     page

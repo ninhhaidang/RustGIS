@@ -21,6 +21,7 @@ pub(crate) fn import(s: &mut Session, text: &str) -> CmdResult {
         }
     }
     s.say_styles_unread(repairs.styles_unread);
+    s.say_halos_unread(&[(l.name.clone(), repairs.halos_unread)]);
     let (name, cut) = unique_name(s, "Import Layout", "the layout file's name", &l.name);
     l.name = name;
     if let Some(cut) = cut {

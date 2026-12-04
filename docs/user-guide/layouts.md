@@ -633,6 +633,13 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     `"fallback"` where it isn't installed). The columns, a **Fit** and the warnings about a legend
     that doesn't fit measure in it, so a wider family takes more room. A web layer's legend picture
     and a publication's legend don't change.
+  - **Halo** (`"halo":true`, `"haloColor"` and `"haloWidth"`; **Halo** in the Format pane): one
+    behind all its texts, to lift them off a dark or busy map. Its **Halo color** is automatic
+    (white behind a dark text, dark behind a light one, each level by its own colour) unless picked,
+    and its **Halo width** is how far it reaches beyond the letters (0 to 10 points, 1 by default).
+    Every halo goes under the whole legend, so a wide one covers no text or patch. Patches, the
+    lines to nested marker sizes and web layers' legend pictures take none, and the columns and a
+    **Fit** don't change. Turned off, the colour and width are kept. PDF and SVG keep it as vector.
   - **Layer names** (`"showLayerNames"`, on by default): off, the name over each layer's classes,
     and over a web layer's legend picture, is left off. A layer drawn in one symbol keeps its name
     beside its swatch, since that is what labels it; classes that carry no label of their own

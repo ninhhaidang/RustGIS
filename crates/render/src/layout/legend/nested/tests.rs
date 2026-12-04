@@ -41,6 +41,7 @@ fn options(sizes: LegendSizes) -> LegendOptions<'static> {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     }
 }
 
@@ -296,7 +297,7 @@ fn every_mark_stands_on_the_base_and_its_leader_meets_its_top() {
                         (0.0, 0.0, 400.0),
                         (l, &block),
                         (opacity, 1e6),
-                        (1.0, 4.0),
+                        (1.0, (super::super::Pass::Ink, Default::default(), 4.0)),
                         (500.0, none, none, Default::default(), Default::default()),
                     );
                 });
@@ -448,5 +449,32 @@ fn a_nested_blocks_larger_labels_take_taller_lines() {
         let sizes = RowSizes::of(&rows, &sides, 1.0, look);
         let m = Measured::new(&rows, &sides, &sizes);
         assert!(m.heights.contains(&places(&heights(block), line).2), "{size}: {:?}", m.heights);
+    }
+}
+
+/// A block's labels take the legend's halo (#3722); its markers and leaders none.
+#[test]
+fn a_nested_blocks_labels_take_the_halo_and_its_markers_none() {
+    use rustgis_map::layout::TextHalo;
+    let map = circles(8.0, 40.0, 0.0);
+    let draw = |halo: TextHalo| {
+        let mut pm = Pixmap::new(200, 200).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        crate::canvas::with_canvas(&mut pm, |c| {
+            let r = Rect::from_xywh(0.0, 0.0, 200.0, 200.0).unwrap();
+            let opts = LegendOptions { halo, ..options(LegendSizes::Nested) };
+            legend_missing(c, r, &map, (("", ""), 1, LegendFit::Manual), None, opts, INK, 1.0);
+        });
+        pm
+    };
+    let magenta = Rgba::rgb(255, 0, 255);
+    let (plain, haloed) = (draw(Default::default()), draw(TextHalo { on: true, color: Some(magenta), width: 10.0, damaged: false }));
+    let inked = |p: &tiny_skia::PremultipliedColorU8| {
+        let is = |c: Rgba| p.red() == c.r() && p.green() == c.g() && p.blue() == c.b();
+        is(RED) || is(INK)
+    };
+    assert!(haloed.pixels().iter().any(|p| p.red() == 255 && p.green() == 0 && p.blue() == 255));
+    for (before, after) in plain.pixels().iter().zip(haloed.pixels()) {
+        assert!(!inked(before) || before == after, "{before:?} became {after:?}");
     }
 }

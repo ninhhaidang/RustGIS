@@ -381,11 +381,12 @@ pub(crate) fn text_block_settings(p: &Value, current: (TextVAlign, f64, TextCase
     Ok((valign, spacing, case))
 }
 
-/// The keys a text's (#3690), scale bar's (#3633) or north arrow's (#3645) halo is given by.
+/// The keys a text's (#3690), scale bar's (#3633), north arrow's (#3645) or legend's (#3722) halo
+/// is given by.
 pub(in crate::cmd::layout) const HALO_KEYS: [&str; 3] = ["halo", "haloColor", "haloWidth"];
 
 /// What halo keys given for an element that takes none are told.
-pub(in crate::cmd::layout) const ONLY_HALO: &str = "only texts, scale bars and north arrows take a halo";
+pub(in crate::cmd::layout) const ONLY_HALO: &str = "only texts, scale bars, north arrows and legends take a halo";
 
 /// An element's halo from [`HALO_KEYS`] in `p` over `current`, its colour and width read as
 /// `labels.style` reads a label's: ""/null the automatic colour, a width held to its range and
@@ -408,7 +409,7 @@ pub(in crate::cmd::layout) fn text_halo(p: &Value, current: TextHalo) -> Result<
         Some(Value::Null) => TEXT_HALO_PT,
         Some(_) => f(p, "haloWidth").ok_or("haloWidth must be a number of points, or null")?.clamp(*range.start(), *range.end()),
     };
-    Ok(TextHalo { on, color, width })
+    Ok(TextHalo { on, color, width, damaged: false })
 }
 
 /// What a `font` given for an element that draws no text of a chosen family is told.

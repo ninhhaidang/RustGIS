@@ -3,6 +3,7 @@ use super::*;
 mod colorbar_labels;
 mod legend_breaks;
 mod legend_font;
+mod legend_halo;
 mod legend_levels;
 mod legend_patch;
 mod legend_row;
@@ -765,6 +766,7 @@ fn an_ink_colours_legends_colorbars_tables_and_charts() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     let grey = ColorScale::Ramp { lo: 0.0, hi: 10.0, colors: vec![Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255)] };
     let bar = |ink| Bar {
@@ -965,6 +967,7 @@ fn layout_no_data_legend_follows_the_frame() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         legend_rows(map, drawn.as_deref(), &opts)
             .into_iter()
@@ -1042,6 +1045,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         },
     );
     assert_eq!(clipped_text(&l, &[Map::new("m")], 96.0, &info), vec![(legend, "Legend".into())]);
@@ -1105,6 +1109,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         },
     );
     let mut tile = rustgis_map::TileLayer::new("Walls", rustgis_map::TileKind::Raster, "https://tiles.test/red/{z}/{x}/{y}.png");
@@ -1226,6 +1231,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         },
     );
     // The thread-local budget and the shortened wait belong to this worker alone.
@@ -1294,6 +1300,7 @@ fn a_legend_says_from_the_lookup_that_draws_it_whether_a_picture_is_missing() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     let mut canvas = Canvas::new(200, 200).unwrap();
     let draw = |canvas: &mut Canvas| {
@@ -1615,6 +1622,7 @@ fn a_web_layers_legend_is_its_services_picture() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, width, 400.0).unwrap(), map, ("", 1), None, opts, 1.0));
         let hits: Vec<u32> = (0..pm.height())
@@ -1663,6 +1671,7 @@ fn a_web_layers_legend_is_its_services_picture() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 70.0, 200.0).unwrap(), &map, ("", 1), None, opts, 1.0));
     let red_rows =
@@ -2038,6 +2047,7 @@ fn a_legends_rows_go_into_columns() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     let rows = legend_rows(&map, None, &opts());
     assert_eq!(rows.len(), 32);
@@ -2149,6 +2159,7 @@ fn a_layers_name_stays_with_its_class_only_in_columns() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     let rows = legend_rows(&map, None, &opts());
     let (starts, _) = flow_at(&rows, 2, LEGEND_ROW, (1e6, 1.0));
@@ -2191,6 +2202,7 @@ fn a_legends_columns_hold_large_point_symbols() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     let rows = legend_rows(&map, None, &opts);
     let tall = rows[1].height(1e6, 1.0);
@@ -2276,6 +2288,7 @@ fn opts(names: bool) -> LegendOptions<'static> {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     }
 }
 
@@ -2570,6 +2583,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         },
     );
     let scale = frame_render_scale(&map, Coord::new(0.0, 0.0), 150_000_000.0);
@@ -3040,6 +3054,7 @@ fn a_legend_shows_a_layers_label() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         legend_rows(&map, None, &opts)
             .iter()
@@ -3084,6 +3099,7 @@ fn a_legend_shows_a_layers_label() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         crate::canvas::with_canvas(&mut pm, |c| {
             legend(c, Rect::from_xywh(0.0, 0.0, 400.0, 200.0).unwrap(), &map, ("", 1), None, opts, 1.0)
@@ -3146,6 +3162,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         crate::canvas::with_canvas(&mut pm, |c| {
             legend(c, Rect::from_xywh(0.0, 0.0, 300.0, 400.0).unwrap(), map, ("", 1), drawn, opts, 1.0)
@@ -3193,6 +3210,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
                     patch: Default::default(),
                     face: Default::default(),
                     styles: Default::default(),
+                    halo: Default::default(),
                 },
                 1.0,
             )
@@ -3764,6 +3782,7 @@ fn a_legend_lists_a_classified_rasters_classes() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     let labels = |rows: &[LegendRow]| -> Vec<String> {
         rows.iter()
@@ -5547,6 +5566,7 @@ fn a_legends_title_lines_past_its_box_are_left_out_and_said() {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         };
         let id = l.add("Legend", (10.0, 10.0, w, h), kind);
         (l, id)
@@ -5618,6 +5638,7 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         };
         l.add("Legend", (0.0, 0.0, w, h), kind);
         text_losses(&l, &[Map::new("m")], 96.0, &info)
@@ -5688,6 +5709,7 @@ fn a_transparent_legends_title_is_not_lost_text() {
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
+            halo: Default::default(),
         };
         l.add("Legend", (0.0, 0.0, 100.0 / PT_PER_MM, 6.0), kind);
         text_losses(&l, &[Map::new("m")], 96.0, &info)
@@ -7131,7 +7153,7 @@ fn a_north_arrows_halo_is_drawn_round_its_n_and_under_the_arrow() {
     let draw = |on: bool, bearing: f64| {
         let mut pm = Pixmap::new(80, 120).unwrap();
         pm.fill(tiny_skia::Color::WHITE);
-        let halo = rustgis_map::layout::TextHalo { on, color: Some(Rgba::rgb(255, 0, 255)), width: 10.0 };
+        let halo = rustgis_map::layout::TextHalo { on, color: Some(Rgba::rgb(255, 0, 255)), width: 10.0, damaged: false };
         crate::canvas::with_canvas(&mut pm, |c| {
             north_arrow(
                 c,
@@ -8647,6 +8669,7 @@ fn point_legend(map: &Map) -> Pixmap {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 200.0, 200.0).unwrap(), map, ("", 1), None, opts, 1.0));
     pm
@@ -8674,6 +8697,7 @@ fn recorded_legend(map: &Map, side: u32) -> Pixmap {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     legend(&mut c, Rect::from_xywh(0.0, 0.0, side as f32, side as f32).unwrap(), map, ("", 1), None, opts, 1.0);
     let (_, _, items) = c.into_drawing().unwrap().finish();
@@ -8908,6 +8932,7 @@ fn a_legend_grows_to_hold_a_large_point() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 200.0, 47.0).unwrap(), &map, ("", 1), None, opts, 1.0));
     assert!(pm.data() == blank.data());
@@ -8961,6 +8986,7 @@ fn a_legends_text_size_scales_its_rows_but_not_its_point_symbols() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 200.0, 200.0).unwrap(), &map, ("", 1), None, opts, 1.0));
     assert!(same_corner(&pm, &drawn_point(&s(40.0), &[], (24.0, 24.0), 1.0), 48, 48), "the symbol as the map draws it");
@@ -9390,6 +9416,7 @@ fn a_recorded_point_is_cut_at_its_box() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     legend(&mut c, Rect::from_xywh(0.5, 0.5, 2099.0, 2099.0).unwrap(), &map, ("", 1), None, opts, 1.0);
     let (_, _, items) = c.into_drawing().unwrap().finish();
@@ -9533,6 +9560,7 @@ fn an_oversized_point_stays_in_its_row() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         crate::canvas::with_canvas(&mut pm, |c| {
             legend(c, Rect::from_xywh(0.0, 0.0, 2100.0, 2100.0).unwrap(), &map, ("", 1), None, opts, 1.0)
@@ -9580,6 +9608,7 @@ fn a_see_through_point_larger_than_the_canvas_covers_it_from_off_its_edge() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     crate::canvas::with_canvas(&mut pm, |c| {
         legend(c, Rect::from_xywh(-50.0, -50.0, 2100.0, 2100.0).unwrap(), &map, ("", 1), None, opts, 1.0)
@@ -9980,6 +10009,7 @@ fn a_legend_labels_a_layers_classes_itself() {
         patch: Default::default(),
         face: Default::default(),
         styles: Default::default(),
+        halo: Default::default(),
     };
     assert_eq!(labels_of(&legend_rows(&map, None, &opts(&listed, false))), ["c0", "c1", "c99"]);
     assert_eq!(class_row_labels(&map.layers[0]), ["c0", "c1", "c99"]);
@@ -10089,6 +10119,7 @@ fn a_legend_lists_its_layers_in_its_own_order() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         legend_rows(map, None, &opts)
             .iter()
@@ -10171,6 +10202,7 @@ fn a_legend_counts_the_features_of_each_row() {
             patch: Default::default(),
             face: Default::default(),
             styles: Default::default(),
+            halo: Default::default(),
         };
         legend_rows(map, drawn.as_deref(), &opts)
             .iter()
@@ -10333,7 +10365,7 @@ fn a_scale_bars_halo_is_drawn_under_its_labels_and_bar() {
     let plain = BarOptions::default();
     let mut haloed = ElementKind::scale_bar(0);
     if let ElementKind::ScaleBar { halo, .. } = &mut haloed {
-        *halo = rustgis_map::layout::TextHalo { on: true, color: Some(Rgba::rgb(255, 0, 255)), width: 10.0 };
+        *halo = rustgis_map::layout::TextHalo { on: true, color: Some(Rgba::rgb(255, 0, 255)), width: 10.0, damaged: false };
     }
     let (a, b) = (draw_bar(&plain, 300), draw_bar(&BarOptions::of(&haloed).unwrap(), 300));
     let magenta = |p: &tiny_skia::PremultipliedColorU8| p.red() > 200 && p.green() < 60 && p.blue() > 200;
@@ -10355,7 +10387,7 @@ fn a_scale_bars_halo_reaches_its_width_in_points() {
     let leftmost = |width: f64| {
         let mut haloed = ElementKind::scale_bar(0);
         if let ElementKind::ScaleBar { halo, .. } = &mut haloed {
-            *halo = rustgis_map::layout::TextHalo { on: true, color: Some(Rgba::rgb(255, 0, 255)), width };
+            *halo = rustgis_map::layout::TextHalo { on: true, color: Some(Rgba::rgb(255, 0, 255)), width, damaged: false };
         }
         let mut pm = Pixmap::new(340, 60).unwrap();
         pm.fill(tiny_skia::Color::WHITE);

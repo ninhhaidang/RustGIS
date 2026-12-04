@@ -12,7 +12,7 @@ fn page(s: &str, at: (f64, f64, f64, f64), on: bool, f: impl Fn(&mut ElementKind
     l.paper = Some(Rgba::rgb(0, 0, 0));
     let mut kind = ElementKind::text(s, 20.0, Rgba::rgb(0, 0, 0), true);
     if let ElementKind::Text { halo, .. } = &mut kind {
-        *halo = TextHalo { on, color: Some(MAGENTA), width: 4.0 };
+        *halo = TextHalo { on, color: Some(MAGENTA), width: 4.0, damaged: false };
     }
     f(&mut kind);
     l.add("Note", at, kind);

@@ -557,6 +557,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             columns_set_elsewhere(one_row, (&column_breaks, true), (columns, true), (fit, true))?;
             let (font, font_name) = text_font(p, (rustgis_map::layout::FontFamily::Sans, None))?;
             let styles = legend_styles_param(p, Default::default())?;
+            let halo = text_halo(p, TextHalo::default())?;
             (
                 "Legend",
                 place(p, l, (pw - 70.0, 45.0, 60.0, 80.0))?,
@@ -585,6 +586,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                     font,
                     font_name,
                     styles,
+                    halo,
                 },
             )
         }
@@ -1319,6 +1321,9 @@ const ADD_LEGEND_KEYS: &[&str] = &[
     "labelSizeFactor",
     "font",
     "fallback",
+    "halo",
+    "haloColor",
+    "haloWidth",
     "color",
 ];
 

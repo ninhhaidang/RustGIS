@@ -471,6 +471,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-scale-bar-halo", command_uses_scale_bar_halo),
     ("layout-north-arrow-halo", command_uses_north_arrow_halo),
     ("layout-text-halo", command_uses_text_halo),
+    ("layout-legend-halo", command_uses_legend_halo),
     ("blank-paper", command_uses_blank_paper),
     ("layout-frame-border", command_uses_frame_border),
     ("layout-section", command_uses_section),
@@ -1708,6 +1709,21 @@ fn command_uses_text_halo(id: &str, params: &Value) -> bool {
     }
 }
 
+fn legends_with_halo(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_uses_halo()
+}
+
+/// A layout command that turns a legend's halo on (#3722), read as
+/// [`command_uses_north_arrow_font`] reads a north arrow's font.
+fn command_uses_legend_halo(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" => adds_with_halo(params, "legend"),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"halo"], legends_with_halo),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_halo)),
+        _ => false,
+    }
+}
+
 /// Whether a `layout.addElement` of a `kind` element turns its halo on.
 fn adds_with_halo(params: &Value, kind: &str) -> bool {
     params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case(kind))
@@ -2235,6 +2251,7 @@ fn project_needs_wkt(project: &Project) -> bool {
         first_layer: _,
         read_notices: _,
         styles_unread: _,
+        halos_unread: _,
         format: _,
         name: _,
         origin_id: _,
@@ -2361,6 +2378,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(scale_bars_with_halo), "layout-scale-bar-halo"),
         (elements().any(north_arrows_with_halo), "layout-north-arrow-halo"),
         (elements().any(texts_with_halo), "layout-text-halo"),
+        (elements().any(legends_with_halo), "layout-legend-halo"),
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
@@ -2873,6 +2891,9 @@ mod tests {
             "layout-text-halo" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "text", "halo": true})).unwrap();
             }
+            "layout-legend-halo" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "legend", "halo": true})).unwrap();
+            }
             "label-obstacles" if wanted => {
                 let points = rustgis_data::Dataset::new("pts", rustgis_data::GeometryType::Point, Vec::new());
                 let id = s.map_mut().add_dataset(points);
@@ -2900,6 +2921,7 @@ mod tests {
             "layout-scale-bar-halo",
             "layout-north-arrow-halo",
             "layout-text-halo",
+            "layout-legend-halo",
         ];
         let mut listeners = Vec::new();
         for capability in checks {
@@ -3456,6 +3478,7 @@ mod tests {
             (&["layout-scale-bar-halo"], "layout.addElement", json!({"kind": "scaleBar", "halo": true})),
             (&["layout-north-arrow-halo"], "layout.addElement", json!({"kind": "northArrow", "halo": true})),
             (&["layout-text-halo"], "layout.addElement", json!({"kind": "text", "halo": true})),
+            (&["layout-legend-halo"], "layout.addElement", json!({"kind": "legend", "halo": true})),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (capability, id, params) in samples {
@@ -3758,6 +3781,7 @@ mod tests {
             "layout-legend-level-size",
             "layout-north-arrow-halo",
             "layout-text-halo",
+            "layout-legend-halo",
             "layout-frame-border",
             "layout-text-size",
             "layout-scale-bar-details",
@@ -5157,6 +5181,35 @@ mod tests {
             document["tasks"] = json!([{"name": "Task", "steps": [{"title": "Arrow", "command": id, "params": params}]}]);
             let kept = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
             let has = kept["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-north-arrow-halo")));
+            assert_eq!(has, required, "{id} {params}");
+        }
+    }
+
+    /// A legend's halo (#3722) requires `layout-legend-halo` only while it is on.
+    #[test]
+    fn legend_halo_capability_follows_saved_layouts() {
+        use rustgis_map::layout::ElementKind;
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/layout_legend_halo.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["layout-legend-halo"]));
+        let mut off = fixture;
+        for e in &mut off.layouts[0].elements {
+            if let ElementKind::Legend { halo, .. } = &mut e.kind {
+                halo.on = false;
+            }
+        }
+        assert!(serde_json::to_value(&off).unwrap().get("requires").is_none());
+        let mut headerless = saved;
+        headerless.as_object_mut().unwrap().remove("requires");
+        for (id, params, required) in [
+            ("project.openText", json!({"text": headerless.to_string()}), true),
+            ("project.openText", json!({"text": serde_json::to_value(&off).unwrap().to_string()}), false),
+            ("layout.import", json!({"text": headerless["layouts"][0].to_string()}), true),
+        ] {
+            let mut document = serde_json::to_value(&off).unwrap();
+            document["tasks"] = json!([{"name": "Task", "steps": [{"title": "Legend", "command": id, "params": params}]}]);
+            let kept = serde_json::to_value(Project::from_json(&document.to_string()).unwrap()).unwrap();
+            let has = kept["requires"].as_array().is_some_and(|r| r.contains(&json!("layout-legend-halo")));
             assert_eq!(has, required, "{id} {params}");
         }
     }

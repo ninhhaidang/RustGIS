@@ -2172,6 +2172,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     font: Default::default(),
                     font_name: None,
                     styles: Default::default(),
+                    halo: Default::default(),
                 },
             ));
         }

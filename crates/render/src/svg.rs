@@ -553,6 +553,7 @@ mod tests {
                 font: Default::default(),
                 font_name: None,
                 styles: Default::default(),
+                halo: Default::default(),
             },
         );
         assert_eq!(picture_dpi(&layout, 600.0, |e| !written_as_svg(e)), 600.0);
@@ -609,6 +610,7 @@ mod tests {
                 font: Default::default(),
                 font_name: None,
                 styles: Default::default(),
+                halo: Default::default(),
             },
         );
         let info = PageInfo::default();

@@ -148,7 +148,9 @@ fn a_damaged_halo_still_opens() {
     ] {
         let mut l = saved.clone();
         l["elements"][at]["kind"]["NorthArrow"]["halo"] = damaged.clone();
-        let l: rustgis_map::layout::Layout = serde_json::from_value(l).unwrap();
+        let mut l: rustgis_map::layout::Layout = serde_json::from_value(l).unwrap();
+        // As a load does, which also clears the damage it counts.
+        l.clamp();
         let k = serde_json::to_value(&l.elements[at].kind).unwrap();
         assert_eq!(k["NorthArrow"]["halo"], kept, "{damaged}");
     }
@@ -175,12 +177,12 @@ fn a_bad_halo_is_refused() {
 #[test]
 fn other_elements_take_no_halo() {
     let (mut s, _) = arrowed(json!({}));
-    for kind in ["legend", "rectangle"] {
+    for kind in ["rectangle", "ellipse"] {
         let id = s.run("layout.addElement", &json!({"kind": kind, "text": null})).unwrap()["element"].clone();
         for key in [("halo", json!(true)), ("haloColor", json!("#ffffff")), ("haloWidth", json!(2))] {
             let mut change = json!({"element": id});
             change[key.0] = key.1.clone();
-            refused(&mut s, "layout.update", change, "only texts, scale bars and north arrows take a halo");
+            refused(&mut s, "layout.update", change, "only texts, scale bars, north arrows and legends take a halo");
             let mut add = json!({"kind": kind});
             add[key.0] = key.1;
             refused(&mut s, "layout.addElement", add, key.0);
