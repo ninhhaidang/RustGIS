@@ -379,7 +379,17 @@ impl BandStats {
         let (n, mut min, mut max, whole, (sum, sum2)) = if threads <= 1 {
             ranged(0, data, true)
         } else {
-            let sums = || ranged(0, data, true).4;
+            let sums = || {
+                let (mut s, mut s2) = (0.0f64, 0.0f64);
+                for (j, &v) in data.iter().enumerate() {
+                    if valid(j, v) {
+                        let x = v as f64;
+                        s += x;
+                        s2 += x * x;
+                    }
+                }
+                (s, s2)
+            };
             let (runs, sums) = on_runs_beside(data, threads, sums, |start, run| ranged(start, run, false));
             let mut all = (0usize, f64::INFINITY, f64::NEG_INFINITY, true, sums);
             for (rn, rmin, rmax, rwhole, _) in runs {
@@ -390,6 +400,7 @@ impl BandStats {
         if n == 0 {
             return BandStats::default();
         }
+        let (own_min, own_max) = (min, max);
         let mut mean = sum / n as f64;
         let mut std_dev = (sum2 / n as f64 - mean * mean).max(0.0).sqrt();
         if let Some(s) = stored {
@@ -402,6 +413,15 @@ impl BandStats {
         // a small set that gives up past 256 values.
         let small_ints = whole && min >= 0.0 && max <= 65_535.0;
         let k = (HISTOGRAM_BINS as f64 - 1.0) / if span > 0.0 { span } else { 1.0 };
+        if own_min == own_max && (sum / n as f64).is_finite() {
+            let mut histogram = vec![0u64; HISTOGRAM_BINS];
+            let bin = round_positive((own_min - min) * k) as usize;
+            if let Some(h) = histogram.get_mut(bin.min(HISTOGRAM_BINS - 1)) {
+                *h = n as u64;
+            }
+            let categories = whole.then(|| vec![(own_min as i64) as f64]);
+            return BandStats { count: n, min, max, mean, std_dev, histogram, categories };
+        }
         let b = Binning { min, k, small_ints, whole };
         let mut runs = on_runs(data, threads, |start, run| Tally::run(start, run, &valid, b)).into_iter();
         let mut tally = runs.next().unwrap_or_else(|| Tally::run(0, &[], &valid, b));
@@ -532,20 +552,45 @@ fn higher(max: f64, x: f64) -> f64 {
 }
 
 /// The threads to count a band of `len` values on: at most [`crate::threads::max`], one per
-/// 256 Ki values, and one below [`PARALLEL_VALUES`] or in the browser.
+/// 256 Ki values, and one below [`PARALLEL_VALUES`], in the browser, or in a fuzzing build (whose
+/// coverage counters are shared across threads).
 fn threads_for(len: usize) -> usize {
-    if cfg!(target_arch = "wasm32") || len < PARALLEL_VALUES { 1 } else { crate::threads::max().min(len / (PARALLEL_VALUES / 4)) }
+    if cfg!(any(target_arch = "wasm32", fuzzing)) || len < PARALLEL_VALUES {
+        1
+    } else {
+        crate::threads::max().min(len / (PARALLEL_VALUES / 4))
+    }
 }
 
 /// `f` over `threads` runs of `data` that cover it in order, each given with where it starts in
 /// `data`, its results in that order, the calling thread taking the first. A worker's panic is
 /// raised again here; a run whose thread can't start is made on this one.
 fn on_runs<T: Send>(data: &[f32], threads: usize, f: impl Fn(usize, &[f32]) -> T + Sync) -> Vec<T> {
-    on_runs_beside(data, threads, || (), f).0
+    if threads <= 1 || data.is_empty() {
+        return vec![f(0, data)];
+    }
+    let size = data.len().div_ceil(threads);
+    let mut runs = data.chunks(size).enumerate().map(|(k, run)| (k * size, run));
+    let (start, first) = runs.next().unwrap_or_default();
+    let f = &f;
+    std::thread::scope(|scope| {
+        let started: Vec<_> = runs
+            .map(|(start, run)| std::thread::Builder::new().spawn_scoped(scope, move || f(start, run)).map_err(|_| (start, run)))
+            .collect();
+        let mut out = vec![f(start, first)];
+        for run in started {
+            out.push(match run {
+                Ok(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                // The OS refused a thread: made here.
+                Err((start, run)) => f(start, run),
+            });
+        }
+        out
+    })
 }
 
-/// [`on_runs`], the calling thread running `beside` first, while the other threads start on
-/// their runs.
+/// `f` over `threads - 1` worker runs of `data` in order while the calling thread runs `beside`,
+/// keeping the total thread count within `threads`.
 fn on_runs_beside<T: Send, U>(
     data: &[f32],
     threads: usize,
@@ -556,23 +601,26 @@ fn on_runs_beside<T: Send, U>(
         let beside = beside();
         return (vec![f(0, data)], beside);
     }
-    let size = data.len().div_ceil(threads);
-    let mut runs = data.chunks(size).enumerate().map(|(k, run)| (k * size, run));
-    let (start, first) = runs.next().unwrap_or_default();
+    let size = data.len().div_ceil(threads - 1);
     let f = &f;
     std::thread::scope(|scope| {
-        let started: Vec<_> = runs
-            .map(|(start, run)| std::thread::Builder::new().spawn_scoped(scope, move || f(start, run)).map_err(|_| (start, run)))
+        let started: Vec<_> = data
+            .chunks(size)
+            .enumerate()
+            .map(|(k, run)| {
+                let start = k * size;
+                std::thread::Builder::new().spawn_scoped(scope, move || f(start, run)).map_err(|_| (start, run))
+            })
             .collect();
         let beside = beside();
-        let mut out = vec![f(start, first)];
-        for run in started {
-            out.push(match run {
+        let out = started
+            .into_iter()
+            .map(|run| match run {
                 Ok(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
                 // The OS refused a thread: made here.
                 Err((start, run)) => f(start, run),
-            });
-        }
+            })
+            .collect();
         (out, beside)
     })
 }
@@ -2505,6 +2553,25 @@ pub(crate) mod tests {
         }
         assert!(BandStats::compute_on(&bands[1].1, valid, None, 2).categories.is_none(), "257 small whole values");
         assert!(BandStats::compute_on(&bands[3].1, valid, None, 2).categories.is_none(), "400 in two runs of 200");
+        // Uniform bands (such as a sparse file's zero fill) skip the second pass and keep the
+        // exact range, histogram bin and category, with or without stored whole-band statistics.
+        let stored = Some(pam::Stats { min: -10.0, max: 30.0, mean: Some(5.0), std_dev: Some(2.0) });
+        for uniform in [vec![0.0; 1024], vec![-0.0; 1024], vec![-42.0; 1024], vec![3.25; 1024], vec![-0.0, 0.0, f32::NAN, 0.0]] {
+            let want = one_pass(&uniform, value);
+            for threads in [1, 2, 7] {
+                let got = BandStats::compute_on(&uniform, valid, None, threads);
+                assert_eq!((bits(&got), &got.histogram, &got.categories), (bits(&want), &want.histogram, &want.categories));
+            }
+            let with_stored = BandStats::compute_on(&uniform, valid, stored, 2);
+            let (smin, smax) = (want.min.min(-10.0), want.max.max(30.0));
+            let mut ref_hist = vec![0u64; HISTOGRAM_BINS];
+            for &v in uniform.iter().filter(|&&v| value(v)) {
+                let bin = round_positive((v as f64 - smin) * (HISTOGRAM_BINS as f64 - 1.0) / (smax - smin)) as usize;
+                ref_hist[bin.min(HISTOGRAM_BINS - 1)] += 1;
+            }
+            assert_eq!((with_stored.min, with_stored.max, with_stored.mean, with_stored.std_dev), (smin, smax, 5.0, 2.0));
+            assert_eq!((with_stored.histogram, with_stored.categories), (ref_hist, want.categories));
+        }
         // A band too small for threads, and one with no valid value.
         let small: Vec<f32> = (0..1000).map(|i| (i % 37) as f32).collect();
         assert_eq!(BandStats::from_values(&small), one_pass(&small, f32::is_finite));
