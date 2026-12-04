@@ -40,6 +40,7 @@ fn options(sizes: LegendSizes) -> LegendOptions<'static> {
         sizes,
         patch: Default::default(),
         face: Default::default(),
+        styles: Default::default(),
     }
 }
 
@@ -290,7 +291,7 @@ fn every_mark_stands_on_the_base_and_its_leader_meets_its_top() {
                 let mut pm = Pixmap::new(800, 800).unwrap();
                 pm.fill(tiny_skia::Color::WHITE);
                 crate::canvas::with_canvas(&mut pm, |c| {
-                    draw(c, (0.0, 0.0, 400.0), (l, &block), (opacity, 1e6), (1.0, 4.0), (500.0, none, Default::default()));
+                    draw(c, (0.0, 0.0, 400.0), (l, &block), (opacity, 1e6), (1.0, 4.0), (500.0, none, none, Default::default()));
                 });
                 let rows: Vec<u32> = (0..800).filter(|&y| (0..800).any(|x| pm.pixel(x, y).unwrap().green() < 235)).collect();
                 let (top, bottom) = (rows[0] as f32, rows[rows.len() - 1] as f32 + 1.0);
@@ -404,4 +405,25 @@ fn a_nested_blocks_labels_are_drawn_in_the_legends_face() {
     };
     let serif = draw(crate::text::Face { serif: true, ..Default::default() });
     assert!(draw(Default::default()).data() != serif.data());
+}
+
+#[test]
+fn a_nested_blocks_labels_take_the_label_levels_weight_and_colour() {
+    use rustgis_map::layout::{LegendLevel, LegendStyles};
+    let map = circles(8.0, 40.0, 0.0);
+    let draw = |label: LegendLevel| {
+        let mut pm = Pixmap::new(200, 200).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        crate::canvas::with_canvas(&mut pm, |c| {
+            let r = Rect::from_xywh(0.0, 0.0, 200.0, 200.0).unwrap();
+            let opts = LegendOptions { styles: LegendStyles { label, ..Default::default() }, ..options(LegendSizes::Nested) };
+            legend_missing(c, r, &map, (("", ""), 1, LegendFit::Manual), None, opts, INK, 1.0);
+        });
+        pm
+    };
+    let plain = draw(Default::default());
+    assert!(draw(LegendLevel { bold: Some(true), color: None }).data() != plain.data(), "bold");
+    let blue = draw(LegendLevel { bold: None, color: Some(Rgba::rgb(0, 0, 220)) });
+    let blues = |pm: &Pixmap| pm.pixels().iter().any(|p| p.blue() > 150 && p.red() < 90 && p.green() < 90);
+    assert!(blues(&blue) && !blues(&plain), "colour");
 }

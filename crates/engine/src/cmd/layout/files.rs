@@ -20,6 +20,7 @@ pub(crate) fn import(s: &mut Session, text: &str) -> CmdResult {
             s.notify(notice, false);
         }
     }
+    s.say_styles_unread(repairs.styles_unread);
     let (name, cut) = unique_name(s, "Import Layout", "the layout file's name", &l.name);
     l.name = name;
     if let Some(cut) = cut {

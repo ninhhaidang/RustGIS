@@ -1079,7 +1079,15 @@ fn hostile_layouts_are_repaired() {
     let repairs = l.clamp();
     assert_eq!(
         repairs,
-        LayoutRepairs { elements_adjusted: 2, elements_cut: 0, elements_removed: 1, page_adjusted: 1, series_removed: 1, mgrs_off: 0 },
+        LayoutRepairs {
+            elements_adjusted: 2,
+            elements_cut: 0,
+            elements_removed: 1,
+            page_adjusted: 1,
+            series_removed: 1,
+            mgrs_off: 0,
+            styles_unread: 0
+        },
         "what changed is counted"
     );
     assert!(l.clamp().is_empty(), "a repaired layout needs nothing more");

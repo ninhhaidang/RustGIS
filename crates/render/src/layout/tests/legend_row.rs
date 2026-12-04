@@ -99,7 +99,7 @@ fn a_name_wider_than_its_classes_pushes_the_next_entry_and_no_class_of_its_own()
         assert_eq!(widths.len(), 4);
         let at = rows.iter().position(|r| matches!(r, LegendRow::Class(_, e) if e.label == "x0")).unwrap();
         let first_class = widest_at(&rows[at..=at], (1e6, 1.0));
-        let named = rows.iter().find(|r| matches!(r, LegendRow::Head(n) if n == name)).unwrap().text_width(1.0, Default::default());
+        let named = rows.iter().find(|r| matches!(r, LegendRow::Head(n) if n == name)).unwrap().text_width(1.0, Look::default());
         // The first class's column is as wide as the class, not the name over it.
         assert_eq!(widths[1], first_class);
         // The next layer's starts past the name.

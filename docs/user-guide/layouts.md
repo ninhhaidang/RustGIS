@@ -561,7 +561,8 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     short fills each column in turn and leaves out the last rows (a **Fit**, below, can change
     that).
     A legend says when its box loses rows or closes its columns up when it is given `"columns"`,
-    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"font"` or `"fallback"`, and,
+    `"textSize"` (`null` included), `"showNoData"`, `"labels"`, `"classLabels"`, `"fit"`, `"showLayerNames"`, `"showCounts"`, `"title"`, `"subtitle"`, `"sizes"`, `"patchWidth"`, `"patchHeight"`, `"font"`, `"fallback"`, `"titleBold"`, `"layerNameBold"` or
+    `"labelBold"` (each of these three also when it is `null`), and,
     in columns, at a text size of its own or with a fit, when its box, the order of its layers or
     what it lists changes. A legend in one column at the default size and with no fit is told so
     only when given one of those. A manual legend is checked when it is added or changed, as it always has been, not again
@@ -612,6 +613,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     markers and labels move with the widened column. The column is as wide as the patch even for a
     legend of point layers only, which draws no patch: the width is the legend's, so it leaves that
     room before the labels. `null` leaves each as it is.
+  - **Title, layer names and class labels** (`"titleBold"` and `"titleColor"`, `"layerNameBold"`
+    and `"layerNameColor"`, `"labelBold"` and `"labelColor"`, set from scripts): the weight and
+    colour of each of the three. Unset, the title and the names over classes are bold, the name of
+    a layer drawn in one symbol and the class labels regular, and all are in the legend's ink; a
+    weight that is set applies to every name of its level. The subtitle, the patches and the lines
+    to nested marker sizes keep the legend's ink. The columns, a **Fit** and the warnings measure
+    in the weight drawn. `null`, or `""` for a colour, gives a level its own again. A project with a level set can't be
+    opened by an older RustGIS.
   - **Font** (`"font"` and `"fallback"`, sans-serif by default; **Font** and **Fallback** in the
     Format pane): the family of all its texts, the title, subtitle, layer names, class labels and
     counts, chosen as a text's is (`"font":"serif"`, or a family's name, kept and drawn in its

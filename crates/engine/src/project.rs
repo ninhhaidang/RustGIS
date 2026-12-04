@@ -137,6 +137,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-legend-subtitle",
     "layout-legend-patch-size",
     "layout-legend-font",
+    "layout-legend-level-style",
     "layout-legend-nested-sizes",
     "layout-extent-indicators",
     "layout-extent-numbers",
@@ -468,6 +469,10 @@ pub struct Project {
     /// Read-time adjustments (labels, diagrams, layouts), consumed by the session and never saved.
     #[serde(skip)]
     pub(crate) read_notices: Vec<(ReadPart, NoticeText)>,
+    /// Legends a read left levels of unset ([`STYLES_UNREAD`]), consumed by the session with
+    /// `read_notices` and never saved.
+    #[serde(skip)]
+    pub(crate) styles_unread: usize,
     /// The format read from disk; serialization always declares the current writer's format.
     #[serde(default = "format", serialize_with = "write_format")]
     pub format: u32,
@@ -1371,6 +1376,7 @@ impl Project {
         Project {
             first_layer: FirstLayerSeen::default(),
             read_notices: Vec::new(),
+            styles_unread: 0,
             format: FORMAT,
             name: name.into(),
             origin_id: String::new(),
@@ -1638,6 +1644,7 @@ impl Project {
         let mut repairs = Vec::new();
         for l in &mut self.layouts {
             let r = l.clamp();
+            self.styles_unread = self.styles_unread.saturating_add(r.styles_unread);
             if !r.is_empty() {
                 repairs.push((l.name.clone(), r));
             }
@@ -2865,6 +2872,9 @@ impl Repaired {
     }
 }
 
+/// The loss said for legends whose levels a read left unset (#3676), counted.
+pub(crate) const STYLES_UNREAD: &str = "{n} legend(s) whose title, layer-name or label weight or colour couldn't be read were left unset";
+
 /// One notice per kind of change [`Project::repair`] made to the layouts of a project read from
 /// its file: layouts beyond the limit, elements brought into range or removed, page settings.
 pub(crate) fn layout_notices(
@@ -2960,6 +2970,7 @@ impl Durable for Project {
         let Self {
             first_layer: _,
             read_notices: _,
+            styles_unread: _,
             format: _,
             name: _,
             origin_id: _,

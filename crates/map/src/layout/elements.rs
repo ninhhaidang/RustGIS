@@ -225,6 +225,10 @@ pub enum ElementKind {
         /// An installed family for them, as a text's `font_name`.
         #[serde(default, deserialize_with = "crate::symbology::de_font", skip_serializing_if = "Option::is_none")]
         font_name: Option<String>,
+        /// The weight and colour of each level of its texts (#3676); left out until one is set, so
+        /// layouts saved before keep their bytes.
+        #[serde(default, deserialize_with = "de_legend_styles", skip_serializing_if = "is_default")]
+        styles: LegendStyles,
     },
     /// The colour scale of a raster layer in a frame's map: a gradient bar for a stretch, steps
     /// for classes, a block per value for unique values and colour tables (#326).
@@ -1053,6 +1057,13 @@ impl ElementKind {
     /// texts in the sans and save it again without.
     pub fn legend_uses_font(&self) -> bool {
         matches!(self, ElementKind::Legend { font, font_name, .. } if !is_sans(font) || font_name.is_some())
+    }
+
+    /// Whether this is a legend with a level of its texts styled (#3676): an older reader would draw
+    /// it as any other and save it again without.
+    pub fn legend_uses_styles(&self) -> bool {
+        // Not its damaged mark, which styles nothing: a saved import is read without [`Layout::clamp`].
+        matches!(self, ElementKind::Legend { styles, .. } if LegendStyles { damaged: false, ..*styles } != LegendStyles::default())
     }
 
     /// Whether a chart uses what a chart had none of before (grouping, its statistic, its order,

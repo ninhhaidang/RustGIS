@@ -599,6 +599,7 @@ fn layout_export_keeps_all_drawn_legend_classes() {
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             font: Default::default(),
             font_name: None,
+            styles: Default::default(),
         },
     );
     let expected = layout::render(&page, &mut [base.clone()], 96.0, &layout::PageInfo::default()).unwrap();

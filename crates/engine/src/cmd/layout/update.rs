@@ -582,6 +582,11 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         return Err(ONLY_LEGEND_PATCH_HEIGHT.into());
     }
     let new_patch = (legend_patch_width_param(p)?, legend_patch_height_param(p)?);
+    if !is_legend {
+        only_legend_levels(p)?;
+    }
+    // Checked before anything changes; read again over the legend's own below.
+    legend_styles_param(p, Default::default())?;
     if p.get("textSize").is_some_and(|v| !v.is_null()) && !sized && !is_table && !is_colorbar {
         return Err(ONLY_LAYOUT_TEXT_SIZE.into());
     }
@@ -774,8 +779,10 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             patch_height,
             font,
             font_name,
+            styles,
             ..
         } => {
+            *styles = legend_styles_param(p, *styles)?;
             if let Some((family, name)) = &new_legend_font {
                 (*font, *font_name) = (*family, name.clone());
             }
@@ -1047,6 +1054,8 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         || TEXT_FIT_KEYS.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()))
         || BAR_FIT_KEYS.iter().any(|k| p.get(*k).is_some())
         || given(&["title", "subtitle"])
+        // `null` too, which gives the title its own weight or ink back (#3676).
+        || (is_legend && (p.get("titleBold").is_some() || p.get("titleColor").is_some()))
     {
         say_text_fit(s, li, id, true);
     } else if given(&["x", "y", "rotation", "valign"]) {

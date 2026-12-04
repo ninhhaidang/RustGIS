@@ -410,6 +410,7 @@ fn reset(s: &mut Session, p: Project) {
     for text in s.project.take_read_notices(&crate::project::ALL_PARTS) {
         s.notify_text(text, false);
     }
+    s.say_unread_styles();
     s.opened_package = None;
     s.opened = s.opened.wrapping_add(1);
     s.sync_policy_generation();

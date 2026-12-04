@@ -119,15 +119,16 @@ pub(super) fn places(sides: &[f32], line: f32) -> (f32, Vec<f32>, f32) {
 /// Draws a block ([`block`]) of the layer `l` from `y` down: its markers in the column of swatches
 /// `column` pixels wide from `x`, over one another from the largest, composited as one when the
 /// layer is see-through (`opacity`); then each one's leader, from its top to its label at
-/// `text_x`. A marker with no edge of its own gets one in the legend's `ink`, so that nested
-/// markers of one fill can be told apart. `size` times the default, `ppp` pixels a point.
+/// `text_x`, in `label_ink` and `face`. A marker with no edge of its own gets one in the legend's
+/// `ink`, so that nested markers of one fill can be told apart. `size` times the default, `ppp`
+/// pixels a point.
 pub(super) fn draw(
     pm: &mut Canvas,
     (x, y, column): (f32, f32, f32),
     (l, block): (&rustgis_map::Layer, &[(LegendEntry, Ink)]),
     (opacity, scale): (f32, f64),
     (size, ppp): (f32, f32),
-    (text_x, ink, face): (f32, Rgba, crate::text::Face),
+    (text_x, ink, label_ink, face): (f32, Rgba, Rgba, crate::text::Face),
 ) {
     let (base, middles, height) = places(&heights(block), LINE * size);
     let (cx, base) = (x + column / 2.0, y + base * ppp);
@@ -167,7 +168,7 @@ pub(super) fn draw(
         if let Some(path) = leader.finish() {
             pm.stroke_path(&path, &paint(ink, 1.0), &stroke, Transform::identity(), None);
         }
-        super::legend_line(pm, &en.label, (text_x, middle), LEGEND_LABEL_PT * size * 1.33 * ppp, ink, face);
+        super::legend_line(pm, &en.label, (text_x, middle), LEGEND_LABEL_PT * size * 1.33 * ppp, label_ink, face);
     }
 }
 

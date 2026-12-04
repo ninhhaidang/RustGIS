@@ -480,6 +480,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-subtitle", command_uses_legend_subtitle),
     ("layout-legend-patch-size", command_uses_legend_patch_size),
     ("layout-legend-font", command_uses_legend_font),
+    ("layout-legend-level-style", command_uses_legend_level_style),
     ("layout-legend-nested-sizes", command_uses_legend_nested_sizes),
     ("layout-extent-indicators", command_uses_extent_indicators),
     ("layout-extent-numbers", command_numbers_extents),
@@ -1594,6 +1595,23 @@ fn command_uses_legend_font(id: &str, params: &Value) -> bool {
     }
 }
 
+fn legends_with_styles(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.legend_uses_styles()
+}
+
+/// A layout command that gives a level of a legend's texts a weight or a colour (#3676): an older
+/// reader ignores the keys, and saves the legend again without them. `null` asks for what it draws.
+fn command_uses_legend_level_style(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => {
+            crate::cmd::layout::legend_styles_param(params, Default::default()).is_ok_and(|s| s != Default::default())
+        }
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"styles\""], legends_with_styles),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_legend_level_style)),
+        _ => false,
+    }
+}
+
 fn scale_bars_with_halo(e: &rustgis_map::layout::Element) -> bool {
     e.kind.scale_bar_uses_halo()
 }
@@ -2140,6 +2158,7 @@ fn project_needs_wkt(project: &Project) -> bool {
     let Project {
         first_layer: _,
         read_notices: _,
+        styles_unread: _,
         format: _,
         name: _,
         origin_id: _,
@@ -2274,6 +2293,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legend_subtitle_features), "layout-legend-subtitle"),
         (elements().any(legend_patch_features), "layout-legend-patch-size"),
         (elements().any(legends_with_font), "layout-legend-font"),
+        (elements().any(legends_with_styles), "layout-legend-level-style"),
         (elements().any(legend_nested_sizes_features), "layout-legend-nested-sizes"),
         (elements().any(extent_indicators_features), "layout-extent-indicators"),
         (elements().any(extent_numbers_features), "layout-extent-numbers"),
@@ -2753,6 +2773,9 @@ mod tests {
             "layout-legend-font" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "legend", "font": "serif"})).unwrap();
             }
+            "layout-legend-level-style" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "legend", "labelBold": true})).unwrap();
+            }
             "layout-north-arrow-font" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "northArrow", "font": "serif"})).unwrap();
             }
@@ -2784,6 +2807,7 @@ mod tests {
             "shaded-relief-generalize",
             "layout-legend-patch-size",
             "layout-legend-font",
+            "layout-legend-level-style",
             "layout-extent-numbers",
             "layout-north-arrow-font",
             "layout-scale-bar-font",
@@ -3258,6 +3282,7 @@ mod tests {
             (&["layout-legend-subtitle"], "layout.update", json!({"element": 1, "subtitle": "a"})),
             (&["layout-legend-patch-size"], "layout.update", json!({"element": 1, "patchWidth": 20})),
             (&["layout-legend-font"], "layout.addElement", json!({"kind": "legend", "font": "serif"})),
+            (&["layout-legend-level-style"], "layout.update", json!({"element": 1, "labelBold": true})),
             (&["layout-legend-order"], "layout.update", json!({"element": 1, "layerOrder": ["a"]})),
             (&["layout-legend-column-breaks"], "layout.update", json!({"element": 1, "columnBreaks": ["a"]})),
             (&["layout-legend-one-row"], "layout.update", json!({"element": 1, "oneRow": true})),
@@ -3638,6 +3663,7 @@ mod tests {
             "layout-scale-bar-font",
             "layout-scale-bar-halo",
             "layout-legend-font",
+            "layout-legend-level-style",
             "layout-north-arrow-halo",
             "layout-frame-border",
             "layout-text-size",

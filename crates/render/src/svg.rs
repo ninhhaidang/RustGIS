@@ -533,6 +533,7 @@ mod tests {
                 patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
                 font: Default::default(),
                 font_name: None,
+                styles: Default::default(),
             },
         );
         assert_eq!(picture_dpi(&layout, 600.0, |e| !written_as_svg(e)), 600.0);
@@ -588,6 +589,7 @@ mod tests {
                 patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
                 font: Default::default(),
                 font_name: None,
+                styles: Default::default(),
             },
         );
         let info = PageInfo::default();

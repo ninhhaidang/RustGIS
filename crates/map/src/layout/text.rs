@@ -53,6 +53,72 @@ pub(super) fn de_text_halo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Tex
     Ok(crate::symbology::lenient::<D, TextHalo>(d)?.unwrap_or_default())
 }
 
+/// How one level of a legend's texts is drawn (#3676); unset, as that level always has been.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct LegendLevel {
+    /// None keeps the level's own weight: bold for the title and the names over classes, regular
+    /// for a one-symbol layer's name and for the class labels.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub bold: Option<bool>,
+    /// None draws it in the legend's ink.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub color: Option<Rgba>,
+}
+
+/// A legend's levels of text (#3676): its title, its layers' names and its classes' labels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize)]
+pub struct LegendStyles {
+    #[serde(skip_serializing_if = "is_default")]
+    pub title: LegendLevel,
+    #[serde(skip_serializing_if = "is_default")]
+    pub layer: LegendLevel,
+    #[serde(skip_serializing_if = "is_default")]
+    pub label: LegendLevel,
+    /// A value read from a file could not be read and was left unset: [`Layout::clamp`] clears
+    /// this and counts the legend in [`LayoutRepairs::styles_unread`].
+    #[doc(hidden)]
+    #[serde(skip)]
+    pub damaged: bool,
+}
+
+/// A legend's levels as a file holds them. What can't be read (a damaged file's) is unset, so the
+/// project opens, and marks them [`LegendStyles::damaged`].
+pub(super) fn de_legend_styles<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LegendStyles, D::Error> {
+    use serde_json::Value;
+    let mut styles = LegendStyles::default();
+    let levels = match Value::deserialize(d)? {
+        Value::Null => return Ok(styles),
+        Value::Object(levels) => levels,
+        _ => return Ok(LegendStyles { damaged: true, ..styles }),
+    };
+    let LegendStyles { title, layer, label, damaged } = &mut styles;
+    let named = [("title", title), ("layer", layer), ("label", label)];
+    // A key not read here, at either depth, is a value left out too: the file's own count of
+    // unknown keys doesn't look under a value read as this one is.
+    *damaged |= levels.keys().any(|k| named.iter().all(|(key, _)| key != k));
+    for (key, level) in named {
+        let mut values = match levels.get(key) {
+            None | Some(Value::Null) => continue,
+            Some(Value::Object(values)) => values.clone(),
+            Some(_) => {
+                *damaged = true;
+                continue;
+            }
+        };
+        match values.remove("bold") {
+            None | Some(Value::Null) => {}
+            Some(Value::Bool(bold)) => level.bold = Some(bold),
+            Some(_) => *damaged = true,
+        }
+        if let Some(color) = values.remove("color").filter(|c| !c.is_null()) {
+            level.color = serde_json::from_value(color).ok();
+            *damaged |= level.color.is_none();
+        }
+        *damaged |= !values.is_empty();
+    }
+    Ok(styles)
+}
+
 /// Where a text element's lines sit across it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum TextAlign {
