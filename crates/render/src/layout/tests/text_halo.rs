@@ -125,7 +125,9 @@ fn a_texts_halo_is_recorded_as_copies_of_its_glyphs() {
 }
 
 /// A wide halo on small text reaches past the room a turned text is drawn in unless it is made
-/// for it: turned a quarter, it keeps the size it has upright.
+/// for it: turned a quarter, it keeps the size it has upright. Also runs in a child process with
+/// the built-in light font (`RUSTGIS_BUILTIN_FONTS=1`), whose 4 pt stems stay below half coverage
+/// on every platform (#3711).
 #[test]
 fn a_turned_texts_wide_halo_is_not_cut() {
     let small = |turn: f64| {
@@ -139,4 +141,14 @@ fn a_turned_texts_wide_halo_is_not_cut() {
     let [l, t, r, b] = halo_at(&page("III", at, true, small(0.0))).unwrap().0;
     let [tl, tt, tr, tb] = halo_at(&page("III", at, true, small(90.0))).unwrap().0;
     assert!(((tb - tt) as i32 - (r - l) as i32).abs() <= 2 && ((tr - tl) as i32 - (b - t) as i32).abs() <= 2);
+    #[cfg(not(target_arch = "wasm32"))]
+    if std::env::var_os("RUSTGIS_HALO_BUILTIN_CHILD").is_none() {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "layout::tests::text_halo::a_turned_texts_wide_halo_is_not_cut", "--nocapture"])
+            .env("RUSTGIS_HALO_BUILTIN_CHILD", "1")
+            .env("RUSTGIS_BUILTIN_FONTS", "1")
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{}\n{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr));
+    }
 }
