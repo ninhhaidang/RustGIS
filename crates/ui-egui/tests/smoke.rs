@@ -5898,7 +5898,7 @@ fn line_strokes_editor_edits_one_class() {
         h.state().session.map().layer_by_name("Rivers").unwrap().renderer.class_strokes(c).unwrap().len()
     };
     // The layer's strokes first; class 1 is marked as having its own.
-    h.query_all_by_role(egui::accesskit::Role::ComboBox).find(|n| n.value().as_deref() == Some("All classes")).unwrap().click();
+    h.query_all_by_role(egui::accesskit::Role::ComboBox).find(|n| n.value().as_deref() == Some("All classes")).unwrap().click_accesskit();
     h.step();
     // What it opened shows on the next frame.
     h.step();

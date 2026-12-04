@@ -4262,6 +4262,27 @@ fn unique_values_by_expression_keep_their_classes_and_say_scales() {
     let mark = s.notice_mark();
     s.run("layer.symbology", &json!({"layer": many, "type": "unique", "ramp": "Ember"})).unwrap();
     assert_eq!(classes(&s), n as usize, "every rule keeps its class, up to the limit");
+    // Classes asked for past the rule styles' 200 are kept too when applied again (#3586).
+    let mut many_ds = rustgis_data::Dataset::new(
+        "more",
+        rustgis_data::GeometryType::Point,
+        vec![rustgis_data::Field::new("v", rustgis_data::FieldType::Integer)],
+    );
+    for i in 0..300 {
+        many_ds.push(
+            Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(f64::from(i) / 10.0, 2.0))),
+            vec![rustgis_data::Value::Int(i64::from(i))],
+        );
+    }
+    let more = s.map_mut().add_dataset(many_ds);
+    s.run("layer.symbology", &json!({"layer": more, "type": "unique", "expression": "v * 2", "maxClasses": 1000})).unwrap();
+    let count = |s: &Session| match &s.map().layer(more).unwrap().renderer {
+        rustgis_map::Renderer::Unique { classes, expression: Some(_), .. } => classes.len(),
+        r => panic!("{r:?}"),
+    };
+    assert_eq!(count(&s), 300);
+    s.run("layer.symbology", &json!({"layer": more, "type": "unique", "ramp": "Ember"})).unwrap();
+    assert_eq!(count(&s), 300, "applied again by its expression, it keeps its 300 classes");
     let said = |s: &Session, what: &str| s.notices_since(mark).iter().any(|n| n.text.contains(what));
     assert!(!said(&s, "past the first"), "{:?}", s.notices_since(mark));
     assert!(!said(&s, "without a map scale"));
