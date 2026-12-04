@@ -22742,6 +22742,23 @@ fn a_layouts_page_takes_a_colour() {
     assert!(saved["layouts"].as_array().unwrap().last().unwrap().get("paper").is_none());
 }
 
+#[test]
+fn an_unknown_basemap_names_the_available_basemaps_without_changing_the_map() {
+    let mut s = Session::new(Project::default());
+    s.run("map.basemap", &json!({"name": "blank", "color": "#F1EADF"})).unwrap();
+    let before = serde_json::to_value(&s.project).unwrap();
+    let depth = s.undo_depth();
+    for name in ["nope", "none"] {
+        let error = s.run("map.basemap", &json!({"name": name})).unwrap_err();
+        assert!(error.contains(&format!("unknown basemap '{name}'")), "{error}");
+        for code in ["paper", "midnight", "ocean", "atlas", "blank"] {
+            assert!(error.contains(code), "{error} should name {code}");
+        }
+        assert_eq!(serde_json::to_value(&s.project).unwrap(), before);
+        assert_eq!(s.undo_depth(), depth);
+    }
+}
+
 /// A blank basemap's paper colour (#2532): kept until null or another basemap, opaque #RRGGBB only,
 /// a warning (not an error) when given with another basemap, and drawn in a layout's map frame.
 #[test]
