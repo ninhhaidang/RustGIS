@@ -52,6 +52,164 @@ impl ChartOrder {
     }
 }
 
+/// The shape a chart draws its bars' values as (#2860), from the same [`ChartData`]: its grouping,
+/// statistic, limit, Other bar and colours are the same whatever its form.
+///
+/// A form whose shapes are parts of a whole ([`ChartForm::is_whole`]) takes a grouped chart only
+/// summing or counting ([`chart_form_refusal`]), draws no shape for a value of zero or below
+/// ([`ChartData::without_area`]) and always the largest first. Each form but bars has a project
+/// capability of its own ([`ChartForm::capability`]), so an older reader refuses it rather than
+/// drawing bars.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ChartForm {
+    /// Bars running across or columns standing up.
+    #[default]
+    Bars,
+    /// A box per bar, its area in proportion to its value, laid out squarified ([`treemap`]).
+    Treemap,
+}
+
+impl ChartForm {
+    pub const ALL: [ChartForm; 2] = [ChartForm::Bars, ChartForm::Treemap];
+    pub fn code(self) -> &'static str {
+        match self {
+            ChartForm::Bars => "bars",
+            ChartForm::Treemap => "treemap",
+        }
+    }
+    pub fn from_code(s: &str) -> Option<ChartForm> {
+        ChartForm::ALL.into_iter().find(|f| f.code().eq_ignore_ascii_case(s.trim()))
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            ChartForm::Bars => "Bars",
+            ChartForm::Treemap => "Treemap",
+        }
+    }
+    /// Whether its shapes are parts of a whole, their sizes adding up to it: a grouped chart then
+    /// only sums or counts, and a value of zero or below has no shape.
+    pub fn is_whole(self) -> bool {
+        match self {
+            ChartForm::Bars => false,
+            ChartForm::Treemap => true,
+        }
+    }
+    /// The capability a project or layout file with a chart of this form requires, so that an
+    /// older reader refuses it rather than drawing its bars; none for bars.
+    pub fn capability(self) -> Option<&'static str> {
+        match self {
+            ChartForm::Bars => None,
+            ChartForm::Treemap => Some("layout-chart-treemap"),
+        }
+    }
+}
+
+/// Why a chart grouped by `group` and taking `statistic` can't be drawn in `form`; none when it
+/// can (#2860). A form whose shapes are parts of a whole ([`ChartForm::is_whole`]) needs its values
+/// to add up to one: a bar per feature does, and a grouped chart summing or counting. Commands
+/// refuse a form given otherwise and draw a chart a change leaves unable to take it as bars again,
+/// with this reason; a stored one that can't is drawn as bars ([`ElementKind::chart_form`]).
+pub fn chart_form_refusal(form: ChartForm, group: Option<&str>, statistic: StatKind) -> Option<&'static str> {
+    match group {
+        Some(_) if form.is_whole() && !matches!(statistic, StatKind::Sum | StatKind::Count) => {
+            Some("its shapes add up to the whole, which a mean, least or greatest of each group's features doesn't")
+        }
+        _ => None,
+    }
+}
+
+/// The boxes of a treemap of `values` in the box at `(x, y)`, `w` × `h` (#2860): each one's `(x,
+/// y, w, h)`, its area in proportion to its value, in the order given; none for a value that has
+/// no area (zero or below, or not finite). Laid out squarified (Bruls, Huizing and van Wijk,
+/// "Squarified Treemaps", 2000): rows along the box's shorter side, each row taking values while
+/// that keeps its boxes nearer square, in the order given from the top left. Values come largest
+/// first for boxes near square; in another order (a chart's Other bar last, which may be larger)
+/// they are laid out all the same. The values are taken as parts of the largest, so values near
+/// the largest number add up without passing it; a part so small it rounds to nothing keeps the
+/// smallest area there is, so every value with an area has a box, however thin.
+pub fn treemap(values: &[f64], (x, y, w, h): (f64, f64, f64, f64)) -> Vec<Option<(f64, f64, f64, f64)>> {
+    let mut out = vec![None; values.len()];
+    let largest = values.iter().copied().filter(|v| v.is_finite()).fold(0.0_f64, f64::max);
+    if !(largest > 0.0 && w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0) {
+        return out;
+    }
+    // Each value with an area, as a part of the largest (at most 1), and the box's area each takes.
+    let parts: Vec<(usize, f64)> = values
+        .iter()
+        .enumerate()
+        .filter(|(_, v)| v.is_finite() && **v > 0.0)
+        .map(|(i, v)| (i, (v / largest).max(f64::MIN_POSITIVE)))
+        .collect();
+    let total: f64 = parts.iter().map(|(_, p)| p).sum();
+    if total.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater) {
+        return out;
+    }
+    let scale = w * h / total;
+    let areas: Vec<(usize, f64)> = parts.into_iter().map(|(i, p)| (i, p * scale)).collect();
+    // The worst ratio of long side to short of a row of boxes of these areas along a side `side`.
+    let worst = |row: &[(usize, f64)], side: f64| {
+        let sum: f64 = row.iter().map(|(_, a)| a).sum();
+        let (lo, hi) = row.iter().fold((f64::INFINITY, 0.0_f64), |(lo, hi), (_, a)| (lo.min(*a), hi.max(*a)));
+        if !(sum > 0.0 && lo > 0.0 && side > 0.0) {
+            return f64::INFINITY;
+        }
+        let (s2, sum2) = (side * side, sum * sum);
+        (s2 * hi / sum2).max(sum2 / (s2 * lo))
+    };
+    let (mut bx, mut by, mut bw, mut bh) = (x, y, w, h);
+    let mut at = 0;
+    while at < areas.len() {
+        let side = bw.min(bh);
+        let mut end = at + 1;
+        while let Some(row) = areas.get(at..=end)
+            && areas.get(at..end).is_some_and(|before| worst(row, side) <= worst(before, side))
+        {
+            end += 1;
+        }
+        let Some(row) = areas.get(at..end) else { break };
+        let last = end >= areas.len();
+        let sum: f64 = row.iter().map(|(_, a)| a).sum();
+        // The last row takes what is left, so the boxes fill the whole box whatever the rounding.
+        let wide = bw >= bh;
+        let thick = if last { if wide { bw } else { bh } } else { (sum / side).min(if wide { bw } else { bh }) };
+        let mut along = 0.0;
+        for (n, (i, a)) in row.iter().enumerate() {
+            // The last box of a row ends at the row's end.
+            // A row whose areas round to nothing shares its side evenly.
+            let share = if sum > 0.0 { a / sum } else { 1.0 / row.len() as f64 };
+            let len = if n + 1 == row.len() { side - along } else { share * side };
+            let b = if wide { (bx, by + along, thick, len) } else { (bx + along, by, len, thick) };
+            if let Some(slot) = out.get_mut(*i) {
+                *slot = Some(b);
+            }
+            along += len;
+        }
+        if wide {
+            (bx, bw) = (bx + thick, (bw - thick).max(0.0));
+        } else {
+            (by, bh) = (by + thick, (bh - thick).max(0.0));
+        }
+        at = end;
+    }
+    out
+}
+
+/// The ink written on a chart's shape of colour `fill` (#2860): black or white, whichever contrasts
+/// more with it (by WCAG's relative luminance), a see-through fill taken over `behind`, what the
+/// page shows under the chart (its paper, or the element's background).
+pub fn chart_ink_on(fill: Rgba, behind: Rgba) -> Rgba {
+    let a = f64::from(fill.a()) / 255.0;
+    let channel = |c: u8, under: u8| {
+        // Over what is behind it, then from sRGB to linear light.
+        let v = (f64::from(c) / 255.0) * a + (f64::from(under) / 255.0) * (1.0 - a);
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let l = 0.2126 * channel(fill.r(), behind.r()) + 0.7152 * channel(fill.g(), behind.g()) + 0.0722 * channel(fill.b(), behind.b());
+    // Contrast with black (l + 0.05) / 0.05 against white's 1.05 / (l + 0.05): equal at about 0.179.
+    if (l + 0.05) * (l + 0.05) >= 1.05 * 0.05 { Rgba::rgb(0, 0, 0) } else { Rgba::rgb(0xFF, 0xFF, 0xFF) }
+}
+
 /// The most decimals a chart writes its values with.
 pub const MAX_CHART_DECIMALS: u8 = 6;
 
@@ -73,6 +231,11 @@ pub struct ChartLook {
     pub hide_labels: bool,
     /// The line round each bar, as it is read ([`chart_outline`]); none, no line.
     pub bar_outline: Option<ChartOutline>,
+    /// The form it is drawn in, as it is read ([`ElementKind::chart_form`]).
+    pub form: ChartForm,
+    /// What the page shows under it, opaque: its paper, or its element's background over that.
+    /// White unless the page that draws it says otherwise; a treemap's ink is chosen over it.
+    pub paper: Rgba,
 }
 
 /// A chart's bar outline (#2487 part 4b): its colour and width in points. A key left out of a
@@ -115,6 +278,8 @@ impl Default for ChartLook {
             max: None,
             hide_labels: false,
             bar_outline: None,
+            form: ChartForm::Bars,
+            paper: Rgba::rgb(0xFF, 0xFF, 0xFF),
         }
     }
 }
@@ -196,6 +361,16 @@ pub struct ChartData {
     pub whole: usize,
     /// Its stack field isn't in the layer (deleted since, say): its bars are drawn whole.
     pub stack_gone: bool,
+}
+
+impl ChartData {
+    /// The bars whose value is zero or below, which a form drawing parts of a whole
+    /// ([`ChartForm::is_whole`]) draws no shape for: they have no area. A value that isn't finite
+    /// is counted too, as [`treemap`] draws no box for it, though a chart's data holds none (its
+    /// statistics past a number's range are left out and counted in `out_of_range`).
+    pub fn without_area(&self) -> usize {
+        self.bars.iter().filter(|(v, _)| !v.is_finite() || v.partial_cmp(&0.0) != Some(std::cmp::Ordering::Greater)).count()
+    }
 }
 
 /// The most values of a stack field a chart's key lists, one per colour of

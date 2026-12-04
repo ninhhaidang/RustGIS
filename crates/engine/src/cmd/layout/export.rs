@@ -133,7 +133,7 @@ pub(super) fn layout_page(
         s.warn(note);
     }
     for note in chart_notice_lines(&layout, &charts) {
-        s.warn(note);
+        say_chart_note(s, note);
     }
     if let Some(note) = rustgis_render::layout::credit_notice(&credits, false) {
         s.warn(note);
@@ -154,7 +154,7 @@ pub(super) fn layout_page(
 
 /// [`chart_notices`] of the charts of `layout` a drawing of it drew, as [`chart_notice_lines_in`]
 /// words them.
-fn chart_notice_lines(layout: &Layout, drawn: &[rustgis_render::layout::DrawnChart]) -> Vec<String> {
+fn chart_notice_lines(layout: &Layout, drawn: &[rustgis_render::layout::DrawnChart]) -> Vec<ChartNote> {
     chart_notice_lines_in(drawn.iter().map(|chart| (None, layout, chart)))
 }
 
@@ -162,10 +162,12 @@ fn chart_notice_lines(layout: &Layout, drawn: &[rustgis_render::layout::DrawnCha
 /// order first met, naming the charts it is true of by name and id, each once whatever the pages:
 /// the first ten, and how many more. A chart given its layout's index, as a report's pages give
 /// it, is named with that layout, and is another chart than one of the same id in another layout.
+/// Each keeps the code of the loss it says ([`ChartNote`]); those of one code are joined in one,
+/// each chart named with its own counts, so an export says each kind of loss once.
 pub(in crate::cmd) fn chart_notice_lines_in<'a>(
     drawn: impl IntoIterator<Item = (Option<usize>, &'a Layout, &'a rustgis_render::layout::DrawnChart)>,
-) -> Vec<String> {
-    let mut said: Vec<(String, Vec<((Option<usize>, u32), String)>)> = Vec::new();
+) -> Vec<ChartNote> {
+    let mut said: Vec<(ChartNote, Vec<((Option<usize>, u32), String)>)> = Vec::new();
     for (li, layout, (id, data)) in drawn {
         let Some(e) = layout.element(*id) else { continue };
         let mut named = format!("\"{}\" ({id})", crate::project::short_name(&e.name));
@@ -181,16 +183,19 @@ pub(in crate::cmd) fn chart_notice_lines_in<'a>(
             }
         }
     }
-    said.into_iter()
-        .map(|(note, charts)| {
-            let n = charts.len();
-            let mut names = charts.into_iter().take(10).map(|(_, named)| named).collect::<Vec<_>>().join(", ");
-            if n > 10 {
-                names.push_str(&format!(" and {} more", n - 10));
-            }
-            if n == 1 { format!("Chart {names}: {note}") } else { format!("{n} charts ({names}): {note}") }
-        })
-        .collect()
+    one_per_code(
+        said.into_iter()
+            .map(|(note, charts)| {
+                let n = charts.len();
+                let mut names = charts.into_iter().take(10).map(|(_, named)| named).collect::<Vec<_>>().join(", ");
+                if n > 10 {
+                    names.push_str(&format!(" and {} more", n - 10));
+                }
+                let (note, code) = note;
+                (if n == 1 { format!("Chart {names}: {note}") } else { format!("{n} charts ({names}): {note}") }, code)
+            })
+            .collect(),
+    )
 }
 
 /// The section lines an export doesn't draw, each with the pages it is missing from.
@@ -378,7 +383,7 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
         s.warn(note);
     }
     for note in chart_notice_lines(&saved, &charts) {
-        s.warn(note);
+        say_chart_note(s, note);
     }
     if let Some(note) = rustgis_render::layout::credit_notice(&credits, false) {
         s.warn(note);
@@ -656,7 +661,7 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
         s.warn(note);
     }
     for note in chart_notes {
-        s.warn(note);
+        say_chart_note(s, note);
     }
     if let Some(note) = rustgis_render::layout::credit_notice(&credits, false) {
         s.warn(note);

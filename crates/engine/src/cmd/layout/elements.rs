@@ -358,6 +358,8 @@ pub(crate) fn color(p: &Value, k: &str, d: Rgba) -> Result<Rgba, String> {
 pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResult {
     const NO_PICTURE: &str = "a picture needs an image or a path";
     let kind = ps(p, "kind").ok_or("kind is required")?;
+    // What a new chart says of its form and of the keys its form doesn't read (#2860).
+    let mut chart_said: Vec<String> = Vec::new();
     // A profile reads its own keys (#2863 part 2), several of them other kinds' too.
     if kind == "profile" {
         return add_profile(s, p);
@@ -675,6 +677,11 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
             if let Some(said) = stack_or_refuse(p, &mut o)? {
                 return Err(said);
             }
+            // So is its form: a new chart's form is the one given, so one it can't take is refused
+            // (the error) rather than let go; whatever else it says is said. The keys it doesn't read
+            // are kept, and said.
+            chart_said.extend(form_or_refuse(p, &mut o, true)?);
+            chart_said.extend(unread_by_form(p, &o));
             // Not given: the first numeric field, or for a count the field it groups by.
             let field = match given_name(p, "field", "a field's name")? {
                 Some(fl) => ds.field_index(fl).and_then(|i| ds.fields.get(i)).ok_or_else(|| format!("no field '{fl}'"))?,
@@ -711,6 +718,7 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
                 max: o.max,
                 hide_labels: o.hide_labels,
                 bar_outline: o.bar_outline,
+                form: o.form,
             };
             ("Chart Frame", place(p, l, (pw * 0.55, ph * 0.6, pw * 0.4, ph * 0.35))?, k)
         }
@@ -884,6 +892,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
         say_raster_keys(s, i, id);
     }
     if kind == "chart" {
+        for said in chart_said {
+            s.notify(said, false);
+        }
         say_chart_losses(s, i, id);
     }
     say_table_cut(s, i, id);
@@ -1411,6 +1422,7 @@ const ADD_CHART_KEYS: &[&str] = &[
     "max",
     "hideLabels",
     "barOutline",
+    "form",
 ];
 
 /// Keys read by `layout.addElement` for a rectangle (#3074).
@@ -1837,7 +1849,7 @@ mod tests {
             json!({"kind": "dynamicText", "text": "{map}", "size": 10}),
             json!({"kind": "picture", "image": PNG, "x": 10, "y": 10, "w": 20, "h": 20}),
             json!({"kind": "table", "frame": frame, "layer": "Countries", "rows": 5, "color": "#112233"}),
-            json!({"kind": "chart", "frame": frame, "layer": "Countries", "field": "pop_est", "color": "#112233", "label": "name", "group": "continent", "statistic": "sum", "order": "ascending", "bars": 5, "other": true, "orientation": "vertical", "values": true, "decimals": 1, "title": "T", "barColor": "#445566", "labelAlign": "right", "classes": false, "mirror": true, "max": 1e9, "hideLabels": true, "barOutline": {"width": 1}}),
+            json!({"kind": "chart", "frame": frame, "layer": "Countries", "field": "pop_est", "color": "#112233", "form": "bars", "label": "name", "group": "continent", "statistic": "sum", "order": "ascending", "bars": 5, "other": true, "orientation": "vertical", "values": true, "decimals": 1, "title": "T", "barColor": "#445566", "labelAlign": "right", "classes": false, "mirror": true, "max": 1e9, "hideLabels": true, "barOutline": {"width": 1}}),
             json!({"kind": "rectangle", "x": 10, "y": 10, "w": 30, "h": 20, "fill": "#112233", "outline": "#445566", "width": 2, "radius": 3, "dash": [4, 2]}),
             json!({"kind": "ellipse", "x": 10, "y": 10, "w": 30, "h": 20, "fill": "#112233", "color": "#445566", "width": 2, "dash": [4, 2]}),
             json!({"kind": "circle", "x": 10, "y": 10, "fill": "#112233", "outline": "#445566", "width": 2}),

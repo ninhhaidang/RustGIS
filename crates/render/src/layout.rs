@@ -8,10 +8,10 @@ use rustgis_data::GeometryType;
 use rustgis_data::query::{Env, SeriesPage};
 use rustgis_geom::{Coord, Extent};
 use rustgis_map::layout::{
-    ArrowStyle, COLORBAR_TEXT_PT, ChartLook, ColorScale, ElementKind, FrameShape, GRID_LABEL_PT, Grid, GridKind, INK, LAYOUT_TEXT_SIZE,
-    LEGEND_TEXT_PT, Layout, LegendFit, LineHead, MAX_LEGEND_COLUMNS, Orientation, PT_PER_MM, SCALE_BAR_TEXT_PT, ScaleBarFit, ScaleBarStyle,
-    ScaleLabelPosition, ScaleUnits, Section, SectionLine, TableRows, TextAlign, TextCase, TextHalo, TextVAlign, TickSide,
-    UnitLabelPosition, frame_camera, layout_text_in_range, layout_text_scale, legend_columns_in_range,
+    ArrowStyle, COLORBAR_TEXT_PT, ChartForm, ChartLook, ColorScale, ElementKind, FrameShape, GRID_LABEL_PT, Grid, GridKind, INK,
+    LAYOUT_TEXT_SIZE, LEGEND_TEXT_PT, Layout, LegendFit, LineHead, MAX_LEGEND_COLUMNS, Orientation, PT_PER_MM, SCALE_BAR_TEXT_PT,
+    ScaleBarFit, ScaleBarStyle, ScaleLabelPosition, ScaleUnits, Section, SectionLine, TableRows, TextAlign, TextCase, TextHalo, TextVAlign,
+    TickSide, UnitLabelPosition, frame_camera, layout_text_in_range, layout_text_scale, legend_columns_in_range,
 };
 use rustgis_map::symbology::LegendEntry;
 use rustgis_map::{Map, Rgba};
@@ -908,7 +908,11 @@ fn draw_page(
                 match data {
                     Some(data) => {
                         drawn_chart(e.id, &data);
-                        let look = e.kind.chart_look().unwrap_or_default();
+                        // What the page shows under it: its paper, and its background over that.
+                        let paper = layout.paper.unwrap_or(Rgba::rgb(0xFF, 0xFF, 0xFF));
+                        let paper =
+                            e.background.as_ref().map_or(paper, |b| paper.lerp(b.fill.with_alpha(255), f64::from(b.fill.a()) / 255.0));
+                        let look = ChartLook { paper, ..e.kind.chart_look().unwrap_or_default() };
                         chart(&mut pm, r, &data, &look, color.unwrap_or(INK), ppp, layout.decimal_comma)
                     }
                     None => placeholder(&mut pm, r, "Chart", ppp),

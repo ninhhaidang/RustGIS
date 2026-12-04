@@ -167,6 +167,12 @@ loss_codes! {
         "Text characters were left out of a drawing because the fonts available to RustGIS do not have glyphs for them.",
         "Make a font that covers those characters available to RustGIS and draw or export again. For Japanese, Chinese or Korean, try Noto Sans CJK.",
     ),
+    DroppedChartShape => (
+        "dropped.chart-shape",
+        Dropped,
+        "A layout chart did not draw some of its values in full: a treemap draws no box for a value of zero or below, a box too small for its name without it, a box drawn under a point across not to its share, and nothing but its placeholder when its title leaves its boxes no room.",
+        "Give the chart a larger box, a shorter title, shorter names or fewer bars (a lower \"bars\" count, with an Other bar). A chart of a bar per feature can leave its values of zero and below out with a definition query; a grouped chart can't, as the query changes each group's sum."
+    ),
     ChangedCsvGuard => (
         "changed.csv-guard",
         Changed,

@@ -258,6 +258,8 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         Some((o, f, said)) => (Some(o), f, said),
         None => (None, None, Vec::new()),
     };
+    // What its form doesn't read of what it is given (#2860), kept for its bars.
+    let chart_unread = new_chart.as_ref().and_then(|o| unread_by_form(p, o));
     // A colorbar's new layer must be a raster in its frame's map; empty follows the top visible
     // raster with a colour scale, not drawn by classes.
     let colorbar = {
@@ -969,6 +971,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             max,
             hide_labels,
             bar_outline,
+            form,
             ..
         } => {
             if let Some((l, f)) = &checked {
@@ -982,7 +985,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
                 (*orientation, *values, *decimals, *title, *bar_color, *label_align) =
                     (o.orientation, o.values, o.decimals, o.title, o.bar_color, o.label_align);
                 (*classes, *stack) = (o.classes, o.stack);
-                (*mirror, *max, *hide_labels, *bar_outline) = (o.mirror, o.max, o.hide_labels, o.bar_outline);
+                (*mirror, *max, *hide_labels, *bar_outline, *form) = (o.mirror, o.max, o.hide_labels, o.bar_outline, o.form);
             }
             if let Some(f) = chart_field {
                 *field = f;
@@ -1034,8 +1037,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     // A chart told what to draw, or coloured by classes, says what it leaves out of it.
     // Given a maximum, it says the bars past it.
+    if let Some(said) = chart_unread {
+        s.notify(said, false);
+    }
+    // Drawn in another form, it says what that form leaves out (#2860).
     if !chart_said.is_empty()
-        || ((checked.is_some() || gives_chart_data(p) || b(p, "classes") == Some(true) || gives(p, "max")) && is_chart(s, li, id))
+        || ((checked.is_some() || gives_chart_data(p) || b(p, "classes") == Some(true) || gives(p, "max") || gives(p, "form"))
+            && is_chart(s, li, id))
     {
         for said in chart_said {
             s.warn(said);

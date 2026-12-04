@@ -307,6 +307,15 @@ object without a width or with one above 0 require it too (only a chart takes th
 a width of 0 need nothing. A saved `layout.import` whose `text` has such a chart requires it as
 well.
 
+Projects with a layout chart drawn as a treemap (`"form": "treemap"` on a chart element)
+require `layout-chart-treemap`, so an older reader refuses them instead of drawing its bars and
+saving the chart again without (#2860). It is required whenever the form is stored, even where
+the chart draws bars (grouped and taking a mean, minimum or maximum, which commands refuse or
+turn back to bars). Saved `layout.addElement` commands for a chart and `layout.update` commands
+that set `"form": "treemap"` require it too (only a chart takes the key); `"bars"` and `null` need
+nothing. A saved `layout.import` whose `text` has such a chart requires it as well. Each further
+form takes a capability of its own (`ChartForm::capability`).
+
 Projects saved with a layout open (`open_layout`) require `project-open-layout`, so an older
 reader refuses them instead of saving them again without it (#3446). A project saved on the map
 view has no such key and requires nothing for it.

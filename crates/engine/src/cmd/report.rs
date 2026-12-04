@@ -1551,7 +1551,7 @@ fn say_report_unfitted(s: &mut Session, kept: &[(usize, rustgis_render::layout::
 fn say_report_charts(s: &mut Session, kept: &[(usize, rustgis_render::layout::DrawnChart)]) {
     let drawn = kept.iter().filter_map(|(li, chart)| Some((Some(*li), s.project.layouts.get(*li)?, chart)));
     for note in super::layout::chart_notice_lines_in(drawn) {
-        s.warn(note);
+        super::layout::say_chart_note(s, note);
     }
 }
 

@@ -5,7 +5,8 @@ use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::Ui;
 use rustgis_engine::map::layout::{
-    ChartOrder, Element, ElementKind, Layout, MAX_CHART_BARS, MAX_CHART_DECIMALS, Orientation, TextAlign, chart_stack_refusal,
+    ChartForm, ChartOrder, Element, ElementKind, Layout, MAX_CHART_BARS, MAX_CHART_DECIMALS, Orientation, TextAlign, chart_form_refusal,
+    chart_stack_refusal,
 };
 use rustgis_engine::map::report::StatKind;
 use serde_json::{Value, json};
@@ -36,10 +37,9 @@ pub(super) fn chart_rows(
         label_align,
         classes,
         stack,
-        mirror,
-        max,
         hide_labels,
         bar_outline,
+        form,
         ..
     } = &e.kind
     else {
@@ -101,8 +101,24 @@ pub(super) fn chart_rows(
         }
     }
     ui.end_row();
+    // The shape it draws its values as (#2860): a form whose shapes add up to a whole is offered
+    // only where they do. The rows below that only bars read are hidden in another form.
+    let drawn = e.kind.chart_form().unwrap_or_default();
+    let input_label = ui.label(tl!("Form"));
+    let items: Vec<_> = ChartForm::ALL
+        .into_iter()
+        .filter(|f| chart_form_refusal(*f, group.as_deref(), *statistic).is_none())
+        // A stored form it can't take (from a file) is drawn as bars: Bars isn't marked, so picking
+        // it stores what it draws.
+        .map(|f| (tl!(f.label()).to_string(), f == drawn && f == *form, json!(f.code())))
+        .collect();
+    if let Some(v) = choice(ui, ("chart_form", id), input_label.id, tl!(drawn.label()), &items) {
+        update(app, json!({"form": v}));
+    }
+    ui.end_row();
+    let bars_only = drawn == ChartForm::Bars;
     // Grouped, summing or counting: stacked by another field (#2487 part 3b).
-    if group.is_some() && matches!(statistic, StatKind::Sum | StatKind::Count) {
+    if bars_only && group.is_some() && matches!(statistic, StatKind::Sum | StatKind::Count) {
         let input_label = ui.label(tl!("Stack by"));
         // Only the fields it can stack by: not the one it groups by.
         let takes = |v: &Value| v.as_str().is_none_or(|f| f.is_empty() || chart_stack_refusal(group.as_deref(), *statistic, f).is_none());
@@ -112,12 +128,14 @@ pub(super) fn chart_rows(
         }
         ui.end_row();
     }
-    let input_label = ui.label(tl!("Order"));
-    let items: Vec<_> = ChartOrder::ALL.into_iter().map(|o| (tl!(o.label()).to_string(), o == *order, json!(o.code()))).collect();
-    if let Some(v) = choice(ui, ("chart_order", id), input_label.id, tl!(order.label()), &items) {
-        update(app, json!({"order": v}));
+    if bars_only {
+        let input_label = ui.label(tl!("Order"));
+        let items: Vec<_> = ChartOrder::ALL.into_iter().map(|o| (tl!(o.label()).to_string(), o == *order, json!(o.code()))).collect();
+        if let Some(v) = choice(ui, ("chart_order", id), input_label.id, tl!(order.label()), &items) {
+            update(app, json!({"order": v}));
+        }
+        ui.end_row();
     }
-    ui.end_row();
     let input_label = ui.label(tl!("Bars"));
     let mut n = *bars as u64;
     let drag = Dragged::lend(ui, drag_key("bars"), &mut n);
@@ -138,7 +156,7 @@ pub(super) fn chart_rows(
     ui.end_row();
     // How it draws its bars (#2487).
     let vertical = *orientation == Orientation::Vertical;
-    if let Some(o) = orientation_row(ui, *orientation) {
+    if bars_only && let Some(o) = orientation_row(ui, *orientation) {
         update(app, json!({"orientation": o}));
     }
     // Its own title is typed below; picking it starts from the title it is given.
@@ -201,6 +219,67 @@ pub(super) fn chart_rows(
         update(app, json!({"barColor": crate::theme::rgba(c).hex()}));
     }
     ui.end_row();
+    if bars_only {
+        facing_rows(app, ui, layout, li, e, update);
+    }
+    // A line round each bar (#2487 part 4b): its colour and width once drawn.
+    let input_label = ui.label(tl!("Bar outline"));
+    ui.horizontal(|ui| {
+        let shown = rustgis_engine::map::layout::chart_outline(*bar_outline);
+        let mut on = shown.is_some();
+        if ui.checkbox(&mut on, "").labelled_by(input_label.id).changed() {
+            update(app, json!({"barOutline": if on { json!({}) } else { Value::Null }}));
+        }
+        if let Some(o) = shown {
+            let mut c = crate::theme::c32(o.color);
+            let resp = crate::widgets::color_button(ui, &mut c);
+            if resp.changed() {
+                crate::widgets::one_step_per_press(app, &resp);
+                update(app, json!({"barOutline": {"color": crate::theme::rgba(c).hex()}}));
+            }
+            let mut w = o.width;
+            let drag = Dragged::lend(ui, drag_key("barOutline"), &mut w);
+            let max = rustgis_engine::map::layout::MAX_CHART_OUTLINE_WIDTH;
+            let r = ui
+                .add(
+                    egui::DragValue::new(&mut w)
+                        .update_while_editing(false)
+                        // From 0, as the commands take it: any saved width
+                        // shows as it is, and 0 takes the outline off.
+                        .range(0.0..=max)
+                        .speed(0.05)
+                        .max_decimals(2)
+                        .suffix(" pt"),
+                )
+                .labelled_by(input_label.id);
+            // A width typed and left as the box is turned off in the same
+            // frame is let go: sent after the null, it would bring the outline
+            // back. `settled` still runs, so the edit is cleared.
+            if drag.settled(ui, &r, &mut w) && on && (w - o.width).abs() > 1e-6 {
+                update(app, json!({"barOutline": {"width": w}}));
+            }
+        }
+    });
+    ui.end_row();
+    // Columns have their labels centred under them.
+    if bars_only && !vertical && !*hide_labels {
+        ui.label(tl!("Labels"));
+        ui.horizontal(|ui| {
+            let right = *label_align == TextAlign::Right;
+            for (text, v) in [("Left", false), ("By the bars", true)] {
+                if ui.selectable_label(right == v, tl!(text)).clicked() && right != v {
+                    update(app, json!({"labelAlign": if v { "right" } else { "left" }}));
+                }
+            }
+        });
+        ui.end_row();
+    }
+}
+
+/// A chart's rows for facing another (#2487 part 4), which only bars read.
+fn facing_rows(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
+    let ElementKind::Chart { frame, layer, mirror, max, hide_labels, .. } = &e.kind else { return };
+    let drag_key = |field: &str| number_key(li, e.id, field);
     // Facing another chart (#2487 part 4): its labels left out, its bars the other
     // way round, on a scale it shares.
     let input_label = ui.label(tl!("Hide labels"));
@@ -247,56 +326,4 @@ pub(super) fn chart_rows(
         }
     });
     ui.end_row();
-    // A line round each bar (#2487 part 4b): its colour and width once drawn.
-    let input_label = ui.label(tl!("Bar outline"));
-    ui.horizontal(|ui| {
-        let shown = rustgis_engine::map::layout::chart_outline(*bar_outline);
-        let mut on = shown.is_some();
-        if ui.checkbox(&mut on, "").labelled_by(input_label.id).changed() {
-            update(app, json!({"barOutline": if on { json!({}) } else { Value::Null }}));
-        }
-        if let Some(o) = shown {
-            let mut c = crate::theme::c32(o.color);
-            let resp = crate::widgets::color_button(ui, &mut c);
-            if resp.changed() {
-                crate::widgets::one_step_per_press(app, &resp);
-                update(app, json!({"barOutline": {"color": crate::theme::rgba(c).hex()}}));
-            }
-            let mut w = o.width;
-            let drag = Dragged::lend(ui, drag_key("barOutline"), &mut w);
-            let max = rustgis_engine::map::layout::MAX_CHART_OUTLINE_WIDTH;
-            let r = ui
-                .add(
-                    egui::DragValue::new(&mut w)
-                        .update_while_editing(false)
-                        // From 0, as the commands take it: any saved width
-                        // shows as it is, and 0 takes the outline off.
-                        .range(0.0..=max)
-                        .speed(0.05)
-                        .max_decimals(2)
-                        .suffix(" pt"),
-                )
-                .labelled_by(input_label.id);
-            // A width typed and left as the box is turned off in the same
-            // frame is let go: sent after the null, it would bring the outline
-            // back. `settled` still runs, so the edit is cleared.
-            if drag.settled(ui, &r, &mut w) && on && (w - o.width).abs() > 1e-6 {
-                update(app, json!({"barOutline": {"width": w}}));
-            }
-        }
-    });
-    ui.end_row();
-    // Columns have their labels centred under them.
-    if !vertical && !*hide_labels {
-        ui.label(tl!("Labels"));
-        ui.horizontal(|ui| {
-            let right = *label_align == TextAlign::Right;
-            for (text, v) in [("Left", false), ("By the bars", true)] {
-                if ui.selectable_label(right == v, tl!(text)).clicked() && right != v {
-                    update(app, json!({"labelAlign": if v { "right" } else { "left" }}));
-                }
-            }
-        });
-        ui.end_row();
-    }
 }
