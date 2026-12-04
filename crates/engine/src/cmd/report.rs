@@ -1429,9 +1429,9 @@ fn keep_tables(s: &Session, kept: &mut Vec<(usize, rustgis_render::layout::Table
     for mut table in rustgis_render::layout::tables_cut(layout, &s.project.maps, dpi) {
         table.layout = Some(layout.name.clone());
         match kept.iter_mut().find(|(at, t)| *at == li && t.id == table.id) {
-            // Not cut where it was first seen, it is counted where it is.
-            Some((_, t)) if !t.is_cut() => *t = table,
-            Some(_) => {}
+            // Not cut where it was first seen, it is counted where it is; a layer read in place
+            // anywhere is said.
+            Some((_, t)) => t.merge(table),
             None => kept.push((li, table)),
         }
     }

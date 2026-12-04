@@ -886,6 +886,80 @@ fn one_tables_cut_is_its_own_of_the_pages() {
     }
 }
 
+/// A table of a layer read in place lists the rows its frame read, so it says so (#3449); a held
+/// layer's says nothing.
+#[test]
+fn a_table_of_a_layer_read_in_place_is_counted_as_partial() {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, Value};
+    let layer = |name: &str| {
+        let mut ds = Dataset::new(name, GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
+        for n in 0..3 {
+            ds.push(Some(Geometry::Point(Coord::new(0.0, 0.0))), vec![Value::Int(n)]);
+        }
+        ds
+    };
+    let mut map = Map::new("m");
+    for name in ["Held", "Streamed", "Other"] {
+        map.add_dataset(layer(name));
+    }
+    for l in map.layers.iter_mut().filter(|l| l.name != "Held") {
+        l.source = Some(Default::default());
+    }
+    let mut layout = Layout::new("Page", 120.0, 90.0);
+    let frame = serde_json::json!({"MapFrame": {"map": "m", "center": {"x": 0, "y": 0}, "scale": 2000000}});
+    let frame = layout.add("Frame", (0.0, 0.0, 50.0, 50.0), serde_json::from_value(frame).unwrap());
+    let table = |name: &str| serde_json::from_value(serde_json::json!({"Table": {"frame": frame, "layer": name, "rows": 3}})).unwrap();
+    let held = layout.add("Held table", (60.0, 0.0, 50.0, 30.0), table("Held"));
+    let one = layout.add("Streamed table", (60.0, 30.0, 50.0, 30.0), table("Streamed"));
+    let maps = [map];
+    let found = tables_cut(&layout, &maps, 96.0);
+    assert_eq!(found.iter().map(|t| t.id).collect::<Vec<_>>(), [one]);
+    assert_eq!(table_cut(&layout, held, &maps, 96.0), None);
+    assert_eq!(found.first().and_then(|t| t.in_place.as_deref()), Some("Streamed"));
+    assert_eq!(
+        table_notices(&found).collect::<Vec<_>>(),
+        [format!(
+            "Table \"Streamed table\" ({one}): its layer \"Streamed\" is read in place, so it lists only the rows its map frame has read for its view; use Load All Features (layer.loadAll) to list every row"
+        )]
+    );
+    let two = layout.add("Other table", (60.0, 60.0, 50.0, 30.0), table("Other"));
+    let found = tables_cut(&layout, &maps, 96.0);
+    let said = table_notices(&found).collect::<Vec<_>>();
+    assert_eq!(
+        said,
+        [format!(
+            "2 tables list only part of layers read in place, the rows their map frames have read for their views: \"Streamed table\" ({one}) of \"Streamed\"; \"Other table\" ({two}) of \"Other\"; use Load All Features (layer.loadAll) to list every row"
+        )]
+    );
+}
+
+/// A table counted again on a later page keeps the first page's cut and any page's layer read in
+/// place (#3449).
+#[test]
+fn a_table_counted_on_a_later_page_keeps_its_cut_and_its_layer_read_in_place() {
+    let page = |rows: (usize, usize), in_place: Option<&str>| TableCut {
+        id: 1,
+        name: "T".into(),
+        layout: None,
+        rows,
+        cols: (2, 2),
+        lost_sort: None,
+        in_place: in_place.map(str::to_string),
+    };
+    // Cut on the first page, in place on the second: both.
+    let mut t = page((8, 20), None);
+    t.merge(page((1, 1), Some("L")));
+    assert_eq!((t.rows, t.in_place.as_deref()), ((8, 20), Some("L")));
+    // In place on the first, cut on the second: both.
+    let mut t = page((1, 1), Some("L"));
+    t.merge(page((8, 20), None));
+    assert_eq!((t.rows, t.in_place.as_deref()), ((8, 20), Some("L")));
+    // Neither on the first, the second's box counts.
+    let mut t = page((20, 20), None);
+    t.merge(page((8, 20), None));
+    assert_eq!((t.rows, t.in_place), ((8, 20), None));
+}
+
 /// A table sorted, or of the selected features alone, draws those rows in that order, striped by
 /// their place in the table (#3409).
 #[test]

@@ -1047,6 +1047,9 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   to the table's box or to what it lists says so, as an export and a report do. When its box doesn't
   hold the rows and columns it is asked to show, adding or changing the table says how many it
   shows, and so does an export or a report.
+  A layer read in place lists only the rows its map frame has read for its view (a map series, the
+  rows of each page), which adding or changing the table, an export and a report say; **Load All
+  Features** lists every row.
 - **Chart frame**: a bar chart of a layer of the frame's map, of the features its definition query
   keeps on the page (display filters and the time window don't narrow it). Its properties pick the
   **Layer** and the numeric **Field**, and by default draw a bar per feature, the largest first,

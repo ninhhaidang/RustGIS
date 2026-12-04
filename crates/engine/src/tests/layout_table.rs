@@ -498,6 +498,104 @@ fn an_export_counts_a_layer_read_in_place_after_drawing_it() {
     }
 }
 
+/// What exporting to `ext` says of a table whose layer is read in place (#3449).
+fn in_place_said(s: &mut Session, ext: &str) -> Vec<String> {
+    let dir = Dir::new("in-place");
+    let mark = s.notice_mark();
+    s.run("layout.export", &json!({"path": dir.0.join(format!("page.{ext}")), "dpi": 36})).unwrap();
+    s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("read in place")).collect()
+}
+
+/// A table of a layer read in place lists the rows its frame read, so adding it, an export and a
+/// report say so, once; a layer held whole says nothing, and neither does one loaded whole.
+#[test]
+fn a_table_of_a_layer_read_in_place_says_it_lists_only_the_rows_in_view() {
+    let features: Vec<Value> = (0..20)
+        .map(|n| json!({"type": "Feature", "properties": {"f1": n}, "geometry": {"type": "Point", "coordinates": [f64::from(n), 0.0]}}))
+        .collect();
+    let dir = Dir::new("in-place-data");
+    let data = dir.0.join("streamed.geojson");
+    std::fs::write(&data, json!({"type": "FeatureCollection", "features": features}).to_string()).unwrap();
+    let mut s = parcels();
+    s.run("layer.addData", &json!({"path": data.display().to_string(), "stream": true, "name": "Streamed"})).unwrap();
+    let say = |s: &mut Session, command: &str, p: Value| {
+        let mark = s.notice_mark();
+        s.run(command, &p).unwrap();
+        s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("read in place")).collect::<Vec<_>>()
+    };
+    let table = |layer: &str| json!({"kind": "table", "layer": layer, "rows": 20, "x": 10, "y": 10, "w": 100, "h": 100});
+    let held = say(&mut s, "layout.addElement", table("Parcels"));
+    assert!(held.is_empty(), "{held:?}");
+    // Nothing is read yet, so adding it says it lists only what is loaded.
+    say(&mut s, "layout.addElement", table("Streamed"));
+    let id = s.project.layouts[0].elements.last().unwrap().id;
+    let name = s.project.layouts[0].element(id).unwrap().name.clone();
+    let one = format!(
+        "Table \"{name}\" ({id}): its layer \"Streamed\" is read in place, so it lists only the rows its map frame has read for its view; use Load All Features (layer.loadAll) to list every row"
+    );
+    // The default frame reads all 20 rows: the layer holds the whole source, so it says nothing.
+    assert!(in_place_said(&mut s, "png").is_empty());
+    // The frame looks at one corner of the layer.
+    let frame = s.project.layouts[0].first_frame().unwrap();
+    s.run("layout.update", &json!({"element": frame, "center": [0.0, 0.0], "scale": 1000})).unwrap();
+    for ext in ["png", "pdf", "svg"] {
+        assert_eq!(in_place_said(&mut s, ext), std::slice::from_ref(&one), "{ext}");
+    }
+    // Changing it now, after a page has been drawn, says it as well.
+    assert_eq!(say(&mut s, "layout.update", json!({"element": id, "rows": 19})), std::slice::from_ref(&one));
+    s.run("report.new", &json!({"layer": "Few", "name": "R"})).unwrap();
+    s.run("report.existingTemplate", &json!({"report": "R", "layout": "Tables", "end": true})).unwrap();
+    let mark = s.notice_mark();
+    s.run("report.export", &json!({"report": "R", "path": dir.0.join("r.pdf"), "dpi": 36})).unwrap();
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("read in place")).collect();
+    assert_eq!(said, [format!("The report: {}", in_layout(&one, u64::from(id), "Tables"))]);
+    // Loaded whole, it is a layer like any other.
+    s.run("layer.loadAll", &json!({"layer": "Streamed"})).unwrap();
+    assert!(in_place_said(&mut s, "png").is_empty());
+}
+
+/// A map series counts a table over all its pages: its layer is read in place on the first, where
+/// the frame looks at a corner of it, and the table box-cuts on the second, where the frame holds the
+/// whole layer, so the series says both.
+#[test]
+fn a_map_series_says_a_layer_read_in_place_on_a_later_page_beside_a_cut_on_the_first() {
+    let dir = Dir::new("series-in-place");
+    let points: Vec<Value> = (0..20)
+        .map(|n| json!({"type": "Feature", "properties": {"f1": n}, "geometry": {"type": "Point", "coordinates": [f64::from(n), 0.0]}}))
+        .collect();
+    let square = |name: &str, r: f64| {
+        let ring = json!([[-r, -r], [r, -r], [r, r], [-r, r], [-r, -r]]);
+        json!({"type": "Feature", "properties": {"f1": name}, "geometry": {"type": "Polygon", "coordinates": [ring]}})
+    };
+    let write = |name: &str, features: Vec<Value>| {
+        let path = dir.0.join(name);
+        std::fs::write(&path, json!({"type": "FeatureCollection", "features": features}).to_string()).unwrap();
+        path.display().to_string()
+    };
+    let mut s = parcels();
+    let streamed = write("streamed.geojson", points);
+    s.run("layer.addData", &json!({"path": streamed, "stream": true, "name": "Streamed"})).unwrap();
+    // The first page's polygon holds only the first point, the second's every point.
+    let pages = write("pages.geojson", vec![square("corner", 0.01), square("all", 40.0)]);
+    s.run("layer.addData", &json!({"path": pages, "name": "Pages"})).unwrap();
+    let (id, _) = added(&mut s, 100.0, 42.0, json!({"layer": "Streamed"}));
+    s.run("layout.series", &json!({"layer": "Pages", "nameField": "f1"})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layout.export", &json!({"path": dir.0.join("series.pdf"), "dpi": 36})).unwrap();
+    let said: Vec<String> =
+        s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("box shows") || t.contains("read in place")).collect();
+    let name = s.project.layouts[0].element(id as u32).unwrap().name.clone();
+    assert_eq!(
+        said,
+        [
+            cut(&s, id, "8 of 20 rows"),
+            format!(
+                "Table \"{name}\" ({id}): its layer \"Streamed\" is read in place, so it lists only the rows its map frame has read for its view; use Load All Features (layer.loadAll) to list every row"
+            )
+        ]
+    );
+}
+
 /// The selected rows of layer `name`, set as given.
 fn select(s: &mut Session, name: &str, rows: &[usize]) {
     let layer = s.map_mut().layers.iter_mut().find(|l| l.name == name).unwrap();

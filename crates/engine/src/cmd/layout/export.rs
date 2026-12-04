@@ -340,10 +340,11 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
             // Counted once the page is drawn: a layer read in place holds that page's rows.
             if let Some(layout) = s.project.layouts.get(li) {
                 for table in rustgis_render::layout::tables_cut(layout, &s.project.maps, dpi) {
-                    // As the first page that cuts it counts it; a lost sort field is every page's.
-                    match cut.get(&table.id) {
-                        Some(kept) if kept.is_cut() => {}
-                        _ => {
+                    // As the first page that cuts it counts it; a lost sort field is every page's, and
+                    // a layer read in place on any page is said.
+                    match cut.get_mut(&table.id) {
+                        Some(kept) => kept.merge(table),
+                        None => {
                             cut.insert(table.id, table);
                         }
                     }
