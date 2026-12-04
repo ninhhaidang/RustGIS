@@ -34,10 +34,7 @@ fn part<T>(p: &Value, key: &str, keys: &[&str], default: T, set: impl FnOnce(&Va
 /// no step keeps the default's, which the reference text says.
 pub(super) fn publication_grid(p: &Value, default: Grid) -> Result<Option<Grid>, String> {
     let step = default.step;
-    // A frame grid's options as `layout.addElement` takes them, without the keys that say which
-    // element and frame it is, and `off`, which `"none"` says here.
-    let keys: Vec<&str> = ADD_GRID_KEYS.iter().copied().filter(|k| !["layout", "kind", "frame", "off"].contains(k)).collect();
-    part(p, "grid", &keys, default, |o, base| {
+    part(p, "grid", GRID_OPTION_KEYS, default, |o, base| {
         let mut grid = grid_params(o, base)?;
         // The keys only the other kind of grid reads: a graticule draws degrees, a measured grid
         // its system's units.

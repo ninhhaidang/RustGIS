@@ -2264,6 +2264,11 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     for cut in [name_cut, locator_cut].into_iter().flatten() {
         s.notify(cut, false);
     }
+    if mosaic {
+        for said in panel_ignored_keys(p) {
+            s.warn(said);
+        }
+    }
     say_layout_text_statistics(s, i);
     // What a scale bar or a grid asked for in other than its default look loses or has to say.
     let asked = |key: &str| p.get(key).is_some_and(Value::is_object);
