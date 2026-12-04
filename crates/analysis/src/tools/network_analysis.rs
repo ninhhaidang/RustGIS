@@ -47,7 +47,7 @@ fn network<'a>(inp: &'a dyn Inputs, p: &Json, tool: &str) -> Result<Network<'a>,
     rows.dedup();
     let mut notes = Vec::new();
     // A line joins the network through its segments: one with no part of two vertices has none.
-    let has_segment = |r: usize| match ds.features.get(r).and_then(|f| f.geometry.as_ref()) {
+    let has_segment = |r: usize| match ds.features.geometry(r) {
         Some(Geometry::Line(parts)) => parts.iter().any(|part| part.len() >= 2),
         _ => false,
     };
@@ -139,8 +139,8 @@ fn place(inp: &dyn Inputs, p: &Json, key: &str, net: &mut Network<'_>, tool: &st
         64,
         || (),
         |_, _, &r| {
-            let Some(f) = ds.features.get(r) else { return Ok(Got::NoPoint) };
-            let at = match &f.geometry {
+            let Some(f) = ds.features.row(r) else { return Ok(Got::NoPoint) };
+            let at = match f.geometry() {
                 Some(Geometry::Point(c)) => *c,
                 Some(Geometry::MultiPoint(v)) => match v.as_slice() {
                     [] => return Ok(Got::NoPoint),
@@ -150,7 +150,7 @@ fn place(inp: &dyn Inputs, p: &Json, key: &str, net: &mut Network<'_>, tool: &st
                 _ => return Ok(Got::NoPoint),
             };
             let Some(at) = to.point(at).filter(|c| c.is_finite() && c.y.abs() <= 90.0) else { return Ok(Got::NoPoint) };
-            Ok::<_, String>(graph.place(at, snap_m)?.map_or(Got::Far, |placed| Got::Placed(f.id, placed)))
+            Ok::<_, String>(graph.place(at, snap_m)?.map_or(Got::Far, |placed| Got::Placed(f.id(), placed)))
         },
     )?;
     let (mut placed, mut no_point, mut several, mut far) = (Vec::new(), 0usize, 0usize, 0usize);
@@ -340,9 +340,9 @@ pub(super) fn service_area(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, Str
     };
     for ((row, band, facility), lines) in parts {
         crate::control::check()?;
-        let Some(f) = ds.features.get(row) else { continue };
+        let Some(f) = ds.features.row(row) else { continue };
         reached.insert(facility);
-        let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.attrs.get(i).cloned().unwrap_or(Value::Null)).collect();
+        let mut attrs: Vec<Value> = (0..ds.fields.len()).map(|i| f.value(i).clone()).collect();
         let fid = facilities.get(facility).map_or(Value::Null, |(id, _)| Value::Int(id.cast_signed()));
         let from = if band == 0 { 0.0 } else { breaks.get(band - 1).copied().unwrap_or(0.0) };
         attrs.extend([fid, Value::Float(from), Value::Float(breaks.get(band).copied().unwrap_or(0.0))]);

@@ -124,9 +124,9 @@ fn run_with_room(
     for (i, row) in rows.iter().enumerate() {
         crate::control::check()?;
         crate::control::reached(i);
-        let Some(f) = ds.features.get(*row) else { continue };
-        tally.extra += usize::from(f.attrs.len() > width);
-        let (repairs, geometry) = match repair(f.geometry.as_ref(), rule) {
+        let Some(f) = ds.features.row(*row) else { continue };
+        tally.extra += usize::from(f.values().len() > width);
+        let (repairs, geometry) = match repair(f.geometry(), rule) {
             Outcome::Valid => (String::new(), Written::Same),
             Outcome::Repaired(r) => {
                 tally.repaired += 1;
@@ -214,21 +214,21 @@ fn run_with_room(
     for item in items {
         // The copies can take a while for many large features: a cancel still stops them.
         crate::control::check()?;
-        let Some(f) = ds.features.get(item.row) else { continue };
+        let Some(f) = ds.features.row(item.row) else { continue };
         let mut attrs = Vec::new();
         attrs.try_reserve_exact(width.saturating_add(1)).map_err(no_memory)?;
-        for v in f.attrs.iter().take(width) {
+        for v in f.values().take(width) {
             attrs.push(try_clone_value(v).map_err(no_memory)?);
         }
         attrs.resize(width, Value::Null);
         attrs.push(Value::Text(item.repairs));
         let geometry = match item.geometry {
-            Written::Same => f.geometry.as_ref().map(crate::merge::clone_geometry).transpose().map_err(no_memory)?,
+            Written::Same => f.geometry().map(crate::merge::clone_geometry).transpose().map_err(no_memory)?,
             Written::Without => None,
             Written::Repaired(g) => Some(g),
         };
         // The input's id, so a row leads back to its feature.
-        list.push(Feature { id: f.id, geometry, attrs });
+        list.push(Feature { id: f.id(), geometry, attrs });
     }
     out.features = list.into();
 

@@ -38,8 +38,8 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
         selected
             .iter()
             .filter_map(|&row| {
-                let f = zones.features.get(row)?;
-                Some(crate::stats::Group { key: vec![Value::Text(f.id.to_string())], rows: vec![row] })
+                let f = zones.features.row(row)?;
+                Some(crate::stats::Group { key: vec![Value::Text(f.id().to_string())], rows: vec![row] })
             })
             .collect::<Vec<_>>()
     } else {
@@ -63,7 +63,7 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
             group
                 .rows
                 .iter()
-                .filter_map(|&row| zones.features.get(row)?.geometry.as_ref())
+                .filter_map(|&row| zones.features.geometry(row))
                 .map(|g| coord_bytes(g).saturating_mul(4))
                 .fold(0usize, usize::saturating_add)
         })
@@ -191,7 +191,7 @@ fn summarize(
     let mut polygons = Vec::new();
     for &row in rows {
         crate::control::check()?;
-        let shape = zones.features.get(row).and_then(|f| f.geometry.as_ref());
+        let shape = zones.features.geometry(row);
         let valid = match shape {
             Some(Geometry::Polygon(p)) => crate::rasterops::validated_polygon_parts(p).ok(),
             _ => None,
