@@ -173,6 +173,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (styles.iter().any(|s| s.renderer.any_picture(svg_picture)), "svg-markers"),
         // And its class order (#3319): an older reader would apply the style with the classes sorted.
         (styles.iter().any(|s| keeps_class_order(&s.renderer)), UNIQUE_KEEP_ORDER),
+        // And its label guide line (#2262): an older reader would apply the style without it.
+        (labels().any(|c| c.guide.is_some()), "label-guide"),
         // And its obstacle weight (#3526): an older reader would apply the style without it.
         (styles.iter().any(|s| s.labels.obstacle_weight > 0), "label-obstacles"),
         // And its labels' weights (#2803), clearances (#2828) and duplicate removal (#2847), for
