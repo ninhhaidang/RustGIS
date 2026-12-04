@@ -9,13 +9,14 @@ Based on the RustGIS user guide, Sharing (`read_doc` `{"page": "user-guide/shari
 
 | Want | Command | Writes |
 | --- | --- | --- |
-| A page anyone can open, with pan and zoom, a layer list and pop-ups | `share.webMap` `{"path": "map.html"}` | A self-contained HTML page (rasters as images) |
-| One layer, with its style and a viewer | `share.webLayer` `{"layer": L, "path": "layer.zip"}` | A static OGC API – Features collection, zipped |
-| Every layer and table | `share.geodataService` `{"path": "service.zip"}` | OGC API – Features collections |
-| A layer's symbology for MapLibre | `share.webStyle` `{"layer": L, "path": "style.json"}` | A MapLibre style |
-| A picture of the map | `share.exportMap` `{"path": "map.png", "dpi": 150}` | A PNG with labels, scale bar and credits |
-| A layer's data | `share.exportLayer` `{"layer": L, "path": "out.gpkg"}` | GeoJSON, CSV, GeoPackage, GeoParquet, Shapefile, FlatGeobuf, KML, GPX |
+| A page anyone can open, with pan and zoom, a layer list and pop-ups | `share.webMap` `{"path": "<folder>/map.html"}` | A self-contained HTML page (rasters as images) |
+| One layer, with its style and a viewer | `share.webLayer` `{"layer": L, "path": "<folder>/layer.zip"}` | A static OGC API – Features collection, zipped |
+| Every layer and table | `share.geodataService` `{"path": "<folder>/service.zip"}` | OGC API – Features collections |
+| A layer's symbology for MapLibre | `share.webStyle` `{"layer": L, "path": "<folder>/style.json"}` | A MapLibre style |
+| A picture of the map | `share.exportMap` `{"path": "<folder>/map.png", "dpi": 150}` | A PNG with labels, scale bar and credits |
+| A layer's data | `share.exportLayer` `{"layer": L, "path": "<folder>/out.gpkg"}` | GeoJSON, CSV, GeoPackage, GeoParquet, Shapefile, FlatGeobuf, KML, GPX |
 
+- Give every `path` in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`): a relative path is read from the working folder.
 - Every share writes files, so the user is asked first. Without a `path`, a share goes to the first
   **data store**: `share.dataStore` with no parameters lists them, and `{"name", "path"}` adds a
   folder as one.

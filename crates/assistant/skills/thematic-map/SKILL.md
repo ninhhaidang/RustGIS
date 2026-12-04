@@ -19,7 +19,7 @@ description: Style a layer by its data (graduated colours, categories, proportio
    keeps a choropleth readable.
 4. Labels, if they help: `labels.field`, then `labels.enable` `{"on": true}`. Keep them sparse with `labels.style`
    (size, halo) or a visibility range.
-5. Frame the view with `layer.zoomTo`, then export with `share.exportMap` `{"path": "map.png"}`. Exporting writes a
-   file, so the user is asked first. For a page with a legend and title, load the `print-layout` skill.
+5. Frame the view with `layer.zoomTo`, then export with `share.exportMap` `{"path": "<folder>/map.png"}`. Exporting writes a
+   file, so the user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); a relative path is read from the working folder. For a page with a legend and title, load the `print-layout` skill.
 
 Say what you did in a sentence or two: which field, how many classes, which method. Everything can be undone.

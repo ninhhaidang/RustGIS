@@ -388,6 +388,12 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         None => None,
     };
     let kind_now = s.project.layouts.get(li).and_then(|l| l.element(id)).map(|e| &e.kind);
+    if gives(p, "color") && matches!(kind_now, Some(ElementKind::NorthArrow { .. })) {
+        return Err(NORTH_ARROW_NO_COLOR.into());
+    }
+    if gives(p, "outline") && matches!(kind_now, Some(ElementKind::ScaleBar { .. })) {
+        return Err(SCALE_BAR_NO_OUTLINE.into());
+    }
     if gives(p, "color")
         && !kind_now.is_some_and(ElementKind::takes_ink)
         && !matches!(

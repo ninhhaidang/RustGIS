@@ -36,7 +36,7 @@ description: Make a printable page layout — map frame, title, legend, north ar
    (`"style": "ticks"` for neatline ticks, `"format": "dms"`, `"edges"`).
 5. Adjust with `layout.update` (`{"element": id, "x", "y", "w", "h", "text", "size", "bold", "valign", "lineSpacing", "case", "path", "image"}`). The ids come from the
    results of the earlier calls.
-6. `layout.export` `{"path": "map.pdf"}`, or `.png` with a `dpi` (300 for print). Exporting writes a file, so the
-   user is asked first. `layout.close` goes back to the map.
+6. `layout.export` `{"path": "<folder>/map.pdf"}`, or `.png` with a `dpi` (300 for print). Exporting writes a file, so the
+   user is asked first. Give the path in full (`<folder>` stands for a full folder path, such as `C:/Users/me/Documents` or `/home/me/Documents`); a relative path is read from the working folder. `layout.close` goes back to the map.
 
 Tell the user the page size and what's on it, and where the file is.

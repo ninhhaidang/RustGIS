@@ -1564,6 +1564,58 @@ fn mcp_tells_relay_agents_the_user_is_watching() {
     assert!(text.starts_with(private["instructions"].as_str().unwrap()) && text.contains("watch the map"), "{text}");
 }
 
+/// The server's instructions teach the help first, what an "ignores" notice means and full paths, and
+/// name every built-in skill (#3393).
+#[test]
+fn mcp_instructions_teach_the_help_and_name_every_skill() {
+    let text = mcp::Server::default().instructions();
+    for rule in [
+        "read its params in search_commands",
+        "ignores",
+        "already ran without those keys",
+        "do not repeat the same change",
+        "~ is not expanded",
+    ] {
+        assert!(text.contains(rule), "{rule}: {text}");
+    }
+    for skill in crate::skills::built_in() {
+        assert!(text.contains(&skill.name), "{} is not named: {text}", skill.name);
+    }
+}
+
+/// Every skill is a resource, `rustgis://skills/<name>`, that a client can read for its model.
+#[test]
+fn mcp_resources_list_and_read_skills() {
+    let extra = crate::skills::parse("---\nname: mine\ndescription: d\n---\nbody text\n").unwrap();
+    let server = mcp::Server { skills: crate::skills::with(crate::skills::built_in(), vec![extra]), ..mcp::Server::default() };
+    let mut s = sample();
+    let list = rpc(&server, &mut s, "resources/list", json!({}));
+    let uris: Vec<&str> = list["resources"].as_array().unwrap().iter().filter_map(|r| r["uri"].as_str()).collect();
+    assert_eq!(uris.len(), docs::PAGES.len() + server.skills.len());
+    for skill in &server.skills {
+        let uri = format!("rustgis://skills/{}", skill.name);
+        assert!(uris.contains(&uri.as_str()), "{uri}");
+        let r = rpc(&server, &mut s, "resources/read", json!({"uri": uri}));
+        assert_eq!(r["contents"][0]["text"], skill.body, "{uri}");
+    }
+    for uri in ["rustgis://skills/nope", "rustgis://skills/", "rustgis://skills/\u{0}é"] {
+        assert_eq!(rpc(&server, &mut s, "resources/read", json!({"uri": uri}))["error"]["code"], -32002, "{uri}");
+    }
+}
+
+/// A skill's example gives an export path in full: a relative one is read from a working
+/// folder, which the model can't see (#3393).
+#[test]
+fn built_in_skills_give_export_paths_in_full() {
+    for skill in crate::skills::built_in() {
+        for value in skill.body.split("\"path\": \"").skip(1).filter_map(|r| r.split('"').next()) {
+            // `<folder>/…` stands for a full folder path, which the skill explains.
+            let absolute = value.starts_with(['/']) || value.starts_with("<folder>/") || value.as_bytes().get(1..3) == Some(b":/");
+            assert!(absolute, "{}: path {value:?} is not in full", skill.name);
+        }
+    }
+}
+
 /// `run` runs a script in one call and one undo step, and answers with the last command's
 /// result and the layers the script added.
 #[test]
@@ -1926,7 +1978,7 @@ fn mcp_serves_the_docs() {
     assert!(err);
 
     let list = rpc(&server, &mut s, "resources/list", json!({}));
-    assert_eq!(list["resources"].as_array().unwrap().len(), docs::PAGES.len());
+    assert_eq!(list["resources"].as_array().unwrap().len(), docs::PAGES.len() + server.skills.len());
     let r = rpc(&server, &mut s, "resources/read", json!({"uri": "rustgis://docs/user-guide/maps.md"}));
     assert!(r["contents"][0]["text"].as_str().unwrap().starts_with("# "));
 }
@@ -1980,6 +2032,8 @@ fn mcp_hostile_messages_never_panic() {
         json!({"name": "search_docs", "arguments": {"query": "é".repeat(5000), "limit": 1e30}}),
         json!({"name": "read_doc", "arguments": {"page": "", "section": "#"}}),
         json!({"uri": 3}),
+        json!({"uri": "rustgis://skills/"}),
+        json!({"uri": "rustgis://skills/\u{0}é"}),
         json!({"protocolVersion": []}),
     ];
     let methods = [

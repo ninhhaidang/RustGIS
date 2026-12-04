@@ -36,6 +36,10 @@ const INSTRUCTIONS: &str = "RustGIS is a desktop GIS. This server holds one Rust
 - Geoprocessing: search_tools, then describe_tool for its parameters, then run_tool; its output is a new layer, or a standalone table.\n\
 - read_features reads attribute rows of a layer or a standalone table, with a where clause.\n\
 - search_docs and read_doc look things up in the RustGIS documentation.\n\
+- Before you use a command for the first time, read its params in search_commands, and pass only the keys it lists.\n\
+- A notice \"<command> ignores …\" in a result's notices means the command already ran without those keys: do not repeat the same change, and pass only the keys it lists in later calls. Read every result's notices.\n\
+- File paths: give them in full. ~ is not expanded, and a relative path is read from the working folder.\n\
+- Skills are step-by-step guides. Read one before a task it covers, with prompts/get or the resource rustgis://skills/<name>: thematic-map (style a layer by its data and export the map), explore-data (questions about a layer's data), print-layout (for a printable layout, read this first), geoprocessing (run and chain tools), add-data (open files, web addresses and databases), share-web-map (web maps, layers and images as files).\n\
 Open data with the layer.addData command ({\"path\": …}) and save with project.saveAs ({\"path\": \"*.rgis\"}); \
 the server checks access before running operations.";
 
@@ -346,13 +350,17 @@ impl Server {
                 let permit = permits.iter().position(|(id, _)| id == request).map(|i| permits.remove(i).1);
                 Ok(self.call_tool(s, name, args, scope.clone(), permit, request))
             }
-            "resources/list" => Ok(json!({"resources": resource_list()})),
+            "resources/list" => Ok(json!({"resources": self.resource_list()})),
             "resources/templates/list" => Ok(json!({"resourceTemplates": []})),
             "resources/read" => {
                 let uri = params.get("uri").and_then(Value::as_str).ok_or((INVALID_PARAMS, "uri is required".to_string()))?;
-                let page =
-                    uri.strip_prefix("rustgis://docs/").and_then(docs::page).ok_or((RESOURCE_NOT_FOUND, format!("no resource '{uri}'")))?;
-                Ok(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": page.text}]}))
+                // A skill's body, or a documentation page.
+                let text = match uri.strip_prefix("rustgis://skills/") {
+                    Some(name) => self.skills.iter().find(|s| s.name == name).map(|s| s.body.clone()),
+                    None => uri.strip_prefix("rustgis://docs/").and_then(docs::page).map(|p| p.text.to_string()),
+                }
+                .ok_or((RESOURCE_NOT_FOUND, format!("no resource '{uri}'")))?;
+                Ok(json!({"contents": [{"uri": uri, "mimeType": "text/markdown", "text": text}]}))
             }
             // Skills, as prompts: a client offers them to its user, or reads them for its model.
             "prompts/list" => Ok(
@@ -456,6 +464,29 @@ impl Server {
         };
         Scope::agent(access, self.users_project, "stdio", s.actor.clone(), Arc::new(FixedLive))
     }
+
+    /// The documentation pages and the skills, as resources a client can read for its model.
+    fn resource_list(&self) -> Vec<Value> {
+        let docs = docs::PAGES.iter().map(|p| {
+            json!({
+                "uri": format!("rustgis://docs/{}", p.path),
+                "name": p.path,
+                "title": p.title(),
+                "description": format!("RustGIS documentation: {} ({})", p.title(), p.url()),
+                "mimeType": "text/markdown",
+            })
+        });
+        let skills = self.skills.iter().map(|s| {
+            json!({
+                "uri": format!("rustgis://skills/{}", s.name),
+                "name": format!("skills/{}", s.name),
+                "title": s.name,
+                "description": format!("RustGIS skill: {}", s.description),
+                "mimeType": "text/markdown",
+            })
+        });
+        docs.chain(skills).collect()
+    }
 }
 
 /// Validates the same tool envelope for execution and reviewed batch extraction.
@@ -531,21 +562,6 @@ fn annotations(name: &str) -> Value {
     let ro = read_only(name);
     // Commands can delete features, overwrite files and replace the project.
     json!({"readOnlyHint": ro, "destructiveHint": !ro, "idempotentHint": ro, "openWorldHint": !ro})
-}
-
-fn resource_list() -> Vec<Value> {
-    docs::PAGES
-        .iter()
-        .map(|p| {
-            json!({
-                "uri": format!("rustgis://docs/{}", p.path),
-                "name": p.path,
-                "title": p.title(),
-                "description": format!("RustGIS documentation: {} ({})", p.title(), p.url()),
-                "mimeType": "text/markdown",
-            })
-        })
-        .collect()
 }
 
 /// How long a screen snapshot may wait for drawing to finish (`wait_s`, clamped).

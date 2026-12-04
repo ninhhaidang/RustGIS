@@ -15280,6 +15280,35 @@ fn a_publication_scale_box_follows_its_scale_text_into_its_case() {
     assert!((boxed(&s) - typed).abs() < 0.01, "as typed again: {} vs {typed}", boxed(&s));
 }
 
+/// A refusal names the keys the kind does take (#3393): a north arrow draws `fill` and
+/// `outline`, a scale bar `color` and `fill`. Added and edited, the layouts unchanged after it.
+#[test]
+fn layout_refusals_name_the_keys_that_work() {
+    let mut s = world();
+    s.run("layout.new", &json!({"page": "a4", "orientation": "landscape", "template": "map"})).unwrap();
+    let layouts = |s: &Session| serde_json::to_string(&s.project.layouts).unwrap();
+    let find = |s: &Session, code: &str| s.project.layouts[0].elements.iter().find(|e| e.kind.code() == code).unwrap().id;
+    let arrow_said = "a north arrow takes fill and outline, not color";
+    let bar_said = "a scale bar takes color and fill, not outline";
+    for (kind, key, said) in [("northArrow", "color", arrow_said), ("scaleBar", "outline", bar_said)] {
+        let before = layouts(&s);
+        let e = s.run("layout.addElement", &json!({"kind": kind, key: "#B91C1C"})).unwrap_err();
+        assert_eq!(e, said);
+        assert_eq!(layouts(&s), before);
+        // null is not given.
+        let mut p = json!({"kind": kind});
+        p[key] = Value::Null;
+        s.run("layout.addElement", &p).unwrap();
+    }
+    let (arrow, bar) = (find(&s, "northArrow"), find(&s, "scaleBar"));
+    for (el, key, said) in [(arrow, "color", arrow_said), (bar, "outline", bar_said)] {
+        let before = layouts(&s);
+        let e = s.run("layout.update", &json!({"element": el, key: "#B91C1C", "name": "Renamed"})).unwrap_err();
+        assert_eq!(e, said);
+        assert_eq!(layouts(&s), before);
+    }
+}
+
 /// A layout element refuses a colour, fill or outline its kind doesn't draw, before anything
 /// changes: added and edited through commands, with the layouts unchanged after a refusal.
 #[test]
@@ -15294,14 +15323,14 @@ fn layout_colours_are_refused_for_elements_without_them() {
     let red = "#B91C1C";
     // Added: a kind without the colour is refused, nothing added; with it, it is applied.
     let refused = [
-        ("northArrow", "color", "only text, lines"),
+        ("northArrow", "color", "takes fill and outline, not color"),
         ("legend", "fill", "take a fill"),
         ("table", "fill", "take a fill"),
         ("text", "fill", "take a fill"),
         ("line", "fill", "take a fill"),
         ("grid", "fill", "take a fill"),
         ("legend", "outline", "take an outline"),
-        ("scaleBar", "outline", "take an outline"),
+        ("scaleBar", "outline", "takes color and fill, not outline"),
         ("text", "outline", "take an outline"),
         ("line", "outline", "take an outline"),
         ("extentIndicator", "outline", "take an outline"),
@@ -15375,7 +15404,7 @@ fn layout_colours_are_refused_for_elements_without_them() {
     }
     let arrow = find(&s, "northArrow");
     let e = s.run("layout.update", &json!({"element": arrow, "color": red})).unwrap_err();
-    assert!(e.contains("take a color"), "{e}");
+    assert!(e.contains("takes fill and outline, not color"), "{e}");
     let scale = u64::from(scale);
     for (el, key) in [
         (u64::from(arrow), "fill"),

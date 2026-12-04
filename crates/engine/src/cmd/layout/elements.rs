@@ -456,6 +456,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     if kind != "scaleBar" && (gives_scale_bar_details(p) || p.get("unitLabel").is_some()) {
         return Err(ONLY_SCALE_BAR_DETAILS.into());
     }
+    if kind == "northArrow" && gives(p, "color") {
+        return Err(NORTH_ARROW_NO_COLOR.into());
+    }
     if !matches!(
         kind,
         "text"
@@ -483,6 +486,9 @@ pub(in crate::cmd::layout) fn add_element(s: &mut Session, p: &Value) -> CmdResu
     let shape = matches!(kind, "northArrow" | "rectangle" | "ellipse" | "circle");
     if gives(p, "fill") && !shape && kind != "scaleBar" {
         return Err(ONLY_FILL.into());
+    }
+    if kind == "scaleBar" && gives(p, "outline") {
+        return Err(SCALE_BAR_NO_OUTLINE.into());
     }
     if gives(p, "outline") && !shape {
         return Err(ONLY_OUTLINE.into());
@@ -1120,6 +1126,9 @@ pub(in crate::cmd::layout) const ONLY_COLOR_ADDED: &str = "only text, lines, arr
 scale bars, legends, colorbars, tables and charts take a color";
 pub(in crate::cmd::layout) const ONLY_COLOR_UPDATED: &str =
     "only text, lines, arrows, rectangles, ellipses, circles, scale bars, legends, colorbars, tables and charts take a color";
+/// A refusal that names the keys the kind does take (#3393), ahead of the general ones.
+pub(in crate::cmd::layout) const NORTH_ARROW_NO_COLOR: &str = "a north arrow takes fill and outline, not color";
+pub(in crate::cmd::layout) const SCALE_BAR_NO_OUTLINE: &str = "a scale bar takes color and fill, not outline";
 pub(in crate::cmd::layout) const ONLY_FILL: &str = "only north arrows, rectangles, ellipses, circles and scale bars take a fill";
 pub(in crate::cmd::layout) const ONLY_OUTLINE: &str = "only north arrows, rectangles, ellipses and circles take an outline";
 
