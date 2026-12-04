@@ -542,15 +542,19 @@ pub fn serve_if_child() {
         Some('s') => loop {
             std::thread::sleep(std::time::Duration::from_secs(1)); // test-wait: keep the hung fixture alive until cancelled
         },
-        // Logs forever, as fast as it can, saying on its error output once it has written more
-        // than a pipe holds: from then on its output is waiting to be read, whenever it runs.
+        // Logs forever, as fast as it can, once its starter closes its input (so its lines never
+        // race the starter's reply), saying on its error output once a full pipe chunk is waiting.
         Some('u') => {
-            for _ in 0..8_192 {
-                let _ = writeln!(out, "{}", json!({"log": "more"}));
-            }
+            let chunk = format!("{}\n", json!({"log": "more"})).repeat(1_600);
+            eprintln!("ready");
+            let mut closed = String::new();
+            let _ = input.read_line(&mut closed);
+            let mut out = out.lock();
+            let _ = out.write_all(chunk.as_bytes());
+            let _ = out.flush();
             eprintln!("writing");
             loop {
-                let _ = writeln!(out, "{}", json!({"log": "more"}));
+                let _ = out.write_all(chunk.as_bytes());
             }
         }
         Some('g') => {
@@ -664,19 +668,30 @@ fn serve_session(mut input: impl std::io::BufRead, mut out: impl std::io::Write)
                         .spawn()
                         .ok()
                 });
-                let pid = spawned.map(|mut g| {
-                    if let Some(mut stdin) = g.stdin.take() {
+                if let Some(mut g) = spawned {
+                    let pid = g.id();
+                    let mut err = g.stderr.take().map(std::io::BufReader::new);
+                    if let Some(stdin) = g.stdin.as_mut() {
                         let _ = writeln!(stdin, "{}", json!({"id": "u", "params": {}}));
+                        let _ = stdin.flush();
                     }
-                    // Exits only once the copy is writing: its output is flowing when it's gone.
-                    if let Some(err) = g.stderr.take() {
+                    if let Some(err) = err.as_mut() {
+                        let mut ready = String::new();
+                        let _ = std::io::BufRead::read_line(err, &mut ready);
+                    }
+                    let _ = writeln!(out, "{}", json!({"ok": pid, "id": id}));
+                    let _ = out.flush();
+                    // Let the copy start writing only after our reply is out, and exit only once
+                    // its first chunk is in the pipe.
+                    drop(g.stdin.take());
+                    if let Some(err) = err.as_mut() {
                         let mut started = String::new();
-                        let _ = std::io::BufRead::read_line(&mut std::io::BufReader::new(err), &mut started);
+                        let _ = std::io::BufRead::read_line(err, &mut started);
                     }
-                    g.id()
-                });
-                let _ = writeln!(out, "{}", json!({"ok": pid, "id": id}));
-                let _ = out.flush();
+                } else {
+                    let _ = writeln!(out, "{}", json!({"ok": Value::Null, "id": id}));
+                    let _ = out.flush();
+                }
                 std::process::exit(0);
             }
             Some('y') => {

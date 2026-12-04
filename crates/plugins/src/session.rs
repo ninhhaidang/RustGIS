@@ -492,8 +492,19 @@ pub fn poll(plugin: &str, host: &mut dyn Host) -> Polled {
     let mut gone = process::exited(&mut r.child).then(|| Instant::now() + END_GRACE);
     for _ in 0..POLL_BATCH {
         let line = if let Some(until) = gone {
-            // One moment for all of it, not one a line.
-            r.rx.recv_timeout(until.saturating_duration_since(Instant::now())).ok()
+            // One moment for all of it, not one a line; a batch that already read some leaves
+            // any silence check to the next poll, so a window expiring mid-batch doesn't mistake
+            // unread output for the end of it.
+            match r.rx.try_recv() {
+                Ok(l) => Some(l),
+                Err(TryRecvError::Disconnected) => None,
+                Err(TryRecvError::Empty) => match r.rx.recv_timeout(until.saturating_duration_since(Instant::now())) {
+                    Ok(l) => Some(l),
+                    Err(RecvTimeoutError::Disconnected) => None,
+                    Err(RecvTimeoutError::Timeout) if out.handled > 0 => break,
+                    Err(RecvTimeoutError::Timeout) => None,
+                },
+            }
         } else {
             match r.rx.try_recv() {
                 Ok(l) => Some(l),
@@ -566,8 +577,9 @@ pub fn poll(plugin: &str, host: &mut dyn Host) -> Polled {
     let Some(stopped) = ended else {
         flush(&mut r);
         put(r);
-        // A full batch may have left more: another frame for them, not whenever one comes.
-        if out.handled >= POLL_BATCH
+        // A full batch, or an exited program whose last output isn't settled yet, needs another
+        // frame even if nothing new arrives to wake it.
+        if (out.handled >= POLL_BATCH || gone.is_some())
             && let Some(w) = wake()
         {
             w();
@@ -612,5 +624,66 @@ fn flush(r: &mut Running) {
                 r.input_closed = true;
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::mpsc::sync_channel;
+
+    use super::*;
+
+    struct LogRecorder(Vec<String>);
+
+    impl Host for LogRecorder {
+        fn call(&mut self, op: &str, _: &Value) -> Result<Value, String> {
+            Err(format!("no '{op}'"))
+        }
+
+        fn log(&mut self, text: &str) {
+            self.0.push(text.to_string());
+        }
+    }
+
+    #[test]
+    fn poll_mid_batch_timeout_does_not_end_before_remaining_lines_arrive() {
+        let dir = std::env::temp_dir();
+        let argv = crate::testing::child_run("tests::process_child");
+        let spec = Spec::new(&argv, &dir).unwrap();
+        let Started { mut child, stdin, errs, rx: child_rx } = process::spawn(&spec, None).unwrap();
+        let _ = stdin.send(&json!({"id": "h", "params": {}}));
+        let _ = child.wait();
+        drop(child_rx);
+
+        let (tx, rx) = sync_channel(2);
+        put(Running {
+            plugin: "sess-mid-batch".into(),
+            program: spec.program,
+            child,
+            stdin,
+            rx,
+            errs,
+            next_id: 0,
+            logged: (Instant::now(), 0),
+            held: Vec::new(),
+            drained: 0,
+            input_closed: false,
+            last_stderr: None,
+        });
+
+        let mut host = LogRecorder(Vec::new());
+        tx.send(Line::Text(b"{\"log\":\"first\"}\n".to_vec())).unwrap();
+        // One line arrives, then the pipe stays open past END_GRACE: this poll handles the line
+        // and leaves the silence check to the next poll rather than dropping what follows.
+        let first = poll("sess-mid-batch", &mut host);
+        assert_eq!((first.handled, first.ended), (1, None));
+        assert_eq!(host.0, ["first"]);
+
+        tx.send(Line::Text(b"{\"log\":\"second\"}\n".to_vec())).unwrap();
+        drop(tx);
+        let second = poll("sess-mid-batch", &mut host);
+        assert_eq!(second.handled, 1);
+        assert_eq!(second.ended, Some(Ended { failed: false, last_error: None, unread: false, reason: None }));
+        assert_eq!(host.0, ["first", "second"]);
     }
 }
