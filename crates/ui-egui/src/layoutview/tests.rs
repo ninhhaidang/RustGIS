@@ -2719,7 +2719,7 @@ fn a_legend_leaves_out_the_layers_unticked() {
     app.run("layout.update", json!({"element": legend, "exclude": ["Cities"]})).unwrap();
     app.layout.selected = Some(legend);
     let mut fonts = false;
-    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 900.0)).build_ui_state(
+    let mut h = egui_kittest::Harness::builder().with_size(vec2(1200.0, 1100.0)).build_ui_state(
         move |ui, app: &mut RustGisApp| {
             if !fonts {
                 crate::theme::install_fonts(ui.ctx(), &[], None);
@@ -4957,6 +4957,173 @@ fn a_legend_takes_its_patch_size_in_the_format_pane() {
     type_in(&mut h, "Patch width", "500");
     type_in(&mut h, "Patch height", "1");
     assert_eq!(patch(&h), (100.0, 3.0), "the limits");
+}
+
+/// The three levels of a legend's texts, as its element holds them.
+fn legend_levels(h: &egui_kittest::Harness<'_, RustGisApp>, li: usize, legend: u32) -> rustgis_engine::map::layout::LegendStyles {
+    match &h.state().session.project.layouts[li].element(legend).unwrap().kind {
+        rustgis_engine::map::layout::ElementKind::Legend { styles, .. } => *styles,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// A legend's title, layer name and label levels, in the order of their rows.
+fn levels(h: &egui_kittest::Harness<'_, RustGisApp>, li: usize, legend: u32) -> [rustgis_engine::map::layout::LegendLevel; 3] {
+    let styles = legend_levels(h, li, legend);
+    [styles.title, styles.layer, styles.label]
+}
+
+/// Types `text` in the number box called `label` and presses Enter.
+fn type_number(h: &mut egui_kittest::Harness<'_, RustGisApp>, label: &str, text: &str) {
+    use egui_kittest::kittest::Queryable;
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).focus();
+    h.run();
+    h.event(egui::Event::Text(text.into()));
+    h.run();
+    h.key_press(egui::Key::Enter);
+    h.run();
+}
+
+/// Each level's size in the Format pane (#3676), in percent of its usual one: one undo step, none
+/// kept at 100 %, held to 50 to 300 %, and the other levels and keys left alone.
+#[test]
+fn a_legends_level_size_is_typed_in_the_format_pane() {
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    for (i, label) in ["Title size", "Layer name size", "Label size"].into_iter().enumerate() {
+        let before = levels(&h, li, legend);
+        assert_eq!(before[i].size, None, "{label}");
+        let undo = h.state().session.undo_depth();
+        type_number(&mut h, label, "150");
+        let mut expected = before;
+        expected[i].size = Some(1.5);
+        assert_eq!(levels(&h, li, legend), expected, "{label}");
+        assert_eq!(h.state().session.undo_depth(), undo + 1, "{label}: one step");
+        h.state_mut().run("edit.undo", json!({})).unwrap();
+        h.run_steps(3);
+        assert_eq!(levels(&h, li, legend), before, "{label}");
+        type_number(&mut h, label, "150");
+        type_number(&mut h, label, "100");
+        assert_eq!(levels(&h, li, legend), before, "{label}: 100 % is the usual size, not kept");
+        // Kept to the decimal the box shows, as the factor that reads so.
+        for (typed, kept) in [("53.3", 0.533), ("53.33", 0.533), ("99.96", 1.0)] {
+            type_number(&mut h, label, typed);
+            assert_eq!(levels(&h, li, legend)[i].size, rustgis_engine::map::layout::LegendLevel::own_size(kept), "{label}: {typed}");
+        }
+        type_number(&mut h, label, "20");
+        assert_eq!(levels(&h, li, legend)[i].size, Some(0.5), "{label}");
+        type_number(&mut h, label, "900");
+        assert_eq!(levels(&h, li, legend)[i].size, Some(3.0), "{label}");
+    }
+}
+
+/// Each level's weight in the Format pane (#3676): its usual one, bold or regular.
+#[test]
+fn a_legends_level_weight_is_picked_in_the_format_pane() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    for (i, list) in ["Title weight", "Layer name weight", "Label weight"].into_iter().enumerate() {
+        for (choice, bold) in [("Bold", Some(true)), ("Regular", Some(false)), ("Usual", None)] {
+            let mut expected = levels(&h, li, legend);
+            expected[i].bold = bold;
+            let undo = h.state().session.undo_depth();
+            h.get_by_role_and_label(Role::ComboBox, list).click();
+            h.run_steps(2);
+            h.get_by_role_and_label(Role::Button, choice).click();
+            h.run_steps(3);
+            assert_eq!(levels(&h, li, legend), expected, "{list}: {choice}");
+            assert_eq!(h.state().session.undo_depth(), undo + 1, "{list}: {choice}: one step");
+        }
+    }
+}
+
+/// Each level's weight list says what its own usual weight is (#3676).
+#[test]
+fn a_legends_level_weight_says_what_usual_is_for_its_level() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    for (list, hint) in [
+        ("Title weight", "Usual: bold"),
+        ("Layer name weight", "Usual: bold over classes, regular for a layer drawn in one symbol"),
+        ("Label weight", "Usual: regular"),
+    ] {
+        let (mut h, _, _) = legend_format(vec2(1200.0, 1100.0));
+        h.get_by_role_and_label(Role::ComboBox, list).hover();
+        h.run_steps(8);
+        assert!(h.query_by_label(hint).is_some(), "{list}");
+    }
+}
+
+/// Each level's ink check says that, unticked, the level's colour is its own (#3676).
+#[test]
+fn a_legends_level_ink_check_says_the_colour_is_the_levels_own() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    for check in ["Title in the legend's ink", "Layer name in the legend's ink", "Label in the legend's ink"] {
+        let (mut h, _, _) = legend_format(vec2(1200.0, 1100.0));
+        h.get_by_role_and_label(Role::CheckBox, check).hover();
+        h.run_steps(8);
+        let hint =
+            "Unticked, the level keeps a colour of its own, starting at the legend's ink: a later change of that ink doesn't change it";
+        assert!(h.query_by_label(hint).is_some(), "{check}");
+    }
+}
+
+/// Each level's colour in the Format pane (#3676): the legend's ink while ticked; unticked, it
+/// starts at that ink, so nothing changes on the page until another is picked.
+#[test]
+fn a_legends_level_colour_is_taken_at_the_legends_ink_and_given_back() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use rustgis_engine::map::Rgba;
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    let rows = [
+        ("Title in the legend's ink", "Title color"),
+        ("Layer name in the legend's ink", "Layer name color"),
+        ("Label in the legend's ink", "Label color"),
+    ];
+    for ink in [None, Some("#336699")] {
+        h.state_mut().run("layout.update", json!({"layout": li, "element": legend, "color": ink})).unwrap();
+        h.run_steps(3);
+        for (i, (check, button)) in rows.into_iter().enumerate() {
+            assert!(h.query_by_label(button).is_none(), "{button}: none while it follows the legend's ink");
+            let before = levels(&h, li, legend);
+            let undo = h.state().session.undo_depth();
+            h.get_by_role_and_label(Role::CheckBox, check).click();
+            h.run_steps(3);
+            let mut expected = before;
+            expected[i].color = Some(ink.map_or(rustgis_engine::map::layout::INK, |hex| Rgba::from_hex(hex).unwrap()));
+            assert_eq!(levels(&h, li, legend), expected, "{check}");
+            assert_eq!(h.state().session.undo_depth(), undo + 1, "{check}: one step");
+            // On its own line: beside the check it is cut off once the words run longer (AGENTS.md "Reach").
+            assert!(h.get_by_label(button).rect().top() >= h.get_by_role_and_label(Role::CheckBox, check).rect().bottom(), "{button}");
+            h.get_by_role_and_label(Role::CheckBox, check).click();
+            h.run_steps(3);
+            assert_eq!(levels(&h, li, legend), before, "{check}");
+        }
+    }
+}
+
+/// The rows show the levels a command set (#3676), and take no change while the legend is locked.
+#[test]
+fn a_legends_level_rows_show_what_a_command_set_and_lock_with_the_legend() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let (mut h, li, legend) = legend_format(vec2(1200.0, 1100.0));
+    let set = json!({"layout": li, "element": legend, "titleSizeFactor": 1.5, "titleBold": false, "titleColor": "#336699"});
+    h.state_mut().run("layout.update", set).unwrap();
+    h.run_steps(3);
+    let size = h.get_by_role_and_label(Role::SpinButton, "Title size");
+    assert_eq!(size.accesskit_node().numeric_value(), Some(150.0));
+    let weight = h.get_by_role_and_label(Role::ComboBox, "Title weight");
+    assert_eq!(weight.accesskit_node().value().as_deref(), Some("Regular"));
+    assert!(h.query_by_label("Title color").is_some());
+    h.state_mut().run("layout.update", json!({"layout": li, "element": legend, "locked": true})).unwrap();
+    h.run_steps(3);
+    for (role, name) in [(Role::SpinButton, "Title size"), (Role::ComboBox, "Title weight"), (Role::CheckBox, "Title in the legend's ink")]
+    {
+        assert!(h.get_by_role_and_label(role, name).accesskit_node().is_disabled(), "{name}");
+    }
 }
 
 /// A harness on the Format pane, `size` wide and tall, with a map layout's legend selected.

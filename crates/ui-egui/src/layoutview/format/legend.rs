@@ -6,10 +6,11 @@ use super::*;
 use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
-use rustgis_engine::map::Drawn;
 use rustgis_engine::map::layout::{
-    Element, ElementKind, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, Layout, LegendFit, LegendSizes, MAX_LEGEND_COLUMNS,
+    Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, Layout, LegendFit, LegendLevel,
+    LegendSizes, MAX_LEGEND_COLUMNS,
 };
+use rustgis_engine::map::{Drawn, Rgba};
 use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place};
 use serde_json::{Value, json};
 use std::collections::HashSet;
@@ -27,6 +28,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         column_breaks,
         one_row,
         text_size,
+        styles,
         fit,
         show_layer_names,
         show_counts,
@@ -192,6 +194,34 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
     if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
         update(app, json!({"textSize": pt}));
     }
+    // Each level of its texts over that size (#3676).
+    let ink = e.kind.ink().unwrap_or(INK);
+    let levels = [
+        LevelRow {
+            level: styles.title,
+            caption: tl!("Title style"),
+            keys: ["titleSizeFactor", "titleBold", "titleColor"],
+            names: [tl!("Title size"), tl!("Title weight"), tl!("Title in the legend's ink"), tl!("Title color")],
+            usual: tl!("Usual: bold"),
+        },
+        LevelRow {
+            level: styles.layer,
+            caption: tl!("Layer name style"),
+            keys: ["layerNameSizeFactor", "layerNameBold", "layerNameColor"],
+            names: [tl!("Layer name size"), tl!("Layer name weight"), tl!("Layer name in the legend's ink"), tl!("Layer name color")],
+            usual: tl!("Usual: bold over classes, regular for a layer drawn in one symbol"),
+        },
+        LevelRow {
+            level: styles.label,
+            caption: tl!("Label style"),
+            keys: ["labelSizeFactor", "labelBold", "labelColor"],
+            names: [tl!("Label size"), tl!("Label weight"), tl!("Label in the legend's ink"), tl!("Label color")],
+            usual: tl!("Usual: regular"),
+        },
+    ];
+    for row in levels {
+        level_row(app, ui, id, drag_key(row.keys[0]), ink, row, update);
+    }
     // The font of all its texts, chosen as a text's is.
     let (mut family, mut named) = (*font, font_name.clone());
     if crate::textform::font_rows(ui, egui::Id::unique(("legend_font", id)), &mut family, &mut named, true) {
@@ -203,6 +233,92 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         update(app, change);
     }
     crate::textform::halo_rows(app, ui, egui::Id::unique(("legend_halo", id)), halo, color.unwrap_or(INK), update);
+}
+
+/// One level of a legend's texts as its Format row shows it.
+struct LevelRow {
+    level: LegendLevel,
+    caption: &'static str,
+    /// The command's keys for its size, weight and colour.
+    keys: [&'static str; 3],
+    /// What its size, weight, ink check and colour button are called.
+    names: [&'static str; 4],
+    /// What its weight is while left usual.
+    usual: &'static str,
+}
+
+/// A level's row: its size in percent of its usual one, its weight, and the legend's ink (`ink`)
+/// or a colour of its own.
+fn level_row(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    id: u32,
+    drag_key: egui::Id,
+    ink: Rgba,
+    row: LevelRow,
+    update: &dyn Fn(&mut RustGisApp, Value),
+) {
+    let LevelRow { level, caption, keys: [size_key, bold_key, color_key], names: [size_name, bold_name, ink_name, color_name], usual } =
+        row;
+    ui.label(caption);
+    // A line each for the size and weight, the check and the colour button: more beside each other
+    // don't fit the pane's width, and a wrapped row inside the grid is drawn over the next.
+    ui.vertical(|ui| {
+        ui.horizontal(|ui| {
+            let current = level.size.unwrap_or(1.0) * 100.0;
+            let mut percent = current;
+            let drag = Dragged::lend(ui, drag_key, &mut percent);
+            let range = LEGEND_LEVEL_SIZE.start() * 100.0..=LEGEND_LEVEL_SIZE.end() * 100.0;
+            let r = ui.add(egui::DragValue::new(&mut percent).update_while_editing(false).range(range).max_decimals(1).suffix(" %"));
+            r.widget_info(|| egui::WidgetInfo { label: Some(size_name.into()), ..egui::WidgetInfo::drag_value(ui.is_enabled(), percent) });
+            let r = r.on_hover_text(tl!("How large the level is drawn, in percent of its usual size"));
+            if drag.settled(ui, &r, &mut percent) && (percent - current).abs() > 1e-6 {
+                // To the decimal the box shows: 53.3 / 100 would be saved as 0.5329999999999999.
+                update(app, json!({size_key: (percent * 10.0).round() / 1000.0}));
+            }
+            // Unset, a layer's name is bold over classes and regular for one symbol: neither check state.
+            let weights = [(None, tl!("Usual")), (Some(true), tl!("Bold")), (Some(false), tl!("Regular"))];
+            let shown = weights.iter().find(|(bold, _)| *bold == level.bold).map_or("", |(_, name)| name);
+            let r = egui::ComboBox::from_id_salt(("legend_weight", id, bold_key))
+                .selected_text(shown)
+                .width(64.0)
+                .show_ui(ui, |ui| {
+                    for (bold, name) in weights {
+                        if ui.selectable_label(level.bold == bold, name).clicked() && level.bold != bold {
+                            update(app, json!({bold_key: bold}));
+                        }
+                    }
+                })
+                .response;
+            r.widget_info(|| egui::WidgetInfo {
+                current_text_value: Some(shown.into()),
+                ..egui::WidgetInfo::labeled(egui::Role::ComboBox, ui.is_enabled(), bold_name)
+            });
+            r.on_hover_text(usual);
+        });
+        ui.horizontal(|ui| {
+            let mut follows = level.color.is_none();
+            let r = ui.checkbox(&mut follows, tl!("Legend ink"));
+            r.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, ui.is_enabled(), follows, ink_name));
+            let r = r.on_hover_text(tl!(
+                "Unticked, the level keeps a colour of its own, starting at the legend's ink: a later change of that ink doesn't change it"
+            ));
+            if r.changed() {
+                // Unticked, it starts at the legend's ink, so the page only changes once one is picked.
+                update(app, json!({color_key: (!follows).then(|| ink.hex())}));
+            }
+        });
+        if let Some(color) = level.color {
+            let mut c = crate::theme::c32(color);
+            let r = crate::widgets::color_button(ui, &mut c);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), color_name));
+            if r.changed() {
+                crate::widgets::one_step_per_press(app, &r);
+                update(app, json!({color_key: crate::theme::rgba(c).hex()}));
+            }
+        }
+    });
+    ui.end_row();
 }
 
 /// The share of a label box's row its caption takes.
