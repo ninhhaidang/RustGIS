@@ -59,7 +59,7 @@ pub(crate) struct Snapped {
 
 /// The row of layer `id` holding the feature `feature`, if it is still there.
 pub(crate) fn row_of(app: &RustGisApp, id: u32, feature: u64) -> Option<usize> {
-    app.session.map().layer(id)?.dataset.features.iter().position(|f| f.id == feature)
+    app.session.map().layer(id)?.dataset.features.rows().position(|f| f.id() == feature)
 }
 
 /// The shape of the feature in row `row` of layer `id`, in longitude/latitude, as edits give it.
@@ -73,7 +73,7 @@ pub(crate) fn shape(app: &RustGisApp, id: u32, row: usize) -> Option<Geometry> {
 /// [`unplaced`] says why).
 pub(crate) fn shape_ref(app: &RustGisApp, id: u32, row: usize) -> Option<std::borrow::Cow<'_, Geometry>> {
     let l = app.session.map().layer(id)?;
-    l.dataset.geometry_to_lonlat(l.dataset.features.get(row)?.geometry.as_ref()?).ok()
+    l.dataset.geometry_to_lonlat(l.dataset.features.geometry(row)?).ok()
 }
 
 /// Why the shape of the feature in row `row` of layer `id` can't be edited here ([`shape_ref`] is
@@ -111,7 +111,7 @@ pub(crate) fn feature_at_cross(app: &mut RustGisApp, id: u32) -> Option<u64> {
     let (at, tolerance) = (map.camera.center, f64::from(REACH) * map.camera.res);
     let scale = app.session.scale();
     let (layer, row) = app.session.map_mut().hit(at, tolerance, scale, |l| l.id == id)?;
-    app.session.map().layer(layer)?.dataset.features.get(row).map(|f| f.id)
+    app.session.map().layer(layer)?.dataset.features.row(row).map(|f| f.id())
 }
 
 /// The vertex of `shape` nearest the screen point `cross`, within [`REACH`].

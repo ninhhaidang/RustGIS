@@ -98,18 +98,18 @@ pub fn export_within(
     // Keep row selection borrowed: do not copy all features or synthesize an index vector.
     for at in 0..count {
         let row = if rows.is_empty() { at } else { *rows.get(at).ok_or_else(|| format!("selected row index {at} is out of range"))? };
-        let feature = dataset.features.get(row).ok_or_else(|| format!("feature row {row} is out of range"))?;
-        let Some(geometry) = &feature.geometry else {
+        let feature = dataset.features.row(row).ok_or_else(|| format!("feature row {row} is out of range"))?;
+        let Some(geometry) = feature.geometry() else {
             notices.missing += 1;
             continue;
         };
-        let prop_size = dataset.fields.iter().zip(&feature.attrs).try_fold(0usize, |n, (field, value)| {
+        let prop_size = dataset.fields.iter().zip(feature.values()).try_fold(0usize, |n, (field, value)| {
             let text = if let Value::Text(s) = value { s.len() } else { 16 };
             n.checked_add(field.name.len()).and_then(|n| n.checked_add(text)).and_then(|n| n.checked_add(128)).ok_or(MEMORY_ERROR)
         })?;
         let property_reserve = product(prop_size, 8)?;
         budget.add(property_reserve)?;
-        let props = properties(dataset, &feature.attrs)?;
+        let props = properties(dataset, feature.values())?;
         let mut local: BTreeMap<TileKey, Parts> = BTreeMap::new();
         let kind = match geometry {
             Geometry::Point(_) | Geometry::MultiPoint(_) => mvt::GeomKind::Point,
@@ -146,7 +146,7 @@ pub fn export_within(
                         rings.push(project_path(hole, anchor, &mut notices, &mut bounds)?);
                     }
                     emit(&rings, kind, min_zoom, max_zoom, &mut local, &mut budget, &mut notices)
-                        .map_err(|error| format!("feature {}: {error}", feature.id))?;
+                        .map_err(|error| format!("feature {}: {error}", feature.id()))?;
                 }
             }
         }
@@ -156,7 +156,7 @@ pub fn export_within(
             }
             // Include Vec capacity growth, property cloning, and tree/feature bookkeeping.
             budget.add(product(prop_size.checked_add(256).ok_or(MEMORY_ERROR)?, 2)?)?;
-            tiles.entry(key).or_default().push(mvt::Feature { id: Some(feature.id), kind, geometry, props: props.clone() });
+            tiles.entry(key).or_default().push(mvt::Feature { id: Some(feature.id()), kind, geometry, props: props.clone() });
         }
         // Local geometry has moved into tiles; release only the now-dead property scratch.
         drop(props);
@@ -304,46 +304,17 @@ fn input_size(ds: &Dataset) -> Result<usize, String> {
     let mut b = Budget { used: size_of::<Dataset>(), work: 0 };
     b.add(ds.name.capacity())?;
     b.add(ds.source.as_ref().map_or(0, String::capacity))?;
-    b.add(product(ds.features.capacity(), size_of::<rustgis_data::Feature>())?)?;
+    b.add(ds.features.held_bytes())?;
     b.add(product(ds.fields.capacity(), size_of::<rustgis_data::Field>())?)?;
     for field in &ds.fields {
         b.add(field.name.capacity())?;
         b.add(field.alias.as_ref().map_or(0, String::capacity))?;
     }
-    for f in &ds.features {
-        b.add(product(f.attrs.capacity(), size_of::<Value>())?)?;
-        for v in &f.attrs {
-            if let Value::Text(s) = v {
-                b.add(s.capacity())?;
-            }
-        }
-        let Some(g) = &f.geometry else { continue };
-        let path = |p: &Vec<Coord>| product(p.capacity(), size_of::<Coord>());
-        match g {
-            Geometry::Point(_) => {}
-            Geometry::MultiPoint(p) => b.add(path(p)?)?,
-            Geometry::Line(parts) => {
-                b.add(product(parts.capacity(), size_of::<Vec<Coord>>())?)?;
-                for p in parts {
-                    b.add(path(p)?)?;
-                }
-            }
-            Geometry::Polygon(polys) => {
-                b.add(product(polys.capacity(), size_of::<Vec<Vec<Coord>>>())?)?;
-                for rings in polys {
-                    b.add(product(rings.capacity(), size_of::<Vec<Coord>>())?)?;
-                    for p in rings {
-                        b.add(path(p)?)?;
-                    }
-                }
-            }
-        }
-    }
     // Allocator bookkeeping, Arc storage and capacity slack must count too, not just payload.
     product(b.used, 2)
 }
 
-fn properties(ds: &Dataset, attrs: &[Value]) -> Result<Vec<(String, mvt::Value)>, String> {
+fn properties<'a>(ds: &Dataset, attrs: impl Iterator<Item = &'a Value>) -> Result<Vec<(String, mvt::Value)>, String> {
     let mut out = Vec::new();
     for (field, value) in ds.fields.iter().zip(attrs) {
         let value = match value {

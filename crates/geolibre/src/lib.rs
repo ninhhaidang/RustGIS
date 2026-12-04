@@ -379,10 +379,11 @@ fn convert(g: &Geometry, f: impl Fn(Coord) -> Option<Coord>) -> Option<Geometry>
 /// Converts every feature's geometry, clearing those that can't be converted; returns how many.
 fn convert_features(ds: &mut Dataset, f: impl Fn(Coord) -> Option<Coord>) -> usize {
     let mut lost = 0;
-    for ft in &mut ds.features {
-        if let Some(g) = &ft.geometry {
-            ft.geometry = convert(g, &f);
-            lost += usize::from(ft.geometry.is_none());
+    for row in 0..ds.features.len() {
+        if let Some(g) = ds.features.geometry(row) {
+            let geometry = convert(g, &f);
+            lost += usize::from(geometry.is_none());
+            ds.features.set_geometry(row, geometry);
         }
     }
     lost
@@ -414,7 +415,7 @@ fn working_crs(rasters: &[Crs], vectors: &[Extent]) -> Crs {
 fn vector_bytes(ds: &Dataset, rows: &[usize], crs: Crs, tf: &Transformer) -> Result<(Vec<u8>, usize), String> {
     let mut out = ds.clone();
     if !rows.is_empty() {
-        out.features = rows.iter().filter_map(|&r| ds.features.get(r).cloned()).collect();
+        out.features = rows.iter().filter_map(|&r| ds.features.row(r).map(|f| f.to_feature())).collect();
     }
     let lost = if crs != Crs::LonLat { convert_features(&mut out, |c| tf.from_lonlat(c)) } else { 0 };
     let mut json = rustgis_data::io::to_geojson(&out);
@@ -530,7 +531,7 @@ fn stage(inputs: &dyn Inputs, value: &str, data: Data, tf: &Transformer, job: &m
         return Ok(job.stage(value, "tif", bytes));
     }
     if let Some(ds) = inputs.dataset(value) {
-        if data == Data::Table || (ds.features.iter().all(|f| f.geometry.is_none()) && data != Data::Vector) {
+        if data == Data::Table || (ds.features.rows().all(|f| f.geometry().is_none()) && data != Data::Vector) {
             let text = rustgis_data::io::to_csv(ds).map_err(|e| format!("{value}: {e}"))?;
             return Ok(job.stage(value, "csv", text.into_bytes()));
         }
@@ -1124,7 +1125,7 @@ fn load(
                             )),
                         }
                     }
-                    Some(if ds.features.iter().all(|f| f.geometry.is_none()) { OutputLayer::Table(ds) } else { OutputLayer::Vector(ds) })
+                    Some(if ds.features.rows().all(|f| f.geometry().is_none()) { OutputLayer::Table(ds) } else { OutputLayer::Vector(ds) })
                 }
                 // A JSON report rather than GeoJSON: show it. GeoJSON that can't be read says why.
                 Err(_) if ext == "json" && !layer => {

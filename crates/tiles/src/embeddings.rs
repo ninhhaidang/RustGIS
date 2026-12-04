@@ -899,7 +899,7 @@ pub fn points_dataset(name: &str, v: &Vectors, dim: Option<usize>) -> Dataset {
         if let Some(d) = dim {
             attrs.push(v.values.get(i * v.dims + d).map(|x| Value::Float(f64::from(*x))).unwrap_or_default());
         }
-        ds.features.push(Feature { id: i as u64 + 1, geometry: Some(Geometry::Point(Coord::new(*x, *y))), attrs });
+        ds.features.push_parts(i as u64 + 1, Some(Geometry::Point(Coord::new(*x, *y))), attrs);
     }
     ds
 }

@@ -1339,7 +1339,7 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
         // A total order (a partial one can make `sort_by` panic): numbers and dates (by instant),
         // then text, then empty values.
         let key = |r: usize| -> (u8, f64, i64, String) {
-            match ds.features.get(r).and_then(|f| f.attrs.get(fi)) {
+            match ds.features.row(r).and_then(|f| f.values().nth(fi)) {
                 Some(rustgis_engine::data::Value::Null) | None => (2, 0.0, 0, String::new()),
                 Some(v) => match (v.as_f64(), v.temporal_key()) {
                     (Some(x), _) => (0, x, 0, String::new()),
@@ -1362,19 +1362,19 @@ fn read_features(s: &Session, a: &Value) -> Result<Value, String> {
         .iter()
         .take(limit)
         .filter_map(|&r| {
-            let f = ds.features.get(r)?;
+            let f = ds.features.row(r)?;
             let mut o = serde_json::Map::new();
             o.insert("_row".into(), json!(r));
             // Its id, which labels.move takes (#3391); a row moves with a sort or an edit.
             o.insert("_id".into(), json!(ds.features.row(r).map(|f| f.id())));
             // Where it is (its extent's centre, in longitude/latitude), for zooming or going to it.
             // Left out where it isn't a place (`point` gives only finite ones).
-            if let Some(c) = f.geometry.as_ref().and_then(|g| lonlat.point(g.extent().center())) {
+            if let Some(c) = f.geometry().and_then(|g| lonlat.point(g.extent().center())) {
                 o.insert("_lon".into(), json!((c.x * 1e5).round() / 1e5));
                 o.insert("_lat".into(), json!((c.y * 1e5).round() / 1e5));
             }
             for &fi in &fields {
-                let (Some(field), Some(v)) = (ds.fields.get(fi), f.attrs.get(fi)) else { continue };
+                let (Some(field), Some(v)) = (ds.fields.get(fi), f.values().nth(fi)) else { continue };
                 let v = match v {
                     rustgis_engine::data::Value::Null => Value::Null,
                     rustgis_engine::data::Value::Int(i) => json!(i),
