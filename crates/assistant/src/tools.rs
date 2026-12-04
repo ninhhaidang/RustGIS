@@ -1611,8 +1611,9 @@ fn public_attribute_text(text: &str) -> String {
     }
 }
 
-/// The map as the model sees it at the start of a request: one line per layer.
+/// The map as the model sees it at the start of a request, including standalone tables.
 pub fn context(s: &Session) -> String {
+    const LIST_LIMIT: usize = 60;
     let m = s.map();
     let c = m.center_lonlat();
     let mut out = format!(
@@ -1632,7 +1633,7 @@ pub fn context(s: &Session) -> String {
     } else {
         out.push_str("\nLayers (top first):");
     }
-    for l in m.layers.iter().take(60) {
+    for l in m.layers.iter().take(LIST_LIMIT) {
         let mut line = if l.is_raster() {
             format!("\n- \"{}\" (id {}, raster", l.name, l.id)
         } else {
@@ -1663,8 +1664,25 @@ pub fn context(s: &Session) -> String {
         }
         out.push_str(&clip(&line, 1500));
     }
-    if m.layers.len() > 60 {
-        out.push_str(&format!("\n… and {} more (list_layers lists them all).", m.layers.len() - 60));
+    if m.layers.len() > LIST_LIMIT {
+        out.push_str(&format!("\n… and {} more (list_layers lists them all).", m.layers.len() - LIST_LIMIT));
+    }
+    let tables = &s.project.tables;
+    if !tables.is_empty() {
+        out.push_str("\nStandalone tables:");
+    }
+    for table in tables.iter().take(LIST_LIMIT) {
+        let dataset = &table.dataset;
+        out.push_str(&format!(
+            "\n- \"{}\" (id {}, {} rows, {} fields)",
+            clip(&dataset.name, 200),
+            table.id,
+            dataset.features.len(),
+            dataset.fields.len()
+        ));
+    }
+    if tables.len() > LIST_LIMIT {
+        out.push_str(&format!("\n… and {} more (list_layers lists them all).", tables.len() - LIST_LIMIT));
     }
     if !m.tiles.is_empty() {
         out.push_str("\nWeb tile layers (top first, index for map.setTiles), each drawn over the layer it names, or under them all:");

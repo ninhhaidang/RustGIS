@@ -5455,6 +5455,23 @@ fn list_layers_includes_web_tile_layers() {
     assert!(ctx.contains("characters in all)\" (index ") && ctx.contains("raster, overlay, over \"Cities\", hidden)"), "{ctx}");
 }
 
+#[test]
+fn map_context_lists_standalone_tables_when_present() {
+    use rustgis_engine::data::{Dataset, Field, FieldType, GeometryType, Value as V};
+
+    let mut s = Session::new(rustgis_engine::Project::default());
+    assert!(!tools::context(&s).contains("Standalone tables:"));
+
+    let fields = vec![Field::new("population", FieldType::Integer), Field::new("households", FieldType::Integer)];
+    let mut table = Dataset::new("Population totals", GeometryType::None, fields);
+    table.push(None, vec![V::Int(42), V::Int(15)]);
+    table.push(None, vec![V::Int(17), V::Int(6)]);
+    let id = s.project.add_table(table);
+
+    let ctx = tools::context(&s);
+    assert!(ctx.contains(&format!("\nStandalone tables:\n- \"Population totals\" (id {id}, 2 rows, 2 fields)")), "{ctx}");
+}
+
 /// The map summary gives a layer read in place its source's total, not the view's (#2678).
 #[test]
 fn the_map_summary_counts_a_layer_read_in_place_by_its_source() {
