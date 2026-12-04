@@ -347,7 +347,7 @@ pub(crate) fn shadow_warnings(what: &str, said: rustgis_render::ShadowsSaid) -> 
     let mut out: Vec<_> = said.notices.into_iter().map(|note| note.prefixed(what)).collect();
     if said.to_come {
         out.push(format!(
-            "{what}: made without the cast shadows or sky visibility still being worked out, as the window doesn't wait for them: once the map shows them, draw or export it again"
+            "{what}: made without the cast shadows, sky visibility or texture still being worked out, as the window doesn't wait for them: once the map shows them, draw or export it again"
         ).into());
     }
     out

@@ -8714,6 +8714,36 @@ fn shaded_relief_keeps_its_aerial_perspective() {
     assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-aerial"]));
 }
 
+/// Shaded Relief's texture (#3146), read from a project, is kept when the relief is restyled (no
+/// parameter sets it yet), saved and required by name, and its fixture reads back as saved; a
+/// project without one saves nothing new.
+#[test]
+fn shaded_relief_keeps_a_texture_it_was_saved_with() {
+    let texture = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
+        Some(rustgis_map::RasterRenderer::ShadedRelief { texture, .. }) => *texture,
+        other => panic!("{other:?}"),
+    };
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_texture.rgis")).unwrap();
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-texture"]));
+    assert_eq!(texture(&Session::new(fixture)), 0.65);
+    let mut s = with_raster();
+    s.run("raster.symbology", &json!({"type": "shadedRelief"})).unwrap();
+    for layer in s.project.maps.iter_mut().flat_map(|m| m.layers.iter_mut()) {
+        if let Some(rustgis_map::RasterRenderer::ShadedRelief { texture, .. }) = layer.raster.as_mut().map(|r| &mut r.style.renderer) {
+            *texture = 0.65;
+        }
+    }
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 200, "shadow": 0.5})).unwrap();
+    assert_eq!(texture(&s), 0.65, "kept when restyled");
+    let text = s.project.saved_text(None).unwrap().0;
+    assert!(text.contains("\"texture\":0.65") && text.contains("shaded-relief-texture"), "saved, and required by name");
+    let mut plain = with_raster();
+    plain.run("raster.symbology", &json!({"type": "shadedRelief", "shadow": 0.8})).unwrap();
+    assert_eq!(texture(&plain), 0.0);
+    let text = plain.project.saved_text(None).unwrap().0;
+    assert!(!text.contains("\"texture\":") && !text.contains("shaded-relief-texture"), "none saves nothing new");
+}
+
 /// Shaded Relief's terrain type (#3142) is set, kept when left out, refused by name outside −1 to 1
 /// (never brought into it), saved only when set, and back when the project is opened again; null
 /// or 0 lights as before again, which saves nothing new.

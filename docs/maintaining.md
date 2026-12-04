@@ -137,6 +137,7 @@ saved step, where `false`, `null` and an amount of 0 are none),
 over `generalize` metres, left out at 0, or set by a saved step's `"generalize"` on a Shaded
 Relief, where 0 and `null` are none, or held by a style, layer, map or project a saved step gives
 inline),
+`shaded-relief-texture` (a Shaded Relief's texture shading, stored as `texture`, left out at 0),
 `blank-paper` (a blank basemap's paper colour), `blank-paper-white` (a saved command that fixes a Blank map's paper to white) and
 `normalized-legend-urls` for normalized legend addresses. Project
 requirements include offline map snapshots. `table-export-order` protects saved task commands,

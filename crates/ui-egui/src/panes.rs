@@ -7945,6 +7945,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             z_factor,
             shadow,
             sky,
+            texture: _,
             fill,
             rock,
             ambient,

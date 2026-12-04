@@ -964,8 +964,8 @@ impl RasterLayer {
 
     /// What a frame draws it from ([`crate::look`]): its settings and its pixels' allocation, which
     /// doesn't keep them. `None` when drawing reads more than it holds: read in place (the part in
-    /// view is read as the map draws), still being read, or lit by cast shadows or sky worked out
-    /// in the background.
+    /// view is read as the map draws), still being read, or lit by cast shadows, sky or texture
+    /// worked out in the background.
     pub fn look(&self) -> Option<RasterLook> {
         let RasterLayer {
             path,
@@ -1019,13 +1019,14 @@ impl RasterLayer {
         })
     }
 
-    /// Whether it is drawn with cast shadows or sky visibility (Shaded Relief with a shadow or a
-    /// sky above 0): its frames are drawn again as they land (see [`RasterLayer::cast_shadows`]).
+    /// Whether it is drawn with cast shadows, sky visibility or texture (Shaded Relief with a
+    /// shadow, a sky or a texture above 0): its frames are drawn again as they land (see
+    /// [`RasterLayer::cast_shadows`]).
     pub fn casts_shadows(&self) -> bool {
-        matches!(self.style.renderer, RasterRenderer::ShadedRelief { shadow, sky, .. } if shadow > 0.0 || sky > 0.0)
+        matches!(self.style.renderer, RasterRenderer::ShadedRelief { shadow, sky, texture, .. } if shadow > 0.0 || sky > 0.0 || texture > 0.0)
     }
 
-    /// How many wait for its cast shadows or sky now (exports), its copies' too: for tests of what
+    /// How many wait for its cast shadows, sky or texture now (exports), its copies' too: for tests of what
     /// an export waits for.
     #[doc(hidden)]
     pub fn cast_shadow_waiters(&self) -> usize {
@@ -1071,7 +1072,21 @@ impl RasterLayer {
         self.light_grid(Grid::Sky, sky > 0.0, wait, owner, landed)
     }
 
-    /// The `grid` of [`RasterLayer::cast_shadows`] or [`RasterLayer::sky_view`], when `on`.
+    /// Its texture as a light grid (see [`crate::texture_light::grid`]), when it is drawn as Shaded
+    /// Relief with a texture above 0 (#3146): worked out once per pixels and band, then kept,
+    /// waited for and said as [`RasterLayer::cast_shadows`] has its light (each owner's latest is
+    /// kept). Its alpha and percentiles are the tool's defaults, [`crate::texture_light::ALPHA`],
+    /// [`crate::texture_light::LOW_PERCENT`] and [`crate::texture_light::HIGH_PERCENT`].
+    pub fn texture_light(&self, wait: bool, owner: (u64, u64), landed: impl FnOnce() + Send + 'static) -> CastShadows {
+        let RasterRenderer::ShadedRelief { texture, .. } = self.style.renderer else {
+            return CastShadows::None;
+        };
+        use crate::texture_light::{ALPHA, HIGH_PERCENT, LOW_PERCENT};
+        self.light_grid(Grid::Texture { alpha: ALPHA, low: LOW_PERCENT, high: HIGH_PERCENT }, texture > 0.0, wait, owner, landed)
+    }
+
+    /// The `grid` of [`RasterLayer::cast_shadows`], [`RasterLayer::sky_view`] or
+    /// [`RasterLayer::texture_light`], when `on`.
     fn light_grid(&self, grid: Grid, on: bool, wait: bool, owner: (u64, u64), landed: impl FnOnce() + Send + 'static) -> CastShadows {
         let RasterRenderer::ShadedRelief { band, z_factor, .. } = self.style.renderer else {
             return CastShadows::None;
@@ -1089,12 +1104,15 @@ impl RasterLayer {
                 crate::shadow::MAX_BROWSER_CELLS
             ));
         }
-        // Traced over the heights smoothed as the relief's light is (#3145), at the size drawn.
+        // Traced over the heights smoothed as the relief's light is (#3145), at the size drawn. The
+        // texture is of the cells' own heights, whatever the mask and Z factor: its grid is shared.
+        let texture = matches!(grid, Grid::Texture { .. });
         let generalize = match self.style.renderer {
-            RasterRenderer::ShadedRelief { generalize, .. } if generalize > 0.0 => generalize.min(GENERALIZE_MAX),
+            RasterRenderer::ShadedRelief { generalize, .. } if generalize > 0.0 && !texture => generalize.min(GENERALIZE_MAX),
             _ => 0.0,
         };
-        let key = LightKey { band, grid, z_factor, mask: self.style.mask.clone(), generalize };
+        let (mask, z_factor) = if texture { (RasterMask::default(), 1.0) } else { (self.style.mask.clone(), z_factor) };
+        let key = LightKey { band, grid, z_factor, mask, generalize };
         // A generalised relief's shadows and sky, both asked for, each trace its smoothed heights,
         // at once: their memory is planned for both.
         let together = match self.style.renderer {
@@ -1209,11 +1227,21 @@ struct LightKey {
     generalize: f64,
 }
 
-/// Which grid: the light cast shadows leave for a sun, or the sky seen.
+/// Which grid: the light cast shadows leave for a sun, the sky seen, or the texture.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Grid {
-    Shadows { azimuth: f64, altitude: f64, soft_edge: f64 },
+    Shadows {
+        azimuth: f64,
+        altitude: f64,
+        soft_edge: f64,
+    },
     Sky,
+    /// Its texture shading (#3146), its alpha and the percentiles stretched to 0 and 255.
+    Texture {
+        alpha: f64,
+        low: f64,
+        high: f64,
+    },
 }
 
 impl Grid {
@@ -1222,6 +1250,7 @@ impl Grid {
         match self {
             Grid::Shadows { .. } => "its cast shadows aren't drawn",
             Grid::Sky => "its sky visibility isn't drawn",
+            Grid::Texture { .. } => "its texture isn't drawn",
         }
     }
 
@@ -1230,6 +1259,7 @@ impl Grid {
         match self {
             Grid::Shadows { .. } => "its cast shadows were stopped",
             Grid::Sky => "its sky visibility was stopped",
+            Grid::Texture { .. } => "its texture was stopped",
         }
     }
 }
@@ -1291,6 +1321,7 @@ fn unlit_said(not_drawn: &str, e: crate::shadow::Unlit) -> String {
             bytes >> 20,
             limit >> 20
         ),
+        Unlit::Refused(why) => format!("{not_drawn}: {why}"),
         Unlit::Stopped | Unlit::NoMemory => format!("{not_drawn}: there isn't the memory for it"),
     }
 }
@@ -1558,6 +1589,7 @@ fn start_light(r: Arc<Raster>, key: LightKey, work: Arc<LightWork>, together: us
                     crate::shadow::light(heights, band, mask, azimuth, altitude, soft_edge, key.z_factor, threads, &work.stop)
                 }
                 Grid::Sky => crate::shadow::sky(heights, band, mask, key.z_factor, threads, &work.stop),
+                Grid::Texture { alpha, low, high } => crate::texture_light::grid(heights, band, (alpha, low, high), threads, &work.stop),
             }
         }));
         // Let go before it is done: a grid refused beside it is tried again once nothing reads them.
@@ -2137,7 +2169,10 @@ pub enum RasterRenderer {
     /// with a Gaussian of that size, so small landforms fade and large ones stay. The colour ramp
     /// keeps each cell's own height, and so does flat ground's detail (on the smoothed slope); cast
     /// shadows and the sky are traced over the whole grid smoothed alike (see
-    /// [`crate::generalize::smoothed`]). 0, the default, lights as before.
+    /// [`crate::generalize::smoothed`]). 0, the default, lights as before. `texture` (0 to 1) is how
+    /// much its texture shading (#3146, see [`crate::texture_light`]) darkens the sun's light, as
+    /// the cast shadows do: valleys dark and ridges light at every scale, from the cells' own
+    /// heights (not smoothed, and with no mask); 0, the default, has none.
     ShadedRelief {
         band: usize,
         ramp: Option<Ramp>,
@@ -2148,6 +2183,8 @@ pub enum RasterRenderer {
         shadow: f64,
         #[serde(default, skip_serializing_if = "is_no_light")]
         sky: f64,
+        #[serde(default, skip_serializing_if = "is_no_light")]
+        texture: f64,
         #[serde(default, skip_serializing_if = "is_no_light")]
         fill: f64,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3298,6 +3335,7 @@ mod tests {
             z_factor,
             shadow,
             sky,
+            texture: 0.0,
             fill: 0.0,
             rock: None,
             ambient: None,
@@ -4130,6 +4168,7 @@ mod tests {
             z_factor: 1.0,
             shadow: 0.0,
             sky: 0.0,
+            texture: 0.0,
             fill: 0.0,
             rock,
             ambient: None,
@@ -4190,6 +4229,7 @@ mod tests {
             z_factor: 1.0,
             shadow: 0.0,
             sky: 0.0,
+            texture: 0.0,
             fill: 0.0,
             rock: None,
             ambient,
@@ -4281,6 +4321,7 @@ mod tests {
             z_factor: 1.0,
             shadow: 0.0,
             sky: 0.0,
+            texture: 0.0,
             fill: 0.0,
             rock,
             ambient,
@@ -5042,6 +5083,49 @@ mod tests {
         rl.data = Some(Arc::new(r));
         let CastShadows::Unavailable(why) = rl.sky_view(true, (0, 1), || {}) else { panic!("said") };
         assert!(why.contains("sky visibility") && why.contains("read in place"), "{why}");
+    }
+
+    /// The texture (#3146): a texture of 0 has none and starts no work; one above it is worked out
+    /// once, kept whatever the sun, Z factor, mask or strength (its peak light, the ground at its
+    /// foot dark), worked out again for other pixels, and said when it isn't drawn:
+    /// read in place with only its overview, or with no values to shade.
+    #[test]
+    fn the_texture_is_kept_whatever_the_sun_and_said_when_not_drawn() {
+        let mut rl = tower(1.0);
+        assert!(rl.casts_shadows(), "shadows");
+        assert_eq!(rl.texture_light(true, (0, 1), || {}), CastShadows::None, "a texture of 0 has none");
+        assert_eq!(rl.cast_shadow_jobs(), 0, "and starts no work");
+        if let RasterRenderer::ShadedRelief { shadow, texture, .. } = &mut rl.style.renderer {
+            (*shadow, *texture) = (0.0, 0.7);
+        }
+        assert!(rl.casts_shadows(), "a texture alone is drawn again as it lands");
+        let CastShadows::Ready(grid) = rl.texture_light(true, (0, 1), || {}) else { panic!("waited for") };
+        let (peak, beside, far) = (grid[10 * 20 + 10], grid[10 * 20 + 9], grid[2 * 20 + 2]);
+        assert!(peak == 255 && beside < 64 && far > beside, "the peak light, the ground at its foot dark: {peak}, {beside}, {far}");
+        if let RasterRenderer::ShadedRelief { azimuth, z_factor, texture, .. } = &mut rl.style.renderer {
+            (*azimuth, *z_factor, *texture) = (200.0, 3.0, 0.2);
+        }
+        rl.style.mask.values = vec![900.0];
+        assert!(matches!(rl.texture_light(false, (0, 1), || {}), CastShadows::Ready(g) if Arc::ptr_eq(&g, &grid)), "the same grid");
+        // Other pixels (the raster edited), another grid.
+        let mut r = (**rl.data.as_ref().unwrap()).clone();
+        rl.data = Some(Arc::new(r.clone()));
+        assert!(matches!(rl.texture_light(true, (0, 1), || {}), CastShadows::Ready(g) if !Arc::ptr_eq(&g, &grid)));
+        let mut empty = r.clone();
+        empty.nodata = Some(0.0);
+        if let Some(b) = empty.bands.first_mut() {
+            b.data.iter_mut().for_each(|v| *v = 0.0);
+        }
+        rl.data = Some(Arc::new(empty));
+        assert_eq!(
+            rl.texture_light(true, (0, 1), || {}),
+            CastShadows::Unavailable("its texture isn't drawn: band 1 of tower has no values".into())
+        );
+        r.overview = Some((80, 80));
+        rl.in_place = true;
+        rl.data = Some(Arc::new(r));
+        let CastShadows::Unavailable(why) = rl.texture_light(true, (0, 1), || {}) else { panic!("said") };
+        assert!(why.starts_with("its texture isn't drawn: it is read in place"), "{why}");
     }
 
     #[test]

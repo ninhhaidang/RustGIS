@@ -174,6 +174,7 @@ pub const CAPABILITIES: &[&str] = &[
     "shaded-relief-flats",
     "layout-publication-crs",
     "shaded-relief-generalize",
+    "shaded-relief-texture",
     PROJECT_OPEN_LAYOUT,
     "label-obstacles",
     LINE_WIDTH_BY_CAPABILITY,

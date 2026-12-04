@@ -34,6 +34,7 @@ pub mod shadow;
 pub mod shapes;
 pub mod slots;
 pub mod source;
+pub mod texture_light;
 pub use slots::{LayerRole, Slot, SlotPos, TileRole};
 pub mod symbol_by;
 pub mod symbology;

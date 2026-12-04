@@ -60,6 +60,14 @@ fn padded_size(w: usize, h: usize, limit: usize) -> Option<(usize, usize)> {
     (pw <= limit && ph <= limit && pw.saturating_mul(ph) <= limit).then_some((pw, ph))
 }
 
+/// The padded cells [`texture`] holds for a `w` × `h` model (each side mirrored [`PAD`] cells out
+/// and grown to small factors), whatever the plan: `None` past `usize`. Two complex grids of these
+/// (16 bytes a padded cell) are its peak.
+pub fn padded_cells(w: usize, h: usize) -> Option<usize> {
+    let side = |n: usize| n.checked_add(2 * PAD).map(smooth);
+    side(w)?.checked_mul(side(h)?)
+}
+
 /// The fractional Laplacian of band `b` of `r` with exponent `alpha`: positive on ridges, negative
 /// in valleys, in the band's unit per metre^α, `nodata` where the band has none. Cells are
 /// measured in metres ([`Raster::cell_size_m`]: a geographic model at its middle's latitude, a
@@ -187,6 +195,46 @@ pub fn texture(r: &Raster, b: usize, alpha: f64, nodata: f32, passes: &impl Pass
     Ok(out)
 }
 
+/// Where a texture's values stand: the values at two percentiles of them, to stretch it to 0–1
+/// between ([`Spread::stretched`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spread {
+    /// The value at the low percentile.
+    pub low: f32,
+    /// The value at the high percentile.
+    pub high: f32,
+    /// Every value is the same: a flat model, stretched to 0.5 throughout.
+    pub flat: bool,
+    /// How many cells hold a value.
+    pub values: usize,
+}
+
+impl Spread {
+    /// `v` stretched to 0–1 between [`Spread::low`] and [`Spread::high`], clamped beyond them;
+    /// 0.5 for a flat texture. With `high` not above `low` (most cells on one value), it is 0 or 1.
+    pub fn stretched(&self, v: f32) -> f32 {
+        if self.flat { 0.5 } else { ((v - self.low) / (self.high - self.low)).clamp(0.0, 1.0) }
+    }
+}
+
+/// The [`Spread`] of the `cells` that `is_value` keeps, at `low` and `high` percent of them
+/// (0 to 100, the low one first): the nearest value's rank, as a sort of them would place it.
+/// None when no cell holds a value. It holds a copy of the values (4 bytes a cell) while it works:
+/// a copy the computer can't hold is an error.
+pub fn spread(cells: &[f32], is_value: impl Fn(f32) -> bool, low: f64, high: f64) -> Result<Option<Spread>, String> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(cells.len()).map_err(|_| "there isn't the memory to rank the texture's values".to_string())?;
+    values.extend(cells.iter().copied().filter(|v| is_value(*v)));
+    let (Some(last), Some(first)) = (values.len().checked_sub(1), values.first().copied()) else { return Ok(None) };
+    let flat = values.iter().all(|v| *v == first);
+    let mut at = |share: f64| {
+        let i = ((share / 100.0) * last as f64).round() as usize;
+        *values.select_nth_unstable_by(i.min(last), f32::total_cmp).1
+    };
+    let (lo, hi) = (at(low), at(high));
+    Ok(Some(Spread { low: lo, high: hi, flat, values: values.len() }))
+}
+
 /// The cell of `0..n` that `i` falls on mirrored at the edges, the edge cell repeated
 /// (… 1 0 | 0 1 2 … n−1 | n−1 n−2 …), as many times as it takes.
 fn mirror(i: i64, n: usize) -> usize {
@@ -261,6 +309,8 @@ mod tests {
         assert_eq!(padded_size(100, 40, at), Some((pw, ph)));
         assert_eq!(padded_size(100, 40, at - 1), None);
         assert_eq!(padded_size(usize::MAX, 1, at), None, "a side past the limit isn't padded");
+        assert_eq!(padded_cells(100, 40), Some(at), "the same cells, whatever the plan");
+        assert_eq!(padded_cells(usize::MAX, 1), None, "past usize");
         assert_eq!(padded_cells_within(64 << 20), 32 << 20, "two grids of 8 bytes a cell, and room beside them, against a plan of 16");
     }
 
@@ -363,5 +413,19 @@ mod tests {
         // A caller's no-data value is kept in the holes, NaN too, and isn't taken for an overflow.
         let nan = super::texture(&r, 0, 0.5, f32::NAN, &OneThread).unwrap();
         assert!(nan[10 * 30 + 10].is_nan() && nan.iter().enumerate().all(|(i, v)| i == 310 || v.to_bits() == got[i].to_bits()));
+    }
+
+    /// The values at the percentiles are the nearest ranks, holes left out; a flat texture is 0.5
+    /// throughout, and one with no values has no spread.
+    #[test]
+    fn the_spread_takes_the_values_at_its_percentiles() {
+        let cells: Vec<f32> = (0..101).map(|i| if i == 7 { NODATA } else { i as f32 }).collect();
+        let s = spread(&cells, |v| v != NODATA, 0.5, 99.5).unwrap().unwrap();
+        // 100 values (7 is a hole): 0.5% is rank round(0.495) = 0, 99.5% rank round(98.505) = 99.
+        assert_eq!((s.low, s.high, s.flat, s.values), (0.0, 100.0, false, 100));
+        assert_eq!([s.stretched(0.0), s.stretched(50.0), s.stretched(-3.0), s.stretched(200.0)], [0.0, 0.5, 0.0, 1.0]);
+        let flat = spread(&[3.0, 3.0, NODATA], |v| v != NODATA, 0.5, 99.5).unwrap().unwrap();
+        assert!(flat.flat && flat.stretched(-9.0) == 0.5 && flat.values == 2);
+        assert_eq!(spread(&[NODATA], |v| v != NODATA, 0.5, 99.5), Ok(None));
     }
 }

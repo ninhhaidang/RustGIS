@@ -75,7 +75,7 @@ pub fn export_within(
         ranges.push((z, x0, x1, y0, y1));
     }
     let stats = layer.masked_stats();
-    // Its cast shadows and sky, waited for; ones that can't be drawn leave the archive unwritten,
+    // Its cast shadows, sky and texture, waited for; ones that can't be drawn leave the archive unwritten,
     // as a part drawn from less than it needs does.
     let lit = |got: rustgis_map::raster::CastShadows, what: &str| match got {
         rustgis_map::raster::CastShadows::Ready(grid) => Ok(Some(grid)),
@@ -88,7 +88,13 @@ pub fn export_within(
     };
     let shadow = lit(layer.cast_shadows(true, (u64::MAX, u64::MAX), || {}), "cast shadows weren't")?;
     let sky = lit(layer.sky_view(true, (u64::MAX, u64::MAX), || {}), "sky visibility wasn't")?;
-    let light = raster::Lights { shadow: shadow.as_deref().map(Vec::as_slice), sky: sky.as_deref().map(Vec::as_slice), water: None };
+    let texture = lit(layer.texture_light(true, (u64::MAX, u64::MAX), || {}), "texture wasn't")?;
+    let light = raster::Lights {
+        shadow: shadow.as_deref().map(Vec::as_slice),
+        sky: sky.as_deref().map(Vec::as_slice),
+        texture: texture.as_deref().map(Vec::as_slice),
+        water: None,
+    };
     // A raster read in place waits for its tiles natively, two minutes at most in all.
     let deadline = web_time::Instant::now() + rustgis_data::raster::IN_PLACE_WAIT;
     // In the order the archive holds them, so each goes straight into it.
@@ -280,6 +286,7 @@ mod tests {
             z_factor: 1.0,
             shadow: 1.0,
             sky: 0.0,
+            texture: 0.0,
             fill: 0.0,
             rock: None,
             ambient: None,
@@ -319,6 +326,7 @@ mod tests {
             z_factor: 1.0,
             shadow: 1.0,
             sky: 0.0,
+            texture: 0.0,
             fill: 0.0,
             rock: None,
             ambient: None,

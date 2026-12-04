@@ -65,23 +65,19 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
         return Err("lowPercent and highPercent must be percentages, the low one below the high one".into());
     }
     let mut cells = texture_on(threads, r, *band, alpha)?;
-    let mut values: Vec<f32> = cells.iter().copied().filter(|v| *v != crate::rasterops::NODATA).collect();
-    let Some(last) = values.len().checked_sub(1) else { return Err(format!("band {} of '{name}' has no values", band + 1)) };
-    let holes = cells.len() - values.len();
-    let flat = values.iter().all(|v| *v == values[0]);
-    let at = |share: f64, values: &mut Vec<f32>| {
-        let i = ((share / 100.0) * last as f64).round() as usize;
-        *values.select_nth_unstable_by(i.min(last), f32::total_cmp).1
+    let nodata = crate::rasterops::NODATA;
+    let Some(spread) = rustgis_data::raster::texture::spread(&cells, |v| v != nodata, low, high)? else {
+        return Err(format!("band {} of '{name}' has no values", band + 1));
     };
-    let (lo, hi) = (at(low, &mut values), at(high, &mut values));
-    drop(values);
+    let (lo, hi, flat) = (spread.low, spread.high, spread.flat);
+    let holes = cells.len() - spread.values;
     if !flat && hi <= lo {
         return Err(format!(
             "the texture of '{name}' is {lo:.3e} at both {low}% and {high}% of its cells: widen lowPercent and highPercent (0 and 100 take its whole range)"
         ));
     }
-    for v in cells.iter_mut().filter(|v| **v != crate::rasterops::NODATA) {
-        *v = if flat { 0.5 } else { ((*v - lo) / (hi - lo)).clamp(0.0, 1.0) };
+    for v in cells.iter_mut().filter(|v| **v != nodata) {
+        *v = spread.stretched(*v);
     }
     let out = crate::rasterops::derive(r, &out_name(p, format!("{name}_texture")), vec![cells])?;
     let bytes = rustgis_data::raster::geotiff::write(&out, 0).map_err(|e| e.to_string())?;

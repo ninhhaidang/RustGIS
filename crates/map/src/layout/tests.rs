@@ -766,6 +766,7 @@ fn a_balanced_reliefs_colour_bar_is_its_flat_ground() {
             z_factor: 1.0,
             shadow: 0.0,
             sky: 0.0,
+            texture: 0.0,
             fill: 0.0,
             rock: None,
             ambient: None,

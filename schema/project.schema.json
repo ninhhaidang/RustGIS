@@ -1350,6 +1350,7 @@
           "shaded-relief-flats",
           "layout-publication-crs",
           "shaded-relief-generalize",
+          "shaded-relief-texture",
           "project-open-layout",
           "label-obstacles",
           "line-width-by-field"
@@ -1514,6 +1515,7 @@
     "shaded-relief-flats",
     "layout-publication-crs",
     "shaded-relief-generalize",
+    "shaded-relief-texture",
     "project-open-layout",
     "label-obstacles",
     "line-width-by-field"
