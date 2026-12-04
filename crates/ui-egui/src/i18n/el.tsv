@@ -28,10 +28,15 @@
 00:00 UTC	00:00 UTC
 06:00 UTC	06:00 UTC
 0° crosses the line square	Στις 0° οι γραμμές διασταυρώνονται κάθετα
+1 catalog link was left out because its address is missing, invalid or not HTTP(S)	1 σύνδεσμος καταλόγου παραλείφθηκε επειδή η διεύθυνσή του λείπει, δεν είναι έγκυρη ή δεν είναι HTTP(S)
+1 catalog link was left out because the listing limit was reached	1 σύνδεσμος καταλόγου παραλείφθηκε επειδή συμπληρώθηκε το όριο της λίστας
+1 catalog link was refused by the document's network reach	1 σύνδεσμος καταλόγου απορρίφθηκε από την εμβέλεια δικτύου του εγγράφου
 1 entry	1 καταχώριση
 1 line doesn't fit the box	1 γραμμή δεν χωράει στο πλαίσιο
 1 line isn't drawn: a text draws 200 at most	1 γραμμή δεν σχεδιάζεται: ένα κείμενο σχεδιάζει το πολύ 200
 1 more class isn't listed: the list's limit doesn't change how it's drawn	1 ακόμη κλάση δεν εμφανίζεται: το όριο της λίστας δεν αλλάζει τον τρόπο σχεδίασης
+1 more is not shown: see JSON	1 ακόμη δεν εμφανίζεται: δείτε το JSON
+1 number has more digits than are kept and is shown rounded.	1 αριθμός έχει περισσότερα ψηφία από όσα διατηρούνται και εμφανίζεται στρογγυλεμένος.
 12:00 UTC	12:00 UTC
 16 imported Zarr stores are already queued	16 εισαγόμενες αποθήκες Zarr βρίσκονται ήδη στην ουρά
 18:00 UTC	18:00 UTC
@@ -39,6 +44,9 @@
 3010, lv95	3010, lv95
 3D mesh	3D mesh
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
+<br />	<br />
+<br/>	<br/>
+<br>	<br>
 <None>	<Κανένα>
 <null>	<null>
 A .geolibre project as a map	Ένα έργο .geolibre ως χάρτης
@@ -72,8 +80,10 @@ A GeoLens server's datasets, read as features.	Τα σύνολα δεδομέν�
 A globe scene.	Μια σκηνή υδρογείου.
 A hidden class leaves its features unlabelled.	Μια κρυφή κλάση αφήνει τις οντότητές της χωρίς ετικέτες.
 A key entered now will be kept for this session only.	Ένα κλειδί που εισάγεται τώρα θα διατηρηθεί μόνο για αυτή τη συνεδρία.
+A key map and up to six detail maps, each numbered on it.	Ένας χάρτης-κλειδί και έως έξι χάρτες λεπτομέρειας, ο καθένας αριθμημένος πάνω του.
 A label along a line isn't moved.	Μια ετικέτα κατά μήκος γραμμής δεν μετακινείται.
 A label every so far along the line.	Μια ετικέτα ανά τακτή απόσταση κατά μήκος της γραμμής.
+A label whose class's weight isn't above this isn't placed over one of this layer's points, lines or polygons, their outlines and drawn fills (an extruded roof counts until it is raised further than its edge reaches), except its own feature's. 0: they are no obstacle.	Μια ετικέτα της οποίας η κλάση δεν έχει βάρος πάνω από αυτό δεν τοποθετείται πάνω σε σημεία, γραμμές ή πολύγωνα αυτού του επιπέδου, στα περιγράμματα και στα σχεδιασμένα γεμίσματά τους (μια εξωθημένη στέγη μετρά μέχρι να ανυψωθεί πέρα από όσο φτάνει η ακμή της), εκτός από τα της δικής της οντότητας. 0: δεν αποτελούν εμπόδιο.
 A large serif title; the note, the locator and the legend in a column at the right.	Μεγάλος τίτλος με serif· η σημείωση, ο εντοπιστής και το υπόμνημα σε στήλη στα δεξιά.
 A latitude and longitude (40.7, -74.0 or 40°42'N 74°0'W), a layer, a bookmark or a value in a layer's table. Enter picks the highlighted row; Search places looks the text up as a place	Γεωγραφικό πλάτος και μήκος (40.7, -74.0 ή 40°42'N 74°0'W), ένα επίπεδο, ένας σελιδοδείκτης ή μια τιμή στον πίνακα ενός επιπέδου. Το Enter επιλέγει την επισημασμένη γραμμή· η «Αναζήτηση τοποθεσιών» αναζητά το κείμενο ως τοποθεσία
 a layer isn't cut: copy it, then remove it with Delete	ένα επίπεδο δεν αποκόπτεται: αντιγράψτε το και μετά αφαιρέστε το με Delete
@@ -85,7 +95,9 @@ A line for the Script pane	Μια γραμμή για το πλαίσιο Σεν
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	Μια γραμμή ή ένα πολύγωνο δεν μπορεί να διασχίζει τον μεσημβρινό 180°: σχεδιάστε το σε δύο μέρη, ένα σε κάθε πλευρά
 A line, or markers or hash marks along it	Μια γραμμή ή δείκτες ή σημάδια διαγράμμισης κατά μήκος της
 A magnifying lens that follows the pointer.	Ένας μεγεθυντικός φακός που ακολουθεί τον δείκτη.
+A map frame outlines at most {max} other frames	Ένα πλαίσιο χάρτη περιγράφει το πολύ {max} άλλα πλαίσια
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	Η διεύθυνση μιας υπηρεσίας χαρτών, οντοτήτων ή καλύψεων: WMS, WMTS, WFS, WCS, OGC API Features ή Tiles, ή ενός ArcGIS FeatureServer, MapServer, ImageServer ή VectorTileServer (ή ενός καταλόγου υπηρεσιών, για περιήγηση).
+A MapLibre style (.json) on this computer.	Ένα στυλ MapLibre (.json) σε αυτόν τον υπολογιστή.
 A message takes at most {n} pictures	Ένα μήνυμα δέχεται έως {n} εικόνες
 A name or EPSG code, WKT or a PROJ string; empty: the map's own when it is projected, else the UTM zone at the view's centre	Ένα όνομα ή κωδικός EPSG, WKT ή συμβολοσειρά PROJ· κενό: του ίδιου του χάρτη όταν είναι προβολικός, αλλιώς η ζώνη UTM στο κέντρο της προβολής
 a name, or owner/name such as giswqs/geospatial	ένα όνομα ή κάτοχος/όνομα, όπως giswqs/geospatial
@@ -98,6 +110,7 @@ A node cannot connect to itself.	Ένας κόμβος δεν μπορεί να 
 A notebook of text and command cells.	Ένα σημειωματάριο με κελιά κειμένου και εντολών.
 a number is too large to read ({e})	ένας αριθμός είναι πολύ μεγάλος για ανάγνωση ({e})
 A password or token in the address was left out of the saved connection definition.	Ένας κωδικός πρόσβασης ή ένα token της διεύθυνσης παραλείφθηκε από τον αποθηκευμένο ορισμό της σύνδεσης.
+A pending action from this reply can change the project later. Use Undo History.	Μια εκκρεμής ενέργεια αυτής της απάντησης μπορεί να αλλάξει το έργο αργότερα. Χρησιμοποιήστε το «Ιστορικό αναιρέσεων».
 A picture of the results is left out: {first}	Παραλείφθηκε μια εικόνα των αποτελεσμάτων: {first}
 A place or an address	Μια τοποθεσία ή μια διεύθυνση
 A PNG, JPEG or SVG file as the marker	Ένα αρχείο PNG, JPEG ή SVG ως δείκτης
@@ -119,14 +132,16 @@ A service import or refresh is already running.	Εκτελείται ήδη μι
 A service's layers stay in their service group.	Τα επίπεδα μιας υπηρεσίας παραμένουν στην ομάδα της υπηρεσίας τους.
 A sign-in is remembered on this computer: it signs in when a file needs it.	Μια σύνδεση απομνημονεύεται σε αυτόν τον υπολογιστή: συνδέεται όταν τη χρειάζεται ένα αρχείο.
 A small chart of several numeric fields, drawn on each feature over its symbol	Ένα μικρό γράφημα πολλών αριθμητικών πεδίων, σχεδιασμένο σε κάθε οντότητα πάνω από το σύμβολό της
+A step is one reply of the model's that uses tools. By default, runs pause only where the provider bills each request, not on a ChatGPT plan or a model on this computer or its network.	Ένα βήμα είναι μία απάντηση του μοντέλου που χρησιμοποιεί εργαλεία. Από προεπιλογή, οι εκτελέσεις σταματούν προσωρινά μόνο όπου ο πάροχος χρεώνει κάθε αίτημα, όχι σε πρόγραμμα ChatGPT ή σε μοντέλο σε αυτόν τον υπολογιστή ή στο δίκτυό του.
 A streamed layer needs Load All Features first	Ένα επίπεδο ροής χρειάζεται πρώτα «Φόρτωση όλων των οντοτήτων»
+a suite shows its surfaces at one size at least	μια σουίτα εμφανίζει τις επιφάνειές της σε ένα τουλάχιστον μέγεθος
 A table replaced in a GeoPackage	Ένας πίνακας αντικαταστάθηκε σε GeoPackage
 A task holds at most 200 steps: stop recording to make it, then record the rest as another task.	Μια εργασία περιέχει έως 200 βήματα: διακόψτε την εγγραφή για να τη δημιουργήσετε και, έπειτα, καταγράψτε τα υπόλοιπα ως άλλη εργασία.
 A template with the first selected feature's values	Ένα πρότυπο με τις τιμές της πρώτης επιλεγμένης οντότητας
 A theme file	Ένα αρχείο θέματος
 A theme file was refused. Open Settings > Theme for the reason.	Ένα αρχείο θέματος απορρίφθηκε. Ανοίξτε Ρυθμίσεις > Θέμα για να δείτε τον λόγο.
 A tile layer per grid tile, each following the time slider through its dates.	Ένα επίπεδο tiles ανά tile του πλέγματος, που το καθένα ακολουθεί το ρυθμιστικό χρόνου στις ημερομηνίες του.
-A tile service's address: raster tiles with {z}/{x}/{y} (or {-y}, {q}, {bbox-epsg-3857} for WMS), vector tiles (.pbf) or TileJSON, a MapLibre style, a PMTiles archive (a web address, or a file on this computer), or an MBTiles file on this computer.	Η διεύθυνση μιας υπηρεσίας tiles: raster tiles με {z}/{x}/{y} (ή {-y}, {q}, {bbox-epsg-3857} για WMS), vector tiles (.pbf) ή TileJSON, ένα στυλ MapLibre, ένα αρχείο PMTiles (διεύθυνση web ή αρχείο σε αυτόν τον υπολογιστή) ή ένα αρχείο MBTiles σε αυτόν τον υπολογιστή.
+A tile service's address: raster tiles with {z}/{x}/{y} (or {-y}, {q}, {bbox-epsg-3857} for WMS), vector tiles (.pbf) or TileJSON, a MapLibre style (a web address, or a .json file on this computer), a PMTiles archive (a web address, or a file on this computer), or an MBTiles file on this computer.	Η διεύθυνση μιας υπηρεσίας tiles: raster tiles με {z}/{x}/{y} (ή {-y}, {q}, {bbox-epsg-3857} για WMS), vector tiles (.pbf) ή TileJSON, ένα στυλ MapLibre (διεύθυνση web ή αρχείο .json σε αυτόν τον υπολογιστή), ένα αρχείο PMTiles (διεύθυνση web ή αρχείο σε αυτόν τον υπολογιστή) ή ένα αρχείο MBTiles σε αυτόν τον υπολογιστή.
 A token for {server}	Ένα token για {server}
 A token is already being generated for this connection. Cancel it first.	Δημιουργείται ήδη ένα token για αυτή τη σύνδεση. Ακυρώστε το πρώτα.
 A token is being generated. Cancel it before saving again.	Δημιουργείται ένα token. Ακυρώστε το πριν αποθηκεύσετε ξανά.
@@ -145,6 +160,7 @@ About RustGIS.	Πληροφορίες για το RustGIS.
 Above	Επάνω
 Above Left	Επάνω αριστερά
 Above Right	Επάνω δεξιά
+Access	Πρόσβαση
 Access key ID	Αναγνωριστικό κλειδιού πρόσβασης
 Accessibility	Προσβασιμότητα
 Accessing the system keychain…	Πρόσβαση στην κλειδοθήκη του συστήματος…
@@ -245,7 +261,7 @@ Add Layer File	Προσθήκη αρχείου επιπέδου
 Add Mark	Προσθήκη σήμανσης
 Add more with plugins:	Προσθέστε περισσότερα με πρόσθετα:
 Add Open Data	Προσθήκη ανοιχτών δεδομένων
-Add or create a polygon feature layer using Data, then choose it here.	Προσθέστε ή δημιουργήστε ένα επίπεδο οντοτήτων πολυγώνων από τα Δεδομένα και, στη συνέχεια, επιλέξτε το εδώ.
+Add or create a point or polygon feature layer using Data, then choose it here.	Προσθέστε ή δημιουργήστε ένα επίπεδο οντοτήτων σημείων ή πολυγώνων από τα Δεδομένα και, στη συνέχεια, επιλέξτε το εδώ.
 Add Output	Προσθήκη εξόδου
 Add Overture Maps Data	Προσθήκη δεδομένων Overture Maps
 Add Page After	Προσθήκη σελίδας μετά
@@ -310,6 +326,7 @@ Added Overture's {theme} as map tiles ({release}; some themes show only zoomed i
 Added {name}	Προστέθηκε: {name}
 Added {p} points, {l} lines and {g} polygons	Προστέθηκαν {p} σημεία, {l} γραμμές και {g} πολύγωνα
 Added: {names}	Προστέθηκαν: {names}
+Adding data from files in the saved project's folder, and exporting maps, layers and tables to new files there, run without asking. It still asks before overwriting a file, using files elsewhere or hidden ones, the internet, SQL, scripts and plugins. The assistant is told the folder's path. This choice is remembered.	Η προσθήκη δεδομένων από αρχεία στον φάκελο του αποθηκευμένου έργου και η εξαγωγή χαρτών, επιπέδων και πινάκων σε νέα αρχεία εκεί γίνονται χωρίς ερώτηση. Εξακολουθεί να ρωτά πριν αντικαταστήσει ένα αρχείο, χρησιμοποιήσει αρχεία από αλλού ή κρυφά, το διαδίκτυο, SQL, σενάρια και πρόσθετα. Ο βοηθός ενημερώνεται για τη διαδρομή του φακέλου. Αυτή η επιλογή απομνημονεύεται.
 Adding {name}…	Προσθήκη {name}…
 Adding…	Προσθήκη…
 Additional surrounds.	Πρόσθετα συνοδευτικά στοιχεία.
@@ -341,6 +358,9 @@ Agent input pipe closed.	Η σωλήνωση εισόδου του πράκτο�
 Agent input queue is full or disconnected; stop the agent and try again.	Η ουρά εισόδου του πράκτορα είναι πλήρης ή αποσυνδεδεμένη· διακόψτε τον πράκτορα και δοκιμάστε ξανά.
 Agent threads	Νήματα πράκτορα
 Agent threads stopped: {n}.	Νήματα πρακτόρων που σταμάτησαν: {n}.
+Agent window access	Πρόσβαση παραθύρων πράκτορα
+Agent windows also automatically allow requests from the agent that offer a one-time approval.	Τα παράθυρα πράκτορα αποδέχονται επίσης αυτόματα τα αιτήματα του πράκτορα που προσφέρουν εφάπαξ έγκριση.
+Agent windows now start at Ask. To use automatic approval, choose Full access under Agent window access in the Assistant settings.	Τα παράθυρα πράκτορα ξεκινούν πλέον στο «Ερώτηση». Για αυτόματη έγκριση, επιλέξτε «Πλήρης πρόσβαση» στην «Πρόσβαση παραθύρων πράκτορα» στις ρυθμίσεις του βοηθού.
 Agent work	Agent work
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	Οι πράκτορες έχουν πλήρη πρόσβαση: μπορούν να εκτελούν σενάρια, εργασίες, μοντέλα και πρόσθετα. Κάντε κλικ για να διακόψετε τον αναμεταδότη MCP
 Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	Οι πράκτορες αυτού του υπολογιστή μπορούν ακόμη να ελέγχουν το RustGIS: αυτό δεν αποτελεί μέρος της επέκτασης. Κάντε κλικ στην κατάστασή του στη γραμμή κατάστασης για να το σταματήσετε.
@@ -370,11 +390,12 @@ Allow	Αποδοχή
 Allow ChatGPT plan use when signing in. If your workspace doesn't permit it, ask its admin or choose an API key provider.	Επιτρέψτε τη χρήση της συνδρομής ChatGPT κατά τη σύνδεση. Αν ο χώρος εργασίας σας δεν το επιτρέπει, ζητήστε το από τον διαχειριστή του ή επιλέξτε έναν πάροχο με κλειδί API.
 Allow Feature Selection	Να επιτρέπεται η επιλογή οντοτήτων
 Allow only certain combinations of values across fields.	Να επιτρέπονται μόνο ορισμένοι συνδυασμοί τιμών μεταξύ πεδίων.
-Allow such actions for this conversation	Αποδοχή τέτοιων ενεργειών για αυτήν τη συνομιλία
 Allow this action?	Να επιτραπεί αυτή η ενέργεια;
 Allow this agent's RustGIS action?	Να επιτραπεί αυτή η ενέργεια του πράκτορα στο RustGIS;
 Along lines	Κατά μήκος γραμμών
 Along Selected Line	Κατά μήκος της επιλεγμένης γραμμής
+Also opens supported files and creates new exports in the saved project's folder.	Ανοίγει επίσης υποστηριζόμενα αρχεία και δημιουργεί νέες εξαγωγές στον φάκελο του αποθηκευμένου έργου.
+Also uses files, the internet, scripts and installed plugins until RustGIS closes. Protected files, SQL and changes to app settings still ask.	Χρησιμοποιεί επίσης αρχεία, το διαδίκτυο, σενάρια και εγκατεστημένα πρόσθετα μέχρι να κλείσει το RustGIS. Για προστατευμένα αρχεία, SQL και αλλαγές στις ρυθμίσεις της εφαρμογής εξακολουθεί να ρωτά.
 Alt+	Alt+
 Alt+Shift+ArrowDown	Alt+Shift+ArrowDown
 Alt+Shift+ArrowLeft	Alt+Shift+ArrowLeft
@@ -387,7 +408,9 @@ Amazon S3	Amazon S3
 Amazon S3, or an S3-compatible service (MinIO, Cloudflare R2, Wasabi…) by its endpoint. Keys are kept until RustGIS closes; a saved connection keeps its name, endpoint and region, never its secret.	Amazon S3 ή μια υπηρεσία συμβατή με S3 (MinIO, Cloudflare R2, Wasabi…) μέσω του τελικού σημείου της. Τα κλειδιά διατηρούνται μέχρι να κλείσει το RustGIS· μια αποθηκευμένη σύνδεση διατηρεί το όνομα, το τελικό σημείο και την περιοχή της, ποτέ το μυστικό της.
 Ambient	Διάχυτο
 amenity=cafe, shop	amenity=cafe, shop
+An action is waiting for your approval.	Μια ενέργεια περιμένει την έγκρισή σας.
 An agent on this computer asks to:	Ένας πράκτορας σε αυτόν τον υπολογιστή ζητά να:
+An agent's own shell, files and web access follow that agent's permissions.	Το κέλυφος, τα αρχεία και η πρόσβαση στο web ενός πράκτορα ακολουθούν τα δικαιώματα αυτού του πράκτορα.
 An API key in the URL path is saved as typed, not in the credential store.	Ένα κλειδί API στη διαδρομή του URL αποθηκεύεται όπως πληκτρολογήθηκε, όχι στην αποθήκη διαπιστευτηρίων.
 An API key sent in a header must use plain ASCII characters.	Ένα κλειδί API που αποστέλλεται σε κεφαλίδα πρέπει να χρησιμοποιεί απλούς χαρακτήρες ASCII.
 An ArcGIS Online organization's or an ArcGIS Enterprise portal's address; ArcGIS Online when blank	Η διεύθυνση ενός οργανισμού ArcGIS Online ή μιας πύλης ArcGIS Enterprise· ArcGIS Online αν μείνει κενό
@@ -398,8 +421,10 @@ Analysis	Ανάλυση
 Analyze	Ανάλυση
 Analyze › AI	Ανάλυση › AI
 Analyze › Annotate	Ανάλυση › Σχολιασμός
+Analyze › Geoprocessing	Ανάλυση › Γεωεπεξεργασία
 Analyze › Workflows	Ανάλυση › Ροές εργασιών
 AND	AND
+and more	και άλλα
 Angle	Γωνία
 Angle (°)	Γωνία (°)
 Animated GIF	Κινούμενο GIF
@@ -413,6 +438,7 @@ Another project is open now: open the dialog again from its table.	Είναι α
 another project was opened	άνοιξε άλλο έργο
 Another run is under way.	Μια άλλη εκτέλεση βρίσκεται σε εξέλιξη.
 Any	Οποιοδήποτε
+Any files this reply touched stay where they are.	Όσα αρχεία άγγιξε αυτή η απάντηση μένουν όπου βρίσκονται.
 anywhere in the records	οπουδήποτε στις εγγραφές
 API key	Κλειδί API
 API key in a header	Κλειδί API σε κεφαλίδα
@@ -458,7 +484,9 @@ Arrange Element	Διάταξη στοιχείου
 Arrow	Βέλος
 Arrowheads	Αιχμές βελών
 As listed	Όπως δίνονται
-Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	Κάντε μια ερώτηση για τα δεδομένα σας ή περιγράψτε τι να γίνει με τον χάρτη. Ο βοηθός εκτελεί εντολές του RustGIS για εσάς και κάθε αλλαγή μπορεί να αναιρεθεί.
+As the provider counts them, under the last reply. Some servers don't say.	Όπως τα μετρά ο πάροχος, κάτω από την τελευταία απάντηση. Ορισμένοι διακομιστές δεν το αναφέρουν.
+Ask	Ερώτηση
+Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you. Changes to the project can be undone; files it writes can't.	Κάντε μια ερώτηση για τα δεδομένα σας ή περιγράψτε τι να γίνει με τον χάρτη. Ο βοηθός εκτελεί εντολές του RustGIS για εσάς. Οι αλλαγές στο έργο μπορούν να αναιρεθούν· τα αρχεία που γράφει όχι.
 Ask about the map, or tell it what to do…	Ρωτήστε για τον χάρτη ή πείτε τι να γίνει…
 Ask about your data, or tell the assistant what to do with the map.	Ρωτήστε για τα δεδομένα σας ή πείτε στον βοηθό τι να κάνει με τον χάρτη.
 Ask OpenRouter to exclude endpoints that collect request data. Turning this off permits more endpoints, subject to your OpenRouter account settings.	Ζητήστε από το OpenRouter να εξαιρεί τα endpoints που συλλέγουν δεδομένα αιτημάτων. Η απενεργοποίηση επιτρέπει περισσότερα endpoints, ανάλογα με τις ρυθμίσεις του λογαριασμού σας OpenRouter.
@@ -471,6 +499,7 @@ Asset	Asset
 Assets	Πόροι
 Assign Escape	Ανάθεση Escape
 Assistant settings	Ρυθμίσεις βοηθού
+Assistant: full access	Βοηθός: πλήρης πρόσβαση
 At both ends	Και στα δύο άκρα
 At inner vertices	Στις εσωτερικές κορυφές
 At intervals	Ανά διαστήματα
@@ -509,6 +538,7 @@ Avoid	Αποφυγή
 AWS, anonymous	AWS, ανώνυμα
 Azimuth	Αζιμούθιο
 Back	Πίσω
+Back to Ask	Επιστροφή στο «Ερώτηση»
 Back to the Map	Επιστροφή στον χάρτη
 Back to the map	Επιστροφή στον χάρτη
 Back to tools	Επιστροφή στα εργαλεία
@@ -611,6 +641,7 @@ Build	Δημιουργία
 Build a surface model and mesh from elevation rasters	Δημιουργία μοντέλου επιφάνειας και mesh από rasters υψομέτρου
 Build Mosaic	Δημιουργία μωσαϊκού
 Built in	Ενσωματωμένο
+Built-in assistant has full access	Ο ενσωματωμένος βοηθός έχει πλήρη πρόσβαση
 Bundle the active map and its data.	Συσκευάστε τον ενεργό χάρτη και τα δεδομένα του.
 Bundle the geoprocessing history with the layers it made.	Συσκευάστε το ιστορικό γεωεπεξεργασίας μαζί με τα επίπεδα που δημιούργησε.
 Bundle the project and its data into one file to share.	Συσκευάστε το έργο και τα δεδομένα του σε ένα αρχείο για κοινή χρήση.
@@ -658,6 +689,7 @@ Cancel Fitting	Ακύρωση προσαρμογής
 Cancel Grid Read	Ακύρωση ανάγνωσης πλέγματος
 Cancel token request	Ακύρωση αιτήματος token
 Cancelled	Ακυρώθηκε
+Cancelling… {size}	Ακύρωση… {size}
 Cap	Απόληξη
 Capture To Clipboard	Καταγραφή στο πρόχειρο
 Cards on a light page: the map, the locator and the legend each in one.	Κάρτες σε φωτεινή σελίδα: ο χάρτης, ο εντοπιστής και το υπόμνημα ο καθένας σε μία.
@@ -736,9 +768,9 @@ choose a folder	επιλογή φακέλου
 Choose a GeoPackage layer	Επιλέξτε επίπεδο GeoPackage
 Choose a layer	Επιλέξτε επίπεδο
 Choose a layer…	Επιλέξτε επίπεδο…
-Choose a loaded editable polygon layer.	Επιλέξτε ένα φορτωμένο επεξεργάσιμο επίπεδο πολυγώνων.
+Choose a loaded editable point or polygon layer.	Επιλέξτε ένα φορτωμένο επεξεργάσιμο επίπεδο σημείων ή πολυγώνων.
 Choose a model.	Επιλέξτε ένα μοντέλο.
-Choose a polygon layer	Επιλέξτε ένα επίπεδο πολυγώνων
+Choose a point or polygon layer	Επιλέξτε ένα επίπεδο σημείων ή πολυγώνων
 Choose a position within the supported map and construction grid.	Επιλέξτε μια θέση εντός του υποστηριζόμενου χάρτη και πλέγματος κατασκευής.
 Choose a PostGIS layer	Επιλέξτε ένα επίπεδο PostGIS
 Choose a resampling type for the raster layer.	Επιλέξτε τύπο επαναδειγματοληψίας για το επίπεδο raster.
@@ -781,6 +813,7 @@ Choosing a file isn't available here on iOS yet.	Η επιλογή αρχείο�
 Choosing a folder isn't available on Android yet.	Η επιλογή φακέλου δεν είναι ακόμη διαθέσιμη στο Android.
 Choosing a folder isn't available on iOS yet.	Η επιλογή φακέλου δεν είναι ακόμη διαθέσιμη στο iOS.
 Circle	Κύκλος
+Circle and rotated box drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	Η σχεδίαση κύκλων και περιστρεμμένων πλαισίων απαιτεί ενεργή επεξεργασία, ένα φορτωμένο επίπεδο πολυγώνων και επίπεδο χάρτη της Γης με μηδενική κλίση.
 Circle Construction	Κατασκευή κύκλου
 Circle Radius (km)	Ακτίνα κύκλου (km)
 Cities	Πόλεις
@@ -826,6 +859,7 @@ Clearance	Ελεύθερος χώρος
 Click a feature, then drag its vertices · click an edge to add one	Κάντε κλικ σε μια οντότητα και σύρετε τις κορυφές της · κάντε κλικ σε μια ακμή για να προσθέσετε μία
 Click a point on the map	Κάντε κλικ σε ένα σημείο στον χάρτη
 Click a source to add it, or to open its browser connected. Right-click for favourites.	Κάντε κλικ σε μια πηγή για να την προσθέσετε ή για να ανοίξετε συνδεδεμένο τον περιηγητή της. Δεξί κλικ για τα αγαπημένα.
+Click an annotation to select it. Known circles and boxes show their editing handles.	Κάντε κλικ σε έναν σχολιασμό για να τον επιλέξετε. Οι γνωστοί κύκλοι και τα πλαίσια εμφανίζουν τις λαβές επεξεργασίας τους.
 Click or drag a box to select features. Shift adds, Ctrl removes.	Κάντε κλικ ή σύρετε ένα πλαίσιο για να επιλέξετε οντότητες. Το Shift προσθέτει, το Ctrl αφαιρεί.
 Click or drag a box · Shift adds · Ctrl removes	Κάντε κλικ ή σύρετε ένα πλαίσιο · Shift: προσθήκη · Ctrl: αφαίρεση
 Click points a smooth curve passes through; double-click to finish.	Κάντε κλικ στα σημεία από τα οποία περνά μια ομαλή καμπύλη. Διπλό κλικ για ολοκλήρωση.
@@ -850,6 +884,7 @@ Click to add vertices · double-click to close	Κάντε κλικ για προ
 Click to add vertices · double-click to close the polygon	Κάντε κλικ για προσθήκη κορυφών · διπλό κλικ για κλείσιμο του πολυγώνου
 Click to add vertices · double-click to finish	Κάντε κλικ για προσθήκη κορυφών · διπλό κλικ για ολοκλήρωση
 Click to add vertices · double-click to finish the line	Κάντε κλικ για προσθήκη κορυφών · διπλό κλικ για ολοκλήρωση της γραμμής
+Click to add vertices. Double-click to finish, or press Escape to cancel.	Κάντε κλικ για να προσθέσετε κορυφές. Διπλό κλικ για ολοκλήρωση ή πατήστε Escape για ακύρωση.
 Click to edit the description	Κάντε κλικ για επεξεργασία της περιγραφής
 Click to place a point graphic.	Κάντε κλικ για να τοποθετήσετε ένα γραφικό σημείου.
 Click to select the node	Κάντε κλικ για επιλογή του κόμβου
@@ -950,6 +985,8 @@ Construction Grid	Πλέγμα κατασκευής
 Content	Περιεχόμενο
 Contingent Values	Εξαρτημένες τιμές
 Continue	Συνέχεια
+Continue and don't pause again	Συνέχεια χωρίς νέα παύση
+Continue or stop the Assistant first.	Συνεχίστε ή διακόψτε πρώτα τον βοηθό.
 Continue with ChatGPT	Συνέχεια με ChatGPT
 Contrast	Αντίθεση
 Control Point Fit	Προσαρμογή σημείων ελέγχου
@@ -961,7 +998,6 @@ Convert a layer to another format	Μετατροπή επιπέδου σε άλ�
 Convert Field to Dates	Μετατροπή πεδίου σε ημερομηνίες
 Convert Now	Μετατροπή τώρα
 Convert Now fits and applies immediately. Preview Conversion lets you review or adjust first.	Η Μετατροπή τώρα προσαρμόζει και εφαρμόζει αμέσως. Η Προεπισκόπηση μετατροπής σάς επιτρέπει να ελέγξετε ή να προσαρμόσετε πρώτα.
-Convert Polygon	Μετατροπή πολυγώνου
 Convert Polygon to Shape…	Μετατροπή πολυγώνου σε σχήμα…
 Convert Polygon…	Μετατροπή πολυγώνου…
 Convert Position	Μετατροπή θέσης
@@ -969,6 +1005,8 @@ Convert Selected Polygon…	Μετατροπή επιλεγμένου πολυγ
 Convert the selected layer's labels into an annotation layer.	Μετατροπή των ετικετών του επιλεγμένου επιπέδου σε επίπεδο σχολιασμού.
 Convert this layer's labels into an annotation layer.	Μετατροπή των ετικετών αυτού του επιπέδου σε επίπεδο σχολιασμού.
 Convert To Annotation	Μετατροπή σε σχολιασμό
+Convert to Shape	Μετατροπή σε σχήμα
+Convert to Shape…	Μετατροπή σε σχήμα…
 Converted data	Μετατραπέντα δεδομένα
 Converts polygon boundaries, including holes, to multipart lines. Shared boundaries are kept for each feature.	Μετατρέπει τα όρια πολυγώνων, μαζί με τις οπές, σε γραμμές πολλαπλών τμημάτων. Τα κοινά όρια διατηρούνται για κάθε οντότητα.
 Convert…	Μετατροπή…
@@ -1004,6 +1042,7 @@ Copy as CLI Command	Αντιγραφή ως εντολή CLI
 Copy as Command	Αντιγραφή ως εντολή
 Copy As GeoJSON	Αντιγραφή ως GeoJSON
 Copy as Python	Αντιγραφή ως Python
+Copy code	Αντιγραφή κώδικα
 Copy Command	Αντιγραφή εντολής
 Copy coordinates to the clipboard	Αντιγραφή συντεταγμένων στο πρόχειρο
 Copy coordinates to the clipboard. The active layer's coordinate system doesn't reach here, so latitude and longitude are copied	Αντιγραφή συντεταγμένων στο πρόχειρο. Το σύστημα συντεταγμένων του ενεργού επιπέδου δεν φτάνει ως εδώ, οπότε αντιγράφονται γεωγραφικό πλάτος και μήκος
@@ -1017,8 +1056,10 @@ Copy JSON	Αντιγραφή JSON
 Copy Layer	Αντιγραφή επιπέδου
 Copy Layers	Αντιγραφή επιπέδων
 Copy link	Αντιγραφή συνδέσμου
+Copy link address	Αντιγραφή διεύθυνσης συνδέσμου
 Copy Parameters	Αντιγραφή παραμέτρων
 Copy Path	Αντιγραφή διαδρομής
+Copy reply	Αντιγραφή απάντησης
 Copy Run As Code	Αντιγραφή εκτέλεσης ως κώδικα
 Copy Script	Αντιγραφή σεναρίου
 Copy sign-in link	Αντιγραφή συνδέσμου σύνδεσης
@@ -1077,13 +1118,16 @@ Creates a point inside each input feature.	Δημιουργεί ένα σημε�
 Creates points at a set distance along each line, or each polygon ring.	Δημιουργεί σημεία ανά καθορισμένη απόσταση κατά μήκος κάθε γραμμής ή κάθε δακτυλίου πολυγώνου.
 Creates points from a table's x and y coordinate fields.	Δημιουργεί σημεία από τα πεδία συντεταγμένων x και y ενός πίνακα.
 Creates polygons around input features at a given distance.	Δημιουργεί πολύγωνα γύρω από τις οντότητες εισόδου σε δεδομένη απόσταση.
+Credit	Αναφορά
 Credit: {credit}	Αναφορά: {credit}
+Credits keep up to 500 characters.	Οι αναφορές διατηρούν έως 500 χαρακτήρες.
 Cross Section	Εγκάρσια τομή
 Cross Section (2 clicks)	Εγκάρσια τομή (2 κλικ)
 CSV	CSV
 Ctrl+	Ctrl+
 Ctrl+Enter	Ctrl+Enter
 Ctrl+K	Ctrl+K
+Ctrl+Shift+Space	Ctrl+Shift+Space
 Ctrl+T	Ctrl+T
 Ctrl+Z	Ctrl+Z
 Cumulative	Αθροιστικό
@@ -1149,6 +1193,7 @@ DateTime	Ημερομηνία-ώρα
 Datum Grids	Πλέγματα datum
 Day	Ημέρα
 Day and night shading for a time.	Σκίαση ημέρας και νύχτας για μια χρονική στιγμή.
+dBASE encoding	Κωδικοποίηση dBASE
 Decimal	Δεκαδικό
 decimal degrees	δεκαδικές μοίρες
 Decimals	Δεκαδικά
@@ -1194,6 +1239,8 @@ Delete selected rows	Διαγραφή επιλεγμένων γραμμών
 Delete Style	Διαγραφή στυλ
 Delete Task	Διαγραφή εργασίας
 Delete Task Step	Διαγραφή βήματος εργασίας
+Delete the certificate option from Options and tick Trust the server's certificate instead	Διαγράψτε την επιλογή πιστοποιητικού από τις «Επιλογές» και επιλέξτε «Εμπιστοσύνη στο πιστοποιητικό του διακομιστή»
+Delete the certificate option from Options: leaving Trust the server's certificate unticked does the same	Διαγράψτε την επιλογή πιστοποιητικού από τις «Επιλογές»: το ίδιο κάνει και η «Εμπιστοσύνη στο πιστοποιητικό του διακομιστή» χωρίς σημάδι
 Delete the GeoLibre runner that RustGIS installed. Install it again at any time.	Διαγραφή του εκτελεστή GeoLibre που εγκατέστησε το RustGIS. Μπορείτε να τον εγκαταστήσετε ξανά οποιαδήποτε στιγμή.
 Delete the layout {name}?	Διαγραφή της διάταξης {name};
 Delete the map {name}?	Διαγραφή του χάρτη {name};
@@ -1275,6 +1322,7 @@ Do the exercise once: each command that changes the project becomes a step	Εκ�
 Do the step for me	Εκτέλεση του βήματος για εμένα
 Documents	Έγγραφα
 Domains	Πεδία τιμών
+Don't ask again for exactly this action	Να μην ξαναρωτηθεί για ακριβώς αυτή την ενέργεια
 Don't Save	Χωρίς αποθήκευση
 Done	Τέλος
 Done.	Ολοκληρώθηκε.
@@ -1303,6 +1351,7 @@ Downloading: {done} of {total} MB	Λήψη: {done} από {total} MB
 Downloading…	Λήψη…
 Downloading… {mb} MB	Λήψη… {mb} MB
 Downloading… {name}	Λήψη… {name}
+Downloading… {size}	Λήψη… {size}
 DRA	DRA
 Drag / middle-drag	Σύρετε / σύρετε με το μεσαίο πλήκτρο
 Drag a box	Σύρετε ένα πλαίσιο
@@ -1335,6 +1384,7 @@ Drag to draw a freehand line.	Σύρετε για να σχεδιάσετε ελ
 Drag to draw a freehand polygon.	Σύρετε για να σχεδιάσετε ελεύθερο πολύγωνο.
 Drag to draw a rectangle.	Σύρετε για να σχεδιάσετε ορθογώνιο.
 Drag to draw. Drag the paddle to rotate. Shift snaps angles; Ctrl/Cmd+drag draws over existing boxes. Space or middle-drag pans; releasing Space keeps this tool.	Σύρετε για σχεδίαση. Σύρετε τη λαβή περιστροφής για περιστροφή. Το Shift προσκολλά τις γωνίες· το Ctrl/Cmd+σύρσιμο σχεδιάζει πάνω από υπάρχοντα πλαίσια. Το Space ή το σύρσιμο με το μεσαίο κουμπί μετακινεί τον χάρτη· όταν αφήνετε το Space, το εργαλείο παραμένει.
+Drag to move it. Double-click to put it back.	Σύρετε για να τη μετακινήσετε. Διπλό κλικ για να επιστρέψει στη θέση της.
 Drag to resize the message box	Σύρετε για αλλαγή μεγέθους του πλαισίου μηνύματος
 Drag tools from the palette onto the canvas.	Σύρετε εργαλεία από την παλέτα στον καμβά.
 Drag vertices on the map; click an edge to add one	Σύρετε κορυφές στον χάρτη· κάντε κλικ σε μια ακμή για να προσθέσετε μία
@@ -1383,7 +1433,6 @@ Drawing cancelled because the map, image or construction grid changed. Check the
 Drawing Effects	Εφέ σχεδίασης
 Drawing Mode	Λειτουργία σχεδίασης
 Drawing Order	Σειρά σχεδίασης
-Drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	Η σχεδίαση απαιτεί ενεργή επεξεργασία, ένα φορτωμένο επίπεδο πολυγώνων και επίπεδο χάρτη της Γης με μηδενική κλίση.
 drawn by the server	σχεδιάζεται από τον διακομιστή
 Drawn in upper or lower case once its dynamic text is filled in; the text is kept as typed	Σχεδιάζεται με κεφαλαία ή πεζά αφού συμπληρωθεί το δυναμικό κείμενό του· το κείμενο διατηρείται όπως πληκτρολογήθηκε
 Drive	Αυτοκίνητο
@@ -1470,6 +1519,7 @@ Edits since the project was saved.	Αλλαγές από την τελευταί
 Edits the project	Επεξεργάζεται το έργο
 Edit…	Επεξεργασία…
 Effects	Εφέ
+Effort	Προσπάθεια
 Egypt	Αίγυπτος
 Element	Στοιχείο
 Element Properties	Ιδιότητες στοιχείου
@@ -1501,6 +1551,7 @@ End Offset	Μετατόπιση τέλους
 Endpoint	Τελικό σημείο
 Enhancement	Βελτίωση
 Enter	Enter
+Enter a code page name or number, such as Shift_JIS or 932.	Εισαγάγετε όνομα ή αριθμό κωδικοσελίδας, όπως Shift_JIS ή 932.
 Enter a positive distance in m, km, ft or mi.	Εισαγάγετε θετική απόσταση σε m, km, ft ή mi.
 Enter a valid query parameter name before testing this connection.	Εισαγάγετε ένα έγκυρο όνομα παραμέτρου ερωτήματος πριν ελέγξετε αυτή τη σύνδεση.
 Enter an address instead	Εισαγωγή διεύθυνσης αντί γι' αυτό
@@ -1602,9 +1653,9 @@ Export Table	Εξαγωγή πίνακα
 Export Table…	Εξαγωγή πίνακα…
 Export the animation as PNG frames (zip).	Εξαγωγή της κίνησης ως καρέ PNG (zip).
 Export the layer.	Εξαγωγή του επιπέδου.
-Export the layout as PDF or PNG.	Εξαγωγή της διάταξης ως PDF ή PNG.
+Export the layout as PDF, PNG or SVG.	Εξαγωγή της διάταξης ως PDF, PNG ή SVG.
 Export the map view as a PNG image (with labels and a scale bar).	Εξαγωγή της προβολής χάρτη ως εικόνας PNG (με ετικέτες και γραμμική κλίμακα).
-Export the open layout as PDF or PNG.	Εξαγωγή της ανοιχτής διάταξης ως PDF ή PNG.
+Export the open layout as PDF, PNG or SVG.	Εξαγωγή της ανοιχτής διάταξης ως PDF, PNG ή SVG.
 Export the presentation as a slideshow or PDF, or save it as a file.	Εξαγωγή της παρουσίασης ως προβολής διαφανειών ή PDF ή αποθήκευσή της ως αρχείου.
 Export the report, or save it as a report file or template.	Εξαγωγή της αναφοράς ή αποθήκευσή της ως αρχείου αναφοράς ή προτύπου.
 Export the selected layer as a 3D model (OBJ or STL), polygons extruded.	Εξαγωγή του επιλεγμένου επιπέδου ως τρισδιάστατο μοντέλο (OBJ ή STL), με εξωθημένα πολύγωνα.
@@ -1619,7 +1670,6 @@ exporting animations needs the desktop app	η εξαγωγή κινήσεων α
 exporting time animations needs the desktop app	η εξαγωγή χρονικών κινήσεων απαιτεί την εφαρμογή για υπολογιστή
 Exports a styled raster layer as Web Mercator PNG tiles in a PMTiles archive.	Εξάγει ένα επίπεδο raster με στυλ ως tiles PNG σε Web Mercator μέσα σε αρχείο PMTiles.
 Exports a vector layer as a Web Mercator vector-tile PMTiles archive.	Εξάγει ένα διανυσματικό επίπεδο ως αρχείο PMTiles διανυσματικών tiles σε Web Mercator.
-Exports contain ordinary polygons and feature properties. Image/grid choices and exact constructions remain session-only.	Οι εξαγωγές περιέχουν συνηθισμένα πολύγωνα και ιδιότητες οντοτήτων. Οι επιλογές εικόνας/πλέγματος και οι ακριβείς κατασκευές μένουν μόνο στη συνεδρία.
 Export…	Εξαγωγή…
 Expression	Έκφραση
 Extensions	Επεκτάσεις
@@ -1747,6 +1797,7 @@ First standard parallel	Πρώτος πρότυπος παράλληλος
 First-Person	Πρώτο πρόσωπο
 First-Person Navigation	Πλοήγηση πρώτου προσώπου
 Fit	Προσαρμογή
+Fit this polygon as an editable circle or rotated box.	Προσαρμογή αυτού του πολυγώνου ως επεξεργάσιμου κύκλου ή περιστρεμμένου πλαισίου.
 Fit To Map View	Προσαρμογή στην προβολή χάρτη
 Fit: centre of the vertex bounds, radius enclosing all vertices. This is not recovery of the original circle.	Προσαρμογή: κέντρο των ορίων των κορυφών, ακτίνα που περικλείει όλες τις κορυφές. Δεν πρόκειται για ανάκτηση του αρχικού κύκλου.
 Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	Προσαρμογή: περιβάλλον ορθογώνιο ελάχιστου εμβαδού των κορυφών στο επιλεγμένο πλέγμα.
@@ -1779,6 +1830,7 @@ Footprint	Αποτύπωμα
 for a store that doesn't say	για αποθήκη που δεν το ορίζει
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	Για το ArcGIS Online, το client ID είναι η εφαρμογή του ίδιου του RustGIS. Για πύλη ArcGIS Enterprise, καταχωρίστε σε αυτήν μια εφαρμογή OAuth (Content › New item › Developer credentials) με URL ανακατεύθυνσης {redirect} και δώστε το client ID της.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	Για το img1.tiff, πρόταση img1.geojson. Επιλέξτε τη θέση στο παράθυρο αποθήκευσης.
+For the assistant in this pane. Connected agents and agent windows keep their own settings.	Για τον βοηθό σε αυτό το παράθυρο. Οι συνδεδεμένοι πράκτορες και τα παράθυρα πράκτορα διατηρούν τις δικές τους ρυθμίσεις.
 for the layers that change with time, as they list their times (2024-06-01, 1995)	για τα επίπεδα που αλλάζουν με τον χρόνο, όπως αναφέρουν τους χρόνους τους (2024-06-01, 1995)
 Forest	Δάσος
 Forget Earthdata Login Token	Διαγραφή token Earthdata Login
@@ -1789,6 +1841,7 @@ Forget this plugin: the app stops trying to load it at start.	Λήθη αυτο�
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Ξεχνά τη σύνδεση, διαγράφει αυτήν που έχει απομνημονευτεί σε αυτόν τον υπολογιστή και αδειάζει την cache λήψεων.
 Format	Μορφή
 Formatted	Μορφοποιημένο
+Found: {names}. Agent work is kept in Documents › RustGIS › Agent work.	Βρέθηκαν: {names}. Η εργασία των πρακτόρων φυλάσσεται στο Έγγραφα › RustGIS › Agent work.
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Βρέθηκαν: {names}. Ένας πράκτορας εργάζεται σε αυτόν τον χάρτη μέσω των εργαλείων του RustGIS και με τα δικά του (web, σενάρια, αρχεία), σε δικό του φάκελο στο Έγγραφα › RustGIS › Agent work. Σας ρωτά πριν από κάθε ενέργεια.
 Fr	Πα
 Frame rate	Ρυθμός καρέ
@@ -1810,6 +1863,8 @@ from the address	από τη διεύθυνση
 from the names	από τα ονόματα
 from the service	από την υπηρεσία
 From URL…	Από URL…
+Full access	Πλήρης πρόσβαση
+Full access, for this session	Πλήρης πρόσβαση, για αυτήν τη συνεδρία
 Full Extent	Πλήρης έκταση
 Full extent	Πλήρης έκταση
 Full lines	Συνεχείς γραμμές
@@ -1820,6 +1875,7 @@ Functions ▾	Συναρτήσεις ▾
 Gamma	Γάμμα
 Gemini stopped the reply ({reason}).	Το Gemini διέκοψε την απάντηση ({reason}).
 General	Γενικά
+Generalise	Γενίκευση
 Generalization	Γενίκευση
 Generate a token	Δημιουργία token
 Generate ArcGIS Token	Δημιουργία token ArcGIS
@@ -1827,6 +1883,8 @@ Generate Tessellation	Δημιουργία ψηφιδωτού
 Generating token…	Δημιουργία token…
 geoBoundaries has no {level} for {country}	Το geoBoundaries δεν έχει {level} για {country}
 geoBoundaries listed no countries: type a country's code	το geoBoundaries δεν επέστρεψε χώρες: πληκτρολογήστε τον κωδικό μιας χώρας
+geoBoundaries {levels}: 1 country's unit count couldn't be read (not a non-negative whole number), so its level is offered without a count	geoBoundaries {levels}: το πλήθος μονάδων 1 χώρας δεν μπόρεσε να διαβαστεί (δεν είναι μη αρνητικός ακέραιος), οπότε το επίπεδό της προσφέρεται χωρίς πλήθος
+geoBoundaries {levels}: {n} countries' unit counts couldn't be read (not a non-negative whole number), so their levels are offered without a count	geoBoundaries {levels}: τα πλήθη μονάδων {n} χωρών δεν μπόρεσαν να διαβαστούν (δεν είναι μη αρνητικοί ακέραιοι), οπότε τα επίπεδά τους προσφέρονται χωρίς πλήθος
 Geocode	Γεωκωδικοποίηση
 Geocode Addresses	Γεωκωδικοποίηση διευθύνσεων
 Geocode Addresses…	Γεωκωδικοποίηση διευθύνσεων…
@@ -1838,14 +1896,18 @@ Geodata Service	Υπηρεσία γεωδεδομένων
 Geodatabase on {server}	Geodatabase στο {server}
 Geodesic circles on a grid that show how the map's projection distorts scale, area and angles.	Γεωδαισιακοί κύκλοι σε πλέγμα που δείχνουν πώς η προβολή του χάρτη παραμορφώνει την κλίμακα, το εμβαδόν και τις γωνίες.
 GeoJSON	GeoJSON
+GeoJSON keeps points, polygons and their properties. Circles and rotated boxes reopen as polygons. Right-click a polygon and choose Convert to Shape… to restore constrained editing.	Το GeoJSON διατηρεί σημεία, πολύγωνα και τις ιδιότητές τους. Οι κύκλοι και τα περιστρεμμένα πλαίσια ανοίγουν ξανά ως πολύγωνα. Κάντε δεξί κλικ σε ένα πολύγωνο και επιλέξτε «Μετατροπή σε σχήμα…» για να επαναφέρετε την περιορισμένη επεξεργασία.
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, Shapefile σε ZIP, KML, GPX ή GeoTIFF, έως 256 MB· ο διακομιστής πρέπει να επιτρέπει αιτήματα από ιστοσελίδες (CORS).
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, Shapefile σε ZIP, KML, GPX ή GeoTIFF, έως 512 MB.
 GeoLens	GeoLens
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
+GeoLibre installation cancelled	Η εγκατάσταση του GeoLibre ακυρώθηκε
 GeoLibre project	Έργο GeoLibre
 GeoLibre Project…	Έργο GeoLibre…
+GeoLibre tool installed: {count} tool	Εγκαταστάθηκε εργαλείο GeoLibre: {count} εργαλείο
 GeoLibre Tools	Εργαλεία GeoLibre
+GeoLibre tools installed: {count} tools	Εγκαταστάθηκαν εργαλεία GeoLibre: {count} εργαλεία
 Geology	Γεωλογία
 Geometric Interval	Γεωμετρικό διάστημα
 Geometry	Γεωμετρία
@@ -1870,6 +1932,7 @@ GitHub's reply names no release	η απάντηση του GitHub δεν ανα�
 Give a valid tile archive index.	Δώστε έγκυρο δείκτη αρχείου tiles.
 Give a Zarr store's address or folder	Δώστε τη διεύθυνση ή τον φάκελο μιας αποθήκης Zarr
 Give both ends of the period, or neither	Δώστε και τα δύο άκρα της περιόδου ή κανένα
+Give each action of the assistant's a line of its own, instead of one line for those it takes in a row.	Κάθε ενέργεια του βοηθού σε δική της γραμμή, αντί για μία γραμμή για όσες κάνει στη σειρά.
 Give the catalogue's web address	Δώστε τη διαδικτυακή διεύθυνση του καταλόγου
 Give the file's web address	Δώστε τη διαδικτυακή διεύθυνση του αρχείου
 Give the service's web address	Δώστε τη διαδικτυακή διεύθυνση της υπηρεσίας
@@ -1938,6 +2001,7 @@ Guides	Οδηγοί
 Halo	Φωτοστέφανο
 Halo color	Χρώμα φωτοστέφανου
 Halo width	Πλάτος φωτοστέφανου
+Handed a task to a subagent	Ανέθεσε μια εργασία σε υποπράκτορα
 Harbour (qualitative)	Λιμάνι (ποιοτικό)
 Hash marks	Σημάδια διαγράμμισης
 Hatch lines	Γραμμές διαγράμμισης
@@ -2005,6 +2069,7 @@ How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set 
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	Πόσο απέχει η ετικέτα από τη γραμμή, μέχρι την πλησιέστερη άκρη του κειμένου· το 0 είναι πάνω στη γραμμή.
 How many cells around each cell its height is compared with, from 1 to 32	Με πόσα κελιά γύρω από κάθε κελί συγκρίνεται το ύψος του, από 1 έως 32
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	Πόσο από κάθε ζώνη καλύπτει κάθε κλάση πολυγώνων, με τα σύνολα των κλάσεων να κατανέμονται στις ζώνες κατά εμβαδόν.
+How much the model thinks before it answers. More is slower and uses more of your plan.	Πόσο σκέφτεται το μοντέλο πριν απαντήσει. Περισσότερο σημαίνει πιο αργά και περισσότερη χρήση του προγράμματός σας.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	Πόσο το τμήμα του ουρανού που βλέπει κάθε κελί, πάνω από το γύρω ανάγλυφο, κλιμακώνει το φως περιβάλλοντος, από 0 (καθόλου) έως 1
 How often RustGIS keeps a copy of unsaved work, to offer it back after a crash.	Πόσο συχνά το RustGIS διατηρεί αντίγραφο της μη αποθηκευμένης εργασίας, για να το προσφέρει μετά από κατάρρευση.
 How soft the edges of the cast shadows are: half the sun's apparent size, from 0.5° (crisp) to 15°	Πόσο μαλακές είναι οι άκρες των σκιών: το μισό του φαινόμενου μεγέθους του ήλιου, από 0,5° (καθαρές) έως 15°
@@ -2043,8 +2108,8 @@ Image Classification	Κατηγοριοποίηση εικόνων
 image is required; use null for No image	image is required· χρησιμοποιήστε null για Χωρίς εικόνα
 Image markers that can't be drawn were replaced by the circles they showed as: {count} on "{layer}"	Οι δείκτες εικόνας που δεν μπορούν να σχεδιαστούν αντικαταστάθηκαν από τους κύκλους με τους οποίους εμφανίζονταν: {count} στο «{layer}»
 Image Page	Σελίδα εικόνας
-Image pixels are the default when an image is selected.	Τα pixel της εικόνας είναι η προεπιλογή όταν έχει επιλεγεί εικόνα.
 Image-grid request limit reached	Συμπληρώθηκε το όριο αιτημάτων πλέγματος εικόνας
+Image: {alt}	Εικόνα: {alt}
 Imagery	Εικόνες
 Imagery Sharing	Κοινή χρήση εικόνων
 Imagery Tools	Εργαλεία εικόνων
@@ -2085,6 +2150,8 @@ Imported bindings replace conflicting keys. Unknown commands are kept for later 
 Imported Zarr slice exceeds the 128 MiB download limit	Το εισαγόμενο τμήμα Zarr υπερβαίνει το όριο λήψης των 128 MiB
 Import…	Εισαγωγή…
 IN	IN
+In a straight line	Γραμμικά
+In a straight line: the width grows evenly from the smallest value to the largest. By area: the width grows with the square root of the value's place in the range.	Γραμμικά: το πλάτος αυξάνεται ομοιόμορφα από τη μικρότερη τιμή στη μεγαλύτερη. Κατά εμβαδόν: το πλάτος αυξάνεται με την τετραγωνική ρίζα της θέσης της τιμής στο εύρος.
 In Beyond	Όριο μεγέθυνσης
 In degrees.	Σε μοίρες.
 In memory	Στη μνήμη
@@ -2098,6 +2165,7 @@ In RustGIS, it can:	Στο RustGIS, μπορεί να:
 In the browser, pick the .shp and .dbf together, with any sidecars, or pick a ZIP. The override applies to every Shapefile in the ZIP.	Στο πρόγραμμα περιήγησης, επιλέξτε μαζί τα .shp και .dbf, με τυχόν συνοδευτικά αρχεία, ή επιλέξτε ένα ZIP. Η παράκαμψη ισχύει για κάθε Shapefile στο ZIP.
 In the coordinate system's units, or degrees without one	Στις μονάδες του συστήματος συντεταγμένων ή σε μοίρες χωρίς σύστημα
 In the coordinate system's units: metres for UTM.	Στις μονάδες του συστήματος συντεταγμένων: μέτρα για UTM.
+In the legend	Στο υπόμνημα
 In the middle	Στη μέση
 In the web app, give a CORS-enabled proxy server; direct Census access needs the desktop app or CLI.	Στην εφαρμογή web, δώστε έναν διακομιστή μεσολάβησης με ενεργό CORS· η άμεση πρόσβαση στο Census απαιτεί την εφαρμογή για υπολογιστή ή το CLI.
 In use	Σε χρήση
@@ -2123,6 +2191,7 @@ Input Class Features	Οντότητες κλάσεων εισόδου
 Input Features	Οντότητες εισόδου
 Input Layer	Επίπεδο εισόδου
 Input Layers	Επίπεδα εισόδου
+Input Line Features	Γραμμικές οντότητες εισόδου
 Input Points	Σημεία εισόδου
 Input Polygons	Πολύγωνα εισόδου
 Input Raster	Raster εισόδου
@@ -2233,9 +2302,9 @@ Join Field	Συνένωση πεδίου
 Join Operation	Λειτουργία συνένωσης
 Join tiles of one grid into one raster	Ένωση πλακιδίων ενός πλέγματος σε ένα raster
 Joins	Συνενώσεις
+Joins a line layer's lines at exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.	Ενώνει τις γραμμές ενός γραμμικού επιπέδου σε ακριβείς αντιστοιχίες άκρων μέσω κόμβων βαθμού δύο όταν όλα τα γνωρίσματα συμφωνούν. Οι διακλαδώσεις μένουν χωριστές.
 Joins attributes from a join layer to a target layer based on their spatial relationship.	Συνενώνει γνωρίσματα από ένα επίπεδο συνένωσης σε ένα επίπεδο-στόχο με βάση τη χωρική τους σχέση.
 Joins attributes from a source table or layer to a target layer or table based on matching key values.	Συνενώνει γνωρίσματα από πίνακα ή επίπεδο πηγής σε επίπεδο ή πίνακα προορισμού με βάση αντίστοιχες τιμές κλειδιού.
-Joins exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.	Ενώνει ακριβείς αντιστοιχίες άκρων μέσω κόμβων βαθμού δύο όταν όλα τα γνωρίσματα συμφωνούν. Οι διακλαδώσεις μένουν χωριστές.
 Journal figure, 1 column (90 mm)	Εικόνα περιοδικού, 1 στήλη (90 mm)
 Journal figure, 1.5 columns (140 mm)	Εικόνα περιοδικού, 1,5 στήλη (140 mm)
 Journal figure, 2 columns (190 mm)	Εικόνα περιοδικού, 2 στήλες (190 mm)
@@ -2297,6 +2366,7 @@ labels are drawn for feature layers, not rasters	οι ετικέτες σχεδ�
 Labels are drawn for feature layers, not rasters.	Οι ετικέτες σχεδιάζονται για επίπεδα οντοτήτων, όχι για raster.
 Labels are off for this layer: the clause applies once they are on.	Οι ετικέτες είναι απενεργοποιημένες για αυτό το επίπεδο: ο όρος θα ισχύσει μόλις ενεργοποιηθούν.
 Labels by Expression	Ετικέτες με έκφραση
+Labels keep off this layer: weight	Οι ετικέτες αποφεύγουν αυτό το επίπεδο: βάρος
 Lagoon	Λιμνοθάλασσα
 Lambert Conformal Conic	Σύμμορφη κωνική Lambert
 Lambert Cylindrical Equal Area	Ισοδύναμη κυλινδρική Lambert
@@ -2354,11 +2424,14 @@ Least cloud first	Πρώτα η λιγότερη νεφοκάλυψη
 Leave out	Εξαίρεση
 Leave the keys blank to log in with the keys saved on this computer, or type others, then Save.	Αφήστε τα κλειδιά κενά για να συνδεθείτε με τα κλειδιά που είναι αποθηκευμένα σε αυτόν τον υπολογιστή, ή πληκτρολογήστε άλλα και, στη συνέχεια, επιλέξτε Αποθήκευση.
 Left	Αριστερά
+Leftarrow	Leftarrow
+Leftrightarrow	Leftrightarrow
 Legend	Υπόμνημα
-Legend label of the group	Ετικέτα υπομνήματος της ομάδας
+Legend label of the group (blank: the values joined)	Ετικέτα υπομνήματος της ομάδας (κενό: οι τιμές ενωμένες)
 Legend label. Clear it to show the value again.	Ετικέτα υπομνήματος. Διαγράψτε την για να εμφανιστεί ξανά η τιμή.
 Length	Μήκος
 Length {length} · gain {gain} · loss {loss}	Μήκος {length} · άνοδος {gain} · κάθοδος {loss}
+Less	Λιγότερα
 Let the assistant hand tasks to agents on this computer	Να επιτρέπεται στον βοηθό να αναθέτει εργασίες σε πράκτορες αυτού του υπολογιστή
 Let your Agents Control RustGIS	Έλεγχος του RustGIS από τους πράκτορές σας
 Letter spacing	Απόσταση χαρακτήρων
@@ -2371,6 +2444,7 @@ Light	Φωτεινό
 Light and Shadow	Φως και σκιά
 Light the extruded shapes from the north-west.	Φωτισμός των εξωθημένων σχημάτων από τα βορειοδυτικά.
 Lighting	Φωτισμός
+Lights the relief from its heights smoothed over this many metres, so gullies fade and valleys and ranges stay; the colours keep each cell's height. 0 (none) to 10 000	Φωτίζει το ανάγλυφο από τα υψόμετρά του εξομαλυμένα σε τόσα μέτρα, ώστε οι χαράδρες να σβήνουν και οι κοιλάδες και οι οροσειρές να μένουν· τα χρώματα κρατούν το υψόμετρο κάθε κελιού. 0 (καμία) έως 10 000
 LIKE	LIKE
 LIMIT	LIMIT
 Limit a field to coded values or a range.	Περιορισμός ενός πεδίου σε κωδικοποιημένες τιμές ή σε εύρος.
@@ -2448,6 +2522,7 @@ Load more	Φόρτωση περισσότερων
 Load sources & plot	Φόρτωση πηγών & σχεδίαση γραφήματος
 Load the table whole (up to 100,000 rows) so its edits can be saved back to it with Edit › Save to PostGIS. It needs a single-column integer primary key.	Φόρτωση ολόκληρου του πίνακα (έως 100.000 γραμμές) ώστε οι επεξεργασίες του να αποθηκεύονται πίσω σε αυτόν με Επεξεργασία › Αποθήκευση σε PostGIS. Χρειάζεται πρωτεύον κλειδί ακεραίου μίας στήλης.
 Load Whitebox and GeoLibre tools	Φόρτωση εργαλείων Whitebox και GeoLibre
+Loaded a skill	Φόρτωσε μια δεξιότητα
 Loaded {id}.	Φορτώθηκε το {id}.
 Loaded {name} from its folder.	Το {name} φορτώθηκε από τον φάκελό του.
 Loading a theme file needs the desktop app	Η φόρτωση αρχείου θέματος χρειάζεται την εφαρμογή επιφάνειας εργασίας
@@ -2486,6 +2561,10 @@ Longitude	Γεωγραφικό μήκος
 Longitude (X)	Γεωγραφικό μήκος (X)
 Look at the versions that lost when an offline area's edits came back.	Δείτε τις εκδόσεις που έχασαν όταν επέστρεψαν οι αλλαγές μιας περιοχής εκτός σύνδεσης.
 Look for {name}, outlined on the ribbon.	Αναζητήστε το στοιχείο {name}, που επισημαίνεται με περίγραμμα στην κορδέλα.
+Looked at the layers	Εξέτασε τα επίπεδα
+Looked at the map	Εξέτασε τον χάρτη
+Looked for a command	Αναζήτησε μια εντολή
+Looked for a tool	Αναζήτησε ένα εργαλείο
 Looking up the place…	Αναζήτηση τοποθεσίας…
 Loop	Βρόχος
 Low ground, by its height on the stretch, lit with less contrast and hazed, so the high ground stands out, from 0 (none) to 1	Χαμηλό έδαφος, με βάση το ύψος του στην κλιμάκωση, φωτισμένο με λιγότερη αντίθεση και με ομίχλη, ώστε να ξεχωρίζει το ψηλό έδαφος, από 0 (καθόλου) έως 1
@@ -2539,6 +2618,7 @@ Map View	Προβολή χάρτη
 map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}	map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}
 Map: {kind}	Χάρτης: {kind}
 Map: {name}	Χάρτης: {name}
+MapLibre style	Στυλ MapLibre
 Mapping	Χαρτογράφηση
 Maps	Χάρτες
 Maps move together.	Οι χάρτες κινούνται μαζί.
@@ -2638,9 +2718,9 @@ Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Μοντέλο
 Model\nDesigner	Σχεδιαστής\nμοντέλων
+Model Designer	Σχεδιαστής μοντέλων
 model id	αναγνωριστικό μοντέλου
 Model output	Έξοδος μοντέλου
-Model Designer	Σχεδιαστής μοντέλων
 Models	Μοντέλα
 Modified Mann–Kendall (Hamed & Rao)	Τροποποιημένο Mann–Kendall (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Τροποποιημένο Mann–Kendall (Yue & Wang)
@@ -2683,6 +2763,7 @@ Move polygon vertices stored at the same coordinate in this layer, including poi
 Move Right	Μετακίνηση δεξιά
 Move Shared Vertex	Μετακίνηση κοινής κορυφής
 Move Task Step	Μετακίνηση βήματος εργασίας
+Move the help	Μετακίνηση της βοήθειας
 Move To Bottom	Μετακίνηση στο τέλος
 Move To Group	Μετακίνηση σε ομάδα
 Move To Top	Μετακίνηση στην αρχή
@@ -2756,6 +2837,7 @@ New\nReport	Νέα\nαναφορά
 New\nWorkspace	Νέος χώρος\nεργασίας
 New Bookmark	Νέος σελιδοδείκτης
 New Bookmark…	Νέος σελιδοδείκτης…
+New circles and rotated boxes use original GeoTIFF pixels, including rotation and shear. Existing shapes keep their construction grid.	Οι νέοι κύκλοι και τα περιστρεμμένα πλαίσια χρησιμοποιούν τα αρχικά pixel του GeoTIFF, συμπεριλαμβανομένων περιστροφής και διάτμησης. Τα υπάρχοντα σχήματα διατηρούν το πλέγμα κατασκευής τους.
 New Connection	Νέα σύνδεση
 New Connection ▾	Νέα σύνδεση ▾
 New Connection…	Νέα σύνδεση…
@@ -2781,7 +2863,6 @@ New Report	Νέα αναφορά
 New rows	Νέες γραμμές
 New Selection	Νέα επιλογή
 New shape grid	Πλέγμα νέων σχημάτων
-New shapes use the original GeoTIFF pixels, including rotation and shear. Existing objects keep their own grid.	Τα νέα σχήματα χρησιμοποιούν τα αρχικά pixel του GeoTIFF, συμπεριλαμβανομένων περιστροφής και διάτμησης. Τα υπάρχοντα αντικείμενα διατηρούν το δικό τους πλέγμα.
 New Style	Νέο στυλ
 New Style From Layer	Νέο στυλ από επίπεδο
 New Task	Νέα εργασία
@@ -2868,10 +2949,12 @@ No serif font is installed, so this text is drawn in the sans-serif	Δεν εί�
 no service or file links	χωρίς συνδέσμους υπηρεσιών ή αρχείων
 No services match your search.	Καμία υπηρεσία δεν ταιριάζει με την αναζήτησή σας.
 no shape	χωρίς σχήμα
+no spectral layer	κανένα φασματικό επίπεδο
 No standalone tables	Δεν υπάρχουν αυτόνομοι πίνακες
 No styles yet	Δεν υπάρχουν ακόμη στυλ
 no such table	δεν υπάρχει τέτοιος πίνακας
 No such tile layer	Δεν υπάρχει τέτοιο επίπεδο tiles
+no surfaces to test	καμία επιφάνεια για έλεγχο
 no system keychain in this build	δεν υπάρχει κλειδοθήκη συστήματος σε αυτή την έκδοση
 No tasks yet. Record one, or make one from your geoprocessing history with Analyze › Task.	Δεν υπάρχουν ακόμη εργασίες. Καταγράψτε μία ή δημιουργήστε μία από το ιστορικό γεωεπεξεργασίας με Ανάλυση › Εργασία.
 no text graphic there	δεν υπάρχει γραφικό κειμένου εκεί
@@ -2989,6 +3072,7 @@ Only the first {kept} of the {given} nodes the plugin gave are shown: a tree hol
 Only the map's area	Μόνο η περιοχή του χάρτη
 Only where the map is	Μόνο στην περιοχή του χάρτη
 Only with two-factor authentication	Μόνο με έλεγχο ταυτότητας δύο παραγόντων
+only {each} controls were read on a surface, on average	μόνο {each} στοιχεία ελέγχου διαβάστηκαν ανά επιφάνεια, κατά μέσο όρο
 Opacity	Αδιαφάνεια
 Open	Άνοιγμα
 Open a .rgis project	Άνοιγμα έργου .rgis
@@ -3083,6 +3167,7 @@ Origins	Αφετηρίες
 Ortho Mapping	Ορθοχαρτογράφηση
 Other	Άλλο
 Other bar	Άλλη ράβδος
+Other changes or history moves interrupted this reply.	Άλλες αλλαγές ή μετακινήσεις στο ιστορικό διέκοψαν αυτήν την απάντηση.
 Other copies of unsaved work will be offered at the next start ({n}).	Άλλα αντίγραφα μη αποθηκευμένης εργασίας θα προσφερθούν στην επόμενη εκκίνηση ({n}).
 Other Data	Άλλα δεδομένα
 Out Beyond	Όριο σμίκρυνσης
@@ -3173,6 +3258,7 @@ paste your key	επικολλήστε το κλειδί σας
 pasted picture	επικολλημένη εικόνα
 path is required	απαιτείται το path
 Pause	Παύση
+Pause long runs, after this many steps:	Παύση μεγάλων εκτελέσεων μετά από τόσα βήματα:
 Pause.	Παύση.
 PDF	PDF
 PDF or PNG	PDF ή PNG
@@ -3251,6 +3337,7 @@ Plugins marked Not sandboxed run as programs on your computer instead, and can d
 Plugins run in a sandbox: they can't reach your files or the network, and they change the project only through RustGIS's own commands, within the permissions you accept.	Τα πρόσθετα εκτελούνται σε sandbox: δεν έχουν πρόσβαση στα αρχεία σας ή στο δίκτυο, και αλλάζουν το έργο μόνο μέσω των εντολών του ίδιου του RustGIS, εντός των δικαιωμάτων που αποδέχεστε.
 Plugins › Extensions	Πρόσθετα › Επεκτάσεις
 PMTiles archive	Αρχειοθήκη PMTiles
+PNG	PNG
 PNG frames (zip)	Καρέ PNG (zip)
 PNG image or GeoTIFF	Εικόνα PNG ή GeoTIFF
 Point	Σημείο
@@ -3331,6 +3418,9 @@ PROJ definition	Ορισμός PROJ
 Project	Έργο
 Project\nPackage	Πακέτο\nέργου
 Project Coordinate System	Σύστημα συντεταγμένων έργου
+Project edits run without asking. Files, the internet, SQL, scripts and plugins wait for your approval.	Οι επεξεργασίες του έργου γίνονται χωρίς ερώτηση. Τα αρχεία, το διαδίκτυο, η SQL, τα σενάρια και τα πρόσθετα περιμένουν την έγκρισή σας.
+Project edits run. Files, the internet, SQL, scripts and plugins ask.	Οι επεξεργασίες του έργου γίνονται. Για αρχεία, διαδίκτυο, SQL, σενάρια και πρόσθετα γίνεται ερώτηση.
+Project folder	Φάκελος έργου
 Project Info	Πληροφορίες έργου
 project is "sample", "blank", "last" or {"path": a project file}	το project είναι "sample", "blank", "last" ή {"path": a project file}
 Project Properties	Ιδιότητες έργου
@@ -3386,6 +3476,10 @@ Radius {distance} (approximate)	Ακτίνα {distance} (κατά προσέγγ
 Rain	Βροχή
 Raise polygons by a height or a field.	Ανύψωση πολυγώνων κατά ένα ύψος ή κατά ένα πεδίο.
 Raise Priority	Αύξηση προτεραιότητας
+Ran a tool	Εκτέλεσε ένα εργαλείο
+Ran several commands	Εκτέλεσε πολλές εντολές
+Ran the tool {tool}	Εκτέλεσε το εργαλείο {tool}
+Ran {commands}	Εκτέλεσε {commands}
 Random points in polygons	Τυχαία σημεία σε πολύγωνα
 Range	Εύρος
 range: 0, 0.9	εύρος: 0, 0.9
@@ -3407,16 +3501,22 @@ Rasters	Raster
 Rasters: {system}, cell size {cells}	Raster: {system}, μέγεθος κελιού {cells}
 Read	Ανάγνωση
 Read a script from a file in place of this one ({keys} brings it back)	Ανάγνωση σεναρίου από αρχείο στη θέση αυτού ({keys} το επαναφέρει)
+Read about a tool	Διάβασε για ένα εργαλείο
 Read and write files on this computer	Ανάγνωση και εγγραφή αρχείων σε αυτόν τον υπολογιστή
 Read Connection File	Ανάγνωση αρχείου σύνδεσης
 Read error	Σφάλμα ανάγνωσης
+Read features	Διάβασε οντότητες
+Read features of {layer}	Διάβασε οντότητες του {layer}
+read parameters must be an object	οι παράμετροι ανάγνωσης πρέπει να είναι αντικείμενο
 Read the bands picked for the view (at most about 6 km a side)	Ανάγνωση των καναλιών που επιλέχθηκαν για την προβολή (έως περίπου 6 km ανά πλευρά)
 Read the map's layers and features	Ανάγνωση των επιπέδων και των οντοτήτων του χάρτη
 Read the points in the view, coloured by their principal components	Ανάγνωση των σημείων στην προβολή, χρωματισμένων κατά τις κύριες συνιστώσες τους
 Read the selected layer's local source again. Folders reload only when you choose Reload Data; they are not watched. Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	Διαβάζει ξανά την τοπική πηγή του επιλεγμένου επιπέδου. Οι φάκελοι επαναφορτώνονται μόνο όταν επιλέξετε «Επαναφόρτωση δεδομένων»· δεν παρακολουθούνται. Η Αναίρεση επαναφέρει δεδομένα και ρυθμίσεις στη μνήμη, όχι αρχεία που αντικαταστάθηκαν ή ιστορικό περιεχόμενο ροής.
+Read the user guide	Διάβασε τον οδηγό χρήσης
 Reading a granule's files needs an Earthdata Login token, which works for every NASA DAAC. It is kept until RustGIS closes unless you tick Remember, never in the project, and sent only to NASA's Earthdata data servers.	Η ανάγνωση των αρχείων ενός granule χρειάζεται token Earthdata Login, που λειτουργεί για κάθε NASA DAAC. Διατηρείται μέχρι να κλείσει το RustGIS, εκτός αν επιλέξετε «Απομνημόνευση», ποτέ στο έργο, και αποστέλλεται μόνο στους διακομιστές δεδομένων Earthdata της NASA.
 Reading dates…	Ανάγνωση ημερομηνιών…
 Reading for {command}…	Ανάγνωση για {command}…
+Reading full-resolution spectral point…	Ανάγνωση φασματικού σημείου σε πλήρη ανάλυση…
 Reading in place…	Ανάγνωση επί τόπου…
 Reading JAXA Earth's catalog…	Ανάγνωση του καταλόγου του JAXA Earth…
 Reading original image grid…	Ανάγνωση πλέγματος αρχικής εικόνας…
@@ -3452,6 +3552,9 @@ Red	Κόκκινο
 Redo	Επανάληψη
 Redo (Ctrl+Y)	Επανάληψη (Ctrl+Y)
 Redo the change you undid.	Επανάληψη της αλλαγής που αναιρέσατε.
+Redo the earlier changes first.	Επαναλάβετε πρώτα τις προηγούμενες αλλαγές.
+Redo the rest of this reply first.	Επαναλάβετε πρώτα το υπόλοιπο αυτής της απάντησης.
+Redo this reply	Επανάληψη αυτής της απάντησης
 Redo {action}	Επανάληψη: {action}
 Red–Blue	Κόκκινο–Μπλε
 Reference Scale	Κλίμακα αναφοράς
@@ -3523,6 +3626,7 @@ Removes the parts of input features that fall inside erase polygons.	Αφαιρ�
 Removes vertices that deviate less than a tolerance (Douglas–Peucker).	Αφαιρεί τις κορυφές που αποκλίνουν λιγότερο από μια ανοχή (Douglas–Peucker).
 Rename	Μετονομασία
 Rename Bookmark	Μετονομασία σελιδοδείκτη
+Rename Column	Μετονομασία στήλης
 Rename Group	Μετονομασία ομάδας
 Rename it to save it: a connection has this name	Μετονομάστε τη για να την αποθηκεύσετε: υπάρχει ήδη σύνδεση με αυτό το όνομα
 Rename Label Class	Μετονομασία κλάσης ετικετών
@@ -3574,6 +3678,7 @@ Reset brightness, contrast and gamma.	Επαναφέρετε τη φωτεινό
 Reset Default	Επαναφορά προεπιλογής
 Reset Effects	Επαναφορά εφέ
 Reset Interface Scale	Επαναφορά κλίμακας διεπαφής
+Reset map tilt	Επαναφορά κλίσης χάρτη
 Reset Moved	Επαναφορά μετακινημένων
 Reset North	Προσανατολισμός στον βορρά
 Reset north	Προσανατολισμός στον βορρά
@@ -3595,6 +3700,7 @@ Retry after	Νέα προσπάθεια μετά από
 Reverse	Αντιστροφή
 Reverse the order of the classes' colors.	Αντιστροφή της σειράς των χρωμάτων των κλάσεων.
 Review errors, warnings, information and failed network requests from this session.	Ελέγξτε σφάλματα, προειδοποιήσεις, πληροφορίες και αποτυχημένα αιτήματα δικτύου από αυτή τη συνεδρία.
+Review it	Έλεγχος
 Review messages and failed network requests	Έλεγχος μηνυμάτων και αποτυχημένων αιτημάτων δικτύου
 Review this request	Έλεγχος αυτού του αιτήματος
 RGB	RGB
@@ -3602,6 +3708,7 @@ Ribbon	Κορδέλα
 Right	Δεξιά
 Right-click a source to add it here	Κάντε δεξί κλικ σε μια πηγή για να την προσθέσετε εδώ
 Right-click for more	Δεξί κλικ για περισσότερα
+Rightarrow	Rightarrow
 Robinson	Robinson
 Rock on steep slopes	Βράχος σε απότομες πλαγιές
 Rotate	Περιστροφή
@@ -3645,6 +3752,7 @@ Run Tool	Εκτέλεση εργαλείου
 Run {name}	Εκτέλεση {name}
 Running the query for the map…	Εκτέλεση του ερωτήματος για τον χάρτη…
 Running…	Εκτέλεση…
+Runs with this provider no longer pause by their steps. The settings turn it back on.	Οι εκτελέσεις με αυτόν τον πάροχο δεν σταματούν πλέον βάσει βημάτων. Ενεργοποιείται ξανά από τις ρυθμίσεις.
 Russia	Ρωσία
 RustGIS	RustGIS
 RustGIS bookmarks	Σελιδοδείκτες RustGIS
@@ -3859,6 +3967,7 @@ Second raster	Δεύτερο raster
 Second standard parallel	Δεύτερος πρότυπος παράλληλος
 Seconds	Δευτερόλεπτα
 Secret access key	Μυστικό κλειδί πρόσβασης
+Secret values are hidden here, but the request runs with them.	Οι μυστικές τιμές είναι κρυμμένες εδώ, αλλά το αίτημα εκτελείται με αυτές.
 Sections	Ενότητες
 See and set the camera's position and scale.	Δείτε και ορίστε τη θέση και την κλίμακα της κάμερας.
 See the diagnostics a bug report needs, then copy them or open a bug report on GitHub	Δείτε τα διαγνωστικά που χρειάζεται μια αναφορά σφάλματος και μετά αντιγράψτε τα ή ανοίξτε αναφορά σφάλματος στο GitHub
@@ -3870,6 +3979,7 @@ SELECT	SELECT
 Select	Επιλογή
 Select (click)	Επιλογή (κλικ)
 Select (rectangle)	Επιλογή (ορθογώνιο)
+Select / Edit	Επιλογή / Επεξεργασία
 Select a box created in this session.	Επιλέξτε ένα πλαίσιο που δημιουργήθηκε σε αυτήν την περίοδο λειτουργίας.
 Select a circle created in this session.	Επιλέξτε έναν κύκλο που δημιουργήθηκε σε αυτήν την περίοδο λειτουργίας.
 Select a direction…	Επιλέξτε κατεύθυνση…
@@ -3919,6 +4029,7 @@ Selected Features: {n}	Επιλεγμένες οντότητες: {n}
 Selected in Layers	Επιλεγμένο στα επίπεδα
 Selected only	Μόνο επιλεγμένα
 Selected records only	Μόνο επιλεγμένες εγγραφές
+Selecting an image defaults circles and rotated boxes to its pixel grid.	Η επιλογή εικόνας κάνει τους κύκλους και τα περιστρεμμένα πλαίσια να χρησιμοποιούν από προεπιλογή το πλέγμα pixel της.
 Selecting Features	Επιλογή οντοτήτων
 Selection	Επιλογή
 Selection outline is outside the supported map surface; draw a smaller area.	Το περίγραμμα επιλογής βρίσκεται εκτός της υποστηριζόμενης επιφάνειας χάρτη· σχεδιάστε μικρότερη περιοχή.
@@ -3981,6 +4092,7 @@ Shaded Relief	Σκιασμένο ανάγλυφο
 Shadow softness	Απαλότητα σκιάς
 Shape	Σχήμα
 Shape conversion isn't recorded: its preview belongs to this session. Convert the polygon explicitly after reopening the project.	Η μετατροπή σχήματος δεν καταγράφεται: η προεπισκόπησή της ανήκει σε αυτή τη συνεδρία. Μετατρέψτε το πολύγωνο ρητά αφού ανοίξετε ξανά το έργο.
+Shape conversion requires a flat Earth map with zero pitch.	Η μετατροπή σχήματος απαιτεί επίπεδο χάρτη της Γης με μηδενική κλίση.
 Shapeburst	Shapeburst
 Shapefile	Shapefile
 Shapefile Index Cache	Cache ευρετηρίου Shapefile
@@ -4024,6 +4136,7 @@ Show all labels	Εμφάνιση όλων των ετικετών
 Show all values	Εμφάνιση όλων των τιμών
 Show details when hovering items in the Browser view.	Εμφάνιση λεπτομερειών κατά το πέρασμα του δείκτη πάνω από στοιχεία στον περιηγητή.
 Show different features at different scales.	Εμφάνιση διαφορετικών οντοτήτων σε διαφορετικές κλίμακες.
+Show every step	Εμφάνιση κάθε βήματος
 Show grid	Εμφάνιση πλέγματος
 Show Group	Εμφάνιση ομάδας
 Show it outside the range	Εμφάνιση εκτός του εύρους
@@ -4052,6 +4165,7 @@ Show rulers. Drag from a ruler to add a guide; drag a guide back onto it to remo
 Show source layers	Εμφάνιση επιπέδων πηγής
 Show the bands picked of every year on the time slider, read in place as the map needs them	Εμφανίζει τα κανάλια που έχουν επιλεγεί για κάθε έτος στο ρυθμιστικό χρόνου, με ανάγνωση επί τόπου όπως τα χρειάζεται ο χάρτης
 Show the bands picked, read in place as the map needs them	Εμφάνιση των επιλεγμένων καναλιών, με ανάγνωση επί τόπου όποτε τα χρειάζεται ο χάρτης
+Show the credit the file gives	Εμφάνιση της αναφοράς που δίνει το αρχείο
 Show the description	Εμφάνιση της περιγραφής
 Show the Labeling pane for the selected layer.	Εμφάνιση του πλαισίου Απόδοση ετικετών για το επιλεγμένο επίπεδο.
 Show the labels that don't fit, in red.	Εμφάνιση των ετικετών που δεν χωρούν, με κόκκινο.
@@ -4063,6 +4177,7 @@ Show the pointer's place on the other map.	Εμφάνιση της θέσης τ
 Show the previous map series page.	Εμφάνιση της προηγούμενης σελίδας της σειράς χαρτών.
 Show the selected layer's settings in one place.	Εμφανίζει τις ρυθμίσεις του επιλεγμένου επιπέδου σε ένα σημείο.
 Show the Symbology pane for the selected layer.	Εμφάνιση του πλαισίου Συμβολισμός για το επιλεγμένο επίπεδο.
+Show the tokens each message uses	Εμφάνιση των tokens που χρησιμοποιεί κάθε μήνυμα
 Show the whole model	Εμφάνιση ολόκληρου του μοντέλου
 Show these bands and stretch on the AlphaEarth layers on the map	Εμφάνιση αυτών των καναλιών και της διάτασης στα επίπεδα AlphaEarth του χάρτη
 Show these tools in English again	Εμφάνιση αυτών των εργαλείων ξανά στα αγγλικά
@@ -4076,6 +4191,8 @@ showing {from} to {to}	εμφανίζονται {from} έως {to}
 Showing {n} datasets.	Εμφανίζονται {n} σύνολα δεδομένων.
 Showing {n} granules, newest first.	Εμφανίζονται {n} granules, τα νεότερα πρώτα.
 Showing {n} items	Εμφανίζονται {n} στοιχεία
+Showing {n} items (1 catalog link was refused)	Εμφανίζονται {n} στοιχεία (απορρίφθηκε 1 σύνδεσμος καταλόγου)
+Showing {n} items (1 catalog link was skipped)	Εμφανίζονται {n} στοιχεία (παραλείφθηκε 1 σύνδεσμος καταλόγου)
 Showing {n} items (more match: narrow the search)	Εμφανίζονται {n} στοιχεία (ταιριάζουν περισσότερα: περιορίστε την αναζήτηση)
 Showing {n} items (some catalogs were too deep or too large to read: pick a catalog further down)	Εμφανίζονται {n} στοιχεία (ορισμένοι κατάλογοι ήταν πολύ βαθιοί ή πολύ μεγάλοι για ανάγνωση: επιλέξτε έναν κατάλογο πιο κάτω)
 Showing {n} items (stopped after reading {r} documents: pick a catalog further down)	Εμφανίζονται {n} στοιχεία (διακοπή μετά την ανάγνωση {r} εγγράφων: επιλέξτε έναν κατάλογο πιο κάτω)
@@ -4165,7 +4282,7 @@ Source-layer Name	Όνομα επιπέδου πηγής
 South	Νότος
 South Korea	Νότια Κορέα
 South Polar Stereographic	Νότια πολική στερεογραφική
-Space or middle-drag pans; releasing Space returns to the active drawing tool. Undo/Redo use the existing commands.	Το Space ή η μεταφορά με το μεσαίο κουμπί μετακινεί τον χάρτη· όταν αφήσετε το Space επιστρέφετε στο ενεργό εργαλείο σχεδίασης. Η Αναίρεση/Επανάληψη χρησιμοποιούν τις υπάρχουσες εντολές.
+Space, middle-drag or right-drag pans; releasing Space returns to the active drawing tool. Map rotation and tilt gestures are disabled while annotating. Undo/Redo use the existing commands.	Το Space ή η μεταφορά με το μεσαίο ή το δεξί κουμπί μετακινεί τον χάρτη· όταν αφήσετε το Space επιστρέφετε στο ενεργό εργαλείο σχεδίασης. Οι χειρονομίες περιστροφής και κλίσης του χάρτη είναι απενεργοποιημένες κατά τον σχολιασμό. Η Αναίρεση/Επανάληψη χρησιμοποιούν τις υπάρχουσες εντολές.
 Spacing	Απόσταση
 Spacing across	Απόσταση οριζόντια
 Spacing down	Απόσταση κατακόρυφα
@@ -4175,6 +4292,9 @@ Speaker notes	Σημειώσεις ομιλητή
 Spectral Analysis	Φασματική ανάλυση
 Spectral indices	Φασματικοί δείκτες
 Spectral profile	Φασματικό προφίλ
+Spectral read cancelled.	Η φασματική ανάγνωση ακυρώθηκε.
+Spectral read discarded: the project, map or chosen raster changed.	Η φασματική ανάγνωση απορρίφθηκε: άλλαξε το έργο, ο χάρτης ή το επιλεγμένο raster.
+Spectral read failed: {error}	Η φασματική ανάγνωση απέτυχε: {error}
 Speed	Ταχύτητα
 Speed Display	Ένδειξη ταχύτητας
 Spike Height	Ύψος αιχμής
@@ -4288,7 +4408,6 @@ Stop filling the cache.	Διακοπή γεμίσματος της cache.
 Stop MCP relay	Διακοπή αναμετάδοσης MCP
 Stop Recording	Διακοπή εγγραφής
 Stop this download; nothing is added	Διακοπή αυτής της λήψης· δεν προστίθεται τίποτα
-Stopped after {steps} steps; say "continue" to go on.	Διακόπηκε μετά από {steps} βήματα· πείτε «συνέχισε» για να συνεχίσει.
 Stopped.	Διακόπηκε.
 Straight across, in rings from its first point, or round its first point	Ευθεία κατά πλάτος, σε δακτυλίους από το πρώτο σημείο της ή γύρω από το πρώτο σημείο της
 Street addresses only; positions are calculated along address ranges.	Μόνο διευθύνσεις οδών· οι θέσεις υπολογίζονται κατά μήκος ευρών διευθύνσεων.
@@ -4303,6 +4422,7 @@ Stroke {n}	Πινελιά {n}
 Strokes	Πινελιές
 Strokes for	Πινελιές για
 Style	Στυλ
+Style File…	Αρχείο στυλ…
 Style Items	Στοιχεία στυλ
 Style this layer as a QGIS layer style file (.qml) does	Απόδοση στυλ σε αυτό το επίπεδο σύμφωνα με αρχείο στυλ επιπέδου QGIS (.qml)
 Style › Drawing	Στυλ › Σχεδίαση
@@ -4331,6 +4451,7 @@ Supplemental Page	Συμπληρωματική σελίδα
 Supplemental Page After	Συμπληρωματική σελίδα μετά
 Surface	Επιφάνεια
 Surface: {layer}	Επιφάνεια: {layer}
+SVG	SVG
 Swap	Αντιμετάθεση
 Swap the start and the destination	Αντιμετάθεση αφετηρίας και προορισμού
 Sweden	Σουηδία
@@ -4367,7 +4488,8 @@ Take this bound out	Αφαίρεση αυτού του ορίου
 Take this picture off the message	Αφαίρεση αυτής της εικόνας από το μήνυμα
 Take this point off	Αφαίρεση αυτού του σημείου
 Takes back this command's changes	Αναιρεί τις αλλαγές αυτής της εντολής
-Takes back this command's changes and the {n} after it	Αναιρεί τις αλλαγές αυτής της εντολής και των {n} επόμενων
+Takes back this command's changes and those of the command after it	Αναιρεί τις αλλαγές αυτής της εντολής και της επόμενης
+Takes back this command's changes and those of the {n} commands after it	Αναιρεί τις αλλαγές αυτής της εντολής και των {n} επόμενων εντολών
 Target details ({operation}): {targets}	Λεπτομέρειες προορισμού ({operation}): {targets}
 Target Features	Οντότητες-στόχοι
 Target Key Field	Πεδίο κλειδιού προορισμού
@@ -4414,6 +4536,7 @@ The address fields are empty in every row.	Τα πεδία διεύθυνσης 
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	Οι άλλες επιλογές της διεύθυνσης, όπως είναι γραμμένες, π.χ. encrypt=strict ή ca=…: παραμένουν στη διεύθυνση.
 The AI Assistant is off. Pictures not attached: {n}.	Ο Βοηθός AI είναι απενεργοποιημένος. Εικόνες που δεν επισυνάφθηκαν: {n}.
 The AI Assistant's conversation is kept until RustGIS closes: turn the extension on again to see it.	Η συνομιλία του Βοηθού AI διατηρείται μέχρι να κλείσει το RustGIS: ενεργοποιήστε ξανά την επέκταση για να τη δείτε.
+The AI Assistant's full access ended.	Η πλήρης πρόσβαση του Βοηθού AI έληξε.
 The AI Assistant's running request was stopped; what it had already done stays.	Το αίτημα του Βοηθού AI που εκτελούνταν σταμάτησε· ό,τι είχε ήδη κάνει παραμένει.
 The angles run counterclockwise, as in mathematics	Οι γωνίες μετρώνται αριστερόστροφα, όπως στα μαθηματικά
 The answer isn't UTF-8 text	Η απάντηση δεν είναι κείμενο UTF-8
@@ -4422,8 +4545,10 @@ The API changed while the search area was being made: press Find Items to search
 The API did not sort them by {sort}: they are in its own order	Το API δεν τα ταξινόμησε κατά {sort}: είναι στη δική του σειρά
 The ArcGIS token has expired. Log in to this connection again.	Το token του ArcGIS έληξε. Συνδεθείτε ξανά σε αυτή τη σύνδεση.
 The ArcGIS token must be at most 4096 ASCII letters, digits or - _ . ~ + / = characters.	Το token του ArcGIS πρέπει να έχει το πολύ 4096 γράμματα ASCII, ψηφία ή χαρακτήρες - _ . ~ + / =.
+The assistant can use files, the internet, scripts and installed plugins without asking. It still asks about protected or unidentified file paths, SQL queries, plugin installs, connections, sign-ins, saved credentials, app settings and replacing the project. It lasts until RustGIS closes.	Ο βοηθός μπορεί να χρησιμοποιεί αρχεία, το διαδίκτυο, σενάρια και εγκατεστημένα πρόσθετα χωρίς ερώτηση. Εξακολουθεί να ρωτά για προστατευμένες ή μη αναγνωρισμένες διαδρομές αρχείων, ερωτήματα SQL, εγκαταστάσεις πρόσθετων, συνδέσεις, συνδέσεις λογαριασμού, αποθηκευμένα διαπιστευτήρια, ρυθμίσεις εφαρμογής και αντικατάσταση του έργου. Διαρκεί μέχρι να κλείσει το RustGIS.
 The assistant follows a skill's instructions when it uses it. Whatever they say, its commands that need your approval still ask.	Ο βοηθός ακολουθεί τις οδηγίες μιας δεξιότητας όταν τη χρησιμοποιεί. Ό,τι κι αν λένε, οι εντολές του που χρειάζονται την έγκρισή σας εξακολουθούν να τη ζητούν.
 The assistant is busy; stop it or wait for it to finish.	Ο βοηθός είναι απασχολημένος. Διακόψτε τον ή περιμένετε να τελειώσει.
+The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask	Ο βοηθός χειρίζεται αρχεία, το διαδίκτυο, σενάρια και πρόσθετα χωρίς ερώτηση. Κάντε κλικ για επιστροφή στο «Ερώτηση»
 The assistant wants to run this, and {why}:	Ο βοηθός θέλει να εκτελέσει αυτό, και {why}:
 The background worker could not start ({error}). Retry the command.	Ο εργάτης παρασκηνίου δεν μπόρεσε να ξεκινήσει ({error}). Δοκιμάστε ξανά την εντολή.
 The basemap now shows the {view} worldview; the project's Countries layer keeps its borders	Ο χάρτης βάσης εμφανίζει τώρα την οπτική {view}· το επίπεδο Countries του έργου διατηρεί τα σύνορά του
@@ -4433,6 +4558,7 @@ The browser didn't give RustGIS the clipboard ({why}): paste with {keys}.	Το �
 the browser kept neither a copy of it nor where to download it	το πρόγραμμα περιήγησης δεν διατήρησε ούτε αντίγραφο ούτε τη θέση λήψης του
 the browser runs everything on one thread	το πρόγραμμα περιήγησης τρέχει τα πάντα σε ένα νήμα
 The certificate choice and the options were for the previous server, and were cleared. {next}	Η επιλογή πιστοποιητικού και οι επιλογές αφορούσαν τον προηγούμενο διακομιστή και διαγράφηκαν. {next}
+The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it	Η επιλογή πιστοποιητικού στις «Επιλογές» έχει τιμή που ο SQL Server δεν δέχεται: διαγράψτε την από τις «Επιλογές» και επιλέξτε «Εμπιστοσύνη στο πιστοποιητικό του διακομιστή» αν το θέλετε
 The ChatGPT sign-in under way was cancelled.	Η σύνδεση με ChatGPT που βρισκόταν σε εξέλιξη ακυρώθηκε.
 The class these label groups and the Labeling pane edit.	Η κλάση που επεξεργάζονται αυτές οι ομάδες ετικετών και το πλαίσιο Απόδοση ετικετών.
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	Το πρόχειρο ήρθε αφού προχωρήσατε, οπότε δεν επικολλήθηκε τίποτα: επικολλήστε με {keys}.
@@ -4457,6 +4583,7 @@ the document is nested too deeply to read ({e})	το έγγραφο έχει υ�
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	Οι μεταφράσεις που λήφθηκαν δεν ονομάζουν κανένα από αυτά τα εργαλεία: ίσως είναι για άλλη έκδοση του GeoLibre.
 the Earthdata Login token	το token του Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	Το easting και το northing στο επιλεγμένο σύστημα· ή μια αναφορά UTM ή MGRS, ή ένα easting και ένα northing με το σύστημά τους, στη θέση και των δύο.
+The effort {effort} isn't offered for {model}; {used} is used.	Η προσπάθεια {effort} δεν προσφέρεται για το {model}· χρησιμοποιείται {used}.
 The environment (AWS_ACCESS_KEY_ID…)	Το περιβάλλον (AWS_ACCESS_KEY_ID…)
 The feature was deleted from the map.	Η οντότητα διαγράφηκε από τον χάρτη.
 The features where the map is	Οι οντότητες στην περιοχή του χάρτη
@@ -4481,7 +4608,9 @@ The image context changed. Select the image again before drawing.	Το πλαί�
 the images' projected system, else degrees	το προβολικό σύστημα των εικόνων, αλλιώς μοίρες
 The installed GeoLibre runner lists no tools.	Ο εγκατεστημένος εκτελεστής GeoLibre δεν παραθέτει κανένα εργαλείο.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	Το πρόγραμμα εγκατάστασης λαμβάνεται και ελέγχεται. Το RustGIS κλείνει, εγκαθιστά την ενημέρωση και ανοίγει ξανά.
+The instance after the backslash is empty: name it, or take the backslash out	Η παρουσία μετά την ανάποδη κάθετο είναι κενή: δώστε της όνομα ή αφαιρέστε την ανάποδη κάθετο
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	Τα χρώματα, οι αποστάσεις και τα μεγέθη κειμένου της διεπαφής: ένα ενσωματωμένο θέμα ή ένα αρχείο από τον φάκελο θεμάτων.
+The internet, downloads of exported files, scripts and installed plugins run without asking. It still asks before installing plugins, changing connections, sign-ins, saved credentials or app settings, and replacing the project. It lasts until you close or reload this page.	Το διαδίκτυο, οι λήψεις εξαγόμενων αρχείων, τα σενάρια και τα εγκατεστημένα πρόσθετα λειτουργούν χωρίς ερώτηση. Εξακολουθεί να ρωτά πριν από την εγκατάσταση πρόσθετων, την αλλαγή συνδέσεων, συνδέσεων λογαριασμού, αποθηκευμένων διαπιστευτηρίων ή ρυθμίσεων εφαρμογής και την αντικατάσταση του έργου. Διαρκεί μέχρι να κλείσετε ή να φορτώσετε ξανά αυτή τη σελίδα.
 the item's id or collection is too long to check against its document	το id ή η συλλογή του στοιχείου είναι πολύ μεγάλα για έλεγχο ως προς το έγγραφό του
 The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	Το έγγραφο του ίδιου του στοιχείου δεν διαβάστηκε: {e}. Αντί γι’ αυτό, το RustGIS διάβασε τα εξής: τις πρώτες 100 απλές ιδιότητες, με περικομμένο το μεγάλο κείμενο.
 The job covers the map view	Η διεργασία καλύπτει την προβολή χάρτη
@@ -4494,7 +4623,7 @@ the keychain backend stopped unexpectedly	η υπηρεσία της κλειδ�
 the keychain worker stopped	η εργασία παρασκηνίου της κλειδοθήκης σταμάτησε
 The keys saved on this computer were forgotten; a login in this session keeps working.	Τα κλειδιά που ήταν αποθηκευμένα σε αυτόν τον υπολογιστή διαγράφηκαν. Μια σύνδεση σε αυτήν την περίοδο λειτουργίας εξακολουθεί να λειτουργεί.
 The kilometres' last two digits, as topographic maps print them: 43 for 543000.	Τα δύο τελευταία ψηφία των χιλιομέτρων, όπως τα τυπώνουν οι τοπογραφικοί χάρτες: 43 για 543000.
-The label goes where it fits best inside the polygon; if that is taken, where it goes without this.	Η ετικέτα τοποθετείται εκεί όπου χωρά καλύτερα μέσα στο πολύγωνο· αν αυτή η θέση είναι κατειλημμένη, εκεί όπου θα πήγαινε χωρίς αυτή την επιλογή.
+The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then elsewhere inside, or round a polygon its text doesn't fit.	Η ετικέτα τοποθετείται εκεί όπου χωρά καλύτερα μέσα στο πολύγωνο· αν αυτή η θέση είναι κατειλημμένη, εκεί όπου θα πήγαινε χωρίς αυτή την επιλογή, έπειτα αλλού στο εσωτερικό ή γύρω από ένα πολύγωνο στο οποίο δεν χωρά το κείμενό της.
 The label starts at the point and runs square to the nearest line of the layer chosen below.	Η ετικέτα ξεκινά από το σημείο και εκτείνεται κάθετα προς την πλησιέστερη γραμμή του επιπέδου που επιλέγεται παρακάτω.
 the latitude band must be a letter from C to X (not I or O)	η ζώνη πλάτους πρέπει να είναι γράμμα από C έως X (όχι I ή O)
 the layer Export Features was opened on is gone	το επίπεδο στο οποίο άνοιξε η Εξαγωγή οντοτήτων δεν υπάρχει πια
@@ -4516,6 +4645,7 @@ The map has no line or polygon layer to be square to.	Ο χάρτης δεν έ�
 the map has no PostGIS layer loaded for editing (Home › Add Data › Database…, Load for editing)	ο χάρτης δεν έχει επίπεδο PostGIS φορτωμένο για επεξεργασία (Αρχική › Προσθήκη δεδομένων › Βάση δεδομένων…, Φόρτωση για επεξεργασία)
 The map has no tile archive read from a file.	Ο χάρτης δεν έχει αρχείο tiles που διαβάστηκε από αρχείο.
 The map is drawn in this coordinate system; layers are projected on the fly.	Ο χάρτης σχεδιάζεται σε αυτό το σύστημα συντεταγμένων. Τα επίπεδα προβάλλονται δυναμικά.
+The map is tilted. Circle and box editing requires zero pitch.	Ο χάρτης έχει κλίση. Η επεξεργασία κύκλων και πλαισίων απαιτεί μηδενική κλίση.
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	ο χάρτης δεν εμφανίζεται στην οθόνη του RustGIS (εμφανίζεται διάταξη ή ο κατάλογος), οπότε σχεδιάστηκε εκτός οθόνης
 the map it was asked for isn't open	ο χάρτης που ζητήθηκε δεν είναι ανοιχτός
 The map view as it is now	Η προβολή χάρτη όπως είναι τώρα
@@ -4555,6 +4685,7 @@ the page is too large to draw	η σελίδα είναι πολύ μεγάλη �
 The password is sent only to Copernicus Data Space's sign-in server and never kept in the project. The token it gives is sent only to its data servers.	Ο κωδικός πρόσβασης αποστέλλεται μόνο στον διακομιστή σύνδεσης του Copernicus Data Space και δεν αποθηκεύεται ποτέ στο έργο. Το token που δίνει αποστέλλεται μόνο στους διακομιστές δεδομένων του.
 The password must be at most 4096 bytes, without control characters.	Ο κωδικός πρόσβασης πρέπει να έχει το πολύ 4096 byte, χωρίς χαρακτήρες ελέγχου.
 The password or key must fit a 4096-byte HTTP header, without control characters.	Ο κωδικός πρόσβασης ή το κλειδί πρέπει να χωρά σε κεφαλίδα HTTP 4096 byte, χωρίς χαρακτήρες ελέγχου.
+The password typed is kept: Save, or Test to check the connection.	Ο κωδικός πρόσβασης που πληκτρολογήθηκε διατηρείται: «Αποθήκευση» ή «Έλεγχος» για έλεγχο της σύνδεσης.
 The password was refused. Type a password to try again.	Ο κωδικός πρόσβασης απορρίφθηκε. Πληκτρολογήστε κωδικό πρόσβασης για να δοκιμάσετε ξανά.
 The paste would make the script larger than 1 MB: nothing was pasted	Η επικόλληση θα έκανε το σενάριο μεγαλύτερο από 1 MB: δεν επικολλήθηκε τίποτα
 the phone keeps a recovery copy after edits	το τηλέφωνο κρατά αντίγραφο ανάκτησης μετά από αλλαγές
@@ -4575,6 +4706,7 @@ The preview replaces the boundary; curved grid edges remain straight-edge approx
 The project changed while this was open: check the changes, then answer again.	Το έργο άλλαξε όσο ήταν ανοιχτό αυτό: ελέγξτε τις αλλαγές και απαντήστε ξανά.
 The project downloads as this file, to the folder your browser saves downloads in.	Η λήψη του έργου γίνεται ως αυτό το αρχείο, στον φάκελο όπου το πρόγραμμα περιήγησης αποθηκεύει τις λήψεις.
 the project has no standalone tables	το έργο δεν έχει αυτόνομους πίνακες
+The project is saved in your home folder or above it, so the assistant asks, as at Ask.	Το έργο είναι αποθηκευμένο στον προσωπικό σας φάκελο ή πιο πάνω, οπότε ο βοηθός ρωτά, όπως στο «Ερώτηση».
 The project keeps where the file is. Read in place, a view at a time: to edit it or define its projection, Load All Features first.	Το έργο κρατά τη θέση του αρχείου. Διαβάζεται επιτόπου, μία προβολή κάθε φορά: για να το επεξεργαστείτε ή να ορίσετε την προβολή του, εκτελέστε πρώτα «Φόρτωση όλων των οντοτήτων».
 The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing.	Το έργο ή ο χάρτης άλλαξε. Επιλέξτε ξανά μια εικόνα ή το πλέγμα χωρίς εικόνα (μέτρα πλέγματος Web Mercator ή το πλέγμα του ίδιου του επιπέδου) πριν σχεδιάσετε.
 The project's items in place of the map.	Τα στοιχεία του έργου στη θέση του χάρτη.
@@ -4686,6 +4818,7 @@ The trend couldn't start: {error}	Δεν ήταν δυνατή η έναρξη �
 The trend finished after another project was opened, so it wasn't added	Η ανάλυση τάσης ολοκληρώθηκε αφού άνοιξε άλλο έργο, οπότε δεν προστέθηκε
 the UTM zone must be 1 to 60	η ζώνη UTM πρέπει να είναι από 1 έως 60
 The value of 1 feature isn't listed: longer than {max} characters, with a line break or other control character, or too large	Η τιμή 1 οντότητας δεν εμφανίζεται στη λίστα: μεγαλύτερη από {max} χαρακτήρες, με αλλαγή γραμμής ή άλλο χαρακτήρα ελέγχου, ή υπερβολικά μεγάλη
+The values drawn smallest and largest: give two maps the same ones to share a scale	Οι τιμές που σχεδιάζονται μικρότερες και μεγαλύτερες: δώστε τις ίδιες σε δύο χάρτες για να μοιράζονται κλίμακα
 The values of {n} features aren't listed: longer than {max} characters, with a line break or other control character, or too large	Οι τιμές {n} οντοτήτων δεν εμφανίζονται στη λίστα: μεγαλύτερες από {max} χαρακτήρες, με αλλαγή γραμμής ή άλλο χαρακτήρα ελέγχου, ή υπερβολικά μεγάλες
 The values shown from black to white, the same for every date and tile (the band's own units). Empty: each file's own stretch.	Οι τιμές που εμφανίζονται από μαύρο έως λευκό, ίδιες για κάθε ημερομηνία και tile (στις μονάδες του καναλιού). Κενό: η διάταση κάθε αρχείου.
 The version that lost	Η έκδοση που έχασε
@@ -4716,6 +4849,7 @@ Thinking…	Σκέψη…
 Third-party licences	Άδειες τρίτων
 THIRD-PARTY-LICENSES.txt	THIRD-PARTY-LICENSES.txt
 This address has a password or key in it, which the form doesn't show: take it out of the address and type the password in the Password box, or keep using the address.	Αυτή η διεύθυνση περιέχει κωδικό πρόσβασης ή κλειδί, που η φόρμα δεν εμφανίζει: αφαιρέστε το από τη διεύθυνση και πληκτρολογήστε τον κωδικό στο πλαίσιο «Κωδικός πρόσβασης», ή συνεχίστε να χρησιμοποιείτε τη διεύθυνση.
+This address has no advanced options.	Αυτή η διεύθυνση δεν έχει προχωρημένες επιλογές.
 This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	Αυτή η διεύθυνση ορίζει μια κενή παρουσία, που η φόρμα δεν μπορεί να εμφανίσει: δώστε όνομα στην παρουσία ή αφαιρέστε την, ή συνεχίστε να χρησιμοποιείτε τη διεύθυνση.
 This app can't request ArcGIS tokens.	Αυτή η εφαρμογή δεν μπορεί να ζητήσει token ArcGIS.
 this build can't download plugins	αυτή η έκδοση δεν μπορεί να κατεβάσει πρόσθετα
@@ -4750,6 +4884,7 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	Αυτή η �
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	Αυτή η εικόνα δεν μπορεί να γίνει δείκτης: το RustGIS έχει αποκωδικοποιήσει όσες εικόνες δεικτών επιτρέπεται μέχρι την επανεκκίνησή του· επανεκκινήστε το για να χρησιμοποιήσετε άλλη
 This image is too large for a marker: at most about 1.5 MiB	Αυτή η εικόνα είναι πολύ μεγάλη για δείκτη: το πολύ περίπου 1,5 MiB
 This image is unavailable. Choose another image or No image.	Αυτή η εικόνα δεν είναι διαθέσιμη. Επιλέξτε άλλη εικόνα ή Χωρίς εικόνα.
+This is an ordinary polygon. To edit it as an exact shape, right-click it and choose Convert to Shape…; otherwise use Edit Vertices.	Αυτό είναι ένα συνηθισμένο πολύγωνο. Για να το επεξεργαστείτε ως ακριβές σχήμα, κάντε δεξί κλικ πάνω του και επιλέξτε «Μετατροπή σε σχήμα…»· αλλιώς χρησιμοποιήστε την «Επεξεργασία κορυφών».
 This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Αυτό το στοιχείο δεν έχει δική του διεύθυνση για ανάγνωση, οπότε το RustGIS διάβασε τα εξής: τις πρώτες 100 απλές ιδιότητες, με περικομμένο το μεγάλο κείμενο.
 This item is from a local or private network, whose files Bands and Index don't read yet	Αυτό το στοιχείο προέρχεται από τοπικό ή ιδιωτικό δίκτυο, τα αρχεία του οποίου τα Κανάλια και ο Δείκτης δεν διαβάζουν ακόμη
 This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Η διεύθυνση αυτού του στοιχείου είναι πολύ μεγάλη για ανάγνωση (πάνω από 2.000 χαρακτήρες), οπότε το RustGIS διάβασε τα εξής: τις πρώτες 100 απλές ιδιότητες, με περικομμένο το μεγάλο κείμενο.
@@ -4766,9 +4901,11 @@ This platform does not report the system theme	Αυτή η πλατφόρμα δ
 This plugin can:	Αυτό το πρόσθετο μπορεί να:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Αυτό το πρόσθετο εκτελείται ως πρόγραμμα στον υπολογιστή σας, εκτός του απομονωμένου περιβάλλοντος (sandbox) του RustGIS. Μπορεί να κάνει οτιδήποτε μπορείτε κι εσείς: να διαβάζει και να αλλάζει τα αρχεία σας, να χρησιμοποιεί το δίκτυο και να εκτελεί άλλα προγράμματα. Εγκαταστήστε το μόνο αν εμπιστεύεστε τον δημιουργό του.
 This project	Αυτό το έργο
+This project isn't saved, so it has no folder: the assistant asks, as at Ask.	Αυτό το έργο δεν είναι αποθηκευμένο, άρα δεν έχει φάκελο: ο βοηθός ρωτά, όπως στο «Ερώτηση».
 This project uses a connection for {origin} that is not saved on this computer.	Αυτό το έργο χρησιμοποιεί σύνδεση για {origin} που δεν είναι αποθηκευμένη σε αυτόν τον υπολογιστή.
 This read was already started	Αυτή η ανάγνωση είχε ήδη ξεκινήσει
 This release has no installer for this computer: get it from the release page.	Αυτή η έκδοση δεν έχει πρόγραμμα εγκατάστασης για αυτόν τον υπολογιστή: κατεβάστε την από τη σελίδα της έκδοσης.
+This reply made no project changes.	Αυτή η απάντηση δεν έκανε αλλαγές στο έργο.
 This request has no one-time allow option.	Αυτό το αίτημα δεν έχει επιλογή εφάπαξ αποδοχής.
 This request uses an unsupported capability. Check the parameter and change the request.	Αυτό το αίτημα χρησιμοποιεί μια μη υποστηριζόμενη δυνατότητα. Ελέγξτε την παράμετρο και αλλάξτε το αίτημα.
 This request's login does not belong to this session.	Τα στοιχεία σύνδεσης αυτού του αιτήματος δεν ανήκουν σε αυτή τη συνεδρία.
@@ -4782,7 +4919,6 @@ This value cannot be shown as a list. Edit its JSON below.	Αυτή η τιμή 
 Threads	Νήματα
 Thumbnail	Μικρογραφία
 Tick length	Μήκος υποδιαιρέσεων
-Tick Trust the server's certificate instead of typing it in Options	Επιλέξτε «Εμπιστοσύνη στο πιστοποιητικό του διακομιστή» αντί να το πληκτρολογήσετε στις «Επιλογές»
 Tick two or more classes to group them	Επιλέξτε δύο ή περισσότερες κλάσεις για να τις ομαδοποιήσετε
 Ticks	Υποδιαιρέσεις
 Ticks only	Μόνο υποδιαιρέσεις
@@ -4824,6 +4960,8 @@ Token	Token
 Token endpoint	Τελικό σημείο token
 Token from	Token από
 Token Required	Απαιτείται token
+Tokens for this message: at least {input} in, {output} out (some requests didn't say)	Tokens αυτού του μηνύματος: τουλάχιστον {input} εισόδου, {output} εξόδου (ορισμένα αιτήματα δεν τα ανέφεραν)
+Tokens for this message: {input} in, {output} out	Tokens αυτού του μηνύματος: {input} εισόδου, {output} εξόδου
 Tolerance	Ανοχή
 Tolerance (km)	Ανοχή (km)
 Tolls	Διόδια
@@ -4878,7 +5016,7 @@ Try again	Δοκιμάστε ξανά
 Try again in a moment.	Δοκιμάστε ξανά σε λίγο.
 Try again later.	Δοκιμάστε ξανά αργότερα.
 Try other places along the line	Δοκιμή άλλων θέσεων κατά μήκος της γραμμής
-Try other places inside the polygon	Δοκιμή άλλων θέσεων μέσα στο πολύγωνο
+Try other places inside and around the polygon	Δοκιμή άλλων θέσεων μέσα και γύρω από το πολύγωνο
 Try other places round the point	Δοκιμή άλλων θέσεων γύρω από το σημείο
 Trying again…	Νέα προσπάθεια…
 Tu	Τρ
@@ -4904,6 +5042,7 @@ Turns a field's values into fields: a row for each combination of the row fields
 Turns a table's addresses into points: each row's address fields are joined with commas (such as street, city, country) and looked up. OpenStreetMap's public Nominatim and Photon take up to 100 addresses a run, one a second; Census (U.S. street addresses) takes up to 10,000, one a second; PDOK and a server of your own take more.	Μετατρέπει τις διευθύνσεις ενός πίνακα σε σημεία: τα πεδία διεύθυνσης κάθε γραμμής ενώνονται με κόμματα (όπως οδός, πόλη, χώρα) και αναζητούνται. Τα δημόσια Nominatim και Photon του OpenStreetMap δέχονται έως 100 διευθύνσεις ανά εκτέλεση, μία το δευτερόλεπτο· το Census (διευθύνσεις οδών των ΗΠΑ) δέχεται έως 10.000, μία το δευτερόλεπτο· το PDOK και ένας δικός σας διακομιστής δέχονται περισσότερες.
 Turns the view about its centre, keeping its scale and pitch, and writes a frame a step: a .gif loops, a .zip holds the frames as PNGs.	Περιστρέφει την προβολή γύρω από το κέντρο της, διατηρώντας την κλίμακα και την κλίση, και γράφει ένα καρέ ανά βήμα: ένα .gif επαναλαμβάνεται, ένα .zip περιέχει τα καρέ ως PNG.
 Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.	Δύο επίπεδα ονομάζονται {name}: το βήμα αναφέρεται σε αυτό το όνομα, οπότε εκτελείται ξανά στο πρώτο από αυτά. Μετονομάστε το ένα για να τα ξεχωρίζετε.
+two surfaces share a name	δύο επιφάνειες έχουν το ίδιο όνομα
 Type	Τύπος
 type a file name	πληκτρολογήστε όνομα αρχείου
 type a longitude and latitude, or click the map	πληκτρολογήστε γεωγραφικό μήκος και πλάτος ή κάντε κλικ στον χάρτη
@@ -4935,8 +5074,11 @@ Undo	Αναίρεση
 Undo (Ctrl+Z)	Αναίρεση (Ctrl+Z)
 Undo doesn't remove the recorded step: delete it in Edit Steps once you stop recording.	Η αναίρεση δεν καταργεί το καταγεγραμμένο βήμα: διαγράψτε το στην Επεξεργασία βημάτων μόλις σταματήσετε την καταγραφή.
 Undo History	Ιστορικό αναιρέσεων
+Undo history no longer contains the whole reply.	Το ιστορικό αναιρέσεων δεν περιέχει πλέον ολόκληρη την απάντηση.
 Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	Η Αναίρεση επαναφέρει δεδομένα και ρυθμίσεις στη μνήμη, όχι αρχεία που αντικαταστάθηκαν ή ιστορικό περιεχόμενο ροής.
 Undo the last change.	Αναίρεση της τελευταίας αλλαγής.
+Undo the later changes first.	Αναιρέστε πρώτα τις μεταγενέστερες αλλαγές.
+Undo this reply	Αναίρεση αυτής της απάντησης
 Undo to before this	Αναίρεση έως πριν από αυτό
 Undo {action}	Αναίρεση: {action}
 Ungroup	Κατάργηση ομαδοποίησης
@@ -4970,6 +5112,7 @@ Up	Επάνω
 Up a level	Ένα επίπεδο επάνω
 up to {bound}	έως {bound}
 Up to {n} points are compared: the oldest one was taken off.	Συγκρίνονται έως {n} σημεία: αφαιρέθηκε το παλαιότερο.
+Up to {n} spectral reads can wait: let one finish or press Cancel.	Έως {n} φασματικές αναγνώσεις μπορούν να περιμένουν: αφήστε μία να ολοκληρωθεί ή πατήστε Ακύρωση.
 Update	Ενημέρωση
 Update Bookmark	Ενημέρωση σελιδοδείκτη
 Update Circle	Ενημέρωση κύκλου
@@ -5002,7 +5145,9 @@ Use each feature's line width	Χρήση του πάχους γραμμής κά
 Use field range	Χρήση εύρους πεδίου
 Use image filename	Χρήση ονόματος αρχείου εικόνας
 Use layers instead	Χρήση επιπέδων αντί αυτού
+Use Load All Features to preview the match count.	Χρησιμοποιήστε τη «Φόρτωση όλων των οντοτήτων» για προεπισκόπηση του πλήθους αντιστοιχιών.
 Use System	Χρήση συστήματος
+Use the File's Credit	Χρήση της αναφοράς του αρχείου
 Use the form instead	Χρήση της φόρμας αντί γι' αυτό
 Use the Layer's Strokes	Χρήση των πινελιών του επιπέδου
 Use the Touch Interface	Χρήση του περιβάλλοντος αφής
@@ -5088,6 +5233,8 @@ VN-2000 / TM-3 (Vietnam)	VN-2000 / TM-3 (Βιετνάμ)
 VN-2000 / UTM zone 48N	VN-2000 / UTM ζώνη 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM ζώνη 49N
 Volume	Όγκος
+Wait for the Assistant to finish.	Περιμένετε να ολοκληρώσει ο βοηθός.
+Wait for the current history jump to finish.	Περιμένετε να ολοκληρωθεί η τρέχουσα μετάβαση στο ιστορικό.
 Wait for the original image grid before drawing.	Περιμένετε το πλέγμα της αρχικής εικόνας πριν σχεδιάσετε.
 Wait for the request under way to finish, then add the asset	Περιμένετε να ολοκληρωθεί το τρέχον αίτημα και μετά προσθέστε τον πόρο
 Wait for the run to finish	Περιμένετε να ολοκληρωθεί η εκτέλεση
@@ -5168,20 +5315,26 @@ While typing, shortcuts without Ctrl/⌘ are paused. First-person navigation kee
 White	Λευκό
 White behind dark text, dark behind light.	Λευκό πίσω από σκούρο κείμενο, σκούρο πίσω από ανοιχτόχρωμο.
 Whitebox and GeoLibre tools	Εργαλεία Whitebox και GeoLibre
+Who the data is from, shown in the map's credits	Από ποιον προέρχονται τα δεδομένα, εμφανίζεται στις αναφορές του χάρτη
 Whole map	Ολόκληρος ο χάρτης
 Whole shape	Ολόκληρο το σχήμα
 Whose borders the sample countries and the basemap outline show.	Ποια οπτική συνόρων ακολουθούν οι χώρες του δείγματος και το περίγραμμα του basemap.
 Wide (±1 step)	Ευρύ (±1 βήμα)
+Widen each line by a number field, such as a stream's order, keeping its colours	Πλάτυνση κάθε γραμμής κατά ένα αριθμητικό πεδίο, όπως η τάξη ενός ρέματος, διατηρώντας τα χρώματά της
 Widen points and lines by ({unit})	Διεύρυνση σημείων και γραμμών κατά ({unit})
 Wider (±3 steps)	Ευρύτερο (±3 βήματα)
 Width	Πλάτος
 Width (mm)	Πλάτος (mm)
 Width (points)	Πλάτος (στιγμές)
+Width by	Πλάτος κατά
+Widths	Πλάτη
 Will skip {count} shortcut binding kept by the native menu: {keys}	Θα παραλειφθεί {count} σύνδεση συντόμευσης που κρατά το μενού του συστήματος: {keys}
 Will skip {count} shortcut bindings kept by the native menu: {keys}	Θα παραλειφθούν {count} συνδέσεις συντομεύσεων που κρατά το μενού του συστήματος: {keys}
 Windows	Παράθυρα
 Winkel Tripel	Winkel Tripel
 Wireframe	Συρμάτινο πλέγμα
+With a plan you have	Με πρόγραμμα που έχετε
+With an API key, billed by use	Με κλειδί API, χρέωση ανά χρήση
 With no period, a cube is added over its last full calendar year.	Χωρίς περίοδο, ο κύβος προστίθεται για το τελευταίο πλήρες ημερολογιακό του έτος.
 With the field	Με το πεδίο
 With the line	Με τη γραμμή
@@ -5194,6 +5347,7 @@ Words in the command's id, such as layer. or export	Λέξεις στο αναγ
 words in the name	λέξεις στο όνομα
 words to keep to (optional)	λέξεις στις οποίες να περιοριστεί (προαιρετικό)
 Worked	Επιτυχία
+Worked through {count} actions	Ολοκλήρωσε {count} ενέργειες
 Workflow	Ροή εργασιών
 Workflow Manager	Διαχείριση ροών εργασιών
 Workflows	Ροές εργασιών
@@ -5223,7 +5377,7 @@ Write a plugin	Συγγραφή πρόσθετου
 Write a turn of the view about its centre as an animated GIF or PNG frames.	Εγγραφή μιας περιστροφής της προβολής γύρω από το κέντρο της ως κινούμενου GIF ή καρέ PNG.
 Write no file	Χωρίς εγγραφή αρχείου
 Write the mosaic to a GeoTIFF too	Εγγραφή του μωσαϊκού και σε GeoTIFF
-Writes a separate two-vertex line for each consecutive vertex pair.	Γράφει ξεχωριστή γραμμή δύο κορυφών για κάθε ζεύγος διαδοχικών κορυφών.
+Writes a separate two-vertex line for each consecutive vertex pair of a line layer.	Γράφει ξεχωριστή γραμμή δύο κορυφών για κάθε ζεύγος διαδοχικών κορυφών ενός γραμμικού επιπέδου.
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	Γράφει κάθε οντότητα με τη γεωμετρία της διορθωμένη όπου είναι δυνατό: οι δακτύλιοι κλείνουν, οι επαναλαμβανόμενες κορυφές και τα εκφυλισμένα τμήματα αφαιρούνται, οι αυτοτομές, τα επικαλυπτόμενα τμήματα και οι οπές εκτός του κελύφους τους επιλύονται με τον επιλεγμένο κανόνα (το Shells Minus Holes συγχωνεύει τα επικαλυπτόμενα τμήματα· το Even-Odd κρατά ό,τι βρίσκεται μέσα σε περιττό αριθμό δακτυλίων). Οι οντότητες με συντεταγμένη που λείπει ή δεν είναι πεπερασμένη οπουδήποτε, ακόμη και σε οπή, ή που μένουν χωρίς χρήσιμα σημεία ή, για πολύγωνα, χωρίς εμβαδόν μετά τη διόρθωση, γράφονται χωρίς γεωμετρία. Άλλες οντότητες πολύ σύνθετες για έλεγχο, ή των οποίων η διόρθωση αποτυγχάνει, γράφονται αμετάβλητες. Αναφέρει τι διορθώθηκε σε καθεμία.
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	Γράφει ένα ορθογώνιο οριοθέτησης ευθυγραμμισμένο με τους άξονες ανά οντότητα στις συντεταγμένες του ίδιου του επιπέδου, όταν αυτό είναι σε προβολικό σύστημα εκτός του Web Mercator και των άλλων παγκόσμιων προβολών (Robinson, Plate Carrée και παρόμοιες), αλλιώς σε γεωγραφικό μήκος/πλάτος. Τα περιβάλλοντα μηδενικού εμβαδού παραλείπονται.
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	Γράφει την κλίση Sen, το Z και την τιμή p του ελέγχου, και την κλίση όπου η τάση είναι στατιστικά σημαντική.
@@ -5237,6 +5391,7 @@ X Field	Πεδίο X
 X-API-Key	X-API-Key
 XY Table To Point	Πίνακας XY σε σημεία
 XY Table To Point…	Πίνακας XY σε σημεία…
+XYZ tiles	Tiles XYZ
 Y (mm)	Y (mm)
 Y / Latitude	Y / Γεωγραφικό πλάτος
 Y column	Στήλη Y
@@ -5249,6 +5404,7 @@ You're using your ChatGPT plan	Χρησιμοποιείτε τη συνδρομ�
 Your account's email address	Η διεύθυνση email του λογαριασμού σας
 Your browser may reserve some shortcuts.	Το πρόγραμμα περιήγησης μπορεί να δεσμεύει ορισμένες συντομεύσεις.
 Your changes will be lost if you don't save them.	Οι αλλαγές σας θα χαθούν αν δεν τις αποθηκεύσετε.
+Your own server, or another address	Ο δικός σας διακομιστής ή άλλη διεύθυνση
 Your skills are kept in the skills folder of the app's settings folder. Shared skills (~/.agents/skills) are off until you turn them on.	Οι δεξιότητές σας φυλάσσονται στον φάκελο skills του φακέλου ρυθμίσεων της εφαρμογής. Οι κοινόχρηστες δεξιότητες (~/.agents/skills) είναι απενεργοποιημένες μέχρι να τις ενεργοποιήσετε.
 Yours	Δικές σας
 YYYY-MM-DD	YYYY-MM-DD
@@ -5313,6 +5469,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 ±, dequantised	±, αποκβαντισμένο
 — fps	— fps
 “{text}” isn't a {type} value: {field} is left as it was.	Το «{text}» δεν είναι τιμή {type}: το {field} έμεινε όπως ήταν.
+… and {n} more characters.	… και {n} ακόμη χαρακτήρες.
 … {n} more characters not shown	… {n} ακόμη χαρακτήρες δεν εμφανίζονται
 ⌘+Enter	⌘+Enter
 ⌘+Z	⌘+Z

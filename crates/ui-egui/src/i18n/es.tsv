@@ -28,10 +28,15 @@
 00:00 UTC	00:00 UTC
 06:00 UTC	06:00 UTC
 0° crosses the line square	0° cruza la línea en ángulo recto
+1 catalog link was left out because its address is missing, invalid or not HTTP(S)	Se omitió 1 enlace de catálogo porque su dirección falta, no es válida o no es HTTP(S)
+1 catalog link was left out because the listing limit was reached	Se omitió 1 enlace de catálogo porque se alcanzó el límite de la lista
+1 catalog link was refused by the document's network reach	Se rechazó 1 enlace de catálogo por el alcance de red del documento
 1 entry	1 entrada
 1 line doesn't fit the box	1 línea no cabe en el cuadro
 1 line isn't drawn: a text draws 200 at most	1 línea no se dibuja: un texto dibuja 200 como máximo
 1 more class isn't listed: the list's limit doesn't change how it's drawn	1 clase más no aparece en la lista: el límite de la lista no cambia cómo se dibuja
+1 more is not shown: see JSON	1 más no se muestra: vea el JSON
+1 number has more digits than are kept and is shown rounded.	1 número tiene más dígitos de los que se conservan y se muestra redondeado.
 12:00 UTC	12:00 UTC
 16 imported Zarr stores are already queued	Ya hay 16 almacenes Zarr importados en cola
 18:00 UTC	18:00 UTC
@@ -39,6 +44,9 @@
 3010, lv95	3010, lv95
 3D mesh	Malla 3D
 40.7128 · 40°42′46″N	40.7128 · 40°42′46″N
+<br />	<br />
+<br/>	<br/>
+<br>	<br>
 <None>	<Ninguno>
 <null>	<null>
 A .geolibre project as a map	Un proyecto .geolibre como mapa
@@ -72,8 +80,10 @@ A GeoLens server's datasets, read as features.	Los conjuntos de datos de un serv
 A globe scene.	Una escena de globo.
 A hidden class leaves its features unlabelled.	Una clase oculta deja sus entidades sin etiquetar.
 A key entered now will be kept for this session only.	Una clave introducida ahora se conservará solo durante esta sesión.
+A key map and up to six detail maps, each numbered on it.	Un mapa índice y hasta seis mapas de detalle, cada uno numerado en él.
 A label along a line isn't moved.	Una etiqueta a lo largo de una línea no se mueve.
 A label every so far along the line.	Una etiqueta cada cierta distancia a lo largo de la línea.
+A label whose class's weight isn't above this isn't placed over one of this layer's points, lines or polygons, their outlines and drawn fills (an extruded roof counts until it is raised further than its edge reaches), except its own feature's. 0: they are no obstacle.	Una etiqueta cuya clase no tenga un peso mayor que este no se coloca sobre los puntos, líneas o polígonos de esta capa, sus contornos y rellenos dibujados (un techo extruido cuenta hasta que se eleva más allá de lo que alcanza su borde), salvo los de su propia entidad. 0: no son obstáculo.
 A large serif title; the note, the locator and the legend in a column at the right.	Un título grande con serifa; la nota, el localizador y la leyenda en una columna a la derecha.
 A latitude and longitude (40.7, -74.0 or 40°42'N 74°0'W), a layer, a bookmark or a value in a layer's table. Enter picks the highlighted row; Search places looks the text up as a place	Una latitud y longitud (40.7, -74.0 o 40°42'N 74°0'W), una capa, un marcador o un valor de la tabla de una capa. Enter elige la fila resaltada; Buscar lugares busca el texto como un lugar
 a layer isn't cut: copy it, then remove it with Delete	una capa no se corta: cópiela y luego quítela con Eliminar
@@ -85,7 +95,9 @@ A line for the Script pane	Una línea para el panel Script
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	Una línea o un polígono no puede cruzar el meridiano de 180°: dibújelo en dos partes, una a cada lado
 A line, or markers or hash marks along it	Una línea, o marcadores o marcas transversales a lo largo de ella
 A magnifying lens that follows the pointer.	Una lupa que sigue al puntero.
+A map frame outlines at most {max} other frames	Un marco de mapa delimita como máximo {max} marcos más
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	La dirección de un servicio de mapas, entidades o coberturas: WMS, WMTS, WFS, WCS, OGC API Features o Tiles, o un ArcGIS FeatureServer, MapServer, ImageServer o VectorTileServer (o un directorio de servicios, para explorar).
+A MapLibre style (.json) on this computer.	Un estilo de MapLibre (.json) de este equipo.
 A message takes at most {n} pictures	Un mensaje admite como máximo {n} imágenes
 A name or EPSG code, WKT or a PROJ string; empty: the map's own when it is projected, else the UTM zone at the view's centre	Un nombre o código EPSG, WKT o una cadena PROJ; vacío: el del mapa si está proyectado; si no, la zona UTM del centro de la vista
 a name, or owner/name such as giswqs/geospatial	un nombre, o propietario/nombre como giswqs/geospatial
@@ -98,6 +110,7 @@ A node cannot connect to itself.	Un nodo no puede conectarse consigo mismo.
 A notebook of text and command cells.	Un cuaderno de celdas de texto y de comandos.
 a number is too large to read ({e})	un número es demasiado grande para leerlo ({e})
 A password or token in the address was left out of the saved connection definition.	Se omitió de la definición de la conexión guardada una contraseña o un token presente en la dirección.
+A pending action from this reply can change the project later. Use Undo History.	Una acción pendiente de esta respuesta puede cambiar el proyecto más tarde. Use Historial de deshacer.
 A picture of the results is left out: {first}	Se omite una imagen de los resultados: {first}
 A place or an address	Un lugar o una dirección
 A PNG, JPEG or SVG file as the marker	Un archivo PNG, JPEG o SVG como marcador
@@ -119,14 +132,16 @@ A service import or refresh is already running.	Ya hay una importación o actual
 A service's layers stay in their service group.	Las capas de un servicio permanecen en su grupo de servicio.
 A sign-in is remembered on this computer: it signs in when a file needs it.	Hay un inicio de sesión recordado en este equipo: se inicia sesión cuando un archivo lo necesita.
 A small chart of several numeric fields, drawn on each feature over its symbol	Un pequeño gráfico de varios campos numéricos, dibujado en cada entidad sobre su símbolo
+A step is one reply of the model's that uses tools. By default, runs pause only where the provider bills each request, not on a ChatGPT plan or a model on this computer or its network.	Un paso es una respuesta del modelo que usa herramientas. De forma predeterminada, las ejecuciones solo se pausan cuando el proveedor factura cada solicitud, no con un plan de ChatGPT ni con un modelo en este equipo o su red.
 A streamed layer needs Load All Features first	Una capa leída por streaming necesita primero Cargar todas las entidades
+a suite shows its surfaces at one size at least	una suite muestra sus superficies al menos a un tamaño
 A table replaced in a GeoPackage	Una tabla reemplazada en un GeoPackage
 A task holds at most 200 steps: stop recording to make it, then record the rest as another task.	Una tarea admite como máximo 200 pasos: detenga la grabación para crearla y luego grabe el resto como otra tarea.
 A template with the first selected feature's values	Una plantilla con los valores de la primera entidad seleccionada
 A theme file	Un archivo de tema
 A theme file was refused. Open Settings > Theme for the reason.	Se rechazó un archivo de tema. Abra Configuración > Tema para ver el motivo.
 A tile layer per grid tile, each following the time slider through its dates.	Una capa de teselas por cada tesela de la cuadrícula, cada una siguiendo el control deslizante de tiempo por sus fechas.
-A tile service's address: raster tiles with {z}/{x}/{y} (or {-y}, {q}, {bbox-epsg-3857} for WMS), vector tiles (.pbf) or TileJSON, a MapLibre style, a PMTiles archive (a web address, or a file on this computer), or an MBTiles file on this computer.	La dirección de un servicio de teselas: teselas ráster con {z}/{x}/{y} (o {-y}, {q}, {bbox-epsg-3857} para WMS), teselas vectoriales (.pbf) o TileJSON, un estilo de MapLibre, un archivo PMTiles (una dirección web o un archivo de este equipo) o un archivo MBTiles de este equipo.
+A tile service's address: raster tiles with {z}/{x}/{y} (or {-y}, {q}, {bbox-epsg-3857} for WMS), vector tiles (.pbf) or TileJSON, a MapLibre style (a web address, or a .json file on this computer), a PMTiles archive (a web address, or a file on this computer), or an MBTiles file on this computer.	La dirección de un servicio de teselas: teselas ráster con {z}/{x}/{y} (o {-y}, {q}, {bbox-epsg-3857} para WMS), teselas vectoriales (.pbf) o TileJSON, un estilo de MapLibre (una dirección web o un archivo .json de este equipo), un archivo PMTiles (una dirección web o un archivo de este equipo) o un archivo MBTiles de este equipo.
 A token for {server}	Un token para {server}
 A token is already being generated for this connection. Cancel it first.	Ya se está generando un token para esta conexión. Cancélelo primero.
 A token is being generated. Cancel it before saving again.	Se está generando un token. Cancélelo antes de guardar de nuevo.
@@ -145,6 +160,7 @@ About RustGIS.	Acerca de RustGIS.
 Above	Arriba
 Above Left	Arriba a la izquierda
 Above Right	Arriba a la derecha
+Access	Acceso
 Access key ID	ID de clave de acceso
 Accessibility	Accesibilidad
 Accessing the system keychain…	Accediendo al llavero del sistema…
@@ -245,7 +261,7 @@ Add Layer File	Añadir archivo de capa
 Add Mark	Añadir marca
 Add more with plugins:	Añada más con complementos:
 Add Open Data	Añadir datos abiertos
-Add or create a polygon feature layer using Data, then choose it here.	Añada o cree una capa de entidades poligonales con Datos y luego elíjala aquí.
+Add or create a point or polygon feature layer using Data, then choose it here.	Añada o cree una capa de entidades puntuales o poligonales con Datos y luego elíjala aquí.
 Add Output	Añadir salida
 Add Overture Maps Data	Añadir datos de Overture Maps
 Add Page After	Añadir página después
@@ -310,6 +326,7 @@ Added Overture's {theme} as map tiles ({release}; some themes show only zoomed i
 Added {name}	Añadido: {name}
 Added {p} points, {l} lines and {g} polygons	Se han añadido {p} puntos, {l} líneas y {g} polígonos
 Added: {names}	Añadidas: {names}
+Adding data from files in the saved project's folder, and exporting maps, layers and tables to new files there, run without asking. It still asks before overwriting a file, using files elsewhere or hidden ones, the internet, SQL, scripts and plugins. The assistant is told the folder's path. This choice is remembered.	Añadir datos desde archivos de la carpeta del proyecto guardado, y exportar mapas, capas y tablas a archivos nuevos en ella, se hace sin preguntar. El asistente sigue preguntando antes de sobrescribir un archivo, usar archivos de otros lugares u ocultos, internet, SQL, scripts y complementos. Se le indica la ruta de la carpeta. Esta elección se recuerda.
 Adding {name}…	Añadiendo {name}…
 Adding…	Añadiendo…
 Additional surrounds.	Elementos de contorno adicionales.
@@ -341,6 +358,9 @@ Agent input pipe closed.	La tubería de entrada del agente se cerró.
 Agent input queue is full or disconnected; stop the agent and try again.	La cola de entrada del agente está llena o desconectada; detenga el agente e inténtelo de nuevo.
 Agent threads	Hilos de agentes
 Agent threads stopped: {n}.	Hilos de agentes detenidos: {n}.
+Agent window access	Acceso de las ventanas de agente
+Agent windows also automatically allow requests from the agent that offer a one-time approval.	Las ventanas de agente también permiten automáticamente las solicitudes del agente que ofrecen una aprobación de una sola vez.
+Agent windows now start at Ask. To use automatic approval, choose Full access under Agent window access in the Assistant settings.	Las ventanas de agente ahora empiezan en «Preguntar». Para usar la aprobación automática, elija «Acceso total» en «Acceso de las ventanas de agente» en la configuración del asistente.
 Agent work	Agent work
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	Los agentes tienen acceso total: pueden ejecutar scripts, tareas, modelos y complementos. Haga clic para detener el relé MCP
 Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	Los agentes de este equipo aún pueden controlar RustGIS: eso no forma parte de la extensión. Haga clic en su estado en la barra de estado para detenerlo.
@@ -370,11 +390,12 @@ Allow	Permitir
 Allow ChatGPT plan use when signing in. If your workspace doesn't permit it, ask its admin or choose an API key provider.	Permite el uso del plan de ChatGPT al iniciar sesión. Si tu espacio de trabajo no lo permite, pide permiso a su administrador o elige un proveedor con clave de API.
 Allow Feature Selection	Permitir la selección de entidades
 Allow only certain combinations of values across fields.	Permitir solo ciertas combinaciones de valores entre campos.
-Allow such actions for this conversation	Permitir este tipo de acciones en esta conversación
 Allow this action?	¿Permitir esta acción?
 Allow this agent's RustGIS action?	¿Permitir esta acción de RustGIS del agente?
 Along lines	A lo largo de líneas
 Along Selected Line	A lo largo de la línea seleccionada
+Also opens supported files and creates new exports in the saved project's folder.	También abre archivos compatibles y crea nuevas exportaciones en la carpeta del proyecto guardado.
+Also uses files, the internet, scripts and installed plugins until RustGIS closes. Protected files, SQL and changes to app settings still ask.	También usa archivos, internet, scripts y complementos instalados hasta que RustGIS se cierre. Los archivos protegidos, SQL y los cambios en la configuración de la aplicación siguen preguntando.
 Alt+	Alt+
 Alt+Shift+ArrowDown	Alt+Shift+ArrowDown
 Alt+Shift+ArrowLeft	Alt+Shift+ArrowLeft
@@ -387,7 +408,9 @@ Amazon S3	Amazon S3
 Amazon S3, or an S3-compatible service (MinIO, Cloudflare R2, Wasabi…) by its endpoint. Keys are kept until RustGIS closes; a saved connection keeps its name, endpoint and region, never its secret.	Amazon S3, o un servicio compatible con S3 (MinIO, Cloudflare R2, Wasabi…) por su punto de conexión. Las claves se conservan hasta que se cierra RustGIS; una conexión guardada conserva su nombre, punto de conexión y región, nunca su secreto.
 Ambient	Ambiental
 amenity=cafe, shop	amenity=cafe, shop
+An action is waiting for your approval.	Una acción espera su aprobación.
 An agent on this computer asks to:	Un agente de este equipo pide:
+An agent's own shell, files and web access follow that agent's permissions.	El shell, los archivos y el acceso web propios de un agente siguen los permisos de ese agente.
 An API key in the URL path is saved as typed, not in the credential store.	Una clave de API en la ruta de la URL se guarda tal como se escribió, no en el almacén de credenciales.
 An API key sent in a header must use plain ASCII characters.	Una clave de API enviada en un encabezado debe usar caracteres ASCII simples.
 An ArcGIS Online organization's or an ArcGIS Enterprise portal's address; ArcGIS Online when blank	La dirección de una organización de ArcGIS Online o de un portal de ArcGIS Enterprise; ArcGIS Online si está en blanco
@@ -398,8 +421,10 @@ Analysis	Análisis
 Analyze	Análisis
 Analyze › AI	Análisis › IA
 Analyze › Annotate	Análisis › Anotar
+Analyze › Geoprocessing	Análisis › Geoprocesamiento
 Analyze › Workflows	Análisis › Flujos de trabajo
 AND	AND
+and more	y más
 Angle	Ángulo
 Angle (°)	Ángulo (°)
 Animated GIF	GIF animado
@@ -413,6 +438,7 @@ Another project is open now: open the dialog again from its table.	Ahora hay otr
 another project was opened	se abrió otro proyecto
 Another run is under way.	Ya hay otra ejecución en curso.
 Any	Cualquiera
+Any files this reply touched stay where they are.	Los archivos que tocó esta respuesta se quedan como están.
 anywhere in the records	en cualquier parte de los registros
 API key	Clave de API
 API key in a header	Clave de API en un encabezado
@@ -458,7 +484,9 @@ Arrange Element	Organizar elemento
 Arrow	Flecha
 Arrowheads	Puntas de flecha
 As listed	Como se enumeran
-Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you; every change can be undone.	Haga una pregunta sobre sus datos, o describa qué hacer con el mapa. El asistente ejecuta comandos de RustGIS por usted; cada cambio se puede deshacer.
+As the provider counts them, under the last reply. Some servers don't say.	Según los cuenta el proveedor, bajo la última respuesta. Algunos servidores no lo indican.
+Ask	Preguntar
+Ask a question about your data, or describe what to do with the map. The assistant runs RustGIS commands for you. Changes to the project can be undone; files it writes can't.	Haga una pregunta sobre sus datos, o describa qué hacer con el mapa. El asistente ejecuta comandos de RustGIS por usted. Los cambios en el proyecto se pueden deshacer; los archivos que escribe, no.
 Ask about the map, or tell it what to do…	Pregunte sobre el mapa, o dígale qué hacer…
 Ask about your data, or tell the assistant what to do with the map.	Pregunte sobre sus datos, o diga al asistente qué hacer con el mapa.
 Ask OpenRouter to exclude endpoints that collect request data. Turning this off permits more endpoints, subject to your OpenRouter account settings.	Pedir a OpenRouter que excluya los puntos de conexión que recopilan datos de las solicitudes. Desactivarlo permite más puntos de conexión, según la configuración de su cuenta de OpenRouter.
@@ -471,6 +499,7 @@ Asset	Recurso
 Assets	Recursos
 Assign Escape	Asignar Escape
 Assistant settings	Configuración del asistente
+Assistant: full access	Asistente: acceso total
 At both ends	En ambos extremos
 At inner vertices	En vértices interiores
 At intervals	A intervalos
@@ -509,6 +538,7 @@ Avoid	Evitar
 AWS, anonymous	AWS, anónimo
 Azimuth	Acimut
 Back	Atrás
+Back to Ask	Volver a «Preguntar»
 Back to the Map	Volver al mapa
 Back to the map	Volver al mapa
 Back to tools	Volver a las herramientas
@@ -611,6 +641,7 @@ Build	Construir
 Build a surface model and mesh from elevation rasters	Construir un modelo de superficie y una malla a partir de rásteres de elevación
 Build Mosaic	Construir mosaico
 Built in	Integrada
+Built-in assistant has full access	El asistente integrado tiene acceso total
 Bundle the active map and its data.	Empaquetar el mapa activo y sus datos.
 Bundle the geoprocessing history with the layers it made.	Empaquetar el historial de geoprocesamiento con las capas que generó.
 Bundle the project and its data into one file to share.	Empaquetar el proyecto y sus datos en un solo archivo para compartir.
@@ -658,6 +689,7 @@ Cancel Fitting	Cancelar ajuste
 Cancel Grid Read	Cancelar lectura de la cuadrícula
 Cancel token request	Cancelar solicitud de token
 Cancelled	Cancelado
+Cancelling… {size}	Cancelando… {size}
 Cap	Remate
 Capture To Clipboard	Capturar al portapapeles
 Cards on a light page: the map, the locator and the legend each in one.	Tarjetas sobre una página clara: el mapa, el localizador y la leyenda, cada uno en una.
@@ -736,9 +768,9 @@ choose a folder	elegir una carpeta
 Choose a GeoPackage layer	Elija una capa de GeoPackage
 Choose a layer	Elija una capa
 Choose a layer…	Elija una capa…
-Choose a loaded editable polygon layer.	Elija una capa de polígonos cargada y editable.
+Choose a loaded editable point or polygon layer.	Elija una capa de puntos o polígonos cargada y editable.
 Choose a model.	Elija un modelo.
-Choose a polygon layer	Elija una capa de polígonos
+Choose a point or polygon layer	Elija una capa de puntos o polígonos
 Choose a position within the supported map and construction grid.	Elija una posición dentro del mapa y la cuadrícula de construcción admitidos.
 Choose a PostGIS layer	Elegir una capa PostGIS
 Choose a resampling type for the raster layer.	Elegir un tipo de remuestreo para la capa ráster.
@@ -781,6 +813,7 @@ Choosing a file isn't available here on iOS yet.	Elegir un archivo aún no está
 Choosing a folder isn't available on Android yet.	Elegir una carpeta aún no está disponible en Android.
 Choosing a folder isn't available on iOS yet.	Elegir una carpeta aún no está disponible en iOS.
 Circle	Círculo
+Circle and rotated box drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	Para dibujar círculos y rectángulos girados se necesita la edición activada, una capa de polígonos cargada y un mapa de Tierra plana con inclinación cero.
 Circle Construction	Construcción del círculo
 Circle Radius (km)	Radio del círculo (km)
 Cities	Ciudades
@@ -826,6 +859,7 @@ Clearance	Separación
 Click a feature, then drag its vertices · click an edge to add one	Haga clic en una entidad y arrastre sus vértices · haga clic en un borde para añadir uno
 Click a point on the map	Haga clic en un punto del mapa
 Click a source to add it, or to open its browser connected. Right-click for favourites.	Haga clic en un origen para añadirlo o para abrir su explorador conectado. Clic derecho para favoritos.
+Click an annotation to select it. Known circles and boxes show their editing handles.	Haga clic en una anotación para seleccionarla. Los círculos y rectángulos conocidos muestran sus tiradores de edición.
 Click or drag a box to select features. Shift adds, Ctrl removes.	Haga clic o arrastre un rectángulo para seleccionar entidades. Shift añade, Ctrl quita.
 Click or drag a box · Shift adds · Ctrl removes	Haga clic o arrastre un rectángulo · Shift añade · Ctrl quita
 Click points a smooth curve passes through; double-click to finish.	Haga clic en los puntos por los que pasa una curva suave; doble clic para terminar.
@@ -850,6 +884,7 @@ Click to add vertices · double-click to close	Haga clic para añadir vértices 
 Click to add vertices · double-click to close the polygon	Haga clic para añadir vértices · doble clic para cerrar el polígono
 Click to add vertices · double-click to finish	Haga clic para añadir vértices · doble clic para terminar
 Click to add vertices · double-click to finish the line	Haga clic para añadir vértices · doble clic para terminar la línea
+Click to add vertices. Double-click to finish, or press Escape to cancel.	Haga clic para añadir vértices. Haga doble clic para terminar o pulse Escape para cancelar.
 Click to edit the description	Haga clic para editar la descripción
 Click to place a point graphic.	Haga clic para colocar un gráfico de punto.
 Click to select the node	Haga clic para seleccionar el nodo
@@ -950,6 +985,8 @@ Construction Grid	Cuadrícula de construcción
 Content	Contenido
 Contingent Values	Valores contingentes
 Continue	Continuar
+Continue and don't pause again	Continuar sin volver a pausar
+Continue or stop the Assistant first.	Primero continúe o detenga el asistente.
 Continue with ChatGPT	Continuar con ChatGPT
 Contrast	Contraste
 Control Point Fit	Ajuste por puntos de control
@@ -961,7 +998,6 @@ Convert a layer to another format	Convertir una capa a otro formato
 Convert Field to Dates	Convertir campo a fechas
 Convert Now	Convertir ahora
 Convert Now fits and applies immediately. Preview Conversion lets you review or adjust first.	Convertir ahora ajusta y aplica de inmediato. Previsualizar conversión permite revisar o ajustar antes.
-Convert Polygon	Convertir polígono
 Convert Polygon to Shape…	Convertir polígono en forma…
 Convert Polygon…	Convertir polígono…
 Convert Position	Convertir posición
@@ -969,6 +1005,8 @@ Convert Selected Polygon…	Convertir polígono seleccionado…
 Convert the selected layer's labels into an annotation layer.	Convertir las etiquetas de la capa seleccionada en una capa de anotación.
 Convert this layer's labels into an annotation layer.	Convertir las etiquetas de esta capa en una capa de anotación.
 Convert To Annotation	Convertir a anotación
+Convert to Shape	Convertir en forma
+Convert to Shape…	Convertir en forma…
 Converted data	Datos convertidos
 Converts polygon boundaries, including holes, to multipart lines. Shared boundaries are kept for each feature.	Convierte los límites de los polígonos, incluidos los huecos, en líneas multiparte. Los límites compartidos se conservan para cada entidad.
 Convert…	Convertir…
@@ -1004,6 +1042,7 @@ Copy as CLI Command	Copiar como comando de CLI
 Copy as Command	Copiar como comando
 Copy As GeoJSON	Copiar como GeoJSON
 Copy as Python	Copiar como Python
+Copy code	Copiar código
 Copy Command	Copiar comando
 Copy coordinates to the clipboard	Copiar las coordenadas al portapapeles
 Copy coordinates to the clipboard. The active layer's coordinate system doesn't reach here, so latitude and longitude are copied	Copiar las coordenadas al portapapeles. El sistema de coordenadas de la capa activa no llega hasta aquí, así que se copian la latitud y la longitud
@@ -1017,8 +1056,10 @@ Copy JSON	Copiar JSON
 Copy Layer	Copiar capa
 Copy Layers	Copiar capas
 Copy link	Copiar enlace
+Copy link address	Copiar dirección del enlace
 Copy Parameters	Copiar parámetros
 Copy Path	Copiar ruta
+Copy reply	Copiar respuesta
 Copy Run As Code	Copiar ejecución como código
 Copy Script	Copiar script
 Copy sign-in link	Copiar enlace de inicio de sesión
@@ -1077,13 +1118,16 @@ Creates a point inside each input feature.	Crea un punto dentro de cada entidad 
 Creates points at a set distance along each line, or each polygon ring.	Crea puntos a una distancia fija a lo largo de cada línea o de cada anillo de polígono.
 Creates points from a table's x and y coordinate fields.	Crea puntos a partir de los campos de coordenadas x e y de una tabla.
 Creates polygons around input features at a given distance.	Crea polígonos alrededor de las entidades de entrada a una distancia dada.
+Credit	Crédito
 Credit: {credit}	Crédito: {credit}
+Credits keep up to 500 characters.	Los créditos admiten hasta 500 caracteres.
 Cross Section	Sección transversal
 Cross Section (2 clicks)	Sección transversal (2 clics)
 CSV	CSV
 Ctrl+	Ctrl+
 Ctrl+Enter	Ctrl+Enter
 Ctrl+K	Ctrl+K
+Ctrl+Shift+Space	Ctrl+Shift+Space
 Ctrl+T	Ctrl+T
 Ctrl+Z	Ctrl+Z
 Cumulative	Acumulativo
@@ -1149,6 +1193,7 @@ DateTime	FechaHora
 Datum Grids	Cuadrículas de datum
 Day	Día
 Day and night shading for a time.	Sombreado de día y noche en un momento dado.
+dBASE encoding	Codificación dBASE
 Decimal	Decimal
 decimal degrees	grados decimales
 Decimals	Decimales
@@ -1194,6 +1239,8 @@ Delete selected rows	Eliminar las filas seleccionadas
 Delete Style	Eliminar estilo
 Delete Task	Eliminar tarea
 Delete Task Step	Eliminar paso de tarea
+Delete the certificate option from Options and tick Trust the server's certificate instead	Elimine la opción de certificado de Opciones y marque en su lugar Confiar en el certificado del servidor
+Delete the certificate option from Options: leaving Trust the server's certificate unticked does the same	Elimine la opción de certificado de Opciones: dejar sin marcar Confiar en el certificado del servidor hace lo mismo
 Delete the GeoLibre runner that RustGIS installed. Install it again at any time.	Eliminar el ejecutor de GeoLibre que instaló RustGIS. Puede volver a instalarlo en cualquier momento.
 Delete the layout {name}?	¿Eliminar el diseño {name}?
 Delete the map {name}?	¿Eliminar el mapa {name}?
@@ -1275,6 +1322,7 @@ Do the exercise once: each command that changes the project becomes a step	Haga 
 Do the step for me	Hacer el paso por mí
 Documents	Documentos
 Domains	Dominios
+Don't ask again for exactly this action	No volver a preguntar por esta acción exacta
 Don't Save	No guardar
 Done	Hecho
 Done.	Hecho.
@@ -1303,6 +1351,7 @@ Downloading: {done} of {total} MB	Descargando: {done} de {total} MB
 Downloading…	Descargando…
 Downloading… {mb} MB	Descargando… {mb} MB
 Downloading… {name}	Descargando… {name}
+Downloading… {size}	Descargando… {size}
 DRA	DRA
 Drag / middle-drag	Arrastrar / arrastrar con botón central
 Drag a box	Arrastre un rectángulo
@@ -1335,6 +1384,7 @@ Drag to draw a freehand line.	Arrastre para dibujar una línea a mano alzada.
 Drag to draw a freehand polygon.	Arrastre para dibujar un polígono a mano alzada.
 Drag to draw a rectangle.	Arrastre para dibujar un rectángulo.
 Drag to draw. Drag the paddle to rotate. Shift snaps angles; Ctrl/Cmd+drag draws over existing boxes. Space or middle-drag pans; releasing Space keeps this tool.	Arrastre para dibujar. Arrastre el tirador de giro para rotar. Shift ajusta los ángulos; Ctrl/Cmd+arrastrar dibuja sobre rectángulos existentes. Space o arrastrar con el botón central desplaza; al soltar Space se mantiene esta herramienta.
+Drag to move it. Double-click to put it back.	Arrastre para mover. Haga doble clic para volver a la posición original.
 Drag to resize the message box	Arrastre para cambiar el tamaño del cuadro de mensaje
 Drag tools from the palette onto the canvas.	Arrastre herramientas desde la paleta al lienzo.
 Drag vertices on the map; click an edge to add one	Arrastre vértices en el mapa; haga clic en un borde para añadir uno
@@ -1383,7 +1433,6 @@ Drawing cancelled because the map, image or construction grid changed. Check the
 Drawing Effects	Efectos de dibujo
 Drawing Mode	Modo de dibujo
 Drawing Order	Orden de dibujo
-Drawing requires editing enabled, a loaded polygon layer and a flat Earth map with zero pitch.	Para dibujar se necesita la edición activada, una capa de polígonos cargada y un mapa de Tierra plana con inclinación cero.
 drawn by the server	dibujado por el servidor
 Drawn in upper or lower case once its dynamic text is filled in; the text is kept as typed	Se dibuja en mayúsculas o minúsculas una vez rellenado su texto dinámico; el texto se conserva tal como se escribió
 Drive	Coche
@@ -1470,6 +1519,7 @@ Edits since the project was saved.	Ediciones desde que se guardó el proyecto.
 Edits the project	Edita el proyecto
 Edit…	Editar…
 Effects	Efectos
+Effort	Esfuerzo
 Egypt	Egipto
 Element	Elemento
 Element Properties	Propiedades del elemento
@@ -1501,6 +1551,7 @@ End Offset	Desplazamiento final
 Endpoint	Punto de conexión
 Enhancement	Mejora
 Enter	Enter
+Enter a code page name or number, such as Shift_JIS or 932.	Introduzca el nombre o el número de una página de códigos, como Shift_JIS o 932.
 Enter a positive distance in m, km, ft or mi.	Introduzca una distancia positiva en m, km, ft o mi.
 Enter a valid query parameter name before testing this connection.	Introduzca un nombre de parámetro de consulta válido antes de probar esta conexión.
 Enter an address instead	Introducir una dirección en su lugar
@@ -1603,9 +1654,9 @@ Export Table	Exportar tabla
 Export Table…	Exportar tabla…
 Export the animation as PNG frames (zip).	Exportar la animación como fotogramas PNG (zip).
 Export the layer.	Exportar la capa.
-Export the layout as PDF or PNG.	Exportar el diseño como PDF o PNG.
+Export the layout as PDF, PNG or SVG.	Exportar el diseño como PDF, PNG o SVG.
 Export the map view as a PNG image (with labels and a scale bar).	Exportar la vista del mapa como imagen PNG (con etiquetas y barra de escala).
-Export the open layout as PDF or PNG.	Exportar el diseño abierto como PDF o PNG.
+Export the open layout as PDF, PNG or SVG.	Exportar el diseño abierto como PDF, PNG o SVG.
 Export the presentation as a slideshow or PDF, or save it as a file.	Exportar la presentación como diapositivas o PDF, o guardarla como archivo.
 Export the report, or save it as a report file or template.	Exportar el informe, o guardarlo como archivo o plantilla de informe.
 Export the selected layer as a 3D model (OBJ or STL), polygons extruded.	Exportar la capa seleccionada como modelo 3D (OBJ o STL), con los polígonos extruidos.
@@ -1620,7 +1671,6 @@ exporting animations needs the desktop app	exportar animaciones requiere la apli
 exporting time animations needs the desktop app	exportar animaciones temporales requiere la aplicación de escritorio
 Exports a styled raster layer as Web Mercator PNG tiles in a PMTiles archive.	Exporta una capa ráster con estilo como teselas PNG en Web Mercator dentro de un archivo PMTiles.
 Exports a vector layer as a Web Mercator vector-tile PMTiles archive.	Exporta una capa vectorial como un archivo PMTiles de teselas vectoriales en Web Mercator.
-Exports contain ordinary polygons and feature properties. Image/grid choices and exact constructions remain session-only.	Las exportaciones contienen polígonos normales y propiedades de las entidades. Las opciones de imagen o cuadrícula y las construcciones exactas solo existen en la sesión.
 Export…	Exportar…
 Expression	Expresión
 Extensions	Extensiones
@@ -1748,6 +1798,7 @@ First standard parallel	Primer paralelo estándar
 First-Person	Primera persona
 First-Person Navigation	Navegación en primera persona
 Fit	Ajustar
+Fit this polygon as an editable circle or rotated box.	Ajustar este polígono como círculo o rectángulo girado editable.
 Fit To Map View	Ajustar a la vista del mapa
 Fit: centre of the vertex bounds, radius enclosing all vertices. This is not recovery of the original circle.	Ajuste: centro de los límites de los vértices, radio que encierra todos los vértices. No es la recuperación del círculo original.
 Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	Ajuste: rectángulo envolvente de área mínima de los vértices en la cuadrícula elegida.
@@ -1780,6 +1831,7 @@ Footprint	Huella
 for a store that doesn't say	para un almacén que no lo indica
 For ArcGIS Online, the client ID is RustGIS's own app. For an ArcGIS Enterprise portal, register an OAuth app on it (Content › New item › Developer credentials) whose redirect URL is {redirect}, and give its client ID.	Para ArcGIS Online, el ID de cliente es la propia aplicación de RustGIS. Para un portal de ArcGIS Enterprise, registre en él una aplicación OAuth (Contenido › Nuevo elemento › Credenciales de desarrollador) cuya URL de redirección sea {redirect} e indique su ID de cliente.
 For img1.tiff, suggest img1.geojson. Choose the location in the save dialog.	Para img1.tiff, sugerir img1.geojson. Elija la ubicación en el cuadro de diálogo de guardado.
+For the assistant in this pane. Connected agents and agent windows keep their own settings.	Para el asistente de este panel. Los agentes conectados y las ventanas de agente mantienen su propia configuración.
 for the layers that change with time, as they list their times (2024-06-01, 1995)	para las capas que cambian con el tiempo, tal como enumeran sus tiempos (2024-06-01, 1995)
 Forest	Bosque
 Forget Earthdata Login Token	Olvidar token de Earthdata Login
@@ -1790,6 +1842,7 @@ Forget this plugin: the app stops trying to load it at start.	Olvidar este compl
 Forgets the sign-in, deletes the one remembered on this computer and empties the download cache.	Olvida el inicio de sesión, elimina el recordado en este equipo y vacía la caché de descargas.
 Format	Formato
 Formatted	Con formato
+Found: {names}. Agent work is kept in Documents › RustGIS › Agent work.	Encontrados: {names}. El trabajo de los agentes se conserva en Documentos › RustGIS › Agent work.
 Found: {names}. An agent works on this map through RustGIS's tools and with its own (web, scripts, files) in a folder of its own, kept in Documents › RustGIS › Agent work. It asks you before each action.	Encontrados: {names}. Un agente trabaja en este mapa con las herramientas de RustGIS y con las suyas (web, scripts, archivos), en una carpeta propia que se conserva en Documentos › RustGIS › Agent work. Te pregunta antes de cada acción.
 Fr	Vi
 Frame rate	Velocidad de fotogramas
@@ -1811,6 +1864,8 @@ from the address	de la dirección
 from the names	de los nombres
 from the service	del servicio
 From URL…	Desde URL…
+Full access	Acceso total
+Full access, for this session	Acceso total, para esta sesión
 Full Extent	Extensión completa
 Full extent	Extensión completa
 Full lines	Líneas completas
@@ -1821,6 +1876,7 @@ Functions ▾	Funciones ▾
 Gamma	Gamma
 Gemini stopped the reply ({reason}).	Gemini detuvo la respuesta ({reason}).
 General	General
+Generalise	Generalizar
 Generalization	Generalización
 Generate a token	Generar un token
 Generate ArcGIS Token	Generar token de ArcGIS
@@ -1828,6 +1884,8 @@ Generate Tessellation	Generar teselación
 Generating token…	Generando token…
 geoBoundaries has no {level} for {country}	geoBoundaries no tiene {level} para {country}
 geoBoundaries listed no countries: type a country's code	geoBoundaries no ha listado ningún país: escriba el código de un país
+geoBoundaries {levels}: 1 country's unit count couldn't be read (not a non-negative whole number), so its level is offered without a count	geoBoundaries {levels}: no se pudo leer el número de unidades de 1 país (no es un número entero no negativo), así que su nivel se ofrece sin recuento
+geoBoundaries {levels}: {n} countries' unit counts couldn't be read (not a non-negative whole number), so their levels are offered without a count	geoBoundaries {levels}: no se pudo leer el número de unidades de {n} países (no es un número entero no negativo), así que sus niveles se ofrecen sin recuento
 Geocode	Geocodificar
 Geocode Addresses	Geocodificar direcciones
 Geocode Addresses…	Geocodificar direcciones…
@@ -1839,14 +1897,18 @@ Geodata Service	Servicio de geodatos
 Geodatabase on {server}	Geodatabase en {server}
 Geodesic circles on a grid that show how the map's projection distorts scale, area and angles.	Círculos geodésicos en una cuadrícula que muestran cómo la proyección del mapa distorsiona la escala, el área y los ángulos.
 GeoJSON	GeoJSON
+GeoJSON keeps points, polygons and their properties. Circles and rotated boxes reopen as polygons. Right-click a polygon and choose Convert to Shape… to restore constrained editing.	GeoJSON conserva los puntos, los polígonos y sus propiedades. Los círculos y rectángulos girados se vuelven a abrir como polígonos. Haga clic derecho en un polígono y elija Convertir en forma… para recuperar la edición restringida.
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 256 MB; the server must allow requests from web pages (CORS).	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, Shapefiles comprimidos en zip, KML, GPX o GeoTIFF, hasta 256 MB; el servidor debe permitir solicitudes desde páginas web (CORS).
 GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, zipped Shapefiles, KML, GPX or GeoTIFF, up to 512 MB.	GeoJSON, CSV, GeoParquet, FlatGeobuf, GeoPackage, Shapefiles comprimidos en zip, KML, GPX o GeoTIFF, hasta 512 MB.
 GeoLens	GeoLens
 GeoLens…	GeoLens…
 GeoLibre	GeoLibre
+GeoLibre installation cancelled	Instalación de GeoLibre cancelada
 GeoLibre project	Proyecto de GeoLibre
 GeoLibre Project…	Proyecto de GeoLibre…
+GeoLibre tool installed: {count} tool	Herramienta de GeoLibre instalada: {count} herramienta
 GeoLibre Tools	Herramientas de GeoLibre
+GeoLibre tools installed: {count} tools	Herramientas de GeoLibre instaladas: {count} herramientas
 Geology	Geología
 Geometric Interval	Intervalo geométrico
 Geometry	Geometría
@@ -1871,6 +1933,7 @@ GitHub's reply names no release	La respuesta de GitHub no indica ninguna versió
 Give a valid tile archive index.	Indique un índice de archivo de teselas válido.
 Give a Zarr store's address or folder	Indique la dirección o la carpeta de un almacén Zarr
 Give both ends of the period, or neither	Indique ambos extremos del período, o ninguno
+Give each action of the assistant's a line of its own, instead of one line for those it takes in a row.	Dar a cada acción del asistente su propia línea, en lugar de una sola línea para las que realiza seguidas.
 Give the catalogue's web address	Indique la dirección web del catálogo
 Give the file's web address	Indique la dirección web del archivo
 Give the service's web address	Indique la dirección web del servicio
@@ -1939,6 +2002,7 @@ Guides	Guías
 Halo	Halo
 Halo color	Color del halo
 Halo width	Ancho del halo
+Handed a task to a subagent	Encargó una tarea a un subagente
 Harbour (qualitative)	Puerto (cualitativa)
 Hash marks	Marcas transversales
 Hatch lines	Líneas de trama
@@ -2006,6 +2070,7 @@ How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set 
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	Qué tan lejos queda la etiqueta de la línea, hasta el borde más cercano del texto; 0 queda sobre la línea.
 How many cells around each cell its height is compared with, from 1 to 32	Con cuántas celdas alrededor de cada celda se compara su altura, de 1 a 32
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	Cuánto de cada zona cubre cada clase de polígonos, con los totales de las clases repartidos entre las zonas según el área.
+How much the model thinks before it answers. More is slower and uses more of your plan.	Cuánto piensa el modelo antes de responder. Más es más lento y consume más de su plan.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	Cuánto cielo ve cada celda, sobre el terreno que la rodea, escala su luz ambiental, de 0 (nada) a 1
 How often RustGIS keeps a copy of unsaved work, to offer it back after a crash.	Con qué frecuencia RustGIS guarda una copia del trabajo sin guardar, para ofrecerla de nuevo tras un fallo.
 How soft the edges of the cast shadows are: half the sun's apparent size, from 0.5° (crisp) to 15°	Lo suaves que son los bordes de las sombras proyectadas: la mitad del tamaño aparente del sol, de 0,5° (nítida) a 15°
@@ -2044,8 +2109,8 @@ Image Classification	Clasificación de imágenes
 image is required; use null for No image	image es obligatorio; use null para Sin imagen
 Image markers that can't be drawn were replaced by the circles they showed as: {count} on "{layer}"	Los marcadores de imagen que no se pueden dibujar se sustituyeron por los círculos con que se mostraban: {count} en «{layer}»
 Image Page	Página de imagen
-Image pixels are the default when an image is selected.	Los píxeles de la imagen son el valor predeterminado cuando hay una imagen seleccionada.
 Image-grid request limit reached	Límite de solicitudes de cuadrícula de imagen alcanzado
+Image: {alt}	Imagen: {alt}
 Imagery	Imágenes
 Imagery Sharing	Compartir imágenes
 Imagery Tools	Herramientas de imágenes
@@ -2086,6 +2151,8 @@ Imported bindings replace conflicting keys. Unknown commands are kept for later 
 Imported Zarr slice exceeds the 128 MiB download limit	El corte de Zarr importado supera el límite de descarga de 128 MiB
 Import…	Importar…
 IN	IN
+In a straight line	Lineal
+In a straight line: the width grows evenly from the smallest value to the largest. By area: the width grows with the square root of the value's place in the range.	Lineal: el ancho crece de forma uniforme desde el valor más pequeño hasta el más grande. Por área: el ancho crece con la raíz cuadrada de la posición del valor en el rango.
 In Beyond	Límite al acercar
 In degrees.	En grados.
 In memory	En memoria
@@ -2099,6 +2166,7 @@ In RustGIS, it can:	En RustGIS, puede:
 In the browser, pick the .shp and .dbf together, with any sidecars, or pick a ZIP. The override applies to every Shapefile in the ZIP.	En el navegador, seleccione los .shp y .dbf a la vez, con los archivos auxiliares que haya, o seleccione un ZIP. La sustitución se aplica a todos los Shapefile del ZIP.
 In the coordinate system's units, or degrees without one	En las unidades del sistema de coordenadas, o en grados si no lo hay
 In the coordinate system's units: metres for UTM.	En las unidades del sistema de coordenadas: metros para UTM.
+In the legend	En la leyenda
 In the middle	En el centro
 In the web app, give a CORS-enabled proxy server; direct Census access needs the desktop app or CLI.	En la aplicación web, indique un servidor proxy con CORS habilitado; el acceso directo al Census requiere la aplicación de escritorio o la CLI.
 In use	En uso
@@ -2124,6 +2192,7 @@ Input Class Features	Entidades de clase de entrada
 Input Features	Entidades de entrada
 Input Layer	Capa de entrada
 Input Layers	Capas de entrada
+Input Line Features	Entidades de línea de entrada
 Input Points	Puntos de entrada
 Input Polygons	Polígonos de entrada
 Input Raster	Ráster de entrada
@@ -2234,9 +2303,9 @@ Join Field	Unir campo
 Join Operation	Operación de unión
 Join tiles of one grid into one raster	Unir las teselas de una cuadrícula en un solo ráster
 Joins	Uniones
+Joins a line layer's lines at exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.	Une las líneas de una capa de líneas en los extremos que coinciden exactamente a través de nodos de grado dos cuando todos los atributos coinciden. Las ramificaciones quedan separadas.
 Joins attributes from a join layer to a target layer based on their spatial relationship.	Une atributos de una capa de unión a una capa de destino según su relación espacial.
 Joins attributes from a source table or layer to a target layer or table based on matching key values.	Une atributos de una tabla o capa de origen a una capa o tabla de destino según valores clave coincidentes.
-Joins exact endpoint matches through degree-two nodes when all attributes agree. Branches stay separate.	Une los extremos que coinciden exactamente a través de nodos de grado dos cuando todos los atributos coinciden. Las ramificaciones quedan separadas.
 Journal figure, 1 column (90 mm)	Figura de revista, 1 columna (90 mm)
 Journal figure, 1.5 columns (140 mm)	Figura de revista, 1,5 columnas (140 mm)
 Journal figure, 2 columns (190 mm)	Figura de revista, 2 columnas (190 mm)
@@ -2298,6 +2367,7 @@ labels are drawn for feature layers, not rasters	las etiquetas se dibujan para c
 Labels are drawn for feature layers, not rasters.	Las etiquetas se dibujan para capas de entidades, no para rásteres.
 Labels are off for this layer: the clause applies once they are on.	Las etiquetas están desactivadas en esta capa: la cláusula se aplica cuando se activen.
 Labels by Expression	Etiquetas por expresión
+Labels keep off this layer: weight	Las etiquetas evitan esta capa: peso
 Lagoon	Laguna
 Lambert Conformal Conic	Cónica conforme de Lambert
 Lambert Cylindrical Equal Area	Cilíndrica de áreas iguales de Lambert
@@ -2355,11 +2425,14 @@ Least cloud first	Menos nubes primero
 Leave out	Omitir
 Leave the keys blank to log in with the keys saved on this computer, or type others, then Save.	Deje las claves en blanco para iniciar sesión con las claves guardadas en este equipo, o escriba otras, y luego Guardar.
 Left	Izquierda
+Leftarrow	Leftarrow
+Leftrightarrow	Leftrightarrow
 Legend	Leyenda
-Legend label of the group	Etiqueta de leyenda del grupo
+Legend label of the group (blank: the values joined)	Etiqueta de leyenda del grupo (en blanco: los valores unidos)
 Legend label. Clear it to show the value again.	Etiqueta de la leyenda. Bórrela para volver a mostrar el valor.
 Length	Longitud
 Length {length} · gain {gain} · loss {loss}	Longitud {length} · ascenso {gain} · descenso {loss}
+Less	Menos
 Let the assistant hand tasks to agents on this computer	Permitir que el asistente encargue tareas a agentes de este equipo
 Let your Agents Control RustGIS	Deja que tus agentes controlen RustGIS
 Letter spacing	Espaciado entre letras
@@ -2372,6 +2445,7 @@ Light	Claro
 Light and Shadow	Luz y sombra
 Light the extruded shapes from the north-west.	Iluminar las formas extruidas desde el noroeste.
 Lighting	Iluminación
+Lights the relief from its heights smoothed over this many metres, so gullies fade and valleys and ranges stay; the colours keep each cell's height. 0 (none) to 10 000	Ilumina el relieve a partir de sus alturas suavizadas sobre estos metros, de modo que los barrancos se difuminan y los valles y cordilleras permanecen; los colores mantienen la altura de cada celda. De 0 (ninguno) a 10 000
 LIKE	LIKE
 LIMIT	LIMIT
 Limit a field to coded values or a range.	Limitar un campo a valores codificados o a un rango.
@@ -2449,6 +2523,7 @@ Load more	Cargar más
 Load sources & plot	Cargar fuentes y representar
 Load the table whole (up to 100,000 rows) so its edits can be saved back to it with Edit › Save to PostGIS. It needs a single-column integer primary key.	Cargar la tabla entera (hasta 100,000 filas) para que sus ediciones se puedan guardar en ella con Editar › Guardar en PostGIS. Necesita una clave primaria de enteros de una sola columna.
 Load Whitebox and GeoLibre tools	Cargar las herramientas Whitebox y GeoLibre
+Loaded a skill	Cargó una habilidad
 Loaded {id}.	{id} cargado.
 Loaded {name} from its folder.	Se ha cargado {name} desde su carpeta.
 Loading a theme file needs the desktop app	Cargar un archivo de tema requiere la aplicación de escritorio
@@ -2487,6 +2562,10 @@ Longitude	Longitud
 Longitude (X)	Longitud (X)
 Look at the versions that lost when an offline area's edits came back.	Ver las versiones que perdieron cuando volvieron las ediciones de un área sin conexión.
 Look for {name}, outlined on the ribbon.	Busque {name}, resaltado en la cinta.
+Looked at the layers	Consultó las capas
+Looked at the map	Miró el mapa
+Looked for a command	Buscó un comando
+Looked for a tool	Buscó una herramienta
 Looking up the place…	Buscando el lugar…
 Loop	Bucle
 Low ground, by its height on the stretch, lit with less contrast and hazed, so the high ground stands out, from 0 (none) to 1	El terreno bajo, según su altura en el estiramiento, iluminado con menos contraste y con bruma, para que destaque el terreno alto, de 0 (nada) a 1
@@ -2540,6 +2619,7 @@ Map View	Vista del mapa
 map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}	map.goToXY {"lon": 2.35, "lat": 48.85, "scale": 5000000}\nselect.byAttributes {"layer": "Cities", "where": "pop_max > 1000000"}
 Map: {kind}	Mapa: {kind}
 Map: {name}	Mapa: {name}
+MapLibre style	Estilo de MapLibre
 Mapping	Cartografía
 Maps	Mapas
 Maps move together.	Los mapas se mueven juntos.
@@ -2639,9 +2719,9 @@ Mod+Y	Mod+Y
 Mod+Z	Mod+Z
 Model	Modelo
 Model\nDesigner	Diseñador\nde modelos
+Model Designer	Diseñador de modelos
 model id	id. del modelo
 Model output	Salida del modelo
-Model Designer	Diseñador de modelos
 Models	Modelos
 Modified Mann–Kendall (Hamed & Rao)	Mann–Kendall modificado (Hamed & Rao)
 Modified Mann–Kendall (Yue & Wang)	Mann–Kendall modificado (Yue & Wang)
@@ -2684,6 +2764,7 @@ Move polygon vertices stored at the same coordinate in this layer, including poi
 Move Right	Mover a la derecha
 Move Shared Vertex	Mover vértice compartido
 Move Task Step	Mover paso de tarea
+Move the help	Mover la ayuda
 Move To Bottom	Mover al final
 Move To Group	Mover a un grupo
 Move To Top	Mover al principio
@@ -2757,6 +2838,7 @@ New\nReport	Nuevo\ninforme
 New\nWorkspace	Nuevo espacio\nde trabajo
 New Bookmark	Nuevo marcador
 New Bookmark…	Nuevo marcador…
+New circles and rotated boxes use original GeoTIFF pixels, including rotation and shear. Existing shapes keep their construction grid.	Los nuevos círculos y rectángulos girados usan los píxeles originales del GeoTIFF, incluidos la rotación y el sesgo. Las formas existentes conservan su cuadrícula de construcción.
 New Connection	Nueva conexión
 New Connection ▾	Nueva conexión ▾
 New Connection…	Nueva conexión…
@@ -2782,7 +2864,6 @@ New Report	Nuevo informe
 New rows	Filas nuevas
 New Selection	Nueva selección
 New shape grid	Cuadrícula de nuevas formas
-New shapes use the original GeoTIFF pixels, including rotation and shear. Existing objects keep their own grid.	Las nuevas formas usan los píxeles originales del GeoTIFF, incluidos la rotación y el sesgo. Los objetos existentes conservan su propia cuadrícula.
 New Style	Nuevo estilo
 New Style From Layer	Nuevo estilo desde la capa
 New Task	Nueva tarea
@@ -2869,10 +2950,12 @@ No serif font is installed, so this text is drawn in the sans-serif	No hay ningu
 no service or file links	ningún enlace a servicios o archivos
 No services match your search.	Ningún servicio coincide con su búsqueda.
 no shape	sin forma
+no spectral layer	ninguna capa espectral
 No standalone tables	No hay tablas independientes
 No styles yet	Aún no hay estilos
 no such table	no existe la tabla
 No such tile layer	No existe esa capa de teselas
+no surfaces to test	no hay superficies que probar
 no system keychain in this build	no hay llavero del sistema en esta compilación
 No tasks yet. Record one, or make one from your geoprocessing history with Analyze › Task.	Aún no hay tareas. Grabe una o cree una a partir de su historial de geoprocesamiento con Análisis › Tarea.
 no text graphic there	no hay ningún gráfico de texto ahí
@@ -2990,6 +3073,7 @@ Only the first {kept} of the {given} nodes the plugin gave are shown: a tree hol
 Only the map's area	Solo el área del mapa
 Only where the map is	Solo donde está el mapa
 Only with two-factor authentication	Solo con autenticación de dos factores
+only {each} controls were read on a surface, on average	solo se leyeron {each} controles por superficie, de media
 Opacity	Opacidad
 Open	Abrir
 Open a .rgis project	Abrir un proyecto .rgis
@@ -3084,6 +3168,7 @@ Origins	Orígenes
 Ortho Mapping	Ortocartografía
 Other	Otro
 Other bar	Otra barra
+Other changes or history moves interrupted this reply.	Otros cambios o movimientos en el historial interrumpieron esta respuesta.
 Other copies of unsaved work will be offered at the next start ({n}).	Se ofrecerán otras copias del trabajo sin guardar en el próximo inicio ({n}).
 Other Data	Otros datos
 Out Beyond	Límite al alejar
@@ -3174,6 +3259,7 @@ paste your key	pegue su clave
 pasted picture	imagen pegada
 path is required	se requiere path
 Pause	Pausar
+Pause long runs, after this many steps:	Pausar las ejecuciones largas tras este número de pasos:
 Pause.	Pausar.
 PDF	PDF
 PDF or PNG	PDF o PNG
@@ -3252,6 +3338,7 @@ Plugins marked Not sandboxed run as programs on your computer instead, and can d
 Plugins run in a sandbox: they can't reach your files or the network, and they change the project only through RustGIS's own commands, within the permissions you accept.	Los complementos se ejecutan en un entorno aislado: no pueden acceder a sus archivos ni a la red, y solo modifican el proyecto mediante los propios comandos de RustGIS, dentro de los permisos que usted acepte.
 Plugins › Extensions	Complementos › Extensiones
 PMTiles archive	Archivo PMTiles
+PNG	PNG
 PNG frames (zip)	Fotogramas PNG (zip)
 PNG image or GeoTIFF	Imagen PNG o GeoTIFF
 Point	Punto
@@ -3332,6 +3419,9 @@ PROJ definition	Definición PROJ
 Project	Proyecto
 Project\nPackage	Paquete\nde proyecto
 Project Coordinate System	Sistema de coordenadas del proyecto
+Project edits run without asking. Files, the internet, SQL, scripts and plugins wait for your approval.	Las ediciones del proyecto se ejecutan sin preguntar. Los archivos, internet, SQL, los scripts y los complementos esperan su aprobación.
+Project edits run. Files, the internet, SQL, scripts and plugins ask.	Las ediciones del proyecto se ejecutan. Los archivos, internet, SQL, los scripts y los complementos preguntan.
+Project folder	Carpeta del proyecto
 Project Info	Información del proyecto
 project is "sample", "blank", "last" or {"path": a project file}	project es "sample", "blank", "last" o {"path": a project file}
 Project Properties	Propiedades del proyecto
@@ -3387,6 +3477,10 @@ Radius {distance} (approximate)	Radio {distance} (aproximado)
 Rain	Lluvia
 Raise polygons by a height or a field.	Elevar polígonos según una altura o un campo.
 Raise Priority	Subir prioridad
+Ran a tool	Ejecutó una herramienta
+Ran several commands	Ejecutó varios comandos
+Ran the tool {tool}	Ejecutó la herramienta {tool}
+Ran {commands}	Ejecutó {commands}
 Random points in polygons	Puntos aleatorios en polígonos
 Range	Rango
 range: 0, 0.9	rango: 0, 0.9
@@ -3408,16 +3502,22 @@ Rasters	Rásteres
 Rasters: {system}, cell size {cells}	Rásteres: {system}, tamaño de celda {cells}
 Read	Lectura
 Read a script from a file in place of this one ({keys} brings it back)	Leer un script de un archivo en lugar de este ({keys} lo recupera)
+Read about a tool	Leyó la documentación de una herramienta
 Read and write files on this computer	Leer y escribir archivos en este equipo
 Read Connection File	Leer archivo de conexión
 Read error	Error de lectura
+Read features	Leyó entidades
+Read features of {layer}	Leyó entidades de {layer}
+read parameters must be an object	los parámetros de read deben ser un objeto
 Read the bands picked for the view (at most about 6 km a side)	Leer las bandas elegidas para la vista (como máximo unos 6 km de lado)
 Read the map's layers and features	Leer las capas y entidades del mapa
 Read the points in the view, coloured by their principal components	Leer los puntos de la vista, coloreados por sus componentes principales
 Read the selected layer's local source again. Folders reload only when you choose Reload Data; they are not watched. Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	Leer de nuevo el origen local de la capa seleccionada. Las carpetas solo se recargan cuando elige Recargar datos; no se vigilan. Deshacer restaura los datos en memoria y la configuración, no los archivos sobrescritos ni los contenidos transmitidos anteriores.
+Read the user guide	Leyó la guía del usuario
 Reading a granule's files needs an Earthdata Login token, which works for every NASA DAAC. It is kept until RustGIS closes unless you tick Remember, never in the project, and sent only to NASA's Earthdata data servers.	Leer los archivos de un gránulo requiere un token de Earthdata Login, que sirve para todos los DAAC de la NASA. Se conserva hasta que RustGIS se cierra salvo que marque Recordar, nunca en el proyecto, y solo se envía a los servidores de datos Earthdata de la NASA.
 Reading dates…	Leyendo fechas…
 Reading for {command}…	Leyendo para {command}…
+Reading full-resolution spectral point…	Leyendo el punto espectral a resolución completa…
 Reading in place…	Leyendo in situ…
 Reading JAXA Earth's catalog…	Leyendo el catálogo de JAXA Earth…
 Reading original image grid…	Leyendo la cuadrícula de la imagen original…
@@ -3453,6 +3553,9 @@ Red	Rojo
 Redo	Rehacer
 Redo (Ctrl+Y)	Rehacer (Ctrl+Y)
 Redo the change you undid.	Rehacer el cambio que deshizo.
+Redo the earlier changes first.	Rehaga primero los cambios anteriores.
+Redo the rest of this reply first.	Rehaga primero el resto de esta respuesta.
+Redo this reply	Rehacer esta respuesta
 Redo {action}	Rehacer {action}
 Red–Blue	Rojo–Azul
 Reference Scale	Escala de referencia
@@ -3524,6 +3627,7 @@ Removes the parts of input features that fall inside erase polygons.	Elimina las
 Removes vertices that deviate less than a tolerance (Douglas–Peucker).	Elimina los vértices que se desvían menos que una tolerancia (Douglas–Peucker).
 Rename	Cambiar nombre
 Rename Bookmark	Cambiar nombre del marcador
+Rename Column	Cambiar nombre de columna
 Rename Group	Cambiar nombre del grupo
 Rename it to save it: a connection has this name	Cámbiele el nombre para guardarla: ya hay una conexión con este nombre
 Rename Label Class	Cambiar nombre de clase de etiqueta
@@ -3575,6 +3679,7 @@ Reset brightness, contrast and gamma.	Restablecer brillo, contraste y gamma.
 Reset Default	Restablecer predeterminado
 Reset Effects	Restablecer efectos
 Reset Interface Scale	Restablecer escala de la interfaz
+Reset map tilt	Restablecer inclinación
 Reset Moved	Restablecer movidas
 Reset North	Orientar al norte
 Reset north	Orientar al norte
@@ -3596,6 +3701,7 @@ Retry after	Reintentar después de
 Reverse	Invertir
 Reverse the order of the classes' colors.	Invertir el orden de los colores de las clases.
 Review errors, warnings, information and failed network requests from this session.	Revisar los errores, advertencias, información y solicitudes de red fallidas de esta sesión.
+Review it	Revisarla
 Review messages and failed network requests	Revisar mensajes y solicitudes de red fallidas
 Review this request	Revisar esta solicitud
 RGB	RGB
@@ -3603,6 +3709,7 @@ Ribbon	Cinta
 Right	Derecha
 Right-click a source to add it here	Haga clic derecho en un origen para añadirlo aquí
 Right-click for more	Clic derecho para más opciones
+Rightarrow	Rightarrow
 Robinson	Robinson
 Rock on steep slopes	Roca en pendientes pronunciadas
 Rotate	Rotar
@@ -3646,6 +3753,7 @@ Run Tool	Ejecutar herramienta
 Run {name}	Ejecutar {name}
 Running the query for the map…	Ejecutando la consulta para el mapa…
 Running…	Ejecutando…
+Runs with this provider no longer pause by their steps. The settings turn it back on.	Las ejecuciones con este proveedor ya no se pausan por pasos. La configuración permite volver a activarlo.
 Russia	Rusia
 RustGIS	RustGIS
 RustGIS bookmarks	Marcadores de RustGIS
@@ -3860,6 +3968,7 @@ Second raster	Segundo ráster
 Second standard parallel	Segundo paralelo estándar
 Seconds	Segundos
 Secret access key	Clave de acceso secreta
+Secret values are hidden here, but the request runs with them.	Los valores secretos se ocultan aquí, pero la solicitud se ejecuta con ellos.
 Sections	Secciones
 See and set the camera's position and scale.	Ver y establecer la posición y la escala de la cámara.
 See the diagnostics a bug report needs, then copy them or open a bug report on GitHub	Ver el diagnóstico que necesita un informe de error y luego copiarlo o abrir un informe de error en GitHub
@@ -3871,6 +3980,7 @@ SELECT	SELECT
 Select	Seleccionar
 Select (click)	Seleccionar (clic)
 Select (rectangle)	Seleccionar (rectángulo)
+Select / Edit	Seleccionar / Editar
 Select a box created in this session.	Seleccione un rectángulo creado en esta sesión.
 Select a circle created in this session.	Seleccione un círculo creado en esta sesión.
 Select a direction…	Seleccione una dirección…
@@ -3920,6 +4030,7 @@ Selected Features: {n}	Entidades seleccionadas: {n}
 Selected in Layers	Seleccionadas en Capas
 Selected only	Solo seleccionadas
 Selected records only	Solo los registros seleccionados
+Selecting an image defaults circles and rotated boxes to its pixel grid.	Al seleccionar una imagen, los círculos y rectángulos girados usan de forma predeterminada su cuadrícula de píxeles.
 Selecting Features	Selección de entidades
 Selection	Selección
 Selection outline is outside the supported map surface; draw a smaller area.	El contorno de selección está fuera de la superficie de mapa admitida; dibuje un área más pequeña.
@@ -3982,6 +4093,7 @@ Shaded Relief	Relieve sombreado
 Shadow softness	Suavidad de las sombras
 Shape	Forma
 Shape conversion isn't recorded: its preview belongs to this session. Convert the polygon explicitly after reopening the project.	La conversión de forma no se registra: su vista previa pertenece a esta sesión. Convierta el polígono explícitamente después de reabrir el proyecto.
+Shape conversion requires a flat Earth map with zero pitch.	La conversión de forma necesita un mapa de Tierra plana con inclinación cero.
 Shapeburst	Degradado de forma
 Shapefile	Shapefile
 Shapefile Index Cache	Caché de índices de Shapefile
@@ -4025,6 +4137,7 @@ Show all labels	Mostrar todas las etiquetas
 Show all values	Mostrar todos los valores
 Show details when hovering items in the Browser view.	Mostrar detalles al pasar el puntero sobre los elementos en la vista del navegador.
 Show different features at different scales.	Mostrar distintas entidades a distintas escalas.
+Show every step	Mostrar cada paso
 Show grid	Mostrar cuadrícula
 Show Group	Mostrar grupo
 Show it outside the range	Mostrarla fuera del rango
@@ -4053,6 +4166,7 @@ Show rulers. Drag from a ruler to add a guide; drag a guide back onto it to remo
 Show source layers	Mostrar capas de origen
 Show the bands picked of every year on the time slider, read in place as the map needs them	Mostrar las bandas elegidas de cada año en el control deslizante de tiempo, leídas en su sitio según las necesite el mapa
 Show the bands picked, read in place as the map needs them	Mostrar las bandas elegidas, leídas in situ según las necesite el mapa
+Show the credit the file gives	Mostrar el crédito que indica el archivo
 Show the description	Mostrar la descripción
 Show the Labeling pane for the selected layer.	Mostrar el panel Etiquetado de la capa seleccionada.
 Show the labels that don't fit, in red.	Mostrar en rojo las etiquetas que no caben.
@@ -4064,6 +4178,7 @@ Show the pointer's place on the other map.	Mostrar la posición del puntero en e
 Show the previous map series page.	Mostrar la página anterior de la serie de mapas.
 Show the selected layer's settings in one place.	Mostrar los ajustes de la capa seleccionada en un solo lugar.
 Show the Symbology pane for the selected layer.	Mostrar el panel Simbología de la capa seleccionada.
+Show the tokens each message uses	Mostrar los tokens que usa cada mensaje
 Show the whole model	Mostrar todo el modelo
 Show these bands and stretch on the AlphaEarth layers on the map	Mostrar estas bandas y este estiramiento en las capas AlphaEarth del mapa
 Show these tools in English again	Volver a mostrar estas herramientas en inglés
@@ -4077,6 +4192,8 @@ showing {from} to {to}	mostrando de {from} a {to}
 Showing {n} datasets.	Mostrando {n} conjuntos de datos.
 Showing {n} granules, newest first.	Mostrando {n} gránulos, los más recientes primero.
 Showing {n} items	Mostrando {n} ítems
+Showing {n} items (1 catalog link was refused)	Mostrando {n} ítems (se rechazó 1 enlace de catálogo)
+Showing {n} items (1 catalog link was skipped)	Mostrando {n} ítems (se omitió 1 enlace de catálogo)
 Showing {n} items (more match: narrow the search)	Mostrando {n} ítems (hay más coincidencias: acote la búsqueda)
 Showing {n} items (some catalogs were too deep or too large to read: pick a catalog further down)	Mostrando {n} ítems (algunos catálogos eran demasiado profundos o grandes para leerlos: elija un catálogo más abajo)
 Showing {n} items (stopped after reading {r} documents: pick a catalog further down)	Mostrando {n} ítems (se detuvo tras leer {r} documentos: elija un catálogo más abajo)
@@ -4166,7 +4283,7 @@ Source-layer Name	Nombre de la capa de origen
 South	Sur
 South Korea	Corea del Sur
 South Polar Stereographic	Estereográfica polar sur
-Space or middle-drag pans; releasing Space returns to the active drawing tool. Undo/Redo use the existing commands.	Space o arrastrar con el botón central desplaza; al soltar Space se vuelve a la herramienta de dibujo activa. Deshacer/Rehacer usan los comandos existentes.
+Space, middle-drag or right-drag pans; releasing Space returns to the active drawing tool. Map rotation and tilt gestures are disabled while annotating. Undo/Redo use the existing commands.	Space, arrastrar con el botón central o con el botón derecho desplaza; al soltar Space se vuelve a la herramienta de dibujo activa. Los gestos de rotación e inclinación del mapa se desactivan al anotar. Deshacer/Rehacer usan los comandos existentes.
 Spacing	Espaciado
 Spacing across	Espaciado horizontal
 Spacing down	Espaciado vertical
@@ -4176,6 +4293,9 @@ Speaker notes	Notas del orador
 Spectral Analysis	Análisis espectral
 Spectral indices	Índices espectrales
 Spectral profile	Perfil espectral
+Spectral read cancelled.	Lectura espectral cancelada.
+Spectral read discarded: the project, map or chosen raster changed.	Lectura espectral descartada: cambió el proyecto, el mapa o el ráster elegido.
+Spectral read failed: {error}	Falló la lectura espectral: {error}
 Speed	Velocidad
 Speed Display	Velocidad de visualización
 Spike Height	Altura de picos
@@ -4289,7 +4409,6 @@ Stop filling the cache.	Dejar de llenar la caché.
 Stop MCP relay	Detener el relé MCP
 Stop Recording	Detener grabación
 Stop this download; nothing is added	Detener esta descarga; no se añade nada
-Stopped after {steps} steps; say "continue" to go on.	Detenido tras {steps} pasos; di "continuar" para seguir.
 Stopped.	Detenido.
 Straight across, in rings from its first point, or round its first point	En línea recta, en anillos desde su primer punto o alrededor de su primer punto
 Street addresses only; positions are calculated along address ranges.	Solo direcciones postales; las posiciones se calculan a lo largo de rangos de direcciones.
@@ -4304,6 +4423,7 @@ Stroke {n}	Trazo {n}
 Strokes	Trazos
 Strokes for	Trazos de
 Style	Estilo
+Style File…	Archivo de estilo…
 Style Items	Elementos de estilo
 Style this layer as a QGIS layer style file (.qml) does	Aplicar a esta capa el estilo de un archivo de estilo de capa de QGIS (.qml)
 Style › Drawing	Estilo › Dibujo
@@ -4332,6 +4452,7 @@ Supplemental Page	Página complementaria
 Supplemental Page After	Página complementaria después
 Surface	Superficie
 Surface: {layer}	Superficie: {layer}
+SVG	SVG
 Swap	Intercambiar
 Swap the start and the destination	Intercambiar el origen y el destino
 Sweden	Suecia
@@ -4368,7 +4489,8 @@ Take this bound out	Quitar este límite
 Take this picture off the message	Quitar esta imagen del mensaje
 Take this point off	Quitar este punto
 Takes back this command's changes	Deshace los cambios de este comando
-Takes back this command's changes and the {n} after it	Deshace los cambios de este comando y de los {n} siguientes
+Takes back this command's changes and those of the command after it	Deshace los cambios de este comando y del comando siguiente
+Takes back this command's changes and those of the {n} commands after it	Deshace los cambios de este comando y de los {n} comandos siguientes
 Target details ({operation}): {targets}	Detalles de los destinos ({operation}): {targets}
 Target Features	Entidades de destino
 Target Key Field	Campo clave de destino
@@ -4415,6 +4537,7 @@ The address fields are empty in every row.	Los campos de dirección están vací
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	Las demás opciones de la dirección, tal como están escritas, como encrypt=strict o ca=…: se quedan en la dirección.
 The AI Assistant is off. Pictures not attached: {n}.	El Asistente de IA está desactivado. Imágenes no adjuntadas: {n}.
 The AI Assistant's conversation is kept until RustGIS closes: turn the extension on again to see it.	La conversación del Asistente de IA se conserva hasta que se cierra RustGIS: vuelva a activar la extensión para verla.
+The AI Assistant's full access ended.	Terminó el acceso total del Asistente de IA.
 The AI Assistant's running request was stopped; what it had already done stays.	Se detuvo la solicitud en curso del Asistente de IA; lo que ya había hecho se mantiene.
 The angles run counterclockwise, as in mathematics	Los ángulos van en sentido antihorario, como en matemáticas
 The answer isn't UTF-8 text	La respuesta no es texto UTF-8
@@ -4423,8 +4546,10 @@ The API changed while the search area was being made: press Find Items to search
 The API did not sort them by {sort}: they are in its own order	La API no los ordenó por {sort}: están en su propio orden
 The ArcGIS token has expired. Log in to this connection again.	El token de ArcGIS ha caducado. Vuelva a iniciar sesión en esta conexión.
 The ArcGIS token must be at most 4096 ASCII letters, digits or - _ . ~ + / = characters.	El token de ArcGIS debe tener como máximo 4096 caracteres ASCII: letras, dígitos o - _ . ~ + / =.
+The assistant can use files, the internet, scripts and installed plugins without asking. It still asks about protected or unidentified file paths, SQL queries, plugin installs, connections, sign-ins, saved credentials, app settings and replacing the project. It lasts until RustGIS closes.	El asistente puede usar archivos, internet, scripts y complementos instalados sin preguntar. Sigue preguntando por las rutas de archivo protegidas o no identificadas, las consultas SQL, la instalación de complementos, las conexiones, los inicios de sesión, las credenciales guardadas, la configuración de la aplicación y la sustitución del proyecto. Dura hasta que RustGIS se cierre.
 The assistant follows a skill's instructions when it uses it. Whatever they say, its commands that need your approval still ask.	El asistente sigue las instrucciones de una habilidad cuando la usa. Digan lo que digan, sus comandos que necesitan tu aprobación siguen preguntando.
 The assistant is busy; stop it or wait for it to finish.	El asistente está ocupado; deténgalo o espere a que termine.
+The assistant runs files, the internet, scripts and plugins without asking. Click to go back to Ask	El asistente usa archivos, internet, scripts y complementos sin preguntar. Haga clic para volver a «Preguntar»
 The assistant wants to run this, and {why}:	El asistente quiere ejecutar lo siguiente, y {why}:
 The background worker could not start ({error}). Retry the command.	No se pudo iniciar el proceso en segundo plano ({error}). Reintente el comando.
 The basemap now shows the {view} worldview; the project's Countries layer keeps its borders	El mapa base ahora muestra la visión del mundo «{view}»; la capa Countries del proyecto conserva sus fronteras
@@ -4434,6 +4559,7 @@ The browser didn't give RustGIS the clipboard ({why}): paste with {keys}.	El nav
 the browser kept neither a copy of it nor where to download it	el navegador no guardó ni una copia ni la dirección de descarga
 the browser runs everything on one thread	el navegador ejecuta todo en un solo hilo
 The certificate choice and the options were for the previous server, and were cleared. {next}	La elección de certificado y las opciones eran para el servidor anterior y se han borrado. {next}
+The certificate option in Options has a value SQL Server doesn't take: delete it from Options, and tick Trust the server's certificate if you want it	La opción de certificado en Opciones tiene un valor que SQL Server no admite: elimínela de Opciones y marque Confiar en el certificado del servidor si lo desea
 The ChatGPT sign-in under way was cancelled.	Se canceló el inicio de sesión en ChatGPT en curso.
 The class these label groups and the Labeling pane edit.	La clase que editan estos grupos de etiquetas y el panel Etiquetado.
 The clipboard came after you moved on, so nothing was pasted: paste with {keys}.	El portapapeles llegó cuando ya había pasado a otra cosa, así que no se pegó nada: pegue con {keys}.
@@ -4458,6 +4584,7 @@ the document is nested too deeply to read ({e})	el documento está anidado a dem
 The downloaded translations name none of these tools: they may be for another GeoLibre version.	Las traducciones descargadas no nombran ninguna de estas herramientas: pueden ser de otra versión de GeoLibre.
 the Earthdata Login token	el token de Earthdata Login
 The easting and northing in the system chosen; or a UTM or MGRS reference, or an easting and northing with their system, in place of both.	La coordenada este y la coordenada norte en el sistema elegido; o una referencia UTM o MGRS, o una coordenada este y una norte con su sistema, en lugar de ambas.
+The effort {effort} isn't offered for {model}; {used} is used.	El esfuerzo {effort} no está disponible para {model}; se usa {used}.
 The environment (AWS_ACCESS_KEY_ID…)	El entorno (AWS_ACCESS_KEY_ID…)
 The feature was deleted from the map.	La entidad se eliminó del mapa.
 The features where the map is	Las entidades donde está el mapa
@@ -4482,7 +4609,9 @@ The image context changed. Select the image again before drawing.	El contexto de
 the images' projected system, else degrees	el sistema proyectado de las imágenes; si no, grados
 The installed GeoLibre runner lists no tools.	El ejecutor de GeoLibre instalado no lista ninguna herramienta.
 The installer is downloaded and checked. RustGIS closes, installs the update and opens again.	El instalador se descarga y se comprueba. RustGIS se cierra, instala la actualización y se vuelve a abrir.
+The instance after the backslash is empty: name it, or take the backslash out	La instancia tras la barra invertida está vacía: póngale nombre o quite la barra invertida
 The interface colours, spacing and text sizes: a built-in theme or a file from the themes folder.	Los colores, espaciados y tamaños de texto de la interfaz: un tema integrado o un archivo de la carpeta de temas.
+The internet, downloads of exported files, scripts and installed plugins run without asking. It still asks before installing plugins, changing connections, sign-ins, saved credentials or app settings, and replacing the project. It lasts until you close or reload this page.	Internet, las descargas de archivos exportados, los scripts y los complementos instalados se ejecutan sin preguntar. El asistente sigue preguntando antes de instalar complementos, cambiar conexiones, inicios de sesión, credenciales guardadas o la configuración de la aplicación, y sustituir el proyecto. Dura hasta que cierre o recargue esta página.
 the item's id or collection is too long to check against its document	el id o la colección del ítem es demasiado largo para cotejarlo con su documento
 The item's own document was not read: {e}. This is what RustGIS read of it instead: the first 100 plain properties, long text cut.	No se leyó el documento propio del ítem: {e}. Esto es lo que RustGIS leyó de él en su lugar: las primeras 100 propiedades simples, con los textos largos recortados.
 The job covers the map view	El trabajo cubre la vista del mapa
@@ -4495,7 +4624,7 @@ the keychain backend stopped unexpectedly	el servicio del llavero se detuvo ines
 the keychain worker stopped	el proceso del llavero se detuvo
 The keys saved on this computer were forgotten; a login in this session keeps working.	Se olvidaron las claves guardadas en este equipo; un inicio de sesión en esta sesión sigue funcionando.
 The kilometres' last two digits, as topographic maps print them: 43 for 543000.	Los dos últimos dígitos de los kilómetros, como los imprimen los mapas topográficos: 43 para 543000.
-The label goes where it fits best inside the polygon; if that is taken, where it goes without this.	La etiqueta va donde mejor encaja dentro del polígono; si ese lugar está ocupado, donde iría sin esta opción.
+The label goes where it fits best inside the polygon; if that is taken, where it goes without this, then elsewhere inside, or round a polygon its text doesn't fit.	La etiqueta va donde mejor encaja dentro del polígono; si ese lugar está ocupado, donde iría sin esta opción, luego en otro lugar del interior, o alrededor de un polígono en el que su texto no cabe.
 The label starts at the point and runs square to the nearest line of the layer chosen below.	La etiqueta empieza en el punto y sigue perpendicular a la línea más cercana de la capa elegida abajo.
 the latitude band must be a letter from C to X (not I or O)	la banda de latitud debe ser una letra de la C a la X (excepto I y O)
 the layer Export Features was opened on is gone	la capa en la que se abrió Exportar entidades ya no existe
@@ -4517,6 +4646,7 @@ The map has no line or polygon layer to be square to.	El mapa no tiene ninguna c
 the map has no PostGIS layer loaded for editing (Home › Add Data › Database…, Load for editing)	el mapa no tiene ninguna capa PostGIS cargada para editar (Inicio › Añadir datos › Base de datos…, Cargar para editar)
 The map has no tile archive read from a file.	El mapa no tiene ningún archivo de teselas leído de un archivo.
 The map is drawn in this coordinate system; layers are projected on the fly.	El mapa se dibuja en este sistema de coordenadas; las capas se proyectan al vuelo.
+The map is tilted. Circle and box editing requires zero pitch.	El mapa está inclinado. La edición de círculos y rectángulos necesita inclinación cero.
 the map isn't on screen in RustGIS (a layout or the catalog is shown), so it was drawn offscreen	el mapa no está en pantalla en RustGIS (se muestra un diseño o el catálogo), así que se dibujó fuera de pantalla
 the map it was asked for isn't open	el mapa solicitado no está abierto
 The map view as it is now	La vista del mapa tal como está ahora
@@ -4556,6 +4686,7 @@ the page is too large to draw	la página es demasiado grande para dibujarla
 The password is sent only to Copernicus Data Space's sign-in server and never kept in the project. The token it gives is sent only to its data servers.	La contraseña se envía solo al servidor de inicio de sesión de Copernicus Data Space y nunca se guarda en el proyecto. El token que devuelve se envía solo a sus servidores de datos.
 The password must be at most 4096 bytes, without control characters.	La contraseña debe tener como máximo 4096 bytes, sin caracteres de control.
 The password or key must fit a 4096-byte HTTP header, without control characters.	La contraseña o la clave debe caber en un encabezado HTTP de 4096 bytes, sin caracteres de control.
+The password typed is kept: Save, or Test to check the connection.	La contraseña escrita se conserva: pulse Guardar, o Test para comprobar la conexión.
 The password was refused. Type a password to try again.	Se rechazó la contraseña. Escriba una contraseña para volver a intentarlo.
 The paste would make the script larger than 1 MB: nothing was pasted	Al pegar, el script superaría 1 MB: no se pegó nada
 the phone keeps a recovery copy after edits	el teléfono conserva una copia de recuperación tras las ediciones
@@ -4576,6 +4707,7 @@ The preview replaces the boundary; curved grid edges remain straight-edge approx
 The project changed while this was open: check the changes, then answer again.	El proyecto cambió mientras esto estaba abierto: compruebe los cambios y responda de nuevo.
 The project downloads as this file, to the folder your browser saves downloads in.	El proyecto se descarga como este archivo, en la carpeta donde su navegador guarda las descargas.
 the project has no standalone tables	el proyecto no tiene tablas independientes
+The project is saved in your home folder or above it, so the assistant asks, as at Ask.	El proyecto está guardado en su carpeta personal o por encima, así que el asistente pregunta, como en «Preguntar».
 The project keeps where the file is. Read in place, a view at a time: to edit it or define its projection, Load All Features first.	El proyecto guarda dónde está el archivo. Se lee en su sitio, una vista cada vez: para editarlo o definir su proyección, use primero Cargar todas las entidades.
 The project or map changed. Choose an image again, or the grid without an image (Web Mercator grid metres, or the layer's own grid), before drawing.	El proyecto o el mapa cambió. Vuelva a elegir una imagen, o la cuadrícula sin imagen (metros de la cuadrícula Web Mercator, o la cuadrícula propia de la capa), antes de dibujar.
 The project's items in place of the map.	Los elementos del proyecto en lugar del mapa.
@@ -4687,6 +4819,7 @@ The trend couldn't start: {error}	No se pudo iniciar la tendencia: {error}
 The trend finished after another project was opened, so it wasn't added	La tendencia terminó después de abrir otro proyecto, así que no se añadió
 the UTM zone must be 1 to 60	la zona UTM debe estar entre 1 y 60
 The value of 1 feature isn't listed: longer than {max} characters, with a line break or other control character, or too large	El valor de 1 entidad no aparece en la lista: más largo de {max} caracteres, con un salto de línea u otro carácter de control, o demasiado grande
+The values drawn smallest and largest: give two maps the same ones to share a scale	Los valores dibujados con el menor y el mayor tamaño: dé los mismos a dos mapas para que compartan escala
 The values of {n} features aren't listed: longer than {max} characters, with a line break or other control character, or too large	Los valores de {n} entidades no aparecen en la lista: más largos de {max} caracteres, con un salto de línea u otro carácter de control, o demasiado grandes
 The values shown from black to white, the same for every date and tile (the band's own units). Empty: each file's own stretch.	Los valores que se muestran de negro a blanco, iguales para cada fecha y tesela (en las unidades de la banda). Vacío: el estiramiento propio de cada archivo.
 The version that lost	La versión que perdió
@@ -4717,6 +4850,7 @@ Thinking…	Pensando…
 Third-party licences	Licencias de terceros
 THIRD-PARTY-LICENSES.txt	THIRD-PARTY-LICENSES.txt
 This address has a password or key in it, which the form doesn't show: take it out of the address and type the password in the Password box, or keep using the address.	Esta dirección contiene una contraseña o clave, que el formulario no muestra: quítela de la dirección y escriba la contraseña en el cuadro Contraseña, o siga usando la dirección.
+This address has no advanced options.	Esta dirección no tiene opciones avanzadas.
 This address names an empty instance, which the form can't show: name the instance or take it out, or keep using the address.	Esta dirección indica una instancia vacía, que el formulario no puede mostrar: indique la instancia o quítela, o siga usando la dirección.
 This app can't request ArcGIS tokens.	Esta aplicación no puede solicitar tokens de ArcGIS.
 this build can't download plugins	esta compilación no puede descargar complementos
@@ -4751,6 +4885,7 @@ This image can't be a marker: it isn't a readable PNG, JPEG or SVG	Esta imagen n
 This image can't be a marker: RustGIS has decoded as many marker images as it does until it restarts; restart it to use another	Esta imagen no puede ser un marcador: RustGIS ya ha decodificado todas las imágenes de marcador que admite hasta reiniciarse; reinícielo para usar otra
 This image is too large for a marker: at most about 1.5 MiB	Esta imagen es demasiado grande para un marcador: como máximo unos 1,5 MiB
 This image is unavailable. Choose another image or No image.	Esta imagen no está disponible. Elija otra imagen o Sin imagen.
+This is an ordinary polygon. To edit it as an exact shape, right-click it and choose Convert to Shape…; otherwise use Edit Vertices.	Es un polígono normal. Para editarlo como forma exacta, haga clic derecho en él y elija Convertir en forma…; si no, use Editar vértices.
 This item has no address of its own to read, so this is what RustGIS read of it: the first 100 plain properties, long text cut.	Este ítem no tiene una dirección propia que leer, así que esto es lo que RustGIS leyó de él: las primeras 100 propiedades simples, con los textos largos recortados.
 This item is from a local or private network, whose files Bands and Index don't read yet	Este ítem es de una red local o privada, cuyos archivos Bandas e Índice aún no leen
 This item's own address is too long to read (over 2,000 characters), so this is what RustGIS read of it: the first 100 plain properties, long text cut.	La dirección propia de este ítem es demasiado larga para leerla (más de 2000 caracteres), así que esto es lo que RustGIS leyó de él: las primeras 100 propiedades simples, con los textos largos recortados.
@@ -4767,9 +4902,11 @@ This platform does not report the system theme	Esta plataforma no informa del te
 This plugin can:	Este complemento puede:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Este complemento se ejecuta como un programa en su equipo, fuera del entorno aislado de RustGIS. Puede hacer todo lo que usted puede: leer y modificar sus archivos, usar la red y ejecutar otros programas. Instálelo solo si confía en su autor.
 This project	Este proyecto
+This project isn't saved, so it has no folder: the assistant asks, as at Ask.	Este proyecto no está guardado, así que no tiene carpeta: el asistente pregunta, como en «Preguntar».
 This project uses a connection for {origin} that is not saved on this computer.	Este proyecto usa una conexión para {origin} que no está guardada en este equipo.
 This read was already started	Esta lectura ya se había iniciado
 This release has no installer for this computer: get it from the release page.	Esta versión no tiene instalador para este equipo: descárguela desde la página de la versión.
+This reply made no project changes.	Esta respuesta no hizo cambios en el proyecto.
 This request has no one-time allow option.	Esta solicitud no tiene opción de permitir una sola vez.
 This request uses an unsupported capability. Check the parameter and change the request.	Esta solicitud usa una función no compatible. Comprueba el parámetro y modifica la solicitud.
 This request's login does not belong to this session.	El inicio de sesión de esta solicitud no pertenece a esta sesión.
@@ -4783,7 +4920,6 @@ This value cannot be shown as a list. Edit its JSON below.	Este valor no se pued
 Threads	Hilos
 Thumbnail	Miniatura
 Tick length	Longitud de las marcas
-Tick Trust the server's certificate instead of typing it in Options	Marque Confiar en el certificado del servidor en lugar de escribirlo en Opciones
 Tick two or more classes to group them	Marque dos o más clases para agruparlas
 Ticks	Marcas
 Ticks only	Solo marcas
@@ -4825,6 +4961,8 @@ Token	Token
 Token endpoint	Punto de conexión del token
 Token from	Token desde
 Token Required	Se requiere un token
+Tokens for this message: at least {input} in, {output} out (some requests didn't say)	Tokens de este mensaje: al menos {input} de entrada, {output} de salida (algunas solicitudes no lo indicaron)
+Tokens for this message: {input} in, {output} out	Tokens de este mensaje: {input} de entrada, {output} de salida
 Tolerance	Tolerancia
 Tolerance (km)	Tolerancia (km)
 Tolls	Peajes
@@ -4879,7 +5017,7 @@ Try again	Reintentar
 Try again in a moment.	Inténtelo de nuevo en un momento.
 Try again later.	Inténtelo de nuevo más tarde.
 Try other places along the line	Probar otros lugares a lo largo de la línea
-Try other places inside the polygon	Probar otros lugares dentro del polígono
+Try other places inside and around the polygon	Probar otros lugares dentro y alrededor del polígono
 Try other places round the point	Probar otros lugares alrededor del punto
 Trying again…	Reintentando…
 Tu	Ma
@@ -4905,6 +5043,7 @@ Turns a field's values into fields: a row for each combination of the row fields
 Turns a table's addresses into points: each row's address fields are joined with commas (such as street, city, country) and looked up. OpenStreetMap's public Nominatim and Photon take up to 100 addresses a run, one a second; Census (U.S. street addresses) takes up to 10,000, one a second; PDOK and a server of your own take more.	Convierte las direcciones de una tabla en puntos: los campos de dirección de cada fila se unen con comas (como calle, ciudad, país) y se buscan. Los servicios públicos Nominatim y Photon de OpenStreetMap admiten hasta 100 direcciones por ejecución, una por segundo; el Census (direcciones postales de EE. UU.) admite hasta 10.000, una por segundo; PDOK y un servidor propio admiten más.
 Turns the view about its centre, keeping its scale and pitch, and writes a frame a step: a .gif loops, a .zip holds the frames as PNGs.	Gira la vista alrededor de su centro, manteniendo su escala e inclinación, y escribe un fotograma por paso: un .gif se repite en bucle, un .zip contiene los fotogramas como PNG.
 Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.	Dos capas se llaman {name}: el paso indica ese nombre, así que se reproduce en la primera. Cambie el nombre de una para distinguirlas.
+two surfaces share a name	dos superficies comparten nombre
 Type	Tipo
 type a file name	escriba un nombre de archivo
 type a longitude and latitude, or click the map	escriba una longitud y una latitud, o haga clic en el mapa
@@ -4936,8 +5075,11 @@ Undo	Deshacer
 Undo (Ctrl+Z)	Deshacer (Ctrl+Z)
 Undo doesn't remove the recorded step: delete it in Edit Steps once you stop recording.	Deshacer no quita el paso grabado: elimínelo en Editar pasos cuando detenga la grabación.
 Undo History	Historial de deshacer
+Undo history no longer contains the whole reply.	El historial de deshacer ya no contiene toda la respuesta.
 Undo restores in-memory data and configuration, not overwritten files or historical streamed contents.	Deshacer restaura los datos en memoria y la configuración, no los archivos sobrescritos ni los contenidos transmitidos anteriores.
 Undo the last change.	Deshacer el último cambio.
+Undo the later changes first.	Deshaga primero los cambios posteriores.
+Undo this reply	Deshacer esta respuesta
 Undo to before this	Deshacer hasta antes de esto
 Undo {action}	Deshacer {action}
 Ungroup	Desagrupar
@@ -4971,6 +5113,7 @@ Up	Subir
 Up a level	Subir un nivel
 up to {bound}	hasta {bound}
 Up to {n} points are compared: the oldest one was taken off.	Se comparan hasta {n} puntos: se quitó el más antiguo.
+Up to {n} spectral reads can wait: let one finish or press Cancel.	Hasta {n} lecturas espectrales pueden esperar: deje que termine una o pulse Cancelar.
 Update	Actualizar
 Update Bookmark	Actualizar marcador
 Update Circle	Actualizar círculo
@@ -5003,7 +5146,9 @@ Use each feature's line width	Usar el ancho de línea de cada entidad
 Use field range	Usar el rango del campo
 Use image filename	Usar nombre de archivo de la imagen
 Use layers instead	Usar capas en su lugar
+Use Load All Features to preview the match count.	Use Cargar todas las entidades para previsualizar el número de coincidencias.
 Use System	Usar el del sistema
+Use the File's Credit	Usar el crédito del archivo
 Use the form instead	Usar el formulario en su lugar
 Use the Layer's Strokes	Usar los trazos de la capa
 Use the Touch Interface	Usar la interfaz táctil
@@ -5089,6 +5234,8 @@ VN-2000 / TM-3 (Vietnam)	VN-2000 / TM-3 (Vietnam)
 VN-2000 / UTM zone 48N	VN-2000 / UTM zona 48N
 VN-2000 / UTM zone 49N	VN-2000 / UTM zona 49N
 Volume	Volumen
+Wait for the Assistant to finish.	Espere a que termine el asistente.
+Wait for the current history jump to finish.	Espere a que termine el salto actual en el historial.
 Wait for the original image grid before drawing.	Espere a la cuadrícula de la imagen original antes de dibujar.
 Wait for the request under way to finish, then add the asset	Espere a que termine la solicitud en curso y luego añada el recurso
 Wait for the run to finish	Espere a que termine la ejecución
@@ -5169,20 +5316,26 @@ While typing, shortcuts without Ctrl/⌘ are paused. First-person navigation kee
 White	Blanco
 White behind dark text, dark behind light.	Blanco detrás del texto oscuro, oscuro detrás del claro.
 Whitebox and GeoLibre tools	Herramientas Whitebox y GeoLibre
+Who the data is from, shown in the map's credits	De quién proceden los datos, mostrado en los créditos del mapa
 Whole map	Todo el mapa
 Whole shape	Forma entera
 Whose borders the sample countries and the basemap outline show.	Qué fronteras muestran los países de ejemplo y el contorno del mapa base.
 Wide (±1 step)	Amplio (±1 paso)
+Widen each line by a number field, such as a stream's order, keeping its colours	Ensanchar cada línea según un campo numérico, como el orden de un cauce, conservando sus colores
 Widen points and lines by ({unit})	Ensanchar puntos y líneas en ({unit})
 Wider (±3 steps)	Más amplio (±3 pasos)
 Width	Ancho
 Width (mm)	Ancho (mm)
 Width (points)	Anchura (puntos)
+Width by	Ancho según
+Widths	Anchos
 Will skip {count} shortcut binding kept by the native menu: {keys}	Se omitirá {count} asignación de atajo reservada por el menú nativo: {keys}
 Will skip {count} shortcut bindings kept by the native menu: {keys}	Se omitirán {count} asignaciones de atajos reservadas por el menú nativo: {keys}
 Windows	Ventanas
 Winkel Tripel	Winkel Tripel
 Wireframe	Malla de alambre
+With a plan you have	Con un plan que ya tiene
+With an API key, billed by use	Con una clave de API, facturada por uso
 With no period, a cube is added over its last full calendar year.	Sin período, un cubo se añade sobre su último año natural completo.
 With the field	Con el campo
 With the line	Con la línea
@@ -5195,6 +5348,7 @@ Words in the command's id, such as layer. or export	Palabras del id del comando,
 words in the name	palabras del nombre
 words to keep to (optional)	palabras a las que limitarse (opcional)
 Worked	Correcto
+Worked through {count} actions	Realizó {count} acciones
 Workflow	Flujo de trabajo
 Workflow Manager	Administrador de flujos de trabajo
 Workflows	Flujos de trabajo
@@ -5224,7 +5378,7 @@ Write a plugin	Escribir un complemento
 Write a turn of the view about its centre as an animated GIF or PNG frames.	Escribir un giro de la vista alrededor de su centro como GIF animado o fotogramas PNG.
 Write no file	No escribir ningún archivo
 Write the mosaic to a GeoTIFF too	Escribir también el mosaico en un GeoTIFF
-Writes a separate two-vertex line for each consecutive vertex pair.	Escribe una línea independiente de dos vértices por cada par de vértices consecutivos.
+Writes a separate two-vertex line for each consecutive vertex pair of a line layer.	Escribe una línea independiente de dos vértices por cada par de vértices consecutivos de una capa de líneas.
 Writes every feature with its geometry made valid where it can be: rings closed, repeated vertices and degenerate parts dropped, self-intersections, overlapping parts and holes outside their shell resolved by the chosen rule (Shells Minus Holes merges overlapping parts; Even-Odd keeps what lies inside an odd number of rings). Features with a missing or non-finite coordinate anywhere, even in a hole, or left with no usable points or, for polygons, no area once repaired, are written without geometry. Other features too complex to check, or whose repair fails, are written unchanged. Says what was repaired in each.	Escribe cada entidad con su geometría corregida donde sea posible: anillos cerrados, vértices repetidos y partes degeneradas eliminados, y autointersecciones, partes superpuestas y huecos fuera de su contorno resueltos según la regla elegida («Shells Minus Holes» fusiona las partes superpuestas; «Even-Odd» conserva lo que queda dentro de un número impar de anillos). Las entidades con una coordenada ausente o no finita en cualquier lugar, incluso en un hueco, o que se quedan sin puntos utilizables o, en polígonos, sin área tras la reparación, se escriben sin geometría. Las demás entidades demasiado complejas para comprobarlas, o cuya reparación falla, se escriben sin cambios. Indica qué se reparó en cada una.
 Writes one axis-aligned bounding rectangle per feature in the layer's own coordinates when it is held in a projected system other than Web Mercator and the other world projections (Robinson, Plate Carrée and the like), else in longitude/latitude. Zero-area envelopes are skipped.	Escribe un rectángulo envolvente alineado con los ejes por entidad, en las coordenadas propias de la capa cuando está en un sistema proyectado distinto de Web Mercator y de las demás proyecciones mundiales (Robinson, Plate Carrée y similares), o en longitud/latitud en caso contrario. Se omiten las envolventes de área cero.
 Writes Sen's slope, the test's Z and p-value, and the slope where the trend is significant.	Escribe la pendiente de Sen, el Z y el valor p de la prueba, y la pendiente donde la tendencia es significativa.
@@ -5238,6 +5392,7 @@ X Field	Campo X
 X-API-Key	X-API-Key
 XY Table To Point	Tabla XY a punto
 XY Table To Point…	Tabla XY a punto…
+XYZ tiles	Teselas XYZ
 Y (mm)	Y (mm)
 Y / Latitude	Y / Latitud
 Y column	Columna Y
@@ -5250,6 +5405,7 @@ You're using your ChatGPT plan	Estás usando tu plan de ChatGPT
 Your account's email address	La dirección de correo electrónico de su cuenta
 Your browser may reserve some shortcuts.	Su navegador puede reservar algunos atajos.
 Your changes will be lost if you don't save them.	Sus cambios se perderán si no los guarda.
+Your own server, or another address	Su propio servidor u otra dirección
 Your skills are kept in the skills folder of the app's settings folder. Shared skills (~/.agents/skills) are off until you turn them on.	Tus habilidades se guardan en la carpeta skills de la carpeta de configuración de la aplicación. Las habilidades compartidas (~/.agents/skills) están desactivadas hasta que las actives.
 Yours	Tuyas
 YYYY-MM-DD	AAAA-MM-DD
@@ -5313,6 +5469,7 @@ Zoom: the map's zoom level, as web maps count it. Bearing: the direction the top
 ±, dequantised	±, descuantizado
 — fps	— fps
 “{text}” isn't a {type} value: {field} is left as it was.	«{text}» no es un valor de {type}: {field} se deja como estaba.
+… and {n} more characters.	… y {n} caracteres más.
 … {n} more characters not shown	… {n} caracteres más no mostrados
 ⌘+Enter	⌘+Enter
 ⌘+Z	⌘+Z
