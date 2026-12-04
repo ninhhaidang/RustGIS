@@ -54,7 +54,7 @@ From the command line, `rustgis-cli ask` sends one request (see
 | Level | Runs without asking | Still asks |
 | --- | --- | --- |
 | **Ask** | Project edits | Files, the internet, SQL, scripts, tasks, notebooks, models, plugins, app settings and replacing the project |
-| **Project folder** | Also Add Data (and listing a file's layers or columns) for files in the saved project's folder, and Export Map, Export Features and Export Table to new files there | Everything else Ask asks about: overwriting a file, files elsewhere, hidden or linked ones, every other file command, the internet, SQL, scripts and plugins |
+| **Project folder** | Also Add Data with `"qgisStyle": false` (and listing a file's layers or columns) for files in the saved project's folder, and Export Map, Export Features and Export Table to new files there | Everything else Ask asks about: overwriting a file, files elsewhere, hidden or linked ones, every other file command, the internet, SQL, scripts and plugins |
 | **Full access, for this session** | Also file operations with known, ordinary inputs and destinations, the internet, scripts, tasks, notebooks, models and installed plugins | Protected file paths, operations whose file inputs or destinations RustGIS cannot fully identify in advance, SQL queries, and changes to plugins, the GeoLibre tools, connections, sign-ins, saved credentials or app settings. The session log, S3 bucket listings that use a connection, and replacing the project also require approval. |
 
 **Project folder** needs a saved project: it works in the folder holding the `.rgis` file, and the

@@ -214,7 +214,7 @@ labels.resetMoved layer? class? all?
 labels.scaleRange layer? class? min? max? clear?
 labels.style layer? class? size? color? halo? haloColor? haloWidth? spacing? stretch? bold? italic? font? background? wrapChar? wrapLength? lineAlign?
 labels.viewUnplaced on?
-layer.addData path name? layer? pdfLayers? paperSpace? blocks? stream? as? crs? encoding? x? y? wkt? delimiter? fields?
+layer.addData path name? layer? pdfLayers? paperSpace? blocks? stream? as? crs? encoding? x? y? wkt? delimiter? fields? qgisStyle?
 layer.addDataBytes fileName data zoom? layer? name? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields?
 layer.addDataText fileName text name? x? y? wkt? crs? delimiter? layer? paperSpace? blocks?
 layer.addDatabase database password? layer? crs? name? stream?

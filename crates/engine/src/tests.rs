@@ -68561,3 +68561,123 @@ fn dbf_encoding_rejects_values_of_the_wrong_type() {
         assert!(error.contains("\"encoding\" must be a string or number"), "{encoding}: {error}");
     }
 }
+
+/// A QGIS style (`.qml`) of a file's base name beside it is applied when the file is added, as
+/// QGIS applies it (#882 piece 15): by the command and by the desktop app's read ahead, with a
+/// notice, its notes naming the layer, and one Undo for the layer and its style;
+/// `"qgisStyle": false` leaves it unapplied, and a style that doesn't read is said.
+#[test]
+fn a_qgis_style_beside_a_file_is_applied_when_it_is_added() {
+    let dir = std::env::temp_dir().join(format!("rustgis-style-beside-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let points = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[8.5,47.4]}}]}"#;
+    let file = dir.join("sites.geojson");
+    std::fs::write(&file, points).unwrap();
+    // Opacity 0.4 (transparency 60), and a blending mode RustGIS draws as Normal, which is noted.
+    std::fs::write(dir.join("sites.qml"), r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity><blendMode>99</blendMode></qgis>"#)
+        .unwrap();
+    let path = file.display().to_string();
+    let added = |s: &Session| s.map().layers.iter().find(|l| l.name == "sites").map(|l| l.transparency);
+
+    let mut s = Session::new(crate::Project::default());
+    let mark = s.notice_mark();
+    let r = s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert_eq!(added(&s), Some(60.0));
+    assert!(r["qgisStyle"]["file"].as_str().is_some_and(|f| f.ends_with("sites.qml")), "{r}");
+    let notes = r["qgisStyle"]["notes"].as_array().unwrap();
+    assert!(notes.iter().any(|n| n["layer"] == "sites" && n["text"].as_str().is_some_and(|t| t.contains("blending"))), "{notes:?}");
+    let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.iter().any(|t| t.contains("Applied the QGIS style beside the file") && t.contains("sites")), "{said:?}");
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(added(&s), None, "one Undo removes the layer and its style");
+
+    // Read ahead, as the desktop app adds it.
+    let mut s = Session::new(crate::Project::default());
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &json!({"path": path})).unwrap();
+    assert!(ahead.reads());
+    let read = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+    let r = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert_eq!(added(&s), Some(60.0));
+    assert!(r["qgisStyle"]["file"].is_string(), "{r}");
+    // The read ahead looks for the style whether or not one is there yet: one written after it
+    // looked isn't read on the window thread when the layer lands.
+    let plain = dir.join("plain.geojson");
+    std::fs::write(&plain, points).unwrap();
+    let mut s = Session::new(crate::Project::default());
+    let ahead = crate::cmd::reads::read_ahead(&mut s, "layer.addData", &json!({"path": plain.display().to_string()})).unwrap();
+    let read = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+    std::fs::write(dir.join("plain.qml"), r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity></qgis>"#).unwrap();
+    let r = crate::cmd::reads::read_land(&mut s, read).unwrap();
+    assert!(r.get("qgisStyle").is_none(), "{r}");
+    assert_eq!(s.map().layers.iter().find(|l| l.name == "plain").map(|l| l.transparency), Some(0.0));
+
+    // Left unapplied when asked.
+    let mut s = Session::new(crate::Project::default());
+    let r = s.run("layer.addData", &json!({"path": path, "qgisStyle": false})).unwrap();
+    assert_eq!(added(&s), Some(0.0));
+    assert!(r.get("qgisStyle").is_none(), "{r}");
+
+    // One that doesn't read: the layer is added as it is, and that is said.
+    std::fs::write(dir.join("sites.qml"), "<not-qgis/>").unwrap();
+    let mut s = Session::new(crate::Project::default());
+    let mark = s.notice_mark();
+    let r = s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert_eq!(added(&s), Some(0.0));
+    assert!(r["qgisStyle"]["error"].as_str().is_some_and(|e| e.contains("<qgis>")), "{r}");
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("wasn't applied")));
+
+    // A RustGIS project keeps the style its layer has there: reopened, linked or copied, the
+    // layer isn't styled again from the file beside it, which has changed since.
+    for stream in [false, true] {
+        std::fs::write(dir.join("sites.qml"), r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity></qgis>"#).unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.run("layer.addData", &json!({"path": path, "stream": stream})).unwrap();
+        assert_eq!(added(&s), Some(60.0), "stream {stream}");
+        let project = dir.join(format!("sites-{stream}.rgis"));
+        s.run("project.save", &json!({"path": project.display().to_string()})).unwrap();
+        std::fs::write(dir.join("sites.qml"), r#"<qgis version="3.40.0"><layerOpacity>1</layerOpacity></qgis>"#).unwrap();
+        let mut s = Session::new(crate::Project::default());
+        s.run("project.open", &json!({"path": project.display().to_string()})).unwrap();
+        assert_eq!(added(&s), Some(60.0), "stream {stream}: the project's style, not the file's");
+    }
+
+    // An archive of files takes no style beside it, nor does a folder.
+    let zip = dir.join("sites.zip");
+    std::fs::write(&zip, b"PK").unwrap();
+    assert!(crate::cmd::qgis::style_beside(&zip.display().to_string()).is_none());
+    assert!(crate::cmd::qgis::style_beside(&dir.display().to_string()).is_none());
+    assert!(crate::cmd::qgis::style_beside(&path).is_some());
+
+    // No style beside it: nothing said about one.
+    std::fs::remove_file(dir.join("sites.qml")).unwrap();
+    let mut s = Session::new(crate::Project::default());
+    let r = s.run("layer.addData", &json!({"path": path})).unwrap();
+    assert!(r.get("qgisStyle").is_none(), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A raster style beside a raster that it doesn't fit (a band the raster hasn't) leaves the raster
+/// as it was: noted, and the notice doesn't name it as styled.
+#[test]
+fn a_qgis_style_beside_a_raster_it_doesnt_fit_is_noted_not_applied() {
+    let dir = std::env::temp_dir().join(format!("rustgis-style-beside-misfit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("grid.asc");
+    std::fs::write(&file, "ncols 2\nnrows 2\nxllcorner 0\nyllcorner 0\ncellsize 1\nNODATA_value -9999\n1 2\n3 4\n").unwrap();
+    std::fs::write(
+        dir.join("grid.qml"),
+        r#"<qgis version="4.2.3" layerType="Raster"><pipe><rasterrenderer type="singlebandgray" grayBand="5"/></pipe><layerOpacity>0.2</layerOpacity></qgis>"#,
+    )
+    .unwrap();
+    let mut s = Session::new(crate::Project::default());
+    let mark = s.notice_mark();
+    let r = s.run("layer.addData", &json!({"path": file.display().to_string()})).unwrap();
+    let l = s.map().layers.iter().find(|l| l.raster.is_some()).unwrap();
+    assert_eq!(l.transparency, 0.0, "the raster is left as it was, its opacity too");
+    assert!(serde_json::to_string(&r["qgisStyle"]["notes"]).unwrap().contains("band 5 of a raster with 1"), "{r}");
+    let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(!said.iter().any(|t| t.contains("Applied the QGIS style beside the file")), "{said:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

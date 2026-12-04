@@ -232,6 +232,11 @@ pub(super) fn long_commands(boundaries: bool) {
         .collect();
     std::fs::write(out("many.geojson"), json!({"type": "FeatureCollection", "features": many}).to_string()).unwrap();
     read(&s, "layer.addData", &json!({"path": out("many.geojson"), "stream": true}));
+    // A QGIS style beside a file is read after it on the same read, its checks part of the read's
+    // (#882 piece 15): a Cancel at any of them lands neither the layer nor its style.
+    s.run("share.exportLayer", &json!({"layer": "Cities", "path": out("styled.geojson")})).unwrap();
+    std::fs::write(out("styled.qml"), r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity></qgis>"#).unwrap();
+    read(&s, "layer.addData", &json!({"path": out("styled.geojson")}));
     // Creating a class column also visits every feature, on the same field-edit worker.
     {
         let mut classes = Session::new(Project::default());

@@ -139,7 +139,8 @@ pub fn open(app: &mut RustGisApp, s: &Source) -> Result<(), String> {
     let x = &s.extra;
     match s.kind.as_str() {
         "file" => match text(x, "layer") {
-            Some(l) => app.run("layer.addData", json!({"path": s.address, "layer": l})).map(|_| ()),
+            // Read on a thread of its own, with the QGIS style beside it, as Add Data reads it.
+            Some(l) => crate::layerchooser::add(app, json!({"path": s.address, "layer": l})).map(|_| ()),
             // A file holding several layers asks which to add, as Add Data does (#934).
             None => crate::layerchooser::add_file(app, &s.address).map(|_| ()),
         },

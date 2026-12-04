@@ -438,6 +438,10 @@ fn add_layer(s: &mut Session, r: &Value, dir: Option<&str>, report: &mut Report,
             if remote && held {
                 q["fromDocument"] = json!(true);
             }
+            // The project's own style is applied to a file, not a QGIS style beside it.
+            if !remote {
+                q["qgisStyle"] = json!(false);
+            }
             s.run_part(if remote { "layer.addUrl" } else { "layer.addData" }, &q)?
         }
     };
