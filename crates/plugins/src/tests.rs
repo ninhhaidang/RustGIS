@@ -1874,7 +1874,7 @@ fn an_exited_session_whose_output_keeps_flowing_is_ended() {
     let left = crate::call(&p, &mut host, &command("r"), false).unwrap();
     let pid = rustix::process::Pid::from_raw(left.as_i64().unwrap() as i32).unwrap();
     // Polled as frames would be, for a while at most: until it has exited there's nothing to
-    // count, and a poll with nothing new returns at once.
+    // count, and once it has exited each poll drains a batch directly from the channel.
     let mut ended = None;
     let t0 = std::time::Instant::now();
     while t0.elapsed() < std::time::Duration::from_secs(30) {
@@ -1882,7 +1882,9 @@ fn an_exited_session_whose_output_keeps_flowing_is_ended() {
             ended = Some(e);
             break;
         }
-        std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: legacy polling for the flowing session to end
+        if !crate::session::has_exited("sess-flow") {
+            std::thread::sleep(std::time::Duration::from_millis(1)); // test-wait: wait for the session leader to finish exiting
+        }
     }
     let ended = ended.expect("the session didn't end");
     assert!(ended.unread, "{ended:?}");
