@@ -429,6 +429,8 @@ pub(super) fn identify_ahead(s: &mut Session, p: &Value) -> Result<IdentifyAhead
 
 #[path = "select_point.rs"]
 mod point;
+#[cfg(all(test, not(target_arch = "wasm32")))]
+pub(crate) use point::tests::fixture as point_fixture;
 
 fn identify_candidates(s: &mut Session, p: &Value) -> CmdResult {
     let mode = match ps(p, "mode") {

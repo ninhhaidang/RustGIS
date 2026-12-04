@@ -1243,6 +1243,7 @@ pub(crate) fn ahead_on_copy(s: &Session, command: &'static str, p: &Value) -> su
         copy.files_ahead = Some(super::gp::FilesAhead::Recording(Vec::new()));
         copy.grids_ahead = Some(crate::image_grid::Ahead::Recording(Vec::new()));
         copy.zones_ahead = Some(super::imagery::ZonesAhead::Recording(Vec::new()));
+        copy.points_ahead = Some(super::imagery::PointsAhead::Recording(Vec::new()));
         let _ = copy.run(command, &p);
         let mut ran = super::gp::ran_ahead(&mut copy);
         ran.retained = Some(retained);

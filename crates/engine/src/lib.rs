@@ -1237,6 +1237,9 @@ pub struct Session {
     /// ([`cmd::imagery::ZonesAhead`]).
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) zones_ahead: Option<cmd::imagery::ZonesAhead>,
+    /// Full-resolution spectral points read by a script worker, consumed without live file I/O.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) points_ahead: Option<cmd::imagery::PointsAhead>,
     /// Where the requests a copy of the session makes for a model's run ahead go
     /// ([`cmd::workflows::ahead_on_copy`]): the session's own Diagnostics, as when they're made
     /// there. Its notices stay its own: the run there says them.
@@ -1672,6 +1675,8 @@ impl Session {
             grids_ahead: None,
             #[cfg(not(target_arch = "wasm32"))]
             zones_ahead: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            points_ahead: None,
             requests_into: None,
             #[cfg(not(target_arch = "wasm32"))]
             import_opened: None,

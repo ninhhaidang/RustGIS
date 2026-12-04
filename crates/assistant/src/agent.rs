@@ -1229,7 +1229,7 @@ impl Agent {
     }
 
     fn interrupt_read_batch(&mut self) {
-        let why = "Interrupted: the project or active map changed while Identify was reading.";
+        let why = "Interrupted: the project or active map changed while reading.";
         if let Some(child) = &mut self.child {
             child.interrupt_read_batch();
         }
@@ -1250,17 +1250,20 @@ impl Agent {
         let State::Calls(q, _) = &mut self.state else { return };
         let Some(call) = q.pop_front() else { return };
         let permit = self.pending_policy.take().filter(|_| allow).map(Pending::allow);
-        // Identify's source reads retain this exact scope and permit. The adapter waits for
+        // Source point reads retain this exact scope and permit. The adapter waits for
         // their real completion; neither the model nor the UI receives a pending pixel as data.
+        let command = call.args.get("command").and_then(serde_json::Value::as_str).map(str::trim);
+        let params = call.args.get("params").unwrap_or(&serde_json::Value::Null);
+        let identify = command == Some("identify") && params.get("defer").and_then(rustgis_engine::cmd::bool_value) != Some(true);
+        let spectral = command == Some("raster.spectral") && rustgis_engine::cmd::imagery::spectral_points_in_place(s, params);
         if allow
             && call.name == "run_command"
-            && call.args.get("command").and_then(serde_json::Value::as_str).map(str::trim) == Some("identify")
-            && call.args.get("params").and_then(|p| p.get("defer")).and_then(rustgis_engine::cmd::bool_value) != Some(true)
+            && (identify || spectral)
             && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()))
         {
             let mut completion = tools::CommandCompletion::capture(s);
             let ahead = tools::policy_call(&call)
-                .and_then(|c| c.ok_or_else(|| "missing identify call".to_string()))
+                .and_then(|c| c.ok_or_else(|| "missing point read call".to_string()))
                 .and_then(|engine| s.start_scoped_archive_read(self.scope(), &engine, permit));
             match ahead {
                 Ok(ahead) => {
@@ -1838,6 +1841,47 @@ mod tests {
         let mut c = Config::from_env("openai");
         c.key = "k".into();
         c
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn spectral_points_wait_for_the_admitted_answer_before_the_batch_suffix() {
+        let mut s = identify_session();
+        let source = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
+        let layer = s.map_mut().layer_by_name("pixel").unwrap().id;
+        let raster = s.map().layer(layer).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+        let mut full = raster.as_ref().clone();
+        full.bands[0].data[0] = 19.25;
+        std::fs::write(source.path(), rustgis_engine::data::raster::cogwrite::write(&full, 0).unwrap()).unwrap();
+        s.map_mut().layer_mut(layer).unwrap().raster.as_mut().unwrap().path = Some(source.path().display().to_string());
+        let mut a = Agent::new(test_cfg(), &s);
+        assert!(matches!(a.ask("sample spectrum", &s), Step::Send(_)));
+        let tool = |id: &str, name: &str, args: serde_json::Value| json!({"id":id,"type":"function","function":{"name":name,"arguments":args.to_string()}});
+        let response = json!({"choices":[{"message":{"role":"assistant","content":null,"tool_calls":[
+            tool("spectrum","run_command",json!({"command":"raster.spectral","params":{"layer":"pixel","points":[[10.5,45.5]]}})),
+            tool("suffix","list_layers",json!({}))
+        ]}}]});
+        assert_eq!(
+            a.receive(a.generation(), Ok(HttpResponse { status: 200, body: response.to_string().into_bytes(), headers: vec![] }), &mut s),
+            Step::Confirm
+        );
+        let asked = a.asking().unwrap();
+        assert_eq!(a.decide(&asked, true, false, &mut s), Some(Step::Read));
+        assert!(!a.transcript.iter().any(|e| matches!(e, Entry::Tool { .. })));
+        let read = a.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new());
+        let step = a.finish_read(a.generation(), read, &mut s);
+        assert!(matches!(step, Step::Send(_)));
+        let answers: Vec<_> = a
+            .transcript
+            .iter()
+            .filter_map(|e| match e {
+                Entry::Tool { result, .. } => Some(result),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(answers.len(), 2);
+        assert!(answers[0].contains("19.25"), "{:?}", answers[0]);
+        assert!(!answers[0].contains("pending"));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

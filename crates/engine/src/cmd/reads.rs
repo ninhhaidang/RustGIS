@@ -350,6 +350,7 @@ pub fn read_ahead_scanned(s: &mut Session, p: &Value, scan: super::qgis::ImportS
 /// why not.
 pub(crate) const IN_BACKGROUND: &[(&str, &str)] = &[
     ("identify", "Read Full-resolution Pixels"),
+    ("raster.spectral", "Read Spectral Points"),
     ("service.layers", "List Service Layers"),
     ("service.add", "Add Service Layer"),
     ("layer.addData", "Add Data"),
@@ -403,6 +404,7 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
             ready = plan.ready;
             (plan.work, None)
         }
+        "raster.spectral" => (super::imagery::spectral_ahead(s, params)?, None),
         "service.layers" => {
             #[cfg(not(target_arch = "wasm32"))]
             let work = super::service::listing_ahead(s, params)?;

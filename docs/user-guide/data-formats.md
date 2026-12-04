@@ -156,8 +156,9 @@ in view at the resolution it needs as it draws, and draws it with the layer's st
 overview's statistics, so the image looks the same at every zoom. Identify reads the original,
 full-resolution pixel of every band, even where the overview has no data. Its pop-up says it is
 reading until the values arrive, and reports no-data or a failed read without substituting overview
-values. Values rounded to 32-bit floats are labelled. Spectral point picks, spectral zones and
-surface elevation still use the held overview and give a notice when they do. Until a part's tiles arrive, the
+values. Values rounded to 32-bit floats are labelled. Spectral point picks also read full-resolution
+values, with a reading state and Cancel in the profile pane. Spectral zones and surface elevation
+still use the held overview and give a notice when they do. Until a part's tiles arrive, the
 level zoomed from stands in for them. A turned layer (Rotation in the Symbology pane) is drawn from
 the overview it holds: zoomed in past it, the map says so and an export refuses it. The Source tab
 of its properties says the image's full size and that it is read in place. The desktop app adds the

@@ -225,6 +225,7 @@ fn run_presented(
             | "table.statistics"
             | "data.similar"
             | "raster.imageGrid"
+            | "raster.spectral"
             | "edit.previewShapeConversion"
             | "layer.sizeBy"
             | "style.importQgis"
@@ -567,6 +568,7 @@ fn start(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Stri
         if matches!(
             asked.command,
             "identify"
+                | "raster.spectral"
                 | "map.reloadTiles"
                 | "map.repairTiles"
                 | "project.importQgis"

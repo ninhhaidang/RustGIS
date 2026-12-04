@@ -261,6 +261,7 @@ pub(super) fn long_commands(boundaries: bool) {
         let r = raster.data.as_ref().unwrap();
         let at = r.crs.transformer().unwrap().to_lonlat(r.transform.to_world(0.5, 0.5)).unwrap();
         read(&point, "identify", &json!({"lon": at.x, "lat": at.y, "mode": "visible"}));
+        read(&point, "raster.spectral", &json!({"layer":id,"points":[[at.x,at.y],[at.x,at.y]]}));
     }
     // A PDF's page is read on the same queue: the file, then its drawing, Cancel looked at between
     // (#2336).

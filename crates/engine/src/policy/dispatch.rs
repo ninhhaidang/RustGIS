@@ -129,12 +129,13 @@ impl Session {
         }
         let CallKind::Command { id, params } = &call.kind else {
             return Err(
-                "only standalone identify, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
+                "only standalone identify, spectral, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
             );
         };
         if !matches!(
             id.as_str(),
             "identify"
+                | "raster.spectral"
                 | "map.reloadTiles"
                 | "map.repairTiles"
                 | "table.statistics"
@@ -145,7 +146,7 @@ impl Session {
                 | "layer.sizeBy"
         ) {
             return Err(
-                "only standalone identify, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
+                "only standalone identify, spectral, archive, column-statistics, similarity, topology, shape-conversion, image-grid or size-by-field commands can prepare a scoped read".into()
             );
         }
         let capture = |s: &mut Session| s.capture_read(id, params);
@@ -177,9 +178,11 @@ impl Session {
             return Err(crate::cmd::reads::not_in_background(command));
         }
         let mut params = params.as_object().cloned().ok_or("read parameters must be an object")?;
-        // Scoped previews retain the raw invocation that was approved. Their admitted owner
+        // Scoped image reads and previews retain the raw invocation that was approved. Their admitted owner
         // pins the resolved target; landing rechecks that these selectors still name it.
-        if matches!(
+        let keeps_approved_selector =
+            matches!(command, "edit.previewShapeConversion" | "raster.imageGrid" | "raster.spectral") && !self.policy_user();
+        let pins_layer = matches!(
             command,
             "layer.loadAll"
                 | "layer.reloadData"
@@ -189,12 +192,13 @@ impl Session {
                 | "table.statistics"
                 | "data.similar"
                 | "raster.imageGrid"
+                | "raster.spectral"
                 | "edit.previewShapeConversion"
                 | "layer.sizeBy"
                 | "style.importQgis"
-        ) && (!matches!(command, "edit.previewShapeConversion" | "raster.imageGrid") || self.policy_user())
-            || (command == "edit.convertField" && params.get("table").is_none_or(Value::is_null))
-        {
+        ) && !keeps_approved_selector;
+        let converts_layer_field = command == "edit.convertField" && params.get("table").is_none_or(Value::is_null);
+        if pins_layer || converts_layer_field {
             let id = self.layer_id(&Value::Object(params.clone()))?;
             params.insert("layer".into(), json!(id));
         }
@@ -270,6 +274,9 @@ impl Session {
                         }
                         s.check_read_command(&op)?;
                         s.read_ahead = ready;
+                        if command == "raster.spectral" {
+                            crate::cmd::imagery::check_spectral_landing(s, &params)?;
+                        }
                         // An edit without a worker copies here, when it lands.
                         let result = match room.as_ref().filter(|room| room.count > 0) {
                             Some(room) => rustgis_data::before_rows_copy(room.free_on_copy(), || s.invoke(op, Txn::Own)).0,

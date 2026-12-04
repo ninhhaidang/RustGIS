@@ -37,7 +37,7 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
         picks.push(Pick {
             id,
             path: crate::service_logins::fetch_url(
-                s.web_logins.is_anonymous(),
+                s.web_logins.is_anonymous() || layer.anonymous || raster.anonymous,
                 raster.path.as_deref().ok_or("the in-place raster has no source file")?,
             ),
             names: raster.data.as_ref().map(|r| r.bands.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(),
@@ -149,18 +149,18 @@ impl Plan {
 }
 
 #[cfg(all(test, not(target_arch = "wasm32")))]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, cogwrite};
     use rustgis_map::raster::RasterLayer;
     static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-    struct File(std::path::PathBuf);
+    pub(crate) struct File(std::path::PathBuf);
     impl Drop for File {
         fn drop(&mut self) {
             let _ = std::fs::remove_file(&self.0);
         }
     }
-    fn fixture() -> Result<(Session, u32, File), String> {
+    pub(crate) fn fixture() -> Result<(Session, u32, File), String> {
         let file = File(std::env::temp_dir().join(format!(
             "rustgis-identify-point-{}-{}.tif",
             std::process::id(),
@@ -198,6 +198,24 @@ mod tests {
         let id = s.map_mut().add_raster("image", layer);
         Ok((s, id, file))
     }
+    #[test]
+    fn identify_keeps_anonymous_layer_and_raster_requests_credential_free() {
+        for (layer_anonymous, raster_anonymous) in [(true, false), (false, true), (false, false)] {
+            let (mut s, id, _file) = fixture().unwrap();
+            let layer = s.map_mut().layer_mut(id).unwrap();
+            layer.anonymous = layer_anonymous;
+            let raster = layer.raster.as_mut().unwrap();
+            raster.anonymous = raster_anonymous;
+            raster.path = Some("https://example.test/scene.tif".into());
+            let plan = prepare(&mut s, &json!({"lon":10.025,"lat":45.995})).unwrap();
+            let request = crate::render::rustgis_tiles::s3::prepare(&plan.picks.first().unwrap().path).unwrap();
+            assert_eq!(request.anonymous, layer_anonymous || raster_anonymous);
+            assert!(!request.signed);
+            assert!(request.headers.is_empty());
+            assert_eq!(request.url, "https://example.test/scene.tif");
+        }
+    }
+
     #[test]
     fn identify_preserves_infinities_in_full_resolution_and_held_rasters() {
         let (mut s, id, file) = fixture().unwrap();
@@ -333,8 +351,8 @@ mod tests {
                 s.run("raster.spectral", &params).unwrap();
                 let notices: Vec<_> =
                     s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedOverview)).collect();
-                assert_eq!(notices.len(), usize::from(reduced));
-                if reduced {
+                assert_eq!(notices.len(), usize::from(reduced && !in_place));
+                if reduced && !in_place {
                     assert!(notices[0].text.contains(&format!("image: {count} spectral point read")), "{}", notices[0].text);
                 }
             }
@@ -342,6 +360,84 @@ mod tests {
             assert!(s.run("raster.spectral", &json!({"layer":id,"points":[[0.,0.],[1.,1.]]})).is_err());
             assert!(s.notices_since(mark).iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::ApproximatedOverview)));
         }
+    }
+
+    #[test]
+    fn spectral_points_read_original_pixels_and_reject_failed_or_stale_reads() {
+        let (mut s, id, file) = fixture().unwrap();
+        let depth = s.undo_depth();
+        let params = json!({"layer":id,"points":[[10.005,45.995],[10.025,45.995],[0.,0.],[10.035,45.965]]});
+        let mark = s.notice_mark();
+        let answer = s.run("raster.spectral", &params).unwrap();
+        assert_eq!(answer["profiles"][0]["values"], json!([null, null, null]));
+        assert_eq!(answer["profiles"][1]["pixel"], json!([2, 0]));
+        assert_eq!(answer["profiles"][1]["values"], json!([10602., 10702., 10802.]));
+        assert_eq!(answer["profiles"][2]["pixel"], Value::Null);
+        assert_eq!(answer["profiles"][3]["values"], json!([10615., 10715., 10815.]));
+        assert!(s.notices_since(mark).iter().all(|n| n.loss().is_none()));
+        let outside: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("points fall outside the raster")).collect();
+        assert_eq!(outside.len(), 1);
+        assert_eq!(outside[0].text, "image: 1 of 4 points fall outside the raster: their values are null");
+        assert_eq!(s.undo_depth(), depth);
+        s.statistics_need_read_ahead(true);
+        assert!(s.run("raster.spectral", &params).unwrap_err().contains("background read queue"));
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "raster.spectral", &params).unwrap();
+        let done = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+        assert_eq!(crate::cmd::reads::read_land(&mut s, done).unwrap(), answer);
+        let ahead = crate::cmd::reads::read_ahead(&mut s, "raster.spectral", &params).unwrap();
+        let done = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+        s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some(format!("{}.missing.tif", file.0.display()));
+        assert!(crate::cmd::reads::read_land(&mut s, done).unwrap_err().contains("changed"));
+        s.statistics_need_read_ahead(false);
+        assert!(s.run("raster.spectral", &params).is_err(), "failure must not return overview values");
+    }
+
+    #[test]
+    fn spectral_points_on_a_script_worker_are_consumed_without_ui_thread_io() {
+        for changed in ["none", "file", "selector"] {
+            let (mut s, id, _file) = fixture().unwrap();
+            let layer = if changed == "selector" { json!("image") } else { json!(id) };
+            let params = json!({"script":format!("raster.spectral {}\nraster.spectral {}",json!({"layer":layer.clone(),"lon":10.025,"lat":45.995}),json!({"layer":layer,"points":[[10.035,45.965]]}))});
+            s.statistics_need_read_ahead(true);
+            let ahead = crate::cmd::reads::read_ahead(&mut s, "script.run", &params).unwrap();
+            let done = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+            if changed == "file" {
+                s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap().path = Some("/missing-spectral-source.tif".into());
+            } else if changed == "selector" {
+                s.run("layer.rename", &json!({"layer":id,"name":"Moved"})).unwrap();
+                let mut other = s.map().layer(id).unwrap().raster.as_ref().unwrap().clone();
+                other.path = Some("/missing-rebound-spectral-source.tif".into());
+                s.map_mut().add_raster("image", other);
+            }
+            let answer = crate::cmd::reads::read_land(&mut s, done);
+            if changed != "none" {
+                assert!(answer.unwrap_err().contains("changed"), "{changed}");
+            } else {
+                let answer = answer.unwrap();
+                assert_eq!(answer["ran"][0]["result"]["values"], json!([10602., 10702., 10802.]));
+                assert_eq!(answer["ran"][1]["result"]["profiles"][0]["values"], json!([10615., 10715., 10815.]));
+            }
+            assert!(s.points_ahead.is_none());
+        }
+    }
+
+    #[test]
+    fn spectral_point_scoped_read_retains_its_original_approval() {
+        use crate::policy::{Call, Outcome, Scope};
+        struct Live;
+        impl crate::policy::Revocation for Live {
+            fn allows(&self, _: crate::policy::Effects) -> bool {
+                true
+            }
+        }
+        let (mut s, id, _file) = fixture().unwrap();
+        let params = json!({"layer":id,"lon":10.025,"lat":45.995});
+        let scope = Scope::assistant(2761, std::sync::Arc::new(Live));
+        let call = Call::command("raster.spectral", params.clone());
+        let Outcome::NeedsApproval(pending) = s.review(&scope, &call) else { panic!("source pixels need file approval") };
+        let ahead = s.start_scoped_archive_read(scope, &call, Some(pending.allow())).unwrap();
+        let done = ahead.run(&rustgis_analysis::control::Control::new()).unwrap();
+        assert_eq!(crate::cmd::reads::read_land(&mut s, done).unwrap()["values"], json!([10602., 10702., 10802.]));
     }
 
     #[test]

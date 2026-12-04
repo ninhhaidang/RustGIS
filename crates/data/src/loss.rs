@@ -242,7 +242,7 @@ loss_codes! {
     ApproximatedOverview => (
         "approximated.overview",
         Approximated,
-        "An in-place raster's overview values were used instead of full-resolution samples.",
+        "A raster's overview values were used instead of full-resolution samples.",
         "Load the whole raster before reading spectral zones or assigning surface elevations when full-resolution values matter."
     ),
     ApproximatedResolution => (

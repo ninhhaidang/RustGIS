@@ -63,7 +63,7 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"before": raster, "after": raster, "band"?: 1-based, "method"?: "difference"|"ratio"|"percent", "name"?, "ran"?: (internal: a raster the app has worked out)}"#),
         C::new("raster.spectral", "Spectral Analysis", "Imagery › Image Analysis", spectral).inputs(spectral_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
-            .params(r#"{"layer": raster name|id, "lon"?, "lat"?, "points"?: [[lon, lat], …] (up to 1000: a profile each, in "profiles"; one off the raster has a null pixel and values, and is said), "zone"?: polygon layer (the mean of the pixels in every part of its selected or first polygon)}"#),
+            .params(r#"{"layer": raster name|id, "lon"?, "lat"?, "points"?: [[lon, lat], …] (up to 1000: full-resolution pixels for in-place rasters; a profile each, in "profiles"; one off the raster has a null pixel and values, and is said), "zone"?: polygon layer (the mean of the pixels in every part of its selected or first polygon)}"#),
         C::new("raster.classify", "Classification Wizard", "Imagery › Image Classification", |s, p| {
             super::workflows::made_or_ran(s, p, "raster.classify")
         }).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -1397,10 +1397,54 @@ fn spectral_points(s: &mut Session, r: &Raster, points: &Value) -> Result<Vec<Va
     Ok(profiles)
 }
 
+#[path = "spectral_point.rs"]
+mod spectral_point;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) use spectral_point::{PointRead, PointsAhead};
+
+/// Whether spectral point sampling needs the original source rather than held pixels.
+/// The UI and Assistant use this pure selector; zones take precedence.
+pub fn spectral_points_in_place(s: &Session, p: &Value) -> bool {
+    spectral_zone(p).is_none()
+        && raster_name(s.map(), p)
+            .ok()
+            .and_then(|n| s.map().layer_by_name(n))
+            .and_then(|l| l.raster.as_ref())
+            .is_some_and(|r| r.reads_in_place())
+}
+
+pub(super) fn spectral_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
+    if !spectral_points_in_place(s, p) {
+        return Ok(None);
+    }
+    let plan = spectral_point::prepare(s, p)?;
+    let key = spectral_point::key(s, p)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        Ok(Some(super::reads::ahead("Read Spectral Points", key, move || plan.read())))
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        Ok(Some(super::reads::ahead_async("Read Spectral Points", key, move |done| plan.read_async(done))))
+    }
+}
+
+/// A landing must consume its prepared points, never start source I/O on the window thread.
+pub(crate) fn check_spectral_landing(s: &Session, p: &Value) -> Result<(), String> {
+    if spectral_points_in_place(s, p) || s.read_ahead.is_some() {
+        let key = spectral_point::key(s, p)?;
+        if !s.read_ahead.as_ref().is_some_and(|ready| ready.key == key && ready.value.is::<Result<spectral_point::Prepared, String>>()) {
+            return Err("the prepared spectral points are missing or changed; pick the point again".into());
+        }
+    }
+    Ok(())
+}
+
 /// Every band's value at a point, at several points (`points`, a profile each), or their mean
 /// in a polygon (`zone`), with the bands' names and wavelengths.
 ///
-/// The point forms read at most [`MAX_SPECTRAL_POINTS`] pixels where the command is called. A
+/// The point forms read at most [`MAX_SPECTRAL_POINTS`] pixels through the background read
+/// queue on desktop, asynchronously in the browser, and on the caller's thread headlessly. A
 /// zone's means grow with the zone. A script's line reads them on the script's copy of the session
 /// (it is on `ON_A_COPY`), off the UI thread with **Run Script**'s progress and **Cancel**, and the
 /// run here takes them (#1562); from the first line that stops the copy, a script's zones are read
@@ -1410,6 +1454,10 @@ fn spectral_points(s: &mut Session, r: &Raster, points: &Value) -> Result<Vec<Va
 /// Cancel between rows when it runs under a control. Giving those callers a background path is their
 /// work, for every command they call, not this command's.
 fn spectral(s: &mut Session, p: &Value) -> CmdResult {
+    spectral_with_source_reads(s, p, cfg!(not(target_arch = "wasm32")))
+}
+
+fn spectral_with_source_reads(s: &mut Session, p: &Value, synchronous_source_reads: bool) -> CmdResult {
     let r = raster(s, p)?;
     // A zone is read before points, and points before one point: what isn't read is said, once
     // what is read has been.
@@ -1422,12 +1470,17 @@ fn spectral(s: &mut Session, p: &Value) -> CmdResult {
         (false, true) => Some("lon and lat"),
         (false, false) => None,
     };
-    let v = spectral_read(s, p, &r, zone)?;
+    let ready = super::reads::take::<Result<spectral_point::Prepared, String>>(s, &spectral_point::key(s, p)?);
+    // Synchronous browser calls and UI script suffixes cannot await source I/O. Keep their
+    // reported overview answer; app, Assistant and MCP reads arrive with a prepared result.
+    let full_resolution =
+        ready.is_some() || (synchronous_source_reads && spectral_point::synchronous_available(s) && spectral_points_in_place(s, p));
+    let v = if full_resolution { spectral_point::query(s, p, ready)?.land(s)? } else { spectral_read(s, p, &r, zone)? };
     let count = v
         .get("profiles")
         .and_then(Value::as_array)
         .map_or(1, |profiles| profiles.iter().filter(|profile| profile.get("pixel").is_some_and(|pixel| !pixel.is_null())).count());
-    if count > 0 && r.overview.is_some() {
+    if count > 0 && r.overview.is_some() && !full_resolution {
         let kind = if zone.is_some() { "spectral zone" } else { "spectral point" };
         s.notify_loss(
             rustgis_data::loss::LossCode::ApproximatedOverview,
