@@ -86,6 +86,8 @@ struct Class {
     remove_duplicates: Option<serde_json::Value>,
     #[serde(default)]
     stretch: Option<serde_json::Value>,
+    #[serde(default)]
+    stack: Option<serde_json::Value>,
 }
 
 #[derive(Default, Deserialize)]
@@ -115,6 +117,8 @@ struct Labels {
     stretch: Option<serde_json::Value>,
     #[serde(default)]
     obstacle_weight: Option<serde_json::Value>,
+    #[serde(default)]
+    stack: Option<serde_json::Value>,
     #[serde(default)]
     classes: Vec<Class>,
 }
@@ -282,7 +286,7 @@ fn count<'a>(
     let mut classes = ClassLosses::default();
     let (mut moves, mut callouts, mut offsets, mut flags, mut squares, mut stretches) = (0usize, 0usize, 0usize, 0usize, 0usize, 0usize);
     let (mut guides, mut weights, mut clearances, mut duplicates) = (0usize, 0usize, 0usize, 0usize);
-    let mut obstacles = 0usize;
+    let (mut obstacles, mut stacks) = (0usize, 0usize);
     let mut diagrams = rustgis_map::diagram::DiagramAudit::default();
     for layer in raw {
         diagrams = diagrams.plus(layer.diagram);
@@ -292,6 +296,7 @@ fn count<'a>(
         callouts = callouts.saturating_add(usize::from(adjusted_callout(labels.callout.as_ref())));
         offsets = offsets.saturating_add(usize::from(adjusted_line_offset(labels.line_offset.as_ref())));
         flags = flags.saturating_add(usize::from(damaged_flag(labels.show_all.as_ref())));
+        stacks = stacks.saturating_add(usize::from(damaged_flag(labels.stack.as_ref())));
         weights = weights.saturating_add(usize::from(adjusted_weight(labels.weight.as_ref())));
         // An obstacle weight (#3526) is held to the same whole numbers.
         obstacles = obstacles.saturating_add(usize::from(adjusted_weight(labels.obstacle_weight.as_ref())));
@@ -305,6 +310,7 @@ fn count<'a>(
             callouts = callouts.saturating_add(usize::from(adjusted_callout(class.callout.as_ref())));
             offsets = offsets.saturating_add(usize::from(adjusted_line_offset(class.line_offset.as_ref())));
             flags = flags.saturating_add(usize::from(damaged_flag(class.show_all.as_ref())));
+            stacks = stacks.saturating_add(usize::from(damaged_flag(class.stack.as_ref())));
             weights = weights.saturating_add(usize::from(adjusted_weight(class.weight.as_ref())));
             clearances = clearances.saturating_add(usize::from(adjusted_clearance(class.clearance.as_ref())));
             duplicates = duplicates.saturating_add(usize::from(adjusted_duplicates(class.remove_duplicates.as_ref())));
@@ -329,6 +335,9 @@ fn count<'a>(
     if flags > 0 {
         messages
             .push(format!("{name}: {flags} \"show all labels\" setting(s) that were not true or false read as off while opening {what}"));
+    }
+    if stacks > 0 {
+        messages.push(format!("{name}: {stacks} label stacking setting(s) that were not true or false read as off while opening {what}"));
     }
     if weights > 0 {
         messages.push(format!("{name}: {weights} label weight(s) not a whole number from 0 to 10 adjusted while opening {what}"));

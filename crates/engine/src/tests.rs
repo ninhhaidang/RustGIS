@@ -66,6 +66,7 @@ mod plugin_summaries;
 
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
+mod label_stack;
 
 #[path = "tests/scan_gps.rs"]
 mod scan_gps;

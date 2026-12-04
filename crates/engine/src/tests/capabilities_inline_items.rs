@@ -6,10 +6,15 @@ use super::*;
 use crate::project::{ModelStep, StyleItem, layer_file_bytes, map_file_bytes, model_capabilities};
 use rustgis_map::{LabelGuide, Layer};
 
-/// The label keys of #3589 and the guide line of #3763: what a class is given and the capability it
-/// needs.
-const LABEL_KEYS: [(&str, &str); 4] =
-    [("weight", "label-weight"), ("clearance", "label-clearance"), ("duplicates", "label-duplicates"), ("guide", "label-guide")];
+/// The label keys of #3589, the guide line of #3763 and stacking (#3779): what a class is given and
+/// the capability it needs.
+const LABEL_KEYS: [(&str, &str); 5] = [
+    ("weight", "label-weight"),
+    ("clearance", "label-clearance"),
+    ("duplicates", "label-duplicates"),
+    ("guide", "label-guide"),
+    ("stack", "label-stack"),
+];
 
 /// A point layer whose default label class has `key` set away from what an older reader keeps, or
 /// at it when `key` is `None`.
@@ -20,6 +25,7 @@ fn layer(key: Option<&str>) -> Layer {
         Some("weight") => class.weight = 9,
         Some("clearance") => class.clearance = 4.0,
         Some("duplicates") => class.remove_duplicates = Some(20.0),
+        Some("stack") => class.stack = true,
         Some("guide") => class.guide = Some(LabelGuide { layer: "Rivers".into(), field: None }),
         _ => {}
     }

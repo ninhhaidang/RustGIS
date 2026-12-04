@@ -161,6 +161,7 @@ pub const CAPABILITIES: &[&str] = &[
     "label-clearance",
     "svg-markers",
     "label-duplicates",
+    "label-stack",
     "layer-raster-mask",
     "layer-credit",
     "unique-keep-order",

@@ -182,6 +182,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (labels().any(|c| c.weight != rustgis_map::symbology::DEFAULT_LABEL_WEIGHT), "label-weight"),
         (labels().any(|c| c.clearance != rustgis_map::symbology::DEFAULT_LABEL_CLEARANCE), "label-clearance"),
         (labels().any(|c| c.remove_duplicates.is_some()), "label-duplicates"),
+        // And stacking (#3779).
+        (labels().any(|c| c.stack), "label-stack"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -504,6 +506,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-obstacles", command_sets_obstacles),
     ("label-clearance", command_clears_labels),
     ("label-duplicates", command_removes_duplicate_labels),
+    ("label-stack", command_stacks_labels),
     ("layer-raster-mask", command_masks_by_raster),
     ("tile-resampling", command_resamples_tiles),
     ("tile-style-file", command_adds_style_file),
@@ -668,6 +671,16 @@ fn command_removes_duplicate_labels(id: &str, params: &Value) -> bool {
     match id {
         "labels.placement" => params.get("removeDuplicates").and_then(crate::cmd::labels::number).is_some(),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_removes_duplicate_labels)),
+        _ => false,
+    }
+}
+
+/// A saved `labels.placement` that has a class stack its labels (#3779): an older reader runs it
+/// without the key, saying nothing, so every label would stay on one line.
+fn command_stacks_labels(id: &str, params: &Value) -> bool {
+    match id {
+        "labels.placement" => params.get("stack").and_then(Value::as_bool) == Some(true),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_stacks_labels)),
         _ => false,
     }
 }
@@ -2108,6 +2121,12 @@ fn removes_duplicate_labels(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.remove_duplicates.is_some())
 }
 
+/// Whether a layer's label classes stack (#3779): an older reader would drop the setting, and place
+/// and save the labels on one line.
+fn stacks_labels(layer: &Layer) -> bool {
+    layer.labels.in_order().any(|c| c.stack)
+}
+
 /// A Unique Values class order kept as listed (#3319).
 const UNIQUE_KEEP_ORDER: &str = "unique-keep-order";
 
@@ -2160,6 +2179,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (label_obstacle(layer), "label-obstacles"),
         (label_clearance(layer), "label-clearance"),
         (removes_duplicate_labels(layer), "label-duplicates"),
+        (stacks_labels(layer), "label-stack"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
     ]
@@ -2187,8 +2207,8 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         mut grid_color,
     ) = (false, false, false, false, false, false, false, false, false, false, false, false, false, false, false);
     let (mut polygon, mut svg, mut raster_mask, mut class_order, mut shared, mut credit) = (false, false, false, false, false, false);
-    let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped) =
-        (false, false, false, false, false, false, false);
+    let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
+        (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
     let mut dbf_encoding = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
@@ -2206,6 +2226,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         obstructing |= map.layers.iter().any(label_obstacle);
         cleared |= map.layers.iter().any(label_clearance);
         deduped |= map.layers.iter().any(removes_duplicate_labels);
+        stacked |= map.layers.iter().any(stacks_labels);
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
@@ -2287,6 +2308,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (obstructing, "label-obstacles"),
         (cleared, "label-clearance"),
         (deduped, "label-duplicates"),
+        (stacked, "label-stack"),
         (crisp, "tile-resampling"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
@@ -3485,6 +3507,7 @@ mod tests {
             (&["unique-keep-order"], "style.add", json!({"text": kept_order_style()})),
             (&["label-clearance"], "labels.placement", json!({"clearance": 9})),
             (&["label-duplicates"], "labels.placement", json!({"removeDuplicates": 20})),
+            (&["label-stack"], "labels.placement", json!({"stack": true})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
             (&["tile-style-file"], "map.addTiles", json!({"url": "/data/maps/style.json"})),
             (&["layout-page-color"], "layout.page", json!({"color": "#0B1B2B"})),

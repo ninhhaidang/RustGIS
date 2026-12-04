@@ -888,6 +888,16 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   take the place a less important one had. The class's offset applies to every place, and Lock
   keeps the place each label took
   (`labels.placement={"layer": "Cities", "otherPositions": true}`).
+- **Stacked point labels**: a point's label that fits nowhere on one line tries the same places
+  with its text on two lines, broken at the space that leaves the longer line shortest, counted in
+  characters ("Bosnia and" over "Herzegovina"): its own place, then, with **Try other places round
+  the point**, the others. Its lines align as the class's **Line alignment** says. Only where
+  those fail too does a callout move it, on one line, and View Unplaced shows it on one line. Text
+  of one word, or already on several lines (wrapping, or a line break in the value), isn't
+  stacked, nor a label moved by hand, square to a line or along a guide, or of a class showing all
+  labels. Off by default: a label that now fits can take the place a less important one had. Lock
+  keeps it stacked where it was; removing duplicates compares the text on one line
+  (`labels.placement={"layer": "Cities", "stack": true}`).
 - **Other places inside polygons**: a polygon's label goes where its shape fits best inside the
   polygon, as seen on the screen (the point with the most room round it for something as wide and
   tall as the text), so a name sits in the body of a lake or bay rather than against a shore. Where

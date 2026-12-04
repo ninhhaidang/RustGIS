@@ -307,6 +307,7 @@ fn class(
         farthest: None,
         placement,
         other_positions: false,
+        stack: false,
         italic,
         font,
         halo_color,
