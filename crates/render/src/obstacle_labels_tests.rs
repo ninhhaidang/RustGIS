@@ -1,5 +1,6 @@
-//! A layer's points, lines or polygon outlines as obstacles for labels (#3526, #3613, #3675): a
-//! label whose class's weight isn't above the layer's obstacle weight isn't placed over one of them.
+//! A layer's points, lines, polygon outlines or fills as obstacles for labels (#3526, #3613,
+//! #3675, #3696): a label whose class's weight isn't above the layer's obstacle weight isn't
+//! placed over one of them.
 
 use super::*;
 use rustgis_data::{Dataset, Field, FieldType, Value};
@@ -1794,17 +1795,6 @@ fn another_outline_of_its_own_layer_is_an_obstacle() {
 }
 
 #[test]
-fn a_label_inside_a_polygon_away_from_its_outline_is_placed() {
-    let (mut m, _) = town();
-    let v = view();
-    let here = free(&m, &v);
-    let id = parcels(&mut m, &v, &[square(here, 150.0)], 10);
-    let l = m.layer_mut(id).unwrap();
-    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { fill: Rgba::new(0, 128, 0, 255), ..l.symbol(0) });
-    assert!(near(placed(&mut m, &v).unwrap(), here), "interiors are not obstacles");
-}
-
-#[test]
 fn an_outline_nobody_sees_is_no_obstacle() {
     let v = view();
     let (base, _) = town();
@@ -1857,7 +1847,8 @@ fn an_extruded_outline_that_isnt_raised_past_itself_is_an_obstacle() {
     for height in [0.0, 50.0] {
         assert!(!stays_by_an_extruded_edge(height, 0.0, false), "{height} m");
     }
-    assert!(stays_by_an_extruded_edge(0.0, 0.0, true), "a clear outline");
+    // A roof is painted whatever its outline.
+    assert!(!stays_by_an_extruded_edge(0.0, 0.0, true), "a clear outline");
 }
 
 #[test]
@@ -1991,6 +1982,7 @@ fn polygons_past_the_frames_samples_are_left_out_and_said() {
     }
     let id = m.add_dataset(d);
     let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { fill: Rgba::new(0, 0, 0, 0), ..l.symbol(0) });
     l.labels.enabled = false;
     l.labels.obstacle_weight = 5;
     // The first outline, 720 points round, fits the budget; they merge, so no obstacle limit is near.
@@ -2099,4 +2091,259 @@ fn the_edges_a_big_polygons_path_is_cut_by_are_no_obstacle() {
     parcels(&mut m, &v, &[square((400.0, 300.0), 50_000.0)], 5);
     let kept = held(&gathered(&mut m, &v, v));
     assert!(kept.is_empty(), "{} obstacles, as {:?}", kept.len(), kept.first());
+}
+
+/// A layer of one polygon of `rings`, filled and without an outline, of the obstacle weight
+/// `weight`.
+fn lake(m: &mut Map, v: &View, rings: &[Vec<(f32, f32)>], weight: u8) -> u32 {
+    let id = parcels(m, v, rings, weight);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 0.0, fill: Rgba::new(0, 128, 0, 255), ..l.symbol(0) });
+    id
+}
+
+/// Whether the town's name still goes where it would with a lake of `rings` about that place, set
+/// up by `set`.
+fn stays_in_a_lake(rings: impl Fn((f32, f32)) -> Vec<Vec<(f32, f32)>>, set: impl Fn(&mut Map, u32)) -> bool {
+    let (mut m, _) = town();
+    let v = view();
+    let here = free(&m, &v);
+    let id = lake(&mut m, &v, &rings(here), 5);
+    set(&mut m, id);
+    placed(&mut m, &v).is_some_and(|p| near(p, here))
+}
+
+/// A square lake 300 points across about `here`.
+fn about(here: (f32, f32)) -> Vec<Vec<(f32, f32)>> {
+    vec![square(here, 150.0)]
+}
+
+fn fill_of(m: &mut Map, id: u32, fill: Rgba) {
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { fill, ..l.symbol(0) });
+}
+
+#[test]
+fn a_label_no_heavier_than_a_fill_keeps_off_its_inside() {
+    assert!(!stays_in_a_lake(about, |_, _| {}));
+    assert!(stays_in_a_lake(about, |m, id| m.layer_mut(id).unwrap().labels.obstacle_weight = 0), "no weight");
+    let heavier = |m: &mut Map, _| m.layers.iter_mut().for_each(|l| l.labels.default.weight = 6);
+    assert!(stays_in_a_lake(about, heavier), "a heavier label");
+}
+
+#[test]
+fn a_fill_keeps_off_as_far_as_it_is_painted() {
+    use rustgis_map::fills::{FillLayer, FillPattern};
+    let clear = Rgba::new(0, 0, 0, 0);
+    assert!(stays_in_a_lake(about, |m, id| fill_of(m, id, clear)), "a clear fill");
+    assert!(!stays_in_a_lake(about, |m, id| fill_of(m, id, Rgba::new(0, 128, 0, 1))), "a faint fill");
+    let red = Some(Rgba::new(255, 0, 0, 255));
+    let stacked = |colour: Option<Rgba>, pattern: FillPattern| {
+        move |m: &mut Map, id: u32| {
+            fill_of(m, id, clear);
+            m.layer_mut(id).unwrap().fill_layers = vec![FillLayer { color: colour, pattern }];
+        }
+    };
+    assert!(!stays_in_a_lake(about, stacked(red, FillPattern::Solid)), "a stacked fill");
+    assert!(stays_in_a_lake(about, stacked(None, FillPattern::Solid)), "stacked fills that draw nothing");
+    let hatch = FillPattern::Hatch { angle: 45.0, spacing: 20.0, width: 1.0, offset: 0.0 };
+    assert!(!stays_in_a_lake(about, stacked(red, hatch)), "a hatch, over all it paints");
+    assert!(stays_in_a_lake(about, |m, _| m.view.wireframe = true), "a wireframe view");
+}
+
+#[test]
+fn a_fill_nobody_sees_is_no_obstacle() {
+    let hide: [(&str, fn(&mut rustgis_map::Layer)); 4] = [
+        ("hidden", |l| l.visible = false),
+        ("out of its scale range", |l| l.min_scale = Some(1.0)),
+        ("a transparent layer", |l| l.transparency = 100.0),
+        ("left out by its query", |l| l.definition_query = Some("name = 'none'".into())),
+    ];
+    for (case, set) in hide {
+        assert!(stays_in_a_lake(about, |m, id| set(m.layer_mut(id).unwrap())), "{case}");
+    }
+}
+
+#[test]
+fn a_hole_keeps_nothing_off_and_an_island_in_it_does() {
+    assert!(stays_in_a_lake(|p| vec![square(p, 200.0), square(p, 100.0)], |_, _| {}), "a hole");
+    let v = view();
+    let (mut m, _) = town();
+    let here = free(&m, &v);
+    lake(&mut m, &v, &[square(here, 200.0), square(here, 100.0)], 5);
+    // The island, a second part inside the first part's hole.
+    let island = square(here, 50.0);
+    let id = lake(&mut m, &v, std::slice::from_ref(&island), 5);
+    m.layer_mut(id).unwrap().name = "island".into();
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)), "an island");
+}
+
+#[test]
+fn a_label_is_not_kept_off_its_own_fill_but_off_its_neighbours() {
+    let v = view();
+    let bare = |m: &mut Map| {
+        let l = &mut m.layers[0];
+        l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 0.0, ..l.symbol(0) });
+    };
+    let mut own = named_parcel(&v, &[("Parcel", square((400.0, 300.0), 100.0))]);
+    bare(&mut own);
+    assert!(render(&mut own, &v).unwrap().labels.iter().any(|l| l.text == "Parcel"));
+    // A parcel too small for its name, with a nameless one on each side.
+    let side = |x0: f32, x1: f32| vec![(x0, 250.0), (x1, 250.0), (x1, 350.0), (x0, 350.0)];
+    let small = ("Parcel", square((400.0, 300.0), 8.0));
+    let mut alone = named_parcel(&v, std::slice::from_ref(&small));
+    bare(&mut alone);
+    assert!(render(&mut alone, &v).unwrap().labels.iter().any(|l| l.text == "Parcel"));
+    let mut crowded = named_parcel(&v, &[small, ("", side(300.0, 392.0)), ("", side(408.0, 500.0))]);
+    bare(&mut crowded);
+    let r = render(&mut crowded, &v).unwrap();
+    assert!(!r.labels.iter().any(|l| l.text == "Parcel"), "{:?}", r.labels.first());
+}
+
+/// A filled polygon under 8 points across, without an outline, is one obstacle over it.
+#[test]
+fn a_small_fill_is_one_obstacle_over_it() {
+    let v = view();
+    let mut m = Map::new("Map");
+    lake(&mut m, &v, &[square((200.0, 200.0), 3.0)], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!((kept[0].x - 200.0).abs() < 1.0 && (kept[0].y - 200.0).abs() < 1.0 && kept[0].r >= 4.0, "{kept:?}");
+}
+
+/// A fill far bigger than the view costs one obstacle an 8 point cell of it.
+#[test]
+fn a_fill_far_bigger_than_the_view_is_an_obstacle_a_cell_of_it() {
+    let v = view();
+    let mut m = Map::new("Map");
+    lake(&mut m, &v, &[square((400.0, 300.0), 50_000.0)], 5);
+    let kept = held(&gathered(&mut m, &v, v));
+    assert_eq!(kept.len(), 100 * 75, "{:?}", kept.first());
+    assert!(kept.iter().all(|o| o.r == 4.0 && o.x > 0.0 && o.x < 800.0 && o.y > 0.0 && o.y < 600.0));
+}
+
+/// A layer's fills over one another take no more room than one; another layer's are its own.
+#[test]
+fn a_layers_fills_over_one_another_merge() {
+    let v = view();
+    let mut m = Map::new("Map");
+    let mut d = Dataset::new("parcels", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    for _ in 0..2 {
+        let ring = square((400.0, 300.0), 40.0);
+        d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 0.0, ..l.symbol(0) });
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    assert_eq!(held(&gathered(&mut m, &v, v)).len(), 100);
+    lake(&mut m, &v, &[square((400.0, 300.0), 40.0)], 5);
+    assert_eq!(held(&gathered(&mut m, &v, v)).len(), 200, "two layers");
+}
+
+#[test]
+fn a_masked_off_fill_is_no_obstacle() {
+    let v = view();
+    let (mut m, _) = town();
+    let here = free(&m, &v);
+    let mut d = Dataset::new("area", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring: Vec<Coord> = [(10.0, 10.0), (100.0, 10.0), (100.0, 590.0), (10.0, 590.0), (10.0, 10.0)].map(|p| at(&v, p)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    let area = m.add_dataset(d);
+    m.layer_mut(area).unwrap().visible = false;
+    let id = lake(&mut m, &v, &about(here), 5);
+    assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)), "unmasked");
+    m.layer_mut(id).unwrap().mask = Some("area".into());
+    assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)), "masked away there");
+}
+
+#[test]
+fn an_extruded_fill_keeps_off_until_its_roof_is_raised() {
+    for (height, pitch, blocked) in [(0.0, 0.0, true), (3000.0, 0.0, false), (0.0, 30.0, true), (3000.0, 30.0, false)] {
+        let (mut m, _) = town();
+        let mut v = view();
+        v.camera.pitch = pitch;
+        let here = free(&m, &v);
+        let id = lake(&mut m, &v, &about(here), 5);
+        m.layer_mut(id).unwrap().extrusion = Some(rustgis_map::effects::Extrusion { height, ..Default::default() });
+        let held = held(&gathered(&mut m, &v, v));
+        assert_eq!(!held.is_empty(), blocked, "{height} m, pitch {pitch}: {} obstacles", held.len());
+    }
+}
+
+#[test]
+fn turned_tilted_and_globe_views_keep_off_a_fill_too() {
+    for (bearing, pitch, globe) in [(90.0, 0.0, false), (0.0, 30.0, false), (30.0, 30.0, false), (0.0, 0.0, true)] {
+        let (mut m, _) = town();
+        if globe {
+            m.projection = rustgis_map::Projection::Globe;
+        }
+        let mut v = view();
+        (v.camera.bearing, v.camera.pitch) = (bearing, pitch);
+        let here = free(&m, &v);
+        lake(&mut m, &v, &about(here), 5);
+        let r = render(&mut m, &v).unwrap();
+        assert!(label_of(&r).is_none(), "turned {bearing}, tilted {pitch}, globe {globe}: {:?}", label_of(&r));
+    }
+}
+
+#[test]
+fn a_fill_keeps_off_at_two_pixels_a_point() {
+    let (mut m, _) = town();
+    let v = View { pixels_per_point: 2.0, ..view() };
+    let here = free(&m, &v);
+    lake(&mut m, &v, &about(here), 5);
+    let r = render(&mut m, &v).unwrap();
+    assert!(label_of(&r).is_none(), "{:?}", label_of(&r));
+}
+
+/// The cells a fill covers count against the frame's walk, as samples do.
+#[test]
+fn fills_past_the_frames_samples_are_left_out_and_said() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("parcels", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    for _ in 0..4 {
+        let ring = square((400.0, 300.0), 90.0);
+        d.push(Some(Geometry::Polygon(vec![vec![ring.iter().chain(ring.first()).map(|&p| at(&v, p)).collect()]])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 0.0, ..l.symbol(0) });
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    // The first fill, about 530 cells, fits the budget.
+    LINE_SAMPLES.with(|l| l.set(Some(700)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    LINE_SAMPLES.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("parcels: 3 points, lines or polygons")), "{said:?}");
+}
+
+/// Cells a polygon's grid looks at and finds bare count against the frame's walk as painted ones
+/// do: polygons that paint no cell can't walk it without end.
+#[test]
+fn bare_cells_past_the_frames_samples_stop_the_walk_and_are_said() {
+    let (mut m, _) = town();
+    let v = view();
+    let mut d = Dataset::new("strips", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    for _ in 0..10 {
+        // Two points high, between the middles of two rows of cells: 100 cells, none painted.
+        let ring = [(0.0, 5.0), (800.0, 5.0), (800.0, 7.0), (0.0, 7.0), (0.0, 5.0)].map(|p| at(&v, p)).to_vec();
+        d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Null]);
+    }
+    let id = m.add_dataset(d);
+    let l = m.layer_mut(id).unwrap();
+    l.renderer = rustgis_map::Renderer::Single(rustgis_map::Symbol { stroke_width: 0.0, ..l.symbol(0) });
+    l.labels.enabled = false;
+    l.labels.obstacle_weight = 5;
+    // Two strips fit the budget; the third runs it out, and the rest aren't walked.
+    LINE_SAMPLES.with(|l| l.set(Some(250)));
+    approximations::take();
+    render(&mut m, &v).unwrap();
+    let said = approximations::take();
+    LINE_SAMPLES.with(|l| l.set(None));
+    assert!(said.iter().any(|t| t.starts_with("strips: 8 points, lines or polygons")), "{said:?}");
 }

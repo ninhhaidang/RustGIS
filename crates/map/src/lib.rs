@@ -1442,8 +1442,8 @@ impl Layer {
         self.aggregation.is_some() && self.geometry_type() == GeometryType::Point
     }
 
-    /// Whether the layer's points, lines or polygon outlines can be obstacles for labels (#3526,
-    /// #3613, #3675): it has some and draws them (not a graphics layer, nor a point layer drawn as
+    /// Whether the layer's points, lines or polygons can be obstacles for labels (#3526, #3613,
+    /// #3675): it has some and draws them (not a graphics layer, nor a point layer drawn as
     /// clusters or a heat map, [`Self::bins_points`]), so an obstacle weight above 0 means something.
     /// The one rule for `labels.placement`'s `obstacleWeight` and the Labeling pane's row.
     pub fn takes_obstacle_weight(&self) -> bool {

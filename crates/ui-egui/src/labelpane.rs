@@ -1036,7 +1036,7 @@ fn crowding(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
                     .add(egui::DragValue::new(&mut v).update_while_editing(false).range(LABEL_WEIGHT).speed(0.05).max_decimals(0))
                     .labelled_by(input_label.id)
                     .on_hover_text(tl!(
-                        "A label whose class's weight isn't above this isn't placed over one of this layer's points, lines or polygon outlines (an extruded roof's edge counts until the roof is raised further than the edge reaches), except its own feature's. 0: they are no obstacle."
+                        "A label whose class's weight isn't above this isn't placed over one of this layer's points, lines or polygons, their outlines and drawn fills (an extruded roof counts until it is raised further than its edge reaches), except its own feature's. 0: they are no obstacle."
                     ));
                 if drag.settled(ui, &r, &mut v) && label_weight(v) != l.labels.obstacle_weight {
                     run(app, "labels.placement", c.params(json!({"obstacleWeight": label_weight(v)})));
