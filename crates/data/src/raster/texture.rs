@@ -14,11 +14,28 @@
 //! the FFT, which wraps the grid around, doesn't set one edge against the other. Each padded side
 //! is then grown to a size of small factors (2, 3 and 5), on which the FFT is fastest.
 
+use super::{Raster, filled};
 use rustfft::FftPlanner;
 use rustfft::num_complex::Complex;
-use rustgis_data::raster::Raster;
 
-use crate::rasterops::{NODATA, max_pixels, new_band};
+/// How a caller runs [`texture`]: the memory it plans, and its passes on its threads, looking at
+/// its Cancel. The geoprocessing tool runs them as its other raster tools run their rows, with
+/// their progress; the texture is the same cells whoever runs them, on any number of threads.
+pub trait Passes {
+    /// The cells of 16 bytes the caller's memory plan holds ([`crate::memory::planned`]).
+    fn planned_cells(&self) -> usize;
+    /// `f` on each of `blocks` with its number, on as many threads as pay off for `work` in all
+    /// (each thread holding `scratch_bytes` and making its own `scratch()` once), each block
+    /// written where it lies. A cancelled run stops between blocks, with its error.
+    fn each<T: Send, S>(
+        &self,
+        blocks: impl ExactSizeIterator<Item = T> + Send,
+        work: usize,
+        scratch_bytes: usize,
+        scratch: impl Fn() -> S + Sync,
+        f: impl Fn(&mut S, usize, T) + Sync,
+    ) -> Result<(), String>;
+}
 
 /// The cells mirrored out on each side of the model before the FFT.
 pub const PAD: usize = 64;
@@ -26,15 +43,10 @@ pub const PAD: usize = 64;
 /// items that a small model is shaded in a few looks at Cancel.
 const BLOCK_CELLS: usize = 1 << 16;
 
-/// The most padded cells a model may take: the column pass holds two padded grids of complex
-/// 32-bit numbers at once, 8 bytes a padded cell each and 16 for both, the whole of the 16 bytes a
-/// cell that [`max_pixels`] plans: half as many leaves room for the model, the output and the
-/// percentiles' copy beside them.
-fn max_padded_cells() -> usize {
-    padded_cells_within(max_pixels())
-}
-
-/// The padded cells a plan of `pixels` cells (16 bytes each) holds: half of them.
+/// The padded cells a plan of `pixels` cells (16 bytes each, [`Passes::planned_cells`]) holds:
+/// the column pass holds two padded grids of complex 32-bit numbers at once, 8 bytes a padded cell
+/// each and 16 for both, the whole of the 16 bytes a cell of the plan: half as many leaves room
+/// for the model, the output and the percentiles' copy beside them.
 fn padded_cells_within(pixels: usize) -> usize {
     pixels / 2
 }
@@ -49,25 +61,21 @@ fn padded_size(w: usize, h: usize, limit: usize) -> Option<(usize, usize)> {
 }
 
 /// The fractional Laplacian of band `b` of `r` with exponent `alpha`: positive on ridges, negative
-/// in valleys, in the band's unit per metre^α, [`NODATA`] where the band has none. Cells are
+/// in valleys, in the band's unit per metre^α, `nodata` where the band has none. Cells are
 /// measured in metres ([`Raster::cell_size_m`]: a geographic model at its middle's latitude, a
 /// projected one's unit converted). A texture that overflows Float32 is an error: an alpha too
 /// large for the cells, or values near Float32's limit.
 ///
 /// A cell with no value is taken at the model's mean, so a hole stays level: the texture next to
 /// it is of the ground around it and a flat hole.
-pub fn texture(r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
-    texture_on(None, r, b, alpha)
-}
-
-/// [`texture`] on `threads` threads (none: as many as pay off): the same cells on any.
 ///
-/// Three passes, each by blocks of rows on the threads: the padded model is read and its rows transformed;
+/// Three passes, each by blocks of rows on the threads of `passes`, which looks at Cancel between
+/// blocks (not within one block's FFTs): the padded model is read and its rows transformed;
 /// each column is transformed, filtered and transformed back; then each row of the model is
 /// transformed back. Beyond the model and the output, it holds two padded grids of complex
 /// 32-bit numbers (8 bytes a padded cell each, 16 for both), the first only until the columns
-/// are taken from it; [`max_padded_cells`] plans for both.
-pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
+/// are taken from it; the limit (half of [`Passes::planned_cells`]) plans for both.
+pub fn texture(r: &Raster, b: usize, alpha: f64, nodata: f32, passes: &impl Passes) -> Result<Vec<f32>, String> {
     if !(alpha.is_finite() && alpha > 0.0) {
         return Err("alpha must be a number more than 0".into());
     }
@@ -89,7 +97,7 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
     if !(cx.is_finite() && cy.is_finite() && cx > 0.0 && cy > 0.0) {
         return Err(format!("{}'s cells have no size", r.name));
     }
-    let limit = max_padded_cells();
+    let limit = padded_cells_within(passes.planned_cells());
     let Some((pw, ph)) = padded_size(w, h, limit) else {
         return Err(format!(
             "{} is too large for texture shading: with its margins, more than the {limit} cells this computer can hold; clip it to a smaller area first",
@@ -101,9 +109,9 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
     let (col_fwd, col_inv) = (planner.plan_fft_forward(ph), planner.plan_fft_inverse(ph));
     let scratch_len = [&row_fwd, &row_inv, &col_fwd, &col_inv].iter().map(|f| f.get_inplace_scratch_len()).max().unwrap_or(0);
     let scratch_bytes = (scratch_len + pw.max(ph)) * std::mem::size_of::<Complex<f32>>();
-    // A padded cell takes a few dozen operations in each pass, some units of MIN_ROW_WORK's.
+    // A padded cell takes a few dozen operations in each pass: `work` is in the units a caller's
+    // `Passes::each` weighs (the geoprocessing tools' `MIN_ROW_WORK`, in rustgis-analysis).
     let work = pw.saturating_mul(ph).saturating_mul(4);
-    let on = |rows: usize| threads.unwrap_or_else(|| crate::parallel::threads_for_rows(rows, work, scratch_bytes));
     let zero = Complex::new(0.0f32, 0.0);
     let scratch = || vec![zero; scratch_len];
 
@@ -111,10 +119,9 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
     let lines = |len: usize| (BLOCK_CELLS / len.max(1)).max(1);
 
     // The padded model, less its mean, a row after another, each transformed along x.
-    let mut rows = new_band(pw, ph, zero)?;
+    let mut rows = filled(pw, ph, zero).map_err(|e| e.to_string())?;
     let k = lines(pw);
-    crate::control::begin(ph.div_ceil(k));
-    crate::parallel::for_each_row(rows.chunks_mut(pw * k), on(ph.div_ceil(k)), scratch, |s, i, block: &mut [Complex<f32>]| {
+    passes.each(rows.chunks_mut(pw * k), work, scratch_bytes, scratch, |s, i, block: &mut [Complex<f32>]| {
         for (j, line) in block.chunks_mut(pw).enumerate() {
             let from = mirror((i * k + j) as i64 - PAD as i64, h) * w;
             for (x, cell) in line.iter_mut().enumerate() {
@@ -126,11 +133,10 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
     })?;
 
     // Each column, transformed along y, filtered and transformed back.
-    let mut cols = new_band(ph, pw, zero)?;
+    let mut cols = filled(ph, pw, zero).map_err(|e| e.to_string())?;
     let (kx_unit, ky_unit) = (std::f64::consts::TAU / (pw as f64 * cx), std::f64::consts::TAU / (ph as f64 * cy));
     let k = lines(ph);
-    crate::control::begin(pw.div_ceil(k));
-    crate::parallel::for_each_row(cols.chunks_mut(ph * k), on(pw.div_ceil(k)), scratch, |s, i, block: &mut [Complex<f32>]| {
+    passes.each(cols.chunks_mut(ph * k), work, scratch_bytes, scratch, |s, i, block: &mut [Complex<f32>]| {
         for (j, line) in block.chunks_mut(ph).enumerate() {
             let x = i * k + j;
             for (y, cell) in line.iter_mut().enumerate() {
@@ -147,13 +153,13 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
     drop(rows);
 
     // Each of the model's rows transformed back, and its cells taken out of the margins.
-    let mut out = new_band(w, h, NODATA)?;
+    let mut out = filled(w, h, nodata).map_err(|e| e.to_string())?;
     let scale = 1.0 / (pw as f64 * ph as f64);
     let k = lines(pw);
-    crate::control::begin(h.div_ceil(k));
-    crate::parallel::for_each_row(
+    passes.each(
         out.chunks_mut(w * k),
-        on(h.div_ceil(k)),
+        work,
+        scratch_bytes,
         || (vec![zero; pw], scratch()),
         |(row, s), i, block: &mut [f32]| {
             for (j, line) in block.chunks_mut(w).enumerate() {
@@ -171,7 +177,8 @@ pub(crate) fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f6
         },
     )?;
     // |k|^α past Float32 (a large alpha on fine cells), or values near its limit, turn cells to NaN.
-    if out.iter().any(|v| !v.is_finite()) {
+    // Only cells with a value are looked at: a hole keeps `nodata`, whatever it is (NaN too).
+    if out.iter().zip(data).any(|(v, d)| valid(*d) && !v.is_finite()) {
         return Err(format!(
             "the texture of {} overflows Float32: alpha {alpha} is too large for its cells, or the band holds values near Float32's limit (a no-data value it doesn't declare?)",
             r.name
@@ -214,7 +221,36 @@ fn smooth(n: usize) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgis_data::raster::{ColorHint, Crs, GeoTransform};
+    use crate::raster::{ColorHint, Crs, GeoTransform};
+
+    /// The no-data value these tests pass: any value a caller gives. The tool passes its own,
+    /// `rustgis_analysis::rasterops::NODATA`, which this crate doesn't keep a copy of.
+    const NODATA: f32 = -3.4e38;
+
+    /// Each block in turn on this thread, under a plan of 64 million cells.
+    struct OneThread;
+
+    impl Passes for OneThread {
+        fn planned_cells(&self) -> usize {
+            64_000_000
+        }
+        fn each<T: Send, S>(
+            &self,
+            blocks: impl ExactSizeIterator<Item = T> + Send,
+            _: usize,
+            _: usize,
+            scratch: impl Fn() -> S + Sync,
+            f: impl Fn(&mut S, usize, T) + Sync,
+        ) -> Result<(), String> {
+            let mut s = scratch();
+            blocks.enumerate().for_each(|(i, block)| f(&mut s, i, block));
+            Ok(())
+        }
+    }
+
+    fn texture(r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
+        super::texture(r, b, alpha, NODATA, &OneThread)
+    }
 
     /// The padded size is refused one cell past the limit and kept at it, a side past it on its
     /// own included; the limit plans for both complex grids, not one.
@@ -324,28 +360,8 @@ mod tests {
         assert_eq!(texture(&empty, 0, 0.5), Err("band 1 of dem has no values".into()));
         assert_eq!(texture(&r, 0, 0.0), Err("alpha must be a number more than 0".into()));
         assert_eq!(texture(&r, 1, 0.5), Err("dem has no band 2".into()));
-    }
-
-    /// Rows go in blocks of about [`BLOCK_CELLS`] cells, so a small model looks at Cancel a few
-    /// times, not once a row of each pass, and stops at the look it is cancelled at.
-    #[test]
-    fn a_small_model_looks_at_cancel_a_few_times() {
-        use crate::control::Control;
-        let r = dem(100, 80, |c, rr| 700.0 + 80.0 * (c / 9.0).sin() * (rr / 6.0).cos());
-        let counting = Control::cancelled_at_look(u64::MAX);
-        crate::run_under("Texture", &counting, || texture(&r, 0, 0.5)).unwrap();
-        assert!((3..=8).contains(&counting.looked()), "looked {} times", counting.looked());
-        let cancel = Control::cancelled_at_look(2);
-        let err = crate::run_under("Texture", &cancel, || texture(&r, 0, 0.5)).unwrap_err();
-        assert!(err.contains("cancelled") && cancel.looked() == 2, "{err}, looked {}", cancel.looked());
-    }
-
-    /// 540 × 432 padded cells: each pass is three or four blocks.
-    #[test]
-    fn the_same_on_one_thread_and_several() {
-        let r = dem(400, 300, |c, rr| 700.0 + 80.0 * (c / 9.0).sin() * (rr / 6.0).cos() + c * 3.0);
-        let one = texture_on(Some(1), &r, 0, 0.5).unwrap();
-        let many = texture_on(Some(4), &r, 0, 0.5).unwrap();
-        assert_eq!(one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), many.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        // A caller's no-data value is kept in the holes, NaN too, and isn't taken for an overflow.
+        let nan = super::texture(&r, 0, 0.5, f32::NAN, &OneThread).unwrap();
+        assert!(nan[10 * 30 + 10].is_nan() && nan.iter().enumerate().all(|(i, v)| i == 310 || v.to_bits() == got[i].to_bits()));
     }
 }

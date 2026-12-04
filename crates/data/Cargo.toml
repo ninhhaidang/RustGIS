@@ -49,6 +49,8 @@ image = { workspace = true, features = ["jpeg"] }
 # Geotagged photos keep a thumbnail as a data: address.
 base64 = { workspace = true }
 lz4_flex = { workspace = true }
+# FFTs for texture shading (#3146): pure Rust, MIT or Apache-2.0, builds for wasm32.
+rustfft = "6.4"
 ruzstd = { workspace = true }
 lerc-reader = { workspace = true }
 lerc-core = { workspace = true }

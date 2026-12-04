@@ -31,6 +31,7 @@ pub mod pam;
 pub mod pdf;
 pub mod planetary;
 pub mod reproject;
+pub mod texture;
 pub mod wkt;
 pub mod world;
 pub mod zarr;

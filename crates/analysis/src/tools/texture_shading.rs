@@ -1,7 +1,40 @@
 //! Texture Shading (#3146): the fractional Laplacian of an elevation model
-//! ([`crate::texture::texture`]) stretched to 0–1 between two percentiles, as a raster to draw
+//! ([`rustgis_data::raster::texture::texture`]) stretched to 0–1 between two percentiles, as a raster to draw
 //! in grey, blend with a hillshade or classify.
 use super::*;
+use rustgis_data::raster::Raster;
+use rustgis_data::raster::texture::Passes;
+
+/// The tool's [`Passes`]: its memory plan ([`crate::rasterops::max_pixels`]), and each pass on
+/// `threads` threads (as many as pay off when `None`), run as its other raster tools run their
+/// rows: each block counts toward its progress, and Cancel is looked at between blocks.
+struct ToolPasses(Option<usize>);
+
+impl Passes for ToolPasses {
+    fn planned_cells(&self) -> usize {
+        crate::rasterops::max_pixels()
+    }
+
+    fn each<T: Send, S>(
+        &self,
+        blocks: impl ExactSizeIterator<Item = T> + Send,
+        work: usize,
+        scratch_bytes: usize,
+        scratch: impl Fn() -> S + Sync,
+        f: impl Fn(&mut S, usize, T) + Sync,
+    ) -> Result<(), String> {
+        let n = blocks.len();
+        let threads = self.0.unwrap_or_else(|| crate::parallel::threads_for_rows(n, work, scratch_bytes));
+        crate::control::begin(n);
+        Ok(crate::parallel::for_each_row(blocks, threads, scratch, f)?)
+    }
+}
+
+/// The texture of band `b` of `r` ([`rustgis_data::raster::texture::texture`]) on `threads`
+/// threads (none: as many as pay off): the same cells on any.
+fn texture_on(threads: Option<usize>, r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
+    rustgis_data::raster::texture::texture(r, b, alpha, crate::rasterops::NODATA, &ToolPasses(threads))
+}
 
 /// A number from the parameters: `default` when left out or empty.
 fn number(p: &Json, key: &str, default: f64) -> Result<f64, String> {
@@ -31,7 +64,7 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
     if !(0.0..100.0).contains(&low) || !(low < high && high <= 100.0) {
         return Err("lowPercent and highPercent must be percentages, the low one below the high one".into());
     }
-    let mut cells = crate::texture::texture_on(threads, r, *band, alpha)?;
+    let mut cells = texture_on(threads, r, *band, alpha)?;
     let mut values: Vec<f32> = cells.iter().copied().filter(|v| *v != crate::rasterops::NODATA).collect();
     let Some(last) = values.len().checked_sub(1) else { return Err(format!("band {} of '{name}' has no values", band + 1)) };
     let holes = cells.len() - values.len();
@@ -85,7 +118,7 @@ pub(super) fn run_on(inp: &dyn Inputs, p: &Json, threads: Option<usize>) -> Resu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgis_data::raster::{ColorHint, GeoTransform, Raster};
+    use rustgis_data::raster::{ColorHint, GeoTransform};
 
     struct One<'a>(&'a Raster);
 
@@ -175,6 +208,34 @@ mod tests {
             "{said:?}"
         );
         assert!(!shade(&dem(40, 20, ridges), serde_json::json!({})).1.iter().any(|s| s.contains("in degrees")));
+    }
+
+    fn texture(r: &Raster, b: usize, alpha: f64) -> Result<Vec<f32>, String> {
+        texture_on(None, r, b, alpha)
+    }
+
+    /// Rows go in blocks of about 65,536 cells (`BLOCK_CELLS` in `rustgis_data::raster::texture`),
+    /// so a small model looks at Cancel a few times, not once a row of each pass, and stops at the
+    /// look it is cancelled at.
+    #[test]
+    fn a_small_model_looks_at_cancel_a_few_times() {
+        use crate::control::Control;
+        let r = dem(100, 80, |c, rr| 700.0 + 80.0 * (c / 9.0).sin() * (rr / 6.0).cos());
+        let counting = Control::cancelled_at_look(u64::MAX);
+        crate::run_under("Texture", &counting, || texture(&r, 0, 0.5)).unwrap();
+        assert!((3..=8).contains(&counting.looked()), "looked {} times", counting.looked());
+        let cancel = Control::cancelled_at_look(2);
+        let err = crate::run_under("Texture", &cancel, || texture(&r, 0, 0.5)).unwrap_err();
+        assert!(err.contains("cancelled") && cancel.looked() == 2, "{err}, looked {}", cancel.looked());
+    }
+
+    /// 540 × 432 padded cells: each pass is three or four blocks.
+    #[test]
+    fn the_same_on_one_thread_and_several() {
+        let r = dem(400, 300, |c, rr| 700.0 + 80.0 * (c / 9.0).sin() * (rr / 6.0).cos() + c * 3.0);
+        let one = texture_on(Some(1), &r, 0, 0.5).unwrap();
+        let many = texture_on(Some(4), &r, 0, 0.5).unwrap();
+        assert_eq!(one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), many.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     }
 
     #[test]

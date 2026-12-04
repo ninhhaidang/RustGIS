@@ -33,7 +33,6 @@ mod repair;
 pub mod selection;
 pub mod sketch_edit;
 mod stats;
-pub mod texture;
 pub mod tissot;
 mod tools;
 pub mod topology;
