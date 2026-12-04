@@ -15,9 +15,6 @@ pub const MAX_BYTES: usize = 64 << 20;
 const MAX_ENTRIES: usize = 1000;
 /// JPEG segments looked at before the image data, at most.
 const MAX_SEGMENTS: usize = 256;
-/// How far into a JPEG the segments [`read_exif`] looks at can push its EXIF, for a caller that
-/// reads only the start of a file.
-pub(crate) const EXIF_REACH: u64 = MAX_SEGMENTS as u64 * (2 + u16::MAX as u64);
 
 /// What a photo's EXIF says.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -182,7 +179,12 @@ fn type_size(ty: u16) -> Option<usize> {
 
 /// What a JPEG's EXIF says; `None` when it has no EXIF.
 pub fn read_exif(bytes: &[u8]) -> Option<Exif> {
-    let t = Tiff::new(exif_block(bytes)?)?;
+    read_exif_block(exif_block(bytes)?)
+}
+
+/// What an EXIF block (a TIFF structure, after its `Exif` mark) says.
+pub(crate) fn read_exif_block(block: &[u8]) -> Option<Exif> {
+    let t = Tiff::new(block)?;
     let ifd0 = t.entries(usize::try_from(t.u32(4)?).ok()?);
     let mut x = Exif { orientation: 1, ..Exif::default() };
     x.make = find(&ifd0, 0x010F).and_then(|e| t.ascii(e));
