@@ -2774,6 +2774,10 @@ impl<'a> Colorizer<'a> {
                 (0..256).map(|i| ramp.at(if invert { 1.0 - i as f64 / 255.0 } else { i as f64 / 255.0 }).0).collect()
             }
             RasterRenderer::ShadedRelief { ramp: Some(ramp), .. } => (0..256).map(|i| ramp.at(i as f64 / 255.0).0).collect(),
+            // Each class's colour once, not once a cell: past a qualitative ramp's stops a colour
+            // is worked out in OKLab (`Ramp::pick`).
+            // (No breaks draw every cell in the first colour, as before.)
+            RasterRenderer::Classify { ramp, breaks, .. } => (0..breaks.len().max(1)).map(|k| ramp.pick(k, breaks.len()).0).collect(),
             _ => Vec::new(),
         };
         let palette: &[[u8; 4]] = match &r.color {
@@ -2867,9 +2871,9 @@ impl<'a> Colorizer<'a> {
             }
             _ if v0.is_nan() => return None,
             RasterRenderer::Stretch { .. } => *self.ramp_lut.get(self.byte(0, v0) as usize)?,
-            RasterRenderer::Classify { ramp, breaks, .. } => {
+            RasterRenderer::Classify { breaks, .. } => {
                 let k = breaks.iter().position(|b| v0 as f64 <= *b).unwrap_or(breaks.len().saturating_sub(1));
-                ramp.pick(k, breaks.len()).0
+                *self.ramp_lut.get(k)?
             }
             RasterRenderer::UniqueValues { values, .. } => {
                 let i = values.binary_search_by(|(v, _)| v.total_cmp(&(v0 as f64))).ok()?;
@@ -3854,8 +3858,24 @@ mod tests {
         let c = Colorizer::new(&u, &r, None);
         assert!(c.color(&[3.0], None).is_some());
         assert_eq!(c.color(&[3.5], None), None);
-        let k = RasterStyle { renderer: classify(&r, 0, 3, ClassMethod::EqualInterval, Ramp::Ember), ..s };
+        let k = RasterStyle { renderer: classify(&r, 0, 3, ClassMethod::EqualInterval, Ramp::Ember), ..s.clone() };
         assert!(Colorizer::new(&k, &r, None).color(&[5.0], None).is_some());
+        // Classes past a qualitative ramp's stops take its own colours for them (#3586), worked
+        // out once for the drawing; no breaks draw in the first colour.
+        let breaks: Vec<f64> = (1..=12).map(f64::from).collect();
+        let ramp = Ramp::from_name("Accent").unwrap();
+        assert!(ramp.is_qualitative());
+        let renderer = RasterRenderer::Classify { band: 0, method: ClassMethod::Manual, ramp: ramp.clone(), breaks, classes: 12 };
+        let k = RasterStyle { renderer, ..s.clone() };
+        let c = Colorizer::new(&k, &r, None);
+        for class in 0..12 {
+            assert_eq!(c.color(&[class as f32 + 0.5], None), Some(ramp.pick(class, 12).0), "class {class}");
+        }
+        assert_ne!(c.color(&[8.5], None), c.color(&[0.5], None));
+        let renderer =
+            RasterRenderer::Classify { band: 0, method: ClassMethod::Manual, ramp: ramp.clone(), breaks: Vec::new(), classes: 0 };
+        let k = RasterStyle { renderer, ..s };
+        assert_eq!(Colorizer::new(&k, &r, None).color(&[3.0], None), Some(ramp.pick(0, 0).0));
     }
 
     /// A style mask's statistics leave out the cells a colour band's alpha draws see-through, as

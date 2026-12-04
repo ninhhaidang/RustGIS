@@ -611,29 +611,131 @@ impl Ramp {
         if self.is_qualitative() { c(f.round() as usize) } else { c(i).lerp(c(j), f - i as f64) }
     }
 
-    /// The `k`-th of `n` evenly spaced colours (qualitative ramps cycle). A custom ramp with
-    /// exactly `n` stops hands out its stops as they are, so a stepped palette keeps its colours.
+    /// The `k`-th of `n` evenly spaced colours. A qualitative ramp with `s` stops gives class `k`
+    /// its stop `k % s`, made lighter or darker by its round past the stops ([`past_the_stops`]),
+    /// so class `k` and class `k + s` are never the same colour. A custom ramp with exactly `n`
+    /// stops hands out its stops as they are, so a stepped palette keeps its colours.
     pub fn pick(&self, k: usize, n: usize) -> Rgba {
+        let qualitative = |stop: Option<Rgba>, s: usize| {
+            let round = k.checked_div(s).unwrap_or(0);
+            stop.map_or(Rgba::rgb(128, 128, 128), |c| past_the_stops(c, round, s))
+        };
         if let Ramp::Custom(c) = self {
             let s = c.stops();
             if c.kind() == RampKind::Qualitative || s.len() == n {
-                return s.get(k % s.len().max(1)).map_or(Rgba::rgb(128, 128, 128), |c| c.1);
+                return qualitative(s.get(k % s.len().max(1)).map(|c| c.1), s.len());
             }
         }
         if let Ramp::Matplotlib(c) = self
             && c.kind() == RampKind::Qualitative
         {
             let s = c.stops();
-            let c = s.get(k % s.len().max(1)).map_or([128, 128, 128], |c| c.1);
-            return Rgba::rgb(c[0], c[1], c[2]);
+            return qualitative(s.get(k % s.len().max(1)).map(|c| Rgba::rgb(c.1[0], c.1[1], c.1[2])), s.len());
         }
         if self.is_qualitative() {
             let s = self.stops();
-            let c = s.get(k % s.len().max(1)).copied().unwrap_or([128, 128, 128]);
-            return Rgba::rgb(c[0], c[1], c[2]);
+            return qualitative(s.get(k % s.len().max(1)).map(|c| Rgba::rgb(c[0], c[1], c[2])), s.len());
         }
         if n <= 1 { self.at(0.6) } else { self.at(k as f64 / (n - 1) as f64) }
     }
+}
+
+/// The lightness steps of the rounds past a qualitative ramp's stops, in OKLab L (0 to 1): the
+/// first round is the stops as they are.
+const ROUND_STEPS: [f64; 5] = [0.0, -0.12, 0.12, -0.24, 0.24];
+
+/// The lightness, in OKLab L, a shifted colour stays within.
+const ROUND_LIGHTNESS: (f64, f64) = (0.15, 0.92);
+
+/// How far below the top of [`ROUND_LIGHTNESS`] a stop's own lightness is taken from, so a dark
+/// stop and a light one (black and white) don't step from the same place once the steps wrap.
+const LIGHT_GAP: f64 = 0.07;
+
+/// The lightness each set of five rounds past the first adds, for [`SETS`] sets, so a grey stop
+/// (which a hue turn leaves as it is) changes too.
+const SET_STEP: f64 = 0.023;
+const SETS: usize = 3;
+
+/// `stop` as round `round` past a qualitative ramp's `stops` stops hands it out. Round 0 is the
+/// stop as it is. Rounds 1 to 4 make it lighter or darker by 12 % and 24 % in OKLab lightness
+/// (−12, +12, −24, +24), within 15–92 %: a step past an end comes back in from the other, so the
+/// five rounds keep their lightness at least 12 % apart. The same five come again with the hue
+/// turned by 180° / `stops` more each time, and 2.3 % lighter for each of three sets, so a grey
+/// stop too gives fifteen colours before one comes back. Class `k` and class `k + stops` always
+/// differ. Its alpha stays.
+///
+/// OKLab: Björn Ottosson, "A perceptual color space for image processing" (2020).
+fn past_the_stops(stop: Rgba, round: usize, stops: usize) -> Rgba {
+    if round == 0 {
+        return stop;
+    }
+    let step = ROUND_STEPS.get(round % ROUND_STEPS.len()).copied().unwrap_or(0.0);
+    let set = round / ROUND_STEPS.len();
+    // (Turns past a whole one repeat, so only those within one are counted.)
+    let turns = set % (2 * stops.max(1));
+    let lighter = (set % SETS) as f64 * SET_STEP;
+    let [l, a, b] = oklab(stop);
+    let (lo, hi) = ROUND_LIGHTNESS;
+    let l = (l.clamp(lo, hi - LIGHT_GAP) - lo + step + lighter).rem_euclid(hi - lo) + lo;
+    let angle = turns as f64 * std::f64::consts::PI / stops.max(1) as f64;
+    let (sin, cos) = angle.sin_cos();
+    let c = from_oklab([l, a * cos - b * sin, a * sin + b * cos]);
+    c.with_alpha(stop.a())
+}
+
+/// A colour's OKLab coordinates (L, a, b), from its sRGB.
+fn oklab(c: Rgba) -> [f64; 3] {
+    let linear = |v: u8| {
+        let v = f64::from(v) / 255.0;
+        if v <= 0.04045 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+    };
+    let (r, g, b) = (linear(c.r()), linear(c.g()), linear(c.b()));
+    let l = (0.412_221_470_8 * r + 0.536_332_536_3 * g + 0.051_445_992_9 * b).cbrt();
+    let m = (0.211_903_498_2 * r + 0.680_699_545_1 * g + 0.107_396_956_6 * b).cbrt();
+    let s = (0.088_302_461_9 * r + 0.281_718_837_6 * g + 0.629_978_700_5 * b).cbrt();
+    [
+        0.210_454_255_3 * l + 0.793_617_785_0 * m - 0.004_072_046_8 * s,
+        1.977_998_495_1 * l - 2.428_592_205_0 * m + 0.450_593_709_9 * s,
+        0.025_904_037_1 * l + 0.782_771_766_2 * m - 0.808_675_766_0 * s,
+    ]
+}
+
+/// Linear sRGB (red, green, blue, each 0 to 1 when in gamut) of OKLab coordinates (L, a, b).
+fn linear_of_oklab([l, a, b]: [f64; 3]) -> [f64; 3] {
+    let l_ = (l + 0.396_337_777_4 * a + 0.215_803_757_3 * b).powi(3);
+    let m_ = (l - 0.105_561_345_8 * a - 0.063_854_172_8 * b).powi(3);
+    let s_ = (l - 0.089_484_177_5 * a - 1.291_485_548_0 * b).powi(3);
+    [
+        4.076_741_662_1 * l_ - 3.307_711_591_3 * m_ + 0.230_969_929_2 * s_,
+        -1.268_438_004_6 * l_ + 2.609_757_401_1 * m_ - 0.341_319_396_5 * s_,
+        -0.004_196_086_3 * l_ - 0.703_418_614_7 * m_ + 1.707_614_701_0 * s_,
+    ]
+}
+
+/// The sRGB colour of OKLab coordinates (L, a, b). One sRGB can't show is brought in by lowering
+/// its chroma, keeping its lightness and hue, rather than by clipping each channel, so two
+/// lightnesses stay two colours.
+fn from_oklab([l, a, b]: [f64; 3]) -> Rgba {
+    let shown = |rgb: [f64; 3]| rgb.iter().all(|v| (-1e-9..=1.0 + 1e-9).contains(v));
+    let mut rgb = linear_of_oklab([l, a, b]);
+    if !shown(rgb) {
+        // The most chroma that shows, by halving (a grey of lightness 0 to 1 always does).
+        let (mut most, mut least) = (0.0, 1.0);
+        for _ in 0..30 {
+            let t = (most + least) / 2.0;
+            if shown(linear_of_oklab([l, a * t, b * t])) {
+                most = t;
+            } else {
+                least = t;
+            }
+        }
+        rgb = linear_of_oklab([l, a * most, b * most]);
+    }
+    let srgb = |v: f64| {
+        let v = if v <= 0.003_130_8 { 12.92 * v } else { 1.055 * v.max(0.0).powf(1.0 / 2.4) - 0.055 };
+        (v * 255.0).round().clamp(0.0, 255.0) as u8
+    };
+    Rgba::rgb(srgb(rgb[0]), srgb(rgb[1]), srgb(rgb[2]))
 }
 
 #[cfg(test)]
@@ -720,7 +822,8 @@ mod tests {
         let tab10 = Ramp::from_name("tab10").unwrap();
         assert!(tab10.is_qualitative());
         assert_eq!(tab10.pick(0, 3), Rgba::rgb(0x1F, 0x77, 0xB4));
-        assert_eq!(tab10.pick(11, 3), tab10.pick(1, 3));
+        // Past its ten swatches, the next round is the same hues lighter or darker.
+        assert_ne!(tab10.pick(11, 3), tab10.pick(1, 3));
         assert_eq!(Ramp::from_name("RdBu").map(|r| r.kind()), Some(RampKind::Diverging));
         // Project files hold them by name.
         let text = serde_json::to_string(&jet).unwrap();
@@ -728,6 +831,78 @@ mod tests {
         assert_eq!(serde_json::from_str::<Ramp>(&text).unwrap(), jet);
         // An unknown name, from a newer version or a hand edit, still opens: as gray.
         assert_eq!(serde_json::from_str::<Ramp>(r#"{"Matplotlib":"nope"}"#).unwrap(), gray);
+    }
+
+    /// Past a qualitative ramp's stops, classes take its colours again lighter or darker (#3586):
+    /// the first round keeps today's colours, and class `k` and class `k + s` always differ.
+    #[test]
+    fn qualitative_ramps_past_their_stops_give_other_colours() {
+        let harbour = Ramp::Harbour.stops();
+        assert_eq!(harbour.len(), 10);
+        for (k, c) in harbour.iter().enumerate() {
+            assert_eq!(Ramp::Harbour.pick(k, 64), Rgba::rgb(c[0], c[1], c[2]), "class {k}");
+        }
+        assert_ne!(Ramp::Harbour.pick(10, 64), Ramp::Harbour.pick(0, 64));
+        // Every qualitative ramp, built in or matplotlib's, and custom ones at the ends of lightness.
+        let mut ramps: Vec<Ramp> = Ramp::builtin().filter(Ramp::is_qualitative).collect();
+        let saturated =
+            r##"["#fe00fe", "#ff0000", "#00ff00", "#0000ff", "#ffff00", "#00ffff", "#fe01fe", "#ff00ff", "#000080", "#ffffff"]"##;
+        for stops in [r##"["#000000", "#ffffff"]"##, r##"["#ffff00"]"##, r##"["#ff000080", "#0000ff"]"##, saturated] {
+            let json = format!(r#"{{"name": "q", "kind": "qualitative", "stops": {stops}}}"#);
+            ramps.push(Ramp::Custom(Box::new(custom(&json).unwrap())));
+        }
+        assert!(ramps.len() > 10);
+        for r in &ramps {
+            let colours: Vec<Rgba> = (0..1000).map(|k| r.pick(k, 1000)).collect();
+            let stops = match r {
+                Ramp::Custom(c) => c.stops().len(),
+                Ramp::Matplotlib(c) => c.stops().len(),
+                _ => r.stops().len(),
+            };
+            // A class and the one a round later.
+            for (k, (a, b)) in colours.iter().zip(colours.iter().skip(stops)).enumerate() {
+                assert_ne!(a, b, "{}: class {k} and {}", r.name(), k + stops);
+            }
+            // The first five rounds of a stop are five colours (a custom ramp's stops may repeat
+            // one another, a built-in ramp's don't).
+            for k in 0..stops {
+                let rounds: Vec<Rgba> = (0..5).map(|r| colours[k + r * stops]).collect();
+                for (i, a) in rounds.iter().enumerate() {
+                    assert!(rounds.iter().skip(i + 1).all(|b| b != a), "{}: stop {k}: {rounds:?}", r.name());
+                }
+            }
+            // Alpha stays the stop's.
+            for (k, c) in colours.iter().enumerate() {
+                assert_eq!(c.a(), colours[k % stops].a(), "{}: class {k}", r.name());
+            }
+        }
+        // Grey stops, which a hue turn leaves grey, give fifteen colours each before one comes
+        // back, black's and white's apart.
+        let bw = Ramp::Custom(Box::new(custom(r##"{"name": "bw", "kind": "qualitative", "stops": ["#000000", "#ffffff"]}"##).unwrap()));
+        let greys: Vec<Rgba> = (0..30).map(|k| bw.pick(k, 30)).collect();
+        for (i, a) in greys.iter().enumerate() {
+            assert!(greys.iter().skip(i + 1).all(|b| b != a), "class {i}: {greys:?}");
+        }
+        // Harbour's 200 first classes are all different colours.
+        let harbour: Vec<Rgba> = (0..200).map(|k| Ramp::Harbour.pick(k, 200)).collect();
+        for (i, a) in harbour.iter().enumerate() {
+            assert!(harbour.iter().skip(i + 1).all(|b| b != a), "class {i}");
+        }
+        // A stepped custom ramp with as many stops as classes keeps them.
+        let stepped = custom(r##"{"name": "s", "stops": ["#102030", "#405060", "#708090"]}"##).unwrap();
+        let stepped = Ramp::Custom(Box::new(stepped));
+        assert_eq!(stepped.pick(2, 3), Rgba::rgb(0x70, 0x80, 0x90));
+        // A saturated stop past what sRGB shows at another lightness keeps that lightness, so a
+        // round and the next differ though both lose chroma (#FE00FE at rounds 20 and 21).
+        let ten = custom(&format!(r#"{{"name": "s", "kind": "qualitative", "stops": {saturated}}}"#)).unwrap();
+        let ten = Ramp::Custom(Box::new(ten));
+        assert_ne!(ten.pick(200, 1000), ten.pick(210, 1000));
+        for k in 0..990 {
+            let (a, b) = (oklab(ten.pick(k, 1000))[0], oklab(ten.pick(k + 10, 1000))[0]);
+            assert!((a - b).abs() > 0.1, "classes {k} and {}: lightness {a} and {b}", k + 10);
+        }
+        // Hostile class numbers draw a colour.
+        let _ = Ramp::Harbour.pick(usize::MAX, usize::MAX);
     }
 
     fn custom(json: &str) -> Result<CustomRamp, String> {
@@ -769,10 +944,14 @@ mod tests {
             (0..3).map(|k| ramp.pick(k, 3)).collect::<Vec<_>>(),
             [Rgba::rgb(0, 0, 0), Rgba::new(255, 255, 255, 128), Rgba::rgb(255, 0, 0)]
         );
-        // Qualitative ramps cycle through their stops.
+        // Qualitative ramps go through their stops, then again lighter or darker.
         let q = Ramp::Custom(Box::new(custom(r##"{"name": "q", "kind": "qualitative", "stops": ["#111111"]}"##).unwrap()));
         assert!(q.is_qualitative());
-        assert_eq!(q.pick(5, 9), Rgba::rgb(0x11, 0x11, 0x11));
+        assert_eq!(q.pick(0, 9), Rgba::rgb(0x11, 0x11, 0x11));
+        let all: Vec<Rgba> = (0..5).map(|k| q.pick(k, 9)).collect();
+        for (i, a) in all.iter().enumerate() {
+            assert!(all.iter().skip(i + 1).all(|b| b != a), "{all:?}");
+        }
         assert_eq!(q.at(0.7), Rgba::rgb(0x11, 0x11, 0x11));
     }
 

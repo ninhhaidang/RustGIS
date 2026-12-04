@@ -280,7 +280,7 @@ layer.sizeBy layer? field? min? max? minSize? maxSize? scaling?
 layer.strokeLevels layer? on
 layer.swipe layer? position? off?
 layer.symbolBy layer? size? fill? stroke? strokeWidth? angle?
-layer.symbology layer? type field? expression? classes? method? breaks? ramp? min? max? minSize? maxSize?
+layer.symbology layer? type field? expression? classes? maxClasses? method? breaks? ramp? min? max? minSize? maxSize?
 layer.template template name?
 layer.transparency layer? value
 layer.visibility layer? visible?

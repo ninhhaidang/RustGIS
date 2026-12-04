@@ -4545,7 +4545,7 @@ fn unique_values_on_a_field_say_what_is_past_their_classes() {
         s.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", "field": field})).unwrap();
         assert_eq!(herd_classes(&s), first, "{field}");
         let said = format!(
-            "Herds: {past} features whose value is past the first {max} values of {field} (by number) are drawn as <all other values>"
+            "Herds: {past} features whose value is past the first {max} values of {field} (by number) are drawn as <all other values>; maxClasses up to 1000 keeps more"
         );
         assert!(s.notices_since(mark).iter().any(|n| n.text == said), "{said}\n{:?}", s.notices_since(mark));
     }
@@ -4568,6 +4568,74 @@ fn unique_values_on_a_field_say_what_is_past_their_classes() {
     s.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", "field": "n"})).unwrap();
     assert_eq!(herd_classes(&s).len(), 43);
     assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("past the first")), "{:?}", s.notices_since(mark));
+}
+
+/// #3586: `maxClasses` keeps more values than the first 64 as classes, by a field or an
+/// expression, and is refused out of its range or with another symbology.
+#[test]
+fn unique_values_keep_as_many_classes_as_asked() {
+    let max = rustgis_map::symbology::MAX_UNIQUE;
+    // 100 values, each on two features, in no order.
+    let values: Vec<i64> = (0..100).rev().chain(0..100).map(|i| i * 7).collect();
+    let mut s = numbered_points(&values);
+    let all: Vec<String> = (0..100i64).map(|i| (i * 7).to_string()).collect();
+    let past = |s: &Session, mark| {
+        s.notices_since(mark).iter().filter(|n| n.text.contains("past the first")).map(|n| n.text.clone()).collect::<Vec<_>>()
+    };
+    for (key, by) in [("field", "n"), ("field", "code"), ("expression", "n * 1")] {
+        // Every value a class: nothing to say.
+        let mark = s.notice_mark();
+        s.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", key: by, "maxClasses": 100})).unwrap();
+        assert_eq!(herd_classes(&s), all, "{by}");
+        assert!(past(&s, mark).is_empty(), "{by}: {:?}", s.notices_since(mark));
+        // Fewer than the values: the first, and the rest said with the number asked for.
+        let mark = s.notice_mark();
+        s.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", key: by, "maxClasses": 80})).unwrap();
+        assert_eq!(herd_classes(&s), all[..80], "{by}");
+        let values = if key == "field" { format!("of {by}") } else { "the expression gives".into() };
+        let said = format!(
+            "Herds: 40 features whose value is past the first 80 values {values} (by number) are drawn as <all other values>; maxClasses up to 1000 keeps more"
+        );
+        assert_eq!(past(&s, mark), [said], "{by}");
+        // The colours past the default ramp's ten differ from the first ten's.
+        let fills: Vec<rustgis_map::Rgba> = match &s.map().layer_by_name("Herds").unwrap().renderer {
+            rustgis_map::Renderer::Unique { classes, .. } => classes.iter().map(|c| c.1.fill).collect(),
+            r => panic!("{r:?}"),
+        };
+        assert_ne!(fills[10], fills[0], "{by}");
+        // Not given (or null): the first 64, as before.
+        let mark = s.notice_mark();
+        s.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", key: by, "maxClasses": null})).unwrap();
+        assert_eq!(herd_classes(&s), all[..max], "{by}");
+        assert_eq!(past(&s, mark).len(), 1, "{by}");
+    }
+    // At the most, with more values than it: nothing more to keep, so no hint.
+    let many: Vec<i64> = (0..1001).collect();
+    let mut big = numbered_points(&many);
+    let mark = big.notice_mark();
+    big.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", "field": "n", "maxClasses": 1000})).unwrap();
+    assert_eq!(herd_classes(&big).len(), 1000);
+    assert_eq!(
+        past(&big, mark),
+        ["Herds: 1 features whose value is past the first 1000 values of n (by number) are drawn as <all other values>"]
+    );
+    // Refused: out of range, not a whole number, or with another symbology; the layer stays.
+    let before = herd_classes(&s);
+    for bad in [json!(0), json!(1001), json!(-1), json!(64.5), json!("64.5"), json!("many"), json!(true), json!(1e20), json!([100])] {
+        let e = s.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", "field": "n", "maxClasses": bad})).unwrap_err();
+        assert_eq!(e, "maxClasses is a whole number from 1 to 1000", "{bad}");
+    }
+    for kind in ["graduated", "single", "proportional"] {
+        let e = s.run("layer.symbology", &json!({"layer": "Herds", "type": kind, "field": "n", "maxClasses": 100})).unwrap_err();
+        assert_eq!(e, "maxClasses goes with Unique Values (type unique)", "{kind}");
+    }
+    assert_eq!(herd_classes(&s), before);
+    // A whole number written as other whole-number parameters take one: with a decimal point
+    // (forms send numbers as floats), or as text, spaces round it included.
+    for (given, kept) in [(json!(80.0), 80), (json!("90"), 90), (json!(" 70 "), 70)] {
+        s.run("layer.symbology", &json!({"layer": "Herds", "type": "unique", "field": "n", "maxClasses": given})).unwrap();
+        assert_eq!(herd_classes(&s).len(), kept, "{given}");
+    }
 }
 
 /// Subtypes draw the layer by Unique Values of the subtype field: past 64 values, the features

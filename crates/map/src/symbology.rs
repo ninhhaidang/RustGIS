@@ -1071,8 +1071,12 @@ fn merge_alike(entries: Vec<LegendEntry>) -> Vec<LegendEntry> {
     merged
 }
 
-/// Most unique-value classes created automatically.
+/// Most unique-value classes created automatically when no other number is asked for.
 pub const MAX_UNIQUE: usize = 64;
+
+/// The most Unique Values classes a command may ask for (`layer.symbology`'s `maxClasses`), as
+/// many as a layout legend lists (`MAX_LEGEND_LABELS`).
+pub const MAX_UNIQUE_CLASSES: usize = 1000;
 
 /// Validate a new class key shared by the attribute and its automatic colour rule.
 pub fn validate_class_name(name: &str) -> Result<(), &'static str> {
@@ -1255,8 +1259,22 @@ impl Renderer {
     /// first [`MAX_UNIQUE`] (by number when every value reads as one, else by text), drawn as
     /// `<all other values>`.
     pub fn unique_counted(ds: &Dataset, rows: &[bool], field: &str, ramp: Ramp, base: Symbol) -> Result<(Renderer, PastClasses), String> {
+        Self::unique_up_to(ds, rows, field, ramp, base, MAX_UNIQUE)
+    }
+
+    /// [`Renderer::unique_counted`] keeping up to `max` values (1 to [`MAX_UNIQUE_CLASSES`]; a
+    /// command refuses others), and how many features have a value past them.
+    pub fn unique_up_to(
+        ds: &Dataset,
+        rows: &[bool],
+        field: &str,
+        ramp: Ramp,
+        base: Symbol,
+        max: usize,
+    ) -> Result<(Renderer, PastClasses), String> {
+        let max = max.clamp(1, MAX_UNIQUE_CLASSES);
         let fi = ds.field_index(field).ok_or_else(|| format!("no field named '{field}'"))?;
-        let (vals, rest) = ds.unique_values_counted(fi, rows, MAX_UNIQUE);
+        let (vals, rest) = ds.unique_values_counted(fi, rows, max);
         let n = vals.len();
         let classes = vals.into_iter().enumerate().map(|(k, v)| (v, base.with_ramp_fill(ramp.pick(k, n), ds.geometry_type))).collect();
         let other = base.with_ramp_fill(OTHER_FILL, ds.geometry_type);
@@ -1299,8 +1317,8 @@ impl Renderer {
         Self::unique_by_up_to(ds, rows, expression, ramp, base, MAX_UNIQUE)
     }
 
-    /// [`Renderer::unique_by_counted`] keeping up to `max` values (at most
-    /// [`MAX_EXPRESSION_CLASSES`]), and how many features have a value past them.
+    /// [`Renderer::unique_by_counted`] keeping up to `max` values (1 to [`MAX_UNIQUE_CLASSES`]; a
+    /// command refuses others), and how many features have a value past them.
     pub fn unique_by_up_to(
         ds: &Dataset,
         rows: &[bool],
@@ -1309,7 +1327,7 @@ impl Renderer {
         base: Symbol,
         max: usize,
     ) -> Result<(Renderer, PastClasses), String> {
-        let max = max.clamp(1, MAX_EXPRESSION_CLASSES);
+        let max = max.clamp(1, MAX_UNIQUE_CLASSES);
         let text = expression.trim();
         if text.chars().count() > rustgis_data::query::MAX_LEN {
             return Err(format!("the expression is longer than {} characters", rustgis_data::query::MAX_LEN));
@@ -5516,6 +5534,22 @@ mod tests {
         assert_eq!(Renderer::unique_counted(&d, &rows, "n", Ramp::Harbour, base).unwrap().1.features, 100 - MAX_UNIQUE);
         let few: Vec<bool> = (0..d.features.len()).map(|r| r < MAX_UNIQUE).collect();
         assert_eq!(Renderer::unique_counted(&d, &few, "n", Ramp::Harbour, base).unwrap().1.features, 0);
+        // As many as asked (#3586), by a field or an expression: all 100, or the first 80.
+        let all: Vec<String> = (0..100).map(|i| i.to_string()).collect();
+        for (max, past) in [(100, 0), (80, 2 * 20), (MAX_UNIQUE_CLASSES, 0)] {
+            let (r, rest) = Renderer::unique_up_to(&d, &[], "n", Ramp::Harbour, base, max).unwrap();
+            let Renderer::Unique { classes, .. } = &r else { panic!() };
+            assert_eq!(classes.iter().map(|c| c.0.clone()).collect::<Vec<_>>(), all[..max.min(100)], "{max}");
+            assert_eq!(rest, PastClasses { features: past, by_number: true }, "{max}");
+            // No two of the classes share a colour, though Harbour has ten.
+            let fills: Vec<Rgba> = classes.iter().map(|c| c.1.fill).collect();
+            for (i, f) in fills.iter().enumerate() {
+                assert!(fills.iter().skip(i + 1).all(|o| o != f), "{max}: class {i}");
+            }
+            let (by, rest_by) = Renderer::unique_by_up_to(&d, &[], "n", Ramp::Harbour, base, max).unwrap();
+            assert_eq!(rest_by, rest, "{max}");
+            assert!(matches!(&by, Renderer::Unique { classes: c, .. } if c.len() == classes.len()), "{max}");
+        }
     }
 
     /// The rest is in the legend when its stacked fills or strokes draw, though its own symbol

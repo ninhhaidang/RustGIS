@@ -15,7 +15,16 @@ Select a layer in Layers and open **Style › Symbology** (or the Symbology pane
   text fields. There are up to 64 classes: the first values in numeric order when every value is
   a number (9, 10, 100, as on a numeric field or a text field of codes), otherwise in text order
   (by character, so `B` before `a`). Features with a value past them draw as
-  `<all other values>`, and a notice says how many and in which order the classes were taken. The
+  `<all other values>`, and a notice says how many and in which order the classes were taken.
+  By command, `maxClasses` keeps more, up to 1,000
+  (`layer.symbology={"type": "unique", "field": "UnidMapFin", "maxClasses": 1000}`); other
+  symbologies refuse it. Past the colour scheme's own colours (Harbour has ten), a qualitative
+  scheme gives the next classes its colours again, lighter or darker (by 12 % and then 24 % in
+  OKLab lightness) and then with the hue turned, so a class and the one a round of colours later
+  never share a colour. A field with hundreds of values, such as a soil map's units, often reads
+  better grouped by an expression, such as the unit code with every digit removed (`PVAe38` and `PVAe1`
+  both give `PVAe`: `replace(replace(UnidMapFin, '1', ''), '2', '')` and so on for each digit),
+  with each group named with `layer.classStyle={"value": "…", "label": "…"}`. The
   legend lists the classes by number when every class is a number, a class renamed by hand in its
   value's place, and otherwise by label without regard to case. Classes that share their label,
   symbol, stacked strokes and stacked fills are one legend entry, in the place of the first of them
