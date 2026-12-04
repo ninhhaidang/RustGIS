@@ -68792,6 +68792,59 @@ fn dbf_encoding_rejects_values_of_the_wrong_type() {
     }
 }
 
+/// A QGIS style given as text with a file's contents (`"qgisStyleText"`, as the browser gives a
+/// `.qml` picked together with its file, #882 piece 15) is applied to the layers that file adds,
+/// as a style beside a file is: notes naming the layer, a notice, one Undo for both. A picture it
+/// names by its file isn't read (Add Data from contents reads no files): noted. A style that
+/// doesn't read is said, and the layer is added as it is.
+#[test]
+fn a_qgis_style_given_with_a_files_contents_is_applied_to_its_layers() {
+    use base64::Engine;
+    let points = r#"{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"n":1},"geometry":{"type":"Point","coordinates":[8.5,47.4]}}]}"#;
+    let qml = r#"<qgis version="3.40.0"><layerOpacity>0.4</layerOpacity><renderer-v2 type="singleSymbol"><symbols><symbol type="marker" name="0"><layer class="SvgMarker"><Option type="Map"><Option name="name" value="/etc/hostname" type="QString"/></Option></layer></symbol></symbols></renderer-v2></qgis>"#;
+    let transparency = |s: &Session, r: &Value| s.map().layer(r["layer"].as_u64().unwrap() as u32).map(|l| l.transparency);
+
+    let mut s = Session::new(crate::Project::default());
+    let mark = s.notice_mark();
+    let r = s
+        .run("layer.addDataText", &json!({"fileName": "sites.geojson", "text": points, "qgisStyleText": qml, "qgisStyleFile": "sites.qml"}))
+        .unwrap();
+    assert_eq!(transparency(&s, &r), Some(60.0));
+    assert_eq!(r["qgisStyle"]["file"], "sites.qml", "{r}");
+    let notes = serde_json::to_string(&r["qgisStyle"]["notes"]).unwrap();
+    assert!(notes.contains("reads only images embedded in it"), "{notes}");
+    let said: Vec<_> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.iter().any(|t| t.contains("Applied the QGIS style beside the file (sites.qml) to sites")), "{said:?}");
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert!(s.map().layers.iter().all(|l| l.name != "sites"), "one Undo removes the layer and its style");
+
+    // From bytes, the file name giving the style's when it has none.
+    let mut s = Session::new(crate::Project::default());
+    let data = base64::engine::general_purpose::STANDARD.encode(points);
+    let r = s.run("layer.addDataBytes", &json!({"fileName": "sites.geojson", "data": data, "qgisStyleText": qml})).unwrap();
+    assert_eq!(transparency(&s, &r), Some(60.0));
+    assert_eq!(r["qgisStyle"]["file"], "sites.qml", "{r}");
+
+    // One that doesn't read: the layer as it is, and that said.
+    let mut s = Session::new(crate::Project::default());
+    let mark = s.notice_mark();
+    let r = s.run("layer.addDataText", &json!({"fileName": "sites.geojson", "text": points, "qgisStyleText": "<not-qgis/>"})).unwrap();
+    assert_eq!(transparency(&s, &r), Some(0.0));
+    assert!(r["qgisStyle"]["error"].as_str().is_some_and(|e| e.contains("<qgis>")), "{r}");
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("wasn't applied")));
+
+    // A file that adds no layer (a table) has nothing to style: said.
+    let mut s = Session::new(crate::Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addDataText", &json!({"fileName": "table.csv", "text": "a,b\n1,2\n", "qgisStyleText": qml})).unwrap();
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("the file added no layer")), "{:?}", s.notices_since(mark));
+
+    // Without one, nothing is said or answered about a style.
+    let mut s = Session::new(crate::Project::default());
+    let r = s.run("layer.addDataText", &json!({"fileName": "sites.geojson", "text": points})).unwrap();
+    assert!(r.get("qgisStyle").is_none(), "{r}");
+}
+
 /// A QGIS style (`.qml`) of a file's base name beside it is applied when the file is added, as
 /// QGIS applies it (#882 piece 15): by the command and by the desktop app's read ahead, with a
 /// notice, its notes naming the layer, and one Undo for the layer and its style;

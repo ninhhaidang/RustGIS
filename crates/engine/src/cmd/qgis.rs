@@ -2766,7 +2766,6 @@ fn ahead_key(id: u32) -> String {
 /// A QGIS style file found beside a data file and read (`roads.qml` beside `roads.shp`), which Add
 /// Data applies to the layers it adds from that file, as QGIS applies it when it opens the file
 /// (#882 piece 15). Its notes name the file's base name until they are given each layer's.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct StyleBeside {
     file: String,
     stem: String,
@@ -2795,6 +2794,63 @@ pub(crate) fn takes_style_beside(path: &std::path::Path) -> bool {
         .is_some_and(|ext| !["zip", "kmz", "qml", "qgs", "qgz", "rgislyr"].contains(&ext.to_ascii_lowercase().as_str()))
 }
 
+/// Why a picture a style given with a file's contents names by its file isn't read: that style
+/// has no folder, and Add Data from contents reads no files.
+const NOT_EMBEDDED: &str = "whose image is a file (a style given with a file's contents reads only images embedded in it)";
+
+/// Reads a style given as text with a file's contents (`"qgisStyleText"`, [`with_style_text`]) for
+/// the layer called `layer`: only images embedded in it (`base64:`) are read, within
+/// [`MARKER_READ_BYTES`]; one it names by its file is noted, not read.
+fn read_style_text(text: &str, layer: &str) -> StyleRead {
+    if text.len() > MAX_XML {
+        return Err("text is too large for a QGIS project or style".into());
+    }
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    let mut images = marker_images();
+    let mut embedded_only = |source: &str, colours: Option<&qgis::SvgColours>| {
+        if source.starts_with("base64:") { images(source, colours) } else { Err((NOT_EMBEDDED, false)) }
+    };
+    let mut report = Report::default();
+    let style = qgis::read_style(text, layer, "", &mut embedded_only, &mut report)?;
+    rustgis_data::progress::check().map_err(|e| e.to_string())?;
+    Ok((style, report))
+}
+
+/// Runs Add Data from a file's contents (`add`: `layer.addDataBytes`, `layer.addDataText`), then
+/// applies the QGIS style given with it as text (`"qgisStyleText"`, named `"qgisStyleFile"`, else
+/// the file's base name with `.qml`) to the layers it added, as Add Data applies a style beside a
+/// file (#882 piece 15): the browser gives a `.qml` picked or dropped together with a file of its
+/// base name this way, since a picked file has no folder to look in. Within the one command, so
+/// one Undo removes both. The style's notes, the notice and the answer's `qgisStyle` are as Add
+/// Data's ([`apply_style_beside`]). Read where the command runs: the text is already in memory,
+/// bounded as Import QGIS Style's text is, and reads no files, only images embedded in it.
+pub(crate) fn with_style_text(s: &mut Session, p: &Value, add: impl FnOnce(&mut Session, &Value) -> CmdResult) -> CmdResult {
+    let Some(text) = ps(p, "qgisStyleText") else { return add(s, p) };
+    let stem = ps(p, "fileName")
+        .and_then(|name| std::path::Path::new(name.trim()).file_stem())
+        .map(|stem| stem.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let file = ps(p, "qgisStyleFile").map(str::trim).filter(|f| !f.is_empty()).map_or_else(|| format!("{stem}.qml"), str::to_string);
+    let before: std::collections::HashSet<u32> = s.map().layers.iter().map(|l| l.id).collect();
+    let mut result = add(s, p)?;
+    let added: Vec<u32> = s.map().layers.iter().map(|l| l.id).filter(|id| !before.contains(id)).collect();
+    // A file that added no layer (a table) has nothing to style: said.
+    if added.is_empty() {
+        let text = crate::notice_text::NoticeText::format(
+            "The QGIS style given with the file ({file}) wasn't applied: the file added no layer",
+            [("file", file.into())],
+        );
+        s.notify_text(text, false);
+        return Ok(result);
+    }
+    let read = read_style_text(text, &stem);
+    let style = apply_style_beside(s, StyleBeside { file, stem, read }, &added);
+    if let Some(answer) = result.as_object_mut() {
+        answer.insert("qgisStyle".into(), style);
+    }
+    Ok(result)
+}
+
 /// Reads the style beside `path` ([`style_beside`]), when there is one.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_style_beside(path: &str) -> Option<StyleBeside> {
@@ -2809,7 +2865,6 @@ pub(crate) fn read_style_beside(path: &str) -> Option<StyleBeside> {
 /// Data made from that file, as Import QGIS Style applies it to one, and says so; one that can't
 /// be read is said instead, leaving the layers as they were added. Gives what goes in Add Data's
 /// answer: the style file and its notes, layer by layer.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn apply_style_beside(s: &mut Session, beside: StyleBeside, layers: &[u32]) -> Value {
     let StyleBeside { file, stem, read } = beside;
     let (style, read_report) = match read {

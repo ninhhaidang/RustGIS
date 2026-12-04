@@ -19,6 +19,8 @@ use wasm_bindgen::JsCast as _;
 
 const DATA_EXTS: &[&str] = &[
     "geojson",
+    // A QGIS style, picked together with its data file (#882 piece 15).
+    "qml",
     // Geotagged photos (points in the Photos layer).
     "jpg",
     "jpeg",
