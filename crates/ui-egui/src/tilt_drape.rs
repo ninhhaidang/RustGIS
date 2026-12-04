@@ -22,7 +22,7 @@ use crate::theme::c32;
 
 /// How far past its band each picture reaches on every side, as a fraction of its size: the map
 /// can move this far before the drape is drawn again.
-const MARGIN: f64 = 0.3;
+const MARGIN: f64 = render::TILT_DRAPE_MARGIN;
 /// Zooming in past this factor of the drape's scale draws it again, sharper.
 const MAX_ZOOM_IN: f64 = 2.0;
 /// Seconds between drawing the drape again for tiles that have arrived meanwhile.
@@ -600,11 +600,26 @@ fn draw(map: &mut Map, view: &View, max_side: u32, key: DrapeKey, tiles: u64, ti
     }
     // A turned flat map's band is a square over the circle round the view: what stands on it is
     // taken over all of it, as the view turns there.
-    let reach = match render::turned_band(view) {
-        Some(b) => View { width: b.width, height: b.height, camera: b.camera, ..*view },
-        None => *view,
+    let (reach, margin) = match render::turned_band(view) {
+        Some(b) => (View { width: b.width, height: b.height, camera: b.camera, ..*view }, 0.0),
+        None => (*view, MARGIN),
     };
-    let shapes = render::extruded_shapes(map, &reach);
+    // A masked layer's mask that couldn't be read: no drape, rather than one without that layer's
+    // features, so the view's own frame draws it and says why.
+    let Some(shapes) = render::extruded_shapes_on_drape(map, &reach, margin, max_side) else {
+        return Drawn {
+            key,
+            ppp,
+            camera: cam,
+            tiles,
+            built: time,
+            patches: Vec::new(),
+            relief: None,
+            shapes: Vec::new(),
+            markers: Vec::new(),
+            archives,
+        };
+    };
     let markers = render::upright_markers(map, &reach, MARGIN);
     // The ground's height under each vertex, read once.
     let relief = render::terrain::Ground::of(map, &cam).map(|g| {
