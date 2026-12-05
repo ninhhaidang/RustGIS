@@ -1684,22 +1684,25 @@ fn mcp_tells_relay_agents_the_user_is_watching() {
     assert!(text.starts_with(private["instructions"].as_str().unwrap()) && text.contains("watch the map"), "{text}");
 }
 
-/// The server's instructions teach the help first, what an "ignores" notice means and full paths, and
-/// name every built-in skill (#3393).
+/// The instructions explain command help, how to handle failures, and how to find enabled skills.
 #[test]
-fn mcp_instructions_teach_the_help_and_name_every_skill() {
-    let text = mcp::Server::default().instructions();
+fn mcp_instructions_teach_the_help_and_discover_skills() {
+    let server = mcp::Server { skills: Vec::new(), ..mcp::Server::default() };
+    let text = rpc(&server, &mut sample(), "initialize", json!({}))["instructions"].as_str().unwrap().to_string();
     for rule in [
         "read its params in search_commands",
         "ignores",
-        "already ran without those keys",
-        "do not repeat the same change",
+        "A successful call ran without those keys",
+        "apply only the remaining work",
+        "After a failed call, check the project state",
         "~ is not expanded",
+        "Discover enabled guides with resources/list",
+        "with prompts/get",
     ] {
         assert!(text.contains(rule), "{rule}: {text}");
     }
     for skill in crate::skills::built_in() {
-        assert!(text.contains(&skill.name), "{} is not named: {text}", skill.name);
+        assert!(!text.contains(&skill.name), "disabled skill {} is advertised: {text}", skill.name);
     }
 }
 
