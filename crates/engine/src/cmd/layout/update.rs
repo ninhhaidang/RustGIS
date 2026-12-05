@@ -444,7 +444,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ => None,
     };
     let new_rotation = match given_rotation(p)? {
-        Some(_) if matches!(kind_now, Some(ElementKind::MapFrame { .. } | ElementKind::Line { .. })) => return Err(NO_ROTATION.into()),
+        Some(_) if kind_now.is_some_and(|k| !k.takes_rotation()) => return Err(NO_ROTATION.into()),
         r => r,
     };
     let new_wrap = match text_wrap(p)? {

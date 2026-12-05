@@ -2,37 +2,15 @@
 
 use super::*;
 use crate::RustGisApp;
-use crate::widgets::Dragged;
 use egui::Ui;
 use rustgis_engine::map::layout::{Element, ElementKind, Layout};
 use serde_json::{Value, json};
 
-/// A text's own rows in the grid: its turn and its halo.
-pub(super) fn text_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
-    let ElementKind::Text { rotation, halo, color, .. } = &e.kind else { return };
-    let id = e.id;
-    let drag_key = |field: &str| number_key(li, id, field);
+/// A text's own rows in the grid: its halo.
+pub(super) fn text_rows(app: &mut RustGisApp, ui: &mut Ui, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
+    let ElementKind::Text { halo, color, .. } = &e.kind else { return };
     // Its text, size, colour and boldness are the shared form, below the grid.
-    // Its turn is clockwise about its centre, as a frame's bearing: 90 reads top
-    // to bottom, -90 bottom to top.
-    let input_label = ui.label(tl!("Rotation"));
-    ui.horizontal(|ui| {
-        let mut a = *rotation;
-        let drag = Dragged::lend(ui, drag_key("rotation"), &mut a);
-        let r = ui
-            .add(egui::DragValue::new(&mut a).update_while_editing(false).range(-180.0..=180.0).speed(1.0).max_decimals(1).suffix("°"))
-            .labelled_by(input_label.id);
-        if drag.settled(ui, &r, &mut a) && (a - rotation).abs() > 1e-6 {
-            update(app, json!({"rotation": a}));
-        }
-        for quick in [0.0, 90.0, -90.0] {
-            if ui.selectable_label(*rotation == quick, format!("{quick:.0}°")).clicked() && *rotation != quick {
-                update(app, json!({"rotation": quick}));
-            }
-        }
-    });
-    ui.end_row();
-    crate::textform::halo_rows(app, ui, egui::Id::unique(("text_halo", id)), halo, *color, update);
+    crate::textform::halo_rows(app, ui, egui::Id::unique(("text_halo", e.id)), halo, *color, update);
 }
 
 /// The shared text form below the grid.

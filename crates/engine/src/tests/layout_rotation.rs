@@ -64,6 +64,34 @@ fn every_kind_but_a_map_frame_and_a_line_takes_a_rotation() {
     }
 }
 
+/// `layout.addElement` refuses a rotation by kind name, before the element exists: it refuses
+/// exactly the kinds that don't take one.
+#[test]
+fn adding_refuses_a_rotation_exactly_where_the_kind_takes_none() {
+    for (kind, params) in [
+        ("rectangle", json!({})),
+        ("ellipse", json!({})),
+        ("circle", json!({})),
+        ("legend", json!({})),
+        ("northArrow", json!({})),
+        ("scaleBar", json!({})),
+        ("colorbar", json!({})),
+        ("table", json!({"layer": "Countries"})),
+        ("chart", json!({"layer": "Countries", "field": "pop_est"})),
+        ("text", json!({"text": "A"})),
+        ("dynamicText", json!({"text": "{map}"})),
+        ("line", json!({})),
+        ("arrow", json!({})),
+    ] {
+        let (mut s, id) = added(kind, params.clone());
+        let takes = element(&s, id).kind.takes_rotation();
+        let mut turned = params;
+        turned["kind"] = json!(kind);
+        turned["rotation"] = json!(30);
+        assert_eq!(s.run("layout.addElement", &turned).is_ok(), takes, "{kind}");
+    }
+}
+
 #[test]
 fn a_turn_is_kept_within_half_a_turn_each_way() {
     for (given, kept) in [(450.0, 90.0), (-270.0, 90.0), (-90.0, -90.0)] {

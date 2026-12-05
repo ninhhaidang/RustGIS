@@ -888,6 +888,12 @@ impl ElementKind {
         !matches!(self, ElementKind::MapFrame { .. })
     }
 
+    /// Whether an element of this kind turns about its centre: all but a map frame, which has its
+    /// map's bearing, and a line, which has its angle.
+    pub fn takes_rotation(&self) -> bool {
+        !matches!(self, ElementKind::MapFrame { .. } | ElementKind::Line { .. })
+    }
+
     /// Whether an element of this kind takes an ink (#2257): a legend, colorbar, table, chart or
     /// profile, whose text and lines are otherwise dark grey. The other kinds' colours are their own
     /// options.
