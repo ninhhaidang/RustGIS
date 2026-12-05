@@ -77,10 +77,10 @@ pub(crate) enum Made {
 }
 
 /// The map tile `url` names, made from its pictures when they are all in the cache (asking for
-/// those that aren't). A picture the service doesn't have (a WMTS tile past its matrix, see
-/// [`missing`]) is left clear, and one that failed otherwise too, the tile made again once it is
-/// asked for again; with none there at all, the tile is empty when they were all missing, else
-/// it fails.
+/// those that aren't). A picture that is missing (see [`missing`]) or failed is left clear when
+/// others are there, and the tile made again once it is asked for again; with none there at all
+/// the tile fails with the first refusal, so that `tiles_in` can say a layer has none of its
+/// tiles in view (#3282).
 pub(crate) fn make(url: &str, from: Option<&crate::address::Origin>) -> Made {
     // Partial composites are shared only with callers holding the same reach. The plan is
     // geometry alone and can be shared; its pictures always pass the inherited boundary.
@@ -106,7 +106,7 @@ pub(crate) fn make(url: &str, from: Option<&crate::address::Origin>) -> Made {
         return Made::Done(Payload::Empty);
     }
     let mut pictures = Vec::with_capacity(plan.parts.len());
-    let (mut waiting, mut error) = (false, None);
+    let (mut waiting, mut error, mut first_missing) = (false, None, None);
     let mut failed = 0;
     for p in &plan.parts {
         // A matrix tile past the service's coverage is routine; a WMS picture (any area asked) isn't.
@@ -124,6 +124,8 @@ pub(crate) fn make(url: &str, from: Option<&crate::address::Origin>) -> Made {
                 if p.tile.is_none() || !missing(&e) {
                     failed += 1;
                     error.get_or_insert(e);
+                } else {
+                    first_missing.get_or_insert(e);
                 }
                 pictures.push(None);
             }
@@ -147,8 +149,9 @@ pub(crate) fn make(url: &str, from: Option<&crate::address::Origin>) -> Made {
         return Made::Waiting;
     }
     if pictures.iter().all(Option::is_none) {
-        // None there at all (past the service's coverage): an empty tile, kept.
-        return match error {
+        // None there at all: the service has none of them (a retired one, or past its coverage),
+        // which `tiles_in` counts and says when it is all of those in view.
+        return match error.or(first_missing) {
             Some(e) => Made::Failed(e),
             None => Made::Done(Payload::Empty),
         };
@@ -172,8 +175,8 @@ pub(crate) fn make(url: &str, from: Option<&crate::address::Origin>) -> Made {
 
 /// Whether a WMTS tile's failure means the service doesn't have it (past its coverage): a 4xx
 /// other than a refused login (401, 403), a timeout (408) or too many requests (429). Such a
-/// tile is left clear for good; a WMS picture's 4xx is a failure, asked again (it draws any
-/// area asked).
+/// picture is left clear in a tile made of others, and only when none is there does the tile
+/// fail ([`make`]); a WMS picture's 4xx is a failure, asked again (it draws any area asked).
 pub fn missing(error: &str) -> bool {
     cache::http_status(error).is_some_and(|s| (400..500).contains(&s) && !matches!(s, 401 | 403 | 408 | 429))
 }

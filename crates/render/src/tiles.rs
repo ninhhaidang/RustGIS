@@ -1848,6 +1848,47 @@ pub(crate) mod tests {
         assert!(reds > 0 && reds < 800, "some of its tiles are there: {reds}");
     }
 
+    /// A WMTS layer warped to Web Mercator says when its server has none of its tiles in view
+    /// (#3282): its map tiles were made empty, which counted as drawn. One missing only some
+    /// doesn't say it.
+    #[test]
+    fn a_wmts_layer_warped_to_web_mercator_without_a_tile_in_view_says_so() {
+        use rustgis_data::ogc::warp::{Grid, Matrix, Warp};
+        serve();
+        let matrix =
+            Matrix { id: "m0".into(), left: 2_420_000.0, top: 1_350_000.0, cell: 5.0, tile_w: 256, tile_h: 256, cols: 5000, rows: 5000 };
+        let says = |kind: &str, area: Option<[f64; 4]>, at: Coord| {
+            let url = Warp { epsg: 2056, grid: Grid::Tiles(vec![matrix.clone()]), area, systems: Vec::new() }
+                .address(&format!("https://wmts.test/{kind}/{{nm}}/{{ncol}}/{{nrow}}.png"));
+            let mut map = Map::new("Map");
+            map.basemap = rustgis_map::Basemap::Blank;
+            map.graticule = false;
+            map.tiles.push(TileLayer::new("WMTS", TileKind::Raster, url));
+            let center = lonlat_to_merc(at);
+            let view = View {
+                width: 2000.0,
+                height: 100.0,
+                pixels_per_point: 1.0,
+                camera: Camera { center, res: 5.0, bearing: 0.0, pitch: 0.0 },
+                sky: false,
+            };
+            let r = crate::render_complete(&mut map, &view).unwrap();
+            let drawn = (0..2000).filter(|x| r.pixmap.pixel(*x, 50).is_some_and(|p| p.red() > 200 && p.green() < 60)).count();
+            (r.tile_errors, drawn)
+        };
+        let bern = Coord::new(7.4474, 46.948);
+        let (said, drawn) = says("gone", None, bern);
+        assert!(matches!(&said[..], [e] if e.starts_with("WMTS: none of the tiles in view are on the server (HTTP 404)")), "{said:?}");
+        assert_eq!(drawn, 0);
+        let (said, drawn) = says("edge", None, bern);
+        assert!(said.is_empty(), "{said:?}");
+        assert!(drawn > 0, "some of its tiles are there: {drawn}");
+        // A view wholly outside the layer's area asks for nothing: no tile is missing, so it says nothing.
+        let (said, drawn) = says("gone", Some([5.9, 45.8, 10.5, 47.8]), Coord::new(-100.0, 40.0));
+        assert!(said.is_empty(), "{said:?}");
+        assert_eq!(drawn, 0);
+    }
+
     /// A tilted view, drawn in bands, says that a layer has no tile in view only when no band has
     /// one: a far band past a layer's coverage, drawn at a lower zoom, says nothing of the view.
     #[test]

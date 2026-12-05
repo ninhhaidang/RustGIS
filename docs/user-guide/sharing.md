@@ -26,10 +26,10 @@ view still fits). Either way the
 export says so.
 
 Every export (a PNG, a GeoTIFF, a map PDF or a layout) warns about a layer it couldn't draw in full,
-such as a raster tile layer whose server has none of the tiles in view. Vector tiles, elevation
-(hillshade, color relief and 3D terrain) and WMTS layers warped to Web Mercator don't say yet that
-their server has none. A PNG, a GeoTIFF, and a map PDF too large to be kept as vectors aren't
-written at all with a raster read in place that couldn't be drawn in full.
+such as a raster tile layer whose server has none of the tiles in view. Vector tiles and elevation
+(hillshade, color relief and 3D terrain) don't say yet that their server has none. A PNG, a
+GeoTIFF, and a map PDF too large to be kept as vectors aren't written at all with a raster read in
+place that couldn't be drawn in full.
 
 In a GeoTIFF, tiles still on their way when the export stops waiting and streamed layers still
 reading the view leave gaps that would pass for data too, so its export warns about them. The web
