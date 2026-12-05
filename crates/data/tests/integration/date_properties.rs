@@ -653,7 +653,7 @@ fn a_date_column_of_nulls_in_a_flatgeobuf_comes_back_as_a_date_time_and_is_said(
     let mut ds = Dataset::new("layer", GeometryType::Point, vec![Field::new("a", FieldType::Date), Field::new("b", FieldType::Date)]);
     ds.push(Some(rustgis_data::Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Null, Value::parse("2026-03-05", FieldType::Date)]);
     let note = |ds: &Dataset| {
-        let written = rustgis_data::io::written_values(ds.features.iter(), &ds.fields);
+        let written = rustgis_data::io::written_values(ds.features.rows(), &ds.fields);
         rustgis_data::io::fgb_empty_dates_note(&ds.fields, &written, "out.fgb")
     };
     let said = note(&ds).unwrap_or_default();

@@ -535,7 +535,7 @@ fn project_output_refuses_to_manufacture_source_edits() -> Result<(), String> {
         let mut s = Session::new(Project::default());
         let mut ds = Dataset::new("Editable", GeometryType::None, vec![Field::new("n", FieldType::Double)]);
         ds.push(None, vec![V::Float(number)]);
-        let versions = ds.features.iter().map(|f| (f.id, RowVersion { version: 7, hash: row_hash(f) })).collect();
+        let versions = ds.features.rows().map(|f| (f.id(), RowVersion { version: 7, hash: row_hash(f) })).collect();
         let id = s.map_mut().add_dataset(ds);
         let layer = s.map_mut().layer_mut(id).ok_or("no layer")?;
         layer.postgis = Some(PostgisEdit {
@@ -550,7 +550,7 @@ fn project_output_refuses_to_manufacture_source_edits() -> Result<(), String> {
         // Demonstrate why serializing the value independently is unsafe for editable snapshots.
         let raw = serde_json::to_string(layer).map_err(|e| e.to_string())?;
         let back: Layer = serde_json::from_str(&raw).map_err(|e| e.to_string())?;
-        assert_eq!(back.edit_versions().ok_or("no baseline")?.changes(&back.dataset.features).updates.len(), 1);
+        assert_eq!(back.edit_versions().ok_or("no baseline")?.changes(back.dataset.features.rows()).updates.len(), 1);
         for error in [s.project.saved_text(None).unwrap_err(), s.project.clone().recovery_text_with_report().unwrap_err()] {
             assert!(error.contains("1 non-finite attribute value(s)"), "{error}");
             assert!(error.contains("editable layer 'Editable'"), "{error}");
@@ -559,14 +559,14 @@ fn project_output_refuses_to_manufacture_source_edits() -> Result<(), String> {
         assert_eq!(std::fs::read(&path).map_err(|e| e.to_string())?, b"keep destination");
         let layer = s.map().layer(id).ok_or("no layer")?;
         assert!(layer.dataset.value(0, 0).is_non_finite());
-        assert!(layer.edit_versions().ok_or("no baseline")?.changes(&layer.dataset.features).is_empty());
+        assert!(layer.edit_versions().ok_or("no baseline")?.changes(layer.dataset.features.rows()).is_empty());
         // Clearing it intentionally remains a real pending source edit after save and reopen.
         s.run("edit.setValue", &json!({"layer":id,"row":0,"field":"n","value":null}))?;
         let (text, report) = s.project.saved_text(None)?;
         assert!(report.notices().is_empty());
         let reopened = Project::from_json(&text)?;
         let layer = reopened.maps[0].layer(id).ok_or("no reopened layer")?;
-        assert_eq!(layer.edit_versions().ok_or("no baseline")?.changes(&layer.dataset.features).updates.len(), 1);
+        assert_eq!(layer.edit_versions().ok_or("no baseline")?.changes(layer.dataset.features.rows()).updates.len(), 1);
     }
     std::fs::remove_file(path).map_err(|e| e.to_string())?;
     Ok(())

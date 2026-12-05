@@ -375,7 +375,7 @@ fn pad(batch: &mut Batch, bytes: usize, fields: Option<usize>) -> Result<()> {
             batch.complete = false;
         }
         for feature in &mut batch.features {
-            feature.attrs.resize(fields, rustgis_data::Value::Null);
+            feature.fit_values(fields);
         }
     }
     Ok(())

@@ -247,8 +247,8 @@ fn a_streamed_export_writes_what_a_whole_export_writes() {
                     not_utf8: Vec::new(),
                     not_utf8_in: src.text_encoding(),
                     utc_dates,
-                    fine_dates: if ext == "gpkg" { crate::io::fine_dates(whole.features.iter(), &whole.fields) } else { Vec::new() },
-                    written_values: if ext == "fgb" { crate::io::written_values(whole.features.iter(), &whole.fields) } else { Vec::new() },
+                    fine_dates: if ext == "gpkg" { crate::io::fine_dates(whole.features.rows(), &whole.fields) } else { Vec::new() },
+                    written_values: if ext == "fgb" { crate::io::written_values(whole.features.rows(), &whole.fields) } else { Vec::new() },
                     date_messages: Vec::new(),
                     read_notes: Default::default(),
                 };

@@ -168,8 +168,8 @@ impl Cache {
         }
         Ok(())
     }
-    pub(crate) fn count_feature(&self, map: u64, layer: &rustgis_map::Layer, feature: &rustgis_data::Feature, counts: &mut Counts) {
-        self.count_geometry(map, layer, feature.id, feature.geometry.as_ref(), counts);
+    pub(crate) fn count_feature(&self, map: u64, layer: &rustgis_map::Layer, feature: rustgis_data::RowRef<'_>, counts: &mut Counts) {
+        self.count_geometry(map, layer, feature.id(), feature.geometry(), counts);
     }
     fn count_geometry(&self, map: u64, layer: &rustgis_map::Layer, id: u64, geometry: Option<&Geometry>, counts: &mut Counts) {
         let key = (map, layer.instance_id(), layer.replacement_revision(), id);

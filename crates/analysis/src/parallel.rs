@@ -174,7 +174,7 @@ pub(crate) fn try_map_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
     scratch: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    try_map_by(items, threads, BATCH, scratch, f)
+    try_map_by(items.len(), threads, BATCH, scratch, |state, i| f(state, i, &items[i]))
 }
 
 /// [`try_map_on`] with each thread taking one item at a time: for a few long items (a union of
@@ -185,27 +185,35 @@ pub(crate) fn try_map_each_on<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
     scratch: impl Fn() -> S + Sync,
     f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
-    try_map_by(items, threads, 1, scratch, f)
+    try_map_by(items.len(), threads, 1, scratch, |state, i| f(state, i, &items[i]))
 }
 
-/// [`try_map_on`], each thread taking `take` items at a time.
-fn try_map_by<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
-    items: &[T],
+/// [`try_map`] over positions, for callers whose items are read by index rather than held in a slice.
+pub(crate) fn try_map_indices<S, R: Send, E: Send + From<Cancelled>>(
+    len: usize,
+    min_items: usize,
+    scratch: impl Fn() -> S + Sync,
+    f: impl Fn(&mut S, usize) -> Result<R, E> + Sync,
+) -> Result<Vec<R>, E> {
+    try_map_by(len, threads_for(len, min_items), BATCH, scratch, f)
+}
+
+/// Maps by position, each thread taking `take` items at a time.
+fn try_map_by<S, R: Send, E: Send + From<Cancelled>>(
+    len: usize,
     threads: usize,
     take: usize,
     scratch: impl Fn() -> S + Sync,
-    f: impl Fn(&mut S, usize, &T) -> Result<R, E> + Sync,
+    f: impl Fn(&mut S, usize) -> Result<R, E> + Sync,
 ) -> Result<Vec<R>, E> {
     let take = take.max(1);
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    if threads <= 1 || items.len() <= 1 {
+    if threads <= 1 || len <= 1 {
         let mut s = scratch();
-        return items
-            .iter()
-            .enumerate()
-            .map(|(i, item)| {
+        return (0..len)
+            .map(|i| {
                 control::check()?;
-                let r = f(&mut s, i, item);
+                let r = f(&mut s, i);
                 control::advance(1);
                 r
             })
@@ -225,19 +233,21 @@ fn try_map_by<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
             let mut made = Vec::new();
             while !failed.load(Ordering::Relaxed) {
                 let from = next.fetch_add(take, Ordering::Relaxed);
-                let Some(batch) = items.get(from..items.len().min(from.saturating_add(take))).filter(|b| !b.is_empty()) else { break };
+                if from >= len {
+                    break;
+                }
                 // Cancel is looked at, and progress counted, item by item, as on one thread: an item
                 // can take long (a large zone, say), so a batch of them would hold both back.
-                for (k, item) in batch.iter().enumerate() {
+                for i in from..len.min(from.saturating_add(take)) {
                     if control::cancelled() {
                         failed.store(true, Ordering::Relaxed);
-                        return Err((from + k, Cancelled.into()));
+                        return Err((i, Cancelled.into()));
                     }
-                    match f(&mut s, from + k, item) {
-                        Ok(r) => made.push((from + k, r)),
+                    match f(&mut s, i) {
+                        Ok(r) => made.push((i, r)),
                         Err(e) => {
                             failed.store(true, Ordering::Relaxed);
-                            return Err((from + k, e));
+                            return Err((i, e));
                         }
                     }
                     control::advance(1);
@@ -258,7 +268,7 @@ fn try_map_by<T: Sync, S, R: Send, E: Send + From<Cancelled>>(
             parts.push(h.join().unwrap_or_else(|e| std::panic::resume_unwind(e)));
         }
     });
-    let mut made: Vec<(usize, R)> = Vec::with_capacity(items.len());
+    let mut made: Vec<(usize, R)> = Vec::with_capacity(len);
     let mut first: Option<(usize, E)> = None;
     for part in parts {
         match part {

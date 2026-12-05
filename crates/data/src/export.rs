@@ -312,11 +312,20 @@ fn write_chunks_as(
                 text += crate::io::TextLosses::of(&chunk, &layer.fields, geometry_type, ext, None);
             }
             if ext == "gpkg" {
-                crate::source::add_unread_dates(&mut utc_dates, &crate::io::offset_dates(chunk.iter(), &layer.fields));
-                crate::source::add_unread_dates(&mut fine_dates, &crate::io::fine_dates(chunk.iter(), &layer.fields));
+                crate::source::add_unread_dates(
+                    &mut utc_dates,
+                    &crate::io::offset_dates(chunk.iter().map(crate::Feature::as_row), &layer.fields),
+                );
+                crate::source::add_unread_dates(
+                    &mut fine_dates,
+                    &crate::io::fine_dates(chunk.iter().map(crate::Feature::as_row), &layer.fields),
+                );
             }
             if ext == "fgb" {
-                crate::source::add_unread_dates(&mut written_values, &crate::io::written_values(chunk.iter(), &layer.fields));
+                crate::source::add_unread_dates(
+                    &mut written_values,
+                    &crate::io::written_values(chunk.iter().map(crate::Feature::as_row), &layer.fields),
+                );
             }
             crate::progress::without_counting(|| add(&chunk))
         })?;

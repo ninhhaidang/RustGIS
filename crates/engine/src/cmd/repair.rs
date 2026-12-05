@@ -157,7 +157,7 @@ fn reload_input(s: &Session, p: &Value) -> Result<Input, String> {
         .to_string();
     let discard = super::b(p, "discardEdits") == Some(true);
     if let Some(edit) = &l.gpkg {
-        let changes = edit.versions.changes(&l.dataset.features);
+        let changes = edit.versions.changes(l.dataset.features.rows());
         if !changes.is_empty() && !discard {
             return Err(format!(
                 "{}: {} has {} inserts, {} updates and {} deletes pending; nothing was reloaded or saved. Confirm Discard Edits and Reload, or pass discardEdits:true",

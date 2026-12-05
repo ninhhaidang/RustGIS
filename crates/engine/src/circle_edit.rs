@@ -621,7 +621,7 @@ mod tests {
                 writable: true,
                 condition: None,
                 limit: 0,
-                versions: layer.dataset.features.iter().map(|f| (f.id, RowVersion { version: 1, hash: row_hash(f) })).collect(),
+                versions: layer.dataset.features.rows().map(|f| (f.id(), RowVersion { version: 1, hash: row_hash(f) })).collect(),
             });
             layer.selection = vec![1];
             s.run("edit.delete", &json!({})).unwrap();

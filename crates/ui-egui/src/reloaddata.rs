@@ -104,7 +104,7 @@ impl Form {
     fn pending<'a>(&self, s: &'a Session) -> Result<(&'a str, [usize; 3]), String> {
         let layer = self.target(s)?;
         let counts = layer.gpkg.as_ref().map_or([0; 3], |edit| {
-            let changes = edit.versions.changes(&layer.dataset.features);
+            let changes = edit.versions.changes(layer.dataset.features.rows());
             [changes.inserts.len(), changes.updates.len(), changes.deletes.len()]
         });
         Ok((layer.name.as_str(), counts))

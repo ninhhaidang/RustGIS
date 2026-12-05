@@ -6038,7 +6038,8 @@ fn render_frame(
                 let held = (crs != rustgis_data::raster::Crs::LonLat).then(|| flat.held(crs).ok()).flatten();
                 visit_complete(source.as_ref(), &mut |features| {
                     for feature in features {
-                        if let Some(g) = feature.geometry {
+                        let (_, geometry, _) = feature.into_parts();
+                        if let Some(g) = geometry {
                             let tolerance = rustgis_map::lod::tolerance(level);
                             let (counted, thinned) = if crs != rustgis_data::raster::Crs::LonLat {
                                 let Some(held) = &held else { continue };
@@ -8650,7 +8651,8 @@ fn layer_masks(
                         });
                         let result = visit_within(source.as_ref(), whole.as_ref(), &mut |features| {
                             for feature in features {
-                                if let Some(g) = feature.geometry {
+                                let (_, geometry, _) = feature.into_parts();
+                                if let Some(g) = geometry {
                                     let g = match (ctx.globe.is_some(), crs == rustgis_data::raster::Crs::LonLat) {
                                         (true, true) => g,
                                         (true, false) => match &to_lonlat {

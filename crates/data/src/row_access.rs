@@ -29,6 +29,11 @@ impl Feature {
         RowRef { row: self }
     }
 
+    /// Gives this standalone row exactly `width` values, padding with Null or cutting the last.
+    pub fn fit_values(&mut self, width: usize) {
+        self.attrs.resize(width, Value::Null);
+    }
+
     /// The row's id, geometry and values, moved out rather than cloned: for code that hands a
     /// batch's geometry or values on (a paste, an import, a streamed draw).
     pub fn into_parts(self) -> (u64, Option<Geometry>, Vec<Value>) {
@@ -161,10 +166,19 @@ impl Features {
         let changed = self.rows.iter().filter(|f| f.attrs.len() != width).count();
         if changed > 0 {
             for f in self.rows_mut() {
-                f.attrs.resize(width, Value::Null);
+                f.fit_values(width);
             }
         }
         changed
+    }
+
+    /// Pads row `row` with Null up to `width`, preserving any extra values.
+    pub fn pad_row_values(&mut self, row: usize, width: usize) {
+        if self.row(row).is_some_and(|f| f.values().len() < width)
+            && let Some(f) = self.rows_mut().get_mut(row)
+        {
+            f.fit_values(width);
+        }
     }
 
     /// Adds a column after the last, holding `value` in every row (Add Field): one new column

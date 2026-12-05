@@ -2028,7 +2028,7 @@ fn ordinary_projects_and_packages_keep_full_table_edit_links() {
         let layer = &opened.map().layers[0];
         assert_eq!(layer.dataset.features.len(), 10);
         let link = layer.gpkg.as_ref().unwrap();
-        assert!(link.versions.changes(&layer.dataset.features).is_empty());
+        assert!(link.versions.changes(layer.dataset.features.rows()).is_empty());
         assert!(!opened.notices_since(mark).iter().any(|notice| notice.text.contains("doesn't save to the table")));
     }
 }

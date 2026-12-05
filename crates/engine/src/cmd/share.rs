@@ -844,7 +844,7 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
         fine_dates, fine_dates_note, offset_dates, text_in_dates, text_in_dates_note, unheld_yes_no, unheld_yes_no_note, utc_dates_note,
     };
     if ext == "fgb" {
-        return rustgis_data::io::fgb_empty_dates_note(&ds.fields, &rustgis_data::io::written_values(ds.features.iter(), &ds.fields), path)
+        return rustgis_data::io::fgb_empty_dates_note(&ds.fields, &rustgis_data::io::written_values(ds.features.rows(), &ds.fields), path)
             .map(rustgis_data::loss::Note::plain)
             .into_iter()
             .collect();
@@ -852,12 +852,12 @@ pub fn gpkg_dates_note(ds: &rustgis_data::Dataset, ext: &str, path: &str) -> Vec
     if ext != "gpkg" {
         return Vec::new();
     }
-    let utc = utc_dates_note(&ds.fields, &offset_dates(ds.features.iter(), &ds.fields), path);
-    let fine = fine_dates_note(&ds.fields, &fine_dates(ds.features.iter(), &ds.fields), path);
+    let utc = utc_dates_note(&ds.fields, &offset_dates(ds.features.rows(), &ds.fields), path);
+    let fine = fine_dates_note(&ds.fields, &fine_dates(ds.features.rows(), &ds.fields), path);
     let yes_no = unheld_yes_no_note(&ds.fields, &unheld_yes_no(ds), path);
     utc.into_iter()
         .chain(fine)
-        .chain(text_in_dates_note(&ds.fields, &text_in_dates(ds.features.iter(), &ds.fields), path))
+        .chain(text_in_dates_note(&ds.fields, &text_in_dates(ds.features.rows(), &ds.fields), path))
         .chain(yes_no)
         .collect()
 }

@@ -427,7 +427,7 @@ pub(crate) fn join_field_prepared(
             }
         }
 
-        out_features.push(rustgis_data::Feature { id: t_feat.id(), geometry: t_feat.geometry().cloned(), attrs: new_attrs });
+        out_features.push(rustgis_data::Feature::new(t_feat.id(), t_feat.geometry().cloned(), new_attrs));
         crate::control::advance(1);
     }
 

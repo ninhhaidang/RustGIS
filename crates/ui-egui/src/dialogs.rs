@@ -6061,7 +6061,7 @@ mod tests {
                 f.id = (i + 1) as u64;
             }
         }
-        let baseline = versions_of(&ds.features, &Default::default(), &[(1, 1), (2, 1), (3, 1)].into_iter().collect());
+        let baseline = versions_of(ds.features.rows(), &Default::default(), &[(1, 1), (2, 1), (3, 1)].into_iter().collect());
         let id = app.session.map_mut().add_dataset(ds);
         app.session.map_mut().layer_mut(id).unwrap().postgis = Some(PostgisEdit {
             origin: PostgisOrigin { database: "postgres:host=127.0.0.1 dbname=test".into(), table: table.into(), family: None, crs: None },

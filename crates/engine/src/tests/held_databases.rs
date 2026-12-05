@@ -101,7 +101,7 @@ fn postgis_lv95_live() {
     }
     let baseline = s.map().layer(id).unwrap().dataset.features.clone();
     if let Some(pg) = s.map_mut().layer_mut(id).unwrap().postgis.as_mut() {
-        pg.versions = rustgis_map::source::versions_of(&baseline, &pg.versions, &Default::default());
+        pg.versions = rustgis_map::source::versions_of(baseline.rows(), &pg.versions, &Default::default());
     }
     let before = text(&mut db, 2);
     s.run("edit.setValue", &json!({"layer": "T", "row": row_of(&s, 2), "field": "name", "value": "Thoune"})).unwrap();
@@ -123,7 +123,7 @@ fn postgis_lv95_live() {
     }
     let baseline = s.map().layer(id).unwrap().dataset.features.clone();
     if let Some(pg) = s.map_mut().layer_mut(id).unwrap().postgis.as_mut() {
-        pg.versions = rustgis_map::source::versions_of(&baseline, &pg.versions, &Default::default());
+        pg.versions = rustgis_map::source::versions_of(baseline.rows(), &pg.versions, &Default::default());
     }
     let bytes = |db: &mut postgres::Client, id: i32| -> String {
         db.query_one(
@@ -211,9 +211,8 @@ fn a_geopackage_edit_session_works_in_the_tables_own_system() {
         let l = s.map_mut().layer_mut(id).unwrap();
         l.dataset = rustgis_data::io::project(&l.dataset, Crs::LonLat).unwrap();
         l.touch_geometry();
-        let features: Vec<_> = l.dataset.features.iter().cloned().collect();
         if let Some(g) = l.gpkg.as_mut() {
-            g.versions = rustgis_map::source::versions_of(&features, &g.versions, &Default::default());
+            g.versions = rustgis_map::source::versions_of(l.dataset.features.rows(), &g.versions, &Default::default());
         }
     }
     s.run("edit.setValue", &json!({"layer": "T", "row": row_of(&s, 2), "field": "name", "value": "Thoune"})).unwrap();
@@ -250,12 +249,11 @@ fn a_geopackage_layer_held_in_a_third_system_saves_twice_in_place() {
         let l = s.map_mut().layer_mut(id).unwrap();
         l.dataset = rustgis_data::io::project(&l.dataset, utm).unwrap();
         l.touch_geometry();
-        let features: Vec<_> = l.dataset.features.iter().cloned().collect();
         if let Some(g) = l.gpkg.as_mut() {
-            g.versions = rustgis_map::source::versions_of(&features, &g.versions, &Default::default());
+            g.versions = rustgis_map::source::versions_of(l.dataset.features.rows(), &g.versions, &Default::default());
         }
-        let Some(Geometry::Point(c)) = features[0].geometry.clone() else { panic!() };
-        c
+        let Some(Geometry::Point(c)) = l.dataset.features.geometry(0) else { panic!() };
+        *c
     };
     let blob = || -> Vec<u8> {
         let db = rusqlite::Connection::open(&path).unwrap();
@@ -301,9 +299,8 @@ fn a_geopackage_save_names_a_new_feature_as_one() {
         let l = s.map_mut().layer_mut(id).unwrap();
         l.dataset = rustgis_data::io::project(&l.dataset, utm).unwrap();
         l.touch_geometry();
-        let features: Vec<_> = l.dataset.features.iter().cloned().collect();
         if let Some(g) = l.gpkg.as_mut() {
-            g.versions = rustgis_map::source::versions_of(&features, &g.versions, &Default::default());
+            g.versions = rustgis_map::source::versions_of(l.dataset.features.rows(), &g.versions, &Default::default());
         }
         id
     };

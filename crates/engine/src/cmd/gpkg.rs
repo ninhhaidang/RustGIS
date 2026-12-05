@@ -68,7 +68,7 @@ fn gpkg_layer(s: &Session, p: &Value) -> Result<(u32, String, rustgis_map::sourc
 fn pending_edits(s: &mut Session, p: &Value) -> CmdResult {
     let (id, name, edit) = gpkg_layer(s, p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let c = edit.versions.changes(&l.dataset.features);
+    let c = edit.versions.changes(l.dataset.features.rows());
     Ok(json!({"layer": name, "file": edit.path, "table": edit.table,
         "inserts": c.inserts.len(), "updates": c.updates.len(), "deletes": c.deletes.len(), "writable": edit.writable}))
 }
@@ -119,7 +119,7 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
         ds.source = Some(path.clone());
         let n = editable.features.len();
         let read = editable.versions.iter().copied().collect();
-        let versions = versions_of(&editable.features, &Default::default(), &read);
+        let versions = versions_of(editable.features.iter().map(rustgis_data::Feature::as_row), &Default::default(), &read);
         ds.features = editable.features.into();
         for note in &info.notes {
             s.say(note.clone().prefixed(&name));
@@ -248,7 +248,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         use std::path::Path;
         let (id, name, edit) = gpkg_layer(s, p)?;
         let l = s.map().layer(id).ok_or("no such layer")?;
-        let changes = edit.versions.changes(&l.dataset.features);
+        let changes = edit.versions.changes(l.dataset.features.rows());
         let fields = l.dataset.fields.clone();
         if changes.is_empty() {
             s.notify(format!("{name}: no edits to save"), false);
@@ -308,13 +308,11 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let rounded_dates = saved_rows.rounded_dates;
         let not_utf8 = saved_rows.not_utf8;
         let unread_dates = saved_rows.unread_dates;
-        let mut stored: std::collections::HashMap<_, _> = saved_rows.features.into_iter().map(|f| (f.id, f)).collect();
+        let mut stored: std::collections::HashMap<_, _> = saved_rows.features.into_iter().map(|f| (f.as_row().id(), f)).collect();
         let versions = saved.versions.iter().copied().collect();
         if let Some(l) = s.map_mut().layer_mut(id) {
             for (row, (_, key)) in rows.iter().zip(&saved.inserted) {
-                if let Some(f) = l.dataset.features.get_mut(*row) {
-                    f.id = *key;
-                }
+                l.dataset.features.set_id(*row, *key);
             }
             let mut geometry_changed = false;
             if !saved_rows.removed.is_empty() {
@@ -328,15 +326,17 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
                         l.dataset.features.rows().enumerate().filter_map(|(row, f)| selected.contains(&f.id()).then_some(row)).collect();
                 }
             }
-            for feature in l.dataset.features.iter_mut() {
-                if let Some(mut row) = stored.remove(&feature.id) {
-                    for &i in &saved_rows.unstored_fields {
-                        if let (Some(stored), Some(local)) = (row.attrs.get_mut(i), feature.attrs.get_mut(i)) {
-                            std::mem::swap(stored, local);
+            for i in 0..l.dataset.features.len() {
+                let Some(local) = l.dataset.features.row(i) else { continue };
+                let Some(row) = stored.remove(&local.id()) else { continue };
+                geometry_changed |= row.as_row().geometry() != local.geometry();
+                if let Ok(old) = l.dataset.features.replace_row(i, row) {
+                    let (_, _, mut values) = old.into_parts();
+                    for &field in &saved_rows.unstored_fields {
+                        if let Some(value) = values.get_mut(field) {
+                            l.dataset.features.set_value(i, field, std::mem::take(value));
                         }
                     }
-                    geometry_changed |= row.geometry != feature.geometry;
-                    *feature = row;
                 }
             }
             for (key, _) in &edits.deletes {
@@ -348,7 +348,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             if geometry_changed {
                 l.touch_geometry();
             }
-            let baseline = versions_of(&l.dataset.features, &edit.versions, &versions);
+            let baseline = versions_of(l.dataset.features.rows(), &edit.versions, &versions);
             if let Some(g) = &mut l.gpkg {
                 g.versions = baseline;
                 g.revision = saved_rows.revision;
@@ -430,7 +430,7 @@ pub(super) fn read_candidate(name: &str, edit: &rustgis_map::source::GpkgEdit) -
         m,
         revision: editable.revision,
         writable: editable.writable,
-        versions: versions_of(&ds.features, &Default::default(), &read),
+        versions: versions_of(ds.features.rows(), &Default::default(), &read),
         ..edit.clone()
     };
     let mut notes = info.notes.clone();

@@ -190,7 +190,7 @@ fn segment_feature<'a>(
     parts.try_reserve_exact(1)?;
     parts.push(coords);
     let attrs = clone_attrs(own, width)?;
-    Ok(Feature { id, geometry: Some(Geometry::Line(parts)), attrs })
+    Ok(Feature::new(id, Some(Geometry::Line(parts)), attrs))
 }
 
 /// Copies schema-width attributes fallibly, including text, and pads missing values with null.

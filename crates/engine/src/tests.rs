@@ -51949,7 +51949,7 @@ fn postgis_edits_are_counted_and_checked() {
     for (i, n) in ["a", "b", "c"].iter().enumerate() {
         ds.push_next(Some(Geometry::Point(Coord { x: i as f64, y: 0.0 })), vec![Value::Int(i as i64 + 1), Value::Text(n.to_string())]);
     }
-    let versions = ds.features.iter().map(|f| (f.id, RowVersion { version: 7, hash: row_hash(f) })).collect();
+    let versions = ds.features.rows().map(|f| (f.id(), RowVersion { version: 7, hash: row_hash(f) })).collect();
     let id = crate::cmd::layer::add_dataset(&mut s, ds);
     s.map_mut().layer_mut(id).unwrap().postgis = Some(PostgisEdit {
         origin: PostgisOrigin {

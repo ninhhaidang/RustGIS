@@ -5678,11 +5678,11 @@ pub fn dates_as_text_note(fields: &[Field], target: &str) -> Option<String> {
 
 /// Counts, for each field, the date-times at an offset other than UTC's (`+02:00`), which a
 /// GeoPackage holds in UTC: the moment is kept, the offset it was shown at isn't.
-pub fn offset_dates<'a>(features: impl IntoIterator<Item = &'a crate::Feature>, fields: &[Field]) -> Vec<usize> {
+pub fn offset_dates<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field]) -> Vec<usize> {
     let offset = |v: &Value| matches!(v, Value::DateTime(t) if t.offset().is_some_and(|o| o != 0));
     let mut counts = vec![0usize; fields.len()];
     for f in features {
-        for ((n, field), v) in counts.iter_mut().zip(fields).zip(&f.attrs) {
+        for ((n, field), v) in counts.iter_mut().zip(fields).zip(f.values()) {
             // Text in a date field that reads as a date is written as that date (as a read takes it).
             let text = matches!(v, Value::Text(t) if field.ty.is_temporal() && offset(&Value::parse_stored_counted(t, field.ty).0));
             if offset(v) || text {
@@ -5712,10 +5712,10 @@ pub(crate) fn past_millisecond(v: &Value, ty: FieldType) -> bool {
 
 /// Counts, for each field, the date-times with digits past the millisecond, which a GeoPackage
 /// holds rounded to the millisecond.
-pub fn fine_dates<'a>(features: impl IntoIterator<Item = &'a crate::Feature>, fields: &[Field]) -> Vec<usize> {
+pub fn fine_dates<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field]) -> Vec<usize> {
     let mut counts = vec![0usize; fields.len()];
     for f in features {
-        for ((n, field), v) in counts.iter_mut().zip(fields).zip(&f.attrs) {
+        for ((n, field), v) in counts.iter_mut().zip(fields).zip(f.values()) {
             *n += usize::from(past_millisecond(v, field.ty));
         }
     }
@@ -5757,10 +5757,10 @@ pub fn utc_dates_note(fields: &[Field], counts: &[usize], target: &str) -> Optio
 
 /// Counts, for each field, the values a FlatGeobuf export writes: non-null ones of features that
 /// have geometry (the others aren't in the file).
-pub fn written_values<'a>(features: impl IntoIterator<Item = &'a crate::Feature>, fields: &[Field]) -> Vec<usize> {
+pub fn written_values<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field]) -> Vec<usize> {
     let mut counts = vec![0usize; fields.len()];
-    for f in features.into_iter().filter(|f| f.geometry.is_some()) {
-        for (n, v) in counts.iter_mut().zip(&f.attrs) {
+    for f in features.into_iter().filter(|f| f.geometry().is_some()) {
+        for (n, v) in counts.iter_mut().zip(f.values()) {
             *n += usize::from(!v.is_null());
         }
     }
@@ -5788,10 +5788,10 @@ pub fn fgb_empty_dates_note(fields: &[Field], written: &[usize], target: &str) -
 /// Counts, for each date field, the values in it that a GeoPackage export writes in a form a read
 /// gives back as null: text that isn't a date, a number or yes/no, and a date-time with a time or
 /// zone in a date field.
-pub fn text_in_dates<'a>(features: impl IntoIterator<Item = &'a crate::Feature>, fields: &[Field]) -> Vec<usize> {
+pub fn text_in_dates<'a>(features: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field]) -> Vec<usize> {
     let mut counts = vec![0usize; fields.len()];
     for f in features {
-        for ((n, field), v) in counts.iter_mut().zip(fields).zip(&f.attrs) {
+        for ((n, field), v) in counts.iter_mut().zip(fields).zip(f.values()) {
             let text = matches!(v, Value::Text(t) if !v.asks_null() && Value::parse_stored_counted(t, field.ty).0.is_null());
             let moment = field.ty == FieldType::Date && matches!(v, Value::DateTime(t) if !t.is_date());
             let other = matches!(v, Value::Int(_) | Value::Float(_) | Value::Bool(_));

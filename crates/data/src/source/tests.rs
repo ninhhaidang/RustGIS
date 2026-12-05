@@ -4331,8 +4331,8 @@ fn geopackage_writes_fine_date_time_text_as_a_date_time() {
     let path = workspace.path().join("fine.gpkg");
     let mut ds = Dataset::new("fine", GeometryType::Point, vec![Field::new("seen", FieldType::DateTime)]);
     ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Text("2026-03-05T14:30:00.1234567Z".into())]);
-    assert_eq!(crate::io::fine_dates(ds.features.iter(), &ds.fields), [1]);
-    assert_eq!(crate::io::text_in_dates(ds.features.iter(), &ds.fields), [0], "a read takes it as a date-time");
+    assert_eq!(crate::io::fine_dates(ds.features.rows(), &ds.fields), [1]);
+    assert_eq!(crate::io::text_in_dates(ds.features.rows(), &ds.fields), [0], "a read takes it as a date-time");
     crate::io::write_path(&ds, &path).unwrap();
     let stored: String = rusqlite::Connection::open(&path).unwrap().query_row("SELECT seen FROM fine", [], |r| r.get(0)).unwrap();
     assert_eq!(stored, "2026-03-05T14:30:00.123Z");
@@ -4550,19 +4550,19 @@ fn geopackage_dates_are_written_and_read_as_dates() {
     }
     crate::io::write_path(&permits, &path).unwrap();
     assert_eq!(
-        crate::io::utc_dates_note(&permits.fields, &crate::io::offset_dates(permits.features.iter(), &permits.fields), "permits.gpkg")
+        crate::io::utc_dates_note(&permits.fields, &crate::io::offset_dates(permits.features.rows(), &permits.fields), "permits.gpkg")
             .as_ref()
             .map(crate::loss::Note::as_str),
         Some("permits.gpkg: 1 date-time was written in UTC, as GeoPackage stores them, without their own offsets, in 'seen'")
     );
     // Milliseconds are all a DATETIME holds: finer digits are rounded, and said; none lost, none said.
-    assert_eq!(crate::io::fine_dates(permits.features.iter(), &permits.fields), [0, 0]);
+    assert_eq!(crate::io::fine_dates(permits.features.rows(), &permits.fields), [0, 0]);
     let mut fine = Dataset::new("fine", GeometryType::Point, permits.fields.clone());
     for t in ["2026-03-05T14:30:00.000750+02:00", "2026-03-05T14:30:00.000400", "9999-12-31T23:59:59.999999Z", "2026-03-05T14:30:00.5"] {
         fine.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Null, at(t)]);
     }
     assert_eq!(
-        crate::io::fine_dates_note(&fine.fields, &crate::io::fine_dates(fine.features.iter(), &fine.fields), "fine.gpkg")
+        crate::io::fine_dates_note(&fine.fields, &crate::io::fine_dates(fine.features.rows(), &fine.fields), "fine.gpkg")
             .as_ref()
             .map(crate::loss::Note::as_str),
         Some("fine.gpkg: 3 date-times were rounded to the millisecond, as GeoPackage stores them, in 'seen'")
@@ -4616,8 +4616,8 @@ fn geopackage_dates_are_written_and_read_as_dates() {
     // time in one, which reads back empty too.
     let mut moment = Dataset::new("m", GeometryType::None, permits.fields.clone());
     moment.push(None, vec![at("2026-03-05T14:30:00"), Value::Int(1_772_700_000)]);
-    assert_eq!(crate::io::text_in_dates(moment.features.iter(), &moment.fields), [1, 1]);
-    let text = crate::io::text_in_dates(permits.features.iter(), &permits.fields);
+    assert_eq!(crate::io::text_in_dates(moment.features.rows(), &moment.fields), [1, 1]);
+    let text = crate::io::text_in_dates(permits.features.rows(), &permits.fields);
     assert_eq!(
         crate::io::text_in_dates_note(&permits.fields, &text, "permits.gpkg").as_ref().map(crate::loss::Note::as_str),
         Some("permits.gpkg: 2 values aren't dates and were written as they are, and read back empty, in 'issued', 'seen'")
@@ -5149,13 +5149,13 @@ fn geopackage_keeps_a_moment_in_a_date_field_from_becoming_a_day() {
     let path = workspace.path().join("days.gpkg");
     let mut ds = Dataset::new("days", GeometryType::Point, vec![Field::new("day", FieldType::Date)]);
     ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::parse("2026-03-05T00:00:00.000400", FieldType::DateTime)]);
-    assert_eq!(crate::io::text_in_dates(ds.features.iter(), &ds.fields), [1]);
+    assert_eq!(crate::io::text_in_dates(ds.features.rows(), &ds.fields), [1]);
     // Said once, as a value that reads as null: it isn't rounded to the millisecond.
-    assert_eq!(crate::io::fine_dates(ds.features.iter(), &ds.fields), [0]);
+    assert_eq!(crate::io::fine_dates(ds.features.rows(), &ds.fields), [0]);
     // In a text field, the same date-time is written to the millisecond, and counted.
     let mut text = Dataset::new("days", GeometryType::Point, vec![Field::new("day", FieldType::Text)]);
     text.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), ds.features[0].attrs.clone());
-    assert_eq!(crate::io::fine_dates(text.features.iter(), &text.fields), [1]);
+    assert_eq!(crate::io::fine_dates(text.features.rows(), &text.fields), [1]);
     crate::io::write_path(&ds, &path).unwrap();
     let (back, _) = crate::io::read_path(&path).unwrap();
     assert!(back.value(0, 0).is_null(), "{:?}", back.value(0, 0));

@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use crate::projection::Flat;
+use rustgis_data::RowRef;
 use rustgis_data::source::{Batch, FeatureSource, Request, SourceInfo, WindowRowOrder};
 use rustgis_geom::{Coord, Extent};
 use serde::{Deserialize, Serialize};
@@ -363,7 +364,14 @@ fn fnv1a(h: u64, bytes: &[u8]) -> u64 {
 /// How a loaded row is told apart from the same row edited: a hash of its geometry and
 /// attributes (FNV-1a over their JSON, the same in every build). Non-finite attributes also
 /// contribute their position and native bits, since output JSON substitutes Null for them.
-pub fn row_hash(f: &rustgis_data::Feature) -> u64 {
+pub fn row_hash(f: RowRef<'_>) -> u64 {
+    struct Values<'a>(RowRef<'a>);
+    impl Serialize for Values<'_> {
+        fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+            serializer.collect_seq(self.0.values())
+        }
+    }
+
     /// FNV-1a over the bytes written to it, kept as they come (no buffer per row).
     struct Fnv(u64);
     impl Fnv {
@@ -383,10 +391,10 @@ pub fn row_hash(f: &rustgis_data::Feature) -> u64 {
     }
     let mut h = Fnv(FNV_OFFSET);
     // As before, a row that can't be written hashes as no bytes.
-    if serde_json::to_writer(&mut h, &(&f.geometry, &f.attrs)).is_err() {
+    if serde_json::to_writer(&mut h, &(f.geometry(), Values(f))).is_err() {
         return FNV_OFFSET;
     }
-    for (index, value) in f.attrs.iter().enumerate() {
+    for (index, value) in f.values().enumerate() {
         if let rustgis_data::Value::Float(number) = value
             && !number.is_finite()
         {
@@ -488,19 +496,19 @@ impl RowChanges {
 impl Versions {
     /// What changed in `features` since the rows were read. A feature whose id is a loaded row's
     /// is that row (once: a copy with the same id is new).
-    pub fn changes(&self, features: &[rustgis_data::Feature]) -> RowChanges {
+    pub fn changes<'a>(&self, features: impl IntoIterator<Item = RowRef<'a>>) -> RowChanges {
         let mut out = RowChanges::default();
         let mut seen = std::collections::HashSet::new();
-        for (i, f) in features.iter().enumerate() {
-            let id = f.as_row().id();
+        for (i, f) in features.into_iter().enumerate() {
+            let id = f.id();
             match self.get(id) {
                 Some(row) if seen.insert(id) => {
                     if row_hash(f) != row.hash {
-                        out.updates.push((f.clone(), row.version));
+                        out.updates.push((f.to_feature(), row.version));
                     }
                 }
                 _ => {
-                    out.inserts.push(f.clone());
+                    out.inserts.push(f.to_feature());
                     out.insert_rows.push(i);
                 }
             }
@@ -511,12 +519,16 @@ impl Versions {
 }
 
 /// The loaded rows' new baseline after a save or load.
-pub fn versions_of(features: &[rustgis_data::Feature], old: &Versions, saved: &std::collections::HashMap<u64, i64>) -> Versions {
+pub fn versions_of<'a>(
+    features: impl IntoIterator<Item = RowRef<'a>>,
+    old: &Versions,
+    saved: &std::collections::HashMap<u64, i64>,
+) -> Versions {
     let mut seen = std::collections::HashSet::new();
     features
-        .iter()
+        .into_iter()
         .filter_map(|f| {
-            let id = f.as_row().id();
+            let id = f.id();
             let version = saved.get(&id).copied().or_else(|| old.get(id).map(|r| r.version))?;
             seen.insert(id).then(|| (id, RowVersion { version, hash: row_hash(f) }))
         })
@@ -3008,9 +3020,9 @@ mod tests {
         };
         let bytes = serde_json::to_vec(&(&f.geometry, &f.attrs)).unwrap();
         let fnv = bytes.iter().fold(0xcbf2_9ce4_8422_2325_u64, |h, b| (h ^ u64::from(*b)).wrapping_mul(0x0100_0000_01b3));
-        assert_eq!(super::row_hash(&f), fnv);
+        assert_eq!(super::row_hash(f.as_row()), fnv);
         // And the value itself: a change in how rows are written would show every saved row edited.
-        assert_eq!(super::row_hash(&f), 8_547_063_913_914_077_080);
+        assert_eq!(super::row_hash(f.as_row()), 8_547_063_913_914_077_080);
     }
 
     /// Clearing a non-finite source cell is a write-back update even though output JSON uses Null.
@@ -3019,10 +3031,11 @@ mod tests {
         use rustgis_data::{Feature, Value};
         for number in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
             let loaded = Feature { id: 1, geometry: None, attrs: vec![Value::Float(number)] };
-            let versions: super::Versions = [(1, super::RowVersion { version: 7, hash: super::row_hash(&loaded) })].into_iter().collect();
-            assert!(versions.changes(std::slice::from_ref(&loaded)).is_empty());
+            let versions: super::Versions =
+                [(1, super::RowVersion { version: 7, hash: super::row_hash(loaded.as_row()) })].into_iter().collect();
+            assert!(versions.changes([loaded.as_row()]).is_empty());
             let cleared = Feature { attrs: vec![Value::Null], ..loaded };
-            let changes = versions.changes(std::slice::from_ref(&cleared));
+            let changes = versions.changes([cleared.as_row()]);
             assert_eq!(changes.updates.iter().map(|(feature, version)| (feature.id, *version)).collect::<Vec<_>>(), [(1, 7)]);
             assert_eq!(changes.updates[0].0.attrs, [Value::Null]);
         }
@@ -3044,17 +3057,20 @@ mod tests {
             writable: true,
             condition: None,
             limit: 0,
-            versions: loaded.iter().map(|f| (f.id, super::RowVersion { version: f.id as i64 * 10, hash: super::row_hash(f) })).collect(),
+            versions: loaded
+                .iter()
+                .map(|f| (f.id, super::RowVersion { version: f.id as i64 * 10, hash: super::row_hash(f.as_row()) }))
+                .collect(),
         };
-        assert!(edit.versions.changes(&loaded).is_empty());
+        assert!(edit.versions.changes(loaded.iter().map(Feature::as_row)).is_empty());
         // Row 1 as it was, row 2 renamed, row 3 deleted, a new feature and a copy of row 1.
         let now = [row(1, "a"), row(2, "bee"), row(9, "new"), row(1, "copy")];
-        let c = edit.versions.changes(&now);
+        let c = edit.versions.changes(now.iter().map(Feature::as_row));
         assert_eq!(c.updates.iter().map(|(f, v)| (f.id, *v)).collect::<Vec<_>>(), vec![(2, 20)]);
         assert_eq!(c.deletes, vec![(3, 30)]);
         assert_eq!(c.inserts.iter().map(|f| f.id).collect::<Vec<_>>(), vec![9, 1]);
         assert_eq!(c.insert_rows, vec![2, 3]);
         // The hash is the same however often it is taken.
-        assert_eq!(super::row_hash(&now[1]), super::row_hash(&row(2, "bee")));
+        assert_eq!(super::row_hash(now[1].as_row()), super::row_hash(row(2, "bee").as_row()));
     }
 }

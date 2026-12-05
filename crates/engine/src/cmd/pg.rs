@@ -69,7 +69,7 @@ fn postgis_layer(s: &Session, p: &Value) -> Result<(u32, String, rustgis_map::so
 fn pending_edits(s: &mut Session, p: &Value) -> CmdResult {
     let (id, name, edit) = postgis_layer(s, p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let c = edit.versions.changes(&l.dataset.features);
+    let c = edit.versions.changes(l.dataset.features.rows());
     Ok(serde_json::json!({
         "layer": name,
         "table": edit.origin.table,
@@ -93,7 +93,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         use rustgis_data::source::{duckdb::Database, postgis};
         let (id, name, edit) = postgis_layer(s, p)?;
         let l = s.map().layer(id).ok_or("no such layer")?;
-        let changes = edit.versions.changes(&l.dataset.features);
+        let changes = edit.versions.changes(l.dataset.features.rows());
         let fields = l.dataset.fields.clone();
         if changes.is_empty() {
             s.notify(format!("{name}: no edits to save"), false);
@@ -154,7 +154,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
                     l.dataset.features.set_value(*row, i, rustgis_data::Value::Int(key.cast_signed()));
                 }
             }
-            let baseline = rustgis_map::source::versions_of(&l.dataset.features, &edit.versions, &versions);
+            let baseline = rustgis_map::source::versions_of(l.dataset.features.rows(), &edit.versions, &versions);
             if let Some(pg) = l.postgis.as_mut() {
                 pg.versions = baseline;
             }
@@ -225,7 +225,7 @@ fn discard_edits(s: &mut Session, p: &Value) -> CmdResult {
         l.dataset.held_in = src.coord_crs();
         l.selection.clear();
         l.touch_geometry();
-        let baseline = rustgis_map::source::versions_of(&l.dataset.features, &Default::default(), &read);
+        let baseline = rustgis_map::source::versions_of(l.dataset.features.rows(), &Default::default(), &read);
         if let Some(pg) = l.postgis.as_mut() {
             pg.versions = baseline;
             pg.writable = editable.writable;
@@ -403,7 +403,8 @@ fn add_layer(s: &mut Session, p: &Value) -> CmdResult {
             ds.held_in = src.coord_crs();
             let n = editable.features.len() as u64;
             let read: std::collections::HashMap<u64, i64> = editable.versions.iter().copied().collect();
-            let versions = rustgis_map::source::versions_of(&editable.features, &Default::default(), &read);
+            let versions =
+                rustgis_map::source::versions_of(editable.features.iter().map(rustgis_data::Feature::as_row), &Default::default(), &read);
             ds.features = editable.features.into();
             if n < editable.matched {
                 s.notify(
