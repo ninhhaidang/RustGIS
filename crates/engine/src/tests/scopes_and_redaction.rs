@@ -1498,6 +1498,22 @@ fn earthdata_status_guards_keychain_restore_by_scope_and_opt_in() {
 }
 
 #[test]
+fn relief_preset_saves_and_removals_require_reserved() {
+    let mut s = Session::new(Project::default());
+    let spec = *s.registry.get("raster.saveReliefPreset").unwrap();
+    assert!(!command_effects(&spec, &json!({})).contains(Effect::Reserved), "nothing asked, nothing written");
+    for mutation in [json!({"save": "Mine"}), json!({"remove": "Mine"})] {
+        assert!(command_effects(&spec, &mutation).contains(Effect::Reserved), "expected Reserved for {mutation}");
+        assert!(
+            s.run_scoped(agent_scope(AgentAccess::Allow, "relief-agent"), &Call::command("raster.saveReliefPreset", mutation.clone()))
+                .is_err()
+        );
+        let (asst, _) = assistant_scope(7714);
+        assert!(matches!(s.review(&asst, &Call::command("raster.saveReliefPreset", mutation)), Outcome::NeedsApproval(_)));
+    }
+}
+
+#[test]
 fn layout_arrangement_mutations_require_reserved_while_listing_is_read_only() {
     let mut s = Session::new(Project::default());
     let spec = s.registry.get("layout.arrangement").unwrap();

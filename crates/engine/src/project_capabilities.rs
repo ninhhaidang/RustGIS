@@ -520,9 +520,20 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("shaded-relief-terrain-type", command_sets_terrain_type),
     ("shaded-relief-generalize", command_sets_generalize),
     ("shaded-relief-flats", command_sets_flats),
+    ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("layout-publication-crs", command_gives_publication_crs),
 ];
+
+/// A saved `raster.reliefPreset` or `raster.saveReliefPreset` step (#3150), whatever it names: an
+/// older reader has no such command, so the step would fail where it runs.
+fn command_uses_relief_preset(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.reliefPreset" | "raster.saveReliefPreset" => true,
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_relief_preset)),
+        _ => false,
+    }
+}
 
 /// A saved `raster.symbology` that sets a Shaded Relief's detail on flat ground (#3143): an older
 /// reader runs it without the key, saying nothing, so flat ground would be drawn even. Read as the
@@ -3589,6 +3600,9 @@ mod tests {
             // the default's; false, null and an amount of 0 are the none an older reader draws, and
             // a refused one is never saved.
             (&["shaded-relief-flats"], "raster.symbology", json!({"type": "shadedRelief", "flats": {"amount": 0.5, "size": 4}})),
+            // Commands an older reader doesn't have, whatever they are given.
+            (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "classic"})),
+            (&["raster-relief-preset"], "raster.saveReliefPreset", json!({"remove": "Mine"})),
             (&["shaded-relief-flats"], "raster.symbology", json!({"type": "shadedRelief", "flats": {}})),
             (&["shaded-relief-flats"], "raster.symbology", json!({"type": "hillshade", "flats": {"amount": "0.5"}})),
             (&[], "raster.symbology", json!({"type": "shadedRelief", "flats": {"amount": 0}})),

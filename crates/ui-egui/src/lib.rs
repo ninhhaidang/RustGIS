@@ -386,6 +386,8 @@ const RASTER_DEFAULTS_PREF: &str = "raster_default_style";
 const LAYOUT_FAVOURITE_PREF: &str = "layout_favourite_arrangement";
 /// The preference holding the arrangements of publication layouts saved by name.
 const LAYOUT_ARRANGEMENTS_PREF: &str = "layout_saved_arrangements";
+/// The Shaded Relief presets saved by name (`raster.saveReliefPreset`, #3150).
+const RELIEF_PRESETS_PREF: &str = "relief_saved_presets";
 
 /// A result an asynchronous service fills in when it's done (the app polls it each frame).
 pub type Slot<T> = std::sync::Arc<std::sync::Mutex<Option<T>>>;
@@ -1390,6 +1392,10 @@ pub struct UiState {
     pub layout_arrangements_unread: serde_json::Map<String, Value>,
     /// That preference couldn't be read at all: it is left as it is, never saved over.
     pub layout_arrangements_unreadable: bool,
+    /// The relief presets as last kept with the preferences (#3150).
+    pub relief_presets_saved: serde_json::Map<String, Value>,
+    /// The saved relief presets couldn't be read: never saved over this session.
+    pub relief_presets_unreadable: bool,
     /// Home › Add › Add Data › Zarr…: its store, choices and fetches.
     pub zarr: zarrui::State,
     /// Independent Zarr reads for imported GeoLibre layers; does not share the picker state.
@@ -1572,6 +1578,8 @@ impl Default for UiState {
             layout_arrangements_saved: Default::default(),
             layout_arrangements_unread: Default::default(),
             layout_arrangements_unreadable: false,
+            relief_presets_saved: Default::default(),
+            relief_presets_unreadable: false,
             zarr: Default::default(),
             geolibre_zarr: Vec::new(),
             hidden_tabs: Vec::new(),
@@ -2087,6 +2095,7 @@ impl RustGisApp {
             keymap: keymap::Keymap::new(&s.registry),
             layout_favourite_saved: s.layout_favourite.clone(),
             layout_arrangements_saved: s.layout_arrangements.clone(),
+            relief_presets_saved: s.relief_presets.clone(),
             // The project open now: reads registered before the first frame are for it.
             reads_opened: s.opened,
             ..UiState::default()
@@ -2306,6 +2315,32 @@ impl RustGisApp {
             }
         }
         self.ui.layout_arrangements_saved = self.session.layout_arrangements.clone();
+        // The relief presets saved by name (#3150): those this version can't use are said, and kept
+        // as they are with the preference; text that isn't a list of them is never saved over.
+        if let Some(text) = self.services.load_pref.as_ref().and_then(|load| load(RELIEF_PRESETS_PREF)) {
+            match rustgis_engine::cmd::relief_presets::read_saved(&text) {
+                Some((kept, unread)) => {
+                    if !unread.is_empty() {
+                        self.session.notify(
+                            crate::i18n::fmt(
+                                "Saved relief presets left out: {count} (not usable by this version, a second name for one kept, or past the limit of 50). They are kept with the preferences.",
+                                &[("count", &unread.len().to_string())],
+                            ),
+                            false,
+                        );
+                    }
+                    (self.session.relief_presets, self.session.relief_presets_unread) = (kept, unread);
+                }
+                None => {
+                    self.ui.relief_presets_unreadable = true;
+                    self.session.notify(
+                        tl!("The saved relief presets can't be read: they are left as they are, and presets saved now last only until the app closes.").to_string(),
+                        false,
+                    );
+                }
+            }
+        }
+        self.ui.relief_presets_saved = self.session.relief_presets.clone();
         // The favourite arrangement of publication layouts; one no longer valid is passed over,
         // said, and classic used.
         if let Some(text) = self.services.load_pref.as_ref().and_then(|load| load(LAYOUT_FAVOURITE_PREF)) {
@@ -4280,6 +4315,7 @@ impl RustGisApp {
         sourcespane::save_connections(self);
         self.save_raster_defaults();
         self.save_layout_favourite();
+        self.save_relief_presets();
         r
     }
 
@@ -4399,6 +4435,43 @@ impl RustGisApp {
             let mut again = params.clone();
             if let Some(o) = again.as_object_mut() {
                 o.remove("ran");
+            }
+            finished = again;
+            (id, &finished)
+        } else if id == "raster.reliefPreset" {
+            // A preset is named: a saved one lives in this app's preferences, and a built-in one
+            // may change between versions. The step holds the settings it applied (those given
+            // with it, as they are), so a replay elsewhere lights the layer the same.
+            let mut again = params.clone();
+            if params.get("settings").is_none_or(Value::is_null) {
+                let name = params.get("preset").and_then(Value::as_str).unwrap_or_default();
+                let settings = rustgis_engine::cmd::relief_presets::settings_of(&self.session, name);
+                if let (Some(o), Some(settings)) = (again.as_object_mut(), settings) {
+                    o.insert("settings".into(), Value::Object(settings));
+                }
+            }
+            // The pane names the layer by its id, which another map's layer can have: the step
+            // names it by its name, unless another layer of the map shares that name (case aside).
+            // Then a name would replay on the first of them, so the id is kept and that is said,
+            // once a recording for each name (on another map the id may be another layer's).
+            let map = self.session.map();
+            let named = params.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()).and_then(|id| map.layer(id));
+            let shared = named.filter(|l| map.layers.iter().filter(|o| o.name.eq_ignore_ascii_case(&l.name)).count() > 1);
+            match (named.map(|l| l.name.clone()), shared.is_some()) {
+                (Some(name), false) => {
+                    if let Some(o) = again.as_object_mut() {
+                        o.insert("layer".into(), json!(name));
+                    }
+                }
+                (Some(name), true) if !self.ws.recording_shared_said.contains(&name) => {
+                    let text = crate::i18n::fmt(
+                        "Two layers are named {name}: the step names this one by its number, which may be another layer's when it replays on another map. Rename one to tell them apart.",
+                        &[("name", &name)],
+                    );
+                    self.session.notify(text, false);
+                    self.ws.recording_shared_said.push(name);
+                }
+                _ => {}
             }
             finished = again;
             (id, &finished)
@@ -4598,6 +4671,30 @@ impl RustGisApp {
         if let Some(save) = &self.services.save_pref {
             save(LAYOUT_FAVOURITE_PREF, &self.session.layout_favourite.to_string());
         }
+    }
+
+    /// Keeps the relief presets saved by name with the preferences when `raster.saveReliefPreset`
+    /// changed them (#3150), with the entries this version passed over as they were. Not for an
+    /// embedded session, which leaves the host's preferences alone.
+    fn save_relief_presets(&mut self) {
+        if self.session.relief_presets == self.ui.relief_presets_saved {
+            return;
+        }
+        // The preference couldn't be read, so it is never written over: a preset saved or removed
+        // now lasts until the app closes, and that is said as it happens, not only at launch.
+        if self.ui.relief_presets_unreadable {
+            self.ui.relief_presets_saved = self.session.relief_presets.clone();
+            self.session.notify(
+                tl!("The saved relief presets couldn't be read when the app started, so this change isn't kept with the preferences: it lasts until the app closes.").to_string(),
+                false,
+            );
+            return;
+        }
+        // Entries passed over are written back as they were: `raster.saveReliefPreset` refuses a
+        // name one holds and a save past the limit, so none is replaced or dropped here.
+        self.ui.relief_presets_saved = self.session.relief_presets.clone();
+        let text = rustgis_engine::cmd::relief_presets::to_saved(&self.session);
+        self.save_pref(RELIEF_PRESETS_PREF, &text);
     }
 
     /// Keeps the default raster style with the preferences when it changed.
@@ -8016,6 +8113,7 @@ impl RustGisApp {
         sourcespane::save_connections(self);
         self.save_raster_defaults();
         self.save_layout_favourite();
+        self.save_relief_presets();
         cswui::poll(self);
         stacui::poll(self, ctx);
         s3ui::poll(self, ctx);
@@ -9701,6 +9799,122 @@ mod record_tests {
                 [(id, json!({"layer": "Cities"}))]
             );
         }
+    }
+
+    /// Saved relief presets this version passes over (past the limit of 50, not an object) are
+    /// written back as they were after a preset is removed, and read again after a restart (#3150).
+    #[test]
+    fn relief_presets_passed_over_survive_a_removal_and_a_restart() {
+        use std::sync::{Arc, Mutex};
+        let mut saved: serde_json::Map<String, serde_json::Value> =
+            (0..50).map(|i| (format!("p{i:02}"), json!({"altitude": 30 + i}))).collect();
+        saved.insert("zOver".into(), json!({"altitude": 20, "glow": 1}));
+        saved.insert("Bad".into(), json!(3));
+        let prefs = Arc::new(Mutex::new(std::collections::BTreeMap::from([(
+            crate::RELIEF_PRESETS_PREF.to_string(),
+            serde_json::Value::Object(saved).to_string(),
+        )])));
+        let start = |prefs: &Arc<Mutex<std::collections::BTreeMap<String, String>>>| {
+            let (read, write) = (prefs.clone(), prefs.clone());
+            let services = crate::Services {
+                load_pref: Some(Box::new(move |key| read.lock().ok().and_then(|p| p.get(key).cloned()))),
+                save_pref: Some(Box::new(move |key, value| {
+                    if let Ok(mut p) = write.lock() {
+                        p.insert(key.into(), value.into());
+                    }
+                })),
+                ..crate::Services::default()
+            };
+            RustGisApp::with_sample().with_services(services)
+        };
+        let mut app = start(&prefs);
+        assert_eq!(app.session.relief_presets.len(), 50);
+        assert_eq!(app.session.relief_presets_unread.keys().cloned().collect::<Vec<_>>(), ["Bad", "zOver"]);
+        app.run("raster.saveReliefPreset", json!({"remove": "p00"})).unwrap();
+        app.save_relief_presets();
+        let again = start(&prefs);
+        let held: Vec<String> = again.session.relief_presets.keys().chain(again.session.relief_presets_unread.keys()).cloned().collect();
+        assert_eq!(held.len(), 51, "50 kept (the one past the limit read in the room freed) and the unusable one: none dropped");
+        assert!(again.session.relief_presets.contains_key("zOver"), "room now: the one past the limit is read");
+        assert_eq!(again.session.relief_presets_unread.get("Bad"), Some(&json!(3)), "kept as it was");
+        // Preferences that can't be read are never written over, and a change is said as it is made.
+        if let Ok(mut p) = prefs.lock() {
+            p.insert(crate::RELIEF_PRESETS_PREF.to_string(), "[1]".to_string());
+        }
+        let mut broken = start(&prefs);
+        broken.session.relief_presets.insert("New".into(), json!({}));
+        let mark = broken.session.notices.len();
+        broken.save_relief_presets();
+        assert!(broken.session.notices[mark..].iter().any(|n| n.text.contains("lasts until the app closes")));
+        assert_eq!(prefs.lock().ok().and_then(|p| p.get(crate::RELIEF_PRESETS_PREF).cloned()), Some("[1]".to_string()), "left as it was");
+    }
+
+    /// A relief preset is recorded with the settings it applied (#3150), so a replay doesn't
+    /// depend on the presets saved where it runs; a step that holds them already is kept.
+    #[test]
+    fn a_relief_preset_is_recorded_with_its_settings() {
+        let mut app = RustGisApp::with_sample();
+        app.session.relief_presets.insert("Mine".into(), json!({"altitude": 30}));
+        app.ws.recording = Some(Vec::new());
+        app.record_step("raster.reliefPreset", &json!({"preset": "mine"}), None);
+        app.record_step("raster.reliefPreset", &json!({"preset": "x", "settings": {"zFactor": 2}}), None);
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(
+            steps.iter().map(|s| s.params.clone()).collect::<Vec<_>>(),
+            [json!({"preset": "mine", "settings": {"altitude": 30}}), json!({"preset": "x", "settings": {"zFactor": 2}})]
+        );
+        // Settings given with the step are kept as they are, and its layer is named all the same.
+        let (first_id, first_name) = app.session.map().layers.first().map(|l| (l.id, l.name.clone())).unwrap_or_default();
+        app.ws.recording = Some(Vec::new());
+        app.record_step("raster.reliefPreset", &json!({"layer": first_id, "preset": "x", "settings": {"zFactor": 3}}), None);
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(steps.first().map(|s| s.params.clone()), Some(json!({"layer": first_name, "preset": "x", "settings": {"zFactor": 3}})));
+        // A layer named by its id, which another map's layer can have, is recorded by its name.
+        let (id, name) = app.session.map().layers.first().map(|l| (l.id, l.name.clone())).unwrap_or_default();
+        app.ws.recording = Some(Vec::new());
+        app.record_step("raster.reliefPreset", &json!({"layer": id, "preset": "alpine"}), None);
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(steps.first().map(|s| s.params["layer"].clone()), Some(json!(name)));
+        // The second of two layers sharing a name (case aside) keeps its id: a name would replay
+        // on the first.
+        let second = app.session.map().layers.get(1).map(|l| l.id).unwrap_or_default();
+        if let Some(l) = app.session.map_mut().layers.get_mut(1) {
+            l.name = name.to_uppercase();
+        }
+        app.ws.recording = Some(Vec::new());
+        app.record_step("raster.reliefPreset", &json!({"layer": second, "preset": "alpine"}), None);
+        let steps = app.ws.recording.as_deref().unwrap_or_default();
+        assert_eq!(steps.first().map(|s| s.params["layer"].clone()), Some(json!(second)));
+        assert!(app.session.notices.iter().any(|n| n.text.contains("by its number")), "the id kept is said");
+        // Replayed on another map, the id names whatever layer holds it there: none on a new map,
+        // so the step is refused rather than applied elsewhere or passed over silently.
+        let recorded = steps.first().map(|s| s.params.clone()).unwrap_or_default();
+        app.session.run("map.new", &json!({"name": "Other"})).unwrap();
+        assert!(app.session.map().layer(second).is_none());
+        let e = app.session.run("raster.reliefPreset", &recorded).unwrap_err();
+        assert_eq!(e, "Relief Preset: select a raster layer in the Layers pane first", "refused, not applied elsewhere");
+        // Where another raster holds that id on the other map, the step applies to it: what the
+        // notice at recording warns of.
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let r = Raster::new("other", 2, 2, vec![vec![0.0, 1.0, 2.0, 3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let first = app.session.map_mut().add_raster("other", rustgis_engine::map::RasterLayer::from_path(r.clone(), "other.tif"));
+        app.session.active_layer = Some(first);
+        if first != second {
+            // A raster there, but none with that id: refused by the id.
+            let e = app.session.run("raster.reliefPreset", &recorded).unwrap_err();
+            assert_eq!(e, format!("no layer with id {second}"));
+        }
+        let mut held = first;
+        while held != second {
+            held = app.session.map_mut().add_raster("other", rustgis_engine::map::RasterLayer::from_path(r.clone(), "other.tif"));
+            assert!(held <= second, "ids run past {second}");
+        }
+        app.session.run("raster.reliefPreset", &recorded).unwrap();
+        assert!(matches!(
+            app.session.map().layer(second).and_then(|l| l.raster.as_ref()).map(|r| &r.style.renderer),
+            Some(rustgis_engine::map::RasterRenderer::ShadedRelief { altitude: 30.0, .. })
+        ));
     }
 
     /// A background run's `gp.finish` is recorded as the `gp.run` it finished.

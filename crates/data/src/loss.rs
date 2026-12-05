@@ -191,6 +191,12 @@ loss_codes! {
         "Something that refers to an item that isn't there, such as a layout element or map series tied to a map frame its layout lacks, was left out.",
         "Correct the file so it holds the item referred to, or add what was left out again.",
     ),
+    DroppedPresetSetting => (
+        "dropped.preset-setting",
+        Dropped,
+        "A relief preset held settings this version doesn't apply from a preset (a newer RustGIS saved them, or a key a preset doesn't take): the light was applied without them, the preset itself keeping them, or the preset was removed with them.",
+        "Apply the preset in the RustGIS that saved it, or set those settings on the layer by hand where this version has them.",
+    ),
     ChangedRepaired => (
         "changed.repaired",
         Changed,

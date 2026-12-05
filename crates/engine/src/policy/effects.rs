@@ -68,6 +68,10 @@ pub(super) fn declared(spec: &CommandSpec, params: &Value) -> Effects {
     if spec.id == "layout.arrangement" && ["save", "remove", "favourite"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null())) {
         effects = effects.with(Effect::Reserved);
     }
+    // Saving or removing a relief preset changes app-wide preferences, as layout.arrangement does.
+    if spec.id == "raster.saveReliefPreset" && ["save", "remove"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null())) {
+        effects = effects.with(Effect::Reserved);
+    }
     if spec.id == "map.addTiles" {
         effects = effects.union(crate::cmd::tiles::add_reach(params));
     }

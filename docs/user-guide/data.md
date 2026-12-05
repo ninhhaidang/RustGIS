@@ -1949,6 +1949,37 @@ said, and an export refuses it: a smaller size or view draws it whole. A value o
 in a file written by hand is set to the nearest and said as it opens. In a script,
 `"generalize": 90` sets it, and `null` or 0 removes it.
 
+**Relief presets**, at the top of a Shaded Relief layer's settings in the Symbology pane, light it
+in one click with a saved set of its light: the sun's azimuth and altitude, Z factor, cast shadows
+and their softness, sky visibility, fill light, ambient, balanced light, aerial perspective,
+terrain type, flat-area detail, generalisation, texture shading and rock. A setting a preset
+leaves out goes to its default, as does one set to `null` (an object's keys too). The colour ramp, band, stretch and
+resampling of a Shaded Relief stay: they belong to the data and the map, the light to the terrain.
+A layer drawn otherwise becomes a Shaded Relief with its colour ramp, or grey when it has none (an
+RGB image, a colour table) or a qualitative one (Unique Values), and takes the stretch a new Shaded
+Relief has (a stretch of none on more than bytes becomes the default one). **Apply…** offers the built-in presets and those you saved:
+
+| Preset | For |
+| --- | --- |
+| Classic (`classic`) | Today's defaults: sun 315° / 45°, Z factor 1 |
+| Alpine (`alpine`) | High ranges: a low sun, strong cast shadows, sky visibility, rock on steep slopes |
+| Plain (`plain`) | Flat ground: Z factor 4, balanced light, terrain type 0.5, flat-area detail |
+| Soft for print (`softPrint`) | Light, soft shadows and a high ambient |
+| Rolling hills (humid tropics) (`rollingHills`) | Seas of convex hills between narrow valleys, as in south-eastern Brazil: a low sun (309° / 22°) with balanced light, Z factor 2, generalised over 60 m, sky, aerial perspective, flat-area detail |
+| Coastal plain and escarpment (`coastalEscarpment`) | A flat coastal plain under a steep range, as the Serra do Mar: the same low sun, Z factor 1.3, a strong flat-area detail for the plain, fill light for the faces turned to the sea, rock on the walls |
+
+The Rolling hills and Coastal plain and escarpment values come from tests on 30 m terrain models
+of south-eastern Brazil, discussed on the proposal (#3150); the others are first choices, not yet
+tuned on real DEMs. Your own may suit your DEMs better. Type a name and click **Save Preset** to keep the layer's light under it
+(`raster.saveReliefPreset` `{"save": "My relief"}`); **Remove Preset** removes one (`{"remove": …}`).
+Saved presets are kept with the app's preferences, not the project, so they serve every map; a
+project keeps only the values applied, and a recorded task step keeps the preset's settings and
+the layer's name, so it replays the same on another computer. A preset saved by a newer RustGIS,
+with a setting this one doesn't know (nested in `flats` or `rock` too), is applied without it and
+that is said; the preset keeps it. Its name is kept too: saving another under it is refused, and so
+is a save past the 50 kept with those this version passes over, so none is lost. In a script,
+`raster.reliefPreset` `{"preset": "alpine"}` applies one.
+
 **Texture**, on a Shaded Relief layer (`raster.symbology` `"texture"`, 0 to 1), lights the relief
 with its texture as one more light: the drainage network and the ridges between the valleys, at
 every scale at once and with no light direction, as [Texture Shading](analysis.md#texture-shading) draws

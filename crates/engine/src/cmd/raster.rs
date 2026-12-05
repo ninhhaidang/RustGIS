@@ -1298,7 +1298,7 @@ pub(crate) fn add_named_bytes_read(
     super::layer::add_data_text_after(s, &q, zoom)
 }
 
-fn symbology(s: &mut Session, p: &Value) -> CmdResult {
+pub(crate) fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     let (id, r) = get(s, p)?;
     let kind = symbology_kind(p);
     // A custom ramp deleted from the project is still found on the raster that uses it.
