@@ -69655,3 +69655,81 @@ fn a_qgis_style_beside_a_raster_it_doesnt_fit_is_noted_not_applied() {
     assert!(!said.iter().any(|t| t.contains("Applied the QGIS style beside the file")), "{said:?}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// QGIS's 2.5D renderer comes in as an extrusion where the layer is in metres or feet, and lies
+/// flat, noted, where its coordinates are degrees.
+#[test]
+fn a_qgis_two_and_a_half_d_style_raises_a_projected_layer() {
+    let qml = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../map/testdata/qgis/generated/qml/renderer-25dRenderer-height-field-custom.qml"),
+    )
+    .unwrap();
+    let mut s = world();
+    let geojson = r#"{"type":"FeatureCollection","crs":{"type":"name","properties":{"name":"urn:ogc:def:crs:EPSG::2056"}},"features":[
+        {"type":"Feature","properties":{"value":12},"geometry":{"type":"Polygon","coordinates":[[[2600000,1200000],[2600010,1200000],[2600010,1200010],[2600000,1200000]]]}}]}"#;
+    s.run("layer.addDataText", &json!({"fileName": "houses.geojson", "text": geojson})).unwrap();
+    let r = s.run("style.importQgis", &json!({"layer": "houses", "text": qml})).unwrap();
+    let x = s.map().layer_by_name("houses").unwrap().extrusion.clone().expect("raised");
+    assert_eq!((x.field.as_deref(), x.factor), (Some("value"), 2.0), "{r}");
+    assert!(r["notes"].to_string().contains("not at QGIS's 45° from east"), "{r}");
+    let r = s.run("style.importQgis", &json!({"layer": "Countries", "text": qml})).unwrap();
+    assert!(s.map().layer_by_name("Countries").unwrap().extrusion.is_none());
+    assert!(r["notes"].to_string().contains("in degrees as the layer's coordinates are: drawn flat"), "{r}");
+    assert!(!r["notes"].to_string().contains("45°"), "a layer lying flat isn't said to be drawn at an angle: {r}");
+    assert!(r["notes"].to_string().contains("QGIS's order-by"), "lying flat, its order is said: {r}");
+    // A raster takes none of it, and isn't said to be raised.
+    s.run("layer.addDataBytes", &json!({"fileName": "dem.tif", "data": dem_b64()})).unwrap();
+    let r = s.run("style.importQgis", &json!({"layer": "dem", "text": qml})).unwrap();
+    assert!(r["notes"].to_string().contains("which a raster hasn't"), "{r}");
+    assert!(!r["notes"].to_string().contains("extrusion"), "{r}");
+    assert!(!r["notes"].to_string().contains("order-by"), "a raster has no features to order: {r}");
+
+    // In a project, the notes stand for the layer that is raised alone: a raster RustGIS opens
+    // for a layer QGIS styled as features takes none.
+    let dir = std::env::temp_dir().join(format!("rustgis-qgis-25d-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("houses.geojson"), geojson).unwrap();
+    use base64::Engine;
+    std::fs::write(dir.join("dem.tif"), base64::engine::general_purpose::STANDARD.decode(dem_b64()).unwrap()).unwrap();
+    let renderer = &qml[qml.find("<renderer-v2").unwrap()..qml.find("</renderer-v2>").unwrap() + "</renderer-v2>".len()];
+    let custom = &qml[qml.find("<customproperties>").unwrap()..qml.find("</customproperties>").unwrap() + "</customproperties>".len()];
+    let layer = |id: &str, file: &str| {
+        format!(
+            r#"<maplayer type="vector" geometry="Polygon"><id>{id}</id><datasource>./{file}</datasource><layername>{id}</layername><provider>ogr</provider>{renderer}{custom}</maplayer>"#
+        )
+    };
+    // Tiles beside the raised layer take none either.
+    let tiles = format!(
+        r#"<maplayer type="vector"><id>tiles</id><datasource>type=xyz&amp;url=https://tiles.example/%7Bz%7D/%7Bx%7D/%7By%7D.pbf</datasource><layername>tiles</layername><provider>xyzvectortiles</provider>{renderer}{custom}</maplayer>"#
+    );
+    let qgs = format!(
+        "<qgis version=\"4.4.0\"><projectlayers>{tiles}{}{}{tiles}</projectlayers></qgis>",
+        layer("houses", "houses.geojson"),
+        layer("dem", "dem.tif")
+    );
+    let mut s = world();
+    let r = s.run("project.importQgis", &json!({"text": qgs, "dir": dir.display().to_string()})).unwrap();
+    // Read in place, before its first view, it is raised in its file's system.
+    let mut streamed = world();
+    let added = streamed.run("layer.addData", &json!({"path": dir.join("houses.geojson").display().to_string(), "stream": true})).unwrap();
+    let id = added["layer"].as_u64().unwrap() as u32;
+    assert!(streamed.map().layer(id).unwrap().is_streamed(), "{added}");
+    let styled = streamed.run("style.importQgis", &json!({"layer": id, "text": qml})).unwrap();
+    let x = streamed.map().layer(id).unwrap().extrusion.clone().expect("raised");
+    assert_eq!((x.field.as_deref(), x.factor), (Some("value"), 2.0), "{styled}");
+    assert!(streamed.map().layer(id).unwrap().source.as_ref().is_some_and(|s| s.is_open()), "{added}");
+    assert!(!styled["notes"].to_string().contains("in degrees"), "{styled}");
+    assert!(!styled["notes"].to_string().contains("taken as metres"), "its own system's units: {styled}");
+    std::fs::remove_dir_all(&dir).ok();
+    assert!(s.map().layer_by_name("houses").unwrap().extrusion.is_some(), "{r}");
+    assert!(s.map().layer_by_name("dem").unwrap().raster.is_some(), "{r}");
+    let said = |layer: &str| {
+        r["notes"].as_array().unwrap().iter().any(|n| n["layer"] == layer && n["text"].as_str().unwrap().contains("drawn as an extrusion"))
+    };
+    assert!(said("houses") && !said("dem") && !said("tiles"), "{r}");
+    let ordered = |layer: &str| {
+        r["notes"].as_array().unwrap().iter().any(|n| n["layer"] == layer && n["text"].as_str().unwrap().contains("order-by"))
+    };
+    assert!(!ordered("houses") && !ordered("dem") && !ordered("tiles"), "raised, RustGIS paints by depth: {r}");
+}

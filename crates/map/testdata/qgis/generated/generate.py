@@ -269,6 +269,38 @@ def write_renderers():
 attempt("renderers", write_renderers)
 
 
+def write_25d():
+    """2.5D renderers with their height and angle set, as QGIS's renderer widget sets them: layer
+    variables (`qgis_25d_height`, an expression; `qgis_25d_angle`, degrees)."""
+    def custom(r):
+        r.setRoofColor(QColor(200, 80, 60))
+        r.setWallColor(QColor(90, 90, 90))
+        r.setShadowEnabled(False)
+        r.setWallShadingEnabled(False)
+
+    def shadowed(r):
+        r.setShadowColor(QColor(40, 0, 80))
+        r.setShadowSpread(9)
+
+    for name, height, angle, setup in [
+        ("25dRenderer-height-number", "25", 70, lambda r: None),
+        ("25dRenderer-height-field-custom", '"value" * 2', 45, custom),
+        ("25dRenderer-height-expression-shadow", 'CASE WHEN "kind" = \'a\' THEN 30 ELSE 10 END', 90, shadowed),
+    ]:
+        def one(name=name, height=height, angle=angle, setup=setup):
+            vl = layer("polygons")
+            r = Qgs25DRenderer()
+            setup(r)
+            vl.setRenderer(r)
+            QgsExpressionContextUtils.setLayerVariable(vl, "qgis_25d_height", height)
+            QgsExpressionContextUtils.setLayerVariable(vl, "qgis_25d_angle", angle)
+            save_qml(vl, f"renderer-{name}")
+        attempt(f"renderer {name}", one)
+
+
+attempt("2.5D renderers", write_25d)
+
+
 # ---------------------------------------------------------------------------------------------
 # Data-defined properties
 

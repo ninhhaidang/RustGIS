@@ -503,6 +503,39 @@ fn add_layer(
     connections: &mut usize,
     report: &mut Report,
 ) -> Result<Option<String>, String> {
+    let before = s.active_layer;
+    let added = add_styled_layer(s, layer, has_dir, view, tile, connections, report);
+    // A 2.5D renderer's notes on how the layer is raised stand only for a layer that was raised
+    // (not a raster, tiles, a layer left out or one lying flat). Tiles leave the active layer as
+    // it was, perhaps a layer raised before: only one this added counts.
+    let this = matches!(added, Ok(Some(_))) && s.active_layer != before;
+    if !(this && raised(s, s.active_layer)) {
+        let features = this && feature_layer(s, s.active_layer);
+        layer.style.left_flat(&layer.name, features, report);
+    }
+    added
+}
+
+/// Whether `id` is a feature layer (not a raster).
+fn feature_layer(s: &Session, id: Option<u32>) -> bool {
+    id.and_then(|id| s.map().layer(id)).is_some_and(|l| l.raster.is_none())
+}
+
+/// Whether the layer `id` is drawn raised (an extrusion).
+fn raised(s: &Session, id: Option<u32>) -> bool {
+    id.and_then(|id| s.map().layer(id)).is_some_and(|l| l.raster.is_none() && l.extrusion.is_some())
+}
+
+/// [`add_layer`], before the 2.5D notes are settled.
+fn add_styled_layer(
+    s: &mut Session,
+    layer: &qgis::ProjectLayer,
+    has_dir: bool,
+    view: Option<Extent>,
+    tile: &mut Option<(String, rustgis_map::tiles::TileKind)>,
+    connections: &mut usize,
+    report: &mut Report,
+) -> Result<Option<String>, String> {
     let name = layer.name.as_str();
     if let Source::File { path, .. } | Source::Csv { path, .. } | Source::Archive { path, .. } = &layer.source {
         if !has_dir && qgis::is_relative(path) {
@@ -851,6 +884,7 @@ fn add_layer(
     if layer.style.diagram.is_some() {
         layer.style.check_diagram_fields(l, name, report);
     }
+    layer.style.check_extrusion(l, name, report);
     bind_time(l, name, layer.style.time.as_deref(), report);
     Ok(Some(added_name))
 }
@@ -3284,6 +3318,16 @@ fn import_style(s: &mut Session, p: &Value) -> CmdResult {
 /// couldn't carry over to that layer: a raster's colouring onto a raster, symbols, labels and
 /// the rest onto a feature layer, each layer's opacity and scale range onto either.
 fn apply_style(s: &mut Session, id: u32, name: &str, style: &qgis::Style, report: &mut Report) -> Result<bool, String> {
+    let applied = apply_style_to(s, id, name, style, report);
+    // A 2.5D renderer's notes on how the layer is raised stand only for a layer that was raised.
+    if !raised(s, Some(id)) {
+        style.left_flat(name, feature_layer(s, Some(id)), report);
+    }
+    applied
+}
+
+/// [`apply_style`], before the 2.5D notes are settled.
+fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, report: &mut Report) -> Result<bool, String> {
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     if l.raster.is_some() {
         // A style that doesn't fit leaves the raster as it was, its opacity and scale range too.
@@ -3319,6 +3363,7 @@ fn apply_style(s: &mut Session, id: u32, name: &str, style: &qgis::Style, report
         if style.diagram.is_some() {
             style.check_diagram_fields(l, name, report);
         }
+        style.check_extrusion(l, name, report);
         // Bound: the layer shows the slider's window at once (nothing changes while it is off).
         if bind_time(l, name, style.time.as_deref(), report) {
             s.map_mut().apply_time();

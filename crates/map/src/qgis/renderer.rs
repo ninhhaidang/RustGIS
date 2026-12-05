@@ -36,8 +36,16 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
     if r.attribute("symbollevels") == Some("1") {
         style.stroke_levels = Some(true);
     }
+    let order_by = "features drawn in the order QGIS's order-by sets, drawn in the data's order";
     if r.attribute("enableorderby") == Some("1") {
-        report.approximated(layer, "features drawn in the order QGIS's order-by sets, drawn in the data's order");
+        if r.attribute("type") == Some("25dRenderer") {
+            // A 2.5D renderer's order-by is QGIS's farthest-first: RustGIS paints its extrusions
+            // by their depth itself, in the oblique and the tilted view alike, so it is said only
+            // for a layer left flat.
+            style.extrusion_flat_notes.push(order_by.to_string());
+        } else {
+            report.approximated(layer, order_by);
+        }
     }
     if has_effect(r) {
         report.skipped(layer, "draw effects (shadows, glows, blurs and the like)");
@@ -90,7 +98,8 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
         "categorizedSymbol" => categorized(r, layer, style, report, &sym),
         "graduatedSymbol" => graduated(r, layer, style, report, &sym),
         "RuleRenderer" => rules(r, layer, style, report, &sym),
-        "pointCluster" | "pointDisplacement" | "invertedPolygonRenderer" | "mergedFeatureRenderer" | "25dRenderer" => {
+        "25dRenderer" => two_and_a_half_d(r, layer, style, report, read),
+        "pointCluster" | "pointDisplacement" | "invertedPolygonRenderer" | "mergedFeatureRenderer" => {
             report.approximated(layer, format!("its {} renderer, drawn by the renderer inside it", wrapper_name(kind)));
             if let Some(inner) = child(r, "renderer-v2").filter(|_| depth < 8) {
                 read_depth(inner, layer, style, report, depth + 1);
@@ -100,8 +109,7 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
         other => report.skipped(layer, format!("its {other} renderer")),
     }
     // A renderer read here (not by the one inside a wrapper) says whether its markers turn.
-    let wrapper =
-        matches!(kind, "pointCluster" | "pointDisplacement" | "invertedPolygonRenderer" | "mergedFeatureRenderer" | "25dRenderer");
+    let wrapper = matches!(kind, "pointCluster" | "pointDisplacement" | "invertedPolygonRenderer" | "mergedFeatureRenderer");
     if style.renderer.is_some() && !wrapper {
         style.marker_rotation = Some(rotation.try_borrow().ok().and_then(|r| r.clone()));
         let mut all = by.try_borrow().map(|b| b.clone()).unwrap_or_default();
@@ -131,6 +139,180 @@ pub(super) fn field_name(attr: &str) -> Option<String> {
     let unquoted = a.strip_prefix('"').and_then(|s| s.strip_suffix('"')).unwrap_or(a);
     (!unquoted.is_empty() && !unquoted.contains('"') && (a.starts_with('"') || unquoted.chars().all(|c| c.is_alphanumeric() || c == '_')))
         .then(|| unquoted.to_string())
+}
+
+/// QGIS's 2.5D renderer as RustGIS's extrusion: polygons raised by the height its layer variable
+/// `qgis_25d_height` gives (an expression: a number, a field, or a field times a number here; in
+/// the layer's units, made metres where the layer is added, [`super::Style::check_extrusion`]),
+/// roofs of its roof colour, walls shaded when its wall shading is on, and a cast shadow when its
+/// shadow is. QGIS draws the roof shifted by the height at its angle (`qgis_25d_angle`, 70° from
+/// east by default) on the map; RustGIS's oblique view raises it straight up the screen.
+fn two_and_a_half_d<'a, 'i>(
+    r: Node<'a, 'i>,
+    layer: &str,
+    style: &mut Style,
+    report: &mut Report,
+    read: impl Fn(Node<'a, 'i>, &mut Report) -> Converted,
+) {
+    // Its symbol's layers: the shadow (a glow under the footprint), the walls, the roof.
+    let unread = "its 2.5D renderer, whose symbol isn't the roof, walls and shadow QGIS writes: drawn flat";
+    // A 2.5D renderer whose height or symbol can't be read lies flat: an extrusion the layer had
+    // is taken off.
+    style.extrusion = Some(None);
+    let Some(symbol) = child(r, "symbol") else {
+        report.skipped(layer, unread);
+        return;
+    };
+    let layers: Vec<Node> = symbol.children().filter(|c| c.has_tag_name("layer")).collect();
+    let sub = |i: usize| layers.get(i).and_then(|l| child(*l, "symbol"));
+    let fill_of = |n: Node| child(n, "layer").and_then(|l| super::prop(&super::props(l), "color").and_then(super::color));
+    let Some(roof) = sub(2) else {
+        report.skipped(layer, unread);
+        return;
+    };
+    // Read as the renderer's other symbols are, so the roof's data-defined colours and outline
+    // are the layer's (the extrusion draws by them).
+    let c = read(roof, report);
+    // Its stacked outlines too, as a single symbol's.
+    style.line_strokes = Some(if c.stacked() { c.strokes.clone() } else { Vec::new() });
+    style.fill_layers = Some(c.fills.clone());
+    let roof_fill = c.symbol.fill;
+    style.renderer = Some(Renderer::Single(c.symbol));
+    let wall = sub(1);
+    // Wall shading: QGIS's walls lighter or darker by the way they face.
+    let shading = wall
+        .and_then(|w| child(w, "layer"))
+        .is_some_and(|l| symbol::active_properties_in(l, "data_defined_properties").iter().any(|(name, _)| *name == "fillColor"));
+    let glow = layers.first().and_then(|l| l.descendants().find(|e| e.has_tag_name("effect") && e.attribute("type") == Some("outerGlow")));
+    let glow_props = glow.map(super::props).unwrap_or_default();
+    let shadow = glow.is_some() && super::prop(&glow_props, "enabled").is_none_or(|on| on == "1");
+    let vars = layer_variables(r);
+    let var = |name: &str| vars.iter().find(|(n, _)| n == name).map(|(_, v)| v.trim());
+    let Some(height) = var("qgis_25d_height").filter(|h| !h.is_empty()) else {
+        report.skipped(layer, "its 2.5D height, which isn't set (QGIS draws such a layer flat): drawn flat");
+        return;
+    };
+    let Some((field, height, factor)) = extrusion_height(height) else {
+        report.skipped(
+            layer,
+            format!(
+                "its 2.5D height `{}`, which RustGIS's extrusion doesn't take (a number above 0, a field, or a field times a number above 0): drawn flat",
+                super::quoted_expression(height)
+            ),
+        );
+        return;
+    };
+    style.extrusion = Some(Some(crate::effects::Extrusion {
+        field,
+        height,
+        factor,
+        face_culling: true,
+        lighting: shading,
+        shadows: shadow,
+        base_field: None,
+        base: 0.0,
+    }));
+    // QGIS's default angle when none is set; one that is no number is noted without a figure.
+    let angle = match var("qgis_25d_angle").filter(|a| !a.is_empty()) {
+        None => Some(70.0),
+        Some(a) => a.parse::<f64>().ok().filter(|a| a.is_finite()),
+    };
+    let at = angle.map_or("QGIS's angle".to_string(), |a| format!("QGIS's {}° from east", fmt_degrees(a)));
+    let mut notes =
+        vec![format!("its 2.5D renderer, drawn as an extrusion: roofs raised straight up the map (RustGIS's oblique view), not at {at}")];
+    if let Some(w) = wall.and_then(fill_of)
+        && w.with_alpha(255) != roof_fill.with_alpha(255)
+    {
+        notes.push(format!("its 2.5D walls' colour ({}), drawn as its roofs' colour shaded", w.hex()));
+    }
+    if shadow {
+        notes.push("its 2.5D shadow, a glow around each footprint, drawn as RustGIS's cast shadow".into());
+    }
+    for n in &notes {
+        report.approximated(layer, n.clone());
+    }
+    style.extrusion_notes = notes;
+}
+
+/// `12.5` as `12.5`, `70` as `70`.
+fn fmt_degrees(a: f64) -> String {
+    let r = (a * 100.0).round() / 100.0;
+    if r.fract() == 0.0 { format!("{r:.0}") } else { format!("{r}") }
+}
+
+/// A 2.5D height expression as an extrusion's field, height and factor: a number (`25`), a
+/// field (`"floors"`), or a field times a number either way round (`"floors" * 3`). A height or
+/// factor of 0 or less (QGIS's roof at or below the ground) isn't taken.
+pub(super) fn extrusion_height(expr: &str) -> Option<(Option<String>, f64, f64)> {
+    let number = |s: &str| s.trim().parse::<f64>().ok().filter(|v| v.is_finite());
+    if let Some(h) = number(expr) {
+        return (h > 0.0).then_some((None, h, 1.0));
+    }
+    if let Some(f) = field_name(expr) {
+        return Some((Some(f), 0.0, 1.0));
+    }
+    let (a, b) = split_outside_quotes(expr, '*')?;
+    match (field_name(a), number(b), number(a), field_name(b)) {
+        // (A bare number is never a field here: `2020 * 2` is no field named 2020.)
+        (Some(f), Some(k), None, _) | (_, None, Some(k), Some(f)) if k > 0.0 => Some((Some(f), 0.0, k)),
+        _ => None,
+    }
+}
+
+/// `expr` split at its one `c` outside double-quoted names (`"height*storey" * 3`); none when
+/// there is none or more than one.
+fn split_outside_quotes(expr: &str, c: char) -> Option<(&str, &str)> {
+    let mut quoted = false;
+    let mut at = None;
+    for (i, ch) in expr.char_indices() {
+        match ch {
+            '"' => quoted = !quoted,
+            _ if ch == c && !quoted => {
+                if at.is_some() {
+                    return None;
+                }
+                at = Some(i);
+            }
+            _ => {}
+        }
+    }
+    let i = at?;
+    Some((&expr[..i], &expr[i + c.len_utf8()..]))
+}
+
+/// A layer's 2.5D variables (`qgis_25d_…`, in QGIS's layer scope, as its renderer widget sets
+/// them), by name, from the `<customproperties>` beside renderer `r`: QGIS 3.26 and later write
+/// them as `<Option>` string lists, earlier ones as `<property>` values.
+fn layer_variables(r: Node) -> Vec<(String, String)> {
+    // The layer's own properties: beside the renderer, or beside the renderer it sits inside, up
+    // to the layer (or the style's root), never another element's.
+    let mut scope = r.ancestors().skip(1);
+    let custom = loop {
+        let Some(p) = scope.next() else { return Vec::new() };
+        if let Some(c) = child(p, "customproperties") {
+            break c;
+        }
+        if p.has_tag_name("maplayer") || p.has_tag_name("qgis") {
+            return Vec::new();
+        }
+    };
+    let list = |name: &str| -> Vec<String> {
+        if let Some(o) = custom.descendants().find(|o| o.has_tag_name("Option") && o.attribute("name") == Some(name)) {
+            return o
+                .children()
+                .filter(|c| c.has_tag_name("Option"))
+                .map(|c| c.attribute("value").unwrap_or_default().to_string())
+                .collect();
+        }
+        if let Some(p) = custom.children().find(|p| p.has_tag_name("property") && p.attribute("key") == Some(name)) {
+            let values: Vec<String> =
+                p.children().filter(|c| c.has_tag_name("value")).map(|c| c.text().unwrap_or_default().to_string()).collect();
+            return if values.is_empty() { p.attribute("value").map(str::to_string).into_iter().collect() } else { values };
+        }
+        Vec::new()
+    };
+    // Only the 2.5D renderer's own: none of them is left out, however many others the layer has.
+    list("variableNames").into_iter().zip(list("variableValues")).filter(|(n, _)| n.starts_with("qgis_25d_")).collect()
 }
 
 /// [`field_name`], an expression noted as skipped: Graduated Colors classes only by a field.
@@ -644,12 +826,12 @@ fn is_else(f: &str) -> bool {
     f.trim().eq_ignore_ascii_case("ELSE")
 }
 
-fn wrapper_name(kind: &str) -> &'static str {
+fn wrapper_name(kind: &str) -> &str {
     match kind {
         "pointCluster" => "point cluster",
         "pointDisplacement" => "point displacement",
         "invertedPolygonRenderer" => "inverted polygon",
         "mergedFeatureRenderer" => "merged feature",
-        _ => "2.5D",
+        other => other,
     }
 }
