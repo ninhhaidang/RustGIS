@@ -100,6 +100,18 @@ pub(crate) fn preview_waits(kept: &str) -> bool {
     kept.contains("#shadows@")
 }
 
+/// A busy indicator centred at `at`: an arc turned an eighth on each repaint the page's wait asks
+/// for. Not [`egui::Spinner`], which repaints the window every frame for as long as a slow server
+/// takes.
+fn busy_mark(ui: &mut Ui, at: Pos2) {
+    let rect = Rect::from_center_size(at, vec2(18.0, 18.0));
+    let response = ui.allocate_rect(rect, Sense::hover());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::accesskit::Role::ProgressIndicator, true, tl!("Page still loading")));
+    let turn = (ui.input(|i| i.time) / FRAMES_REDRAW_S).floor() as f32 * std::f32::consts::FRAC_PI_4;
+    let points = (0..=24).map(|i| at + 7.0 * egui::Vec2::angled(turn + i as f32 * (4.2 / 24.0))).collect();
+    ui.painter().add(egui::Shape::line(points, Stroke::new(3.0, ui.visuals().strong_text_color())));
+}
+
 /// What has landed so far: the tile cache's generation (tiles, styles, legend pictures, a raster's
 /// parts read in place) and the background reads' (a streamed layer's features, a source or
 /// raster opened by its address). Each goes up as something lands.
@@ -108,25 +120,35 @@ fn landings() -> (u64, u64) {
 }
 
 /// A page drawn while something it shows was still on its way: a map frame's tiles or streamed
-/// reads (in the browser), cast shadows, or a legend's pictures (on every platform).
+/// reads, cast shadows, or a legend's pictures.
 #[derive(Clone, Copy)]
 struct PageWait {
     /// [`landings`] when it was drawn: anything landing since changes it.
     landed: (u64, u64),
     /// Whether a frame's tiles or reads were among what was missing: the page is drawn again as
-    /// they land, at most every [`FRAMES_REDRAW_S`]. Legend pictures alone draw it again only once
-    /// they all have, not on every fetch (the map's own tiles land too).
+    /// they land, once its `pause` is over. Legend pictures alone draw it again only once they
+    /// all have, not on every fetch (the map's own tiles land too).
     frames: bool,
-    /// When it was drawn (egui's time, seconds).
-    drawn: f64,
+    /// egui's time at the start of the first frame after the one that drew it, so the drawing is
+    /// over by then, whatever its frame did before it; `None` until that frame.
+    drawn: Option<f64>,
+    /// Seconds from `drawn` before what lands for a frame draws it again ([`redraw_pause`]).
+    pause: f64,
+}
+
+/// How long after a drawing that took `cost` is over the next one for what lands may start: at
+/// least [`FRAMES_REDRAW_S`], and, as it is drawn on the interface's thread (#3253), four times as
+/// long as the drawing held the window.
+fn redraw_pause(cost: std::time::Duration) -> f64 {
+    FRAMES_REDRAW_S.max(4.0 * cost.as_secs_f64())
 }
 
 /// Whether a page drawn while `w` was missing is due to be drawn again: something has landed since
 /// (it is now at `landed`), and either a frame was drawn short and the last drawing is at least
-/// [`FRAMES_REDRAW_S`] old at `now`, or only legend pictures were missing and none is still on its
+/// its pause old at `now`, or only legend pictures were missing and none is still on its
 /// way (`legends_pending`, asked only then).
 fn redraw_due(w: PageWait, landed: (u64, u64), now: f64, legends_pending: impl FnOnce() -> bool) -> bool {
-    w.landed != landed && if w.frames { now - w.drawn >= FRAMES_REDRAW_S } else { !legends_pending() }
+    w.landed != landed && if w.frames { w.drawn.is_some_and(|drawn| now - drawn >= w.pause) } else { !legends_pending() }
 }
 
 #[derive(Default)]
@@ -433,9 +455,15 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     // Read before drawing: something landing while it draws is a reason to draw again.
     let landed = landings();
     let now = ui.input(|i| i.time);
-    let due = app.layout.page_wait.is_some_and(|w| {
-        redraw_due(w, landed, now, || rustgis_engine::render::layout::legends_pending(&layout, &app.session.project.maps))
-    });
+    if let Some(w) = &mut app.layout.page_wait {
+        w.drawn.get_or_insert(now);
+    }
+    // Not under a drag or a frame's zoom still to be applied, which it would only make stutter.
+    let busy = app.layout.drag.is_some() || app.layout.frame_zoom.is_some();
+    let due = !busy
+        && app.layout.page_wait.is_some_and(|w| {
+            redraw_due(w, landed, now, || rustgis_engine::render::layout::legends_pending(&layout, &app.session.project.maps))
+        });
     let blocked = layout.series_index(&app.session.project.maps).err().map(|error| match error.source_error {
         Some(cause) => crate::i18n::fmt("Map series index layer '{layer}': {error}", &[("layer", error.layer), ("error", &cause)]),
         None => crate::i18n::fmt(rustgis_engine::map::layout::INCOMPLETE_SERIES_INDEX, &[("layer", error.layer)]),
@@ -448,8 +476,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         app.layout.text_losses = None;
     } else if (app.layout.key != Some(key) || due) && size[0] > 2 && size[1] > 2 {
         let info = page_info(app, li);
+        let started = web_time::Instant::now();
         let (drawn, said) = rustgis_engine::render::shadows_said(|| {
-            rustgis_engine::render::layout::render_pending(&layout, &mut app.session.project.maps, dpi, &info)
+            rustgis_engine::render::layout::render_preview(&layout, &mut app.session.project.maps, dpi, &info)
         });
         if let Ok((pm, pending)) = drawn {
             let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
@@ -458,12 +487,11 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
                 None => app.layout.texture = Some(ui.ctx().load_texture("layout", img, egui::TextureOptions::LINEAR)),
             }
             app.layout.key = Some(key);
-            // Natively a frame's tiles were waited for, so drawing it again would wait again; only
-            // cast shadows still being worked out (`said.to_come`) come back as they land. Legend
-            // pictures are never waited for here, on any platform: `pending.legends` draws the page
-            // again once they have all landed (below).
-            let web = cfg!(target_arch = "wasm32");
-            let frames = (web && pending.frames) || said.to_come;
+            // Tiles aren't waited for, so they don't hold the window (#3253): a frame drawn short
+            // of them or of cast shadows (`said.to_come`) is drawn again as they land, and one
+            // short of legend pictures (`pending.legends`) once they all have (below). Natively
+            // the streamed layers' reads are still waited for.
+            let frames = pending.frames || said.to_come;
             say_frame_shadows(app, &said);
             let losses = rustgis_engine::render::layout::text_losses(&layout, &app.session.project.maps, dpi, &info);
             let clipped = losses.iter().map(|l| (l.id, l.name.clone())).collect::<Vec<_>>();
@@ -509,7 +537,8 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
             // Waiting for the frames draws it again anyway: the legends are asked about once
             // they are whole.
             let legends = !frames && pending.legends;
-            app.layout.page_wait = (legends || frames).then_some(PageWait { landed, frames, drawn: now });
+            let pause = redraw_pause(started.elapsed());
+            app.layout.page_wait = (legends || frames).then_some(PageWait { landed, frames, drawn: None, pause });
         }
     }
     if app.layout.page_wait.is_some() {
@@ -678,6 +707,11 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         rulers(&painter, area, page, s, &layout, pointer, &t);
         RULER
     };
+    // The page is short of something still on its way (`page_wait`): a busy mark in the view's
+    // corner, so it doesn't pass for the whole page.
+    if app.layout.page_wait.is_some() {
+        busy_mark(ui, area.right_top() + vec2(-20.0, inset + 20.0));
+    }
     // Status: page size, zoom and hint.
     let hint = match app.layout.tool {
         Some("polygon") => tl!("Click the frame's corners · double-click to finish · Esc to stop").to_string(),

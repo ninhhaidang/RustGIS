@@ -10724,7 +10724,7 @@ thread_local! {
     /// Set on the interface's thread ([`on_the_interface_thread`]), and while the Layout view's
     /// page is drawn: frames don't wait for cast shadows (see [`without_shadow_wait`]).
     static NO_SHADOW_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
-    /// Set while a publication preview's page is drawn (see [`without_tile_wait`]).
+    /// Set while the Layout view's page or a publication preview is drawn (see [`without_tile_wait`]).
     static NO_TILE_WAIT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
     /// A frame drawn at full resolution had cast shadows still to come (see [`shadows_said`]).
     static SHADOWS_TO_COME: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
@@ -10820,8 +10820,8 @@ pub(crate) fn without_shadow_wait<T>(f: impl FnOnce() -> T) -> T {
     out
 }
 
-/// Runs `f` (a publication preview's page) with its frames drawn with the tiles that have come,
-/// rather than waiting for the others.
+/// Runs `f` (the Layout view's page or a publication preview's) with its frames drawn with the
+/// tiles that have come, rather than waiting for the others.
 pub(crate) fn without_tile_wait<T>(f: impl FnOnce() -> T) -> T {
     /// Puts the flag back however `f` ends: a panic caught above it leaves the wait on.
     struct Before(bool);
