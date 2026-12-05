@@ -973,11 +973,15 @@ fn filegdb_temporal_fields_keep_days_offsets_and_null_notices() {
     assert_eq!(gdb_datetime(25_569.5, None).0.to_string(), "1970-01-01T12:00:00");
     assert!(gdb_datetime(25_569.0, Some(i16::MIN)).0.is_null());
     assert!(gdb_datetime(1e100, None).0.is_null());
-    // A date-only field keeps the day: a time finer than the microsecond in it isn't counted.
-    let (t, x) = table(0, &[F::Date("day", 14)], &[vec![V::Date(Some((45_000.0 + 0.123_456_789 / 86_400.0, None)))]]);
-    let (ds, report) = read_table("dates", &t, &x, None).unwrap().unwrap();
-    assert!(report.rounded_dates.is_none(), "{report:?}");
-    assert!(ds.value(0, 0).is_null(), "a time of day isn't a date: {:?}", ds.value(0, 0));
+    // A date-only field rejects a time, including one that would round to the next midnight.
+    let midnight = 20_001.0_f64;
+    for (serial, valid) in [(midnight, true), (midnight.next_down(), false), (45_000.0 + 0.123_456_789 / 86_400.0, false)] {
+        let (t, x) = table(0, &[F::Date("day", 14)], &[vec![V::Date(Some((serial, None)))]]);
+        let (ds, report) = read_table("dates", &t, &x, None).unwrap().unwrap();
+        assert_eq!(ds.value(0, 0).is_null(), !valid, "{serial}: {:?}", ds.value(0, 0));
+        assert_eq!(report.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::DroppedValue)), !valid, "{report:?}");
+        assert!(report.rounded_dates.is_none(), "{report:?}");
+    }
     // Exercise the reader/report boundary as well as the shared serial helper. 45000.1 isn't
     // 45000.1 in binary, but it is the f64 02:24:00 makes, so nothing finer was lost (#1894);
     // a File Geodatabase stores a binary double, so 45000.123456789, which isn't the f64 nearest

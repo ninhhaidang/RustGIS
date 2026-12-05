@@ -860,11 +860,11 @@ impl Table {
             let date_cell = |days: f64, offset: Option<i16>, only: bool| {
                 let (value, rounded) = gdb_datetime(days, offset);
                 let value = match value {
-                    Value::DateTime(t) if only && t.is_date() => Value::Date(t.date()),
+                    Value::DateTime(t) if only && days.fract() == 0.0 && t.is_date() => Value::Date(t.date()),
                     Value::DateTime(_) if only => Value::Null,
                     v => v,
                 };
-                // A date-only field keeps only the day, so nothing of the microsecond is lost.
+                // A date-only field rejects a supplied time, even one rounding to midnight.
                 let rounded_date = rounded && !only && !value.is_null();
                 Cell { invalid_date: value.is_null(), rounded_date, value, blob: None }
             };

@@ -257,8 +257,12 @@ fn grid_unguarded(mut wb: Sheets<Cursor<&[u8]>>, sheet: Option<&str>) -> Result<
                         String::new()
                     }
                     (Data::DateTime(t), _) if !t.is_duration() => {
-                        let (text, held_more) = excel_date(t.as_f64(), is_1904(t), true);
-                        if held_more {
+                        let stored = t.as_f64();
+                        let (text, held_more) = excel_date(stored, is_1904(t), true);
+                        // In a date-only column the rendered time was midnight. Rounding up to
+                        // the next day changes the date; rounding down leaves the date intact.
+                        let date_only = dates.get(k) == Some(&Some(FieldType::Date));
+                        if held_more && (!date_only || stored.rem_euclid(1.0) > 0.5) {
                             rounded.push(k);
                         }
                         text
@@ -1027,6 +1031,19 @@ mod tests {
         let (ds, report) = read(&book, "dates", None, &opts).unwrap();
         assert!(ds.features[0].geometry.is_none());
         assert!(report.messages.iter().any(|m| m.as_str() == "1 rows had geometry that isn't readable WKT"), "{report:?}");
+    }
+
+    #[test]
+    fn a_workbook_date_rounding_past_midnight_reports_the_change() {
+        let midnight = 20_001.0_f64;
+        for (serial, rounded) in [(midnight, false), (midnight.next_down(), true), (midnight.next_up(), false)] {
+            let cell = format!(r#"<c s="0"><v>{serial}</v></c>"#);
+            let book = styled_xlsx(&xlsx(&[("Dates", &[&["day"], &[&cell]])]), 22, false);
+            let (ds, report) = read(&book, "dates", None, &CsvOptions::default()).unwrap();
+            assert_eq!(ds.fields[0].ty, FieldType::Date, "{serial}");
+            assert_eq!(ds.value(0, 0).to_string(), "1954-10-04", "{serial}");
+            assert_eq!(report.messages.iter().any(|n| n.loss == Some(crate::loss::LossCode::ChangedRounded)), rounded, "{serial}");
+        }
     }
 
     /// Native numeric date styles reach the public reader's rounding notice, including

@@ -4002,14 +4002,10 @@ pub(crate) fn read_rows(
     let mut ds = Dataset::new(name, gt, fields);
     let mut srid: Option<u32> = None;
     let (mut unread_dates, mut null_text, mut whitespace, mut rounded_dates) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
-    for (k, (&i, field)) in columns.iter().zip(&ds.fields).enumerate() {
+    for (k, &i) in columns.iter().enumerate() {
         crate::source::unread_dates_by(&mut unread_dates, k, workbook.and_then(|wb| wb.phantom_dates.get(i)).copied().unwrap_or(0));
-        // A workbook's serial date-times that held more than the microsecond, counted with the
-        // date-time text rounded below: one notice says both. A date field keeps only the day,
-        // so nothing of the microsecond is lost there.
-        if field.ty != FieldType::Date {
-            crate::source::unread_dates_by(&mut rounded_dates, k, workbook.and_then(|wb| wb.rounded_dates.get(i)).copied().unwrap_or(0));
-        }
+        // Combine rounded workbook serials with the date-time text rounded below.
+        crate::source::unread_dates_by(&mut rounded_dates, k, workbook.and_then(|wb| wb.rounded_dates.get(i)).copied().unwrap_or(0));
     }
     // The WKT column is the geometry, not a field: a workbook date there that never was is empty,
     // so its row has no geometry, said here.
