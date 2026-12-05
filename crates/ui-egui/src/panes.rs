@@ -7818,6 +7818,18 @@ fn raster_legend_rows(ui: &mut Ui, entries: &[RasterLegend], indent: f32, t: &To
     }
 }
 
+/// The rows of a box of a GRIB record (#3055): the address it was read from (without its keys),
+/// the range and the box, in degrees as the extent rows give them.
+fn rows_source(rl: &rustgis_engine::map::RasterLayer) -> Vec<(&'static str, String)> {
+    let Some(g) = &rl.rows else { return Vec::new() };
+    let range = [("first", g.bytes[0].to_string()), ("last", g.bytes[1].to_string())];
+    vec![
+        ("Read from", rustgis_engine::sources::redact(&g.url)),
+        ("Range", crate::i18n::fmt("octets {first} to {last}", &range.each_ref().map(|(k, v)| (*k, v.as_str())))),
+        ("Box", g.bbox.map(|v| format!("{v:.4}°")).join(", ")),
+    ]
+}
+
 fn raster_details(ui: &mut Ui, rl: &rustgis_engine::map::RasterLayer, t: &Tokens) {
     let Some(d) = &rl.data else {
         // Read in place, its overview is on its way until it lands, or fails (said why).
@@ -7835,6 +7847,14 @@ fn raster_details(ui: &mut Ui, rl: &rustgis_engine::map::RasterLayer, t: &Tokens
         if let Some(p) = &rl.path {
             ui.label(egui::RichText::new(p).monospace().size(11.0));
         }
+        // Where the rows of a box came from, kept whether or not its cells could be read.
+        egui::Grid::new("raster_rows_source").num_columns(2).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
+            for (k, v) in rows_source(rl) {
+                ui.label(egui::RichText::new(tl!(k)).color(t.text_dim));
+                ui.add(egui::Label::new(&v).truncate()).on_hover_text(&v);
+                ui.end_row();
+            }
+        });
         return;
     };
     let e = d.extent();
@@ -7878,6 +7898,7 @@ fn raster_details(ui: &mut Ui, rl: &rustgis_engine::map::RasterLayer, t: &Tokens
         None if rl.reads_in_place() => rows.insert(1, ("Read", tl!("In place").to_string())),
         None => {}
     }
+    rows.extend(rows_source(rl));
     let value_w = (ui.available_width() - 140.0).max(80.0);
     egui::Grid::new("raster_details").num_columns(2).striped(true).max_col_width(value_w).spacing(vec2(12.0, 4.0)).show(ui, |ui| {
         for (k, v) in rows {

@@ -197,6 +197,11 @@ Projects, map files and layer files with a window of a Zarr variable that follow
 reader refuses them instead of reading the whole map at each step. A saved `layer.addZarr` command
 with both needs nothing: an older RustGIS refuses it when it runs.
 
+Projects, map files and layer files with the rows of a box of a GRIB record (`layer.addUrl` with
+`"bytes"` and `"bbox"`, #3055) require `grib-rows-source`: the layer keeps the record's address,
+range and box beside the box's cells, and an older reader refuses it instead of saving it again
+without them.
+
 Projects, map files, layer files and saved styles with a label class curved along a guide line
 layer (`labels.placement` with a `guide`) require `label-guide`, so an older reader refuses them
 instead of placing those labels as without it and saving them again without the guide. So does a

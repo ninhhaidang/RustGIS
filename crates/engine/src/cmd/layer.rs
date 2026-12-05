@@ -6408,7 +6408,9 @@ fn read_grib_rows_until(asked: &WindowAsked, rows: &RowsAsked, stop: &std::sync:
     };
     let bytes = rustgis_data::raster::geotiff::write_all(&r).map_err(data)?;
     let name = asked.name.clone().unwrap_or_else(|| stem.to_string());
-    let layer = rustgis_map::RasterLayer::from_written(r, format!("{stem}.tif"), bytes);
+    let mut layer = rustgis_map::RasterLayer::from_written(r, format!("{stem}.tif"), bytes);
+    // Where the cells came from, saved with them: the address, the range and the box.
+    layer.rows = Some(rustgis_map::RowsOf { url: url.to_string(), bytes: [range.0, range.1], bbox });
     Ok(CogWindow { name, layer, notes: vec![note], answer: None })
 }
 

@@ -57993,6 +57993,94 @@ fn grib1_grid_message() -> Vec<u8> {
     m
 }
 
+/// The rows of a box of a GRIB record keep where they were read from (#3055): the address, the
+/// range and the box are saved with the box's cells and required by name, so a project opened
+/// again holds the same window and says where it came from, with nothing asked of the server. A
+/// key in the address is withheld from a saved file, as any other address's.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn the_rows_of_a_box_keep_their_address_range_and_box() {
+    let mut file = grib1_message(1, 2);
+    file.extend(grib1_grid_message());
+    let (base, sent) = serve_ranges(file);
+    let count = || sent.load(std::sync::atomic::Ordering::Relaxed);
+    let mut s = Session::new(Project::default());
+    let url = format!("{base}/run/PREC.grb");
+    let bbox = [10.6, 22.7, 12.4, 25.3];
+    let r = s.run("layer.addUrl", &json!({"url": url, "bytes": [88, 4971], "bbox": bbox, "name": "Rain"})).unwrap();
+    let id = r["layer"].as_u64().unwrap() as u32;
+    let rows = |s: &Session| s.map().layers.iter().find_map(|l| l.raster.as_ref()?.rows.clone());
+    let cells = |s: &Session| {
+        let d = s.map().layers.iter().find_map(|l| l.raster.as_ref()?.data.clone()).unwrap();
+        (d.width, d.height, d.transform.origin_x, d.transform.origin_y, d.bands[0].data.clone())
+    };
+    assert_eq!(rows(&s), Some(rustgis_map::RowsOf { url: url.clone(), bytes: [88, 4971], bbox }));
+    let window = cells(&s);
+    assert_eq!(window, (2, 3, 10.5, 25.5, vec![2101.0, 2102.0, 2161.0, 2162.0, 2221.0, 2222.0]));
+    // Copy Path gives the address the rows came from.
+    assert_eq!(s.run("layer.copyPath", &json!({"layer": id})).unwrap()["text"], json!(url));
+    // Saved: the box's cells, and the address, range and box beside them, required by name.
+    let text = serde_json::to_string(&s.project).unwrap();
+    let saved: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(saved["requires"], json!(["grib-rows-source"]));
+    let kept = saved["maps"][0]["layers"][0]["raster"]["rows"].clone();
+    assert_eq!(kept, json!({"url": url, "bytes": [88, 4971], "bbox": bbox}));
+    // Opened again: the same window and where it came from, read from the project alone.
+    let asked = count();
+    let mut t = Session::new(Project::default());
+    t.run("project.openText", &json!({"text": text})).unwrap();
+    assert_eq!((rows(&t), cells(&t)), (rows(&s), window));
+    assert_eq!(count(), asked);
+    // And saved again unchanged.
+    let again: Value = serde_json::from_str(&serde_json::to_string(&t.project).unwrap()).unwrap();
+    assert_eq!((&again["requires"], &again["maps"][0]["layers"][0]["raster"]["rows"]), (&saved["requires"], &kept));
+    // The fixture beside the schema opens the same way.
+    let mut f = Session::new(Project::default());
+    f.run("project.openText", &json!({"text": include_str!("../../../schema/fixtures/grib_rows_source.rgis")})).unwrap();
+    let fixture = rustgis_map::RowsOf { url: "https://data.example.org/run/PREC.grb".into(), bytes: [88, 4971], bbox };
+    assert_eq!((rows(&f), cells(&f)), (Some(fixture), cells(&s)));
+    // A login binding written into the file's address is no authority here: opened, it is cleared,
+    // as it is from any other address the layer is read from.
+    let fixture_text = include_str!("../../../schema/fixtures/grib_rows_source.rgis");
+    let public = "https://data.example.org/run/PREC.grb";
+    let bound = rustgis_data::login_address::bind("0123456789abcdef", "https://data.example.org", public).unwrap();
+    let mut b = Session::new(Project::default());
+    b.run("project.openText", &json!({"text": fixture_text.replace(public, &bound)})).unwrap();
+    assert_eq!(rows(&b).map(|g| g.url), Some(public.to_string()));
+    // So it is from a layer file holding it.
+    let layer = serde_json::from_str::<Value>(fixture_text).unwrap()["maps"][0]["layers"][0].to_string();
+    let mut l = Session::new(Project::default());
+    l.run("layer.addLayerFile", &json!({"text": layer.replace(public, &bound)})).unwrap();
+    assert_eq!(rows(&l).map(|g| g.url), Some(public.to_string()));
+    // A range read whole keeps no box, and needs nothing more of a reader.
+    let mut u = Session::new(Project::default());
+    u.run("layer.addUrl", &json!({"url": url, "bytes": [0, 87]})).unwrap();
+    let text = serde_json::to_string(&u.project).unwrap();
+    assert!(!text.contains("\"rows\"") && !text.contains("grib-rows-source"), "{text}");
+    // A key in the address stays out of a saved file.
+    let mut k = Session::new(Project::default());
+    let keyed = format!("{url}?api_key=RGSYNTH_rows");
+    k.run("layer.addUrl", &json!({"url": keyed, "bytes": [88, 4971], "bbox": bbox})).unwrap();
+    let dir = std::env::temp_dir().join(format!("rustgis-grib-rows-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("rows.rgis");
+    // Copy Path gives it without the key too.
+    let copied = k.run("layer.copyPath", &json!({})).unwrap()["text"].as_str().unwrap().to_string();
+    assert!(copied.contains("PREC.grb") && !copied.contains("RGSYNTH_rows"), "{copied}");
+    k.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
+    let file = std::fs::read_to_string(&path).unwrap();
+    assert!(file.contains("PREC.grb") && file.contains("grib-rows-source") && !file.contains("RGSYNTH_rows"), "{file}");
+    // Opened from that file and saved again: the source is kept, still without the key.
+    let mut o = Session::new(Project::default());
+    o.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(rows(&o).map(|g| (g.bytes, g.bbox)), Some(([88, 4971], bbox)));
+    let again = dir.join("again.rgis");
+    o.run("project.saveAs", &json!({"path": again.display().to_string()})).unwrap();
+    let file = std::fs::read_to_string(&again).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert!(file.contains("PREC.grb") && file.contains("grib-rows-source") && !file.contains("RGSYNTH_rows"), "{file}");
+}
+
 /// `layer.addUrl` with `"bytes"` and `"bbox"` (#3055) asks for the record's first 4,096 octets,
 /// then for the rows of the box only, and adds the cells the box touches, saying how much it
 /// read. A record that can't be read by rows is downloaded whole and cut to the box, and said.

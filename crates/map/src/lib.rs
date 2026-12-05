@@ -47,7 +47,7 @@ pub use camera::Camera;
 pub use color::{Ramp, RampGroup, Rgba};
 pub use diagram::{DiagramCategory, DiagramKind, DiagramLabel, DiagramSettings, DiagramSize};
 pub use globe::{Globe, Projection};
-pub use raster::{RasterDefaults, RasterLayer, RasterRenderer, RasterStyle, Resampling, Stretch};
+pub use raster::{RasterDefaults, RasterLayer, RasterRenderer, RasterStyle, Resampling, RowsOf, Stretch};
 pub use shapes::Shapes;
 pub use symbology::{
     ClassMethod, Classer, FontName, Glyph, LabelBackground, LabelClass, LabelGuide, LabelKey, LabelMatcher, LabelPlacement, Labeling,
@@ -693,11 +693,18 @@ impl Layer {
         Ok(())
     }
 
-    /// The dataset, streamed, raster and time-following Zarr addresses used to read this layer
-    /// again, in that order. Local paths are included; database origins stay password-free.
+    /// The dataset, streamed, raster, time-following Zarr and GRIB rows addresses used to read
+    /// this layer again, in that order. Local paths are included; database origins stay
+    /// password-free.
     pub fn addresses_mut(&mut self) -> impl Iterator<Item = &mut String> {
         self.dataset.source.iter_mut().chain(self.source.iter_mut().filter_map(|source| source.path.as_mut())).chain(
-            self.raster.iter_mut().flat_map(|raster| raster.path.iter_mut().chain(raster.time_zarr.iter_mut().map(|zarr| &mut zarr.store))),
+            self.raster.iter_mut().flat_map(|raster| {
+                raster
+                    .path
+                    .iter_mut()
+                    .chain(raster.time_zarr.iter_mut().map(|zarr| &mut zarr.store))
+                    .chain(raster.rows.iter_mut().map(|rows| &mut rows.url))
+            }),
         )
     }
 
@@ -4355,7 +4362,7 @@ impl Layer {
             | LayerRole::PostgisDatabase
             | LayerRole::MysqlDatabase
             | LayerRole::SqlServerDatabase => self.source.as_mut()?.output_slot_mut(role),
-            LayerRole::Raster | LayerRole::ZarrStore => self.raster.as_mut()?.output_slot_mut(role),
+            LayerRole::Raster | LayerRole::ZarrStore | LayerRole::RowsAddress => self.raster.as_mut()?.output_slot_mut(role),
             LayerRole::GpkgPath => Some(&mut self.gpkg.as_mut()?.path),
             LayerRole::PostgisEditDatabase => Some(&mut self.postgis.as_mut()?.origin.database),
         }

@@ -15,6 +15,8 @@ pub enum LayerRole {
     Streamed,
     Raster,
     ZarrStore,
+    /// The address of a GRIB record whose rows a raster holds ([`crate::raster::RowsOf`]).
+    RowsAddress,
     GdalPath,
     DuckDbDatabase,
     DuckDbSql,

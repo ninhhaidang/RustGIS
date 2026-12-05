@@ -299,7 +299,9 @@ fn paste_special(s: &mut Session, p: &Value) -> CmdResult {
 fn copy_path(s: &mut Session, p: &Value) -> CmdResult {
     let id = s.layer_id(p)?;
     let l = s.map().layer(id).ok_or("no such layer")?;
-    let path = l.raster.as_ref().and_then(|r| r.path.clone()).or_else(|| l.dataset.source.clone());
+    // The rows of a box of a GRIB record (#3055) give the address they were read from.
+    let rows = l.raster.as_ref().and_then(|r| r.rows.as_ref()).map(|g| g.url.clone());
+    let path = l.raster.as_ref().and_then(|r| r.path.clone()).or(rows).or_else(|| l.dataset.source.clone());
     let path = path.ok_or_else(|| format!("{} isn't stored in a file", l.name))?;
     // A service layer's address is its source: copied without keys, tokens or its password, as
     // the details pane shows it and a saved project keeps a web address.

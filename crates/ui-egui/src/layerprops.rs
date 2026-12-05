@@ -944,6 +944,33 @@ mod tests {
         app.session.map_mut().add_raster("dem", rustgis_engine::map::RasterLayer::from_path(r, "dem.tif"))
     }
 
+    /// A raster read from the rows of a box of a GRIB record (#3055) shows its address, range and
+    /// box on the Source tab, in degrees as the extent rows give them (edges a tenth of a degree
+    /// apart past 100° stay apart), and still does when its cells can't be read.
+    #[test]
+    fn the_source_tab_shows_where_a_grib_records_rows_came_from() {
+        let mut app = with_cities();
+        let raster = add_raster(&mut app);
+        let rows = rustgis_engine::map::RowsOf {
+            url: "https://data.example.org/PREC.grb".into(),
+            bytes: [88, 4971],
+            bbox: [120.1, 10.0, 120.4, 12.0],
+        };
+        app.session.map_mut().layer_mut(raster).and_then(|l| l.raster.as_mut()).unwrap().rows = Some(rows);
+        app.run("ui.pane.layerProperties", json!({"layer": raster, "tab": "source"})).unwrap();
+        let mut h = harness(app);
+        h.run();
+        for shown in ["https://data.example.org/PREC.grb", "octets 88 to 4971", "120.1000°, 10.0000°, 120.4000°, 12.0000°"] {
+            assert!(h.query_by_label(shown).is_some(), "{shown} isn't shown");
+        }
+        // Its cells unread: the source is shown still.
+        let r = h.state_mut().session.map_mut().layer_mut(raster).and_then(|l| l.raster.as_mut()).unwrap();
+        (r.data, r.error) = (None, Some("unreadable".into()));
+        h.run();
+        assert!(h.query_by_label("The raster's data couldn't be read.").is_some());
+        assert!(h.query_by_label("octets 88 to 4971").is_some(), "the source is hidden when the cells can't be read");
+    }
+
     fn query_box(h: &egui_kittest::Harness<'static, RustGisApp>) -> String {
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").value().unwrap_or_default()
     }

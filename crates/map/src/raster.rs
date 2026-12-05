@@ -57,6 +57,10 @@ pub struct RasterLayer {
     /// was laid over when added, so it is laid there again when the project opens.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub placement: Option<[f64; 4]>,
+    /// For the rows of a box read from a GRIB record (#3055): the record's address, range and box,
+    /// saved with the box's cells the layer holds, so a project reopened says which window it is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rows: Option<RowsOf>,
     pub style: RasterStyle,
     /// The pixels; `None` when the source couldn't be read.
     #[serde(skip)]
@@ -127,6 +131,16 @@ pub struct RasterLayer {
     /// suppress implicit S3 and web-service credentials when true.
     #[serde(skip)]
     pub anonymous: bool,
+}
+
+/// Where the cells of a raster read by rows came from (#3055): a GRIB record's `url`, the
+/// octets of its range (`bytes`, first and last, as `layer.addUrl` takes them) and the box read
+/// (`bbox`, west, south, east, north in degrees; west greater than east across the antimeridian).
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct RowsOf {
+    pub url: String,
+    pub bytes: [u64; 2],
+    pub bbox: [f64; 4],
 }
 
 /// Called once with a cloud-optimised GeoTIFF's overview, or why it couldn't be read.
@@ -345,6 +359,7 @@ impl RasterLayer {
             crs: self.crs.clone().filter(|_| !elevation),
             time_zarr: None,
             placement: self.placement,
+            rows: None,
             style,
             data: Some(Arc::new(r)),
             error: None,
@@ -404,6 +419,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            rows: None,
             style,
             data: Some(Arc::new(raster)),
             error: None,
@@ -464,6 +480,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            rows: None,
             style,
             data: Some(Arc::new(raster)),
             error: None,
@@ -512,6 +529,7 @@ impl RasterLayer {
             crs: None,
             time_zarr: None,
             placement: None,
+            rows: None,
             style: RasterStyle::placeholder(),
             data: None,
             error: None,
@@ -980,6 +998,8 @@ impl RasterLayer {
             crs,
             time_zarr,
             placement,
+            // Where its cells came from, not how they draw.
+            rows: _,
             style,
             data,
             // What it says, not what it draws.
@@ -3231,6 +3251,7 @@ impl RasterLayer {
             crs: _,
             time_zarr,
             placement: _,
+            rows,
             style: _,
             data: _,
             error: _,
@@ -3273,6 +3294,10 @@ impl RasterLayer {
         {
             out.push((crate::LayerRole::ZarrStore, store.as_str(), true, crate::paths::is_local(store)));
         }
+        // An address the layer was read from, kept as the project keeps any other.
+        if let Some(RowsOf { url, bytes: _, bbox: _ }) = rows {
+            out.push((crate::LayerRole::RowsAddress, url.as_str(), true, false));
+        }
         out
     }
 
@@ -3281,6 +3306,7 @@ impl RasterLayer {
         match role {
             crate::LayerRole::Raster => self.path.as_mut(),
             crate::LayerRole::ZarrStore => Some(&mut self.time_zarr.as_mut()?.store),
+            crate::LayerRole::RowsAddress => Some(&mut self.rows.as_mut()?.url),
             _ => None,
         }
     }
