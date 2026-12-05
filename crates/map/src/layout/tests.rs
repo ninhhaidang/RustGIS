@@ -1090,7 +1090,8 @@ fn hostile_layouts_are_repaired() {
             mgrs_off: 0,
             styles_unread: 0,
             halos_unread: 0,
-            turns_dropped: 0
+            turns_dropped: 0,
+            fonts_unread: 0
         },
         "what changed is counted"
     );

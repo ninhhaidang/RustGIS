@@ -147,6 +147,9 @@ fn is_default<T: Default + PartialEq>(v: &T) -> bool {
 
 /// An element on the page.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+// The derive writes inherent functions, which the impls below wrap to mark what a read leaves out.
+// Read an element through the trait: a call by name (`Element::deserialize`) would skip them.
+#[serde(remote = "Self")]
 pub struct Element {
     pub id: u32,
     pub name: String,
@@ -170,6 +173,67 @@ pub struct Element {
     #[serde(default, skip_serializing_if = "is_zero")]
     pub rotation: f64,
     pub kind: ElementKind,
+    /// What the read of this element left out.
+    #[serde(skip)]
+    font_unread: FontUnread,
+}
+
+impl Serialize for Element {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        Element::serialize(self, serializer)
+    }
+}
+
+impl<'de> Deserialize<'de> for Element {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // Cleared first: a read that failed may have left it set.
+        FONT_UNREAD.set(false);
+        let mut element = Element::deserialize(deserializer)?;
+        element.font_unread = FontUnread(FONT_UNREAD.take());
+        Ok(element)
+    }
+}
+
+thread_local! {
+    /// Whether the element being read had its font name left unset ([`de_element_font`]). A field's
+    /// reader can't mark the element it belongs to, and `font_name` stays a plain name.
+    static FONT_UNREAD: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// An element's `font_name` as a file has it: none when missing or blank, the trimmed name when
+/// [`font_name`](crate::symbology::font_name) keeps it whole, and otherwise (not text, too long,
+/// control characters) none, marked for [`LayoutRepairs::fonts_unread`].
+fn de_element_font<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<String>, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Font {
+        Name(String),
+        Other(serde::de::IgnoredAny),
+    }
+    match Option::<Font>::deserialize(d)? {
+        None => return Ok(None),
+        Some(Font::Name(name)) => {
+            let given = name.trim();
+            let kept = crate::symbology::font_name(given);
+            if given.is_empty() || kept.as_deref() == Some(given) {
+                return Ok(kept);
+            }
+        }
+        Some(Font::Other(_)) => {}
+    }
+    FONT_UNREAD.set(true);
+    Ok(None)
+}
+
+/// Whether a read left the element's font name unset, until [`Layout::clamp`] takes it. Not part
+/// of the element's value: the element read is the one without it.
+#[derive(Clone, Copy, Debug, Default)]
+struct FontUnread(bool);
+
+impl PartialEq for FontUnread {
+    fn eq(&self, _: &Self) -> bool {
+        true
+    }
 }
 
 /// The box drawn behind an element's content (#2257): its fill, an outline when it has a width,
@@ -476,6 +540,7 @@ impl Layout {
             background: None,
             rotation: 0.0,
             kind,
+            font_unread: FontUnread::default(),
         });
         id
     }
@@ -894,12 +959,14 @@ impl Layout {
         // put back beside it.
         let boxes = self.frame_boxes();
         let (mut adjusted, mut cut_count) = (0usize, 0usize);
+        let mut fonts_unread = 0usize;
         let elements = std::mem::take(&mut self.elements);
         for (mut e, (mut changed, mut cut)) in elements.into_iter().zip(changed) {
             if e.kind.frame().is_some_and(|f| !frames.contains(&f)) {
                 continue;
             }
             // Counted of the elements kept, and said as a loss: not an adjusted element too.
+            fonts_unread = fonts_unread.saturating_add(usize::from(std::mem::take(&mut e.font_unread.0)));
             if let Some(halo) = e.kind.halo_mut() {
                 halos_unread = halos_unread.saturating_add(usize::from(std::mem::take(&mut halo.damaged)));
             }
@@ -952,6 +1019,7 @@ impl Layout {
             styles_unread,
             halos_unread,
             turns_dropped,
+            fonts_unread,
         }
     }
 }
@@ -984,6 +1052,8 @@ pub struct LayoutRepairs {
     /// Map frames whose grid had MGRS labels on a graticule or over a system other than a WGS 84
     /// UTM zone, turned off.
     pub mgrs_off: usize,
+    /// Elements whose font name couldn't be kept as the file had it, left without one.
+    pub fonts_unread: usize,
 }
 
 impl LayoutRepairs {

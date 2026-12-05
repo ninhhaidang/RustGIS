@@ -1,0 +1,27 @@
+{
+  "format": 2,
+  "name": "Damaged font names",
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Fonts",
+      "width": 200,
+      "height": 100,
+      "elements": [
+        {"id": 1, "name": "Map Frame", "x": 5, "y": 5, "w": 90, "h": 90, "kind": {"MapFrame": {"map": "Map", "center": {"x": 0, "y": 0}, "scale": 1000000}}},
+        {"id": 2, "name": "Title", "x": 100, "y": 5, "w": 95, "h": 10, "kind": {"Text": {"text": "Title", "size": 12, "color": [0, 0, 0, 255], "font_name": 5}}},
+        {"id": 3, "name": "North Arrow", "x": 100, "y": 20, "w": 12, "h": 18, "kind": {"NorthArrow": {"frame": 1, "font_name": ["Noto Serif"]}}},
+        {"id": 4, "name": "Scale Bar", "x": 100, "y": 40, "w": 60, "h": 10, "kind": {"ScaleBar": {"frame": 1, "font_name": {}}}},
+        {"id": 5, "name": "Legend", "x": 100, "y": 55, "w": 95, "h": 40, "kind": {"Legend": {"frame": 1, "title": "Legend", "font_name": "Noto\u0001Serif"}}}
+      ]
+    }
+  ]
+}
