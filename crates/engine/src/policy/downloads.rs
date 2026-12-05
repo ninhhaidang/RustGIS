@@ -448,7 +448,11 @@ impl Session {
     pub fn download_still(&self, id: u64) -> Option<crate::render::rustgis_tiles::cache::Still> {
         let claim = self.policy.work.claims.get(&id)?;
         let (c, live) = (claim.c.clone(), claim.live.clone());
-        Some(Arc::new(move || live.load(Ordering::SeqCst) && c.check().is_ok()))
+        let unsigned = !c.allows_reserved();
+        let still: crate::render::rustgis_tiles::cache::Still = Arc::new(move || live.load(Ordering::SeqCst) && c.check().is_ok());
+        // The app starts the download under this context: it carries the stop on implicit signing
+        // that the command's own context did, for a request that may not use connections.
+        Some(if unsigned { rustgis_data::source::remote::unsigned_still(still) } else { still })
     }
     /// Completes a read-in-place probe under its engine-held owner and exact original address.
     pub fn add_in_place_for(&mut self, id: u64, p: &Value) -> CmdResult {

@@ -1053,6 +1053,14 @@ keys from a profile or the environment are used only with AWS or the profile's o
 `endpoint_url`. In the web app, the bucket's CORS rules must allow the page's origin (and, for a
 private bucket, the `Authorization` and `x-amz-*` headers). The [AI Assistant](assistant.md) asks
 before it connects or lists; plugins can't connect, and need the network permission to list.
+A read the Assistant, an agent, a plugin or an imported item starts is never signed with your
+connections that serve a bucket or an endpoint by themselves (the ones with no saved login), unless
+that command was approved for connections and accounts: it goes out without your connection's
+signature, as a read of a public bucket does. A bare `s3://` address is then read from AWS, even for
+a bucket you connected at another endpoint (a MinIO bucket): use the endpoint's web address to read
+that one. This stops S3 signing only: a service sign-in (Earthdata Login, Copernicus Data Space or
+ArcGIS) still sends its token to its own hosts, and an address bound to a saved connection is still
+read through that connection.
 
 ## Data Sources
 

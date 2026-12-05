@@ -569,7 +569,9 @@ pub fn walk_blocking_with(root: &str, filter: Filter, limit: usize, anonymous: b
         if urls.is_empty() {
             break;
         }
-        let read = |u: String, public: bool| {
+        // Each thread carries the command's request context (as `dated::read_all` does).
+        let still = crate::cache::current_still();
+        let read_one = |u: String, public: bool| {
             let ceiling = if public { crate::address::Reach::Public } else { crate::address::Reach::Local };
             let fetch_u = if anonymous { crate::s3::anonymous_once(&u) } else { u.clone() };
             let r = crate::cache::download_blocking_with_origin_within(
@@ -581,6 +583,7 @@ pub fn walk_blocking_with(root: &str, filter: Filter, limit: usize, anonymous: b
             );
             (u, plain_origin(r))
         };
+        let read = |u: String, public: bool| crate::cache::with_optional_still(still.clone(), || read_one(u, public));
         let answers: Vec<(String, Result<crate::cache::Fetched, String>)> = std::thread::scope(|s| {
             let handles: Vec<_> = urls
                 .into_iter()
@@ -612,6 +615,61 @@ pub fn walk_blocking_with(root: &str, filter: Filter, limit: usize, anonymous: b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// #3299: the threads of a blocking walk carry the command's request context, so a walk for a
+    /// scope without reserved authority never signs with an implicit connection.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_blocking_walk_signs_nothing_in_a_context_marked_unsigned() {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+        let log = seen.clone();
+        std::thread::Builder::new()
+            .spawn(move || {
+                for stream in listener.incoming() {
+                    let Ok(mut stream) = stream else { continue };
+                    // The whole request head: a read may return only part of it.
+                    let mut head = Vec::new();
+                    let mut buf = [0u8; 1024];
+                    while !head.windows(4).any(|w| w == b"\r\n\r\n") && head.len() < 64 * 1024 {
+                        match stream.read(&mut buf) {
+                            Ok(0) | Err(_) => break,
+                            Ok(n) => head.extend_from_slice(buf.get(..n).unwrap_or_default()),
+                        }
+                    }
+                    log.lock().unwrap_or_else(|e| e.into_inner()).push(String::from_utf8_lossy(&head).to_ascii_lowercase());
+                    let body = br#"{"type":"Catalog","id":"c","links":[]}"#;
+                    let _ = write!(stream, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len());
+                    let _ = stream.write_all(body);
+                }
+            })
+            .unwrap();
+        crate::s3::connect(crate::s3::Connection {
+            name: "walk-unsigned".into(),
+            endpoint: Some(base.clone()),
+            region: String::new(),
+            buckets: vec![],
+            credentials: Some(crate::s3::Credentials {
+                access_key_id: "WALKUNSIGNEDKEY".into(),
+                secret_access_key: "walk-unsigned-secret".into(),
+                session_token: None,
+            }),
+        })
+        .unwrap();
+        let root = format!("{base}/catalog.json");
+        let signed = |seen: &std::sync::Mutex<Vec<String>>| {
+            let asked: Vec<String> = std::mem::take(&mut *seen.lock().unwrap_or_else(|e| e.into_inner()));
+            assert!(asked.iter().any(|r| r.contains("/catalog.json")), "the catalog was never asked for: {asked:?}");
+            asked.iter().any(|r| r.contains("authorization:"))
+        };
+        walk_blocking_with(&root, Filter::default(), 5, false);
+        assert!(signed(&seen), "outside the mark the walk signs");
+        crate::cache::without_implicit_signing(true, || walk_blocking_with(&root, Filter::default(), 5, false));
+        assert!(!signed(&seen), "inside the mark it doesn't");
+        crate::s3::disconnect("walk-unsigned");
+    }
 
     /// Answers a walk from a map of documents (missing ones fail).
     fn run(w: &mut Walk, docs: &[(&str, Value)]) {

@@ -215,6 +215,52 @@ fn permission_policy_model_save_uses_the_executors_normalized_names() {
     assert!(s.item_trusted("model", "Normalized"), "fresh user content records the actual saved name");
 }
 
+/// #3299: a download an unreserved scope asks for at an implicit connection's address is checked
+/// against the same storage account when it starts and when it continues, which run outside the
+/// command's request context.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_unreserved_download_at_an_implicit_connection_completes() {
+    use crate::render::rustgis_tiles::s3;
+    if isolate_process_test("tests::permission_policy::permission_policy_unreserved_download_at_an_implicit_connection_completes") {
+        return;
+    }
+    let mut s = world();
+    s.leave_downloads = true;
+    s3::connect(s3::Connection {
+        name: "policy-implicit-download".into(),
+        endpoint: None,
+        region: "us-east-1".into(),
+        buckets: vec!["policy-implicit-bucket".into()],
+        credentials: Some(s3::Credentials {
+            access_key_id: "POLICYIMPLICITKEY".into(),
+            secret_access_key: "policy-implicit-secret".into(),
+            session_token: None,
+        }),
+    })
+    .unwrap();
+    let call =
+        Call::command("layer.addUrl", json!({"url": "https://policy-implicit-bucket.s3.amazonaws.com/roads.geojson"})).with_request("r");
+    let (scope, _) = assistant(29901);
+    let run = pending(&s, &scope, &call);
+    let ran = s.run_permitted(scope, run.allow(), &call);
+    let mut requests = s.take_url_requests();
+    assert_eq!(requests.len(), 1, "the download was not asked for: {ran:?}");
+    let request = requests.remove(0);
+    let claim = s.download_started_for(&request).unwrap();
+    s.download_continues(claim).unwrap();
+    // The app starts the download later, under the request context the claim gives it: that
+    // context stops implicit signing too.
+    let still = s.download_still(claim).unwrap();
+    let url = "https://policy-implicit-bucket.s3.amazonaws.com/roads.geojson";
+    let started = crate::render::rustgis_tiles::cache::with_still(still, || {
+        (rustgis_data::source::remote::requests_unsigned(), s3::prepare(url).map(|p| p.signed))
+    });
+    assert_eq!(started, (true, Ok(false)));
+    assert!(s3::prepare(url).unwrap().signed, "outside it the connection signs");
+    s3::disconnect("policy-implicit-download");
+}
+
 /// Equal display redactions do not confer consent for different raw addresses or defaults.
 #[test]
 fn permission_policy_consent_binds_raw_params_and_default_targets() {

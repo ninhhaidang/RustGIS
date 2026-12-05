@@ -631,6 +631,20 @@ pub fn held_to_public<T>(held: bool, f: impl FnOnce() -> T) -> T {
     with_optional_still(Some(still), f)
 }
 
+/// Runs `f` with every request made in it never signed with the session's implicit S3
+/// connections when `unsigned` (a command run in a scope that may not use reserved authority: an
+/// Assistant or agent without it, a plugin, an imported item). The mark is part of the request
+/// context, so the workers and browser callbacks that carry the context on carry it too, and it
+/// stays on a context this one is combined with: a `without_implicit_signing(false, ..)` nested in a
+/// `true` one is still unsigned, as is a command that may sign nested in one that may not.
+pub fn without_implicit_signing<T>(unsigned: bool, f: impl FnOnce() -> T) -> T {
+    if !unsigned {
+        return f();
+    }
+    let still = rustgis_data::source::remote::unsigned_still(Arc::new(|| true));
+    with_optional_still(Some(still), f)
+}
+
 /// The network reach ceiling recorded for `url`: [`crate::address::Reach::Public`] when a web
 /// document named it, or while this thread's requests are [`held_to_public`],
 /// [`crate::address::Reach::Local`] otherwise.

@@ -402,13 +402,7 @@ impl Session {
     }
     /// Whether the active scope may exercise reserved connection/account authority.
     pub(crate) fn policy_allows_reserved(&self) -> bool {
-        match &self.scope().kind {
-            Kind::User | Kind::Agent { access: super::AgentAccess::Full, .. } => true,
-            Kind::Assistant(_) | Kind::Agent { access: super::AgentAccess::Level(_), .. } => {
-                self.policy.nodes.last().is_some_and(|n| n.effects.contains(super::Effect::Reserved))
-            }
-            Kind::Peer | Kind::Agent { .. } | Kind::Item { .. } | Kind::Plugin { .. } => false,
-        }
+        self.scope().kind.allows_reserved(self.policy.nodes.last().map(|n| &**n))
     }
     /// Inherits the current named scope; absence is the documented trusted native convention.
     fn scope(&self) -> Scope {
@@ -824,8 +818,14 @@ impl Session {
             // Plugins reach only the internet: so does every request a command one runs makes,
             // whether it declares Network directly or reads a file that names web addresses.
             let held = self.plugin_held();
+            // A scope without reserved authority never signs with the session's connections. A
+            // script is only the order its commands run in: each of them is held to what it was
+            // approved for, so one approved for connections signs and its siblings don't.
+            let unsigned = !self.policy_allows_reserved() && !matches!(node.op, Op::Adapter("script"));
             crate::render::rustgis_tiles::cache::with_optional_still(still, || {
-                crate::render::rustgis_tiles::cache::held_to_public(held, || f(self))
+                crate::render::rustgis_tiles::cache::held_to_public(held, || {
+                    crate::render::rustgis_tiles::cache::without_implicit_signing(unsigned, || f(self))
+                })
             })
         }));
         let complete =

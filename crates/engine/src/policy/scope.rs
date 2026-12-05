@@ -91,6 +91,20 @@ pub(super) struct Owner {
     pub kind: &'static str,
     pub id: String,
 }
+impl Kind {
+    /// Whether a scope of this kind may exercise reserved connection/account authority in the
+    /// operation `node` it is running (an Assistant or an agent below full access only in one it
+    /// was approved for it).
+    pub(super) fn allows_reserved(&self, node: Option<&Node>) -> bool {
+        match self {
+            Kind::User | Kind::Agent { access: AgentAccess::Full, .. } => true,
+            Kind::Assistant(_) | Kind::Agent { access: AgentAccess::Level(_), .. } => {
+                node.is_some_and(|n| n.effects.contains(super::Effect::Reserved))
+            }
+            Kind::Peer | Kind::Agent { .. } | Kind::Item { .. } | Kind::Plugin { .. } => false,
+        }
+    }
+}
 impl Scope {
     /// The access level shared by assistant and agent ingress.
     pub(super) fn access_level(&self) -> Option<AssistantAccess> {
@@ -240,6 +254,10 @@ pub(crate) struct Continuation {
     pub(super) s3: Option<Vec<crate::render::rustgis_tiles::s3::AccountIdentity>>,
 }
 impl Continuation {
+    /// Whether the operation this continues may exercise reserved connection/account authority.
+    pub(super) fn allows_reserved(&self) -> bool {
+        self.scope.kind.allows_reserved(Some(&*self.node))
+    }
     /// Only an engine-created root native User may deliver owned tool snapshots this way.
     pub(crate) fn native_tool_owner(&self) -> bool {
         matches!(self.scope.kind, Kind::User)
