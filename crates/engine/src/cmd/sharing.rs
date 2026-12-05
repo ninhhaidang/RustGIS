@@ -1300,7 +1300,7 @@ fn locator(
     // The entries' text so far, less than the file they make comes to.
     let mut held = 0usize;
     let mut taken = 0usize;
-    for (row, ft) in ds.features.iter().enumerate() {
+    for (row, ft) in ds.features.rows().enumerate() {
         if taken >= feature_limit {
             // A row without a place (`place`, as below) or a search term has no locator entry to
             // omit. Each row is looked at as the rows before the limit were, so the count is what
@@ -1333,7 +1333,7 @@ fn locator(
             }
             break;
         }
-        let Some(g) = &ft.geometry else { continue };
+        let Some(g) = ft.geometry() else { continue };
         let c = match place(g) {
             Place::None => continue,
             Place::Unconverted => {
@@ -1511,14 +1511,14 @@ fn gltf(m: &Map, view: (f64, f64), out: Output<'_>) -> Result<SceneBytes, String
         // The layer's conversion to longitude/latitude, made once (none: a system that can't be
         // converted, whose features are all left out, and said).
         let to_lonlat = l.dataset.lonlat_conversion().ok();
-        for (row, ft) in l.dataset.features.iter().enumerate() {
+        for (row, ft) in l.dataset.features.rows().enumerate() {
             if let Some((k, before)) = last.take() {
                 built += size(&tri, &lines, &k).saturating_sub(before);
             }
             if rows.get(row) != Some(&true) {
                 continue;
             }
-            let Some(g) = &ft.geometry else { continue };
+            let Some(g) = ft.geometry() else { continue };
             if budget == 0 {
                 scene.limited += 1;
                 continue;

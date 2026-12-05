@@ -1921,7 +1921,7 @@ impl Project {
                 }
                 l.normalize_selection();
                 let fields = l.dataset.fields.len();
-                let extra = l.dataset.features.iter().filter(|f| f.attrs.len() > fields).count();
+                let extra = l.dataset.features.rows().filter(|f| f.values().len() > fields).count();
                 done.values_cut.add(extra, &l.name);
                 for f in &mut l.dataset.features {
                     f.attrs.resize(fields, rustgis_data::Value::Null);

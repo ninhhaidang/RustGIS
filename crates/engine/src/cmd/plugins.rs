@@ -643,25 +643,28 @@ impl Bridge<'_> {
             let (mut failed, mut first) = (0usize, None);
             // Web Mercator clamps a latitude past its limit, which would move the point unsaid.
             let mercator = crs == rustgis_data::raster::Crs::WebMercator;
-            for (n, f) in ds.features.iter_mut().enumerate() {
+            for n in 0..ds.features.len() {
                 if n % CANCEL_EVERY == 0 {
                     rustgis_data::progress::check().map_err(|_| "crs: cancelled".to_string())?;
                 }
-                let Some(g) = f.geometry.take() else { continue };
+                let Some(f) = ds.features.row(n) else { continue };
+                let Some(g) = f.geometry() else { continue };
                 let mut ok = true;
                 // As the layer holds it when that is the system asked for: refused only for a
                 // missing coordinate, as a conversion refuses one.
                 if mercator && !own {
                     g.for_each_coord(|c| ok &= c.y.abs() <= rustgis_geom::MAX_LAT || !c.y.is_finite());
                 }
-                let g =
-                    if ok && !own { g.map_coords(&|c| t.from_lonlat(c).unwrap_or(crate::geom::Coord::new(f64::NAN, f64::NAN))) } else { g };
-                g.for_each_coord(|c| ok &= c.is_finite());
+                let projected =
+                    (ok && !own).then(|| g.map_coords(&|c| t.from_lonlat(c).unwrap_or(crate::geom::Coord::new(f64::NAN, f64::NAN))));
+                projected.as_ref().unwrap_or(g).for_each_coord(|c| ok &= c.is_finite());
                 if !ok {
                     failed += 1;
-                    first.get_or_insert(f.id);
+                    first.get_or_insert(f.id());
                 }
-                f.geometry = Some(g);
+                if let Some(g) = projected {
+                    ds.features.set_geometry(n, Some(g));
+                }
             }
             if failed > 0 {
                 return Err(format!(

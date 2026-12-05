@@ -319,13 +319,13 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             let mut geometry_changed = false;
             if !saved_rows.removed.is_empty() {
                 let selected: std::collections::HashSet<_> =
-                    l.selection.iter().filter_map(|&row| l.dataset.features.get(row).map(|f| f.id)).collect();
+                    l.selection.iter().filter_map(|&row| l.dataset.features.row(row).map(|f| f.id())).collect();
                 let before = l.dataset.features.len();
-                l.dataset.features.retain(|f| saved_rows.removed.binary_search(&f.id).is_err());
+                l.dataset.features.retain_rows(|f| saved_rows.removed.binary_search(&f.id()).is_err());
                 if l.dataset.features.len() != before {
                     geometry_changed = true;
                     l.selection =
-                        l.dataset.features.iter().enumerate().filter_map(|(row, f)| selected.contains(&f.id).then_some(row)).collect();
+                        l.dataset.features.rows().enumerate().filter_map(|(row, f)| selected.contains(&f.id()).then_some(row)).collect();
                 }
             }
             for feature in l.dataset.features.iter_mut() {
@@ -341,7 +341,7 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
             }
             for (key, _) in &edits.deletes {
                 if let Some(row) = stored.remove(key) {
-                    l.dataset.features.push(row);
+                    l.dataset.features.push_row(row);
                     geometry_changed = true;
                 }
             }

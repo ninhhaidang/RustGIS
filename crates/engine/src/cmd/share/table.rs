@@ -137,8 +137,8 @@ fn ordered(ds: &mut Dataset, sort: &[(usize, bool)], limit: Option<usize>) -> Re
     features.try_reserve_exact(keep).map_err(|e| e.to_string())?;
     for row in rows.into_iter().take(keep) {
         progress::step(1).map_err(|e| e.to_string())?;
-        if let Some(feature) = ds.features.get(row) {
-            features.push(feature.clone());
+        if let Some(feature) = ds.features.row(row) {
+            features.push(feature.to_feature());
         }
     }
     ds.features = features.into();

@@ -1058,11 +1058,11 @@ fn size_range(dataset: &Dataset, field: usize) -> Result<Option<(f64, f64)>, Str
     let count = dataset.features.len();
     rustgis_data::progress::begin(count);
     let mut range: Option<(f64, f64)> = None;
-    for (row, feature) in dataset.features.iter().enumerate() {
+    for (row, feature) in dataset.features.rows().enumerate() {
         if row % 1024 == 0 {
             rustgis_data::progress::step((count - row).min(1024)).map_err(|e| e.to_string())?;
         }
-        if let Some(value) = feature.attrs.get(field).and_then(rustgis_data::Value::as_f64).filter(|v| v.is_finite()) {
+        if let Some(value) = feature.value(field).as_f64().filter(|v| v.is_finite()) {
             range = Some(range.map_or((value, value), |(lo, hi)| (lo.min(value), hi.max(value))));
         }
     }
@@ -2011,8 +2011,7 @@ pub(crate) fn add_photos_to(s: &mut Session, name: &str, zoom: Option<bool>, fee
     }
     // The reader took no more than there is room for; `take` keeps that so if it ever changes.
     let added = ds.features.len().min(room);
-    let own =
-        ds.features.iter().take(added).filter_map(|f| f.geometry.as_ref()).fold(rustgis_geom::Extent::EMPTY, |e, g| e.union(&g.extent()));
+    let own = ds.features.rows().take(added).filter_map(|f| f.geometry()).fold(rustgis_geom::Extent::EMPTY, |e, g| e.union(&g.extent()));
     let extent = ds.extent_to_lonlat(&own);
     let id = match existing {
         Some(id) => {

@@ -290,10 +290,10 @@ impl<'a> Prepare<'a> {
             // found: such a feature isn't one without geometry, which a filter would find.
             let rows: Vec<String> = dataset
                 .features
-                .iter()
-                .filter(|f| f.geometry.as_ref().is_some_and(|g| !g.is_finite()))
+                .rows()
+                .filter(|f| f.geometry().is_some_and(|g| !g.is_finite()))
                 .take(3)
-                .map(|f| f.id.to_string())
+                .map(|f| f.id().to_string())
                 .collect();
             let more = if unsaved > rows.len() { ", …" } else { "" };
             let word = if unsaved == 1 { "id" } else { "ids" };
