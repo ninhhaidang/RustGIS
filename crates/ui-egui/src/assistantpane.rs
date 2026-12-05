@@ -4116,6 +4116,11 @@ pub(crate) mod tests {
         use rustgis_assistant::AssistantAccess;
         use std::sync::{Arc, Mutex};
         let mut h = chat(Vec::new(), "m");
+        // Keep the competing agent access choices present even on machines without agents.
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            h.state_mut().assistant.agents_found = Some((vec![(&rustgis_assistant::acp::AGENTS[0], vec!["claude".into()])], Vec::new()));
+        }
         let saved = Arc::new(Mutex::new(std::collections::HashMap::<String, String>::new()));
         let (read, write) = (saved.clone(), saved.clone());
         let app = h.state_mut();
@@ -4131,7 +4136,13 @@ pub(crate) mod tests {
         assert!(!saved.lock().unwrap().contains_key("assistant_access"));
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Access").click();
         h.run_steps(4);
-        h.get_by_label("Project folder").click();
+        let choose_access = |h: &egui_kittest::Harness<'_, RustGisApp>, label: &str| {
+            // The open settings show agents' choices too: the pane's choice is next to its menu.
+            let menu = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Access").rect();
+            let near = |n: &egui_kittest::Node<'_>| (n.rect().center().y - menu.center().y).abs();
+            h.get_all_by_label(label).min_by(|a, b| near(a).total_cmp(&near(b))).unwrap().click();
+        };
+        choose_access(&h, "Project folder");
         h.run_steps(4);
         assert_eq!(assistant::access(h.state()), AssistantAccess::ProjectFolder);
         assert_eq!(saved.lock().unwrap().get("assistant_access").map(String::as_str), Some("project"));
@@ -4167,10 +4178,7 @@ pub(crate) mod tests {
         h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Access").click();
         h.run_steps(4);
-        // The open settings show agents' Ask too: the one in the list is next to the menu.
-        let menu = h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Access").rect();
-        let near = |n: &egui_kittest::Node<'_>| (n.rect().center().y - menu.center().y).abs();
-        h.get_all_by_label("Ask").min_by(|a, b| near(a).total_cmp(&near(b))).unwrap().click();
+        choose_access(&h, "Ask");
         h.run_steps(4);
         assert_eq!(saved.lock().unwrap().get("assistant_access").map(String::as_str), Some("ask"));
         h.state_mut().assistant.loaded = false;
