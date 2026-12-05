@@ -47,11 +47,11 @@ impl Passes for OnThreads<'_> {
         &self,
         blocks: impl ExactSizeIterator<Item = T> + Send,
         _: usize,
-        _: usize,
+        scratch_bytes: usize,
         scratch: impl Fn() -> S + Sync,
         f: impl Fn(&mut S, usize, T) + Sync,
     ) -> Result<(), String> {
-        let threads = if cfg!(target_arch = "wasm32") { 1 } else { self.threads.clamp(1, blocks.len().max(1)) };
+        let threads = threads_for(self.threads, blocks.len(), scratch_bytes, rustgis_data::memory::thread_scratch());
         let queue = Mutex::new(blocks.enumerate());
         let (stopped, failed) = (AtomicBool::new(false), AtomicBool::new(false));
         let work = || {
@@ -129,6 +129,16 @@ pub fn grid(r: &Raster, band: usize, (alpha, low, high): (f64, f64, f64), thread
     Ok(out)
 }
 
+/// The threads a pass of `blocks` runs on: up to `threads`, no more than there are blocks, and,
+/// beyond one thread's, no more than `budget` bytes of scratch at `scratch_bytes` each (the budget
+/// is [`rustgis_data::memory::thread_scratch`]); one in the browser.
+fn threads_for(threads: usize, blocks: usize, scratch_bytes: usize, budget: usize) -> usize {
+    if cfg!(target_arch = "wasm32") {
+        return 1;
+    }
+    threads.min(blocks).min(1 + budget / scratch_bytes.max(1)).max(1)
+}
+
 /// What [`grid`] holds of the memory ([`rustgis_data::memory::held`]) while it works on `r` under a
 /// `plan` of padded cells of 16 bytes: its two padded complex grids at their peak, then the texture,
 /// the copy of its values and the grid (9 bytes a cell), and no more than the plan (past it, the
@@ -192,6 +202,16 @@ mod tests {
         assert_eq!(held.bytes(), padded * 16 + 100 * 40 * 9);
         assert!(rustgis_data::memory::held() >= held.bytes(), "counted in what the process holds");
         assert_eq!(holding_for(&r, 10).bytes(), 160, "no more than the plan");
+    }
+
+    /// A pass runs on no more threads than it has blocks, nor than the scratch budget holds beyond
+    /// one thread's, and on one at least.
+    #[test]
+    fn threads_keep_their_scratch_within_its_budget() {
+        assert_eq!(threads_for(8, 100, 1 << 20, 64 << 20), 8);
+        assert_eq!(threads_for(8, 3, 1 << 20, 64 << 20), 3, "no more than the blocks");
+        assert_eq!(threads_for(8, 100, 30 << 20, 64 << 20), 3, "one, and two more within the budget");
+        assert_eq!(threads_for(0, 0, 0, 0), 1);
     }
 
     /// Stopped before it starts, it holds nothing and says it was stopped; a model with no values

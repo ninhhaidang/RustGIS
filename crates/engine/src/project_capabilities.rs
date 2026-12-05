@@ -519,6 +519,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("shaded-relief-terrain-type", command_sets_terrain_type),
     ("shaded-relief-generalize", command_sets_generalize),
     ("shaded-relief-flats", command_sets_flats),
+    ("shaded-relief-texture", command_sets_texture),
     ("layout-publication-crs", command_gives_publication_crs),
 ];
 
@@ -589,6 +590,21 @@ fn command_sets_shadow_softness(id: &str, params: &Value) -> bool {
                 && crate::cmd::f(params, "shadowSoftness").is_some_and(|v| v != rustgis_map::shadow::SOFT_EDGE)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_shadow_softness)),
+        _ => false,
+    }
+}
+
+/// A saved `raster.symbology` that sets a Shaded Relief's texture (#3146): an older reader runs it
+/// without the key, saying nothing, so the relief would be drawn without its texture. Read as the
+/// command reads it (its type, and a numeric string is its number): `null` and 0 ask for none, which
+/// an older reader draws, and a value outside 0 to 1 is refused, so never saved; another renderer
+/// reads no texture.
+fn command_sets_texture(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.symbology" => {
+            crate::cmd::raster::symbology_is_relief(params) && crate::cmd::f(params, "texture").is_some_and(|v| v > 0.0 && v <= 1.0)
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_texture)),
         _ => false,
     }
 }
@@ -3535,6 +3551,13 @@ mod tests {
             // Read as the command reads it: a numeric string is its number, so "0" is none too.
             (&[], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0"})),
             (&["shaded-relief-aerial"], "raster.symbology", json!({"type": "shadedRelief", "aerial": "0.5"})),
+            // The texture (#3146): null, 0 and a refused value are the none an older reader draws.
+            (&["shaded-relief-texture"], "raster.symbology", json!({"type": "shadedRelief", "texture": 0.65})),
+            (&["shaded-relief-texture"], "raster.symbology", json!({"type": "hillshade", "texture": "1"})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "texture": null})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "texture": 0})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "texture": 1.5})),
+            (&[], "raster.symbology", json!({"type": "stretch", "texture": 0.65})),
             // Flat ground's detail, read with the command's parser: an object's missing amount is
             // the default's; false, null and an amount of 0 are the none an older reader draws, and
             // a refused one is never saved.

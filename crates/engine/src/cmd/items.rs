@@ -693,7 +693,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     // What the imported maps' block diagrams can't draw their walls, top band or water bed
     // from, as when a project opens.
     super::project::say_block_layers(s, first_map..s.project.maps.len());
-    super::raster::say_generalize_out_of_range(s, first_map..s.project.maps.len(), |_| true);
+    super::raster::say_relief_out_of_range(s, first_map..s.project.maps.len(), |_| true);
     super::connections::note_waiting(s);
     if let Some(n) = names.last()
         && let Some(i) = s.project.maps.iter().position(|m| &m.name == n)

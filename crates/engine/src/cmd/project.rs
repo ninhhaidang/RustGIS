@@ -530,7 +530,7 @@ fn reset(s: &mut Session, p: Project) {
         super::terrain_blocks::told_uncut(s);
     }
     say_block_layers(s, 0..s.project.maps.len());
-    super::raster::say_generalize_out_of_range(s, 0..s.project.maps.len(), |_| true);
+    super::raster::say_relief_out_of_range(s, 0..s.project.maps.len(), |_| true);
     // Water on a layer read a view at a time (#2305), which `map.terrain` refuses, would come
     // from the rows the view holds (the map draws none from it): dropped and said, as the project
     // opens.

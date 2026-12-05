@@ -40,7 +40,7 @@ pub fn commands() -> Vec<C> {
         C::new("layer.addDataBytes", "Add Data (from file contents)", "Home › Add", |s, p| super::qgis::with_style_text(s, p, add_bytes::<MAX_UPLOAD_BYTES>)).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)"}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: 1.., "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?, "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "grey"?: bool (shadedRelief without its colour ramp)}"#,
+            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: 1.., "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?, "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
         C::new("raster.stretch", "Stretch Type", "Style › Rendering", stretch).inputs(stretch_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
@@ -1316,6 +1316,7 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
         .transpose()?;
     let bnd = band(p, "band", &r)?;
     let was = relief_band(s, id);
+    let was_texture = relief_texture(s, id);
     with(s, p, |rl, r| {
         let cur_band = rl.style.renderer.bands().first().copied().unwrap_or(0);
         let bi = bnd.unwrap_or(cur_band).min(r.band_count().saturating_sub(1));
@@ -1385,7 +1386,11 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                     z_factor: f(p, "zFactor").unwrap_or(1.0).clamp(0.001, 1000.0),
                     shadow: f(p, "shadow").unwrap_or(cur_shadow).clamp(0.0, 1.0),
                     sky: f(p, "sky").unwrap_or(cur_sky).clamp(0.0, 1.0),
-                    texture: cur_texture,
+                    texture: match p.get("texture") {
+                        None => cur_texture,
+                        Some(Value::Null) => 0.0,
+                        Some(_) => relief_texture_value(f(p, "texture"))?,
+                    },
                     fill: f(p, "fill").unwrap_or(cur_fill).clamp(0.0, 1.0),
                     rock: match p.get("rock") {
                         None => cur_rock,
@@ -1436,6 +1441,10 @@ fn symbology(s: &mut Session, p: &Value) -> CmdResult {
     if relief_band(s, id) != was {
         relief_notice(s, id, &r);
     }
+    // Its holes, said once its texture is turned on or moves to another band.
+    if relief_texture(s, id) > 0.0 && (was_texture == 0.0 || relief_band(s, id) != was) {
+        texture_holes_notice(s, id, &r);
+    }
     Ok(Value::Null)
 }
 
@@ -1445,6 +1454,85 @@ fn relief_band(s: &Session, id: u32) -> Option<usize> {
         RasterRenderer::ShadedRelief { band, .. } => Some(band),
         _ => None,
     }
+}
+
+/// The strength of a layer's Shaded Relief texture: 0 when it has none or isn't drawn as one.
+fn relief_texture(s: &Session, id: u32) -> f64 {
+    match s.map().layer(id).and_then(|l| l.raster.as_ref()).map(|rl| &rl.style.renderer) {
+        Some(RasterRenderer::ShadedRelief { texture, .. }) => *texture,
+        _ => 0.0,
+    }
+}
+
+/// Says how many cells of the band a Shaded Relief's texture is worked out from have no value
+/// (#3146): the texture takes them at the model's mean height, as level ground, so the texture
+/// beside them is of that level ground, and they get none themselves. Counted from the band's
+/// statistics (its cells less those with a value), not by a pass over the cells. A raster read in
+/// place, whose statistics may be its overview's, is left out: its texture isn't drawn, and the map
+/// says so. The statistics count the holes as the texture finds them (`BandStats::no_value`): a
+/// cell an alpha band makes see-through isn't one, as the texture takes it as it is.
+fn texture_holes_notice(s: &mut Session, id: u32, r: &Raster) {
+    let Some(l) = s.map().layer(id) else { return };
+    let Some(rl) = l.raster.as_ref().filter(|rl| !rl.reads_in_place()) else { return };
+    let RasterRenderer::ShadedRelief { band, .. } = rl.style.renderer else { return };
+    let Some(stats) = r.bands.get(band).map(|b| &b.stats) else { return };
+    let holes = stats.no_value;
+    // None, or all (the texture of a band with no values isn't drawn, and the map says so).
+    if holes == 0 || stats.count == 0 {
+        return;
+    }
+    let text = holes_said(&l.name, holes);
+    s.notify_text(text, false);
+}
+
+/// What a texture's holes notice says of `layer`'s `holes` cells with no value: the phrase
+/// translates, the layer's name stays literal.
+fn holes_said(layer: &str, holes: usize) -> crate::notice_text::NoticeText {
+    crate::notice_text::NoticeText::format(
+        "'{layer}' has {holes} cell(s) with no value: its texture takes them at the model's mean height, as level ground, so the texture beside them is of that ground, and they get none",
+        [("layer", layer.to_string().into()), ("holes", holes.to_string().into())],
+    )
+}
+
+/// The layers to name in a notice of several textures' holes; the rest are counted.
+const HOLES_NAMED: usize = 5;
+
+/// One notice for the holes of several layers' textures (`holes`, each layer's name and count):
+/// how many layers, then the first [`HOLES_NAMED`] with their counts, and how many more. Layer names
+/// stay literal; the phrases translate.
+fn holes_said_of_many(holes: &[(String, usize)]) -> crate::notice_text::NoticeText {
+    use crate::notice_text::NoticeText;
+    let named = NoticeText::list(
+        holes
+            .iter()
+            .take(HOLES_NAMED)
+            .map(|(layer, n)| NoticeText::format("'{layer}' ({n} cells)", [("layer", layer.clone().into()), ("n", n.to_string().into())])),
+    );
+    let named = match holes.len().saturating_sub(HOLES_NAMED) {
+        0 => named,
+        more => NoticeText::format("{names} and {n} more", [("names", named), ("n", more.to_string().into())]),
+    };
+    NoticeText::format(
+        "{count} Shaded Reliefs' textures take their cells with no value at the model's mean height, as level ground: {layers}",
+        [("count", holes.len().to_string().into()), ("layers", named)],
+    )
+}
+
+/// Whether a layer's Shaded Relief has a texture and its pixels are still being read whole (a
+/// download, not a read in place), so its holes can't be counted yet.
+fn texture_landing(l: &rustgis_map::Layer) -> bool {
+    let Some(rl) = l.raster.as_ref().filter(|rl| !rl.reads_in_place() && rl.is_reading()) else { return false };
+    matches!(rl.style.renderer, RasterRenderer::ShadedRelief { texture, .. } if texture > 0.0)
+}
+
+/// The cells with no value a layer's Shaded Relief texture takes as level ground, from its band's
+/// statistics (`BandStats::no_value`, no pass over the cells): none when it has no texture, its
+/// pixels aren't held, it is read in place, or its band has no values (its texture isn't drawn).
+fn texture_holes(l: &rustgis_map::Layer) -> usize {
+    let Some(rl) = l.raster.as_ref().filter(|rl| !rl.reads_in_place()) else { return 0 };
+    let RasterRenderer::ShadedRelief { band, texture, .. } = rl.style.renderer else { return 0 };
+    let Some(stats) = rl.data.as_ref().and_then(|r| r.bands.get(band)).map(|b| &b.stats) else { return 0 };
+    if texture > 0.0 && stats.count > 0 { stats.no_value } else { 0 }
 }
 
 /// Says when a Shaded Relief is drawn from a band holding values outside
@@ -1500,6 +1588,15 @@ fn relief_shadow_softness(v: Option<f64>) -> Result<Option<f64>, String> {
     }
 }
 
+/// A Shaded Relief's `"texture"` (see `raster.symbology`), `v` being the number given, if it is
+/// one: refused by name outside 0 to 1, never brought into it.
+fn relief_texture_value(v: Option<f64>) -> Result<f64, String> {
+    match v {
+        Some(v) if (0.0..=1.0).contains(&v) => Ok(v),
+        _ => Err("\"texture\" must be a number from 0 to 1, or null for none".into()),
+    }
+}
+
 /// A Shaded Relief's `"aerial"` (see `raster.symbology`), `v` being the number given, if it is one:
 /// refused by name outside 0 to 1, never brought into it.
 fn relief_aerial(v: Option<f64>) -> Result<f64, String> {
@@ -1509,40 +1606,96 @@ fn relief_aerial(v: Option<f64>) -> Result<f64, String> {
     }
 }
 
-/// A Shaded Relief's generalisation outside 0 to [`GENERALIZE_MAX`] in the layers `which` picks of
-/// the maps `range` (a file written by hand, #3434 review) set to the nearest `raster.symbology`
-/// takes, as it is drawn: past the widest, the widest; below 0 or not a number, none. Said, with
-/// the layers, their maps and how many, as a project opens, maps are imported, layer files are
-/// added and an offline area's map opens.
-pub(crate) fn say_generalize_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: impl Fn(&rustgis_map::Layer) -> bool) {
-    let mut set = Vec::new();
+/// A Shaded Relief's generalisation outside 0 to [`GENERALIZE_MAX`], or its texture outside 0 to 1
+/// (#3146), in the layers `which` picks of the maps `range` (a file written by hand, #3434 review),
+/// set to the nearest `raster.symbology` takes, as it is drawn: past the most, the most; below 0 or
+/// not a number, none. Said, with the layers, their maps and how many, as a project opens, maps are
+/// imported, layer files are added and an offline area's map opens. On those routes it also says
+/// the holes of the textures the layers arrive with (see [`texture_holes`]), in one notice naming
+/// the layers (the first few, with their counts) and how many, as `raster.symbology` says them when
+/// a texture is turned on; a texture whose pixels are still being downloaded is recorded, and its
+/// holes said as they land ([`say_landed_texture_holes`]).
+pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: impl Fn(&rustgis_map::Layer) -> bool) {
+    let (mut generalized, mut textured, mut holes, mut landing) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for m in s.project.maps.get_mut(range).unwrap_or_default() {
         let map = m.name.clone();
+        let instance = m.instance_id();
         for l in m.layers.iter_mut().filter(|l| which(l)) {
             let name = l.name.clone();
-            if let Some(RasterRenderer::ShadedRelief { generalize, .. }) = l.raster.as_mut().map(|r| &mut r.style.renderer)
-                && !(0.0..=GENERALIZE_MAX).contains(generalize)
-            {
-                let to = if *generalize > GENERALIZE_MAX { GENERALIZE_MAX } else { 0.0 };
-                set.push(format!("{name} in {map} ({generalize} m, now {to} m)"));
-                *generalize = to;
+            if let Some(RasterRenderer::ShadedRelief { generalize, texture, .. }) = l.raster.as_mut().map(|r| &mut r.style.renderer) {
+                if !(0.0..=GENERALIZE_MAX).contains(generalize) {
+                    let to = if *generalize > GENERALIZE_MAX { GENERALIZE_MAX } else { 0.0 };
+                    generalized.push(format!("{name} in {map} ({generalize} m, now {to} m)"));
+                    *generalize = to;
+                }
+                if !(0.0..=1.0).contains(texture) {
+                    let to = if *texture > 1.0 { 1.0 } else { 0.0 };
+                    textured.push(format!("{name} in {map} ({texture}, now {to})"));
+                    *texture = to;
+                }
+            }
+            let n = texture_holes(l);
+            if n > 0 {
+                holes.push((name.clone(), n));
+            } else if texture_landing(l) {
+                landing.push((instance, l.id));
             }
         }
     }
-    match set.as_slice() {
+    let say = |s: &mut Session, set: &[String], one: &str, many: &str| match set {
         [] => {}
-        [one] => s.notify(
-            format!("{one}: its Shaded Relief's generalisation was outside 0 to {GENERALIZE_MAX} m, so it is set to the nearest it can be"),
-            false,
-        ),
-        _ => s.notify(
-            format!(
-                "{} Shaded Reliefs had a generalisation outside 0 to {GENERALIZE_MAX} m, so each is set to the nearest it can be: {}",
-                set.len(),
-                set.join(", ")
-            ),
-            false,
-        ),
+        [layer] => s.notify(format!("{layer}: {one}"), false),
+        _ => s.notify(format!("{} {many}: {}", set.len(), set.join(", ")), false),
+    };
+    say(
+        s,
+        &generalized,
+        &format!("its Shaded Relief's generalisation was outside 0 to {GENERALIZE_MAX} m, so it is set to the nearest it can be"),
+        &format!("Shaded Reliefs had a generalisation outside 0 to {GENERALIZE_MAX} m, so each is set to the nearest it can be"),
+    );
+    say(
+        s,
+        &textured,
+        "its Shaded Relief's texture was outside 0 to 1, so it is set to the nearest it can be",
+        "Shaded Reliefs had a texture outside 0 to 1, so each is set to the nearest it can be",
+    );
+    s.textures_landing.extend(landing);
+    say_holes(s, &holes);
+}
+
+/// Says the holes of the textures recorded in `Session::textures_landing` whose pixels have
+/// landed since, as [`say_relief_out_of_range`] says them as they open: in one notice, from their
+/// band's statistics (read with the pixels, no pass over the cells). A layer still being read
+/// stays recorded; one removed, or whose read failed, is let go. Looked at as reads land
+/// (`Session::notice_landed_rasters`).
+pub(crate) fn say_landed_texture_holes(s: &mut Session) {
+    if s.textures_landing.is_empty() {
+        return;
+    }
+    let (mut still, mut holes) = (std::collections::HashSet::new(), Vec::new());
+    for (instance, id) in std::mem::take(&mut s.textures_landing) {
+        let layer = s.project.maps.iter().filter(|m| m.instance_id() == instance).find_map(|m| m.layers.iter().find(|l| l.id == id));
+        let Some(l) = layer else { continue };
+        if l.raster.as_ref().is_some_and(|rl| rl.is_reading()) {
+            still.insert((instance, id));
+            continue;
+        }
+        let n = texture_holes(l);
+        if n > 0 {
+            holes.push((l.name.clone(), n));
+        }
+    }
+    s.textures_landing = still;
+    say_holes(s, &holes);
+}
+
+/// One notice for the holes of the textures in `holes` (each layer's name and count): one layer's
+/// in its own words, several layers' with how many and the first few with their counts.
+fn say_holes(s: &mut Session, holes: &[(String, usize)]) {
+    match holes {
+        [] => {}
+        [(layer, n)] => s.notify_text(holes_said(layer, *n), false),
+        _ => s.notify_text(holes_said_of_many(holes), false),
     }
 }
 

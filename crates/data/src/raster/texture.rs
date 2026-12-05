@@ -213,7 +213,15 @@ impl Spread {
     /// `v` stretched to 0–1 between [`Spread::low`] and [`Spread::high`], clamped beyond them;
     /// 0.5 for a flat texture. With `high` not above `low` (most cells on one value), it is 0 or 1.
     pub fn stretched(&self, v: f32) -> f32 {
-        if self.flat { 0.5 } else { ((v - self.low) / (self.high - self.low)).clamp(0.0, 1.0) }
+        if self.flat {
+            0.5
+        } else if self.high > self.low {
+            ((v - self.low) / (self.high - self.low)).clamp(0.0, 1.0)
+        } else if v > self.low {
+            1.0
+        } else {
+            0.0
+        }
     }
 }
 
@@ -427,5 +435,8 @@ mod tests {
         let flat = spread(&[3.0, 3.0, NODATA], |v| v != NODATA, 0.5, 99.5).unwrap().unwrap();
         assert!(flat.flat && flat.stretched(-9.0) == 0.5 && flat.values == 2);
         assert_eq!(spread(&[NODATA], |v| v != NODATA, 0.5, 99.5), Ok(None));
+        // With most cells on one value (high not above low), 0 at or below it and 1 above, never NaN.
+        let one = Spread { low: 3.0, high: 3.0, flat: false, values: 2 };
+        assert_eq!([one.stretched(3.0), one.stretched(2.0), one.stretched(4.0)], [0.0, 0.0, 1.0]);
     }
 }

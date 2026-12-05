@@ -164,6 +164,8 @@ impl ViewStats {
         for row in values.chunks_exact(nb) {
             for ((s, sum), &v) in self.bands.iter_mut().zip(&mut self.sums).zip(row) {
                 if !v.is_finite() {
+                    // Counted once, in the first pass, as `BandStats::from_values` counts it.
+                    s.no_value += usize::from(!self.histogram);
                     continue;
                 }
                 let x = f64::from(v);
@@ -206,7 +208,7 @@ impl ViewStats {
     fn histogram(&mut self) {
         for (s, sum) in self.bands.iter_mut().zip(&self.sums) {
             if s.count == 0 {
-                *s = BandStats::default();
+                *s = BandStats { no_value: s.no_value, ..BandStats::default() };
                 continue;
             }
             s.mean = sum.0 / s.count as f64;

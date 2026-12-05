@@ -318,12 +318,16 @@ pub struct BandStats {
     pub histogram: Vec<u64>,
     /// The distinct values, when the band holds whole numbers and has at most 256 of them.
     pub categories: Option<Vec<f64>>,
+    /// The cells that hold no value (no data, or not a finite number), see-through or not: what an
+    /// elevation model's holes are to its texture (#3146), which takes no notice of an alpha band.
+    /// A see-through cell that holds a value isn't one. Worked out with the rest, not saved.
+    pub no_value: usize,
 }
 
 impl BandStats {
     /// Statistics of the finite values in `data`.
     pub fn from_values(data: &[f32]) -> BandStats {
-        BandStats::compute_with(data, |_, v| v.is_finite(), None)
+        BandStats::compute_with(data, |_, v| v.is_finite(), |_| false, None)
     }
 
     /// Statistics of a raster's band `data`: the values `valid` takes, less, for a colour band of
@@ -340,17 +344,25 @@ impl BandStats {
     ) -> BandStats {
         match alpha {
             Some(alpha) => {
-                BandStats::compute_with(data, |i, v| valid(v) && alpha.get(i).is_some_and(|&a| !see_through(a, valid(a), opaque)), None)
+                let see = |i: usize| alpha.get(i).is_none_or(|&a| see_through(a, valid(a), opaque));
+                // A see-through cell is left out of the rest; it is a hole only when it holds no value.
+                let hidden = |i: usize| see(i) && data.get(i).is_some_and(|v| valid(*v));
+                BandStats::compute_with(data, |i, v| valid(v) && !see(i), hidden, None)
             }
-            None => BandStats::compute_with(data, |_, v| valid(v), stored),
+            None => BandStats::compute_with(data, |_, v| valid(v), |_| false, stored),
         }
     }
 
     /// Statistics of the values of `data` that `valid` takes (given each one's place in `data` and
     /// its value), taking the range, mean and spread from `stored` (statistics of the whole band,
     /// when `data` is a reduced overview of it).
-    fn compute_with(data: &[f32], valid: impl Fn(usize, f32) -> bool + Sync, stored: Option<pam::Stats>) -> BandStats {
-        BandStats::compute_on(data, valid, stored, threads_for(data.len()))
+    fn compute_with(
+        data: &[f32],
+        valid: impl Fn(usize, f32) -> bool + Sync,
+        hidden: impl Fn(usize) -> bool + Sync,
+        stored: Option<pam::Stats>,
+    ) -> BandStats {
+        BandStats::compute_on(data, valid, hidden, stored, threads_for(data.len()))
     }
 
     /// [`BandStats::compute_with`] on `threads` threads. On one, one pass makes the count, range,
@@ -359,12 +371,20 @@ impl BandStats {
     /// the same to the bit; what doesn't depend on the order is counted on the others
     /// ([`on_runs`]), the range while this thread sums. The range keeps the first of equal values
     /// (−0 or 0) in the band's order either way.
-    fn compute_on(data: &[f32], valid: impl Fn(usize, f32) -> bool + Sync, stored: Option<pam::Stats>, threads: usize) -> BandStats {
-        // A run of `data` from `start`.
+    fn compute_on(
+        data: &[f32],
+        valid: impl Fn(usize, f32) -> bool + Sync,
+        hidden: impl Fn(usize) -> bool + Sync,
+        stored: Option<pam::Stats>,
+        threads: usize,
+    ) -> BandStats {
+        // A run of `data` from `start`, and its cells with no value that `hidden` doesn't hide.
         let ranged = |start: usize, run: &[f32], sum: bool| {
             let (mut n, mut min, mut max, mut whole, mut sums) = (0usize, f64::INFINITY, f64::NEG_INFINITY, true, (0.0f64, 0.0f64));
+            let mut holes = 0usize;
             for (j, &v) in run.iter().enumerate() {
                 if !valid(start + j, v) {
+                    holes += usize::from(!hidden(start + j));
                     continue;
                 }
                 let x = v as f64;
@@ -375,9 +395,9 @@ impl BandStats {
                     sums = (sums.0 + x, sums.1 + x * x);
                 }
             }
-            (n, min, max, whole, sums)
+            ((n, min, max, whole, sums), holes)
         };
-        let (n, mut min, mut max, whole, (sum, sum2)) = if threads <= 1 {
+        let ((n, mut min, mut max, whole, (sum, sum2)), no_value) = if threads <= 1 {
             ranged(0, data, true)
         } else {
             let sums = || {
@@ -392,14 +412,15 @@ impl BandStats {
                 (s, s2)
             };
             let (runs, sums) = on_runs_beside(data, threads, sums, |start, run| ranged(start, run, false));
-            let mut all = (0usize, f64::INFINITY, f64::NEG_INFINITY, true, sums);
-            for (rn, rmin, rmax, rwhole, _) in runs {
+            let (mut all, mut holes) = ((0usize, f64::INFINITY, f64::NEG_INFINITY, true, sums), 0usize);
+            for ((rn, rmin, rmax, rwhole, _), rholes) in runs {
                 all = (all.0 + rn, lower(all.1, rmin), higher(all.2, rmax), all.3 && rwhole, all.4);
+                holes += rholes;
             }
-            all
+            (all, holes)
         };
         if n == 0 {
-            return BandStats::default();
+            return BandStats { no_value, ..BandStats::default() };
         }
         let (own_min, own_max) = (min, max);
         let mut mean = sum / n as f64;
@@ -421,7 +442,7 @@ impl BandStats {
                 *h = n as u64;
             }
             let categories = whole.then(|| vec![(own_min as i64) as f64]);
-            return BandStats { count: n, min, max, mean, std_dev, histogram, categories };
+            return BandStats { count: n, min, max, mean, std_dev, histogram, categories, no_value };
         }
         let b = Binning { min, k, small_ints, whole };
         let mut runs = on_runs(data, threads, |start, run| Tally::run(start, run, &valid, b)).into_iter();
@@ -447,7 +468,7 @@ impl BandStats {
         } else {
             track.then(|| distinct.into_iter().map(|v| v as f64).collect())
         };
-        BandStats { count: n, min, max, mean, std_dev, histogram, categories }
+        BandStats { count: n, min, max, mean, std_dev, histogram, categories, no_value }
     }
 
     /// Statistics of a band of whole numbers from 0 to 255, from how many of its cells hold each
@@ -459,8 +480,9 @@ impl BandStats {
     pub fn of_byte_counts(counts: &[u64; 256], nodata: Option<u8>) -> Option<BandStats> {
         let kept = || counts.iter().enumerate().filter(|&(v, &c)| c > 0 && nodata != Some(v as u8)).map(|(v, &c)| (v as u64, c));
         let n: u64 = kept().map(|(_, c)| c).sum();
+        let no_value = usize::try_from(nodata.and_then(|d| counts.get(usize::from(d))).copied().unwrap_or(0)).ok()?;
         if n == 0 {
-            return Some(BandStats::default());
+            return Some(BandStats { no_value, ..BandStats::default() });
         }
         if n > (1u64 << 53) / (255 * 255) {
             return None;
@@ -481,7 +503,7 @@ impl BandStats {
             }
         }
         let categories = Some(kept().map(|(v, _)| v as f64).collect());
-        Some(BandStats { count, min, max, mean, std_dev, histogram, categories })
+        Some(BandStats { count, min, max, mean, std_dev, histogram, categories, no_value })
     }
 
     /// The value below which `p` (0–100) percent of pixels fall, from the histogram.
@@ -2521,8 +2543,9 @@ pub(crate) mod tests {
                 sum2 += x * x;
                 whole &= x.fract() == 0.0;
             }
+            let no_value = data.len() - n;
             if n == 0 {
-                return BandStats::default();
+                return BandStats { no_value, ..BandStats::default() };
             }
             let mean = sum / n as f64;
             let std_dev = (sum2 / n as f64 - mean * mean).max(0.0).sqrt();
@@ -2538,7 +2561,7 @@ pub(crate) mod tests {
                 }
             }
             let categories = (whole && distinct.len() <= 256).then(|| distinct.into_iter().map(|v| v as f64).collect());
-            BandStats { count: n, min, max, mean, std_dev, histogram, categories }
+            BandStats { count: n, min, max, mean, std_dev, histogram, categories, no_value }
         }
         let n = 2_000_003usize;
         let at = |i: usize| ((i as u64 * 7919 + i as u64 / 1013 * 31) % 100_003) as usize;
@@ -2558,8 +2581,9 @@ pub(crate) mod tests {
         for (name, data) in &bands {
             let want = one_pass(data, value);
             for threads in [1, 2, 7, 16] {
-                let got = BandStats::compute_on(data, valid, None, threads);
+                let got = BandStats::compute_on(data, valid, |_| false, None, threads);
                 assert_eq!(bits(&got), bits(&want), "{name} on {threads}");
+                assert_eq!(got.no_value, want.no_value, "{name} on {threads}");
                 assert_eq!(got.histogram, want.histogram, "{name} on {threads}");
                 assert_eq!(got.categories, want.categories, "{name} on {threads}");
             }
@@ -2573,24 +2597,24 @@ pub(crate) mod tests {
             let kept: Vec<f32> = data.iter().enumerate().map(|(i, &v)| if by_place(i, v) { v } else { f32::NAN }).collect();
             let want = one_pass(&kept, value);
             for threads in [1, 2, 7, 16] {
-                let got = BandStats::compute_on(data, by_place, None, threads);
+                let got = BandStats::compute_on(data, by_place, |_| false, None, threads);
                 assert_eq!(bits(&got), bits(&want), "{name} by place on {threads}");
                 assert_eq!(got.histogram, want.histogram, "{name} by place on {threads}");
                 assert_eq!(got.categories, want.categories, "{name} by place on {threads}");
             }
         }
-        assert!(BandStats::compute_on(&bands[1].1, valid, None, 2).categories.is_none(), "257 small whole values");
-        assert!(BandStats::compute_on(&bands[3].1, valid, None, 2).categories.is_none(), "400 in two runs of 200");
+        assert!(BandStats::compute_on(&bands[1].1, valid, |_| false, None, 2).categories.is_none(), "257 small whole values");
+        assert!(BandStats::compute_on(&bands[3].1, valid, |_| false, None, 2).categories.is_none(), "400 in two runs of 200");
         // Uniform bands (such as a sparse file's zero fill) skip the second pass and keep the
         // exact range, histogram bin and category, with or without stored whole-band statistics.
         let stored = Some(pam::Stats { min: -10.0, max: 30.0, mean: Some(5.0), std_dev: Some(2.0) });
         for uniform in [vec![0.0; 1024], vec![-0.0; 1024], vec![-42.0; 1024], vec![3.25; 1024], vec![-0.0, 0.0, f32::NAN, 0.0]] {
             let want = one_pass(&uniform, value);
             for threads in [1, 2, 7] {
-                let got = BandStats::compute_on(&uniform, valid, None, threads);
+                let got = BandStats::compute_on(&uniform, valid, |_| false, None, threads);
                 assert_eq!((bits(&got), &got.histogram, &got.categories), (bits(&want), &want.histogram, &want.categories));
             }
-            let with_stored = BandStats::compute_on(&uniform, valid, stored, 2);
+            let with_stored = BandStats::compute_on(&uniform, valid, |_| false, stored, 2);
             let (smin, smax) = (want.min.min(-10.0), want.max.max(30.0));
             let mut ref_hist = vec![0u64; HISTOGRAM_BINS];
             for &v in uniform.iter().filter(|&&v| value(v)) {
@@ -2603,7 +2627,25 @@ pub(crate) mod tests {
         // A band too small for threads, and one with no valid value.
         let small: Vec<f32> = (0..1000).map(|i| (i % 37) as f32).collect();
         assert_eq!(BandStats::from_values(&small), one_pass(&small, f32::is_finite));
-        assert_eq!(BandStats::compute_on(&vec![f32::NAN; n], valid, None, 4), BandStats::default());
+        assert_eq!(BandStats::compute_on(&vec![f32::NAN; n], valid, |_| false, None, 4), BandStats { no_value: n, ..BandStats::default() });
+    }
+
+    /// A band's cells with no value (no data, or not finite) are counted with its statistics, on
+    /// any number of threads; a cell its alpha band makes see-through isn't one, whatever it holds.
+    #[test]
+    fn band_stats_count_the_cells_with_no_value() {
+        let valid = |v: f32| v.is_finite() && v != -9999.0;
+        let data: Vec<f32> = (0..300_000).map(|i| [f32::NAN, -9999.0, 3.0, 4.0, 5.0][i % 5]).collect();
+        for threads in [1, 3] {
+            let got = BandStats::compute_on(&data, |_, v| valid(v), |_| false, None, threads);
+            assert_eq!((got.count, got.no_value), (180_000, 120_000), "{threads}");
+        }
+        // A NaN and a 3 of every five cells see-through: the 3 is left out of the rest and isn't a
+        // hole; the NaN is a hole all the same, as the texture takes it at the mean.
+        let alpha: Vec<f32> = (0..data.len()).map(|i| if i % 5 == 0 || i % 5 == 2 { 0.0 } else { 255.0 }).collect();
+        let got = BandStats::of_band(&data, valid, Some(&alpha), 255.0, None);
+        assert_eq!((got.count, got.no_value), (120_000, 120_000));
+        assert_eq!(BandStats::of_band(&data, valid, None, 255.0, None).no_value, 120_000);
     }
 
     /// A band of whole numbers to 255 has the same statistics, to the bit, from how many cells
