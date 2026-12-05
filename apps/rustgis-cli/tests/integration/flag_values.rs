@@ -1,42 +1,11 @@
 //! A flag that takes a value and gets none, and a `render` size that isn't a number, are refused
 //! with status 2 instead of being ignored (#2917).
 
-use std::path::PathBuf;
-use std::process::{Command, Output};
-
-/// A temporary folder the program runs in, removed even when an assertion fails.
-struct TempDir(PathBuf);
-
-impl TempDir {
-    fn new(name: &str) -> TempDir {
-        let dir = std::env::temp_dir().join(format!("rustgis-cli-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        TempDir(dir)
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
-}
+use super::{TempDir, command};
+use std::process::Output;
 
 fn cli(dir: &TempDir, args: &[&str]) -> Output {
-    // The program's settings, plugins, data and cache folders are the test's own, so no installed
-    // plugin or setting of the person running the test is read, and `RUSTGIS_WORLDVIEW` doesn't
-    // choose a view to download. (`--no-plugins` would sit where `render` and `logo` read their
-    // first argument.)
-    Command::new(env!("CARGO_BIN_EXE_rustgis-cli"))
-        .current_dir(&dir.0)
-        .env("RUSTGIS_CONFIG_DIR", dir.0.join("config"))
-        .env("RUSTGIS_PLUGINS_DIR", dir.0.join("plugins"))
-        .env("RUSTGIS_APP_DATA_DIR", dir.0.join("data"))
-        .env("RUSTGIS_CACHE_DIR", dir.0.join("cache"))
-        .env_remove("RUSTGIS_WORLDVIEW")
-        .args(args)
-        .output()
-        .unwrap()
+    command(dir, args).output().unwrap()
 }
 
 fn said(out: &Output) -> String {
@@ -46,7 +15,7 @@ fn said(out: &Output) -> String {
 #[test]
 fn a_flag_without_its_value_is_refused_not_ignored() {
     let dir = TempDir::new("flag-values");
-    let cases: [(&[&str], &str); 11] = [
+    let cases: [(&[&str], &str); 12] = [
         (&["run", "--cmd", "gp.threads", "--save"], "run --save: expected a value"),
         (&["run", "--cmd", "gp.threads", "--save", "--cmd", "gp.threads"], "run --save: expected a value, found the option --cmd"),
         (&["run", "--data"], "run --data: expected a value"),
@@ -56,6 +25,7 @@ fn a_flag_without_its_value_is_refused_not_ignored() {
         (&["run", "--save", ""], "run --save: expected a value"),
         (&["render", "a.geojson", "o.png", "--basemap"], "render --basemap: expected a value"),
         (&["logo", "l.png", "--size"], "logo --size: expected a value"),
+        (&["mcp", "--save"], "mcp --save: expected a value"),
         (&["mcp", "--attach", "5000", "--timeout"], "mcp --timeout: expected a value"),
         (&["plugins", "list", "--registry"], "plugins --registry: expected a value"),
     ];
