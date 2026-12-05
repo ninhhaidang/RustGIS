@@ -73,7 +73,8 @@ fn copy(s: &mut Session) -> CmdResult {
     data.crs = l.dataset.crs;
     // What the import lost, Define Projection can't recover in a layer pasted from it either.
     data.crs_incomplete = l.dataset.crs_incomplete;
-    data.features = l.selection.iter().filter_map(|r| l.dataset.features.get(*r).cloned()).collect::<Vec<_>>().into();
+    data.features =
+        l.selection.iter().filter_map(|r| l.dataset.features.row(*r).map(rustgis_data::RowRef::to_feature)).collect::<Vec<_>>().into();
     let n = data.features.len();
     // A feature with a place that can't be given in longitude/latitude is in the text without its
     // geometry, and said; the clipboard keeps it whole, as the layer holds it.
@@ -99,8 +100,8 @@ fn cut(s: &mut Session, _: &Value) -> CmdResult {
     sel.dedup();
     let mut gone = std::collections::HashMap::new();
     for r in sel.into_iter().rev() {
-        if r < l.dataset.features.len() {
-            gone.insert(r, l.dataset.features.remove(r));
+        if let Some(before) = l.dataset.features.remove_row(r) {
+            gone.insert(r, before);
         }
     }
     l.touch_geometry();
@@ -224,12 +225,10 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
     // Per field, what converting the pasted values cut, and the values that aren't null but that
     // the field can't hold.
     let mut unfit = vec![(Cuts::default(), 0usize); l.dataset.fields.len()];
-    let taken: Vec<Feature> = src
-        .features
-        .into_iter()
-        .filter(|ft| !ft.geometry.as_ref().is_some_and(|g| want != GeometryType::None && g.kind() != want))
-        .collect();
-    for ft in taken {
+    for Feature { geometry, attrs: values, .. } in src.features {
+        if geometry.as_ref().is_some_and(|g| want != GeometryType::None && g.kind() != want) {
+            continue;
+        }
         next = next.saturating_add(1);
         let attrs = l
             .dataset
@@ -237,7 +236,7 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
             .iter()
             .zip(&map)
             .zip(unfit.iter_mut())
-            .map(|((f, i), (cuts, unfit))| match i.and_then(|i| ft.attrs.get(i)) {
+            .map(|((f, i), (cuts, unfit))| match i.and_then(|i| values.get(i)) {
                 Some(v) => {
                     let (out, cut) = coerce(v, f.ty);
                     cuts.add(cut);
@@ -247,7 +246,7 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
                 None => Attr::Null,
             })
             .collect();
-        l.dataset.features.push(Feature { id: next, geometry: ft.geometry, attrs });
+        l.dataset.features.push_parts(next, geometry, attrs);
     }
     let n = l.dataset.features.len() - first;
     l.touch_geometry();

@@ -82,7 +82,7 @@ impl CircleSpec {
 impl Session {
     /// Imported or independently edited polygons never acquire circle constraints automatically.
     pub fn circle_spec(&self, layer: u32, row: usize) -> Option<CircleSpec> {
-        let g = self.map().layer(layer)?.dataset.features.get(row)?.geometry.as_ref()?;
+        let g = self.map().layer(layer)?.dataset.features.geometry(row)?;
         self.constructions.get(Cache::key(self, layer, row)?, g)?.spec.circle_spec().cloned()
     }
 }
@@ -152,7 +152,7 @@ pub(crate) fn remember(s: &mut Session, id: u32, row: usize, spec: CircleSpec) -
     if key.3 == u64::MAX {
         return Err("feature IDs have reached their limit; create a fresh layer for circles".into());
     }
-    let g = s.map().layer(id).and_then(|l| l.dataset.features.get(row)?.geometry.clone()).ok_or("circle geometry is missing")?;
+    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).cloned().ok_or("circle geometry is missing")?;
     if !spec.built()?.as_stored(s, id, &g)? {
         return Err("an edit rule changed the circle geometry".into());
     }
@@ -167,8 +167,7 @@ pub(crate) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     let row = row(p)?;
     let key = Cache::key(s, id, row).ok_or("no such feature")?;
-    let g =
-        s.map().layer(id).and_then(|l| l.dataset.features.get(row)).and_then(|f| f.geometry.as_ref()).ok_or("missing circle geometry")?;
+    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).ok_or("missing circle geometry")?;
     let before = s
         .constructions
         .get(key, g)
@@ -199,7 +198,7 @@ pub(crate) fn delete_circle(s: &mut Session, p: &Value) -> CmdResult {
         return Err("the feature changed during this edit".into());
     }
     let layer = s.map_mut().layer_mut(id).ok_or("no layer")?;
-    let before = layer.dataset.features.remove(row);
+    let before = layer.dataset.features.remove_row(row).ok_or("no such feature")?;
     layer.selection = layer.selection.iter().copied().filter(|r| *r != row).map(|r| if r > row { r - 1 } else { r }).collect();
     layer.touch_geometry();
     crate::cmd::design::apply(s, id, vec![crate::cmd::design::Change { before: Some(before), row: None }])?;

@@ -163,7 +163,7 @@ impl Session {
     /// Only unchanged boxes constructed in this session get constrained handles. Imported
     /// polygons and boxes whose vertices were independently edited are never silently refitted.
     pub fn box_spec(&self, layer: u32, row: usize) -> Option<BoxSpec> {
-        let g = self.map().layer(layer)?.dataset.features.get(row)?.geometry.as_ref()?;
+        let g = self.map().layer(layer)?.dataset.features.geometry(row)?;
         self.constructions.get(Cache::key(self, layer, row)?, g).and_then(|r| r.spec.box_spec().cloned())
     }
 }
@@ -244,7 +244,7 @@ pub(crate) fn remember(s: &mut Session, id: u32, row: usize, spec: BoxSpec) -> R
     if key.3 == u64::MAX {
         return Err("feature IDs have reached their limit; create a fresh layer for boxes".into());
     }
-    let g = s.map().layer(id).and_then(|l| l.dataset.features.get(row)?.geometry.clone()).ok_or("box geometry is missing")?;
+    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).cloned().ok_or("box geometry is missing")?;
     if !spec.built()?.as_stored(s, id, &g)? {
         return Err("an edit rule changed the box geometry".into());
     }
@@ -258,7 +258,7 @@ pub(crate) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     let row = row(p)?;
     let key = Cache::key(s, id, row).ok_or("no such feature")?;
-    let g = s.map().layer(id).and_then(|l| l.dataset.features.get(row)).and_then(|f| f.geometry.as_ref()).ok_or("missing box geometry")?;
+    let g = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).ok_or("missing box geometry")?;
     let before = s
         .constructions
         .get(key, g)

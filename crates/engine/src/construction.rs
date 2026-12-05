@@ -114,7 +114,7 @@ pub(crate) struct Cache {
 impl Cache {
     pub(crate) fn key(s: &Session, layer: u32, row: usize) -> Option<Key> {
         let l = s.map().layer(layer)?;
-        Some((s.map().instance_id(), l.instance_id(), l.replacement_revision(), l.dataset.features.get(row)?.id))
+        Some((s.map().instance_id(), l.instance_id(), l.replacement_revision(), l.dataset.features.row(row)?.id()))
     }
     fn shard(key: Key) -> usize {
         let mut hash = std::collections::hash_map::DefaultHasher::new();
@@ -169,8 +169,11 @@ impl Cache {
         Ok(())
     }
     pub(crate) fn count_feature(&self, map: u64, layer: &rustgis_map::Layer, feature: &rustgis_data::Feature, counts: &mut Counts) {
-        let key = (map, layer.instance_id(), layer.replacement_revision(), feature.id);
-        if let Some(record) = feature.geometry.as_ref().and_then(|g| self.get(key, g)) {
+        self.count_geometry(map, layer, feature.id, feature.geometry.as_ref(), counts);
+    }
+    fn count_geometry(&self, map: u64, layer: &rustgis_map::Layer, id: u64, geometry: Option<&Geometry>, counts: &mut Counts) {
+        let key = (map, layer.instance_id(), layer.replacement_revision(), id);
+        if let Some(record) = geometry.and_then(|g| self.get(key, g)) {
             match record.spec {
                 Construction::Box(_) => counts.boxes += 1,
                 Construction::Circle(_) => counts.circles += 1,
@@ -193,11 +196,11 @@ impl Cache {
         let mut counts = Counts::default();
         for (map, layer) in layers {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            for (row, feature) in layer.dataset.features.iter().enumerate() {
+            for (row, feature) in layer.dataset.features.rows().enumerate() {
                 if row.is_multiple_of(256) {
                     rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 }
-                self.count_feature(map, layer, feature, &mut counts);
+                self.count_geometry(map, layer, feature.id(), feature.geometry(), &mut counts);
             }
         }
         Ok(counts.notes())

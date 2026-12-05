@@ -992,8 +992,8 @@ fn delete(s: &mut Session, p: &Json) -> CmdResult {
         sel.dedup();
         let mut changes = Vec::new();
         for r in sel.into_iter().rev() {
-            if r < l.dataset.features.len() {
-                changes.push(super::design::Change { before: Some(l.dataset.features.remove(r)), row: None });
+            if let Some(before) = l.dataset.features.remove_row(r) {
+                changes.push(super::design::Change { before: Some(before), row: None });
                 n += 1;
             }
         }
@@ -1156,9 +1156,7 @@ fn set_value(s: &mut Session, p: &Json) -> CmdResult {
             let v = typed(raw, ty)?;
             let loss = numeric_loss(&input, &v, ty);
             // Looked at before writing: a write copies rows shared with the Undo snapshot (#2431).
-            ds.features.get(row).and_then(|f| f.attrs.get(fi)).ok_or("no such row")?;
-            let cell = ds.features.get_mut(row).and_then(|f| f.attrs.get_mut(fi)).ok_or("no such row")?;
-            *cell = v;
+            ds.features.set_value(row, fi, v).ok_or("no such row")?;
             let table = ds.name.clone();
             if let Some(key) = loss {
                 notify_loss(s, key, &table, field, row);
@@ -1180,11 +1178,10 @@ fn set_value(s: &mut Session, p: &Json) -> CmdResult {
     // Keep the existing finite coercion, but say when it discards information.
     let loss = numeric_loss(&input, &v, ty);
     // Looked at before writing: a write copies rows shared with the Undo snapshot (#2431).
-    l.dataset.features.get(row).and_then(|f| f.attrs.get(fi)).ok_or("no such row")?;
-    let f = l.dataset.features.get_mut(row).ok_or("no such row")?;
-    let before = f.clone();
-    let cell = f.attrs.get_mut(fi).ok_or("no such row")?;
-    *cell = v;
+    let f = l.dataset.features.row(row).ok_or("no such row")?;
+    f.values().nth(fi).ok_or("no such row")?;
+    let before = f.to_feature();
+    l.dataset.features.set_value(row, fi, v);
     super::design::apply(s, id, vec![super::design::Change { before: Some(before), row: Some(row) }])?;
     if class_style {
         let l = s.map_mut().layer_mut(id).ok_or("no layer")?;
@@ -1429,9 +1426,9 @@ fn to_dates(ds: &mut Dataset, fi: usize, ty: FieldType, reader: &rustgis_data::d
     let mut out = Dates { converted: 0, nulled: 0, rounded: 0, examples: Vec::new() };
     let mut dates = Vec::with_capacity(ds.features.len());
     rustgis_data::progress::begin(ds.features.len());
-    for f in &ds.features {
+    for f in ds.features.rows() {
         rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
-        let Some(v) = f.attrs.get(fi) else {
+        let Some(v) = f.values().nth(fi) else {
             dates.push(None);
             continue;
         };
@@ -1460,9 +1457,9 @@ fn to_dates(ds: &mut Dataset, fi: usize, ty: FieldType, reader: &rustgis_data::d
             out.examples.first().map_or("", String::as_str)
         ));
     }
-    for (f, date) in ds.features.iter_mut().zip(dates) {
-        if let (Some(v), Some(date)) = (f.attrs.get_mut(fi), date) {
-            *v = date;
+    for (row, date) in dates.into_iter().enumerate() {
+        if let Some(date) = date {
+            ds.features.set_value(row, fi, date);
         }
     }
     if let Some(f) = ds.fields.get_mut(fi) {
@@ -1580,11 +1577,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     let twin_left = read && l.dataset.has_case_twin(&name);
     let names_removed = |f: &str| read && f.eq_ignore_ascii_case(&name);
     let removed = l.dataset.fields.remove(fi).name;
-    for f in &mut l.dataset.features {
-        if fi < f.attrs.len() {
-            f.attrs.remove(fi);
-        }
-    }
+    l.dataset.features.remove_column(fi);
     // Nothing may keep referring to the deleted field.
     // (Classes by an expression that read until now go the same way.)
     let unread = expression_read
@@ -2221,9 +2214,8 @@ fn calculate_table(input: &Dataset, fi: usize, p: &Json) -> Result<(Dataset, Wri
     rustgis_data::progress::begin(out.len());
     for (r, v) in out {
         rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
-        match result.features.get_mut(r).and_then(|f| f.attrs.get_mut(fi)) {
-            Some(c) => *c = v,
-            None => losses.unwritten(r),
+        if result.features.set_value(r, fi, v).is_none() {
+            losses.unwritten(r);
         }
     }
     Ok((result, losses))

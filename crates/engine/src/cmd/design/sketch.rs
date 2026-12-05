@@ -68,7 +68,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     // Only a cut in longitude/latitude converts the polygons.
     let to = if own.is_none() { Some(l.dataset.shown_conversion()?) } else { None };
     for &r in &l.selection {
-        let Some(f) = l.dataset.features.get(r) else { continue };
+        let Some(f) = l.dataset.features.row(r) else { continue };
         if let Some(grid) = own {
             // The plane is the layer's only while the cut is worked out.
             let cut = {
@@ -88,7 +88,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
         }
         // Cut in longitude/latitude, from the layer's own coordinates; the pieces go back in them.
         // A polygon with a place that can't be given there isn't cut; it is counted and said.
-        let lonlat = match f.geometry.as_ref() {
+        let lonlat = match f.geometry() {
             Some(g) => match to.as_ref().and_then(|to| rustgis_data::Dataset::converted_to_lonlat(to, g)) {
                 Some(g) => Some(g),
                 None => {
@@ -113,13 +113,13 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     // Worked out in the layer's own coordinates, the pieces are written as they are.
     let mut cuts = Vec::new();
     if own.is_some() {
-        cuts = cut_up.into_iter().map(|(r, f, pieces)| (r, f.clone(), pieces)).collect();
+        cuts = cut_up.into_iter().map(|(r, f, pieces)| (r, f.to_feature(), pieces)).collect();
     } else {
-        let originals: Vec<&Geometry> = cut_up.iter().filter_map(|(_, f, _)| f.geometry.as_ref()).collect();
+        let originals: Vec<&Geometry> = cut_up.iter().filter_map(|(_, f, _)| f.geometry()).collect();
         let held = super::held_places(s, id, &originals, &cut_up.iter().flat_map(|(_, _, pieces)| pieces).collect::<Vec<_>>());
         for (r, f, pieces) in cut_up {
             let pieces = pieces.into_iter().map(|g| l.dataset.edit_from_lonlat(g, &held)).collect::<Result<Vec<_>, _>>()?;
-            cuts.push((r, f.clone(), pieces));
+            cuts.push((r, f.to_feature(), pieces));
         }
     }
     let unplaced_said = (unplaced > 0).then(|| super::unplaced_said(&[(l.name.clone(), unplaced)]));
@@ -133,8 +133,8 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
     let (mut changes, mut selection) = (Vec::new(), Vec::new());
     for (r, before, pieces) in cuts {
         let mut pieces = pieces.into_iter();
-        if let (Some(first), Some(feat)) = (pieces.next(), l.dataset.features.get_mut(r)) {
-            feat.geometry = Some(first);
+        if let Some(first) = pieces.next() {
+            l.dataset.features.set_geometry(r, Some(first));
         }
         changes.push(Change { before: Some(before.clone()), row: Some(r) });
         selection.push(r);
@@ -167,8 +167,8 @@ pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
     let l = s.map().layer(id).ok_or("no such layer")?;
     let [r] = l.selection.as_slice() else { return Err("select one feature to reshape".into()) };
     let r = *r;
-    let f = l.dataset.features.get(r).cloned().ok_or("no such row")?;
-    let own = f.geometry.as_ref().ok_or("the feature has no shape")?;
+    let f = l.dataset.features.row(r).ok_or("no such row")?;
+    let own = f.geometry().ok_or("the feature has no shape")?;
     let (reshaped, holes_removed) = match super::OwnGrid::of(l) {
         // Held in a projected system: reshaped in its own plane, the line converted into it, and
         // written as it is (#2032 C2f-7).
@@ -182,19 +182,18 @@ pub(super) fn reshape(s: &mut Session, p: &Value) -> CmdResult {
         // Reshaped in longitude/latitude, from the layer's own coordinates, and written back in
         // them, what the line left (or snapped to) as stored.
         None => {
-            let lonlat = l.dataset.feature_to_lonlat(f.id, own)?;
+            let lonlat = l.dataset.feature_to_lonlat(f.id(), own)?;
             let done = sketch_edit::reshape(&lonlat, &line)?;
             super::super::edit::validate(&done.geometry)?;
             let held = super::held_places(s, id, &[own], &[&done.geometry]);
             (l.dataset.edit_from_lonlat(done.geometry, &held)?, done.holes_removed)
         }
     };
+    let before = f.to_feature();
     let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-    if let Some(feat) = l.dataset.features.get_mut(r) {
-        feat.geometry = Some(reshaped);
-    }
+    l.dataset.features.set_geometry(r, Some(reshaped));
     l.touch_geometry();
-    apply(s, id, vec![Change { before: Some(f), row: Some(r) }])?;
+    apply(s, id, vec![Change { before: Some(before), row: Some(r) }])?;
     let n = holes_removed;
     if n > 0 {
         s.notify(format!("Reshape removed {n} hole(s) left outside the new boundary of row {r}"), false);
@@ -221,12 +220,11 @@ pub(super) fn trace(s: &mut Session, p: &Value) -> CmdResult {
             // The part chosen on the map, so the path follows the same one. When the projection
             // split the feature, that part can't be named in the source: with more than one to
             // choose from, ask for the row (the map's Trace doesn't follow it either).
-            let parts =
-                s.map().layer(id).and_then(|l| l.dataset.features.get(row)).and_then(|f| f.geometry.as_ref()).map_or(0, |g| match g {
-                    Geometry::Line(p) => p.len(),
-                    Geometry::Polygon(p) => p.iter().map(Vec::len).sum(),
-                    _ => 0,
-                });
+            let parts = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row)).map_or(0, |g| match g {
+                Geometry::Line(p) => p.len(),
+                Geometry::Polygon(p) => p.iter().map(Vec::len).sum(),
+                _ => 0,
+            });
             if part.is_none() && parts > 1 {
                 return Err("that feature is split where the map projection cuts it: give its layer and row to trace it".into());
             }
@@ -322,7 +320,7 @@ fn nearest_edge(s: &mut Session, from: Coord, to: Coord, px: f64, only: Option<u
             // the source part of that number, projected (same length, same first, middle and
             // last points); otherwise the trace picks the part itself.
             // The source in longitude/latitude, from the layer's own coordinates, as it is projected.
-            let lonlat = l.dataset.features.get(row).and_then(|f| f.geometry.as_ref()).and_then(|g| l.dataset.geometry_to_lonlat(g).ok());
+            let lonlat = l.dataset.features.geometry(row).and_then(|g| l.dataset.geometry_to_lonlat(g).ok());
             let source: Vec<&Vec<Coord>> = match lonlat.as_deref() {
                 Some(Geometry::Line(parts)) => parts.iter().collect(),
                 Some(Geometry::Polygon(polys)) => polys.iter().flatten().collect(),

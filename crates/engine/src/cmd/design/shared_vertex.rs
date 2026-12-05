@@ -30,7 +30,7 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
             at
         }
     };
-    let source = layer.dataset.features.get(row).ok_or("no such row")?.geometry.as_ref().ok_or("the feature has no shape")?;
+    let source = layer.dataset.features.row(row).ok_or("no such row")?.geometry().ok_or("the feature has no shape")?;
     if !matches!(source, Geometry::Polygon(_)) {
         return Err("shared vertices can only be moved in polygons".into());
     }
@@ -39,8 +39,8 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
     // full table, which the undo snapshot also shares; keep these rows for post-rule counts.
     let before = layer.dataset.features.clone();
     let mut replacements = Vec::new();
-    for (row, feature) in before.iter().enumerate() {
-        let Some(geometry) = &feature.geometry else { continue };
+    for (row, feature) in before.rows().enumerate() {
+        let Some(geometry) = feature.geometry() else { continue };
         let Some(moved) = move_matching(geometry, original, at) else { continue };
         super::super::edit::validate(&moved)?;
         replacements.push((row, moved));
@@ -48,15 +48,22 @@ pub(super) fn run(s: &mut Session, p: &Value) -> CmdResult {
     let layer = s.map_mut().layer_mut(id).ok_or("no such layer")?;
     let mut changes = Vec::new();
     for (row, geometry) in replacements {
-        let feature = layer.dataset.features.get_mut(row).ok_or("no such row")?;
-        changes.push(Change { before: Some(feature.clone()), row: Some(row) });
-        feature.geometry = Some(geometry);
+        let feature = layer.dataset.features.row(row).ok_or("no such row")?;
+        changes.push(Change { before: Some(feature.to_feature()), row: Some(row) });
+        layer.dataset.features.set_geometry(row, Some(geometry));
     }
     layer.touch_geometry();
     let rows: Vec<usize> = changes.iter().filter_map(|c| c.row).collect();
     apply(s, id, changes)?;
     let layer = s.map().layer(id).ok_or("no such layer")?;
-    let modified = rows.iter().filter(|&&row| before.get(row) != layer.dataset.features.get(row)).count();
+    let modified = rows
+        .iter()
+        .filter(|&&row| match (before.row(row), layer.dataset.features.row(row)) {
+            (Some(a), Some(b)) => a.id() != b.id() || a.geometry() != b.geometry() || a.values().ne(b.values()),
+            (None, None) => false,
+            _ => true,
+        })
+        .count();
     Ok(json!({"part": vertex.part, "ring": vertex.ring, "index": vertex.index, "modified": modified}))
 }
 
