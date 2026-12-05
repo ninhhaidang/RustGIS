@@ -106,8 +106,9 @@ relay. Agents attached through the relay are told, when they connect, that this 
 have open and that you watch the map change as they work.
 
 **Connected agent access** applies to the relay and the file bridge. Choose **Ask**, **Project
-folder**, or **Full access**. RustGIS remembers Ask or Project folder; Full access lasts until
-RustGIS closes or you turn agents off. These are the same
+folder**, or **Full access**. RustGIS starts at Project folder when no choice is saved and
+remembers Ask or Project folder. Full access lasts until RustGIS closes or you turn agents off.
+These are the same
 [levels the built-in assistant uses](user-guide/assistant.md#access). At Full access, SQL,
 protected files, file operations with unresolved paths and app settings still need approval.
 When an operation needs approval, answer in the **Connected agent approval** window in RustGIS.

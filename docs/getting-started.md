@@ -62,8 +62,10 @@ MySQL/MariaDB and SQL Server/Azure SQL. See [Data](user-guide/data.md) and
 **Analyze › AI Assistant** opens a chat pane. Choose a model provider (Anthropic, OpenAI,
 your ChatGPT account, Gemini, OpenRouter, a local Ollama, or any OpenAI-compatible server) and ask, for example,
 "Which 5 countries have the largest GDP?" or "Label the cities and zoom to Tokyo".
-By default, the assistant asks before file, network and plugin operations. Undo restores
-project changes, not files already written. See [AI Assistant](user-guide/assistant.md).
+On desktop, the default **Project folder** access lets the assistant open supported data and
+create new exports in the saved project's folder. A project saved in your home folder or above
+it still asks first, and network and plugin operations always ask.
+Undo restores project changes, not files already written. See [AI Assistant](user-guide/assistant.md).
 
 ## Next steps
 

@@ -1360,6 +1360,7 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
         })),
         load_pref: Some(load_pref),
         save_pref: Some(save_pref),
+        load_access_pref: None,
         // No keychain in the browser: script on the page could read anything stored (#754).
         secrets: None,
         // No autosave in the browser yet: localStorage is too small for a project (#873).

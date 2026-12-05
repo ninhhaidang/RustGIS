@@ -685,6 +685,9 @@ pub struct Services {
     pub load_pref: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// Saves a preference.
     pub save_pref: Option<Box<dyn Fn(&str, &str)>>,
+    /// Reads an assistant access preference. Returns `None` only for a known absent key.
+    /// If omitted, assistant access uses `load_pref`.
+    pub load_access_pref: Option<Box<dyn Fn(&str) -> Option<String>>>,
     /// The system's secret store (see `docs/architecture.md` › Secrets): the desktop's keychain.
     /// `None` in the browser and on the command line, where secrets last for the session only.
     pub secrets: Option<std::sync::Arc<dyn rustgis_engine::data::secrets::SecretStore>>,

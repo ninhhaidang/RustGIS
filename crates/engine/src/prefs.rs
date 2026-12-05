@@ -83,7 +83,7 @@ fn write_at_with_bytes(
     let (mut map, set_aside) = match bytes {
         Ok(bytes) => match parse_preferences(&bytes) {
             Ok(map) => (map, None),
-            Err(_) => (Map::new(), Some(set_aside(path, &bytes)?)),
+            Err(_) => (recovered(), Some(set_aside(path, &bytes)?)),
         },
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => (Map::new(), None),
         Err(error) => return Err(format!("could not read preferences: {error}")),
@@ -99,6 +99,16 @@ fn write_at_with_bytes(
     std::fs::create_dir_all(dir).and_then(|_| rustgis_data::io::replace_atomic(path, &text)).map_err(|error| kept(error.to_string()))?;
     sync(path).map_err(|error| kept(format!("preferences were replaced, but their durability could not be confirmed: {error}")))?;
     Ok(set_aside)
+}
+
+/// Access levels the AI Assistant and outside agents remember. A malformed file can't say what
+/// was chosen, so the file that replaces it starts them at Ask rather than at the default, which
+/// on desktop is Project folder.
+pub const ACCESS_KEYS: [&str; 3] = ["assistant_access", "connected_agent_access", "assistant_agent_windows_access"];
+
+/// What a file that replaces a malformed one starts with: every access level at Ask.
+fn recovered() -> Map<String, Value> {
+    ACCESS_KEYS.iter().map(|key| (key.to_string(), Value::String("ask".into()))).collect()
 }
 
 /// How many malformed preference files are kept: `prefs.json.bad`, then `prefs.json.bad2` to
@@ -263,6 +273,24 @@ mod tests {
         assert_eq!(std::fs::read(&path).unwrap(), current);
         assert_eq!(set_aside(&path, malformed).unwrap(), backup);
         assert!(!path.with_extension("json.bad2").exists());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Recovery from a malformed file can't widen access on the next launch: every remembered
+    /// access level starts at Ask, and the setting being saved is still kept.
+    #[test]
+    fn recovery_starts_access_at_ask() {
+        let dir = std::env::temp_dir().join(format!("rustgis-preferences-recovered-access-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(FILE);
+        std::fs::write(&path, br#"{"assistant_access":"ask""#).unwrap();
+        assert!(write_at(&path, "theme", "light").unwrap().is_some());
+        let saved = read_at(&path).unwrap();
+        for key in ACCESS_KEYS {
+            assert_eq!(saved.get(key).and_then(Value::as_str), Some("ask"), "{key}");
+        }
+        assert_eq!(saved.get("theme").and_then(Value::as_str), Some("light"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

@@ -801,8 +801,8 @@ fn access_row(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             .labelled_by(label.id)
             .on_hover_text(explain(held));
     });
-    if let Some(note) = assistant::access_note(app) {
-        ui.add(egui::Label::new(RichText::new(note).small().color(t.amber)).wrap());
+    if let Some((note, color)) = assistant::access_note(app, t) {
+        ui.add(egui::Label::new(RichText::new(note).small().color(color)).wrap());
     }
     if held == AssistantAccess::Full {
         egui::Frame::NONE.fill(t.red.gamma_multiply(0.12)).corner_radius(6).inner_margin(6).stroke(egui::Stroke::new(1.0, t.red)).show(
@@ -2266,11 +2266,17 @@ pub(crate) mod tests {
             write.lock().unwrap().insert(key.to_string(), value.to_string());
         }));
         let level = assistant::outside_access(&app, assistant::AGENT_WINDOWS_ACCESS);
-        assert_eq!(level, AssistantAccess::Ask);
+        assert_eq!(level, AssistantAccess::ProjectFolder);
         let mut h = local_agents_harness(app);
         h.state_mut().assistant.agents_access = level;
         h.run();
-        let said = |app: &RustGisApp| app.session.notices.iter().filter(|n| n.text.contains("Agent windows now start at Ask")).count();
+        let said = |app: &RustGisApp| {
+            app.session
+                .notices
+                .iter()
+                .filter(|n| n.text.contains("The old automatic approval setting for agent windows has been retired"))
+                .count()
+        };
         assert_eq!(said(h.state()), 1);
         assert_eq!(saved.lock().unwrap().get("assistant_agents_auto").map(String::as_str), Some("off"));
         h.run();
@@ -4105,13 +4111,19 @@ pub(crate) mod tests {
         app.services.save_pref = Some(Box::new(move |k, v| {
             write.lock().unwrap().insert(k.to_string(), v.to_string());
         }));
+        h.state_mut().assistant.loaded = false;
+        h.state_mut().assistant.agent = None;
+        h.run_steps(4);
+        assert_eq!(assistant::access(h.state()), AssistantAccess::ProjectFolder);
+        assert_eq!(h.state().assistant.agent.as_ref().unwrap().access(), AssistantAccess::ProjectFolder);
+        assert!(!saved.lock().unwrap().contains_key("assistant_access"));
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Access").click();
         h.run_steps(4);
         h.get_by_label("Project folder").click();
         h.run_steps(4);
         assert_eq!(assistant::access(h.state()), AssistantAccess::ProjectFolder);
         assert_eq!(saved.lock().unwrap().get("assistant_access").map(String::as_str), Some("project"));
-        const UNSAVED: &str = "This project isn't saved, so it has no folder: the assistant asks, as at Ask.";
+        const UNSAVED: &str = "Asks before opening or writing files until the project is saved.";
         h.get_by_label(UNSAVED);
         let dir = tempfile::tempdir().unwrap();
         h.state_mut().session.run("project.saveAs", &serde_json::json!({"path": dir.path().join("atlas.rgis")})).unwrap();
@@ -4146,6 +4158,10 @@ pub(crate) mod tests {
         h.get_all_by_label("Ask").last().unwrap().click();
         h.run_steps(4);
         assert_eq!(saved.lock().unwrap().get("assistant_access").map(String::as_str), Some("ask"));
+        h.state_mut().assistant.loaded = false;
+        h.state_mut().assistant.agent = None;
+        h.run_steps(4);
+        assert_eq!(h.state().assistant.agent.as_ref().unwrap().access(), AssistantAccess::Ask);
     }
 
     /// #307: a reply wider than the pane pushed its edge off the window, so the map covered the

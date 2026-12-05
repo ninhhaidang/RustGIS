@@ -65,6 +65,7 @@ mod prefs {
         NotSaved(String),
     }
 
+    static PREFS_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
     static NOTICES: Mutex<Vec<Notice>> = Mutex::new(Vec::new());
     /// Repeated equivalent failures stay quiet; changed recovery details must reach the window.
     static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
@@ -78,6 +79,7 @@ mod prefs {
     fn read() -> Map<String, Value> {
         static WARNED: AtomicBool = AtomicBool::new(false);
         rustgis_engine::prefs::read().unwrap_or_else(|error| {
+            PREFS_UNAVAILABLE.store(true, Ordering::Relaxed);
             if !WARNED.swap(true, Ordering::Relaxed) {
                 log::warn!("{error}");
                 notices().push(Notice::Unreadable(error));
@@ -93,6 +95,7 @@ mod prefs {
             Ok(set_aside) => {
                 *LAST_FAILURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
                 if let Some(path) = set_aside {
+                    PREFS_UNAVAILABLE.store(true, Ordering::Relaxed);
                     log::warn!("unreadable preferences set aside as {}", path.display());
                     let mut notices = notices();
                     notices.retain(|n| !matches!(n, Notice::Unreadable(_)));
@@ -100,6 +103,8 @@ mod prefs {
                 }
             }
             Err(error) => {
+                // A failed durability check can follow replacement of a malformed file.
+                PREFS_UNAVAILABLE.store(true, Ordering::Relaxed);
                 log::warn!("{error}");
                 let mut last = LAST_FAILURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
                 if last.as_deref() != Some(error.as_str()) {
@@ -148,6 +153,11 @@ mod prefs {
         Services {
             load_pref: Some(Box::new(|key: &str| read().get(key).and_then(Value::as_str).map(str::to_string))),
             save_pref: Some(Box::new(|key: &str, value: &str| saved(rustgis_engine::prefs::write(key, value)))),
+            load_access_pref: Some(Box::new(|key: &str| match read().get(key) {
+                Some(value) => Some(value.as_str().unwrap_or_default().to_owned()),
+                None if PREFS_UNAVAILABLE.load(Ordering::Relaxed) => Some("ask".into()),
+                None => None,
+            })),
             secrets: Some(secrets),
             ..Services::default()
         }
@@ -920,6 +930,58 @@ fn main() -> eframe::Result {
 mod tests {
     use super::{backends, crash, flag, prefs, running};
     use eframe::wgpu::Backends;
+
+    #[test]
+    fn malformed_preferences_keep_assistant_access_at_ask() {
+        use rustgis_assistant::AssistantAccess;
+        use rustgis_ui_egui::assistant;
+
+        // A child owns the preferences directory and the process-wide recovery state.
+        const CASE: &str = "RUSTGIS_TEST_MALFORMED_ASSISTANT_PREFS";
+        if let Ok(case) = std::env::var(CASE) {
+            let file = prefs::dir().unwrap().join(rustgis_engine::prefs::FILE);
+            let ctx = egui::Context::default();
+            let access = || {
+                let mut app = super::RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+                app.services = prefs::services();
+                assistant::open(&mut app, &ctx);
+                assistant::access(&app)
+            };
+            assert_eq!(access(), AssistantAccess::ProjectFolder, "a missing file gets the desktop default");
+            std::fs::write(&file, r#"{"assistant_access":"ask"}"#).unwrap();
+            assert_eq!(access(), AssistantAccess::Ask);
+            std::fs::write(&file, r#"{"assistant_access":false}"#).unwrap();
+            assert_eq!(access(), AssistantAccess::Ask, "an invalid access value cannot widen access");
+            let services = prefs::services();
+            assert_eq!(services.load_pref.as_ref().unwrap()("assistant_access"), None);
+            std::fs::write(&file, r#"{"assistant_access":"ask""#).unwrap();
+            if case == "read-first" {
+                assert_eq!(access(), AssistantAccess::Ask, "a malformed file cannot widen access");
+            }
+            prefs::saved(rustgis_engine::prefs::write("theme", "light"));
+            assert!(file.with_extension("json.bad").is_file());
+            assert_eq!(access(), AssistantAccess::Ask, "recovery cannot widen access");
+            std::fs::write(&file, r#"{"assistant_access":"project"}"#).unwrap();
+            assert_eq!(access(), AssistantAccess::ProjectFolder, "a saved choice is still respected");
+            return;
+        }
+
+        for case in ["read-first", "save-first"] {
+            let dir = std::env::temp_dir().join(format!("rustgis-assistant-prefs-{case}-{}", std::process::id()));
+            std::fs::create_dir(&dir).unwrap();
+            let _cleanup = TempDir(dir.clone());
+            let result = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "tests::malformed_preferences_keep_assistant_access_at_ask"])
+                .env("RUSTGIS_CONFIG_DIR", &dir)
+                .env("RUSTGIS_APP_DATA_DIR", &dir)
+                .env(CASE, case)
+                .output()
+                .unwrap();
+            let out = String::from_utf8_lossy(&result.stdout);
+            // A name that stops matching would run nothing and still exit cleanly.
+            assert!(result.status.success() && out.contains("1 passed"), "{case}: {out}");
+        }
+    }
 
     /// The UI handoff reports each loss kind once, with counts, and stays quiet for clean input.
     #[test]

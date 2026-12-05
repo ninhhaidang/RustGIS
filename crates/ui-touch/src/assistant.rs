@@ -419,8 +419,8 @@ fn full_access(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// What the assistant runs without asking, as chips over the message box, with why the chosen
 /// level asks when it has to.
 fn access_chips(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
-    if let Some(note) = assistant::access_note(app) {
-        ui.add(egui::Label::new(RichText::new(note).size(13.0).color(t.amber)).wrap());
+    if let Some((note, color)) = assistant::access_note(app, t) {
+        ui.add(egui::Label::new(RichText::new(note).size(13.0).color(color)).wrap());
     }
     let held = assistant::access(app);
     let choices = assistant::access_choices();
@@ -1789,7 +1789,7 @@ mod tests {
         provider(&mut held, "custom", "test");
         raise(&held.ctx, Height::Full);
         held.frame(Vec::new());
-        const UNSAVED: &str = "This project isn't saved, so it has no folder: the assistant asks, as at Ask.";
+        const UNSAVED: &str = "Asks before opening or writing files until the project is saved.";
         assert!(held.find(UNSAVED).is_none());
         let chip = held.find("Project folder").expect("the chip");
         let send = held.find("Send").expect("Send");

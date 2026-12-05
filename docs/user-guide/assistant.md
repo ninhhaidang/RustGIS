@@ -24,7 +24,7 @@ changes first. If Undo History no longer reaches the whole reply, the details ex
 action is unavailable. Once the whole reply is undone, the Redo arrow restores its edits.
 The details for a reply that uses files say “Any files this reply touched stay where they are.”
 
-At the default [**Ask** access level](#access), choose **Allow** or **Decline**
+At the [**Ask** access level](#access), choose **Allow** or **Decline**
 when a command would read or write files, connect to an address on the internet, run a plugin,
 script, task or model, or replace the project. SQL queries also ask because SQL can access files
 and the network. **Don't ask again for exactly this action** remembers the exact command and all
@@ -82,8 +82,11 @@ FlatGeobuf and Parquet files within the folder. Formats with unresolved companio
 external references, such as Shapefile, GeoTIFF and KML, still ask. Saving a project directly in
 Documents makes the whole Documents tree available for these operations. Checks are made just
 before the command runs. They exclude hard-linked files on Unix, and cannot prevent concurrent
-changes to files or links after the check. Ask is the default, and RustGIS remembers Project
-folder if you choose it. The browser has no project folder to offer.
+changes to files or links after the check. The desktop default changed from **Ask** to
+**Project folder** for profiles without a saved choice, including profiles from older versions.
+To go back to **Ask**, choose it in **Access** above the message box. RustGIS remembers an
+explicit **Ask** or **Project folder** choice. The phone starts at **Ask**, and the browser
+starts at **Ask** because it has no project folder to offer.
 
 Full access is never saved: a launch returns to the remembered level, and turning the assistant off ends it. While it is on, a warning above the message box and **Assistant: full access** in
 the status bar say so; **Back to Ask**, or a click on the status bar, ends it, from the
@@ -116,9 +119,10 @@ open. On the desktop, if settings opened, click the **Assistant settings** gear 
 the pane to close them. Then click **Connect my agent** under the model name. The view
 has the switch that lets agents in (off until you tick it), the commands to copy, a
 connection test, and who is connected. **Connected agent access** uses the same Ask, Project
-folder and Full access levels as the built-in assistant. It remembers Ask or Project folder;
-Full access lasts until RustGIS closes or you turn agents off. The app
-shows approvals for connected agents and file bridge scripts in a separate window. See
+folder and Full access levels as the built-in assistant. It starts at Project folder when no
+choice is saved. To go back, choose **Ask** under **Connected agent access**. Full access lasts
+until RustGIS closes or you turn agents off. The app shows approvals for connected agents and
+file bridge scripts in a separate window. See
 [Managing the open desktop app](../mcp.md#managing-the-open-desktop-app).
 
 When one of these agents is installed on your computer, an empty conversation offers to show you
@@ -495,9 +499,11 @@ fetch the USGS stream gauges in Texas and add them to the map."
   and requests an asking mode where available. Cancellation cannot recall actions the agent
   already performed. An agent's own shell, files and web access follow that agent's permissions.
 - **RustGIS checks its own tools.** Agent windows use the same [access levels](#access) for
-  RustGIS actions as the built-in assistant and remember their own choice. An action that
-  needs approval appears in its agent window. Approval applies to the exact MCP message
-  and the agent's run. Requests that expire or whose agent ends never run.
+  RustGIS actions as the built-in assistant, start at Project folder when no choice is saved,
+  and remember their own choice. To go back, choose **Ask** under **Agent window access** in
+  Assistant settings. An action that needs approval appears in its agent window. Approval
+  applies to the exact MCP message and the agent's run. Requests that expire or whose agent
+  ends never run.
 - **Its work is kept.** Each task gets a folder in `Documents/RustGIS/Agent work`, and what the
   agent adds to the map comes from there. The assistant's reply names the folder.
 - **Its relay token carries its thread's permission.** It reaches the map through the MCP relay
