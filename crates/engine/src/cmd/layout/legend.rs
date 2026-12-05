@@ -294,7 +294,7 @@ pub(in crate::cmd) fn say_unfitted_legends_in(
 /// gives the default back), its units and divisions, which change what they say, and its details,
 /// which change its rows, its labels and the room they have (`null` included: a unit label given
 /// back is its abbreviation again), and the font they are measured in.
-pub(in crate::cmd::layout) const BAR_FIT_KEYS: [&str; 12] = [
+pub(in crate::cmd::layout) const BAR_FIT_KEYS: [&str; 13] = [
     "textSize",
     "units",
     "divisions",
@@ -305,6 +305,7 @@ pub(in crate::cmd::layout) const BAR_FIT_KEYS: [&str; 12] = [
     "unitLabelPosition",
     "decimals",
     "fit",
+    "divisionValue",
     "font",
     "fallback",
 ];

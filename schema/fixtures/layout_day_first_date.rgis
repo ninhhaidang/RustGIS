@@ -1,0 +1,27 @@
+{
+  "format": 2,
+  "name": "Day-first date",
+  "requires": ["layout-day-first-date"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Folha",
+      "width": 297,
+      "height": 210,
+      "decimal_comma": true,
+      "day_first_date": true,
+      "elements": [
+        {"id": 1, "name": "Map", "x": 10, "y": 10, "w": 277, "h": 170, "kind": {"MapFrame": {"map": "Map", "center": {"x": 0, "y": 0}, "scale": 1000000}}},
+        {"id": 2, "name": "Credit", "x": 10, "y": 185, "w": 120, "h": 8, "kind": {"Text": {"text": "Feito com o RustGIS · {date}", "size": 8, "color": [0, 0, 0, 255], "bold": false}}}
+      ]
+    }
+  ]
+}

@@ -206,8 +206,19 @@ pub(in crate::cmd::layout) fn publication_inputs(input: &crate::cmd::InputContex
             inputs.file_places = Some(vec![path.into()]);
         }
     }
+    // Another map's inset (#3739) is framed by that map's layers; the active map's are listed above.
+    let asked =
+        ps(p, "locatorMap").filter(|_| locators.contains(&Locator::Inset)).and_then(|n| super::publication::locator_map_named(s, n));
+    if let Some(other) = asked.filter(|other| other.instance_id() != map.instance_id()) {
+        inputs.maps.push(other.instance_id());
+        inputs.layers.extend(other.layers.iter().filter(|l| other.shows(l)).map(|l| (other.instance_id(), l.id)));
+    }
     if locators.contains(&Locator::Globe) {
-        if let Some(old) = locator_orphan(input).and_then(|i| s.project.maps.get(i)) {
+        // The locator an inset is asked to draw is kept, never replaced, as the command keeps it.
+        let orphan = locator_orphan(input)
+            .and_then(|i| s.project.maps.get(i))
+            .filter(|old| asked.is_none_or(|asked| asked.instance_id() != old.instance_id()));
+        if let Some(old) = orphan {
             inputs.maps.push(old.instance_id());
             inputs.layers.extend(old.layers.iter().map(|l| (old.instance_id(), l.id)));
         } else {

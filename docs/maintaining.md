@@ -387,6 +387,14 @@ such a bar and a saved `project.openText` whose project needs it. A saved `layou
 for the reason given for a north arrow's font. A halo turned off keeps its colour and width without
 requiring it: an older reader draws the same bar and, saving it again, forgets only those.
 
+Projects with a layout scale bar whose divisions have a length asked for (`division_value` on a
+scale bar, #3741) require `layout-scale-bar-division-value`, so an older reader refuses them
+instead of fitting another bar to the box and saving it again without the length. Saved
+`layout.addElement` and `layout.update` commands with a `divisionValue`, and a saved
+`layout.publication` whose `scaleBar` has one, require it too, as do a saved `layout.import` or
+`report.existingTemplate` carrying such a bar and a saved `project.openText` whose project needs
+it. `null` needs nothing.
+
 Projects with a layout north arrow whose halo is on (`halo.on` on a north arrow) require
 `layout-north-arrow-halo`, so an older reader refuses them instead of drawing the `N` bare and
 saving the arrow again without (#3645). Saved commands require it as for a scale bar's halo, and a
@@ -592,6 +600,12 @@ too: a saved `layout.update` can't tell whose they are, so a number there requir
 (`.rgislayout`) with such a bar lists it in its header, so an older reader refuses the file too.
 A scale bar's text size isn't one of its details: it requires `layout-text-size`, as above.
 
+Projects with a layout whose `{date}` reads day first (`day_first_date` on the layout, #3740)
+require `layout-day-first-date`, so an older reader refuses them instead of printing the date year
+first and saving the layout again without. A saved `layout.page` with `"date": "dd/mm/yyyy"`, a
+saved `layout.publication` in a language that dates so (`pt`, `es`), and a saved `layout.import`
+whose `text` has such a layout require it too.
+
 Projects with a layout whose page isn't white (`paper` on the layout, #2855) require
 `layout-page-color`, so an older reader refuses them instead of opening the page white and saving
 it again without its colour. A saved `layout.page` that gives a `color` other than white requires
@@ -645,6 +659,13 @@ an empty `exclude` need nothing.
 A saved `layout.publication` that gives its extent in the map's coordinate system (`crs`, #3322)
 requires `layout-publication-crs`, so an older reader refuses it instead of reading the extent as
 degrees. A `crs` of `null` needs nothing.
+
+A saved `layout.publication` that asks for its main frame's `scale` (#3739) requires
+`layout-publication-scale`, so an older reader refuses it instead of fitting the extent at a round
+scale; one with a `locatorMap` requires `layout-publication-locator-map`, so an older reader refuses
+it instead of drawing the active map in the inset. One written in a `language` other than English
+(#3740) requires `layout-publication-language`, so an older reader refuses it instead of writing
+the sheet's words in English. `null` needs none of them.
 
 ## New dependencies
 

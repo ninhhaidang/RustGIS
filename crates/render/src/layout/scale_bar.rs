@@ -132,7 +132,7 @@ fn plain_width_pt(
 /// draws none, or `bar` is no scale bar.
 pub fn scale_bar_box_width_pt(ground_per_pt: f64, width_pt: f64, bar: &ElementKind, comma: bool, pad_pt: f64) -> Option<f64> {
     let options = BarOptions::of(bar)?;
-    if !bar.scale_bar_uses_details() {
+    if !bar.scale_bar_uses_details() && !bar.scale_bar_uses_division_value() {
         let bar = (options.units, options.divisions, options.text_size);
         return plain_width_pt(ground_per_pt, width_pt, bar, options.face, comma, pad_pt);
     }
@@ -195,6 +195,8 @@ pub(super) struct BarOptions<'a> {
     pub(super) decimals: Option<u8>,
     pub(super) text_size: f64,
     pub(super) fit: ScaleBarFit,
+    /// The length of a division asked for, in its units (metres with automatic units), #3741.
+    pub(super) division_value: Option<f64>,
     /// The face its labels are drawn and measured in.
     pub(super) face: text::Face,
     /// The halo behind its labels.
@@ -216,6 +218,7 @@ impl<'a> BarOptions<'a> {
             decimals,
             text_size,
             fit,
+            division_value,
             font,
             font_name,
             halo,
@@ -237,6 +240,7 @@ impl<'a> BarOptions<'a> {
             decimals: *decimals,
             text_size: *text_size,
             fit: *fit,
+            division_value: *division_value,
             face,
             halo: *halo,
         })
@@ -265,11 +269,18 @@ pub(super) struct BarFit {
 /// (`AdjustDivisionValue`, the length [`bar_plan`] takes), as many round divisions as fit
 /// (`AdjustDivision`), or the asked divisions each a round length (`AdjustWidth`); under every fit
 /// at most ten in all, the divisions before zero included. `None` when it draws none.
-pub(super) fn bar_fit(room_m: f64, unit_m: f64, fit: ScaleBarFit, before: usize, after: usize) -> Option<BarFit> {
+///
+/// A division's length asked for (`value`, in the unit, #3741) is taken as it is: the bar is the
+/// asked divisions of it, whatever its room.
+pub(super) fn bar_fit(room_m: f64, unit_m: f64, fit: ScaleBarFit, value: Option<f64>, (before, after): (usize, usize)) -> Option<BarFit> {
     // Ten in all under every fit, the divisions before zero among them, and at least one after zero.
     let most = rustgis_map::layout::MAX_SCALE_DIVISIONS.saturating_sub(before).max(1);
     let after = after.clamp(1, most);
     let count = (before + after) as f64;
+    if let Some(value) = value.filter(|v| v.is_finite() && *v > 0.0) {
+        let total = value * count;
+        return (total.is_finite() && total > 0.0).then_some(BarFit { total, after });
+    }
     let (total, after) = match fit {
         ScaleBarFit::AdjustDivisionValue => (rustgis_geom::nice_distance(room_m / unit_m), after),
         ScaleBarFit::AdjustDivision => {
@@ -311,6 +322,8 @@ pub(super) struct BarLayout {
     pub(super) divs: usize,
     pub(super) parts: usize,
     pub(super) total: f64,
+    /// The unit it counts in, in metres.
+    pub(super) unit_m: f64,
     /// Its unit label when it isn't the last label's: after the bar or on a line of its own.
     pub(super) unit: Option<BarUnit>,
     /// The furthest right its ink reaches, in pixels: its bar, its last label or its unit label.
@@ -360,6 +373,17 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
     let parts = bar.subdivisions.clamp(1, MAX_SCALE_SUBDIVISIONS);
     let width_pt = f64::from(r.width()) / ppp;
     let BarPlan { unit_m, abbr, .. } = bar_plan(ground_per_pt, width_pt, bar.units)?;
+    // A division's length asked for (#3741) counts in the unit its whole bar reads in: with
+    // automatic units it is given in metres, and the bar's length picks the unit.
+    let (unit_m, abbr, value) = match bar.division_value.filter(|v| v.is_finite() && *v > 0.0) {
+        Some(v) if bar.units == ScaleUnits::Auto => {
+            // Over the divisions the bar draws: ten in all, as `bar_fit` holds them.
+            let drawn = after.min(MAX_SCALE_DIVISIONS.saturating_sub(before).max(1));
+            let (unit_m, abbr) = bar.units.resolve(v * (before + drawn) as f64);
+            (unit_m, abbr, Some(v / unit_m))
+        }
+        value => (unit_m, abbr, value),
+    };
     let decimals = bar.decimals.map(|d| usize::from(d).min(MAX_SCALE_DECIMALS));
     // The unit's words: its abbreviation unless the bar names it, on one line.
     let unit: String = match bar.unit_label {
@@ -402,7 +426,7 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
     let fitted = |taken: f32| {
         let taken_pt = f64::from(taken) / ppp;
         let room_m = ground_per_pt * width_pt * BAR_SHARE - ground_per_pt * taken_pt;
-        bar_fit(room_m, unit_m, bar.fit, before, after)
+        bar_fit(room_m, unit_m, bar.fit, value, (before, after))
     };
     let first = fitted(beside)?;
     // The room left of zero follows the bar's length: fitted again with the first label's, and once
@@ -440,8 +464,11 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
     let label = |j: usize| {
         let v = number(total, divs, j as isize - before as isize);
         if j == divs && has_unit && unit_at == UnitLabelPosition::AfterLabels {
-            // Centred on the bar's end: half of it each side, inside the nearer edge.
-            let room = 2.0 * (inner_right - (x0 + len)).min((x0 + len) - inner_left);
+            // Centred on the bar's end: half of it each side, inside the nearer edge. A bar of
+            // divisions asked for by length (#3741) is drawn whole past its box, its unit with it:
+            // only the box's left edge bounds it.
+            let right = if bar.division_value.is_some() { f32::INFINITY } else { inner_right - (x0 + len) };
+            let room = 2.0 * right.min((x0 + len) - inner_left);
             if bar.unit_label.is_some() { last_label(&v, &unit, room, measure) } else { (format!("{v} {unit}"), None) }
         } else {
             (v, None)
@@ -515,7 +542,9 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
     // bar is below it.
     let half8 = |s: &str| measure_at(s, px8) / 2.0;
     let x8 = r.x() + inset_at(1.0, pad_at(&fit, px8, 1.0));
-    let past_side = labels.last().is_some_and(|(x, s)| x + half(s) > r.right().max(x8 + (x - x0) + half8(s)) + 0.01);
+    // A bar of an asked length (#3741) reaching past its box is drawn whole, and said with the
+    // width its box needs ([`scale_bar_needed_width_mm`]) rather than as a box too small.
+    let past_side = value.is_none() && labels.last().is_some_and(|(x, s)| x + half(s) > r.right().max(x8 + (x - x0) + half8(s)) + 0.01);
     let low = y0 + bar_h + reach(rows.down, px) > foot + 0.01;
     // Its end label is drawn as its first is, whatever the room: above the default size, running
     // into the first, the box is too narrow for them too.
@@ -525,7 +554,7 @@ pub(super) fn bar_layout(r: Rect, ground_per_pt: f64, bar: &BarOptions<'_>, ppp:
             _ => false,
         };
     let cramped = low || past_side || clash;
-    Some(BarLayout { x0, y0, len, bar_h, px, label_y, labels, before, divs, parts, total, unit, right, unit_cut, cramped })
+    Some(BarLayout { x0, y0, len, bar_h, px, label_y, labels, before, divs, parts, total, unit_m, unit, right, unit_cut, cramped })
 }
 
 /// The divisions a scale bar labels, in order, given each label's `spans` from its left edge to
@@ -708,4 +737,62 @@ pub(super) fn bar_rows(labels: ScaleLabelPosition, unit: UnitLabelPosition, has_
         down: usize::from(!labels_up) + usize::from(unit_up == Some(false)),
         unit_row: usize::from(unit_up == Some(labels_up)),
     }
+}
+
+/// Where the scale bar `e` of `layout` draws, at `k` pixels a millimetre of page: its
+/// [`BarLayout`], with its box in those pixels. `None` when `e` is no scale bar or it draws none.
+fn placed_bar(layout: &Layout, maps: &[Map], e: &rustgis_map::layout::Element, k: f64) -> Option<(BarLayout, Rect)> {
+    let ElementKind::ScaleBar { frame, .. } = &e.kind else { return None };
+    let ElementKind::MapFrame { map, center, scale, bearing, pitch, .. } = &layout.element(*frame)?.kind else { return None };
+    let m = maps.get(map_index(maps, map)?)?;
+    let ground = m.ground_res_at(&frame_camera(m, *center, *scale, *bearing, *pitch));
+    let options = BarOptions::of(&e.kind)?;
+    let r = Rect::from_xywh((e.x * k) as f32, (e.y * k) as f32, ((e.w * k) as f32).max(1.0), ((e.h * k) as f32).max(1.0))?;
+    Some((bar_layout(r, ground, &options, k / PT_PER_MM, layout.decimal_comma)?, r))
+}
+
+/// The box an element's background fills (#2257), in millimetres of page as
+/// [`Element::background_box`](rustgis_map::layout::Element::background_box) gives it, drawn at
+/// `k` pixels a millimetre: a scale bar drawn shorter than its box (`adjustWidth`) or as long as
+/// its asked divisions make it, past its box or short of it (#3741), has the background of what
+/// it draws, its bar and labels and the padding round them, from its box's left edge. Any other
+/// element's is its box's.
+pub fn drawn_background_box(layout: &Layout, maps: &[Map], e: &rustgis_map::layout::Element, k: f64) -> (f64, f64, f64, f64) {
+    let own = e.background_box();
+    let follows = matches!(&e.kind, ElementKind::ScaleBar { fit, division_value, .. }
+        if *fit == ScaleBarFit::AdjustWidth || division_value.is_some());
+    if !(follows && k.is_finite() && k > 0.0) {
+        return own;
+    }
+    let Some((bar, r)) = placed_bar(layout, maps, e, k) else { return own };
+    let pad = e.background.map_or(0.0, |b| b.padding);
+    // The ink's right edge, kept the bar's inset from it as the box keeps it.
+    let right = f64::from(bar.right - r.x() + BAR_INSET) / k;
+    let (x, y, _, h) = own;
+    if right.is_finite() && right > 0.0 { (x, y, right + 2.0 * pad, h) } else { own }
+}
+
+/// The length of a division the scale bar `e` draws, in its units (metres with automatic units),
+/// as the page draws it. The Format pane starts a fixed division length (#3741) from it. `None`
+/// when it draws no bar.
+pub fn scale_bar_division(layout: &Layout, maps: &[Map], e: &rustgis_map::layout::Element) -> Option<f64> {
+    let (bar, _) = placed_bar(layout, maps, e, 300.0 / 25.4)?;
+    let division = bar.total / bar.divs.max(1) as f64;
+    let metres = matches!(&e.kind, ElementKind::ScaleBar { units: ScaleUnits::Auto, .. });
+    let v = if metres { division * bar.unit_m } else { division };
+    (v.is_finite() && v > 0.0).then_some(v)
+}
+
+/// How wide the box of the scale bar `e` must be for its asked divisions (#3741), in millimetres,
+/// when they reach past the one it has: its bar and labels, and the bar's inset after them.
+/// `None` when it fits, has no asked length, or draws no bar.
+pub fn scale_bar_needed_width_mm(layout: &Layout, maps: &[Map], e: &rustgis_map::layout::Element) -> Option<f64> {
+    if !e.kind.scale_bar_uses_division_value() {
+        return None;
+    }
+    // At 300 dpi, as the text-fit checks measure.
+    let k = 300.0 / 25.4;
+    let (bar, r) = placed_bar(layout, maps, e, k)?;
+    let needed = f64::from(bar.right - r.x() + BAR_INSET) / k;
+    (needed > e.w + 0.05).then_some(needed)
 }

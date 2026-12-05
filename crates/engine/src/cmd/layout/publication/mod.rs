@@ -8,6 +8,9 @@ mod arrangement;
 pub use arrangement::*;
 mod coverage;
 pub(in crate::cmd::layout) use coverage::*;
+mod language;
+use language::sheet_language;
+pub use language::{PUBLICATION_LANGUAGES, SheetLanguage};
 mod mosaic;
 use mosaic::*;
 mod parts;
@@ -137,14 +140,20 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let (title, subtitle, note) = (one("title")?, one("subtitle")?, one("note")?);
     let sources = texts_of(p, "sources")?.unwrap_or_default();
     let reference = texts_of(p, "reference")?;
+    // The language its own words are written in (#3740): what is given is written as given.
+    let language = sheet_language(p)?.unwrap_or(SheetLanguage::ENGLISH);
     // An empty author leaves the line out; none given, the default.
     let author = match texts_of(p, "author")? {
-        None => Some(PUBLICATION_DEFAULT_CREDIT.to_string()),
+        None => Some(language.credit.to_string()),
         Some(t) => Some(t.join(" ")).filter(|t| !t.trim().is_empty()),
     };
     let headings = texts_of(p, "headings")?.unwrap_or_default();
-    let comma = decimal_mark(p)?.unwrap_or(false);
+    let comma = decimal_mark(p)?.unwrap_or(language.comma);
     let locators = publication_locators(p, sheet, whole_globe)?;
+    // A scale asked for (#3739): the frame is drawn at it, unrounded, wherever its fit would be.
+    let fixed_scale = publication_scale(p)?;
+    // Another map of the project for the inset locator (#3739), by its name as the project has it.
+    let locator_map = publication_locator_map(s, p, &locators)?;
     let colorbar = publication_colorbar(p)?;
     let may_veil = publication_veil(p)?;
     let context_in_legend = publication_flag(p, "contextInLegend")?.unwrap_or(false);
@@ -212,6 +221,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let (page_w, page_h) = (profile.width, profile.height);
     let heading = |i: usize, or: &str| headings.get(i).cloned().unwrap_or_else(|| or.to_string());
     let (projection, datum) = projection_and_datum(s);
+    let projection = language.projection_name(&projection);
     // A sheet's sizes follow its short side (A4's 210 mm is 1); a figure keeps its texts at their
     // printed size, whatever its width.
     let k = if sheet { page_w.min(page_h) / 210.0 } else { 1.0 };
@@ -224,6 +234,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let edges = GridEdges { top: sheet, bottom: true, left: true, right: sheet };
     let grid = publication_grid(p, Grid { step: grid_step(&extent), edges, label_size: grid_pt, ..Grid::default() })?;
     let mut scale_kind = publication_scale_bar(p, bar_pt)?;
+    // A fit given alongside a division asked for by length isn't read (#3741): said below.
+    let fit_unread = scale_kind.as_ref().is_some_and(ElementKind::scale_bar_uses_division_value)
+        && p.get("scaleBar").and_then(|b| b.get("fit")).is_some_and(|v| !v.is_null());
     // The step of the frame's graticule: none without a grid, or with a measured one.
     let step = grid.as_ref().filter(|g| g.kind == GridKind::Graticule).map(|g| g.step);
     // The edges that carry labels, and the strips they take inside the frame.
@@ -232,7 +245,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let strip_scale = grid.as_ref().map_or(k, |g| k * (g.label_size / grid_pt));
     let room_side = if labelled.left || labelled.right { LABEL_ROOM_SIDE * strip_scale } else { 0.0 };
     let room_end = if labelled.top || labelled.bottom { LABEL_ROOM_END * strip_scale } else { 0.0 };
-    let reference = reference.unwrap_or_else(|| publication_default_reference(step.is_some()).map(Into::into).to_vec());
+    let reference = reference.unwrap_or_else(|| language.reference(step.is_some()).map(Into::into).to_vec());
     let step_said = step.map_or_else(|| "—".to_string(), step_text);
     let fill = |t: &str| t.replace("{projection}", &projection).replace("{datum}", &datum).replace("{grid}", &step_said);
     // Text is measured as it is drawn: bold as bold, and the tokens the layout fills only when it
@@ -250,6 +263,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             .collect();
         crate::render::layout::statistic_figures(s.map(), comma, &texts)
     };
+    // A day-first sheet draws {date} as dd/mm/yyyy (#3740).
+    let date_like = if language.day_first { "00/00/0000" } else { "0000-00-00" };
     let drawn = move |t: &str| {
         // Most text has no token: measured as it is.
         if !t.contains('{') {
@@ -257,7 +272,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         }
         let t = stats.iter().fold(t.to_string(), |t, (token, figure)| t.replace(token.as_str(), figure));
         [
-            ("{date}", "0000-00-00"),
+            ("{date}", date_like),
             ("{time}", "00:00"),
             ("{scale}", "1:10,000,000"),
             ("{pages}", "00"),
@@ -315,7 +330,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // lines in `body_pt`, `tw` wide. Each one's elements keep their names (`Sources`, `Reference`)
     // whatever its heading reads, the heading filled and wrapped like the rest.
     let sections = |tw: f64, head_pt: f64, body_pt: f64| -> Vec<(&'static str, Broken, Broken)> {
-        [("Sources", heading(0, PUBLICATION_HEADINGS[0]), &sources), ("Reference", heading(1, PUBLICATION_HEADINGS[1]), &reference)]
+        [("Sources", heading(0, language.headings[0]), &sources), ("Reference", heading(1, language.headings[1]), &reference)]
             .into_iter()
             .filter(|(.., texts)| !texts.is_empty())
             .map(|(name, head, texts)| {
@@ -1044,7 +1059,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                 // The height the frame must grow to for its legend: none when the column holds it.
                 let short = laid.3.filter(|_| legend.is_some() || colorbar).and_then(|c| {
                     let inner = inner_frame((lw, lh), (room_side, room_end));
-                    let (center, scale) = fit_frame(s.map(), &extent, rectangle.as_ref(), whole_globe, inner)?;
+                    let (center, scale) = fit_frame(s.map(), &extent, rectangle.as_ref(), whole_globe, inner)
+                        .map(|(center, fitted)| (center, fixed_scale.unwrap_or(fitted)))?;
                     // Read on a copy: the session's map is only changed after the last refusal.
                     let mut map = s.map().clone();
                     let at = crate::render::layout::frame_render_scale(&map, center, scale);
@@ -1098,8 +1114,33 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         warnings.push("the frame is too small to keep its grid's labels off the map's edges: they may cover them".into());
     }
     let (inner_w, inner_h) = inner_frame((fw, fh), (room_side, room_end));
-    let (center, scale) = fit_frame(s.map(), &extent, rectangle.as_ref(), whole_globe, (inner_w, inner_h))
+    let (center, fitted) = fit_frame(s.map(), &extent, rectangle.as_ref(), whole_globe, (inner_w, inner_h))
         .ok_or("the extent can't be drawn on the map's projection")?;
+    let scale = fixed_scale.unwrap_or(fitted);
+    // A scale asked for that shows less than the extent (or the globe seen whole) is kept, and
+    // said with the one that would show it whole (#3739): nothing is cut without a word.
+    if let Some(asked) = fixed_scale {
+        let needs = if whole_globe {
+            // The globe edge to edge, unrounded: the room `fit_frame` leaves round it isn't cut.
+            let view = s.map().center_lonlat();
+            let edge_to_edge = globe_scale(s.map(), Coord::new(view.x, 0.0), inner_w.min(inner_h));
+            (asked < edge_to_edge * (1.0 - 1e-9)).then(|| ("the globe", round_scale(edge_to_edge)))
+        } else {
+            let whole = match rectangle.as_ref() {
+                Some(plane) => rustgis_map::layout::fit_scale_plane(s.map(), plane, inner_w, inner_h),
+                None => fit_scale(s.map(), &extent, inner_w, inner_h),
+            };
+            // `fit_scale` keeps a tenth of spare: a scale that shows the extent edge to edge holds it.
+            whole
+                .map(|(_, fitted)| fitted / rustgis_map::layout::FIT_MARGIN)
+                .filter(|edge_to_edge| asked < edge_to_edge * (1.0 - 1e-9))
+                .map(|edge_to_edge| ("the extent", round_scale(edge_to_edge)))
+        };
+        if let Some((what, needed)) = needs {
+            let ratio = |v: f64| crate::render::layout::scale_ratio_text(v, comma);
+            warnings.push(format!("{what} needs {} to fit; drawn at {}, its edges left out", ratio(needed), ratio(asked)));
+        }
+    }
     let mut panel_views = Vec::with_capacity(panels.len());
     let mut too_small = Vec::new();
     for (i, (panel, &(.., w, h))) in panels.iter().zip(&cells).enumerate() {
@@ -1126,7 +1167,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     let given = crate::cmd::within("name", "a layout's name", ps(p, "name").unwrap_or(PUBLICATION_NAME).trim(), crate::cmd::MAX_NAME)?;
     let (name, name_cut) = unique_name(s, "New Publication Layout", "the name given", &given);
     let mut l = Layout::new(name.clone(), w, h);
-    (l.decimal_comma, l.paper) = (comma, page_colour);
+    (l.decimal_comma, l.paper, l.day_first_date) = (comma, page_colour, language.day_first);
     let (over, under): (Vec<_>, Vec<_>) = page_wide.into_iter().partition(|e| e.3);
     for (n, r, kind, _) in under {
         l.add(&n, r, kind);
@@ -1198,8 +1239,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             let base = format!("{} Locator", src.name);
             // A locator an earlier sheet made that no layout shows any more (its layout deleted)
             // is replaced, so sheets made again and again don't leave a trail of them; one still
-            // shown is kept, and the new one numbered beside it.
-            let orphan = locator_orphan(s);
+            // shown is kept, and the new one numbered beside it. One the inset is asked to draw
+            // (#3739) is that sheet's, never replaced.
+            let orphan = locator_orphan(s).filter(|i| s.project.maps.get(*i).map(|m| m.name.as_str()) != locator_map.as_deref());
             let name = match orphan.and_then(|i| s.project.maps.get(i)) {
                 Some(x) => x.name.clone(),
                 None => {
@@ -1312,7 +1354,9 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     };
     // The inset first: it outlines the area, and the globe after it outlines the inset.
     // The inset's centre and scale here are the frame's: its own are worked out as it is added.
-    let inset_locator = locators.contains(&Locator::Inset).then(|| (s.map().name.clone(), scale, FrameShape::Rectangle, center));
+    let inset_locator = locators
+        .contains(&Locator::Inset)
+        .then(|| (locator_map.clone().unwrap_or_else(|| s.map().name.clone()), scale, FrameShape::Rectangle, center));
     let locator_maps: Vec<_> = [(Locator::Inset, inset_locator), (Locator::Globe, globe_locator)]
         .into_iter()
         .filter_map(|(kind, frame)| frame.map(|frame| (kind, frame)))
@@ -1544,7 +1588,12 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             type Own = ((f64, f64, f64), (u32, u32, Vec<bool>), Vec<String>, [(f64, f64); PUBLICATION_LEGEND_COLUMNS]);
             let mut own_drawn: Vec<Own> = Vec::new();
             // A figure keeps its scale: its size is fixed, and a smaller scale costs it the most.
-            for (factor, veil) in passes.into_iter().filter(|(factor, veil)| (!*veil || continuous) && (*factor == 1.0 || sheet)) {
+            // A scale asked for (#3739) is kept: the map is moved or veiled for the legend, never
+            // drawn smaller.
+            let mut found = false;
+            for (factor, veil) in
+                passes.into_iter().filter(|(factor, veil)| (!*veil || continuous) && (*factor == 1.0 || (sheet && fixed_scale.is_none())))
+            {
                 let tried = if factor == 1.0 { asked_scale } else { round_scale(asked_scale * factor) };
                 let mm = 1000.0 * flat.ground_per_unit(plane.center()) * s.map().body().ratio() / tried;
                 // How far the extent, centred, can go each way and stay inside that side's margin
@@ -1721,8 +1770,15 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     (center, scale, coverage, map_shift) = (there, tried, Some(moved), shift);
                     veiled = clip;
                     (chosen, chosen_context) = (legend_sizes, legend_context);
+                    found = true;
                     break;
                 }
+            }
+            if !found && unknown_at.is_none() && fixed_scale.is_some() {
+                let ratio = crate::render::layout::scale_ratio_text(asked_scale, comma);
+                warnings.push(format!(
+                    "the legend has no room of its own on the map at the asked {ratio}: it is laid over the map; a smaller scale would make room"
+                ));
             }
             if let Some(at_scale) = unknown_at {
                 let or_veiled = if may_veil { " or veiled" } else { "" };
@@ -2025,8 +2081,27 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             };
             // The inset follows the map frame as placed: the legend's room may have moved or
             // zoomed it out (#3362).
+            // Another map's inset (#3739) shows that map's layers whole, the same on every sheet.
             let (locator_center, locator_scale) = match kind {
-                Locator::Inset => (center, inset_scale(s.map(), center, scale, (fw, fh), side)),
+                Locator::Inset => match locator_map.as_deref().and_then(|name| s.project.maps.iter().find(|m| m.name == name)) {
+                    Some(m) => {
+                        let shown = m.shown_extent();
+                        match fit_scale(m, &shown, side, r.3).filter(|_| !shown.is_empty()) {
+                            Some(view) => view,
+                            None => {
+                                warnings.push(format!(
+                                    "the locator map '{}' has no layers to show whole: its inset is centred on the area",
+                                    m.name
+                                ));
+                                // The area's centre on that map's own projection: the main
+                                // frame's `center` is in the main map's.
+                                let there = fit_scale(m, &extent, side, r.3).map_or(center, |(c, _)| c);
+                                (there, inset_scale(m, there, scale, (fw, fh), side))
+                            }
+                        }
+                    }
+                    None => (center, inset_scale(s.map(), center, scale, (fw, fh), side)),
+                },
                 Locator::Globe => (*locator_center, *locator_scale),
             };
             target = l.add(
@@ -2267,6 +2342,11 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         for said in panel_ignored_keys(p) {
             s.warn(said);
         }
+    }
+    // An ignored parameter, said through the session in the words and at the level
+    // layout.update says it.
+    if fit_unread {
+        s.notify(super::text::FIT_UNREAD.to_string(), false);
     }
     say_layout_text_statistics(s, i);
     // What a scale bar or a grid asked for in other than its default look loses or has to say.
@@ -2526,6 +2606,45 @@ fn inset_scale(map: &Map, center: Coord, scale: f64, (w, h): (f64, f64), side: f
     let res = rustgis_map::layout::frame_camera(map, center, wide, 0.0, 0.0).res;
     let holds = scale * w.max(h) / side;
     wide.min(wide * rustgis_map::camera::MAX_RES / res).max(holds).min(rustgis_map::layout::MAX_FRAME_SCALE)
+}
+
+/// A `"scale"` asked for the main frame (#3739): its denominator, from
+/// [`MIN_FRAME_SCALE`](rustgis_map::layout::MIN_FRAME_SCALE) to
+/// [`MAX_FRAME_SCALE`](rustgis_map::layout::MAX_FRAME_SCALE); `None` when not given (or null).
+pub(in crate::cmd::layout) fn publication_scale(p: &Value) -> Result<Option<f64>, String> {
+    let (low, high) = (rustgis_map::layout::MIN_FRAME_SCALE, rustgis_map::layout::MAX_FRAME_SCALE);
+    match p.get("scale").filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => {
+            v.as_f64().filter(|x| (low..=high).contains(x)).map(Some).ok_or_else(|| format!("scale is a number from {low} to {high} (1:N)"))
+        }
+    }
+}
+
+/// The map of the project an inset locator draws (#3739), by `"locatorMap"`, as the project names
+/// it; `None` when not given (or null): the active map's. Refused for an unknown map, naming the
+/// project's, and without an inset locator.
+pub(in crate::cmd::layout) fn publication_locator_map(s: &Session, p: &Value, locators: &[Locator]) -> Result<Option<String>, String> {
+    let Some(v) = p.get("locatorMap").filter(|v| !v.is_null()) else { return Ok(None) };
+    let names = || s.project.maps.iter().map(|m| format!("'{}'", m.name)).collect::<Vec<_>>().join(", ");
+    let name = v.as_str().map(str::trim).ok_or_else(|| format!("locatorMap is a map's name: {}", names()))?;
+    if !locators.contains(&Locator::Inset) {
+        return Err("locatorMap is for an inset locator: give \"locator\": \"inset\"".into());
+    }
+    // A frame finds its map without case: two maps named alike in another case can't be told
+    // apart there, so the inset would draw the first whichever was asked.
+    let alike: Vec<String> = s.project.maps.iter().filter(|m| m.name.eq_ignore_ascii_case(name)).map(|m| format!("'{}'", m.name)).collect();
+    if alike.len() > 1 {
+        return Err(format!("the maps {} differ only in case, which a map frame doesn't tell apart: rename one", alike.join(" and ")));
+    }
+    let found = locator_map_named(s, name).ok_or_else(|| format!("no map named '{name}': the project has {}", names()))?;
+    Ok(Some(found.name.clone()))
+}
+
+/// The map `"locatorMap"` names, found as a map frame finds its map (without case): the
+/// command, the inputs a series reads ahead and the frame drawn all name the same map.
+pub(in crate::cmd::layout) fn locator_map_named<'a>(s: &'a Session, name: &str) -> Option<&'a rustgis_map::Map> {
+    crate::render::layout::map_index(&s.project.maps, name.trim()).and_then(|i| s.project.maps.get(i))
 }
 
 /// Parses the publication's locator choice, a name or a list of "inset" and "globe", with its

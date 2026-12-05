@@ -38,12 +38,12 @@ pub(in crate::cmd::layout) fn changes_chart_look(p: &Value) -> bool {
 
 /// What a scale bar's details given for another element are told.
 pub(in crate::cmd::layout) const ONLY_SCALE_BAR_DETAILS: &str =
-    "only scale bars take subdivisions, divisionsBeforeZero, labelPosition, unitLabel or unitLabelPosition";
+    "only scale bars take subdivisions, divisionsBeforeZero, labelPosition, unitLabel, unitLabelPosition or divisionValue";
 
 /// The keys only a scale bar takes: its details beyond its units, divisions, style and colours,
 /// and its `decimals`, which a chart takes too.
-pub(in crate::cmd::layout) const SCALE_BAR_KEYS: [&str; 6] =
-    ["subdivisions", "divisionsBeforeZero", "labelPosition", "unitLabel", "unitLabelPosition", "fit"];
+pub(in crate::cmd::layout) const SCALE_BAR_KEYS: [&str; 7] =
+    ["subdivisions", "divisionsBeforeZero", "labelPosition", "unitLabel", "unitLabelPosition", "fit", "divisionValue"];
 
 /// Whether `p` gives a detail only a scale bar takes: its `fit` aside, which a legend takes too, by
 /// its own names ([`ONLY_FIT`]).

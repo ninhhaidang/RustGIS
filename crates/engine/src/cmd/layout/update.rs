@@ -78,6 +78,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
             unit_label_position,
             decimals,
             fit,
+            division_value,
             font,
             font_name,
             halo,
@@ -118,6 +119,19 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 given_choice(p, "unitLabelPosition", UnitLabelPosition::from_name, "afterLabels, afterBar, above or below")?
                     .unwrap_or(*unit_label_position);
             let fit = given_choice(p, "fit", ScaleBarFit::from_name, "adjustDivisionValue, adjustDivision or adjustWidth")?.unwrap_or(*fit);
+            // A division's length (#3741): above 0, in the bar's units; null gives the fit back.
+            let division_value = match p.get("divisionValue") {
+                None => *division_value,
+                Some(Value::Null) => None,
+                Some(v) => match v.as_f64() {
+                    Some(n) if (MIN_SCALE_DIVISION_VALUE..=MAX_SCALE_DIVISION_VALUE).contains(&n) => Some(n),
+                    _ => {
+                        return Err(format!(
+                            "divisionValue is a length from {MIN_SCALE_DIVISION_VALUE} to {MAX_SCALE_DIVISION_VALUE:e} in the bar's units (metres with auto units), or null for the fit"
+                        ));
+                    }
+                },
+            };
             // Null gives back the unit's abbreviation; "" prints none.
             let unit_label = match p.get("unitLabel") {
                 None => unit_label.clone(),
@@ -148,6 +162,7 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
                 unit_label_position,
                 decimals,
                 fit,
+                division_value,
                 font,
                 font_name,
                 halo,
@@ -188,6 +203,10 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if let Ok(li) = index(s, p)
         && is_profile(s, li, id)
     {
+        // A scale bar's division (#3741), even null, is no profile's: refused, not ignored.
+        if p.get("divisionValue").is_some() {
+            return Err(ONLY_SCALE_BAR_DETAILS.into());
+        }
         return update_profile(s, p, li, id);
     }
     // The first frame's map as it is, to say what the texts lose only when it changes (#2853).
@@ -468,7 +487,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         _ => None,
     };
     // "unitLabel": null too, since it means something on a scale bar.
-    if !bar && (gives_scale_bar_details(p) || p.get("unitLabel").is_some()) {
+    if !bar && (gives_scale_bar_details(p) || p.get("unitLabel").is_some() || p.get("divisionValue").is_some()) {
         return Err(ONLY_SCALE_BAR_DETAILS.into());
     }
     // A family asked for that isn't drawn as asked: said whenever the call asks for one (again
@@ -1122,6 +1141,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         // ink past the page's edge (#2703); a scale bar's labels move with it (#2581).
         say_text_fit(s, li, id, false);
     }
+    say_fit_unread(s, li, id, p);
     if p.get("text").is_some_and(Value::is_string) {
         say_text_statistics(s, li, id);
     }

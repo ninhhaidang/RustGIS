@@ -335,6 +335,13 @@ pub fn commas(digits: &str) -> String {
     out
 }
 
+/// The date of `secs` since 1970 day first, `04/12/2026`, as a layout with
+/// [`day_first_date`](crate::layout::Layout::day_first_date) prints `{date}` (#3740).
+pub fn day_first_date(secs: u64) -> String {
+    let (y, m, d) = rustgis_data::date::civil_from_days((secs / 86_400) as i64);
+    format!("{d:02}/{m:02}/{y:04}")
+}
+
 /// (YYYY-MM-DD, HH:MM) in UTC, of `secs` since 1970.
 pub fn civil(secs: u64) -> (String, String) {
     let days = (secs / 86_400) as i64;
@@ -359,6 +366,7 @@ mod tests {
         };
         assert_eq!(expand("{map} at {scale}", &v), "World at 1:25,000,000");
         assert_eq!(expand("{date} {time} · {layers}", &v), "2025-10-11 00:00 · 4");
+        assert_eq!(day_first_date(v.now), "11/10/2025");
         assert_eq!(expand("plain", &v), "plain");
         let named = TokenValues { map: "{date}".into(), ..v };
         assert_eq!(expand("{map} {nope} {", &named), "{date} {nope} {");

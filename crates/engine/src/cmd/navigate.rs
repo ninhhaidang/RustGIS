@@ -77,7 +77,7 @@ pub fn commands() -> Vec<C> {
         .view()
         .params(r#"{"scale": number}"#),
         C::new("map.basemap", "Basemap", "Home › Add", basemap).roles(&[]).effects(crate::policy::Effects::NONE)
-            .params(r##"{"name": "paper"|"midnight"|"ocean"|"atlas"|"blank", "keepTiles"?: bool (keeps the web tile basemaps over it), "color"?: "#RRGGBB" (blank: the paper's colour, drawn where a blank map draws white, the tilted view's sky included; null: reset to default paper; default: as it was. Another basemap takes the paper off and keeps its own colours; a color given with it is said as a warning)}"##),
+            .params(r##"{"name": "paper"|"midnight"|"ocean"|"atlas"|"blank" (or "none"), "keepTiles"?: bool (keeps the web tile basemaps over it), "color"?: "#RRGGBB" (blank: the paper's colour, drawn where a blank map draws white, the tilted view's sky included; null: reset to default paper; default: as it was. Another basemap takes the paper off and keeps its own colours; a color given with it is said as a warning)}"##),
         C::new("map.graticule", "Graticule", "View › Display", graticule).roles(&[]).effects(crate::policy::Effects::NONE)
         .params(r##"{"on"?: bool (toggles when omitted, on when a type or crs is given, kept as it is when only onTop or color is given), "type"?: "degrees"|"measured"|"utm"|"mgrs", "crs"?: a projected system for the measured grid (EPSG:2056, WKT or a PROJ string; "" or null: the map's own when projected, else the UTM zone at the view's centre), "onTop"?: bool (the lines over the layers, under the labels; false or null: with the basemap, under the layers), "color"?: "#RRGGBB"|"#RRGGBBAA" ("" or null: the basemap's)}"##),
         C::new("map.reloadWebLayers", "Reload Web Layers", "View › Display", |_, _| {
@@ -1315,10 +1315,9 @@ fn graticule(s: &mut Session, p: &Value) -> CmdResult {
 
 fn basemap(s: &mut Session, p: &Value) -> CmdResult {
     let n = s_name(p)?;
-    let basemap = Basemap::from_code(n).ok_or_else(|| {
-        let names: Vec<&str> = Basemap::ALL.iter().map(|b| b.code()).collect();
-        format!("unknown basemap '{n}': choose one of {}", names.join(", "))
-    })?;
+    // "none" is the word people reach for when they mean the basemap that draws only paper.
+    let basemap = if n.trim().eq_ignore_ascii_case("none") { Some(Basemap::Blank) } else { Basemap::from_code(n) };
+    let basemap = basemap.ok_or_else(|| unknown_basemap(n))?;
     // Omit paper colour to keep it. Null restores the theme's canvas on screen and white in exports.
     let paper = super::opaque_color(p, "color")?;
     s.basemap_choices = s.basemap_choices.wrapping_add(1);
@@ -1340,6 +1339,17 @@ fn basemap(s: &mut Session, p: &Value) -> CmdResult {
         m.paper = paper;
     }
     Ok(Value::Null)
+}
+
+/// The refusal of an unknown basemap, naming the ones there are (#3742).
+fn unknown_basemap(n: &str) -> String {
+    let codes: Vec<&str> = Basemap::ALL.iter().map(|b| b.code()).collect();
+    let list = match codes.split_last() {
+        Some((last, rest)) if !rest.is_empty() => format!("{} or {last}", rest.join(", ")),
+        Some((last, _)) => (*last).to_string(),
+        None => String::new(),
+    };
+    format!("unknown basemap '{n}': {list} (\"none\" is blank)")
 }
 
 fn add_bookmark(s: &mut Session, p: &Value) -> CmdResult {

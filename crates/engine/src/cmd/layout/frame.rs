@@ -290,6 +290,8 @@ pub(in crate::cmd::layout) fn frame_view_changed(s: &mut Session, li: usize, fra
     let bars: Vec<u32> = s.project.layouts.get(li).map_or_else(Vec::new, |l| {
         l.elements.iter().filter(|e| matches!(e.kind, ElementKind::ScaleBar { frame: f, .. } if f == frame)).map(|e| e.id).collect()
     });
+    // A bar of asked divisions grows or shrinks with the frame's scale (#3741).
+    super::text::say_bars_needed_width(s, li, &bars);
     let losses: Vec<_> = bars.into_iter().filter_map(|bar| text_fit_loss(s, li, bar)).collect();
     for said in rustgis_render::layout::scale_bar_fit_notices(&losses) {
         s.warn(said);

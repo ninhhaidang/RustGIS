@@ -28,12 +28,15 @@ pub fn expand(t: &str, layout: &Layout, info: &PageInfo, frame: Option<(&Map, ru
         Some(scale) if layout.decimal_comma => t.replace("{scale}", &scale_ratio_text(scale, true)),
         _ => t,
     };
+    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
     let t = t
         .replace("{page}", &info.page.max(1).to_string())
         .replace("{pages}", &info.pages.max(1).to_string())
         .replace("{pageName}", &info.page_name)
         .replace("{layout}", &layout.name);
-    let now = web_time::SystemTime::now().duration_since(web_time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    // A layout that writes its date day first (#3740): put in after the names, so a `{date}` in
+    // one reads as the text's own does (the last expansion below would write it year first).
+    let t = if layout.day_first_date { t.replace("{date}", &rustgis_map::graphics::day_first_date(now)) } else { t };
     let v = match frame {
         Some((m, cam)) => rustgis_map::graphics::TokenValues {
             map: m.name.clone(),

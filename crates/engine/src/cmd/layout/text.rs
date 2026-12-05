@@ -146,6 +146,50 @@ pub(crate) fn align_footer(
 
 pub(in crate::cmd::layout) const ONLY_LAYOUT_TEXT_SIZE: &str = "only legends, scale bars, tables and colorbars take textSize";
 
+/// What a scale bar's `fit` given alongside a division asked for by length says (#3741): the
+/// divisions take the length asked, so the fit isn't read.
+pub(in crate::cmd::layout) const FIT_UNREAD: &str = "fit isn't read while divisionValue is given: the divisions take the length asked";
+
+/// Says, once, that the `fit` `p` gives isn't read when scale bar `id` has a division asked for by
+/// length (#3741), rather than storing it without a word.
+pub(in crate::cmd::layout) fn say_fit_unread(s: &mut Session, li: usize, id: u32, p: &Value) {
+    let fixed = s.project.layouts.get(li).and_then(|l| l.element(id)).is_some_and(|e| e.kind.scale_bar_uses_division_value());
+    if fixed && p.get("fit").is_some_and(|v| !v.is_null()) {
+        s.notify(FIT_UNREAD.to_string(), false);
+    }
+}
+
+/// What the scale bar `id` of the layout `li`, of asked divisions (#3741), needs past its box:
+/// its name, the width its divisions need and its box's width, in millimetres. It is drawn whole,
+/// past the box's right edge. Asked wherever the bar or its frame's view changes, since either
+/// changes the length the divisions need.
+fn bar_needed_width(s: &Session, li: usize, id: u32) -> Option<(String, f64, f64)> {
+    let l = s.project.layouts.get(li)?;
+    let e = l.element(id)?;
+    rustgis_render::layout::scale_bar_needed_width_mm(l, &s.project.maps, e).map(|w| (e.name.clone(), w, e.w))
+}
+
+/// Says, in one notice, which of the scale bars `ids` of the layout `li` are drawn past their
+/// boxes and the width each needs: one bar by itself, several with their count.
+pub(in crate::cmd::layout) fn say_bars_needed_width(s: &mut Session, li: usize, ids: &[u32]) {
+    let past: Vec<_> = ids.iter().filter_map(|&id| bar_needed_width(s, li, id)).collect();
+    match past.as_slice() {
+        [] => {}
+        [(name, needed, w)] => {
+            s.warn(format!("{name}: its divisions need a box {needed:.1} mm wide; drawn past its {w:.1} mm box's right edge"));
+        }
+        many => {
+            let each: Vec<String> =
+                many.iter().map(|(name, needed, w)| format!("{name} needs {needed:.1} mm (its box {w:.1} mm)")).collect();
+            s.warn(format!(
+                "{} scale bars' divisions need wider boxes; drawn past their boxes' right edges: {}",
+                many.len(),
+                each.join(", ")
+            ));
+        }
+    }
+}
+
 /// Says how many lines of the text `id` of the layout `li` don't fit its box (#2346), as the
 /// layout view and an export count them: on the series' current page, measured at 300 dpi as a
 /// wrapped text is broken, and, a notice of its own, that its ink runs off the page (#2703). A
@@ -158,6 +202,9 @@ pub(in crate::cmd::layout) fn say_text_fit(s: &mut Session, li: usize, id: u32, 
         Some(ElementKind::ScaleBar { .. }) => true,
         _ => return,
     };
+    if bar {
+        say_bars_needed_width(s, li, &[id]);
+    }
     let Some(loss) = text_fit_loss(s, li, id) else { return };
     // A scale bar's labels (#2581): its box too small for them, or one off the page.
     let notices = if bar {

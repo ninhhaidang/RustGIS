@@ -231,6 +231,24 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
     `{scale}` with a decimal comma and points between thousands (`0,05`, `1:6.300.000`).
     `layout.page={"decimal": ","}` sets it on any layout; `"."` restores decimal points.
     This changes generated numbers, not numbers typed into text.
+  - **Language**: `"language": "pt"` or `"es"` writes the sheet's own words in Portuguese or
+    Spanish: the two headings ("FONTES", "REFERÊNCIA CARTOGRÁFICA"), the reference lines
+    ("Projeção: UTM fuso 24S"), the default credit ("Feito com o RustGIS · {date}") and `{date}`
+    day first (04/12/2026), with a decimal comma unless `"decimal"` says otherwise. `headings`,
+    `reference` and `author` you give are kept as written. English (`"en"`) is the default; the
+    Publication wizard passes the interface's language when a sheet is written in it.
+    `layout.page={"date": "dd/mm/yyyy"}` dates any layout day first, and `"yyyy-mm-dd"` gives the
+    default back.
+  - **Scale**: `"scale": 9000` draws the map at 1:9,000 exactly, centred on the extent's centre
+    (the view's without an extent), with the surrounds, scale bar and locator placed for it. An
+    extent that doesn't fit at that scale is drawn with its edges left out, and a warning gives
+    the scale it needs. An asked scale is kept when the legend looks for room: the map may move
+    or be veiled, but isn't drawn smaller, and a warning says when the legend has no room of its
+    own.
+  - **Locator map**: with `"locator": "inset"`, `"locatorMap": "Localização"` draws the inset from
+    that map of the project, its own layers and basemap, showing its layers whole (the same on
+    every sheet of a series), with the main frame's area outlined on it. An unknown map is
+    refused with the project's maps.
   - **Texts**: the title, subtitle, footer lines and authorship are measured with the layout's
     font (the title and headings bold, as drawn) and wrapped to their box, so none runs past it,
     and each box grows to hold them. `{projection}`, `{datum}` and
@@ -521,6 +539,14 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   before zero included, to fill the width;
   *Adjust width* keeps the divisions and draws the bar only as wide as they need
   (`"subdivisions":4,"divisionsBeforeZero":1,"labelPosition":"below","unitLabel":"Kilometres","unitLabelPosition":"afterBar","decimals":1,"fit":"adjustWidth"`).
+  **Fixed division length** gives each division a length of your choosing in the bar's units
+  (metres with automatic units, from 0.001 to 10⁹), such as two divisions of 200 m (`"divisions":2,"divisionValue":200`):
+  the bar is as long as they make it whatever its box's width, and the fit isn't read, so a series
+  of sheets at one scale shares one bar. A bar longer than its box is drawn whole past the box's
+  right edge, and a warning gives the width the box needs; `"divisionValue": null` gives the fit
+  back. A scale bar drawn shorter than its box (*Adjust width*, or a fixed length) has its
+  background around what it draws, from the box's left edge; the other fits fill their box and
+  keep its background.
   Their labels and unit label are drawn at its **Text size**, the lines above the bar reaching no
   higher than its box's top and those below it no lower than its foot, the bar moving to make
   room; a box too short for them all is said, and reported by an export, as for a larger text size.

@@ -21,7 +21,7 @@ pub(super) fn reference_step(ui: &mut egui::Ui, d: &mut Draft) {
 
 /// The reference's box and the tick that leaves it out, as two rows of a step's grid.
 fn reference_rows(ui: &mut egui::Ui, d: &mut Draft) {
-    let hint = publication_default_reference(d.elements.frame_grid).join("\n");
+    let hint = sheet_language().reference(d.elements.frame_grid).join("\n");
     list(ui, d, tl!("Reference"), Field::Reference, &hint, 2);
     ui.label("");
     // Wrapped to the column: a long label would widen the narrowed window.
@@ -60,7 +60,7 @@ fn heading(ui: &mut egui::Ui, d: &mut Draft, label: &str, at: usize) {
     let on = !d.off(field);
     let caption = ui.label(label);
     let edit = egui::TextEdit::singleline(d.field_mut(field))
-        .hint_text(PUBLICATION_HEADINGS.get(at).copied().unwrap_or_default())
+        .hint_text(sheet_language().headings.get(at).copied().unwrap_or_default())
         .char_limit(MAX_PUBLICATION_TEXT)
         .desired_width(field_width(ui));
     let r = ui.add_enabled(on, edit).labelled_by(caption.id);
@@ -74,6 +74,7 @@ pub(super) mod tests {
     use super::*;
     use egui::accesskit::Role;
     use egui_kittest::kittest::{NodeT, Queryable};
+    use rustgis_engine::cmd::layout::PUBLICATION_HEADINGS;
     use rustgis_engine::map::layout::ElementKind;
 
     pub(in crate::publicationwizard) type Wizard = egui_kittest::Harness<'static, RustGisApp>;
