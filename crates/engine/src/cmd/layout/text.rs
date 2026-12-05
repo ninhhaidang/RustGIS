@@ -383,10 +383,11 @@ pub(crate) fn text_block_settings(p: &Value, current: (TextVAlign, f64, TextCase
 
 /// The keys a text's (#3690), scale bar's (#3633), north arrow's (#3645) or legend's (#3722) halo
 /// is given by.
-pub(in crate::cmd::layout) const HALO_KEYS: [&str; 3] = ["halo", "haloColor", "haloWidth"];
+pub(crate) const HALO_KEYS: [&str; 3] = ["halo", "haloColor", "haloWidth"];
 
 /// What halo keys given for an element that takes none are told.
-pub(in crate::cmd::layout) const ONLY_HALO: &str = "only texts, scale bars, north arrows and legends take a halo";
+pub(in crate::cmd::layout) const ONLY_HALO: &str =
+    "only texts, scale bars, north arrows, legends and grids take a halo (a map frame's in its \"grid\" options)";
 
 /// An element's halo from [`HALO_KEYS`] in `p` over `current`, its colour and width read as
 /// `labels.style` reads a label's: ""/null the automatic colour, a width held to its range and

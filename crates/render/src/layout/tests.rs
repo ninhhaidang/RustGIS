@@ -2,6 +2,7 @@ use super::*;
 
 mod colorbar_labels;
 mod element_rotation;
+mod grid_halo;
 mod legend_breaks;
 mod legend_font;
 mod legend_halo;

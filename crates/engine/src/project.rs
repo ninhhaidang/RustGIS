@@ -125,6 +125,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-text-halo",
     "layout-legend-halo",
     "layout-element-rotation",
+    "layout-grid-halo",
     "field-generation",
     "field-package",
     FIELD_CONFLICTS,

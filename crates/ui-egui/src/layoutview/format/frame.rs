@@ -5,8 +5,8 @@ use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
-    CoordFormat, Element, ElementKind, Grid, GridKind, GridStyle, Layout, MAX_FRAME_SCALE, MAX_GRID_WIDTH, MAX_SECTIONS, MAX_TICK_MM,
-    MIN_FRAME_SCALE, Orientation, Section, SectionLine,
+    CoordFormat, Element, ElementKind, GRID_LABEL_INK, Grid, GridKind, GridStyle, Layout, MAX_FRAME_SCALE, MAX_GRID_WIDTH, MAX_SECTIONS,
+    MAX_TICK_MM, MIN_FRAME_SCALE, Orientation, Section, SectionLine,
 };
 use serde_json::{Value, json};
 
@@ -267,6 +267,8 @@ fn grid_properties(app: &mut RustGisApp, ui: &mut Ui, grid: Option<&Grid>, li: u
         if let Some(pt) = text_size_row(ui, tl!("Label size"), key("labelSize"), g.label_size) {
             set(app, json!({"labelSize": pt}));
         }
+        // On unless turned off: left as it is, the labels' usual white border.
+        crate::textform::halo_rows(app, ui, key("halo"), &g.halo, GRID_LABEL_INK, &|app, options| set(app, options));
         if measured {
             let input_label = ui.label(tl!("MGRS labels"));
             let mut mgrs = g.mgrs;

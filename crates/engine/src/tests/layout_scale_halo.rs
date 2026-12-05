@@ -182,7 +182,7 @@ fn other_elements_take_no_halo() {
         for key in [("halo", json!(true)), ("haloColor", json!("#ffffff")), ("haloWidth", json!(2))] {
             let mut change = json!({"element": id});
             change[key.0] = key.1.clone();
-            refused(&mut s, "layout.update", change, "only texts, scale bars, north arrows and legends take a halo");
+            refused(&mut s, "layout.update", change, "only texts, scale bars, north arrows, legends and grids take a halo");
             let mut add = json!({"kind": kind});
             add[key.0] = key.1;
             refused(&mut s, "layout.addElement", add, key.0);

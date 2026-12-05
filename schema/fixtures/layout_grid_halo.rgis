@@ -1,0 +1,24 @@
+{
+  "format": 2,
+  "name": "Grid halo",
+  "requires": ["layout-grid-halo"],
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "layers": [],
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000}
+    }
+  ],
+  "layouts": [
+    {
+      "name": "Grids",
+      "width": 100,
+      "height": 100,
+      "elements": [
+        {"id": 1, "name": "Map Frame", "x": 5, "y": 5, "w": 90, "h": 90, "kind": {"MapFrame": {"map": "Map", "center": {"x": 0, "y": 0}, "scale": 1000000, "grid": {"step": 1, "color": [64, 72, 85, 150], "halo": {"on": true, "color": [255, 255, 255, 255], "width": 2}}}}}
+      ]
+    }
+  ]
+}

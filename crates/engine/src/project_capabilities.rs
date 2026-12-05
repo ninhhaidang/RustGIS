@@ -478,6 +478,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-text-halo", command_uses_text_halo),
     ("layout-legend-halo", command_uses_legend_halo),
     ("layout-element-rotation", command_uses_element_rotation),
+    ("layout-grid-halo", command_uses_grid_halo),
     ("blank-paper", command_uses_blank_paper),
     ("blank-paper-white", command_uses_white_blank_paper),
     ("layout-frame-border", command_uses_frame_border),
@@ -1808,6 +1809,27 @@ fn command_uses_element_rotation(id: &str, params: &Value) -> bool {
     }
 }
 
+fn grids_with_halo(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.grid_uses_halo()
+}
+
+/// A layout command that gives a grid's halo (`halo`, `haloColor` or `haloWidth`, in a grid's own
+/// keys or a `"grid"` object): an older reader refuses or ignores them and draws the usual white
+/// border. Any value but `null` counts, the usual one too, which an older reader doesn't read
+/// either.
+fn command_uses_grid_halo(id: &str, params: &Value) -> bool {
+    let gives = |p: &Value| crate::cmd::layout::HALO_KEYS.iter().any(|k| p.get(k).is_some_and(|v| !v.is_null()));
+    match id {
+        "layout.addElement" => {
+            params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("grid")) && gives(params)
+        }
+        "layout.update" | "layout.publication" => params.get("grid").is_some_and(gives),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"halo"], grids_with_halo),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_uses_grid_halo)),
+        _ => false,
+    }
+}
+
 /// Whether a `layout.addElement` of a `kind` element turns its halo on.
 fn adds_with_halo(params: &Value, kind: &str) -> bool {
     params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case(kind))
@@ -2495,6 +2517,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(texts_with_halo), "layout-text-halo"),
         (elements().any(legends_with_halo), "layout-legend-halo"),
         (elements().any(turned_elements), "layout-element-rotation"),
+        (elements().any(grids_with_halo), "layout-grid-halo"),
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
@@ -3017,6 +3040,9 @@ mod tests {
             "layout-element-rotation" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "rectangle", "rotation": 30})).unwrap();
             }
+            "layout-grid-halo" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "grid", "halo": false})).unwrap();
+            }
             "label-obstacles" if wanted => {
                 let points = rustgis_data::Dataset::new("pts", rustgis_data::GeometryType::Point, Vec::new());
                 let id = s.map_mut().add_dataset(points);
@@ -3047,6 +3073,7 @@ mod tests {
             "layout-text-halo",
             "layout-legend-halo",
             "layout-element-rotation",
+            "layout-grid-halo",
         ];
         let mut listeners = Vec::new();
         for capability in checks {
@@ -3615,6 +3642,7 @@ mod tests {
             (&["layout-text-halo"], "layout.addElement", json!({"kind": "text", "halo": true})),
             (&["layout-legend-halo"], "layout.addElement", json!({"kind": "legend", "halo": true})),
             (&["layout-element-rotation"], "layout.addElement", json!({"kind": "rectangle", "rotation": 30})),
+            (&["layout-grid-halo"], "layout.addElement", json!({"kind": "grid", "halo": false})),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (capability, id, params) in samples {
@@ -3920,6 +3948,7 @@ mod tests {
             "layout-text-halo",
             "layout-element-rotation",
             "layout-legend-halo",
+            "layout-grid-halo",
             "layout-frame-border",
             "layout-text-size",
             "layout-scale-bar-details",

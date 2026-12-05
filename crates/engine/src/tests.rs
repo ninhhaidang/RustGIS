@@ -283,6 +283,10 @@ mod layout_text_halo;
 #[path = "tests/layout_legend_halo.rs"]
 mod layout_legend_halo;
 
+/// The halo behind a layout grid's labels.
+#[path = "tests/layout_grid_halo.rs"]
+mod layout_grid_halo;
+
 /// A halo a file gives that can't be read (#3722).
 #[path = "tests/layout_halo_damage.rs"]
 mod layout_halo_damage;

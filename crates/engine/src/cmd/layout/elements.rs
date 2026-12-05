@@ -1190,6 +1190,9 @@ pub(in crate::cmd::layout) const GRID_OPTION_KEYS: &[&str] = &[
     "hemisphere",
     "edges",
     "labelOrientation",
+    "halo",
+    "haloColor",
+    "haloWidth",
 ];
 
 /// What `name` ("layout.update border") says of keys in `v` (when it is an object) that aren't in
@@ -1221,6 +1224,9 @@ pub(in crate::cmd::layout) const ADD_GRID_KEYS: &[&str] = &[
     "edges",
     "labelOrientation",
     "off",
+    "halo",
+    "haloColor",
+    "haloWidth",
 ];
 
 /// Keys `layout.addElement` takes of any kind though a kind may not read them, so its error does not
@@ -1964,7 +1970,7 @@ mod tests {
         assert_eq!(
             ignores(&s, mark),
             [
-                "layout.update grid ignores 'stpe' (it reads type, crs, step, short, mgrs, color, width, labels, labelSize, style, tickLength, format, hemisphere, edges, labelOrientation)"
+                "layout.update grid ignores 'stpe' (it reads type, crs, step, short, mgrs, color, width, labels, labelSize, style, tickLength, format, hemisphere, edges, labelOrientation, halo, haloColor, haloWidth)"
             ]
         );
 

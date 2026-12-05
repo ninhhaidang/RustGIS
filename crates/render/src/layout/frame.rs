@@ -95,8 +95,8 @@ pub(super) fn finish_frame(
     let size = (pm.width() as f32, pm.height() as f32);
     let plan = grid.and_then(|(map, view, g, comma)| plan_grid(size, map, view, g, comma));
     let mut kept_clear = plan.as_ref().map(GridPlan::boxes).unwrap_or_default();
-    let grid_boxes: Vec<[f32; 4]> = kept_clear.iter().map(|(_, b)| *b).collect();
-    crate::leave_out_labels_over(&mut labels, &mut unplaced, &mut label_layers, &grid_boxes);
+    let covered = plan.as_ref().map(|p| p.covered(&kept_clear)).unwrap_or_default();
+    crate::leave_out_labels_over(&mut labels, &mut unplaced, &mut label_layers, &covered);
     crate::draw_labels(&mut pm, (&unplaced, &labels, &label_layers), map, ppp as f32);
     // The grid is a layer of its own (#1815).
     pm.layer(grid.is_some().then_some("Grid"));

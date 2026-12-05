@@ -103,6 +103,7 @@ pub(in crate::cmd::layout) fn grid_params(p: &Value, base: Grid) -> Result<Grid,
     if let Some(pt) = text_size_param(p, "labelSize", GRID_LABEL_PT)? {
         g.label_size = pt;
     }
+    g.halo = text_halo(p, g.halo)?;
     if let Some(v) = b(p, "mgrs") {
         if v && g.kind != GridKind::Measured {
             return Err("mgrs labels a measured grid: give \"type\": \"measured\" with it".into());

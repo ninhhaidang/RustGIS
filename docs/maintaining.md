@@ -404,6 +404,12 @@ Projects with a layout element other than a text turned (`rotation` on the eleme
 saving it again without. Saved commands require it as for a scale bar's halo, and a saved
 `layout.update` doesn't, for the reason given for a north arrow's font.
 
+Projects with a map frame whose grid's halo isn't the usual one (`halo` on a grid, written only
+then) require `layout-grid-halo`, so an older reader refuses them instead of drawing the usual
+white border and saving the grid again without. A saved `layout.addElement` for a grid, and a
+saved `layout.update` or `layout.publication` with a `"grid"` object, require it when they give
+`halo`, `haloColor` or `haloWidth`.
+
 Projects with a layout scale bar whose labels have a font of their own (`font` or `font_name` on a
 scale bar) require `layout-scale-bar-font`, so an older reader refuses them instead of drawing the
 sans-serif and saving the bar again without (#3468). Saved `layout.addElement` commands for a scale

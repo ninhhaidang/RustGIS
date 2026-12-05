@@ -42,8 +42,13 @@ impl TextHalo {
 /// default and a width past its range brought into it, so the project opens, and marks it
 /// [`TextHalo::damaged`].
 pub(super) fn de_text_halo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TextHalo, D::Error> {
+    de_halo_over(d, TextHalo::default())
+}
+
+/// [`de_text_halo`] for an element whose halo is `base` unless the file says otherwise.
+pub(super) fn de_halo_over<'de, D: serde::Deserializer<'de>>(d: D, base: TextHalo) -> Result<TextHalo, D::Error> {
     use serde_json::Value;
-    let mut halo = TextHalo::default();
+    let mut halo = base;
     let mut values = match Value::deserialize(d)? {
         Value::Null => return Ok(halo),
         Value::Object(values) => values,

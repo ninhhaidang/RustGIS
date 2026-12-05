@@ -56,6 +56,29 @@ pub struct Grid {
     /// set, and left out then, so layouts saved before keep their bytes.
     #[serde(default = "grid_label_pt", skip_serializing_if = "is_grid_label_pt")]
     pub label_size: f64,
+    /// The halo behind its labels and MGRS squares' names: [`GRID_HALO`], their usual white
+    /// border, unless set, and left out then, so layouts saved before keep their bytes.
+    #[serde(default = "grid_halo", deserialize_with = "de_grid_halo", skip_serializing_if = "is_grid_halo")]
+    pub halo: TextHalo,
+}
+
+/// A grid's halo unless set: on, as its labels have always been drawn.
+pub const GRID_HALO: TextHalo = TextHalo { on: true, color: None, width: TEXT_HALO_PT, damaged: false };
+
+/// The ink of a grid's labels and MGRS squares' names.
+pub const GRID_LABEL_INK: Rgba = Rgba::rgb(0x20, 0x20, 0x20);
+
+fn grid_halo() -> TextHalo {
+    GRID_HALO
+}
+
+fn is_grid_halo(halo: &TextHalo) -> bool {
+    // A damaged one that reads as the usual one is the usual one.
+    TextHalo { damaged: false, ..*halo } == GRID_HALO
+}
+
+fn de_grid_halo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TextHalo, D::Error> {
+    super::text::de_halo_over(d, GRID_HALO)
 }
 
 /// What a grid's lines are.
@@ -150,6 +173,7 @@ impl Default for Grid {
             short: false,
             mgrs: false,
             label_size: GRID_LABEL_PT,
+            halo: GRID_HALO,
         }
     }
 }
@@ -168,6 +192,11 @@ pub(super) fn grid_width() -> f64 {
 }
 
 impl Grid {
+    /// Whether its halo is one of its own rather than [`GRID_HALO`], its labels' usual border.
+    pub fn has_own_halo(&self) -> bool {
+        !is_grid_halo(&self.halo)
+    }
+
     /// A graticule label: `v` degrees of longitude (`lon`) or latitude, on lines `step` apart.
     ///
     /// The Equator and prime meridian are `0°` (neither hemisphere), and so is the antimeridian
