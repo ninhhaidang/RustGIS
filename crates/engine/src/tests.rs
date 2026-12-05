@@ -38005,6 +38005,12 @@ fn cog_layers_are_rasters_styled_as_their_photometric_interpretation_says() {
 /// its own tiles are on their way: no holes, no blocks of the overview, then its own pixels.
 #[test]
 fn cog_windows_stand_in_the_level_kept_until_their_tiles_arrive() {
+    // Tests that clear the process-wide tile cache could remove the fallback overview between
+    // adding the layer and checking its window.
+    #[cfg(not(target_arch = "wasm32"))]
+    if isolate_process_test("tests::cog_windows_stand_in_the_level_kept_until_their_tiles_arrive") {
+        return;
+    }
     use crate::render::rustgis_tiles::cog::raster::window;
     use std::sync::atomic::{AtomicBool, Ordering};
     let gate = std::sync::Arc::new(AtomicBool::new(true));
