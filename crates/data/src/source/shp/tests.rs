@@ -22,6 +22,42 @@ fn dir() -> PathBuf {
 fn write_shapefile(ds: &Dataset, path: &Path) {
     crate::io::write_path(ds, path).unwrap();
 }
+/// Both local readers report which companion was left unread when two spellings exist.
+#[test]
+fn duplicate_companions_are_reported_as_a_read_loss() {
+    use crate::loss::LossCode;
+    let tmp = tempfile::tempdir().unwrap();
+    if crate::sidecar::tests::ignores_case(tmp.path()) {
+        return;
+    }
+    let path = tmp.path().join("places.shp");
+    let mut ds = Dataset::new("places", GeometryType::Point, vec![]);
+    ds.push(Some(Geometry::Point(Coord::new(10.0, 20.0))), vec![]);
+    write_shapefile(&ds, &path);
+    #[cfg(unix)]
+    {
+        let alias = path.with_extension("DBF");
+        std::fs::hard_link(path.with_extension("dbf"), &alias).unwrap();
+        let (_, report) = crate::io::read_path(&path).unwrap();
+        assert!(!report.messages.iter().any(|note| note.loss == Some(LossCode::DroppedShapefileCompanion)));
+        std::fs::remove_file(alias).unwrap();
+    }
+    for duplicate in [false, true] {
+        if duplicate {
+            std::fs::copy(path.with_extension("dbf"), path.with_extension("DBF")).unwrap();
+        }
+        let (_, report) = crate::io::read_path(&path).unwrap();
+        let source = ShpSource::open_path(&path, "places").unwrap();
+        for messages in [&report.messages, &source.info().notes] {
+            let notes: Vec<_> = messages.iter().filter(|note| note.loss == Some(LossCode::DroppedShapefileCompanion)).collect();
+            assert_eq!(notes.len(), usize::from(duplicate), "{messages:?}");
+            if let Some(note) = notes.first() {
+                assert!(note.contains("places.dbf (not places.DBF)"), "{note:?}");
+            }
+        }
+    }
+}
+
 /// A streamed Shapefile is framed by its records' own boxes (#1985): the header's box stands for
 /// them only when it is their box (the specification's minimum bounding rectangle), exact at any
 /// size. One with a corner that isn't a number (an infinity, a NaN), too small for the shapes

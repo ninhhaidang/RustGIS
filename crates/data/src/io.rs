@@ -4653,7 +4653,11 @@ pub fn read_shapefile_with_encoding(path: &Path, name: &str, crs: Option<Crs>, e
     let (ds, mut report) = read_shapefile_parts_with_encoding(parts, name, crs, encoding)?;
     report.messages.extend(notes.prefixed(name));
     report.messages.extend(files.other_shp_note());
-    report.messages.extend(files.duplicates_note());
+    report.messages.extend(files.duplicates_read_note(|ext| match ext {
+        "cpg" => encoding.is_none(),
+        "prj" => crs.is_none(),
+        _ => true,
+    }));
     Ok((ds, report))
 }
 
@@ -4669,7 +4673,7 @@ const SHAPEFILE_SIDECARS: [&str; 4] = ["dbf", "shx", "prj", "cpg"];
 /// reader's limit) are left out, with an explanation in the messages returned with the files.
 pub fn gather_shapefiles(files: Vec<(String, Vec<u8>)>) -> (Vec<(String, Vec<u8>)>, Vec<String>) {
     let ext_of = |n: &str| Path::new(n).extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()).unwrap_or_default();
-    let stem = |n: &str| Path::new(n).file_stem().and_then(|s| s.to_str()).unwrap_or("").to_ascii_lowercase();
+    let stem = |name: &str| name.rsplit_once('.').map_or(name, |(base, _)| base).to_ascii_lowercase();
     let sidecar = |files: &[Option<(String, Vec<u8>)>], base: &str, ext: &str| {
         files.iter().position(|f| f.as_ref().is_some_and(|(n, _)| ext_of(n) == ext && stem(n) == base))
     };
@@ -4682,6 +4686,7 @@ pub fn gather_shapefiles(files: Vec<(String, Vec<u8>)>) -> (Vec<(String, Vec<u8>
         (name, bytes)
     };
     let mut zips: Vec<Option<Vec<(String, Vec<u8>)>>> = files.iter().map(|_| None).collect();
+    let mut shapefile_zips = std::collections::BTreeMap::new();
     for i in 0..files.len() {
         let Some(base) = files.get(i).and_then(Option::as_ref).filter(|(n, _)| ext_of(n) == "shp").map(|(n, _)| stem(n)) else {
             continue;
@@ -4696,7 +4701,20 @@ pub fn gather_shapefiles(files: Vec<(String, Vec<u8>)>) -> (Vec<(String, Vec<u8>
             }
         }
         if let Some(slot) = zips.get_mut(i) {
+            shapefile_zips.entry(base).or_insert(i);
             *slot = Some(parts);
+        }
+    }
+    // Carry the names of extra spellings after every .shp has had a chance at a companion.
+    // Their bytes would count against the ZIP size limit even though the reader ignores them.
+    for file in &mut files {
+        let Some((name, _)) = file.as_ref() else { continue };
+        if !SHAPEFILE_SIDECARS.contains(&ext_of(name).as_str()) {
+            continue;
+        }
+        let Some(&i) = shapefile_zips.get(&stem(name)) else { continue };
+        if let Some(parts) = zips.get_mut(i).and_then(Option::as_mut) {
+            parts.extend(file.take().map(|(name, _)| (name, Vec::new())));
         }
     }
     // A standalone DBF's .cpg travels through the browser's Services inbox in the same zip.
@@ -4729,24 +4747,30 @@ pub fn gather_shapefiles(files: Vec<(String, Vec<u8>)>) -> (Vec<(String, Vec<u8>
         let shp = parts.first().map(|(n, _)| n.clone()).unwrap_or_else(|| "layer.shp".into());
         let zip_name = format!("{}.zip", Path::new(&shp).file_stem().and_then(|s| s.to_str()).unwrap_or("layer"));
         let total = parts.iter().fold(0usize, |sum, (_, b)| sum.saturating_add(b.len()));
+        let refused = |why: String| {
+            let shown = parts.iter().skip(1).take(10).map(|(name, _)| name.as_str()).collect::<Vec<_>>().join(", ");
+            let others = parts.len().saturating_sub(11);
+            let others = if others > 0 { format!(" and {others} more") } else { String::new() };
+            format!("{shp}: {why}; left out with its companions: {shown}{others}")
+        };
         // Said by the limit it passed: the size read into memory (which follows the computer's
         // memory), or the most a zip expands to.
         if total as u64 > max {
-            problems.push(format!("{shp}: its data files together: {}", too_large_said(total as u64, max)));
+            problems.push(refused(format!("its data files together: {}", too_large_said(total as u64, max))));
             continue;
         }
         if total > limit {
-            problems.push(format!(
-                "{shp}: its data files hold {} MiB in all; at most {} MiB is expanded from a zip",
+            problems.push(refused(format!(
+                "its data files hold {} MiB in all; at most {} MiB is expanded from a zip",
                 total.div_ceil(1 << 20),
                 limit >> 20
-            ));
+            )));
             continue;
         }
         match crate::zip::write(&parts) {
             Ok(zip) if zip.len() as u64 <= max => out.push((zip_name, zip)),
-            Ok(zip) => problems.push(format!("{shp}: zipped together: {}", too_large_said(zip.len() as u64, max))),
-            Err(e) => problems.push(format!("{shp}: its data files couldn't be zipped together: {e}")),
+            Ok(zip) => problems.push(refused(format!("zipped together: {}", too_large_said(zip.len() as u64, max)))),
+            Err(e) => problems.push(refused(format!("its data files couldn't be zipped together: {e}"))),
         }
     }
     (out, problems)
@@ -4986,7 +5010,8 @@ fn read_zip_layers_budget(
     }
     let mut shps: Vec<String> = entries.iter().flatten().filter(|(n, _)| ext_of(n) == "shp").map(|(n, _)| n.clone()).collect();
     shps.sort();
-    let shp_stems: Vec<_> = shps.iter().map(|n| stem(n)).collect();
+    let shp_stems: std::collections::BTreeSet<_> = shps.iter().map(|n| stem(n)).collect();
+    let mut read_shp_stems = std::collections::BTreeSet::new();
     let take = |entries: &mut Vec<Option<(String, Vec<u8>)>>, base: &str, ext: &str| -> Option<(String, Vec<u8>)> {
         entries.iter_mut().find(|e| e.as_ref().is_some_and(|(n, _)| ext_of(n) == ext && stem(n) == base))?.take()
     };
@@ -5005,14 +5030,14 @@ fn read_zip_layers_budget(
         }
         let base = stem(&n);
         let name = Path::new(&n).file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
-        let shp = take(&mut entries, &base, "shp").map(|(_, b)| b).unwrap_or_default();
-        let shx = take(&mut entries, &base, "shx").map(|(_, b)| b);
-        let prj = take(&mut entries, &base, "prj").map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
-        let cpg = take(&mut entries, &base, "cpg").map(|(_, b)| b);
         let Some((_, dbf)) = take(&mut entries, &base, "dbf") else {
             skipped.push(format!("{n} (no .dbf beside it)"));
             continue;
         };
+        let shp = take(&mut entries, &base, "shp").map(|(_, b)| b).unwrap_or_default();
+        let shx = take(&mut entries, &base, "shx").map(|(_, b)| b);
+        let prj = take(&mut entries, &base, "prj").map(|(_, b)| String::from_utf8_lossy(&b).into_owned());
+        let cpg = take(&mut entries, &base, "cpg").map(|(_, b)| b);
         let mut advisory = crate::loss::Notes::new();
         if encoding.is_none() {
             crate::dbf::unused_cst(
@@ -5026,6 +5051,7 @@ fn read_zip_layers_budget(
             Ok((mut dataset, mut report)) => {
                 report.messages.extend(advisory.prefixed(&name));
                 dataset.source = Some(format!("{file_name}/{n}"));
+                read_shp_stems.insert(base);
                 out.push(LayerRead { dataset, report, styles: Vec::new() });
             }
             Err(DataError::Cancelled) => return Err(DataError::Cancelled),
@@ -5054,6 +5080,25 @@ fn read_zip_layers_budget(
             Err(e) => skipped.push(format!("{n} ({e})")),
         }
     }
+    // Collect competing spellings after all Shapefiles have used their parts. A DBF without a
+    // matching Shapefile still opens as a standalone table below.
+    let mut extra_companions = Vec::new();
+    for entry in &mut entries {
+        let Some((name, _)) = entry.as_ref() else { continue };
+        let ext = ext_of(name);
+        let base = stem(name);
+        let extra = match ext.as_str() {
+            "dbf" => shp_stems.contains(&base),
+            "prj" => crs.is_none() && read_shp_stems.contains(&base),
+            "cpg" => encoding.is_none() && read_shp_stems.contains(&base),
+            "shx" => read_shp_stems.contains(&base),
+            _ => false,
+        };
+        if extra {
+            extra_companions.push(format!("{name} (an extra .{ext} sidecar of a Shapefile)"));
+            *entry = None;
+        }
+    }
     let mut others: Vec<(String, Vec<u8>)> = entries
         .iter_mut()
         .filter(|e| e.as_ref().is_some_and(|(n, _)| !matches!(ext_of(n).as_str(), "shp" | "shx" | "prj" | "cpg")))
@@ -5063,10 +5108,6 @@ fn read_zip_layers_budget(
     for (n, b) in others {
         if ext_of(&n) == "mid" {
             skipped.push(format!("{n} (no .mif beside it)"));
-            continue;
-        }
-        if ext_of(&n) == "dbf" && shp_stems.contains(&stem(&n)) {
-            skipped.push(format!("{n} (an extra .dbf sidecar of a Shapefile)"));
             continue;
         }
         // Prose readmes aren't tables; optional empty GTFS tables still have headers.
@@ -5196,6 +5237,9 @@ fn read_zip_layers_budget(
             list
         }
     };
+    if out.is_empty() {
+        skipped.append(&mut extra_companions);
+    }
     let mut skipped = cap(skipped);
     if geodatabase.get() {
         skipped.push("File Geodatabase contents (unzip the archive and add the .gdb folder on the desktop)".into());
@@ -5224,6 +5268,16 @@ fn read_zip_layers_budget(
         && let Some(overlays) = overlays
     {
         first.report.messages.push(format!("{file_name}: {overlays}"));
+    }
+    if let Some(first) = out.first_mut()
+        && !extra_companions.is_empty()
+    {
+        let count = extra_companions.len();
+        let file = if count == 1 { "file" } else { "files" };
+        first.report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedShapefileCompanion,
+            format!("{file_name}: {count} extra Shapefile companion {file} left unread: {}", cap(extra_companions).join("; ")),
+        ));
     }
     // One notice for every table that lacked a column named, with how many took the columns given.
     if let Some(first) = out.first_mut()
@@ -11419,6 +11473,73 @@ mod tests {
         assert!(layers[0].1.messages.iter().any(|m| m.contains(".gdb folder")));
     }
 
+    #[test]
+    fn gathered_shapefile_reports_the_companions_it_does_not_use() {
+        let mut ds = Dataset::new("places", GeometryType::Point, vec![]);
+        ds.push_next(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![]);
+        let (parts, _) = shapefile_parts(&ds).unwrap();
+        let files: Vec<_> = parts.into_iter().map(|(e, b)| (format!("places.{e}"), b)).collect();
+        for duplicate in [false, true] {
+            let mut files = files.clone();
+            if duplicate {
+                let index = files.iter().find(|(name, _)| name == "places.shx").unwrap().1.clone();
+                files.push(("places.SHX".into(), index));
+            }
+            let (gathered, problems) = gather_shapefiles(files);
+            assert!(problems.is_empty());
+            assert_eq!(gathered.len(), 1);
+            let (name, bytes) = &gathered[0];
+            if duplicate {
+                let entries = crate::zip::read_matching(bytes, |n| n == "places.SHX").unwrap();
+                assert_eq!(entries, [("places.SHX".into(), Vec::new())]);
+            }
+            let layers = read_zip(name, bytes).unwrap();
+            let notes: Vec<_> =
+                layers[0].1.messages.iter().filter(|n| n.loss == Some(crate::loss::LossCode::DroppedShapefileCompanion)).collect();
+            assert_eq!(notes.len(), usize::from(duplicate), "{notes:?}");
+            if let Some(note) = notes.first() {
+                assert!(note.contains("places.SHX"), "{note:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn zipped_shapefile_ignores_extra_encoding_and_projection_with_overrides() {
+        let mut ds = Dataset::new("places", GeometryType::Point, vec![]);
+        ds.push_next(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![]);
+        let (parts, _) = shapefile_parts(&ds).unwrap();
+        let mut entries: Vec<_> = parts.into_iter().map(|(ext, bytes)| (format!("places.{ext}"), bytes)).collect();
+        entries.push(("places.CPG".into(), b"UTF-8".to_vec()));
+        entries.push(("places.PRJ".into(), Vec::new()));
+        let zip = crate::zip::write(&entries).unwrap();
+        let layers = read_zip("places.zip", &zip).unwrap();
+        let extras = |messages: &crate::loss::Notes| {
+            messages.iter().find(|note| note.loss == Some(crate::loss::LossCode::DroppedShapefileCompanion)).cloned()
+        };
+        let extra = extras(&layers[0].1.messages).unwrap();
+        assert!(extra.contains("places.CPG") && extra.contains("places.PRJ"), "{extra:?}");
+        let options = CsvOptions { crs: Some(Crs::from_epsg(4326).unwrap()), ..Default::default() };
+        let layers = read_zip_layers_with_encoding("places.zip", &zip, &options, Some("UTF-8")).unwrap();
+        assert!(extras(&layers[0].report.messages).is_none());
+    }
+
+    #[test]
+    fn a_gathered_dbf_in_another_directory_stays_separate() {
+        let mut ds = Dataset::new("places", GeometryType::Point, vec![]);
+        ds.push_next(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![]);
+        let (parts, _) = shapefile_parts(&ds).unwrap();
+        let mut files = vec![("tables/places.dbf".to_string(), vec![1])];
+        files.extend(parts.into_iter().map(|(ext, bytes)| (format!("places.{ext}"), bytes)));
+        let (gathered, problems) = gather_shapefiles(files);
+        assert!(problems.is_empty());
+        assert_eq!(gathered.len(), 2);
+        assert_eq!(gathered[0], ("tables/places.dbf".to_string(), vec![1]));
+        let (name, bytes) = &gathered[1];
+        let layers = read_zip(name, bytes).unwrap();
+        assert_eq!(layers[0].0.features.len(), 1);
+        assert!(layers[0].1.messages.is_empty());
+    }
+
     /// A DBF in another folder is a table, even with the Shapefile's base name. Both read;
     /// paired sidecars and resource forks never become extra tables.
     #[test]
@@ -11453,7 +11574,10 @@ mod tests {
         entries.push(("shapes/PLACES.dbf".into(), dbf.clone()));
         let twice = read_zip("county.zip", &crate::zip::write(&entries).unwrap()).unwrap();
         assert!(
-            twice[0].1.messages.iter().any(|m| m.contains("shapes/PLACES.dbf (an extra .dbf sidecar of a Shapefile)")),
+            twice[0].1.messages.iter().any(|m| {
+                m.loss == Some(crate::loss::LossCode::DroppedShapefileCompanion)
+                    && m.contains("shapes/PLACES.dbf (an extra .dbf sidecar of a Shapefile)")
+            }),
             "{:?}",
             twice[0].1.messages
         );
@@ -11780,11 +11904,13 @@ mod tests {
         let mut big = rivers.clone();
         big.push(("huge.shp".to_string(), vec![0; 1 << 20]));
         big.push(("huge.dbf".to_string(), vec![0; BYTES_FLOOR as usize]));
+        big.push(("huge.DBF".to_string(), vec![1]));
         let (out, problems) = with_max_bytes(BYTES_FLOOR, || gather_shapefiles(big));
         assert_eq!(names(&out), ["rivers.zip"]);
         assert_eq!(problems.len(), 1);
         // Its size and the limit it passed, the size read into memory.
         assert!(problems[0].starts_with("huge.shp: its data files together: file is too large (257 MiB;"), "{problems:?}");
+        assert!(problems[0].contains("huge.DBF"), "{problems:?}");
         assert!(problems[0].contains("the most read into memory is 256 MiB"), "{problems:?}");
     }
 

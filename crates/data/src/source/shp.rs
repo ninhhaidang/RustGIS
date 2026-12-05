@@ -166,7 +166,12 @@ impl ShpSource {
             None
         };
         notes.extend(files.other_shp_note());
-        notes.extend(files.duplicates_note());
+        notes.extend(files.duplicates_read_note(|ext| match ext {
+            "cpg" => override_name.is_none(),
+            "prj" => crs.is_none(),
+            "shx" => false, // The in-place reader builds its index from the .shp.
+            _ => true,
+        }));
         let encoding = match override_name {
             Some(label) => crate::dbf::DbfEncoding::parse(label)?,
             None => crate::dbf::encoding(cpg.as_deref(), table.ldid, &mut notes),

@@ -28,7 +28,6 @@ pub(crate) fn upper_extension(ext: &[u8]) -> bool {
 }
 
 /// Whether two paths reach one file ([`Identity`]); `false` when either reaches nothing.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn same_file(a: &Path, b: &Path) -> bool {
     match (a.metadata(), b.metadata()) {
         (Ok(ma), Ok(mb)) => identity(a, &ma) == identity(b, &mb),
@@ -287,16 +286,27 @@ impl Sidecars {
         ))
     }
 
+    /// Reports the additional companions that were left out when reading.
+    pub(crate) fn duplicates_read_note(&self, used: impl Fn(&str) -> bool) -> Option<crate::loss::Note> {
+        self.duplicates_note_for(used, same_file)
+            .map(|text| crate::loss::Note::loss(crate::loss::LossCode::DroppedShapefileCompanion, text))
+    }
+
     /// A note naming each part there under more than one spelling (`roads.dbf` and
     /// `roads.DBF`): which one is read and written, and that the others are left as they are.
     pub(crate) fn duplicates_note(&self) -> Option<String> {
+        self.duplicates_note_for(|_| true, |_, _| false)
+    }
+
+    fn duplicates_note_for(&self, used: impl Fn(&str) -> bool, same: impl Fn(&Path, &Path) -> bool) -> Option<String> {
         let name = |p: &Path| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let twice: Vec<String> = SHAPEFILE_COMPANIONS
-            .iter()
+            .into_iter()
+            .filter(|ext| used(ext))
             .filter_map(|ext| {
-                let others = self.others(ext);
-                let taken = self.existing(ext).filter(|_| !others.is_empty())?;
-                Some(format!("{} (not {})", name(taken), others.iter().map(|p| name(p)).collect::<Vec<_>>().join(", ")))
+                let taken = self.existing(ext)?;
+                let others: Vec<_> = self.others(ext).into_iter().filter(|other| !same(taken, other)).map(name).collect();
+                (!others.is_empty()).then(|| format!("{} (not {})", name(taken), others.join(", ")))
             })
             .collect();
         if twice.is_empty() {

@@ -143,6 +143,12 @@ loss_codes! {
         "A companion file was left behind and may no longer match the data written.",
         "Remove the named companion file before using the data in another program."
     ),
+    DroppedShapefileCompanion => (
+        "dropped.shapefile-companion",
+        Dropped,
+        "A Shapefile had several spellings of a companion file and was read with just one of them.",
+        "Keep only the intended companion file beside the Shapefile before reading it again."
+    ),
     DroppedEpoch => (
         "dropped.epoch",
         Dropped,

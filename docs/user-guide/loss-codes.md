@@ -193,6 +193,12 @@ before any export, without a code.
 
 **What to do:** Move or resize the element so it lies inside the page, or make the page larger.
 
+### `dropped.shapefile-companion` { #dropped.shapefile-companion }
+
+A Shapefile had several spellings of a companion file and was read with just one of them.
+
+**What to do:** Keep only the intended companion file beside the Shapefile before reading it again.
+
 ### `dropped.source-details` { #dropped.source-details }
 
 Unsupported details of a saved data source were left out when this session replaced its configuration.
