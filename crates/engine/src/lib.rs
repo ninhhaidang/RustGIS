@@ -1334,9 +1334,9 @@ fn fresh_source_ids(before: &Project, after: &mut Project, constructions: &mut c
             // A layer bound to both sources (a hand-made project) reserves both baselines' keys.
             let also = la.postgis.as_ref().and(la.gpkg.as_ref()).map(|g| &g.versions);
             let loaded = |id: u64| versions.get(id).is_some() || also.is_some_and(|v| v.get(id).is_some());
-            let had: std::collections::HashSet<u64> = lb.dataset.features.iter().map(|f| f.id).collect();
+            let had: std::collections::HashSet<u64> = lb.dataset.features.rows().map(|f| f.id()).collect();
             let reused: Vec<usize> = (0..la.dataset.features.len())
-                .filter(|&i| la.dataset.features.get(i).is_some_and(|f| !had.contains(&f.id) && loaded(f.id)))
+                .filter(|&i| la.dataset.features.row(i).is_some_and(|f| !had.contains(&f.id()) && loaded(f.id())))
                 .collect();
             if reused.is_empty() {
                 continue;
@@ -1345,8 +1345,8 @@ fn fresh_source_ids(before: &Project, after: &mut Project, constructions: &mut c
             let mut next = la
                 .dataset
                 .features
-                .iter()
-                .map(|f| f.id)
+                .rows()
+                .map(|f| f.id())
                 .chain(versions.iter().map(|(k, _)| k))
                 .chain(also.into_iter().flat_map(|v| v.iter().map(|(k, _)| k)))
                 .filter(|&k| k.cast_signed() >= 0)
@@ -1390,8 +1390,8 @@ fn forget_label_state_of_removed_features(before: &Project, after: &mut Project)
             if gone.is_empty() {
                 continue;
             }
-            for f in l.dataset.features.iter() {
-                gone.remove(&f.id);
+            for f in l.dataset.features.rows() {
+                gone.remove(&f.id());
                 if gone.is_empty() {
                     break;
                 }

@@ -80,8 +80,8 @@ pub fn commands() -> Vec<C> {
             // What the import lost, Define Projection can't recover in the copy either.
             ds.crs_incomplete = l.dataset.crs_incomplete;
             for r in &l.selection {
-                if let Some(f) = l.dataset.features.get(*r) {
-                    ds.push(f.geometry.clone(), f.attrs.clone());
+                if let Some(f) = l.dataset.features.row(*r) {
+                    ds.push(f.geometry().cloned(), f.values().cloned().collect());
                 }
             }
             let nid = super::layer::add_dataset(s, ds);
@@ -209,7 +209,7 @@ fn by_rect(s: &mut Session, p: &Value) -> CmdResult {
             if let Some(l) = s.map().layer(*id) {
                 // The rectangle in the layer's own coordinates, as its features' boxes are.
                 let own = l.dataset.extent_from_lonlat(&ll);
-                rows.retain(|r| l.dataset.features.get(*r).and_then(|f| f.geometry.as_ref()).is_some_and(|g| g.extent().intersects(&own)));
+                rows.retain(|r| l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own)));
             }
         }
         hits.retain(|(_, rows)| !rows.is_empty());
@@ -616,7 +616,7 @@ fn feature_json(map: &rustgis_map::Map, id: u32, row: usize) -> Option<Value> {
         attrs.insert(fd.name.clone(), json!(l.dataset.value(row, i).to_string()));
     }
     // The feature id finds the feature again after a streamed layer reads another window.
-    let fid = l.dataset.features.get(row).map(|f| f.id);
+    let fid = l.dataset.features.row(row).map(|f| f.id());
     Some(json!({"layer": l.name, "layerId": id, "row": row, "fid": fid, "attributes": attrs}))
 }
 

@@ -569,14 +569,12 @@ fn add(s: &mut Session, p: &Value) -> CmdResult {
     // By name, as a layer made before the field lacks it.
     if let Some(bold) = b(p, "bold") {
         let fi = l.dataset.ensure_field("bold", rustgis_data::FieldType::Boolean);
-        if let Some(cell) = l.dataset.features.get_mut(row).and_then(|ft| ft.attrs.get_mut(fi)) {
-            *cell = Attr::Bool(bold);
-        }
+        l.dataset.features.set_value(row, fi, Attr::Bool(bold));
     }
     for (k, v) in style.sets(&mut l.dataset) {
         let fi = l.dataset.field_index(k);
-        if let Some(cell) = fi.and_then(|fi| l.dataset.features.get_mut(row).and_then(|ft| ft.attrs.get_mut(fi))) {
-            *cell = v;
+        if let Some(fi) = fi {
+            l.dataset.features.set_value(row, fi, v);
         }
     }
     l.touch_geometry();
@@ -626,9 +624,7 @@ fn edit(s: &mut Session, p: &Value) -> CmdResult {
         let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
         // Placed in longitude/latitude, written in the layer's own coordinates.
         let g = l.dataset.edit_from_lonlat(g, &held)?;
-        if let Some(ft) = l.dataset.features.get_mut(row) {
-            ft.geometry = Some(g);
-        }
+        l.dataset.features.set_geometry(row, Some(g));
         l.touch_geometry();
         say_clamped(s, clamped, &plane);
         // A null is no style, as `restyle` reads it: placed with only nulls, it is just placed.
@@ -686,17 +682,17 @@ fn restyle(s: &mut Session, p: &Value, one: Option<(u32, usize)>) -> CmdResult {
         let rows = one.map_or_else(|| l.selection.clone(), |(_, row)| vec![row]);
         for r in rows {
             let is_text = graphics::kind(&l.dataset, r) == "text";
-            let Some(ft) = l.dataset.features.get_mut(r) else { continue };
+            if l.dataset.features.row(r).is_none() {
+                continue;
+            }
             for (fi, v) in &sets {
-                if let Some(cell) = fi.and_then(|fi| ft.attrs.get_mut(fi)) {
-                    *cell = v.clone();
+                if let Some(fi) = fi {
+                    l.dataset.features.set_value(r, *fi, v.clone());
                 }
             }
             // Only text graphics show text.
-            if let (Some(t), Some(fi), true) = (&text, text_field, is_text)
-                && let Some(cell) = ft.attrs.get_mut(fi)
-            {
-                *cell = Attr::Text(t.clone());
+            if let (Some(t), Some(fi), true) = (&text, text_field, is_text) {
+                l.dataset.features.set_value(r, fi, Attr::Text(t.clone()));
             }
             n += 1;
         }

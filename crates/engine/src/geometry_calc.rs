@@ -90,7 +90,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     if property == "area"
         && let Ok(to) = l.dataset.lonlat_conversion()
         && let Some(message) = rustgis_data::ambiguous_area_message(
-            rows.iter().filter_map(|&r| rustgis_data::Dataset::converted_to_lonlat(&to, l.dataset.features.get(r)?.geometry.as_ref()?)),
+            rows.iter().filter_map(|&r| rustgis_data::Dataset::converted_to_lonlat(&to, l.dataset.features.geometry(r)?)),
         )
     {
         return Err(format!("{}: {message}", l.dataset.name));
@@ -107,8 +107,8 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     // Made at the first feature with a geometry, once for the layer.
     let mut conversion = None;
     for row in &rows {
-        let f = l.dataset.features.get(*row).ok_or("selection contains a missing feature")?;
-        let value = if let Some(g) = &f.geometry {
+        let f = l.dataset.features.row(*row).ok_or("selection contains a missing feature")?;
+        let value = if let Some(g) = f.geometry() {
             if g.kind() != l.geometry_type() {
                 return Err("feature geometry does not match the layer".into());
             }
@@ -116,7 +116,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
             // WGS 84, whatever map it is shown on.
             let to = match &mut conversion {
                 Some(to) => &*to,
-                slot @ None => slot.insert(l.dataset.lonlat_conversion().map_err(|e| format!("feature {}: {e}", f.id))?),
+                slot @ None => slot.insert(l.dataset.lonlat_conversion().map_err(|e| format!("feature {}: {e}", f.id()))?),
             };
             let Some(g) = rustgis_data::Dataset::converted_to_lonlat(to, g) else {
                 unplaced += 1;
@@ -133,7 +133,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
                 valid &= c.is_finite() && (-max_x..=max_x).contains(&c.x) && (-90.0..=90.0).contains(&c.y);
             });
             if !valid {
-                return Err(format!("feature {} has invalid coordinates", f.id));
+                return Err(format!("feature {} has invalid coordinates", f.id()));
             }
             if g.coord_count() == 0 {
                 None
@@ -144,7 +144,7 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
                     _ => None,
                 };
                 let c = match (c, &transformer) {
-                    (Some(c), Some(t)) => Some(t.from_lonlat(c).ok_or_else(|| format!("feature {} cannot be projected", f.id))?),
+                    (Some(c), Some(t)) => Some(t.from_lonlat(c).ok_or_else(|| format!("feature {} cannot be projected", f.id()))?),
                     (c, _) => c,
                 };
                 c.map(|c| if property == "x" { c.x } else { c.y })
@@ -179,9 +179,8 @@ pub fn run(s: &mut Session, p: &Json) -> CmdResult {
     let written = l.dataset.fields.get(fi).map(|f| f.name.clone()).ok_or("no field")?;
     let mut changes = Vec::with_capacity(values.len());
     for (row, value) in values {
-        let f = l.dataset.features.get_mut(row).ok_or("no feature")?;
-        let before = f.clone();
-        *f.attrs.get_mut(fi).ok_or("missing attribute cell")? = value;
+        let before = l.dataset.features.row(row).ok_or("no feature")?.to_feature();
+        l.dataset.features.set_value(row, fi, value).ok_or("missing attribute cell")?;
         changes.push(crate::cmd::design::Change { before: Some(before), row: Some(row) });
     }
     crate::cmd::design::apply(s, id, changes)?;

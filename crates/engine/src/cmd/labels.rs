@@ -529,13 +529,13 @@ pub fn commands() -> Vec<C> {
             };
             // A class at its most drops the moves of features since deleted, to make room.
             let layer = s.layer_id(p).ok().and_then(|id| s.map().layer(id));
-            if to.is_some() && layer.is_some_and(|l| !l.dataset.features.iter().any(|f| f.id == feature)) {
+            if to.is_some() && layer.is_some_and(|l| !l.dataset.features.rows().any(|f| f.id() == feature)) {
                 return Err("feature is not present in the layer's loaded features".into());
             }
             let live: Option<std::collections::HashSet<u64>> = layer
                 .filter(|l| !l.dataset.windowed)
                 .filter(|l| l.labels.in_order().any(|c| c.moved.len() >= rustgis_map::symbology::MAX_MOVED_LABELS))
-                .map(|l| l.dataset.features.iter().map(|f| f.id).collect());
+                .map(|l| l.dataset.features.rows().map(|f| f.id()).collect());
             let mut pruned = 0usize;
             with_labels(s, p, |labels| {
                 let c = class_in(labels, p)?;
@@ -1263,8 +1263,8 @@ fn convert(s: &mut Session, p: &Value) -> CmdResult {
             let flat = moved_to.is_none() && along(class, ft.geometry());
             flattened += usize::from(flat);
             repeated += usize::from(flat && class.repeat.is_some());
-            if let (Some(put), Some(new)) = (put, ds.features.last()) {
-                moved.push((i, new.id, put));
+            if let (Some(put), Some(new)) = (put, ds.features.rows().next_back()) {
+                moved.push((i, new.id(), put));
             }
         }
     }
