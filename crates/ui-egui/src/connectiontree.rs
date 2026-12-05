@@ -348,6 +348,7 @@ pub(crate) fn add_from(
                     origin,
                     connection,
                     child["fromDocument"] == true,
+                    child["planetaryComputer"] == true,
                 )?;
             }
             _ => {
@@ -368,6 +369,7 @@ fn add_asset(
     origin: Option<&str>,
     connection: Option<&str>,
     public: bool,
+    from_planetary_computer: bool,
 ) -> Result<(), String> {
     let mut p = json!({"url": href, "name": name, "zoom": true});
     if public {
@@ -376,7 +378,7 @@ fn add_asset(
     if let Some(connection) = connection {
         p["connection"] = json!(connection);
     }
-    if !stac::needs_signing(href) {
+    if !stac::needs_signing(href, from_planetary_computer) {
         run_add_url(app, p, origin)?;
         return Ok(());
     }
@@ -1379,7 +1381,7 @@ mod tests {
             });
             let mut app = RustGisApp::with_sample();
             let (text, _) = app.session.project.saved_text(None).unwrap();
-            add_asset(&mut app, &href, "Old asset", None, None, true).unwrap();
+            add_asset(&mut app, &href, "Old asset", None, None, true, true).unwrap();
             assert_eq!(app.ui.connection_tree.tokens.len(), 1);
             assert!(app.ui.connection_tree.tokens[0].public);
             assert_eq!(sent.lock().unwrap().as_slice(), std::slice::from_ref(&token_url));
@@ -1425,6 +1427,38 @@ mod tests {
                 assert!(stac::cached_token(&token_url).is_some());
             }
         }
+    }
+
+    /// An Azure asset of any other catalog is added as it is: no token is asked for (#3752).
+    #[test]
+    fn an_azure_asset_of_another_catalog_asks_for_no_token() {
+        use rustgis_engine::render::rustgis_tiles::cache;
+        use std::sync::Mutex;
+        let _turn = crate::fetching::turn();
+        let href = "https://review3752.blob.core.windows.net/release/points.csv".to_string();
+        let token_url = stac::sas_token_url(&href).unwrap();
+        let (asset, token) = (href.clone(), token_url.clone());
+        let sent = Arc::new(Mutex::new(Vec::new()));
+        let held = Arc::new(Mutex::new(Vec::<cache::Done>::new()));
+        let (seen, callbacks) = (sent.clone(), held.clone());
+        cache::set_fetcher(move |url, done| {
+            let plain = cache::split_download_limit(&url).0;
+            // Earlier frames' workers can still reach the process-wide fetcher.
+            if plain != token && plain.split('?').next() != Some(asset.as_str()) {
+                done(Err("outside the fixture".into()));
+                return;
+            }
+            seen.lock().unwrap().push(plain.to_string());
+            callbacks.lock().unwrap().push(done);
+        });
+        let mut app = RustGisApp::with_sample();
+        add_asset(&mut app, &href, "Public asset", None, None, true, false).unwrap();
+        poll(&mut app, &egui::Context::default());
+        assert!(app.ui.connection_tree.tokens.is_empty(), "nothing waits for a token");
+        for done in std::mem::take(&mut *held.lock().unwrap()) {
+            done(Err("test download finished".into()));
+        }
+        assert!(!sent.lock().unwrap().contains(&token_url), "the token service was not asked: {:?}", sent.lock().unwrap());
     }
 
     /// The whole path on screen: open a connection in the Data Sources pane and double-click a

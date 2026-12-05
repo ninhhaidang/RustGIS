@@ -983,6 +983,12 @@ fn assets_of(item: &stac::Item) -> AssetListing {
             "fromDocument": item.origin_reach == address::Reach::Public,
             "add": {"command": "stac.addAsset", "params": params},
         }));
+        // Said only when true: the connection tree signs an unsigned Azure asset of such an item.
+        if item.signs_with_planetary_computer()
+            && let Some(child) = listing.children.last_mut()
+        {
+            child["planetaryComputer"] = json!(true);
+        }
     }
     listing
 }
@@ -1587,6 +1593,24 @@ mod tests {
             let found = super::item_file(&mut session, body.as_bytes(), &origin).unwrap();
             assert_eq!(found.children[0]["href"], href);
             assert_eq!(found.children[0]["fromDocument"], public);
+        }
+    }
+
+    /// Only an item read from the Planetary Computer's API is marked for the tree to sign (#3752).
+    #[test]
+    fn listed_assets_of_the_planetary_computers_items_are_marked_for_signing() {
+        use crate::render::rustgis_tiles::address::Origin;
+        let mut session = crate::Session::new(crate::Project::default());
+        let body = json!({"type":"Feature","id":"scene","geometry":null,"properties":{},
+            "assets":{"data":{"href":"https://acct.blob.core.windows.net/c/a.tif","roles":["data"]}},"links":[]})
+        .to_string();
+        for (requested, marked) in [
+            ("https://planetarycomputer.microsoft.com/api/stac/v1/collections/c/items/scene", true),
+            ("https://stac.overturemaps.org/item.json", false),
+        ] {
+            let origin = Origin::connected(requested, "93.184.216.34".parse().unwrap()).unwrap();
+            let found = super::item_file(&mut session, body.as_bytes(), &origin).unwrap();
+            assert_eq!(found.children[0].get("planetaryComputer"), marked.then_some(&json!(true)), "{requested}");
         }
     }
 

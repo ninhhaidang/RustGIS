@@ -390,9 +390,10 @@ fn add_asset(s: &mut Session, p: &Value) -> CmdResult {
     // single file draws as values: of the asset `asset_href` picked, by the same selector.
     let codes = i.pick(ps(p, "asset")).ok().map(|a| (a.invalid.clone(), a.codes_unread)).unwrap_or_default();
     let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(str::to_string).unwrap_or_else(|| format!("{} {key}", i.id));
-    // A Planetary Computer asset is read with its storage container's token.
+    // A Planetary Computer asset is read with its storage container's token; the same Azure
+    // address from any other API or catalog is read as it is.
     #[cfg(not(target_arch = "wasm32"))]
-    let href = stac::sign_blocking(&href)?;
+    let href = stac::sign_blocking(&href, i.signs_with_planetary_computer())?;
     let mut add = json!({"url": href, "name": name});
     // This value comes from the freshly fetched item (or a conservative JSON parser), never a caller's reach claim.
     if i.origin_reach == crate::render::rustgis_tiles::address::Reach::Public {
@@ -495,6 +496,17 @@ pub(crate) fn period_after(v: &Value) -> Option<f64> {
         _ => None,
     };
     next.and_then(|n| rustgis_data::time::parse_text(&n))
+}
+
+/// The refusal of a cube or trend whose files `api` (the Planetary Computer's) has signed with a token.
+#[cfg(not(target_arch = "wasm32"))]
+fn refuse_signed<'a>(api: &str, collection: &str, mut files: impl Iterator<Item = &'a String>) -> Result<(), String> {
+    if stac::is_planetary_computer(api) && files.any(|href| stac::needs_signing(href, true)) {
+        return Err(format!(
+            "{collection}'s files are reached through signed addresses that expire within hours, which neither a data cube on the map nor a trend reads: use an API with public files (Earth Search, the Brazil Data Cube)"
+        ));
+    }
+    Ok(())
 }
 
 /// Searches a collection over an area and period, every page up to `max_items`, and
@@ -736,11 +748,7 @@ pub fn cube_files(s: &mut Session, p: &Value, max_items: usize, mask: Option<&st
     if let Some(e) = all().find_map(|href| crate::render::rustgis_tiles::address::check(href, Some(&api)).err()) {
         return Err(e);
     }
-    if all().any(|href| stac::needs_signing(href)) {
-        return Err(format!(
-            "{collection}'s files are reached through signed addresses that expire within hours, which neither a data cube on the map nor a trend reads: use an API with public files (Earth Search, the Brazil Data Cube)"
-        ));
-    }
+    refuse_signed(&api, collection, all())?;
     Ok(CubeFiles {
         tiles,
         scale,
@@ -2019,6 +2027,20 @@ enum Sample {
 mod tests {
     use rustgis_data::raster::GeoTransform;
 
+    /// Only the Planetary Computer's own Azure files are signed, so only its cubes and trends are refused for it (#3752).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_cube_of_signed_files_is_refused_for_the_planetary_computer_only() {
+        let azure = ["https://overturemapswestus2.blob.core.windows.net/release/a.tif".to_string()];
+        let plain = ["https://data.example.org/a.tif".to_string()];
+        let pc = crate::render::rustgis_tiles::stac::PLANETARY_COMPUTER;
+        let refused = super::refuse_signed(pc, "c", azure.iter()).unwrap_err();
+        assert!(refused.starts_with("c's files are reached through signed addresses"), "{refused}");
+        assert!(super::refuse_signed("https://stac.overturemaps.org/v1", "c", azure.iter()).is_ok());
+        assert!(super::refuse_signed("http://127.0.0.1:9/v1", "c", azure.iter()).is_ok());
+        assert!(super::refuse_signed(pc, "c", plain.iter()).is_ok());
+    }
+
     /// A search sorted by date warns when the API's items are not in that order, and only then.
     #[test]
     fn a_sort_the_api_ignored_is_warned_and_one_it_followed_is_not() {
@@ -2078,6 +2100,33 @@ mod tests {
 #[cfg(all(test, not(target_arch = "wasm32")))]
 mod deferred_asset_tests {
     use super::*;
+
+    /// `stac.addAsset` as the command line and MCP run it (#3752): an unsigned Azure asset is signed with
+    /// the Planetary Computer's token only for the Planetary Computer's own item. A token is waiting in the
+    /// cache for each address, so no request is made either way; the address added shows whether it was used.
+    #[test]
+    fn an_azure_asset_is_signed_only_for_an_item_of_the_planetary_computer() {
+        let own = format!("{}/collections/c/items/scene", stac::PLANETARY_COMPUTER);
+        for (links, account, signed) in [
+            (json!([]), "othercatalog3752", false),
+            (json!([{"rel": "self", "href": "https://stac.overturemaps.org/items/scene.json"}]), "overture3752", false),
+            (json!([{"rel": "self", "href": own}]), "pccatalog3752", true),
+        ] {
+            let href = format!("https://{account}.blob.core.windows.net/release/data.geojson");
+            stac::remember_token(&stac::sas_token_url(&href).unwrap(), "sig=cached3752");
+            let mut s = Session::new(crate::Project::default());
+            let item = json!({"type": "Feature", "stac_version": "1.0.0", "id": "scene",
+                "geometry": {"type": "Point", "coordinates": [1, 2]}, "properties": {"datetime": "2025-01-01T00:00:00Z"},
+                "links": links, "assets": {"data": {"href": href, "type": "application/geo+json", "roles": ["data"]}}});
+            let pending = s.run_leaving_downloads("stac.addAsset", &json!({"asset": "data", "item": item})).unwrap();
+            assert_eq!(pending["pending"], true, "{account}");
+            let requests = s.take_url_requests();
+            assert_eq!(requests.len(), 1, "{account}");
+            let added = requests.first().and_then(|r| r.params()["url"].as_str().map(str::to_string));
+            let expected = if signed { format!("{href}?sig=cached3752") } else { href };
+            assert_eq!(added, Some(expected), "{account}");
+        }
+    }
 
     #[test]
     fn a_deferred_asset_download_keeps_its_connection_on_the_finished_layer() {

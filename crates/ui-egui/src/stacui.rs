@@ -471,6 +471,8 @@ struct AssetRow {
 fn asset_rows(doc: &serde_json::Value, source: Option<(&str, Reach)>, item: &Item) -> Vec<AssetRow> {
     let Some(assets) = doc.get("assets").and_then(|a| a.as_object()) else { return Vec::new() };
     let base = source.map(|(b, _)| b);
+    // Signed for the Planetary Computer's documents: the one the rows were read from, else the item's.
+    let signs = base.map_or_else(|| item.signs_with_planetary_computer(), stac::is_planetary_computer);
     assets
         .iter()
         .take(FORMATTED_ROWS)
@@ -490,7 +492,7 @@ fn asset_rows(doc: &serde_json::Value, source: Option<(&str, Reach)>, item: &Ite
                 // Judged, and linked, by the address itself: a login binding wraps it.
                 .map(rustgis_engine::data::login_address::inner)
                 .filter(|h| address::is_https(h) || h.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://")))
-                .filter(|h| !stac::needs_signing(h))
+                .filter(|h| !stac::needs_signing(h, signs))
                 .map(str::to_string);
             // Shown cut: laying out an address as long as the read cap each frame would cost more
             // than the row is worth.
@@ -575,7 +577,7 @@ fn want_thumbs(app: &mut RustGisApp) {
         if !allowed {
             refused += 1;
         }
-        let ok = !stac::needs_signing(&a.href) && allowed;
+        let ok = !stac::needs_signing(&a.href, item.signs_with_planetary_computer()) && allowed;
         let address = if ok {
             use rustgis_engine::render::rustgis_tiles::logins;
             if logins::origin(&base).is_some_and(|origin| logins::origin(&a.href).as_deref() == Some(origin.as_str())) {
@@ -908,7 +910,7 @@ fn add_signed(app: &mut RustGisApp, href: &str, name: &str, from: &str, public: 
         app.ui.stac.error = Some(e);
         return;
     }
-    if !stac::needs_signing(href) {
+    if !stac::needs_signing(href, stac::is_planetary_computer(from)) {
         return add_url(app, href, name, from, public);
     }
     match stac::sas_token_url(href) {
@@ -4343,7 +4345,7 @@ mod tests {
     }
 
     /// The asset rows are made once as the document lands: a relative address resolved against
-    /// where it was read, and one that needs signing offered to the map but not as a download.
+    /// where it was read, and the Planetary Computer's Azure file, which needs signing, offered to the map but not as a download.
     #[test]
     fn a_landed_documents_asset_rows_are_resolved_once() {
         let item = json_test_item(true);
@@ -4365,7 +4367,12 @@ mod tests {
         assert_eq!(relative.cut, relative.href);
         let signed = &rows[1];
         assert_eq!(signed.href.as_deref(), Some("https://acct.blob.core.windows.net/c/a.tif"));
-        assert_eq!(signed.web, None, "it needs signing first");
+        assert_eq!(signed.web, signed.href, "another API's Azure file reads as it is: a download link");
+        // The Planetary Computer's own needs signing first (#3752).
+        let pc = format!("{}/collections/c/items/scene-1", stac::PLANETARY_COMPUTER);
+        let rows = asset_rows(&doc, Some((&pc, Reach::Public)), &item);
+        assert_eq!(rows[1].href.as_deref(), Some("https://acct.blob.core.windows.net/c/a.tif"));
+        assert_eq!(rows[1].web, None, "it needs signing first");
         // A document with no assets has no rows.
         assert!(asset_rows(&json!({"type": "Feature"}), None, &item).is_empty());
     }

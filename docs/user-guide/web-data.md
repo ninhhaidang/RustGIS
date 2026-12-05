@@ -154,11 +154,15 @@ link can't be told from one with no more.
 
 Assets can use HTTP(S) or `s3://` addresses. S3 assets use the saved connection serving their
 bucket, or anonymous AWS access when none matches; see [S3 buckets](data.md#s3-buckets).
-An item on the web can't point into the local network. A Planetary
-Computer asset (in Azure Blob Storage) is signed first: RustGIS asks the Planetary Computer's
-token service for its storage container's token and reuses it for half an hour. The token is part
-of the layer's address, so a project saved with one reads it again only while the token lasts
-(about an hour): add the asset again after that. A `?stac=` link opens the web app on an item or a
+An item on the web can't point into the local network. A Planetary Computer asset (an item read from
+its STAC API, with its files in Azure Blob Storage) is signed first: RustGIS asks the Planetary
+Computer's token service for its storage container's token and reuses it for half an hour. The token
+is part of the layer's address, so a project saved with one reads it again only while the token
+lasts (about an hour): add the asset again after that. RustGIS asks the token service for no token
+for the Azure Blob Storage assets of any other STAC API or catalog: they are read as they are, and
+an address that already carries a token keeps it. An item given whole, with no address it was read
+from, is judged by its `self` or `root` link, so one that names the Planetary Computer's API there
+is signed for it whatever catalog it came from. A `?stac=` link opens the web app on an item or a
 collection ([web app links](../installation.md)). Searches reach the network, so the [AI
 Assistant](assistant.md) asks before it runs them, and plugins need the network permission.
 
