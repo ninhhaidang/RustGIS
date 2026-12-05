@@ -188,6 +188,38 @@ fn a_label_square_to_a_line_is_not_stacked() {
     assert_eq!(label_of(&r.labels, NAME), None, "neither square nor stacked: {:?}", r.labels);
 }
 
+/// A guided label that finds its line stays unstacked; one square to a line or along a guide that
+/// finds none is placed as usual, and may stack.
+#[test]
+fn only_a_label_that_finds_its_line_or_guide_is_kept_from_stacking() {
+    let v = view();
+    let with_line = |y: f32, guided: bool| {
+        let (mut m, id) = town(NAME);
+        let mut d = Dataset::new("river", GeometryType::Polyline, vec![Field::new("name", FieldType::Text)]);
+        d.push(Some(Geometry::Line(vec![vec![at(&v, (200.0, y)), at(&v, (600.0, y))]])), vec![Value::Null]);
+        m.add_dataset(d);
+        let c = class(&mut m, id);
+        if guided {
+            c.guide = Some(rustgis_map::symbology::LabelGuide { layer: "river".into(), field: None });
+        } else {
+            c.placement = LabelPlacement::Perpendicular;
+            c.square_to = Some(rustgis_map::symbology::SquareTo { layer: "river".into(), within: 20.0, side: Default::default() });
+        }
+        m
+    };
+    let mut m = with_line(300.0, true);
+    let along = placed(&mut m, &v, NAME).unwrap();
+    let end = along.glyphs.last().expect("along its guide");
+    obstacle(&mut m, at(&v, (along.x + end.dx, along.y + end.dy)), 4.0);
+    let r = render(&mut m, &v).unwrap();
+    assert!(r.labels.iter().all(|l| l.text != TWO), "{:?}", r.labels);
+    for guided in [true, false] {
+        let mut m = with_line(500.0, guided);
+        block_the_end(&mut m, &v, NAME);
+        assert_eq!(placed(&mut m, &v, NAME).unwrap().text, TWO, "guided: {guided}");
+    }
+}
+
 #[test]
 fn a_locked_stacked_label_comes_back_stacked_where_it_was() {
     let (mut m, _) = town(NAME);
