@@ -4370,9 +4370,26 @@ mod tests {
         pixel: impl Fn(u32, u32, u32) -> u16,
         opaque: impl Fn(u32, u32, u32) -> bool,
     ) -> Vec<u8> {
+        rgb_images(images, bits, predictor, pixel, opaque, false, None)
+    }
+
+    fn rgb_images(
+        images: &[(u32, u32, u16, u32)],
+        bits: u16,
+        predictor: u16,
+        pixel: impl Fn(u32, u32, u32) -> u16,
+        opaque: impl Fn(u32, u32, u32) -> bool,
+        big: bool,
+        strip_ifd: Option<usize>,
+    ) -> Vec<u8> {
         let full = images.first().map_or(1, |i| i.0);
-        let mut out = vec![b'I', b'I', 42, 0, 0, 0, 0, 0];
-        let mut next_link = 4;
+        let wide = |value: usize| {
+            if big { (value as u64).to_le_bytes().to_vec() } else { (value as u32).to_le_bytes().to_vec() }
+        };
+        let (offset_size, count_size) = if big { (8, 8) } else { (4, 2) };
+        let mut out = if big { vec![b'I', b'I', 43, 0, 8, 0, 0, 0] } else { vec![b'I', b'I', 42, 0] };
+        let mut next_link = out.len();
+        out.resize(next_link + offset_size, 0);
         for (i, &(size, tile, samples, subfile)) in images.iter().enumerate() {
             let k = full / size;
             let (mask, deflated) = (subfile & 4 != 0, predictor != 1);
@@ -4430,6 +4447,13 @@ mod tests {
                 (324, 4, offsets.len() as u32, longs(&offsets)),
                 (325, 4, counts.len() as u32, longs(&counts)),
             ];
+            if strip_ifd == Some(i) {
+                // A one-tile image can use its same pixels as one strip.
+                assert_eq!(size, tile);
+                e.retain(|(tag, _, _, _)| !(322..=325).contains(tag));
+                e.extend([(273, 4, 1, longs(&offsets)), (278, 4, 1, longs(&[size])), (279, 4, 1, longs(&counts))]);
+                e.sort_by_key(|(tag, _, _, _)| *tag);
+            }
             if samples == 4 {
                 e.push((338, 3, 1, shorts(&[0])));
             }
@@ -4441,24 +4465,24 @@ mod tests {
             let mut values: Vec<u8> = Vec::new();
             let ifd_at = out.len() + out.len() % 2;
             out.resize(ifd_at, 0);
-            let values_at = ifd_at + 2 + 12 * e.len() + 4;
-            let mut dir = (e.len() as u16).to_le_bytes().to_vec();
+            let values_at = ifd_at + count_size + (4 + 2 * offset_size) * e.len() + offset_size;
+            let mut dir = if big { wide(e.len()) } else { (e.len() as u16).to_le_bytes().to_vec() };
             for (tag, ty, count, bytes) in &mut e {
                 dir.extend(tag.to_le_bytes());
                 dir.extend(ty.to_le_bytes());
-                dir.extend(count.to_le_bytes());
-                if bytes.len() <= 4 {
-                    bytes.resize(4, 0);
+                dir.extend(wide(*count as usize));
+                if bytes.len() <= offset_size {
+                    bytes.resize(offset_size, 0);
                     dir.extend(bytes.iter());
                 } else {
-                    dir.extend(((values_at + values.len()) as u32).to_le_bytes());
+                    dir.extend(wide(values_at + values.len()));
                     values.extend(bytes.iter());
                 }
             }
-            out[next_link..next_link + 4].copy_from_slice(&(ifd_at as u32).to_le_bytes());
+            out[next_link..next_link + offset_size].copy_from_slice(&wide(ifd_at));
             next_link = ifd_at + dir.len();
             out.extend(dir);
-            out.extend([0; 4]);
+            out.resize(out.len() + offset_size, 0);
             out.extend(values);
         }
         out
@@ -4737,20 +4761,37 @@ mod tests {
     fn cog_says_when_it_stops_at_its_most_levels() {
         use super::super::cog::{self, Parse, Sparse};
         const STOPPED: &str = "the scan for overviews stopped at 32 levels";
-        for (images, cut) in [(32u32, false), (33, true)] {
-            // The full image 64 wide, its overviews 63, 62, … wide, smallest last.
-            let sizes: Vec<(u32, u32, u16)> = (0..images).map(|k| (64 - k, 16, 3)).collect();
-            let bytes = rgb_tiled_samples(&sizes, 8, 1, |b, x, y| (b + x + y) as u16);
+        // The full image and 31 overviews, then a mask behind the retained-level limit.
+        let mut images: Vec<_> = (0..32).map(|k| (64 - k, 16, 3, u32::from(k > 0))).collect();
+        for complete in [true, false] {
+            if !complete {
+                images.push((64, 16, 1, 4));
+            }
+            let bytes = rgb_images(&images, 8, 1, |b, x, y| (b + x + y) as u16, |_, _, _| true, true, None);
             let whole = Sparse::default().with_len(bytes.len() as u64).with(0, bytes);
             let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
-            assert_eq!(layout.levels.len(), 32.min(images as usize));
-            assert_eq!(layout.lost.iter().any(|n| n.contains(STOPPED)), cut, "{:?}", layout.lost);
+            assert_eq!(layout.levels.len(), 32);
+            assert_eq!(layout.scan_complete, complete);
+            assert_eq!(layout.lost.iter().any(|n| n.contains(STOPPED)), !complete, "{:?}", layout.lost);
         }
+    }
+
+    #[test]
+    fn cog_overview_scan_stops_at_strips_before_a_later_mask() {
+        use super::super::cog::{self, Parse, Sparse};
+        let images = [(64, 16, 3, 0), (32, 16, 3, 1), (16, 16, 3, 1), (64, 16, 1, 4)];
+        let bytes = rgb_images(&images, 8, 1, |_, _, _| 7, |_, _, _| true, true, Some(2));
+        let whole = Sparse::default().with_len(bytes.len() as u64).with(0, bytes);
+        let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
+        assert_eq!(layout.levels.iter().map(|l| l.width).collect::<Vec<_>>(), [64, 32]);
+        assert!(!layout.scan_complete);
+        assert!(layout.lost.iter().any(|n| n.contains("changes between tiles and strips") && n.loss.is_some()), "{:?}", layout.lost);
     }
 
     #[test]
     fn cog_overviews_require_matching_sample_counts() {
         use super::super::cog::{self, Parse, Sparse};
+        use crate::loss::LossCode;
         for full in [3, 4] {
             for overview in [3, 4] {
                 let bytes = rgb_tiled_samples(&[(40, 16, full), (20, 16, overview)], 8, 1, |b, x, y| (b * 10 + x + y) as u16);
@@ -4759,15 +4800,19 @@ mod tests {
                     let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
                     assert_eq!(layout.levels.len(), 2);
                     assert_eq!(layout.bands, usize::from(full));
-                    assert!(layout.lost.iter().all(|n| !n.contains("overview(s)")), "{:?}", layout.lost);
+                    assert!(!layout.discarded_overviews);
+                    assert!(layout.lost.is_empty(), "{:?}", layout.lost);
                 } else {
                     // The overview is left out, and said; the full image is still read.
                     let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
                     assert_eq!((layout.levels.len(), layout.bands), (1, usize::from(full)));
+                    assert!(layout.discarded_overviews);
                     assert!(
-                        layout.lost.iter().any(|n| n.contains(&format!(
-                            "1 overview(s) with samples per pixel or an alpha sample other than the full image's ({full})"
-                        )) && n.contains(&format!("image 1 ({overview})"))),
+                        layout.lost.iter().any(|n| n.loss == Some(LossCode::DroppedFeature)
+                            && n.contains(&format!(
+                                "1 overview(s) with samples per pixel or an alpha sample other than the full image's ({full})"
+                            ))
+                            && n.contains(&format!("image 1 ({overview})"))),
                         "{:?}",
                         layout.lost
                     );
@@ -4796,20 +4841,26 @@ mod tests {
         let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
         assert_eq!(layout.levels.iter().map(|l| l.width).collect::<Vec<_>>(), [40, 20]);
         assert!(
-            layout.lost.iter().any(|n| n.contains("1 image(s) not smaller than the full image") && n.contains("image 1 (40 × 40)")),
+            layout.lost.iter().any(|n| n.loss == Some(LossCode::DroppedFeature)
+                && n.contains("1 image(s) not smaller than the full image")
+                && n.contains("image 1 (40 × 40)")),
             "{:?}",
             layout.lost
         );
+        assert!(layout.scan_complete, "passing over an incompatible image does not stop the scan");
         // Each size is one level: an overview as wide as one kept is passed over, and said.
         let bytes = rgb_tiled_samples(&[(40, 16, 4), (20, 16, 4), (20, 16, 4)], 8, 1, |b, x, y| (b * 10 + x + y) as u16);
         let whole = Sparse::default().with_len(bytes.len() as u64).with(0, bytes);
         let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
         assert_eq!(layout.levels.iter().map(|l| l.width).collect::<Vec<_>>(), [40, 20]);
         assert!(
-            layout.lost.iter().any(|n| n.contains("1 overview(s) as wide as one already kept") && n.contains("image 2 (20 × 20)")),
+            layout.lost.iter().any(|n| n.loss == Some(LossCode::DroppedFeature)
+                && n.contains("1 overview(s) as wide as one already kept")
+                && n.contains("image 2 (20 × 20)")),
             "{:?}",
             layout.lost
         );
+        assert!(layout.scan_complete, "a duplicate final overview still ends the chain");
         // A left-out overview's tiles, too large to be a level's, don't fail the file: the next
         // overview with the full image's samples is still a level.
         let bytes = rgb_tiled_samples(&[(40, 16, 4), (20, 1200, 3), (10, 16, 4)], 8, 1, |b, x, y| (b * 10 + x + y) as u16);
@@ -4831,6 +4882,7 @@ mod tests {
         let whole = Sparse::default().with_len(bytes.len() as u64).with(0, bytes);
         let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
         assert_eq!(layout.levels.iter().map(|l| l.width).collect::<Vec<_>>(), [32]);
+        assert!(!layout.scan_complete);
         assert!(layout.lost.iter().any(|n| n.contains("stopped after 64 skipped images")), "{:?}", layout.lost);
     }
 
@@ -4846,8 +4898,9 @@ mod tests {
         let whole = Sparse::default().with_len(bytes.len() as u64).with(0, bytes);
         let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
         assert_eq!(layout.levels.iter().map(|l| l.width).collect::<Vec<_>>(), [32]);
+        assert!(!layout.scan_complete);
         assert!(layout.lost.iter().any(|n| n.contains("stopped after 64 skipped images")), "{:?}", layout.lost);
-        // Fewer masks: the overview is read, and nothing is said.
+        // Fewer masks: the end is reached and the masks are reported.
         let mut images = vec![(32, 16, 4, 0)];
         images.extend(vec![(32, 16, 4, 4); 3]);
         images.push((16, 16, 4, 1));
@@ -4855,6 +4908,7 @@ mod tests {
         let whole = Sparse::default().with_len(bytes.len() as u64).with(0, bytes);
         let Parse::Done(layout) = cog::layout(&whole).unwrap() else { panic!("not a COG") };
         assert_eq!(layout.levels.iter().map(|l| (l.width, l.ifd)).collect::<Vec<_>>(), [(32, 0), (16, 4)]);
+        assert!(layout.scan_complete);
         assert!(layout.lost.iter().all(|n| !n.contains("scan for overviews stopped")), "{:?}", layout.lost);
     }
 
@@ -4994,7 +5048,9 @@ mod tests {
             layout
         };
         let l = layout(masked_rgb(1));
-        assert_eq!(l.lost, ["1 transparency mask(s) aren't applied when tiles are read in place: masked pixels draw as stored"]);
+        assert_eq!(l.lost.len(), 1, "{:?}", l.lost);
+        assert!(l.lost[0].contains("1 transparency mask(s) aren't applied"), "{:?}", l.lost);
+        assert_eq!(l.lost[0].loss, Some(crate::loss::LossCode::DroppedTransparencyMask));
         let plain = layout(rgb_tiled_samples(&[(32, 16, 3)], 8, 1, |b, _, _| b as u16));
         assert!(plain.lost.is_empty(), "{:?}", plain.lost);
     }

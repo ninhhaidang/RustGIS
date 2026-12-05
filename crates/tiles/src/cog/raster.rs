@@ -29,6 +29,19 @@ pub const WINDOW_SAMPLES: usize = 16 << 20;
 /// in at most [`OVERVIEW_CHUNKS`] chunks, else the coarsest when it fits half the tiles kept in at
 /// most [`FALLBACK_CHUNKS`]; `None` when not even that does (a large image without overviews).
 pub fn overview_level(info: &Info) -> Option<usize> {
+    overview_choice(info).ok()
+}
+
+/// Why no image can be held within the overview limits.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum OverviewRefusal {
+    NoImage,
+    NoOverviews,
+    IncompleteScan,
+    CoarsestTooLarge { width: u32, height: u32, bands: usize },
+}
+
+pub fn overview_choice(info: &Info) -> Result<usize, OverviewRefusal> {
     let layout = &info.layout;
     let bands = layout.bands.max(1);
     let planes = if layout.planar { bands } else { 1 };
@@ -49,6 +62,12 @@ pub fn overview_level(info: &Info) -> Option<usize> {
             let last = layout.levels.len().checked_sub(1)?;
             let (samples, chunks) = size(layout.levels.get(last)?);
             (samples <= BUDGET / 2 && chunks <= FALLBACK_CHUNKS).then_some(last)
+        })
+        .ok_or_else(|| match layout.levels.last() {
+            None => OverviewRefusal::NoImage,
+            Some(_) if !layout.scan_complete => OverviewRefusal::IncompleteScan,
+            Some(_) if layout.levels.len() == 1 && !layout.discarded_overviews => OverviewRefusal::NoOverviews,
+            Some(l) => OverviewRefusal::CoarsestTooLarge { width: l.width, height: l.height, bands },
         })
 }
 
@@ -74,20 +93,49 @@ pub fn overview_blocking(url: &str) -> Result<Raster, String> {
     rx.recv_timeout(rustgis_data::raster::IN_PLACE_WAIT).map_err(|_| format!("{}: no answer in two minutes", split(url).0))?
 }
 
+/// Reads the overview from the exact local header that passed admission. Looking it up a
+/// second time could use a replacement file whose layout has not passed that check.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_overview_blocking(path: &str, info: Arc<Info>) -> Result<Raster, String> {
+    super::local_read_allowed(path, crate::cache::ceiling_for(path))?;
+    let before = info.revision.get();
+    let now = rustgis_data::raster::FileRevision::of(std::path::Path::new(path));
+    if before.is_none() || before != now.as_ref() {
+        return Err(format!("{path}: the file changed or couldn't be verified after reading its header"));
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    read_overview(info, path.to_string(), Box::new(move |r| tx.send(r).unwrap_or_default()));
+    rx.recv_timeout(rustgis_data::raster::IN_PLACE_WAIT).map_err(|_| format!("{path}: no answer in two minutes"))?
+}
+
 /// Reads the level a layer holds ([`overview_level`]), every band, its tiles asked for together,
 /// as a raster with what the header says of it; `done` is given it, or why it can't be read. A
 /// file on this computer that changes meanwhile is an error, as its tiles would be of two files.
 fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raster, String>) + Send>) {
-    let Some(coarsest) = info.layout.levels.last() else {
-        done(Err(format!("{url}: the GeoTIFF has no image")));
-        return;
+    let level = match overview_choice(&info) {
+        Ok(level) => level,
+        Err(reason) => {
+            let reason = match reason {
+                OverviewRefusal::NoImage => "the GeoTIFF has no image".to_string(),
+                OverviewRefusal::NoOverviews => {
+                    "the GeoTIFF has no overviews and the full image is too large to hold. Add smaller overviews to read it in place"
+                        .to_string()
+                }
+                OverviewRefusal::IncompleteScan => info
+                    .layout
+                    .scan_stop_reason()
+                    .unwrap_or("the TIFF image directory scan ended before a usable overview was found")
+                    .to_string(),
+                OverviewRefusal::CoarsestTooLarge { width, height, bands } => format!(
+                    "the smallest usable image ({width} × {height}, {bands} bands) exceeds the in-place overview limit. Use a smaller area or a coarser overview"
+                ),
+            };
+            done(Err(format!("{url}: {reason}")));
+            return;
+        }
     };
-    let Some((level, l)) = overview_level(&info).and_then(|i| Some((i, info.layout.levels.get(i)?))) else {
-        done(Err(format!(
-            "{url}: its smallest image, {} × {} with {} band(s), is too large to hold as the layer's overview: \
-             a GeoTIFF with overviews (as GDAL's COG driver or gdaladdo make) is read in place",
-            coarsest.width, coarsest.height, info.layout.bands
-        )));
+    let Some(l) = info.layout.levels.get(level) else {
+        done(Err(format!("{url}: no such overview")));
         return;
     };
     let bands: Vec<usize> = (0..info.layout.bands.max(1)).collect();
@@ -590,6 +638,8 @@ mod tests {
             alpha: None,
             #[cfg(not(target_arch = "wasm32"))]
             revision: std::sync::OnceLock::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            kept_for_local_layer: Default::default(),
         }
     }
 
@@ -607,7 +657,29 @@ mod tests {
         assert_eq!(overview_level(&info), Some(0));
         // One 20 000 a side (400 million values in 6241 tiles): none.
         info.layout.levels = vec![level(20_000)];
+        assert_eq!(overview_choice(&info), Err(OverviewRefusal::NoOverviews));
+        info.layout.lost.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::AssumedCrs, "assumed WGS 84"));
+        assert_eq!(overview_choice(&info), Err(OverviewRefusal::NoOverviews));
+        info.layout.discarded_overviews = true;
+        assert_eq!(overview_choice(&info), Err(OverviewRefusal::CoarsestTooLarge { width: 20_000, height: 20_000, bands: 1 }));
+        info.layout.discarded_overviews = false;
+        info.layout.levels = vec![level(40_000), level(20_000)];
+        assert_eq!(overview_choice(&info), Err(OverviewRefusal::CoarsestTooLarge { width: 20_000, height: 20_000, bands: 1 }));
+    }
+
+    #[test]
+    fn no_usable_overview_reports_where_the_scan_stopped() {
+        let mut info = info_of(example_with(&Example { size: 64, tile: 16, ..Example::default() }));
+        let first = info.layout.levels[0].clone();
+        info.layout.levels = (0..32).map(|i| Level { width: 20_064 - i, height: 20_064 - i, ..first.clone() }).collect();
+        info.layout.scan_complete = false;
         assert_eq!(overview_level(&info), None);
+        const STOPPED: &str = "the scan for overviews stopped at 32 levels: later images aren't read";
+        info.layout.lost.push(rustgis_data::loss::Note::loss(rustgis_data::loss::LossCode::DroppedOverLimit, STOPPED));
+        let (tx, rx) = std::sync::mpsc::channel();
+        read_overview(Arc::new(info), "scan-limited.tif".to_string(), Box::new(move |r| tx.send(r).unwrap()));
+        let error = rx.try_recv().unwrap().unwrap_err();
+        assert!(error.contains(STOPPED), "{error}");
     }
 
     /// A project file may ask a window for any band number (its layer's renderer): the one past

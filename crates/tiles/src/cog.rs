@@ -303,6 +303,9 @@ pub struct Info {
     /// read with it is checked against it.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) revision: OnceLock<rustgis_data::raster::FileRevision>,
+    /// An in-place layer refers to this local header by path, even when no draw holds its Arc.
+    #[cfg(not(target_arch = "wasm32"))]
+    kept_for_local_layer: std::sync::atomic::AtomicBool,
 }
 
 impl Info {
@@ -471,12 +474,47 @@ pub(crate) fn forget_files(urls: &std::collections::HashSet<String>) {
     forget_files_in(&mut tiles().lock().unwrap_or_else(|e| e.into_inner()), |u| urls.contains(u));
 }
 
-/// Forgets what was read of a GeoTIFF on this computer ([`is_local_file`]), so its header and
-/// tiles are read again from the file as it is now: it is added or reloaded after it may have
-/// been written again. Nothing for a web address, whose reads follow the tile cache's.
+/// Forgets the cached header and tiles of a local GeoTIFF explicitly being reloaded.
 pub fn forget_local_file(url: &str) {
     if is_local_file(url) {
         forget_file(url);
+    }
+}
+
+/// Probes a local GeoTIFF, including strip layouts, with the usual shared header and file
+/// revision checks. Only the header this probe actually saw may be discarded. A successful
+/// decision retains it for layers that address it by path, even once the caller drops its Arc.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn probe_local_open<E>(path: &str, decide: impl FnOnce(&Info) -> Result<(), E>) -> Result<Result<Arc<Info>, E>, String> {
+    local_read_allowed(path, crate::cache::ceiling_for(path))?;
+    let info = info_until_then(path, &std::sync::atomic::AtomicBool::new(false), true).inspect_err(|_| {
+        // A file can be repaired or replaced before the next Add Data. Keep no failed
+        // local probe on cooldown, and leave a ready or loading replacement alone.
+        let mut headers = infos().lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(headers.get(path), Some(State::Failed(..))) {
+            headers.remove(path);
+        }
+    })?;
+    let decision = decide(&info);
+    let mut headers = infos().lock().unwrap_or_else(|e| e.into_inner());
+    match decision {
+        Ok(()) => {
+            info.kept_for_local_layer.store(true, Ordering::Relaxed);
+            Ok(Ok(info))
+        }
+        Err(reason) => {
+            if matches!(headers.get(path), Some(State::Ready(kept, _)) if Arc::ptr_eq(kept, &info))
+                && !info.kept_for_local_layer.load(Ordering::Relaxed)
+                && Arc::strong_count(&info) == 2
+            {
+                // The only references are this probe and the cache. Another reader may
+                // still admit the file when it holds its own reference.
+                headers.remove(path);
+            }
+            // Let a concurrent probe see that this reader has given up its reference.
+            drop(info);
+            Ok(Err(reason))
+        }
     }
 }
 
@@ -584,14 +622,24 @@ fn forget_if_rewritten(url: &str) {
     if !is_local_file(url) {
         return;
     }
-    let kept = match infos().lock().unwrap_or_else(|e| e.into_inner()).get(url) {
-        Some(State::Ready(info, _)) => info.revision.get().cloned(),
+    let (id, kept) = match infos().lock().unwrap_or_else(|e| e.into_inner()).get(url) {
+        Some(State::Ready(info, _)) => (info.id, info.revision.get().cloned()),
         _ => return,
     };
     if let Some(kept) = kept
         && Some(kept) != rustgis_data::raster::FileRevision::of(std::path::Path::new(url))
     {
-        forget_file(url);
+        crate::cache::retire_cog(url, || {
+            let mut all = infos().lock().unwrap_or_else(|e| e.into_inner());
+            if matches!(all.get(url), Some(State::Ready(info, _)) if info.id == id) {
+                // Raw tiles and their failures are keyed by header ID and bounded by
+                // their own caches. A late rewrite check never clears the replacement.
+                all.remove(url);
+                true
+            } else {
+                false
+            }
+        });
     }
 }
 
@@ -757,8 +805,14 @@ fn with_info_at(url: &str, ceiling: crate::address::Reach, then: Box<dyn FnOnce(
             {
                 crate::cache::notify_at(Instant::now() + crate::cache::retry_wait(error, RETRY));
             }
-            for w in waiting {
-                w(r.clone());
+            let mut waiting = waiting.into_iter();
+            if let Some(last) = waiting.next_back() {
+                for w in waiting {
+                    w(r.clone());
+                }
+                // A local admission probe may discard an unused header. Transfer the
+                // final reference instead of holding one across the last callback.
+                last(r);
             }
             crate::cache::notify();
         }),
@@ -1158,6 +1212,8 @@ fn stats(
         alpha,
         #[cfg(not(target_arch = "wasm32"))]
         revision: OnceLock::new(),
+        #[cfg(not(target_arch = "wasm32"))]
+        kept_for_local_layer: Default::default(),
     };
     // 8-bit colour images are shown as they are; others between the coarsest overview's
     // percentiles (a palette image's own look needs none: its table colours its values, see
@@ -3755,6 +3811,8 @@ mod tests {
             alpha: None,
             #[cfg(not(target_arch = "wasm32"))]
             revision: OnceLock::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            kept_for_local_layer: Default::default(),
         });
         let own = super::Look::default();
         assert_eq!(info.palette(&own).map(<[[u8; 4]]>::len), Some(256));
@@ -3851,6 +3909,8 @@ mod tests {
             alpha: None,
             #[cfg(not(target_arch = "wasm32"))]
             revision: OnceLock::new(),
+            #[cfg(not(target_arch = "wasm32"))]
+            kept_for_local_layer: Default::default(),
         });
         let asked = Arc::new(AtomicUsize::new(0));
         let a = asked.clone();
@@ -4433,6 +4493,8 @@ mod tests {
                 alpha: None,
                 #[cfg(not(target_arch = "wasm32"))]
                 revision: OnceLock::new(),
+                #[cfg(not(target_arch = "wasm32"))]
+                kept_for_local_layer: Default::default(),
             });
             let url = format!("https://sparse-pending.example/{reader:?}.tif");
             let key = (url.clone(), 0, 0);
@@ -4628,7 +4690,7 @@ mod tests {
         assert_eq!(old_rx.recv().unwrap().unwrap().bands[0][0], 999.0);
         let fresh = new_rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
         assert_eq!(fresh.bands[0][1], 1.0, "pixel (1, 0) of the file, not the stale tile");
-        forget_local_file(&url);
+        forget_file(&url);
     }
 
     #[test]

@@ -352,7 +352,17 @@ pub fn add_raster(s: &mut Session, name: &str, layer: RasterLayer) -> CmdResult 
 
 /// [`add_raster`], with the adding command's `"zoom"`: `Some(true)` frames what was added,
 /// `Some(false)` keeps the view, and `None` frames only the first content on an empty map.
-pub(crate) fn add_raster_after(s: &mut Session, name: &str, mut layer: RasterLayer, zoom: Option<bool>) -> CmdResult {
+pub(crate) fn add_raster_after(s: &mut Session, name: &str, layer: RasterLayer, zoom: Option<bool>) -> CmdResult {
+    add_raster_with_reason(s, name, layer, zoom, None)
+}
+
+fn add_raster_with_reason(
+    s: &mut Session,
+    name: &str,
+    mut layer: RasterLayer,
+    zoom: Option<bool>,
+    reason: Option<crate::notice_text::NoticeText>,
+) -> CmdResult {
     // A scan has no coordinates: it is laid over what the view shows, and says so.
     let mut laid = None;
     // A placement given (a PDF's layers) is said by the caller, once for them all.
@@ -377,7 +387,7 @@ pub(crate) fn add_raster_after(s: &mut Session, name: &str, mut layer: RasterLay
         unique = format!("{name} ({i})");
     }
     let (w, h, n, overview) = layer.data.as_ref().map(|d| (d.width, d.height, d.band_count(), d.overview)).unwrap_or_default();
-    read_notices(s, &unique, &mut layer);
+    read_notices(s, &unique, &mut layer, reason.as_ref());
     let empty_before = super::map_is_empty(s);
     let id = s.map_mut().add_raster(unique.clone(), layer);
     s.active_layer = Some(id);
@@ -399,18 +409,37 @@ pub(crate) fn add_raster_after(s: &mut Session, name: &str, mut layer: RasterLay
     // Callers that only read the result (the MCP server, scripts) learn about the overview too.
     if let (Some(o), Some((fw, fh))) = (v.as_object_mut(), overview) {
         o.insert("overviewOf".into(), json!([fw, fh]));
+        if let Some(reason) = reason {
+            o.insert("inPlaceReason".into(), json!(Session::redacted(&reason.english()).into_string()));
+        }
     }
     Ok(v)
 }
 
 /// Discloses a newly read layer's losses once, whether added, reloaded or repaired.
-pub(super) fn read_notices(s: &mut Session, name: &str, layer: &mut RasterLayer) {
+pub(super) fn read_notices(s: &mut Session, name: &str, layer: &mut RasterLayer, reason: Option<&crate::notice_text::NoticeText>) {
+    use crate::notice_text::NoticeText;
     let lost = layer.lost_unsaid();
     let pixels = layer.pixels_unsaid();
     if let Some(r) = pixels.as_deref()
         && let Some((fw, fh)) = r.overview.filter(|_| !layer.reads_in_place())
     {
-        s.notify(format!("{name}: showing a {} × {} overview of the {fw} × {fh} raster", r.width, r.height), false);
+        let overview = NoticeText::format(
+            "{name}: showing a {width} × {height} overview of the {full_width} × {full_height} raster",
+            [
+                ("name", name.to_string().into()),
+                ("width", r.width.to_string().into()),
+                ("height", r.height.to_string().into()),
+                ("full_width", fw.to_string().into()),
+                ("full_height", fh.to_string().into()),
+            ],
+        );
+        let overview = if let Some(reason) = reason {
+            NoticeText::format("{overview}. Cannot read in place because {reason}", [("overview", overview), ("reason", reason.clone())])
+        } else {
+            overview
+        };
+        s.notify_loss(rustgis_data::loss::LossCode::ApproximatedOverview, overview);
     }
     for loss in lost {
         s.say(loss.prefixed(name));
@@ -616,7 +645,7 @@ fn add_path_read(
     ignored: Option<String>,
     read: RasterRead,
 ) -> CmdResult {
-    let (mut r, tiled) = read?;
+    let ReadRaster { raster: mut r, admission } = read?;
     r.lost.extend(ignored);
     if scan {
         r = r.into_scan().map_err(|e| format!("{path}: {e}"))?;
@@ -626,10 +655,28 @@ fn add_path_read(
     // gives plain paths on Windows rather than `\\?\` ones).
     let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
     // A scan is laid over the view as it is added, and that placement makes it reopen as one.
-    let mut rl = if tiled { RasterLayer::tiled_file(r, full) } else { RasterLayer::from_path(r, full) };
+    let (mut rl, reason) = match admission {
+        RasterAdmission::Held(reason) => (RasterLayer::from_path(r, full), reason),
+        #[cfg(not(target_arch = "wasm32"))]
+        RasterAdmission::Tiled(header) => {
+            use crate::render::rustgis_tiles::cog;
+            // The worker already verified the decoded overview against the file revision.
+            // Landing must only consult the cache, in case a later read retired that header.
+            if !cog::info_landed(&full).is_some_and(|current| Arc::ptr_eq(&current, &header)) {
+                let message = crate::notice_text::NoticeText::format(
+                    "{path}: the verified TIFF header is no longer current. Add the file again",
+                    [("path", path.to_string().into())],
+                );
+                let error = message.english();
+                s.notify_text(message, true);
+                return Err(error);
+            }
+            (RasterLayer::tiled_file(r, full), None)
+        }
+    };
     // A PDF's page, kept so the project opens the same page again.
     rl.subdataset = page.map(str::to_string);
-    add_raster(s, &name, rl)
+    add_raster_with_reason(s, &name, rl, None, reason)
 }
 
 /// Whether `layer.addData` opens the PDF at `path` as its PDF layers (#3442): a page placed by its
@@ -656,7 +703,8 @@ pub(crate) fn read_pdf(path: &str, page: Option<&str>) -> PdfRead {
     let cancelled = matches!(layers, Err(rustgis_data::DataError::Cancelled));
     let mut layers = layers.map_err(|e| e.to_string());
     // A page without layers comes as one picture from the same read of the file.
-    let picture = layers.as_mut().ok().and_then(|l| l.picture.take()).map(|r| Ok((r, false)));
+    let picture =
+        layers.as_mut().ok().and_then(|l| l.picture.take()).map(|raster| Ok(ReadRaster { raster, admission: RasterAdmission::Held(None) }));
     let drawn = cancelled || layers.as_ref().is_ok_and(|l| !l.layers.is_empty());
     let picture = picture.or_else(|| (!drawn).then(|| read_raster_as(path, page, false)));
     (layers, picture)
@@ -676,9 +724,9 @@ pub(crate) fn add_pdf(s: &mut Session, path: &str, name: Option<&str>, page: Opt
         (Err(e), Some(picture)) => (vec![format!("{e}: the page is read as one picture")].into(), picture),
         (Err(e), None) => return Err(format!("{path}: {e}")),
     };
-    let picture = picture.map(|(mut r, tiled)| {
-        r.lost.extend(lost);
-        (r, tiled)
+    let picture = picture.map(|mut picture| {
+        picture.raster.lost.extend(lost);
+        picture
     });
     add_path_read(s, path, name, page, false, ignored, picture)
 }
@@ -865,24 +913,40 @@ pub(crate) fn read_shared_pdf(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: 
 }
 
 /// The raster at `path` (a PDF's `page`), read whole, or for a large tiled GeoTIFF on this
-/// computer its overview, read in place ([`tiled_in_place`]); for a `scan`, as the file holds it,
-/// without the world file beside it (#2075).
+/// computer its overview, read in place. A scan is read as the file holds it, without a
+/// world file (#2075). The existing read's fallback carries the reason if it holds an
+/// overview; a successful whole-file read needs no diagnostic about admission.
 pub(crate) fn read_raster_as(path: &str, page: Option<&str>, scan: bool) -> RasterRead {
-    // A large tiled GeoTIFF: its overview, the part in view read as the map draws. Read whole
-    // as before when its overview can't be read after all.
     #[cfg(not(target_arch = "wasm32"))]
-    if !scan && page.is_none() {
+    let reason = if !scan && page.is_none() {
+        use crate::render::rustgis_tiles::cog;
         let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
-        if tiled_in_place(&full)
-            && let Ok(mut r) = crate::render::rustgis_tiles::cog::raster::overview_blocking(&full)
-        {
-            r.name = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("raster").to_string();
-            return Ok((r, true));
+        match tiled_admission(&full) {
+            Ok(info) => match cog::raster::local_overview_blocking(&full, info.clone()) {
+                Ok(mut raster) => {
+                    raster.name = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("raster").to_string();
+                    return Ok(ReadRaster { raster, admission: RasterAdmission::Tiled(info) });
+                }
+                Err(error) => Some(AdmissionRefusal::OverviewRead(error).message()),
+            },
+            Err(AdmissionRefusal::NotLocalTiff) => None,
+            Err(refusal) => Some(refusal.message()),
         }
-    }
+    } else {
+        None
+    };
+    #[cfg(target_arch = "wasm32")]
+    let reason: Option<crate::notice_text::NoticeText> = None;
+
     let p = Path::new(path);
     let read = if scan { raster::read_path_unplaced(p, page, None) } else { raster::read_path_with(p, page, None) };
-    read.map(|r| (r, false)).map_err(|e| format!("{path}: {e}"))
+    match read {
+        Ok(raster) => {
+            let reason = reason.filter(|_| raster.overview.is_some());
+            Ok(ReadRaster { raster, admission: RasterAdmission::Held(reason) })
+        }
+        Err(error) => Err(format!("{path}: {error}")),
+    }
 }
 
 /// The most samples a raster file is held whole with: [`raster::max_samples`], or under test what
@@ -902,46 +966,135 @@ thread_local! {
     pub(crate) static HELD_WHOLE: std::cell::Cell<Option<usize>> = const { std::cell::Cell::new(None) };
 }
 
-/// A raster file read for [`add_path`]: its pixels, and whether they are the overview of a large
-/// tiled GeoTIFF read in place ([`tiled_in_place`]).
-pub(crate) type RasterRead = Result<(Raster, bool), String>;
+pub(crate) type RasterRead = Result<ReadRaster, String>;
 
-/// Whether the GeoTIFF at `path` (a full path on this computer) is read in place rather than
-/// held, as a cloud-optimised GeoTIFF's web address is (#2761): the map then reads the part in
-/// view at the level the view needs, where holding it means one overview at every zoom. It is
-/// when the file is tiled with overviews, too large to hold whole ([`raster::max_samples`]), and
-/// reading it in place loses nothing reading it whole keeps: its header reports no loss (a
-/// transparency mask, metadata that can't be read) and no `.aux.xml` or world file is beside it.
-/// Reads the file's header (a few reads of the file, on the fetch workers), or takes the one kept
-/// while the file hasn't changed since; forgotten when it isn't read in place. The wait for the
-/// header, and [`read_raster_as`]'s for the overview, don't look at Cancel: a local file answers
-/// in milliseconds, and a hung one (an unreachable mount) is given up after two minutes.
+/// An Add Data read and its admission decision, carried together through read-ahead.
+pub(crate) struct ReadRaster {
+    raster: Raster,
+    admission: RasterAdmission,
+}
+
+enum RasterAdmission {
+    Held(Option<crate::notice_text::NoticeText>),
+    /// The same header the worker used to decode and verify the local overview.
+    #[cfg(not(target_arch = "wasm32"))]
+    Tiled(Arc<crate::render::rustgis_tiles::cog::Info>),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+enum AdmissionRefusal {
+    NotLocalTiff,
+    BelowThreshold,
+    PathFragment,
+    Pam,
+    WorldFile,
+    Strips,
+    Header(String),
+    IncompleteScan(String),
+    HeaderNotice(String),
+    OverviewLimit(crate::render::rustgis_tiles::cog::raster::OverviewRefusal),
+    OverviewRead(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl AdmissionRefusal {
+    fn message(self) -> crate::notice_text::NoticeText {
+        use crate::notice_text::NoticeText;
+        use crate::render::rustgis_tiles::cog::raster::OverviewRefusal;
+        match self {
+            Self::NotLocalTiff => NoticeText::term("the source is not a local GeoTIFF eligible for in-place reading"),
+            Self::BelowThreshold => NoticeText::term("its sample count is below the threshold for trying the in-place reader"),
+            Self::PathFragment => NoticeText::term("the file name contains #. Rename a copy without #"),
+            Self::Pam => NoticeText::term("the in-place reader cannot use the .aux.xml sidecar"),
+            Self::WorldFile => {
+                NoticeText::term("the in-place reader cannot use the world file. Use a copy with the coordinates embedded in the TIFF")
+            }
+            Self::Strips => NoticeText::term("this GeoTIFF stores its pixels in strips. Use a tiled copy"),
+            Self::Header(error) => {
+                NoticeText::format("the TIFF header could not be read for in-place use ({detail})", [("detail", error.into())])
+            }
+            Self::IncompleteScan(detail) => NoticeText::format(
+                "the scan could not check every TIFF image directory for overviews and masks ({detail})",
+                [("detail", detail.into())],
+            ),
+            Self::HeaderNotice(detail) => {
+                NoticeText::format("the in-place reader reports a problem with the TIFF header ({detail})", [("detail", detail.into())])
+            }
+            Self::OverviewLimit(OverviewRefusal::NoImage) => NoticeText::term("the TIFF header contains no usable image"),
+            Self::OverviewLimit(OverviewRefusal::IncompleteScan) => {
+                NoticeText::term("the TIFF image directory scan ended before a usable overview was found")
+            }
+            Self::OverviewLimit(OverviewRefusal::NoOverviews) => NoticeText::term(
+                "the GeoTIFF has no overviews and its full image exceeds the in-place overview limit. Add smaller internal overviews",
+            ),
+            Self::OverviewLimit(OverviewRefusal::CoarsestTooLarge { width, height, bands }) => NoticeText::format(
+                "its coarsest usable overview ({width} × {height}, {bands} bands) exceeds the in-place overview limit. Use a smaller area or a coarser overview",
+                [("width", width.to_string().into()), ("height", height.to_string().into()), ("bands", bands.to_string().into())],
+            ),
+            Self::OverviewRead(error) => {
+                NoticeText::format("its in-place overview could not be read ({detail})", [("detail", error.into())])
+            }
+        }
+    }
+}
+
+/// Whether a reopened local file still qualifies for in-place reading.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn tiled_in_place(path: &str) -> bool {
+    tiled_admission(path).is_ok()
+}
+
+/// A large tiled local GeoTIFF qualifies once the header scan reaches the end without
+/// losses or external metadata and one image fits the unchanged overview budget.
+/// The header wait runs off the UI thread and has the existing two-minute timeout.
+#[cfg(not(target_arch = "wasm32"))]
+fn tiled_admission(path: &str) -> Result<Arc<crate::render::rustgis_tiles::cog::Info>, AdmissionRefusal> {
     use crate::render::rustgis_tiles::cog;
     use crate::render::rustgis_tiles::{address::Reach, cache};
-    // A `#` would be taken for a look's start by the in-place reader. A document that may reach
-    // only public addresses reads no file in place, and nothing of it is looked at here.
-    if !cog::is_local_file(path) || path.contains('#') || cache::ceiling_for(path) != Reach::Local {
-        return false;
+
+    if !cog::is_local_file(path) || cache::ceiling_for(path) != Reach::Local {
+        return Err(AdmissionRefusal::NotLocalTiff);
+    }
+    // A `#` would be taken for a look's start by the in-place reader.
+    if path.contains('#') {
+        return Err(AdmissionRefusal::PathFragment);
     }
     let p = Path::new(path);
-    if !p.is_file() || raster::pam::read(p).is_some() || raster::world::beside(p).is_some() {
-        return false;
+    if !p.is_file() {
+        return Err(AdmissionRefusal::NotLocalTiff);
     }
-    // A header kept for the file is read again only when the file has changed since (see
-    // `cog::with_info`), so its tiles stay while it hasn't.
-    let tiled = cog::info_blocking(path).is_ok_and(|info| {
-        let l = &info.layout;
-        let full = l.levels.first().map_or(0, |f| u64::from(f.width) * u64::from(f.height));
-        let samples = full.saturating_mul(l.bands.max(1) as u64);
-        let lossless = l.lost.is_empty() && l.described.as_ref().is_none_or(|d| d.lost.is_empty());
-        samples > held_whole() as u64 && lossless && cog::raster::overview_level(&info).is_some()
-    });
-    if !tiled {
-        cog::forget_local_file(path);
+    if raster::pam::read(p).is_some() {
+        return Err(AdmissionRefusal::Pam);
     }
-    tiled
+    if raster::world::beside(p).is_some() {
+        return Err(AdmissionRefusal::WorldFile);
+    }
+    cog::probe_local_open(path, local_layout_admission).map_err(AdmissionRefusal::Header)?
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_layout_admission(info: &crate::render::rustgis_tiles::cog::Info) -> Result<(), AdmissionRefusal> {
+    use crate::render::rustgis_tiles::cog;
+    let layout = &info.layout;
+    let pixels = layout.levels.first().map_or(0, |f| u64::from(f.width) * u64::from(f.height));
+    let samples = pixels.saturating_mul(layout.bands.max(1) as u64);
+    if samples <= held_whole() as u64 {
+        return Err(AdmissionRefusal::BelowThreshold);
+    }
+    if layout.strips {
+        return Err(AdmissionRefusal::Strips);
+    }
+    if !layout.scan_complete {
+        // The parser reports why it stopped before appending any notices about skipped
+        // images. Use that detail without publishing a loss from a reader we did not use.
+        let detail = layout.scan_stop_reason().unwrap_or_default();
+        return Err(AdmissionRefusal::IncompleteScan(detail.to_string()));
+    }
+    if let Some(detail) = layout.lost.texts().chain(layout.described.iter().flat_map(|d| d.lost.texts())).next() {
+        return Err(AdmissionRefusal::HeaderNotice(detail.to_string()));
+    }
+    cog::raster::overview_choice(info).map_err(AdmissionRefusal::OverviewLimit)?;
+    Ok(())
 }
 
 /// The key [`add_path`]'s read of `path` (a PDF's `page`) is taken by (see [`super::reads`]): a
@@ -2286,6 +2439,42 @@ fn like_name(p: &Value) -> Result<Option<&str>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_held_overview_has_one_coded_notice_with_or_without_an_admission_reason() {
+        use rustgis_data::loss::LossCode;
+        let mut raster = Raster::new(
+            "height",
+            2,
+            2,
+            vec![vec![15.0; 4]],
+            raster::GeoTransform { origin_x: 10.0, origin_y: 46.0, pixel_width: 0.5, pixel_height: -0.5 },
+            raster::Crs::LonLat,
+            None,
+            raster::ColorHint::Gray,
+            "UInt8",
+        )
+        .unwrap();
+        raster.overview = Some((8, 8));
+        for reason in [None, Some(AdmissionRefusal::Pam.message())] {
+            let mut session = Session::new(crate::Project::default());
+            let mark = session.notice_mark();
+            let has_reason = reason.is_some();
+            let read = ReadRaster { raster: raster.clone(), admission: RasterAdmission::Held(reason) };
+            let result = add_path_read(&mut session, "height.tif", None, None, false, None, Ok(read)).unwrap();
+            let notices = session.notices_since(mark);
+            assert_eq!(notices.len(), 1, "{notices:?}");
+            let notice = &notices[0];
+            assert_eq!(notice.loss(), Some(LossCode::ApproximatedOverview));
+            assert!(notice.text.contains("2 × 2 overview of the 8 × 8 raster"), "{}", notice.text);
+            assert_eq!(result.get("inPlaceReason").is_some(), has_reason);
+            if has_reason {
+                let reason = result["inPlaceReason"].as_str().unwrap();
+                assert!(reason.contains(".aux.xml") && notice.text.contains(reason));
+            }
+        }
+    }
 
     /// Identify gives each band's value in full, whatever its size (#2761).
     #[test]

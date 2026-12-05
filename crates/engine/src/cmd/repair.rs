@@ -339,7 +339,7 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
                 return Err(stale());
             }
             let name = l.name.clone();
-            super::raster::read_notices(s, &name, &mut new);
+            super::raster::read_notices(s, &name, &mut new, None);
             // A reloaded Zarr store: reads begun before it are not joined by its new requests.
             if let Some(zt) = &new.time_zarr {
                 s.zarr_reads.forget_shared(Some(&zt.store));

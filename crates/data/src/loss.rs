@@ -167,6 +167,12 @@ loss_codes! {
         "A layer's mask was cleared because the destination map has no compatible mask layer by that name.",
         "Copy or add the mask layer with the layer it masks."
     ),
+    DroppedTransparencyMask => (
+        "dropped.transparency-mask",
+        Dropped,
+        "A TIFF's internal transparency mask was left out, so masked pixels show their stored values.",
+        "Read the TIFF whole if it fits, or make a smaller copy that retains its transparency mask."
+    ),
     DroppedPhotoPosition => (
         "dropped.photo-position",
         Dropped,
