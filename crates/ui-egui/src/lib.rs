@@ -125,6 +125,7 @@ mod saveprompt;
 mod scriptcolor;
 mod scriptcomplete;
 mod scriptfind;
+mod scriptwindow;
 pub use scriptfind::FindChords;
 mod searchbox;
 mod serviceui;
@@ -4675,7 +4676,11 @@ impl RustGisApp {
             "ui.annotationClassColours" => annotation_classes::colours(self)?,
             "ui.pane.editing" => toggle_right(&mut self.ui, RightPane::Editing),
             "ui.pane.design" => toggle_right(&mut self.ui, RightPane::Design),
-            "ui.pane.script" => toggle_right(&mut self.ui, RightPane::Script),
+            "ui.pane.script" => {
+                toggle_right(&mut self.ui, RightPane::Script);
+                self.workflow.script_window.forward = self.ui.right == Some(RightPane::Script);
+            }
+            "ui.script.window" => scriptwindow::command(self, p)?,
             // The Directions pane; with "from"/"to" (and "via", "mode"), opened on that route.
             "ui.pane.directions" if p.get("from").is_some() || p.get("to").is_some() => navui::open_with(self, p),
             "ui.pane.directions" => toggle_right(&mut self.ui, RightPane::Directions),
@@ -8435,7 +8440,10 @@ impl RustGisApp {
         graphicformat::save_draft(self);
         dialogs::show(self, &ctx);
         layerchooser::show(self, &ctx);
-        analysispane::script_details(self, &ctx);
+        if !scriptwindow::owns_details(self, &ctx) {
+            analysispane::script_details(self, &ctx);
+        }
+        scriptwindow::show(self, &ctx);
         mapview::confirm_delete(self, &ctx);
         autosave::offer(self, &ctx);
         saveprompt::show(self, &ctx);

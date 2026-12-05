@@ -31,11 +31,49 @@ type Field = (Id, Option<CCursorRange>);
 /// the field a paste is on its way to, with the clipboard's text when the browser has read it.
 #[derive(Default)]
 pub struct FieldMenu {
+    /// The window the menu's field is in: each window's pass leaves another's menu alone.
+    viewport: egui::ViewportId,
     field: Option<Field>,
     picked: Option<(Field, Edit)>,
-    kept: Option<(Id, CCursorRange)>,
+    kept: Option<(egui::ViewportId, Id, CCursorRange)>,
     surrender: Option<SurrenderFocusOn>,
     pasting: Option<(Field, Slot<Result<String, String>>)>,
+}
+
+impl FieldMenu {
+    /// Whether a menu, or what was picked in it, is another window's than `ctx`'s.
+    fn elsewhere(&self, ctx: &Context) -> bool {
+        (self.field.is_some() || self.picked.is_some() || self.pasting.is_some()) && self.viewport != ctx.viewport_id()
+    }
+
+    /// Closes the menu of window `viewport`, which the user left. A row already picked is still
+    /// played.
+    pub(crate) fn leave(&mut self, viewport: egui::ViewportId) {
+        if self.viewport == viewport {
+            self.field = None;
+        }
+    }
+
+    /// Drops what the menu holds for window `viewport`, which is going away: no pass of it is left
+    /// to close the menu, and the next one gives the fields their focus rule back.
+    pub(crate) fn forget(&mut self, viewport: egui::ViewportId) {
+        if self.viewport == viewport {
+            (self.field, self.picked, self.pasting) = (None, None, None);
+        }
+    }
+}
+
+/// Leaves the menu open on a field of another window, as a right click there does.
+#[cfg(test)]
+pub(crate) fn open_elsewhere_for_tests(app: &mut RustGisApp) {
+    app.ui.field_menu.viewport = egui::ViewportId::from_hash_of("elsewhere");
+    app.ui.field_menu.field = Some((Id::unique("elsewhere"), None));
+}
+
+/// Whether the open menu's field has text selected.
+#[cfg(test)]
+pub(crate) fn selected_for_tests(app: &RustGisApp) -> Option<bool> {
+    app.ui.field_menu.field.map(|(_, range)| range.is_some_and(|r| !r.is_empty()))
 }
 
 /// At the start of a frame, before the shortcuts and the fields read the keys: Escape closes an
@@ -43,6 +81,12 @@ pub struct FieldMenu {
 /// the right button has its selection noted; the row picked in a field's menu is played to the
 /// field.
 pub fn play(app: &mut RustGisApp, ctx: &Context) {
+    if app.ui.field_menu.elsewhere(ctx) {
+        // This window's selection is noted all the same, before the press loses it: the click
+        // that takes the menu over comes after.
+        note_press(app, ctx);
+        return;
+    }
     // The clipboard's text the browser read for Paste, pasted into its field; or why not.
     let landed =
         app.ui.field_menu.pasting.as_ref().and_then(|(field, slot)| Some((*field, slot.lock().unwrap_or_else(|e| e.into_inner()).take()?)));
@@ -106,14 +150,8 @@ pub fn play(app: &mut RustGisApp, ctx: &Context) {
         refocus(ctx, field);
         menu.field = None;
     }
-    if ctx.input(|i| i.pointer.button_pressed(PointerButton::Secondary)) {
-        let hovered: Vec<Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
-        menu.kept = hovered.into_iter().find_map(|id| {
-            let range = crate::widgets::cursor_range(ctx, id)?;
-            (!range.is_empty()).then_some((id, range))
-        });
-    }
-    let Some((field, edit)) = menu.picked.take() else { return };
+    note_press(app, ctx);
+    let Some((field, edit)) = app.ui.field_menu.picked.take() else { return };
     refocus(ctx, field);
     // In the browser, the page reads the clipboard itself (the browser may ask first), and the
     // text is pasted when it comes.
@@ -144,6 +182,18 @@ pub fn play(app: &mut RustGisApp, ctx: &Context) {
     ctx.input_mut(|i| i.events.push(event));
 }
 
+/// Notes the selection of a field pressed with the right button, which egui replaces with the
+/// caret.
+fn note_press(app: &mut RustGisApp, ctx: &Context) {
+    if ctx.input(|i| i.pointer.button_pressed(PointerButton::Secondary)) {
+        let hovered: Vec<Id> = ctx.interaction_snapshot(|s| s.hovered.iter().copied().collect());
+        app.ui.field_menu.kept = hovered.into_iter().find_map(|id| {
+            let range = crate::widgets::cursor_range(ctx, id)?;
+            (!range.is_empty()).then_some((ctx.viewport_id(), id, range))
+        });
+    }
+}
+
 /// Gives `field` the focus (back, after Escape), with its selection.
 fn refocus(ctx: &Context, (id, range): Field) {
     if let Some(mut state) = TextEditState::load(ctx, id) {
@@ -161,6 +211,16 @@ fn refocus(ctx: &Context, (id, range): Field) {
 /// that one, and one in a popup (a ribbon button's form) has none: egui keeps one popup open, and
 /// the menu would close the form.
 pub fn show(app: &mut RustGisApp, ctx: &Context) {
+    if app.ui.field_menu.elsewhere(ctx) {
+        // A right click here takes the menu over.
+        if !ctx.input(|i| i.pointer.secondary_clicked()) {
+            // This window's pressed selection, noted by `play`.
+            keep_selection(app, ctx);
+            return;
+        }
+        let other = app.ui.field_menu.viewport;
+        app.ui.field_menu.forget(other);
+    }
     keep_selection(app, ctx);
     let (clicked, touched) = ctx.interaction_snapshot(|s| (s.clicked, s.long_touched));
     let right = clicked.filter(|_| ctx.input(|i| i.pointer.secondary_clicked())).or(touched);
@@ -172,6 +232,7 @@ pub fn show(app: &mut RustGisApp, ctx: &Context) {
         && (ours || !Popup::is_any_open(ctx))
     {
         app.ui.field_menu.field = Some((id, state.cursor.char_range()));
+        app.ui.field_menu.viewport = ctx.viewport_id();
     }
     let Some(field @ (id, range)) = app.ui.field_menu.field else { return };
     let Some(resp) = ctx.read_response(id) else {
@@ -203,7 +264,8 @@ pub fn show(app: &mut RustGisApp, ctx: &Context) {
 /// A field pressed with the right button within its selection (or at either end) keeps it, as in
 /// Windows: egui put the caret where it was pressed. Pressed elsewhere, the caret stays there.
 fn keep_selection(app: &mut RustGisApp, ctx: &Context) {
-    let Some((id, kept)) = app.ui.field_menu.kept.take() else { return };
+    // Another window's waits for its own pass.
+    let Some((_, id, kept)) = app.ui.field_menu.kept.take_if(|(viewport, ..)| *viewport == ctx.viewport_id()) else { return };
     let Some(mut state) = TextEditState::load(ctx, id) else { return };
     let Some(now) = state.cursor.char_range() else { return };
     let [from, to] = kept.sorted_cursors();

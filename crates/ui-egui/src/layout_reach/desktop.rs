@@ -166,6 +166,7 @@ fn surfaces() -> Vec<Surface> {
     let with_pane = |a: &RustGisApp| a.ui.right.is_some();
     // A script longer than the pane: the box grows to the buttons, which must stay in reach.
     all.push(Surface::new("pane Script, long script", vec![("ui.pane.script", Value::Null)], |a, _| a.ui.right == Some(RightPane::Script)));
+    all.push(Surface::new("Script window", vec![("ui.script.window", json!({"detached": true}))], |a, _| a.workflow.script_window.out));
     let open_assistant = || vec![("ui.pane.assistant", Value::Null)];
     all.push(Surface::new("assistant model and agents menu", open_assistant(), |a, _| {
         a.ui.right == Some(RightPane::Assistant) && !crate::agentthreads::in_pane(a)

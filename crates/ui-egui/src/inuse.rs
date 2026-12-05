@@ -208,6 +208,12 @@ pub fn pane(app: &RustGisApp) -> Pane {
     app.ui.in_use.pane
 }
 
+/// Puts `pane` in use, as a press in it does.
+#[cfg(test)]
+pub(crate) fn use_for_tests(app: &mut RustGisApp, pane: Pane) {
+    app.ui.in_use.pane = pane;
+}
+
 /// Whether a mouse button or a finger is down, by this frame's events.
 pub fn down(app: &RustGisApp) -> bool {
     app.ui.in_use.down != 0

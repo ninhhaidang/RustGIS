@@ -68,6 +68,8 @@ pub struct Workflow {
     script_landed: Option<web_time::Instant>,
     /// The Script box's find and replace bar.
     pub(crate) script_find: crate::scriptfind::Bar,
+    /// The Script editor in a window of its own.
+    pub(crate) script_window: crate::scriptwindow::Detached,
     /// The project the Script pane's script, results and count are for
     /// ([`rustgis_engine::Session::opened`]); `None` until the pane first shows.
     script_project: Option<u64>,
@@ -104,6 +106,13 @@ pub struct Workflow {
     /// lands through [`land_job`].
     #[cfg(not(target_arch = "wasm32"))]
     pub job: Option<Job>,
+}
+
+impl Workflow {
+    /// The project the Script pane's script is for.
+    pub(crate) fn script_project(&self) -> Option<u64> {
+        self.script_project
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -2162,6 +2171,16 @@ const SCRIPT_OUT_ROWS: f32 = 6.0;
 /// pane. Only a pane too short for the box's first lines and the buttons scrolls as a whole.
 pub fn script_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     start_over_in_another_project(app);
+    if app.workflow.script_window.out {
+        crate::scriptwindow::placeholder(app, ui);
+    } else {
+        script_editor(app, ui, t);
+    }
+}
+
+/// The hint, the box, its buttons and the last run's results: in the pane, or in the script's own
+/// window.
+pub(crate) fn script_editor(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     egui::Frame::NONE.inner_margin(egui::Margin::symmetric(12, 8)).show(ui, |ui| {
         // The hint above the box (two lines, in a narrow pane), the box's first lines, the rest.
         let hint = (ui.text_style_height(&egui::TextStyle::Small) + ui.spacing().item_spacing.y) * 2.0;
@@ -2178,7 +2197,7 @@ pub fn script_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// assistant, an agent): the pane starts blank, as the project does (#1511). Its script, results
 /// and count were for what was closed. A run still to land from it is left by the read jobs, and
 /// [`script_ran`] keeps it out of the pane; its notice stays among the session's.
-fn start_over_in_another_project(app: &mut RustGisApp) {
+pub(crate) fn start_over_in_another_project(app: &mut RustGisApp) {
     let opened = app.session.opened;
     if app.workflow.script_project.is_some_and(|p| p != opened) {
         clear_script(app);
@@ -2235,8 +2254,14 @@ pub(crate) fn open_script(app: &mut RustGisApp, ctx: &egui::Context, script: Str
     start_over_in_another_project(app);
     clear_script(app);
     app.workflow.script = script;
-    app.ui.open_right(crate::RightPane::Script);
-    ctx.memory_mut(|m| m.request_focus(box_id));
+    app.workflow.script_window.forward = true;
+    if app.workflow.script_window.out {
+        // The box is the other window's, whose own pass gives it the keys.
+        app.workflow.script_focus_requested = true;
+    } else {
+        app.ui.open_right(crate::RightPane::Script);
+        ctx.memory_mut(|m| m.request_focus(box_id));
+    }
 }
 
 /// Load…: a script file read into the Script pane in place of its script ([`open_script`]). In
@@ -2519,6 +2544,9 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
     // With the find bar open the box keeps Escape too, to close it, rather than drop the focus.
     let mut filter = crate::scriptcomplete::filter(ui, box_id);
     filter.escape |= app.workflow.script_find.is_open();
+    // In a window of its own the lines are numbered, as a run's error names them.
+    let detached = app.workflow.script_window.out;
+    let numbers = if detached { crate::scriptwindow::numbers_width(ui, &app.workflow.script) } else { 0 };
     let out = egui::ScrollArea::vertical().id_salt("script_box").max_height(room).auto_shrink([false, true]).show(ui, |ui| {
         let out = egui::TextEdit::multiline(&mut app.workflow.script)
             .id(box_id)
@@ -2527,9 +2555,13 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
             .layouter(&mut layouter)
             .desired_rows(SCRIPT_MIN_ROWS)
             .desired_width(f32::INFINITY)
+            .margin(egui::Margin { left: numbers.max(4), right: 4, top: 2, bottom: 2 })
             .hint_text("map.goToXY {\"lon\": 2.35, \"lat\": 48.85, \"scale\": 5000000}\nselect.byAttributes {\"layer\": \"Cities\", \"where\": \"pop_max > 1000000\"}")
             .show(ui);
         crate::scriptfind::paint(ui, &out, &app.workflow.script, &mut app.workflow.script_find);
+        if numbers > 0 {
+            crate::scriptwindow::paint_numbers(ui, &out, f32::from(numbers));
+        }
         // Asked by a click on the error, taken every frame: one that doesn't show the stop (a key
         // typed) drops it, rather than leaving it for a later stop.
         let go = ui.data_mut(|d| d.remove_temp::<bool>(box_id.with("go_to_stopped"))).is_some();
@@ -2622,6 +2654,14 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
         }
         if clear.clicked() {
             clear_keeping_undo(app, ui, box_id);
+        }
+        let (label, hover) = if detached {
+            (tl!("Attach"), tl!("Put the editor back in the side pane"))
+        } else {
+            (tl!("Detach"), tl!("Edit the script in a window of its own, with line numbers"))
+        };
+        if ui.button(label).on_hover_text(hover).clicked() {
+            let _ = app.run("ui.script.window", serde_json::json!({"detached": !detached}));
         }
     });
     // How tall the buttons' row was: it wraps in a narrow pane, and the box leaves it room.
