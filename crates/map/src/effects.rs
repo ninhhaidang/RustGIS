@@ -119,12 +119,107 @@ impl ValueMask {
     }
 }
 
-/// Points drawn as bins coloured by how many fall in each.
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+/// Points drawn as bins coloured by how many fall in each, or as a heat map.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Aggregation {
     pub hexagons: bool,
     /// Bin size in points.
     pub size: f64,
+    /// Drawn as a heat map in place of bins (#882 piece 8b, #2522). `hexagons` and `size` are kept
+    /// so the Aggregation menu's bins return to them; `layer.aggregation` with a bin shape and no
+    /// `size` takes 24 points. A project saving one requires `heat-map`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heat: Option<HeatMap>,
+}
+
+impl Aggregation {
+    /// Hexagon or square bins `size` points across.
+    pub fn bins(hexagons: bool, size: f64) -> Self {
+        Aggregation { hexagons, size, heat: None }
+    }
+}
+
+/// The smallest and largest heat map radius in points, and in metres.
+pub const HEAT_RADIUS_POINTS: (f64, f64) = (1.0, 200.0);
+pub const HEAT_RADIUS_METRES: (f64, f64) = (0.01, 1_000_000.0);
+
+/// A heat map: each point spreads its weight over a disc of `radius` with a quartic (biweight)
+/// kernel, `(1 - (d/r)²)²`, as QGIS's heat map renderer does; the sum at each pixel is coloured on
+/// `ramp` from 0 to `max`, the low end fading to transparent so what is beneath shows through.
+/// It is worked out again for every frame at the view's resolution, so it follows the zoom.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct HeatMap {
+    /// The kernel's radius, in points on the page ([`HEAT_RADIUS_POINTS`]), or in metres on the
+    /// ground with `metres` ([`HEAT_RADIUS_METRES`]).
+    pub radius: f64,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub metres: bool,
+    /// Each point's weight: a numeric field's name or an expression in the language of
+    /// [`rustgis_data::query`]; a point whose weight is no number, or below 0, adds nothing.
+    /// None: 1 for every point. An expression is worked out again on every frame, as the heat is,
+    /// for each point within a radius of the view.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub weight: Option<String>,
+    /// The density drawn at the ramp's end; None: the densest pixel of the frame.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max: Option<f64>,
+    #[serde(default = "heat_ramp")]
+    pub ramp: crate::Ramp,
+}
+
+fn heat_ramp() -> crate::Ramp {
+    crate::Ramp::Inferno
+}
+
+impl Default for HeatMap {
+    fn default() -> Self {
+        HeatMap { radius: 20.0, metres: false, weight: None, max: None, ramp: heat_ramp() }
+    }
+}
+
+impl HeatMap {
+    /// Why the settings can't be drawn, if they can't: a radius outside its range, or a maximum
+    /// that isn't a number above 0.
+    pub fn check(&self) -> Result<(), String> {
+        let (lo, hi) = if self.metres { HEAT_RADIUS_METRES } else { HEAT_RADIUS_POINTS };
+        if !(self.radius.is_finite() && (lo..=hi).contains(&self.radius)) {
+            let unit = if self.metres { "metres" } else { "points" };
+            return Err(format!("radius is {lo} to {hi} {unit}"));
+        }
+        if self.max.is_some_and(|m| !(m.is_finite() && m > 0.0)) {
+            return Err("max is a number above 0, or null for the densest pixel of the view".into());
+        }
+        Ok(())
+    }
+
+    /// The radius drawn: the saved one held to its range (a file edited by hand may hold any
+    /// number; not a number: the default), as [`HeatMap::check`] would have it.
+    pub fn drawn_radius(&self) -> f64 {
+        let (lo, hi) = if self.metres { HEAT_RADIUS_METRES } else { HEAT_RADIUS_POINTS };
+        if self.radius.is_finite() {
+            self.radius.clamp(lo, hi)
+        } else if self.metres {
+            1000.0
+        } else {
+            HeatMap::default().radius
+        }
+    }
+
+    /// The maximum drawn: the saved one when it is a number above 0, else the densest place.
+    pub fn drawn_max(&self) -> Option<f64> {
+        self.max.filter(|m| m.is_finite() && *m > 0.0)
+    }
+
+    /// The kernel's value at `d2`, the squared distance over the squared radius: 1 at the
+    /// centre, 0 from the radius on.
+    pub fn kernel(d2: f32) -> f32 {
+        if d2 >= 1.0 {
+            0.0
+        } else {
+            let k = 1.0 - d2;
+            k * k
+        }
+    }
 }
 
 /// How polygons rise above the map, drawn as an oblique 2.5D view.

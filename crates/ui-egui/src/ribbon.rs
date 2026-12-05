@@ -4727,6 +4727,8 @@ pub(crate) fn raster_mask_form(ui: &mut Ui, app: &mut RustGisApp, layer: &rustgi
 /// Masking, display filters, aggregation and extrusion for feature layers.
 fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map::Layer) {
     let gt = layer.geometry_type();
+    // A heat map's settings get a column of their own: a fourth row would run into the caption.
+    let heat = layer.aggregation.as_ref().and_then(|a| a.heat.clone()).filter(|_| gt == GeometryType::Point);
     group(ui, "Drawing Effects", |ui| {
         col(ui, |ui| {
             mask_menu(ui, app, layer);
@@ -4756,22 +4758,43 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
                 }
             });
             if gt == GeometryType::Point {
-                let cur = layer.aggregation;
-                small_menu(ui, app, "count", "Aggregation", "Draw points as bins coloured by how many fall in each.", move |ui, app| {
-                    for (label, shape) in [("None", "none"), ("Hexagons", "hexagon"), ("Squares", "square")] {
-                        let on = match shape {
-                            "none" => cur.is_none(),
-                            "hexagon" => cur.is_some_and(|a| a.hexagons),
-                            _ => cur.is_some_and(|a| !a.hexagons),
-                        };
-                        if ui.radio(on, tl!(label)).clicked() {
-                            let _ = app.run("layer.aggregation", json!({"shape": shape, "size": cur.map_or(24.0, |a| a.size)}));
-                            ui.close();
+                let cur = layer.aggregation.clone();
+                small_menu(
+                    ui,
+                    app,
+                    "count",
+                    "Aggregation",
+                    "Draw points as bins coloured by how many fall in each, or as a heat map.",
+                    move |ui, app| {
+                        for (label, shape) in [("None", "none"), ("Hexagons", "hexagon"), ("Squares", "square"), ("Heat Map", "heatmap")] {
+                            let on = match (shape, &cur) {
+                                ("none", c) => c.is_none(),
+                                ("heatmap", Some(a)) => a.heat.is_some(),
+                                ("hexagon", Some(a)) => a.heat.is_none() && a.hexagons,
+                                ("square", Some(a)) => a.heat.is_none() && !a.hexagons,
+                                _ => false,
+                            };
+                            if ui.radio(on, tl!(label)).clicked() {
+                                let p = match shape {
+                                    "heatmap" | "none" => json!({"shape": shape}),
+                                    _ => json!({"shape": shape, "size": cur.as_ref().map_or(24.0, |a| a.size)}),
+                                };
+                                let _ = app.run("layer.aggregation", p);
+                                ui.close();
+                            }
                         }
-                    }
-                });
+                    },
+                );
             }
         });
+        if let Some(heat) = heat {
+            let (id, numeric) = (layer.id, numeric_fields(layer));
+            col(ui, |ui| {
+                small_form_menu(ui, app, "count", "Heat Map", "The heat map's radius, weight, maximum and colours.", move |ui, app| {
+                    heat_map_controls(app, ui, id, &heat, &numeric)
+                });
+            });
+        }
     });
     if gt == GeometryType::Polygon {
         let x = layer.extrusion.clone();
@@ -4857,6 +4880,111 @@ fn effects_groups(app: &mut RustGisApp, ui: &mut Ui, layer: &rustgis_engine::map
             });
         }
     }
+}
+
+/// A heat map's settings on layer `id` (#882 piece 8b): its radius and unit, the weight field,
+/// the maximum (automatic or fixed) and the colour ramp, each sent to `layer.aggregation` as it
+/// changes (a drag when it is let go).
+fn heat_map_controls(app: &mut RustGisApp, ui: &mut Ui, id: u32, heat: &rustgis_engine::map::effects::HeatMap, fields: &[String]) {
+    use rustgis_engine::map::effects::{HEAT_RADIUS_METRES, HEAT_RADIUS_POINTS};
+    let set = |app: &mut RustGisApp, mut p: serde_json::Value| {
+        p["layer"] = json!(id);
+        p["shape"] = json!("heatmap");
+        let _ = app.run("layer.aggregation", p);
+    };
+    ui.horizontal(|ui| {
+        let input_label = ui.label(tl!("Radius"));
+        // The radius drawn: a stored one out of range (edited by hand) shows as held.
+        let shown = heat.drawn_radius();
+        let mut r = shown;
+        let drag = Dragged::lend(ui, egui::Id::unique(("heat_radius", id)), &mut r);
+        let (lo, hi) = if heat.metres { HEAT_RADIUS_METRES } else { HEAT_RADIUS_POINTS };
+        let resp = ui
+            .add(egui::DragValue::new(&mut r).update_while_editing(false).range(lo..=hi).speed(shown * 0.02).suffix(if heat.metres {
+                " m"
+            } else {
+                " pt"
+            }))
+            .labelled_by(input_label.id);
+        if drag.settled(ui, &resp, &mut r) && r != shown {
+            set(app, json!({"radius": r}));
+        }
+    });
+    ui.horizontal(|ui| {
+        if ui.radio(!heat.metres, tl!("Points")).on_hover_text(tl!("The same size on the screen at every zoom.")).clicked() && heat.metres {
+            set(app, json!({"radiusUnit": "points"}));
+        }
+        if ui.radio(heat.metres, tl!("Metres")).on_hover_text(tl!("The same ground at every zoom.")).clicked() && !heat.metres {
+            set(app, json!({"radiusUnit": "metres"}));
+        }
+    });
+    let none = tl!("None (1 each)").to_string();
+    // A quoted field name shows as the name the menu lists.
+    let shown = heat.weight.as_deref().map(|w| match w.strip_prefix('"').and_then(|w| w.strip_suffix('"')) {
+        Some(name) if !name.contains('"') || name.contains("\"\"") => name.replace("\"\"", "\""),
+        _ => w.to_string(),
+    });
+    egui::ComboBox::from_label(tl!("Weight")).selected_text(shown.unwrap_or_else(|| none.clone())).show_ui(ui, |ui| {
+        if ui.selectable_label(heat.weight.is_none(), &none).clicked() {
+            set(app, json!({"weight": null}));
+        }
+        for f in fields {
+            // Quoted, so a name with a space or a sign in it ("Pop total") reads as the field.
+            let quoted = format!("\"{}\"", f.replace('"', "\"\""));
+            let chosen = heat.weight.as_deref().is_some_and(|w| w == f || w == quoted);
+            if ui.selectable_label(chosen, f).clicked() {
+                set(app, json!({"weight": quoted}));
+            }
+        }
+    });
+    // The maximum drawn: a stored one that isn't above 0 shows as the densest place.
+    let drawn_max = heat.drawn_max();
+    let mut fixed = drawn_max.is_some();
+    if ui
+        .checkbox(&mut fixed, tl!("Fixed maximum"))
+        .on_hover_text(tl!(
+            "Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view."
+        ))
+        .changed()
+    {
+        set(app, json!({"max": if fixed { json!(1.0) } else { json!(null) }}));
+    }
+    if let Some(m) = drawn_max {
+        ui.horizontal(|ui| {
+            let input_label = ui.label(tl!("Maximum"));
+            let mut v = m;
+            let drag = Dragged::lend(ui, egui::Id::unique(("heat_max", id)), &mut v);
+            let resp = ui
+                .add(
+                    egui::DragValue::new(&mut v)
+                        .update_while_editing(false)
+                        .range(1e-9..=1e12)
+                        // A stored maximum past the drag's range (set by command) shows as it is.
+                        .clamp_existing_to_range(false)
+                        .speed(m * 0.02),
+                )
+                .labelled_by(input_label.id)
+                .on_hover_text(tl!("A lone point of weight 1 gives 1 at its centre."));
+            if drag.settled(ui, &resp, &mut v) && v != m {
+                set(app, json!({"max": v}));
+            }
+        });
+    }
+    let custom: Vec<rustgis_engine::map::Ramp> =
+        app.session.project.ramps.iter().map(|r| rustgis_engine::map::Ramp::Custom(Box::new(r.clone()))).collect();
+    let current = if matches!(heat.ramp, rustgis_engine::map::Ramp::Custom(_)) {
+        heat.ramp.label().to_string()
+    } else {
+        tl!(heat.ramp.label()).to_string()
+    };
+    egui::ComboBox::from_label(tl!("Colours")).selected_text(current).show_ui(ui, |ui| {
+        for r in rustgis_engine::map::Ramp::ALL.into_iter().chain(custom) {
+            let label = if matches!(r, rustgis_engine::map::Ramp::Custom(_)) { r.label().to_string() } else { tl!(r.label()).to_string() };
+            if ui.selectable_label(r == heat.ramp, label).clicked() {
+                set(app, json!({"ramp": r.name()}));
+            }
+        }
+    });
 }
 
 /// The names of `layer`'s numeric fields: what an extrusion's height or base can be read from.

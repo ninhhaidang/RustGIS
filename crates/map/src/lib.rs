@@ -2064,7 +2064,7 @@ impl Layer {
     /// A legend's colour classes with the sizes of [`Layer::size_by`] after them, where it applies:
     /// the smallest, middle and largest value, drawn as the first class is. No size rows for a field
     /// the layer doesn't have, which the map can't size by either, under a Size expression, or while
-    /// its points are aggregated into bins, which are drawn instead of them. Proportional Symbols'
+    /// its points are aggregated (bins or a heat map), drawn instead of them. Proportional Symbols'
     /// own rows carry the layer's marks at each size. A line layer's rows show its widths (none
     /// under a Width expression): after its classes, or in place of its single symbol's row.
     pub fn with_size_legend(&self, mut entries: Vec<symbology::LegendEntry>) -> Vec<symbology::LegendEntry> {

@@ -824,7 +824,7 @@ mod tests {
         assert_eq!(l.with_size_legend(l.renderer.legend()).len(), 6);
         l.size_by = Some(by.clone());
         // Nor do bins, drawn instead of the points while they're aggregated.
-        l.aggregation = Some(crate::effects::Aggregation { hexagons: true, size: 24.0 });
+        l.aggregation = Some(crate::effects::Aggregation::bins(true, 24.0));
         assert_eq!(l.with_size_legend(l.renderer.legend()).len(), 6);
         l.aggregation = None;
         // Size samples use the first class's own marks, scaled just as on the map.
@@ -986,7 +986,7 @@ mod tests {
         l.symbol_by.stroke_width = None;
         // Only points are binned: lines kept under an aggregation setting (a source replaced) draw
         // their widths, and the legend lists them.
-        l.aggregation = Some(crate::effects::Aggregation { hexagons: true, size: 24.0 });
+        l.aggregation = Some(crate::effects::Aggregation::bins(true, 24.0));
         assert_eq!(l.styler(None).symbol(2).stroke_width, mapped);
         assert!(l.with_size_legend(Vec::new()).iter().any(|e| e.sized), "the widths the map draws");
         l.aggregation = None;

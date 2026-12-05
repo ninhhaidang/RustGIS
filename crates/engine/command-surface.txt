@@ -226,7 +226,7 @@ layer.addSample name
 layer.addSql sql name? database? password? crs? stream? ran?
 layer.addUrl url bytes? format? name? layer? zoom? x? y? wkt? crs? encoding? delimiter? paperSpace? blocks? stream? as? pdfLayers? fields? whole? cog? bbox? cellSize? cube? start? end? unit? interval? dates? connection? allPages? service? bounds? from? fromDocument? anonymous? coverage? coverageCrs? request?
 layer.addZarr path url variable? index? cells? bbox? crs? name? time? start? end? ran? summary? anonymous?
-layer.aggregation layer? shape size?
+layer.aggregation layer? shape size? radius? radiusUnit? weight? max? ramp?
 layer.blend layer? mode
 layer.classStyle layer? value? create? field? index? other? color? outline? label?
 layer.clearDiagram layer?

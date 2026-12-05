@@ -93,7 +93,8 @@ to apply its detected bounds, or enter the **Values** drawn smallest and largest
 line with the value, as GeoLibre and MapLibre size circles. Values past either end take that end's
 size; a feature whose value is empty or not a number keeps its class's size. A final size of zero
 draws no marker. A web style or web layer shared from it draws the classes' sizes, and says so;
-while its points are aggregated into bins, the bins are drawn instead, and that is said too.
+while its points are aggregated into bins or drawn as a heat map, those are drawn instead, and that
+is said too.
 The legend lists the
 classes, then the smallest, middle and largest size. Switching to another renderer keeps the
 setting unused, for when you switch back; a **Size** by expression, if set, wins over it. By
@@ -1076,7 +1077,7 @@ the Layers pane, it changes what that pane shows, not the layer, so it isn't a s
 
 On the **Style** tab, **Masking** shows a layer only inside another layer's polygons;
 **Display Filters** show different features at different scales (a SQL condition per scale
-range); **Aggregation** draws points as hexagon or square bins coloured by count.
+range); **Aggregation** draws points as hexagon or square bins coloured by count, or as a heat map.
 **Extrusion** raises polygons by a constant height or numeric field (in metres), multiplied by
 **Factor**, with **Face Culling**, **Lighting** and **Cast Shadow** controls. It draws in an
 oblique view on an untilted flat map and in perspective on a tilted map; the globe draws the
@@ -1084,6 +1085,39 @@ polygons flat. See [Rotating and tilting the map](maps.md#navigating). On a tilt
 swiped layer's extrusions stand up only where its ground shows them, each by the ground at its
 footprint's middle: a building across the mask's edge or the swipe divider stands up whole or not
 at all.
+
+**Aggregation › Heat Map** draws a point layer's density: each point spreads its weight over a disc
+with a quartic kernel, and the sums are coloured on a colour ramp whose lowest fifth fades in from
+transparent, so what lies beneath shows through. It is worked out again for every view, so it
+follows the zoom, in the window, exports and layouts alike. The **Heat Map** menu beside
+**Aggregation** sets:
+
+- **Radius**, in **Points** (the same size on the screen at every zoom; 20 by default, 1 to 200)
+  or **Metres** (the same ground at every zoom, 0.01 to 1,000,000);
+- **Weight**, a numeric field (the `layer.aggregation` command also takes an expression of
+  fields); with none, each point counts 1. A point whose weight is no number, or below 0, adds
+  nothing. On a layer too large to read whole for this, a weight that gives no number for the
+  points read is said rather than refused;
+- **Fixed maximum**: off, the densest place in the view takes the ramp's end; on, the density you
+  set does, so maps of several places compare. A lone point of weight 1 gives 1 at its centre;
+- **Colours**, any colour ramp, the project's own among them (Inferno by default).
+
+```text
+layer.aggregation={"layer":"Museums","shape":"heatmap","radius":30,"weight":"visitors"}
+layer.aggregation={"layer":"Museums","shape":"heatmap","radiusUnit":"metres","radius":500,"max":10}
+layer.aggregation={"layer":"Museums","shape":"heatmap","weight":"visitors / 1000","ramp":"Viridis"}
+```
+
+The command's `weight` can also be an expression; a heat map key left out keeps the layer's heat
+map setting, except that `radiusUnit` given without `radius` and changing the unit takes that
+unit's default radius (20 points or 1000 metres), and a heat map saved with a radius or maximum out of range (a file edited
+by hand) saves what it draws with at its next change: a radius out of range held to its range, a
+maximum not above 0 replaced by the densest place (a valid maximum stays). `shape` left out turns
+aggregation off, a bin shape without `size` takes 24 points, and a key of another shape (a heat
+map key with `"shape": "none"` or no `shape`) is refused unless it is `null`; `size` given with
+`"none"` is ignored, as before heat maps. A
+project, map or layer file with a heat map lists the `heat-map` capability, so a RustGIS from
+before it refuses the file instead of drawing bins.
 
 An extrusion can stand on a **base**: its walls rise from the base to the base plus the height,
 so a balcony or a bridge floats above the ground. The base is a numeric field's value (such as the

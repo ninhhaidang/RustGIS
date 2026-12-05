@@ -2071,7 +2071,7 @@ fn a_polygon_layer_carrying_an_aggregation_still_keeps_off_its_outlines() {
     let here = free(&m, &v);
     let id = edge_through(&mut m, &v, here, 5);
     let l = m.layer_mut(id).unwrap();
-    l.aggregation = Some(rustgis_map::effects::Aggregation { hexagons: true, size: 20.0 });
+    l.aggregation = Some(rustgis_map::effects::Aggregation::bins(true, 20.0));
     assert!(l.takes_obstacle_weight());
     assert!(placed(&mut m, &v).is_none_or(|p| !near(p, here)));
 }

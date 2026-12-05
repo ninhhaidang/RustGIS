@@ -258,8 +258,9 @@ pub(crate) fn hidden_text(l: &rustgis_map::Layer) -> Option<String> {
     let name = crate::project::short_name(&l.name);
     match l.geometry_type() {
         GeometryType::Point if l.aggregation.is_some() => Some(format!(
-            "Layer '{}': its diagram doesn't show while its points are aggregated into bins; turn Aggregation off to see it",
-            name
+            "Layer '{}': its diagram doesn't show while its points are {}; turn Aggregation off to see it",
+            name,
+            aggregated_as(l)
         )),
         // Given on the globe too, which draws the polygons flat with their charts: the map may
         // be made flat and tilted later.
@@ -269,6 +270,12 @@ pub(crate) fn hidden_text(l: &rustgis_map::Layer) -> Option<String> {
         )),
         _ => None,
     }
+}
+
+/// How a point layer under an aggregation setting is drawn, for the notices that say what doesn't
+/// show: "aggregated into bins", or "drawn as a heat map" (#882 piece 8b).
+pub(crate) fn aggregated_as(l: &rustgis_map::Layer) -> &'static str {
+    if l.aggregation.as_ref().is_some_and(|a| a.heat.is_some()) { "drawn as a heat map" } else { "aggregated into bins" }
 }
 
 /// The range of the categories' sums over `ds`'s features, which a scaled size grows over: (0, 1)

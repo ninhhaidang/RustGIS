@@ -1964,7 +1964,7 @@ mod tests {
         // neither.
         h.state_mut().session.run("layer.select", &json!({"layer": cities})).unwrap();
         h.state_mut().session.map_mut().layer_mut(cities).unwrap().aggregation =
-            Some(rustgis_engine::map::effects::Aggregation { hexagons: true, size: 20.0 });
+            Some(rustgis_engine::map::effects::Aggregation::bins(true, 20.0));
         h.run();
         assert!(h.query_by_role_and_label(Role::SpinButton, LABEL).is_none(), "no row for a cluster layer");
         h.state_mut().session.map_mut().layer_mut(cities).unwrap().aggregation = None;

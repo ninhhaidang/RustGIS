@@ -189,7 +189,7 @@ fn complete_chunks_accumulate_point_bins_across_boundaries() {
     let mut m = Map::new("test");
     m.add_dataset(ds);
     m.camera = Camera::new(Coord::new(0.0, 0.0), 30.0);
-    m.layers[0].aggregation = Some(rustgis_map::effects::Aggregation { size: 18.0, hexagons: false });
+    m.layers[0].aggregation = Some(rustgis_map::effects::Aggregation::bins(false, 18.0));
     m.layers[0].selection = vec![0];
     let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: m.camera, sky: false };
     let expected = render(&mut m.clone(), &view).unwrap();
@@ -201,6 +201,38 @@ fn complete_chunks_accumulate_point_bins_across_boundaries() {
         assert!(
             got.pixmap.data() == expected.pixmap.data(),
             "aggregation changed across chunks: {:?}",
+            got.pixmap.data().iter().zip(expected.pixmap.data()).position(|(a, b)| a != b)
+        );
+    }
+}
+
+/// A heat map read in place sums every batch's points before it is coloured (#882 piece 8b):
+/// the picture is the one the whole layer gives, however the source cuts its chunks.
+#[test]
+fn complete_chunks_accumulate_a_heat_map_across_boundaries() {
+    let mut ds = Dataset::new("points", GeometryType::Point, vec![]);
+    for i in 0..211 {
+        ds.push(Some(Geometry::Point(Coord::new((i % 13) as f64 * 0.002, (i % 7) as f64 * 0.002))), vec![]);
+    }
+    let mut m = Map::new("test");
+    m.add_dataset(ds);
+    m.camera = Camera::new(Coord::new(0.0, 0.0), 30.0);
+    // Weighed by `@row_number`, which keeps its place in the layer in every chunk.
+    let heat = rustgis_map::effects::HeatMap { radius: 12.0, weight: Some("@row_number".into()), ..Default::default() };
+    m.layers[0].aggregation =
+        Some(rustgis_map::effects::Aggregation { heat: Some(heat), ..rustgis_map::effects::Aggregation::bins(true, 24.0) });
+    let view = View { width: 320.0, height: 240.0, pixels_per_point: 1.0, camera: m.camera, sky: false };
+    let expected = render(&mut m.clone(), &view).unwrap();
+    let mut hidden = m.clone();
+    hidden.layers[0].visible = false;
+    assert!(render(&mut hidden, &view).unwrap().pixmap.data() != expected.pixmap.data(), "the heat map draws");
+    for size in [1, 17, 300] {
+        let mut actual = m.clone();
+        actual.layers[0] = streamed(&m.layers[0], size);
+        let got = render(&mut actual, &view).unwrap();
+        assert!(
+            got.pixmap.data() == expected.pixmap.data(),
+            "the heat map changed across chunks of {size}: {:?}",
             got.pixmap.data().iter().zip(expected.pixmap.data()).position(|(a, b)| a != b)
         );
     }

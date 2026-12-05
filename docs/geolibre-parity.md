@@ -117,9 +117,9 @@ _GeoLibre: docs/features.md › Layers, styling, and labels; docs/user-guide/sty
   which QGIS's rule-based renderers import, scale ranges as `@map_scale`; display filters are
   per-scale clauses; a rule renderer edited as rules is missing
   (_Roadmap: style and map_).
-- [ ] **Heatmap and point-clustering renderers**. Partial: hexagon/square aggregation; kernel density
-  is implemented as an analysis tool, while dynamic heatmap and point-clustering renderers remain outstanding
-  (_Roadmap: style and map_).
+- [ ] **Heatmap and point-clustering renderers**. Partial: hexagon/square aggregation and heat maps
+  (Style › Aggregation › Heat Map, worked out for every view); kernel density is also an analysis
+  tool, while point-clustering renderers remain outstanding (_Roadmap: style and map_).
 - [x] **More classification methods**: standard deviation, geometric interval, manual breaks.
 - [ ] **Symbol library**: a marker library, custom SVG/PNG markers, fill patterns, pie/donut/bar
   diagrams, arrow lines, inverted-polygon masks, geometry generators. Partial: 5 marker shapes,

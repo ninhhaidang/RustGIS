@@ -64,6 +64,8 @@ mod cube_strips;
 #[path = "tests/plugin_summaries.rs"]
 mod plugin_summaries;
 
+#[path = "tests/heat_map.rs"]
+mod heat_map;
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
 mod label_stack;
@@ -3976,7 +3978,7 @@ fn a_line_layer_is_widened_by_a_field() {
     assert_eq!((width_of(&s, 1), width_of(&s, 3), width_of(&s, 5)), (0.5, 3.25, 6.0));
     // Only points are binned: lines kept under an aggregation setting (a point layer's source
     // replaced by lines) draw their widths, and nothing says they're hidden.
-    s.map_mut().layer_mut(id).unwrap().aggregation = Some(rustgis_map::effects::Aggregation { hexagons: true, size: 24.0 });
+    s.map_mut().layer_mut(id).unwrap().aggregation = Some(rustgis_map::effects::Aggregation::bins(true, 24.0));
     let mark = s.notice_mark();
     s.run("layer.sizeBy", &json!({"layer": "Rivers", "field": "order"})).unwrap();
     assert!(!s.notices_since(mark).iter().any(|n| n.text.contains("aggregated")), "no bins to hide the widths");
@@ -33446,6 +33448,47 @@ fn repair_source_checks_the_extrusion_base_field() {
     std::fs::remove_dir_all(dir).ok();
 }
 
+/// A replacement source must keep the field a heat map weighs by, as a number (#882 piece 8b).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn repair_source_checks_the_heat_map_weight() {
+    use rustgis_data::{Coord, Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    let point = || Some(Geometry::Point(Coord::new(8.5, 47.4)));
+    let mut data = Dataset::new("Visits", GeometryType::Point, vec![Field::new("visits", FieldType::Double)]);
+    data.push(point(), vec![Value::Float(3.0)]);
+    let mut session = Session::new(Project::default());
+    let id = session.map_mut().add_dataset(data);
+    session.run("layer.aggregation", &json!({"layer":id, "shape":"heatmap", "weight":"visits"})).unwrap();
+    let layer = session.map_mut().layer_mut(id).unwrap();
+    layer.labels.default.field.clear();
+    let dir = std::env::temp_dir().join(format!("rustgis-heat-repair-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let old = dir.join("old.fgb");
+    std::fs::write(&old, rustgis_data::source::fgb::write(&layer.dataset).unwrap()).unwrap();
+    let handle = rustgis_data::source::open_path(&old, None).unwrap();
+    layer.source = Some(rustgis_map::source::SourceLayer::from_path(old.display().to_string(), None, handle));
+    let mut without = Dataset::new("Visits", GeometryType::Point, vec![]);
+    without.push(point(), vec![]);
+    let mut text = Dataset::new("Visits", GeometryType::Point, vec![Field::new("visits", FieldType::Text)]);
+    text.push(point(), vec![Value::Text("many".into())]);
+    for (name, replacement, expected) in [
+        ("without", without, "has no field visits, which Visits's heat map weight reads"),
+        ("text", text, "field visits must remain numeric for Visits's heat map weight"),
+    ] {
+        let new = dir.join(format!("{name}.fgb"));
+        std::fs::write(&new, rustgis_data::source::fgb::write(&replacement).unwrap()).unwrap();
+        let error = session.run("layer.repairSource", &json!({"layer":id,"path":new})).unwrap_err();
+        assert!(error.contains(expected), "{name}: {error}");
+    }
+    // An expression of the field is held to the same.
+    session.run("layer.aggregation", &json!({"layer":id, "shape":"heatmap", "weight":"visits * 2"})).unwrap();
+    let error = session.run("layer.repairSource", &json!({"layer":id,"path":dir.join("text.fgb")})).unwrap_err();
+    assert!(error.contains("field visits must remain numeric"), "{error}");
+    let error = session.run("layer.repairSource", &json!({"layer":id,"path":dir.join("without.fgb")})).unwrap_err();
+    assert!(error.contains("has no field visits, which Visits's heat map weight reads"), "{error}");
+    std::fs::remove_dir_all(dir).ok();
+}
+
 /// A layer on a linked file whose fields `KEEP` and `keep` differ only by case (#3560).
 #[cfg(not(target_arch = "wasm32"))]
 fn case_folded_fixture(dir: &std::path::Path, keep_upper: rustgis_data::FieldType) -> (Session, u32, rustgis_data::Dataset) {
@@ -43783,6 +43826,7 @@ fn expression_keys_are_marked_by_their_type() {
         "labels.by text",
         "labels.class.add where",
         "labels.class.update where",
+        "layer.aggregation weight",
         "layer.definitionQuery where",
         "layer.symbolBy angle",
         "layer.symbolBy fill",
@@ -47194,6 +47238,69 @@ fn ogc_refresh_clears_a_size_mapping_whose_field_goes() {
     assert_eq!(said(&s), 1);
     s.run("edit.undo", &Value::Null).unwrap();
     assert!(s.map().layer(layer).unwrap().size_by.is_some(), "undo brings it back");
+}
+
+/// A refresh that drops the field a heat map is weighed by counts each point 1 and says so; one
+/// that keeps it keeps the weight without a word (#882 piece 8b).
+#[test]
+fn ogc_refresh_clears_a_heat_map_weight_whose_field_goes() {
+    use ogc_server::{ITEMS, Server, fixture_features};
+    let server = Server::group_fixture();
+    let features = |properties: Value| {
+        let mut doc: Value = serde_json::from_str(fixture_features()).unwrap();
+        doc["features"][0]["properties"] = properties;
+        doc.to_string()
+    };
+    server.set(ITEMS, &features(json!({"name":"Place", "value":12})));
+    let mut s = Session::new(Project::default());
+    let group = s.run("service.import", &json!({"url":server.root()})).unwrap()["group"].clone();
+    let layer = s.map().layer_by_name("Places").unwrap().id;
+    s.run("layer.aggregation", &json!({"layer":layer, "shape":"heatmap", "weight":"value * 2"})).unwrap();
+    let weight = |s: &Session| s.map().layer(layer).unwrap().aggregation.as_ref().and_then(|a| a.heat.as_ref()?.weight.clone());
+    let said = |s: &Session| s.notices.iter().filter(|n| n.text.contains("count each point 1 (1: Places)")).count();
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    assert_eq!(weight(&s).as_deref(), Some("value * 2"));
+    assert_eq!(said(&s), 0);
+    server.set(ITEMS, &features(json!({"name":"Place"})));
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    assert_eq!(weight(&s), None);
+    assert!(s.map().layer(layer).unwrap().aggregation.as_ref().is_some_and(|a| a.heat.is_some()), "still a heat map");
+    assert_eq!(said(&s), 1);
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(weight(&s).as_deref(), Some("value * 2"), "undo brings it back");
+    // A field the service now gives as text with no numbers weighs nothing either: cleared, said.
+    s.run("layer.aggregation", &json!({"layer":layer, "shape":"heatmap", "weight":"value"})).unwrap();
+    server.set(ITEMS, &features(json!({"name":"Place", "value":"twelve"})));
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    assert_eq!(weight(&s), None);
+    assert_eq!(said(&s), 2);
+    // Nor one whose values have all gone empty.
+    server.set(ITEMS, &features(json!({"name":"Place", "value":12})));
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    s.run("layer.aggregation", &json!({"layer":layer, "shape":"heatmap", "weight":"value"})).unwrap();
+    server.set(ITEMS, &features(json!({"name":"Place", "value":null})));
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    assert_eq!(weight(&s), None);
+    assert_eq!(said(&s), 3);
+    // Nor one the service now gives no rows.
+    server.set(ITEMS, &features(json!({"name":"Place", "value":12})));
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    s.run("layer.aggregation", &json!({"layer":layer, "shape":"heatmap", "weight":"value"})).unwrap();
+    server.set(ITEMS, &json!({"type":"FeatureCollection","features":[]}).to_string());
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    assert_eq!(weight(&s), None);
+    assert_eq!(said(&s), 4);
+    // An answer the service cut short keeps the weight, even when the points it gave lack its
+    // field: those it left out might hold it.
+    server.set(ITEMS, &features(json!({"name":"Place", "value":12})));
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    s.run("layer.aggregation", &json!({"layer":layer, "shape":"heatmap", "weight":"value"})).unwrap();
+    let mut cut: Value = serde_json::from_str(&features(json!({"name":"Place"}))).unwrap();
+    cut["exceededTransferLimit"] = json!(true);
+    server.set(ITEMS, &cut.to_string());
+    s.run("service.refresh", &json!({"group":group})).unwrap();
+    assert_eq!(weight(&s).as_deref(), Some("value"));
+    assert_eq!(said(&s), 4);
 }
 
 #[test]

@@ -202,7 +202,9 @@ fn download(_: &mut Session, _: &str, _: &str, _: usize, _: bool) -> Result<Vec<
     Err("the browser must supply downloaded feature responses".into())
 }
 
-fn read(s: &mut Session, p: &Value) -> Result<(Value, Vec<(ServiceChild, Dataset, bool)>), String> {
+/// Each read is its child, its features, whether it is read anonymously and whether the service
+/// cut its answer short.
+fn read(s: &mut Session, p: &Value) -> Result<(Value, Vec<(ServiceChild, Dataset, bool, bool)>), String> {
     let (listing, public) = listing(s, p)?;
     if listing.get("next").is_some() {
         return Err("complete service discovery before importing or refreshing".into());
@@ -242,6 +244,7 @@ fn read(s: &mut Session, p: &Value) -> Result<(Value, Vec<(ServiceChild, Dataset
         // The collection's bounds, from the listing: none read leaves the axes as they come.
         let bounds = super::bounds_of(layer.get("bbox")).ok().flatten();
         let (bytes, cut) = super::placed_answer(s, url, bytes, bounds);
+        let partial = cut.is_some();
         cuts.extend(cut.map(|note| format!("{name}: {note}")));
         let text = std::str::from_utf8(&bytes).map_err(|e| format!("{name}: {e}"))?;
         let (mut dataset, report) = rustgis_data::io::read_geojson(text, name).map_err(|e| format!("{name}: {e}"))?;
@@ -261,6 +264,7 @@ fn read(s: &mut Session, p: &Value) -> Result<(Value, Vec<(ServiceChild, Dataset
             },
             dataset,
             layer.get("anonymous").and_then(Value::as_bool) == Some(true),
+            partial,
         ));
     }
     say_cuts(s, &cuts);
@@ -307,7 +311,7 @@ fn import(s: &mut Session, p: &Value) -> CmdResult {
     }
     let mut children = Vec::new();
     let mut extent = rustgis_geom::Extent::EMPTY;
-    for (mut child, dataset, anonymous) in reads {
+    for (mut child, dataset, anonymous, _) in reads {
         child.layer = crate::cmd::layer::add_dataset(s, dataset);
         if let Some(request) = listing.get("request") {
             record_connection(s, child.layer, request, anonymous);
@@ -346,7 +350,7 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     if !s.map().service_groups.iter().any(|g| g.id == old.id) {
         return Err("the group was removed".into());
     }
-    let read_count = |name: &str| reads.iter().filter(|(c, _, _)| c.collection == name).count();
+    let read_count = |name: &str| reads.iter().filter(|(c, _, _, _)| c.collection == name).count();
     let old_count = |name: &str| old.children.iter().filter(|c| c.collection == name).count();
     // A child refresh updates that child. A group refresh keeps a child whose collection is at the
     // same source, or else whose collection id is unique on both sides (the source address may
@@ -355,7 +359,7 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
         Some(id) => reads.iter().map(|_| Some(id)).collect(),
         None => reads
             .iter()
-            .map(|(child, _, _)| {
+            .map(|(child, _, _, _)| {
                 old.children
                     .iter()
                     .find(|c| c.collection == child.collection && super::same_address(&c.source_url, &child.source_url))
@@ -373,9 +377,11 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
     let mut notes = Vec::new();
     let mut singled = Vec::new();
     let mut size_cleared = Vec::new();
+    let mut heat_cleared = Vec::new();
+    let mut heat_unchecked = Vec::new();
     let mut area_notes = Vec::new();
     let mut moved = 0;
-    for ((mut child, mut dataset, anonymous), existing) in reads.into_iter().zip(matches) {
+    for ((mut child, mut dataset, anonymous, partial), existing) in reads.into_iter().zip(matches) {
         let existing = existing.and_then(|id| s.map_mut().layer_mut(id));
         if let Some(layer) = existing {
             if dataset.geometry_type == rustgis_data::GeometryType::None {
@@ -409,6 +415,28 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             if layer.size_by.as_ref().is_some_and(|by| !numeric(&by.field)) {
                 layer.size_by = None;
                 size_cleared.push(layer.name.clone());
+            }
+            // A heat map's weight that no longer reads, or reads a field the service now gives as text
+            // with no numbers, would weigh nothing: each point counts 1 again, as deleting its field
+            // does (#882 piece 8b). An answer the service cut short keeps the weight: the points it
+            // left out might hold its field and weigh, and the next whole answer judges it.
+            if let Some(h) = layer.aggregation.as_mut().and_then(|a| a.heat.as_mut())
+                && let Some(w) = h.weight.as_deref()
+            {
+                use crate::cmd::effects::Weighing;
+                let weighing = match rustgis_data::query::parse_fields(w, &layer.dataset) {
+                    _ if partial => Weighing::Weighs,
+                    Err(_) => Weighing::Nothing(String::new()),
+                    Ok(e) => crate::cmd::effects::weighs_nothing_after_refresh(w, &e, &layer.dataset),
+                };
+                match weighing {
+                    Weighing::Weighs => {}
+                    Weighing::Nothing(_) => {
+                        h.weight = None;
+                        heat_cleared.push(layer.name.clone());
+                    }
+                    Weighing::Unchecked(named, read) => heat_unchecked.push((layer.name.clone(), named, read)),
+                }
             }
             // (Labels by a text expression that still reads need no field.)
             let reads = |t: &Option<String>, ds: &rustgis_data::Dataset| {
@@ -495,6 +523,33 @@ fn refresh(s: &mut Session, p: &Value) -> CmdResult {
             ),
             false,
         );
+    }
+    if !heat_cleared.is_empty() {
+        s.notify(
+            format!(
+                "heat maps whose weight no longer reads against the refreshed fields, or reads a field that holds no numbers, count each point 1 ({}: {})",
+                heat_cleared.len(),
+                heat_cleared.join(", ")
+            ),
+            false,
+        );
+    }
+    // One notice of the kind: a lone layer's names its weight and the points read, several are
+    // counted and named.
+    match heat_unchecked.as_slice() {
+        [] => {}
+        [(layer, named, read)] => s.notify_text(crate::cmd::effects::unchecked_weight_note(layer, named, *read), false),
+        several => {
+            let names: Vec<&str> = several.iter().map(|(layer, _, _)| layer.as_str()).collect();
+            s.notify(
+                format!(
+                    "heat maps whose weight gives no number for the points read to check it may draw nothing; a layer this large isn't read whole for this ({}: {})",
+                    names.len(),
+                    names.join(", ")
+                ),
+                false,
+            );
+        }
     }
     if !size_cleared.is_empty() {
         s.notify(

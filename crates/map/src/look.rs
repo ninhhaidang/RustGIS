@@ -136,7 +136,7 @@ fn bare(layer: &Layer) -> Layer {
         mask: mask.clone(),
         raster_mask: raster_mask.clone(),
         display_filters: display_filters.clone(),
-        aggregation: *aggregation,
+        aggregation: aggregation.clone(),
         extrusion: extrusion.clone(),
         line_strokes: line_strokes.clone(),
         fill_layers: fill_layers.clone(),

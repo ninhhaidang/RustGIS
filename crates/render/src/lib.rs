@@ -988,6 +988,45 @@ pub(crate) fn dash_steps(d: &rustgis_map::symbology::Dash, ppp: f32, path: &tiny
     Some(steps)
 }
 
+/// Adds a layer's points to a heat map's grid, each by its `weight` (a numeric field or an
+/// expression, compiled against `ds`; none: 1 each). A weight that doesn't read against the
+/// layer's fields adds nothing: the layer then draws no heat, as `layer.aggregation` refuses it.
+fn add_heat(
+    grid: &mut effects::HeatGrid,
+    ctx: &Ctx,
+    ds: &rustgis_data::Dataset,
+    geoms: &[Option<&Geometry>],
+    rows: &[bool],
+    weight: Option<&str>,
+    env: &Env,
+) {
+    match weight.map(|text| rustgis_data::query::parse_fields(text, ds)) {
+        None => grid.add(ctx, geoms, rows, |_| Some(1.0)),
+        Some(Ok(e)) => {
+            // The chunk's own environment: `@row_number` counts from the layer's first row however
+            // it is read, and `@map_scale` is the drawing's.
+            grid.add(ctx, geoms, rows, |row| rustgis_data::query::value(&e, ds, row, env).as_f64().map(|v| v.min(f32::MAX as f64) as f32));
+        }
+        Some(Err(_)) => {}
+    }
+}
+
+/// Draws a point layer's aggregation once all its points are in: its heat map, else its bins.
+fn draw_aggregate(
+    pm: &mut Canvas,
+    ctx: &Ctx,
+    a: &rustgis_map::effects::Aggregation,
+    base: &Symbol,
+    bins: &effects::AggregationBins,
+    heat: Option<&effects::HeatGrid>,
+) {
+    match (&a.heat, heat) {
+        (Some(h), Some(grid)) => grid.draw(pm, h),
+        (Some(_), None) => {}
+        (None, _) => bins.draw(pm, ctx, a, base),
+    }
+}
+
 struct Ctx<'a> {
     view: &'a View,
     ppp: f32,
@@ -6084,6 +6123,8 @@ fn render_frame(
         };
         let direct = !offscreen;
         let mut bins = effects::AggregationBins::default();
+        // A heat map's densities, made at the first batch that has points to add.
+        let mut heat_grid: Option<effects::HeatGrid> = None;
         let mut aggregate_symbol = None;
         // Only selected geometry is retained; paint directly after the whole layer to avoid
         // a second full-size canvas and transparent-intermediate rounding differences.
@@ -6198,6 +6239,8 @@ fn render_frame(
             // Everything below only reads the layer: borrow rather than copy its data each frame.
             let layer: &rustgis_map::Layer = layer;
             // Its symbol by expression, compiled once for the drawing (none: the layer's own).
+            // A heat map's weight reads the chunk's environment too (`@row_number`, `@map_scale`).
+            let heat_env = layer.aggregation.as_ref().and_then(|a| a.heat.as_ref()).map(|_| chunk_style_env.clone());
             let styler = layer.styler_with(chunk_style_env);
             // A label is named by its feature's id, not its row: a lock holds through edits that
             // move rows (#1046).
@@ -6405,10 +6448,25 @@ fn render_frame(
             let mut drawn_here = true;
             if !gpu_done {
                 let dest = if direct { &mut pm } else { &mut target };
-                let aggregate = layer.aggregation.filter(|_| layer.bins_points());
+                let aggregate = layer.aggregation.as_ref().filter(|_| layer.bins_points());
                 let extrude = layer.extrusion.as_ref().filter(|_| layer.geometry_type() == GeometryType::Polygon && globe.is_none());
                 if let Some(a) = aggregate {
-                    bins.add((w, h), ctx, &geoms, &rows, a);
+                    if let Some(heat) = &a.heat {
+                        let radius_px = if heat.metres {
+                            heat.drawn_radius() * view.pixels_per_point / (map_ground_res(view, &flat) * body)
+                        } else {
+                            heat.drawn_radius() * ctx.ppp as f64
+                        };
+                        if heat_grid.is_none() {
+                            heat_grid = effects::HeatGrid::new((w, h), radius_px as f32);
+                        }
+                        // (`heat_env` is there whenever the layer has a heat map.)
+                        if let (Some(grid), Some(env)) = (&mut heat_grid, &heat_env) {
+                            add_heat(grid, ctx, ds_ptr, &geoms, &rows, heat.weight.as_deref(), env);
+                        }
+                    } else {
+                        bins.add((w, h), ctx, &geoms, &rows, a);
+                    }
                     aggregate_symbol.get_or_insert_with(|| layer.symbol(0));
                 } else if extrude.is_some() && matches!(labels_to, Labels::Tilted(..)) {
                     // Stood up in perspective over the tilted view (`render_tilted`); its labels still
@@ -6589,8 +6647,8 @@ fn render_frame(
                 layer_drew |= drawn_here;
             }
             if !complete_source {
-                if let (Some(a), Some(base)) = (layer.aggregation, aggregate_symbol) {
-                    bins.draw(if direct { &mut pm } else { &mut target }, ctx, a, &base);
+                if let (Some(a), Some(base)) = (&layer.aggregation, aggregate_symbol) {
+                    draw_aggregate(if direct { &mut pm } else { &mut target }, ctx, a, &base, &bins, heat_grid.as_ref());
                 }
                 // The water layer's shore band, over its fill and with its opacity, mask and blend.
                 if let Some((water, darkness)) = &shore {
@@ -8259,8 +8317,8 @@ fn render_frame(
             dest.place(sheet, Transform::identity(), 1.0, rustgis_map::effects::Blend::Normal, None);
         }
         if complete_source {
-            if let (Some(a), Some(base)) = (layer.aggregation, aggregate_symbol) {
-                bins.draw(if direct { &mut pm } else { &mut target }, ctx, a, &base);
+            if let (Some(a), Some(base)) = (&layer.aggregation, aggregate_symbol) {
+                draw_aggregate(if direct { &mut pm } else { &mut target }, ctx, a, &base, &bins, heat_grid.as_ref());
             }
             // The water layer's shore band, over its fill and with its opacity, mask and blend.
             if let Some((water, darkness)) = &shore {
@@ -16164,7 +16222,7 @@ mod tests {
         m.layer_mut(id).unwrap().reference_scale = None;
         // A point layer seen flat draws as before, and an aggregation stays on the ground.
         if let Some(l) = m.layer_mut(id) {
-            l.aggregation = Some(rustgis_map::effects::Aggregation { hexagons: true, size: 20.0 });
+            l.aggregation = Some(rustgis_map::effects::Aggregation::bins(true, 20.0));
         }
         assert!(upright_markers(&mut m, &view, 0.3).is_empty());
     }
@@ -16272,7 +16330,7 @@ mod tests {
         assert!(magentas(&r) > 30, "the tilted point's chart: {} px", magentas(&r));
         // Aggregated, the points draw their bins and no chart (the notice says so).
         if let Some(l) = m.layer_mut(id) {
-            l.aggregation = Some(rustgis_map::effects::Aggregation { hexagons: true, size: 24.0 });
+            l.aggregation = Some(rustgis_map::effects::Aggregation::bins(true, 24.0));
         }
         let r = render(&mut m, &flat).unwrap();
         assert_eq!(magentas(&r), 0, "no chart on aggregated points");
@@ -19823,6 +19881,9 @@ mod tests {
 
 #[cfg(test)]
 mod stream_tests;
+
+#[cfg(test)]
+mod heat_tests;
 
 #[cfg(test)]
 mod budget_tests;

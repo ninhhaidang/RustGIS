@@ -1359,6 +1359,7 @@
           "project-open-layout",
           "label-obstacles",
           "line-width-by-field",
+          "heat-map",
           "raster-relief-preset"
         ],
         "type": "string"
@@ -1530,6 +1531,7 @@
     "project-open-layout",
     "label-obstacles",
     "line-width-by-field",
+    "heat-map",
     "raster-relief-preset"
   ],
   "x-rustgis-reads-format": 2,

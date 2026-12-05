@@ -75,7 +75,7 @@ fn only_a_layer_that_draws_its_features_is_an_obstacle() {
     let err = s.run("labels.placement", &json!({"layer": "Cities", "obstacleWeight": 5})).unwrap_err();
     assert!(err.to_string().contains("graphics"), "{err}");
     s.map_mut().layer_mut(cities).unwrap().graphics = false;
-    s.map_mut().layer_mut(cities).unwrap().aggregation = Some(rustgis_map::effects::Aggregation { hexagons: true, size: 20.0 });
+    s.map_mut().layer_mut(cities).unwrap().aggregation = Some(rustgis_map::effects::Aggregation::bins(true, 20.0));
     let err = s.run("labels.placement", &json!({"layer": "Cities", "obstacleWeight": 5})).unwrap_err();
     assert!(err.to_string().contains("cluster"), "{err}");
     assert_eq!(weight(&s, cities), 0);

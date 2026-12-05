@@ -1497,8 +1497,8 @@ fn field_alias(s: &mut Session, p: &Json) -> CmdResult {
 
 /// `edit.deleteField`: removes a field and the references to it (symbology and its expressions
 /// by feature, labels and their expressions by feature, the data design, diagrams, the
-/// extrusion's height and base, the marker rotation), or refuses while the definition query, a
-/// display filter or the time slider reads it.
+/// extrusion's height and base, the marker rotation, a heat map's weight), or refuses while the
+/// definition query, a display filter or the time slider reads it.
 /// A standalone table's field just goes: nothing refers to it. Its rows are changed on the
 /// desktop worker ([`table_ahead`]), with progress and Cancel.
 fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
@@ -1549,6 +1549,8 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
             rustgis_map::design::RuleKind::Constraint => needs(&r.expression),
         })
         .collect();
+    // The heat map's weight that reads the field, found while it is there (#882 piece 8b).
+    let heat_read = l.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref()).is_some_and(needs);
     // The symbol's expressions by feature that read the field, found while it is there (#2081).
     let by = &l.symbol_by;
     let by_read = [&by.size, &by.fill, &by.stroke, &by.stroke_width, &by.angle].map(|t| t.as_deref().is_some_and(needs));
@@ -1784,6 +1786,12 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         l.marker_rotation = None;
         rotation_note = Some(format!("{}: its markers turned by the deleted field {removed}, so they are no longer turned", l.name));
     }
+    // Nor its heat map's weight: each point counts 1 again.
+    let mut heat_note = None;
+    if heat_read && let Some(h) = l.aggregation.as_mut().and_then(|a| a.heat.as_mut()) {
+        h.weight = None;
+        heat_note = Some(format!("{}: its heat map's weight read the deleted field {removed}, so each point counts 1", l.name));
+    }
     let mut size_note = None;
     if l.size_by.as_ref().is_some_and(|b| names_removed(&b.field)) {
         l.size_by = None;
@@ -1819,6 +1827,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
     for note in [
         plain(extrusion_note),
         plain(rotation_note),
+        plain(heat_note),
         plain(size_note),
         plain(by_note),
         plain(label_note),

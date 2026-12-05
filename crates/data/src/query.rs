@@ -662,6 +662,21 @@ pub fn reads_series_page(text: &str) -> bool {
         })
 }
 
+/// Whether the text reads a value only drawing gives (`@map_scale`/`$scale`, `@row_number`, the
+/// series page's), outside quotes: worked out with no map, it gives null where a drawing gives a
+/// value.
+pub fn reads_drawing_context(text: &str) -> bool {
+    lex(text).is_ok_and(|tokens| {
+        tokens.iter().any(|t| {
+            let Tok::Var(name) = t else { return false };
+            VARS.iter().any(|s| {
+                matches!(s.var, Var::MapScale | Var::RowNumber | Var::PageFeatureId | Var::PageName | Var::PageNumber)
+                    && s.names.iter().any(|n| n.eq_ignore_ascii_case(name))
+            })
+        })
+    })
+}
+
 /// Whether the text refers to a row number outside quotes.
 pub fn reads_row_number(text: &str) -> bool {
     text.contains('@')

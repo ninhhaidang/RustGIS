@@ -396,16 +396,71 @@ fn count<'a>(
 /// names, for the layers read whose diagram won't show (#1596), as `layer.diagram` says when it
 /// is set.
 pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -> Vec<(ReadPart, String)> {
+    let all: Vec<&rustgis_map::Layer> = layers.collect();
     let (mut binned, mut extruded) = (Vec::new(), Vec::new());
-    for l in layers.filter(|l| crate::cmd::diagram::hidden_text(l).is_some()) {
+    for l in all.iter().copied().filter(|l| crate::cmd::diagram::hidden_text(l).is_some()) {
         if l.geometry_type() == rustgis_data::GeometryType::Point { binned.push(&l.name) } else { extruded.push(&l.name) }
     }
     let mut notices = Vec::new();
     if !binned.is_empty() {
         notices.push(format!(
-            "{} layer(s) ({}): the diagram doesn't show while the points are aggregated into bins; turn Aggregation off to see it",
+            "{} layer(s) ({}): the diagram doesn't show while the points are aggregated into bins or drawn as a heat map; turn Aggregation off to see it",
             binned.len(),
             names(&binned)
+        ));
+    }
+    // A heat map edited by hand out of range is drawn with its radius held to the range, and a
+    // fixed maximum that isn't above 0 gives way to the densest place; each is said on its own,
+    // and kept as saved until the heat map is next changed. A weight that doesn't read weighs
+    // nothing (#882 piece 8b).
+    let (mut radius_held, mut max_dropped, mut unweighed, mut unchecked) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    // Only point layers draw a heat map; another layer's (its source changed) draws nothing from it.
+    for l in all.iter().filter(|l| l.geometry_type() == rustgis_data::GeometryType::Point) {
+        let Some(h) = l.aggregation.as_ref().and_then(|a| a.heat.as_ref()) else { continue };
+        if h.drawn_radius().to_bits() != h.radius.to_bits() {
+            radius_held.push(&l.name);
+        }
+        if h.max.is_some() && h.drawn_max().is_none() {
+            max_dropped.push(&l.name);
+        }
+        use crate::cmd::effects::Weighing;
+        let weighing = h.weight.as_deref().map_or(Weighing::Weighs, |w| match rustgis_data::query::parse_fields(w, &l.dataset) {
+            Err(_) => Weighing::Nothing(String::new()),
+            Ok(e) => crate::cmd::effects::weighs_nothing(w, &e, &l.dataset),
+        });
+        match weighing {
+            Weighing::Weighs => {}
+            Weighing::Nothing(_) => unweighed.push(&l.name),
+            Weighing::Unchecked(..) => unchecked.push(&l.name),
+        }
+    }
+    let mut heat_notes = Vec::new();
+    if !radius_held.is_empty() {
+        heat_notes.push(format!(
+            "{} layer(s) ({}): the heat map's radius is out of range, so it is drawn with the radius held to its range (the next change to the heat map keeps that radius)",
+            radius_held.len(),
+            names(&radius_held)
+        ));
+    }
+    if !max_dropped.is_empty() {
+        heat_notes.push(format!(
+            "{} layer(s) ({}): the heat map's fixed maximum isn't a number above 0, so the densest place in the view is its maximum (the next change to the heat map saves that)",
+            max_dropped.len(),
+            names(&max_dropped)
+        ));
+    }
+    if !unweighed.is_empty() {
+        heat_notes.push(format!(
+            "{} layer(s) ({}): the heat map's weight doesn't read against the layer's fields, or reads a field that holds no numbers, so nothing is drawn; set the weight again under Style › Aggregation › Heat Map",
+            unweighed.len(),
+            names(&unweighed)
+        ));
+    }
+    if !unchecked.is_empty() {
+        heat_notes.push(format!(
+            "{} layer(s) ({}): the heat map's weight gives no number for the points read to check it (a layer this large isn't read whole for this), so the map may draw nothing; check the weight under Style › Aggregation › Heat Map",
+            unchecked.len(),
+            names(&unchecked)
         ));
     }
     if !extruded.is_empty() {
@@ -415,7 +470,11 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
             names(&extruded)
         ));
     }
-    notices.into_iter().map(|m| (ReadPart::HiddenDiagrams, m)).collect()
+    notices
+        .into_iter()
+        .map(|m| (ReadPart::HiddenDiagrams, m))
+        .chain(heat_notes.into_iter().map(|m| (ReadPart::HiddenDiagrams, m)))
+        .collect()
 }
 
 /// The layers a notice names; the rest are counted.
