@@ -75,7 +75,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' && !inputs.release-build }}
       # Nextest's own checksums are verified by the action, as for the tools the other workflows
       # install; the version is pinned.
-      - uses: taiki-e/install-action@fe3acb53a98b62c772db35de75ce0e4595e7ca8c # v2
+      - uses: taiki-e/install-action@43dc658ea8a4fa76c68a84c0acd17c34169b6e2a # v2
         if: inputs.packages != 'none'
         with:
           tool: cargo-nextest@0.9.151
@@ -137,7 +137,7 @@ jobs:
         if: inputs.release-build
         run: cargo build --release --locked -p rustgis -p rustgis-cli
       # Last, so a disagreement here doesn't skip the doctests, layering check or release build.
-      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      - uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         if: matrix.os == 'ubuntu-latest' && github.workflow != 'Nightly' && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-analysis '))
       - name: Compare generated polygon overlays with GEOS
         if: matrix.os == 'ubuntu-latest' && github.workflow != 'Nightly' && (inputs.packages == '--workspace' || contains(format('{0} ', inputs.packages), '-p rustgis-analysis '))
