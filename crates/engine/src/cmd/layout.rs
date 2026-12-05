@@ -9,13 +9,13 @@ use rustgis_geom::{Coord, Extent};
 use rustgis_map::layout::{
     Arrange, ArrowStyle, Background, CHART_BAR, CHART_BARS, CHART_OUTLINE, COLORBAR_TEXT_PT, ChartForm, ChartOrder, ChartOutline,
     ClassLabels, CoordFormat, ElementKind, ExtentIndicator, FeatureCounts, FontFamily, FrameShape, GRID_LABEL_PT, Grid, GridEdges,
-    GridKind, GridStyle, Guides, LAYOUT_TEXT_SIZE, LINE_SPACING, LayerNames, Layout, LegendFit, LegendLevel, LegendSizes, LegendStyles,
-    LineDir, LineHead, MAX_CHART_BARS, MAX_CHART_DECIMALS, MAX_CHART_OUTLINE_WIDTH, MAX_COLORBAR_DECIMALS, MAX_COLORBAR_TICKS,
-    MAX_GRID_WIDTH, MAX_GUIDES, MAX_LEGEND_COLUMNS, MAX_LEGEND_LABEL_CHARS, MAX_LEGEND_LABELS, MAX_LINE_SPACING, MAX_SCALE_BEFORE_ZERO,
-    MAX_SCALE_DECIMALS, MAX_SCALE_DIVISIONS, MAX_SCALE_SUBDIVISIONS, MAX_SECTIONS, MAX_TICK_MM, MAX_UNIT_LABEL_CHARS, MIN_ELEMENT_MM,
-    MIN_LINE_SPACING, MapSeries, Orientation, PAGES, SCALE_BAR_TEXT_PT, ScaleBarFit, ScaleBarStyle, ScaleLabelPosition, ScaleUnits,
-    Section, SectionLine, TABLE_TEXT_PT, TEXT_HALO_PT, TextAlign, TextCase, TextHalo, TextVAlign, TickSide, UnitLabelPosition, fit_scale,
-    line_angle, line_at_angle, line_length,
+    GridKind, GridStyle, Guides, LAYOUT_TEXT_SIZE, LINE_SPACING, LayerNames, Layout, LegendFit, LegendLevel, LegendPatchShape, LegendSizes,
+    LegendStyles, LineDir, LineHead, MAX_CHART_BARS, MAX_CHART_DECIMALS, MAX_CHART_OUTLINE_WIDTH, MAX_COLORBAR_DECIMALS,
+    MAX_COLORBAR_TICKS, MAX_GRID_WIDTH, MAX_GUIDES, MAX_LEGEND_COLUMNS, MAX_LEGEND_LABEL_CHARS, MAX_LEGEND_LABELS, MAX_LINE_SPACING,
+    MAX_SCALE_BEFORE_ZERO, MAX_SCALE_DECIMALS, MAX_SCALE_DIVISIONS, MAX_SCALE_SUBDIVISIONS, MAX_SECTIONS, MAX_TICK_MM,
+    MAX_UNIT_LABEL_CHARS, MIN_ELEMENT_MM, MIN_LINE_SPACING, MapSeries, Orientation, PAGES, SCALE_BAR_TEXT_PT, ScaleBarFit, ScaleBarStyle,
+    ScaleLabelPosition, ScaleUnits, Section, SectionLine, TABLE_TEXT_PT, TEXT_HALO_PT, TextAlign, TextCase, TextHalo, TextVAlign, TickSide,
+    UnitLabelPosition, fit_scale, line_angle, line_at_angle, line_length,
 };
 use rustgis_map::report::StatKind;
 use rustgis_map::symbology::{Dash, MAX_DASH_STEP, MAX_DASH_STEPS};
@@ -49,7 +49,7 @@ pub(in crate::cmd) use legend::say_unfitted_legends_in;
 use legend::*;
 pub(crate) use legend::{
     legend_columns_param, legend_counts_param, legend_fit_param, legend_names_param, legend_one_row_param, legend_patch_height_param,
-    legend_patch_width_param, legend_sizes_param, legend_styles_param, legend_subtitle_param,
+    legend_patch_shape_param, legend_patch_width_param, legend_sizes_param, legend_styles_param, legend_subtitle_param,
 };
 mod picture;
 pub(crate) use picture::gives_picture;
@@ -236,6 +236,7 @@ pub fn commands() -> Vec<C> {
                 r##""textSize"?: points, 4 to 100 (legend: its layers' names and classes' labels, its title, rows, swatches and gaps following in proportion and a point symbol keeping the size the map draws it at; default 9; scaleBar: its labels, the room over the bar and between them following, the bar keeping its size; default 8; table: its text, its rows and columns following; default 8; colorbar: its labels, the bar making room for them; default 8; refused outside that range, and for other kinds unless null, as showNoData is), "##,
                 r##""classLabels"?: {"<layer>": {"<class label>": "<text>"}} (legend: its own text for a class, by the label the layer shows for it, up to 200 characters; the layer keeps its label; a layer or class it can't find is refused), "##,
                 r##""patchWidth"?: 4..100, "patchHeight"?: 3..100 (legend: the points a line, polygon or raster class row's patch is wide and tall at the default text size, 16 and 9 unless set; they grow with textSize; a point symbol keeps the size the map draws it at, and a legend of points only keeps the patch width's room before its labels; refused for other kinds), "##,
+                r##""patchShape"?: "rectangle"|"rounded"|"circle" (legend: the shape of a polygon, raster class or geometry-less row's patch, a rectangle unless set; rounded corners are a quarter of its shorter side, a circle is as wide as that side; refused for other kinds), "##,
                 r##""titleBold"?: bool, "titleColor"?: "#RRGGBB"|"#RRGGBBAA", "layerNameBold"?: bool, "layerNameColor"?: "#RRGGBB"|"#RRGGBBAA", "labelBold"?: bool, "labelColor"?: "#RRGGBB"|"#RRGGBBAA" (legend: the weight and colour of its title, of its layers' names and of its classes' labels; unset, the title and the names over classes are bold, the rest regular, all in the legend's ink; refused for other kinds), "##,
                 r##""titleSizeFactor"?, "layerNameSizeFactor"?, "labelSizeFactor"?: 0.5 to 3 (legend: how many times its usual size that level is drawn at, a larger one's rows growing with it; null gives it back; refused for other kinds), "##,
                 r##""sizes"?: "rows" (default) | "nested" (legend: a point layer's rows of marker sizes drawn as one block, the markers one inside another on a common base, each led to its value; refused for other kinds), "##,
@@ -365,6 +366,7 @@ pub fn commands() -> Vec<C> {
                 r##""textSize"?: points, 4 to 100 (legend, scaleBar, table, colorbar, as in layout.addElement, null giving each its default again; refused outside that range, and for other elements unless null), "##,
                 r##""showLayerNames"?: bool (legend, as in layout.addElement; null leaves it as it is), "##,
                 r##""patchWidth"?: 4..100, "patchHeight"?: 3..100 (legend, as in layout.addElement; null leaves each as it is), "##,
+                r##""patchShape"?: "rectangle"|"rounded"|"circle" (legend, as in layout.addElement; null leaves it as it is), "##,
                 r##""titleBold"?, "titleColor"?, "layerNameBold"?, "layerNameColor"?, "labelBold"?, "labelColor"? (legend, as in layout.addElement; null gives a level its own again, one not given stays), "##,
                 r##""titleSizeFactor"?, "layerNameSizeFactor"?, "labelSizeFactor"? (legend, as in layout.addElement; null gives a level its usual size, one not given stays), "##,
                 r##""sizes"?: "rows"|"nested" (legend, as in layout.addElement; null leaves it as it is), "##,
@@ -691,6 +693,7 @@ pub(crate) fn new_layout(s: &mut Session, p: &Value) -> CmdResult {
                     sizes: Default::default(),
                     patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
                     patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
+                    patch_shape: Default::default(),
                     font: Default::default(),
                     font_name: None,
                     styles: Default::default(),

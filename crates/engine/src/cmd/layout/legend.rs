@@ -397,6 +397,15 @@ fn patch_param(p: &Value, key: &str, range: &std::ops::RangeInclusive<f64>) -> R
     }
 }
 
+/// The refusal for `patchShape` on an element other than a legend.
+pub(in crate::cmd::layout) const ONLY_LEGEND_PATCH_SHAPE: &str = "only legends take patchShape";
+
+/// The `"patchShape"` a legend is given (#3835), a name (`null` is not given): the one reader the
+/// commands and the `layout-legend-patch-shape` capability check share.
+pub(crate) fn legend_patch_shape_param(p: &Value) -> Result<Option<LegendPatchShape>, String> {
+    given_choice(p, "patchShape", LegendPatchShape::from_name, "rectangle, rounded or circle")
+}
+
 /// The keys a legend's levels of text are styled by (#3676): each one's weight, colour and size,
 /// in the order of [`LegendStyles`]. `ElementKind::null_resets` lists each of them too, which the
 /// locked legend's test holds it to.

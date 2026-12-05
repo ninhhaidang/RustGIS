@@ -285,6 +285,74 @@ impl<'de> Deserialize<'de> for LegendSizes {
     }
 }
 
+/// The shape of the patch of a polygon, raster class or geometry-less row (#3835), within the
+/// patch's width and height.
+///
+/// `Invalid` is what a file's unknown name or wrong kind of value is read as; it is never kept:
+/// [`Layout::clamp`] sends it to the default and counts the element, and a save leaves it out, as
+/// it does the default.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum LegendPatchShape {
+    /// The whole patch.
+    #[default]
+    Rectangle,
+    /// The whole patch, its corners rounded by a quarter of its shorter side.
+    Rounded,
+    /// A circle as wide as the patch's shorter side, in its middle.
+    Circle,
+    /// A value read from a file that is not a name; repaired to the default on load.
+    #[doc(hidden)]
+    Invalid,
+}
+
+impl LegendPatchShape {
+    pub const ALL: [LegendPatchShape; 3] = [LegendPatchShape::Rectangle, LegendPatchShape::Rounded, LegendPatchShape::Circle];
+
+    pub fn code(self) -> &'static str {
+        match self {
+            LegendPatchShape::Rectangle | LegendPatchShape::Invalid => "rectangle",
+            LegendPatchShape::Rounded => "rounded",
+            LegendPatchShape::Circle => "circle",
+        }
+    }
+
+    /// `rectangle`, `rounded` or `circle` in any case, trimmed.
+    pub fn from_name(s: &str) -> Option<LegendPatchShape> {
+        let s = s.trim();
+        LegendPatchShape::ALL.into_iter().find(|v| v.code().eq_ignore_ascii_case(s))
+    }
+
+    /// This value, or the default where it is [`LegendPatchShape::Invalid`].
+    pub fn kept(self) -> LegendPatchShape {
+        if self == LegendPatchShape::Invalid { LegendPatchShape::default() } else { self }
+    }
+
+    /// Whether a save leaves it out: a rectangle, or a value that is not a name, which reads back
+    /// as one.
+    pub fn is_rectangle(&self) -> bool {
+        self.kept() == LegendPatchShape::Rectangle
+    }
+}
+
+impl Serialize for LegendPatchShape {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.kept().code())
+    }
+}
+
+impl<'de> Deserialize<'de> for LegendPatchShape {
+    /// A name as [`LegendPatchShape::from_name`] reads it; null as the default; anything else as
+    /// `Invalid`, so the read never fails and `Layout::clamp` repairs and counts it.
+    fn deserialize<D: serde::Deserializer<'de>>(d: D) -> Result<LegendPatchShape, D::Error> {
+        let v: Option<serde_json::Value> = Deserialize::deserialize(d)?;
+        Ok(match v {
+            None | Some(serde_json::Value::Null) => LegendPatchShape::default(),
+            Some(serde_json::Value::String(s)) => LegendPatchShape::from_name(&s).unwrap_or(LegendPatchShape::Invalid),
+            Some(_) => LegendPatchShape::Invalid,
+        })
+    }
+}
+
 /// Whether a legend shows each layer's name over the layer's classes.
 ///
 /// `Invalid` is what a file's value that is not `true` or `false` is read as; it is never kept:

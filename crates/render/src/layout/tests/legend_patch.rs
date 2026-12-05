@@ -32,7 +32,7 @@ fn red_box(pm: &Pixmap) -> (usize, usize) {
 }
 
 fn patch(width: f32, height: f32) -> Patch {
-    Patch { width, height }
+    Patch { width, height, ..Patch::default() }
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn a_patch_is_drawn_at_its_width_and_height() {
 #[test]
 fn a_patch_follows_the_legends_text_size_with_the_rest() {
     let map = red_polygon();
-    assert_eq!(patch(16.0, 9.0).across(2.0, 1.0), (32.0, 18.0));
+    assert_eq!(patch(16.0, 9.0).across(2.0, 1.0), PatchSize { width: 32.0, height: 18.0, shape: Default::default() });
     assert_eq!(red_box(&drawn(&map, patch(20.0, 12.0), 2.0, 1.0)), (40, 24));
 }
 

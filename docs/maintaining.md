@@ -483,6 +483,13 @@ require it too; `null` and the defaults need nothing. A saved `layout.import` or
 `report.existingTemplate` carrying such a legend requires it as well, and a layout file
 (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend whose area patches aren't rectangles (`patch_shape` on a legend element)
+require `layout-legend-patch-shape`, so an older reader refuses them instead of drawing rectangles
+and saving the legend again without the shape (#3835). Saved `layout.addElement` and
+`layout.update` commands whose `patchShape` is `rounded` or `circle` require it too; `rectangle`
+and `null` need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a
+legend requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend whose title, layer names or class labels have a weight or a colour of their
 own (`styles` on a legend element) require `layout-legend-level-style`, so an older reader refuses
 them instead of drawing the usual weights in the legend's ink and saving the legend again without

@@ -885,18 +885,20 @@ pub(super) const LEGEND_PATCH_HEIGHT: f32 = rustgis_map::layout::LEGEND_PATCH_HE
 pub(super) struct Patch {
     pub(super) width: f32,
     pub(super) height: f32,
+    /// The shape of a polygon, raster class or geometry-less row's (#3835).
+    pub(super) shape: rustgis_map::layout::LegendPatchShape,
 }
 
 impl Default for Patch {
     fn default() -> Self {
-        Patch { width: LEGEND_SWATCH, height: LEGEND_PATCH_HEIGHT }
+        Patch { width: LEGEND_SWATCH, height: LEGEND_PATCH_HEIGHT, shape: Default::default() }
     }
 }
 
 impl Patch {
     /// The patch a legend saves `width` and `height` for.
     pub(super) fn new(width: f64, height: f64) -> Self {
-        Patch { width: width as f32, height: height as f32 }
+        Patch { width: width as f32, height: height as f32, shape: Default::default() }
     }
 
     /// The height of a line or polygon row, in a legend `size` times the default: its patch and
@@ -905,9 +907,10 @@ impl Patch {
         LEGEND_ROW.max(self.height + LEGEND_ROW - LEGEND_PATCH_HEIGHT) * size
     }
 
-    /// The patch's sides in pixels, at `size` times the default and `ppp` pixels a point.
-    pub(super) fn across(self, size: f32, ppp: f32) -> (f32, f32) {
-        (self.width * size * ppp, self.height * size * ppp)
+    /// The patch's sides in pixels, at `size` times the default and `ppp` pixels a point, and its
+    /// shape.
+    pub(super) fn across(self, size: f32, ppp: f32) -> swatch::PatchSize {
+        swatch::PatchSize { width: self.width * size * ppp, height: self.height * size * ppp, shape: self.shape }
     }
 }
 
@@ -1779,6 +1782,7 @@ pub struct LegendAsked<'a> {
 }
 
 impl LegendAsked<'_> {
+    /// How its rows are measured: no shape of its patches, which changes no row's or column's size.
     fn look(&self) -> Look {
         Look {
             patch: Patch::new(self.patch.0, self.patch.1),

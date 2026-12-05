@@ -218,6 +218,10 @@ pub enum ElementKind {
         patch_width: f64,
         #[serde(default = "legend_patch_height", skip_serializing_if = "is_legend_patch_height")]
         patch_height: f64,
+        /// The shape of its area patches (#3835); left out as a rectangle, so layouts saved before
+        /// keep their bytes.
+        #[serde(default, skip_serializing_if = "LegendPatchShape::is_rectangle")]
+        patch_shape: LegendPatchShape,
         /// The family of all its texts (#3639), as a text's `font`; left out when sans, so layouts
         /// saved before keep their bytes.
         #[serde(default, skip_serializing_if = "is_sans")]
@@ -797,6 +801,12 @@ impl ElementKind {
     pub fn legend_patch_features(&self) -> bool {
         matches!(self, ElementKind::Legend { patch_width, patch_height, .. }
             if !is_legend_patch_width(patch_width) || !is_legend_patch_height(patch_height))
+    }
+
+    /// Whether this is a legend whose area patches aren't rectangles: what a layout file needs a
+    /// newer reader for (#3835).
+    pub fn legend_patch_shape_features(&self) -> bool {
+        matches!(self, ElementKind::Legend { patch_shape, .. } if !patch_shape.is_rectangle())
     }
 
     /// Whether this is a legend with a subtitle: what a layout file needs a newer reader for.

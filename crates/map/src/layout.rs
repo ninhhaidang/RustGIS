@@ -806,6 +806,7 @@ impl Layout {
                     sizes,
                     patch_width,
                     patch_height,
+                    patch_shape,
                     styles,
                     ..
                 } => {
@@ -820,6 +821,7 @@ impl Layout {
                     subtitle.truncate(end);
                     *show_counts = show_counts.kept();
                     *sizes = sizes.kept();
+                    *patch_shape = patch_shape.kept();
                     cut |= class_labels.clamp();
                     *text_size = layout_text_in_range(*text_size, LEGEND_TEXT_PT);
                     // A file's unknown name or wrong kind of value is read as a marker: back to the

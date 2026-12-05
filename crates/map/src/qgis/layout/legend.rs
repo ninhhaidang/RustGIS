@@ -361,6 +361,7 @@ pub(super) fn legend_item(
         sizes: Default::default(),
         patch_width,
         patch_height,
+        patch_shape: Default::default(),
         font: Default::default(),
         font_name: None,
         styles: Default::default(),

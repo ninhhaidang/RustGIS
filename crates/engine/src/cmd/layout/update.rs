@@ -604,6 +604,10 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if gives(p, "patchHeight") && !is_legend {
         return Err(ONLY_LEGEND_PATCH_HEIGHT.into());
     }
+    if gives(p, "patchShape") && !is_legend {
+        return Err(ONLY_LEGEND_PATCH_SHAPE.into());
+    }
+    let new_patch_shape = legend_patch_shape_param(p)?;
     let new_patch = (legend_patch_width_param(p)?, legend_patch_height_param(p)?);
     if !is_legend {
         only_legend_levels(p)?;
@@ -804,6 +808,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             sizes,
             patch_width,
             patch_height,
+            patch_shape,
             font,
             font_name,
             styles,
@@ -825,6 +830,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(height) = new_patch.1 {
                 *patch_height = height;
+            }
+            if let Some(shape) = new_patch_shape {
+                *patch_shape = shape;
             }
             if let Some(text) = new_subtitle {
                 *subtitle = text;
