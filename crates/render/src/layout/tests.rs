@@ -10699,7 +10699,9 @@ fn a_treemaps_key_settles_in_a_few_passes() {
     super::chart::KEY_PASSES_HELD.set(None);
     assert_eq!((held, super::chart::KEY_PASSES_TAKEN.get()), (None, 1));
     let mut c = Canvas::new(454, 756).unwrap();
-    super::chart::KEY_PASSES_HELD.set(Some(1));
+    // At this larger size some fonts fit every box on the first pass. Skip the passes to
+    // exercise the fallback regardless of the font's metrics.
+    super::chart::KEY_PASSES_HELD.set(Some(0));
     chart(&mut c, Rect::from_xywh(0.0, 0.0, 454.0, 756.0).unwrap(), &data, &look, INK, 1.0, false);
     super::chart::KEY_PASSES_HELD.set(None);
     // The largest box, at the top left, has no text of its own: its name is in the key.

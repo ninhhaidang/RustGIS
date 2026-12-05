@@ -366,7 +366,8 @@ fn a_treemap_says_what_it_leaves_out() {
     assert!(t.iter().any(|t| t == NO_BOX), "{t:?}");
     // Too short for its title and a line of boxes: resized, it says so, as a loss with its code.
     let mark = s.notice_mark();
-    s.run("layout.update", &json!({"element": sites, "w": 8, "h": 6})).unwrap();
+    // 4 mm is shorter than one padded line, whatever the name's glyph widths.
+    s.run("layout.update", &json!({"element": sites, "w": 8, "h": 4})).unwrap();
     let head = "the chart's title leaves its boxes no room: it draws as a placeholder until its box is taller";
     let t: Vec<_> = s.notices_since(mark).iter().map(|n| (n.text.clone(), n.loss())).collect();
     assert!(t.iter().any(|(t, c)| t == head && *c == Some(rustgis_data::loss::LossCode::DroppedChartShape)), "{t:?}");
@@ -420,7 +421,8 @@ fn a_treemaps_losses_carry_their_code() {
     }
     s.map_mut().add_dataset(ds);
     let mark = s.notice_mark();
-    let p = json!({"kind": "chart", "layer": "Sites", "field": "n", "group": "region", "form": "treemap", "title": "", "w": 8, "h": 6});
+    // Shorter than one padded line, so even narrow names need the key.
+    let p = json!({"kind": "chart", "layer": "Sites", "field": "n", "group": "region", "form": "treemap", "title": "", "w": 8, "h": 4});
     let id = s.run("layout.addElement", &p).unwrap()["element"].as_u64().unwrap();
     let t = coded(&s, mark);
     assert!(t.iter().any(|(t, c)| t.contains("gets no box") && *c == Some(LossCode::DroppedChartShape)), "{t:?}");
