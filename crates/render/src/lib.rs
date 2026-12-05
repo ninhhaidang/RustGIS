@@ -606,17 +606,21 @@ pub(crate) struct LabelLayers {
     /// `u32::MAX` marks graphics text and graticule labels, which have no label layer.
     placed: Vec<u32>,
     unplaced: Vec<u32>,
+    /// How many of the first placed labels are graphics text, which is always drawn (kept even
+    /// when the layers are not).
+    fixed: usize,
 }
 
 impl LabelLayers {
     fn of(placement: &Placement, keep: bool) -> Self {
-        if !keep {
-            return Self::default();
-        }
         let fixed = placement.labels.len().saturating_sub(placement.keys.len());
+        if !keep {
+            return Self { fixed, ..Self::default() };
+        }
         Self {
             placed: std::iter::repeat_n(u32::MAX, fixed).chain(placement.keys.iter().map(|(key, _)| key.0)).collect(),
             unplaced: placement.unplaced_layers.clone(),
+            fixed,
         }
     }
 }
@@ -2970,9 +2974,12 @@ impl From<(PlacedLabel, f64, rustgis_map::LabelKey)> for Candidate {
 /// others keep off it.
 const PLACED_FIRST: u8 = u8::MAX;
 
+/// The key of a graphic's text among a tilted view's candidates.
+const GRAPHIC_TEXT_KEY: rustgis_map::LabelKey = (u32::MAX, u64::MAX, 0, 0);
+
 /// A fixed label (a graphic's text) as a tilted view places it: before every other.
 fn fixed_candidate(label: PlacedLabel) -> Candidate {
-    Candidate { weight: PLACED_FIRST, ..(label, f64::MAX, (u32::MAX, u64::MAX, 0, 0)).into() }
+    Candidate { weight: PLACED_FIRST, ..(label, f64::MAX, GRAPHIC_TEXT_KEY).into() }
 }
 
 /// A tile style's label, placed after every layer's own: the lightest weight, and a priority
@@ -3839,7 +3846,11 @@ fn place_tilted_labels(map: &Map, view: &View, gathered: impl Into<Gathered>, gr
         groups.push(candidate);
     }
     let (w, h) = (view.width as f32, view.height as f32);
-    place_labels_with_previews(groups, Vec::new(), obstacles, w, h, false, map.label_display.show_unplaced)
+    // Graphics text is always drawn: fixed, as in a flat frame, so it stays first among the placed
+    // labels (`LabelLayers::fixed`) for what filters them after (#3359).
+    let (fixed, groups): (Vec<_>, Vec<_>) = groups.into_iter().partition(|c| c.key == GRAPHIC_TEXT_KEY);
+    let fixed = fixed.into_iter().map(|c| c.label).collect();
+    place_labels_with_previews(groups, fixed, obstacles, w, h, false, map.label_display.show_unplaced)
 }
 
 /// Whether a turned or tilted `view` of `map` may be drawn on the GPU ([`gpu_turned`]): only
@@ -10995,6 +11006,51 @@ fn render_drawing_inner(map: &mut Map, view: &View, failed_source: &mut Option<u
     pm.into_drawing().ok_or_else(|| "could not complete the drawing".to_string())
 }
 
+/// Leaves out the placed `labels`, and the red `unplaced` previews, whose text would fall under any
+/// of the `over` boxes (points: left, top, right, bottom), such as a layout frame's grid labels
+/// (#3359), `layers` kept in step. A label left out for want of room is thinning, as on any map,
+/// not a loss. Only the label's text is tested, with its padding and halo ([`label_boxes`]). Two
+/// kinds of placed label stay: graphics text, which is always drawn (the first `layers.fixed`), and
+/// a label whose icon, already drawn into the map, shows only with its text; a label whose text is
+/// optional loses just the text. The labels the filter leaves out free no room for others: the
+/// placement is done.
+pub(crate) fn leave_out_labels_over(
+    labels: &mut Vec<PlacedLabel>,
+    unplaced: &mut Vec<PlacedLabel>,
+    layers: &mut LabelLayers,
+    over: &[[f32; 4]],
+) {
+    leave_out_over(labels, &mut layers.placed, over, layers.fixed, true);
+    leave_out_over(unplaced, &mut layers.unplaced, over, 0, false);
+}
+
+/// [`leave_out_labels_over`] for one list of labels and its layer ids, which run alongside the
+/// labels when they are kept at all: the first `fixed` labels stay, and so do those with an icon
+/// that needs their text when `icons_drawn`.
+fn leave_out_over(labels: &mut Vec<PlacedLabel>, ids: &mut Vec<u32>, over: &[[f32; 4]], fixed: usize, icons_drawn: bool) {
+    if over.is_empty() {
+        return;
+    }
+    let keep: Vec<bool> = labels
+        .iter()
+        .enumerate()
+        .map(|(at, l)| {
+            let under = |b: &[f32; 4]| over.iter().any(|o| b[0] < o[2] && o[0] < b[2] && b[1] < o[3] && o[1] < b[3]);
+            let whole = at < fixed || (icons_drawn && l.icon.is_some() && !l.collide.text_optional);
+            whole || !label_boxes(l).0.iter().any(under)
+        })
+        .collect();
+    if keep.iter().all(|k| *k) {
+        return;
+    }
+    if ids.len() == labels.len() {
+        let mut at = keep.iter();
+        ids.retain(|_| at.next().copied().unwrap_or(true));
+    }
+    let mut at = keep.iter();
+    labels.retain(|_| at.next().copied().unwrap_or(true));
+}
+
 /// A map layer's name as a recording's layer is named (#1815): a layer with none is named after
 /// its id, as a layout element with none is after its kind.
 fn layer_name(layer: &rustgis_map::Layer) -> String {
@@ -11298,6 +11354,36 @@ mod tests {
             glyphs: Vec::new(),
             background: None,
         }
+    }
+
+    /// Labels under a layout grid's labels are left out (#3359), each layer id kept with its label;
+    /// a label at no place, or none to leave out, changes nothing.
+    #[test]
+    fn labels_under_boxes_are_left_out_with_their_layers() {
+        let over = [[0.0, 0.0, 30.0, 30.0]];
+        let mut labels = vec![label("Under", 10.0, None, 0.0), label("Clear", 200.0, None, 0.0)];
+        let mut unplaced = vec![label("Under", 10.0, None, 0.0), label("Clear", 200.0, None, 0.0)];
+        let mut layers = LabelLayers { placed: vec![1, 2], unplaced: vec![3, 4], ..Default::default() };
+        leave_out_labels_over(&mut labels, &mut unplaced, &mut layers, &over);
+        assert_eq!(labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Clear"]);
+        assert_eq!(unplaced.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["Clear"]);
+        assert_eq!((layers.placed, layers.unplaced), (vec![2], vec![4]));
+        // Graphics text (the first `fixed`) stays, whatever is over it.
+        let mut labels = vec![label("Under", 10.0, None, 0.0), label("Under", 12.0, None, 0.0)];
+        let mut layers = LabelLayers { placed: vec![u32::MAX, 2], fixed: 1, ..Default::default() };
+        leave_out_labels_over(&mut labels, &mut Vec::new(), &mut layers, &over);
+        assert_eq!((labels.len(), layers.placed), (1, vec![u32::MAX]));
+        // Layers not kept (an empty list) stay empty; no boxes leave every label.
+        let mut labels = vec![label("Under", 10.0, None, 0.0), label("Clear", 200.0, None, 0.0)];
+        let mut layers = LabelLayers::default();
+        leave_out_labels_over(&mut labels, &mut Vec::new(), &mut layers, &[]);
+        assert_eq!(labels.len(), 2);
+        leave_out_labels_over(&mut labels, &mut Vec::new(), &mut layers, &over);
+        assert!(layers.placed.is_empty() && labels.len() == 1);
+        // Hostile places and boxes: kept, no panic.
+        let mut labels = vec![label("Lost", f32::NAN, None, 0.0), label("Far", f32::INFINITY, None, f32::NAN)];
+        leave_out_labels_over(&mut labels, &mut Vec::new(), &mut LabelLayers::default(), &[[f32::NAN, 0.0, f32::INFINITY, 1e30]]);
+        assert_eq!(labels.len(), 2);
     }
 
     #[cfg(not(target_arch = "wasm32"))]

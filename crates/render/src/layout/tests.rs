@@ -6798,6 +6798,149 @@ fn a_frames_attribution_keeps_clear_of_its_grid_labels() {
     }
 }
 
+/// A frame's map label that would fall under one of its grid's labels is left out, and the grid's
+/// label is drawn whole (#3359); a label clear of them, or on a frame with no grid, is drawn.
+#[test]
+fn a_map_label_under_a_grid_label_is_left_out() {
+    use rustgis_map::layout::Grid;
+    let (fw, fh, ppp) = (80.0 * PT_PER_MM, 80.0 * PT_PER_MM, 2.0);
+    let map = Map::new("m");
+    let view =
+        View { width: fw, height: fh, pixels_per_point: ppp, camera: frame_camera(&map, Coord::new(0.0, 0.0), 2e8, 0.0, 0.0), sky: false };
+    let white = || {
+        let mut pm = Pixmap::new((fw * ppp) as u32, (fh * ppp) as u32).unwrap();
+        pm.fill(tiny_skia::Color::WHITE);
+        pm
+    };
+    let grid = Grid { step: 30.0, color: Rgba::new(0, 0, 0, 0), ..Grid::default() };
+    let mut scratch = Canvas::from_pixmap(white());
+    let boxes = draw_grid(&mut scratch, &map, &view, &grid, false);
+    let (_, [x0, y0, x1, y1]) = *boxes.iter().find(|(e, _)| *e == Edge::Bottom).unwrap();
+    let label = |text: &str, x: f32, y: f32| crate::PlacedLabel {
+        text: text.into(),
+        x,
+        y,
+        size: 10.0,
+        color: Rgba::rgb(0, 0, 0),
+        halo: None,
+        halo_width: None,
+        bold: false,
+        icon: None,
+        align: 0.0,
+        framed: false,
+        italic: false,
+        spacing: 0.0,
+        font: None,
+        line_align: rustgis_map::layout::TextAlign::Left,
+        angle: None,
+        collide: Default::default(),
+        glyphs: Vec::new(),
+        background: None,
+    };
+    let finished_with =
+        |labels: Vec<crate::PlacedLabel>, unplaced: Vec<crate::PlacedLabel>, layers: crate::LabelLayers, grid: Option<&Grid>| {
+            let img = crate::Rendered {
+                pixmap: white(),
+                labels,
+                unplaced,
+                attribution: Vec::new(),
+                tiles_pending: false,
+                data_pending: false,
+                tile_errors: Vec::new(),
+                absent: Vec::new(),
+                partial: Vec::new(),
+                pending_in_place: Vec::new(),
+                recorded: None,
+                label_layers: layers,
+            };
+            finish_frame(img, &map, ppp, grid.map(|g| (&map, &view, g, false)), &[], None).0.into_pixmap()
+        };
+    let finished = |labels, unplaced, grid: Option<&Grid>| finished_with(labels, unplaced, Default::default(), grid);
+    let over = label("Trinidad and Tobago", (x0 + x1) / 2.0, (y0 + y1) / 2.0);
+    let clear = label("Trinidad and Tobago", fw as f32 / 2.0, fh as f32 / 2.0);
+    let bare = finished(Vec::new(), Vec::new(), Some(&grid));
+    // (Compared as a bool: a failed `assert_eq!` would print both pictures.)
+    assert!(finished(vec![over.clone()], Vec::new(), Some(&grid)).data() == bare.data(), "the label under a grid label is left out");
+    assert_ne!(finished(vec![clear], Vec::new(), Some(&grid)).data(), bare.data(), "a label clear of the grid's labels is drawn");
+    assert_ne!(
+        finished(vec![over.clone()], Vec::new(), None).data(),
+        finished(Vec::new(), Vec::new(), None).data(),
+        "with no grid, it is drawn"
+    );
+    // Graphics text (the labels placed first, before the map's own) is always drawn, over a grid label too.
+    let fixed = crate::LabelLayers { fixed: 1, ..Default::default() };
+    assert!(
+        finished_with(vec![over.clone()], Vec::new(), fixed, Some(&grid)).data() != bare.data(),
+        "a text graphic under a grid label is drawn"
+    );
+    // A label with an icon whose text isn't optional stays whole (its icon is in the map already);
+    // when its text is optional, the text is left out and the icon stays.
+    let icon = crate::PlacedIcon {
+        image: std::sync::Arc::new(Pixmap::new(1, 1).unwrap()),
+        x: 0.0,
+        y: 0.0,
+        w: 1.0,
+        h: 1.0,
+        angle: None,
+        alpha: 1.0,
+    };
+    let mut pair = over.clone();
+    pair.icon = Some(icon);
+    assert!(finished(vec![pair.clone()], Vec::new(), Some(&grid)).data() != bare.data(), "a text its icon needs is drawn");
+    pair.collide.text_optional = true;
+    assert!(finished(vec![pair], Vec::new(), Some(&grid)).data() == bare.data(), "an optional text is left out");
+    // The red preview of a label that found no room is left out too.
+    assert!(finished(Vec::new(), vec![over], Some(&grid)).data() == bare.data(), "a preview under a grid label is left out");
+    // A label with no clearance whose box starts a third of the grid label's halo past its letters
+    // (the halo is drawn 0.09 of the text's pixels, one at least, round them) is under the halo.
+    let label_px = GRID_LABEL_PT as f32 * 1.33 * ppp as f32;
+    let halo = (label_px * 0.09).max(1.0) / ppp as f32;
+    let letters = text::measure(&grid_label(&grid, 0.0, true, 30.0), label_px / 1.33, false) / ppp as f32;
+    // The 0° label, the shortest on the bottom edge: its middle is the same with or without its halo.
+    let zero = boxes.iter().filter(|(e, _)| *e == Edge::Bottom).map(|(_, b)| *b).min_by(|a, b| (a[2] - a[0]).total_cmp(&(b[2] - b[0])));
+    let zero = zero.unwrap();
+    let mut beside = label("i", 0.0, (y0 + y1) / 2.0);
+    // (A label class's clearance, 2 points by default, can be none.)
+    beside.collide.text_padding = 0.0;
+    beside.x = (zero[0] + zero[2]) / 2.0 + letters / 2.0 + halo / 3.0 + crate::text::label_width(&beside) / 2.0;
+    assert!(finished(vec![beside], Vec::new(), Some(&grid)).data() == bare.data(), "a label under the grid label's halo is left out");
+}
+
+/// A tilted frame keeps its text graphics too: they go through the tilted placement, and are drawn
+/// over a grid label all the same (#3359).
+#[test]
+fn a_text_graphic_in_a_tilted_frame_is_drawn_over_a_grid_label() {
+    use rustgis_data::Value;
+    use rustgis_map::layout::Grid;
+    let (fw, fh, ppp) = (80.0 * PT_PER_MM, 80.0 * PT_PER_MM, 2.0);
+    let map = Map::new("m");
+    let view =
+        View { width: fw, height: fh, pixels_per_point: ppp, camera: frame_camera(&map, Coord::new(0.0, 0.0), 2e8, 0.0, 30.0), sky: false };
+    let grid = Grid { step: 30.0, color: Rgba::new(0, 0, 0, 0), ..Grid::default() };
+    let mut scratch = Canvas::from_pixmap(Pixmap::new((fw * ppp) as u32, (fh * ppp) as u32).unwrap());
+    let boxes = draw_grid(&mut scratch, &map, &view, &grid, false);
+    let (_, [x0, y0, x1, y1]) = *boxes.iter().find(|(e, _)| *e == Edge::Bottom).unwrap();
+    // The map point under the middle of that grid label, in the tilted view.
+    let at =
+        rustgis_geom::merc_to_lonlat(view.camera.to_map(f64::from((x0 + x1) / 2.0), f64::from((y0 + y1) / 2.0), view.width, view.height));
+    let drawn = |text: bool| {
+        let mut m = Map::new("m");
+        if text {
+            let id = m.add_graphics("Graphics");
+            if let Some(l) = m.layer_mut(id) {
+                l.dataset.push(
+                    Some(rustgis_data::Geometry::Point(at)),
+                    vec![Value::Text("text".into()), Value::Text("Trinidad and Tobago".into())],
+                );
+            }
+        }
+        let over = FrameOver { grid: Some((&grid, false)), sections: &[], shape: None };
+        let canvas = frame_canvas(&mut m, &view, false, (&mut false, &mut false), over, &mut None, &Env::default()).unwrap().unwrap();
+        canvas.pixmap().clone()
+    };
+    assert!(drawn(true).data() != drawn(false).data(), "a text graphic under a grid label of a tilted frame is drawn");
+}
+
 /// The pixels of a `w` × `h` point frame its credit darkens once finished in `shape`, and
 /// whether each lies inside that shape.
 fn credit_pixels((w, h): (f32, f32), credit: &str, shape: &FrameShape) -> Vec<(u32, u32, bool)> {

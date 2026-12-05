@@ -88,12 +88,21 @@ pub(super) fn finish_frame(
     sections: &[(&Section, SectionEnds)],
     shape: Option<&FrameShape>,
 ) -> (Canvas, bool) {
-    let crate::Rendered { pixmap, recorded, labels, unplaced, label_layers, attribution, .. } = img;
+    let crate::Rendered { pixmap, recorded, mut labels, mut unplaced, mut label_layers, attribution, .. } = img;
     let mut pm = recorded.unwrap_or_else(|| Canvas::from_pixmap(pixmap));
+    // The grid's labels are worked out before the map's are drawn: a map label that would fall
+    // under one is left out, as any label without room is (#3359).
+    let size = (pm.width() as f32, pm.height() as f32);
+    let plan = grid.and_then(|(map, view, g, comma)| plan_grid(size, map, view, g, comma));
+    let mut kept_clear = plan.as_ref().map(GridPlan::boxes).unwrap_or_default();
+    let grid_boxes: Vec<[f32; 4]> = kept_clear.iter().map(|(_, b)| *b).collect();
+    crate::leave_out_labels_over(&mut labels, &mut unplaced, &mut label_layers, &grid_boxes);
     crate::draw_labels(&mut pm, (&unplaced, &labels, &label_layers), map, ppp as f32);
     // The grid is a layer of its own (#1815).
     pm.layer(grid.is_some().then_some("Grid"));
-    let mut kept_clear = grid.map(|(map, view, g, comma)| draw_grid(&mut pm, map, view, g, comma)).unwrap_or_default();
+    if let Some(plan) = &plan {
+        plan.paint(&mut pm);
+    }
     // So are the section lines (#2863).
     pm.layer((!sections.is_empty()).then_some("Section lines"));
     kept_clear.extend(draw_sections(&mut pm, sections, ppp));
