@@ -4,6 +4,7 @@ mod colorbar_labels;
 mod element_rotation;
 mod grid_halo;
 mod legend_breaks;
+mod legend_flush;
 mod legend_font;
 mod legend_halo;
 mod legend_levels;
@@ -2187,7 +2188,7 @@ fn a_legends_rows_go_into_columns() {
 
 /// The widest class label of `rows`, in points.
 fn widest_label(rows: &[LegendRow]) -> f32 {
-    rows.iter().map(|row| row.width(0.0, 1.0, row.text_width(1.0, Look::default())) - 12.0).fold(0.0, f32::max)
+    rows.iter().map(|row| row.width(0.0, 1.0, row.text_width(1.0, Look::default()), false) - 12.0).fold(0.0, f32::max)
 }
 
 /// A point layer in Unique Values, for a legend's rows.
