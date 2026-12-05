@@ -1300,6 +1300,22 @@ fn add_annotations(
     Ok((l.name.clone(), drawn))
 }
 
+/// How many shown scale bars of `layout` keep a division length (#3741) that needs a wider box
+/// than theirs, on this session's maps: drawn whole, past their box's right edge. A hidden bar
+/// isn't drawn, so isn't counted.
+fn bars_past_box(s: &Session, layout: &rustgis_map::layout::Layout) -> usize {
+    layout
+        .elements
+        .iter()
+        .filter(|e| e.visible && rustgis_render::layout::scale_bar_needed_width_mm(layout, &s.project.maps, e).is_some())
+        .count()
+}
+
+/// The note on `n` imported scale bars drawn past their boxes ([`bars_past_box`]).
+fn bars_past_box_note(n: usize) -> String {
+    format!("its print layouts' scale bars whose kept divisions need a wider box, drawn past their boxes' right edges ({n})")
+}
+
 /// Adds the project's print layouts ([`qgis::ProjectLayout`]), each named as QGIS names it (a
 /// name a layout has is numbered): its map frames showing the map the import made (`s`'s
 /// active one), each placed where its QGIS map item's extent is, in the item's coordinate system
@@ -1330,7 +1346,7 @@ fn add_layouts(
     let map = s.map().name.clone();
     let (mut unplaced, mut over, mut too_many, mut unread, mut past_failed) = (0usize, 0usize, 0usize, 0usize, 0usize);
     let mut repairs = rustgis_map::layout::LayoutRepairs::default();
-    let (mut scaled, mut cut_names) = (0usize, 0usize);
+    let (mut scaled, mut cut_names, mut past_box) = (0usize, 0usize, 0usize);
     let mut tables = Tables::default();
     let mut series = Series::default();
     // Whether the atlas of the last first page with a series landed, its next page's not yet.
@@ -1438,8 +1454,17 @@ fn add_layouts(
         repairs.elements_removed += r.elements_removed;
         repairs.page_adjusted += r.page_adjusted;
         repairs.series_removed += r.series_removed;
+        // A bar that keeps QGIS's fixed division length (#3741) is drawn whole: where this map's
+        // scale makes it longer than its box, it runs past the box's right edge, said. On a copy,
+        // counted where the layout lands ([`land_import`]), since one may not.
+        if number {
+            past_box += bars_past_box(s, &layout);
+        }
         names.push(layout.name.clone());
         s.project.layouts.push(layout);
+    }
+    if past_box > 0 {
+        report.approximated("", bars_past_box_note(past_box));
     }
     if unplaced > 0 {
         report.approximated(
@@ -3232,7 +3257,7 @@ fn land_import(s: &mut Session, ahead: ImportAhead) -> CmdResult {
     // Its layouts, named as the QGIS pages (numbered here, against this project's layouts), their
     // frames showing the map by its name here.
     let mut layouts = Vec::new();
-    let (mut too_many, mut cut_names) = (0usize, 0usize);
+    let (mut too_many, mut cut_names, mut past_box) = (0usize, 0usize, 0usize);
     for mut layout in imported.layouts {
         if s.project.layouts.len() >= crate::project::MAX_LAYOUTS {
             too_many += 1;
@@ -3248,8 +3273,23 @@ fn land_import(s: &mut Session, ahead: ImportAhead) -> CmdResult {
                 m.clone_from(&name);
             }
         }
+        // Counted here, on the layouts that land, its frames now showing the map by its name here.
+        past_box += bars_past_box(s, &layout);
         layouts.push(layout.name.clone());
         s.project.layouts.push(layout);
+    }
+    if past_box > 0 {
+        s.notify(
+            format!(
+                "{past_box} of the QGIS project's scale bars drawn past their boxes' right edges: their kept divisions need wider boxes"
+            ),
+            false,
+        );
+        let mut past = Report::default();
+        past.approximated("", bars_past_box_note(past_box));
+        if let Some(notes) = answer.get_mut("notes").and_then(Value::as_array_mut) {
+            notes.extend(past.notes.iter().map(note_json));
+        }
     }
     if too_many > 0 {
         let said =

@@ -450,10 +450,15 @@ their fill, outline and rounded corners; and lines and polygons as straight line
 edges, with arrowheads. Scale bars, north arrows and map overviews show the frame of the map item
 they follow, on their page: a scale bar in RustGIS's nearest style (a single box, ticks or a
 stepped line), with its label placement and, within what RustGIS takes, its units (metres,
-kilometres, feet or miles; others RustGIS's choice, with its own abbreviation), divisions, text
-size and unit label, each change noted; its division values chosen anew to fit its box, noted; a
-numeric scale bar as a text printing `{scale}`, the scale of the layout's first map (noted when it
-follows another); a north arrow (QGIS's is a picture) as RustGIS's arrow, noted; an overview as an
+kilometres, feet or miles; others RustGIS's choice, with its own abbreviation), divisions (several
+before zero, which QGIS splits one division into, drawn each whole), text size and unit label, each
+change noted; its fixed division length kept in a length unit RustGIS
+reads (in metres where RustGIS chooses the units; a bar this makes longer than its box drawn past
+its right edge, noted), and other division values (a bar QGIS fits to
+its width, one in degrees, map units, inches or another unit RustGIS doesn't convert, or a length
+missing, zero or out of range) chosen anew to fit its box, noted; a numeric scale bar as a text
+printing `{scale}`, the scale of the layout's first map (noted when it follows another); a north
+arrow (QGIS's is a picture) as RustGIS's arrow, noted; an overview as an
 extent indicator in its outline's colour, its fill noted. A legend lists the project's layers with
 every class, or, filtered by its map, what the map draws, or its own list of layers in its order
 (the project's others left out) under its own names for them; it takes its rows' text size and

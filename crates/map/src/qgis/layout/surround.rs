@@ -4,7 +4,8 @@
 
 use super::*;
 use crate::layout::{
-    ExtentIndicator, LAYOUT_TEXT_SIZE, MAX_EXTENT_INDICATORS, MAX_SCALE_BEFORE_ZERO, MAX_SCALE_DIVISIONS, MAX_UNIT_LABEL_CHARS,
+    ExtentIndicator, LAYOUT_TEXT_SIZE, MAX_EXTENT_INDICATORS, MAX_SCALE_BEFORE_ZERO, MAX_SCALE_DIVISION_VALUE, MAX_SCALE_DIVISIONS,
+    MAX_UNIT_LABEL_CHARS, MIN_SCALE_DIVISION_VALUE,
 };
 use crate::layout::{ScaleBarFit, ScaleBarStyle, ScaleLabelPosition, ScaleUnits};
 
@@ -71,6 +72,7 @@ counts!(
     bar_divisions,
     bar_subdivisions,
     bar_values,
+    bar_left_split,
     bar_layout,
     bar_text_sizes,
     bar_text_styles,
@@ -390,7 +392,9 @@ pub(super) fn scale_bar_item(
         if line { &["lineSymbol", "divisionLineSymbol", "subdivisionLineSymbol"] } else { &["lineSymbol", "fillSymbol1", "fillSymbol2"] };
     counts.bar_symbols += usize::from(drawn_with.iter().any(|t| symbol_not_plain(item, t)));
     counts.bar_colors += usize::from(drawn.a() == 0 || text_color != color || (!line && stroke != color) || ticks);
-    let (units, abbr) = match item.attribute("unitType").map(str::trim).unwrap_or("meters") {
+    // QGIS writes these in lower case; a hand-edited file may not.
+    let unit_type = item.attribute("unitType").map_or_else(|| "meters".to_owned(), |u| u.trim().to_ascii_lowercase());
+    let (units, abbr) = match unit_type.as_str() {
         "meters" | "m" => (ScaleUnits::Meters, Some("m")),
         "km" | "kilometers" => (ScaleUnits::Kilometers, Some("km")),
         "feet" | "ft" => (ScaleUnits::Feet, Some("ft")),
@@ -417,12 +421,19 @@ pub(super) fn scale_bar_item(
     let (divisions, more) = count("numSegments", MAX_SCALE_DIVISIONS, 1);
     let (before, more_before) = count("numSegmentsLeft", MAX_SCALE_BEFORE_ZERO, 0);
     counts.bar_divisions += usize::from(more || more_before);
+    // QGIS splits one division into those before zero; RustGIS draws each whole, so the bar
+    // reaches further left than QGIS's, said.
+    counts.bar_left_split += usize::from(before > 1);
     // Subdivisions of its divisions: QGIS draws them on its line styles only (a box bar's are
     // drawn as none, as QGIS 4.4 does); left out, said.
     counts.bar_subdivisions += usize::from(line && num(item, "numSubdivisions").is_some_and(|n| n > 1.0));
-    // Its division values: QGIS's fixed (`segmentSizeMode` 0) or fitted between its bar's least and
-    // most widths (1); RustGIS picks its own to fill the bar's box, said for every bar.
-    counts.bar_values += 1;
+    // Its division values: QGIS's fixed (`segmentSizeMode` 0, its default) kept as the bar's
+    // division length (#3741), in its units, or in metres where RustGIS chooses the units; one
+    // fitted between its bar's least and most widths (1), in units RustGIS can't measure in metres
+    // (degrees, map units, inches and others it doesn't convert) or out of the lengths a bar
+    // takes: RustGIS picks its own to fill the bar's box, said.
+    let division_value = fixed_division(item, units, &unit_type);
+    counts.bar_values += usize::from(division_value.is_none());
     // Its labels over the middle of their division (1), its bar in the middle or right of its box,
     // its height, its lines' width and its spacing other than RustGIS's (3 mm, 0.3 mm): drawn as
     // RustGIS draws a bar.
@@ -462,9 +473,11 @@ pub(super) fn scale_bar_item(
         unit_label: ul,
         fit,
         font_name,
+        division_value: dv,
         ..
     } = &mut kind
     {
+        *dv = division_value;
         (*u, *d, *s, *c, *fill) = (units, divisions, style, fade(color), fade(light));
         *text_size = size.clamp(*LAYOUT_TEXT_SIZE.start(), *LAYOUT_TEXT_SIZE.end());
         *divisions_before_zero = before;
@@ -483,6 +496,32 @@ pub(super) fn scale_bar_item(
         e.background = backdrop(item, true, place.dpi, &fade);
     }
     tally.linked.push(Linked { page: place.page, element, map, link: Link::Surround, counts });
+}
+
+/// A QGIS scale bar's fixed division length (`segmentSizeMode` 0 or none, a positive
+/// `numUnitsPerSegment` in its `unitType`) as RustGIS keeps it: in `units`, or in metres where
+/// RustGIS chooses the units (`Auto`) and the unit is a length it converts. `None` for a fitted
+/// bar, a length in degrees, map units or any other unit not converted below (such as inches), or
+/// one outside the lengths a bar takes.
+fn fixed_division(item: Node, units: ScaleUnits, unit_type: &str) -> Option<f64> {
+    if num(item, "segmentSizeMode").is_some_and(|m| m != 0.0) {
+        return None;
+    }
+    let value = num(item, "numUnitsPerSegment").filter(|v| v.is_finite() && *v > 0.0)?;
+    let value = match units {
+        ScaleUnits::Auto => {
+            let metres = match unit_type {
+                "nautical miles" | "nm" | "nautical" => 1852.0,
+                "yd" | "yards" => 0.9144,
+                "cm" | "centimeters" => 0.01,
+                "mm" | "millimeters" => 0.001,
+                _ => return None,
+            };
+            value * metres
+        }
+        _ => value,
+    };
+    (MIN_SCALE_DIVISION_VALUE..=MAX_SCALE_DIVISION_VALUE).contains(&value).then_some(value)
 }
 
 /// A surround's text style (`text-style`): its size in points, colour and installed font; its
