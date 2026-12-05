@@ -588,7 +588,7 @@ mod tests {
                 let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
                 let body =
                     if clean.ends_with(".geojson") { r#"{"type":"FeatureCollection","features":[]}"#.to_string() } else { meta.clone() };
-                done(Ok(cache::Fetched { bytes: body.into_bytes(), origin }));
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: body.into_bytes(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
             let url = boundaries::meta_url("CHE", "ADM1");

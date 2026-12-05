@@ -2145,10 +2145,10 @@ mod deferred_asset_tests {
         .to_string()
         .into_bytes();
         let local = Origin::connected(requested, "10.0.0.5".parse().unwrap()).unwrap();
-        let item = item_downloaded(Fetched { bytes: bytes.clone(), origin: local }, requested).unwrap();
+        let item = item_downloaded(Fetched { validators: Default::default(), bytes: bytes.clone(), origin: local }, requested).unwrap();
         assert_eq!(item.asset_href(Some("data")).unwrap().1, "http://10.0.0.5/scene.geojson");
         let public = Origin::connected("https://redirected.example/item.json", "93.184.216.34".parse().unwrap()).unwrap();
-        let item = item_downloaded(Fetched { bytes, origin: public }, requested).unwrap();
+        let item = item_downloaded(Fetched { validators: Default::default(), bytes, origin: public }, requested).unwrap();
         assert!(item.asset_href(Some("data")).is_err());
     }
 
@@ -2165,7 +2165,7 @@ mod deferred_asset_tests {
         let origin =
             Origin::connected(requested, "93.184.216.34".parse().unwrap()).unwrap().retain_binding(&s3::anonymous(requested)).unwrap();
         assert!(s3::split_anonymous(origin.url()).1, "the origin is wrapped as the transport gives it");
-        let item = item_downloaded(Fetched { bytes, origin }, requested).unwrap();
+        let item = item_downloaded(Fetched { validators: Default::default(), bytes, origin }, requested).unwrap();
         assert_eq!(item.asset_href(Some("data")).unwrap().1, "https://catalog.example/a/scene.tif");
     }
 

@@ -2256,7 +2256,7 @@ mod tests {
                 let origin = Origin::with_observed_reach(url, observed).unwrap();
                 let read = crate::cmd::plugins::fetch::document_read(
                     url,
-                    Ok(cache::Fetched { bytes: serde_json::to_vec(&body).unwrap(), origin }),
+                    Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(&body).unwrap(), origin }),
                 );
                 let asked = s.asked_for(&json!({"url": url, "document": true}));
                 let mut added = crate::cmd::plugins::fetch::Added::default();
@@ -2471,6 +2471,7 @@ mod tests {
                 let links = if seen.len() == 1 { json!([{"rel":"next","href":"http://10.0.0.5/page2"}]) } else { json!([]) };
                 let body = json!({"type":"FeatureCollection","features":[{"type":"Feature","geometry":{"type":"Point","coordinates":[0,0]},"properties":{}}],"links":links});
                 Ok(Fetched {
+                    validators: Default::default(),
                     bytes: body.to_string().into_bytes(),
                     origin: Origin::connected(url, peer.parse().unwrap()).unwrap().narrow_reach(ceiling),
                 })
@@ -2526,7 +2527,7 @@ mod tests {
                     assert_eq!(url, root);
                     first.to_vec()
                 };
-                Ok(Fetched { bytes, origin: Origin::named(url).narrow_reach(ceiling) })
+                Ok(Fetched { validators: Default::default(), bytes, origin: Origin::named(url).narrow_reach(ceiling) })
             });
             let (Downloaded::Bytes(bytes), _) = result.unwrap() else { panic!("GeoJSON pages") };
             let doc: Value = serde_json::from_slice(&bytes).unwrap();
@@ -2565,7 +2566,7 @@ mod tests {
                 let body = if asked.len() == 1 { &landing } else { &collections };
                 // A fetch connects no wider than its ceiling.
                 let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
-                Ok(cache::Fetched { bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
+                Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();
             assert_eq!(asked.len(), 2, "{asked:?}");
@@ -2595,7 +2596,7 @@ mod tests {
                 asked.push((url.to_string(), ceiling));
                 let body = if asked.len() == 1 { &landing } else { &collections };
                 let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
-                Ok(cache::Fetched { bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
+                Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             });
             if observed == Reach::Local {
                 let found = found.unwrap();
@@ -2748,7 +2749,7 @@ mod tests {
             let p = json!({"url": format!("https://gis-{n}.corp-looks-public.example/collections"), "type": "ogcapi"});
             let found = read_documents_with(&mut s, &p, false, None, &mut |url, ceiling| {
                 let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
-                Ok(cache::Fetched { bytes: serde_json::to_vec(&collections).unwrap_or_default(), origin })
+                Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(&collections).unwrap_or_default(), origin })
             })
             .unwrap();
             assert_eq!(found.service.layers.len(), usize::from(observed == Reach::Local), "{:?}", found.service.notes);
@@ -2814,7 +2815,7 @@ mod tests {
                     _ => &landing,
                 };
                 let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
-                Ok(cache::Fetched { bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
+                Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();
             let templates: Vec<_> = found
@@ -2876,7 +2877,7 @@ mod tests {
             let p = json!({"url": root, "type": "ogcapi"});
             let found = read_documents_with(&mut s, &p, false, None, &mut |url, ceiling| {
                 let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
-                Ok(cache::Fetched { bytes: serde_json::to_vec(&collections).unwrap_or_default(), origin })
+                Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(&collections).unwrap_or_default(), origin })
             })
             .unwrap();
             assert_eq!(found.sources.len(), 1);
@@ -2924,7 +2925,7 @@ mod tests {
                     _ => (&landing, Reach::Local),
                 };
                 let origin = Origin::with_observed_reach(url, observed.min(ceiling))?;
-                Ok(cache::Fetched { bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
+                Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();
             let urls = asked.iter().map(|(url, _)| url.as_str()).collect::<Vec<_>>();
@@ -2972,7 +2973,7 @@ mod tests {
                     _ => &landing,
                 };
                 let origin = Origin::with_observed_reach(url, Reach::Local.min(ceiling))?;
-                Ok(cache::Fetched { bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
+                Ok(cache::Fetched { validators: Default::default(), bytes: serde_json::to_vec(body).unwrap_or_default(), origin })
             })
             .unwrap();
             assert_eq!(

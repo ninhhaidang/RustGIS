@@ -348,7 +348,7 @@ mod tests {
                 let clean = cache::split_download_limit(&url).0.to_string();
                 log.lock().unwrap().push((clean.clone(), ceiling));
                 let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
-                done(Ok(cache::Fetched { bytes: answer.clone().into_bytes(), origin }));
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: answer.clone().into_bytes(), origin }));
             });
             let app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
             let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(16).build_ui_state(
@@ -382,6 +382,7 @@ mod tests {
                 log.lock().unwrap().push(ceiling);
                 let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
                 done(Ok(cache::Fetched {
+                    validators: Default::default(),
                     bytes: b"<csw:GetRecordsResponse xmlns:csw=\"http://www.opengis.net/cat/csw/2.0.2\"/>".to_vec(),
                     origin,
                 }));
@@ -410,7 +411,7 @@ mod tests {
                 log.lock().unwrap().push((is_named, url.contains("&startPosition=21&"), ceiling));
                 let body = if if is_named { named } else { unnamed } { PAGE } else { REFUSED };
                 let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-                done(Ok(cache::Fetched { bytes: body.into(), origin }));
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: body.into(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
             app.session.run("map.zoomToExtent", &json!({"extent": [-43, -21, -42, -20]})).unwrap();
@@ -451,7 +452,7 @@ mod tests {
         let _turn = crate::fetching::turn();
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: PAGE.into(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: PAGE.into(), origin }));
         });
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.run("ui.addService", json!({"url": "https://csw-words.example/csw", "type": "csw", "query": "ro\u{7}ads"})).unwrap();
@@ -470,7 +471,7 @@ mod tests {
         let _turn = crate::fetching::turn();
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: PAGE.into(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: PAGE.into(), origin }));
         });
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         // The search More pages through, its area across the antimeridian.
@@ -491,7 +492,7 @@ mod tests {
         let _turn = crate::fetching::turn();
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: PAGE.into(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: PAGE.into(), origin }));
         });
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         // Held to the internet: links to the local network are left out.
@@ -520,7 +521,7 @@ mod tests {
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let body = if url.contains("CRS84") { REFUSED } else { NONE };
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: body.into(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: body.into(), origin }));
         });
         let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
         app.session.run("map.zoomToExtent", &json!({"extent": [-43, -21, -42, -20]})).unwrap();

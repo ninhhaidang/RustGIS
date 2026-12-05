@@ -6567,7 +6567,11 @@ mod tests {
                 let clean = cache::split_download_limit(&url).0.to_string();
                 log.lock().unwrap().push((clean.clone(), ceiling));
                 let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
-                done(Ok(cache::Fetched { bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(), origin }));
+                done(Ok(cache::Fetched {
+                    validators: Default::default(),
+                    bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(),
+                    origin,
+                }));
             });
             let mut s = rustgis_engine::Session::new(rustgis_engine::Project::default());
             let template = format!(
@@ -6607,7 +6611,7 @@ mod tests {
 <Layer queryable="1"><Title>Root</Title><CRS>EPSG:3857</CRS><Layer><Name>over</Name><Title>Over</Title></Layer></Layer></Capability></WMS_Capabilities>"#;
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: CAPS.as_bytes().to_vec(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: CAPS.as_bytes().to_vec(), origin }));
         });
         let mut s = pixel_app().session;
         let template = "https://identify-refused.example/wms?SERVICE=WMS&VERSION=1.3.0&REQUEST=GetMap&LAYERS=over&STYLES=&CRS=EPSG:3857&BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256&FORMAT=image%2Fpng";
@@ -6643,7 +6647,7 @@ mod tests {
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             log.lock().unwrap().push(ceiling);
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(), origin }));
         });
         let caps = "https://shared-caps.example/wms?SERVICE=WMS&REQUEST=GetCapabilities&VERSION=1.3.0";
         let info = json!({"featureInfo": [
@@ -6664,7 +6668,7 @@ mod tests {
         let _turn = crate::fetching::turn();
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: b"{}".to_vec(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: b"{}".to_vec(), origin }));
         });
         let host = "others-asked.example";
         let caps = format!(
@@ -6710,7 +6714,7 @@ mod tests {
         let _turn = crate::fetching::turn();
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling.min(Reach::Public)).unwrap();
-            done(Ok(cache::Fetched { bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: b"<WMS_Capabilities version=\"1.3.0\"/>".to_vec(), origin }));
         });
         let template = |host: &str| {
             format!(

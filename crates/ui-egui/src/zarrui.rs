@@ -477,7 +477,7 @@ mod tests {
             cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
                 log.lock().unwrap().push(ceiling);
                 let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-                done(Ok(cache::Fetched { bytes: b"{}".to_vec(), origin }));
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: b"{}".to_vec(), origin }));
             });
             let mut app = RustGisApp::new(Session::new(Project::default()));
             app.ui.zarr.address = format!("https://store-{public}.example/data.zarr");
@@ -503,7 +503,7 @@ mod tests {
         cache::set_fetcher_with_origin(move |url, ceiling, done, _| {
             log.lock().unwrap().push(ceiling);
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes: b"{}".to_vec(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: b"{}".to_vec(), origin }));
         });
         let mut app = RustGisApp::new(Session::new(Project::default()));
         app.ui.zarr.address = "https://store-batch.example/data.zarr".into();

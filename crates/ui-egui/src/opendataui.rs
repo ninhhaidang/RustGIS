@@ -939,7 +939,7 @@ mod tests {
                 let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
                 let body =
                     if clean.ends_with(".geojson") { r#"{"type":"FeatureCollection","features":[]}"#.to_string() } else { answer.clone() };
-                done(Ok(cache::Fetched { bytes: body.into_bytes(), origin }));
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: body.into_bytes(), origin }));
             });
             let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_max_steps(16).build_ui_state(
                 |ui, app: &mut RustGisApp| {

@@ -1226,7 +1226,7 @@ mod tests {
                 log.lock().unwrap().push((clean.clone(), ceiling));
                 let body = if clean.contains("10.0.") { &collections } else { &landing };
                 let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
-                done(Ok(cache::Fetched { bytes: body.clone().into_bytes(), origin }));
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: body.clone().into_bytes(), origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
             let address = format!("https://tree-{n}.corp-looks-public.example/ogc");

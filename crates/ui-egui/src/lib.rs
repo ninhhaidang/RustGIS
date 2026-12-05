@@ -13135,7 +13135,11 @@ mod look_tests {
             let clean = cache::split_download_limit(&url).0.split("#rustgis-range=").next().unwrap_or(&url).to_string();
             log.lock().unwrap().push((clean.clone(), ceiling));
             let origin = address::Origin::named(&clean);
-            done(Ok(cache::Fetched { bytes: br#"{"type":"FeatureCollection","features":[]}"#.to_vec(), origin }));
+            done(Ok(cache::Fetched {
+                validators: Default::default(),
+                bytes: br#"{"type":"FeatureCollection","features":[]}"#.to_vec(),
+                origin,
+            }));
         });
         cache::set_header(|_url, _ceiling, done| done(Ok(cache::Head::default())));
 

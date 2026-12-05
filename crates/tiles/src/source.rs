@@ -1700,7 +1700,7 @@ mod tests {
             assert_eq!(url, asked, "the TileJSON request keeps exactly one selected wrapper");
             let plain = crate::s3::bound_destination(&url).unwrap().unwrap();
             let origin = address::Origin::named(&plain).retain_binding(&url).unwrap();
-            done(Ok(cache::Fetched { bytes: br#"{"tiles":["{z}/{x}/{y}.pbf"]}"#.to_vec(), origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes: br#"{"tiles":["{z}/{x}/{y}.pbf"]}"#.to_vec(), origin }));
         });
         let spec = spec(Kind::Vector, &selected);
         assert!(matches!(resolve(&spec), Resolve::Pending));

@@ -980,7 +980,11 @@ async fn fetch_reached(
             if whole_tail.is_some_and(|n| bytes.len() as u64 > n) {
                 return Err(message_with_address(&url, cache::NO_RANGES));
             }
-            Ok(cache::Fetched { bytes, origin: address::Origin::named(&url).retain_binding(&bound)? })
+            let validators = cache::Validators::from_headers(
+                resp.headers().get("etag").ok().flatten().as_deref(),
+                resp.headers().get("last-modified").ok().flatten().as_deref(),
+            );
+            Ok(cache::Fetched { validators, bytes, origin: address::Origin::named(&url).retain_binding(&bound)? })
         }
         .await;
         cache::check_still(&still)?;
@@ -1069,6 +1073,7 @@ async fn post_json(
             }
             let destination = check_destination(&resp.url(), ceiling)?;
             let origin = cache::Fetched {
+                validators: Default::default(),
                 bytes: bytes.to_vec(),
                 origin: rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::address::Origin::named(&destination)
                     .retain_binding(url)?

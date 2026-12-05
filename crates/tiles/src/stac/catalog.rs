@@ -405,7 +405,10 @@ impl Walk {
 
     /// Takes the answer for `url` (handed out by [`Walk::next_url`]).
     pub fn land(&mut self, url: &str, answer: Result<Vec<u8>, String>) {
-        self.land_fetched(url, answer.map(|bytes| crate::cache::Fetched { bytes, origin: crate::address::Origin::named(url) }));
+        self.land_fetched(
+            url,
+            answer.map(|bytes| crate::cache::Fetched { validators: Default::default(), bytes, origin: crate::address::Origin::named(url) }),
+        );
     }
 
     /// Like [`Walk::land`], carrying the observed post-redirect [`crate::address::Origin`] and reach.
@@ -636,7 +639,14 @@ mod tests {
         assert_eq!(u, root);
         let origin = crate::address::Origin::with_observed_reach(root, crate::address::Reach::Public).unwrap();
         let wrapped = crate::address::Origin { url: crate::s3::anonymous(root), ..origin };
-        w.land_fetched(&u, plain_origin(Ok(crate::cache::Fetched { bytes: doc.to_string().into_bytes(), origin: wrapped })));
+        w.land_fetched(
+            &u,
+            plain_origin(Ok(crate::cache::Fetched {
+                validators: Default::default(),
+                bytes: doc.to_string().into_bytes(),
+                origin: wrapped,
+            })),
+        );
         assert_eq!(w.next_request().map(|(u, _)| u).as_deref(), Some("https://x.org/b/collection.json"));
         assert_eq!(w.failed, 0);
     }
@@ -883,7 +893,7 @@ mod tests {
         assert_eq!(listing.refused, 1);
         let mut walk = Walk::new(origin.url(), Filter::default(), 50);
         let url = walk.next_url().unwrap();
-        walk.land_fetched(&url, Ok(crate::cache::Fetched { bytes: body, origin }));
+        walk.land_fetched(&url, Ok(crate::cache::Fetched { validators: Default::default(), bytes: body, origin }));
         assert!(walk.finished());
         assert!(!walk.complete());
         assert_eq!(walk.refused(), 3);

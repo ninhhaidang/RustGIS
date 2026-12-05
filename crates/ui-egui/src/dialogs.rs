@@ -5652,7 +5652,7 @@ mod tests {
             use rustgis_engine::render::rustgis_tiles::{address::Origin, cache};
             let bytes = if url.ends_with(".jpg") { pixel.clone() } else { point.to_vec() };
             let origin = Origin::with_observed_reach(cache::split_download_limit(&url).0, ceiling).unwrap();
-            done(Ok(cache::Fetched { bytes, origin }));
+            done(Ok(cache::Fetched { validators: Default::default(), bytes, origin }));
         });
         // (address the box is ticked at, address added, whether it lands as a scan)
         let jpeg = "https://x.org/plan.jpg";

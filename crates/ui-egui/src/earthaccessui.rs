@@ -716,7 +716,7 @@ mod tests {
                 log.lock().unwrap().push((clean.clone(), ceiling));
                 let origin = Origin::with_observed_reach(&clean, observed.min(ceiling)).unwrap();
                 let body = if clean.contains(".tif") { b"not a tiff".to_vec() } else { answer.clone().into_bytes() };
-                done(Ok(cache::Fetched { bytes: body, origin }));
+                done(Ok(cache::Fetched { validators: Default::default(), bytes: body, origin }));
             });
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
             app.ui.earthaccess.collection = Some(Collection { id: "C1-TEST".into(), short_name: "TEST".into(), ..Collection::default() });
