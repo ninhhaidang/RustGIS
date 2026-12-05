@@ -137,6 +137,12 @@ loss_codes! {
         "A coordinate system's name or definition could not be written with the data, so the file holds the coordinates without it.",
         "On reading, give the coordinate system in a form RustGIS reads (\"crs\" when adding the data, or Define Projection); on export, keep the source's coordinate system definition with it, or export in WGS 84, which every format can name."
     ),
+    ChangedStaleSidecar => (
+        "changed.stale-sidecar",
+        Changed,
+        "A companion file was left behind and may no longer match the data written.",
+        "Remove the named companion file before using the data in another program."
+    ),
     DroppedEpoch => (
         "dropped.epoch",
         Dropped,

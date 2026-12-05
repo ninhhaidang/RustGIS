@@ -124,7 +124,7 @@ pub fn geojson(ds: &Dataset, path: &Path, synced: &Synced) -> Result<Published> 
     })();
     crate::io::unstage(&staged);
     placed?;
-    Ok(Published { files, read, rows, native, features: ds.features.len(), notes })
+    Ok(Published { files, read, rows, native, features: ds.features.len(), notes: notes.into() })
 }
 
 /// Builds only the members RustGIS understands. Comparing the original with its rebuild catches

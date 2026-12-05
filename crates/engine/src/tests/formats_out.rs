@@ -67,6 +67,27 @@ fn a_saved_record_of_the_layers_own_coordinates_is_read() {
     assert_eq!(older.digest_of(&l.dataset).unwrap(), older.digest());
 }
 
+/// The fixture's Shapefile record, made looking for every spelling of its parts (#1958), reads
+/// with its mark and without the entry that carries it, and is saved again with that entry; the
+/// record without it reads unmarked.
+#[test]
+fn a_saved_shapefile_record_keeps_its_every_spelling_mark() {
+    let mut p = crate::project::Project::from_json(include_str!("../../../../schema/fixtures/held_synced_shapefile.rgis")).unwrap();
+    let record = p.maps[0].layers[0].synced.clone().unwrap();
+    assert!(record.files.every_spelling);
+    assert_eq!(record.files.files.len(), 5);
+    assert!(record.files.files.iter().all(|(n, _)| n.starts_with("wells.")));
+    let (text, _) = p.saved_text(None).unwrap();
+    let mut saved: Value = serde_json::from_str(&text).unwrap();
+    let files = saved["maps"][0]["layers"][0]["synced"]["files"]["files"].as_array_mut().unwrap();
+    assert_eq!(files.last(), Some(&json!(["./every spelling", null])));
+    files.pop();
+    let older = crate::project::Project::from_json(&saved.to_string()).unwrap();
+    let older = older.maps[0].layers[0].synced.clone().unwrap();
+    assert!(!older.files.every_spelling);
+    assert_eq!(older.files.files, record.files.files);
+}
+
 /// `share.exportLayer` writes a held layer's GeoParquet in its own system by default, and a CSV
 /// in it when asked for, saying the CSV can't hold it; without asking, CSV stays WGS 84.
 #[cfg(not(target_arch = "wasm32"))]

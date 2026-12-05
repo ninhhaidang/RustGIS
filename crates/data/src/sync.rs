@@ -8,11 +8,48 @@ use serde::{Deserialize, Serialize};
 /// the files that weren't there. A Shapefile is its `.shp`, `.shx`, `.dbf`, `.prj` and `.cpg`
 /// (the ones its reader opens); a GeoJSON file is itself. Only the contents count: a file
 /// copied, touched or moved to another disk with the same bytes is the same file.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(from = "StoredFileSync", into = "StoredFileSync")]
 pub struct FileSync {
     /// Each file by its name beside the source (`parcels.dbf`), with its stamp, or `None` for
     /// one that wasn't there, so a `.prj` added since counts as a change too.
     pub files: Vec<(String, Option<FileStamp>)>,
+    /// Whether the record of a Shapefile was made looking for each part in every spelling
+    /// (#1958); set on a Shapefile's record only, so another's is saved as before. A record
+    /// without it, from an older RustGIS, looked for a `.shx` and `.prj` in lower case alone, so
+    /// one it recorded missing may have been there in another case: that alone isn't a change.
+    /// It is saved as one more entry of `files`, [`EVERY_SPELLING`] recorded missing, which an
+    /// older RustGIS keeps as it is and skips: no part has that name, and a part recorded missing
+    /// that isn't there is no change. So a project an older RustGIS saves again keeps it.
+    pub every_spelling: bool,
+}
+
+/// The name of the entry that marks a record made looking for every spelling
+/// ([`FileSync::every_spelling`]): with a `/`, no file beside the source has it.
+const EVERY_SPELLING: &str = "./every spelling";
+
+/// A [`FileSync`] as it is saved: its mark kept among its files ([`EVERY_SPELLING`]).
+#[derive(Clone, Serialize, Deserialize)]
+struct StoredFileSync {
+    files: Vec<(String, Option<FileStamp>)>,
+}
+
+impl From<StoredFileSync> for FileSync {
+    fn from(stored: StoredFileSync) -> Self {
+        let every_spelling = stored.files.iter().any(|(n, _)| n == EVERY_SPELLING);
+        let files = stored.files.into_iter().filter(|(n, _)| n != EVERY_SPELLING).collect();
+        FileSync { files, every_spelling }
+    }
+}
+
+impl From<FileSync> for StoredFileSync {
+    fn from(sync: FileSync) -> Self {
+        let mut files = sync.files;
+        if sync.every_spelling {
+            files.push((EVERY_SPELLING.to_string(), None));
+        }
+        StoredFileSync { files }
+    }
 }
 
 /// One file as it was.
@@ -174,25 +211,118 @@ pub fn is_syncable(path: &str) -> bool {
 #[cfg(not(target_arch = "wasm32"))]
 mod native {
     use super::{FileStamp, FileSync};
+    use crate::sidecar::Sidecars;
     use crate::{DataError, Result};
     use std::path::{Path, PathBuf};
 
     /// The files of the source at `path`, each as a name beside it and its path: for a
-    /// Shapefile the companions its reader opens (the `.cpg` in whichever case is there, else
-    /// `.cpg`), otherwise the file alone.
+    /// Shapefile the parts [`FileSync::parts_of`] names, otherwise the file alone.
     fn parts(path: &Path) -> Vec<(String, PathBuf)> {
-        let mut paths = vec![path.to_path_buf()];
         if path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("shp")) {
-            // The table in whichever case the reader finds it.
-            paths.extend([path.with_extension("shx"), crate::io::dbf_sidecar(path), path.with_extension("prj")]);
-            let cpg = crate::dbf::CPG_SPELLINGS
-                .iter()
-                .map(|e| path.with_extension(e))
-                .find(|p| p.is_file())
-                .unwrap_or_else(|| path.with_extension("cpg"));
-            paths.push(cpg);
+            return FileSync::parts_of(&Sidecars::shapefile(path));
         }
+        named(vec![path.to_path_buf()])
+    }
+
+    /// Each path with its file name.
+    fn named(paths: Vec<PathBuf>) -> Vec<(String, PathBuf)> {
         paths.into_iter().map(|p| (p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(), p)).collect()
+    }
+
+    /// What a recorded entry is among the parts there now.
+    enum Pair {
+        /// The part at this index of `now`.
+        At(usize),
+        /// A `.shx` an older lookup missed ([`missed_by_an_older_lookup`]): no change.
+        Missed,
+        /// None of them: the file is gone, or was never there.
+        Gone,
+    }
+
+    /// Records name sibling files, so only a single ordinary path component is usable.
+    fn sibling_name(name: &str) -> bool {
+        use std::path::Component;
+        let mut components = Path::new(name).components();
+        matches!(components.next(), Some(Component::Normal(part)) if part == name)
+            && components.next().is_none()
+            && (!cfg!(windows) || !name.contains(':'))
+    }
+
+    #[test]
+    fn recorded_companions_are_single_file_names() {
+        assert!(sibling_name("Roads.PrJ"));
+        assert!(sibling_name("Québec.shx"));
+        for name in ["", ".", "..", "a/b", "./roads.shp", "roads.shp/"] {
+            assert!(!sibling_name(name), "{name:?}");
+        }
+    }
+
+    /// Each recorded entry's [`Pair`] among the parts there now (`now`), and which of `now` are
+    /// the record's. A recorded name is the part of that name, else one whose name differs from
+    /// it only in ASCII case when the two names reach one file: where the file system ignores
+    /// case, a record can name `ROADS.shx` for what is `ROADS.SHX` now (made there, or before
+    /// parts were found in any case), and it is that file, unchanged only when its size and hash
+    /// are those recorded. Where case is told apart, a part under a new spelling (`ROADS.dbf`
+    /// beside the recorded `ROADS.DBF`) is a new file.
+    fn pair(sync: &FileSync, now: &[(String, PathBuf)]) -> (Vec<Pair>, Vec<bool>) {
+        let files = &sync.files;
+        let mut theirs = vec![false; now.len()];
+        let mut pairs = Vec::with_capacity(files.len());
+        for (name, was) in files {
+            if !sibling_name(name) {
+                pairs.push(Pair::Gone);
+                continue;
+            }
+            let one_file =
+                |(n, p): &(String, PathBuf)| n.eq_ignore_ascii_case(name) && crate::sidecar::same_file(&p.with_file_name(name), p);
+            let exact = now.iter().position(|(n, _)| n == name);
+            let missed = || now.iter().position(|part| missed_by_an_older_lookup(sync, name, was, part));
+            let (pair, at) = match exact {
+                Some(i) => (Pair::At(i), Some(i)),
+                None => match missed() {
+                    Some(i) => (Pair::Missed, Some(i)),
+                    None => match now.iter().position(one_file) {
+                        Some(i) => (Pair::At(i), Some(i)),
+                        None => (Pair::Gone, None),
+                    },
+                },
+            };
+            if let Some(t) = at.and_then(|i| theirs.get_mut(i)) {
+                *t = true;
+            }
+            pairs.push(pair);
+        }
+        (pairs, theirs)
+    }
+
+    /// Whether the record's `name`, recorded missing, is a name an older RustGIS looked a part up
+    /// by alone: before #1958 a Shapefile's `.shx` and `.prj` were looked for in lower case only
+    /// (`ROADS.shx`, `ROADS.prj`), so one there in another case (`ROADS.SHX`) was recorded
+    /// missing. Such an entry says nothing of the file there now under another spelling. A
+    /// record this version made ([`FileSync::every_spelling`]) looked for every spelling, so one
+    /// there now that it recorded missing was added since.
+    fn older_lookup_name(sync: &FileSync, name: &str, was: &Option<FileStamp>) -> bool {
+        if sync.every_spelling {
+            return false;
+        }
+        let Some((stem, _)) = sync.files.first().and_then(|(n, _)| n.rsplit_once('.')) else { return false };
+        was.is_none() && [".shx", ".prj"].iter().any(|ext| name.strip_suffix(ext) == Some(stem))
+    }
+
+    /// Whether the record's `name`, recorded missing, was [missed by an older
+    /// lookup](older_lookup_name) and is there now (`now`) under another spelling: it isn't
+    /// counted as a change by itself, as the record can't say what it held. A `.shx` holds only
+    /// where each record of the `.shp` is, which a publish writes again from the `.shp`; a
+    /// `.prj` is said ([`FileSync::unverified_among`]), and a publish takes it only when the file
+    /// read in that system is the layer as it was read.
+    fn missed_by_an_older_lookup(sync: &FileSync, name: &str, was: &Option<FileStamp>, now: &(String, PathBuf)) -> bool {
+        older_lookup_name(sync, name, was) && now.0 != name && now.0.eq_ignore_ascii_case(name) && now.1.exists()
+    }
+
+    /// The name a differing file is reported under: the one it has now when it is there (a part
+    /// added as `a.CPG` where `a.cpg` was recorded missing), else the one recorded.
+    fn shown(recorded: &str, now: &(String, PathBuf)) -> String {
+        if now.1.exists() { now.0.clone() } else { recorded.to_string() }
     }
 
     /// The file's size, or `None` when it isn't there.
@@ -227,6 +357,11 @@ mod native {
         Ok(hash)
     }
 
+    /// Whether a record is of a Shapefile: its first file, the source, is a `.shp`.
+    fn shapefile_record(files: &[(String, Option<FileStamp>)]) -> bool {
+        files.first().is_some_and(|(n, _)| n.rsplit_once('.').is_some_and(|(_, e)| e.eq_ignore_ascii_case("shp")))
+    }
+
     /// Bytes as a progress count.
     fn count(bytes: u64) -> usize {
         usize::try_from(bytes).unwrap_or(usize::MAX)
@@ -246,16 +381,30 @@ mod native {
                 };
                 files.push((name, stamp));
             }
-            Ok(FileSync { files })
+            Ok(FileSync { every_spelling: shapefile_record(&files), files })
         }
 
         /// The files of the source at `path` as just written: each of `written` (a path and
         /// the bytes written to it) by those bytes, so a write made since by someone else isn't
         /// taken for this one; any other part as it is on the disk.
         pub fn of_written(path: &Path, written: &[(PathBuf, Vec<u8>)]) -> Result<FileSync> {
+            FileSync::of_written_among(&parts(path), written)
+        }
+
+        /// The parts of a Shapefile a record keeps, each as a name and its path, as `files` found
+        /// them: the `.shp`, then its `.shx`, `.dbf`, `.prj` and `.cpg` each in whichever case is
+        /// there, else as a new one would be named.
+        pub(crate) fn parts_of(files: &Sidecars) -> Vec<(String, PathBuf)> {
+            let mut paths = vec![files.file().to_path_buf()];
+            paths.extend(crate::sidecar::SHAPEFILE_COMPANIONS.map(|ext| files.path(ext)));
+            named(paths)
+        }
+
+        /// As [`FileSync::of_written`], with the source's parts as [`FileSync::parts_of`] gives them.
+        pub(crate) fn of_written_among(now: &[(String, PathBuf)], written: &[(PathBuf, Vec<u8>)]) -> Result<FileSync> {
             use sha2::Digest;
             let mut files = Vec::new();
-            for (name, p) in parts(path) {
+            for (name, p) in now.iter().cloned() {
                 let stamp = match written.iter().find(|(w, _)| *w == p) {
                     Some((_, bytes)) => Some(FileStamp {
                         len: bytes.len() as u64,
@@ -268,7 +417,7 @@ mod native {
                 };
                 files.push((name, stamp));
             }
-            Ok(FileSync { files })
+            Ok(FileSync { every_spelling: shapefile_record(&files), files })
         }
 
         /// Runs `read`, which reads the source at `path`, and returns with its result the files
@@ -295,25 +444,84 @@ mod native {
         /// whole and hashed, so its work grows with the file: a caller on the desktop's UI
         /// thread does it on a thread of its own. Errs only when the run is cancelled.
         pub fn changed(&self, path: &Path) -> Result<Vec<String>> {
-            let now = parts(path);
+            self.changed_among(&parts(path))
+        }
+
+        /// Whether every file is as recorded by its size, told by looking at each recorded name
+        /// alone, without listing the folder (a source checked often, as the desktop's watch on
+        /// it does): for a Shapefile, also that no other spelling of a part's name is there but
+        /// one that reaches the same file. `false` whenever something differs or might.
+        fn sized_as_recorded(&self, path: &Path) -> bool {
+            let shapefile = shapefile_record(&self.files);
+            self.files.iter().all(|(name, was)| {
+                if !sibling_name(name) {
+                    return false;
+                }
+                let p = path.with_file_name(name);
+                let sized = match was {
+                    Some(was) => len(&p).is_ok_and(|l| l == Some(was.len)),
+                    None => p.symlink_metadata().is_err(),
+                };
+                let Some((_, ext)) = name.rsplit_once('.').filter(|_| shapefile && sized) else { return sized };
+                // Another spelling there is a change only when it would be taken instead: before
+                // the one recorded, in the order spellings are taken in, or where the record says
+                // the part was missing (but for a name an older lookup missed it by).
+                let spellings = crate::sidecar::case_spellings(&ext.to_ascii_lowercase());
+                let rank = spellings.iter().position(|e| e == ext).unwrap_or(0);
+                let excused = older_lookup_name(self, name, was);
+                spellings.iter().enumerate().filter(|(_, e)| *e != ext).all(|(i, e)| {
+                    let other = p.with_extension(e);
+                    let there = other.symlink_metadata().is_ok();
+                    match was {
+                        Some(_) => !there || i > rank || crate::sidecar::same_file(&other, &p),
+                        None => !there || excused,
+                    }
+                })
+            })
+        }
+
+        /// The names of the parts there now that a record from an older RustGIS couldn't speak
+        /// for ([`missed_by_an_older_lookup`]), so [`FileSync::changed`] doesn't count them: the
+        /// caller about to write over the file checks them otherwise.
+        pub(crate) fn unverified_among(&self, now: &[(String, PathBuf)]) -> Vec<String> {
+            self.files
+                .iter()
+                .filter_map(|(name, was)| now.iter().find(|part| missed_by_an_older_lookup(self, name, was, part)))
+                .map(|(n, _)| n.clone())
+                .collect()
+        }
+
+        /// As [`FileSync::changed`], with the source's parts as [`FileSync::parts_of`] gives them.
+        pub(crate) fn changed_among(&self, now: &[(String, PathBuf)]) -> Result<Vec<String>> {
             let mut changed = Vec::new();
-            // Files there now that the record lacks (a `.cpg` added in another case); not the
-            // `.cpg` name `parts` falls back to when there is none.
-            for (name, p) in &now {
-                if !self.files.iter().any(|(n, _)| n == name) && p.exists() {
+            let (pairs, theirs) = pair(self, now);
+            // Files there now that aren't the record's; not a name `parts` gives for a part that
+            // isn't there.
+            for ((name, p), theirs) in now.iter().zip(&theirs) {
+                if !theirs && p.exists() {
                     changed.push(name.clone());
                 }
             }
             let total = self.files.iter().filter_map(|(_, s)| s.as_ref()).map(|s| s.len).sum();
             crate::progress::begin(count(total));
-            for (name, was) in &self.files {
-                let Some((_, p)) = now.iter().find(|(n, _)| n == name) else {
+            for ((name, was), pair) in self.files.iter().zip(&pairs) {
+                if !sibling_name(name) {
+                    changed.push(name.clone());
+                    continue;
+                }
+                let part = match pair {
+                    Pair::Missed => continue,
+                    Pair::At(i) => now.get(*i),
+                    Pair::Gone => None,
+                };
+                let Some(part) = part else {
                     // Out of the set now: changed if it held anything.
                     if was.is_some() {
                         changed.push(name.clone());
                     }
                     continue;
                 };
+                let p = &part.1;
                 let same = match (was, len(p)) {
                     (None, Ok(None)) => true,
                     (Some(was), Ok(Some(len))) if len == was.len => match sha256(p) {
@@ -324,7 +532,7 @@ mod native {
                     _ => false,
                 };
                 if !same {
-                    changed.push(name.clone());
+                    changed.push(shown(name, part));
                 }
             }
             Ok(changed)
@@ -334,18 +542,30 @@ mod native {
         /// added, removed, or another length. Reads no file, so a change that keeps every length
         /// isn't seen; [`FileSync::changed`] hashes them. An unreadable file counts as differing.
         pub fn resized(&self, path: &Path) -> Vec<String> {
+            if self.sized_as_recorded(path) {
+                return Vec::new();
+            }
             let now = parts(path);
+            let (pairs, theirs) = pair(self, &now);
             let mut differ: Vec<String> =
-                now.iter().filter(|(name, p)| !self.files.iter().any(|(n, _)| n == name) && p.exists()).map(|(n, _)| n.clone()).collect();
-            for (name, was) in &self.files {
-                let is = now.iter().find(|(n, _)| n == name).map(|(_, p)| len(p));
-                let same = match (was, is) {
+                now.iter().zip(&theirs).filter(|((_, p), theirs)| !**theirs && p.exists()).map(|((n, _), _)| n.clone()).collect();
+            for ((name, was), pair) in self.files.iter().zip(&pairs) {
+                if !sibling_name(name) {
+                    differ.push(name.clone());
+                    continue;
+                }
+                let part = match pair {
+                    Pair::Missed => continue,
+                    Pair::At(i) => now.get(*i),
+                    Pair::Gone => None,
+                };
+                let same = match (was, part.map(|(_, p)| len(p))) {
                     (None, None | Some(Ok(None))) => true,
                     (Some(was), Some(Ok(Some(len)))) => len == was.len,
                     _ => false,
                 };
                 if !same {
-                    differ.push(name.clone());
+                    differ.push(part.map_or_else(|| name.clone(), |part| shown(name, part)));
                 }
             }
             differ
@@ -436,6 +656,51 @@ mod tests {
         assert_eq!(sync.changed(&path).unwrap(), ["a.CPG"]);
     }
 
+    /// A record naming `a.shx` for what is `a.SHX` now: where the file system ignores case, the
+    /// same file, unchanged when its size and hash are those recorded and changed, said under
+    /// the name it has now, when they aren't; where case is told apart, a new file, and the
+    /// recorded one gone.
+    #[test]
+    fn a_part_recorded_in_another_case_is_compared_by_its_bytes() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for ext in ["shp", "SHX", "dbf"] {
+            std::fs::write(d.join(format!("a.{ext}")), ext.to_ascii_lowercase()).unwrap();
+        }
+        let path = d.join("a.shp");
+        let mut sync = FileSync::read(&path).unwrap();
+        let shx = sync.files.iter_mut().find(|(n, _)| n.eq_ignore_ascii_case("a.shx")).unwrap();
+        assert_eq!(shx.0, "a.SHX");
+        shx.0 = "a.shx".into();
+        if !crate::sidecar::tests::ignores_case(d) {
+            assert_eq!(sync.changed(&path).unwrap(), ["a.SHX", "a.shx"]);
+            assert_eq!(sync.resized(&path), ["a.SHX", "a.shx"]);
+            return;
+        }
+        assert!(sync.changed(&path).unwrap().is_empty());
+        assert!(sync.resized(&path).is_empty());
+        std::fs::write(d.join("a.SHX"), "SHX").unwrap();
+        assert_eq!(sync.changed(&path).unwrap(), ["a.SHX"]);
+        std::fs::write(d.join("a.SHX"), "shx!").unwrap();
+        assert_eq!(sync.resized(&path), ["a.SHX"]);
+    }
+
+    /// A `.cpg` added in another case than the one recorded missing is said under its own name.
+    #[test]
+    fn a_part_added_in_another_case_is_named_as_it_is_spelled() {
+        let dir = tempfile::tempdir().unwrap();
+        let d = dir.path();
+        for ext in ["shp", "shx", "dbf"] {
+            std::fs::write(d.join(format!("a.{ext}")), ext).unwrap();
+        }
+        let path = d.join("a.shp");
+        let sync = FileSync::read(&path).unwrap();
+        assert!(sync.files.iter().any(|(n, s)| n == "a.cpg" && s.is_none()));
+        std::fs::write(d.join("a.CPG"), "UTF-8").unwrap();
+        assert_eq!(sync.changed(&path).unwrap(), ["a.CPG"]);
+        assert_eq!(sync.resized(&path), ["a.CPG"]);
+    }
+
     #[test]
     fn a_write_while_reading_shows_as_a_change() {
         let dir = tempfile::tempdir().unwrap();
@@ -498,7 +763,7 @@ mod tests {
         let mut lonlat = Dataset::new("a".to_string(), GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
         lonlat.features =
             vec![Feature { id: 1, geometry: Some(Geometry::Point(Coord { x: 7.4, y: 46.9 })), attrs: vec![Value::Int(4)] }].into();
-        let files = FileSync { files: Vec::new() };
+        let files = FileSync::default();
         let plain = Synced::record(files.clone(), &lonlat).unwrap();
         assert_eq!(plain, Synced { files: files.clone(), rows: rows_digest(&lonlat).unwrap(), native: None });
         assert_eq!(serde_json::to_string(&plain).unwrap(), r#"{"files":{"files":[]},"rows":"#.to_string() + &plain.rows.to_string() + "}");
@@ -537,9 +802,25 @@ mod tests {
 
     #[test]
     fn a_record_round_trips() {
-        let sync = FileSync { files: vec![("a.geojson".into(), Some(FileStamp { len: 2, sha256: "ab".into() })), ("a.prj".into(), None)] };
+        let sync = FileSync {
+            files: vec![("a.shp".into(), Some(FileStamp { len: 2, sha256: "ab".into() })), ("a.prj".into(), None)],
+            every_spelling: true,
+        };
         let text = serde_json::to_string(&sync).unwrap();
-        assert_eq!(text, r#"{"files":[["a.geojson",{"len":2,"sha256":"ab"}],["a.prj",null]]}"#);
+        assert_eq!(text, r#"{"files":[["a.shp",{"len":2,"sha256":"ab"}],["a.prj",null],["./every spelling",null]]}"#);
         assert_eq!(serde_json::from_str::<FileSync>(&text).unwrap(), sync);
+        // A record from an older RustGIS has no mark: it reads, and is saved again, without one.
+        let old = r#"{"files":[["a.shp",{"len":2,"sha256":"ab"}],["a.prj",null]]}"#;
+        let read = serde_json::from_str::<FileSync>(old).unwrap();
+        assert!(!read.every_spelling);
+        assert_eq!(serde_json::to_string(&read).unwrap(), old);
+        // Only a Shapefile's record is marked: a GeoJSON file's is saved as before.
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("a.geojson"), "{}").unwrap();
+        std::fs::write(dir.path().join("b.shp"), "x").unwrap();
+        let geojson = FileSync::read(&dir.path().join("a.geojson")).unwrap();
+        assert!(!geojson.every_spelling);
+        assert!(!serde_json::to_string(&geojson).unwrap().contains("every spelling"));
+        assert!(FileSync::read(&dir.path().join("b.shp")).unwrap().every_spelling);
     }
 }

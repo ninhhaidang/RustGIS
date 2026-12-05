@@ -32,7 +32,7 @@ fn bad(msg: impl std::fmt::Display) -> DataError {
 
 /// The number of records a Shapefile holds, from the size of its `.shx` (without reading it).
 pub fn record_count(path: &Path) -> Option<u64> {
-    let len = std::fs::metadata(path.with_extension("shx")).ok()?.len();
+    let len = std::fs::metadata(crate::sidecar::Sidecars::shapefile(path).existing("shx")?).ok()?.len();
     Some(len.checked_sub(100)? / 8)
 }
 
@@ -148,7 +148,8 @@ impl ShpSource {
         if let Some(c) = crs {
             c.transformer().map_err(DataError::Format)?;
         }
-        let dbf = crate::io::dbf_sidecar(path);
+        let files = crate::sidecar::Sidecars::shapefile(path);
+        let dbf = files.path("dbf");
         if !dbf.is_file() {
             return Err(bad(format!("{} is missing", dbf.display())));
         }
@@ -156,12 +157,19 @@ impl ShpSource {
         let stamps = [Stamp::of(path), Stamp::of(&dbf)];
         let mut notes = crate::loss::Notes::new();
         let table = read_table(&dbf)?;
+        // An encoding given for the `.dbf` replaces its `.cpg`, which is then not read.
+        let cpg = if override_name.is_none() {
+            let cpg = crate::dbf::read_cpg_at(files.existing("cpg").or(files.unreadable("cpg")), table.ldid, &mut notes)?;
+            crate::dbf::unused_cst(cpg.as_deref(), table.ldid, || crate::dbf::has_cst(path), &mut notes);
+            cpg
+        } else {
+            None
+        };
+        notes.extend(files.other_shp_note());
+        notes.extend(files.duplicates_note());
         let encoding = match override_name {
             Some(label) => crate::dbf::DbfEncoding::parse(label)?,
-            None => {
-                let cpg = crate::dbf::cpg_for_read(path, table.ldid, None, &mut notes)?;
-                crate::dbf::encoding(cpg.as_deref(), table.ldid, &mut notes)
-            }
+            None => crate::dbf::encoding(cpg.as_deref(), table.ldid, &mut notes),
         };
         let shp_len = std::fs::metadata(path)?.len();
         if shp_len > u64::from(u32::MAX) {
@@ -191,7 +199,7 @@ impl ShpSource {
         if table.rows != index.count {
             notes.push(format!("the .shp holds {} shapes and the .dbf {} rows; rows are matched by position", index.count, table.rows));
         }
-        let prj = if crs.is_none() { crate::raster::read_prj(path) } else { None };
+        let prj = if crs.is_none() { files.existing("prj").and_then(crate::raster::read_prj_file) } else { None };
         // A system given or in a `.prj` (even one that can't be used, said on its own) isn't one
         // RustGIS assumed, as for a Shapefile read whole.
         let declared = crs.is_some() || prj.is_some();

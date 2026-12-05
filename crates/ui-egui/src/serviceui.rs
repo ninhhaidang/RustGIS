@@ -646,7 +646,7 @@ pub(crate) fn go_on(app: &mut RustGisApp, mut landed: Landed, left: usize, reach
         match step {
             Step::Decoded(dataset, report, note) => {
                 noted(app, &landed, note);
-                app.add_landed_read(landed, *dataset, report);
+                app.add_landed_read(landed, *dataset, *report);
             }
             Step::Failed(e) => {
                 app.session.request_failed(&landed.params, &e);

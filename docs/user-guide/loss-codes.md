@@ -294,6 +294,12 @@ Positions were moved to fit the coordinate system they were written in, for exam
 
 **What to do:** Export in a coordinate system that holds the positions, such as WGS 84.
 
+### `changed.stale-sidecar` { #changed.stale-sidecar }
+
+A companion file was left behind and may no longer match the data written.
+
+**What to do:** Remove the named companion file before using the data in another program.
+
 ## Approximated
 
 Approximated means data was kept as a close stand-in for the original.

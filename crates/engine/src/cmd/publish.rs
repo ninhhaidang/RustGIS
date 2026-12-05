@@ -164,7 +164,7 @@ pub(crate) fn publish_work(s: &Session, p: &Value) -> Result<super::exports::Wor
                 answer: serde_json::json!({"layer": id, "path": path, "published": true, "features": published.features}),
                 diagnostics: Vec::new(),
                 refused_notes: Vec::new(),
-                notes: published.notes.into(),
+                notes: published.notes,
                 written_path,
                 download: None,
                 then: Some(then),

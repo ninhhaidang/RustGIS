@@ -234,7 +234,7 @@ mod tests {
             rows: Weak::new(),
             fields: Vec::new(),
             crs: None,
-            synced: Synced { files: FileSync { files: Vec::new() }, rows: 7, native: None },
+            synced: Synced { files: FileSync::default(), rows: 7, native: None },
             digest: None,
             job: Some(Job { slot, stop: Arc::new(AtomicBool::new(false)), current }),
             retry: None,
