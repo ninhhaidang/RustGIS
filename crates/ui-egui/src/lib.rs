@@ -11056,13 +11056,15 @@ mod record_tests {
             _ => None,
         };
         assert_eq!(rows, Some(8_000));
-        // From here the server holds every request: the table is added as it was read.
+        // The worker may have reached the server while it was held at startup. Count only
+        // requests held after the decoded table is ready for the frame to add.
+        let held_before_landing = slow.held.load(Ordering::Relaxed);
         slow.open.store(false, Ordering::Relaxed);
         app.poll_data_downloads();
         let table = app.session.project.tables.iter().find(|t| t.name == "ranged").expect("the table");
         let names: Vec<&str> = table.fields.iter().map(|f| f.name.as_str()).collect();
         assert_eq!((names, table.features.len()), (vec!["a"], 8_000));
-        assert_eq!(slow.held.load(Ordering::Relaxed), 0, "nothing more is asked of the server");
+        assert_eq!(slow.held.load(Ordering::Relaxed), held_before_landing, "nothing more is asked of the server");
         assert!(app.ui.downloads.is_empty() && app.ui.table_reads.is_empty() && app.downloads_under_way().is_empty());
         // Read by range, as asked: no word of downloading it whole.
         assert!(app.session.notices.iter().all(|n| !n.text.contains("downloading the whole file")), "{:?}", app.session.notices);
