@@ -1512,12 +1512,7 @@ fn delete_field(s: &mut Session, p: &Json) -> CmdResult {
         if fi < ds.fields.len() {
             ds.fields.remove(fi);
             rustgis_data::progress::begin(ds.features.len());
-            for f in &mut ds.features {
-                rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
-                if fi < f.attrs.len() {
-                    f.attrs.remove(fi);
-                }
-            }
+            ds.features.try_remove_column(fi, || rustgis_data::progress::step(1)).map_err(|e| e.to_string())?;
         }
         return Ok(json!({"rulesRemoved": 0}));
     };

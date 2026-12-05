@@ -148,11 +148,10 @@ fn save_edits(s: &mut Session, p: &Value) -> CmdResult {
         let versions: std::collections::HashMap<u64, i64> = saved.versions.iter().copied().collect();
         if let Some(l) = s.map_mut().layer_mut(id) {
             for (row, (_, key)) in rows.iter().zip(&saved.inserted) {
-                if let Some(f) = l.dataset.features.get_mut(*row) {
-                    f.id = *key;
-                    if let Some(a) = key_field.and_then(|i| f.attrs.get_mut(i)) {
-                        *a = rustgis_data::Value::Int(key.cast_signed());
-                    }
+                if l.dataset.features.set_id(*row, *key).is_some()
+                    && let Some(i) = key_field
+                {
+                    l.dataset.features.set_value(*row, i, rustgis_data::Value::Int(key.cast_signed()));
                 }
             }
             let baseline = rustgis_map::source::versions_of(&l.dataset.features, &edit.versions, &versions);

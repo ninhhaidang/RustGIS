@@ -18,9 +18,21 @@ pub struct RowRef<'a> {
 }
 
 impl Feature {
+    /// A standalone row of id `id`, `geometry` and the values `attrs` in field order: a row a
+    /// tool builds for its output, before [`Features::push_row`] stores it.
+    pub fn new(id: u64, geometry: Option<Geometry>, attrs: Vec<Value>) -> Feature {
+        Feature { id, geometry, attrs }
+    }
+
     /// Borrows a standalone feature as a row, for callers reading a source batch.
     pub fn as_row(&self) -> RowRef<'_> {
         RowRef { row: self }
+    }
+
+    /// The row's id, geometry and values, moved out rather than cloned: for code that hands a
+    /// batch's geometry or values on (a paste, an import, a streamed draw).
+    pub fn into_parts(self) -> (u64, Option<Geometry>, Vec<Value>) {
+        (self.id, self.geometry, self.attrs)
     }
 }
 
@@ -111,6 +123,50 @@ impl Features {
         Some(std::mem::replace(old, geometry))
     }
 
+    /// Sets row `row`'s id, returning the one it replaced; `None`, and nothing changes, when there
+    /// is no row `row`: for a save that gives new rows the keys a table assigned them.
+    pub fn set_id(&mut self, row: usize, id: u64) -> Option<u64> {
+        self.rows.get(row)?;
+        self.max_id = None;
+        let old = &mut self.rows_mut().get_mut(row)?.id;
+        Some(std::mem::replace(old, id))
+    }
+
+    /// Replaces row `row` (its id, geometry and values) with `feature`, returning the row it
+    /// replaced; gives `feature` back, and nothing changes, when there is no row `row`. For an
+    /// edit restoring a row it kept whole (Undo of a design edit).
+    pub fn replace_row(&mut self, row: usize, feature: Feature) -> Result<Feature, Feature> {
+        if row >= self.rows.len() {
+            return Err(feature);
+        }
+        self.max_id = None;
+        match self.rows_mut().get_mut(row) {
+            Some(slot) => Ok(std::mem::replace(slot, feature)),
+            None => Err(feature),
+        }
+    }
+
+    /// Makes room for `n` more rows, or says there isn't the memory, before a tool pushes them:
+    /// running out partway would be a crash. Rows another owner shares (an Undo step) are copied
+    /// first, as for any change, so call it on a tool's fresh output.
+    pub fn try_reserve_rows(&mut self, n: usize) -> Result<(), std::collections::TryReserveError> {
+        self.rows_mut().try_reserve(n)
+    }
+
+    /// Gives every row exactly `width` values, padding with Null or cutting the last, and returns
+    /// how many rows changed: a layer whose rows came from elsewhere fitted to its fields. With
+    /// none to change, nothing is copied. When values are kept by column every row has the same
+    /// width, so this adds or drops whole columns.
+    pub fn fit_values(&mut self, width: usize) -> usize {
+        let changed = self.rows.iter().filter(|f| f.attrs.len() != width).count();
+        if changed > 0 {
+            for f in self.rows_mut() {
+                f.attrs.resize(width, Value::Null);
+            }
+        }
+        changed
+    }
+
     /// Adds a column after the last, holding `value` in every row (Add Field): one new column
     /// when values are kept by column, not a change to every row.
     pub fn add_column(&mut self, value: Value) {
@@ -173,14 +229,31 @@ impl Features {
 
     /// Removes column `field` from every row that has it (Delete Field).
     pub fn remove_column(&mut self, field: usize) {
+        // A step that never fails: the change can't stop part way.
+        let done: Result<(), std::convert::Infallible> = self.try_remove_column(field, || Ok(()));
+        let Ok(()) = done;
+    }
+
+    /// [`Features::remove_column`], calling `step` before each row (for progress and Cancel); its
+    /// error ends the change there, with the column gone from the rows before. A caller that
+    /// removed the field first drops the dataset on an error, as Delete Field's table edit does
+    /// with its copy. With no row holding the column, nothing is copied and `step` isn't called.
+    pub fn try_remove_column<E>(&mut self, field: usize, mut step: impl FnMut() -> Result<(), E>) -> Result<(), E> {
         if self.rows.iter().all(|f| f.attrs.len() <= field) {
-            return;
+            return Ok(());
         }
-        for f in self.rows_mut() {
+        // The first check comes before the copy of shared rows, which calls the hook that frees
+        // older Undo steps: a Cancel there leaves them and the rows as they were.
+        step()?;
+        for (i, f) in self.rows_mut().iter_mut().enumerate() {
+            if i > 0 {
+                step()?;
+            }
             if field < f.attrs.len() {
                 f.attrs.remove(field);
             }
         }
+        Ok(())
     }
 
     /// Replaces column `field` with `values`, one per row in order, returning the old column
@@ -300,7 +373,7 @@ impl Features {
 
 #[cfg(test)]
 mod tests {
-    use crate::{Dataset, Feature, Features, Field, FieldType, Geometry, GeometryType, Value};
+    use crate::{Dataset, Feature, Features, Field, FieldType, Geometry, GeometryType, RowRef, Value};
 
     fn layer() -> Dataset {
         let fields = vec![Field::new("name", FieldType::Text), Field::new("n", FieldType::Integer)];
@@ -309,6 +382,82 @@ mod tests {
         ds.push(None, vec![Value::Text("b".into()), Value::Int(2)]);
         ds.push(Some(Geometry::Point(rustgis_geom::Coord::new(3.0, 4.0))), vec![Value::Text("c".into())]);
         ds
+    }
+
+    #[test]
+    fn a_feature_is_built_and_taken_apart_by_value() {
+        let g = Some(Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0)));
+        let f = Feature::new(7, g.clone(), vec![Value::Int(1)]);
+        assert_eq!((f.as_row().id(), f.as_row().geometry()), (7, g.as_ref()));
+        assert_eq!(f.into_parts(), (7, g, vec![Value::Int(1)]));
+    }
+
+    #[test]
+    fn ids_and_whole_rows_change_only_where_there_is_a_row() {
+        let ds = layer();
+        let mut copy = ds.features.clone();
+        assert_eq!(copy.set_id(3, 50), None);
+        let spare = Feature::new(9, None, vec![]);
+        assert_eq!(copy.replace_row(3, spare.clone()), Err(spare.clone()));
+        assert!(copy.shares(&ds.features));
+
+        assert_eq!(copy.set_id(1, 50), Some(2));
+        assert_eq!(copy.row(1).map(|r| r.id()), Some(50));
+        assert_eq!(ds.features.row(1).map(|r| r.id()), Some(2));
+        // The next new row's id comes after the one just set.
+        assert_eq!(copy.highest_id(), 50);
+
+        let old = copy.replace_row(0, spare.clone());
+        assert_eq!(old.map(|f| f.into_parts().0), Ok(1));
+        assert_eq!(copy.row(0).map(RowRef::to_feature), Some(spare));
+        assert_eq!(copy.len(), 3);
+    }
+
+    #[test]
+    fn reserving_rows_changes_none() {
+        let ds = layer();
+        let mut copy = ds.features.clone();
+        assert!(copy.try_reserve_rows(10).is_ok());
+        assert_eq!(copy, ds.features);
+        assert!(copy.try_reserve_rows(usize::MAX).is_err());
+        assert_eq!(copy.len(), 3);
+    }
+
+    #[test]
+    fn rows_fit_to_a_width_pad_or_cut_and_copy_only_when_one_changes() {
+        let ds = layer();
+        let mut copy = ds.features.clone();
+        assert_eq!(copy.fit_values(2), 0);
+        assert!(copy.shares(&ds.features));
+        let mut short = Features::from(vec![Feature::new(1, None, vec![Value::Int(1)]), Feature::new(2, None, vec![])]);
+        assert_eq!(short.fit_values(1), 1);
+        assert_eq!(short.column(0).cloned().collect::<Vec<_>>(), [Value::Int(1), Value::Null]);
+        assert_eq!(copy.fit_values(1), 3);
+        assert_eq!(copy.row(0).map(|r| r.values().len()), Some(1));
+        assert_eq!(copy.value(0, 0), &Value::Text("a".into()));
+    }
+
+    #[test]
+    fn removing_a_column_checks_each_row_and_stops_where_told() {
+        let ds = layer();
+        let mut copy = ds.features.clone();
+        let mut steps = 0;
+        assert_eq!(copy.try_remove_column(5, || Err::<(), _>(())), Ok(()));
+        assert!(copy.shares(&ds.features));
+        assert_eq!(
+            copy.try_remove_column(0, || {
+                steps += 1;
+                if steps == 2 { Err("stop") } else { Ok(()) }
+            }),
+            Err("stop")
+        );
+        // Gone from the first row only; the original is untouched.
+        assert_eq!(copy.row(0).map(|r| r.values().len()), Some(1));
+        assert_eq!(copy.value(1, 0), &Value::Text("b".into()));
+        assert_eq!(ds.features.value(0, 0), &Value::Text("a".into()));
+        let mut whole = ds.features.clone();
+        assert_eq!(whole.try_remove_column(0, || Ok::<(), ()>(())), Ok(()));
+        assert_eq!(whole.column(0).cloned().collect::<Vec<_>>(), [Value::Int(1), Value::Int(2), Value::Null]);
     }
 
     #[test]
@@ -407,6 +556,25 @@ mod tests {
             assert_eq!(done, Err("cancelled"));
             assert_eq!(fired, fires, "cancelled at check {cancel_at}");
             assert!(copy.shares(&ds.features));
+        }
+    }
+
+    #[test]
+    fn a_column_removal_cancelled_at_once_keeps_older_undo_steps() {
+        let ds = layer();
+        for (cancel_at, fires) in [(1, false), (2, true)] {
+            let mut copy = ds.features.clone();
+            let mut asked = 0;
+            let step = || {
+                asked += 1;
+                if asked == cancel_at { Err("cancelled") } else { Ok(()) }
+            };
+            let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_remove_column(0, step));
+            assert_eq!(done, Err("cancelled"));
+            assert_eq!(fired, fires, "cancelled at check {cancel_at}");
+            if !fires {
+                assert!(copy.shares(&ds.features));
+            }
         }
     }
 

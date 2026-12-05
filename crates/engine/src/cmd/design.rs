@@ -2628,9 +2628,8 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
         }
         match (before, pos) {
             (Some(b), Some(i)) => {
-                if let Some(slot) = l.dataset.features.get_mut(i) {
-                    *slot = b.clone();
-                }
+                // `i` comes from `index`, a row the layer has, so the row is always replaced.
+                let _ = l.dataset.features.replace_row(i, b.clone());
             }
             // A deleted feature comes back at the end of the table (its old row isn't kept).
             (Some(b), None) => {

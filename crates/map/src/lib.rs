@@ -1001,13 +1001,7 @@ impl Layer {
         let fields = self.dataset.fields.len();
         self.clear_cache();
         self.dataset.features = features.into();
-        let mut padded = false;
-        for f in &mut self.dataset.features {
-            if f.as_row().values().len() != fields {
-                f.attrs.resize(fields, rustgis_data::Value::Null);
-                padded = true;
-            }
-        }
+        let padded = self.dataset.features.fit_values(fields) > 0;
         self.dataset.windowed = true;
         // Held as the source gives them, in its own system.
         if let Some(src) = &self.source {

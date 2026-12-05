@@ -1363,9 +1363,9 @@ fn fresh_source_ids(before: &Project, after: &mut Project, constructions: &mut c
             let scope = (map, la.instance_id(), la.replacement_revision());
             for i in reused {
                 next = next.saturating_add(1);
-                if let Some(f) = la.dataset.features.get_mut(i) {
-                    constructions.rekey((scope.0, scope.1, scope.2, f.id), next, f.geometry.as_ref())?;
-                    f.id = next;
+                if let Some(old) = la.dataset.features.row(i).map(rustgis_data::RowRef::id) {
+                    constructions.rekey((scope.0, scope.1, scope.2, old), next, la.dataset.features.geometry(i))?;
+                    la.dataset.features.set_id(i, next);
                 }
             }
         }

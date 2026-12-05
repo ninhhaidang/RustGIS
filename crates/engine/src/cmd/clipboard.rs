@@ -225,7 +225,7 @@ fn paste(s: &mut Session, p: &Value) -> CmdResult {
     // Per field, what converting the pasted values cut, and the values that aren't null but that
     // the field can't hold.
     let mut unfit = vec![(Cuts::default(), 0usize); l.dataset.fields.len()];
-    for Feature { geometry, attrs: values, .. } in src.features {
+    for (_, geometry, values) in src.features.into_iter().map(Feature::into_parts) {
         if geometry.as_ref().is_some_and(|g| want != GeometryType::None && g.kind() != want) {
             continue;
         }

@@ -2022,12 +2022,12 @@ pub(crate) fn add_photos_to(s: &mut Session, name: &str, zoom: Option<bool>, fee
             let to = rustgis_data::raster::Crs::LonLat.to(l.dataset.coord_crs()).map_err(|e| format!("{}: {e}", l.name))?;
             let none = rustgis_data::HeldPlaces::default();
             for f in ds.features.into_iter().take(added) {
-                let g = f
-                    .geometry
+                let (_, geometry, attrs) = f.into_parts();
+                let g = geometry
                     .map(|g| rustgis_data::Dataset::edit_from_lonlat_by(&to, g, &none))
                     .transpose()
                     .map_err(|e| format!("{}: {e}", l.name))?;
-                photos.push((g, f.attrs));
+                photos.push((g, attrs));
             }
             for (g, attrs) in photos {
                 l.dataset.push(g, attrs);
