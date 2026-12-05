@@ -10,6 +10,8 @@ pub mod circle_edit;
 pub mod cmd;
 pub mod connections;
 mod construction;
+#[cfg(any(target_arch = "wasm32", test))]
+pub mod cooperative;
 pub mod durable;
 pub mod extensions;
 pub mod geometry_calc;

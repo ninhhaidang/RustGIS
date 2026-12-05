@@ -63,7 +63,7 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"before": raster, "after": raster, "band"?: 1-based, "method"?: "difference"|"ratio"|"percent", "name"?, "ran"?: (internal: a raster the app has worked out)}"#),
         C::new("raster.spectral", "Spectral Analysis", "Imagery › Image Analysis", spectral).inputs(spectral_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
-            .params(r#"{"layer": raster name|id, "lon"?, "lat"?, "points"?: [[lon, lat], …] (up to 1000: full-resolution pixels for in-place rasters; a profile each, in "profiles"; one off the raster has a null pixel and values, and is said), "zone"?: polygon layer (the mean of the pixels in every part of its selected or first polygon)}"#),
+            .params(r#"{"layer": raster name|id, "lon"?, "lat"?, "points"?: [[lon, lat], …] (up to 1000: full-resolution pixels for in-place rasters; a profile each, in "profiles"; one off the raster has a null pixel and values, and is said), "zone"?: polygon layer name|id (the mean of the full-resolution pixels for in-place rasters, in every part of its selected or first polygon)}"#),
         C::new("raster.classify", "Classification Wizard", "Imagery › Image Classification", |s, p| {
             super::workflows::made_or_ran(s, p, "raster.classify")
         }).inputs(raster_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -1399,42 +1399,67 @@ fn spectral_points(s: &mut Session, r: &Raster, points: &Value) -> Result<Vec<Va
 
 #[path = "spectral_point.rs"]
 mod spectral_point;
+#[path = "spectral_zone.rs"]
+mod spectral_zone;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use spectral_point::{PointRead, PointsAhead};
 
-/// Whether spectral point sampling needs the original source rather than held pixels.
-/// The UI and Assistant use this pure selector; zones take precedence.
-pub fn spectral_points_in_place(s: &Session, p: &Value) -> bool {
-    spectral_zone(p).is_none()
-        && raster_name(s.map(), p)
-            .ok()
-            .and_then(|n| s.map().layer_by_name(n))
-            .and_then(|l| l.raster.as_ref())
-            .is_some_and(|r| r.reads_in_place())
+/// The polygon identity of a spectral zone answer, without retaining its row storage.
+#[derive(Clone)]
+pub struct SpectralZoneSource(spectral_zone::Identity);
+impl SpectralZoneSource {
+    /// Captures the selected polygon's source before a query.
+    pub fn capture(s: &Session, name: &str) -> Result<Self, String> {
+        spectral_zone::Identity::capture(s, name).map(Self)
+    }
+    /// Captures a polygon by its admitted id, independently of later name reuse.
+    pub fn capture_id(s: &Session, id: u32) -> Result<Self, String> {
+        spectral_zone::Identity::capture_id(s, id).map(Self)
+    }
+    /// Whether the map, polygon data, CRS and selected row still match.
+    pub fn current(&self, s: &Session) -> bool {
+        self.0.current(s)
+    }
+    /// Its current name, including a rename, only while the result remains current.
+    pub fn name<'a>(&self, s: &'a Session) -> Option<&'a str> {
+        self.0.name(s)
+    }
+}
+
+/// Whether spectral sampling needs the original source rather than held pixels.
+/// The UI and Assistant use this pure selector for both points and zones.
+pub fn spectral_reads_in_place(s: &Session, p: &Value) -> bool {
+    raster_name(s.map(), p).ok().and_then(|n| s.map().layer_by_name(n)).and_then(|l| l.raster.as_ref()).is_some_and(|r| r.reads_in_place())
 }
 
 pub(super) fn spectral_ahead(s: &mut Session, p: &Value) -> Result<Option<super::reads::ReadWork>, String> {
-    if !spectral_points_in_place(s, p) {
+    if !spectral_reads_in_place(s, p) {
         return Ok(None);
     }
     let plan = spectral_point::prepare(s, p)?;
     let key = spectral_point::key(s, p)?;
+    let name = if spectral_zone(s.map(), p)?.is_some() { "Read Spectral Zone" } else { "Read Spectral Points" };
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Ok(Some(super::reads::ahead("Read Spectral Points", key, move || plan.read())))
+        Ok(Some(super::reads::ahead(name, key, move || plan.read())))
     }
     #[cfg(target_arch = "wasm32")]
     {
-        Ok(Some(super::reads::ahead_async("Read Spectral Points", key, move |done| plan.read_async(done))))
+        Ok(Some(super::reads::ahead_async(name, key, move |done| plan.read_async(done))))
     }
 }
 
 /// A landing must consume its prepared points, never start source I/O on the window thread.
 pub(crate) fn check_spectral_landing(s: &Session, p: &Value) -> Result<(), String> {
-    if spectral_points_in_place(s, p) || s.read_ahead.is_some() {
+    if spectral_reads_in_place(s, p) || s.read_ahead.is_some() {
         let key = spectral_point::key(s, p)?;
         if !s.read_ahead.as_ref().is_some_and(|ready| ready.key == key && ready.value.is::<Result<spectral_point::Prepared, String>>()) {
-            return Err("the prepared spectral points are missing or changed; pick the point again".into());
+            return Err(if spectral_zone(s.map(), p)?.is_some() {
+                "the prepared spectral zone is missing or changed; run the zone query again"
+            } else {
+                "the prepared spectral points are missing or changed; pick the point again"
+            }
+            .into());
         }
     }
     Ok(())
@@ -1443,16 +1468,10 @@ pub(crate) fn check_spectral_landing(s: &Session, p: &Value) -> Result<(), Strin
 /// Every band's value at a point, at several points (`points`, a profile each), or their mean
 /// in a polygon (`zone`), with the bands' names and wavelengths.
 ///
-/// The point forms read at most [`MAX_SPECTRAL_POINTS`] pixels through the background read
-/// queue on desktop, asynchronously in the browser, and on the caller's thread headlessly. A
-/// zone's means grow with the zone. A script's line reads them on the script's copy of the session
-/// (it is on `ON_A_COPY`), off the UI thread with **Run Script**'s progress and **Cancel**, and the
-/// run here takes them (#1562); from the first line that stops the copy, a script's zones are read
-/// here, as its tools run here. No pane of the app asks for a zone. The assistant, tasks and the
-/// command line call commands one at a time on the session itself and use each answer before the
-/// next call, so there is no copy to read on: a zone they ask for is read where they ask, looking at
-/// Cancel between rows when it runs under a control. Giving those callers a background path is their
-/// work, for every command they call, not this command's.
+/// In-place points and zones use the admitted background queue on desktop and asynchronous
+/// reads in the browser. Headless callers wait on their thread. Zones reduce bounded tiles;
+/// native script workers record the result for replay without source I/O on the window thread.
+/// Synchronous browser scripts and desktop script suffixes keep the reported held overview.
 fn spectral(s: &mut Session, p: &Value) -> CmdResult {
     spectral_with_source_reads(s, p, cfg!(not(target_arch = "wasm32")))
 }
@@ -1462,7 +1481,7 @@ fn spectral_with_source_reads(s: &mut Session, p: &Value, synchronous_source_rea
     // A zone is read before points, and points before one point: what isn't read is said, once
     // what is read has been.
     let given = |k: &str| p.get(k).is_some_and(|v| !v.is_null());
-    let zone = spectral_zone(p);
+    let zone = spectral_zone(s.map(), p)?.map(str::to_owned);
     let point = given("lon") || given("lat");
     let left_out = match (zone.is_some() && given("points"), (zone.is_some() || given("points")) && point) {
         (true, true) => Some("points, lon and lat"),
@@ -1474,8 +1493,8 @@ fn spectral_with_source_reads(s: &mut Session, p: &Value, synchronous_source_rea
     // Synchronous browser calls and UI script suffixes cannot await source I/O. Keep their
     // reported overview answer; app, Assistant and MCP reads arrive with a prepared result.
     let full_resolution =
-        ready.is_some() || (synchronous_source_reads && spectral_point::synchronous_available(s) && spectral_points_in_place(s, p));
-    let v = if full_resolution { spectral_point::query(s, p, ready)?.land(s)? } else { spectral_read(s, p, &r, zone)? };
+        ready.is_some() || (synchronous_source_reads && spectral_point::synchronous_available(s) && spectral_reads_in_place(s, p));
+    let v = if full_resolution { spectral_point::query(s, p, ready)?.land(s)? } else { spectral_read(s, p, &r, zone.as_deref())? };
     let count = v
         .get("profiles")
         .and_then(Value::as_array)
@@ -1551,6 +1570,19 @@ fn zone_rings(s: &Session, z: &str) -> Result<(Crs, Vec<Vec<Vec<Coord>>>), Strin
     };
     if polys.is_empty() {
         return Err("the zone has no polygon".into());
+    }
+    // An asynchronous query needs its own selected shape, not a strong reference to every
+    // polygon row. Bound that snapshot before cloning it, including empty parts and rings.
+    let bytes = polys.iter().fold(0u64, |bytes, rings| {
+        rings
+            .iter()
+            .fold(bytes.saturating_add(24), |bytes, ring| bytes.saturating_add(24).saturating_add((ring.len() as u64).saturating_mul(16)))
+    });
+    let limit = rustgis_data::memory::planned(1 << 20, 16 << 20, 1) as u64;
+    if bytes > limit {
+        return Err(format!(
+            "{z}: the zone polygon needs {bytes} bytes for its snapshot; this memory budget allows {limit}; simplify or split the polygon first"
+        ));
     }
     Ok((l.dataset.coord_crs(), polys.clone()))
 }
@@ -3622,7 +3654,7 @@ fn change_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::In
 /// Binds the primary raster and optional literal zone polygon.
 fn spectral_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
     let s = input;
-    super::Inputs::named(s.map(), std::iter::once(raster_name(s.map(), p)?).chain(spectral_zone(p)))
+    super::Inputs::named(s.map(), std::iter::once(raster_name(s.map(), p)?).chain(spectral_zone(s.map(), p)?))
 }
 /// Binds the primary raster and the actual training polygon selector.
 fn supervised_inputs(input: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, String> {
@@ -3690,9 +3722,9 @@ pub(crate) fn training_name(p: &Value) -> Result<&str, String> {
 fn change_names(p: &Value) -> Result<[&str; 2], String> {
     Ok([ps(p, "before").ok_or("before is required")?, ps(p, "after").ok_or("after is required")?])
 }
-/// Selects only a string zone, as the spectral executor does.
-fn spectral_zone(p: &Value) -> Option<&str> {
-    ps(p, "zone")
+/// Resolves a zone by the same name/id selector used by its executor and input binding.
+fn spectral_zone<'a>(map: &'a rustgis_map::Map, p: &'a Value) -> Result<Option<&'a str>, String> {
+    super::given_layer_name(map, p, "zone")
 }
 /// Only the clip operation consumes the polygon selector.
 fn clip_polygon(p: &Value) -> Option<&str> {

@@ -2171,16 +2171,28 @@ commands described here aren't on the tab or part of the extension, and run whet
   (desktop) writes a row per band (its number, name and wavelength) and a column per point. From
   scripts, `{"layer": "scene", "points": [[-43.95, -19.92], [-43.96, -19.93]]}` gives one profile
   per point (up to 1,000; a point off the raster keeps its place with null values, and is said),
-  `{"lon", "lat"}` one pixel and `{"zone": "polygons"}` the mean in the selected or first polygon
+  `{"lon", "lat"}` one pixel and `{"zone": "polygons"}` (polygon layer name or id) the mean
+  in its selected or first polygon
   (on the desktop, a script's zone is worked out in the background with the script, up to the
   first line that stops it, as said under **Script**; one after it holds the window);
   every answer has the band names and, when the file gives any, `"wavelengths"` in nanometres.
   On a raster read in place, point profiles read every band at full resolution from the source.
   The pane shows **Reading full-resolution spectral point…** and **Cancel** until the answer
   arrives; a failed read adds no sample. Up to six point reads wait in pick order. A source
-  change discards an outstanding answer. Spectral zones still read the held overview and say so.
+  change discards an outstanding answer. In-place spectral zones also read full-resolution
+  pixels, one bounded tile at a time, with progress and Cancel on desktop and asynchronous reads
+  in the browser. The pane shows the pixel count and each band's mean. A pixel counts only when
+  every band has a finite, valid value; holes are excluded and overlapping polygon parts count
+  each pixel once. Separated parts leave the intervening tiles unread unless conservative projection bounds
+  require a larger window, including a whole-raster fallback when a part bounds a pole. Browser planning and
+  reduction yield so Cancel remains available. A changed raster or polygon discards the
+  outstanding answer. A tile too large
+  for the memory budget is refused: clip the source or use a file with smaller tiles. A zone
+  polygon too large to snapshot is also refused; this snapshot limit applies to held-raster
+  queries too. Source-window planning has a separate memory cap for multipart polygons.
+  Simplify or split that polygon first.
   Synchronous browser scripts, and desktop script lines beyond the prepared prefix, cannot await
-  source pixels: their point reads use the held overview
+  source pixels: their point and zone reads use the held overview
   and report `approximated.overview` (so strict mode refuses the loss). Run the command directly
   in the app, or through the Assistant or MCP, for an asynchronous full-resolution answer.
   After GeoLibre's spectral profile.

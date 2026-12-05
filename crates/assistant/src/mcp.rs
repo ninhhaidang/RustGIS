@@ -184,7 +184,7 @@ impl ArchiveBatch {
                     return None;
                 }
                 if args.get("command").and_then(Value::as_str).map(str::trim) == Some("raster.spectral")
-                    && !rustgis_engine::cmd::imagery::spectral_points_in_place(s, args.get("params").unwrap_or(&Value::Null))
+                    && !rustgis_engine::cmd::imagery::spectral_reads_in_place(s, args.get("params").unwrap_or(&Value::Null))
                 {
                     return None;
                 }
@@ -700,49 +700,59 @@ mod identify_tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
-    fn mcp_spectral_points_wait_for_source_values() {
-        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, cogwrite};
-        let full = Raster::new(
-            "scene",
-            1,
-            1,
-            vec![vec![19.25], vec![42.5], vec![91.75]],
-            GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
-            Crs::LonLat,
-            None,
-            ColorHint::Rgb { alpha: false },
-            "Float32",
-        )
-        .unwrap();
-        let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
-        std::fs::write(file.path(), cogwrite::write(&full, 0).unwrap()).unwrap();
-        let mut held = full.clone();
-        for band in &mut held.bands {
-            band.data.fill(7.);
+    fn mcp_spectral_points_and_zones_wait_for_source_values() {
+        for zone in [false, true] {
+            use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster, cogwrite};
+            let full = Raster::new(
+                "scene",
+                1,
+                1,
+                vec![vec![19.25], vec![42.5], vec![91.75]],
+                GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
+                Crs::LonLat,
+                None,
+                ColorHint::Rgb { alpha: false },
+                "Float32",
+            )
+            .unwrap();
+            let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
+            std::fs::write(file.path(), cogwrite::write(&full, 0).unwrap()).unwrap();
+            let mut held = full.clone();
+            for band in &mut held.bands {
+                band.data.fill(7.);
+            }
+            let mut layer = rustgis_engine::map::raster::RasterLayer::from_path(held, file.path().display().to_string());
+            layer.in_place = true;
+            let mut s = Session::new(rustgis_engine::Project::default());
+            s.map_mut().add_raster("scene", layer);
+            let mut polygon = rustgis_engine::data::Dataset::new("zone", rustgis_engine::data::GeometryType::Polygon, vec![]);
+            let ring = [(10., 45.), (11., 45.), (11., 46.), (10., 46.), (10., 45.)]
+                .into_iter()
+                .map(|(x, y)| rustgis_engine::geom::Coord::new(x, y))
+                .collect();
+            polygon.push(Some(rustgis_engine::data::Geometry::Polygon(vec![vec![ring]])), vec![]);
+            s.map_mut().add_dataset(polygon);
+            let params = if zone { json!({"layer":"scene","zone":"zone"}) } else { json!({"layer":"scene","points":[[10.5,45.5]]}) };
+            let mut server = Server::new(true);
+            server.full_access = true;
+            let scope = server.scope(&s);
+            let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
+                "name":"run_command","arguments":{"command":"raster.spectral","params":params}
+            }})
+            .to_string();
+            let ArchiveStep::Read(mut batch) = server.start_archive_batch(&mut s, &message, scope, vec![], "spectral") else {
+                panic!("spectral source read must wait")
+            };
+            let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
+            batch.begin_landing(&s);
+            let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
+            let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing spectral reply") };
+            let reply: Value = serde_json::from_str(&reply).unwrap();
+            assert_eq!(reply["result"]["isError"], false, "{reply}");
+            let text = reply["result"]["content"][0]["text"].as_str().unwrap();
+            assert!(text.contains("19.25") && text.contains("42.5") && text.contains("91.75"), "{text}");
+            assert!(!text.contains("pending"));
         }
-        let mut layer = rustgis_engine::map::raster::RasterLayer::from_path(held, file.path().display().to_string());
-        layer.in_place = true;
-        let mut s = Session::new(rustgis_engine::Project::default());
-        s.map_mut().add_raster("scene", layer);
-        let mut server = Server::new(true);
-        server.full_access = true;
-        let scope = server.scope(&s);
-        let message = json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{
-            "name":"run_command","arguments":{"command":"raster.spectral","params":{"layer":"scene","points":[[10.5,45.5]]}}
-        }})
-        .to_string();
-        let ArchiveStep::Read(mut batch) = server.start_archive_batch(&mut s, &message, scope, vec![], "spectral") else {
-            panic!("spectral source read must wait")
-        };
-        let read = batch.take_read().unwrap().run(&rustgis_engine::analysis::control::Control::new()).unwrap();
-        batch.begin_landing(&s);
-        let result = rustgis_engine::cmd::reads::read_land(&mut s, read);
-        let ArchiveStep::Done(Some(reply), _) = batch.finish(&mut s, result) else { panic!("missing spectral reply") };
-        let reply: Value = serde_json::from_str(&reply).unwrap();
-        assert_eq!(reply["result"]["isError"], false, "{reply}");
-        let text = reply["result"]["content"][0]["text"].as_str().unwrap();
-        assert!(text.contains("19.25") && text.contains("42.5") && text.contains("91.75"), "{text}");
-        assert!(!text.contains("pending"));
     }
 
     #[test]

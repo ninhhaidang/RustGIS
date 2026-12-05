@@ -452,12 +452,12 @@ pub(crate) mod tests {
             let mark = s.notice_mark();
             s.run("raster.spectral", &json!({"layer":id,"zone":"zone"})).unwrap();
             let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("overview's values")).collect();
-            assert_eq!(notices.len(), usize::from(reduced));
+            assert_eq!(notices.len(), usize::from(reduced && !in_place));
             assert_eq!(
                 s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedOverview)).count(),
-                usize::from(reduced)
+                usize::from(reduced && !in_place)
             );
-            if reduced {
+            if reduced && !in_place {
                 assert!(notices[0].text.contains("image: 1 spectral zone read"));
             }
             s.run("layer.template", &json!({"template":"points","name":"points"})).unwrap();

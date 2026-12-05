@@ -6,7 +6,11 @@ use crate::render::rustgis_tiles::cog;
 pub(super) fn key(s: &Session, p: &Value) -> Result<String, String> {
     let name = raster_name(s.map(), p)?;
     let layer = s.map().layer_by_name(name).ok_or("no raster layer")?;
-    Ok(format!("spectral:{}:{p}", layer.id))
+    let zone = match spectral_zone(s.map(), p)? {
+        Some(name) => format!(":zone:{}", s.map().layer_by_name(name).ok_or("no polygon layer")?.id),
+        None => String::new(),
+    };
+    Ok(format!("spectral:{}{zone}:{p}", layer.id))
 }
 
 pub(super) struct Plan {
@@ -17,17 +21,19 @@ pub(super) struct Plan {
     points: Vec<Coord>,
     multiple: bool,
     profiles: Vec<Value>,
-    rounded: usize,
+    rounded: u64,
     outside: usize,
+    zone: Option<Box<spectral_zone::Plan>>,
 }
 #[derive(Clone)]
 pub(crate) struct Prepared {
     source: Source,
     layer: String,
     value: Value,
-    rounded: usize,
+    rounded: u64,
     outside: usize,
     count: usize,
+    zone: Option<spectral_zone::Identity>,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -87,6 +93,20 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
     let name = raster_name(s.map(), p)?;
     let layer = s.map().layer_by_name(name).ok_or("no raster layer")?;
     let raster = layer.raster.as_ref().ok_or("no raster")?;
+    if spectral_zone(s.map(), p)?.is_some() {
+        return Ok(Plan {
+            source: Source::capture(s, layer.id)?,
+            path: String::new(),
+            layer: layer.name.clone(),
+            raster: raster.data.clone().ok_or("raster pixels are not loaded")?,
+            points: Vec::new(),
+            multiple: false,
+            profiles: Vec::new(),
+            rounded: 0,
+            outside: 0,
+            zone: Some(Box::new(spectral_zone::prepare(s, p)?)),
+        });
+    }
     let multiple = p.get("points").is_some_and(|v| !v.is_null());
     let points = if multiple {
         let points = p.get("points").and_then(Value::as_array).ok_or("points is a list of [lon, lat]")?;
@@ -135,6 +155,7 @@ pub(super) fn prepare(s: &Session, p: &Value) -> Result<Plan, String> {
         profiles: Vec::new(),
         rounded: 0,
         outside: 0,
+        zone: None,
     })
 }
 impl Plan {
@@ -144,7 +165,7 @@ impl Plan {
                 if point.values.len() != self.raster.band_count() {
                     return Err("the source band count changed; reload the raster".into());
                 }
-                self.rounded += point.rounded.iter().filter(|r| **r).count();
+                self.rounded += point.rounded.iter().filter(|r| **r).count() as u64;
                 // Spectral measurements exclude non-finite values, as Raster::value does.
                 (json!([point.col, point.row]), point.values.into_iter().map(|v| v.filter(|v| v.is_finite())).collect::<Vec<_>>())
             }
@@ -161,6 +182,9 @@ impl Plan {
     /// one OS read or tile decode cannot be interrupted until it returns.
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read(mut self) -> Result<Prepared, String> {
+        if let Some(zone) = self.zone.take() {
+            return zone.read();
+        }
         rustgis_data::progress::begin(self.points.len());
         for i in 0..self.points.len() {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
@@ -176,7 +200,11 @@ impl Plan {
         Err("full-resolution spectral points must use the asynchronous read path in the browser".into())
     }
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) fn read_async(self, done: Box<dyn FnOnce(Result<Prepared, String>) + Send>) {
+    pub(super) fn read_async(mut self, done: Box<dyn FnOnce(Result<Prepared, String>) + Send>) {
+        if let Some(zone) = self.zone.take() {
+            zone.read_async(done);
+            return;
+        }
         use std::sync::Mutex;
         struct Pending {
             plan: Option<Plan>,
@@ -273,13 +301,22 @@ impl Plan {
             rounded: self.rounded,
             outside: self.outside,
             count: self.points.len(),
+            zone: None,
         })
     }
 }
 impl Prepared {
+    pub(super) fn zone(source: Source, zone: spectral_zone::Identity, layer: String, value: Value, rounded: u64) -> Self {
+        Self { source, zone: Some(zone), layer, value, rounded, outside: 0, count: 1 }
+    }
     pub(super) fn land(self, s: &mut Session) -> CmdResult {
-        if !self.source.current(s) {
-            return Err("the spectral raster changed while reading; pick the point again".into());
+        if !self.source.current(s) || self.zone.as_ref().is_some_and(|z| !z.current(s)) {
+            return Err(if self.zone.is_some() {
+                "the spectral raster or polygon changed while reading; run the zone query again"
+            } else {
+                "the spectral raster changed while reading; pick the point again"
+            }
+            .into());
         }
         if self.outside == self.count {
             return Err(if self.outside == 1 { "the point is outside the raster" } else { "every point is outside the raster" }.into());
@@ -301,7 +338,11 @@ impl Prepared {
             s.notify_loss(
                 rustgis_data::loss::LossCode::ChangedRounded,
                 crate::notice_text::NoticeText::format(
-                    "{layer}: {count} full-resolution spectral band values rounded to f32",
+                    if self.zone.is_some() {
+                        "{layer}: {count} full-resolution spectral zone band values rounded to f32"
+                    } else {
+                        "{layer}: {count} full-resolution spectral band values rounded to f32"
+                    },
                     [("layer", self.layer.into()), ("count", self.rounded.to_string().into())],
                 ),
             );

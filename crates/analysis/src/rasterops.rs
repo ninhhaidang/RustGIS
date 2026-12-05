@@ -1492,6 +1492,257 @@ pub fn zonal_means_in(r: &Raster, from: Crs, bands: &[usize], parts: &[Vec<Vec<C
     })?)
 }
 
+/// Geometry and CRS setup shared by every tile and row piece of one spectral read.
+/// Part extents arrive from the caller's bounded vertex scan; the optional extent grid
+/// is built in bounded batches and falls back to exact linear queries past its budget.
+pub struct ZonalSetup {
+    zone: ZoneIn,
+    boxes: Vec<Extent>,
+    total: Extent,
+    vertices: usize,
+    builder: Option<crate::tools::ExtentIndexBuilder>,
+    index: Option<crate::tools::ExtentIndex>,
+}
+impl ZonalSetup {
+    /// Constant-size CRS setup. Geometry is added separately during window planning.
+    pub fn new(r: &Raster, from: Crs) -> Result<Self, String> {
+        Ok(Self { zone: ZoneIn::new(r, from)?, boxes: Vec::new(), total: Extent::EMPTY, vertices: 0, builder: None, index: None })
+    }
+    /// Starts conservative projection of one part without scanning its edges yet.
+    pub fn start(&self, gt: &GeoTransform, size: (u32, u32), extent: &Extent) -> WindowProjection {
+        self.zone.window_cursor(gt, size, extent)
+    }
+    /// Advances at most 32 coordinate operations while planning source windows.
+    pub fn project_step(&self, r: &Raster, cursor: &mut WindowProjection) -> Option<(Range<u32>, Range<u32>)> {
+        cursor.step(|c| self.zone.grid(r, c))
+    }
+    /// Adds one already-scanned part, in its original order.
+    pub fn push(&mut self, extent: Extent, vertices: usize) {
+        self.total = self.total.union(&extent);
+        self.boxes.push(extent);
+        self.vertices = self.vertices.saturating_add(vertices);
+    }
+    /// Advances the extent index by at most 128 extents or cell references.
+    pub fn prepare_step(&mut self) -> bool {
+        if self.index.is_some() {
+            return true;
+        }
+        let builder = self.builder.get_or_insert_with(|| {
+            crate::tools::ExtentIndexBuilder::new(self.total, self.boxes.len(), rustgis_data::memory::planned(1 << 20, 16 << 20, 1))
+        });
+        if !builder.step(&self.boxes) {
+            return false;
+        }
+        self.index = self.builder.take().map(crate::tools::ExtentIndexBuilder::finish);
+        true
+    }
+    /// Reduces fixed 32-row pieces in their original order, with configured native threads.
+    /// No geometry or transformer setup is repeated for a tile or a piece.
+    pub fn sums_in(
+        &self,
+        r: &Raster,
+        parts: &[Vec<Vec<Coord>>],
+        grid: (&GeoTransform, (u32, u32)),
+        rounded: &(impl Fn(usize, usize) -> bool + Sync),
+    ) -> Result<(Vec<f64>, usize, u64), String> {
+        let rows: Vec<_> = (0..r.height).step_by(32).map(|a| a..a.saturating_add(32).min(r.height)).collect();
+        let work = (r.width as usize).saturating_mul(r.height as usize).saturating_mul(self.vertices.max(1));
+        let scratch = r.band_count().saturating_mul(16).saturating_add(self.boxes.len().saturating_mul(128)).saturating_add(16 << 10);
+        let threads = crate::parallel::threads_for_rows(rows.len(), work, scratch);
+        self.sums_on(r, parts, grid, (&rows, threads), rounded)
+    }
+    fn sums_on(
+        &self,
+        r: &Raster,
+        parts: &[Vec<Vec<Coord>>],
+        grid: (&GeoTransform, (u32, u32)),
+        work: (&[Range<u32>], usize),
+        rounded: &(impl Fn(usize, usize) -> bool + Sync),
+    ) -> Result<(Vec<f64>, usize, u64), String> {
+        let made = crate::control::uncounted(|| {
+            crate::parallel::try_map_each_on(
+                work.0,
+                work.1,
+                || (),
+                |_, _, rows| {
+                    let mut piece = ZonalPiece::new(r, self, rows.clone())?;
+                    while !piece.step(r, self, parts, grid, rounded)? {}
+                    piece.finish()
+                },
+            )
+        })?;
+        let mut sums = vec![0.; r.band_count()];
+        let (mut count, mut changed) = (0usize, 0u64);
+        for (values, n, rounded) in made {
+            for (sum, value) in sums.iter_mut().zip(values) {
+                *sum += value;
+            }
+            count = count.checked_add(n).ok_or("too many zone pixels")?;
+            changed = changed.checked_add(rounded).ok_or("too many rounded zone values")?;
+        }
+        Ok((sums, count, changed))
+    }
+}
+
+/// A resumable 32-row piece, in the same part/row/cell order as native zonal totals.
+/// Each step projects a bounded part of a window or visits a vertex-weighted number of cells.
+/// A single coordinate projection or containment test cannot be interrupted.
+pub struct ZonalPiece {
+    parts: usize,
+    earlier: bool,
+    slice: Range<u32>,
+    part: usize,
+    window: Option<(Range<u32>, Range<u32>)>,
+    projecting: Option<WindowProjection>,
+    at: (u32, u32),
+    bands: Vec<usize>,
+    sums: Vec<f64>,
+    count: usize,
+    rounded: u64,
+    cells: usize,
+}
+impl ZonalPiece {
+    /// The raster, prepared setup and rings must remain the same through every step of this piece.
+    pub fn new(r: &Raster, setup: &ZonalSetup, slice: Range<u32>) -> Result<Self, String> {
+        if setup.index.is_none() {
+            return Err("the zone setup has not finished".into());
+        }
+        let bands: Vec<_> = (0..r.band_count()).collect();
+        Ok(Self {
+            parts: setup.boxes.len(),
+            earlier: false,
+            slice,
+            part: 0,
+            window: None,
+            projecting: None,
+            at: (0, 0),
+            sums: vec![0.; bands.len()],
+            bands,
+            count: 0,
+            rounded: 0,
+            cells: (32_768 / setup.vertices.max(1)).clamp(1, 128),
+        })
+    }
+
+    /// Returns true only after the whole piece is reduced. Partial totals stay in this object.
+    pub fn step(
+        &mut self,
+        r: &Raster,
+        setup: &ZonalSetup,
+        parts: &[Vec<Vec<Coord>>],
+        grid: (&GeoTransform, (u32, u32)),
+        rounded: &(impl Fn(usize, usize) -> bool + Sync),
+    ) -> Result<bool, String> {
+        self.step_with(r, setup, parts, grid, rounded, || {})
+    }
+
+    fn step_with(
+        &mut self,
+        r: &Raster,
+        setup: &ZonalSetup,
+        parts: &[Vec<Vec<Coord>>],
+        grid: (&GeoTransform, (u32, u32)),
+        rounded: &(impl Fn(usize, usize) -> bool + Sync),
+        mut preflight: impl FnMut(),
+    ) -> Result<bool, String> {
+        crate::control::check().map_err(String::from)?;
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        let Some(extent) = setup.boxes.get(self.part) else { return Ok(true) };
+        if self.window.is_none() {
+            let zone = &setup.zone;
+            let cursor = self.projecting.get_or_insert_with(|| zone.window_cursor(&r.transform, (r.width, r.height), extent));
+            let Some((cols, rows)) = cursor.step(|c| zone.grid(r, c)) else {
+                return Ok(false);
+            };
+            self.projecting = None;
+            let start = rows.start.max(self.slice.start);
+            let rows = start..rows.end.min(self.slice.end).max(start);
+            self.at = (cols.start, rows.start);
+            // Part zero cannot overlap an earlier part. Later parts keep this preflight
+            // across cell batches; only their per-cell containment query repeats.
+            self.earlier = self.part > 0 && !cols.is_empty() && !rows.is_empty() && {
+                preflight();
+                setup.index.as_ref().is_some_and(|ix| {
+                    ix.any_candidate(extent, |j| j < self.part && setup.boxes.get(j).is_some_and(|b| b.intersects(extent)))
+                })
+            };
+            self.window = Some((cols, rows));
+            return Ok(false);
+        }
+        let Some((cols, rows)) = &self.window else { return Ok(false) };
+        let part = self.part;
+        let in_part = |index: usize, point: Coord| {
+            setup.boxes.get(index).is_some_and(|b| b.contains(point))
+                && parts.get(index).is_some_and(|rings| rustgis_data::geometry::polygon_contains(rings, point))
+        };
+        let earlier = setup.index.as_ref().filter(|_| self.earlier);
+        for _ in 0..self.cells {
+            if cols.is_empty() || self.at.1 >= rows.end {
+                self.part += 1;
+                self.window = None;
+                self.earlier = false;
+                return Ok(false);
+            }
+            let (col, row) = self.at;
+            self.at.0 += 1;
+            if self.at.0 >= cols.end {
+                self.at = (cols.start, self.at.1 + 1);
+            }
+            let (transform, (x, y)) = grid;
+            let world = transform.to_world(f64::from(x) + f64::from(col) + 0.5, f64::from(y) + f64::from(row) + 0.5);
+            let Some(point) = setup.zone.zone(r, world) else { continue };
+            if !in_part(part, point)
+                || earlier
+                    .is_some_and(|ix| ix.any_candidate(&Extent::new(point.x, point.y, point.x, point.y), |j| j < part && in_part(j, point)))
+            {
+                continue;
+            }
+            if let Some((values, changed)) = zone_sample(r, &self.bands, rounded, col, row)? {
+                for (sum, value) in self.sums.iter_mut().zip(values) {
+                    *sum += value;
+                }
+                self.count += 1;
+                self.rounded += changed;
+            }
+        }
+        Ok(false)
+    }
+
+    /// Takes completed totals; an interrupted piece cannot be mistaken for an answer.
+    pub fn finish(self) -> Result<(Vec<f64>, usize, u64), String> {
+        if self.part < self.parts {
+            return Err("the zone piece has not finished".into());
+        }
+        Ok((self.sums, self.count, self.rounded))
+    }
+}
+
+fn zone_sample(
+    r: &Raster,
+    bands: &[usize],
+    rounded: &(impl Fn(usize, usize) -> bool + Sync),
+    col: u32,
+    row: u32,
+) -> Result<Option<(Vec<f64>, u64)>, String> {
+    let index = row as usize * r.width as usize + col as usize;
+    let mut values = Vec::with_capacity(bands.len());
+    let mut changed = 0u64;
+    let mut masked = false;
+    for &band in bands {
+        let flag = rounded(band, index);
+        match r.value(band, i64::from(col), i64::from(row)) {
+            Some(value) => values.push(f64::from(value)),
+            None if !flag => return Ok(None),
+            None => masked = true,
+        }
+        changed += u64::from(flag);
+    }
+    if masked {
+        return Err("the zone has a sample outside f32 range or masked by rounding onto no-data; its mean cannot be read".into());
+    }
+    Ok(Some((values, changed)))
+}
+
 /// The system a zone's rings are in, and how a raster's cells and the zone meet there: in
 /// longitude/latitude through the raster's transformer, or in a layer's own system
 /// ([`crate::tools::ToGrid`] both ways). A cell's centre goes into the zone's system as a point
@@ -1529,6 +1780,10 @@ impl ZoneIn {
     /// interior samples for a zone in a system of its own.
     pub(crate) fn window(&self, r: &Raster, e: &Extent) -> (Range<u32>, Range<u32>) {
         self.window_on(r, &r.transform, (r.width, r.height), e)
+    }
+
+    fn window_cursor(&self, gt: &GeoTransform, size: (u32, u32), e: &Extent) -> WindowProjection {
+        WindowProjection::new(*gt, size, *e, matches!(self, Self::Own { .. }), self.holds_a_pole(e))
     }
 
     /// [`ZoneIn::window`] on a grid of `r`'s system placed by `gt`, `size` columns and rows: the
@@ -1586,8 +1841,44 @@ fn means_under(
     zone: &ZoneIn,
     bands: &[usize],
     parts: &[&[Vec<Coord>]],
-    mut each_rows: impl FnMut(usize) -> Result<(), crate::control::Cancelled>,
+    each_rows: impl FnMut(usize) -> Result<(), crate::control::Cancelled>,
 ) -> Result<Option<(Vec<f64>, usize)>, crate::control::Cancelled> {
+    let (sums, n) = sums_under(r, zone, bands, parts, each_rows)?;
+    Ok((n > 0).then(|| (sums.into_iter().map(|s| s / n as f64).collect(), n)))
+}
+
+fn sums_under(
+    r: &Raster,
+    zone: &ZoneIn,
+    bands: &[usize],
+    parts: &[&[Vec<Coord>]],
+    each_rows: impl FnMut(usize) -> Result<(), crate::control::Cancelled>,
+) -> Result<(Vec<f64>, usize), crate::control::Cancelled> {
+    let (sums, count, _) = sums_under_rows(
+        r,
+        zone,
+        bands,
+        parts,
+        (0..r.height, None),
+        |col, row| {
+            let values: Option<Vec<f64>> = bands.iter().map(|b| r.value(*b, i64::from(col), i64::from(row)).map(f64::from)).collect();
+            Ok(values.map(|v| (v, 0)))
+        },
+        each_rows,
+    )?;
+    Ok((sums, count))
+}
+
+fn sums_under_rows<E: From<crate::control::Cancelled>>(
+    r: &Raster,
+    zone: &ZoneIn,
+    bands: &[usize],
+    parts: &[&[Vec<Coord>]],
+    slice: (Range<u32>, Option<(&GeoTransform, (u32, u32))>),
+    mut sample: impl FnMut(u32, u32) -> Result<Option<(Vec<f64>, u64)>, E>,
+    mut each_rows: impl FnMut(usize) -> Result<(), E>,
+) -> Result<(Vec<f64>, usize, u64), E> {
+    let (slice, grid) = slice;
     let boxes: Vec<Extent> = parts
         .iter()
         .map(|rings| {
@@ -1603,14 +1894,18 @@ fn means_under(
     let index = (parts.len() > 1).then(|| crate::tools::ExtentIndex::new(boxes.iter().copied()));
     let mut sums = vec![0.0; bands.len()];
     let mut n = 0usize;
+    let mut rounded = 0u64;
     for (k, e) in boxes.iter().enumerate() {
         let earlier = index.as_ref().filter(|ix| ix.any_candidate(e, |j| j < k && boxes[j].intersects(e)));
         let (cols, rows) = zone.window(r, e);
+        let start = rows.start.max(slice.start);
+        let rows = start..rows.end.min(slice.end).max(start);
         each_rows((r.height - (rows.end - rows.start)) as usize)?;
         for row in rows {
             each_rows(1)?;
             for col in cols.clone() {
-                let w = r.transform.to_world(f64::from(col) + 0.5, f64::from(row) + 0.5);
+                let (transform, (x, y)) = grid.unwrap_or((&r.transform, (0, 0)));
+                let w = transform.to_world(f64::from(x) + f64::from(col) + 0.5, f64::from(y) + f64::from(row) + 0.5);
                 let Some(ll) = zone.zone(r, w) else { continue };
                 // Counted for the first part that holds it, so parts that overlap count it once.
                 if !in_part(k, ll)
@@ -1618,15 +1913,170 @@ fn means_under(
                 {
                     continue;
                 }
-                let vals: Option<Vec<f64>> = bands.iter().map(|b| r.value(*b, i64::from(col), i64::from(row)).map(f64::from)).collect();
-                if let Some(v) = vals {
+                if let Some((v, changed)) = sample(col, row)? {
+                    rounded += changed;
                     sums.iter_mut().zip(&v).for_each(|(s, x)| *s += x);
                     n += 1;
                 }
             }
         }
     }
-    Ok((n > 0).then(|| (sums.into_iter().map(|s| s / n as f64).collect(), n)))
+    Ok((sums, n, rounded))
+}
+
+type WindowStretch = (f64, (f64, f64), f64, (f64, f64), u32);
+
+/// Resumable conservative projection of a zone's extent onto a raster grid.
+/// Created and advanced by [`ZonalSetup`]; retains only a depth-bounded subdivision stack.
+pub struct WindowProjection {
+    transform: GeoTransform,
+    size: (u32, u32),
+    extent: Extent,
+    sides: [(Coord, Coord); 4],
+    side: usize,
+    sample: u32,
+    last: Option<(f64, (f64, f64))>,
+    stretches: Vec<WindowStretch>,
+    bounds: (f64, f64, f64, f64),
+    phase: WindowPhase,
+    interior: bool,
+    inside: u32,
+    result: Option<(Range<u32>, Range<u32>)>,
+}
+enum WindowPhase {
+    Samples,
+    Refine,
+    Interior,
+}
+impl WindowProjection {
+    fn new(transform: GeoTransform, size: (u32, u32), extent: Extent, interior: bool, whole: bool) -> Self {
+        let result = if whole {
+            Some((0..size.0, 0..size.1))
+        } else if extent.is_empty() {
+            Some((0..0, 0..0))
+        } else {
+            None
+        };
+        Self {
+            transform,
+            size,
+            extent,
+            interior,
+            result,
+            sides: [
+                (Coord::new(extent.min_x, extent.min_y), Coord::new(extent.max_x, extent.min_y)),
+                (Coord::new(extent.max_x, extent.min_y), Coord::new(extent.max_x, extent.max_y)),
+                (Coord::new(extent.max_x, extent.max_y), Coord::new(extent.min_x, extent.max_y)),
+                (Coord::new(extent.min_x, extent.max_y), Coord::new(extent.min_x, extent.min_y)),
+            ],
+            side: 0,
+            sample: 0,
+            last: None,
+            stretches: Vec::new(),
+            bounds: (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY),
+            phase: WindowPhase::Samples,
+            inside: 0,
+        }
+    }
+    fn at(&self, t: f64) -> Option<Coord> {
+        let (a, b) = self.sides.get(self.side)?;
+        Some(Coord::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y)))
+    }
+    fn whole(&mut self) {
+        self.result = Some((0..self.size.0, 0..self.size.1));
+    }
+    fn finish(&mut self) {
+        let clamp = |v: f64, n: u32| v.clamp(0., f64::from(n)) as u32;
+        let (c0, r0, c1, r1) = self.bounds;
+        self.result = Some((clamp(c0, self.size.0)..clamp(c1, self.size.0), clamp(r0, self.size.1)..clamp(r1, self.size.1)));
+    }
+    // At most 32 projection calls, including adaptive subdivisions and interior samples.
+    fn step(&mut self, to_grid: impl Fn(Coord) -> Option<Coord>) -> Option<(Range<u32>, Range<u32>)> {
+        let transform = self.transform;
+        let place = |c: Coord| {
+            let (col, row) = transform.to_pixel(to_grid(c)?);
+            (col.is_finite() && row.is_finite()).then_some((col, row))
+        };
+        for _ in 0..32 {
+            if self.result.is_some() {
+                return self.result.clone();
+            }
+            match self.phase {
+                WindowPhase::Samples => {
+                    let t = f64::from(self.sample) / 64.;
+                    let Some(p) = self.at(t).and_then(place) else {
+                        self.whole();
+                        continue;
+                    };
+                    if let Some((t0, p0)) = self.last {
+                        self.stretches.push((t0, p0, t, p, 0));
+                    }
+                    self.last = Some((t, p));
+                    self.sample += 1;
+                    if self.sample > 64 {
+                        self.phase = WindowPhase::Refine;
+                    }
+                }
+                WindowPhase::Refine => {
+                    let Some((t0, p0, t1, p1, depth)) = self.stretches.pop() else {
+                        self.side += 1;
+                        self.sample = 0;
+                        self.last = None;
+                        if self.side < 4 {
+                            self.phase = WindowPhase::Samples;
+                        } else {
+                            let (c0, r0, c1, r1) = self.bounds;
+                            self.bounds = (c0.floor() - 2., r0.floor() - 2., c1.ceil() + 2., r1.ceil() + 2.);
+                            if self.interior {
+                                self.phase = WindowPhase::Interior;
+                            } else {
+                                self.finish();
+                            }
+                        }
+                        continue;
+                    };
+                    for (col, row) in [p0, p1] {
+                        let (c0, r0, c1, r1) = self.bounds;
+                        self.bounds = (c0.min(col), r0.min(row), c1.max(col), r1.max(row));
+                    }
+                    let len = (p1.0 - p0.0).hypot(p1.1 - p0.1);
+                    let far = p0.0.max(p1.0) + len < 0.
+                        || p0.0.min(p1.0) - len > f64::from(self.size.0)
+                        || p0.1.max(p1.1) + len < 0.
+                        || p0.1.min(p1.1) - len > f64::from(self.size.1);
+                    if len <= 1. || depth >= 40 || far {
+                        continue;
+                    }
+                    let tm = (t0 + t1) / 2.;
+                    let Some(pm) = self.at(tm).and_then(place) else {
+                        self.whole();
+                        continue;
+                    };
+                    self.stretches.push((t0, p0, tm, pm, depth + 1));
+                    self.stretches.push((tm, pm, t1, p1, depth + 1));
+                }
+                WindowPhase::Interior => {
+                    if self.inside >= 225 {
+                        self.finish();
+                        continue;
+                    }
+                    let (i, j) = (self.inside / 15 + 1, self.inside % 15 + 1);
+                    let (u, v) = (f64::from(i) / 16., f64::from(j) / 16.);
+                    let e = &self.extent;
+                    let Some((col, row)) = place(Coord::new(e.min_x + u * (e.max_x - e.min_x), e.min_y + v * (e.max_y - e.min_y))) else {
+                        self.whole();
+                        continue;
+                    };
+                    let (c0, r0, c1, r1) = self.bounds;
+                    if !(c0..=c1).contains(&col) || !(r0..=r1).contains(&row) {
+                        self.whole();
+                    }
+                    self.inside += 1;
+                }
+            }
+        }
+        self.result.clone()
+    }
 }
 
 /// The columns and rows of `r` whose cell centres can fall in the extent `e`, in the zone's system
@@ -1651,69 +2101,14 @@ fn zone_window(
     interior: bool,
     to_grid: impl Fn(Coord) -> Option<Coord>,
 ) -> (Range<u32>, Range<u32>) {
-    if e.is_empty() {
-        return (0..0, 0..0);
-    }
-    const SAMPLES: u32 = 64;
-    // Halvings of a stretch: past 2^-40 of a side it is far below a cell.
-    const DEPTH: u32 = 40;
-    let whole = (0..width, 0..height);
-    let (w, h) = (f64::from(width), f64::from(height));
-    let place = |ll: Coord| {
-        let (col, row) = gt.to_pixel(to_grid(ll)?);
-        (col.is_finite() && row.is_finite()).then_some((col, row))
-    };
-    let sides: [(Coord, Coord); 4] = [
-        (Coord::new(e.min_x, e.min_y), Coord::new(e.max_x, e.min_y)),
-        (Coord::new(e.max_x, e.min_y), Coord::new(e.max_x, e.max_y)),
-        (Coord::new(e.max_x, e.max_y), Coord::new(e.min_x, e.max_y)),
-        (Coord::new(e.min_x, e.max_y), Coord::new(e.min_x, e.min_y)),
-    ];
-    let (mut c0, mut r0, mut c1, mut r1) = (f64::INFINITY, f64::INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY);
-    let mut stretches = Vec::new();
-    for (a, b) in sides {
-        let at = |t: f64| Coord::new(a.x + t * (b.x - a.x), a.y + t * (b.y - a.y));
-        let mut last = None;
-        for i in 0..=SAMPLES {
-            let t = f64::from(i) / f64::from(SAMPLES);
-            let Some(p) = place(at(t)) else { return whole };
-            if let Some((t0, p0)) = last {
-                stretches.push((t0, p0, t, p, 0));
-            }
-            last = Some((t, p));
-        }
-        while let Some((t0, p0, t1, p1, depth)) = stretches.pop() {
-            for (col, row) in [p0, p1] {
-                (c0, r0, c1, r1) = (c0.min(col), r0.min(row), c1.max(col), r1.max(row));
-            }
-            let len = (p1.0 - p0.0).hypot(p1.1 - p0.1);
-            let far = p0.0.max(p1.0) + len < 0.0 || p0.0.min(p1.0) - len > w || p0.1.max(p1.1) + len < 0.0 || p0.1.min(p1.1) - len > h;
-            if len <= 1.0 || depth >= DEPTH || far {
-                continue;
-            }
-            let tm = (t0 + t1) / 2.0;
-            let Some(pm) = place(at(tm)) else { return whole };
-            stretches.push((t0, p0, tm, pm, depth + 1));
-            stretches.push((tm, pm, t1, p1, depth + 1));
+    let mut cursor = WindowProjection::new(*gt, (width, height), *e, interior, false);
+    // Synchronous callers finish one extent here; source planning and browser reduction
+    // advance the same cursor between cancellation checks and host turns instead.
+    loop {
+        if let Some(window) = cursor.step(&to_grid) {
+            return window;
         }
     }
-    let (c0, r0, c1, r1) = (c0.floor() - 2.0, r0.floor() - 2.0, c1.ceil() + 2.0, r1.ceil() + 2.0);
-    if interior {
-        const INSIDE: u32 = 16;
-        for i in 1..INSIDE {
-            for j in 1..INSIDE {
-                let (u, v) = (f64::from(i) / f64::from(INSIDE), f64::from(j) / f64::from(INSIDE));
-                let Some((col, row)) = place(Coord::new(e.min_x + u * (e.max_x - e.min_x), e.min_y + v * (e.max_y - e.min_y))) else {
-                    return whole;
-                };
-                if !(c0..=c1).contains(&col) || !(r0..=r1).contains(&row) {
-                    return whole;
-                }
-            }
-        }
-    }
-    let clamp = |v: f64, n: u32| v.clamp(0.0, f64::from(n)) as u32;
-    ((clamp(c0, width)..clamp(c1, width)), (clamp(r0, height)..clamp(r1, height)))
 }
 
 /// Each class's mean of `bands` over the pixels under its training polygons (lon/lat rings, each
@@ -2819,6 +3214,152 @@ mod tests {
         let r = Raster::new("zeros", 8, 1, vec![band0, band1], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
         let classes = kmeans_on(Some(1), &r, &[0, 1], 2, 1).unwrap();
         assert_eq!(classes, vec![1.0, 1.0, 1.0, 1.0, 1.0, 2.0, 2.0, 2.0]);
+    }
+
+    #[test]
+    fn resumable_zone_window_bounds_and_projection_budget() {
+        use std::cell::Cell;
+        let transform = GeoTransform { origin_x: 0., origin_y: 100., pixel_width: 1., pixel_height: -1. };
+        let extent = Extent::new(0., 0., 100., 100.);
+        for interior in [false, true] {
+            let mut cursor = WindowProjection::new(transform, (128, 128), extent, interior, false);
+            let calls = Cell::new(0usize);
+            let project = |c: Coord| {
+                calls.set(calls.get() + 1);
+                (!(c.x == 50. && c.y == 50.)).then_some(c)
+            };
+            let mut turns = 0;
+            let result = loop {
+                let before = calls.get();
+                let result = cursor.step(project);
+                assert!(calls.get() - before <= 32);
+                turns += 1;
+                assert!(turns < 4096);
+                if let Some(result) = result {
+                    break result;
+                }
+            };
+            assert!(turns > 1);
+            assert!(calls.get() > 260, "adaptive edge projection must also be sliced");
+            assert_eq!(result, if interior { (0..128, 0..128) } else { (0..102, 0..102) });
+        }
+    }
+
+    #[test]
+    fn zone_overlap_preflight_runs_once_per_later_part_across_cell_batches() {
+        let r = Raster::new(
+            "zone",
+            16,
+            16,
+            vec![(0..256).map(|i| if i == 17 { f32::NAN } else { (i as f32 / 7.).sin() * 1000. }).collect()],
+            GeoTransform { origin_x: 0., origin_y: 16., pixel_width: 1., pixel_height: -1. },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let rect =
+            |x0, y0, x1, y1| vec![vec![Coord::new(x0, y0), Coord::new(x1, y0), Coord::new(x1, y1), Coord::new(x0, y1), Coord::new(x0, y0)]];
+        let parts = vec![rect(0., 4., 12., 16.), rect(1., 4., 13., 16.), rect(15.4, 0.4, 15.6, 0.6)];
+        let mut setup = ZonalSetup::new(&r, Crs::LonLat).unwrap();
+        for part in &parts {
+            let extent = part.iter().flatten().fold(Extent::EMPTY, |mut e, c| {
+                e.expand(*c);
+                e
+            });
+            setup.push(extent, part.iter().map(Vec::len).sum());
+        }
+        while !setup.prepare_step() {}
+        let mut piece = ZonalPiece::new(&r, &setup, 0..16).unwrap();
+        let mut preflights = 0;
+        while !piece.step_with(&r, &setup, &parts, (&r.transform, (0, 0)), &|_, _| false, || preflights += 1).unwrap() {}
+        assert_eq!(preflights, 2, "part zero needs no preflight; later parts reuse theirs across batches");
+        let made = piece.finish().unwrap();
+        let borrowed: Vec<_> = parts.iter().map(Vec::as_slice).collect();
+        let zone = ZoneIn::new(&r, Crs::LonLat).unwrap();
+        let expected = sums_under_rows(
+            &r,
+            &zone,
+            &[0],
+            &borrowed,
+            (0..16, Some((&r.transform, (0, 0)))),
+            |col, row| zone_sample(&r, &[0], &|_, _| false, col, row),
+            |_| Ok::<(), String>(()),
+        )
+        .unwrap();
+        assert_eq!(made.1, 156);
+        assert_eq!((made.1, made.2), (expected.1, expected.2));
+        assert_eq!(made.0.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), expected.0.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn streamed_zone_totals_are_bitwise_identical_with_one_or_several_threads() {
+        let size = 128u32;
+        let bands = (0..2)
+            .map(|band| {
+                (0..size * size)
+                    .map(|i| if i == 17 { f32::NAN } else { ((i as f32 / 7. + band as f32).sin() * 1000.) + i as f32 / 11. })
+                    .collect()
+            })
+            .collect();
+        let r = Raster::new(
+            "zone",
+            size,
+            size,
+            bands,
+            GeoTransform { origin_x: 10., origin_y: 45., pixel_width: 0.001, pixel_height: -0.001 },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        let parts = vec![vec![vec![
+            Coord::new(10., 45.),
+            Coord::new(10.128, 45.),
+            Coord::new(10.128, 44.872),
+            Coord::new(10., 44.872),
+            Coord::new(10., 45.),
+        ]]];
+        let rows = (0..size).step_by(32).map(|start| start..(start + 32).min(size)).collect::<Vec<_>>();
+        let mut setup = ZonalSetup::new(&r, Crs::LonLat).unwrap();
+        for part in &parts {
+            let mut e = Extent::EMPTY;
+            for c in part.iter().flatten() {
+                e.expand(*c);
+            }
+            setup.push(e, part.iter().map(Vec::len).sum());
+        }
+        while !setup.prepare_step() {}
+        let (one, n, rounded_one) = setup.sums_on(&r, &parts, (&r.transform, (0, 0)), (&rows, 1), &|_, _| false).unwrap();
+        let (many, m, rounded_many) = setup.sums_on(&r, &parts, (&r.transform, (0, 0)), (&rows, 2), &|_, _| false).unwrap();
+        // The original whole-row reducer is an independent oracle for chunk boundaries
+        // and summation order; the shared setup must preserve its exact floating-point bits.
+        let borrowed: Vec<_> = parts.iter().map(Vec::as_slice).collect();
+        let zone = ZoneIn::new(&r, Crs::LonLat).unwrap();
+        let mut expected = [0.; 2];
+        for rows in &rows {
+            let (values, _, _) = sums_under_rows(
+                &r,
+                &zone,
+                &[0, 1],
+                &borrowed,
+                (rows.clone(), Some((&r.transform, (0, 0)))),
+                |col, row| zone_sample(&r, &[0, 1], &|_, _| false, col, row),
+                |_| Ok::<(), String>(()),
+            )
+            .unwrap();
+            for (sum, value) in expected.iter_mut().zip(values) {
+                *sum += value;
+            }
+        }
+        assert_eq!(one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), expected.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
+        assert_eq!(n, 16383);
+        assert_eq!(m, n);
+        assert_eq!((rounded_one, rounded_many), (0, 0));
+        assert_eq!(one.iter().map(|v| v.to_bits()).collect::<Vec<_>>(), many.iter().map(|v| v.to_bits()).collect::<Vec<_>>());
     }
 
     /// Zonal means test only the cells in their zone's window (#1252), and give what testing

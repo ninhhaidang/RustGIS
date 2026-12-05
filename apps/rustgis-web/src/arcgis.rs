@@ -47,17 +47,6 @@ fn redirect() -> Result<String, String> {
     Ok(format!("{origin}{dir}/{}", arcgis_auth::WEB_CALLBACK))
 }
 
-/// Waits `ms`; an error when no timer can be set (the caller gives up rather than spin).
-pub(crate) async fn sleep(ms: i32) -> Result<(), String> {
-    let window = web_sys::window().ok_or("no window")?;
-    let mut timed = Ok(());
-    let promise = js_sys::Promise::new(&mut |resolve, _| {
-        timed = window.set_timeout_with_callback_and_timeout_and_arguments_0(&resolve, ms).map(drop);
-    });
-    timed.map_err(|_| "the browser has no timer for the sign-in".to_string())?;
-    wasm_bindgen_futures::JsFuture::from(promise).await.map(drop).map_err(err)
-}
-
 /// A request to the portal: a form POSTed, or a GET. Never redirected, never with the page's
 /// cookies.
 async fn request(url: &str, form: Option<&str>) -> Result<Vec<u8>, String> {
@@ -165,7 +154,7 @@ pub fn sign_in(portal: String, client_id: String, slot: Slot<Result<String, Stri
 async fn finish(flow: &arcgis_auth::WebSignIn, popup: &web_sys::Window) -> Result<String, String> {
     let deadline = js_sys::Date::now() + SIGN_IN_MS;
     let (endpoint, body) = loop {
-        sleep(300).await?;
+        crate::web::delay(300).await?;
         if popup.closed().unwrap_or(true) {
             return Err("the sign-in window was closed".into());
         }

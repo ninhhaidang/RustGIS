@@ -304,9 +304,9 @@ Curves, circles, rotated boxes or edges that follow the Earth's curve were read,
 
 A raster's overview values were used instead of full-resolution samples.
 
-**Where you see it:** reading spectral zones or surface elevations from a reduced raster, or spectral points from a held overview. Admitted standalone in-place spectral point reads use full-resolution values. Synchronous browser scripts and desktop script lines beyond the prepared prefix can still sample a held overview and report this loss.
+**Where you see it:** reading spectral zones or surface elevations from a reduced raster, or spectral points from a held overview. Standalone in-place spectral point and zone reads use full-resolution values. Synchronous browser scripts and desktop script lines beyond the prepared prefix can still sample a held overview and report this loss.
 
-**What to do:** Load the whole raster before reading spectral zones or assigning surface elevations when full-resolution values matter.
+**What to do:** Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. Load the whole raster before assigning surface elevations when full-resolution values matter.
 
 ### `approximated.resolution` { #approximated.resolution }
 

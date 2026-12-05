@@ -7982,6 +7982,84 @@ pub(crate) struct ExtentIndex {
     references: usize,
 }
 
+/// Incremental construction for browser reads. Each step counts at most 128 extents or
+/// inserts at most 128 cell references. Oversized grids use exact linear queries instead.
+pub(crate) struct ExtentIndexBuilder {
+    index: ExtentIndex,
+    limit: usize,
+    part: usize,
+    at: Option<(i64, i64)>,
+    counting: bool,
+    done: bool,
+}
+impl ExtentIndexBuilder {
+    pub(crate) fn new(total: Extent, len: usize, bytes: usize) -> Self {
+        let cells = (len as f64).sqrt().clamp(4., 256.);
+        Self {
+            index: ExtentIndex {
+                total,
+                cell_w: (total.width() / cells).max(1e-9),
+                cell_h: (total.height() / cells).max(1e-9),
+                grid: None,
+                len,
+                references: 0,
+            },
+            // A reference can occupy its own bucket and a minimum-sized vector; include
+            // geometric table growth and spare vector capacity before allocating either.
+            limit: (bytes / 256).min(ExtentIndex::MAX_REFERENCES),
+            part: 0,
+            at: None,
+            counting: true,
+            done: len <= ExtentIndex::MAX_LINEAR_FEATURES || total.is_empty(),
+        }
+    }
+    pub(crate) fn step(&mut self, boxes: &[Extent]) -> bool {
+        if self.done {
+            return true;
+        }
+        for _ in 0..128 {
+            let Some(e) = boxes.get(self.part) else {
+                if self.counting {
+                    self.counting = false;
+                    self.part = 0;
+                    self.index.grid = Some(std::collections::HashMap::new());
+                    return false;
+                }
+                self.done = true;
+                return true;
+            };
+            let ((x0, y0), (x1, y1)) = (self.index.key(e.min_x, e.min_y), self.index.key(e.max_x, e.max_y));
+            if self.counting {
+                self.index.references =
+                    self.index.references.saturating_add(((x1 - x0 + 1) as usize).saturating_mul((y1 - y0 + 1) as usize));
+                if self.index.references > self.limit {
+                    self.index.references = 0;
+                    self.done = true;
+                    return true;
+                }
+                self.part += 1;
+            } else {
+                let (x, y) = self.at.unwrap_or((x0, y0));
+                if let Some(grid) = &mut self.index.grid {
+                    grid.entry((x, y)).or_default().push(self.part);
+                }
+                if y < y1 {
+                    self.at = Some((x, y + 1));
+                } else if x < x1 {
+                    self.at = Some((x + 1, y0));
+                } else {
+                    self.at = None;
+                    self.part += 1;
+                }
+            }
+        }
+        false
+    }
+    pub(crate) fn finish(self) -> ExtentIndex {
+        self.index
+    }
+}
+
 impl ExtentIndex {
     /// Small sets deliberately use a bounded-width linear scan instead of a grid.
     const MAX_LINEAR_FEATURES: usize = 16;
@@ -9403,6 +9481,42 @@ fn feature_envelope_to_polygon(inp: &dyn Inputs, p: &Json) -> Result<ToolResult,
 #[expect(clippy::disallowed_methods, reason = "a thread the system refuses fails the test, as it should")]
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn incremental_extent_index_yields_and_matches_complete_and_linear_queries() {
+        let boxes: Vec<_> = (0..400)
+            .map(|i| {
+                let (x, y) = ((i % 20) as f64, (i / 20) as f64);
+                Extent::new(x, y, x + 0.25, y + 0.25)
+            })
+            .collect();
+        let total = boxes.iter().fold(Extent::EMPTY, |total, e| total.union(e));
+        let expected = ExtentIndex::new(boxes.iter().copied());
+        for budget in [1, 16 << 20] {
+            let mut builder = ExtentIndexBuilder::new(total, boxes.len(), budget);
+            let done = builder.step(&boxes);
+            assert_eq!(done, budget == 1);
+            if !done {
+                assert_eq!(builder.part, 128);
+                assert!(builder.index.grid.is_none(), "allocation follows the bounded reference count pass");
+                let mut steps = 1;
+                while !builder.step(&boxes) {
+                    steps += 1;
+                    assert!(steps < 100);
+                }
+            }
+            let made = builder.finish();
+            assert_eq!(made.grid.is_some(), budget > 1);
+            for (i, e) in boxes.iter().enumerate() {
+                for which in [i, (i + 1) % boxes.len()] {
+                    assert_eq!(
+                        made.any_candidate(e, |j| j == which && boxes[j].intersects(e)),
+                        expected.any_candidate(e, |j| j == which && boxes[j].intersects(e))
+                    );
+                }
+            }
+        }
+    }
     #[test]
     fn split_extent_preparation_checks_cancel_before_finishing_the_layer() {
         let cancelled = crate::control::Control::cancelled_at_look(7);

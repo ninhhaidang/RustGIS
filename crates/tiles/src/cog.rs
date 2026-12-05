@@ -26,6 +26,7 @@ use web_time::{Duration, Instant};
 
 use crate::cache::{Done, MAX_BYTES, RANGE, caller_callback};
 
+pub mod area;
 pub mod raster;
 
 /// The scheme of a map tile drawn from a COG.
@@ -2388,6 +2389,14 @@ mod tests {
         let clean = read_point_blocking(info.clone(), url.into(), at(4.5)).unwrap().unwrap();
         assert_eq!(clean.values, vec![Some(16_777_426.)]);
         assert_eq!(clean.rounded, vec![false]);
+        let area = area::Reader::new(info.clone(), url.into()).unwrap();
+        let tile = area.tile_blocking(0).unwrap();
+        assert_eq!(tile.raster.value(0, 1, 0), None);
+        assert!(tile.rounded_at(0, 1), "a precision collision stays distinguishable from genuine no-data");
+        assert_eq!(tile.raster.value(0, 2, 0), None);
+        assert!(!tile.rounded_at(0, 2));
+        assert_eq!(tile.raster.value(0, 4, 0), Some(16_777_426.));
+        assert!(!tile.rounded_at(0, 4));
         forget_file(url);
         crate::cache::clear_fetcher();
     }

@@ -69,7 +69,7 @@ pub async fn renew_if_due(url: &str, still: Option<cache::Still>) {
     }
     if RENEWING.get() {
         while RENEWING.get() && copernicus::authorization(url).is_none() {
-            if cache::check_still(&still).is_err() || crate::arcgis::sleep(WAIT_MS).await.is_err() {
+            if cache::check_still(&still).is_err() || crate::web::delay(WAIT_MS).await.is_err() {
                 return;
             }
         }

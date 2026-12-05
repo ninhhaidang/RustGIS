@@ -1537,6 +1537,7 @@ pub(crate) fn command_available(id: &str, web: bool) -> bool {
 
 /// The `ui.*` commands Command Search lists: (id, label, ribbon location).
 pub(crate) const UI_COMMANDS: &[(&str, &str, &str)] = &[
+    ("ui.spectral.clearZone", "Clear Spectral Zone Result", "Imagery › Image Analysis"),
     ("ui.shortcuts.import", "Import Keyboard Shortcuts…", "Settings › Customize › Keyboard Shortcuts"),
     ("ui.shortcuts.export", "Export Keyboard Shortcuts…", "Settings › Customize › Keyboard Shortcuts"),
     ("ui.customizeShortcuts", "Keyboard Shortcuts", "Settings › Customize"),
