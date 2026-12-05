@@ -344,7 +344,12 @@ fn proceed(app: &mut RustGisApp, what: Discard) {
         Discard::Replace(id, params, opening_file, reach) => {
             app.ui.opening_file = opening_file;
             let was = app.session.receiving(reach);
-            let _ = app.run(&id, params);
+            // A recent project deleted while the dialog waited: said, and off the list.
+            let opened = (id == "project.open").then(|| params.get("path").and_then(Value::as_str).map(str::to_string)).flatten();
+            let failed = app.run(&id, params).is_err();
+            if failed && let Some(path) = opened {
+                app.forget_if_gone(&path);
+            }
             app.session.receiving(was);
             app.ui.opening_file = false;
             app.ui.backstage = false;
@@ -937,6 +942,53 @@ mod tests {
         assert!(h.state().session.notices[said..].iter().any(|n| n.text.starts_with("2 other dropped files weren't opened")));
         click(&mut h, "Don't Save");
         assert!(!h.state().session.dirty() && h.state().session.path.as_deref() == Some(other.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A project clicked in Recent Projects asks first, as Open does: Cancel goes back to the Start
+    /// page, Don't Save opens it.
+    #[test]
+    fn a_recent_project_asks_before_replacing_unsaved_work() {
+        let dir = folder("recent");
+        let other = dir.join("other.rgis");
+        let mut h = launch();
+        frames(&mut h, 2);
+        h.state_mut().run("project.saveAs", json!({"path": other.display().to_string()})).unwrap();
+        h.state_mut().run("project.sample", Value::Null).unwrap();
+        edit(&mut h, "Edited");
+        h.state_mut().run("ui.backstage", json!({"open": true})).unwrap();
+        frames(&mut h, 3);
+        h.get_by_role_and_label(Role::Button, "other.rgis").click();
+        frames(&mut h, 3);
+        assert!(asking(&h) && h.state().session.path.is_none());
+        click(&mut h, "Cancel");
+        assert!(h.state().ui.backstage && h.state().session.dirty() && h.state().session.path.is_none());
+        h.get_by_role_and_label(Role::Button, "other.rgis").click();
+        frames(&mut h, 3);
+        click(&mut h, "Don't Save");
+        assert!(!h.state().ui.backstage && h.state().session.path.as_deref() == Some(other.as_path()));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A recent project deleted while the save prompt waits says so once answered, and leaves the list.
+    #[test]
+    fn a_recent_project_deleted_while_asking_leaves_the_list() {
+        let dir = folder("recent-gone");
+        let other = dir.join("other.rgis");
+        let mut h = launch();
+        frames(&mut h, 2);
+        h.state_mut().run("project.saveAs", json!({"path": other.display().to_string()})).unwrap();
+        h.state_mut().run("project.sample", Value::Null).unwrap();
+        edit(&mut h, "Edited");
+        h.state_mut().run("ui.backstage", json!({"open": true})).unwrap();
+        frames(&mut h, 3);
+        h.get_by_role_and_label(Role::Button, "other.rgis").click();
+        frames(&mut h, 3);
+        assert!(asking(&h));
+        std::fs::remove_file(&other).unwrap();
+        click(&mut h, "Don't Save");
+        assert!(h.state().ui.recent_projects.is_empty(), "{:?}", h.state().ui.recent_projects);
+        assert!(h.state().session.notices.iter().any(|n| n.error && n.text.contains("no longer there")), "{:?}", h.state().session.notices);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

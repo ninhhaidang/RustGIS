@@ -821,3 +821,5 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   starting `rustgis --sample` also skips the start-up project. The choices are remembered on this
   computer, or in this browser for the web app. Opening files from the command line starts a blank
   map.
+  The Project › Start page's **Recent Projects** list (the desktop app, [see Projects](index.md#projects)) is
+  kept the same way and doesn't change what RustGIS opens with.

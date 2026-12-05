@@ -257,7 +257,10 @@ it does not follow symbolic links. Avoid `..` after a symlinked directory; choos
 data location instead.
 
 On the backstage's **Start** or **New** page, choose a blank **Map**, the **World Atlas** sample or
-**Open…**. **Save** and **Save As** write the project, named after its file; a project opened
+**Open…**. In the desktop app, **Recent Projects** below them lists the last 10 projects opened or
+saved, newest first, with each one's name and folder: click one to open it (RustGIS asks first
+about unsaved changes), or **Remove** to take it off the list. A project that has gone says so and
+leaves the list. **Save** and **Save As** write the project, named after its file; a project opened
 from a file is named after that file too. See [Project items](data.md#project-items) for the
 other files RustGIS reads and writes.
 

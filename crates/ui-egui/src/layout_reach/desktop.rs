@@ -233,7 +233,12 @@ fn surfaces() -> Vec<Surface> {
         let surface = Surface::new(format!("start {page}"), vec![("ui.backstage", json!({"open": true}))], move |a, _| {
             a.ui.backstage && a.ui.backstage_page == page
         });
-        all.push(surface.whole().then(move |a, _| a.ui.backstage_page = page));
+        // Two Recent Projects rows, one with a long folder, so their layout is tried too.
+        all.push(surface.whole().then(move |a, _| {
+            a.ui.backstage_page = page;
+            a.ui.recent_projects =
+                vec!["/home/user/maps/city.rgis".into(), format!("/home/user/{}/survey.rgis", "a-long-folder-name/".repeat(8))];
+        }));
     }
     all
 }
