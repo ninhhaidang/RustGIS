@@ -11,6 +11,8 @@ use rustgis_engine::map::layout::{ElementKind, Layout, PT_PER_MM, frame_camera, 
 use serde_json::json;
 
 mod actions;
+#[cfg(test)]
+mod drawn_tests;
 mod format;
 mod handles;
 mod interact;
@@ -67,13 +69,10 @@ pub(crate) fn say_frame_shadows(app: &mut RustGisApp, said: &rustgis_engine::ren
     }
 }
 
-/// Says the pictures of `layout` drawn as a grey box (see
+/// Says `notices`, what is said of the pictures a page draws as a grey box (see
 /// [`rustgis_engine::render::layout::pictures_not_drawn`]), each kind once, again only when what
-/// is said of them changes, and forgets it once none is left. Their images are decoded through the
-/// cache the page draws from.
-pub(crate) fn say_pictures_not_drawn(app: &mut RustGisApp, layout: &Layout) {
-    use rustgis_engine::render::layout::{pictures_not_drawn, pictures_notices};
-    let notices = pictures_notices(&pictures_not_drawn(layout));
+/// is said of them changes, and forgets it once none is left.
+pub(crate) fn say_pictures(app: &mut RustGisApp, notices: Vec<String>) {
     let note = Some(notices.join("\n")).filter(|n| !n.is_empty());
     if note != app.layout.picture_warning {
         for notice in notices {
@@ -121,6 +120,11 @@ fn landings() -> (u64, u64) {
     (rustgis_engine::render::rustgis_tiles::cache::generation(), rustgis_engine::map::source::generation())
 }
 
+/// What a page is drawn for: the project's revision, the layout, the page's size on screen, its
+/// resolution and its size in millimetres. The texture is of the last key drawn, or of an earlier
+/// one when the last couldn't be.
+type PageKey = (u64, usize, [usize; 2], i64, i64, i64);
+
 /// A page drawn while something it shows was still on its way: a map frame's tiles or streamed
 /// reads, cast shadows, or a legend's pictures.
 #[derive(Clone, Copy)]
@@ -156,7 +160,9 @@ fn redraw_due(w: PageWait, landed: (u64, u64), now: f64, legends_pending: impl F
 #[derive(Default)]
 pub struct LayoutView {
     texture: Option<egui::TextureHandle>,
-    key: Option<(u64, usize, [usize; 2], i64, i64, i64)>,
+    /// The layout ([`Layout::instance_id`]) `texture` and `key` are of.
+    pictured: u64,
+    key: Option<PageKey>,
     /// What the page was drawn without: drawn again once it lands.
     page_wait: Option<PageWait>,
     /// The last clipping warning shown, cleared when the text fits or another layout opens.
@@ -165,8 +171,10 @@ pub struct LayoutView {
     section_warning: Option<String>,
     /// The last notice of the pictures the page draws as a grey box.
     picture_warning: Option<String>,
+    /// Why the page couldn't be drawn, as last said; none once it is drawn.
+    page_error: Option<String>,
     /// The layout (by its index) and the project revision its pictures were last checked at
-    /// ([`say_pictures_not_drawn`]): the check can decode pictures, so it runs once per layout and
+    /// ([`say_pictures`]): the check can decode pictures, so it runs once per layout and
     /// revision, not on every redraw of the page for a zoom or a resize.
     pictures_checked: Option<(usize, u64)>,
     /// The last notices of the profiles the page doesn't draw, or draws from fewer samples than
@@ -210,7 +218,7 @@ pub struct LayoutView {
     sent: std::collections::HashMap<format::DraftKey, format::Sent>,
     /// The layout shown, shared between frames until the project changes (layouts can hold
     /// megabytes of pictures, too much to copy every frame), keyed by layout and revision.
-    shown: Option<(usize, u64, std::rc::Rc<Layout>)>,
+    shown: Option<(usize, u64, std::sync::Arc<Layout>)>,
     /// The map series page count and the current page's name, by the same key.
     series: Option<(usize, u64, usize, String)>,
     /// Dragged elements don't snap (they do by default; Alt places freely for one drag).
@@ -391,16 +399,122 @@ fn to_screen(page: Rect, s: f32, (x, y): (f64, f64)) -> Pos2 {
 }
 
 /// The layout to show, copied from the project only when it has changed since the last copy.
-fn shown_layout(app: &mut RustGisApp, li: usize) -> Option<std::rc::Rc<Layout>> {
+fn shown_layout(app: &mut RustGisApp, li: usize) -> Option<std::sync::Arc<Layout>> {
     let rev = app.session.revision;
     match &app.layout.shown {
         Some((i, r, l)) if *i == li && *r == rev => Some(l.clone()),
         _ => {
-            let l = std::rc::Rc::new(app.session.project.layouts.get(li).cloned()?);
+            let l = std::sync::Arc::new(app.session.project.layouts.get(li).cloned()?);
             app.layout.shown = Some((li, rev, l.clone()));
             Some(l)
         }
     }
+}
+
+/// Says the texts cut off on the page of the project's layout `li`, and keeps them for the
+/// Format pane.
+fn say_texts(
+    app: &mut RustGisApp,
+    ctx: &egui::Context,
+    li: usize,
+    losses: Vec<rustgis_engine::render::layout::TextLoss>,
+    note: Option<String>,
+) {
+    if note != app.layout.text_warning {
+        if let Some(note) = &note {
+            app.session.warn(note.clone());
+        }
+        app.layout.text_warning = note;
+    }
+    // The Format pane is drawn before the page: a count that changed shows on the next frame,
+    // without waiting for an input event.
+    let losses = Some((li, losses));
+    if app.layout.text_losses != losses {
+        app.layout.text_losses = losses;
+        ctx.request_repaint();
+    }
+}
+
+/// Handles the page of the layout named `name` not being drawn for `key`: the picture drawn
+/// before stays, Messages says why once, and the page is drawn again only once it changes or
+/// something lands, which may be what it was missing. One refused only because a tile archive was
+/// reloaded under it says nothing and is drawn again once its pause is over. `landed` is
+/// [`landings`] when its drawing started, which took `cost`.
+fn page_failed(
+    app: &mut RustGisApp,
+    ctx: &egui::Context,
+    name: &str,
+    key: PageKey,
+    landed: (u64, u64),
+    cost: std::time::Duration,
+    failed: rustgis_engine::cmd::layout::ViewFailed,
+) {
+    say_texts(app, ctx, key.1, failed.text_losses, failed.text_note);
+    app.layout.key = Some(key);
+    let wait = PageWait { landed, frames: true, drawn: None, pause: redraw_pause(cost) };
+    if failed.error == rustgis_engine::render::ARCHIVE_CHANGED {
+        // A reload may land nothing the view watches. `redraw_due` takes any landings other than
+        // the page's as news, and neither generation in [`landings`], counted up from 0, reaches
+        // `u64::MAX`: so the page is drawn again once its pause is over.
+        app.layout.page_wait = Some(PageWait { landed: (u64::MAX, u64::MAX), ..wait });
+        return;
+    }
+    app.layout.page_wait = Some(wait);
+    if app.layout.page_error.as_ref() != Some(&failed.error) {
+        let said = crate::i18n::fmt("Layout '{layout}' couldn't be drawn: {error}", &[("layout", name), ("error", &failed.error)]);
+        app.session.notify(said, true);
+        app.layout.page_error = Some(failed.error);
+    }
+}
+
+/// Shows `drawn`, the page of the project's layout `li` drawn for `key`, and says what
+/// is said of it. `landed` is [`landings`] when its drawing started, at `started`.
+fn show_page(
+    app: &mut RustGisApp,
+    ctx: &egui::Context,
+    li: usize,
+    key: PageKey,
+    landed: (u64, u64),
+    started: web_time::Instant,
+    drawn: rustgis_engine::cmd::layout::ViewPage,
+) {
+    let pm = &drawn.pixmap;
+    let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
+    match &mut app.layout.texture {
+        Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
+        None => app.layout.texture = Some(ctx.load_texture("layout", img, egui::TextureOptions::LINEAR)),
+    }
+    app.layout.key = Some(key);
+    app.layout.page_error = None;
+    say_frame_shadows(app, &drawn.shadows);
+    say_texts(app, ctx, li, drawn.text_losses, drawn.text_note);
+    if drawn.section_note != app.layout.section_warning {
+        // (The command that added or moved one has just said so.)
+        if let Some(note) = drawn.section_note.as_ref().filter(|n| app.session.notices.last().is_none_or(|last| last.text != **n)) {
+            app.session.warn(note.clone());
+        }
+        app.layout.section_warning = drawn.section_note;
+    }
+    if let Some(notices) = drawn.pictures {
+        say_pictures(app, notices);
+        app.layout.pictures_checked = Some((li, key.0));
+    }
+    if drawn.profiles != app.layout.profile_warning {
+        // (An export of this page may have just said the same; it isn't said twice.)
+        for note in drawn.profiles.iter().filter(|n| !app.layout.profile_warning.contains(n)) {
+            if app.session.notices.last().is_none_or(|last| last.text != *note) {
+                app.session.warn(note.clone());
+            }
+        }
+        app.layout.profile_warning = drawn.profiles;
+    }
+    // Tiles aren't waited for, so they don't hold the window (#3253): a frame drawn short of them
+    // or of cast shadows is drawn again as they land, and one short of legend pictures once they
+    // all have. Natively the streamed layers' reads are still waited for. Waiting for the frames
+    // draws it again anyway: the legends are asked about once they are whole.
+    let (frames, legends) = (drawn.frames, !drawn.frames && drawn.legends);
+    let pause = redraw_pause(started.elapsed());
+    app.layout.page_wait = (legends || frames).then_some(PageWait { landed, frames, drawn: None, pause });
 }
 
 /// The layout view: the active layout's page with its elements, rulers and guides, drawn from a
@@ -445,6 +559,14 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     // now, or the texture would be keyed to the new revision but show the old layout (#325).
     let Some(layout) = shown_layout(app, li) else { return };
     let (page, s) = page_rect(&app.layout, area, &layout);
+    // The picture stays when a page can't be drawn, so it goes with its layout, whatever its name:
+    // never another's, nor another project's. So does why it couldn't be, as last said.
+    if app.layout.pictured != layout.instance_id() {
+        app.layout.pictured = layout.instance_id();
+        app.layout.texture = None;
+        app.layout.key = None;
+        app.layout.page_error = None;
+    }
 
     // Render the page at screen resolution when it changes.
     let ppp = ui.ctx().pixels_per_point();
@@ -475,74 +597,18 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         app.layout.key = None;
         app.layout.series = None;
         app.layout.page_wait = None;
+        app.layout.page_error = None;
         app.layout.text_losses = None;
     } else if (app.layout.key != Some(key) || due) && size[0] > 2 && size[1] > 2 {
         let info = page_info(app, li);
+        let pictures = app.layout.pictures_checked != Some((li, key.0));
         let started = web_time::Instant::now();
-        let (drawn, said) = rustgis_engine::render::shadows_said(|| {
-            rustgis_engine::render::layout::render_preview(&layout, &mut app.session.project.maps, dpi, &info)
-        });
-        if let Ok((pm, pending)) = drawn {
-            let img = egui::ColorImage::from_rgba_premultiplied([pm.width() as usize, pm.height() as usize], pm.data());
-            match &mut app.layout.texture {
-                Some(tex) => tex.set(img, egui::TextureOptions::LINEAR),
-                None => app.layout.texture = Some(ui.ctx().load_texture("layout", img, egui::TextureOptions::LINEAR)),
-            }
-            app.layout.key = Some(key);
-            // Tiles aren't waited for, so they don't hold the window (#3253): a frame drawn short
-            // of them or of cast shadows (`said.to_come`) is drawn again as they land, and one
-            // short of legend pictures (`pending.legends`) once they all have (below). Natively
-            // the streamed layers' reads are still waited for.
-            let frames = pending.frames || said.to_come;
-            say_frame_shadows(app, &said);
-            let losses = rustgis_engine::render::layout::text_losses(&layout, &app.session.project.maps, dpi, &info);
-            let clipped = losses.iter().map(|l| (l.id, l.name.clone())).collect::<Vec<_>>();
-            let note = rustgis_engine::render::layout::clipped_text_notice(&layout, &clipped);
-            if note != app.layout.text_warning {
-                if let Some(note) = &note {
-                    app.session.warn(note.clone());
-                }
-                app.layout.text_warning = note;
-            }
-            let gaps = rustgis_engine::render::layout::sections_not_drawn(&layout, &app.session.project.maps);
-            let note = rustgis_engine::render::layout::sections_notice(&gaps.into_iter().map(|g| (g, 1)).collect(), 1);
-            if note != app.layout.section_warning {
-                // (The command that added or moved one has just said so.)
-                if let Some(note) = note.as_ref().filter(|n| app.session.notices.last().is_none_or(|last| last.text != **n)) {
-                    app.session.warn(note.clone());
-                }
-                app.layout.section_warning = note;
-            }
-            if app.layout.pictures_checked != Some((li, key.0)) {
-                say_pictures_not_drawn(app, &layout);
-                app.layout.pictures_checked = Some((li, key.0));
-            }
-            // From what the drawing read, not read again.
-            let notes = pending.profiles.into_iter().map(|n| (n, 1)).collect();
-            let said = rustgis_engine::render::layout::profiles_notice(&notes, 1);
-            if said != app.layout.profile_warning {
-                // (An export of this page may have just said the same; it isn't said twice.)
-                for note in said.iter().filter(|n| !app.layout.profile_warning.contains(n)) {
-                    if app.session.notices.last().is_none_or(|last| last.text != *note) {
-                        app.session.warn(note.clone());
-                    }
-                }
-                app.layout.profile_warning = said;
-            }
-            // The Format pane is drawn before the page: a count that changed shows on the next
-            // frame, without waiting for an input event.
-            let losses = Some((li, losses));
-            if app.layout.text_losses != losses {
-                app.layout.text_losses = losses;
-                ui.ctx().request_repaint();
-            }
-            // Waiting for the frames draws it again anyway: the legends are asked about once
-            // they are whole.
-            let legends = !frames && pending.legends;
-            let pause = redraw_pause(started.elapsed());
-            app.layout.page_wait = (legends || frames).then_some(PageWait { landed, frames, drawn: None, pause });
+        match rustgis_engine::cmd::layout::draw_view_page(&layout, &mut app.session.project.maps, dpi, &info, pictures) {
+            Ok(drawn) => show_page(app, ui.ctx(), li, key, landed, started, drawn),
+            Err(failed) => page_failed(app, ui.ctx(), &layout.name, key, landed, started.elapsed(), failed),
         }
     }
+    // A page that failed waits too: nothing else may wake the interface when something lands.
     if app.layout.page_wait.is_some() {
         ui.ctx().request_repaint_after(std::time::Duration::from_millis(250));
     }
@@ -711,7 +777,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     };
     // The page is short of something still on its way (`page_wait`): a busy mark in the view's
     // corner, so it doesn't pass for the whole page.
-    if app.layout.page_wait.is_some() {
+    if app.layout.page_wait.is_some() && app.layout.page_error.is_none() {
         busy_mark(ui, area.right_top() + vec2(-20.0, inset + 20.0));
     }
     // Status: page size, zoom and hint.

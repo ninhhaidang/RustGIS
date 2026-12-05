@@ -70,6 +70,8 @@ mod text;
 pub(crate) use text::*;
 mod update;
 use update::*;
+mod view;
+pub use view::*;
 
 /// Most compressed page data a PDF export holds (less in the browser).
 const PDF_BUDGET: usize = if cfg!(target_arch = "wasm32") { 256 << 20 } else { 1 << 30 };

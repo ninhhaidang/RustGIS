@@ -298,7 +298,7 @@ fn answer_until_settled(
 }
 
 /// The busy marks shown, by their role and name.
-fn busy_marks(h: &egui_kittest::Harness<'static, RustGisApp>) -> usize {
+pub(super) fn busy_marks(h: &egui_kittest::Harness<'static, RustGisApp>) -> usize {
     use egui_kittest::kittest::Queryable;
     h.query_all_by_role_and_label(egui::accesskit::Role::ProgressIndicator, "Page still loading").count()
 }
@@ -4682,8 +4682,9 @@ fn the_layout_view_says_a_picture_drawn_as_a_grey_box_once() {
     let said = |app: &mut RustGisApp| -> Vec<String> {
         let mark = app.session.notice_mark();
         let layout = app.session.project.layouts[li].clone();
-        super::say_pictures_not_drawn(app, &layout);
-        super::say_pictures_not_drawn(app, &layout);
+        use rustgis_engine::render::layout::{pictures_not_drawn, pictures_notices};
+        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout)));
+        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout)));
         let notices = app.session.notices_since(mark);
         notices.iter().map(|n| n.text.clone()).filter(|t| t.contains("layout picture(s)")).collect()
     };

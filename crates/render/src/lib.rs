@@ -2275,6 +2275,10 @@ fn lonlat_box(flat: &rustgis_map::projection::Flat, e: &Extent) -> Option<Extent
     (!out.is_empty()).then_some(out)
 }
 
+/// Why an output is refused when a tile archive it draws from was reloaded while it was drawn:
+/// it can be drawn again once the reload is over.
+pub const ARCHIVE_CHANGED: &str = "a tile archive changed during rendering; export again after the reload finishes";
+
 /// A source-specific render revision, independent of ordinary tile arrivals.
 #[derive(Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord)]
 pub struct ArchiveRevision(u64);
@@ -2300,7 +2304,7 @@ impl ArchiveRevision {
     /// Checks a composed output against a newly captured revision of the same source set.
     pub fn finish_revision<T>(self, current: Self, result: Option<T>, failure: &str) -> Result<T, String> {
         if self.0 != current.0 {
-            return Err("a tile archive changed during rendering; export again after the reload finishes".to_string());
+            return Err(ARCHIVE_CHANGED.to_string());
         }
         // A frame cut short by Cancel (see `drape_terrain`) says it was cancelled.
         result.ok_or_else(|| rustgis_data::progress::check().err().map_or_else(|| failure.to_string(), |e| e.to_string()))
