@@ -11,7 +11,7 @@ use rustgis_map::design::{
     AttributeRule, ContingentSet, Domain, DomainKind, Elevation, FeatureTemplate, Relationship, RuleKind, Subtype, Subtypes, TopologyRule,
 };
 use serde_json::{Value as Json, json};
-use std::borrow::Borrow;
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use super::{b, f, need_feature_layer, ps};
@@ -23,16 +23,60 @@ pub use sketch::{MAX_LINE, trace_between};
 mod snap_vertex;
 
 /// One edited feature: its state before (none for an insert) and its row after (none for a
-/// delete).
+/// delete). The state before is the whole row ([`Feature`]) or, for an edit of one cell,
+/// [`Before`].
 pub(crate) struct Change<B = Feature> {
     pub before: Option<B>,
     pub row: Option<usize>,
 }
 
-impl<B: Borrow<Feature>> Change<B> {
-    fn before(&self) -> Option<&Feature> {
-        self.before.as_ref().map(Borrow::borrow)
+/// An edited row's state before the edit, for an edit that may have changed only one cell.
+pub(crate) enum Before {
+    /// The whole row.
+    Row(Feature),
+    /// Only field `field` changed, from `value`: the geometry and every other field are as they
+    /// were. Not for a layer that keeps an archive, which records whole rows, nor for a delete.
+    Cell { field: usize, value: Value },
+}
+
+/// What [`apply_with`] reads of a change's state before.
+#[derive(Clone, Copy)]
+pub(crate) enum Prior<'a> {
+    Row(&'a Feature),
+    Cell(usize, &'a Value),
+}
+
+/// A change's state before, as [`apply_with`] reads it.
+pub(crate) trait AsPrior {
+    fn prior(&self) -> Prior<'_>;
+}
+
+impl AsPrior for Feature {
+    fn prior(&self) -> Prior<'_> {
+        Prior::Row(self)
     }
+}
+
+impl AsPrior for Before {
+    fn prior(&self) -> Prior<'_> {
+        match self {
+            Before::Row(f) => Prior::Row(f),
+            Before::Cell { field, value } => Prior::Cell(*field, value),
+        }
+    }
+}
+
+impl<B: AsPrior> Change<B> {
+    fn before(&self) -> Option<Prior<'_>> {
+        self.before.as_ref().map(AsPrior::prior)
+    }
+}
+
+/// A row's state before an edit, as [`refusal`] compares it with the row now: the whole row, or
+/// the old values of the only fields the edit can have changed (every other field is as it was).
+pub(crate) enum Was<'a> {
+    Row(&'a Feature),
+    Cells(Vec<(usize, Cow<'a, Value>)>),
 }
 
 /// Edits since the last save, per layer: (added, modified, deleted).
@@ -143,7 +187,7 @@ pub(crate) fn apply(s: &mut Session, id: u32, changes: Vec<Change>) -> Result<()
 /// [`apply`], with `new_defaults` false for added rows that carry another feature's attributes
 /// (the pieces of a cut): they keep them, with no subtype defaults or elevation filled in.
 /// Calculation rules and checks still run on every row.
-pub(crate) fn apply_with<B: Borrow<Feature>>(s: &mut Session, id: u32, changes: Vec<Change<B>>, new_defaults: bool) -> Result<(), String> {
+pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Change<B>>, new_defaults: bool) -> Result<(), String> {
     if changes.is_empty() {
         return Ok(());
     }
@@ -269,12 +313,44 @@ pub(crate) fn apply_with<B: Borrow<Feature>>(s: &mut Session, id: u32, changes: 
     if (display_area || rule_area)
         && let Some(message) = l.dataset.ambiguous_area_message(changes.iter().filter_map(|change| {
             let feature = l.dataset.features.get(change.row?)?;
-            (rule_area || change.before().is_none_or(|before| before.geometry != feature.geometry))
-                .then_some(feature.geometry.as_ref())
-                .flatten()
+            // A cell edit leaves the geometry as it was.
+            let reshaped = match change.before() {
+                None => true,
+                Some(Prior::Row(before)) => before.geometry != feature.geometry,
+                Some(Prior::Cell(..)) => false,
+            };
+            (rule_area || reshaped).then_some(feature.geometry.as_ref()).flatten()
         }))
     {
         return Err(format!("{}: {message}", l.dataset.name));
+    }
+    // Validation (`refusal`), against each row's state before the first edit. Taken before the
+    // calculation rules run: a cell edit's state before holds the one cell it changed, so the
+    // fields the rules write are recorded here too, or a domain on one of them would go unchecked.
+    let mut original = HashMap::new();
+    if !l.design.domains.is_empty() || !l.design.contingent.is_empty() {
+        let ruled: Vec<usize> =
+            l.design.rules.iter().filter(|r| r.kind == RuleKind::Calculation).filter_map(|r| l.dataset.field_index(&r.field)).collect();
+        // A row edited more than once still validates against its state before the first edit.
+        for c in &changes {
+            if let Some(r) = c.row {
+                original.entry(r).or_insert_with(|| {
+                    c.before().map(|prior| match prior {
+                        Prior::Row(f) => Was::Row(f),
+                        Prior::Cell(field, value) => Was::Cells(
+                            std::iter::once((field, Cow::Borrowed(value)))
+                                .chain(
+                                    ruled
+                                        .iter()
+                                        .filter(|fi| **fi != field)
+                                        .map(|&fi| (fi, Cow::Owned(l.dataset.features.value(r, fi).clone()))),
+                                )
+                                .collect(),
+                        ),
+                    })
+                });
+            }
+        }
     }
     // Calculation rules, in order. Those that no longer read, by name, said once the edit is kept.
     let layer = l.dataset.name.clone();
@@ -283,19 +359,9 @@ pub(crate) fn apply_with<B: Borrow<Feature>>(s: &mut Session, id: u32, changes: 
     // With them, per rule, the results its field couldn't hold and those an error made null
     // (`WriteLosses`), and its type.
     let (cuts, unread) = calculation_rules(&l.design, &mut l.dataset, &metadata, &rows, 0);
-    // Validation (`refusal`), against each row's state before the first edit.
     let (constraints, unread_constraints) = constraint_rules(&l.design, &metadata);
-    let mut original = HashMap::new();
-    if !l.design.domains.is_empty() || !l.design.contingent.is_empty() {
-        // A row edited more than once still validates against its state before the first edit.
-        for c in &changes {
-            if let Some(r) = c.row {
-                original.entry(r).or_insert_with(|| c.before());
-            }
-        }
-    }
     for r in &rows {
-        if let Some(refused) = refusal(&l.design, &l.dataset, &constraints, *r, original.get(r).copied().flatten(), 0) {
+        if let Some(refused) = refusal(&l.design, &l.dataset, &constraints, *r, original.get(r).and_then(Option::as_ref), 0) {
             return Err(refused);
         }
     }
@@ -313,8 +379,14 @@ pub(crate) fn apply_with<B: Borrow<Feature>>(s: &mut Session, id: u32, changes: 
         }
         // Features are copied into the archive only when the layer keeps one.
         if archiving {
-            let fid = c.before().or(after).map(|f| f.id).unwrap_or(0);
-            entries.push(rustgis_map::design::ArchiveEntry { time: t, id: fid, before: c.before().cloned(), after: after.cloned() });
+            let before = match c.before() {
+                None => None,
+                Some(Prior::Row(f)) => Some(f),
+                // The caller gives whole rows to a layer that archives (see `Before::Cell`).
+                Some(Prior::Cell(..)) => return Err(format!("{layer}: an edit of one cell can't be archived without its row")),
+            };
+            let fid = before.or(after).map(|f| f.id).unwrap_or(0);
+            entries.push(rustgis_map::design::ArchiveEntry { time: t, id: fid, before: before.cloned(), after: after.cloned() });
         }
     }
     if let Some(archive) = &mut l.design.archive {
@@ -349,7 +421,7 @@ pub(crate) fn apply_with<B: Borrow<Feature>>(s: &mut Session, id: u32, changes: 
     // keeps its own cache snapshot.
     for change in &changes {
         let feature = match (change.before(), change.row) {
-            (Some(before), None) => Some(before.id),
+            (Some(Prior::Row(before)), None) => Some(before.id),
             (None, Some(row)) => s.map().layer(id).and_then(|l| l.dataset.features.get(row)).map(|f| f.id),
             _ => None,
         };
@@ -430,8 +502,9 @@ pub(crate) fn calculation_rules(
         let mut losses = super::edit::WriteLosses::once_per_row();
         for r in rows {
             let v = losses.write(*r, calc.eval_or_fault_at(ds, *r, offset), ty);
-            if let Some(cell) = ds.features.get_mut(*r).and_then(|f| f.attrs.get_mut(fi)) {
-                *cell = v;
+            match ds.features.get_mut(*r).and_then(|f| f.attrs.get_mut(fi)) {
+                Some(cell) => *cell = v,
+                None => losses.unwritten(*r),
             }
         }
         let name = ds.fields.get(fi).map(|f| f.name.clone()).unwrap_or_default();
@@ -470,11 +543,18 @@ pub(crate) fn refusal(
     ds: &rustgis_data::Dataset,
     constraints: &[(String, String, rustgis_data::query::Expr)],
     r: usize,
-    before: Option<&Feature>,
+    before: Option<&Was<'_>>,
     offset: usize,
 ) -> Option<String> {
     let before = before.zip(ds.features.get(r));
-    let touched = |fi: usize| before.is_none_or(|(old, now)| old.attrs.get(fi) != now.attrs.get(fi));
+    let touched = |fi: usize| match before {
+        None => true,
+        Some((Was::Row(old), now)) => old.attrs.get(fi) != now.attrs.get(fi),
+        // A cell the row doesn't hold reads as null, as the old value recorded for it did.
+        Some((Was::Cells(cells), now)) => {
+            cells.iter().any(|(f, old)| *f == fi && old.as_ref() != now.attrs.get(fi).unwrap_or(&Value::Null))
+        }
+    };
     for d in &design.domains {
         if let Some(fi) = ds.field_index(&d.field).filter(|fi| touched(*fi)) {
             let v = ds.value(r, fi);

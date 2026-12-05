@@ -58998,6 +58998,116 @@ fn calculate_field_bulk_edit_keeps_validation_archive_and_undo() {
     assert_eq!(values(&s), [V::Int(2), V::Int(2), V::Int(4)]);
 }
 
+/// Calculate Field records only the cell it changes (#2431), so the fields the layer's calculation
+/// rules write are checked against their domains as a whole-row comparison checked them: a rule
+/// writing a value its field's domain refuses refuses the edit, and a rule that leaves a field as
+/// it was doesn't check a value set before its domain.
+#[test]
+fn calculate_field_checks_the_fields_its_calculation_rules_write() {
+    use rustgis_data::Value as V;
+    let mut s = Session::new(Project::default());
+    let features: Vec<Value> = [1, 2, 3]
+        .map(|n| json!({"type": "Feature", "properties": {"n": n, "m": 0, "legacy": 9}, "geometry": {"type": "Point", "coordinates": [n, 0]}}))
+        .to_vec();
+    let points = json!({"type": "FeatureCollection", "features": features});
+    s.run("layer.addDataText", &json!({"fileName": "calc.geojson", "text": points.to_string()})).unwrap();
+    s.run("data.domain", &json!({"layer": "calc", "field": "m", "min": 0, "max": 25})).unwrap();
+    s.run("data.attributeRule", &json!({"layer": "calc", "name": "Tens", "kind": "calculation", "field": "m", "expression": "n * 10"}))
+        .unwrap();
+    s.run("data.domain", &json!({"layer": "calc", "field": "legacy", "min": 1, "max": 5, "force": true})).unwrap();
+    s.run(
+        "data.attributeRule",
+        &json!({"layer": "calc", "name": "Same", "kind": "calculation", "field": "legacy", "expression": "legacy"}),
+    )
+    .unwrap();
+    let values = |s: &Session| {
+        let ds = &s.map().layer_by_name("calc").unwrap().dataset;
+        let (n, m) = (ds.field_index("n").unwrap(), ds.field_index("m").unwrap());
+        [0, 1, 2].map(|r| (ds.value(r, n).clone(), ds.value(r, m).clone()))
+    };
+    let before = values(&s);
+    s.run("select.rows", &json!({"layer": "calc", "rows": [0, 1]})).unwrap();
+    let err = s.run("edit.calculateField", &json!({"layer": "calc", "field": "n", "expression": "n + 1"})).unwrap_err();
+    assert_eq!(err, "30 isn't allowed in m (its domain)");
+    assert_eq!(values(&s), before);
+    s.run("select.rows", &json!({"layer": "calc", "rows": [0]})).unwrap();
+    assert_eq!(s.run("edit.calculateField", &json!({"layer": "calc", "field": "n", "expression": "n + 1"})).unwrap()["rows"], 1);
+    assert_eq!(values(&s)[0], (V::Int(2), V::Int(20)));
+}
+
+/// A row holding fewer cells than the layer has fields reads the missing ones as null. Calculate
+/// Field on another field leaves such a cell missing even when a calculation rule writes its field,
+/// so the cell isn't counted as changed, and an allowed combination it is part of isn't checked.
+/// The result neither the rule nor Calculate Field could write there is said, with its row; a row
+/// that holds the cell gives no such notice.
+#[test]
+fn calculate_field_leaves_a_missing_rule_written_cell_unchecked() {
+    let mut s = Session::new(Project::default());
+    let point =
+        json!({"type": "Feature", "properties": {"n": 1, "kind": "z", "tens": 0}, "geometry": {"type": "Point", "coordinates": [0, 0]}});
+    let points = json!({"type": "FeatureCollection", "features": [point]});
+    s.run("layer.addDataText", &json!({"fileName": "calc.geojson", "text": points.to_string()})).unwrap();
+    s.run("data.attributeRule", &json!({"layer": "calc", "name": "Tens", "kind": "calculation", "field": "tens", "expression": "n * 10"}))
+        .unwrap();
+    s.run("data.contingentValues", &json!({"layer": "calc", "name": "Tens by kind", "fields": ["tens", "kind"], "combos": [[0, "a"]]}))
+        .unwrap();
+    let id = s.map().layer_by_name("calc").unwrap().id;
+    let ds = &mut s.map_mut().layer_mut(id).unwrap().dataset;
+    let m = ds.field_index("tens").unwrap();
+    assert_eq!(m, ds.fields.len() - 1, "tens is the last field");
+    ds.features.get_mut(0).unwrap().attrs.truncate(m);
+    let left_out = |s: &mut Session, field: &str| {
+        let mark = s.notice_mark();
+        let done = s.run("edit.calculateField", &json!({"layer": "calc", "field": field, "expression": "n + 1"})).unwrap();
+        assert_eq!(done["rows"], 1);
+        s.notices_since(mark)
+            .iter()
+            .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedCalculationResult))
+            .map(|n| n.text.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(left_out(&mut s, "n"), ["Attribute rule Tens: 1 row has no value for 'tens', so the result was left out there (row 1)"]);
+    assert_eq!(
+        left_out(&mut s, "tens"),
+        [
+            "Attribute rule Tens: 1 row has no value for 'tens', so the result was left out there (row 1)",
+            "Calculate Field: 1 row has no value for 'tens', so the result was left out there (row 1)"
+        ]
+    );
+    // The same on a layer that keeps an archive, which records whole rows.
+    s.run("data.archive", &json!({"layer": "calc"})).unwrap();
+    assert_eq!(left_out(&mut s, "tens").len(), 2);
+    let ds = &s.map().layer_by_name("calc").unwrap().dataset;
+    assert_eq!(ds.features.row(0).unwrap().values().len(), m);
+    s.run("data.contingentValues", &json!({"layer": "calc", "name": "Tens by kind", "remove": true})).unwrap();
+    let id = s.map().layer_by_name("calc").unwrap().id;
+    s.map_mut().layer_mut(id).unwrap().dataset.features.get_mut(0).unwrap().attrs.push(rustgis_data::Value::Int(0));
+    assert!(left_out(&mut s, "n").is_empty());
+}
+
+/// Calculate Field on a standalone table says a result left out of a row without the field's cell,
+/// as it does on a layer.
+#[test]
+fn calculate_field_on_a_table_says_a_result_left_out() {
+    let mut s = world();
+    s.run("layer.addDataText", &json!({"fileName": "short.csv", "text": "id,visits\n1,3\n2,5\n"})).unwrap();
+    s.run("edit.enable", &json!({"on": true})).unwrap();
+    s.active_layer = None;
+    let i = s.project.tables.iter().position(|t| t.dataset.name == "short").unwrap();
+    let visits = s.project.tables[i].dataset.field_index("visits").unwrap();
+    s.project.tables[i].dataset.features.get_mut(1).unwrap().attrs.truncate(visits);
+    let mark = s.notice_mark();
+    s.run("edit.calculateField", &json!({"table": "short", "field": "visits", "expression": "visits * 2"})).unwrap();
+    let said: Vec<String> = s
+        .notices_since(mark)
+        .iter()
+        .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedCalculationResult))
+        .map(|n| n.text.clone())
+        .collect();
+    assert_eq!(said, ["Calculate Field: 1 row has no value for 'visits', so the result was left out there (row 2)"]);
+    assert_eq!(s.project.tables[i].dataset.value(0, visits), &rustgis_data::Value::Int(6));
+}
+
 /// Calculate Field's preview refuses a row exactly when Calculate on that row alone is refused,
 /// with its error word for word (#2837): a domain, an allowed combination and a constraint rule,
 /// checked after the calculation rules (a rule writing a field the domain then refuses), and a rule

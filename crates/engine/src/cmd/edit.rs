@@ -4,7 +4,6 @@
 use rustgis_data::loss::LossCode;
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
 use serde_json::{Value as Json, json};
-use std::borrow::Cow;
 
 use super::{need_layer_or_table, ps};
 use crate::notice_text::NoticeText;
@@ -623,6 +622,9 @@ pub(crate) struct WriteLosses {
     unread: usize,
     /// Each kind of error met, in the order met: how many rows, and the first [`LISTED_ROWS`].
     errors: Vec<(rustgis_data::query::Fault, usize, Vec<usize>)>,
+    /// Rows without a cell for the field, whose result was left out: how many, and the first
+    /// [`LISTED_ROWS`].
+    unwritten: (usize, Vec<usize>),
     /// Each row and kind of loss counted, for an edit that may write a row more than once
     /// ([`once_per_row`]); none where each row is written once (Calculate Field), so nothing
     /// grows with the rows.
@@ -637,6 +639,8 @@ enum Loss {
     Cut(Cut),
     Unread,
     Error(rustgis_data::query::Fault),
+    /// The row has no cell for the field.
+    Unwritten,
 }
 
 impl Loss {
@@ -652,6 +656,7 @@ impl Loss {
             Loss::Cut(Cut::Rounded) => PreviewLoss::Rounded,
             Loss::Unread => PreviewLoss::Unheld,
             Loss::Error(fault) => PreviewLoss::Error(fault),
+            Loss::Unwritten => return None,
         })
     }
 }
@@ -729,9 +734,21 @@ impl WriteLosses {
                     }
                     None => self.errors.push((fault, 1, vec![row])),
                 },
+                Loss::Unwritten => {}
             }
         }
         value
+    }
+
+    /// Counts row `row`'s result as left out: the row has no cell for the field.
+    pub(crate) fn unwritten(&mut self, row: usize) {
+        if !self.first(row, Loss::Unwritten) {
+            return;
+        }
+        self.unwritten.0 += 1;
+        if self.unwritten.1.len() < LISTED_ROWS {
+            self.unwritten.1.push(row);
+        }
     }
 
     /// What a tally of one row's write says, as a preview names it, in the order [`held`] gives
@@ -766,6 +783,27 @@ impl WriteLosses {
             out.push((
                 LossCode::DroppedValue,
                 format!("{english}: '{field}' is null in {}, whose result isn't a {} value", rows(self.unread), ty.label()).into(),
+            ));
+        }
+        let (n, listed) = &self.unwritten;
+        if *n > 0 {
+            let numbers: Vec<String> = listed.iter().map(|r| r.saturating_add(1).to_string()).collect();
+            let key = match (*n, *n > listed.len()) {
+                (1, _) => "{by}: 1 row has no value for '{field}', so the result was left out there (row {rows})",
+                (_, false) => "{by}: {count} rows have no value for '{field}', so the result was left out there (rows {rows})",
+                (_, true) => "{by}: {count} rows have no value for '{field}', so the result was left out there (rows {rows}…)",
+            };
+            out.push((
+                LossCode::DroppedCalculationResult,
+                NoticeText::format(
+                    key,
+                    [
+                        ("by", by.clone()),
+                        ("field", field.to_string().into()),
+                        ("count", n.to_string().into()),
+                        ("rows", numbers.join(", ").into()),
+                    ],
+                ),
             ));
         }
         for (fault, n, listed) in &self.errors {
@@ -2178,13 +2216,14 @@ fn calculate_table(input: &Dataset, fi: usize, p: &Json) -> Result<(Dataset, Wri
     let ty = input.fields.get(fi).map(|f| f.ty).ok_or("no field")?;
     let expr = ps(p, "expression").map(str::trim).filter(|e| !e.is_empty()).ok_or("expression is required")?;
     let calc = Calculation::parse(expr, input)?;
-    let (out, losses) = evaluate(&calc, input, (0..input.features.len()).collect(), ty)?;
+    let (out, mut losses) = evaluate(&calc, input, (0..input.features.len()).collect(), ty)?;
     let mut result = input.clone();
     rustgis_data::progress::begin(out.len());
     for (r, v) in out {
         rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
-        if let Some(c) = result.features.get_mut(r).and_then(|f| f.attrs.get_mut(fi)) {
-            *c = v;
+        match result.features.get_mut(r).and_then(|f| f.attrs.get_mut(fi)) {
+            Some(c) => *c = v,
+            None => losses.unwritten(r),
         }
     }
     Ok((result, losses))
@@ -2217,22 +2256,27 @@ fn calculate_field(s: &mut Session, p: &Json) -> CmdResult {
     let calc = Calculation::parse(&expr, &l.dataset)?;
     let rows: Vec<usize> = if l.selection.is_empty() { (0..l.dataset.features.len()).collect() } else { l.selection.clone() };
     let n = rows.len();
-    let (out, losses) = evaluate(&calc, &l.dataset, rows, ty)?;
+    let (out, mut losses) = evaluate(&calc, &l.dataset, rows, ty)?;
     let mut changes = Vec::with_capacity(out.len());
-    let original = l.dataset.features.clone();
     let archiving = l.design.archive.is_some();
     for (r, v) in out {
-        if let Some(old) = original.get(r)
-            && let Some(f) = l.dataset.features.get_mut(r)
-        {
-            // An archive records each edit's immediate preimage, including repeated rows.
-            // Other checks can read the original rows already held by the transaction.
-            let before = if archiving { Cow::Owned(f.clone()) } else { Cow::Borrowed(old) };
-            if let Some(c) = f.attrs.get_mut(fi) {
-                *c = v;
-            }
-            changes.push(super::design::Change { before: Some(before), row: Some(r) });
+        let Some(row) = l.dataset.features.row(r) else { continue };
+        // An archive records each edit's whole immediate preimage, including repeated rows; the
+        // other checks need only the cell the edit changed.
+        let whole = archiving.then(|| row.to_feature());
+        let old = l.dataset.features.set_value(r, fi, v);
+        // A row without the field's cell is left as it was, said once the edit is kept, and still
+        // runs the layer's rules.
+        if old.is_none() {
+            losses.unwritten(r);
         }
+        let before = match (whole, old) {
+            (Some(row), _) => super::design::Before::Row(row),
+            (None, Some(value)) => super::design::Before::Cell { field: fi, value },
+            // The missing cell reads as null before and after: no copy of the row.
+            (None, None) => super::design::Before::Cell { field: fi, value: Value::Null },
+        };
+        changes.push(super::design::Change { before: Some(before), row: Some(r) });
     }
     super::design::apply_with(s, id, changes, false)?;
     let field = s.map().layer(id).and_then(|l| l.dataset.fields.get(fi)).map(|f| f.name.clone()).unwrap_or_default();
@@ -2334,7 +2378,7 @@ pub fn preview_calculation(
         one.features.set_value(0, field, value.clone());
         let (cuts, _) = super::design::calculation_rules(d, &mut one, metadata, &[0], row);
         let written = cuts.iter().rfind(|(_, name, ..)| ds.field_index(name) == Some(field)).map(|(.., losses, _)| losses.previewed());
-        let refusal = super::design::refusal(d, &one, constraints, 0, Some(&before), row);
+        let refusal = super::design::refusal(d, &one, constraints, 0, Some(&super::design::Was::Row(&before)), row);
         Some((written.map(|lost| (one.value(0, field).clone(), lost)), refusal))
     };
     Ok(rows
