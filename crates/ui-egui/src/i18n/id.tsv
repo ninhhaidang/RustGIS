@@ -1,5 +1,6 @@
 # id interface catalog: English<TAB>translation
  by 	 oleh
+"detached" is true or false	"detached" bernilai true atau false
 "instance" must be a layer's instance number, not {value}	"instance" harus berupa nomor instans layer, bukan {value}
 "layer" must be a layer's id or name, not {value}	"layer" harus berupa ID atau nama layer, bukan {value}
 '{b}' isn't a bucket name	'{b}' bukan nama bucket
@@ -94,6 +95,7 @@ A line break wherever this occurs, left out (a space puts each word on its own l
 A line for the Script pane	Satu baris untuk panel Skrip
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	Garis atau poligon tidak dapat melintasi meridian 180°: gambar dalam dua bagian, satu di tiap sisi
 A line, or markers or hash marks along it	Garis, atau marker atau tanda garis di sepanjangnya
+A lone point of weight 1 gives 1 at its centre.	Satu titik tunggal berbobot 1 menghasilkan 1 di pusatnya.
 A magnifying lens that follows the pointer.	Lensa pembesar yang mengikuti penunjuk.
 A map frame outlines at most {max} other frames	Satu bingkai peta menguraikan paling banyak {max} bingkai lain
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	Alamat layanan peta, fitur, atau coverage: WMS, WMTS, WFS, WCS, OGC API Features atau Tiles, atau ArcGIS FeatureServer, MapServer, ImageServer, atau VectorTileServer (atau direktori layanan, untuk dijelajahi).
@@ -106,6 +108,7 @@ A named endpoint you can reuse. Passwords and keys last for this session unless 
 A named endpoint you can reuse. Passwords last for this session unless you choose to remember them in this computer's password store.	Endpoint bernama yang dapat Anda gunakan kembali. Kata sandi berlaku untuk sesi ini kecuali Anda memilih untuk mengingatnya di penyimpanan kata sandi komputer ini.
 A new GeoPackage	GeoPackage baru
 A new table in a GeoPackage	Tabel baru dalam GeoPackage
+a newer RustGIS saved them in a form this version can't read	RustGIS yang lebih baru menyimpannya dalam bentuk yang tidak dapat dibaca versi ini
 A node cannot connect to itself.	Node tidak dapat terhubung ke dirinya sendiri.
 A notebook of text and command cells.	Buku catatan berisi sel teks dan sel perintah.
 a number is too large to read ({e})	angka terlalu besar untuk dibaca ({e})
@@ -119,6 +122,7 @@ A project keeps at least one map	Proyek selalu menyimpan setidaknya satu peta
 A project save is already in progress.	Penyimpanan proyek sedang berlangsung.
 A projected coordinate system.	Sistem koordinat terproyeksi.
 A projected system such as EPSG:32616, or EPSG:4326 for degrees	Sistem terproyeksi seperti EPSG:32616, atau EPSG:4326 untuk derajat
+A question waits for its answer in the main window.	Sebuah pertanyaan menunggu jawabannya di jendela utama.
 A raster file, read as the mosaic runs: it isn't added to the map	File raster, dibaca saat mosaik berjalan: tidak ditambahkan ke peta
 a raster layer has no definition query or time binding: the Query and Time tabs are a feature layer's	layer raster tidak memiliki kueri definisi atau pengikatan waktu: tab Kueri dan Waktu milik layer fitur
 A rectangle behind the text.	Persegi panjang di belakang teks.
@@ -152,6 +156,7 @@ a vector an image patch	satu vektor per patch citra
 A WGS 84 UTM zone for MGRS labels, by its EPSG code (32632); empty: the map's when it is one, else the zone at the frame's centre.	Zona UTM WGS 84 untuk label MGRS, berdasarkan kode EPSG-nya (32632); kosong: milik peta jika berupa zona UTM, jika tidak zona di pusat bingkai.
 A Zarr store (format 2 or 3) by its web address, with consolidated metadata, or a folder on this computer. A variable's map is read for the steps picked of its other dimensions, such as time.	Penyimpanan Zarr (format 2 atau 3) melalui alamat webnya, dengan metadata terkonsolidasi, atau folder di komputer ini. Peta variabel dibaca untuk langkah yang dipilih dari dimensi lainnya, seperti waktu.
 A Zarr variable's values through time at points clicked on the map.	Nilai variabel Zarr sepanjang waktu di titik-titik yang diklik pada peta.
+A zone is a polygon layer's name or id.	Zona adalah nama atau id layer poligon.
 A5 Grid	Grid A5
 About	Tentang
 About plugins	Tentang plugin
@@ -166,6 +171,7 @@ Accessibility	Aksesibilitas
 Accessing the system keychain…	Mengakses keychain sistem…
 Account	Akun
 Activate Map	Aktifkan Peta
+Adapt light to landforms	Sesuaikan cahaya dengan bentang lahan
 Add	Tambah
 Add\nData	Tambah\nData
 Add ({n})	Tambah ({n})
@@ -353,14 +359,13 @@ Administrative Boundaries	Batas Administratif
 Aerial perspective	Perspektif udara
 After	Sesudah
 After the event	Setelah kejadian
+Agent access	Akses agen
 Agent input exceeds the protocol line limit.	Input agen melebihi batas baris protokol.
 Agent input pipe closed.	Pipa input agen ditutup.
 Agent input queue is full or disconnected; stop the agent and try again.	Antrean input agen penuh atau terputus; hentikan agen dan coba lagi.
+Agent stopped. Send a message to start a new session.	Agen berhenti. Kirim pesan untuk memulai sesi baru.
 Agent threads	Utas agen
 Agent threads stopped: {n}.	Utas agen dihentikan: {n}.
-Agent window access	Akses jendela agen
-Agent windows also automatically allow requests from the agent that offer a one-time approval.	Jendela agen juga otomatis mengizinkan permintaan dari agen yang menawarkan persetujuan sekali pakai.
-Agent windows now start at Ask. To use automatic approval, choose Full access under Agent window access in the Assistant settings.	Jendela agen kini dimulai pada Tanya. Untuk menggunakan persetujuan otomatis, pilih Akses penuh di bawah Akses jendela agen dalam pengaturan Asisten.
 Agent work	Agent work
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	Agen memiliki akses penuh: mereka dapat menjalankan skrip, tugas, model, dan plugin. Klik untuk menghentikan relay MCP
 Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	Agen di komputer ini masih dapat mengendalikan RustGIS: itu bukan bagian dari ekstensi. Klik statusnya di bilah status untuk menghentikannya.
@@ -394,6 +399,7 @@ Allow this action?	Izinkan tindakan ini?
 Allow this agent's RustGIS action?	Izinkan tindakan RustGIS dari agen ini?
 Along lines	Sepanjang garis
 Along Selected Line	Sepanjang Garis Terpilih
+Alpine	Alpen
 Also opens supported files and creates new exports in the saved project's folder.	Juga membuka berkas yang didukung dan membuat ekspor baru di folder proyek yang disimpan.
 Also uses files, the internet, scripts and installed plugins until RustGIS closes. Protected files, SQL and changes to app settings still ask.	Juga menggunakan berkas, internet, skrip, dan plugin terpasang hingga RustGIS ditutup. Berkas yang dilindungi, SQL, dan perubahan pengaturan aplikasi tetap meminta izin.
 Alt+	Alt+
@@ -432,6 +438,7 @@ Animated GIF or PNG frames (zip)	GIF animasi atau bingkai PNG (zip)
 Animation	Animasi
 Annotate	Anotasi
 Annotation export uses GeoJSON.	Ekspor anotasi menggunakan GeoJSON.
+another copy of RustGIS kept its preferences busy	salinan RustGIS lain sedang memakai preferensinya
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	File lain yang dijatuhkan tidak dibuka: jatuhkan lagi setelah Anda menjawab soal perubahan yang belum disimpan.
 Another layer has a listed layer's name: rename one of them	Layer lain memiliki nama layer yang tercantum: ganti nama salah satunya
 Another project is open now: open the dialog again from its table.	Proyek lain sedang terbuka: buka dialog lagi dari tabelnya.
@@ -455,6 +462,7 @@ Apply Shape Conversion	Terapkan Konversi Bentuk
 Apply Style	Terapkan Gaya
 Apply to layers	Terapkan ke layer
 Apply to the selected layer	Terapkan pada layer terpilih
+Apply…	Terapkan…
 Approve agents' actions without asking	Setujui tindakan agen tanpa bertanya
 Approximate local-distance selection. The retained geographic prefilter can exclude features near the outline.	Pemilihan berdasarkan perkiraan jarak lokal. Prafilter geografis yang tetap diterapkan dapat mengecualikan fitur di dekat garis tepi.
 ArcGIS	ArcGIS
@@ -495,9 +503,11 @@ Asking NASA's CMR…	Menanyakan ke CMR NASA…
 Asking the catalog…	Menanyakan ke katalog…
 Asking the map service…	Menanyakan layanan peta…
 Asking the NLDI…	Menanyakan ke NLDI…
+Asks before opening or writing files until the project is saved.	Bertanya sebelum membuka atau menulis file hingga proyek disimpan.
 Asset	Aset
 Assets	Aset
 Assign Escape	Tetapkan Escape
+Assistant has full access	Asisten memiliki akses penuh
 Assistant settings	Pengaturan asisten
 Assistant: full access	Asisten: akses penuh
 At both ends	Di kedua ujung
@@ -510,6 +520,7 @@ At the end	Di akhir
 At the start	Di awal
 At vertices	Di verteks
 Atlas	Atlas
+Attach	Pasang
 Attach a picture (PNG, JPEG or WebP), or paste one into the message box	Lampirkan gambar (PNG, JPEG, atau WebP), atau tempel ke kotak pesan
 Attachments	Lampiran
 Attribute\nTable	Tabel\nAtribut
@@ -606,6 +617,7 @@ Bottom	Bawah
 Bound to the time slider	Terikat ke penggeser waktu
 Boundaries…	Batas…
 Bounding\nGeometry	Geometri\nBatas
+Box	Kotak batas
 Box Construction	Konstruksi Kotak
 Brazil	Brasil
 Break the text into lines at spaces to fit the width of its box	Pisahkan teks menjadi baris pada spasi agar muat dengan lebar kotaknya
@@ -616,6 +628,7 @@ Bring a field package's edits and photos back to the offline area it was made fr
 Bring Back	Bawa Kembali
 Bring Back Edits	Bawa Kembali Suntingan
 Bring Forward	Majukan
+Bring it back	Kembalikan
 Bring this bookmark's map into view to update it	Tampilkan peta penanda ini untuk memperbaruinya
 Bring to Front	Bawa ke Depan
 Browse	Jelajahi
@@ -641,7 +654,6 @@ Build	Bangun
 Build a surface model and mesh from elevation rasters	Bangun model permukaan dan mesh dari raster elevasi
 Build Mosaic	Bangun Mosaik
 Built in	Bawaan
-Built-in assistant has full access	Asisten bawaan memiliki akses penuh
 Bundle the active map and its data.	Kemas peta aktif beserta datanya.
 Bundle the geoprocessing history with the layers it made.	Kemas riwayat geoprosesing beserta layer yang dihasilkannya.
 Bundle the project and its data into one file to share.	Kemas proyek beserta datanya ke dalam satu file untuk dibagikan.
@@ -851,10 +863,12 @@ Clear search	Bersihkan pencarian
 Clear Selection	Bersihkan Seleksi
 Clear selection	Bersihkan seleksi
 Clear Session Log	Bersihkan Log Sesi
+Clear Spectral Zone Result	Hapus Hasil Zona Spektral
 Clear the filter to reorder	Hapus filter untuk mengubah urutan
 Clear the selection in every layer.	Bersihkan seleksi di setiap layer.
 Clear the selection.	Bersihkan seleksi.
 Clear Visibility Range	Hapus Rentang Visibilitas
+Clear zone result	Hapus hasil zona
 Clearance	Jarak bebas
 Click a feature, then drag its vertices · click an edge to add one	Klik fitur, lalu seret verteksnya · klik tepi untuk menambah verteks
 Click a point on the map	Klik sebuah titik di peta
@@ -916,6 +930,7 @@ Close thread	Tutup utas
 Close without applying the preview and stop any pending fit. Use Undo after applying a conversion.	Tutup tanpa menerapkan pratinjau dan hentikan pencocokan yang tertunda. Gunakan Urungkan setelah menerapkan konversi.
 Close {name}	Tutup {name}
 Closest	Terdekat
+Coastal plain and escarpment	Dataran pantai dan tebing curam
 Coded values, one per line: code=description	Nilai berkode, satu per baris: kode=deskripsi
 Collapse or Expand the Ribbon	Ciutkan atau Perluas Ribbon
 Collapse the ribbon	Ciutkan ribbon
@@ -935,6 +950,8 @@ Colorbar	Bilah Warna
 Colormap	Peta Warna
 Colors from the raster's own color table.	Warna dari tabel warna raster itu sendiri.
 Colour ramps (RustGIS, QGIS, GDAL, GMT)	Ramp warna (RustGIS, QGIS, GDAL, GMT)
+Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	Warnai hingga kepadatan pilihan Anda, agar peta beberapa tempat dapat dibandingkan. Mati: hingga tempat terpadat di tampilan.
+Colours	Warna
 Column Statistics	Statistik Kolom
 Columns	Kolom
 Combinations from the box above, one per line	Kombinasi dari kotak di atas, satu per baris
@@ -945,6 +962,7 @@ Comma-separated (optional)	Dipisahkan koma (opsional)
 Command\nSearch	Cari\nPerintah
 command is required	command wajib diisi
 Command Search	Cari Perintah
+Command Search is open in the main window.	Cari Perintah terbuka di jendela utama.
 Commands	Perintah
 Commands on the Plugins tab: {commands} · Tools in the Tools pane: {tools}	Perintah di tab Plugin: {commands} · Alat di panel Alat: {tools}
 Commands that change the project, or that name a file, folder or address, appear here.	Perintah yang mengubah proyek, atau yang menyebut file, folder, atau alamat, muncul di sini.
@@ -957,6 +975,7 @@ Compare two rasters	Bandingkan dua raster
 Compass rose	Mawar angin
 Completed	Selesai
 Condition	Kondisi
+Configure a model	Konfigurasikan model
 Confirm uninstall	Konfirmasi pencopotan
 Conflicts	Konflik
 Conflicts: {area}	Konflik: {area}
@@ -1148,6 +1167,7 @@ Cut a raster into web map tiles (XYZ PNG) with a viewer page.	Potong raster menj
 Cut Polygon	Potong Poligon
 Cutoff	Nilai batas
 Dark	Gelap
+Darkens valleys and keeps ridges in the sun by the terrain's texture (its drainage and ridges, at every scale, with no light direction), from 0 (none) to 1	Menggelapkan lembah dan menjaga punggungan tetap terkena matahari menurut tekstur medan (aliran dan punggungannya, di setiap skala, tanpa arah cahaya), dari 0 (tidak ada) hingga 1
 Dash	Putus-putus
 Dash and gap lengths in points, in turn, such as 4 2. Empty for a solid line.	Panjang garis dan celah dalam poin, bergantian, misalnya 4 2. Kosongkan untuk garis utuh.
 Dash-dot	Garis-titik
@@ -1264,6 +1284,7 @@ Destination key	Kunci tujuan
 Destinations	Tujuan
 Destinations ({operation}): {places}	Tujuan ({operation}): {places}
 Destinations to Find	Jumlah Tujuan yang Dicari
+Detach	Lepaskan
 Detail	Detail
 Detail (Alpha)	Detail (Alpha)
 Details	Detail
@@ -1417,7 +1438,7 @@ Draw on top of layers	Gambar di atas layer
 Draw one label of a text where features of this class with the same text lie closer than this.	Gambar satu label untuk suatu teks bila fitur kelas ini dengan teks yang sama letaknya lebih dekat dari ini.
 Draw only polygon outlines, keeping their colors and widths.	Gambar garis tepi poligon saja, dengan mempertahankan warna dan lebarnya.
 Draw point	Gambar titik
-Draw points as bins coloured by how many fall in each.	Gambar titik sebagai bin yang diwarnai menurut jumlah titik di setiap bin.
+Draw points as bins coloured by how many fall in each, or as a heat map.	Gambar titik sebagai sel yang diwarnai menurut jumlah titik di tiap sel, atau sebagai peta panas.
 Draw polygon	Gambar poligon
 Draw polygons as outlines only.	Gambar poligon hanya sebagai garis tepi.
 Draw single-band rasters added from now on with this color scheme, stretch and resampling.	Gambar raster band tunggal yang ditambahkan mulai sekarang dengan skema warna, peregangan, dan resampling ini.
@@ -1500,6 +1521,7 @@ Edit Status	Status Edit
 Edit Steps	Edit Langkah
 Edit Task Step	Edit Langkah Tugas
 Edit Text…	Edit Teks…
+Edit the script in a window of its own, with line numbers	Edit skrip di jendelanya sendiri, dengan nomor baris
 Edit the title and instructions	Edit judul dan instruksi
 Edit Vertex	Edit Verteks
 Edit Vertices	Edit Verteks
@@ -1804,6 +1826,7 @@ Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	Pencoc
 Fitting in progress. Cancel is also available in the status bar.	Pencocokan sedang berlangsung. Pembatalan juga tersedia di bilah status.
 Fix the problems listed below first	Perbaiki dulu masalah yang tercantum di bawah
 Fixed	Tetap
+Fixed maximum	Maksimum tetap
 Fixed Zoom In	Perbesar Tetap
 Fixed Zoom Out	Perkecil Tetap
 Flat	Datar
@@ -2010,6 +2033,7 @@ Haze	Kabut Tipis
 Haze, fog, rain or snow over the map.	Kabut tipis, kabut, hujan, atau salju di atas peta.
 Head/Tail Breaks	Head/Tail Breaks
 Header name	Nama header
+Heat Map	Peta Panas
 Height	Tinggi
 Height (m)	Tinggi (m)
 Height (mm)	Tinggi (mm)
@@ -2068,6 +2092,7 @@ How close two labels of one text may be before the one placed later is left out.
 How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set above	Seberapa gelap bayangan yang dijatuhkan medan, dari 0 (tidak ada) sampai 1, untuk matahari yang diatur
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	Seberapa jauh label dari garis, hingga tepi teks terdekat; 0 berarti tepat di garis.
 How many cells around each cell its height is compared with, from 1 to 32	Berapa banyak sel di sekitar tiap sel yang ketinggiannya dibandingkan, dari 1 hingga 32
+How many values become classes; the rest are drawn as <all other values>	Berapa banyak nilai yang menjadi kelas; sisanya digambar sebagai <all other values>
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	Seberapa besar bagian setiap zona yang dicakup setiap kelas poligon, dengan total kelas dibagikan ke zona menurut luas.
 How much the model thinks before it answers. More is slower and uses more of your plan.	Seberapa banyak model berpikir sebelum menjawab. Lebih banyak berarti lebih lambat dan memakai lebih banyak kuota paket Anda.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	Seberapa banyak langit yang dilihat setiap sel, di atas medan di sekitarnya, menskalakan cahaya ambiennya, dari 0 (sama sekali tidak) hingga 1
@@ -2113,6 +2138,7 @@ Image: {alt}	Gambar: {alt}
 Imagery	Citra
 Imagery Sharing	Berbagi Citra
 Imagery Tools	Alat Citra
+Imagery › Image Analysis	Citra › Analisis Citra
 ImageServer	ImageServer
 Image…	Gambar…
 Imperial	Imperial
@@ -2445,6 +2471,7 @@ Light and Shadow	Cahaya dan Bayangan
 Light the extruded shapes from the north-west.	Terangi bentuk yang diekstrusi dari arah barat laut.
 Lighting	Pencahayaan
 Lights the relief from its heights smoothed over this many metres, so gullies fade and valleys and ranges stay; the colours keep each cell's height. 0 (none) to 10 000	Menyinari relief dari ketinggiannya yang dihaluskan sejauh sekian meter ini, sehingga parit memudar sementara lembah dan pegunungan tetap terlihat; warna tetap mengikuti ketinggian tiap sel. 0 (tidak ada) hingga 10 000
+Lights the relief with a preset's sun, Z factor, shadows, sky and other light settings; its colours stay	Menerangi relief dengan matahari, faktor Z, bayangan, langit, dan pengaturan cahaya lain dari preset; warnanya tetap
 LIKE	LIKE
 LIMIT	LIMIT
 Limit a field to coded values or a range.	Batasi kolom pada nilai berkode atau rentang.
@@ -2643,6 +2670,7 @@ Max %	Maks %
 Max Neighbors	Tetangga Maksimum
 Max X	X Maks
 Max Y	Y Maks
+Maximum	Maksimum
 Maximum Zoom	Zoom Maksimum
 Maximum zoom	Zoom maksimum
 MCP Relay	Relay MCP
@@ -2675,6 +2703,7 @@ Messages and failed requests from this session. Oldest entries are discarded whe
 Messages appear here.	Pesan muncul di sini.
 Meters	Meter
 Method	Metode
+Metres	Meter
 Metric	Metrik
 MGRS	MGRS
 MGRS labels	Label MGRS
@@ -2937,6 +2966,7 @@ No products	Tidak ada produk
 No project changes to undo or redo.	Tidak ada perubahan proyek untuk diurungkan atau diulangi.
 No project opened or saved yet	Belum ada proyek yang dibuka atau disimpan
 No project sources are waiting for an S3 connection.	Tidak ada sumber proyek yang menunggu koneksi S3.
+no raster layer	tidak ada layer raster
 No relationships (Data Design › Relationships)	Tidak ada relasi (Desain Data › Relasi)
 No relationships yet	Belum ada relasi
 No reports yet. Publish › New Report lists the selected layer's records.	Belum ada laporan. Publikasi › Laporan Baru mencantumkan rekaman layer terpilih.
@@ -2965,6 +2995,7 @@ No {format} here	Tidak ada {format} di sini
 NoData	NoData
 Nominatim	Nominatim
 None	Tidak ada
+None (1 each)	Tidak ada (masing-masing 1)
 None (public buckets)	Tidak ada (bucket publik)
 None of these layers are polygon layers.	Tidak satu pun layer ini merupakan layer poligon.
 none, a .duckdb file, or host=… dbname=… user=…	tidak ada, file .duckdb, atau host=… dbname=… user=…
@@ -3004,6 +3035,7 @@ Notebook Pane	Panel Notebook
 Nothing found	Tidak ada yang ditemukan
 Nothing found where the map is	Tidak ada yang ditemukan di lokasi peta
 Nothing here	Tidak ada apa pun di sini
+nothing is selected	tidak ada yang dipilih
 Nothing matches.	Tidak ada yang cocok.
 Nothing named {name} to rename	Tidak ada yang bernama {name} untuk diganti namanya
 Nothing ran: the script has no commands.	Tidak ada yang dijalankan: skrip tidak berisi perintah.
@@ -3025,6 +3057,7 @@ observer height m	tinggi pengamat m
 Ocean	Samudra
 Ocean Data Platform	Ocean Data Platform
 Ocean Data Platform…	Ocean Data Platform…
+octets {first} to {last}	oktet {first} hingga {last}
 OD Cost Matrix	Matriks Biaya OD
 of a geometry that doesn't say	dari geometri yang tidak menyebutkannya
 Off	Mati
@@ -3308,6 +3341,7 @@ Place a raster on the map from control points or the view.	Tempatkan raster di p
 Placement	Penempatan
 Places	Tempat
 Places (name, category, address, rating)	Tempat (nama, kategori, alamat, peringkat)
+Plain	Dataran
 Plan a route between places and follow it turn by turn (Valhalla, on OpenStreetMap data).	Rencanakan rute antartempat dan ikuti belokan demi belokan (Valhalla, dengan data OpenStreetMap).
 Planar	Planar
 Planar Navigation	Navigasi Planar
@@ -3386,6 +3420,7 @@ Presentation File	File Presentasi
 Presentation Pane	Panel Presentasi
 Preserve Attributes	Pertahankan Atribut
 Preset	Preset
+Preset name	Nama preset
 Press a key combination to assign it. Escape cancels.	Tekan kombinasi tombol untuk menetapkannya. Escape membatalkan.
 Press Load sources & plot first	Tekan Muat sumber & plot terlebih dahulu
 Preview and set up the report.	Pratinjau dan atur laporan.
@@ -3450,6 +3485,7 @@ Publication Layout	Tata Letak Publikasi
 Publish	Publikasi
 Publish to Source	Publikasi ke Sumber
 Publish › Output	Publikasi › Keluaran
+Put the editor back in the side pane	Kembalikan editor ke panel samping
 Put the instance in Server, not in Options	Masukkan instans di Server, bukan di Opsi
 Put the layer back as it was then	Kembalikan layer seperti pada saat itu
 Put this layer's moved labels back where their classes place them.	Kembalikan label yang dipindahkan pada layer ini ke tempat yang ditetapkan kelasnya.
@@ -3507,6 +3543,7 @@ Read Connection File	Baca File Koneksi
 Read error	Galat baca
 Read features	Membaca fitur
 Read features of {layer}	Membaca fitur {layer}
+Read from	Dibaca dari
 read parameters must be an object	parameter read harus berupa objek
 Read the bands picked for the view (at most about 6 km a side)	Baca band yang dipilih untuk tampilan (paling banyak sekitar 6 km per sisi)
 Read the map's layers and features	Membaca layer dan fitur peta
@@ -3517,6 +3554,7 @@ Reading a granule's files needs an Earthdata Login token, which works for every 
 Reading dates…	Membaca tanggal…
 Reading for {command}…	Membaca untuk {command}…
 Reading full-resolution spectral point…	Membaca titik spektral resolusi penuh…
+Reading full-resolution spectral zone…	Membaca zona spektral resolusi penuh…
 Reading in place…	Membaca di tempat…
 Reading JAXA Earth's catalog…	Membaca katalog JAXA Earth…
 Reading original image grid…	Membaca grid gambar asli…
@@ -3538,6 +3576,7 @@ Reads the map	Membaca peta
 Reality Mapping	Pemetaan Realitas
 Received tile {z}/0/0.	Ubin {z}/0/0 diterima.
 Recent	Terbaru
+Recent Projects	Proyek Terbaru
 Recently used	Baru digunakan
 Record Task	Rekam Tugas
 Recorded Task	Tugas Terekam
@@ -3577,6 +3616,7 @@ Relationship	Relasi
 Relationship name	Nama relasi
 Relationships	Relasi
 Release	Rilis
+Relief Preset	Preset Relief
 Reload	Muat Ulang
 Reload\nData	Muat\nUlang Data
 Reload Data	Muat Ulang Data
@@ -3603,10 +3643,12 @@ Remove Folder	Hapus Folder
 Remove From Current Selection	Hapus dari Seleksi Saat Ini
 Remove from Favourites	Hapus dari Favorit
 Remove From Group	Hapus dari Grup
+Remove from Recent Projects	Hapus dari Proyek Terbaru
 Remove GeoLibre Tool Translations	Hapus Terjemahan Alat GeoLibre
 Remove Group	Hapus Grup
 Remove Keyframe	Hapus Keyframe
 Remove Label Class	Hapus Kelas Label
+Remove Preset	Hapus Preset
 Remove Section	Hapus Bagian
 Remove shortcut	Hapus pintasan
 Remove Table	Hapus Tabel
@@ -3620,6 +3662,7 @@ Remove Tile Layer	Hapus Layer Ubin
 Remove token	Hapus token
 Remove translations	Hapus terjemahan
 Remove {name}	Hapus {name}
+Remove {name} from Recent Projects	Hapus {name} dari Proyek Terbaru
 Removed {id}.	{id} dihapus.
 Removed {name}	{name} dihapus
 Removes the parts of input features that fall inside erase polygons.	Menghapus bagian fitur masukan yang berada di dalam poligon penghapus.
@@ -3708,9 +3751,11 @@ Ribbon	Ribbon
 Right	Kanan
 Right-click a source to add it here	Klik kanan sumber untuk menambahkannya di sini
 Right-click for more	Klik kanan untuk opsi lain
+Right-click to copy a link address	Klik kanan untuk menyalin alamat tautan
 Rightarrow	Rightarrow
 Robinson	Robinson
 Rock on steep slopes	Batuan di lereng curam
+Rolling hills (humid tropics)	Perbukitan landai (tropis lembap)
 Rotate	Putar
 Rotate (°)	Putar (°)
 Rotate 90°	Putar 90°
@@ -3834,11 +3879,13 @@ Save Map File	Simpan File Peta
 Save Model	Simpan Model
 Save Notebook	Simpan Notebook
 save or load a pane set by name	simpan atau muat set panel berdasarkan nama
+Save Preset	Simpan Preset
 Save Project	Simpan Proyek
 Save project	Simpan proyek
 Save Project As	Simpan Proyek Sebagai
 Save Project As…	Simpan Proyek Sebagai…
 Save Project Template	Simpan Templat Proyek
+Save Relief Preset	Simpan Preset Relief
 Save Style Items	Simpan Item Gaya
 Save Task Item	Simpan Item Tugas
 Save the active map (with its data) as a map file.	Simpan peta aktif (beserta datanya) sebagai file peta.
@@ -3895,6 +3942,7 @@ Saved {name}.	{name} disimpan.
 Saved {path}	{path} disimpan
 Saves the layer's edits to its table in one transaction. When a row you changed or deleted was changed or deleted in the database since it was loaded, or a new row's key is taken, nothing is saved and the rows are listed.	Menyimpan edit layer ke tabelnya dalam satu transaksi. Jika baris yang Anda ubah atau hapus sudah diubah atau dihapus di database sejak dimuat, atau key baris baru sudah dipakai, tidak ada yang disimpan dan baris-baris itu ditampilkan.
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	Menyimpan editan layer ke tabelnya di file GeoPackage dalam satu transaksi. Jika baris yang Anda ubah atau hapus telah diubah atau dihapus di file sejak dimuat, tidak ada yang disimpan dan baris tersebut didaftar. Menyimpan proyek hanya menyimpan editan di proyek; mengekspor menulis file baru.
+Saves this relief's light under the name, for any map	Menyimpan cahaya relief ini dengan nama tersebut, untuk peta mana pun
 SAVI (vegetation over soil)	SAVI (vegetasi di atas tanah)
 Saving to a file of your choice isn't available here on Android yet.	Menyimpan ke file pilihan Anda belum tersedia di sini di Android.
 Saving to a file of your choice isn't available here on iOS yet.	Menyimpan ke file pilihan Anda belum tersedia di sini di iOS.
@@ -3912,6 +3960,7 @@ Scene	Scene
 Score threshold	Ambang skor
 Score two rasters 1–10 and weight them	Beri skor dua raster 1–10 dan bobotkan
 Script	Skrip
+Script in Its Own Window	Skrip di Jendelanya Sendiri
 Script Results	Hasil Skrip
 Scroll the ribbon left	Gulir ribbon ke kiri
 Scroll the ribbon right	Gulir ribbon ke kanan
@@ -4262,9 +4311,11 @@ Snap Point	Titik Snap
 Snapping	Snapping
 Snow	Salju
 Socrata	Socrata
+Soft for print	Lembut untuk cetak
 Solid	Utuh
 Some images aren't shown: the notebook's images use all the memory set aside for them.	Beberapa gambar tidak ditampilkan: gambar notebook memakai semua memori yang disediakan untuknya.
 Some of the project's S3 sources wait for you to choose the saved connection that reads them	Beberapa sumber S3 proyek menunggu Anda memilih koneksi tersimpan yang membacanya
+Some settings changed in this session weren't saved as RustGIS closed: {why}.	Beberapa pengaturan yang diubah di sesi ini tidak tersimpan saat RustGIS ditutup: {why}.
 something assumed	sesuatu diasumsikan
 Sort	Urutkan
 Sort by	Urutkan menurut
@@ -4295,6 +4346,7 @@ Spectral profile	Spectral profile
 Spectral read cancelled.	Pembacaan spektral dibatalkan.
 Spectral read discarded: the project, map or chosen raster changed.	Pembacaan spektral dibuang: proyek, peta, atau raster yang dipilih berubah.
 Spectral read failed: {error}	Pembacaan spektral gagal: {error}
+Spectral zone result discarded: its raster or polygon changed.	Hasil zona spektral dibuang: raster atau poligonnya berubah.
 Speed	Kecepatan
 Speed Display	Tampilan Kecepatan
 Spike Height	Tinggi Lonjakan
@@ -4364,6 +4416,7 @@ Stack another marker on top	Tumpuk marker lain di atasnya
 Stack another stroke on top	Tumpuk goresan lain di atasnya
 Stack by	Tumpuk menurut
 Stack on the current basemaps	Tumpuk di atas peta dasar saat ini
+Stack the text on two lines when it doesn't fit	Susun teks menjadi dua baris jika tidak muat
 Standalone Tables	Tabel Mandiri
 Standard Deviation	Simpangan Baku
 Star	Bintang
@@ -4520,10 +4573,12 @@ Text Symbol	Simbol Teks
 Text typed for a graphic on another map or project was not saved.	Teks yang diketik untuk grafik di peta atau proyek lain tidak disimpan.
 Text typed for a graphic that is no longer there was not saved.	Teks yang diketik untuk grafik yang sudah tidak ada tidak disimpan.
 Text, e.g. "name" || ' (' || round("pop" / 1e6, 1) || ' M)', in place of the field; size in points, color as '#RRGGBB', angle in degrees clockwise. Empty: the field's or the class's own.	Teks, mis. "name" || ' (' || round("pop" / 1e6, 1) || ' M)', sebagai pengganti kolom; ukuran dalam poin, warna sebagai '#RRGGBB', sudut dalam derajat searah jarum jam. Kosong: milik kolom atau kelas itu sendiri.
+Texture	Tekstur
 Texture Shading	Texture Shading
 Th	Km
 That approval was no longer waiting, so nothing was run or declined.	Persetujuan itu sudah tidak menunggu, jadi tidak ada yang dijalankan atau ditolak.
 That connection would create a loop.	Koneksi itu akan membuat perulangan.
+That model is unavailable now.	Model itu tidak tersedia sekarang.
 the 100 km square letters aren't used in this zone	huruf kotak 100 km tidak digunakan di zona ini
 The active project or map changed; reopen Define Projection for the intended layer.	Proyek atau peta aktif berubah; buka kembali Tentukan Proyeksi untuk layer yang dimaksud.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Proyek atau peta aktif berubah; buka kembali dialog GeoPackage untuk layer yang dimaksud.
@@ -4534,6 +4589,10 @@ the address answered with a document that is not this item ({found})	alamat menj
 the address answered with an item of another collection ({found})	alamat menjawab dengan item dari koleksi lain ({found})
 The address fields are empty in every row.	Kolom alamat kosong di setiap baris.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	Opsi lain dari alamat, sebagaimana tertulis, seperti encrypt=strict atau ca=…: opsi tersebut tetap di alamat.
+The agent did not confirm the model change.	Agen tidak mengonfirmasi perubahan model.
+The agent session closed.	Sesi agen ditutup.
+The agent stopped before it could start.	Agen berhenti sebelum dapat dimulai.
+The agent's requests that offer a one-time approval are allowed automatically.	Permintaan agen yang menawarkan persetujuan sekali pakai diizinkan secara otomatis.
 The AI Assistant is off. Pictures not attached: {n}.	Asisten AI nonaktif. Gambar yang tidak dilampirkan: {n}.
 The AI Assistant's conversation is kept until RustGIS closes: turn the extension on again to see it.	Percakapan Asisten AI disimpan sampai RustGIS ditutup: aktifkan kembali ekstensinya untuk melihatnya.
 The AI Assistant's full access ended.	Akses penuh Asisten AI telah berakhir.
@@ -4571,6 +4630,9 @@ The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Ser
 The country list couldn't be read ({e}): type a country's code	Daftar negara tidak dapat dibaca ({e}): ketik kode negara
 The current elevation stays in effect while you edit inputs. Click Apply elevation to apply the value and units.	Elevasi saat ini tetap berlaku selama Anda mengedit masukan. Klik Terapkan elevasi untuk menerapkan nilai dan satuannya.
 The cursor's line and column, and how many characters are selected	Baris dan kolom kursor, serta berapa banyak karakter yang dipilih
+The data sources aren't saved yet: another copy of RustGIS keeps its preferences busy. Trying again.	Sumber data belum disimpan: salinan RustGIS lain sedang memakai preferensinya. Mencoba lagi.
+The data sources aren't saved: a newer RustGIS saved them in a form this version can't read, so they are kept as they are.	Sumber data tidak disimpan: RustGIS yang lebih baru menyimpannya dalam bentuk yang tidak dapat dibaca versi ini, jadi dibiarkan apa adanya.
+The data sources changed in this session weren't saved as RustGIS closed: {why}.	Sumber data yang diubah di sesi ini tidak tersimpan saat RustGIS ditutup: {why}.
 The database's table names for completion couldn't be read: {reason}	Nama tabel basis data untuk pelengkapan tidak dapat dibaca: {reason}
 The dataset has nothing RustGIS can add	Dataset ini tidak berisi apa pun yang dapat ditambahkan RustGIS
 the deletion	penghapusan
@@ -4601,6 +4663,7 @@ The grid already has the basemap's color	Grid sudah memiliki warna peta dasar
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	digit grid harus berjumlah genap dari 0 hingga 10, separuh untuk easting dan separuh untuk northing
 The grid's color and opacity	Warna dan opasitas grid
 the hash stopped	hash berhenti
+The heat map's radius, weight, maximum and colours.	Radius, bobot, maksimum, dan warna peta panas.
 The history jump stopped because the project changed.	Lompatan riwayat berhenti karena proyek berubah.
 The image changed or was removed. Select it again or reload its grid.	Gambar berubah atau dihapus. Pilih lagi atau muat ulang grid-nya.
 The image changed. Reload its grid before drawing.	Gambar berubah. Muat ulang grid-nya sebelum menggambar.
@@ -4655,7 +4718,6 @@ The map's UTM zone, else the frame's	Zona UTM peta, jika tidak milik bingkai
 The map's view takes {n} of Overture's {ty} files (up to {max}): zoom in, or add the theme as map tiles	Tampilan peta mencakup {n} file {ty} Overture (maksimum {max}): perbesar, atau tambahkan tema sebagai ubin peta
 The map's, else its UTM zone	Milik peta, jika tidak zona UTM-nya
 The marker to change is no longer there	Marker yang akan diubah sudah tidak ada
-the MCP relay couldn't start	relay MCP tidak dapat dimulai
 The MCP relay couldn't start; agents can still use the file bridge. Click to turn agents off	Relay MCP tidak dapat dimulai; agen masih dapat menggunakan jembatan file. Klik untuk menonaktifkan agen
 The menu bar keeps that key: choose another.	Bilah menu mempertahankan tombol itu: pilih yang lain.
 The message is in the message box, above what was being written: send it from there.	Pesan ada di kotak pesan, di atas apa yang sedang ditulis: kirim dari sana.
@@ -4674,6 +4736,7 @@ The next page link was refused: it points where this search may not read, so onl
 the NLDI's answer isn't UTF-8 text	jawaban NLDI bukan teks UTF-8
 the northing doesn't fall in the latitude band given	northing tidak berada dalam pita lintang yang diberikan
 The notes are cut here: the release page has all of them.	Catatan dipotong di sini: halaman rilis memuat semuanya.
+The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings.	Pengaturan persetujuan otomatis lama untuk jendela agen telah dihentikan, dan jendela agen kini dimulai di Folder proyek. Untuk memakai persetujuan otomatis, pilih Akses penuh di bawah Akses agen dalam pengaturan Asisten.
 The one waiting after it was left too	Yang menunggu setelahnya juga ditinggalkan
 the open project has unsaved changes: save them before recovering other work	proyek yang terbuka memiliki perubahan belum disimpan: simpan sebelum memulihkan pekerjaan lain
 The open project has unsaved changes: save them, then recover this copy.	Proyek yang terbuka memiliki perubahan belum disimpan: simpan, lalu pulihkan salinan ini.
@@ -4731,6 +4794,8 @@ The reply stopped early ({reason}).	Balasan berhenti lebih awal ({reason}).
 The request failed.	Permintaan gagal.
 The result wired into this output is added to the map under this name.	Hasil yang terhubung ke keluaran ini ditambahkan ke peta dengan nama ini.
 The room this class's labels keep free of other labels.	Ruang yang dijaga label kelas ini bebas dari label lain.
+The same ground at every zoom.	Area tanah yang sama di setiap zoom.
+The same size on the screen at every zoom.	Ukuran yang sama di layar di setiap zoom.
 The sample tile changes the connection's origin. Use a concrete hostname to test with a saved login.	Ubin contoh mengubah origin koneksi. Gunakan nama host yang konkret untuk menguji dengan login tersimpan.
 The saved arrangements of publication layouts can't be read: they are left as they are, and arrangements saved now last only until the app closes.	Susunan tata letak publikasi yang tersimpan tidak dapat dibaca: dibiarkan apa adanya, dan susunan yang disimpan sekarang hanya bertahan sampai aplikasi ditutup.
 The saved favourite arrangement of publication layouts can't be used ({why}), so "classic" is used.	Susunan favorit tata letak publikasi yang tersimpan tidak dapat digunakan ({why}), jadi "classic" yang digunakan.
@@ -4745,6 +4810,7 @@ The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS us
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	Sudut pandang tersimpan '{code}' tidak dikenal versi ini, sehingga diabaikan sampai Anda memilih satu
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	Detail sudut pandang tersimpan '{code}' tidak dikenal versi ini; batas wilayah yang disederhanakan digunakan
 The scale the layer's symbol and label sizes are set for. At other scales they grow and shrink with the map, as on paper.	Skala yang menjadi acuan ukuran simbol dan label layer. Pada skala lain, ukurannya membesar dan mengecil mengikuti peta, seperti di atas kertas.
+The script is in a window of its own.	Skrip ada di jendelanya sendiri.
 The script, for the Script pane	Skrip, untuk panel Skrip
 The search area has no point, line or polygon to search with	Area pencarian tidak memiliki titik, garis, atau poligon untuk pencarian
 The search area is still loading: search when it has finished	Area pencarian masih dimuat: cari setelah selesai
@@ -4771,6 +4837,7 @@ The session login could not be used. Enter it again.	Login sesi tidak dapat digu
 The Shapefile's files download as one zip.	Berkas-berkas Shapefile diunduh sebagai satu zip.
 The share of each cell covered by fields, for the zoomed-out view	Proporsi setiap sel yang tertutup lahan, untuk tampilan yang diperkecil
 The share of the colour a slope turned fully from the sun keeps, from 0 to 1	Porsi warna yang dipertahankan lereng yang sepenuhnya membelakangi matahari, dari 0 hingga 1
+The shortcut editor in the main window waits for an answer.	Editor pintasan di jendela utama menunggu jawaban.
 The sign-in expired or was revoked. Sign in again.	Sesi masuk kedaluwarsa atau dicabut. Masuk lagi.
 The sign-in expired. Sign in again.	Proses masuk kedaluwarsa. Masuk lagi.
 The sign-in is kept in the system keychain, never in the app's settings or a project file.	Info masuk disimpan di gantungan kunci sistem, tidak pernah di pengaturan aplikasi atau file proyek.
@@ -4784,6 +4851,7 @@ The start-up project {path} isn't a RustGIS project file.	Proyek awal {path} buk
 The step's layer {name} isn't in the map.	Layer langkah ini, {name}, tidak ada di peta.
 The store has no variables with two or more dimensions.	Penyimpanan tidak memiliki variabel dengan dua dimensi atau lebih.
 the store is gone	penyimpanan sudah tidak ada
+the stored sources couldn't be read	sumber yang tersimpan tidak dapat dibaca
 The summary couldn't start: {error}	Ringkasan tidak dapat dimulai: {error}
 The summary failed unexpectedly	Ringkasan gagal secara tak terduga
 The summary finished after another project was opened, so it wasn't added	Ringkasan selesai setelah proyek lain dibuka, sehingga tidak ditambahkan
@@ -4793,6 +4861,7 @@ The system keychain is unavailable, so this sign-in won't be remembered: it last
 The system keychain is unavailable.	Keychain sistem tidak tersedia.
 The system refused a thread to do this on ({error}); try again	Sistem menolak menyediakan utas untuk menjalankan ini ({error}); coba lagi
 the system refused a thread to read them on ({error})	sistem menolak menyediakan utas untuk membacanya ({error})
+the table's last edit is still being made: delete once it has finished	suntingan terakhir tabel masih berlangsung: hapus setelah selesai
 The task's steps changed, so the step being edited was closed: edit it again.	Langkah tugas berubah, jadi langkah yang sedang diedit ditutup: edit lagi.
 The tile URL has an unsupported placeholder.	URL ubin memiliki placeholder yang tidak didukung.
 The time series couldn't start: {error}	Deret waktu tidak dapat dimulai: {error}
@@ -4844,6 +4913,7 @@ These diagnostics help someone find what went wrong: this RustGIS and computer, 
 These layers share no numeric field.	Layer-layer ini tidak memiliki kolom numerik yang sama.
 Thesis figure, full page (160 × 225 mm)	Gambar tesis, satu halaman penuh (160 × 225 mm)
 Thesis figure, half page (160 × 110 mm)	Gambar tesis, setengah halaman (160 × 110 mm)
+they couldn't be written	sumber tersebut tidak dapat ditulis
 Thin	Jarangkan
 Thinking…	Berpikir…
 Third-party licences	Lisensi pihak ketiga
@@ -4901,7 +4971,6 @@ This platform does not report the system theme	Platform ini tidak melaporkan tem
 This plugin can:	Plugin ini dapat:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Plugin ini berjalan sebagai program di komputer Anda, di luar sandbox RustGIS. Plugin ini dapat melakukan apa pun yang dapat Anda lakukan: membaca dan mengubah file Anda, menggunakan jaringan, dan menjalankan program lain. Pasang hanya jika Anda memercayai pembuatnya.
 This project	Proyek ini
-This project isn't saved, so it has no folder: the assistant asks, as at Ask.	Proyek ini belum disimpan, jadi tidak memiliki folder: asisten bertanya, seperti pada Tanya.
 This project uses a connection for {origin} that is not saved on this computer.	Proyek ini menggunakan koneksi untuk {origin} yang tidak tersimpan di komputer ini.
 This read was already started	Pembacaan ini sudah dimulai
 This release has no installer for this computer: get it from the release page.	Rilis ini tidak memiliki penginstal untuk komputer ini: dapatkan dari halaman rilis.
@@ -4968,6 +5037,7 @@ Tolls	Jalan berbayar
 Too large to read whole: it can only be linked.	Terlalu besar untuk dibaca seluruhnya: hanya dapat ditautkan.
 Too many DXF pickers are open; close one before choosing another drawing	Terlalu banyak pemilih DXF terbuka; tutup salah satu sebelum memilih gambar lain
 Too many matches to replace at once (more than {n})	Terlalu banyak kecocokan untuk diganti sekaligus (lebih dari {n})
+Too many separate row ranges. Delete in smaller groups.	Terlalu banyak rentang baris terpisah. Hapus dalam kelompok yang lebih kecil.
 Too many shortcut changes to save.	Terlalu banyak perubahan pintasan untuk disimpan.
 Too many shortcut changes to save. Changes apply only to this session.	Terlalu banyak perubahan pintasan untuk disimpan. Perubahan hanya berlaku untuk sesi ini.
 Tool Gallery	Galeri Alat
@@ -5040,6 +5110,7 @@ Turn the time slider off: every feature shows again.	Matikan penggeser waktu: se
 Turned further, clockwise	Diputar lebih lanjut, searah jarum jam
 Turns a field's values into fields: a row for each combination of the row fields' values, a column for each value of the pivot field.	Mengubah nilai kolom menjadi kolom: satu baris untuk setiap kombinasi nilai kolom baris, satu kolom untuk setiap nilai kolom pivot.
 Turns a table's addresses into points: each row's address fields are joined with commas (such as street, city, country) and looked up. OpenStreetMap's public Nominatim and Photon take up to 100 addresses a run, one a second; Census (U.S. street addresses) takes up to 10,000, one a second; PDOK and a server of your own take more.	Mengubah alamat tabel menjadi titik: kolom alamat setiap baris digabungkan dengan koma (seperti jalan, kota, negara) lalu dicari. Nominatim dan Photon publik OpenStreetMap menerima hingga 100 alamat per proses, satu per detik; Census (alamat jalan AS) menerima hingga 10.000, satu per detik; PDOK dan server Anda sendiri menerima lebih banyak.
+Turns the light, at most this many degrees, toward the faces of the major landforms, so a ridge along the light is lit across rather than lost; 0 (one light) to 45	Memutar cahaya, paling banyak sebanyak derajat ini, ke arah sisi bentang lahan utama, sehingga punggungan yang searah cahaya diterangi melintang alih-alih hilang; 0 (satu cahaya) hingga 45
 Turns the view about its centre, keeping its scale and pitch, and writes a frame a step: a .gif loops, a .zip holds the frames as PNGs.	Memutar tampilan pada pusatnya, mempertahankan skala dan kemiringannya, dan menulis satu bingkai per langkah: .gif berulang, .zip menyimpan bingkai sebagai PNG.
 Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.	Dua layer bernama {name}: langkah ini menyebut nama itu, jadi diputar ulang pada layer pertama. Ganti nama salah satunya untuk membedakannya.
 two surfaces share a name	dua permukaan antarmuka memiliki nama yang sama
@@ -5151,6 +5222,7 @@ Use the File's Credit	Gunakan Kredit Berkas
 Use the form instead	Gunakan formulir sebagai gantinya
 Use the Layer's Strokes	Gunakan Goresan Layer
 Use the Touch Interface	Gunakan Antarmuka Sentuh
+Use theme color	Gunakan warna tema
 User	Pengguna
 Username	Nama pengguna
 Username and password	Nama pengguna dan kata sandi
@@ -5291,6 +5363,7 @@ When a coordinate system's most accurate datum transformation needs a grid RustG
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use when this is off: to stop using them, delete the datum-grids folder in RustGIS's app data and start RustGIS again (grids installed for PROJ are still used).	Saat transformasi datum paling akurat suatu sistem koordinat memerlukan grid yang tidak dimiliki RustGIS, unduh dari server grid PROJ (cdn.proj.org). Jika ini nonaktif, grid yang sudah diunduh tetap digunakan: untuk berhenti menggunakannya, hapus folder datum-grids di data aplikasi RustGIS lalu jalankan ulang RustGIS (grid yang dipasang untuk PROJ tetap digunakan).
 When a file holds several layers, choose the ones to add instead of adding them all.	Jika file berisi beberapa layer, pilih yang akan ditambahkan alih-alih menambahkan semuanya.
 When its place is taken, the label tries the other places round the point, corners first.	Jika tempatnya terpakai, label mencoba tempat lain di sekitar titik, dimulai dari sudut.
+When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	Jika label tidak muat di mana pun dalam satu baris, label mencoba tempat yang sama dengan teks dalam dua baris, dipisah di spasi. Tidak berlaku untuk satu kata, teks yang sudah berbaris, label yang dipindah manual, atau kelas yang menampilkan semua label; juga tidak untuk label yang tegak lurus garis atau yang mengikuti panduan bila menemukannya.
 WHERE	WHERE
 Where	Where
 Where a raster's values are in a range:	Di tempat nilai raster berada dalam suatu rentang:
@@ -5417,6 +5490,8 @@ Zarr…	Zarr…
 Zonal Statistics	Statistik Zonal
 Zone Field	Kolom Zona
 Zone Fields	Kolom Zona
+Zone means: {zone} (1 pixel)	Rerata zona: {zone} (1 piksel)
+Zone means: {zone} ({pixels} pixels)	Rerata zona: {zone} ({pixels} piksel)
 Zone Polygons	Poligon Zona
 Zoom	Zoom
 Zoom about the pointer	Zoom di sekitar penunjuk

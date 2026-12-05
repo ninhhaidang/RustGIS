@@ -1,5 +1,6 @@
 # ko interface catalog: English<TAB>translation
  by 	 ×
+"detached" is true or false	"detached"는 true 또는 false입니다
 "instance" must be a layer's instance number, not {value}	"instance"는 {value}이(가) 아니라 레이어의 인스턴스 번호여야 합니다
 "layer" must be a layer's id or name, not {value}	"layer"는 {value}이(가) 아니라 레이어의 ID 또는 이름이어야 합니다
 '{b}' isn't a bucket name	'{b}'은(는) 버킷 이름이 아닙니다
@@ -94,6 +95,7 @@ A line break wherever this occurs, left out (a space puts each word on its own l
 A line for the Script pane	스크립트 창용 한 줄
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	라인이나 폴리곤은 180° 자오선을 넘을 수 없습니다. 양쪽에 하나씩 두 부분으로 그리세요
 A line, or markers or hash marks along it	라인 또는 라인을 따르는 마커나 해시 마크
+A lone point of weight 1 gives 1 at its centre.	가중치가 1인 단독 점은 중심에서 1이 됩니다.
 A magnifying lens that follows the pointer.	포인터를 따라 움직이는 돋보기.
 A map frame outlines at most {max} other frames	맵 프레임은 다른 프레임을 최대 {max}개까지 윤곽으로 표시합니다
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	지도, 피처 또는 커버리지 서비스 주소: WMS, WMTS, WFS, WCS, OGC API Features 또는 Tiles, 또는 ArcGIS FeatureServer, MapServer, ImageServer 또는 VectorTileServer(찾아보려면 서비스 디렉터리).
@@ -106,6 +108,7 @@ A named endpoint you can reuse. Passwords and keys last for this session unless 
 A named endpoint you can reuse. Passwords last for this session unless you choose to remember them in this computer's password store.	재사용할 수 있는 이름 있는 엔드포인트입니다. 이 컴퓨터의 비밀번호 저장소에 기억하도록 선택하지 않으면 비밀번호는 이 세션 동안만 유지됩니다.
 A new GeoPackage	새 GeoPackage
 A new table in a GeoPackage	GeoPackage의 새 테이블
+a newer RustGIS saved them in a form this version can't read	최신 RustGIS가 이 버전에서 읽을 수 없는 형식으로 저장했습니다
 A node cannot connect to itself.	노드는 자기 자신에 연결할 수 없습니다.
 A notebook of text and command cells.	텍스트 셀과 명령 셀로 이루어진 노트북.
 a number is too large to read ({e})	숫자가 너무 커서 읽을 수 없습니다({e})
@@ -119,6 +122,7 @@ A project keeps at least one map	프로젝트에는 지도가 하나 이상 있�
 A project save is already in progress.	프로젝트 저장이 이미 진행 중입니다.
 A projected coordinate system.	투영 좌표계.
 A projected system such as EPSG:32616, or EPSG:4326 for degrees	EPSG:32616 같은 투영 좌표계, 또는 도 단위는 EPSG:4326
+A question waits for its answer in the main window.	기본 창에서 질문이 답을 기다리고 있습니다.
 A raster file, read as the mosaic runs: it isn't added to the map	모자이크를 실행할 때 읽는 래스터 파일: 지도에 추가되지 않습니다
 a raster layer has no definition query or time binding: the Query and Time tabs are a feature layer's	래스터 레이어에는 정의 쿼리나 시간 연결이 없습니다. 쿼리 및 시간 탭은 피처 레이어용입니다
 A rectangle behind the text.	텍스트 뒤의 사각형.
@@ -152,6 +156,7 @@ a vector an image patch	이미지 패치마다 벡터 하나
 A WGS 84 UTM zone for MGRS labels, by its EPSG code (32632); empty: the map's when it is one, else the zone at the frame's centre.	MGRS 라벨용 WGS 84 UTM 존의 EPSG 코드(32632). 비어 있으면: 지도의 좌표계가 UTM 존이면 그것을, 아니면 프레임 중심의 존을 사용합니다.
 A Zarr store (format 2 or 3) by its web address, with consolidated metadata, or a folder on this computer. A variable's map is read for the steps picked of its other dimensions, such as time.	통합 메타데이터가 있는 Zarr 저장소(형식 2 또는 3)의 웹 주소 또는 이 컴퓨터의 폴더. 변수의 지도는 시간 등 다른 차원에서 선택한 단계에 대해 읽습니다.
 A Zarr variable's values through time at points clicked on the map.	지도에서 클릭한 포인트에서 Zarr 변수 값의 시간에 따른 변화.
+A zone is a polygon layer's name or id.	존은 폴리곤 레이어의 이름 또는 ID입니다.
 A5 Grid	A5 격자
 About	정보
 About plugins	플러그인 정보
@@ -166,6 +171,7 @@ Accessibility	접근성
 Accessing the system keychain…	시스템 키체인에 액세스하는 중…
 Account	계정
 Activate Map	지도 활성화
+Adapt light to landforms	지형에 맞게 조명 조정
 Add	추가
 Add\nData	데이터\n추가
 Add ({n})	추가({n})
@@ -353,14 +359,13 @@ Administrative Boundaries	행정 경계
 Aerial perspective	대기 원근법
 After	뒤
 After the event	이벤트 이후
+Agent access	에이전트 액세스
 Agent input exceeds the protocol line limit.	에이전트 입력이 프로토콜의 줄 길이 제한을 초과합니다.
 Agent input pipe closed.	에이전트 입력 파이프가 닫혔습니다.
 Agent input queue is full or disconnected; stop the agent and try again.	에이전트 입력 대기열이 가득 찼거나 연결이 끊겼습니다. 에이전트를 중지하고 다시 시도하세요.
+Agent stopped. Send a message to start a new session.	에이전트가 중지되었습니다. 새 세션을 시작하려면 메시지를 보내세요.
 Agent threads	에이전트 스레드
 Agent threads stopped: {n}.	중지된 에이전트 스레드: {n}개.
-Agent window access	에이전트 창 액세스
-Agent windows also automatically allow requests from the agent that offer a one-time approval.	에이전트 창은 일회성 승인을 제안하는 에이전트의 요청도 자동으로 허용합니다.
-Agent windows now start at Ask. To use automatic approval, choose Full access under Agent window access in the Assistant settings.	이제 에이전트 창은 “묻기”로 시작합니다. 자동 승인을 사용하려면 어시스턴트 설정의 “에이전트 창 액세스”에서 “전체 액세스”를 선택하세요.
 Agent work	Agent work
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	에이전트에 전체 액세스 권한이 있습니다: 스크립트, 태스크, 모델, 플러그인을 실행할 수 있습니다. 클릭하면 MCP 릴레이를 중지합니다
 Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	이 컴퓨터의 에이전트는 여전히 RustGIS를 제어할 수 있습니다. 이는 이 확장 기능에 속하지 않습니다. 중지하려면 상태 표시줄에서 해당 상태를 클릭하세요.
@@ -394,6 +399,7 @@ Allow this action?	이 작업을 허용하시겠습니까?
 Allow this agent's RustGIS action?	이 에이전트의 RustGIS 작업을 허용하시겠습니까?
 Along lines	선을 따라
 Along Selected Line	선택한 라인을 따라
+Alpine	알파인
 Also opens supported files and creates new exports in the saved project's folder.	저장된 프로젝트 폴더에서 지원되는 파일을 열고 새 내보내기 파일을 만들 수도 있습니다.
 Also uses files, the internet, scripts and installed plugins until RustGIS closes. Protected files, SQL and changes to app settings still ask.	RustGIS를 닫을 때까지 파일, 인터넷, 스크립트, 설치된 플러그인도 사용합니다. 보호된 파일, SQL, 앱 설정 변경은 계속 확인을 요청합니다.
 Alt+	Alt+
@@ -432,6 +438,7 @@ Animated GIF or PNG frames (zip)	애니메이션 GIF 또는 PNG 프레임(zip)
 Animation	애니메이션
 Annotate	주석
 Annotation export uses GeoJSON.	주석 내보내기는 GeoJSON을 사용합니다.
+another copy of RustGIS kept its preferences busy	다른 RustGIS 인스턴스가 기본 설정을 사용 중이었습니다
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	드롭한 다른 파일은 열리지 않았습니다. 저장하지 않은 변경 내용에 답한 뒤 다시 드롭하세요.
 Another layer has a listed layer's name: rename one of them	다른 레이어가 목록의 레이어와 같은 이름입니다. 둘 중 하나의 이름을 바꾸세요
 Another project is open now: open the dialog again from its table.	지금은 다른 프로젝트가 열려 있습니다. 해당 테이블에서 대화 상자를 다시 여세요.
@@ -455,6 +462,7 @@ Apply Shape Conversion	도형 변환 적용
 Apply Style	스타일 적용
 Apply to layers	레이어에 적용
 Apply to the selected layer	선택한 레이어에 적용
+Apply…	적용…
 Approve agents' actions without asking	에이전트 작업을 묻지 않고 승인
 Approximate local-distance selection. The retained geographic prefilter can exclude features near the outline.	근사 지역 거리를 기준으로 선택합니다. 계속 적용되는 지리적 사전 필터로 인해 윤곽선 근처의 피처가 제외될 수 있습니다.
 ArcGIS	ArcGIS
@@ -495,9 +503,11 @@ Asking NASA's CMR…	NASA CMR에 문의하는 중…
 Asking the catalog…	카탈로그에 요청하는 중…
 Asking the map service…	지도 서비스에 묻는 중…
 Asking the NLDI…	NLDI에 문의하는 중…
+Asks before opening or writing files until the project is saved.	프로젝트를 저장할 때까지 파일을 열거나 쓰기 전에 묻습니다.
 Asset	에셋
 Assets	에셋
 Assign Escape	Escape 지정
+Assistant has full access	어시스턴트에 전체 액세스 권한이 있습니다
 Assistant settings	어시스턴트 설정
 Assistant: full access	어시스턴트: 전체 액세스
 At both ends	양쪽 끝
@@ -510,6 +520,7 @@ At the end	끝
 At the start	시작
 At vertices	버텍스
 Atlas	아틀라스
+Attach	붙이기
 Attach a picture (PNG, JPEG or WebP), or paste one into the message box	그림(PNG, JPEG 또는 WebP)을 첨부하거나 메시지 상자에 붙여 넣으세요
 Attachments	첨부 파일
 Attribute\nTable	속성\n테이블
@@ -606,6 +617,7 @@ Bottom	아래쪽
 Bound to the time slider	시간 슬라이더에 연결됨
 Boundaries…	경계…
 Bounding\nGeometry	경계\n지오메트리
+Box	범위 상자
 Box Construction	상자 구성
 Brazil	브라질
 Break the text into lines at spaces to fit the width of its box	상자 너비에 맞도록 텍스트를 공백에서 줄 바꿈
@@ -616,6 +628,7 @@ Bring a field package's edits and photos back to the offline area it was made fr
 Bring Back	되가져오기
 Bring Back Edits	편집 내용 되가져오기
 Bring Forward	앞으로 가져오기
+Bring it back	다시 가져오기
 Bring this bookmark's map into view to update it	업데이트하려면 이 북마크의 지도를 표시하세요
 Bring to Front	맨 앞으로 가져오기
 Browse	둘러보기
@@ -641,7 +654,6 @@ Build	빌드
 Build a surface model and mesh from elevation rasters	고도 래스터로 표면 모델과 메시 만들기
 Build Mosaic	모자이크 빌드
 Built in	기본 제공
-Built-in assistant has full access	기본 제공 어시스턴트에 전체 액세스 권한이 있습니다
 Bundle the active map and its data.	활성 지도와 데이터를 묶습니다.
 Bundle the geoprocessing history with the layers it made.	지오프로세싱 기록과 그로 만든 레이어를 묶습니다.
 Bundle the project and its data into one file to share.	공유할 수 있도록 프로젝트와 데이터를 하나의 파일로 묶습니다.
@@ -851,10 +863,12 @@ Clear search	검색 지우기
 Clear Selection	선택 해제
 Clear selection	선택 해제
 Clear Session Log	세션 로그 지우기
+Clear Spectral Zone Result	분광 존 결과 지우기
 Clear the filter to reorder	순서를 바꾸려면 필터를 지우세요
 Clear the selection in every layer.	모든 레이어의 선택을 해제합니다.
 Clear the selection.	선택을 해제합니다.
 Clear Visibility Range	가시 범위 지우기
+Clear zone result	존 결과 지우기
 Clearance	여백
 Click a feature, then drag its vertices · click an edge to add one	피처를 클릭한 후 버텍스 드래그 · 가장자리를 클릭하여 버텍스 추가
 Click a point on the map	지도에서 지점을 클릭하세요
@@ -916,6 +930,7 @@ Close thread	스레드 닫기
 Close without applying the preview and stop any pending fit. Use Undo after applying a conversion.	미리 보기를 적용하지 않고 닫고 대기 중인 맞춤을 중지합니다. 변환을 적용한 후에는 실행 취소를 사용하세요.
 Close {name}	{name} 닫기
 Closest	가장 가까움
+Coastal plain and escarpment	해안 평야와 단애
 Coded values, one per line: code=description	코드 값, 한 줄에 하나씩: code=설명
 Collapse or Expand the Ribbon	리본 축소 또는 확장
 Collapse the ribbon	리본 축소
@@ -935,6 +950,8 @@ Colorbar	컬러바
 Colormap	컬러맵
 Colors from the raster's own color table.	래스터 자체 색상표의 색상입니다.
 Colour ramps (RustGIS, QGIS, GDAL, GMT)	색상 램프(RustGIS, QGIS, GDAL, GMT)
+Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	직접 정한 밀도까지 색을 입혀 여러 지역의 지도를 비교할 수 있게 합니다. 끄면: 보기에서 가장 밀집한 곳까지.
+Colours	색상
 Column Statistics	열 통계
 Columns	열
 Combinations from the box above, one per line	위 상자에 있는 값의 조합, 한 줄에 하나씩
@@ -945,6 +962,7 @@ Comma-separated (optional)	쉼표로 구분(선택 사항)
 Command\nSearch	명령\n검색
 command is required	command가 필요합니다
 Command Search	명령 검색
+Command Search is open in the main window.	기본 창에서 명령 검색이 열려 있습니다.
 Commands	명령
 Commands on the Plugins tab: {commands} · Tools in the Tools pane: {tools}	플러그인 탭의 명령: {commands} · 도구 창의 도구: {tools}
 Commands that change the project, or that name a file, folder or address, appear here.	프로젝트를 변경하거나 파일, 폴더, 주소를 지정하는 명령이 여기에 표시됩니다.
@@ -957,6 +975,7 @@ Compare two rasters	두 래스터 비교
 Compass rose	나침반 장미
 Completed	완료됨
 Condition	조건
+Configure a model	모델 구성
 Confirm uninstall	제거 확인
 Conflicts	충돌
 Conflicts: {area}	충돌: {area}
@@ -1148,6 +1167,7 @@ Cut a raster into web map tiles (XYZ PNG) with a viewer page.	래스터를 뷰�
 Cut Polygon	폴리곤 자르기
 Cutoff	한계값
 Dark	다크
+Darkens valleys and keeps ridges in the sun by the terrain's texture (its drainage and ridges, at every scale, with no light direction), from 0 (none) to 1	지형의 텍스처(모든 축척의 배수망과 능선, 조명 방향 없음)에 따라 계곡을 어둡게 하고 능선은 햇빛 속에 둡니다. 0(없음)에서 1까지
 Dash	대시
 Dash and gap lengths in points, in turn, such as 4 2. Empty for a solid line.	대시와 간격 길이를 포인트 단위로 번갈아 입력합니다(예: 4 2). 실선은 비워 두세요.
 Dash-dot	일점쇄선
@@ -1264,6 +1284,7 @@ Destination key	도착지 키
 Destinations	도착지
 Destinations ({operation}): {places}	대상 위치({operation}): {places}
 Destinations to Find	찾을 도착지 수
+Detach	분리
 Detail	상세도
 Detail (Alpha)	세부 정도(알파)
 Details	세부 정보
@@ -1417,7 +1438,7 @@ Draw on top of layers	레이어 위에 그리기
 Draw one label of a text where features of this class with the same text lie closer than this.	이 클래스에서 같은 텍스트를 가진 피처가 이 거리보다 가까이 있으면 그 텍스트의 라벨을 하나만 그립니다.
 Draw only polygon outlines, keeping their colors and widths.	색상과 두께를 유지한 채 폴리곤 외곽선만 그립니다.
 Draw point	포인트 그리기
-Draw points as bins coloured by how many fall in each.	포인트를 각 칸에 들어가는 개수에 따라 색칠한 빈(bin)으로 그립니다.
+Draw points as bins coloured by how many fall in each, or as a heat map.	점을 각 구역에 들어간 개수로 색을 입힌 구역 또는 히트 맵으로 그립니다.
 Draw polygon	폴리곤 그리기
 Draw polygons as outlines only.	폴리곤을 외곽선만 그립니다.
 Draw single-band rasters added from now on with this color scheme, stretch and resampling.	앞으로 추가하는 단일 밴드 래스터를 이 색상표, 스트레치, 리샘플링으로 그립니다.
@@ -1500,6 +1521,7 @@ Edit Status	편집 상태
 Edit Steps	단계 편집
 Edit Task Step	태스크 단계 편집
 Edit Text…	텍스트 편집…
+Edit the script in a window of its own, with line numbers	줄 번호가 있는 별도의 창에서 스크립트 편집
 Edit the title and instructions	제목과 안내 편집
 Edit Vertex	버텍스 편집
 Edit Vertices	버텍스 편집
@@ -1804,6 +1826,7 @@ Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	맞춤
 Fitting in progress. Cancel is also available in the status bar.	맞춤 진행 중입니다. 상태 표시줄에서도 취소할 수 있습니다.
 Fix the problems listed below first	먼저 아래에 나열된 문제를 해결하세요
 Fixed	고정
+Fixed maximum	고정 최댓값
 Fixed Zoom In	고정 확대
 Fixed Zoom Out	고정 축소
 Flat	평면
@@ -2010,6 +2033,7 @@ Haze	연무
 Haze, fog, rain or snow over the map.	지도 위의 연무, 안개, 비 또는 눈.
 Head/Tail Breaks	헤드/테일 구분
 Header name	헤더 이름
+Heat Map	히트 맵
 Height	높이
 Height (m)	높이(m)
 Height (mm)	높이(mm)
@@ -2068,6 +2092,7 @@ How close two labels of one text may be before the one placed later is left out.
 How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set above	지형이 드리우는 그림자의 어둡기로, 설정한 태양 기준 0(없음)부터 1까지입니다
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	라벨이 선에서 떨어진 거리로, 텍스트의 가장 가까운 가장자리까지입니다. 0은 선 위입니다.
 How many cells around each cell its height is compared with, from 1 to 32	각 셀의 높이를 비교할 주변 셀 수(1~32)
+How many values become classes; the rest are drawn as <all other values>	클래스가 될 값의 개수. 나머지는 <all other values>로 그려집니다
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	각 클래스의 폴리곤이 각 구역을 얼마나 덮는지 계산하며, 클래스의 합계는 면적에 따라 구역에 배분됩니다.
 How much the model thinks before it answers. More is slower and uses more of your plan.	모델이 답하기 전에 생각하는 정도입니다. 높을수록 느리고 요금제 사용량이 늘어납니다.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	각 셀이 주변 지형 너머로 보는 하늘의 양에 따라 주변광을 조절하며, 0(전혀 안 함)부터 1까지입니다
@@ -2113,6 +2138,7 @@ Image: {alt}	이미지: {alt}
 Imagery	영상
 Imagery Sharing	영상 공유
 Imagery Tools	영상 도구
+Imagery › Image Analysis	영상 › 이미지 분석
 ImageServer	ImageServer
 Image…	이미지…
 Imperial	야드파운드법
@@ -2445,6 +2471,7 @@ Light and Shadow	빛과 그림자
 Light the extruded shapes from the north-west.	돌출된 도형을 북서쪽에서 비춥니다.
 Lighting	조명
 Lights the relief from its heights smoothed over this many metres, so gullies fade and valleys and ranges stay; the colours keep each cell's height. 0 (none) to 10 000	이 거리(미터)만큼 평활화한 높이로 기복을 비추므로 협곡은 희미해지고 계곡과 산맥은 남습니다. 색상은 각 셀의 높이를 유지합니다. 0(없음)에서 10 000
+Lights the relief with a preset's sun, Z factor, shadows, sky and other light settings; its colours stay	사전 설정의 태양, Z 계수, 그림자, 하늘 및 기타 조명 설정으로 기복을 비춥니다. 색상은 그대로 유지됩니다
 LIKE	LIKE
 LIMIT	LIMIT
 Limit a field to coded values or a range.	필드를 코드 값이나 범위로 제한합니다.
@@ -2643,6 +2670,7 @@ Max %	최대 %
 Max Neighbors	최대 이웃 수
 Max X	최대 X
 Max Y	최대 Y
+Maximum	최댓값
 Maximum Zoom	최대 줌
 Maximum zoom	최대 줌
 MCP Relay	MCP 릴레이
@@ -2675,6 +2703,7 @@ Messages and failed requests from this session. Oldest entries are discarded whe
 Messages appear here.	메시지가 여기에 표시됩니다.
 Meters	미터
 Method	방법
+Metres	미터
 Metric	미터법
 MGRS	MGRS
 MGRS labels	MGRS 라벨
@@ -2937,6 +2966,7 @@ No products	제품이 없습니다
 No project changes to undo or redo.	실행 취소하거나 다시 실행할 프로젝트 변경 사항이 없습니다.
 No project opened or saved yet	아직 열거나 저장한 프로젝트가 없습니다
 No project sources are waiting for an S3 connection.	S3 연결을 기다리는 프로젝트 소스가 없습니다.
+no raster layer	래스터 레이어 없음
 No relationships (Data Design › Relationships)	관계 없음(데이터 디자인 › 관계)
 No relationships yet	아직 관계가 없습니다
 No reports yet. Publish › New Report lists the selected layer's records.	아직 보고서가 없습니다. 게시 › 새 보고서로 선택한 레이어의 레코드를 나열합니다.
@@ -2965,6 +2995,7 @@ No {format} here	이곳에는 {format}이(가) 없습니다
 NoData	NoData
 Nominatim	Nominatim
 None	없음
+None (1 each)	없음(각 1)
 None (public buckets)	없음(공개 버킷)
 None of these layers are polygon layers.	이 레이어들 중 폴리곤 레이어가 없습니다.
 none, a .duckdb file, or host=… dbname=… user=…	없음, .duckdb 파일 또는 host=… dbname=… user=…
@@ -3004,6 +3035,7 @@ Notebook Pane	노트북 창
 Nothing found	찾은 항목이 없습니다
 Nothing found where the map is	지도 위치에서 아무것도 찾지 못했습니다
 Nothing here	항목이 없습니다
+nothing is selected	선택된 항목 없음
 Nothing matches.	일치하는 항목이 없습니다.
 Nothing named {name} to rename	이름을 바꿀 {name}(이)라는 항목이 없습니다
 Nothing ran: the script has no commands.	실행된 것이 없습니다. 스크립트에 명령이 없습니다.
@@ -3025,6 +3057,7 @@ observer height m	관찰자 높이 m
 Ocean	바다
 Ocean Data Platform	Ocean Data Platform
 Ocean Data Platform…	Ocean Data Platform…
+octets {first} to {last}	옥텟 {first}~{last}
 OD Cost Matrix	OD 비용 행렬
 of a geometry that doesn't say	지정하지 않은 지오메트리의
 Off	끄기
@@ -3308,6 +3341,7 @@ Place a raster on the map from control points or the view.	기준점 또는 뷰�
 Placement	배치
 Places	장소
 Places (name, category, address, rating)	장소(이름, 범주, 주소, 평점)
+Plain	평야
 Plan a route between places and follow it turn by turn (Valhalla, on OpenStreetMap data).	장소 사이의 경로를 계획하고 턴바이턴으로 따라갑니다(Valhalla, OpenStreetMap 데이터 기반).
 Planar	평면
 Planar Navigation	평면 탐색
@@ -3386,6 +3420,7 @@ Presentation File	프레젠테이션 파일
 Presentation Pane	프레젠테이션 창
 Preserve Attributes	속성 유지
 Preset	사전 설정
+Preset name	사전 설정 이름
 Press a key combination to assign it. Escape cancels.	지정할 키 조합을 누르세요. Escape로 취소합니다.
 Press Load sources & plot first	먼저 소스 불러오기 및 그리기를 누르세요
 Preview and set up the report.	보고서를 미리 보고 설정합니다.
@@ -3450,6 +3485,7 @@ Publication Layout	출판용 레이아웃
 Publish	게시
 Publish to Source	원본에 게시
 Publish › Output	게시 › 출력
+Put the editor back in the side pane	편집기를 사이드 창으로 되돌리기
 Put the instance in Server, not in Options	인스턴스는 옵션이 아니라 서버에 입력하세요
 Put the layer back as it was then	레이어를 그 시점의 상태로 되돌리기
 Put this layer's moved labels back where their classes place them.	이 레이어에서 이동한 라벨을 클래스가 배치하는 위치로 되돌립니다.
@@ -3507,6 +3543,7 @@ Read Connection File	연결 파일 읽기
 Read error	읽기 오류
 Read features	피처를 읽었습니다
 Read features of {layer}	{layer}의 피처를 읽었습니다
+Read from	읽는 위치
 read parameters must be an object	read 매개변수는 객체여야 합니다
 Read the bands picked for the view (at most about 6 km a side)	뷰에 선택한 밴드를 읽습니다(한 변 최대 약 6 km)
 Read the map's layers and features	지도의 레이어 및 피처 읽기
@@ -3517,6 +3554,7 @@ Reading a granule's files needs an Earthdata Login token, which works for every 
 Reading dates…	날짜 읽는 중…
 Reading for {command}…	{command}을(를) 위해 읽는 중…
 Reading full-resolution spectral point…	전체 해상도 분광 포인트를 읽는 중…
+Reading full-resolution spectral zone…	최대 해상도 분광 존 읽는 중…
 Reading in place…	제자리에서 읽는 중…
 Reading JAXA Earth's catalog…	JAXA Earth 카탈로그를 읽는 중…
 Reading original image grid…	원본 이미지 격자를 읽는 중…
@@ -3538,6 +3576,7 @@ Reads the map	지도 읽기
 Reality Mapping	실감 매핑
 Received tile {z}/0/0.	타일 {z}/0/0을 받았습니다.
 Recent	최근 항목
+Recent Projects	최근 프로젝트
 Recently used	최근 사용
 Record Task	태스크 기록
 Recorded Task	기록된 태스크
@@ -3577,6 +3616,7 @@ Relationship	관계
 Relationship name	관계 이름
 Relationships	관계
 Release	릴리스
+Relief Preset	기복 사전 설정
 Reload	다시 불러오기
 Reload\nData	데이터\n다시 불러오기
 Reload Data	데이터 다시 불러오기
@@ -3603,10 +3643,12 @@ Remove Folder	폴더 제거
 Remove From Current Selection	현재 선택에서 제거
 Remove from Favourites	즐겨찾기에서 제거
 Remove From Group	그룹에서 제거
+Remove from Recent Projects	최근 프로젝트에서 제거
 Remove GeoLibre Tool Translations	GeoLibre 도구 번역 제거
 Remove Group	그룹 제거
 Remove Keyframe	키프레임 제거
 Remove Label Class	라벨 클래스 제거
+Remove Preset	사전 설정 제거
 Remove Section	섹션 제거
 Remove shortcut	단축키 제거
 Remove Table	테이블 제거
@@ -3620,6 +3662,7 @@ Remove Tile Layer	타일 레이어 제거
 Remove token	토큰 제거
 Remove translations	번역 제거
 Remove {name}	{name} 제거
+Remove {name} from Recent Projects	최근 프로젝트에서 {name} 제거
 Removed {id}.	{id}을(를) 제거했습니다.
 Removed {name}	{name}을(를) 제거했습니다
 Removes the parts of input features that fall inside erase polygons.	입력 피처 중 지우기 폴리곤 안에 있는 부분을 제거합니다.
@@ -3708,9 +3751,11 @@ Ribbon	리본
 Right	오른쪽
 Right-click a source to add it here	원본을 마우스 오른쪽 버튼으로 클릭하여 여기에 추가
 Right-click for more	마우스 오른쪽 버튼을 클릭하면 추가 작업
+Right-click to copy a link address	링크 주소를 복사하려면 마우스 오른쪽 버튼을 클릭하세요
 Rightarrow	Rightarrow
 Robinson	로빈슨 도법
 Rock on steep slopes	급경사의 암석
+Rolling hills (humid tropics)	완만한 구릉(습윤 열대)
 Rotate	회전
 Rotate (°)	회전(°)
 Rotate 90°	90° 회전
@@ -3834,11 +3879,13 @@ Save Map File	지도 파일 저장
 Save Model	모델 저장
 Save Notebook	노트북 저장
 save or load a pane set by name	이름으로 창 세트 저장 또는 불러오기
+Save Preset	사전 설정 저장
 Save Project	프로젝트 저장
 Save project	프로젝트 저장
 Save Project As	프로젝트를 다른 이름으로 저장
 Save Project As…	프로젝트를 다른 이름으로 저장…
 Save Project Template	프로젝트 템플릿 저장
+Save Relief Preset	기복 사전 설정 저장
 Save Style Items	스타일 항목 저장
 Save Task Item	태스크 항목 저장
 Save the active map (with its data) as a map file.	활성 지도를 (데이터와 함께) 지도 파일로 저장합니다.
@@ -3895,6 +3942,7 @@ Saved {name}.	{name}을(를) 저장했습니다.
 Saved {path}	{path}을(를) 저장했습니다
 Saves the layer's edits to its table in one transaction. When a row you changed or deleted was changed or deleted in the database since it was loaded, or a new row's key is taken, nothing is saved and the rows are listed.	레이어의 편집을 하나의 트랜잭션으로 테이블에 저장합니다. 변경하거나 삭제한 행이 불러온 뒤 데이터베이스에서 변경 또는 삭제되었거나 새 행의 키가 이미 사용 중이면 아무것도 저장되지 않고 해당 행이 나열됩니다.
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	레이어의 편집을 하나의 트랜잭션으로 GeoPackage 파일의 테이블에 저장합니다. 변경하거나 삭제한 행이 불러온 뒤 파일에서 변경 또는 삭제되었으면 아무것도 저장되지 않고 해당 행이 나열됩니다. 프로젝트를 저장하면 편집은 프로젝트에만 보관되고, 내보내기는 새 파일을 씁니다.
+Saves this relief's light under the name, for any map	이 기복의 조명을 이 이름으로 저장하여 어느 지도에서나 사용합니다
 SAVI (vegetation over soil)	SAVI(토양 보정 식생)
 Saving to a file of your choice isn't available here on Android yet.	Android에서는 아직 여기서 원하는 파일에 저장할 수 없습니다.
 Saving to a file of your choice isn't available here on iOS yet.	iOS에서는 아직 여기서 원하는 파일에 저장할 수 없습니다.
@@ -3912,6 +3960,7 @@ Scene	장면
 Score threshold	점수 임계값
 Score two rasters 1–10 and weight them	두 래스터를 1–10점으로 평가하고 가중치 부여
 Script	스크립트
+Script in Its Own Window	별도 창의 스크립트
 Script Results	스크립트 결과
 Scroll the ribbon left	리본을 왼쪽으로 스크롤
 Scroll the ribbon right	리본을 오른쪽으로 스크롤
@@ -4262,9 +4311,11 @@ Snap Point	스냅 지점
 Snapping	스냅
 Snow	눈
 Socrata	Socrata
+Soft for print	인쇄용 부드럽게
 Solid	실선
 Some images aren't shown: the notebook's images use all the memory set aside for them.	일부 이미지가 표시되지 않습니다. 노트북 이미지가 할당된 메모리를 모두 사용하고 있습니다.
 Some of the project's S3 sources wait for you to choose the saved connection that reads them	프로젝트의 일부 S3 소스가 이를 읽을 저장된 연결을 선택하기를 기다리고 있습니다
+Some settings changed in this session weren't saved as RustGIS closed: {why}.	RustGIS가 닫힐 때 이 세션에서 변경된 일부 설정이 저장되지 않았습니다: {why}.
 something assumed	무언가 가정됨
 Sort	정렬
 Sort by	정렬 기준
@@ -4295,6 +4346,7 @@ Spectral profile	분광 프로파일
 Spectral read cancelled.	분광 읽기를 취소했습니다.
 Spectral read discarded: the project, map or chosen raster changed.	분광 읽기를 버렸습니다. 프로젝트, 지도 또는 선택한 래스터가 바뀌었습니다.
 Spectral read failed: {error}	분광 읽기 실패: {error}
+Spectral zone result discarded: its raster or polygon changed.	분광 존 결과를 버렸습니다: 래스터나 폴리곤이 변경되었습니다.
 Speed	속도
 Speed Display	속도 표시
 Spike Height	스파이크 높이
@@ -4364,6 +4416,7 @@ Stack another marker on top	위에 다른 마커 쌓기
 Stack another stroke on top	위에 다른 선 쌓기
 Stack by	누적 기준
 Stack on the current basemaps	현재 배경지도 위에 겹치기
+Stack the text on two lines when it doesn't fit	텍스트가 맞지 않으면 두 줄로 나누어 표시
 Standalone Tables	독립 테이블
 Standard Deviation	표준편차
 Star	별
@@ -4520,10 +4573,12 @@ Text Symbol	텍스트 심볼
 Text typed for a graphic on another map or project was not saved.	다른 지도나 프로젝트의 그래픽에 입력한 텍스트는 저장되지 않았습니다.
 Text typed for a graphic that is no longer there was not saved.	더 이상 없는 그래픽에 입력한 텍스트는 저장되지 않았습니다.
 Text, e.g. "name" || ' (' || round("pop" / 1e6, 1) || ' M)', in place of the field; size in points, color as '#RRGGBB', angle in degrees clockwise. Empty: the field's or the class's own.	필드 대신 사용할 텍스트(예: "name" || ' (' || round("pop" / 1e6, 1) || ' M)'). 크기는 포인트, 색상은 '#RRGGBB', 각도는 시계 방향 도 단위입니다. 비어 있으면: 필드 또는 클래스 자체의 값.
+Texture	텍스처
 Texture Shading	텍스처 음영
 Th	목
 That approval was no longer waiting, so nothing was run or declined.	해당 승인은 더 이상 대기 중이 아니어서 아무것도 실행되거나 거부되지 않았습니다.
 That connection would create a loop.	이 연결은 순환을 만듭니다.
+That model is unavailable now.	해당 모델은 지금 사용할 수 없습니다.
 the 100 km square letters aren't used in this zone	이 구역에서는 100 km 정사각형 문자를 사용하지 않습니다
 The active project or map changed; reopen Define Projection for the intended layer.	활성 프로젝트 또는 지도가 변경되었습니다. 대상 레이어에 대해 '투영 정의'를 다시 여세요.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	활성 프로젝트 또는 지도가 변경되었습니다. 대상 레이어에 대해 GeoPackage 대화 상자를 다시 여세요.
@@ -4534,6 +4589,10 @@ the address answered with a document that is not this item ({found})	주소가 �
 the address answered with an item of another collection ({found})	주소가 다른 컬렉션의 항목으로 응답했습니다({found})
 The address fields are empty in every row.	모든 행에서 주소 필드가 비어 있습니다.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	주소의 기타 옵션(작성된 그대로, 예: encrypt=strict 또는 ca=…): 주소에 그대로 남습니다.
+The agent did not confirm the model change.	에이전트가 모델 변경을 확인하지 않았습니다.
+The agent session closed.	에이전트 세션이 닫혔습니다.
+The agent stopped before it could start.	에이전트가 시작하기 전에 중지되었습니다.
+The agent's requests that offer a one-time approval are allowed automatically.	일회성 승인을 제안하는 에이전트의 요청은 자동으로 허용됩니다.
 The AI Assistant is off. Pictures not attached: {n}.	AI 어시스턴트가 꺼져 있습니다. 첨부되지 않은 그림: {n}개.
 The AI Assistant's conversation is kept until RustGIS closes: turn the extension on again to see it.	AI 어시스턴트의 대화는 RustGIS를 닫을 때까지 유지됩니다. 확장 기능을 다시 켜면 볼 수 있습니다.
 The AI Assistant's full access ended.	AI 어시스턴트의 전체 액세스가 종료되었습니다.
@@ -4571,6 +4630,9 @@ The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Ser
 The country list couldn't be read ({e}): type a country's code	국가 목록을 읽을 수 없습니다({e}): 국가 코드를 입력하세요
 The current elevation stays in effect while you edit inputs. Click Apply elevation to apply the value and units.	입력을 편집하는 동안에는 현재 고도가 그대로 적용됩니다. 값과 단위를 적용하려면 고도 적용을 클릭하세요.
 The cursor's line and column, and how many characters are selected	커서의 줄과 열, 그리고 선택된 문자 수
+The data sources aren't saved yet: another copy of RustGIS keeps its preferences busy. Trying again.	데이터 원본이 아직 저장되지 않았습니다: 다른 RustGIS 인스턴스가 기본 설정을 사용 중입니다. 다시 시도합니다.
+The data sources aren't saved: a newer RustGIS saved them in a form this version can't read, so they are kept as they are.	데이터 원본이 저장되지 않았습니다: 최신 RustGIS가 이 버전에서 읽을 수 없는 형식으로 저장했으므로 그대로 유지됩니다.
+The data sources changed in this session weren't saved as RustGIS closed: {why}.	RustGIS가 닫힐 때 이 세션에서 변경된 데이터 원본이 저장되지 않았습니다: {why}.
 The database's table names for completion couldn't be read: {reason}	완성용 데이터베이스 테이블 이름을 읽을 수 없습니다: {reason}
 The dataset has nothing RustGIS can add	이 데이터 세트에는 RustGIS가 추가할 수 있는 것이 없습니다
 the deletion	삭제
@@ -4601,6 +4663,7 @@ The grid already has the basemap's color	격자가 이미 배경지도의 색상
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	격자 숫자는 0~10개의 짝수 자릿수여야 하며, 절반은 동향 거리, 절반은 북향 거리입니다
 The grid's color and opacity	격자의 색상과 불투명도
 the hash stopped	해시가 중단되었습니다
+The heat map's radius, weight, maximum and colours.	히트 맵의 반경, 가중치, 최댓값 및 색상입니다.
 The history jump stopped because the project changed.	프로젝트가 바뀌어 기록 이동이 중지되었습니다.
 The image changed or was removed. Select it again or reload its grid.	이미지가 바뀌었거나 제거되었습니다. 다시 선택하거나 격자를 다시 불러오세요.
 The image changed. Reload its grid before drawing.	이미지가 바뀌었습니다. 그리기 전에 격자를 다시 불러오세요.
@@ -4655,7 +4718,6 @@ The map's UTM zone, else the frame's	지도의 UTM 존, 그렇지 않으면 프�
 The map's view takes {n} of Overture's {ty} files (up to {max}): zoom in, or add the theme as map tiles	지도 보기에 Overture {ty} 파일 {n}개가 필요합니다(최대 {max}): 확대하거나 테마를 지도 타일로 추가하세요
 The map's, else its UTM zone	지도의 좌표계, 그렇지 않으면 UTM 존
 The marker to change is no longer there	변경할 마커가 더 이상 없습니다
-the MCP relay couldn't start	MCP 릴레이를 시작할 수 없습니다
 The MCP relay couldn't start; agents can still use the file bridge. Click to turn agents off	MCP 릴레이를 시작할 수 없습니다. 에이전트는 계속 파일 브리지를 사용할 수 있습니다. 클릭하면 에이전트를 끕니다
 The menu bar keeps that key: choose another.	메뉴 모음이 해당 키를 사용합니다. 다른 키를 선택하세요.
 The message is in the message box, above what was being written: send it from there.	메시지는 작성 중이던 내용 위의 메시지 상자에 있습니다. 그곳에서 보내세요.
@@ -4674,6 +4736,7 @@ The next page link was refused: it points where this search may not read, so onl
 the NLDI's answer isn't UTF-8 text	NLDI의 응답이 UTF-8 텍스트가 아닙니다
 the northing doesn't fall in the latitude band given	북향 거리가 지정한 위도대 안에 있지 않습니다
 The notes are cut here: the release page has all of them.	노트가 여기서 잘렸습니다. 전체 내용은 릴리스 페이지에 있습니다.
+The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings.	에이전트 창의 이전 자동 승인 설정은 폐지되었으며, 이제 에이전트 창은 프로젝트 폴더에서 시작합니다. 자동 승인을 사용하려면 어시스턴트 설정의 에이전트 액세스에서 전체 액세스를 선택하세요.
 The one waiting after it was left too	그 뒤에 대기 중이던 1개도 포기되었습니다
 the open project has unsaved changes: save them before recovering other work	열린 프로젝트에 저장하지 않은 변경 내용이 있습니다. 다른 작업을 복구하기 전에 저장하세요
 The open project has unsaved changes: save them, then recover this copy.	열린 프로젝트에 저장하지 않은 변경 내용이 있습니다. 저장한 뒤 이 사본을 복구하세요.
@@ -4731,6 +4794,8 @@ The reply stopped early ({reason}).	응답이 일찍 중단되었습니다({reas
 The request failed.	요청이 실패했습니다.
 The result wired into this output is added to the map under this name.	이 출력에 연결된 결과는 이 이름으로 지도에 추가됩니다.
 The room this class's labels keep free of other labels.	이 클래스의 라벨이 다른 라벨과의 사이에 비워 두는 여백입니다.
+The same ground at every zoom.	모든 줌에서 같은 지면 크기입니다.
+The same size on the screen at every zoom.	모든 줌에서 화면상 같은 크기입니다.
 The sample tile changes the connection's origin. Use a concrete hostname to test with a saved login.	샘플 타일이 연결의 출처(origin)를 바꿉니다. 저장된 로그인으로 테스트하려면 구체적인 호스트 이름을 사용하세요.
 The saved arrangements of publication layouts can't be read: they are left as they are, and arrangements saved now last only until the app closes.	출판용 레이아웃의 저장된 배열을 읽을 수 없습니다. 그대로 두며, 지금 저장한 배열은 앱을 닫을 때까지만 유지됩니다.
 The saved favourite arrangement of publication layouts can't be used ({why}), so "classic" is used.	저장된 출판용 레이아웃의 즐겨찾는 배열을 사용할 수 없어({why}) "classic"을 사용합니다.
@@ -4745,6 +4810,7 @@ The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS us
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	저장된 월드뷰 '{code}'은(는) 이 버전에서 알 수 없으므로 새로 선택할 때까지 무시됩니다
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	저장된 월드뷰 상세도 '{code}'은(는) 이 버전에서 알 수 없으므로 단순화된 국경을 사용합니다
 The scale the layer's symbol and label sizes are set for. At other scales they grow and shrink with the map, as on paper.	레이어의 심볼과 라벨 크기가 맞춰진 축척입니다. 다른 축척에서는 종이 지도처럼 지도와 함께 커지거나 작아집니다.
+The script is in a window of its own.	스크립트가 별도의 창에 있습니다.
 The script, for the Script pane	스크립트 창용 스크립트
 The search area has no point, line or polygon to search with	검색 영역에 검색할 포인트, 라인 또는 폴리곤이 없습니다
 The search area is still loading: search when it has finished	검색 영역을 아직 불러오는 중입니다. 완료되면 검색하세요
@@ -4771,6 +4837,7 @@ The session login could not be used. Enter it again.	세션 로그인을 사용�
 The Shapefile's files download as one zip.	Shapefile의 파일은 하나의 zip으로 다운로드됩니다.
 The share of each cell covered by fields, for the zoomed-out view	축소된 뷰를 위한, 각 셀에서 농지가 차지하는 비율
 The share of the colour a slope turned fully from the sun keeps, from 0 to 1	태양을 완전히 등진 경사면이 유지하는 색상의 비율(0에서 1)
+The shortcut editor in the main window waits for an answer.	기본 창의 단축키 편집기가 응답을 기다리고 있습니다.
 The sign-in expired or was revoked. Sign in again.	로그인이 만료되었거나 취소되었습니다. 다시 로그인하세요.
 The sign-in expired. Sign in again.	로그인이 만료되었습니다. 다시 로그인하세요.
 The sign-in is kept in the system keychain, never in the app's settings or a project file.	로그인 정보는 시스템 키체인에 보관되며 앱 설정이나 프로젝트 파일에는 저장되지 않습니다.
@@ -4784,6 +4851,7 @@ The start-up project {path} isn't a RustGIS project file.	시작 프로젝트 {p
 The step's layer {name} isn't in the map.	단계의 레이어 {name}이(가) 지도에 없습니다.
 The store has no variables with two or more dimensions.	저장소에 2차원 이상의 변수가 없습니다.
 the store is gone	저장소가 없어졌습니다
+the stored sources couldn't be read	저장된 원본을 읽을 수 없었습니다
 The summary couldn't start: {error}	요약을 시작할 수 없습니다: {error}
 The summary failed unexpectedly	요약이 예기치 않게 실패했습니다
 The summary finished after another project was opened, so it wasn't added	다른 프로젝트를 연 뒤에 요약이 완료되어 추가되지 않았습니다
@@ -4793,6 +4861,7 @@ The system keychain is unavailable, so this sign-in won't be remembered: it last
 The system keychain is unavailable.	시스템 키체인을 사용할 수 없습니다.
 The system refused a thread to do this on ({error}); try again	시스템이 이 작업을 위한 스레드를 거부했습니다({error}). 다시 시도하세요
 the system refused a thread to read them on ({error})	시스템이 그것을 읽을 스레드를 거부했습니다({error})
+the table's last edit is still being made: delete once it has finished	테이블의 마지막 편집이 아직 진행 중입니다: 완료된 후 삭제하세요
 The task's steps changed, so the step being edited was closed: edit it again.	태스크 단계가 변경되어 편집 중인 단계를 닫았습니다. 다시 편집하세요.
 The tile URL has an unsupported placeholder.	타일 URL에 지원되지 않는 자리 표시자가 있습니다.
 The time series couldn't start: {error}	시계열을 시작할 수 없습니다: {error}
@@ -4844,6 +4913,7 @@ These diagnostics help someone find what went wrong: this RustGIS and computer, 
 These layers share no numeric field.	이 레이어들에는 공통 숫자 필드가 없습니다.
 Thesis figure, full page (160 × 225 mm)	학위 논문 그림, 전체 페이지(160 × 225 mm)
 Thesis figure, half page (160 × 110 mm)	학위 논문 그림, 반 페이지(160 × 110 mm)
+they couldn't be written	쓸 수 없었습니다
 Thin	솎아내기
 Thinking…	생각 중…
 Third-party licences	타사 라이선스
@@ -4901,7 +4971,6 @@ This platform does not report the system theme	이 플랫폼은 시스템 테마
 This plugin can:	이 플러그인이 할 수 있는 작업:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	이 플러그인은 RustGIS 샌드박스 밖에서 컴퓨터의 프로그램으로 실행됩니다. 파일 읽기 및 변경, 네트워크 사용, 다른 프로그램 실행 등 사용자가 할 수 있는 모든 작업을 할 수 있습니다. 작성자를 신뢰하는 경우에만 설치하세요.
 This project	이 프로젝트
-This project isn't saved, so it has no folder: the assistant asks, as at Ask.	이 프로젝트는 저장되지 않아 폴더가 없습니다. 어시스턴트는 “묻기”일 때처럼 확인을 요청합니다.
 This project uses a connection for {origin} that is not saved on this computer.	이 프로젝트는 이 컴퓨터에 저장되지 않은 {origin} 연결을 사용합니다.
 This read was already started	이 읽기는 이미 시작되었습니다
 This release has no installer for this computer: get it from the release page.	이 릴리스에는 이 컴퓨터용 설치 프로그램이 없습니다. 릴리스 페이지에서 받으세요.
@@ -4968,6 +5037,7 @@ Tolls	유료 도로
 Too large to read whole: it can only be linked.	너무 커서 전체를 읽을 수 없습니다. 연결만 할 수 있습니다.
 Too many DXF pickers are open; close one before choosing another drawing	열린 DXF 선택기가 너무 많습니다. 다른 도면을 선택하기 전에 하나를 닫으세요
 Too many matches to replace at once (more than {n})	한 번에 바꾸기에는 일치 항목이 너무 많습니다({n}개 초과)
+Too many separate row ranges. Delete in smaller groups.	분리된 행 범위가 너무 많습니다. 더 작은 그룹으로 나누어 삭제하세요.
 Too many shortcut changes to save.	저장할 단축키 변경 사항이 너무 많습니다.
 Too many shortcut changes to save. Changes apply only to this session.	단축키 변경이 너무 많아 저장할 수 없습니다. 변경 내용은 이 세션에만 적용됩니다.
 Tool Gallery	도구 갤러리
@@ -5040,6 +5110,7 @@ Turn the time slider off: every feature shows again.	시간 슬라이더 끄기:
 Turned further, clockwise	시계 방향으로 더 돌리기
 Turns a field's values into fields: a row for each combination of the row fields' values, a column for each value of the pivot field.	필드 값을 필드로 바꿉니다. 행 필드 값의 조합마다 행 하나, 피벗 필드 값마다 열 하나를 만듭니다.
 Turns a table's addresses into points: each row's address fields are joined with commas (such as street, city, country) and looked up. OpenStreetMap's public Nominatim and Photon take up to 100 addresses a run, one a second; Census (U.S. street addresses) takes up to 10,000, one a second; PDOK and a server of your own take more.	테이블의 주소를 포인트로 바꿉니다: 각 행의 주소 필드를 쉼표로 이어(도로, 도시, 국가 등) 조회합니다. OpenStreetMap의 공개 Nominatim과 Photon은 한 번 실행에 주소 100개까지 초당 하나씩, Census(미국 도로명 주소)는 10,000개까지 초당 하나씩 처리합니다. PDOK와 자체 서버는 더 많이 처리합니다.
+Turns the light, at most this many degrees, toward the faces of the major landforms, so a ridge along the light is lit across rather than lost; 0 (one light) to 45	주요 지형의 면을 향해 조명을 최대 이 각도만큼 돌려, 조명 방향을 따라 놓인 능선이 사라지지 않고 가로질러 비춰지게 합니다. 0(단일 조명)에서 45까지
 Turns the view about its centre, keeping its scale and pitch, and writes a frame a step: a .gif loops, a .zip holds the frames as PNGs.	축척과 기울기를 유지한 채 뷰를 중심 기준으로 돌리며 단계마다 프레임을 씁니다: .gif는 반복 재생되고, .zip은 프레임을 PNG로 담습니다.
 Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.	{name}(이)라는 이름의 레이어가 두 개 있습니다. 단계는 이름으로 지정하므로 첫 번째 레이어에서 재생됩니다. 구분하려면 하나의 이름을 바꾸세요.
 two surfaces share a name	두 화면의 이름이 같습니다
@@ -5151,6 +5222,7 @@ Use the File's Credit	파일의 출처 사용
 Use the form instead	대신 양식 사용
 Use the Layer's Strokes	레이어의 선 사용
 Use the Touch Interface	터치 인터페이스 사용
+Use theme color	테마 색상 사용
 User	사용자
 Username	사용자 이름
 Username and password	사용자 이름과 비밀번호
@@ -5291,6 +5363,7 @@ When a coordinate system's most accurate datum transformation needs a grid RustG
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use when this is off: to stop using them, delete the datum-grids folder in RustGIS's app data and start RustGIS again (grids installed for PROJ are still used).	좌표계의 가장 정확한 데이텀 변환에 RustGIS에 없는 격자가 필요하면 PROJ의 격자 서버(cdn.proj.org)에서 다운로드합니다. 끄더라도 이미 다운로드한 격자는 계속 사용됩니다. 사용을 중지하려면 RustGIS 앱 데이터의 datum-grids 폴더를 삭제하고 RustGIS를 다시 시작하세요(PROJ용으로 설치된 격자는 계속 사용됨).
 When a file holds several layers, choose the ones to add instead of adding them all.	파일에 레이어가 여러 개 있으면 모두 추가하는 대신 추가할 레이어를 선택합니다.
 When its place is taken, the label tries the other places round the point, corners first.	자리가 차 있으면 라벨은 포인트 주변의 다른 위치를 모서리부터 시도합니다.
+When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	라벨이 한 줄로는 어디에도 맞지 않으면 공백에서 텍스트를 두 줄로 나누어 같은 위치를 시도합니다. 한 단어, 이미 여러 줄인 텍스트, 수동으로 옮긴 라벨, 모든 라벨을 표시하는 클래스에는 적용되지 않으며, 선에 직각인 라벨이나 가이드를 찾은 경우 가이드를 따르는 라벨에도 적용되지 않습니다.
 WHERE	WHERE
 Where	조건
 Where a raster's values are in a range:	래스터 값이 범위 안에 있는 곳:
@@ -5417,6 +5490,8 @@ Zarr…	Zarr…
 Zonal Statistics	구역 통계
 Zone Field	존 필드
 Zone Fields	구역 필드
+Zone means: {zone} (1 pixel)	존 평균: {zone}(1픽셀)
+Zone means: {zone} ({pixels} pixels)	존 평균: {zone}({pixels}픽셀)
 Zone Polygons	구역 폴리곤
 Zoom	확대/축소
 Zoom about the pointer	포인터 기준 확대/축소

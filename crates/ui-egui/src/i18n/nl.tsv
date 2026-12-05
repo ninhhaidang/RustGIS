@@ -1,5 +1,6 @@
 # nl interface catalog: English<TAB>translation
  by 	 door
+"detached" is true or false	‘detached’ is true of false
 "instance" must be a layer's instance number, not {value}	"instance" moet het instantienummer van een laag zijn, niet {value}
 "layer" must be a layer's id or name, not {value}	"layer" moet de id of naam van een laag zijn, niet {value}
 '{b}' isn't a bucket name	‘{b}’ is geen bucketnaam
@@ -94,6 +95,7 @@ A line break wherever this occurs, left out (a space puts each word on its own l
 A line for the Script pane	Een regel voor het scriptvenster
 A line or polygon can't cross the 180° meridian: draw it in two parts, one on each side	Een lijn of polygoon kan de meridiaan van 180° niet kruisen: teken hem in twee delen, één aan elke kant
 A line, or markers or hash marks along it	Een lijn, of markeringen of dwarsstreepjes erlangs
+A lone point of weight 1 gives 1 at its centre.	Een los punt met gewicht 1 geeft 1 in zijn middelpunt.
 A magnifying lens that follows the pointer.	Een vergrootglas dat de aanwijzer volgt.
 A map frame outlines at most {max} other frames	Een kaartkader omlijnt hoogstens {max} andere kaders
 A map, feature or coverage service's address: WMS, WMTS, WFS, WCS, OGC API Features or Tiles, or an ArcGIS FeatureServer, MapServer, ImageServer or VectorTileServer (or a services directory, to browse).	Het adres van een kaart-, object- of coveragedienst: WMS, WMTS, WFS, WCS, OGC API Features of Tiles, of een ArcGIS FeatureServer, MapServer, ImageServer of VectorTileServer (of een dienstenmap, om te bladeren).
@@ -106,6 +108,7 @@ A named endpoint you can reuse. Passwords and keys last for this session unless 
 A named endpoint you can reuse. Passwords last for this session unless you choose to remember them in this computer's password store.	Een benoemd eindpunt dat je opnieuw kunt gebruiken. Wachtwoorden gelden voor deze sessie, tenzij je ze in de wachtwoordopslag van deze computer laat onthouden.
 A new GeoPackage	Een nieuw GeoPackage
 A new table in a GeoPackage	Een nieuwe tabel in een GeoPackage
+a newer RustGIS saved them in a form this version can't read	een nieuwere RustGIS heeft ze opgeslagen in een vorm die deze versie niet kan lezen
 A node cannot connect to itself.	Een knooppunt kan niet met zichzelf verbonden worden.
 A notebook of text and command cells.	Een notebook met tekst- en opdrachtcellen.
 a number is too large to read ({e})	een getal is te groot om te lezen ({e})
@@ -119,6 +122,7 @@ A project keeps at least one map	Een project houdt minstens één kaart
 A project save is already in progress.	Het project wordt al opgeslagen.
 A projected coordinate system.	Een geprojecteerd coördinatensysteem.
 A projected system such as EPSG:32616, or EPSG:4326 for degrees	Een geprojecteerd stelsel zoals EPSG:32616, of EPSG:4326 voor graden
+A question waits for its answer in the main window.	In het hoofdvenster wacht een vraag op antwoord.
 A raster file, read as the mosaic runs: it isn't added to the map	Een rasterbestand, gelezen terwijl het mozaïek loopt: het wordt niet aan de kaart toegevoegd
 a raster layer has no definition query or time binding: the Query and Time tabs are a feature layer's	een rasterlaag heeft geen definitiequery of tijdkoppeling: de tabbladen Query en Tijd horen bij een objectlaag
 A rectangle behind the text.	Een rechthoek achter de tekst.
@@ -152,6 +156,7 @@ a vector an image patch	één vector per beelduitsnede
 A WGS 84 UTM zone for MGRS labels, by its EPSG code (32632); empty: the map's when it is one, else the zone at the frame's centre.	Een WGS 84-UTM-zone voor MGRS-labels, via de EPSG-code (32632); leeg: die van de kaart als het er een is, anders de zone in het midden van het kader.
 A Zarr store (format 2 or 3) by its web address, with consolidated metadata, or a folder on this computer. A variable's map is read for the steps picked of its other dimensions, such as time.	Een Zarr-opslag (formaat 2 of 3) via het webadres, met geconsolideerde metadata, of een map op deze computer. De kaart van een variabele wordt gelezen voor de gekozen stappen van de andere dimensies, zoals tijd.
 A Zarr variable's values through time at points clicked on the map.	De waarden van een Zarr-variabele door de tijd op punten die op de kaart worden aangeklikt.
+A zone is a polygon layer's name or id.	Een zone is de naam of id van een polygoonlaag.
 A5 Grid	A5-raster
 About	Over
 About plugins	Over plugins
@@ -166,6 +171,7 @@ Accessibility	Toegankelijkheid
 Accessing the system keychain…	Systeemsleutelhanger openen…
 Account	Account
 Activate Map	Kaart activeren
+Adapt light to landforms	Licht aanpassen aan landvormen
 Add	Toevoegen
 Add\nData	Gegevens\ntoevoegen
 Add ({n})	Toevoegen ({n})
@@ -353,14 +359,13 @@ Administrative Boundaries	Bestuurlijke grenzen
 Aerial perspective	Luchtperspectief
 After	Erna
 After the event	Na de gebeurtenis
+Agent access	Toegang voor agents
 Agent input exceeds the protocol line limit.	De invoer van de agent overschrijdt de regellimiet van het protocol.
 Agent input pipe closed.	De invoerpipe van de agent is gesloten.
 Agent input queue is full or disconnected; stop the agent and try again.	De invoerwachtrij van de agent is vol of losgekoppeld; stop de agent en probeer het opnieuw.
+Agent stopped. Send a message to start a new session.	Agent gestopt. Stuur een bericht om een nieuwe sessie te starten.
 Agent threads	Agent-threads
 Agent threads stopped: {n}.	Gestopte agent-threads: {n}.
-Agent window access	Toegang voor agentvensters
-Agent windows also automatically allow requests from the agent that offer a one-time approval.	Agentvensters staan ook automatisch verzoeken van de agent toe die een eenmalige goedkeuring aanbieden.
-Agent windows now start at Ask. To use automatic approval, choose Full access under Agent window access in the Assistant settings.	Agentvensters starten nu op ‘Vragen’. Kies voor automatische goedkeuring ‘Volledige toegang’ onder ‘Toegang voor agentvensters’ in de instellingen van de assistent.
 Agent work	Agent work
 Agents have full access: they may run scripts, tasks, models and plugins. Click to stop the MCP relay	Agents hebben volledige toegang: ze mogen scripts, taken, modellen en plug-ins uitvoeren. Klik om de MCP-relay te stoppen
 Agents on this computer can still control RustGIS: that isn't part of the extension. Click its status in the status bar to stop it.	Agents op deze computer kunnen RustGIS nog steeds besturen: dat hoort niet bij de extensie. Klik op de status in de statusbalk om het te stoppen.
@@ -394,6 +399,7 @@ Allow this action?	Deze actie toestaan?
 Allow this agent's RustGIS action?	De RustGIS-actie van deze agent toestaan?
 Along lines	Langs lijnen
 Along Selected Line	Langs geselecteerde lijn
+Alpine	Alpien
 Also opens supported files and creates new exports in the saved project's folder.	Opent ook ondersteunde bestanden en maakt nieuwe exports in de map van het opgeslagen project.
 Also uses files, the internet, scripts and installed plugins until RustGIS closes. Protected files, SQL and changes to app settings still ask.	Gebruikt ook bestanden, het internet, scripts en geïnstalleerde plugins tot RustGIS sluit. Voor beschermde bestanden, SQL en wijzigingen aan app-instellingen wordt nog steeds gevraagd.
 Alt+	Alt+
@@ -432,6 +438,7 @@ Animated GIF or PNG frames (zip)	Geanimeerde GIF of PNG-frames (zip)
 Animation	Animatie
 Annotate	Annoteren
 Annotation export uses GeoJSON.	Annotaties worden geëxporteerd als GeoJSON.
+another copy of RustGIS kept its preferences busy	een andere kopie van RustGIS hield de voorkeuren bezet
 Another dropped file wasn't opened: drop it again once you've answered about the unsaved changes.	Een ander neergezet bestand is niet geopend: zet het opnieuw neer zodra u de vraag over de niet-opgeslagen wijzigingen hebt beantwoord.
 Another layer has a listed layer's name: rename one of them	Een andere laag heeft de naam van een vermelde laag: hernoem een van beide
 Another project is open now: open the dialog again from its table.	Er is nu een ander project geopend: open het dialoogvenster opnieuw vanuit de tabel daarvan.
@@ -455,6 +462,7 @@ Apply Shape Conversion	Vormconversie toepassen
 Apply Style	Stijl toepassen
 Apply to layers	Op lagen toepassen
 Apply to the selected layer	Toepassen op de geselecteerde laag
+Apply…	Toepassen…
 Approve agents' actions without asking	Acties van agents goedkeuren zonder te vragen
 Approximate local-distance selection. The retained geographic prefilter can exclude features near the outline.	Benaderende selectie op lokale afstand. Het behouden geografische voorfilter kan objecten nabij de omtrek uitsluiten.
 ArcGIS	ArcGIS
@@ -495,9 +503,11 @@ Asking NASA's CMR…	NASA's CMR raadplegen…
 Asking the catalog…	Catalogus bevragen…
 Asking the map service…	Kaartdienst bevragen…
 Asking the NLDI…	De NLDI raadplegen…
+Asks before opening or writing files until the project is saved.	Vraagt eerst toestemming voor het openen of schrijven van bestanden totdat het project is opgeslagen.
 Asset	Asset
 Assets	Assets
 Assign Escape	Escape toewijzen
+Assistant has full access	Assistent heeft volledige toegang
 Assistant settings	Instellingen van de assistent
 Assistant: full access	Assistent: volledige toegang
 At both ends	Aan beide uiteinden
@@ -510,6 +520,7 @@ At the end	Aan het einde
 At the start	Aan het begin
 At vertices	Op hoekpunten
 Atlas	Atlas
+Attach	Vastzetten
 Attach a picture (PNG, JPEG or WebP), or paste one into the message box	Een afbeelding (PNG, JPEG of WebP) bijvoegen, of er een in het berichtvak plakken
 Attachments	Bijlagen
 Attribute\nTable	Attributen-\ntabel
@@ -606,6 +617,7 @@ Bottom	Onder
 Bound to the time slider	Gekoppeld aan de tijdschuifregelaar
 Boundaries…	Grenzen…
 Bounding\nGeometry	Begrenzende\ngeometrie
+Box	Begrenzingsvak
 Box Construction	Rechthoekconstructie
 Brazil	Brazilië
 Break the text into lines at spaces to fit the width of its box	De tekst op spaties over regels verdelen zodat hij in de breedte van zijn kader past
@@ -616,6 +628,7 @@ Bring a field package's edits and photos back to the offline area it was made fr
 Bring Back	Terughalen
 Bring Back Edits	Bewerkingen terughalen
 Bring Forward	Naar voren
+Bring it back	Terughalen
 Bring this bookmark's map into view to update it	Breng de kaart van deze bladwijzer in beeld om hem bij te werken
 Bring to Front	Naar voorgrond
 Browse	Bladeren
@@ -641,7 +654,6 @@ Build	Bouwen
 Build a surface model and mesh from elevation rasters	Een oppervlaktemodel en mesh bouwen uit hoogterasters
 Build Mosaic	Mozaïek bouwen
 Built in	Ingebouwd
-Built-in assistant has full access	De ingebouwde assistent heeft volledige toegang
 Bundle the active map and its data.	De actieve kaart en de gegevens ervan bundelen.
 Bundle the geoprocessing history with the layers it made.	De geoverwerkingsgeschiedenis bundelen met de lagen die ze heeft gemaakt.
 Bundle the project and its data into one file to share.	Het project en de gegevens ervan bundelen in één bestand om te delen.
@@ -851,10 +863,12 @@ Clear search	Zoekopdracht wissen
 Clear Selection	Selectie wissen
 Clear selection	Selectie wissen
 Clear Session Log	Sessielogboek wissen
+Clear Spectral Zone Result	Spectraal zoneresultaat wissen
 Clear the filter to reorder	Wis het filter om de volgorde te wijzigen
 Clear the selection in every layer.	De selectie in alle lagen wissen.
 Clear the selection.	De selectie wissen.
 Clear Visibility Range	Zichtbaarheidsbereik wissen
+Clear zone result	Zoneresultaat wissen
 Clearance	Vrije ruimte
 Click a feature, then drag its vertices · click an edge to add one	Klik op een object en sleep daarna de hoekpunten · klik op een rand om er een toe te voegen
 Click a point on the map	Klik op een punt op de kaart
@@ -916,6 +930,7 @@ Close thread	Thread sluiten
 Close without applying the preview and stop any pending fit. Use Undo after applying a conversion.	Sluiten zonder het voorbeeld toe te passen en elke lopende passing stoppen. Gebruik Ongedaan maken na het toepassen van een conversie.
 Close {name}	{name} sluiten
 Closest	Dichtstbij
+Coastal plain and escarpment	Kustvlakte en steilrand
 Coded values, one per line: code=description	Gecodeerde waarden, één per regel: code=beschrijving
 Collapse or Expand the Ribbon	Lint samenvouwen of uitvouwen
 Collapse the ribbon	Lint samenvouwen
@@ -935,6 +950,8 @@ Colorbar	Kleurenbalk
 Colormap	Kleurenkaart
 Colors from the raster's own color table.	Kleuren uit de eigen kleurentabel van het raster.
 Colour ramps (RustGIS, QGIS, GDAL, GMT)	Kleurverlopen (RustGIS, QGIS, GDAL, GMT)
+Colour up to a density of your own, so maps of several places compare. Off: up to the densest place in the view.	Kleur tot een zelfgekozen dichtheid, zodat kaarten van verschillende plaatsen vergelijkbaar zijn. Uit: tot de dichtste plek in het beeld.
+Colours	Kleuren
 Column Statistics	Kolomstatistieken
 Columns	Kolommen
 Combinations from the box above, one per line	Combinaties uit het vak hierboven, één per regel
@@ -945,6 +962,7 @@ Comma-separated (optional)	Kommagescheiden (optioneel)
 Command\nSearch	Opdracht\nzoeken
 command is required	opdracht is vereist
 Command Search	Opdracht zoeken
+Command Search is open in the main window.	Opdracht zoeken is geopend in het hoofdvenster.
 Commands	Opdrachten
 Commands on the Plugins tab: {commands} · Tools in the Tools pane: {tools}	Opdrachten op het tabblad Plugins: {commands} · Gereedschappen in het gereedschappenvenster: {tools}
 Commands that change the project, or that name a file, folder or address, appear here.	Opdrachten die het project wijzigen of een bestand, map of adres noemen, verschijnen hier.
@@ -957,6 +975,7 @@ Compare two rasters	Twee rasters vergelijken
 Compass rose	Kompasroos
 Completed	Voltooid
 Condition	Voorwaarde
+Configure a model	Een model instellen
 Confirm uninstall	Verwijderen bevestigen
 Conflicts	Conflicten
 Conflicts: {area}	Conflicten: {area}
@@ -1148,6 +1167,7 @@ Cut a raster into web map tiles (XYZ PNG) with a viewer page.	Een raster in webk
 Cut Polygon	Polygoon knippen
 Cutoff	Grenswaarde
 Dark	Donker
+Darkens valleys and keeps ridges in the sun by the terrain's texture (its drainage and ridges, at every scale, with no light direction), from 0 (none) to 1	Maakt dalen donkerder en houdt ruggen in de zon volgens de textuur van het terrein (de afwatering en ruggen, op elke schaal, zonder lichtrichting), van 0 (geen) tot 1
 Dash	Streep
 Dash and gap lengths in points, in turn, such as 4 2. Empty for a solid line.	Streep- en tussenruimtelengten in punten, afwisselend, zoals 4 2. Leeg voor een doorgetrokken lijn.
 Dash-dot	Streep-punt
@@ -1264,6 +1284,7 @@ Destination key	Bestemmingssleutel
 Destinations	Bestemmingen
 Destinations ({operation}): {places}	Bestemmingen ({operation}): {places}
 Destinations to Find	Te vinden bestemmingen
+Detach	Losmaken
 Detail	Detail
 Detail (Alpha)	Detail (alfa)
 Details	Details
@@ -1417,7 +1438,7 @@ Draw on top of layers	Boven de lagen tekenen
 Draw one label of a text where features of this class with the same text lie closer than this.	Eén label van een tekst tekenen waar objecten van deze klasse met dezelfde tekst dichter bij elkaar liggen dan dit.
 Draw only polygon outlines, keeping their colors and widths.	Alleen polygoonomtrekken tekenen, met behoud van hun kleuren en breedtes.
 Draw point	Punt tekenen
-Draw points as bins coloured by how many fall in each.	Punten tekenen als vakken gekleurd naar het aantal in elk vak.
+Draw points as bins coloured by how many fall in each, or as a heat map.	Punten tekenen als vakken gekleurd naar het aantal in elk vak, of als heatmap.
 Draw polygon	Polygoon tekenen
 Draw polygons as outlines only.	Polygonen alleen als omtrek tekenen.
 Draw single-band rasters added from now on with this color scheme, stretch and resampling.	Rasters met één band die vanaf nu worden toegevoegd met dit kleurenschema, deze stretch en deze resampling tekenen.
@@ -1500,6 +1521,7 @@ Edit Status	Bewerkingsstatus
 Edit Steps	Stappen bewerken
 Edit Task Step	Taakstap bewerken
 Edit Text…	Tekst bewerken…
+Edit the script in a window of its own, with line numbers	Het script bewerken in een eigen venster, met regelnummers
 Edit the title and instructions	De titel en de instructies bewerken
 Edit Vertex	Hoekpunt bewerken
 Edit Vertices	Hoekpunten bewerken
@@ -1804,6 +1826,7 @@ Fit: minimum-area enclosing rectangle of the vertices in the chosen grid.	Passin
 Fitting in progress. Cancel is also available in the status bar.	Bezig met passen. Annuleren is ook beschikbaar in de statusbalk.
 Fix the problems listed below first	Los eerst de onderstaande problemen op
 Fixed	Vast
+Fixed maximum	Vast maximum
 Fixed Zoom In	Vast inzoomen
 Fixed Zoom Out	Vast uitzoomen
 Flat	Plat
@@ -2010,6 +2033,7 @@ Haze	Nevel
 Haze, fog, rain or snow over the map.	Nevel, mist, regen of sneeuw over de kaart.
 Head/Tail Breaks	Head/Tail Breaks
 Header name	Headernaam
+Heat Map	Heatmap
 Height	Hoogte
 Height (m)	Hoogte (m)
 Height (mm)	Hoogte (mm)
@@ -2068,6 +2092,7 @@ How close two labels of one text may be before the one placed later is left out.
 How dark the shadows the terrain casts are, from 0 (none) to 1, for the sun set above	Hoe donker de schaduwen van het terrein zijn, van 0 (geen) tot 1, voor de hierboven ingestelde zon
 How far the label sits from the line, to the text's nearest edge; 0 is on the line.	Hoe ver het label van de lijn staat, tot de dichtstbijzijnde rand van de tekst; 0 ligt op de lijn.
 How many cells around each cell its height is compared with, from 1 to 32	Met hoeveel cellen rond elke cel de hoogte ervan wordt vergeleken, van 1 tot 32
+How many values become classes; the rest are drawn as <all other values>	Hoeveel waarden klassen worden; de rest wordt getekend als <all other values>
 How much of each zone each class of polygons covers, with the classes' totals shared out to the zones by area.	Hoeveel van elke zone elke klasse polygonen bedekt, waarbij de totalen van de klassen naar oppervlakte over de zones worden verdeeld.
 How much the model thinks before it answers. More is slower and uses more of your plan.	Hoeveel het model nadenkt voordat het antwoordt. Meer is trager en gebruikt meer van je abonnement.
 How much the sky each cell sees, over the terrain around it, scales its ambient light, from 0 (not at all) to 1	Hoeveel hemel elke cel ziet boven het omliggende terrein, schaalt het omgevingslicht, van 0 (helemaal niet) tot 1
@@ -2113,6 +2138,7 @@ Image: {alt}	Afbeelding: {alt}
 Imagery	Beelden
 Imagery Sharing	Beelden delen
 Imagery Tools	Beeldgereedschappen
+Imagery › Image Analysis	Beelden › Beeldanalyse
 ImageServer	ImageServer
 Image…	Afbeelding…
 Imperial	Imperiaal
@@ -2445,6 +2471,7 @@ Light and Shadow	Licht en schaduw
 Light the extruded shapes from the north-west.	De geëxtrudeerde vormen vanuit het noordwesten belichten.
 Lighting	Belichting
 Lights the relief from its heights smoothed over this many metres, so gullies fade and valleys and ranges stay; the colours keep each cell's height. 0 (none) to 10 000	Belicht het reliëf vanuit de hoogten, afgevlakt over zoveel meter, zodat geulen vervagen en dalen en bergketens blijven; de kleuren behouden de hoogte van elke cel. 0 (geen) tot 10 000
+Lights the relief with a preset's sun, Z factor, shadows, sky and other light settings; its colours stay	Belicht het reliëf met de zon, Z-factor, schaduwen, hemel en andere lichtinstellingen van een voorinstelling; de kleuren blijven
 LIKE	LIKE
 LIMIT	LIMIT
 Limit a field to coded values or a range.	Een veld beperken tot gecodeerde waarden of een bereik.
@@ -2643,6 +2670,7 @@ Max %	Max %
 Max Neighbors	Max. buren
 Max X	Max. X
 Max Y	Max. Y
+Maximum	Maximum
 Maximum Zoom	Maximaal zoomniveau
 Maximum zoom	Maximaal zoomniveau
 MCP Relay	MCP-relay
@@ -2675,6 +2703,7 @@ Messages and failed requests from this session. Oldest entries are discarded whe
 Messages appear here.	Berichten verschijnen hier.
 Meters	Meter
 Method	Methode
+Metres	Meter
 Metric	Metrisch
 MGRS	MGRS
 MGRS labels	MGRS-labels
@@ -2937,6 +2966,7 @@ No products	Geen producten
 No project changes to undo or redo.	Geen projectwijzigingen om ongedaan te maken of opnieuw uit te voeren.
 No project opened or saved yet	Nog geen project geopend of opgeslagen
 No project sources are waiting for an S3 connection.	Er wachten geen projectbronnen op een S3-verbinding.
+no raster layer	geen rasterlaag
 No relationships (Data Design › Relationships)	Geen relaties (Gegevensontwerp › Relaties)
 No relationships yet	Nog geen relaties
 No reports yet. Publish › New Report lists the selected layer's records.	Nog geen rapporten. Publiceren › Nieuw rapport geeft de records van de geselecteerde laag weer.
@@ -2965,6 +2995,7 @@ No {format} here	Hier geen {format}
 NoData	NoData
 Nominatim	Nominatim
 None	Geen
+None (1 each)	Geen (elk 1)
 None (public buckets)	Geen (openbare buckets)
 None of these layers are polygon layers.	Geen van deze lagen is een polygoonlaag.
 none, a .duckdb file, or host=… dbname=… user=…	geen, een .duckdb-bestand, of host=… dbname=… user=…
@@ -3004,6 +3035,7 @@ Notebook Pane	Notebookvenster
 Nothing found	Niets gevonden
 Nothing found where the map is	Niets gevonden waar de kaart is
 Nothing here	Niets hier
+nothing is selected	er is niets geselecteerd
 Nothing matches.	Niets gevonden.
 Nothing named {name} to rename	Niets met de naam {name} om te hernoemen
 Nothing ran: the script has no commands.	Niets uitgevoerd: het script bevat geen opdrachten.
@@ -3025,6 +3057,7 @@ observer height m	waarnemershoogte m
 Ocean	Oceaan
 Ocean Data Platform	Ocean Data Platform
 Ocean Data Platform…	Ocean Data Platform…
+octets {first} to {last}	octetten {first} tot en met {last}
 OD Cost Matrix	OD-kostenmatrix
 of a geometry that doesn't say	van een geometrie die het niet aangeeft
 Off	Uit
@@ -3308,6 +3341,7 @@ Place a raster on the map from control points or the view.	Een raster op de kaar
 Placement	Plaatsing
 Places	Plaatsen
 Places (name, category, address, rating)	Plaatsen (naam, categorie, adres, waardering)
+Plain	Vlakte
 Plan a route between places and follow it turn by turn (Valhalla, on OpenStreetMap data).	Een route tussen plaatsen plannen en die afslag voor afslag volgen (Valhalla, op OpenStreetMap-gegevens).
 Planar	Vlak
 Planar Navigation	Vlakke navigatie
@@ -3386,6 +3420,7 @@ Presentation File	Presentatiebestand
 Presentation Pane	Presentatievenster
 Preserve Attributes	Attributen behouden
 Preset	Voorinstelling
+Preset name	Naam van voorinstelling
 Press a key combination to assign it. Escape cancels.	Druk op een toetscombinatie om die toe te wijzen. Escape annuleert.
 Press Load sources & plot first	Druk eerst op Bronnen laden & plotten
 Preview and set up the report.	Het rapport bekijken en instellen.
@@ -3450,6 +3485,7 @@ Publication Layout	Publicatielay-out
 Publish	Publiceren
 Publish to Source	Publiceren naar bron
 Publish › Output	Publiceren › Uitvoer
+Put the editor back in the side pane	De editor terugzetten in het zijpaneel
 Put the instance in Server, not in Options	Zet de instantie bij Server, niet bij Opties
 Put the layer back as it was then	De laag terugzetten zoals ze toen was
 Put this layer's moved labels back where their classes place them.	De verplaatste labels van deze laag terugzetten op de plek waar hun klassen ze plaatsen.
@@ -3507,6 +3543,7 @@ Read Connection File	Verbindingsbestand lezen
 Read error	Leesfout
 Read features	Objecten gelezen
 Read features of {layer}	Objecten van {layer} gelezen
+Read from	Gelezen uit
 read parameters must be an object	leesparameters moeten een object zijn
 Read the bands picked for the view (at most about 6 km a side)	De voor de weergave gekozen banden lezen (hoogstens ongeveer 6 km per zijde)
 Read the map's layers and features	De lagen en objecten van de kaart lezen
@@ -3517,6 +3554,7 @@ Reading a granule's files needs an Earthdata Login token, which works for every 
 Reading dates…	Datums lezen…
 Reading for {command}…	Lezen voor {command}…
 Reading full-resolution spectral point…	Spectraal punt op volledige resolutie lezen…
+Reading full-resolution spectral zone…	Spectrale zone op volledige resolutie lezen…
 Reading in place…	Ter plaatse lezen…
 Reading JAXA Earth's catalog…	Catalogus van JAXA Earth lezen…
 Reading original image grid…	Oorspronkelijk afbeeldingsraster lezen…
@@ -3538,6 +3576,7 @@ Reads the map	Leest de kaart
 Reality Mapping	Reality mapping
 Received tile {z}/0/0.	Tegel {z}/0/0 ontvangen.
 Recent	Recent
+Recent Projects	Recente projecten
 Recently used	Recent gebruikt
 Record Task	Taak opnemen
 Recorded Task	Opgenomen taak
@@ -3577,6 +3616,7 @@ Relationship	Relatie
 Relationship name	Naam van relatie
 Relationships	Relaties
 Release	Release
+Relief Preset	Reliëfvoorinstelling
 Reload	Opnieuw laden
 Reload\nData	Gegevens\nopnieuw laden
 Reload Data	Gegevens opnieuw laden
@@ -3603,10 +3643,12 @@ Remove Folder	Map verwijderen
 Remove From Current Selection	Verwijderen uit huidige selectie
 Remove from Favourites	Uit favorieten verwijderen
 Remove From Group	Uit groep verwijderen
+Remove from Recent Projects	Verwijderen uit recente projecten
 Remove GeoLibre Tool Translations	Vertalingen verwijderen
 Remove Group	Groep verwijderen
 Remove Keyframe	Sleutelframe verwijderen
 Remove Label Class	Labelklasse verwijderen
+Remove Preset	Voorinstelling verwijderen
 Remove Section	Sectie verwijderen
 Remove shortcut	Sneltoets verwijderen
 Remove Table	Tabel verwijderen
@@ -3620,6 +3662,7 @@ Remove Tile Layer	Tegellaag verwijderen
 Remove token	Token verwijderen
 Remove translations	Onthouden volgt: er wordt nu niets onthouden
 Remove {name}	{name} verwijderen
+Remove {name} from Recent Projects	{name} verwijderen uit recente projecten
 Removed {id}.	{id} verwijderd.
 Removed {name}	{name} verwijderd
 Removes the parts of input features that fall inside erase polygons.	Verwijdert de delen van invoerobjecten die binnen de uitwispolygonen vallen.
@@ -3708,9 +3751,11 @@ Ribbon	Lint
 Right	Rechts
 Right-click a source to add it here	Rechtsklik op een bron om die hier toe te voegen
 Right-click for more	Rechtsklik voor meer
+Right-click to copy a link address	Klik met rechts om een linkadres te kopiëren
 Rightarrow	Rightarrow
 Robinson	Robinson
 Rock on steep slopes	Rots op steile hellingen
+Rolling hills (humid tropics)	Glooiende heuvels (vochtige tropen)
 Rotate	Roteren
 Rotate (°)	Roteren (°)
 Rotate 90°	90° roteren
@@ -3834,11 +3879,13 @@ Save Map File	Kaartbestand opslaan
 Save Model	Model opslaan
 Save Notebook	Notebook opslaan
 save or load a pane set by name	een vensterset op naam opslaan of laden
+Save Preset	Voorinstelling opslaan
 Save Project	Project opslaan
 Save project	Project opslaan
 Save Project As	Project opslaan als
 Save Project As…	Project opslaan als…
 Save Project Template	Projectsjabloon opslaan
+Save Relief Preset	Reliëfvoorinstelling opslaan
 Save Style Items	Stijlitems opslaan
 Save Task Item	Taakitem opslaan
 Save the active map (with its data) as a map file.	De actieve kaart (met de gegevens) opslaan als kaartbestand.
@@ -3895,6 +3942,7 @@ Saved {name}.	{name} opgeslagen.
 Saved {path}	{path} opgeslagen
 Saves the layer's edits to its table in one transaction. When a row you changed or deleted was changed or deleted in the database since it was loaded, or a new row's key is taken, nothing is saved and the rows are listed.	Slaat de bewerkingen van de laag in één transactie op in de tabel ervan. Als een rij die u hebt gewijzigd of verwijderd sinds het laden in de database is gewijzigd of verwijderd, of als de sleutel van een nieuwe rij bezet is, wordt niets opgeslagen en worden de rijen vermeld.
 Saves the layer's edits to its table in the GeoPackage file in one transaction. When a row you changed or deleted was changed or deleted in the file since it was loaded, nothing is saved and the rows are listed. Saving the project keeps edits in the project only; exporting writes a new file.	Slaat de bewerkingen van de laag in één transactie op in de tabel ervan in het GeoPackage-bestand. Als een rij die u hebt gewijzigd of verwijderd sinds het laden in het bestand is gewijzigd of verwijderd, wordt niets opgeslagen en worden de rijen vermeld. Het project opslaan bewaart bewerkingen alleen in het project; exporteren schrijft een nieuw bestand.
+Saves this relief's light under the name, for any map	Slaat het licht van dit reliëf op onder de naam, voor elke kaart
 SAVI (vegetation over soil)	SAVI (vegetatie boven bodem)
 Saving to a file of your choice isn't available here on Android yet.	Opslaan naar een bestand naar keuze is hier op Android nog niet beschikbaar.
 Saving to a file of your choice isn't available here on iOS yet.	Opslaan naar een bestand naar keuze is hier op iOS nog niet beschikbaar.
@@ -3912,6 +3960,7 @@ Scene	Scène
 Score threshold	Scoredrempel
 Score two rasters 1–10 and weight them	Twee rasters scoren van 1–10 en wegen
 Script	Script
+Script in Its Own Window	Script in een eigen venster
 Script Results	Scriptresultaten
 Scroll the ribbon left	Lint naar links schuiven
 Scroll the ribbon right	Lint naar rechts schuiven
@@ -4262,9 +4311,11 @@ Snap Point	Snappunt
 Snapping	Snappen
 Snow	Sneeuw
 Socrata	Socrata
+Soft for print	Zacht voor druk
 Solid	Doorgetrokken
 Some images aren't shown: the notebook's images use all the memory set aside for them.	Sommige afbeeldingen worden niet getoond: de afbeeldingen van het notebook gebruiken al het geheugen dat ervoor is gereserveerd.
 Some of the project's S3 sources wait for you to choose the saved connection that reads them	Sommige S3-bronnen van het project wachten tot je de opgeslagen verbinding kiest die ze leest
+Some settings changed in this session weren't saved as RustGIS closed: {why}.	Sommige instellingen die in deze sessie zijn gewijzigd, zijn niet opgeslagen toen RustGIS sloot: {why}.
 something assumed	iets aangenomen
 Sort	Sorteren
 Sort by	Sorteren op
@@ -4295,6 +4346,7 @@ Spectral profile	Spectraal profiel
 Spectral read cancelled.	Spectraal lezen geannuleerd.
 Spectral read discarded: the project, map or chosen raster changed.	Spectraal lezen verworpen: het project, de kaart of het gekozen raster is gewijzigd.
 Spectral read failed: {error}	Spectraal lezen mislukt: {error}
+Spectral zone result discarded: its raster or polygon changed.	Spectraal zoneresultaat verworpen: het raster of polygoon ervan is gewijzigd.
 Speed	Snelheid
 Speed Display	Snelle weergave
 Spike Height	Piekhoogte
@@ -4364,6 +4416,7 @@ Stack another marker on top	Nog een markering erbovenop stapelen
 Stack another stroke on top	Nog een streek erbovenop stapelen
 Stack by	Stapelen op
 Stack on the current basemaps	Op de huidige basiskaarten stapelen
+Stack the text on two lines when it doesn't fit	De tekst over twee regels verdelen als hij niet past
 Standalone Tables	Zelfstandige tabellen
 Standard Deviation	Standaardafwijking
 Star	Ster
@@ -4520,10 +4573,12 @@ Text Symbol	Tekstsymbool
 Text typed for a graphic on another map or project was not saved.	Tekst getypt voor een afbeelding op een andere kaart of in een ander project is niet opgeslagen.
 Text typed for a graphic that is no longer there was not saved.	Tekst getypt voor een afbeelding die er niet meer is, is niet opgeslagen.
 Text, e.g. "name" || ' (' || round("pop" / 1e6, 1) || ' M)', in place of the field; size in points, color as '#RRGGBB', angle in degrees clockwise. Empty: the field's or the class's own.	Tekst, bijv. "name" || ' (' || round("pop" / 1e6, 1) || ' M)', in plaats van het veld; grootte in punten, kleur als '#RRGGBB', hoek in graden met de klok mee. Leeg: die van het veld of de klasse zelf.
+Texture	Textuur
 Texture Shading	Textuurschaduw
 Th	Do
 That approval was no longer waiting, so nothing was run or declined.	Die goedkeuring wachtte niet meer, dus is er niets uitgevoerd of geweigerd.
 That connection would create a loop.	Die verbinding zou een lus maken.
+That model is unavailable now.	Dat model is nu niet beschikbaar.
 the 100 km square letters aren't used in this zone	de letters van het 100 km-vierkant worden in deze zone niet gebruikt
 The active project or map changed; reopen Define Projection for the intended layer.	Het actieve project of de kaart is gewijzigd; open ‘Projectie definiëren’ opnieuw voor de bedoelde laag.
 The active project or map changed; reopen the GeoPackage dialog for the intended layer.	Het actieve project of de kaart is gewijzigd; open het GeoPackage-dialoogvenster opnieuw voor de bedoelde laag.
@@ -4534,6 +4589,10 @@ the address answered with a document that is not this item ({found})	het adres a
 the address answered with an item of another collection ({found})	het adres antwoordde met een item uit een andere collectie ({found})
 The address fields are empty in every row.	De adresvelden zijn in elke rij leeg.
 The address's other options, as written, such as encrypt=strict or ca=…: they stay in the address.	De overige opties van het adres, zoals geschreven, bijvoorbeeld encrypt=strict of ca=…: ze blijven in het adres.
+The agent did not confirm the model change.	De agent heeft de modelwijziging niet bevestigd.
+The agent session closed.	De agentsessie is gesloten.
+The agent stopped before it could start.	De agent stopte voordat hij kon starten.
+The agent's requests that offer a one-time approval are allowed automatically.	Verzoeken van de agent die een eenmalige goedkeuring aanbieden, worden automatisch toegestaan.
 The AI Assistant is off. Pictures not attached: {n}.	De AI-assistent staat uit. Niet bijgevoegde afbeeldingen: {n}.
 The AI Assistant's conversation is kept until RustGIS closes: turn the extension on again to see it.	Het gesprek van de AI-assistent blijft bewaard tot RustGIS sluit: schakel de extensie weer in om het te zien.
 The AI Assistant's full access ended.	De volledige toegang van de AI-assistent is beëindigd.
@@ -4571,6 +4630,9 @@ The Copernicus Data Space Ecosystem publishes the Copernicus Land Monitoring Ser
 The country list couldn't be read ({e}): type a country's code	De landenlijst kon niet worden gelezen ({e}): typ een landcode
 The current elevation stays in effect while you edit inputs. Click Apply elevation to apply the value and units.	De huidige hoogte blijft van kracht terwijl u de invoer bewerkt. Klik op ‘Hoogte toepassen’ om de waarde en eenheden toe te passen.
 The cursor's line and column, and how many characters are selected	Regel en kolom van de cursor, en hoeveel tekens zijn geselecteerd
+The data sources aren't saved yet: another copy of RustGIS keeps its preferences busy. Trying again.	De gegevensbronnen zijn nog niet opgeslagen: een andere kopie van RustGIS houdt de voorkeuren bezet. Opnieuw proberen.
+The data sources aren't saved: a newer RustGIS saved them in a form this version can't read, so they are kept as they are.	De gegevensbronnen worden niet opgeslagen: een nieuwere RustGIS heeft ze opgeslagen in een vorm die deze versie niet kan lezen, dus ze blijven zoals ze zijn.
+The data sources changed in this session weren't saved as RustGIS closed: {why}.	De gegevensbronnen die in deze sessie zijn gewijzigd, zijn niet opgeslagen toen RustGIS sloot: {why}.
 The database's table names for completion couldn't be read: {reason}	De tabelnamen van de database voor aanvulling konden niet worden gelezen: {reason}
 The dataset has nothing RustGIS can add	De dataset bevat niets wat RustGIS kan toevoegen
 the deletion	de verwijdering
@@ -4601,6 +4663,7 @@ The grid already has the basemap's color	Het raster heeft al de kleur van de bas
 the grid digits must be an even count of 0 to 10, half for the easting and half for the northing	het aantal rastercijfers moet even zijn, van 0 tot 10, de helft voor de easting en de helft voor de northing
 The grid's color and opacity	De kleur en dekking van het raster
 the hash stopped	de hash is gestopt
+The heat map's radius, weight, maximum and colours.	Straal, gewicht, maximum en kleuren van de heatmap.
 The history jump stopped because the project changed.	De sprong in de geschiedenis is gestopt omdat het project is gewijzigd.
 The image changed or was removed. Select it again or reload its grid.	De afbeelding is gewijzigd of verwijderd. Selecteer haar opnieuw of laad haar raster opnieuw.
 The image changed. Reload its grid before drawing.	De afbeelding is gewijzigd. Laad haar raster opnieuw voordat u tekent.
@@ -4655,7 +4718,6 @@ The map's UTM zone, else the frame's	De UTM-zone van de kaart, anders die van he
 The map's view takes {n} of Overture's {ty} files (up to {max}): zoom in, or add the theme as map tiles	De kaartweergave beslaat {n} van de {ty}-bestanden van Overture (maximaal {max}): zoom in of voeg het thema toe als kaarttegels
 The map's, else its UTM zone	Dat van de kaart, anders de UTM-zone
 The marker to change is no longer there	De te wijzigen markering is er niet meer
-the MCP relay couldn't start	de MCP-relay kon niet starten
 The MCP relay couldn't start; agents can still use the file bridge. Click to turn agents off	De MCP-relay kon niet starten; agents kunnen nog steeds de bestandsbrug gebruiken. Klik om agents uit te zetten
 The menu bar keeps that key: choose another.	De menubalk houdt die toets: kies een andere.
 The message is in the message box, above what was being written: send it from there.	Het bericht staat in het berichtvak, boven wat er werd geschreven: verzend het van daaruit.
@@ -4674,6 +4736,7 @@ The next page link was refused: it points where this search may not read, so onl
 the NLDI's answer isn't UTF-8 text	het antwoord van de NLDI is geen UTF-8-tekst
 the northing doesn't fall in the latitude band given	de northing valt niet in de opgegeven breedteband
 The notes are cut here: the release page has all of them.	De notities worden hier afgebroken: de releasepagina bevat ze allemaal.
+The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings.	De oude instelling voor automatische goedkeuring van agentvensters is vervallen, en agentvensters starten nu op ‘Projectmap’. Kies voor automatische goedkeuring ‘Volledige toegang’ onder ‘Toegang voor agents’ in de instellingen van de assistent.
 The one waiting after it was left too	Ook de ene die erna wachtte, is overgeslagen
 the open project has unsaved changes: save them before recovering other work	het geopende project heeft niet-opgeslagen wijzigingen: sla ze op voordat u ander werk terughaalt
 The open project has unsaved changes: save them, then recover this copy.	Het geopende project heeft niet-opgeslagen wijzigingen: sla ze op en haal daarna deze kopie terug.
@@ -4731,6 +4794,8 @@ The reply stopped early ({reason}).	Het antwoord stopte voortijdig ({reason}).
 The request failed.	Het verzoek is mislukt.
 The result wired into this output is added to the map under this name.	Het resultaat dat aan deze uitvoer is gekoppeld, wordt onder deze naam aan de kaart toegevoegd.
 The room this class's labels keep free of other labels.	De ruimte die de labels van deze klasse vrijhouden van andere labels.
+The same ground at every zoom.	Hetzelfde terrein op elk zoomniveau.
+The same size on the screen at every zoom.	Dezelfde grootte op het scherm op elk zoomniveau.
 The sample tile changes the connection's origin. Use a concrete hostname to test with a saved login.	De voorbeeldtegel wijzigt de oorsprong van de verbinding. Gebruik een concrete hostnaam om te testen met een opgeslagen aanmelding.
 The saved arrangements of publication layouts can't be read: they are left as they are, and arrangements saved now last only until the app closes.	De opgeslagen indelingen van publicatielay-outs kunnen niet worden gelezen: ze blijven zoals ze zijn, en indelingen die nu worden opgeslagen gelden alleen tot de app wordt gesloten.
 The saved favourite arrangement of publication layouts can't be used ({why}), so "classic" is used.	De opgeslagen favoriete indeling van publicatielay-outs kan niet worden gebruikt ({why}), dus wordt ‘classic’ gebruikt.
@@ -4745,6 +4810,7 @@ The saved thread setting “{value}” isn't a number from 1 to 1024; RustGIS us
 The saved worldview '{code}' isn't one this version knows, so it is ignored until you choose one	De opgeslagen weergave ‘{code}’ is niet bekend in deze versie en wordt genegeerd totdat u er een kiest
 The saved worldview detail '{code}' isn't one this version knows; simplified borders are used	Het opgeslagen detail van de weergave ‘{code}’ is niet bekend in deze versie; vereenvoudigde grenzen worden gebruikt
 The scale the layer's symbol and label sizes are set for. At other scales they grow and shrink with the map, as on paper.	De schaal waarvoor de symbool- en labelgrootten van de laag zijn ingesteld. Bij andere schalen groeien en krimpen ze mee met de kaart, zoals op papier.
+The script is in a window of its own.	Het script staat in een eigen venster.
 The script, for the Script pane	Het script, voor het scriptvenster
 The search area has no point, line or polygon to search with	Het zoekgebied heeft geen punt, lijn of polygoon om mee te zoeken
 The search area is still loading: search when it has finished	Het zoekgebied wordt nog geladen: zoek wanneer het klaar is
@@ -4771,6 +4837,7 @@ The session login could not be used. Enter it again.	De sessieaanmelding kon nie
 The Shapefile's files download as one zip.	De bestanden van de Shapefile worden als één zip gedownload.
 The share of each cell covered by fields, for the zoomed-out view	Het aandeel van elke cel dat door percelen wordt bedekt, voor de uitgezoomde weergave
 The share of the colour a slope turned fully from the sun keeps, from 0 to 1	Het deel van de kleur dat een helling die helemaal van de zon af ligt behoudt, van 0 tot 1
+The shortcut editor in the main window waits for an answer.	De sneltoetseneditor in het hoofdvenster wacht op een antwoord.
 The sign-in expired or was revoked. Sign in again.	De aanmelding is verlopen of ingetrokken. Meld je opnieuw aan.
 The sign-in expired. Sign in again.	De aanmelding is verlopen. Meld u opnieuw aan.
 The sign-in is kept in the system keychain, never in the app's settings or a project file.	De aanmelding wordt bewaard in de sleutelhanger van het systeem, nooit in de instellingen van de app of in een projectbestand.
@@ -4784,6 +4851,7 @@ The start-up project {path} isn't a RustGIS project file.	Het startproject {path
 The step's layer {name} isn't in the map.	De laag {name} van de stap staat niet in de kaart.
 The store has no variables with two or more dimensions.	De opslag heeft geen variabelen met twee of meer dimensies.
 the store is gone	de opslag is verdwenen
+the stored sources couldn't be read	de opgeslagen bronnen konden niet worden gelezen
 The summary couldn't start: {error}	De samenvatting kon niet starten: {error}
 The summary failed unexpectedly	De samenvatting is onverwacht mislukt
 The summary finished after another project was opened, so it wasn't added	De samenvatting was klaar nadat een ander project was geopend, dus ze is niet toegevoegd
@@ -4793,6 +4861,7 @@ The system keychain is unavailable, so this sign-in won't be remembered: it last
 The system keychain is unavailable.	De systeemsleutelhanger is niet beschikbaar.
 The system refused a thread to do this on ({error}); try again	Het systeem weigerde een thread om dit op uit te voeren ({error}); probeer het opnieuw
 the system refused a thread to read them on ({error})	het systeem weigerde een thread om ze op te lezen ({error})
+the table's last edit is still being made: delete once it has finished	de laatste bewerking van de tabel wordt nog uitgevoerd: verwijder zodra die klaar is
 The task's steps changed, so the step being edited was closed: edit it again.	De stappen van de taak zijn gewijzigd, dus de stap die werd bewerkt is gesloten: bewerk hem opnieuw.
 The tile URL has an unsupported placeholder.	De tegel-URL heeft een niet-ondersteunde plaatsaanduiding.
 The time series couldn't start: {error}	De tijdreeks kon niet starten: {error}
@@ -4844,6 +4913,7 @@ These diagnostics help someone find what went wrong: this RustGIS and computer, 
 These layers share no numeric field.	Deze lagen hebben geen gemeenschappelijk numeriek veld.
 Thesis figure, full page (160 × 225 mm)	Scriptiefiguur, hele pagina (160 × 225 mm)
 Thesis figure, half page (160 × 110 mm)	Scriptiefiguur, halve pagina (160 × 110 mm)
+they couldn't be written	ze konden niet worden geschreven
 Thin	Uitdunnen
 Thinking…	Denkt na…
 Third-party licences	Licenties van derden
@@ -4901,7 +4971,6 @@ This platform does not report the system theme	Dit platform geeft het systeemthe
 This plugin can:	Deze plugin kan:
 This plugin runs as a program on your computer, outside RustGIS's sandbox. It can do anything you can: read and change your files, use the network and run other programs. Install it only if you trust its author.	Deze plugin draait als programma op je computer, buiten de sandbox van RustGIS. Hij kan alles wat jij kunt: je bestanden lezen en wijzigen, het netwerk gebruiken en andere programma's starten. Installeer hem alleen als je de maker vertrouwt.
 This project	Dit project
-This project isn't saved, so it has no folder: the assistant asks, as at Ask.	Dit project is niet opgeslagen en heeft dus geen map: de assistent vraagt, net als bij ‘Vragen’.
 This project uses a connection for {origin} that is not saved on this computer.	Dit project gebruikt een verbinding voor {origin} die niet op deze computer is opgeslagen.
 This read was already started	Dit lezen was al gestart
 This release has no installer for this computer: get it from the release page.	Deze release heeft geen installatieprogramma voor deze computer: haal het van de releasepagina.
@@ -4968,6 +5037,7 @@ Tolls	Tolwegen
 Too large to read whole: it can only be linked.	Te groot om in zijn geheel te lezen: het kan alleen worden gekoppeld.
 Too many DXF pickers are open; close one before choosing another drawing	Er zijn te veel DXF-keuzevensters open; sluit er een voordat je een andere tekening kiest
 Too many matches to replace at once (more than {n})	Te veel overeenkomsten om in één keer te vervangen (meer dan {n})
+Too many separate row ranges. Delete in smaller groups.	Te veel afzonderlijke rijbereiken. Verwijder in kleinere groepen.
 Too many shortcut changes to save.	Te veel sneltoetswijzigingen om op te slaan.
 Too many shortcut changes to save. Changes apply only to this session.	Te veel sneltoetswijzigingen om op te slaan. Wijzigingen gelden alleen voor deze sessie.
 Tool Gallery	Gereedschapsgalerij
@@ -5040,6 +5110,7 @@ Turn the time slider off: every feature shows again.	De tijdschuifregelaar uitze
 Turned further, clockwise	Verder gedraaid, rechtsom
 Turns a field's values into fields: a row for each combination of the row fields' values, a column for each value of the pivot field.	Maakt van de waarden van een veld velden: een rij voor elke combinatie van de waarden van de rijvelden, een kolom voor elke waarde van het draaiveld.
 Turns a table's addresses into points: each row's address fields are joined with commas (such as street, city, country) and looked up. OpenStreetMap's public Nominatim and Photon take up to 100 addresses a run, one a second; Census (U.S. street addresses) takes up to 10,000, one a second; PDOK and a server of your own take more.	Zet de adressen van een tabel om in punten: de adresvelden van elke rij worden met komma's samengevoegd (zoals straat, plaats, land) en opgezocht. De openbare Nominatim en Photon van OpenStreetMap verwerken tot 100 adressen per run, één per seconde; Census (Amerikaanse straatadressen) tot 10.000, één per seconde; PDOK en een eigen server verwerken meer.
+Turns the light, at most this many degrees, toward the faces of the major landforms, so a ridge along the light is lit across rather than lost; 0 (one light) to 45	Draait het licht, ten hoogste zoveel graden, naar de flanken van de grote landvormen, zodat een rug langs het licht dwars belicht wordt in plaats van te verdwijnen; 0 (één licht) tot 45
 Turns the view about its centre, keeping its scale and pitch, and writes a frame a step: a .gif loops, a .zip holds the frames as PNGs.	Draait het beeld om het midden, met behoud van schaal en kanteling, en schrijft bij elke stap een frame: een .gif speelt in een lus, een .zip bevat de frames als PNG's.
 Two layers are named {name}: the step names it, so it replays on the first of them. Rename one to tell them apart.	Twee lagen heten {name}: de stap noemt die naam, dus hij wordt opnieuw uitgevoerd op de eerste ervan. Hernoem er een om ze uit elkaar te houden.
 two surfaces share a name	twee oppervlakken delen een naam
@@ -5151,6 +5222,7 @@ Use the File's Credit	Bronvermelding van het bestand gebruiken
 Use the form instead	In plaats daarvan het formulier gebruiken
 Use the Layer's Strokes	Streken van de laag gebruiken
 Use the Touch Interface	De aanraakinterface gebruiken
+Use theme color	Themakleur gebruiken
 User	Gebruiker
 Username	Gebruikersnaam
 Username and password	Gebruikersnaam en wachtwoord
@@ -5291,6 +5363,7 @@ When a coordinate system's most accurate datum transformation needs a grid RustG
 When a coordinate system's most accurate datum transformation needs a grid RustGIS doesn't have, download it from PROJ's grid server (cdn.proj.org). Grids already downloaded stay in use when this is off: to stop using them, delete the datum-grids folder in RustGIS's app data and start RustGIS again (grids installed for PROJ are still used).	Wanneer de nauwkeurigste datumtransformatie van een coördinatenstelsel een raster nodig heeft dat RustGIS niet heeft, wordt het gedownload van de rasterserver van PROJ (cdn.proj.org). Al gedownloade rasters blijven in gebruik als dit uit staat: verwijder om ze niet meer te gebruiken de map datum-grids in de app-gegevens van RustGIS en start RustGIS opnieuw (rasters die voor PROJ zijn geïnstalleerd worden nog steeds gebruikt).
 When a file holds several layers, choose the ones to add instead of adding them all.	Wanneer een bestand meerdere lagen bevat, de toe te voegen lagen kiezen in plaats van alle toe te voegen.
 When its place is taken, the label tries the other places round the point, corners first.	Als zijn positie bezet is, probeert het label de andere posities rond het punt, hoeken eerst.
+When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one.	Als het label nergens op één regel past, probeert het dezelfde plaatsen met de tekst op twee regels, afgebroken bij een spatie. Niet voor één woord, tekst die al op regels staat, een met de hand verplaatst label of een klasse die alle labels toont; ook niet voor een label haaks op een lijn of langs een hulplijn waar het er een vindt.
 WHERE	WHERE
 Where	Waar
 Where a raster's values are in a range:	Waar de waarden van een raster binnen een bereik liggen:
@@ -5417,6 +5490,8 @@ Zarr…	Zarr…
 Zonal Statistics	Zonale statistieken
 Zone Field	Zoneveld
 Zone Fields	Zonevelden
+Zone means: {zone} (1 pixel)	Zonegemiddelden: {zone} (1 pixel)
+Zone means: {zone} ({pixels} pixels)	Zonegemiddelden: {zone} ({pixels} pixels)
 Zone Polygons	Zonepolygonen
 Zoom	Zoomen
 Zoom about the pointer	Zoomen rond de aanwijzer
