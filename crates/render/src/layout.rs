@@ -75,7 +75,7 @@ pub fn series_env(layout: &Layout, maps: &[Map]) -> Result<Env, String> {
         let row = layout.series.as_ref()?.page;
         let (layer, field) = index?;
         Some(std::sync::Arc::new(SeriesPage {
-            feature_id: layer.dataset.features.get(row)?.id,
+            feature_id: layer.dataset.features.row(row)?.id(),
             name: rustgis_map::layout::series_page_name(layer, field, row),
             number: row + 1,
         }))

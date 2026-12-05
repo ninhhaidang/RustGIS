@@ -17,6 +17,13 @@ pub struct RowRef<'a> {
     row: &'a Feature,
 }
 
+impl Feature {
+    /// Borrows a standalone feature as a row, for callers reading a source batch.
+    pub fn as_row(&self) -> RowRef<'_> {
+        RowRef { row: self }
+    }
+}
+
 impl<'a> RowRef<'a> {
     /// The row's id.
     pub fn id(self) -> u64 {
@@ -63,12 +70,12 @@ impl Features {
 
     /// Row `row`, if there is one.
     pub fn row(&self, row: usize) -> Option<RowRef<'_>> {
-        self.rows.get(row).map(|row| RowRef { row })
+        self.rows.get(row).map(Feature::as_row)
     }
 
     /// Every row, in order.
     pub fn rows(&self) -> impl ExactSizeIterator<Item = RowRef<'_>> + DoubleEndedIterator + Clone + '_ {
-        self.rows.iter().map(|row| RowRef { row })
+        self.rows.iter().map(Feature::as_row)
     }
 
     /// The value of field `field` in row `row`, or Null where there is none: a cell read without

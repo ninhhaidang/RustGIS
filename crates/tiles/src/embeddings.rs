@@ -21,8 +21,10 @@
 
 use std::collections::BTreeMap;
 
+#[cfg(test)]
+use rustgis_data::Feature;
 use rustgis_data::source::{Batch, Request, parquet::Vectors};
-use rustgis_data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, Value};
+use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, RowRef, Value};
 use rustgis_geom::{Coord, Extent};
 use serde_json::{Value as Json, json};
 
@@ -296,10 +298,10 @@ fn aef_year(v: &Value) -> Option<i32> {
 
 /// What a search takes of a row of the index (its `datetime` in column `date`, its address in
 /// `href`): its year, its file's web address and its footprint. `None` when one can't be read.
-fn row_parts(f: &Feature, date: Option<usize>, href: Option<usize>) -> Option<(i32, String, &Geometry)> {
-    let at = |c: Option<usize>| f.attrs.get(c?);
+fn row_parts(f: RowRef<'_>, date: Option<usize>, href: Option<usize>) -> Option<(i32, String, &Geometry)> {
+    let at = |c: Option<usize>| f.values().nth(c?);
     let url = https(&at(href)?.to_string());
-    Some((aef_year(at(date)?)?, url.starts_with("https://").then_some(url)?, f.geometry.as_ref()?))
+    Some((aef_year(at(date)?)?, url.starts_with("https://").then_some(url)?, f.geometry()?))
 }
 
 /// How many rows of what the index read a search can't use ([`row_parts`], and those whose footprint
@@ -309,7 +311,7 @@ fn row_parts(f: &Feature, date: Option<usize>, href: Option<usize>) -> Option<(i
 fn unusable(fields: &[Field], batch: &Batch) -> Result<usize, String> {
     let col = |n: &str| fields.iter().position(|f| f.name == n);
     let (date, href) = (col("datetime"), col(AEF_HREF));
-    let usable = batch.features.iter().filter(|f| row_parts(f, date, href).is_some()).count();
+    let usable = batch.features.iter().filter(|f| row_parts(f.as_row(), date, href).is_some()).count();
     let n = (batch.features.len() - usable).saturating_add(batch.skipped);
     if n > 0 && usable == 0 && batch.complete {
         return Err(format!(
@@ -340,11 +342,12 @@ pub fn aef_tiles(fields: &[Field], batch: &Batch, year: i32, bbox: [f64; 4]) -> 
 fn aef_rows(fields: &[Field], batch: &Batch, bbox: [f64; 4], keep: impl Fn(i32) -> bool) -> Vec<(f64, Tile)> {
     let col = |n: &str| fields.iter().position(|f| f.name == n);
     let (href, epsg, date, id) = (col(AEF_HREF), col("proj:epsg"), col("datetime"), col("id"));
-    let text = |f: &Feature, c: Option<usize>| c.and_then(|c| f.attrs.get(c)).map(|v| v.to_string()).unwrap_or_default();
+    let text = |f: RowRef<'_>, c: Option<usize>| c.and_then(|c| f.values().nth(c)).map(|v| v.to_string()).unwrap_or_default();
     let (cx, cy) = ((bbox[0] + bbox[2]) / 2.0, (bbox[1] + bbox[3]) / 2.0);
     let mut out: Vec<(f64, Tile)> = batch
         .features
         .iter()
+        .map(rustgis_data::Feature::as_row)
         .filter_map(|f| {
             let (year, url, g) = row_parts(f, date, href).filter(|(year, ..)| keep(*year))?;
             let e = g.extent();

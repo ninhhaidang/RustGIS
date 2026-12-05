@@ -343,7 +343,7 @@ pub mod sample_data {
         if built_in.is_empty() || names(&ds) != *built_in {
             return Err("its fields aren't the built-in countries'".into());
         }
-        if !ds.features.iter().all(|f| matches!(f.geometry, Some(Geometry::Polygon(_)))) {
+        if !ds.features.rows().all(|f| matches!(f.geometry(), Some(Geometry::Polygon(_)))) {
             return Err("not every country is a polygon".into());
         }
         Ok(ds)
@@ -759,7 +759,7 @@ fn world_of(wv: sample_data::View) -> &'static Vec<Geometry> {
         log::warn!("the world outline of a worldview not at hand was asked for");
         return &NONE;
     };
-    cell.get_or_init(|| ds.features.iter().filter_map(|f| f.geometry.as_ref()).map(|g| g.map_coords(&lonlat_to_merc)).collect())
+    cell.get_or_init(|| ds.features.rows().filter_map(|f| f.geometry()).map(|g| g.map_coords(&lonlat_to_merc)).collect())
 }
 
 /// Reads a view's countries and builds its world outline for the flat map and the globe ahead of
@@ -2521,7 +2521,7 @@ fn render_pass(
             }
             let Some(source) = layer.source.as_ref().and_then(|s| s.chunk_source()) else { continue };
             let ids: std::collections::HashSet<u64> =
-                layer.selection.iter().filter_map(|r| layer.dataset.features.get(*r).map(|f| f.id)).collect();
+                layer.selection.iter().filter_map(|r| layer.dataset.features.row(*r).map(|f| f.id())).collect();
             let mut features = Vec::new();
             let result = visit_complete(source.as_ref(), &mut |chunk| snapshot_budget.append(&mut features, chunk));
             if let Err(e) = result {
@@ -2534,9 +2534,9 @@ fn render_pass(
             if let Some(source) = map.layer_mut(layer.id).and_then(|l| l.source.as_mut()) {
                 source.clear_whole_draw_error();
             }
-            layer.selection = features.iter().enumerate().filter_map(|(r, f)| ids.contains(&f.id).then_some(r)).collect();
-            layer.source = None;
             layer.dataset.features = features.into();
+            layer.selection = layer.dataset.features.rows().enumerate().filter_map(|(r, f)| ids.contains(&f.id()).then_some(r)).collect();
+            layer.source = None;
             // Held as the source gives them, in its own system.
             layer.dataset.held_in = source.coord_crs();
             layer.clear_cache();
@@ -3930,9 +3930,9 @@ fn raise_labels(map: &Map, view: &View, candidates: &mut [Candidate]) {
         // The row it was offered from while its feature is there, else looked up by id; one not
         // among them, as a streamed layer's, rises by the height no field gives.
         let row = Some(offered)
-            .filter(|&r| features.get(r).is_some_and(|f| f.id == fid))
+            .filter(|&r| features.row(r).is_some_and(|f| f.id() == fid))
             .or_else(|| {
-                let by_id = rows.entry(id).or_insert_with(|| features.iter().enumerate().map(|(r, f)| (f.id, r)).collect());
+                let by_id = rows.entry(id).or_insert_with(|| features.rows().enumerate().map(|(r, f)| (f.id(), r)).collect());
                 by_id.get(&fid).copied()
             })
             .unwrap_or(usize::MAX);
@@ -4412,7 +4412,7 @@ fn upright_markers_with(map: &mut Map, view: &View, margin: f64, env: &Env) -> V
                 _ => continue,
             };
             let lonlat = clip.and_then(|_| {
-                let own = layer.dataset.features.get(row).and_then(|f| f.geometry.as_ref())?.extent();
+                let own = layer.dataset.features.geometry(row)?.extent();
                 Some(to_lonlat.as_ref().map_or(rustgis_geom::Extent::EMPTY, |t| t.feature_extent(&own)))
             });
             #[expect(
@@ -5174,12 +5174,7 @@ pub(crate) fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Da
     let to = dataset.lonlat_conversion().ok();
     for (r, keep) in rows.iter_mut().enumerate() {
         if *keep {
-            let e = dataset
-                .features
-                .get(r)
-                .and_then(|f| f.geometry.as_ref())
-                .and_then(|g| to.as_ref().map(|t| t.feature_extent(&g.extent())))
-                .filter(|e| !e.is_empty());
+            let e = dataset.features.geometry(r).and_then(|g| to.as_ref().map(|t| t.feature_extent(&g.extent()))).filter(|e| !e.is_empty());
             *keep = e.is_some_and(|e| {
                 let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
                 rustgis_geom::haversine_m(centre, near) <= d
@@ -6088,7 +6083,7 @@ fn render_frame(
         // Only selected geometry is retained; paint directly after the whole layer to avoid
         // a second full-size canvas and transparent-intermediate rounding differences.
         let selected_order: std::collections::HashMap<u64, usize> = if complete_source {
-            layer.selection.iter().enumerate().filter_map(|(rank, row)| layer.dataset.features.get(*row).map(|f| (f.id, rank))).collect()
+            layer.selection.iter().enumerate().filter_map(|(rank, row)| layer.dataset.features.row(*row).map(|f| (f.id(), rank))).collect()
         } else {
             Default::default()
         };
@@ -6201,14 +6196,14 @@ fn render_frame(
             let styler = layer.styler_with(chunk_style_env);
             // A label is named by its feature's id, not its row: a lock holds through edits that
             // move rows (#1046).
-            let label_id = |row: usize| layer.dataset.features.get(row).map_or(row as u64, |f| f.id);
+            let label_id = |row: usize| layer.dataset.features.row(row).map_or(row as u64, |f| f.id());
             let (labels, selection, ds_ptr) = (&layer.labels, &layer.selection, &layer.dataset);
             // The globe draws the lon/lat geometry itself (a layer held in another system, its
             // copy in longitude/latitude); the flat map its Web Mercator copy.
             let geoms: Vec<Option<&Geometry>> = if globe.is_some() && ds_ptr.coord_crs() != rustgis_data::raster::Crs::LonLat {
                 layer.lonlat_cache().iter().map(Option::as_ref).collect()
             } else if globe.is_some() {
-                ds_ptr.features.iter().map(|f| f.geometry.as_ref()).collect()
+                ds_ptr.features.rows().map(|f| f.geometry()).collect()
             } else if display_only {
                 layer.display_cache().map_or(&[][..], |(g, _)| g).iter().map(Option::as_ref).collect()
             } else {
@@ -6222,11 +6217,7 @@ fn render_frame(
                 // Projected and thinned at once from longitude/latitude rows; from any other
                 // system, the projected geometry is thinned.
                 if matches!(flat, rustgis_map::projection::Flat::Mercator) && ds_ptr.coord_crs() == rustgis_data::raster::Crs::LonLat {
-                    ds_ptr
-                        .features
-                        .iter()
-                        .map(|f| f.geometry.as_ref().map(|g| rustgis_map::lod::project_thinned(g, &flat, tolerance)))
-                        .collect()
+                    ds_ptr.features.rows().map(|f| f.geometry().map(|g| rustgis_map::lod::project_thinned(g, &flat, tolerance))).collect()
                 } else {
                     geoms.iter().map(|g| g.map(|g| rustgis_map::lod::thin(g, tolerance))).collect()
                 }
@@ -6636,7 +6627,7 @@ fn render_frame(
                     // highlight must too — tessellated here, the layer's later-flushed Image would
                     // draw over it (the CPU path draws highlights over the layer).
                     if complete_source {
-                        let rank = ds_ptr.features.get(*row).and_then(|f| selected_order.get(&f.id)).copied().unwrap_or(usize::MAX);
+                        let rank = ds_ptr.features.row(*row).and_then(|f| selected_order.get(&f.id())).copied().unwrap_or(usize::MAX);
                         let (symbol, strokes) = styler.style(*row);
                         highlights.push((rank, (**g).clone(), symbol, styler.marks(*row, strokes).to_vec(), styler.marker_turn(*row)));
                     } else if gpu_done && mesh::collect_highlight(&mut cmds, g, &styler.symbol(*row), ctx.ppp, map_per_px).is_ok() {
@@ -7165,7 +7156,7 @@ fn render_frame(
                             None => ctx.cull.intersects(&e),
                         }
                     };
-                    let fid = layer.dataset.features.get(row).map(|f| f.id);
+                    let fid = layer.dataset.features.row(row).map(|f| f.id());
                     // (Its class's clause read only for a feature with a label moved.)
                     let moved_here = || {
                         any_moved
@@ -8685,7 +8676,7 @@ fn layer_masks(
                         if ctx.globe.is_some() {
                             // In longitude/latitude: its copy there when it is held in another system.
                             if ml.lonlat_in().is_empty() {
-                                ml.dataset.features.iter().filter_map(|f| f.geometry.as_ref()).for_each(&mut add);
+                                ml.dataset.features.rows().filter_map(|f| f.geometry()).for_each(&mut add);
                             } else {
                                 ml.lonlat_cache().iter().flatten().for_each(&mut add);
                             }
@@ -9405,7 +9396,7 @@ fn square_lines(
         // Else read in longitude/latitude; a feature that can't be given there squares nothing
         // (nor any, in a system that can't be converted), as the map draws none of it.
         let Ok(to) = layer.dataset.shown_conversion() else { continue };
-        for g in layer.dataset.features.iter().filter_map(|f| rustgis_data::Dataset::converted_to_lonlat(&to, f.geometry.as_ref()?)) {
+        for g in layer.dataset.features.rows().filter_map(|f| rustgis_data::Dataset::converted_to_lonlat(&to, f.geometry()?)) {
             let (parts, rings): (Vec<&Vec<Coord>>, bool) = match &*g {
                 Geometry::Line(parts) => (parts.iter().collect(), false),
                 Geometry::Polygon(polys) => (polys.iter().flatten().collect(), true),
