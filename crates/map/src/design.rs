@@ -141,7 +141,7 @@ impl Design {
             .flatten()
             .flat_map(|entry| [&entry.before, &entry.after])
             .flatten()
-            .flat_map(|feature| &feature.attrs)
+            .flat_map(|feature| feature.as_row().values())
             .filter(|value| value.is_non_finite())
             .count();
         count

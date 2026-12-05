@@ -1336,10 +1336,10 @@ impl Renderer {
         if rustgis_data::query::uses_area(&e)
             && let Some(message) = ds.ambiguous_area_message(
                 ds.features
-                    .iter()
+                    .rows()
                     .enumerate()
                     .filter(|(row, _)| rows.get(*row).copied().unwrap_or(true))
-                    .filter_map(|(_, feature)| feature.geometry.as_ref()),
+                    .filter_map(|(_, feature)| feature.geometry()),
             )
         {
             return Err(message);
@@ -1357,7 +1357,7 @@ impl Renderer {
                 v => v.to_string(),
             };
             // (A feature without a geometry draws nothing, so it isn't counted.)
-            let drawn = usize::from(ds.features.get(r).is_some_and(|f| f.geometry.is_some()));
+            let drawn = usize::from(ds.features.geometry(r).is_some());
             // Read as a number once.
             let read = rustgis_data::value::ClassText::new(v);
             text_seen = text_seen || read.orders_as_text();
@@ -1534,7 +1534,13 @@ impl Renderer {
         breaks: impl FnOnce(&[f64]) -> Result<Vec<f64>, String>,
     ) -> Result<Renderer, String> {
         let fi = numeric_field(ds, field)?;
-        let mut vals: Vec<f64> = ds.kept_features(rows).filter_map(|f| f.attrs.get(fi).and_then(|v| v.as_f64())).collect();
+        let mut vals: Vec<f64> = ds
+            .features
+            .column(fi)
+            .enumerate()
+            .filter(|(r, _)| rows.get(*r).copied().unwrap_or(true))
+            .filter_map(|(_, value)| value.as_f64())
+            .collect();
         if vals.is_empty() {
             return Err(format!("'{field}' has no numeric values"));
         }

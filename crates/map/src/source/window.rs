@@ -179,7 +179,7 @@ fn read_filtered(
         scratch.features = chunk.into();
         if strict
             && measures_area
-            && let Some(message) = scratch.ambiguous_area_message(scratch.features.iter().filter_map(|f| f.geometry.as_ref()))
+            && let Some(message) = scratch.ambiguous_area_message(scratch.features.rows().filter_map(|f| f.geometry()))
         {
             return Err(DataError::Format(format!(
                 "Definition query: {}: {message}; count covers this decoded chunk of {} feature(s)",
@@ -232,7 +232,7 @@ fn read_filtered(
 /// features' places are read in longitude/latitude from that system.
 fn check_areas(expr: &Expr, held: &Dataset, features: &[rustgis_data::Feature], name: &str, complete: bool) -> Result<()> {
     if rustgis_data::query::uses_area(expr)
-        && let Some(message) = held.ambiguous_area_message(features.iter().filter_map(|f| f.geometry.as_ref()))
+        && let Some(message) = held.ambiguous_area_message(features.iter().filter_map(|f| f.as_row().geometry()))
     {
         let scope = if complete { String::new() } else { format!("; count covers the {} feature(s) read for this view", features.len()) };
         return Err(DataError::Format(format!("Definition query: {name}: {message}{scope}")));
@@ -282,7 +282,7 @@ fn projected_rows(flat: &crate::projection::Flat, crs: Crs, features: &[rustgis_
 
 /// A window row's geometry.
 fn geometry(f: &rustgis_data::Feature) -> Option<&Geometry> {
-    f.geometry.as_ref()
+    f.as_row().geometry()
 }
 
 #[cfg(test)]

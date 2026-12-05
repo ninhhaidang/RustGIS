@@ -81,7 +81,7 @@ pub struct AmbiguousAreas {
 impl AmbiguousAreas {
     /// Count each affected feature once and all of its ambiguous rings.
     pub fn from_features(features: &[rustgis_data::Feature]) -> Self {
-        Self::from_geometries(features.iter().filter_map(|feature| feature.geometry.as_ref()))
+        Self::from_geometries(features.iter().filter_map(|feature| feature.as_row().geometry()))
     }
 
     /// [`AmbiguousAreas::from_features`] of features given in `crs`, read in longitude/latitude
@@ -93,7 +93,7 @@ impl AmbiguousAreas {
         let Ok(to) = crs.to(rustgis_data::raster::Crs::LonLat) else { return Self::default() };
         // One converted geometry at a time, not a copy of the layer.
         let mut counts = Self::default();
-        for g in features.iter().filter_map(|f| f.geometry.as_ref()) {
+        for g in features.iter().filter_map(|f| f.as_row().geometry()) {
             counts.include(Self::from_geometries(std::iter::once(&to.geometry(g))));
         }
         counts
@@ -492,8 +492,9 @@ impl Versions {
         let mut out = RowChanges::default();
         let mut seen = std::collections::HashSet::new();
         for (i, f) in features.iter().enumerate() {
-            match self.get(f.id) {
-                Some(row) if seen.insert(f.id) => {
+            let id = f.as_row().id();
+            match self.get(id) {
+                Some(row) if seen.insert(id) => {
                     if row_hash(f) != row.hash {
                         out.updates.push((f.clone(), row.version));
                     }
@@ -515,8 +516,9 @@ pub fn versions_of(features: &[rustgis_data::Feature], old: &Versions, saved: &s
     features
         .iter()
         .filter_map(|f| {
-            let version = saved.get(&f.id).copied().or_else(|| old.get(f.id).map(|r| r.version))?;
-            seen.insert(f.id).then(|| (f.id, RowVersion { version, hash: row_hash(f) }))
+            let id = f.as_row().id();
+            let version = saved.get(&id).copied().or_else(|| old.get(id).map(|r| r.version))?;
+            seen.insert(id).then(|| (id, RowVersion { version, hash: row_hash(f) }))
         })
         .collect()
 }

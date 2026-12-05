@@ -80,16 +80,16 @@ impl Layer {
         let mut by_id = self
             .selection
             .iter()
-            .map(|row| self.dataset.features.get(*row).map(|f| (f.id, None)).ok_or_else(missing))
+            .map(|row| self.dataset.features.row(*row).map(|f| (f.id(), None)).ok_or_else(missing))
             .collect::<Result<std::collections::HashMap<u64, Option<usize>>, _>>()?;
-        for (row, feature) in dataset.features.iter().enumerate() {
-            if let Some(selected) = by_id.get_mut(&feature.id) {
+        for (row, feature) in dataset.features.rows().enumerate() {
+            if let Some(selected) = by_id.get_mut(&feature.id()) {
                 *selected = Some(row);
             }
         }
         self.selection
             .iter()
-            .map(|row| self.dataset.features.get(*row).and_then(|f| by_id.get(&f.id)).copied().flatten().ok_or_else(missing))
+            .map(|row| self.dataset.features.row(*row).and_then(|f| by_id.get(&f.id())).copied().flatten().ok_or_else(missing))
             .collect()
     }
 }

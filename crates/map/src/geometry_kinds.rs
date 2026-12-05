@@ -29,7 +29,7 @@ impl Cache {
         let mut state = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let key = rows.allocation_key();
         if !state.rows.ptr_eq(&key) {
-            state.kinds = rows.iter().filter_map(|f| f.geometry.as_ref()).fold(0, |kinds, g| kinds | bit(g.kind()));
+            state.kinds = rows.rows().filter_map(|f| f.geometry()).fold(0, |kinds, g| kinds | bit(g.kind()));
             state.rows = key;
         }
         state.kinds & bit(kind) != 0

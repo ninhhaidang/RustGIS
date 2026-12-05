@@ -985,7 +985,7 @@ impl Layer {
     /// those parked for its next read (a project just opened, its view not yet read).
     pub fn selected_ids(&self) -> std::collections::HashSet<u64> {
         let mut ids: std::collections::HashSet<u64> =
-            self.selection.iter().filter_map(|r| self.dataset.features.get(*r)).map(|f| f.id).collect();
+            self.selection.iter().filter_map(|r| self.dataset.features.row(*r)).map(|f| f.id()).collect();
         ids.extend(self.source.iter().flat_map(|src| src.saved_selection.iter().copied()));
         ids
     }
@@ -994,7 +994,7 @@ impl Layer {
     fn install(&mut self, features: Vec<rustgis_data::Feature>) {
         let areas = self.source.as_ref().and_then(|source| source.ready_cache.as_ref()).map(|cache| cache.areas).unwrap_or_default();
         let mut ids: std::collections::HashSet<u64> =
-            self.selection.iter().filter_map(|r| self.dataset.features.get(*r)).map(|f| f.id).collect();
+            self.selection.iter().filter_map(|r| self.dataset.features.row(*r)).map(|f| f.id()).collect();
         if let Some(src) = &mut self.source {
             ids.extend(std::mem::take(&mut src.saved_selection));
         }
@@ -1003,7 +1003,7 @@ impl Layer {
         self.dataset.features = features.into();
         let mut padded = false;
         for f in &mut self.dataset.features {
-            if f.attrs.len() != fields {
+            if f.as_row().values().len() != fields {
                 f.attrs.resize(fields, rustgis_data::Value::Null);
                 padded = true;
             }
@@ -1019,7 +1019,7 @@ impl Layer {
         self.selection = if ids.is_empty() {
             Vec::new()
         } else {
-            self.dataset.features.iter().enumerate().filter(|(_, f)| ids.contains(&f.id)).map(|(i, _)| i).collect()
+            self.dataset.features.rows().enumerate().filter(|(_, f)| ids.contains(&f.id())).map(|(i, _)| i).collect()
         };
         self.touch_geometry();
         if let Some(cache) = self.source.as_mut().and_then(|s| s.ready_cache.take()) {
@@ -2191,7 +2191,7 @@ impl Layer {
     /// without geometry left out): the box around them in the dataset's own coordinates, converted
     /// ([`Dataset::extent_to_lonlat`]).
     pub fn rows_extent(&self, rows: impl IntoIterator<Item = usize>) -> Extent {
-        self.dataset.lonlat_extent_of(rows.into_iter().filter_map(|r| self.dataset.features.get(r)).filter_map(|f| f.geometry.as_ref()))
+        self.dataset.lonlat_extent_of(rows.into_iter().filter_map(|r| self.dataset.features.geometry(r)))
     }
 
     /// Whether a map in `flat` holds its features' coordinates as its own map coordinates: a
@@ -3721,7 +3721,7 @@ impl Map {
                     // Preserve ids while discarding a window that no longer fits. The next
                     // installed window resolves the selection against its authoritative ids.
                     let mut selected: Vec<_> =
-                        layer.selection.iter().filter_map(|r| layer.dataset.features.get(*r)).map(|f| f.id).collect();
+                        layer.selection.iter().filter_map(|r| layer.dataset.features.row(*r)).map(|f| f.id()).collect();
                     if let Some(src) = &mut layer.source {
                         selected.append(&mut src.saved_selection);
                         src.reset_window();
