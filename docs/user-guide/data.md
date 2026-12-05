@@ -1925,6 +1925,35 @@ said, and an export refuses it: a smaller size or view draws it whole. A value o
 in a file written by hand is set to the nearest and said as it opens. In a script,
 `"generalize": 90` sets it, and `null` or 0 removes it.
 
+**Texture**, on a Shaded Relief layer (`raster.symbology` `"texture"`, 0 to 1), lights the relief
+with its texture as one more light: the drainage network and the ridges between the valleys, at
+every scale at once and with no light direction, as [Texture Shading](analysis.md#texture-shading) draws
+them. The layer's texture is the tool's with its defaults (an exponent of 0.5, stretched between
+the 0.5 and 99.5 percentiles of its cells). Its value `t` at each cell is 0 in the deepest valleys
+and 1 on the highest ridges, and the sun's direct light is multiplied by `1 − texture × (1 − t)`, as it is by the light
+its cast shadows leave: the ridges keep the sun, the valleys lose up to the strength of it, and the
+ambient light is left as it is. It is of the cells' own heights, so the mask, the Z factor and
+Generalise don't change it, and neither does the sun: moving the sun or changing the strength draws
+at once. It is worked out once for the layer's band, off the map's frame on the desktop, and the
+map and the Layout view draw without it for the moment that takes; an export waits for it, as for
+cast shadows. While it is worked out it holds two working grids of 16 bytes for each cell of the
+model and its margins (64 cells mirrored out on each side), then 9 bytes a cell; a model that
+doesn't fit in the memory this computer can spare is drawn without it, and the map says so: clip
+it to a smaller area first. It is drawn without it, said, in the browser for a raster of more than
+500,000 cells, and for a cloud-optimised GeoTIFF read in place, whose overview alone is held.
+
+A cell with no value has no texture of its own: the texture around it takes it at the model's mean
+height, as level ground, so the texture beside a hole is that of level ground, and the hole gets
+none. When the texture is turned on, moved to another band, or opened with a project, an imported
+map, a layer file or an offline area's map, a notice says how many cells of the band have no value,
+naming the layer (one notice for several layers, with the first five and their counts); a model
+downloaded whole after it opens, from an S3 or login-protected address, says it as its cells
+arrive. A
+value outside 0 to 1 is refused; in a file written by hand it is set to the nearest (past 1, 1;
+below 0 or not a number, none) and said as it opens. In a script, `"texture": 0.6` sets it, and
+`null` or 0 removes it; a saved step that sets it needs a RustGIS that draws it
+(`shaded-relief-texture`). It is saved with the project only when set.
+
 With **Resampling** set to bilinear, a Shaded Relief layer's light (its hillshade, cast shadows,
 sky visibility and fill light) and its rock tint are blended between the cells' centres, as its
 values are, so a cell drawn over many pixels shades smoothly instead of in squares; nearest keeps

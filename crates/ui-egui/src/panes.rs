@@ -8126,7 +8126,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             z_factor,
             shadow,
             sky,
-            texture: _,
+            texture,
             fill,
             rock,
             ambient,
@@ -8175,6 +8175,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                     rows.push(("Flat-area size", f64::from(f.size), 1.0..=f64::from(Flats::MAX_SIZE), 1.0, 11));
                 }
                 rows.push(("Generalise", *generalize, 0.0..=GENERALIZE_MAX, 1.0, 12));
+                rows.push(("Texture", *texture, 0.0..=1.0, 0.01, 13));
                 for (label, v, range, speed, which) in rows {
                     let input_label = ui.label(tl!(label));
                     let mut x = v;
@@ -8208,6 +8209,9 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                         12 => r.on_hover_text(tl!(
                             "Lights the relief from its heights smoothed over this many metres, so gullies fade and valleys and ranges stay; the colours keep each cell's height. 0 (none) to 10 000"
                         )),
+                        13 => r.on_hover_text(tl!(
+                            "Darkens valleys and keeps ridges in the sun by the terrain's texture (its drainage and ridges, at every scale, with no light direction), from 0 (none) to 1"
+                        )),
                         _ => r,
                     };
                     let settled = drag.settled(ui, &r, &mut x);
@@ -8233,6 +8237,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                             10 => p["flats"] = if x > 0.0 { json!({"amount": x}) } else { json!(false) },
                             11 => p["flats"] = json!({"size": x.round()}),
                             12 => p["generalize"] = json!(x),
+                            13 => p["texture"] = json!(x),
                             _ => {}
                         }
                         let _ = app.run("raster.symbology", p);
@@ -11771,6 +11776,65 @@ pub(crate) mod tests {
         let top = |h: &egui_kittest::Harness<'_, RustGisApp>, label: &str| h.get_by_role_and_label(Role::SpinButton, label).rect().min.y;
         let (detail, size, generalise) = (top(&h, "Flat-area detail"), top(&h, "Flat-area size"), top(&h, "Generalise"));
         assert!(detail < size && size < generalise, "{detail} {size} {generalise}");
+    }
+
+    /// A Shaded Relief's style pane sets its texture (#3146), from 0 to 1, right below Generalise:
+    /// a strength turns it on, the field goes no further than the command takes, an arrow key's
+    /// step stays within it, Undo gives the strength before back, and 0 turns it off.
+    #[test]
+    fn the_relief_pane_sets_its_texture() {
+        use egui::accesskit::{Action, ActionData, ActionRequest, Role};
+        use egui_kittest::kittest::{NodeT, Queryable};
+        use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+        let mut app = RustGisApp::with_sample();
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+        let r = Raster::new("dem", 2, 2, vec![vec![0.0, 1.0, 2.0, 3.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Float32").unwrap();
+        let id = app.session.map_mut().add_raster("dem", rustgis_engine::map::RasterLayer::from_path(r, "dem.tif"));
+        app.session.active_layer = Some(id);
+        app.run("raster.symbology", json!({"layer": id, "type": "shadedRelief"})).unwrap();
+        let mut fonts = false;
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 900.0)).build_ui_state(
+            move |ui, app: &mut RustGisApp| {
+                if !fonts {
+                    crate::theme::install_fonts(ui.ctx(), &[], None);
+                    fonts = true;
+                    return;
+                }
+                let layer = app.session.map().layer(id).unwrap().clone();
+                raster_symbology(app, ui, &layer, &Tokens::light());
+            },
+            app,
+        );
+        h.run_steps(3);
+        let texture = |h: &egui_kittest::Harness<'_, RustGisApp>| match h.state().session.map().layer(id).and_then(|l| l.raster.as_ref()) {
+            Some(rl) => match rl.style.renderer {
+                RasterRenderer::ShadedRelief { texture, .. } => texture,
+                ref other => panic!("{other:?}"),
+            },
+            None => panic!("no raster"),
+        };
+        let act = |h: &mut egui_kittest::Harness<'_, RustGisApp>, action: Action, data: Option<ActionData>| {
+            let (node, tree) = h.get_by_role_and_label(Role::SpinButton, "Texture").accesskit_node().locate();
+            h.event(egui::Event::AccessKitActionRequest(ActionRequest { action, target_tree: tree, target_node: node, data }));
+            h.run_steps(3);
+        };
+        let set =
+            |h: &mut egui_kittest::Harness<'_, RustGisApp>, value: f64| act(h, Action::SetValue, Some(ActionData::NumericValue(value)));
+        assert_eq!(texture(&h), 0.0, "none by default");
+        set(&mut h, 0.6);
+        assert_eq!(texture(&h), 0.6);
+        set(&mut h, 1.5);
+        assert_eq!(texture(&h), 1.0, "no further than the command takes");
+        set(&mut h, 0.995);
+        act(&mut h, Action::Increment, None);
+        assert_eq!(texture(&h), 1.0, "an arrow key's step stays within it");
+        h.state_mut().run("edit.undo", Value::Null).unwrap();
+        h.run_steps(3);
+        assert_eq!(texture(&h), 0.995, "Undo gives the strength before back");
+        set(&mut h, 0.0);
+        assert_eq!(texture(&h), 0.0, "0 turns it off");
+        let top = |h: &egui_kittest::Harness<'_, RustGisApp>, label: &str| h.get_by_role_and_label(Role::SpinButton, label).rect().min.y;
+        assert!(top(&h, "Generalise") < top(&h, "Texture"), "right below Generalise");
     }
 
     /// A Shaded Relief's style pane sets its flat-area detail (#3143): an amount turns it on, with

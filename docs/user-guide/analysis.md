@@ -2610,6 +2610,9 @@ working grids of 16 bytes for each cell of the model and its margins, about 8 ti
 and more by its margins; the stretch after them holds 8 bytes a cell. On the desktop it runs in the
 background with progress and Cancel.
 
+A Shaded Relief layer can draw the same texture as one more light, with no raster written: see
+**Texture** under [Rasters](data.md#rasters).
+
 ## Zonal statistics and polygon clipping
 
 Open **Zonal Statistics** through Command Search, or choose it in the Workflows pane.
