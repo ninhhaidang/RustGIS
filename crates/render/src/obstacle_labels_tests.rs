@@ -1344,10 +1344,10 @@ fn a_marked_stroke_reaches_only_as_it_shows() {
     assert_eq!(mark_obstacle_reach(&sym, &marked), Some(bare + 2.0));
 }
 
-/// The lines of a layer of points standing up over a tilted view aren't drawn there, so they are
-/// no obstacle: a label is never kept off what doesn't show.
+/// Non-point features of a layer whose points stand up over a tilted view still draw on the
+/// ground, so they remain label obstacles.
 #[test]
-fn the_undrawn_lines_of_a_layer_standing_up_in_a_tilted_view_are_no_obstacle() {
+fn the_lines_of_a_layer_standing_up_in_a_tilted_view_are_an_obstacle() {
     let (mut m, _) = town();
     let mut v = view();
     v.camera.pitch = 30.0;
@@ -1363,15 +1363,9 @@ fn the_undrawn_lines_of_a_layer_standing_up_in_a_tilted_view_are_no_obstacle() {
         let r = render(m, &v).unwrap();
         r.pixmap.pixels().iter().filter(|p| p.red() > 200 && p.green() < 60 && p.blue() < 60).count()
     };
-    // Flat, the line shows; tilted, nothing of it does.
-    let mut flat = v;
-    flat.camera.pitch = 0.0;
-    let shown =
-        render(&mut m.clone(), &flat).unwrap().pixmap.pixels().iter().filter(|p| p.red() > 200 && p.green() < 60 && p.blue() < 60).count();
-    assert!(shown > 500, "{shown}");
-    assert_eq!(red(&mut m), 0, "drawn in the tilted view");
+    assert!(red(&mut m) > 500, "line should draw on the ground in the tilted view");
     m.layer_mut(id).unwrap().labels.obstacle_weight = 5;
-    assert!(placed(&mut m, &v).is_some_and(|p| near(p, here)));
+    assert!(!placed(&mut m, &v).is_some_and(|p| near(p, here)));
 }
 
 /// A plain line the drawing culls, off the view but near enough a label's reach, is no obstacle.
