@@ -1,8 +1,8 @@
 # Data loss codes
 
 RustGIS never drops or changes data silently. A notice says what happened, how much and where.
-A notice that reports a loss with a code carries one of the codes on this page. Each such notice
-links to its entry here, which says what the code means and what to do about it.
+This page lists every loss code. A coded notice links to the entry that explains what changed
+and what to do about it.
 
 A code is never translated, renamed or reused, so a script can match on it.
 [`rustgis-cli run --strict`](../cli.md#strict-runs) stops at a code that no `--allow` accepts,
@@ -226,7 +226,8 @@ its boxes no room. A box too small for its text isn't a loss: the key under the 
 
 A value a file held that RustGIS can't use, such as a size out of range, a repeated id or a reference to something that isn't there, was changed or cleared.
 
-**Where you see it:** opening a project or importing a layout file whose elements, page or grid labels had to be changed.
+**Where you see it:** opening a project or importing a layout file whose elements, page, grid
+labels or map frames needed a repair.
 
 **What to do:** Check what the notice names, and correct it in the file or set it again.
 

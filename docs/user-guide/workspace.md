@@ -467,7 +467,7 @@ degrees a graticule, else a measured grid in its coordinate system, with its ste
 millimetres or centimetres on the page as map units at the map's scale when the grid is in its
 map's coordinate system, else RustGIS's own), lines, ticks inside the map and their length, line
 colour and width, and its annotations' sides (following a map turned a quarter), direction, format
-and size. A grid with no step across or up, unless fitted to the page, draws no lines in QGIS and
+and size. A grid with no step in either direction, unless fitted to the page, draws no lines in QGIS and
 isn't read (a zebra, line border or nautical frame it has, which QGIS still draws, is noted): the
 next grid shown is taken instead. Further grids, zebra, line border and nautical frames, crosses
 and markers (drawn as lines), ticks or annotations outside the map (drawn inside), offsets,
