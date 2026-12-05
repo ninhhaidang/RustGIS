@@ -1691,8 +1691,8 @@ impl Session {
             zones_taken: 0,
             stoppable: false,
         };
-        for text in label_notices {
-            session.notify_text(text, false);
+        for notice in label_notices {
+            session.say_read(notice);
         }
         session.say_unread_styles();
         // A project opened: its layers keep new ids above those field packages hold.
@@ -3726,6 +3726,14 @@ impl Session {
     /// Reports loss from an in-memory result, with text for translated interfaces.
     pub(crate) fn notify_loss(&mut self, code: rustgis_data::loss::LossCode, text: notice_text::NoticeText) {
         self.publish_text(text, rustgis_data::diagnostics::Severity::Warning, Some(code));
+    }
+
+    /// Says a notice of what a read changed, as a loss when it has a code.
+    pub(crate) fn say_read(&mut self, notice: project::ReadNotice) {
+        match notice.loss {
+            Some(code) => self.notify_loss(code, notice.text),
+            None => self.notify_text(notice.text, false),
+        }
     }
 
     /// Redacts deferred translations as well as the English notice before retaining them.

@@ -185,6 +185,18 @@ loss_codes! {
         "A layout chart did not draw some of its values in full: a treemap draws no box for a value of zero or below, a box drawn under a point across not to its share, a line of its key wider than the chart cut short with an ellipsis, and nothing but its placeholder when its title or its key leaves its boxes no room.",
         "Give the chart a larger box, a shorter title, shorter names or fewer bars (a lower \"bars\" count, with an Other bar). A chart of a bar per feature can leave its values of zero and below out with a definition query; a grouped chart can't, as the query changes each group's sum."
     ),
+    DroppedReference => (
+        "dropped.reference",
+        Dropped,
+        "Something that refers to an item that isn't there, such as a layout element or map series tied to a map frame its layout lacks, was left out.",
+        "Correct the file so it holds the item referred to, or add what was left out again.",
+    ),
+    ChangedRepaired => (
+        "changed.repaired",
+        Changed,
+        "A value a file held that RustGIS can't use, such as a size out of range, a repeated id or a reference to something that isn't there, was changed or cleared.",
+        "Check what the notice names, and correct it in the file or set it again.",
+    ),
     ChangedCsvGuard => (
         "changed.csv-guard",
         Changed,
@@ -206,8 +218,8 @@ loss_codes! {
     ChangedCut => (
         "changed.cut",
         Changed,
-        "Text was cut short to fit a format or a limit.",
-        "Shorten the text or name in the source; on export, to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage."
+        "Text, or a list a file gave, was cut short to fit a format or a limit.",
+        "Shorten the text, name or list in the source; on export, to what the format holds (254 bytes for a Shapefile; nothing past a NUL character), or write to a format without the limit, such as GeoPackage."
     ),
     ChangedBody => (
         "changed.body",

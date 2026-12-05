@@ -586,6 +586,7 @@ impl Layout {
             list.retain(|v| v.is_finite() && v.abs() <= 5000.0);
             list.truncate(MAX_GUIDES);
         }
+        let elements_over_limit = count.saturating_sub(500);
         self.elements.truncate(500);
         let mut seen = std::collections::HashSet::new();
         let mut next = self.elements.iter().map(|e| e.id).filter(|id| *id <= MAX_ID).max().unwrap_or(0).saturating_add(1);
@@ -944,6 +945,7 @@ impl Layout {
             elements_adjusted: adjusted,
             elements_cut: cut_count,
             elements_removed: count.saturating_sub(self.elements.len()),
+            elements_over_limit,
             page_adjusted: usize::from(page_adjusted),
             series_removed: usize::from(series_removed),
             mgrs_off,
@@ -966,6 +968,8 @@ pub struct LayoutRepairs {
     pub elements_cut: usize,
     /// Elements removed: beyond the 500 a layout holds, or tied to a map frame it doesn't have.
     pub elements_removed: usize,
+    /// Of those removed, the elements beyond the 500.
+    pub elements_over_limit: usize,
     /// Whether the page size, guides, page colour or map series margin changed (0 or 1).
     pub page_adjusted: usize,
     /// Whether the map series was removed, its map frame missing (0 or 1).

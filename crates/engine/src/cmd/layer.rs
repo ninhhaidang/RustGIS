@@ -5232,7 +5232,7 @@ pub(crate) fn add_layer_text_within(s: &mut Session, text: &str, reach: crate::r
 pub(crate) fn settle_added(s: &mut Session, ids: &[u32]) {
     super::connections::clear_active();
     for notice in s.project.normalize_text() {
-        s.notify_text(notice, false);
+        s.say_read(notice);
     }
     super::connections::restore_active(s);
     s.wait_in_place_reads();

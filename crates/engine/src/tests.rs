@@ -147,6 +147,9 @@ mod layout_title;
 #[path = "tests/layout_removed_layer.rs"]
 mod layout_removed_layer;
 
+#[path = "tests/layout_repair_losses.rs"]
+mod layout_repair_losses;
+
 #[path = "tests/layout_removed_map.rs"]
 mod layout_removed_map;
 

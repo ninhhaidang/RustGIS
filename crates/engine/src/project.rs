@@ -2,6 +2,7 @@
 
 use std::path::Path;
 
+use rustgis_data::loss::LossCode;
 use rustgis_data::{Dataset, Feature, Field, GeometryType};
 use rustgis_map::Map;
 use serde::{Deserialize, Serialize};
@@ -481,7 +482,7 @@ pub struct Project {
     pub(crate) first_layer: FirstLayerSeen,
     /// Read-time adjustments (labels, diagrams, layouts), consumed by the session and never saved.
     #[serde(skip)]
-    pub(crate) read_notices: Vec<(ReadPart, NoticeText)>,
+    pub(crate) read_notices: Vec<(ReadPart, ReadNotice)>,
     /// Legends a read left levels of unset ([`STYLES_UNREAD`]), consumed by the session with
     /// `read_notices` and never saved.
     #[serde(skip)]
@@ -1578,8 +1579,8 @@ impl Project {
 
     /// Takes the notices of what reading the project changed, keeping those of the parts given
     /// (an import says only what it takes); the rest are dropped.
-    pub(crate) fn take_read_notices(&mut self, parts: &[ReadPart]) -> Vec<NoticeText> {
-        let mut notices: Vec<NoticeText> =
+    pub(crate) fn take_read_notices(&mut self, parts: &[ReadPart]) -> Vec<ReadNotice> {
+        let mut notices: Vec<ReadNotice> =
             std::mem::take(&mut self.read_notices).into_iter().filter(|(part, _)| parts.contains(part)).map(|(_, n)| n).collect();
         if parts.contains(&ReadPart::AreaExpressions)
             && let Some(message) = crate::cmd::design::display_area_messages(self.maps.iter().flat_map(|map| map.layers.iter()))
@@ -1589,7 +1590,9 @@ impl Project {
         if parts.contains(&ReadPart::Maps) {
             // Offline snapshots are saved with the project too.
             let layers = self.maps.iter().chain(self.offline_areas.iter().map(|a| &a.data)).flat_map(|map| map.layers.iter());
-            notices.extend(picture_notices(layers, self.styles.iter().map(|s| (s.name.as_str(), &s.renderer))));
+            notices.extend(
+                picture_notices(layers, self.styles.iter().map(|s| (s.name.as_str(), &s.renderer))).into_iter().map(ReadNotice::from),
+            );
         }
         notices
     }
@@ -1603,13 +1606,13 @@ impl Project {
     }
 
     /// The same repairs with deferred translation for session-owned interface notices.
-    pub(crate) fn normalize_text(&mut self) -> Vec<NoticeText> {
+    pub(crate) fn normalize_text(&mut self) -> Vec<ReadNotice> {
         self.normalize_after("while checking the project")
     }
 
     /// [`Project::normalize_text`] after something was added to the project, its notices saying
     /// `when` the repairs were made ("while importing the map").
-    pub(crate) fn normalize_after(&mut self, when: &'static str) -> Vec<NoticeText> {
+    pub(crate) fn normalize_after(&mut self, when: &'static str) -> Vec<ReadNotice> {
         self.repair(false, when).into_iter().map(|(_, n)| n).collect()
     }
 
@@ -1620,7 +1623,7 @@ impl Project {
     /// as it is. Returns a notice for each kind of change that removed, cut or renamed
     /// something, and one for the presentation pages whose map the project doesn't have, each
     /// with the part of the project it is about.
-    pub(crate) fn normalize_opened(&mut self) -> Vec<(ReadPart, NoticeText)> {
+    pub(crate) fn normalize_opened(&mut self) -> Vec<(ReadPart, ReadNotice)> {
         let mut notices = self.repair(true, "while opening the project");
         // Frames centred where their map's projection can't show the centre (a pole on Web
         // Mercator) are drawn centred elsewhere: one counted notice for them all, as
@@ -1631,14 +1634,14 @@ impl Project {
         }
         // Pages naming a map the project doesn't have are drawn over the active map (#3191).
         use crate::cmd::presentation::{PagesOf, pages_without_their_map};
-        notices.extend(pages_without_their_map(self, PagesOf::All).map(|notice| (ReadPart::Items, notice)));
+        notices.extend(pages_without_their_map(self, PagesOf::All).map(|notice| (ReadPart::Items, notice.into())));
         notices
     }
 
     /// Reports removed or shortened content, renamed items and repaired group display settings
     /// with their affected part, each saying `when` it was made. Table ids absent from older
     /// formats are filled in for compatibility.
-    fn repair(&mut self, opened: bool, when: &'static str) -> Vec<(ReadPart, NoticeText)> {
+    fn repair(&mut self, opened: bool, when: &'static str) -> Vec<(ReadPart, ReadNotice)> {
         if self.maps.is_empty() {
             self.maps.push(Map::new("Map"));
         }
@@ -1679,8 +1682,10 @@ impl Project {
             }
         }
         let mut added_fields: Vec<String> = Vec::new();
-        let mut notices: Vec<(ReadPart, NoticeText)> =
-            layout_notices(&self.name, when, layouts_dropped, &repairs).into_iter().map(|n| (ReadPart::Layouts, n.into())).collect();
+        let mut notices: Vec<(ReadPart, ReadNotice)> = layout_notices(&self.name, when, layouts_dropped, &repairs)
+            .into_iter()
+            .map(|(code, text)| (ReadPart::Layouts, ReadNotice { text, loss: Some(code) }))
+            .collect();
         let mut done = Repaired::default();
         // Files skip the commands' limits, and notebooks and presentations are found (and
         // notebooks trusted) by name, so names are made unique.
@@ -1931,7 +1936,7 @@ impl Project {
             let more = if more > 0 { format!("; and {more} more layer(s)") } else { String::new() };
             notices.push((ReadPart::Maps, format!("{}{more}", added_fields.join("; ")).into()));
         }
-        notices.extend(done.notices(&self.name, when));
+        notices.extend(done.notices(&self.name, when).into_iter().map(|(part, notice)| (part, notice.into())));
         notices
     }
 
@@ -2185,9 +2190,12 @@ impl Project {
             p.gp_env.projected = None;
             p.read_notices.push((
                 ReadPart::Items,
-                NoticeText::format(
-                    "the environment's coordinate system {crs} isn't a projected one this version can use, so it was left out",
-                    [("crs", g.crs.label().into())],
+                ReadNotice::loss(
+                    LossCode::DroppedValue,
+                    NoticeText::format(
+                        "the environment's coordinate system {crs} isn't a projected one this version can use, so it was left out",
+                        [("crs", g.crs.label().into())],
+                    ),
                 ),
             ));
         }
@@ -2215,10 +2223,10 @@ impl Project {
             }
             p.read_notices.push((
                 ReadPart::Maps,
-                NoticeText::format(
+                ReadNotice::loss(LossCode::DroppedValue, NoticeText::format(
                     "{n} map(s): the measured graticule's coordinate system isn't a projected one this version can use, so it was left out (the map's own, else the UTM zone at the centre, is used): {which}",
                     [("n", n.to_string().into()), ("which", which.into())],
-                ),
+                )),
             ));
         }
         if let Some(g) = p.gp_env.projected.as_mut()
@@ -2227,19 +2235,25 @@ impl Project {
             g.cell_size = None;
             p.read_notices.push((
                 ReadPart::Items,
-                NoticeText::format(
-                    "the environment's cell size {size} isn't above 0, so it was left out",
-                    [("size", c.to_string().into())],
+                ReadNotice::loss(
+                    LossCode::DroppedValue,
+                    NoticeText::format(
+                        "the environment's cell size {size} isn't above 0, so it was left out",
+                        [("size", c.to_string().into())],
+                    ),
                 ),
             ));
         }
         if excluded_maps > 0 {
             p.read_notices.push((
                 ReadPart::Maps,
-                NoticeText::format("{n} map(s) beyond the import limit left out", [("n", excluded_maps.to_string().into())]),
+                ReadNotice::loss(
+                    LossCode::DroppedOverLimit,
+                    NoticeText::format("{n} map(s) beyond the import limit left out", [("n", excluded_maps.to_string().into())]),
+                ),
             ));
         }
-        p.read_notices.extend(unknown.notices(map_limit));
+        p.read_notices.extend(unknown.notices(map_limit).into_iter().map(|(part, notice)| (part, notice.into())));
         Ok((p, named))
     }
 
@@ -2597,6 +2611,35 @@ impl UnknownKeys {
     }
 }
 
+/// A notice of what reading a project changed, with its loss code when it is a loss.
+#[derive(Clone, Debug)]
+pub(crate) struct ReadNotice {
+    pub(crate) text: NoticeText,
+    pub(crate) loss: Option<LossCode>,
+}
+
+impl ReadNotice {
+    fn loss(code: LossCode, text: NoticeText) -> Self {
+        ReadNotice { text, loss: Some(code) }
+    }
+
+    pub(crate) fn english(&self) -> String {
+        self.text.english()
+    }
+}
+
+impl From<NoticeText> for ReadNotice {
+    fn from(text: NoticeText) -> Self {
+        ReadNotice { text, loss: None }
+    }
+}
+
+impl From<String> for ReadNotice {
+    fn from(text: String) -> Self {
+        NoticeText::from(text).into()
+    }
+}
+
 /// Every part: a whole project opened.
 pub(crate) const ALL_PARTS: [ReadPart; 7] = [
     ReadPart::AreaExpressions,
@@ -2620,22 +2663,16 @@ pub(crate) fn short_name(name: &str) -> String {
     }
 }
 
-/// The layouts named in a notice, the first few of them.
+/// The layouts `of` counts any repair in, as a notice names them ([`Tally::places`]).
 fn layout_names(
     repairs: &[(String, rustgis_map::layout::LayoutRepairs)],
     of: impl Fn(&rustgis_map::layout::LayoutRepairs) -> usize,
-) -> String {
-    let names: Vec<&str> = repairs.iter().filter(|(_, r)| of(r) > 0).map(|(n, _)| n.as_str()).collect();
-    quoted_names(names.len(), names.iter().take(3).copied())
-}
-
-/// The first three of `total` names, quoted and shortened, then how many more there are.
-fn quoted_names<'a>(total: usize, first: impl Iterator<Item = &'a str>) -> String {
-    let mut text = first.take(3).map(|n| format!("\"{}\"", short_name(n))).collect::<Vec<_>>().join(", ");
-    if total > 3 {
-        text.push_str(&format!(" and {} more", total - 3));
+) -> NoticeText {
+    let mut layouts = Tally::default();
+    for (name, r) in repairs {
+        layouts.add(of(r), name);
     }
-    text
+    layouts.places()
 }
 
 /// A count of one kind of repair and where it was made: the first few names (of maps, layers or
@@ -2935,62 +2972,63 @@ pub(crate) fn turns_dropped_notice(layouts: &[(String, usize)]) -> Option<Notice
 }
 
 /// One notice per kind of change [`Project::repair`] made to the layouts of a project read from
-/// its file: layouts beyond the limit, elements brought into range or removed, page settings.
+/// its file, each with the loss code that names it: layouts beyond the limit, elements brought
+/// into range or removed, page settings.
 pub(crate) fn layout_notices(
     name: &str,
-    when: &str,
+    when: &'static str,
     dropped: usize,
     repairs: &[(String, rustgis_map::layout::LayoutRepairs)],
-) -> Vec<String> {
+) -> Vec<(LossCode, NoticeText)> {
+    type Count = fn(&rustgis_map::layout::LayoutRepairs) -> usize;
     let name = short_name(name);
+    let when = || NoticeText::term(when);
     let mut notices = Vec::new();
     if dropped > 0 {
-        notices.push(format!("{name}: {dropped} layout(s) beyond the {MAX_LAYOUTS} a project holds removed {when}"));
+        let said = NoticeText::format(
+            "{name}: {n} layout(s) beyond the {max} a project holds removed {when}",
+            [("name", name.clone().into()), ("n", dropped.to_string().into()), ("max", MAX_LAYOUTS.to_string().into()), ("when", when())],
+        );
+        notices.push((LossCode::DroppedOverLimit, said));
     }
-    let total =
-        |of: fn(&rustgis_map::layout::LayoutRepairs) -> usize| repairs.iter().map(|(_, r)| of(r)).fold(0usize, usize::saturating_add);
-    let adjusted = total(|r| r.elements_adjusted);
-    if adjusted > 0 {
-        notices.push(format!(
-            "{name}: {adjusted} layout element(s) with a value out of range, a repeated id, an over-long name, a missing map frame reference, a repeated extent indicator, a background on a map frame or columns beside a legend's one row repaired {when} (in {})",
-            layout_names(repairs, |r| r.elements_adjusted)
-        ));
-    }
-    let cut = total(|r| r.elements_cut);
-    if cut > 0 {
-        notices.push(format!(
-            "{name}: {cut} layout element(s) with a name, text, polygon points, section lines, extent indicators, legend exclusions, scale bar unit labels or legend labels cut to their limits {when} (in {})",
-            layout_names(repairs, |r| r.elements_cut)
-        ));
-    }
-    let removed = total(|r| r.elements_removed);
-    if removed > 0 {
-        notices.push(format!(
-            "{name}: {removed} layout element(s) beyond the 500 a layout holds or tied to a missing map frame removed {when} (in {})",
-            layout_names(repairs, |r| r.elements_removed)
-        ));
-    }
-    let pages = total(|r| r.page_adjusted);
-    if pages > 0 {
-        notices.push(format!(
-            "{name}: the page size, guides, page colour or map series margin of {pages} layout(s) adjusted {when} (in {})",
-            layout_names(repairs, |r| r.page_adjusted)
-        ));
-    }
-    let mgrs = total(|r| r.mgrs_off);
-    if mgrs > 0 {
-        notices.push(format!(
-            "{name}: MGRS labels turned off on {mgrs} map frame grid(s) that weren't measured grids in a WGS 84 UTM zone (named by its EPSG code) {when} (in {})",
-            layout_names(repairs, |r| r.mgrs_off)
-        ));
-    }
-    let series = total(|r| r.series_removed);
-    if series > 0 {
-        notices.push(format!(
-            "{name}: the map series of {series} layout(s) removed, its map frame missing, {when} (in {})",
-            layout_names(repairs, |r| r.series_removed)
-        ));
-    }
+    // One notice for what `of` counts, over every layout, naming those it counts any of.
+    let mut say = |code: LossCode, key: &'static str, of: Count| {
+        let n = repairs.iter().map(|(_, r)| of(r)).fold(0usize, usize::saturating_add);
+        if n > 0 {
+            let args =
+                [("name", name.clone().into()), ("n", n.to_string().into()), ("when", when()), ("places", layout_names(repairs, of))];
+            notices.push((code, NoticeText::format(key, args)));
+        }
+    };
+    say(
+        LossCode::ChangedRepaired,
+        "{name}: {n} layout element(s) with a value out of range, a repeated id, an over-long name, a missing map frame reference, a repeated extent indicator, a background on a map frame or columns beside a legend's one row repaired {when} (in {places})",
+        |r| r.elements_adjusted,
+    );
+    say(
+        LossCode::ChangedCut,
+        "{name}: {n} layout element(s) with a name, text, polygon points, section lines, extent indicators, legend exclusions, scale bar unit labels or legend labels cut to their limits {when} (in {places})",
+        |r| r.elements_cut,
+    );
+    say(LossCode::DroppedOverLimit, "{name}: {n} layout element(s) beyond the 500 a layout holds removed {when} (in {places})", |r| {
+        r.elements_over_limit
+    });
+    say(LossCode::DroppedReference, "{name}: {n} layout element(s) tied to a missing map frame removed {when} (in {places})", |r| {
+        r.elements_removed.saturating_sub(r.elements_over_limit)
+    });
+    say(
+        LossCode::ChangedRepaired,
+        "{name}: the page size, guides, page colour or map series margin of {n} layout(s) adjusted {when} (in {places})",
+        |r| r.page_adjusted,
+    );
+    say(
+        LossCode::ChangedRepaired,
+        "{name}: MGRS labels turned off on {n} map frame grid(s) that weren't measured grids in a WGS 84 UTM zone (named by its EPSG code) {when} (in {places})",
+        |r| r.mgrs_off,
+    );
+    say(LossCode::DroppedReference, "{name}: the map series of {n} layout(s) removed, its map frame missing, {when} (in {places})", |r| {
+        r.series_removed
+    });
     notices
 }
 

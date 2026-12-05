@@ -1978,7 +1978,7 @@ pub(crate) fn project_in_within(
                     crate::notice_text::NoticeText::format(
                         "The field package's photo index couldn't be read ({reason}): its photos keep the names they have at home, which may not be on this device.",
                         [("reason", e.into())],
-                    ),
+                    ).into(),
                 ));
                 Default::default()
             }
@@ -2029,7 +2029,7 @@ pub(crate) fn project_in_within(
             crate::notice_text::NoticeText::format(
                 "{count} photo(s) the field package lists aren't in it: their features keep the names they have at home, which may not be on this device.",
                 [("count", absent.len().to_string().into())],
-            ),
+            ).into(),
         ));
     }
     if !unshown.is_empty() {
@@ -2038,7 +2038,7 @@ pub(crate) fn project_in_within(
             crate::notice_text::NoticeText::format(
                 "{count} photo(s) the field package brought from home keep the names they have there, because the unpack folder is not UTF-8: they don't show on this device.",
                 [("count", unshown.len().to_string().into())],
-            ),
+            ).into(),
         ));
     }
     if relative > 0 {
@@ -2047,7 +2047,7 @@ pub(crate) fn project_in_within(
             crate::notice_text::NoticeText::format(
                 "{count} unpacked field photo reference(s) kept their relative paths because the unpack folder is not UTF-8. They may stop resolving after Save As or recovery.",
                 [("count", relative.to_string().into())],
-            ),
+            ).into(),
         ));
     }
     Ok((project, named))
@@ -2720,7 +2720,7 @@ mod tests {
             project
                 .take_read_notices(&[crate::project::ReadPart::Maps])
                 .iter()
-                .map(crate::notice_text::NoticeText::english)
+                .map(crate::project::ReadNotice::english)
                 .filter(|notice| notice.contains("unpacked field photo reference"))
                 .collect::<Vec<_>>()
         };
@@ -3078,7 +3078,7 @@ mod tests {
         let text = unpack_into(&out, &unpacked).unwrap().0;
         let index = unpacked.join("photos").join("index.tsv");
         let notes = |project: &mut Project| -> Vec<String> {
-            project.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::notice_text::NoticeText::english).collect()
+            project.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::project::ReadNotice::english).collect()
         };
         // A photo the index lists that the package doesn't hold: counted.
         let listed = std::fs::read_to_string(&index).unwrap();
@@ -3107,13 +3107,13 @@ mod tests {
         std::fs::remove_file(&index).unwrap();
         let mut missing = project_in(&text, &unpacked).unwrap();
         let said: Vec<String> =
-            missing.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::notice_text::NoticeText::english).collect();
+            missing.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::project::ReadNotice::english).collect();
         assert!(said.iter().any(|t| t.contains("missing beside the photos")), "{said:?}");
         // The index damaged: a folder where the file was.
         std::fs::create_dir(&index).unwrap();
         let mut project = project_in(&text, &unpacked).unwrap();
         let opened_notes: Vec<String> =
-            project.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::notice_text::NoticeText::english).collect();
+            project.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::project::ReadNotice::english).collect();
         assert!(opened_notes.iter().any(|t| t.starts_with("The field package's photo index couldn't be read")), "{opened_notes:?}");
         let mut field = opened(project);
         field.opened_package = Some(temp.path().join("sent.rgisfield"));
@@ -3174,7 +3174,7 @@ mod tests {
         let text = unpack_into(&out, &unpacked).unwrap().0;
         let mut project = project_in(&text, &unpacked).unwrap();
         let said: Vec<String> =
-            project.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::notice_text::NoticeText::english).collect();
+            project.take_read_notices(&[crate::project::ReadPart::Maps]).iter().map(crate::project::ReadNotice::english).collect();
         assert!(said.iter().any(|t| t.starts_with("1 photo(s) the field package brought from home keep the names")), "{said:?}");
         assert_eq!(value(&Session::new(project), "Cities", 0, "photos"), photo.display().to_string());
     }

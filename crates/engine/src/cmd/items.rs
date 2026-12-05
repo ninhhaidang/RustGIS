@@ -618,7 +618,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
             Ok((mut project, named)) => {
                 let parts = [crate::project::ReadPart::Labels, crate::project::ReadPart::Diagrams, crate::project::ReadPart::Maps];
                 for notice in project.take_read_notices(&parts) {
-                    s.notify_text(notice, false);
+                    s.say_read(notice);
                 }
                 // Hidden diagrams of the maps imported only.
                 let imported = project.maps.iter().take(MAX_IMPORTED_MAPS).flat_map(|m| &m.layers);
@@ -683,7 +683,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     // the saved connection that is to read them.
     let when = if s.project.maps.len().saturating_sub(first_map) == 1 { "while importing the map" } else { "while importing the maps" };
     for notice in s.project.normalize_after(when) {
-        s.notify_text(notice, false);
+        s.say_read(notice);
     }
     super::connections::restore_active(s);
     super::connections::resolve_project(s);
@@ -790,7 +790,7 @@ fn import_styles(s: &mut Session, p: &Value) -> CmdResult {
         named.say(s, "the style file");
         // Styles take the layers' renderers and labels, not their diagrams or the layouts.
         for notice in project.take_read_notices(&[crate::project::ReadPart::Labels]) {
-            s.notify_text(notice, false);
+            s.say_read(notice);
         }
         for notice in crate::project::picture_notices(project.maps.iter().flat_map(|m| &m.layers), []) {
             s.notify_text(notice, false);

@@ -1084,6 +1084,7 @@ fn hostile_layouts_are_repaired() {
             elements_adjusted: 2,
             elements_cut: 0,
             elements_removed: 1,
+            elements_over_limit: 0,
             page_adjusted: 1,
             series_removed: 1,
             mgrs_off: 0,

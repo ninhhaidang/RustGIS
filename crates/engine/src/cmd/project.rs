@@ -407,8 +407,8 @@ fn reset(s: &mut Session, p: Project) {
     // Reads begun for the previous project aren't joined by the new one's layers.
     #[cfg(not(target_arch = "wasm32"))]
     s.zarr_reads.forget_shared(None);
-    for text in s.project.take_read_notices(&crate::project::ALL_PARTS) {
-        s.notify_text(text, false);
+    for notice in s.project.take_read_notices(&crate::project::ALL_PARTS) {
+        s.say_read(notice);
     }
     s.say_unread_styles();
     s.opened_package = None;
