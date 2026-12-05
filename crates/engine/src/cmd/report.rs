@@ -1441,7 +1441,7 @@ fn keep_tables(s: &Session, kept: &mut Vec<(usize, rustgis_render::layout::Table
 fn say_report_tables(s: &mut Session, kept: Vec<(usize, rustgis_render::layout::TableCut)>) {
     let cut: Vec<_> = kept.into_iter().map(|(_, table)| table).collect();
     for note in rustgis_render::layout::table_notices(&cut) {
-        s.warn(format!("The report: {note}"));
+        s.say_warning(note.prefixed("The report"));
     }
 }
 

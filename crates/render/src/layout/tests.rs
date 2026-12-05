@@ -921,14 +921,14 @@ fn a_table_of_a_layer_read_in_place_is_counted_as_partial() {
     assert_eq!(table_cut(&layout, held, &maps, 96.0), None);
     assert_eq!(found.first().and_then(|t| t.in_place.as_deref()), Some("Streamed"));
     assert_eq!(
-        table_notices(&found).collect::<Vec<_>>(),
+        table_notices(&found).map(|note| note.text).collect::<Vec<_>>(),
         [format!(
             "Table \"Streamed table\" ({one}): its layer \"Streamed\" is read in place, so it lists only the rows its map frame has read for its view; use Load All Features (layer.loadAll) to list every row"
         )]
     );
     let two = layout.add("Other table", (60.0, 60.0, 50.0, 30.0), table("Other"));
     let found = tables_cut(&layout, &maps, 96.0);
-    let said = table_notices(&found).collect::<Vec<_>>();
+    let said = table_notices(&found).map(|note| note.text).collect::<Vec<_>>();
     assert_eq!(
         said,
         [format!(

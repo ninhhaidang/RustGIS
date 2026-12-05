@@ -582,8 +582,22 @@ fn a_map_series_says_a_layer_read_in_place_on_a_later_page_beside_a_cut_on_the_f
     s.run("layout.series", &json!({"layer": "Pages", "nameField": "f1"})).unwrap();
     let mark = s.notice_mark();
     s.run("layout.export", &json!({"path": dir.0.join("series.pdf"), "dpi": 36})).unwrap();
-    let said: Vec<String> =
-        s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("box shows") || t.contains("read in place")).collect();
+    use rustgis_data::loss::LossCode;
+    let said: Vec<String> = s
+        .notices_since(mark)
+        .iter()
+        .filter_map(|n| {
+            let expected = if n.text.contains("box shows") {
+                LossCode::ChangedCut
+            } else if n.text.contains("read in place") {
+                LossCode::DroppedFeature
+            } else {
+                return None;
+            };
+            assert_eq!(n.loss(), Some(expected), "{}", n.text);
+            Some(n.text.clone())
+        })
+        .collect();
     let name = s.project.layouts[0].element(id as u32).unwrap().name.clone();
     assert_eq!(
         said,
@@ -739,7 +753,14 @@ fn selected_rows_alone_are_counted_as_asked_for() {
 fn unsorted_said(s: &mut Session, command: &str, p: Value) -> Vec<String> {
     let mark = s.notice_mark();
     s.run(command, &p).unwrap();
-    s.notices_since(mark).iter().map(|n| n.text.clone()).filter(|t| t.contains("no longer")).collect()
+    s.notices_since(mark)
+        .iter()
+        .filter_map(|notice| {
+            let missing_sort = notice.text.contains("no longer");
+            assert_eq!(notice.loss() == Some(rustgis_data::loss::LossCode::ChangedRepaired), missing_sort, "{}", notice.text);
+            missing_sort.then(|| notice.text.clone())
+        })
+        .collect()
 }
 
 /// A table sorted by a field its layer then loses draws in the layer's order: a change to it, an

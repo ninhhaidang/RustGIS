@@ -135,7 +135,7 @@ pub(super) fn layout_page(
     say_off_page_elements(s, &off);
     say_unfitted_legends(s, &unfitted);
     for note in rustgis_render::layout::table_notices(&cut) {
-        s.warn(note);
+        s.say_warning(note);
     }
     for note in chart_notice_lines(&layout, &charts) {
         say_chart_note(s, note);
@@ -392,7 +392,7 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     }
     say_unfitted_legends(s, &unfitted);
     for note in rustgis_render::layout::table_notices(&cut.into_values().collect::<Vec<_>>()) {
-        s.warn(note);
+        s.say_warning(note);
     }
     for note in chart_notice_lines(&saved, &charts) {
         say_chart_note(s, note);
@@ -680,7 +680,7 @@ fn layout_svg(s: &mut Session, li: usize, dpi: f64, download: Option<(crate::cmd
     }
     say_unfitted_legends(s, &unfitted);
     for note in rustgis_render::layout::table_notices(&cut) {
-        s.warn(note);
+        s.say_warning(note);
     }
     for note in chart_notes {
         say_chart_note(s, note);

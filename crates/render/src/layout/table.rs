@@ -148,8 +148,15 @@ fn listed(tables: &[&TableCut], said: impl Fn(&TableCut) -> String) -> String {
 /// What to say of the tables [`tables_cut`] found: one notice for those whose boxes leave rows or
 /// columns out, one for those whose sort field is gone, and one for those whose layer is read in
 /// place.
-pub fn table_notices(found: &[TableCut]) -> impl Iterator<Item = String> {
-    [table_cut_notice(found), table_sort_notice(found), table_in_place_notice(found)].into_iter().flatten()
+pub fn table_notices(found: &[TableCut]) -> impl Iterator<Item = rustgis_data::loss::Note> {
+    use rustgis_data::loss::{LossCode, Note};
+    [
+        table_cut_notice(found).map(|text| Note::loss(LossCode::ChangedCut, text)),
+        table_sort_notice(found).map(|text| Note::loss(LossCode::ChangedRepaired, text)),
+        table_in_place_notice(found).map(|text| Note::loss(LossCode::DroppedFeature, text)),
+    ]
+    .into_iter()
+    .flatten()
 }
 
 /// One notice for the tables whose layer is read in place, each with that layer. `None` when there

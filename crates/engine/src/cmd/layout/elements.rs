@@ -327,7 +327,7 @@ pub(in crate::cmd::layout) fn say_table_cut(s: &mut Session, li: usize, id: u32)
     // Nothing is drawn here, so a layer read in place counts the rows it holds now.
     let cut = rustgis_render::layout::table_cut(l, id, &s.project.maps, 300.0);
     for note in rustgis_render::layout::table_notices(cut.as_slice()) {
-        s.warn(note);
+        s.say_warning(note);
     }
 }
 
