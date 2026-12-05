@@ -4315,9 +4315,9 @@ impl RustGisApp {
             Some((task.steps.len(), at.map(|s| (s.title.clone(), s.instructions.clone(), s.command.clone()))))
         };
         let steps_before = (matches!(id, "edit.undo" | "edit.redo") && self.ws.task_edit.is_some()).then(|| task_steps(self)).flatten();
-        // Element ids are per layout: a selection made in one layout must not reach an element
-        // of another, so it ends when the open layout changes (or layouts come and go).
-        let open_layout = |app: &Self| (app.session.active_layout, app.session.project.layouts.len());
+        // Element ids are per layout: keep the selection while the same layout is open.
+        let open_layout =
+            |app: &Self| app.session.active_layout.and_then(|at| app.session.project.layouts.get(at)).map(|layout| layout.instance_id());
         let layout_before = open_layout(self);
         let notice_mark = self.session.notice_mark();
         // A plugin's command that adds data by address doesn't freeze the app: the download is

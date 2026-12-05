@@ -61,7 +61,7 @@ pub struct ModelDesigner {
     pub active: bool,
     /// The map and layout in view when Model Designer was shown: another one coming into view
     /// (a command, the ribbon) hides it.
-    view_key: (usize, Option<usize>),
+    view_key: (u64, Option<u64>),
     /// The model's name in the name box.
     pub name: String,
     /// The project model the canvas was opened from or last saved as.
@@ -352,7 +352,7 @@ pub fn open(app: &mut RustGisApp, name: Option<&str>) -> Result<(), String> {
 /// Brings Model Designer into view.
 fn show_view(app: &mut RustGisApp) {
     app.mb.active = true;
-    app.mb.view_key = (app.session.project.active_map, app.session.active_layout);
+    app.mb.view_key = view_key(&app.session);
     app.ws.catalog_view = false;
 }
 
@@ -1898,11 +1898,17 @@ fn forget_old_project(app: &mut RustGisApp) {
     }
 }
 
+/// Identifies the map and layout in view independently of their order in the project.
+fn view_key(session: &rustgis_engine::Session) -> (u64, Option<u64>) {
+    let layout = session.active_layout.and_then(|at| session.project.layouts.get(at));
+    (session.map().instance_id(), layout.map(rustgis_engine::map::layout::Layout::instance_id))
+}
+
 /// Hides Model Designer when another map or layout came into view, and closes it when another
 /// project was opened.
 pub fn follow_view(app: &mut RustGisApp) {
     forget_old_project(app);
-    if app.mb.active && app.mb.view_key != (app.session.project.active_map, app.session.active_layout) {
+    if app.mb.active && app.mb.view_key != view_key(&app.session) {
         app.mb.active = false;
     }
 }
@@ -2266,6 +2272,18 @@ mod tests {
         app.mb.confirm = None;
         proceed(&mut app, Pending::Close);
         assert!(!app.mb.open && !app.mb.shown());
+    }
+
+    #[test]
+    fn moving_the_layout_keeps_model_designer_visible() {
+        let mut app = RustGisApp::with_sample();
+        app.run("layout.new", json!({"name": "First"})).unwrap();
+        app.run("layout.new", json!({"name": "Second"})).unwrap();
+        app.run("ui.modelDesigner", Value::Null).unwrap();
+        assert!(app.mb.shown());
+        app.run("layout.move", json!({"name": "Second", "to": 0})).unwrap();
+        follow_view(&mut app);
+        assert!(app.mb.shown());
     }
 
     /// Opening another project closes Model Designer and drops its canvas.

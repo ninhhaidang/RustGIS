@@ -1324,10 +1324,11 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
         if id == "ui.layoutNudge" {
             let (dx, dy) = (p["dx"].as_f64().unwrap_or(0.0), p["dy"].as_f64().unwrap_or(0.0));
             if let (Some(li), Some(el)) = (app.session.active_layout, app.layout.selected)
-                && let Some((x, y)) =
-                    app.session.project.layouts.get(li).and_then(|l| l.element(el)).filter(|e| !e.locked).map(|e| (e.x + dx, e.y + dy))
+                && let Some(layout) = app.session.project.layouts.get(li)
+                && let Some(element) = layout.element(el).filter(|e| !e.locked)
             {
-                let key = app.layout.nudge_key(li, el, ctx.input(|i| i.time));
+                let (x, y) = (element.x + dx, element.y + dy);
+                let key = app.layout.nudge_key(layout.instance_id(), el, ctx.input(|i| i.time));
                 app.session.merge_undo(key);
                 let _ = app.run("layout.update", json!({"layout": li, "element": el, "x": x, "y": y}));
             }

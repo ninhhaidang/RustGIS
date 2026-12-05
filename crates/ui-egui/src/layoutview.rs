@@ -195,7 +195,7 @@ pub struct LayoutView {
     /// The selection the Format pane last opened for, by layout and element (ids are per layout):
     /// a new one opens it again, so closing the pane keeps the selection without the pane coming
     /// back by itself.
-    formatted: Option<(usize, u32)>,
+    formatted: Option<(u64, u32)>,
     /// The element whose fields the Format pane drew this frame, by layout and element: text
     /// typed into any other is saved at the end of the frame (`save_drafts`).
     drawn: Option<(usize, u32)>,
@@ -242,7 +242,7 @@ pub struct LayoutView {
     /// The arrow-key nudges so far: how many runs of them there have been, and the last one's
     /// layout, element and time (seconds), for [`LayoutView::nudge_key`].
     nudges: u64,
-    nudged: Option<(usize, u32, f64)>,
+    nudged: Option<(u64, u32, f64)>,
 }
 
 /// How far (mm) an arrow key nudges the selected layout element, and with Shift.
@@ -250,15 +250,15 @@ pub const NUDGE_MM: f64 = 1.0;
 pub const NUDGE_FAST_MM: f64 = 10.0;
 
 impl LayoutView {
-    /// The undo key for an arrow key nudging element `id` of layout `li` at `now` (seconds): the
+    /// The undo key for an arrow key nudging element `id` of layout `layout_id` at `now` (seconds): the
     /// last nudge's while the same element keeps being nudged, at most a second apart, so a held
     /// key (or quick taps) is one step to undo.
-    pub fn nudge_key(&mut self, li: usize, id: u32, now: f64) -> String {
-        let same = self.nudged.is_some_and(|(l, i, t)| l == li && i == id && (0.0..=1.0).contains(&(now - t)));
+    pub fn nudge_key(&mut self, layout_id: u64, id: u32, now: f64) -> String {
+        let same = self.nudged.is_some_and(|(l, i, t)| l == layout_id && i == id && (0.0..=1.0).contains(&(now - t)));
         if !same {
             self.nudges = self.nudges.wrapping_add(1);
         }
-        self.nudged = Some((li, id, now));
+        self.nudged = Some((layout_id, id, now));
         format!("layout nudge {}", self.nudges)
     }
 }
@@ -301,7 +301,9 @@ pub(crate) fn follow_project(app: &mut RustGisApp) {
     if !app.layout.typing_order.iter().copied().eq(layouts.iter().map(Layout::instance_id)) {
         let was = std::mem::replace(&mut app.layout.typing_order, layouts.iter().map(Layout::instance_id).collect());
         let now = &app.layout.typing_order;
-        let follow = |(l, id, field): format::DraftKey| Some((now.iter().position(|m| Some(m) == was.get(l))?, id, field));
+        let place = |l: usize| now.iter().position(|m| Some(m) == was.get(l));
+        let follow = |(l, id, field): format::DraftKey| Some((place(l)?, id, field));
+        app.layout.drawn = app.layout.drawn.and_then(|(l, id)| Some((place(l)?, id)));
         let typing = std::mem::take(&mut app.layout.typing);
         app.layout.typing = typing.into_iter().filter_map(|(key, text)| Some((follow(key)?, text))).collect();
         // What a field sent goes with it, so a refused text isn't sent as new.
@@ -530,7 +532,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     }
     // Selecting an element shows its properties in the Format pane (#516). The pane is drawn
     // before the page, so it shows them from the next frame.
-    let selected = app.layout.selected.map(|id| (li, id));
+    let selected = app.layout.selected.map(|id| (layout.instance_id(), id));
     if selected != app.layout.formatted {
         app.layout.formatted = selected;
         if selected.is_some() {

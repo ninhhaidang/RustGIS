@@ -211,7 +211,7 @@ pub(super) fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response,
     {
         app.layout.selected = layout.hit(p.0, p.1);
         // A click on the element already selected brings back the pane closed over it.
-        if app.layout.selected.is_some_and(|id| app.layout.formatted == Some((li, id))) {
+        if app.layout.selected.is_some_and(|id| app.layout.formatted == Some((layout.instance_id(), id))) {
             app.ui.open_right(crate::RightPane::Format);
         }
     }
