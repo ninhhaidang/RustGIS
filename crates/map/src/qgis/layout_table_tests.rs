@@ -429,16 +429,18 @@ fn a_hostile_table_is_held_within_bounds() {
     );
 }
 
-/// A turned table comes in upright, said; an upright one says nothing of it.
+/// A turned table comes in turned, with nothing said.
 #[test]
-fn a_turned_table_is_said() {
-    for (turn, noted) in [("0", false), ("360", false), ("90", true)] {
+fn a_turned_table_keeps_its_turn() {
+    for (turn, kept) in [("0", 0.0), ("360", 0.0), ("90", 90.0)] {
         let mut report = Report::default();
         let t = table(&[], &plain_children(""), &["170,10"])
             .replace(r#"multiFrame="{t}""#, &format!(r#"multiFrame="{{t}}" itemRotation="{turn}""#));
         let p = read(&project(&t), &mut report);
-        assert_eq!(tables(&p).0.len(), 1);
-        assert_eq!(said(&report, "north arrows and attribute tables, drawn upright (1)"), noted, "{turn}: {:?}", layout_notes(&report));
+        let found = tables(&p).0;
+        assert_eq!(found.len(), 1);
+        assert!((found[0].rotation() - kept).abs() < 1e-9, "{turn}: {}", found[0].rotation());
+        assert!(!said(&report, "upright"), "{turn}: {:?}", layout_notes(&report));
     }
 }
 

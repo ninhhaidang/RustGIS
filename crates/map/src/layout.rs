@@ -318,6 +318,35 @@ impl Element {
         }
     }
 
+    /// Gives its box a new size (mm), its top left corner staying where it is drawn, turned or not.
+    pub fn resize_from_corner(&mut self, w: f64, h: f64) {
+        let (sin, cos) = self.rotation().to_radians().sin_cos();
+        let (dw, dh) = ((w - self.w) / 2.0, (h - self.h) / 2.0);
+        self.x += dw * cos - dh * sin - dw;
+        self.y += dw * sin + dh * cos - dh;
+        (self.w, self.h) = (w, h);
+    }
+
+    /// How wide its box can be (mm) on a page of `page` (width, height), its top left corner kept
+    /// where it is drawn and both its top and bottom edges ending on the page.
+    pub fn width_within(&self, page: (f64, f64)) -> f64 {
+        let (sin, cos) = self.rotation().to_radians().sin_cos();
+        let (cx, cy) = (self.x + self.w / 2.0, self.y + self.h / 2.0);
+        // Where its left corners are drawn, and how far each runs along its top edge to the page's.
+        let to_edge = |at: f64, along: f64, side: f64| match along {
+            a if a > 1e-9 => (side - at) / a,
+            a if a < -1e-9 => -at / a,
+            _ => f64::INFINITY,
+        };
+        [-self.h / 2.0, self.h / 2.0]
+            .into_iter()
+            .map(|v| {
+                let (px, py) = (cx - self.w / 2.0 * cos - v * sin, cy - self.w / 2.0 * sin + v * cos);
+                to_edge(px, cos, page.0).min(to_edge(py, sin, page.1))
+            })
+            .fold(f64::INFINITY, f64::min)
+    }
+
     /// The point (mm) seen in the element's unturned box: turned back about its centre.
     pub fn unturned(&self, x: f64, y: f64) -> (f64, f64) {
         if self.rotation() == 0.0 {

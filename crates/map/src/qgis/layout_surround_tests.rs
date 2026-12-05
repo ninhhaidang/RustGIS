@@ -221,8 +221,7 @@ fn a_surround_without_its_map_on_its_page_is_left_out() {
 }
 
 /// A north arrow's own settings are said as a north arrow's, not given to a picture: a hidden,
-/// translucent one is kept hidden and drawn faded; a turned scale bar and arrow are said upright,
-/// and a turned numeric scale turns.
+/// translucent one is kept hidden and drawn faded; a turned arrow and numeric scale turn.
 #[test]
 fn a_north_arrows_settings_are_its_own() {
     let arrow = r#"<LayoutItem type="65640" file="a.svg" mapUuid="{m}" northMode="0" opacity="0.5" visibility="0" itemRotation="15" position="170,70,mm" size="20,20,mm"/>"#;
@@ -237,7 +236,8 @@ fn a_north_arrows_settings_are_its_own() {
     assert!(matches!(a.kind, ElementKind::NorthArrow { fill, .. } if fill.a() < 200));
     let n = l.layout.elements.iter().find(|e| matches!(e.kind, ElementKind::Text { .. })).unwrap();
     assert!(matches!(n.kind, ElementKind::Text { rotation, .. } if rotation.abs() > 1.0));
-    assert!(said(&report, "turned maps, shapes, scale bars, north arrows and attribute tables, drawn upright (1)"), "{:?}", report.notes);
+    assert!((a.rotation() - 15.0).abs() < 1e-9);
+    assert!(!said(&report, "upright"), "{:?}", report.notes);
     assert!(!said(&report, "translucent"), "{:?}", report.notes);
 }
 
@@ -607,4 +607,66 @@ fn a_bars_spacing_of_its_own_is_said() {
     assert!(!spaced(r#"style="Single Box" segmentSizeMode="1" labelBarSpace="3" boxContentSpace="1""#));
     assert!(spaced(r#"style="Single Box" segmentSizeMode="1" labelBarSpace="6""#));
     assert!(spaced(r#"style="Single Box" segmentSizeMode="1" boxContentSpace="2.5""#));
+}
+
+/// A shape and a picture `turned` as QGIS turns them (`itemRotation`).
+fn turned_items(turn: &str, more: &str) -> String {
+    let at = |x: u32| format!(r#"position="{x},150,mm" size="30,20,mm" itemRotation="{turn}" {more}"#);
+    format!(
+        r#"<LayoutItem type="65643" id="rect" shapeType="1" {}/><LayoutItem type="65643" id="oval" shapeType="0" {}/><LayoutItem type="65640" id="pic" file="a.png" {}/><LayoutItem type="65640" id="north" file="a.svg" mapUuid="{{m}}" northMode="0" {}/><LayoutItem type="65646" id="bar" mapUuid="{{m}}" style="Single Box" unitType="km" {}><fillColor red="0" green="0" blue="0" alpha="255"/></LayoutItem><LayoutItem type="65646" id="one" mapUuid="{{m}}" style="Numeric" {}/>"#,
+        at(10),
+        at(50),
+        at(90),
+        at(130),
+        at(170),
+        at(210)
+    )
+}
+
+/// Every item RustGIS can turn comes in turned as QGIS turns it, held within -180..=180, hidden
+/// and locked ones too, and keeps its turn through a save; nothing says it was drawn upright.
+#[test]
+fn turned_items_keep_their_turn() {
+    for (turn, kept, more) in [
+        ("30", 30.0, ""),
+        ("450", 90.0, ""),
+        ("-90", -90.0, ""),
+        ("270", -90.0, ""),
+        ("360", 0.0, ""),
+        ("15", 15.0, r#"visibility="0" positionLock="true""#),
+    ] {
+        let qgs = layout(PAGE, &format!("{}{}", map("{m}", 10.0, 0, ""), turned_items(turn, more)));
+        let mut report = Report::default();
+        let p = read(&qgs, &mut report);
+        let l = &p.layouts[0].layout;
+        let found: Vec<_> = l.elements.iter().filter(|e| !matches!(e.kind, ElementKind::MapFrame { .. })).collect();
+        assert_eq!(found.len(), 6, "{turn}: {:?}", report.notes);
+        for e in found {
+            assert!((e.rotation() - kept).abs() < 1e-9, "{turn}: {} {}", e.name, e.rotation());
+            let saved = serde_json::to_string(e).unwrap();
+            let back: crate::layout::Element = serde_json::from_str(&saved).unwrap();
+            assert!((back.rotation() - kept).abs() < 1e-9, "{turn}: {saved}");
+            assert_eq!((e.visible, e.locked), (more.is_empty(), !more.is_empty()), "{}", e.name);
+        }
+        assert!(!said(&report, "upright"), "{turn}: {:?}", report.notes);
+        assert!(p.layouts[0].pictures[0].notes.iter().all(|n| !n.contains("upright")), "{:?}", p.layouts[0].pictures[0].notes);
+    }
+}
+
+/// A map frame still comes in upright, said; a triangle's edges and a picture whose image is
+/// turned inside its box are not elements turned.
+#[test]
+fn what_doesnt_turn_comes_in_upright() {
+    let triangle = r#"<LayoutItem type="65643" shapeType="2" position="10,150,mm" size="30,20,mm" itemRotation="30"/>"#;
+    let inside = r#"<LayoutItem type="65640" file="a.png" pictureRotation="20" position="90,150,mm" size="30,20,mm"/>"#;
+    let frame = r#"<LayoutItem type="65639" uuid="{m}" position="10,10,mm" size="150,100,mm" itemRotation="30"><Extent xmin="2696300" ymin="1261200" xmax="2698000" ymax="1262475"/></LayoutItem>"#;
+    let qgs = layout(PAGE, &format!("{frame}{triangle}{inside}"));
+    let mut report = Report::default();
+    let p = read(&qgs, &mut report);
+    let l = &p.layouts[0].layout;
+    assert!(l.elements.iter().all(|e| e.rotation() == 0.0), "{:?}", l.elements);
+    assert_eq!(l.elements.iter().filter(|e| matches!(e.kind, ElementKind::Line { .. })).count(), 3);
+    assert!(said(&report, "turned maps, drawn upright (1)"), "{:?}", report.notes);
+    let notes = &p.layouts[0].pictures[0].notes;
+    assert!(notes.contains(&"pictures whose image is turned inside their box, drawn upright"), "{notes:?}");
 }

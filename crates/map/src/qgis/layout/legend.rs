@@ -370,7 +370,8 @@ pub(super) fn legend_item(
     // Sized to its content (QGIS sizes it as it draws it): one not drawn yet has no size, and is
     // given room for its title and a row a layer, said.
     let fits = item.attribute("resizeToContents") != Some("0");
-    let (w, h) = if fits && (place.w < 1.0 || place.h < 1.0) {
+    let sized = fits && (place.w < 1.0 || place.h < 1.0);
+    let (w, h) = if sized {
         counts.legend_sized += 1;
         let line = text_size * 0.3528 * 1.6;
         (50.0f64.max(place.w), (2.0 * line + rows.max(1) as f64 * line).min(MAX_SIDE))
@@ -380,6 +381,12 @@ pub(super) fn legend_item(
     let element = target.layout.add(name_or(id, "Legend"), (place.x, place.y, w, h), kind);
     if let Some(e) = target.layout.element_mut(element) {
         e.background = backdrop(item, true, place.dpi, &fade);
+        // The room it is given grows from the top left corner of QGIS's box, turned as it is.
+        if sized {
+            (e.w, e.h) = (place.w, place.h);
+            e.set_rotation(place.turn);
+            e.resize_from_corner(w, h);
+        }
     }
     tally.linked.push(Linked { page: place.page, element, map, link, counts });
 }

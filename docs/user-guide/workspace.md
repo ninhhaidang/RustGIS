@@ -483,7 +483,7 @@ layer's order), its most rows (1 to 500), its header and its cells' text size an
 widened to hold its columns as RustGIS draws them (QGIS fits a table's columns to their text),
 within its page, noted. Headings of its own (headed by the fields' names), its frames past the
 first, several sort columns, its filters (all the layer's features listed, as its definition query
-keeps them), a turn (drawn upright), a text format that doesn't read (10 pt black), its grid lines
+keeps them), a text format that doesn't read (10 pt black), its grid lines
 (drawn as banded rows), background, cell styles, column widths, alignment, wrapping and text styles
 of its own are noted. One on a page without a map, of the atlas's feature or a relation's children,
 of a layer that didn't come in, with no column of a field, or past the 100,000 columns an import's
@@ -502,11 +502,12 @@ other than upside down (each feature fitted as if upright), clipping to the feat
 following it on a page (kept at their extent) and its page printed on a page without its map (kept
 as written) are noted. One of a layer that isn't the project's or didn't come in as a feature layer,
 that has no features or is read in place, or with no map following it, is left out, noted. Labels'
-and pictures' backgrounds and frames, a map's frame, hidden items and locked ones carry over. What a
-layout can't hold is noted: HTML and other items, SVG pictures, scale bars' subdivisions and other
-styles, groups (their items kept on their own), turned maps, shapes, pictures and tables (drawn
-upright), stretched or clipped pictures, a polygon's fill, a map's background colour, label styling
-RustGIS's text lacks (underlines, buffers, shadows), blending, and settings set by expressions.
+and pictures' backgrounds and frames, a map's frame, hidden items, locked ones and every turn but a
+map's carry over. What a layout can't hold is noted: HTML and other items, SVG pictures, scale bars'
+subdivisions and other styles, groups (their items kept on their own), turned maps (drawn upright),
+a picture's image turned inside its box, stretched or clipped pictures, a polygon's fill, a map's
+background colour, label styling RustGIS's text lacks (underlines, buffers, shadows), blending, and
+settings set by expressions.
 
 QGIS filter expressions (a layer's filter, label and renderer rules) carry over: those that are
 SQL (fields compared with values, `LIKE`, `IN`, `IS NULL`, joined by `AND`, `OR` and `NOT`) as

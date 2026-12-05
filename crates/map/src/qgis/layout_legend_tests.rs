@@ -572,3 +572,28 @@ fn a_hidden_layers_catch_all_shows_no_row() {
     assert!(matches!(legend_of(&p).unwrap().0.kind, ElementKind::Legend { hide_other: true, .. }));
     assert!(!said(&report, "all other values"), "{:?}", report.notes);
 }
+
+/// A turned legend comes in turned, in the box QGIS saves for it, with nothing said.
+#[test]
+fn a_turned_legend_keeps_its_turn() {
+    let turned = legend(r#"syncMode="AllProjectLayers" itemRotation="90""#, &styles(12.0, "0,0,0,255"));
+    let mut report = Report::default();
+    let p = read(&project(false, &turned), &mut report);
+    let (e, _) = legend_of(&p).unwrap();
+    assert!((e.rotation() - 90.0).abs() < 1e-9, "{}", e.rotation());
+    assert!(layout_notes(&report).is_empty(), "{:?}", report.notes);
+}
+
+/// One QGIS hasn't sized yet is given room, and turned keeps its top left corner where QGIS
+/// saves it.
+#[test]
+fn a_turned_legend_without_a_size_keeps_its_corner() {
+    let turned = legend(r#"syncMode="AllProjectLayers" itemRotation="90""#, &styles(12.0, "0,0,0,255"))
+        .replace(r#"size="40,50,mm""#, r#"size="0,0,mm""#);
+    let p = read(&project(false, &turned), &mut Report::default());
+    let (e, _) = legend_of(&p).unwrap();
+    assert!((e.rotation() - 90.0).abs() < 1e-9 && e.w >= 50.0 && e.h > 1.0, "{} {} {}", e.rotation(), e.w, e.h);
+    // Turned 90, its top left corner is its bounds' top right.
+    let (x, y, w, _) = e.bounds();
+    assert!((x + w - 170.0).abs() < 1e-6 && (y - 10.0).abs() < 1e-6, "{} {y}", x + w);
+}

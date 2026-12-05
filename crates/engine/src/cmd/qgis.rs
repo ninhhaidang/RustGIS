@@ -1562,14 +1562,14 @@ fn land_tables(
 ) -> Result<(), String> {
     use rustgis_map::layout::ElementKind;
     let ids: Vec<u32> = layout.elements.iter().filter(|e| matches!(e.kind, ElementKind::Table { .. })).map(|e| e.id).collect();
-    let page = layout.width;
+    let page = (layout.width, layout.height);
     for id in ids {
         // The feature layer its QGIS layer came in as: of those added for it, the one of its name,
         // else the topmost (a file of several layers adds them all). None when it didn't come in,
         // even with another layer of its name on the map.
         let from = read.iter().find(|t| t.element == id).and_then(|t| came_in.iter().find(|c| c.index == t.layer));
         let Some(e) = layout.element_mut(id) else { continue };
-        let (x, w) = (e.x, e.w);
+        let (w, h, across) = (e.w, e.h, e.width_within(page));
         let ElementKind::Table { layer, fields, sort, descending, text_size, .. } = &mut e.kind else { continue };
         let added = || from.into_iter().flat_map(|c| c.ids.iter()).filter_map(|i| map.layer(*i)).filter(|l| !l.is_raster());
         let came = added().find(|l| l.name == *layer).or_else(|| added().next());
@@ -1626,14 +1626,15 @@ fn land_tables(
         let count = kept.len();
         *fields = kept;
         if w + 1e-6 < need {
-            // Up to the page's right edge (no narrower than it is): the columns past it are listed
-            // but not drawn (the renderer draws those that fit, at least one).
-            let room = (page - x).max(w);
+            // Up to its page's edge along its top (its right one, upright), no narrower than it is:
+            // the columns past it are listed but not drawn (the renderer draws those that fit, at
+            // least one).
+            let room = across.max(w);
             tables.widened += usize::from(room > w + 1e-6);
             // As the renderer fits them: by a column's own width (the hair over is for `need`).
             let fit = ((room + 1e-6) / rustgis_map::layout::table_column_mm(*text_size)).floor().max(1.0) as usize;
             tables.unfitted += count.saturating_sub(fit);
-            e.w = need.min(room);
+            e.resize_from_corner(need.min(room), h);
         }
     }
     Ok(())
@@ -3474,7 +3475,7 @@ mod tests {
     #[test]
     fn a_pictures_notes_are_said_only_when_it_comes_in() {
         let png = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data/picture.png");
-        let turned = "turned pictures, drawn upright";
+        let turned = "pictures whose image is turned inside their box, drawn upright";
         for (source, comes_in) in [(png.display().to_string(), true), ("/home/someone/no/such/x.png".to_string(), false)] {
             let mut layout = rustgis_map::layout::Layout::new("P".to_string(), 210.0, 297.0);
             let element = layout.add(

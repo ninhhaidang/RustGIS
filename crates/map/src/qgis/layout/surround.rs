@@ -63,7 +63,6 @@ macro_rules! counts {
 counts!(
     north_arrows,
     true_north,
-    turned_items,
     numeric_formats,
     numeric_sizes,
     bar_styles,
@@ -300,7 +299,6 @@ pub(super) fn north_arrow(
     }
     // QGIS's arrow is a picture (an SVG); RustGIS draws its own, in ink faded as the item is.
     let mut counts = Counts { north_arrows: 1, ..Counts::default() };
-    counts.turned_items += usize::from(place.turn.rem_euclid(360.0) != 0.0);
     // Grid north 0 is the map's; true north 1 and an offset turn it from there.
     counts.true_north +=
         usize::from(num(item, "northMode").is_some_and(|m| m != 0.0) || num(item, "northOffset").is_some_and(|o| o != 0.0));
@@ -336,7 +334,6 @@ pub(super) fn scale_bar_item(
     let map = item.attribute("mapUuid").map(str::trim).unwrap_or_default().to_string();
     let mut counts = Counts::default();
     let (size, text_color, font) = text_style(item, &mut counts);
-    let turned = place.turn.rem_euclid(360.0) != 0.0;
     let style = item.attribute("style").map(str::trim).unwrap_or("Single Box");
     let name = name_or(id, "Scale bar");
     let bounds = (place.x, place.y, place.w, place.h);
@@ -373,7 +370,6 @@ pub(super) fn scale_bar_item(
         _ => (ScaleBarStyle::Alternating, false),
     };
     counts.bar_styles += usize::from(!exact);
-    counts.turned_items += usize::from(turned);
     let line = style != ScaleBarStyle::Alternating;
     // Its lines' colour (a line's), its dark divisions' and its light ones'.
     let stroke = symbol_color(item, "lineSymbol").or_else(|| child(item, "strokeColor").and_then(rgba_of)).unwrap_or(Rgba::rgb(0, 0, 0));

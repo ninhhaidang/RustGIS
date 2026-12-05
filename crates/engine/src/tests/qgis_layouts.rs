@@ -377,6 +377,39 @@ fn a_layouts_tables_list_the_imported_layer() {
     assert!(written > 0);
 }
 
+/// A turned table widened to hold its columns keeps its top left corner where QGIS draws it, and
+/// grows along its turned top edge as far as its page holds.
+#[test]
+fn a_turned_table_widens_from_its_corner() {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/qgs/layout-tables.qgs");
+    let text = std::fs::read_to_string(&path).unwrap();
+    let dir = path.parent().unwrap().display().to_string();
+    let of = r#"itemRotation="0" multiFrame="{bb9486a0-69ef-4706-b6c2-78dbea29583e}""#;
+    let turned = text.replace(of, &of.replace(r#"itemRotation="0""#, r#"itemRotation="90""#));
+    assert_ne!(turned, text);
+    let mut s = Session::new(Project::default());
+    s.run("project.importQgis", &json!({"text": turned, "dir": dir})).unwrap();
+    let l = s.project.layouts.iter().find(|l| l.name == "Tables").unwrap();
+    let e = l.elements.iter().find(|e| e.rotation() != 0.0).unwrap();
+    let ElementKind::Table { fields, text_size, .. } = &e.kind else { panic!("a table") };
+    // Turned 90, its top left corner is its bounds' top right.
+    let (bx, by, bw, _) = e.bounds();
+    assert!((bx + bw - 140.0).abs() < 1e-6 && (by - 10.0).abs() < 1e-6, "{} {by}", bx + bw);
+    // Its width runs down the page.
+    let need = rustgis_map::layout::table_column_mm(*text_size) * 1.001 * fields.len() as f64;
+    assert!((e.w - need.min(l.height - 10.0)).abs() < 1e-6, "{} {need} {}", e.w, l.height);
+    // Turned -90, its width runs up the page, and its top left corner is its bounds' bottom left.
+    let tag = turned.split("<LayoutItem ").find(|t| t.contains(r#"itemRotation="90" multiFrame="{bb9486a0"#)).unwrap();
+    let up = tag.replace(r#"itemRotation="90""#, r#"itemRotation="-90""#).replace("140,10,mm", "140,100,mm");
+    let mut s = Session::new(Project::default());
+    s.run("project.importQgis", &json!({"text": turned.replace(tag, &up), "dir": dir})).unwrap();
+    let l = s.project.layouts.iter().find(|l| l.name == "Tables").unwrap();
+    let e = l.elements.iter().find(|e| e.rotation() != 0.0).unwrap();
+    let (bx, by, _, bh) = e.bounds();
+    assert!((bx - 140.0).abs() < 1e-6 && (by + bh - 100.0).abs() < 1e-6, "{bx} {}", by + bh);
+    assert!(need > 100.0 && (e.w - 100.0).abs() < 1e-6, "{} {need}", e.w);
+}
+
 /// A table whose columns are all fields of its layer, as RustGIS reads them, says nothing of its
 /// columns; one sorted by an expression lists in its layer's order, said; one already as wide as
 /// its columns says nothing of its width; one of no field left is left out, said; one of a layer
