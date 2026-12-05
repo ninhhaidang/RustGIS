@@ -1952,7 +1952,8 @@ in a file written by hand is set to the nearest and said as it opens. In a scrip
 **Relief presets**, at the top of a Shaded Relief layer's settings in the Symbology pane, light it
 in one click with a saved set of its light: the sun's azimuth and altitude, Z factor, cast shadows
 and their softness, sky visibility, fill light, ambient, balanced light, aerial perspective,
-terrain type, flat-area detail, generalisation, texture shading and rock. A setting a preset
+terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms
+and rock. A setting a preset
 leaves out goes to its default, as does one set to `null` (an object's keys too). The colour ramp, band, stretch and
 resampling of a Shaded Relief stay: they belong to the data and the map, the light to the terrain.
 A layer drawn otherwise becomes a Shaded Relief with its colour ramp, or grey when it has none (an
@@ -2008,6 +2009,33 @@ value outside 0 to 1 is refused; in a file written by hand it is set to the near
 below 0 or not a number, none) and said as it opens. In a script, `"texture": 0.6` sets it, and
 `null` or 0 removes it; a saved step that sets it needs a RustGIS that draws it
 (`shaded-relief-texture`). It is saved with the project only when set.
+
+**Adapt light to landforms**, on a Shaded Relief layer (`raster.symbology` `"adapt"`, 0 to 45
+degrees), turns the light locally so the major landforms are lit across, as manual relief artists of
+the Swiss school do. A ridge or scarp running along the light is lit equally on both sides and
+vanishes; with this setting the light turns toward its face, or its back, whichever is nearer the
+sun's azimuth, by at most that many degrees, so one flank comes out lit and the other shaded. The
+landforms are read from the heights generalised with a Gaussian of 8 cells, so gullies don't turn
+the light. Each cell's landform axis is weighted by its generalised slope (fully from 10°, not at
+all on flat ground) and the axes are smoothed with that weight, so gentle ground follows the slopes
+around it; the turn is worked out from them, at most the setting where a landform runs along the
+light, and smoothed over 4 cells, so the light changes gradually. On
+a ridge exactly along the light either turn serves, and the light may turn either way. The method
+follows Marston and Jenny (2015, *Improving the representation of major landforms in analytical
+relief shading*). The fill light turns with the sun; cast shadows keep the sun's own azimuth. Up to
+about 30° is a sensible limit (a rule of thumb, not measured): a large turn brings the light round
+toward the south in places, which can make the relief harder to read. 0, the default, lights everything from one azimuth;
+below about a third of a degree (the turn is held in steps of 45/127°), no cell turns. The turns are
+worked out once for the layer's band, mask, azimuth and setting, off the map's frame on the desktop
+(like cast shadows: drawn without them for the moment that takes, then with them; an export run
+in the background waits, while one drawn on the interface's thread, such as a script's, is written
+with one light and a warning that the turns were still to come: export it again once they have
+landed); they hold about 6 times the band's memory while worked out (more for a raster a row or a
+column wide) and a byte a cell after, and a DEM past the memory planned for them is drawn with one
+light, which is said; a raster archive export refuses it then, as it does when cast shadows can't
+be worked out, rather than write the archive without them. In the browser they are worked out for rasters of at most 500,000 cells. A
+value outside 0 to 45 in a file written by hand is set to the nearest and said as it opens
+(`changed.repaired`). In a script, `"adapt": 30` sets it, and `null` or 0 removes it.
 
 With **Resampling** set to bilinear, a Shaded Relief layer's light (its hillshade, cast shadows,
 sky visibility and fill light) and its rock tint are blended between the cells' centres, as its

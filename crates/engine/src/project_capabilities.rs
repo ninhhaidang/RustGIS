@@ -527,10 +527,32 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("shaded-relief-terrain-type", command_sets_terrain_type),
     ("shaded-relief-generalize", command_sets_generalize),
     ("shaded-relief-flats", command_sets_flats),
+    ("shaded-relief-adapt", command_sets_adapt),
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("layout-publication-crs", command_gives_publication_crs),
 ];
+
+/// A saved `raster.symbology` that adapts a Shaded Relief's light to the landforms (#3149): an older
+/// reader runs it without the key, saying nothing, so ridges along the light would vanish. Read as
+/// the command reads it (its type, and a numeric string is its number): `null` and 0 ask for one
+/// light, which an older reader draws, a turn it refuses is never saved, and another renderer reads
+/// none. A recorded `raster.reliefPreset` step's settings are read the same way.
+fn command_sets_adapt(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.symbology" => {
+            crate::cmd::raster::symbology_is_relief(params)
+                && crate::cmd::f(params, "adapt").is_some_and(|v| crate::cmd::raster::relief_adapt(Some(v)).is_ok_and(|a| a > 0.0))
+        }
+        // A recorded preset step holds the preset's settings, which carry the adapted light too.
+        "raster.reliefPreset" => params
+            .get("settings")
+            .and_then(|s| crate::cmd::f(s, "adapt"))
+            .is_some_and(|v| crate::cmd::raster::relief_adapt(Some(v)).is_ok_and(|a| a > 0.0)),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_sets_adapt)),
+        _ => false,
+    }
+}
 
 /// A saved `raster.reliefPreset` or `raster.saveReliefPreset` step (#3150), whatever it names: an
 /// older reader has no such command, so the step would fail where it runs.
@@ -2228,6 +2250,12 @@ fn sets_flats(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { flats: Some(_), .. }))
 }
 
+/// Whether a layer adapts its Shaded Relief's light to the landforms (#3149): an older reader would
+/// light it from one azimuth and save the layer again without the setting.
+fn sets_adapt(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { adapt, .. } if *adapt != 0.0))
+}
+
 /// Whether a layer generalises its Shaded Relief (#3145): an older reader would light every
 /// landform and save the layer again without the setting.
 fn sets_generalize(layer: &Layer) -> bool {
@@ -2334,6 +2362,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_terrain_type(layer), "shaded-relief-terrain-type"),
         (sets_flats(layer), "shaded-relief-flats"),
         (sets_generalize(layer), "shaded-relief-generalize"),
+        (sets_adapt(layer), "shaded-relief-adapt"),
         (sets_texture(layer), "shaded-relief-texture"),
         (layer.size_by.is_some(), super::SIZE_BY_CAPABILITY),
         (sizes_lines(layer), super::LINE_WIDTH_BY_CAPABILITY),
@@ -2389,6 +2418,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
     let mut widths = false;
+    let mut adapt = false;
     let mut heat = false;
     let mut texture = false;
     for map in maps {
@@ -2436,6 +2466,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         terrain_type |= map.layers.iter().any(sets_terrain_type);
         flats |= map.layers.iter().any(sets_flats);
         generalize |= map.layers.iter().any(sets_generalize);
+        adapt |= map.layers.iter().any(sets_adapt);
         texture |= map.layers.iter().any(sets_texture);
         sized |= map.layers.iter().any(|layer| layer.size_by.is_some());
         widths |= map.layers.iter().any(sizes_lines);
@@ -2470,6 +2501,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (terrain_type, "shaded-relief-terrain-type"),
         (flats, "shaded-relief-flats"),
         (generalize, "shaded-relief-generalize"),
+        (adapt, "shaded-relief-adapt"),
         (texture, "shaded-relief-texture"),
         (legends, "normalized-legend-urls"),
         (sized, super::SIZE_BY_CAPABILITY),
@@ -3127,6 +3159,9 @@ mod tests {
             "shaded-relief-texture" if wanted => {
                 Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_texture.rgis")).unwrap()
             }
+            "shaded-relief-adapt" if wanted => {
+                Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_adapt.rgis")).unwrap()
+            }
             _ => Project::default(),
         };
         let mut s = crate::Session::new(base);
@@ -3198,6 +3233,7 @@ mod tests {
             "label-obstacles",
             "shaded-relief-generalize",
             "shaded-relief-texture",
+            "shaded-relief-adapt",
             "layout-legend-patch-size",
             "layout-legend-patch-shape",
             "layout-legend-font",
@@ -3733,9 +3769,19 @@ mod tests {
             // the default's; false, null and an amount of 0 are the none an older reader draws, and
             // a refused one is never saved.
             (&["shaded-relief-flats"], "raster.symbology", json!({"type": "shadedRelief", "flats": {"amount": 0.5, "size": 4}})),
+            (&["shaded-relief-adapt"], "raster.symbology", json!({"type": "shadedRelief", "adapt": 30})),
+            // null, 0, a turn refused and another renderer light from one azimuth, as an older reader does.
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "adapt": null})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "adapt": "0"})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "adapt": 60})),
+            (&[], "raster.symbology", json!({"type": "stretch", "adapt": 30})),
             // Commands an older reader doesn't have, whatever they are given.
             (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "classic"})),
             (&["raster-relief-preset"], "raster.saveReliefPreset", json!({"remove": "Mine"})),
+            // A recorded preset step whose settings adapt the light needs that too; none, null or 0 don't.
+            (&["shaded-relief-adapt", "raster-relief-preset"], "raster.reliefPreset", json!({"preset": "Mine", "settings": {"adapt": 30}})),
+            (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "Mine", "settings": {"adapt": 0}})),
+            (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "Mine", "settings": {"adapt": null}})),
             (&["shaded-relief-flats"], "raster.symbology", json!({"type": "shadedRelief", "flats": {}})),
             (&["shaded-relief-flats"], "raster.symbology", json!({"type": "hillshade", "flats": {"amount": "0.5"}})),
             (&[], "raster.symbology", json!({"type": "shadedRelief", "flats": {"amount": 0}})),
@@ -6344,6 +6390,7 @@ mod tests {
             "terrain_type",
             "flats",
             "generalize",
+            "adapt",
             "texture",
         ] {
             let mut value = serde_json::to_value(&clean).unwrap();
@@ -6368,6 +6415,7 @@ mod tests {
                     "terrain_type" => "shaded-relief-terrain-type",
                     "flats" => "shaded-relief-flats",
                     "generalize" => "shaded-relief-generalize",
+                    "adapt" => "shaded-relief-adapt",
                     "texture" => "shaded-relief-texture",
                     _ => "shaded-relief-effects",
                 };

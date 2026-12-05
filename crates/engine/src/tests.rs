@@ -8705,6 +8705,143 @@ fn shaded_relief_keeps_its_shadow_softness() {
     assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-effects", "shaded-relief-shadow-softness"]));
 }
 
+/// Shaded Relief's light adapted to the landforms (#3149) is set, kept when left out, refused by
+/// name outside 0 to 45 (never brought into it), saved only when set, and back when the project is
+/// opened again; null or 0 is one light again, which saves nothing new. The relief is then drawn
+/// with its light's turns, worked out off the frame like its cast shadows.
+#[test]
+fn shaded_relief_keeps_its_adapted_light() {
+    let mut s = with_raster();
+    let adapt = |s: &Session| match s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| &r.style.renderer) {
+        Some(rustgis_map::RasterRenderer::ShadedRelief { adapt, .. }) => *adapt,
+        other => panic!("{other:?}"),
+    };
+    let saved = |s: &mut Session| s.project.saved_text(None).unwrap().0;
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "shadow": 0.5})).unwrap();
+    assert_eq!(adapt(&s), 0.0);
+    assert!(!saved(&mut s).contains("\"adapt\":"), "none saves nothing new");
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "adapt": 30})).unwrap();
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "azimuth": 200})).unwrap();
+    assert_eq!(adapt(&s), 30.0, "left out, kept");
+    for refused in [json!(-1), json!(46), json!("ridges"), json!(true)] {
+        let e = s.run("raster.symbology", &json!({"type": "shadedRelief", "adapt": refused})).unwrap_err();
+        assert!(e.contains("\"adapt\"") && e.contains("0 to 45"), "{refused}: {e}");
+        assert_eq!(adapt(&s), 30.0, "{refused}: refused, nothing changed");
+    }
+    // Its turns are worked out and drawn: waited for, as an export does.
+    let rl = s.map().layers.iter().find_map(|l| l.raster.as_ref()).unwrap().clone();
+    assert!(rl.casts_shadows(), "drawn again as its grids land");
+    match rl.light_turns(true, (0, 1), || {}) {
+        rustgis_map::raster::CastShadows::Ready(grid) => {
+            assert_eq!(grid.len(), rl.data.as_ref().map_or(0, |d| d.width as usize * d.height as usize));
+        }
+        other => panic!("{other:?}"),
+    }
+    // With texture shading (#3146) too: both grids land, and an export waits for and draws both.
+    // (No command sets the texture yet: set on the layer as a project holds it.)
+    for rl in s.map_mut().layers.iter_mut().filter_map(|l| l.raster.as_mut()) {
+        if let rustgis_map::RasterRenderer::ShadedRelief { texture, .. } = &mut rl.style.renderer {
+            *texture = 0.5;
+        }
+    }
+    let rl = s.map().layers.iter().find_map(|l| l.raster.as_ref()).unwrap().clone();
+    let texture = rl.texture_light(true, (0, 1), || {});
+    assert!(matches!(texture, rustgis_map::raster::CastShadows::Ready(_)), "{texture:?}");
+    assert!(matches!(rl.light_turns(true, (0, 1), || {}), rustgis_map::raster::CastShadows::Ready(_)), "adapt kept beside texture");
+    let png = std::env::temp_dir().join(format!("rustgis-adapt-texture-{}.png", std::process::id()));
+    let out = s.run("share.exportMap", &json!({"path": png.display().to_string(), "width": 200, "height": 150}));
+    let _ = std::fs::remove_file(&png);
+    out.unwrap();
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "adapt": 45})).unwrap();
+    let text = saved(&mut s);
+    assert!(text.contains("\"adapt\":45.0") && text.contains("shaded-relief-adapt"), "saved, and required by name");
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("rustgis-adapt-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("adapt.rgis");
+    s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
+    let mut t = Session::new(Project::default());
+    t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(adapt(&t), 45.0, "back when opened");
+    for none in [json!(null), json!(0)] {
+        s.run("raster.symbology", &json!({"type": "shadedRelief", "adapt": 20})).unwrap();
+        s.run("raster.symbology", &json!({"type": "shadedRelief", "adapt": none})).unwrap();
+        assert_eq!(adapt(&s), 0.0, "{none}: none");
+    }
+    let rl = s.map().layers.iter().find_map(|l| l.raster.as_ref()).unwrap().clone();
+    assert_eq!(rl.light_turns(true, (0, 1), || {}), rustgis_map::raster::CastShadows::None, "one light: no turns");
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "adapt": 20})).unwrap();
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(adapt(&s), 0.0, "undone");
+    assert!(!saved(&mut s).contains("\"adapt\":"), "none saves nothing new");
+    // The fixture reads back as saved, requiring what it sets by name.
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_adapt.rgis")).unwrap();
+    assert_eq!(adapt(&Session::new(fixture.clone())), 30.0);
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-adapt"]));
+}
+
+/// A Shaded Relief's light adapted to the landforms outside 0 to 45° in a file (written by hand)
+/// is set to the nearest, past 45° to 45° and below 0 to none, as the project opens, and said with
+/// how many (#3149 review); the fixture, inside the range, says nothing.
+#[test]
+fn an_adapted_light_out_of_range_in_a_file_is_set_within_it_and_said() {
+    use rustgis_map::RasterRenderer;
+    let adapt = |l: &rustgis_map::Layer| match l.raster.as_ref().map(|r| &r.style.renderer) {
+        Some(RasterRenderer::ShadedRelief { adapt, .. }) => *adapt,
+        other => panic!("{other:?}"),
+    };
+    let said =
+        |s: &Session| s.notices.iter().map(|n| n.text.clone()).filter(|t| t.contains("adapted to the landforms")).collect::<Vec<_>>();
+    let clean = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_adapt.rgis")).unwrap();
+    let mut quiet = Session::new(Project::default());
+    crate::cmd::project::reset_to(&mut quiet, clean.clone());
+    assert!(said(&quiet).is_empty(), "{:?}", said(&quiet));
+    let mut text = serde_json::to_value(&clean).unwrap();
+    let layer = text["maps"][0]["layers"][0].clone();
+    text["maps"][0]["layers"][0]["raster"]["style"]["renderer"]["ShadedRelief"]["adapt"] = json!(90.0);
+    let mut second = layer;
+    second["id"] = json!(2);
+    second["name"] = json!("dem2");
+    second["raster"]["style"]["renderer"]["ShadedRelief"]["adapt"] = json!(-3.0);
+    text["maps"][0]["layers"].as_array_mut().unwrap().push(second);
+    let lossy = Project::from_json(&text.to_string()).unwrap();
+    let mut s = Session::new(Project::default());
+    crate::cmd::project::reset_to(&mut s, lossy);
+    let layers = &s.project.maps[0].layers;
+    assert_eq!((adapt(&layers[0]), adapt(&layers[1])), (45.0, 0.0));
+    let notes = said(&s);
+    assert!(
+        notes.len() == 1
+            && notes[0].starts_with("2 Shaded Reliefs")
+            && notes[0].contains("dem in Map (90°, now 45°)")
+            && notes[0].contains("dem2 in Map (-3°, now 0°)"),
+        "{notes:?}"
+    );
+    // A loss, with its code, so `--strict`, Python and MCP see it; the clean file has none.
+    let codes =
+        |s: &Session| s.notices.iter().filter(|n| n.text.contains("adapted to the landforms")).map(|n| n.loss()).collect::<Vec<_>>();
+    assert_eq!(codes(&s), [Some(rustgis_data::loss::LossCode::ChangedRepaired)]);
+    assert!(codes(&quiet).is_empty());
+    // Many layers: five named, the rest counted, so the notice stays a few phrases deep.
+    let mut many = serde_json::to_value(&clean).unwrap();
+    let first = many["maps"][0]["layers"][0].clone();
+    let layers: Vec<Value> = (0..8)
+        .map(|i| {
+            let mut l = first.clone();
+            l["id"] = json!(i + 1);
+            l["name"] = json!(format!("dem{i}"));
+            l["raster"]["style"]["renderer"]["ShadedRelief"]["adapt"] = json!(90.0);
+            l
+        })
+        .collect();
+    many["maps"][0]["layers"] = json!(layers);
+    let mut t = Session::new(Project::default());
+    crate::cmd::project::reset_to(&mut t, Project::from_json(&many.to_string()).unwrap());
+    let notes = said(&t);
+    assert!(notes.len() == 1 && notes[0].starts_with("8 Shaded Reliefs") && notes[0].ends_with("; 3 more"), "{notes:?}");
+}
+
 /// Shaded Relief presets (#3150): a built-in one lights the layer with its settings and the
 /// defaults for the rest, keeping its band and colour ramp, as one Undo step; the layer's light is
 /// saved by name with the preferences (no Undo step, not in the project), applied back, replaced

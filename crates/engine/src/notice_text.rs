@@ -14,6 +14,9 @@ impl From<String> for NoticeText {
     }
 }
 
+/// Most entries [`NoticeText::list_capped`] names.
+pub(crate) const LIST_NAMED: usize = 5;
+
 impl NoticeText {
     /// A trusted source-language phrase, optionally with other phrases or literal data as args.
     pub(crate) fn format(key: &'static str, args: impl IntoIterator<Item = (&'static str, Self)>) -> Self {
@@ -31,6 +34,17 @@ impl NoticeText {
             .into_iter()
             .reduce(|first, next| Self::format("{first}, {next}", [("first", first), ("next", next)]))
             .unwrap_or_else(|| String::new().into())
+    }
+
+    /// At most [`LIST_NAMED`] entries named, the rest counted ("{list}; {count} more"), so a notice
+    /// over many layers stays a few phrases deep however many there are.
+    pub(crate) fn list_capped(items: Vec<Self>) -> Self {
+        let total = items.len();
+        let list = Self::list(items.into_iter().take(LIST_NAMED));
+        match total.saturating_sub(LIST_NAMED) {
+            0 => list,
+            more => Self::format("{list}; {count} more", [("list", list), ("count", more.to_string().into())]),
+        }
     }
 
     /// One counted source-read notice, with at most five supplied layer details and repair
@@ -146,6 +160,17 @@ mod tests {
             .ok_or("missing translation")?;
         assert!(!translated.contains("NOT_A_REAL_NOTICE_KEY"));
         Ok(())
+    }
+
+    /// A list of very many entries names five and counts the rest, so it is a few phrases deep:
+    /// redacting and rendering it can't run out of stack, however many layers a file holds.
+    #[test]
+    fn a_capped_list_stays_shallow_however_long() {
+        let items: Vec<NoticeText> = (0..10_000).map(|i| format!("layer {i}").into()).collect();
+        let text = NoticeText::format("Changed: {layers}", [("layers", NoticeText::list_capped(items))]).redacted().english();
+        assert_eq!(text, "Changed: layer 0, layer 1, layer 2, layer 3, layer 4; 9995 more");
+        let few: Vec<NoticeText> = (0..3).map(|i| format!("l{i}").into()).collect();
+        assert_eq!(NoticeText::list_capped(few).english(), "l0, l1, l2");
     }
 
     /// A QGIS expression quoted cut short is redacted whole first: a secret that starts before the

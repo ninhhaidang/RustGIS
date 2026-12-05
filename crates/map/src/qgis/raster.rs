@@ -106,6 +106,7 @@ fn renderer_style(node: Node, pipe: Node, r: Node, kind: &str, layer: &str, repo
                 terrain_type: 0.0,
                 flats: None,
                 generalize: 0.0,
+                adapt: 0.0,
             };
             (renderer, Stretch::None)
         }

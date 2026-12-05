@@ -344,11 +344,10 @@ pub(crate) fn saying_shadows<T>(s: &mut Session, what: &str, draw: impl FnOnce(&
 /// file exported there, by a script or while a style's view loads), that some were still being
 /// worked out. What was drawn is written all the same.
 pub(crate) fn shadow_warnings(what: &str, said: rustgis_render::ShadowsSaid) -> Vec<Note> {
+    let to_come = said.to_come_text();
     let mut out: Vec<_> = said.notices.into_iter().map(|note| note.prefixed(what)).collect();
-    if said.to_come {
-        out.push(format!(
-            "{what}: made without the cast shadows, sky visibility or texture still being worked out, as the window doesn't wait for them: once the map shows them, draw or export it again"
-        ).into());
+    if let Some(text) = to_come {
+        out.push(format!("{what}: {text}").into());
     }
     out
 }

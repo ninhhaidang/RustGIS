@@ -87,7 +87,7 @@ pub(crate) fn say_pictures(app: &mut RustGisApp, notices: Vec<String>) {
 /// the interface's thread, which doesn't wait for them), so it is drawn again as they land, even
 /// while it was drawn (see [`preview_current`]).
 pub(crate) fn preview_key(base: &str, said: &rustgis_engine::render::ShadowsSaid, drawn_at: u64) -> String {
-    if said.to_come { format!("{base}#shadows@{drawn_at}") } else { base.to_string() }
+    if said.to_come() { format!("{base}#shadows@{drawn_at}") } else { base.to_string() }
 }
 
 /// Whether a preview kept under `kept` (see [`preview_key`]) is still the one `base` asks for:

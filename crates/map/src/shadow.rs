@@ -64,6 +64,9 @@ pub enum Unlit {
     /// A texture refused, and why (#3146, see [`crate::texture_light::grid`]): too large for the
     /// memory planned (with a way out), or a model with nothing to shade.
     Refused(String),
+    /// Reading the landforms the light turns toward would hold `bytes`, past the `limit` planned
+    /// for it (#3149, see [`crate::adapt::turns`]).
+    TurnsTooLarge { bytes: usize, limit: usize },
 }
 
 /// The light left by cast shadows on each cell of `band` (`0` in shadow to `255` lit), row by row
@@ -221,29 +224,34 @@ fn each_row(
         }
         Ok(())
     };
-    if threads <= 1 {
-        chunks.into_iter().try_for_each(run)?;
-    } else {
-        let run = &run;
-        // Each part in a slot its thread takes it from: one the system refuses to start leaves it
-        // there, and it runs here (a refused thread costs speed, not the grid).
-        let slots: Vec<std::sync::Mutex<Option<(usize, &mut [u8])>>> = chunks.into_iter().map(|c| std::sync::Mutex::new(Some(c))).collect();
-        let results = std::thread::scope(|scope| {
-            let mut refused = Vec::new();
-            let mut handles = Vec::new();
-            for slot in &slots {
-                match std::thread::Builder::new().spawn_scoped(scope, move || take(slot).map_or(Ok(()), run)) {
-                    Ok(handle) => handles.push(handle),
-                    Err(_) => refused.push(slot),
-                }
-            }
-            let mut results: Vec<Result<(), Unlit>> = refused.into_iter().filter_map(take).map(run).collect();
-            results.extend(handles.into_iter().map(|h| h.join().unwrap_or(Err(Unlit::Failed))));
-            results
-        });
-        results.into_iter().collect::<Result<(), Unlit>>()?;
-    }
+    each_part(chunks, run)?;
     Ok(out)
+}
+
+/// Runs `run` on each of `parts`, each on a thread of its own when there are more than one (a
+/// thread the system refuses leaves its part in its slot, and it runs here: a refused thread costs
+/// speed, not the grid). The light grids' split (cast shadows and sky, and the light's turns,
+/// #3149).
+pub(crate) fn each_part<P: Send>(parts: Vec<P>, run: impl Fn(P) -> Result<(), Unlit> + Sync) -> Result<(), Unlit> {
+    if parts.len() <= 1 {
+        return parts.into_iter().try_for_each(run);
+    }
+    let run = &run;
+    let slots: Vec<std::sync::Mutex<Option<P>>> = parts.into_iter().map(|p| std::sync::Mutex::new(Some(p))).collect();
+    let results = std::thread::scope(|scope| {
+        let mut refused = Vec::new();
+        let mut handles = Vec::new();
+        for slot in &slots {
+            match std::thread::Builder::new().spawn_scoped(scope, move || take(slot).map_or(Ok(()), run)) {
+                Ok(handle) => handles.push(handle),
+                Err(_) => refused.push(slot),
+            }
+        }
+        let mut results: Vec<Result<(), Unlit>> = refused.into_iter().filter_map(take).map(run).collect();
+        results.extend(handles.into_iter().map(|h| h.join().unwrap_or(Err(Unlit::Failed))));
+        results
+    });
+    results.into_iter().collect()
 }
 
 /// What a slot holds, taken out once.

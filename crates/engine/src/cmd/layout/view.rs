@@ -54,7 +54,7 @@ pub fn draw_view_page(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageIn
     let profiles = rustgis_render::layout::profiles_notice(&pending.profiles.into_iter().map(|n| (n, 1)).collect(), 1);
     Ok(ViewPage {
         pixmap,
-        frames: pending.frames || shadows.to_come,
+        frames: pending.frames || shadows.to_come(),
         legends: pending.legends,
         shadows,
         text_losses,

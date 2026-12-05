@@ -1364,6 +1364,7 @@
           "project-open-layout",
           "label-obstacles",
           "line-width-by-field",
+          "shaded-relief-adapt",
           "heat-map",
           "raster-relief-preset"
         ],
@@ -1541,6 +1542,7 @@
     "project-open-layout",
     "label-obstacles",
     "line-width-by-field",
+    "shaded-relief-adapt",
     "heat-map",
     "raster-relief-preset"
   ],

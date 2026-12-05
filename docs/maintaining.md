@@ -137,6 +137,9 @@ saved step, where `false`, `null` and an amount of 0 are none),
 over `generalize` metres, left out at 0, or set by a saved step's `"generalize"` on a Shaded
 Relief, where 0 and `null` are none, or held by a style, layer, map or project a saved step gives
 inline),
+`shaded-relief-adapt` (a Shaded Relief's light adapted to the landforms, stored as `adapt`, left out
+at 0, or set by a saved step's `"adapt"` on a Shaded Relief or in a recorded relief preset's
+settings, where 0 and `null` are one light),
 `raster-relief-preset` (a saved `raster.reliefPreset` or `raster.saveReliefPreset` step, which an
 older reader doesn't have; presets themselves are preferences, and a project holds only the values
 applied),

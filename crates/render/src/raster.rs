@@ -117,6 +117,9 @@ pub(crate) struct Lights<'a> {
     /// Its texture shading, as a light grid ([`rustgis_map::raster::RasterLayer::texture_light`]).
     pub texture: Option<&'a [u8]>,
     pub water: Option<&'a Water>,
+    /// How the light turns on each cell toward the major landforms (#3149, see
+    /// [`rustgis_map::adapt::byte_turn`]).
+    pub turns: Option<&'a [u8]>,
 }
 
 /// Draws a raster layer onto `pm` at `opacity`. `stats` are the renderer bands' statistics
@@ -1002,6 +1005,7 @@ fn draw_region(
         relief,
         shadow,
         sky,
+        turns: light.turns.filter(|g| relief.is_some() && g.len() == cells),
         texture,
         fill,
         rock,
@@ -1582,6 +1586,9 @@ struct Pass1<'a> {
     sky: Option<(&'a [u8], f64)>,
     /// The texture's light on each cell (#3146), and how much it darkens the direct light (0 to 1).
     texture: Option<(&'a [u8], f64)>,
+    /// How the light turns on each cell toward the major landforms (#3149): its sun and fill light
+    /// come from the azimuth turned.
+    turns: Option<&'a [u8]>,
     /// The fill light's strength (0 to 1; 0, none), see [`FILL_ALTITUDE`].
     fill: f64,
     /// Shaded Relief's rock on steep slopes, when it has one.
@@ -1821,6 +1828,8 @@ impl Pass1<'_> {
             z[k] = height(ci + dx, ri + dy).unwrap_or(mid);
         }
         let at = ri as usize * r.width as usize + ci as usize;
+        // Adapted to the landforms (#3149), the sun (and the fill light opposite it) turns here.
+        let az = self.turns.and_then(|t| t.get(at)).map_or(az, |b| (az + rustgis_map::adapt::byte_turn(*b)).rem_euclid(360.0));
         // What a grid of 0 (none) to 255 (all) leaves of a light, at `strength`.
         let left = |grid: Option<(&[u8], f64)>| {
             grid.and_then(|(grid, strength)| grid.get(at).map(|v| 1.0 - strength * (1.0 - f64::from(*v) / 255.0)))
@@ -2465,6 +2474,7 @@ mod tests {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            adapt: 0.0,
         }
     }
 
@@ -2567,6 +2577,7 @@ mod tests {
                 terrain_type: 0.0,
                 flats: None,
                 generalize: 0.0,
+                adapt: 0.0,
             };
             style.resampling = Resampling::Nearest;
             let mut pm = Pixmap::new(1, 1).unwrap();
@@ -2679,7 +2690,7 @@ mod tests {
                 1.0,
                 false,
                 Place::Flat(&Flat::Mercator, "mercator"),
-                Lights { shadow: light, sky: None, texture: None, water: None },
+                Lights { shadow: light, sky: None, texture: None, water: None, turns: None },
             );
             let p = pm.pixel(0, 0).unwrap();
             let want = |shade: u8| Colorizer::new(&style, &r, None).color(&[0.0], Some(shade)).unwrap();
@@ -2728,7 +2739,7 @@ mod tests {
             }
             style.resampling = Resampling::Nearest;
             let mut pm = Pixmap::new(1, 1).unwrap();
-            let light = Lights { shadow, sky: None, texture, water: None };
+            let light = Lights { shadow, sky: None, texture, water: None, turns: None };
             draw(&mut pm, &r, &style, None, &view, 1.0, false, Place::Flat(&Flat::Mercator, "mercator"), light);
             let p = pm.pixel(0, 0).unwrap();
             let want = Colorizer::new(&style, &r, None).color(&[0.0], Some((lit * kept).round() as u8)).unwrap();
@@ -2782,7 +2793,7 @@ mod tests {
             [p.red(), p.green(), p.blue(), p.alpha()]
         };
         let today = drawn(0.0, 0.0, Lights::default());
-        let hidden = Lights { shadow: None, sky: Some(&none), texture: None, water: None };
+        let hidden = Lights { shadow: None, sky: Some(&none), texture: None, water: None, turns: None };
         assert_eq!(drawn(0.0, 0.0, hidden), today, "a sky of 0");
         assert_eq!(drawn(0.0, 1.0, Lights::default()), today, "no grid");
         // No sky at all: the direct light alone.
@@ -2795,7 +2806,7 @@ mod tests {
         // sky by its strength.
         let half_seen = vec![128u8; 4 * 18];
         for (sky, grid, want) in [(1.0, &dark, 0), (0.5, &dark, 32), (1.0, &half_seen, 32), (0.0, &dark, 64)] {
-            let light = Lights { shadow: Some(&dark), sky: Some(grid.as_slice()), texture: None, water: None };
+            let light = Lights { shadow: Some(&dark), sky: Some(grid.as_slice()), texture: None, water: None, turns: None };
             assert_eq!(drawn(1.0, sky, light), [want, want, want, 255], "sky {sky}, seen {}", grid[0]);
         }
     }
@@ -2831,6 +2842,7 @@ mod tests {
                 terrain_type: 0.0,
                 flats: None,
                 generalize: 0.0,
+                adapt: 0.0,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -2893,6 +2905,7 @@ mod tests {
                 terrain_type,
                 flats: None,
                 generalize: 0.0,
+                adapt: 0.0,
             };
             style.resampling = Resampling::Nearest;
             let view = View {
@@ -3264,6 +3277,7 @@ mod tests {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            adapt: 0.0,
         };
         style.resampling = resampling;
         let view = View {
@@ -3943,16 +3957,46 @@ mod tests {
         }
     }
 
+    /// A relief adapting its light to the landforms (#3149) lights each cell from the sun's azimuth
+    /// turned by its grid: no turn draws as one light, a turn away from a slope's face darkens it.
+    #[test]
+    fn a_reliefs_light_turns_by_its_grid() {
+        let one = relief_row(Resampling::Nearest, None, &[], Lights::default(), false);
+        let none = vec![rustgis_map::adapt::NO_TURN; 18];
+        let still = relief_row(Resampling::Nearest, None, &[], Lights { turns: Some(&none), ..Lights::default() }, false);
+        assert_eq!(still, one, "no turn: one light");
+        // Lit from the west, the slopes rising east face it; turned 45° they are lit at an angle.
+        let turned = vec![rustgis_map::adapt::turn_byte(45.0); 18];
+        let at_angle = relief_row(Resampling::Nearest, None, &[], Lights { turns: Some(&turned), ..Lights::default() }, false);
+        for x in [249, 349, 449] {
+            assert!(at_angle[x] < one[x], "{x}: {:?} {:?}", at_angle[x], one[x]);
+        }
+        assert_eq!(at_angle[49], one[49], "flat ground is lit the same from any azimuth");
+        // A grid of another size than the raster's is not read.
+        let short = vec![rustgis_map::adapt::turn_byte(45.0); 3];
+        assert_eq!(relief_row(Resampling::Nearest, None, &[], Lights { turns: Some(&short), ..Lights::default() }, false), one);
+    }
+
     /// The light cast shadows leave is blended with the hillshade: from a lit cell to a shadowed
     /// one, Bilinear dims gradually where Nearest steps.
     #[test]
     fn bilinear_relief_blends_the_cast_shadows_too() {
         // Cell 2 in full shadow in every row, the others lit.
         let light: Vec<u8> = [255, 255, 0, 255, 255, 255].repeat(3);
-        let nearest =
-            relief_row(Resampling::Nearest, None, &[], Lights { shadow: Some(&light), sky: None, texture: None, water: None }, false);
-        let bilinear =
-            relief_row(Resampling::Bilinear, None, &[], Lights { shadow: Some(&light), sky: None, texture: None, water: None }, false);
+        let nearest = relief_row(
+            Resampling::Nearest,
+            None,
+            &[],
+            Lights { shadow: Some(&light), sky: None, texture: None, water: None, turns: None },
+            false,
+        );
+        let bilinear = relief_row(
+            Resampling::Bilinear,
+            None,
+            &[],
+            Lights { shadow: Some(&light), sky: None, texture: None, water: None, turns: None },
+            false,
+        );
         let (lit, dark) = (nearest[149].unwrap(), nearest[249].unwrap());
         assert!(dark < lit && nearest[198] == Some(lit) && nearest[199] == Some(dark), "{lit} {dark}");
         assert_eq!((bilinear[149], bilinear[249]), (Some(lit), Some(dark)));
@@ -3966,7 +4010,7 @@ mod tests {
     fn bilinear_relief_blends_the_sky_too() {
         // Cell 2 sees no sky in every row, the others all of it.
         let sky: Vec<u8> = [255, 255, 0, 255, 255, 255].repeat(3);
-        let light = Lights { shadow: None, sky: Some(&sky), texture: None, water: None };
+        let light = Lights { shadow: None, sky: Some(&sky), texture: None, water: None, turns: None };
         let nearest = relief_row(Resampling::Nearest, None, &[], light, false);
         let bilinear = relief_row(Resampling::Bilinear, None, &[], light, false);
         let (open, hidden) = (nearest[149].unwrap(), nearest[249].unwrap());
@@ -4038,7 +4082,7 @@ mod tests {
                 1.0,
                 false,
                 Place::Flat(&Flat::Mercator, "mercator"),
-                Lights { shadow: Some(&light), sky: None, texture: None, water: None },
+                Lights { shadow: Some(&light), sky: None, texture: None, water: None, turns: None },
             );
             (0..80).map(|x| pm.pixel(x, 0).unwrap().red()).collect::<Vec<_>>()
         };

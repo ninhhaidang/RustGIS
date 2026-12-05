@@ -18,7 +18,7 @@ fn frame_approximations_are_said_once_a_kind() {
     let said = |n: u32| rustgis_engine::render::ShadowsSaid {
         notices: vec![format!("Roads: {n} dashed line(s) drawn solid").into()],
         keys: vec!["approximated\0Roads\0dashes".to_string()],
-        to_come: false,
+        ..Default::default()
     };
     super::say_frame_shadows(&mut app, &said(5));
     super::say_frame_shadows(&mut app, &said(7));

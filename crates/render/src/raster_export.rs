@@ -88,12 +88,14 @@ pub fn export_within(
     };
     let shadow = lit(layer.cast_shadows(true, (u64::MAX, u64::MAX), || {}), "cast shadows weren't")?;
     let sky = lit(layer.sky_view(true, (u64::MAX, u64::MAX), || {}), "sky visibility wasn't")?;
+    let turns = lit(layer.light_turns(true, (u64::MAX, u64::MAX), || {}), "light's turns toward the landforms weren't")?;
     let texture = lit(layer.texture_light(true, (u64::MAX, u64::MAX), || {}), "texture wasn't")?;
     let light = raster::Lights {
         shadow: shadow.as_deref().map(Vec::as_slice),
         sky: sky.as_deref().map(Vec::as_slice),
         texture: texture.as_deref().map(Vec::as_slice),
         water: None,
+        turns: turns.as_deref().map(Vec::as_slice),
     };
     // A raster read in place waits for its tiles natively, two minutes at most in all.
     let deadline = web_time::Instant::now() + rustgis_data::raster::IN_PLACE_WAIT;
@@ -296,6 +298,7 @@ mod tests {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            adapt: 0.0,
         };
         let e = export(&layer, 2, 2, 1.0).err().unwrap_or_else(|| panic!("an archive without its shadows"));
         assert!(e.contains("cast shadows") && e.contains("read in place"), "{e}");
@@ -336,6 +339,7 @@ mod tests {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            adapt: 0.0,
         };
         let _cancelled = rustgis_data::progress::install(Some(std::sync::Arc::new(Cancelled)));
         let e = export(&layer, 0, 0, 1.0).err().unwrap_or_else(|| panic!("an archive without its shadows"));
