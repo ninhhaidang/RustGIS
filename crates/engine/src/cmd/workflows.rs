@@ -2302,8 +2302,8 @@ fn interpolate_work(s: &Session, p: &Value) -> Result<Work, String> {
             None => g.label_point().and_then(|c| to.point(c)),
         },
     };
-    for (r, ft) in ds.features.iter().enumerate() {
-        let Some(c) = ft.geometry.as_ref().and_then(place).filter(|c| c.is_finite()) else {
+    for (r, ft) in ds.features.rows().enumerate() {
+        let Some(c) = ft.geometry().and_then(place).filter(|c| c.is_finite()) else {
             no_point += 1;
             continue;
         };

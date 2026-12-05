@@ -158,7 +158,7 @@ pub(crate) fn load_into(l: &mut Layer) -> Result<Unread, String> {
     l.dataset = ds;
     l.dataset.windowed = false;
     l.source = None;
-    l.selection = l.dataset.features.iter().enumerate().filter(|(_, f)| selected.contains(&f.id)).map(|(i, _)| i).collect();
+    l.selection = l.dataset.features.rows().enumerate().filter(|(_, f)| selected.contains(&f.id())).map(|(i, _)| i).collect();
     l.touch_geometry();
     Ok(Unread::of(name, unread))
 }

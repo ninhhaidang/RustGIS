@@ -222,9 +222,9 @@ fn search_map(map: &rustgis_map::Map, query: &str, limit: usize) -> Results {
             // The best few: an exact value, then one that starts with the query, then the rest;
             // each feature by its best-matching field.
             let mut best: Vec<(u8, u8, usize, usize)> = Vec::new();
-            for (row, feat) in l.dataset.features.iter().enumerate().take(MAX_ROWS) {
+            for (row, feat) in l.dataset.features.rows().enumerate().take(MAX_ROWS) {
                 let mut mine: Option<(u8, u8, usize, usize)> = None;
-                for (fi, v) in feat.attrs.iter().enumerate() {
+                for (fi, v) in feat.values().enumerate() {
                     let rank = match v {
                         Attr::Text(t) => rank_text(t, &needle),
                         Attr::Int(i) => number.filter(|n| *n == *i as f64).map(|_| 0),
@@ -253,13 +253,13 @@ fn search_map(map: &rustgis_map::Map, query: &str, limit: usize) -> Results {
                 out.partial.push(l.id);
             }
             for (_, _, row, fi) in best {
-                let Some(feat) = l.dataset.features.get(row) else { continue };
-                let Some(v) = feat.attrs.get(fi) else { continue };
+                let Some(feat) = l.dataset.features.row(row) else { continue };
+                let Some(v) = feat.values().nth(fi) else { continue };
                 let field = l.dataset.fields.get(fi).map(|f| f.display().to_string()).unwrap_or_default();
                 let value: String = v.to_string().chars().take(MAX_CHARS).collect();
                 let name = name_fi
                     .filter(|n| *n != fi)
-                    .and_then(|n| feat.attrs.get(n))
+                    .and_then(|n| feat.values().nth(n))
                     .filter(|v| !matches!(v, Attr::Null))
                     .map(|v| v.to_string().chars().take(MAX_CHARS).collect());
                 out.hits.push(Hit::Feature { layer: l.id, layer_name: l.name.clone(), row, field, value, name });

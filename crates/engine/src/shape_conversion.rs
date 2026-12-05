@@ -58,8 +58,8 @@ impl Proposal {
                     && l.geometry_rev == self.revision
                     && l.dataset
                         .features
-                        .get(self.row)
-                        .is_some_and(|f| f.id == self.feature_id && f.geometry.as_ref() == Some(&self.source_geometry))
+                        .row(self.row)
+                        .is_some_and(|f| f.id() == self.feature_id && f.geometry() == Some(&self.source_geometry))
             })
     }
 }
@@ -198,17 +198,17 @@ fn target(s: &Session, p: &Value) -> Result<Proposal, String> {
     check_layer(s, layer)?;
     let row = p.get("row").and_then(Value::as_u64).and_then(|v| usize::try_from(v).ok()).ok_or("row is required")?;
     let l = s.map().layer(layer).ok_or("no layer")?;
-    let feature = l.dataset.features.get(row).ok_or("no such feature")?;
-    if p.get("featureId").is_some_and(|v| v.as_u64() != Some(feature.id)) {
+    let feature = l.dataset.features.row(row).ok_or("no such feature")?;
+    if p.get("featureId").is_some_and(|v| v.as_u64() != Some(feature.id())) {
         return Err("feature changed; preview again".into());
     }
-    let geometry = feature.geometry.as_ref().ok_or("missing polygon geometry")?;
+    let geometry = feature.geometry().ok_or("missing polygon geometry")?;
     polygon(geometry)?;
     Ok(Proposal {
         request: p.get("request").and_then(Value::as_u64).unwrap_or(0),
         layer,
         row,
-        feature_id: feature.id,
+        feature_id: feature.id(),
         map_instance: s.map().instance_id(),
         layer_instance: l.instance_id(),
         replacement: l.replacement_revision(),
@@ -290,14 +290,14 @@ pub(crate) fn apply(s: &mut Session, p: &Value) -> CmdResult {
         return Err("source changed; preview the conversion again".into());
     }
     let l = s.map().layer(proposal.layer).ok_or("no layer")?;
-    polygon(l.dataset.features.get(proposal.row).and_then(|f| f.geometry.as_ref()).ok_or("missing polygon")?)?;
+    polygon(l.dataset.features.geometry(proposal.row).ok_or("missing polygon")?)?;
     s.constructions.room()?;
-    let attributes = l.dataset.features.get(proposal.row).ok_or("no feature")?.attrs.clone();
+    let attributes: Vec<_> = l.dataset.features.row(proposal.row).ok_or("no feature")?.values().cloned().collect();
     proposal.shape.built()?.replace(s, proposal.layer, proposal.row)?;
     if s.map()
         .layer(proposal.layer)
-        .and_then(|l| l.dataset.features.get(proposal.row))
-        .is_none_or(|f| f.attrs != attributes || f.id != proposal.feature_id)
+        .and_then(|l| l.dataset.features.row(proposal.row))
+        .is_none_or(|f| !f.values().eq(attributes.iter()) || f.id() != proposal.feature_id)
     {
         return Err("an edit rule changed the feature identity or attributes; conversion was refused".into());
     }

@@ -53,7 +53,7 @@ fn read_geometries(path: &str) -> Result<(Vec<Geometry>, rustgis_data::loss::Not
     // feature with a place that can't be given in longitude/latitude left out, and said.
     let had: usize = ds.features.rows().filter(|r| r.geometry().is_some()).count();
     let (ds, unplaced) = ds.in_lonlat_leaving_out().map_err(|e| format!("{path}: {e}"))?;
-    let geometries: Vec<Geometry> = ds.features.iter().filter_map(|f| f.geometry.clone()).collect();
+    let geometries: Vec<Geometry> = ds.features.rows().filter_map(|f| f.geometry().cloned()).collect();
     if had < ds.features.len() {
         messages.push(format!("{path}: {} feature(s) have no geometry and are left out of the search area", ds.features.len() - had));
     }

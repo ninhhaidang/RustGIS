@@ -647,8 +647,8 @@ pub(crate) fn rasterize_work(s: &Session, p: &Value) -> Result<super::workflows:
                 if k % 4096 == 0 {
                     rustgis_data::progress::check().map_err(|e| e.to_string())?;
                 }
-                let Some(feature) = ds.features.get(row) else { continue };
-                let parts = match &feature.geometry {
+                let Some(feature) = ds.features.row(row) else { continue };
+                let parts = match feature.geometry() {
                     Some(Geometry::Polygon(polys)) => rasterops::validated_polygon_parts(polys).ok(),
                     _ => None,
                 };
@@ -1543,7 +1543,7 @@ fn zone_rings(s: &Session, z: &str) -> Result<(Crs, Vec<Vec<Vec<Coord>>>), Strin
     let l =
         s.map().layer_by_name(z).filter(|l| l.geometry_type() == GeometryType::Polygon).ok_or_else(|| format!("no polygon layer '{z}'"))?;
     let row = l.selection.first().copied().unwrap_or(0);
-    let Some(g) = l.dataset.features.get(row).and_then(|f| f.geometry.as_ref()) else {
+    let Some(g) = l.dataset.features.geometry(row) else {
         return Err("the zone has no polygon".into());
     };
     let Geometry::Polygon(polys) = g else {
@@ -1840,19 +1840,19 @@ pub(crate) fn process_work(s: &Session, p: &Value) -> Result<super::workflows::W
             // (none of it when it is the raster's own).
             let held = l.dataset.coord_crs();
             for &row in &rows {
-                let Some(f) = l.dataset.features.get(row) else { continue };
-                match &f.geometry {
+                let Some(f) = l.dataset.features.row(row) else { continue };
+                match f.geometry() {
                     Some(Geometry::Polygon(polys)) => match rasterops::validated_polygon_parts(polys) {
                         Ok(transformed) => {
                             polygons.extend(transformed);
                         }
                         Err(e) => {
-                            failed_features.push((f.id, e));
+                            failed_features.push((f.id(), e));
                         }
                     },
                     _ => {
                         failed_features
-                            .push((f.id, rasterops::PolygonTransformError::InvalidExterior("missing or non-polygon geometry".into())));
+                            .push((f.id(), rasterops::PolygonTransformError::InvalidExterior("missing or non-polygon geometry".into())));
                     }
                 }
             }
@@ -2915,11 +2915,11 @@ fn training_strips(start: u32, tile: Option<u32>, fits: impl Fn(u32) -> bool) ->
 /// order: a polygon of several parts is a polygon each. Cancel is looked at as they are gathered.
 fn training_polygons(ds: &rustgis_data::Dataset, fi: usize) -> Result<Vec<(String, Vec<Vec<Coord>>)>, String> {
     let mut polygons = Vec::new();
-    for (row, ft) in ds.features.iter().enumerate() {
+    for (row, ft) in ds.features.rows().enumerate() {
         if row % 4096 == 0 {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
         }
-        let Some(Geometry::Polygon(polys)) = &ft.geometry else { continue };
+        let Some(Geometry::Polygon(polys)) = ft.geometry() else { continue };
         let key = ds.value(row, fi).to_string();
         polygons.extend(polys.iter().map(|rings| (key.clone(), rings.clone())));
     }

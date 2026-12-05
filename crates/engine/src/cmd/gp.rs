@@ -532,7 +532,7 @@ type FullIds = std::collections::HashMap<String, Vec<u64>>;
 
 fn full_ids(full: &std::collections::HashMap<String, Dataset>) -> FullIds {
     // (Not the standalone tables converted for a run, [`table_key`]: no layer is updated from them.)
-    full.iter().filter(|(k, _)| !k.starts_with('\0')).map(|(k, d)| (k.clone(), d.features.iter().map(|f| f.id).collect())).collect()
+    full.iter().filter(|(k, _)| !k.starts_with('\0')).map(|(k, d)| (k.clone(), d.features.rows().map(|f| f.id()).collect())).collect()
 }
 
 /// Checks and carries the admitted owner through every synchronous input/preparation request.
@@ -1152,8 +1152,8 @@ fn fit_to_changes(
     match &mut r.output {
         Output::Selection { .. } if was.streamed && full_ids.contains_key(&key) => {}
         Output::Selection { rows, .. } => {
-            let ids: std::collections::HashSet<u64> = rows.iter().filter_map(|r| was.dataset.features.get(*r)).map(|f| f.id).collect();
-            *rows = now.dataset.features.iter().enumerate().filter(|(_, f)| ids.contains(&f.id)).map(|(i, _)| i).collect();
+            let ids: std::collections::HashSet<u64> = rows.iter().filter_map(|r| was.dataset.features.row(*r)).map(|f| f.id()).collect();
+            *rows = now.dataset.features.rows().enumerate().filter(|(_, f)| ids.contains(&f.id())).map(|(i, _)| i).collect();
             let gone = ids.len().saturating_sub(rows.len());
             if gone > 0 {
                 let place = if now.is_streamed() { "outside the part of it read for the view" } else { "deleted" };
@@ -1252,7 +1252,7 @@ fn fit_to_windows(s: &Session, res: &mut Result<rustgis_analysis::ToolResult, St
         && let Some(l) = s.map().layer_by_name(layer)
     {
         let ids: std::collections::HashSet<u64> = rows.iter().filter_map(|r| full.get(*r)).copied().collect();
-        *rows = l.dataset.features.iter().enumerate().filter(|(_, f)| ids.contains(&f.id)).map(|(i, _)| i).collect();
+        *rows = l.dataset.features.rows().enumerate().filter(|(_, f)| ids.contains(&f.id())).map(|(i, _)| i).collect();
         let gone = ids.len().saturating_sub(rows.len());
         if gone > 0 {
             // Still streamed: outside the window. Loaded whole since: deleted meanwhile.

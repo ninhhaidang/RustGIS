@@ -245,14 +245,14 @@ fn training_polygons(ds: &rustgis_data::Dataset, fi: usize) -> Result<(Vec<Strin
     let mut parts: Vec<(Vec<Vec<Coord>>, usize, usize)> = Vec::new();
     // Polygons per class, so each polygon of a class gets a fair share of its samples.
     let mut polygons: HashMap<String, usize> = HashMap::new();
-    for (row, ft) in ds.features.iter().enumerate() {
-        if let Some(Geometry::Polygon(polys)) = &ft.geometry {
-            *polygons.entry(ds.value(row, fi).to_string()).or_default() += polys.len();
+    for ft in ds.features.rows() {
+        if let Some(Geometry::Polygon(polys)) = ft.geometry() {
+            *polygons.entry(ft.value(fi).to_string()).or_default() += polys.len();
         }
     }
-    for (row, ft) in ds.features.iter().enumerate() {
-        let Some(Geometry::Polygon(polys)) = &ft.geometry else { continue };
-        let v = ds.value(row, fi);
+    for ft in ds.features.rows() {
+        let Some(Geometry::Polygon(polys)) = ft.geometry() else { continue };
+        let v = ft.value(fi);
         if matches!(v, rustgis_data::Value::Null) || v.to_string().trim().is_empty() {
             continue;
         }

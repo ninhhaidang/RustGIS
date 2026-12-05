@@ -1,6 +1,6 @@
 //! Geocoding: finding a place by name, and turning a table's addresses into points.
 
-use rustgis_data::{Feature, Field, FieldType, Geometry, GeometryType, Value as Attr};
+use rustgis_data::{Field, FieldType, Geometry, GeometryType, Value as Attr};
 use rustgis_geom::{Coord, Extent};
 use serde_json::{Value, json};
 
@@ -241,9 +241,9 @@ fn geocode(s: &mut Session, p: &Value) -> CmdResult {
     fields.push(Field::new(status_col, FieldType::Text));
     let mut ds = rustgis_data::Dataset::new(name, GeometryType::Point, fields);
     let (mut matched, mut unmatched) = (0usize, 0usize);
-    for (i, (feat, address)) in src.features.iter().zip(&rows).enumerate() {
+    for (i, (feat, address)) in src.features.rows().zip(&rows).enumerate() {
         let place = if address.is_empty() { None } else { found.get(address).and_then(Option::as_ref) };
-        let mut attrs = feat.attrs.clone();
+        let mut attrs: Vec<_> = feat.values().cloned().collect();
         attrs.resize(src.fields.len(), Attr::Null);
         attrs.push(place.map(|pl| Attr::Text(pl.name.clone())).unwrap_or(Attr::Null));
         attrs.push(Attr::Text(if place.is_some() { "matched" } else { "unmatched" }.into()));
@@ -253,7 +253,7 @@ fn geocode(s: &mut Session, p: &Value) -> CmdResult {
             unmatched += 1;
         }
         // Rows not found stay in the table, without a point.
-        ds.features.push(Feature { id: i as u64, geometry: place.map(|pl| Geometry::Point(Coord::new(pl.lon, pl.lat))), attrs });
+        ds.features.push_parts(i as u64, place.map(|pl| Geometry::Point(Coord::new(pl.lon, pl.lat))), attrs);
     }
     if matched == 0 {
         return Err("none of the addresses was found".into());

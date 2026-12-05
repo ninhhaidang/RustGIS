@@ -498,7 +498,7 @@ pub(crate) fn style_points(s: &mut Session, id: u32) {
     use rustgis_map::{Marker, Renderer, Rgba, Symbol};
     let Some(l) = s.map_mut().layer_mut(id) else { return };
     let Some(fi) = l.dataset.field_index("color") else { return };
-    let mut colors: Vec<String> = l.dataset.features.iter().filter_map(|f| f.attrs.get(fi)).map(|v| v.to_string()).collect();
+    let mut colors: Vec<String> = l.dataset.features.rows().filter_map(|f| f.values().nth(fi)).map(|v| v.to_string()).collect();
     colors.sort();
     colors.dedup();
     let symbol = |c: Rgba| Symbol { fill: c, stroke: c, stroke_width: 0.0, size: 5.0, marker: Marker::Square };

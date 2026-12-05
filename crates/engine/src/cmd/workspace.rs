@@ -705,8 +705,8 @@ pub fn diagnostics(s: &Session) -> Value {
         for l in &m.layers {
             layers += 1;
             features += l.dataset.features.len();
-            vertices = vertices
-                .saturating_add(l.dataset.features.iter().filter_map(|f| f.geometry.as_ref()).map(|g| g.coord_count()).sum::<usize>());
+            vertices =
+                vertices.saturating_add(l.dataset.features.rows().filter_map(|f| f.geometry()).map(|g| g.coord_count()).sum::<usize>());
             pixels = pixels.saturating_add(
                 l.raster
                     .as_ref()
@@ -750,9 +750,7 @@ pub fn infographic_of(s: &Session, only: Option<&str>) -> Value {
             .visible_rows()
             .iter()
             .enumerate()
-            .filter(|(r, v)| {
-                **v && l.dataset.features.get(*r).and_then(|f| f.geometry.as_ref()).is_some_and(|g| g.extent().intersects(&own))
-            })
+            .filter(|(r, v)| **v && l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own)))
             .map(|(r, _)| r)
             .collect();
         let numbers: Vec<Value> = l
@@ -799,8 +797,13 @@ fn snapshot(m: &mut rustgis_map::Map, e: &Extent) -> rustgis_map::Map {
         l.dataset.features = features;
         // The extent in the layer's own coordinates, as its features' boxes are.
         let own = l.dataset.extent_from_lonlat(e);
-        c.dataset.features =
-            l.dataset.features.iter().filter(|f| f.geometry.as_ref().is_some_and(|g| g.extent().intersects(&own))).cloned().collect();
+        c.dataset.features = l
+            .dataset
+            .features
+            .rows()
+            .filter(|f| f.geometry().is_some_and(|g| g.extent().intersects(&own)))
+            .map(|f| f.to_feature())
+            .collect();
         // New features in the copy are given ids above every id the layer has or keeps, so none takes
         // the id of one left out, or deleted since a package of the area was made.
         c.dataset.features.keep_ids_above(l.dataset.features.highest_id());
@@ -1269,7 +1272,7 @@ pub(crate) fn sync_area(s: &mut Session, ai: usize, edited: &rustgis_map::Map, p
                         }
                     }
                     at.insert(id, sl.dataset.features.len());
-                    sl.dataset.features.push_row(rustgis_data::Feature { id, geometry: f.geometry().cloned(), attrs });
+                    sl.dataset.features.push_parts(id, f.geometry().cloned(), attrs);
                     written.insert(id);
                     added += 1;
                 }
