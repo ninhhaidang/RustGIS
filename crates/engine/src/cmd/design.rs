@@ -3,7 +3,7 @@
 //! Corrections. Every feature edit goes through [`apply`], which enforces the layer's design.
 
 use rustgis_data::value::PastClasses;
-use rustgis_data::{Feature, FieldType, Geometry, GeometryType, Value};
+use rustgis_data::{Feature, FieldType, Geometry, GeometryType, RowRef, Value};
 use rustgis_geom::{
     Aeqd, Coord, MAX_LAT, POLE_TOLERANCE, SphericalMean, haversine_m, lonlat_to_merc, lonlat_to_plane, merc_to_lonlat, plane_to_lonlat,
 };
@@ -246,7 +246,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
     // anything below changes the session, so a refusal leaves it as it was.
     let mut zs: Vec<(usize, Option<f64>)> = Vec::with_capacity(new_rows.len());
     for r in &new_rows {
-        let stored = s.map().layer(id).and_then(|l| l.dataset.features.get(*r)?.geometry.as_ref());
+        let stored = s.map().layer(id).and_then(|l| l.dataset.features.geometry(*r));
         let z = match stored {
             Some(g) => z_of(s, g)?,
             None => None,
@@ -268,7 +268,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
             for (field, v) in &sub.defaults {
                 if let Some(fi) = l.dataset.field_index(field)
                     && let Some(ty) = l.dataset.fields.get(fi).map(|f| f.ty)
-                    && let Some(cell) = l.dataset.features.get_mut(*r).and_then(|f| f.attrs.get_mut(fi))
+                    && let Some(cell) = l.dataset.features.row(*r).and_then(|f| f.values().nth(fi))
                     && cell.is_null()
                 {
                     // One that isn't finite refuses the edit, as it always has: no cell takes it.
@@ -276,7 +276,9 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
                         return Err(format!("field '{field}' requires a finite number"));
                     }
                     match super::edit::held_default(field, v, ty) {
-                        Ok(held) => *cell = held,
+                        Ok(held) => {
+                            l.dataset.features.set_value(*r, fi, held);
+                        }
                         Err(_) => {
                             left_out = true;
                             if !unheld.contains(field) {
@@ -293,9 +295,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
         l.dataset.ensure_field("z", FieldType::Double);
         if let Some(zi) = l.dataset.field_index("z") {
             for (r, z) in &zs {
-                if let Some(cell) = l.dataset.features.get_mut(*r).and_then(|f| f.attrs.get_mut(zi)) {
-                    *cell = z.map(Value::Float).unwrap_or(Value::Null);
-                }
+                l.dataset.features.set_value(*r, zi, z.map(Value::Float).unwrap_or(Value::Null));
             }
         }
     }
@@ -312,14 +312,14 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
         .any(|rule| (rule.kind == RuleKind::Constraint || l.dataset.field_index(&rule.field).is_some()) && uses_area(&rule.expression));
     if (display_area || rule_area)
         && let Some(message) = l.dataset.ambiguous_area_message(changes.iter().filter_map(|change| {
-            let feature = l.dataset.features.get(change.row?)?;
+            let feature = l.dataset.features.row(change.row?)?;
             // A cell edit leaves the geometry as it was.
             let reshaped = match change.before() {
                 None => true,
-                Some(Prior::Row(before)) => before.geometry != feature.geometry,
+                Some(Prior::Row(before)) => before.geometry.as_ref() != feature.geometry(),
                 Some(Prior::Cell(..)) => false,
             };
-            (rule_area || reshaped).then_some(feature.geometry.as_ref()).flatten()
+            (rule_area || reshaped).then_some(feature.geometry()).flatten()
         }))
     {
         return Err(format!("{}: {message}", l.dataset.name));
@@ -371,7 +371,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
     let archiving = l.design.archive.is_some();
     let mut entries = Vec::new();
     for c in &changes {
-        let after = c.row.and_then(|r| l.dataset.features.get(r));
+        let after = c.row.and_then(|r| l.dataset.features.row(r));
         match (c.before(), after) {
             (None, Some(_)) => counts.added += 1,
             (Some(_), None) => counts.deleted += 1,
@@ -385,8 +385,13 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
                 // The caller gives whole rows to a layer that archives (see `Before::Cell`).
                 Some(Prior::Cell(..)) => return Err(format!("{layer}: an edit of one cell can't be archived without its row")),
             };
-            let fid = before.or(after).map(|f| f.id).unwrap_or(0);
-            entries.push(rustgis_map::design::ArchiveEntry { time: t, id: fid, before: before.cloned(), after: after.cloned() });
+            let fid = before.map(|f| f.id).or_else(|| after.map(RowRef::id)).unwrap_or(0);
+            entries.push(rustgis_map::design::ArchiveEntry {
+                time: t,
+                id: fid,
+                before: before.cloned(),
+                after: after.map(RowRef::to_feature),
+            });
         }
     }
     if let Some(archive) = &mut l.design.archive {
@@ -422,7 +427,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
     for change in &changes {
         let feature = match (change.before(), change.row) {
             (Some(Prior::Row(before)), None) => Some(before.id),
-            (None, Some(row)) => s.map().layer(id).and_then(|l| l.dataset.features.get(row)).map(|f| f.id),
+            (None, Some(row)) => s.map().layer(id).and_then(|l| l.dataset.features.row(row)).map(RowRef::id),
             _ => None,
         };
         if let Some(feature) = feature {
@@ -502,9 +507,8 @@ pub(crate) fn calculation_rules(
         let mut losses = super::edit::WriteLosses::once_per_row();
         for r in rows {
             let v = losses.write(*r, calc.eval_or_fault_at(ds, *r, offset), ty);
-            match ds.features.get_mut(*r).and_then(|f| f.attrs.get_mut(fi)) {
-                Some(cell) => *cell = v,
-                None => losses.unwritten(*r),
+            if ds.features.set_value(*r, fi, v).is_none() {
+                losses.unwritten(*r);
             }
         }
         let name = ds.fields.get(fi).map(|f| f.name.clone()).unwrap_or_default();
@@ -546,14 +550,12 @@ pub(crate) fn refusal(
     before: Option<&Was<'_>>,
     offset: usize,
 ) -> Option<String> {
-    let before = before.zip(ds.features.get(r));
+    let before = before.zip(ds.features.row(r));
     let touched = |fi: usize| match before {
         None => true,
-        Some((Was::Row(old), now)) => old.attrs.get(fi) != now.attrs.get(fi),
+        Some((Was::Row(old), now)) => old.attrs.get(fi) != now.values().nth(fi),
         // A cell the row doesn't hold reads as null, as the old value recorded for it did.
-        Some((Was::Cells(cells), now)) => {
-            cells.iter().any(|(f, old)| *f == fi && old.as_ref() != now.attrs.get(fi).unwrap_or(&Value::Null))
-        }
+        Some((Was::Cells(cells), now)) => cells.iter().any(|(f, old)| *f == fi && old.as_ref() != now.value(fi)),
     };
     for d in &design.domains {
         if let Some(fi) = ds.field_index(&d.field).filter(|fi| touched(*fi)) {
@@ -700,7 +702,7 @@ pub fn commands() -> Vec<C> {
                     // Moved in longitude/latitude, from the layer's own coordinates (`modify_in` writes
                     // it back in them). A feature with a place that can't be given there stays
                     // as it is (`modify_in` counts it).
-                    let Some(own) = l.dataset.features.get(*r).and_then(|f| f.geometry.as_ref()) else { continue };
+                    let Some(own) = l.dataset.features.geometry(*r) else { continue };
                     let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, own) else { continue };
                     if !within_square(&g) {
                         continue;
@@ -1220,7 +1222,7 @@ fn move_planes(
     for l in s.map().layers.iter().filter(|l| !l.is_raster() && !l.selection.is_empty() && !own.contains_key(&l.id)) {
         let to = l.dataset.shown_conversion()?;
         for r in &l.selection {
-            let Some(g) = l.dataset.features.get(*r).and_then(|f| f.geometry.as_ref()) else { continue };
+            let Some(g) = l.dataset.features.geometry(*r) else { continue };
             if let Some(g) = rustgis_data::Dataset::converted_to_lonlat(&to, g) {
                 selected.push(((l.id, *r), g));
             }
@@ -1503,8 +1505,7 @@ fn modify_in(
             // Read first, writing only a row that changes: the first write copies the layer's rows
             // when Undo shares them, and frees history set aside for that copy (#2431).
             let l = s.map().layer(id).ok_or("no such layer")?;
-            let Some(f) = l.dataset.features.get(r) else { continue };
-            let Some(own) = f.geometry.as_ref() else { continue };
+            let Some(own) = l.dataset.features.geometry(r) else { continue };
             let g = match &to {
                 Some(to) => {
                     let Some(lonlat) = rustgis_data::Dataset::converted_to_lonlat(to, own) else {
@@ -1527,9 +1528,8 @@ fn modify_in(
                 }
             };
             let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
-            let Some(f) = l.dataset.features.get_mut(r) else { continue };
-            let before = f.clone();
-            f.geometry = Some(g);
+            let Some(before) = l.dataset.features.row(r).map(RowRef::to_feature) else { continue };
+            l.dataset.features.set_geometry(r, Some(g));
             changes.push(Change { before: Some(before), row: Some(r) });
             n += 1;
         }
@@ -1754,7 +1754,7 @@ fn round_trip_reach(c: Coord) -> f64 {
 pub(crate) fn replace_geometry(s: &mut Session, id: u32, row: usize, g: Geometry) -> Result<(), String> {
     super::edit::validate(&g)?;
     // What the edit left of the feature, or snapped to, stays as stored.
-    let original = s.map().layer(id).and_then(|l| l.dataset.features.get(row)?.geometry.as_ref());
+    let original = s.map().layer(id).and_then(|l| l.dataset.features.geometry(row));
     let held = held_places(s, id, &original.into_iter().collect::<Vec<_>>(), &[&g]);
     let g = s.map().layer(id).ok_or("no such layer")?.dataset.edit_from_lonlat(g, &held)?;
     replace_geometry_own(s, id, row, g)
@@ -1770,12 +1770,8 @@ pub(crate) fn replace_geometry_own(s: &mut Session, id: u32, row: usize, g: Geom
     }
     // The row checked before writing: the first write copies the layer's rows when Undo shares
     // them, and frees history set aside for that copy (#2431).
-    if l.dataset.features.get(row).is_none() {
-        return Err("no such row".into());
-    }
-    let f = l.dataset.features.get_mut(row).ok_or("no such row")?;
-    let before = f.clone();
-    f.geometry = Some(g);
+    let before = l.dataset.features.row(row).map(RowRef::to_feature).ok_or("no such row")?;
+    l.dataset.features.set_geometry(row, Some(g));
     l.touch_geometry();
     apply(s, id, vec![Change { before: Some(before), row: Some(row) }])
 }
@@ -1842,13 +1838,12 @@ fn merge(s: &mut Session, _: &Json) -> CmdResult {
     let keep = sel.first().copied().ok_or("nothing selected")?;
     let mut changes = Vec::new();
     for r in sel.iter().skip(1).rev() {
-        if *r < l.dataset.features.len() {
-            changes.push(Change { before: Some(l.dataset.features.remove(*r)), row: None });
+        if let Some(before) = l.dataset.features.remove_row(*r) {
+            changes.push(Change { before: Some(before), row: None });
         }
     }
-    let f = l.dataset.features.get_mut(keep).ok_or("no such row")?;
-    let before = f.clone();
-    f.geometry = Some(merged);
+    let before = l.dataset.features.row(keep).map(RowRef::to_feature).ok_or("no such row")?;
+    l.dataset.features.set_geometry(keep, Some(merged));
     changes.push(Change { before: Some(before), row: Some(keep) });
     l.selection = vec![keep];
     l.touch_geometry();
@@ -1871,14 +1866,15 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
     sel.sort_unstable();
     sel.dedup();
     for r in sel {
-        let Some(f) = l.dataset.features.get(r).cloned() else { continue };
-        let parts = f.geometry.as_ref().map(rustgis_analysis::topology::explode).unwrap_or_default();
+        let Some(f) = l.dataset.features.row(r) else { continue };
+        let parts = f.geometry().map(rustgis_analysis::topology::explode).unwrap_or_default();
         if parts.len() < 2 {
             continue;
         }
+        let f = f.to_feature();
         let mut it = parts.into_iter();
-        if let (Some(first), Some(feat)) = (it.next(), l.dataset.features.get_mut(r)) {
-            feat.geometry = Some(first);
+        if let Some(first) = it.next() {
+            l.dataset.features.set_geometry(r, Some(first));
             changes.push(Change { before: Some(f.clone()), row: Some(r) });
         }
         for g in it {
@@ -1918,8 +1914,8 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
     // A line with a place that can't be given there isn't split; it is counted and said.
     let to = l.dataset.shown_conversion()?;
     let mut beyond_pole = false;
-    for feat in l.selection.iter().filter_map(|r| l.dataset.features.get(*r)) {
-        if let Some(g @ Geometry::Line(_)) = &feat.geometry
+    for r in &l.selection {
+        if let Some(g @ Geometry::Line(_)) = l.dataset.features.geometry(*r)
             && let Some(lonlat) = rustgis_data::Dataset::converted_to_lonlat(&to, g)
             && let Geometry::Line(parts) = &*lonlat
         {
@@ -1937,8 +1933,8 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
     let mut unmeasured = 0usize;
     let mut unplaced = 0usize;
     for r in l.selection.clone() {
-        let Some(f) = l.dataset.features.get(r).cloned() else { continue };
-        let Some(own @ Geometry::Line(_)) = &f.geometry else { continue };
+        let Some(f) = l.dataset.features.row(r) else { continue };
+        let Some(own @ Geometry::Line(_)) = f.geometry() else { continue };
         let Some(lonlat) = rustgis_data::Dataset::converted_to_lonlat(&to, own) else {
             unplaced += 1;
             continue;
@@ -2047,11 +2043,11 @@ fn split(s: &mut Session, p: &Json) -> CmdResult {
         l.dataset.hold_places(own, None, &mut held);
         let (a, b) =
             (l.dataset.edit_from_lonlat(Geometry::Line(a_parts), &held)?, l.dataset.edit_from_lonlat(Geometry::Line(b_parts), &held)?);
-        if let Some(feat) = l.dataset.features.get_mut(r) {
-            feat.geometry = Some(a);
-            changes.push(Change { before: Some(f.clone()), row: Some(r) });
-        }
-        l.dataset.push(Some(b), f.attrs.clone());
+        let before = f.to_feature();
+        let attrs = f.values().cloned().collect();
+        l.dataset.features.set_geometry(r, Some(a));
+        changes.push(Change { before: Some(before), row: Some(r) });
+        l.dataset.push(Some(b), attrs);
         changes.push(Change { before: None, row: Some(l.dataset.features.len() - 1) });
         rough += usize::from(unsure);
     }
@@ -2146,10 +2142,12 @@ fn split_own(s: &mut Session, id: u32, grid: OwnGrid, at: Coord) -> CmdResult {
         a_parts.push(first);
         let mut b_parts = vec![second];
         b_parts.extend(parts.iter().skip(pi + 1).cloned());
-        let Some(f) = l.dataset.features.get(r).cloned() else { continue };
+        let Some(f) = l.dataset.features.row(r) else { continue };
+        let before = f.to_feature();
+        let attrs = f.values().cloned().collect();
         l.dataset.features.set_geometry(r, Some(Geometry::Line(a_parts)));
-        l.dataset.push(Some(Geometry::Line(b_parts)), f.attrs.clone());
-        changes.push(Change { before: Some(f), row: Some(r) });
+        l.dataset.push(Some(Geometry::Line(b_parts)), attrs);
+        changes.push(Change { before: Some(before), row: Some(r) });
         changes.push(Change { before: None, row: Some(l.dataset.features.len() - 1) });
     }
     if changes.is_empty() {
@@ -2518,11 +2516,11 @@ fn drawn_past(ds: &rustgis_data::Dataset, renderer: &rustgis_map::Renderer, fiel
     let (rustgis_map::Renderer::Unique { classes, .. }, Some(fi)) = (renderer, ds.field_index(field)) else { return 0 };
     let classes: std::collections::HashSet<&str> = classes.iter().map(|(k, _)| k.as_str()).collect();
     ds.features
-        .iter()
+        .rows()
         .enumerate()
-        .filter(|(r, f)| rows.get(*r).copied().unwrap_or(true) && f.geometry.is_some())
+        .filter(|(r, f)| rows.get(*r).copied().unwrap_or(true) && f.geometry().is_some())
         // (Each value's text as `Dataset::unique_values` writes it, a missing one empty.)
-        .filter(|(_, f)| !classes.contains(f.attrs.get(fi).map(|v| v.to_string()).unwrap_or_default().as_str()))
+        .filter(|(_, f)| !classes.contains(f.values().nth(fi).map(Value::to_string).unwrap_or_default().as_str()))
         .count()
 }
 
@@ -2621,10 +2619,10 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
     let mut touched: Vec<(u64, Option<Feature>)> = Vec::new();
     let mut seen = std::collections::HashSet::new();
     // Rows by feature id, kept up to date as features come back or go.
-    let mut index: std::collections::HashMap<u64, usize> = l.dataset.features.iter().enumerate().map(|(i, f)| (f.id, i)).collect();
+    let mut index: std::collections::HashMap<u64, usize> = l.dataset.features.rows().enumerate().map(|(i, f)| (f.id(), i)).collect();
     for (fid, before) in &undo {
         let pos = index.get(fid).copied();
-        let now = pos.and_then(|i| l.dataset.features.get(i)).cloned();
+        let now = pos.and_then(|i| l.dataset.features.row(i)).map(RowRef::to_feature);
         if seen.insert(*fid) {
             touched.push((*fid, now));
         }
@@ -2637,10 +2635,10 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
             // A deleted feature comes back at the end of the table (its old row isn't kept).
             (Some(b), None) => {
                 index.insert(*fid, l.dataset.features.len());
-                l.dataset.features.push(b.clone());
+                l.dataset.features.push_row(b.clone());
             }
             (None, Some(i)) => {
-                l.dataset.features.remove(i);
+                l.dataset.features.remove_row(i);
                 index.remove(fid);
                 // Rows after it move up one.
                 for v in index.values_mut() {
@@ -2657,9 +2655,8 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
             rule.kind == RuleKind::Constraint
                 && rustgis_data::query::parse_fields(&rule.expression, &l.dataset).is_ok_and(|expr| rustgis_data::query::uses_area(&expr))
         }))
-        && let Some(message) = l
-            .dataset
-            .ambiguous_area_message(touched.iter().filter_map(|(fid, _)| l.dataset.features.get(*index.get(fid)?)?.geometry.as_ref()))
+        && let Some(message) =
+            l.dataset.ambiguous_area_message(touched.iter().filter_map(|(fid, _)| l.dataset.features.geometry(*index.get(fid)?)))
     {
         return Err(format!("{}: {message}", l.dataset.name));
     }
@@ -2668,7 +2665,7 @@ fn archive_restore(s: &mut Session, p: &Json) -> CmdResult {
     let mut counts = EditCounts::default();
     let mut entries = Vec::new();
     for (fid, before) in touched {
-        let after = index.get(&fid).and_then(|i| l.dataset.features.get(*i)).cloned();
+        let after = index.get(&fid).and_then(|i| l.dataset.features.row(*i)).map(RowRef::to_feature);
         match (&before, &after) {
             (None, Some(_)) => counts.added += 1,
             (Some(_), None) => counts.deleted += 1,
@@ -2838,9 +2835,8 @@ pub fn snap_except(s: &mut Session, c: Coord, skip: Option<(u32, usize)>) -> Opt
 /// Invalid addresses are ignored. Point/multipoint targets retain the existing snapping policy.
 /// Moving a point or multipoint still excludes its whole feature, as with [`snap_except`].
 pub fn snap_vertex_except(s: &mut Session, c: Coord, skip: Option<(u32, usize, rustgis_data::VertexId)>) -> Option<(Coord, &'static str)> {
-    let skip = skip.filter(|(id, row, v)| {
-        s.map().layer(*id).and_then(|l| l.dataset.features.get(*row)).and_then(|f| f.geometry.as_ref()).and_then(|g| g.vertex(*v)).is_some()
-    });
+    let skip =
+        skip.filter(|(id, row, v)| s.map().layer(*id).and_then(|l| l.dataset.features.geometry(*row)).and_then(|g| g.vertex(*v)).is_some());
     snap_excluding(s, c, None, skip)
 }
 
@@ -2888,9 +2884,7 @@ fn snap_excluding(
             of.set((id, row));
             if let Some((_, _, v)) = vertex.filter(|(layer, source_row, _)| *layer == id && *source_row == row) {
                 // In longitude/latitude, from the layer's own coordinates, as the map projects it.
-                if let Some(source) =
-                    l.dataset.features.get(row).and_then(|f| f.geometry.as_ref()).and_then(|g| l.dataset.geometry_to_lonlat(g).ok())
-                {
+                if let Some(source) = l.dataset.features.geometry(row).and_then(|g| l.dataset.geometry_to_lonlat(g).ok()) {
                     snap_vertex::consider(&source, v, &flat, sn, m, &mut consider);
                 }
                 continue;
@@ -2950,7 +2944,7 @@ fn snap_excluding(
 /// shows no vertex of its own there (a place where its shape is cut at the map's edge).
 fn stored_place(s: &Session, id: u32, row: usize, at: Coord) -> Option<Coord> {
     let l = s.map().layer(id)?;
-    let own = l.dataset.features.get(row)?.geometry.as_ref()?;
+    let own = l.dataset.features.geometry(row)?;
     // Only its places within a millionth of where the map shows the hit, in its own coordinates,
     // are read and projected: a snap asks on every pointer move.
     // As the map shows its places ([`rustgis_data::Dataset::shown_conversion`]), so a vertex
