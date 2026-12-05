@@ -14,6 +14,7 @@ use rustgis_map::{ClassMethod, Ramp, RasterDefaults};
 use serde_json::{Value, json};
 
 use super::{b, f, ps};
+use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, Session};
 
 /// Largest file opened from its contents (a browser upload): 512 MiB, or 256 MiB in the browser.
@@ -1653,14 +1654,14 @@ fn holes_said(layer: &str, holes: usize) -> crate::notice_text::NoticeText {
     )
 }
 
-/// The layers to name in a notice of several textures' holes; the rest are counted.
+/// The layers to name in a notice of several Shaded Reliefs (their textures' holes, their values
+/// outside a land elevation); the rest are counted.
 const HOLES_NAMED: usize = 5;
 
 /// One notice for the holes of several layers' textures (`holes`, each layer's name and count):
 /// how many layers, then the first [`HOLES_NAMED`] with their counts, and how many more. Layer names
 /// stay literal; the phrases translate.
-fn holes_said_of_many(holes: &[(String, usize)]) -> crate::notice_text::NoticeText {
-    use crate::notice_text::NoticeText;
+fn holes_said_of_many(holes: &[(String, usize)]) -> NoticeText {
     let named = NoticeText::list(
         holes
             .iter()
@@ -1677,11 +1678,13 @@ fn holes_said_of_many(holes: &[(String, usize)]) -> crate::notice_text::NoticeTe
     )
 }
 
-/// Whether a layer's Shaded Relief has a texture and its pixels are still being read whole (a
-/// download, not a read in place), so its holes can't be counted yet.
-fn texture_landing(l: &rustgis_map::Layer) -> bool {
-    let Some(rl) = l.raster.as_ref().filter(|rl| !rl.reads_in_place() && rl.is_reading()) else { return false };
-    matches!(rl.style.renderer, RasterRenderer::ShadedRelief { texture, .. } if texture > 0.0)
+/// Whether a layer is drawn as a Shaded Relief and its pixels are still being read, so its values
+/// outside a land elevation can't be told yet, nor, when they are downloaded whole, its texture's
+/// holes. A relief read in place is recorded too, for its values (as `raster.symbology` says them
+/// from what it holds); its texture isn't drawn, so no holes are said of it ([`texture_holes`]).
+fn relief_landing(l: &rustgis_map::Layer) -> bool {
+    let Some(rl) = l.raster.as_ref().filter(|rl| rl.is_reading()) else { return false };
+    matches!(rl.style.renderer, RasterRenderer::ShadedRelief { .. })
 }
 
 /// The cells with no value a layer's Shaded Relief texture takes as level ground, from its band's
@@ -1699,28 +1702,93 @@ fn texture_holes(l: &rustgis_map::Layer) -> usize {
 /// such as GEBCO, or a no-data the file doesn't declare, such as -32768, which the relief draws as
 /// cliffs: the notice names both and leaves the choice to the user. A look at the band's
 /// statistics, when the relief is applied or moves to another band, not at each change of its
-/// light; Check DEM says where the values are.
+/// light; Check DEM says where the values are. A relief that arrives with a project, an import, a
+/// layer file or an offline area's map, or whose pixels land later, is said by
+/// [`say_relief_out_of_range`] and [`say_landed_reliefs`] (#3837).
 fn relief_notice(s: &mut Session, id: u32, r: &Raster) {
-    let (lowest, highest) = rustgis_analysis::PLAUSIBLE_ELEVATION;
     let Some(l) = s.map().layer(id) else { return };
     let Some(RasterRenderer::ShadedRelief { band, .. }) = l.raster.as_ref().map(|rl| &rl.style.renderer) else { return };
-    let Some(stats) = r.bands.get(*band).map(|b| &b.stats).filter(|st| st.count > 0) else { return };
-    let mut odd = Vec::new();
-    if stats.min < lowest {
-        odd.push(format!("as low as {}", stats.min));
+    let Some(odd) = r.bands.get(*band).and_then(|b| outside_land_elevations(&b.stats)) else { return };
+    let text = out_of_range_said(&l.name, odd);
+    s.notify_text(text, false);
+}
+
+/// What of a band's statistics lies outside [`rustgis_analysis::PLAUSIBLE_ELEVATION`] ("as low
+/// as -32768", "as high as 65535", or both), or none when all of it lies within or the band has no
+/// values. The phrases translate; the values stay literal.
+fn outside_land_elevations(stats: &raster::BandStats) -> Option<NoticeText> {
+    let (lowest, highest) = rustgis_analysis::PLAUSIBLE_ELEVATION;
+    if stats.count == 0 {
+        return None;
     }
-    if stats.max > highest {
-        odd.push(format!("as high as {}", stats.max));
+    let low = (stats.min < lowest).then(|| NoticeText::format("as low as {value}", [("value", stats.min.to_string().into())]));
+    let high = (stats.max > highest).then(|| NoticeText::format("as high as {value}", [("value", stats.max.to_string().into())]));
+    match (low, high) {
+        (Some(low), Some(high)) => Some(NoticeText::format("{low} and {high}", [("low", low), ("high", high)])),
+        (low, high) => low.or(high),
     }
-    if odd.is_empty() {
-        return;
+}
+
+/// The values outside a land elevation a layer's Shaded Relief is drawn from (see
+/// [`outside_land_elevations`]), from its band's statistics, read with its pixels (no pass over the
+/// cells): none when it isn't drawn as a Shaded Relief, its pixels aren't held, or they all lie
+/// within. For a relief read in place they are its overview's unless the file stores its own, as
+/// `raster.symbology` reads them, so a lone cell of such a value may not show (the guide says so).
+fn relief_outside_land(l: &rustgis_map::Layer) -> Option<NoticeText> {
+    let rl = l.raster.as_ref()?;
+    let RasterRenderer::ShadedRelief { band, .. } = rl.style.renderer else { return None };
+    outside_land_elevations(&rl.data.as_ref()?.bands.get(band)?.stats)
+}
+
+/// The land elevation's lowest and highest, as a notice's literal arguments.
+fn land_elevation_args() -> [(&'static str, NoticeText); 2] {
+    let (lowest, highest) = rustgis_analysis::PLAUSIBLE_ELEVATION;
+    [("lowest", lowest.to_string().into()), ("highest", highest.to_string().into())]
+}
+
+/// The notice of one layer's Shaded Relief drawn from values outside a land elevation (`odd`, as
+/// [`outside_land_elevations`] gives it). The layer's name stays literal.
+fn out_of_range_said(layer: &str, odd: NoticeText) -> NoticeText {
+    NoticeText::format(
+        "'{layer}' holds values outside {lowest} to {highest} ({values}). Depths, as in a bathymetry, are real and drawn as they are; a no-data the file doesn't declare, such as -32768, is drawn as cliffs. Check DEM (checkDem) finds where the values are, and raster.mask hides those that aren't terrain",
+        [("layer", layer.to_string().into()), ("values", odd)].into_iter().chain(land_elevation_args()),
+    )
+}
+
+/// One notice for several layers' Shaded Reliefs drawn from values outside a land elevation
+/// (`odd`, each layer's name and values): how many layers, the first [`HOLES_NAMED`] with their
+/// values, and how many more. Layer names stay literal; the phrases translate.
+fn out_of_range_said_of_many(odd: &[(String, NoticeText)]) -> NoticeText {
+    let named =
+        NoticeText::list(odd.iter().take(HOLES_NAMED).map(|(layer, values)| {
+            NoticeText::format("'{layer}' ({values})", [("layer", layer.clone().into()), ("values", values.clone())])
+        }));
+    let named = match odd.len().saturating_sub(HOLES_NAMED) {
+        0 => named,
+        more => NoticeText::format("{names} and {n} more", [("names", named), ("n", more.to_string().into())]),
+    };
+    NoticeText::format(
+        "{count} Shaded Reliefs hold values outside {lowest} to {highest}: {layers}. Depths, as in a bathymetry, are real and drawn as they are; a no-data the file doesn't declare, such as -32768, is drawn as cliffs. Check DEM (checkDem) finds where the values are, and raster.mask hides those that aren't terrain",
+        [("count", odd.len().to_string().into()), ("layers", named)].into_iter().chain(land_elevation_args()),
+    )
+}
+
+/// One notice for the Shaded Reliefs in `odd` drawn from values outside a land elevation (each
+/// layer's name and values): one layer's in its own words, as `raster.symbology` says it, several
+/// layers' with how many and the first few with their values.
+fn say_out_of_range(s: &mut Session, odd: &[(String, NoticeText)]) {
+    if let Some(text) = out_of_range_notice(odd) {
+        s.notify_text(text, false);
     }
-    let text = format!(
-        "'{}' holds values outside {lowest} to {highest} ({}). Depths, as in a bathymetry, are real and drawn as they are; a no-data the file doesn't declare, such as -32768, is drawn as cliffs. Check DEM (checkDem) finds where the values are, and raster.mask hides those that aren't terrain",
-        l.name,
-        odd.join(" and ")
-    );
-    s.notify(text, false);
+}
+
+/// The notice [`say_out_of_range`] gives, if any.
+fn out_of_range_notice(odd: &[(String, NoticeText)]) -> Option<NoticeText> {
+    match odd {
+        [] => None,
+        [(layer, values)] => Some(out_of_range_said(layer, values.clone())),
+        _ => Some(out_of_range_said_of_many(odd)),
+    }
 }
 
 /// `raster.symbology`'s `"type"` as the command matches it: lower case, without spaces, `_` or `-`;
@@ -1772,11 +1840,13 @@ fn relief_aerial(v: Option<f64>) -> Result<f64, String> {
 /// imported, layer files are added and an offline area's map opens. On those routes it also says
 /// the holes of the textures the layers arrive with (see [`texture_holes`]), in one notice naming
 /// the layers (the first few, with their counts) and how many, as `raster.symbology` says them when
-/// a texture is turned on; a texture whose pixels are still being downloaded is recorded, and its
-/// holes said as they land ([`say_landed_texture_holes`]). Its light adapted to the landforms
-/// (#3149) likewise, within 0 to 45° ([`say_adapt_out_of_range`]).
+/// a texture is turned on, and the reliefs drawn from values outside a land elevation, in one
+/// notice too, as `raster.symbology` says them when a relief is applied (#3837). A relief whose
+/// pixels are still being read is recorded, and both said as they land ([`say_landed_reliefs`]).
+/// Its light adapted to the landforms (#3149) likewise, within 0 to 45°
+/// ([`say_adapt_out_of_range`]).
 pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: impl Fn(&rustgis_map::Layer) -> bool) {
-    let (mut generalized, mut textured, mut holes, mut landing) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let (mut generalized, mut textured, mut holes, mut odd, mut landing) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for m in s.project.maps.get_mut(range.clone()).unwrap_or_default() {
         let map = m.name.clone();
         let instance = m.instance_id();
@@ -1794,11 +1864,16 @@ pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<us
                     *texture = to;
                 }
             }
-            let n = texture_holes(l);
+            let (n, values) = (texture_holes(l), relief_outside_land(l));
+            if n == 0 && values.is_none() && relief_landing(l) {
+                landing.push((instance, l.id));
+                continue;
+            }
             if n > 0 {
                 holes.push((name.clone(), n));
-            } else if texture_landing(l) {
-                landing.push((instance, l.id));
+            }
+            if let Some(values) = values {
+                odd.push((name, values));
             }
         }
     }
@@ -1819,8 +1894,9 @@ pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<us
         "its Shaded Relief's texture was outside 0 to 1, so it is set to the nearest it can be",
         "Shaded Reliefs had a texture outside 0 to 1, so each is set to the nearest it can be",
     );
-    s.textures_landing.extend(landing);
+    s.reliefs_landing.extend(landing);
     say_holes(s, &holes);
+    say_out_of_range(s, &odd);
     say_adapt_out_of_range(s, range, &which);
 }
 
@@ -1829,7 +1905,6 @@ pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<us
 /// 45°; below 0 or not a number, none. Said as a loss (`changed.repaired`), in translatable phrases
 /// with each layer's details as data.
 fn say_adapt_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: &impl Fn(&rustgis_map::Layer) -> bool) {
-    use crate::notice_text::NoticeText;
     let max = rustgis_map::adapt::ADAPT_MAX;
     let mut set: Vec<NoticeText> = Vec::new();
     for m in s.project.maps.get_mut(range).unwrap_or_default() {
@@ -1868,39 +1943,70 @@ fn say_adapt_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which:
     s.notify_loss(rustgis_data::loss::LossCode::ChangedRepaired, text);
 }
 
-/// Says the holes of the textures recorded in `Session::textures_landing` whose pixels have
-/// landed since, as [`say_relief_out_of_range`] says them as they open: in one notice, from their
-/// band's statistics (read with the pixels, no pass over the cells). A layer still being read
-/// stays recorded; one removed, or whose read failed, is let go. Looked at as reads land
-/// (`Session::notice_landed_rasters`).
-pub(crate) fn say_landed_texture_holes(s: &mut Session) {
-    if s.textures_landing.is_empty() {
+/// Says, of the Shaded Reliefs recorded in `Session::reliefs_landing` whose pixels have landed
+/// since, their textures' holes and their values outside a land elevation, as
+/// [`say_relief_out_of_range`] says them as they open: one notice of each kind, from their band's
+/// statistics (read with the pixels, no pass over the cells). A layer still being read stays
+/// recorded, and so does one whose map isn't in the project: a script that replaced the project
+/// and failed gives it back (#3837), and map instances are never reused, so it can't be said of
+/// another project. One whose map is there but which was removed, or whose read failed, is let go.
+/// Each notice carries the reliefs it says (`Notice::reliefs`): a command that fails and withdraws
+/// it records them again, to be said at the next look, and one it keeps (a written export's) keeps
+/// them said.
+/// Looked at as reads land (`Session::notice_landed_rasters`).
+pub(crate) fn say_landed_reliefs(s: &mut Session) {
+    if s.reliefs_landing.is_empty() {
         return;
     }
-    let (mut still, mut holes) = (std::collections::HashSet::new(), Vec::new());
-    for (instance, id) in std::mem::take(&mut s.textures_landing) {
-        let layer = s.project.maps.iter().filter(|m| m.instance_id() == instance).find_map(|m| m.layers.iter().find(|l| l.id == id));
-        let Some(l) = layer else { continue };
-        if l.raster.as_ref().is_some_and(|rl| rl.is_reading()) {
-            still.insert((instance, id));
-            continue;
-        }
-        let n = texture_holes(l);
-        if n > 0 {
-            holes.push((l.name.clone(), n));
+    let mut pending = std::mem::take(&mut s.reliefs_landing);
+    let (mut still, mut holes, mut odd) = (std::collections::HashSet::new(), Vec::new(), Vec::new());
+    // The reliefs each notice says, given back if a command withdraws it (`Notice::reliefs`).
+    let (mut holed, mut odd_ones) = (Vec::new(), Vec::new());
+    // In the project's order, maps then layers top first, as they are said on opening.
+    for map in &s.project.maps {
+        let instance = map.instance_id();
+        for l in map.layers.iter().filter(|l| pending.remove(&(instance, l.id))) {
+            let id = l.id;
+            if l.raster.as_ref().is_some_and(|rl| rl.is_reading()) {
+                still.insert((instance, id));
+                continue;
+            }
+            let n = texture_holes(l);
+            if n > 0 {
+                holes.push((l.name.clone(), n));
+                holed.push((instance, id));
+            }
+            if let Some(values) = relief_outside_land(l) {
+                odd.push((l.name.clone(), values));
+                odd_ones.push((instance, id));
+            }
         }
     }
-    s.textures_landing = still;
-    say_holes(s, &holes);
+    // Left: a layer gone from a map that is there, let go; a map not in the project, kept.
+    still.extend(pending.into_iter().filter(|(instance, _)| !s.project.maps.iter().any(|m| m.instance_id() == *instance)));
+    s.reliefs_landing = still;
+    if let Some(text) = holes_notice(&holes) {
+        s.notify_landed(text, holed);
+    }
+    if let Some(text) = out_of_range_notice(&odd) {
+        s.notify_landed(text, odd_ones);
+    }
 }
 
 /// One notice for the holes of the textures in `holes` (each layer's name and count): one layer's
 /// in its own words, several layers' with how many and the first few with their counts.
 fn say_holes(s: &mut Session, holes: &[(String, usize)]) {
+    if let Some(text) = holes_notice(holes) {
+        s.notify_text(text, false);
+    }
+}
+
+/// The notice [`say_holes`] gives, if any.
+fn holes_notice(holes: &[(String, usize)]) -> Option<NoticeText> {
     match holes {
-        [] => {}
-        [(layer, n)] => s.notify_text(holes_said(layer, *n), false),
-        _ => s.notify_text(holes_said_of_many(holes), false),
+        [] => None,
+        [(layer, n)] => Some(holes_said(layer, *n)),
+        _ => Some(holes_said_of_many(holes)),
     }
 }
 

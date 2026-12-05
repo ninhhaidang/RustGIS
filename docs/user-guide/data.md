@@ -1811,7 +1811,11 @@ drawn as they are, or a no-data the file doesn't declare, such as −32768, whic
 cliffs. Check DEM (`checkDem`, see [Checking an elevation
 model](analysis.md#checking-an-elevation-model)) finds where they are, and `raster.mask` hides
 those that aren't terrain. A change of the relief's light, such as its azimuth or shadow, posts no
-notice again.
+notice again. A Shaded Relief that arrives with a project, an imported map, a layer file or an
+offline area's map posts the same notice, and one whose model is downloaded whole after it opens
+(an S3 or login-protected address) posts it when the cells land. Several such layers that arrive
+together, or whose cells land at the same moment, share one notice, which counts them and names the
+first five with their values; downloads that finish at different moments each post their own.
 
 **Cast shadows**, on a Shaded Relief layer (`raster.symbology` `"shadow"`, 0 to 1), darkens the
 slopes the terrain hides from the sun as well as those facing away from it: a valley behind a ridge

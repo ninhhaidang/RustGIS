@@ -9462,6 +9462,243 @@ fn a_texture_downloaded_after_the_project_opens_says_its_holes_when_it_lands() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A 6 × 5 elevation model like [`dem_tiff_b64`]'s, without a declared no-data, its first cell at
+/// `corner` (an undeclared no-data, a depth, a height out of range), as a GeoTIFF in base64.
+fn odd_dem_tiff_b64(corner: f32) -> String {
+    use base64::Engine;
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let gt = GeoTransform { origin_x: 600_000.0, origin_y: 7_750_000.0, pixel_width: 30.0, pixel_height: -30.0 };
+    let z = (0..30).map(|i| if i == 0 { corner } else { 800.0 + (i % 6) as f32 * 12.0 }).collect();
+    let r = Raster::new("dem", 6, 5, vec![z], gt, Crs::from_epsg(32723).unwrap(), None, ColorHint::Gray, "Float32").unwrap();
+    base64::engine::general_purpose::STANDARD.encode(geotiff::write(&r, 0).unwrap())
+}
+
+/// Takes the notices of Shaded Reliefs drawn from values outside a land elevation said since they
+/// were last taken.
+fn out_of_range_notices(s: &mut Session) -> Vec<String> {
+    let said = s.notices.iter().map(|n| n.text.clone()).filter(|t| t.contains("values outside")).collect();
+    s.notices.clear();
+    said
+}
+
+/// A Shaded Relief that arrives with an opened project or an imported map, drawn from values
+/// outside a land elevation, says them as `raster.symbology` does when the relief is applied: one
+/// layer's in its own words, several layers' in one notice with how many, the first five named
+/// with their values. Reliefs within it say nothing (#3837).
+#[test]
+fn a_relief_arriving_with_values_outside_a_land_elevation_says_them() {
+    let advice = "Depths, as in a bathymetry, are real and drawn as they are; a no-data the file doesn't declare, such as -32768, is drawn as cliffs. Check DEM (checkDem) finds where the values are, and raster.mask hides those that aren't terrain";
+    let arrived = |corners: &[f32]| {
+        let mut s = Session::new(Project::default());
+        for (i, corner) in corners.iter().enumerate() {
+            let name = format!("dem{}.tif", if i == 0 { String::new() } else { (i + 1).to_string() });
+            s.run("layer.addDataBytes", &json!({"fileName": name, "data": odd_dem_tiff_b64(*corner)})).unwrap();
+            s.run("raster.symbology", &json!({"type": "shadedRelief"})).unwrap();
+        }
+        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("rustgis-relief-odd-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("relief.rgis");
+        s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
+        let mut opened = Session::new(Project::default());
+        opened.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+        let mut imported = Session::new(Project::default());
+        out_of_range_notices(&mut imported);
+        imported.run("map.import", &json!({"path": path.display().to_string()})).unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let (opened, imported) = (out_of_range_notices(&mut opened), out_of_range_notices(&mut imported));
+        assert_eq!(opened, imported, "the same on opening and importing");
+        opened
+    };
+    assert_eq!(arrived(&[-32768.0]), [format!("'dem' holds values outside -500 to 9000 (as low as -32768). {advice}")]);
+    assert_eq!(
+        arrived(&[-32768.0, 65535.0]),
+        [format!("2 Shaded Reliefs hold values outside -500 to 9000: 'dem2' (as high as 65535), 'dem' (as low as -32768). {advice}")],
+        "one notice for both, in the layers' order, top first"
+    );
+    assert_eq!(
+        arrived(&[-10900.0, -10901.0, -10902.0, -10903.0, -10904.0, -10905.0, 818.0]),
+        [format!(
+            "6 Shaded Reliefs hold values outside -500 to 9000: 'dem6' (as low as -10905), 'dem5' (as low as -10904), 'dem4' (as low as -10903), 'dem3' (as low as -10902), 'dem2' (as low as -10901) and 1 more. {advice}"
+        )],
+        "the first five named, the rest counted, the one within left out"
+    );
+    assert!(arrived(&[818.0]).is_empty(), "within a land elevation, nothing said");
+}
+
+/// Shaded Reliefs whose models are downloaded whole after the project opens (an S3 address, not
+/// read in place) say, as their pixels land, their textures' holes and their values outside a land
+/// elevation, once each. A script that opens another project, runs a time export (which looks at
+/// what landed while the other project is open) and then fails gives this project back, still
+/// downloading: its notices are still said as the pixels land (#3837).
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn reliefs_downloaded_after_the_project_opens_say_their_values_when_they_land() {
+    if isolate_process_test("tests::reliefs_downloaded_after_the_project_opens_say_their_values_when_they_land") {
+        return;
+    }
+    use base64::Engine;
+    use rustgis_data::source::remote;
+    let decode = |b64: String| base64::engine::general_purpose::STANDARD.decode(b64).unwrap();
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("rustgis-landed-odd-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (holes, odd) = (decode(dem_tiff_b64(&[0, 1, 2, 3, 4])), decode(odd_dem_tiff_b64(-32768.0)));
+    std::fs::write(dir.join("holes.tif"), &holes).unwrap();
+    std::fs::write(dir.join("odd.tif"), &odd).unwrap();
+    let mut s = Session::new(Project::default());
+    // Session construction installs the native fetcher; replace it only after that setup.
+    remote::set_fetcher(move |url, want, done| match url.rsplit('/').next() {
+        Some("holes.tif") if url.contains("relief-bucket") && matches!(want, remote::Want::Whole) => done(Ok(holes.clone())),
+        Some("odd.tif") if url.contains("relief-bucket") && matches!(want, remote::Want::Whole) => done(Ok(odd.clone())),
+        _ => done(Err(remote::Failed::Other("not served here".into()))),
+    });
+    s.run("layer.addData", &json!({"path": dir.join("holes.tif").display().to_string()})).unwrap();
+    s.run("raster.symbology", &json!({"type": "shadedRelief", "texture": 0.6})).unwrap();
+    s.run("layer.addData", &json!({"path": dir.join("odd.tif").display().to_string()})).unwrap();
+    s.run("raster.symbology", &json!({"type": "shadedRelief"})).unwrap();
+    let local = dir.join("local.rgis");
+    s.run("project.saveAs", &json!({"path": local.display().to_string()})).unwrap();
+    let mut project: Value = serde_json::from_str(&std::fs::read_to_string(&local).unwrap()).unwrap();
+    for l in project["maps"][0]["layers"].as_array_mut().unwrap() {
+        let name = l["name"].as_str().unwrap().to_string();
+        l["raster"]["path"] = json!(format!("s3://relief-bucket/{name}.tif"));
+    }
+    let downloaded = dir.join("downloaded.rgis");
+    std::fs::write(&downloaded, project.to_string()).unwrap();
+    // Takes the holes and out-of-range notices said since they were last taken.
+    let said = |s: &mut Session| {
+        let said = s
+            .notices
+            .iter()
+            .map(|n| n.text.clone())
+            .filter(|t| t.contains("with no value") || t.contains("values outside"))
+            .collect::<Vec<_>>();
+        s.notices.clear();
+        said
+    };
+    let land = |s: &mut Session| {
+        s.map_mut().sync_sources(&rustgis_geom::Extent::new(-180.0, -90.0, 180.0, 90.0), 1000.0, true);
+        s.notice_landed_rasters();
+    };
+    let open = |path: &std::path::Path| {
+        let mut t = Session::new(Project::default());
+        t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+        t
+    };
+    let landed = [
+        "'holes' has 5 cell(s) with no value: its texture takes them at the model's mean height, as level ground, so the texture beside them is of that ground, and they get none",
+        "'odd' holds values outside -500 to 9000 (as low as -32768). Depths, as in a bathymetry, are real and drawn as they are; a no-data the file doesn't declare, such as -32768, is drawn as cliffs. Check DEM (checkDem) finds where the values are, and raster.mask hides those that aren't terrain",
+    ];
+
+    let mut t = open(&downloaded);
+    assert!(said(&mut t).is_empty(), "nothing told before the pixels land");
+    land(&mut t);
+    assert_eq!(said(&mut t), landed, "both said as they land");
+    land(&mut t);
+    assert!(said(&mut t).is_empty(), "said once");
+
+    // A script that opens the local project, exports a time animation (a look at what landed
+    // with the local project open) and fails gives the downloading project back.
+    let mut t = open(&downloaded);
+    said(&mut t);
+    let zip = dir.join("frames.zip");
+    let script = [
+        format!("project.open {}", json!({"path": local.display().to_string()})),
+        format!("time.set {}", json!({"dates": ["2001-01-01", "2001-02-01"], "date": "2001-01-01"})),
+        format!("time.export {}", json!({"path": zip.display().to_string(), "width": 64, "height": 48})),
+        format!("layer.remove {}", json!({"layer": "No such layer"})),
+    ]
+    .join("\n");
+    let e = t.run("script.run", &json!({"script": script})).unwrap_err();
+    assert!(e.contains("No such layer"), "the script failed at its last step: {e}");
+    assert!(t.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.is_reading())), "given back, still downloading");
+    said(&mut t);
+    land(&mut t);
+    assert_eq!(said(&mut t), landed, "a project given back says its reliefs as they land");
+
+    // Its pixels land before a script whose time export looks at them, and the script then fails.
+    let export_then_fail = |to: &std::path::Path, then: &str| {
+        let mut t = open(&downloaded);
+        said(&mut t);
+        t.map_mut().sync_sources(&rustgis_geom::Extent::new(-180.0, -90.0, 180.0, 90.0), 1000.0, true);
+        let script = [
+            format!("time.set {}", json!({"dates": ["2001-01-01", "2001-02-01"], "date": "2001-01-01"})),
+            format!("time.export {}", json!({"path": to.display().to_string(), "width": 64, "height": 48})),
+            then.to_string(),
+        ]
+        .join("\n");
+        assert!(t.run("script.run", &json!({"script": script})).is_err());
+        let during = said(&mut t);
+        t.notice_landed_rasters();
+        let after = said(&mut t);
+        t.notice_landed_rasters();
+        assert!(said(&mut t).is_empty(), "said once at most");
+        (during, after)
+    };
+    // The export's file written: what it said stays with it, and isn't said again.
+    let failing = format!("layer.remove {}", json!({"layer": "No such layer"}));
+    assert_eq!(export_then_fail(&dir.join("frames2.zip"), &failing), (landed.map(String::from).to_vec(), Vec::new()));
+    // The export's file not written: what it said goes with the script, and is said at the next look.
+    let unwritable = dir.join("no such folder").join("frames.zip");
+    assert_eq!(export_then_fail(&unwritable, "# nothing after"), (Vec::new(), landed.map(String::from).to_vec()));
+
+    // A script that removes a relief still downloading, then looks at what landed (a time export)
+    // and fails: the relief comes back, still waiting, and is said as it lands.
+    let mut t = open(&downloaded);
+    said(&mut t);
+    let script = [
+        format!("layer.remove {}", json!({"layer": "odd"})),
+        format!("time.set {}", json!({"dates": ["2001-01-01", "2001-02-01"], "date": "2001-01-01"})),
+        format!("time.export {}", json!({"path": dir.join("frames3.zip").display().to_string(), "width": 64, "height": 48})),
+        failing.clone(),
+    ]
+    .join("\n");
+    assert!(t.run("script.run", &json!({"script": script})).is_err());
+    assert!(t.map().layers.iter().any(|l| l.name == "odd"), "the removed relief is back");
+    // The relief the export saw land, its file written, was said then, and stays said.
+    let during = said(&mut t);
+    land(&mut t);
+    let after = said(&mut t);
+    assert_eq!(after, landed[1..], "the relief removed and given back says its values as it lands");
+    assert_eq!([during, after].concat(), landed, "each said once");
+
+    // A command whose inner command says the reliefs as they land and fails (they wait again), then
+    // removes one, looks again (its entry let go unsaid) and fails: the relief comes back, still
+    // waiting, and is said at the next look.
+    let mut t = open(&downloaded);
+    said(&mut t);
+    let outer = t.guarded("Outer", true, |s| {
+        let inner = s.guarded("Inner", true, |s| {
+            land(s);
+            Err("inner".into())
+        });
+        assert!(inner.is_err());
+        s.map_mut().layers.retain(|l| l.name != "odd");
+        land(s);
+        Err("outer".into())
+    });
+    assert!(outer.is_err());
+    assert!(t.map().layers.iter().any(|l| l.name == "odd"), "the removed relief is back");
+    said(&mut t);
+    land(&mut t);
+    assert_eq!(said(&mut t), landed, "both said at the next look, once");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A landing notice said while a file's notices are held (an export offered for download) keeps
+/// the reliefs it says, held and relayed, so a command that withdraws it gives them back (#3837).
+#[test]
+fn a_held_landing_notice_keeps_its_reliefs() {
+    let mut s = Session::new(Project::default());
+    let (_, held) = s.holding_notices(|s| s.notify_landed(String::from("landed").into(), vec![(7, 1)]));
+    assert_eq!(held.iter().map(|n| n.reliefs.clone()).collect::<Vec<_>>(), [vec![(7, 1)]], "held with its reliefs");
+    for notice in held {
+        s.relay_notice(notice);
+    }
+    assert_eq!(s.notices.last().map(|n| (n.text.as_str(), n.reliefs.clone())), Some(("landed", vec![(7, 1)])), "relayed with them");
+}
+
 /// A texture outside 0 to 1 in a project file (written by hand) is set to the nearest the command
 /// takes and said, naming the layer and its map; one within needs nothing said.
 #[test]
