@@ -8,7 +8,7 @@ use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
     Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, Layout, LegendFit, LegendLevel,
-    LegendSizes, MAX_LEGEND_COLUMNS,
+    LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
 };
 use rustgis_engine::map::{Drawn, Rgba};
 use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place};
@@ -35,6 +35,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         sizes,
         patch_width,
         patch_height,
+        patch_shape,
         font,
         font_name,
         color,
@@ -195,6 +196,23 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
             update(app, json!({field: pt}));
         }
     }
+    let input_label = ui.label(tl!("Area patch"));
+    let current = patch_shape.kept();
+    egui::ComboBox::from_id_salt(("legend_patch_shape", id))
+        .selected_text(tl!(current.label()))
+        .width(crate::widgets::fit(ui, ui.spacing().combo_width))
+        .truncate()
+        .show_ui(ui, |ui| {
+            for v in LegendPatchShape::ALL {
+                if ui.selectable_label(current == v, tl!(v.label())).clicked() && current != v {
+                    update(app, json!({"patchShape": v.code()}));
+                }
+            }
+        })
+        .response
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("The shape of the patches of polygons, raster classes and layers without geometry"));
+    ui.end_row();
     // Its names' and labels' points; the title, rows and swatches follow (#2581).
     if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
         update(app, json!({"textSize": pt}));

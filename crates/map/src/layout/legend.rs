@@ -308,6 +308,15 @@ pub enum LegendPatchShape {
 impl LegendPatchShape {
     pub const ALL: [LegendPatchShape; 3] = [LegendPatchShape::Rectangle, LegendPatchShape::Rounded, LegendPatchShape::Circle];
 
+    /// What the Format pane calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            LegendPatchShape::Rectangle | LegendPatchShape::Invalid => "Rectangle",
+            LegendPatchShape::Rounded => "Rounded",
+            LegendPatchShape::Circle => "Circle",
+        }
+    }
+
     pub fn code(self) -> &'static str {
         match self {
             LegendPatchShape::Rectangle | LegendPatchShape::Invalid => "rectangle",
