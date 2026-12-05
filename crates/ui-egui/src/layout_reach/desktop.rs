@@ -166,6 +166,16 @@ fn surfaces() -> Vec<Surface> {
     let with_pane = |a: &RustGisApp| a.ui.right.is_some();
     // A script longer than the pane: the box grows to the buttons, which must stay in reach.
     all.push(Surface::new("pane Script, long script", vec![("ui.pane.script", Value::Null)], |a, _| a.ui.right == Some(RightPane::Script)));
+    let open_assistant = || vec![("ui.pane.assistant", Value::Null)];
+    all.push(Surface::new("assistant model and agents menu", open_assistant(), |a, _| {
+        a.ui.right == Some(RightPane::Assistant) && !crate::agentthreads::in_pane(a)
+    }));
+    all.push(
+        Surface::new("assistant agent conversation", open_assistant(), |a, _| {
+            a.ui.right == Some(RightPane::Assistant) && crate::agentthreads::in_pane(a)
+        })
+        .then(|app, _| crate::agentthreads::pane_fixture(app)),
+    );
     all.push(Surface::new("assistant connect", vec![("ui.pane.assistant", json!({"connect": true}))], |a, _| {
         a.ui.right == Some(RightPane::Assistant) && a.connect.view
     }));
@@ -283,14 +293,15 @@ fn app(surface: &str) -> RustGisApp {
             layer.labels.enabled = false;
         }
     }
-    app.assistant.agents_found = Some(Default::default());
+    let agent_menu = matches!(surface, "assistant model and agents menu" | "assistant agent conversation");
+    app.assistant.agents_found = Some(if agent_menu { crate::agentthreads::installed_fixture() } else { Default::default() });
     if surface == "pane Script, long script" {
         app.workflow.script = (0..80).map(|i| format!("map.zoomIn {{\"step\": {i}}}\n")).collect();
     }
     let found = if surface == "assistant offer" { vec!["Claude Code", "Codex"] } else { Vec::new() };
     app.connect.detected = Some(found);
-    // A configured provider keeps settings from opening over the welcome and its offer.
-    if surface == "assistant offer" {
+    // A configured provider keeps settings from opening over the menu and connection offer.
+    if agent_menu || surface == "assistant offer" {
         let config = rustgis_assistant::Config { model: "m".into(), ..rustgis_assistant::Config::from_env("custom") };
         app.assistant.agent = Some(rustgis_assistant::Agent::new(config, &app.session));
         app.assistant.loaded = true;

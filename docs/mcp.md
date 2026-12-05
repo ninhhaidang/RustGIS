@@ -274,8 +274,8 @@ also keeps its own active layer.
 - **Attach first.** A connection's first non-empty line must be a `rustgis/attach` message
   carrying the token. It must arrive within 5 seconds, measured from connection, and be at most
   4096 bytes including its newline. The token is compared without early exit. A connection that fails
-  this is closed. The desktop relay's own token uses **Connected agent access**. An agent-window
-  token uses its run grant's **Agent window access**. The legacy `access` flag applies only to
+  this is closed. The desktop relay's own token uses **Connected agent access**. A local agent's
+  token uses its run grant's **Agent access**. The legacy `access` flag applies only to
   relays embedded without an access level, where a repeat attach may change it.
 - **Handshake and idle limits.** Attached clients that send nothing for 300 seconds are closed.
   A reply write that takes longer than 10 seconds closes the connection.
@@ -401,8 +401,8 @@ These rules govern requests authenticated with the run's token. Local agent prog
 your operating-system account and their own tool permissions; a program allowed to read the main
 relay token can use its native-client access described above.
 
-Agent windows launched by the assistant get a run grant with their **Agent window access**
-level. A gated call waits in the agent window for approval, including at Full access when the
+Local agents launched from the chat pane or by the assistant get a run grant with the
+**Agent access** level. A gated call waits in the agent's conversation for approval, including at Full access when the
 operation still asks. The grant and the exact message identify what is approved.
 Revoking the grant, stopping the relay or letting the approval expire cancels pending work.
 The approval wait has a separate 15-minute bound. Other clients can keep working while it waits.

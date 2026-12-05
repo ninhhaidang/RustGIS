@@ -21,6 +21,17 @@ pub struct AgentSpec {
     /// The id the model names it by.
     pub id: &'static str,
     pub label: &'static str,
+    /// The AI it runs, as people know it: the name the Assistant pane lists it under, beside the
+    /// same AI set up in RustGIS. An agent that runs whatever AI it is set up with goes by its own.
+    pub brand: &'static str,
+    /// Whose account it answers with, as the Assistant pane says it: "Your Google account". Empty
+    /// for an agent that runs whatever AI it is set up with.
+    pub account: &'static str,
+    /// Whether the Assistant pane offers to chat with it. It does when the agent is the only way
+    /// to use its account, or is the AI the user chose (goose, OpenCode); not when RustGIS reaches
+    /// the same account itself (Codex: the ChatGPT sign-in; Gemini CLI: a Gemini key), nor for
+    /// Claude Code, whose Agent SDK terms need Anthropic's approval for a Claude plan used this way.
+    pub chat: bool,
     /// The agent's own program on the PATH: present when the user has the agent.
     pub program: &'static str,
     /// Arguments that start it in ACP mode (a native ACP agent).
@@ -41,6 +52,9 @@ pub const AGENTS: &[AgentSpec] = &[
     AgentSpec {
         id: "claude-code",
         label: "Claude Code",
+        brand: "Claude",
+        account: "Your Claude account",
+        chat: false,
         program: "claude",
         acp_args: &[],
         adapter: Some(Adapter { program: "claude-agent-acp", package: "@agentclientprotocol/claude-agent-acp@0.92.0" }),
@@ -48,15 +62,64 @@ pub const AGENTS: &[AgentSpec] = &[
     AgentSpec {
         id: "codex",
         label: "Codex",
+        brand: "ChatGPT",
+        account: "Your ChatGPT account",
+        chat: false,
         program: "codex",
         acp_args: &[],
         adapter: Some(Adapter { program: "codex-acp", package: "@agentclientprotocol/codex-acp@2.2.2" }),
     },
-    AgentSpec { id: "gemini", label: "Gemini CLI", program: "gemini", acp_args: &["--acp"], adapter: None },
-    AgentSpec { id: "copilot", label: "GitHub Copilot CLI", program: "copilot", acp_args: &["--acp"], adapter: None },
-    AgentSpec { id: "cursor", label: "Cursor", program: "cursor-agent", acp_args: &["acp"], adapter: None },
-    AgentSpec { id: "opencode", label: "OpenCode", program: "opencode", acp_args: &["acp"], adapter: None },
-    AgentSpec { id: "goose", label: "goose", program: "goose", acp_args: &["acp"], adapter: None },
+    AgentSpec {
+        id: "gemini",
+        label: "Gemini CLI",
+        brand: "Gemini",
+        account: "Your Gemini API key",
+        chat: false,
+        program: "gemini",
+        acp_args: &["--acp"],
+        adapter: None,
+    },
+    AgentSpec {
+        id: "antigravity",
+        label: "Google Antigravity CLI",
+        brand: "Gemini",
+        account: "Your Google account",
+        chat: true,
+        program: "agy",
+        acp_args: &["acp"],
+        adapter: None,
+    },
+    AgentSpec {
+        id: "copilot",
+        label: "GitHub Copilot CLI",
+        brand: "GitHub Copilot",
+        account: "Your GitHub account",
+        chat: true,
+        program: "copilot",
+        acp_args: &["--acp"],
+        adapter: None,
+    },
+    AgentSpec {
+        id: "cursor",
+        label: "Cursor",
+        brand: "Cursor",
+        account: "Your Cursor account",
+        chat: true,
+        program: "cursor-agent",
+        acp_args: &["acp"],
+        adapter: None,
+    },
+    AgentSpec {
+        id: "opencode",
+        label: "OpenCode",
+        brand: "OpenCode",
+        account: "",
+        chat: true,
+        program: "opencode",
+        acp_args: &["acp"],
+        adapter: None,
+    },
+    AgentSpec { id: "goose", label: "goose", brand: "goose", account: "", chat: true, program: "goose", acp_args: &["acp"], adapter: None },
 ];
 
 impl AgentSpec {
@@ -76,6 +139,14 @@ message is all the assistant sees.\n\nTask: ";
 
 /// What a follow-up task is introduced with.
 const FOLLOW_UP: &str = "Follow-up task from RustGIS's assistant (the same map; end with a short report again):\n\n";
+const DIRECT_BRIEF: &str = "You are chatting with the user in RustGIS. Use the rustgis MCP server to work on the open map. The user sees your replies and can approve your requests in the chat pane.\n\n";
+
+/// Who is talking to the ACP agent.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Conversation {
+    Delegated,
+    Direct,
+}
 
 /// Something the agent did or asked, for the app to show or answer.
 #[derive(Clone, Debug, PartialEq)]
@@ -178,6 +249,9 @@ struct Negotiation {
 pub struct Session {
     label: String,
     task: String,
+    conversation: Conversation,
+    startup_timeout: Option<(web_time::Instant, String)>,
+    prompt_released: bool,
     cwd: String,
     mcp: Vec<String>,
     phase: Phase,
@@ -240,9 +314,17 @@ impl Session {
     /// (program and arguments), and the first line to send (`initialize`).
     /// `auto`: the user lets agents act without asking (their full-access mode).
     pub fn new(label: &str, task: &str, cwd: &str, mcp: Vec<String>, auto: bool) -> (Session, String) {
+        Self::new_for(label, task, cwd, mcp, auto, Conversation::Delegated)
+    }
+
+    /// Like [Self::new], with instructions that match who is sending the messages.
+    pub fn new_for(label: &str, task: &str, cwd: &str, mcp: Vec<String>, auto: bool, conversation: Conversation) -> (Session, String) {
         let s = Session {
             label: label.into(),
             task: task.into(),
+            conversation,
+            startup_timeout: None,
+            prompt_released: false,
             cwd: cwd.into(),
             mcp,
             phase: Phase::Initializing,
@@ -384,10 +466,14 @@ impl Session {
                     .and_then(|modes| modes.iter().map(|m| m.get("id")?.as_str().map(str::to_string)).collect::<Option<Vec<_>>>())
                     .unwrap_or_default();
                 self.mode = result.pointer("/modes/currentModeId").and_then(Value::as_str).map(str::to_string);
+                let brief = match self.conversation {
+                    Conversation::Delegated => BRIEF,
+                    Conversation::Direct => DIRECT_BRIEF,
+                };
                 let prompt = rpc(
                     PROMPT,
                     "session/prompt",
-                    json!({"sessionId": sid, "prompt": [{"type": "text", "text": format!("{BRIEF}{}", self.task)}]}),
+                    json!({"sessionId": sid, "prompt": [{"type": "text", "text": format!("{brief}{}", self.task)}]}),
                 );
                 self.queued = Some(prompt);
                 out.extend(self.release_prompt(true, events));
@@ -471,7 +557,10 @@ impl Session {
             return Vec::new();
         }
         match self.ready(upgrade) {
-            Ready::Now => self.queued.take().into_iter().collect(),
+            Ready::Now => {
+                self.prompt_released = true;
+                self.queued.take().into_iter().collect()
+            }
             Ready::Switch(mode) => match self.switch_mode(mode) {
                 Some(line) => vec![line],
                 None => {
@@ -544,9 +633,19 @@ impl Session {
         (out, events)
     }
 
-    /// Retire a session after an unanswered negotiation. A timed-out request can still
+    /// Bound startup for a direct chat that can start without downloading an adapter.
+    pub fn limit_startup(&mut self, report: String) {
+        self.startup_timeout = Some((web_time::Instant::now() + web_time::Duration::from_secs(120), report));
+    }
+
+    /// Retire a session after an unanswered startup or mode negotiation. A timed-out request can still
     /// change the agent's mode later, so this session must never receive another task.
     pub fn poll(&mut self) -> Vec<Event> {
+        if matches!(self.phase, Phase::Initializing | Phase::Starting)
+            && let Some((_, report)) = self.startup_timeout.take_if(|(at, _)| web_time::Instant::now() >= *at)
+        {
+            return self.finish_with(report, true);
+        }
         if !self.asked_mode.as_ref().is_some_and(|a| a.started.elapsed() >= web_time::Duration::from_secs(60)) {
             return Vec::new();
         }
@@ -671,11 +770,12 @@ impl Session {
         self.phase = Phase::Working;
         self.prompt_id = id;
         self.last.clear();
-        let prompt = rpc(
-            self.prompt_id,
-            "session/prompt",
-            json!({"sessionId": sid, "prompt": [{"type": "text", "text": format!("{FOLLOW_UP}{task}")}]}),
-        );
+        let message = match self.conversation {
+            Conversation::Delegated => format!("{FOLLOW_UP}{task}"),
+            Conversation::Direct if !self.prompt_released => format!("{DIRECT_BRIEF}{task}"),
+            Conversation::Direct => task.to_string(),
+        };
+        let prompt = rpc(self.prompt_id, "session/prompt", json!({"sessionId": sid, "prompt": [{"type": "text", "text": message}]}));
         self.queued = Some(prompt);
         let mut events = Vec::new();
         let out = self.release_prompt(true, &mut events);
@@ -808,6 +908,23 @@ pub fn installed() -> Installed {
 #[cfg(test)]
 mod mode_tests {
     use super::*;
+
+    #[test]
+    fn a_refused_first_direct_prompt_keeps_its_introduction_for_the_retry() {
+        let (mut s, _) = Session::new_for("Agent", "First", "/w", vec![], false, Conversation::Direct);
+        s.line(r#"{"id":0,"result":{"protocolVersion":1}}"#);
+        let (out, events) = s.line(r#"{"id":1,"result":{"sessionId":"s","modes":{"currentModeId":"unknown","availableModes":[]}}}"#);
+        assert!(out.is_empty());
+        assert!(matches!(events.as_slice(), [Event::Done { error: true, .. }]));
+        s.set_auto(true);
+        let prompt_text =
+            |out: Vec<String>| serde_json::from_str::<Value>(&out[0]).unwrap()["params"]["prompt"][0]["text"].as_str().unwrap().to_owned();
+        let (out, _) = s.follow_up("Retry").unwrap();
+        assert_eq!(prompt_text(out), format!("{DIRECT_BRIEF}Retry"));
+        s.line(&format!(r#"{{"id":{},"result":{{"stopReason":"end_turn"}}}}"#, s.prompt_id));
+        let (out, _) = s.follow_up("Next").unwrap();
+        assert_eq!(prompt_text(out), "Next");
+    }
 
     #[test]
     fn a_timed_out_mode_request_retires_the_session_even_between_turns() {

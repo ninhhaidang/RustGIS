@@ -347,6 +347,17 @@ pub(crate) fn outside_access(app: &RustGisApp, key: &str) -> AssistantAccess {
     remembered_access(app, key)
 }
 
+/// Both places that run ACP agents use the same live and remembered access.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn set_agent_window_access(app: &mut RustGisApp, access: AssistantAccess) {
+    app.assistant.agents_access = access;
+    app.assistant.threads.set_access(access);
+    save_outside_access(app, AGENT_WINDOWS_ACCESS, access);
+    if let Some(agent) = app.assistant.agent.as_mut() {
+        agent.set_agents_auto(access == AssistantAccess::Full);
+    }
+}
+
 /// Remembers Ask or Project folder. Full access lasts until RustGIS closes, so it leaves the
 /// remembered level as it was.
 #[cfg(not(target_arch = "wasm32"))]
@@ -372,7 +383,7 @@ pub(crate) fn notice_agent_access_upgrade(app: &mut RustGisApp) {
         return;
     }
     app.session.notify(
-        tl!("The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent window access in the Assistant settings."),
+        tl!("The old automatic approval setting for agent windows has been retired, and agent windows now start at Project folder. To use automatic approval, choose Full access under Agent access in the Assistant settings."),
         false,
     );
     save_pref(app, LEGACY_AGENTS_AUTO, "off");
@@ -589,7 +600,8 @@ pub(crate) fn ensure_loaded(app: &mut RustGisApp, ctx: &egui::Context) {
     app.assistant.skills_rev = rustgis_engine::plugins::revision();
     #[cfg(not(target_arch = "wasm32"))]
     if app.assistant.local_agents {
-        agent.set_harnesses(rustgis_assistant::acp::installed().0.into_iter().map(|(spec, _)| spec).collect());
+        let (found, _) = app.assistant.agents_found.get_or_insert_with(rustgis_assistant::acp::installed);
+        agent.set_harnesses(found.iter().map(|(spec, _)| *spec).collect());
     }
     app.assistant.agent = Some(agent);
 }
@@ -608,7 +620,8 @@ pub(crate) fn toggle_settings(app: &mut RustGisApp) {
         app.assistant.settings_pending = None;
         // Asked for from the connect view: the settings show, whether or not they were open
         // under it.
-        if std::mem::take(&mut app.connect.view) {
+        if std::mem::take(&mut app.connect.view) || !app.assistant.settings {
+            app.assistant.agents_found = None;
             app.assistant.settings = true;
             return;
         }

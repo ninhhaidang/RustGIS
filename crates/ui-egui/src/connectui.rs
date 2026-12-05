@@ -299,7 +299,8 @@ fn answer_offer(app: &mut RustGisApp) {
 /// In an empty conversation: when an agent is installed here, offers to connect it alongside the
 /// built-in assistant, until that is answered. Never once agents can already connect.
 pub(crate) fn offer(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) {
-    if enabled(app) || app.relay.is_some() {
+    // The Assistant's own menu offers the agents it can chat with.
+    if enabled(app) || app.relay.is_some() || crate::agentthreads::offers_agents(app) {
         return;
     }
     let answered = app.connect.offer_answered.unwrap_or_else(|| pref(app, OFFER_PREF).is_some());

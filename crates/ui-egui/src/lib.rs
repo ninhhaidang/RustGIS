@@ -5986,6 +5986,7 @@ impl RustGisApp {
                         self.assistant.ask(text)?;
                         #[cfg(not(target_arch = "wasm32"))]
                         {
+                            agentthreads::use_builtin_from_command(self);
                             self.connect.view = false;
                         }
                         self.ui.open_right(RightPane::Assistant);
@@ -5996,6 +5997,7 @@ impl RustGisApp {
                         return Err(tl!("Connecting your own agent needs the desktop app: a web page can't be reached by it.").to_string());
                         #[cfg(not(target_arch = "wasm32"))]
                         {
+                            agentthreads::use_builtin_from_command(self);
                             connectui::open_view(self);
                             self.ui.open_right(RightPane::Assistant);
                         }
@@ -7871,6 +7873,7 @@ impl RustGisApp {
             // frame; after the first call it returns at once.
             earthaccessui::restore(self, ctx);
             let opened = self.session.opened;
+            agentthreads::stop_unavailable_pane(self);
             if let Some(relay) = self.relay.clone() {
                 // A relay started before the first frame has no wake yet; now there is a context
                 // to ask for repaints with.
