@@ -476,13 +476,13 @@ fn panel_has_keys() -> bool {
 /// Sends each item chosen to `chosen` and wakes the app (egui draws only on events). muda calls
 /// back on the main thread while AppKit handles the choice.
 pub fn listen(chosen: Arc<Mutex<Vec<String>>>, ctx: egui::Context) {
-    MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
+    MenuEvent::set_event_handler(Some(Arc::new(move |e: MenuEvent| {
         if panel_has_keys() {
             return;
         }
         chosen.lock().unwrap_or_else(|e| e.into_inner()).push(e.id.0);
         ctx.request_repaint();
-    }));
+    })));
 }
 
 /// The command and parameters an item runs (Undo and Redo outside a text field).
