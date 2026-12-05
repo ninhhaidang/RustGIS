@@ -202,6 +202,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     };
     // White is the page's own colour, kept as none, as `layout.page` keeps it.
     let page_colour = crate::cmd::opaque_color(p, "paper")?.flatten().filter(|c| *c != Rgba::rgb(0xFF, 0xFF, 0xFF));
+    let dark_paper = page_colour.filter(|c| 0.299 * f64::from(c.r()) + 0.587 * f64::from(c.g()) + 0.114 * f64::from(c.b()) < 140.0);
+    let light_ink = Rgba::rgb(0xF2, 0xEE, 0xE6);
     let kicker = one("kicker")?;
     let headlines = headline_figures(p)?;
     // Where the coverage grid the placement searches is written as an image (#1379).
@@ -713,9 +715,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                         // of the page to the other; the headline figures; under a thin rule, the
                         // footer with no boxes. On a dark paper (the rule a presentation's blank
                         // page uses) the texts are light.
-                        let dark = page_colour
-                            .is_some_and(|c| 0.299 * f64::from(c.r()) + 0.587 * f64::from(c.g()) + 0.114 * f64::from(c.b()) < 140.0);
-                        let (ink, soft) = if dark { (Rgba::rgb(0xF2, 0xEE, 0xE6), Rgba::rgb(0xCF, 0xC6, 0xB8)) } else { (ink, soft) };
+                        let (ink, soft) = if dark_paper.is_some() { (light_ink, Rgba::rgb(0xCF, 0xC6, 0xB8)) } else { (ink, soft) };
                         let mut y = m + pad;
                         if let Some(t) = &kicker {
                             let pt = 9.0 * k;
@@ -1207,7 +1207,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     // the least of what the map draws; by default (and when it makes no difference) the locator at
     // the top left, the arrow at the top right, the legend at the bottom left and the scale at the
     // bottom right.
-    let paper = Rgba::new(0xFF, 0xFF, 0xFF, 225);
+    let paper = dark_paper.map_or(Rgba::new(0xFF, 0xFF, 0xFF, 225), |c| Rgba::new(c.r(), c.g(), c.b(), 225));
+    let surround_ink = dark_paper.map(|_| light_ink);
     let (e, small_pt) = if sheet { (4.0 * k, 6.5 * k) } else { (2.0, 6.0) };
     let room = |labelled: bool, side: bool| {
         e + if !labelled {
@@ -2059,12 +2060,13 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         None => spot_of(Surround::Locator).inspect(|&r| placed.push(("locator", r))),
     };
     let surround_box = |fill: Rgba| if style.cards() { pub_card(fill, clear, 0.0, 2.0 * k) } else { pub_box(fill, clear, 0.0) };
+    let card_paper = if dark_paper.is_some() { paper } else { Rgba::rgb(0xFF, 0xFF, 0xFF) };
     if let Some(r) = locator_rect.filter(|_| !locator_maps.is_empty()) {
         if let (true, Some(c)) = (card, column) {
             l.add(
                 "Locator Card",
                 (c.x - card_pad, r.1 - card_pad, c.w + 2.0 * card_pad, r.3 + 2.0 * card_pad),
-                pub_card(Rgba::rgb(0xFF, 0xFF, 0xFF), Rgba::new(0x2B, 0x26, 0x20, 60), 0.4, card_r),
+                pub_card(card_paper, Rgba::new(0x2B, 0x26, 0x20, 60), 0.4, card_r),
             );
         }
         // Inset first from the left. A pair over the map's right half is mirrored, so the inset
@@ -2129,10 +2131,27 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
     }
     if let Some(r) = spot_of(Surround::Arrow) {
         placed.push(("north arrow", r));
-        if let ElementKind::NorthArrow { frame: of, .. } = &mut arrow_kind {
+        if let ElementKind::NorthArrow { frame: of, fill, outline, .. } = &mut arrow_kind {
             *of = frame;
+            if let Some(ink) = surround_ink {
+                if p.get("northArrow").and_then(|options| options.get("fill")).is_none_or(Value::is_null) {
+                    *fill = ink;
+                }
+                if p.get("northArrow").and_then(|options| options.get("outline")).is_none_or(Value::is_null) {
+                    *outline = ink;
+                }
+            }
         }
-        l.add("North Arrow", r, arrow_kind);
+        let id = l.add("North Arrow", r, arrow_kind);
+        if dark_paper.is_some()
+            && let Some(arrow) = l.element_mut(id)
+        {
+            // The arrow can land over light water or imagery. The backing moves with the arrow.
+            arrow.background = Some(rustgis_map::layout::Background {
+                radius: if style.cards() { 2.0 * k } else { 0.0 },
+                ..rustgis_map::layout::Background::filled(paper)
+            });
+        }
     }
     // In a panel, the legend under the locator, as tall as it needs within what is left.
     let legend_rect = match column {
@@ -2164,6 +2183,8 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                 })
                 && crate::render::layout::frame_plain_under(s.map_mut(), center, scale, (fw, fh), (r.0 - fx, r.1 - fy, r.2, r.3), 384)
         });
+    // A bare legend was proved to lie over a light, plain map colour, so it uses dark ink.
+    let legend_ink = if legend_bare { None } else { surround_ink };
     let mut legend_id = None;
     if let Some(r) = legend_rect {
         let (lw, lh) = (r.2, r.3);
@@ -2171,7 +2192,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
             "Legend Box",
             r,
             if card {
-                pub_card(Rgba::rgb(0xFF, 0xFF, 0xFF), Rgba::new(0x2B, 0x26, 0x20, 60), 0.4, card_r)
+                pub_card(card_paper, Rgba::new(0x2B, 0x26, 0x20, 60), 0.4, card_r)
             } else {
                 surround_box(if legend_bare { clear } else { paper })
             },
@@ -2231,7 +2252,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     one_row: false,
                     columns: legend_cols,
                     labels: Default::default(),
-                    color: None,
+                    color: legend_ink,
                     text_size: legend_pt,
                     fit: LegendFit::Manual,
                     show_layer_names: LayerNames::Shown,
@@ -2261,7 +2282,7 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
                     ticks: 5,
                     tick_side: TickSide::End,
                     reverse: false,
-                    color: None,
+                    color: legend_ink,
                     text_size: COLORBAR_TEXT_PT,
                     decimals: None,
                 },
@@ -2269,11 +2290,23 @@ pub(in crate::cmd::layout) fn publication(s: &mut Session, p: &Value) -> CmdResu
         }
     }
     let mut bar_id = None;
-    if let (Some((sx, sy, w, h)), Some(bar)) = (spot_of(Surround::Scale), scale_kind) {
+    if let (Some((sx, sy, w, h)), Some(mut bar)) = (spot_of(Surround::Scale), scale_kind) {
+        if let (Some(background), ElementKind::ScaleBar { color, fill, .. }) = (dark_paper, &mut bar) {
+            if p.get("scaleBar").and_then(|options| options.get("color")).is_none_or(Value::is_null) {
+                *color = light_ink;
+            }
+            if p.get("scaleBar").and_then(|options| options.get("fill")).is_none_or(Value::is_null) {
+                *fill = background;
+            }
+        }
         placed.push(("scale bar", (sx, sy, w, h)));
         l.add("Scale Box", (sx, sy, w, sh + nh), surround_box(paper));
         bar_id = Some(l.add("Scale Bar", (sx, sy, w, sh), bar));
-        l.add("Scale", (sx, sy + sh, w, nh), pub_text(Broken::from(vec!["{scale}".to_string()]), small_pt, ink, false, TextAlign::Center));
+        l.add(
+            "Scale",
+            (sx, sy + sh, w, nh),
+            pub_text(Broken::from(vec!["{scale}".to_string()]), small_pt, surround_ink.unwrap_or(ink), false, TextAlign::Center),
+        );
     }
     // What placing couldn't avoid: a surround over the map's drawing while a clearly freer corner
     // went to another (more surrounds than free corners), or two overlapping (a frame too small
