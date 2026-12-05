@@ -302,20 +302,23 @@ pub(super) fn number_key(li: usize, element: u32, field: &str) -> egui::Id {
 fn rotation_row(app: &mut RustGisApp, ui: &mut Ui, li: usize, e: &Element, update: &dyn Fn(&mut RustGisApp, Value)) {
     let rotation = e.rotation();
     let input_label = ui.label(tl!("Rotation"));
-    ui.horizontal_wrapped(|ui| {
-        let mut a = rotation;
-        let drag = Dragged::lend(ui, number_key(li, e.id, "rotation"), &mut a);
-        let r = ui
-            .add(egui::DragValue::new(&mut a).update_while_editing(false).range(-180.0..=180.0).speed(1.0).max_decimals(1).suffix("°"))
-            .labelled_by(input_label.id);
-        if drag.settled(ui, &r, &mut a) && (a - rotation).abs() > 1e-6 {
-            update(app, json!({"rotation": a}));
-        }
-        for quick in [0.0, 90.0, -90.0] {
-            if ui.selectable_label(rotation == quick, format!("{quick:.0}°")).clicked() && rotation != quick {
-                update(app, json!({"rotation": quick}));
+    // The block around the wrapped row gives its grid row the height of every line (#3757).
+    ui.vertical(|ui| {
+        ui.horizontal_wrapped(|ui| {
+            let mut a = rotation;
+            let drag = Dragged::lend(ui, number_key(li, e.id, "rotation"), &mut a);
+            let r = ui
+                .add(egui::DragValue::new(&mut a).update_while_editing(false).range(-180.0..=180.0).speed(1.0).max_decimals(1).suffix("°"))
+                .labelled_by(input_label.id);
+            if drag.settled(ui, &r, &mut a) && (a - rotation).abs() > 1e-6 {
+                update(app, json!({"rotation": a}));
             }
-        }
+            for quick in [0.0, 90.0, -90.0] {
+                if ui.selectable_label(rotation == quick, format!("{quick:.0}°")).clicked() && rotation != quick {
+                    update(app, json!({"rotation": quick}));
+                }
+            }
+        });
     });
     ui.end_row();
 }

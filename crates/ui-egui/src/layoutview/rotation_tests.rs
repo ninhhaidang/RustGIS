@@ -229,13 +229,17 @@ fn pane_of_width(kind: &str, width: f32, turn: f64) -> Harness {
 /// cut off, with a long value in the field; with room to spare it stays on one line.
 #[test]
 fn the_rotation_row_fits_the_pane() {
-    for kind in ["legend", "northArrow"] {
+    for (kind, below, role) in [("legend", "Title", Role::TextInput), ("northArrow", "Style", Role::ComboBox)] {
         let h = pane_of_width(kind, 260.0, -135.5);
+        let next = h.get_by_role_and_label(role, below).rect();
         let field = h.get_by_role_and_label(Role::SpinButton, "Rotation").rect();
         assert!(field.max.x <= 260.0, "{kind}: field {field:?}");
+        assert!(h.get_by_label("-90°").rect().min.y > field.max.y, "{kind}: the quick buttons share the field's line, {field:?}");
         for quick in ["0°", "90°", "-90°"] {
             let r = h.get_by_label(quick).rect();
             assert!(r.max.x <= 260.0 && r.min.x >= 0.0, "{kind}: {quick} {r:?}");
+            // Wrapped onto a second line, it is still above the next row (#3757).
+            assert!(r.max.y <= next.min.y, "{kind}: {quick} {r:?} on {below} {next:?}");
         }
     }
     let h = pane_of_width("northArrow", 360.0, 30.0);
