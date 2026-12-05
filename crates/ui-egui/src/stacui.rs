@@ -2224,7 +2224,7 @@ fn results(app: &mut RustGisApp, ui: &mut egui::Ui) {
                 ui.horizontal(|ui| {
                     match item.thumbnail().and_then(|a| st.thumbs.get(&a.href)) {
                         Some(Thumb::Ready(t)) => {
-                            let size = t.size_vec2();
+                            let size = t.resolution_vec2();
                             let k = 64.0 / size.x.max(size.y).max(1.0);
                             ui.add(egui::Image::new(t).fit_to_exact_size(size * k));
                         }

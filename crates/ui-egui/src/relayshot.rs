@@ -147,7 +147,7 @@ pub fn drive(app: &mut RustGisApp, ctx: &egui::Context) {
 /// The part of a window screenshot under `rect` (points), as a PNG. `None` when the rectangle
 /// holds no pixels of the image.
 pub fn crop_png(image: &ColorImage, rect: Rect, pixels_per_point: f32) -> Option<Vec<u8>> {
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     let px = |v: f32, max: usize| ((v * pixels_per_point).round().max(0.0) as usize).min(max);
     let (x0, x1) = (px(rect.min.x, w), px(rect.max.x, w));
     let (y0, y1) = (px(rect.min.y, h), px(rect.max.y, h));
@@ -157,7 +157,7 @@ pub fn crop_png(image: &ColorImage, rect: Rect, pixels_per_point: f32) -> Option
     let (cw, ch) = (x1 - x0, y1 - y0);
     let mut rgba = Vec::with_capacity(cw * ch * 4);
     for y in y0..y1 {
-        let row = image.pixels.get(y * w + x0..y * w + x1)?;
+        let row = image.pixels().get(y * w + x0..y * w + x1)?;
         rgba.extend(row.iter().flat_map(|c: &Color32| c.to_srgba_unmultiplied()));
     }
     let img = image::RgbaImage::from_raw(u32::try_from(cw).ok()?, u32::try_from(ch).ok()?, rgba)?;

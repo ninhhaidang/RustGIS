@@ -2568,7 +2568,7 @@ impl RustGisApp {
         }
         let found = [CjkRegion::SimplifiedChinese, CjkRegion::Japanese, CjkRegion::Korean].into_iter().find_map(cjk_font);
         if let Some((bytes, index)) = found {
-            let face = theme::installed_face(bytes, *index, true);
+            let face = theme::installed_face(bytes, *index);
             self.extra_fonts.push(("cjk-fallback".into(), std::sync::Arc::new(face), None));
             return true;
         }
@@ -2638,7 +2638,7 @@ impl RustGisApp {
             return;
         }
         if let Some((bytes, index)) = rustgis_engine::render::fonts::symbol_font() {
-            let face = theme::installed_face(bytes, *index, false);
+            let face = theme::installed_face(bytes, *index);
             self.extra_fonts.push(("symbol-fallback".into(), std::sync::Arc::new(face), None));
         }
     }
@@ -2680,7 +2680,7 @@ impl RustGisApp {
         }
         if let Some((bytes, index)) = script_font(region) {
             self.fonts_requested.push(name.clone());
-            let face = theme::installed_face(bytes, *index, matches!(region, ScriptFont::Cjk(_)));
+            let face = theme::installed_face(bytes, *index);
             self.extra_fonts.push((name, std::sync::Arc::new(face), Some(region)));
             self.fonts_dirty = true;
             return;
@@ -2756,7 +2756,7 @@ impl RustGisApp {
             }
             self.fonts_requested.push(name.clone());
             if let Some((bytes, index)) = script_font(script) {
-                self.extra_fonts.push((name, std::sync::Arc::new(theme::installed_face(bytes, *index, false)), Some(script)));
+                self.extra_fonts.push((name, std::sync::Arc::new(theme::installed_face(bytes, *index)), Some(script)));
                 self.fonts_dirty = true;
             } else if let (Some(fetch), Some(url)) = (&self.services.fetch_font, script_font_url(script)) {
                 fetch(url);

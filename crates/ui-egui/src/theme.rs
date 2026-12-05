@@ -1017,14 +1017,10 @@ pub fn semibold(size: f32) -> FontId {
     FontId::new(size, FontFamily::Name("semibold".into()))
 }
 
-/// A face from an installed collection. egui centres fallback line boxes, which can lift the
-/// Han glyphs above neighbouring SF digits on macOS. Move only the ink, preserving row height.
-pub(crate) fn installed_face(bytes: &'static [u8], index: u32, is_cjk: bool) -> FontData {
+/// A face from an installed collection. egui aligns fallback faces on the primary baseline.
+pub(crate) fn installed_face(bytes: &'static [u8], index: u32) -> FontData {
     let mut face = FontData::from_static(bytes);
     face.index = index;
-    if cfg!(target_os = "macos") && is_cjk {
-        face.tweak.y_offset_factor = rustgis_engine::render::fonts::cjk_ui_baseline_offset(bytes, index);
-    }
     face
 }
 
@@ -1170,7 +1166,7 @@ mod tests {
         let Some((bytes, index)) = cjk_font(region) else { return };
         let ctx = egui::Context::default();
         let script = Some(ScriptFont::Cjk(region));
-        let face = Arc::new(installed_face(bytes, *index, true));
+        let face = Arc::new(installed_face(bytes, *index));
         install_fonts(&ctx, &[("chinese".into(), face, script)], script);
         let mut output = ctx.run_ui(Default::default(), |ui| {
             for font in [regular(24.0), semibold(24.0)] {

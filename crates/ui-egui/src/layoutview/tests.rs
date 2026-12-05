@@ -662,7 +662,7 @@ fn a_panned_frame_shows_map_beyond_its_edges() {
     // Mid-pan: the frame's map with its overscan is drawn, three frames wide and high.
     let (pid, map) = h.state().layout.pan_preview.clone().expect("a preview while panning");
     assert_eq!(pid, id);
-    let size = map.expect("the frame's map was drawn").size();
+    let size = map.expect("the frame's map was drawn").resolution();
     let frame_px = (e.w as f32 * s * h.ctx.pixels_per_point(), e.h as f32 * s * h.ctx.pixels_per_point());
     assert!(
         (size[0] as f32 - 3.0 * frame_px.0).abs() < 3.0 && (size[1] as f32 - 3.0 * frame_px.1).abs() < 3.0,

@@ -751,7 +751,7 @@ fn card(
             ui.set_width(inner);
             ui.horizontal_top(|ui| {
                 if let Some(tex) = &thumb {
-                    let size = tex.size_vec2();
+                    let size = tex.resolution_vec2();
                     let h = 64.0;
                     let w = (size.x / size.y.max(1.0) * h).clamp(48.0, 96.0);
                     ui.add(egui::Image::new(tex).fit_to_exact_size(vec2(w, h)).corner_radius(4));

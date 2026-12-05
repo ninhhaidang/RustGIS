@@ -765,7 +765,7 @@ mod tests {
         assert!(matches!(pics.show(&ctx, url, fake(&calls, None)), Shown::Loading));
         *landing.borrow().as_ref().unwrap().lock().unwrap() = Some(decode(&png(8, 4)));
         match pics.show(&ctx, url, fake(&calls, None)) {
-            Shown::Ready(t) => assert_eq!(t.size(), [8, 4]),
+            Shown::Ready(t) => assert_eq!(t.resolution(), [8, 4]),
             _ => panic!("not shown"),
         }
         assert!(matches!(pics.show(&ctx, url, fake(&calls, None)), Shown::Ready(_)));

@@ -312,7 +312,7 @@ fn preview_part(ui: &mut egui::Ui, s: &Session, d: &mut Draft, off_frame: bool) 
             ui.add(egui::Label::new(egui::RichText::new(e).color(ui.visuals().error_fg_color)).wrap());
         }
         Ok(shown) => {
-            let size = shown.texture.size_vec2();
+            let size = shown.texture.resolution_vec2();
             let size = size * (ui.available_width() / size.x);
             let picture = egui::Image::new((shown.texture.id(), size)).alt_text(tl!("Preview of the sheet"));
             ui.add(picture);

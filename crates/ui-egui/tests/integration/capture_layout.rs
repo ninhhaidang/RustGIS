@@ -22,8 +22,8 @@ fn a_layout_is_copied_at_its_dpi() {
     let img = app.ui.copy_image.take().expect("an image to copy");
     // 192 dpi on A4.
     let expected = [(210.0_f64 / 25.4 * 192.0) as i64, (297.0_f64 / 25.4 * 192.0) as i64];
-    for (got, want) in img.size.iter().zip(expected) {
-        assert!((*got as i64 - want).abs() <= 2, "{:?} vs {expected:?}", img.size);
+    for (got, want) in img.resolution().iter().zip(expected) {
+        assert!((*got as i64 - want).abs() <= 2, "{:?} vs {expected:?}", img.resolution());
     }
     assert!(said(&app, "Copied the layout to the clipboard"));
     assert!(!said(&app, " dpi"));
@@ -36,10 +36,10 @@ fn a_page_over_the_pixel_cap_is_copied_smaller_and_says_so() {
     app.run("layout.new", json!({"name": "Big", "width": 841.0, "height": 1189.0, "orientation": "portrait"})).unwrap();
     app.run("ui.captureLayout", json!(null)).unwrap();
     let img = app.ui.copy_image.take().expect("an image to copy");
-    assert!(img.size[0] * img.size[1] <= 16_100_000, "{:?}", img.size);
-    assert!(img.size[0] < (841.0_f64 / 25.4 * 192.0) as usize, "{:?}", img.size);
+    assert!(img.resolution()[0] * img.resolution()[1] <= 16_100_000, "{:?}", img.resolution());
+    assert!(img.resolution()[0] < (841.0_f64 / 25.4 * 192.0) as usize, "{:?}", img.resolution());
     // The page's proportions are kept.
-    let (page, got) = (841.0 / 1189.0, img.size[0] as f64 / img.size[1] as f64);
+    let (page, got) = (841.0 / 1189.0, img.resolution()[0] as f64 / img.resolution()[1] as f64);
     assert!((page - got).abs() < 0.01, "{page} vs {got}");
     assert!(said(&app, "dpi, not 192"));
 }
@@ -55,10 +55,10 @@ fn a_page_past_the_renderers_side_is_copied_whole_and_says_the_dpi() {
         let (pw, ph) = (app.session.project.layouts[li].width, app.session.project.layouts[li].height);
         app.run("ui.captureLayout", json!(null)).unwrap();
         let img = app.ui.copy_image.take().expect("an image to copy");
-        assert!(img.size[0] <= 12_000 && img.size[1] <= 12_000, "{:?}", img.size);
+        assert!(img.resolution()[0] <= 12_000 && img.resolution()[1] <= 12_000, "{:?}", img.resolution());
         // 12,000 px over 5000 mm is about 61 dpi; the image keeps the page's proportions.
-        let (page, got) = (pw / ph, img.size[0] as f64 / img.size[1] as f64);
-        assert!((got / page - 1.0).abs() < 0.03, "{orientation}: {page} vs {got} ({:?})", img.size);
+        let (page, got) = (pw / ph, img.resolution()[0] as f64 / img.resolution()[1] as f64);
+        assert!((got / page - 1.0).abs() < 0.03, "{orientation}: {page} vs {got} ({:?})", img.resolution());
         assert!(said(&app, "at 60 dpi, not 192"), "{:?}", app.session.notices.iter().map(|n| &n.text).collect::<Vec<_>>());
     }
 }

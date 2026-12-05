@@ -17,33 +17,33 @@ cpufeatures, crossbeam-deque, crossbeam-epoch, crossbeam-queue, crossbeam-utils,
 ctutils, data-url, der, der_derive, derive_utils, digest, dispatch2, displaydoc, document-features,
 dunce, ecolor, eframe, egui, egui-wgpu, egui-winit, egui_extras, either, emath, encoding_rs,
 enum-map, enum-map-derive, epaint, equivalent, errno, euclid, fastrand, fdeflate, fearless_simd,
-find-msvc-tools, flagset, flatbuffers, flate2, float_eq, form_urlencoded, futures-timer, geo,
-geo-traits, geo-types, geozero, gif, glow, guillotiere, half, hash32, hashbrown, hashlink, heapless,
-hmac, httparse, hybrid-array, i_overlay, idna, idna_adapter, image, image-webp, indexmap, io-enum,
-itertools, itoa, jni, jni-macros, jni-sys-macros, jobserver, khronos-egl, kurbo, laz, lazy_static,
-lerc-core, lerc-reader, libc, linebender_resource_handle, linux-raw-sys, litrs, lock_api, log, lyon,
-lyon_algorithms, lyon_geom, lyon_path, lyon_tessellation, md-5, miniz_oxide, multiversion_no_op,
-mysql, mysql_common, naga, naga-types, ndk, ndk-context, ndk-sys, nohash-hasher, num-bigint,
-num-complex, num-conv, num-integer, num-traits, num_enum, num_enum_derive, objc2-cloud-kit,
-objc2-contacts, objc2-core-data, objc2-core-foundation, objc2-core-graphics, objc2-core-image,
-objc2-core-location, objc2-core-text, objc2-io-kit, objc2-metal, objc2-quartz-core,
-objc2-system-configuration, objc2-ui-kit, objc2-uniform-type-identifiers, objc2-user-notifications,
-once_cell, openssl-probe, owned_ttf_parser, parking_lot, parking_lot_core, peniko, percent-encoding,
-pin-project-lite, pkg-config, png, pollster, polycool, postgres, postgres-protocol, postgres-types,
-presser, primal-check, proc-macro2, profiling, quote, rand, raw-window-handle, raw-window-metal,
-rayon, rayon-core, regex, regex-automata, regex-syntax, renderdoc-sys, resvg, ring, robust,
-roxmltree, rstar, rustc-hash, rustc_version, rustix, rustls, rustls-native-certs, rustls-pemfile,
-rustls-platform-verifier, rustls-platform-verifier-android, rustversion, ryu, s2, scopeguard,
-secrecy, security-framework, security-framework-sys, self_cell, semver, seq-macro, serde,
-serde_core, serde_derive, serde_ignored, serde_json, sha1, sha2, shlex, sif-itree, simd_cesu8,
-simdutf8, simplecss, siphasher, smallvec, smol_str, socket2, spade, spirv, spki, stable_deref_trait,
-static_assertions, subsetter, svgtypes, syn, sys-locale, tempfile, thiserror, thiserror-impl,
-tiberius-macros, time, time-core, tinyvec, tokio-postgres, ttf-parser, type-map, typed-path,
-unicode-bidi, unicode-ident, unicode-normalization, unicode-properties, unicode-segmentation,
-unicode-width, ureq, ureq-proto, url, usvg, utf8-zero, utf8_iter, uuid, vcpkg, vello_common,
-vello_cpu, version_check, wasmi, wasmi_collections, wasmi_core, wasmi_ir, wasmparser, weezl, wgpu,
-wgpu-core, wgpu-core-deps-apple, wgpu-core-deps-windows-linux-android, wgpu-hal, wgpu-naga-bridge,
-wgpu-types, whoami, wkt, x509-cert, zeroize, zeroize_derive, zune-core, zune-jpeg
+fearless_simd_macros, find-msvc-tools, flagset, flatbuffers, flate2, float_eq, form_urlencoded,
+futures-timer, geo, geo-traits, geo-types, geozero, gif, glow, guillotiere, half, hash32, hashbrown,
+hashlink, heapless, hmac, httparse, hybrid-array, i_overlay, idna, idna_adapter, image, image-webp,
+indexmap, io-enum, itertools, itoa, jni, jni-macros, jni-sys-macros, jobserver, khronos-egl, kurbo,
+laz, lazy_static, lerc-core, lerc-reader, libc, linebender_resource_handle, linux-raw-sys, litrs,
+lock_api, log, lyon, lyon_algorithms, lyon_geom, lyon_path, lyon_tessellation, md-5, miniz_oxide,
+multiversion_no_op, mysql, mysql_common, naga, naga-types, ndk, ndk-context, ndk-sys, nohash-hasher,
+num-bigint, num-complex, num-conv, num-integer, num-traits, num_enum, num_enum_derive,
+objc2-cloud-kit, objc2-contacts, objc2-core-data, objc2-core-foundation, objc2-core-graphics,
+objc2-core-image, objc2-core-location, objc2-core-text, objc2-io-kit, objc2-metal,
+objc2-quartz-core, objc2-system-configuration, objc2-ui-kit, objc2-uniform-type-identifiers,
+objc2-user-notifications, once_cell, openssl-probe, owned_ttf_parser, parking_lot, parking_lot_core,
+peniko, percent-encoding, pin-project-lite, pkg-config, png, pollster, polycool, postgres,
+postgres-protocol, postgres-types, presser, primal-check, proc-macro2, profiling, quote, rand,
+raw-window-handle, raw-window-metal, rayon, rayon-core, regex, regex-automata, regex-syntax,
+renderdoc-sys, resvg, ring, robust, roxmltree, rstar, rustc-hash, rustc_version, rustix, rustls,
+rustls-native-certs, rustls-pemfile, rustls-platform-verifier, rustls-platform-verifier-android,
+rustversion, ryu, s2, scopeguard, secrecy, security-framework, security-framework-sys, self_cell,
+semver, seq-macro, serde, serde_core, serde_derive, serde_ignored, serde_json, sha1, sha2, shlex,
+sif-itree, simd_cesu8, simdutf8, simplecss, siphasher, smallvec, smol_str, socket2, spade, spirv,
+spki, stable_deref_trait, static_assertions, subsetter, svgtypes, syn, sys-locale, tempfile,
+thiserror, thiserror-impl, tiberius-macros, time, time-core, tinyvec, tokio-postgres, ttf-parser,
+type-map, typed-path, unicode-bidi, unicode-ident, unicode-normalization, unicode-properties,
+unicode-segmentation, unicode-width, ureq, ureq-proto, url, usvg, utf8-zero, utf8_iter, uuid, vcpkg,
+vello_common, vello_cpu, version_check, wasmi, wasmi_collections, wasmi_core, wasmi_ir, wasmparser,
+weezl, wgpu, wgpu-core, wgpu-core-deps-apple, wgpu-core-deps-windows-linux-android, wgpu-hal,
+wgpu-naga-bridge, wgpu-types, whoami, wkt, x509-cert, zeroize, zeroize_derive, zune-core, zune-jpeg
 ====================================================================================================
 
                                  Apache License
@@ -10287,6 +10287,51 @@ dealings in these Data Files or Software without prior written
 authorization of the copyright holder.
 
 ====================================================================================================
+Unicode License v3
+Used by: unicode-properties
+====================================================================================================
+
+UNICODE LICENSE V3
+
+COPYRIGHT AND PERMISSION NOTICE
+
+Copyright © 1991-2026 Unicode, Inc.
+
+NOTICE TO USER: Carefully read the following legal agreement. BY
+DOWNLOADING, INSTALLING, COPYING OR OTHERWISE USING DATA FILES, AND/OR
+SOFTWARE, YOU UNEQUIVOCALLY ACCEPT, AND AGREE TO BE BOUND BY, ALL OF THE
+TERMS AND CONDITIONS OF THIS AGREEMENT. IF YOU DO NOT AGREE, DO NOT
+DOWNLOAD, INSTALL, COPY, DISTRIBUTE OR USE THE DATA FILES OR SOFTWARE.
+
+Permission is hereby granted, free of charge, to any person obtaining a
+copy of data files and any associated documentation (the "Data Files") or
+software and any associated documentation (the "Software") to deal in the
+Data Files or Software without restriction, including without limitation
+the rights to use, copy, modify, merge, publish, distribute, and/or sell
+copies of the Data Files or Software, and to permit persons to whom the
+Data Files or Software are furnished to do so, provided that either (a)
+this copyright and permission notice appear with all copies of the Data
+Files or Software, or (b) this copyright and permission notice appear in
+associated Documentation.
+
+THE DATA FILES AND SOFTWARE ARE PROVIDED "AS IS", WITHOUT WARRANTY OF ANY
+KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF
+MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT OF
+THIRD PARTY RIGHTS.
+
+IN NO EVENT SHALL THE COPYRIGHT HOLDER OR HOLDERS INCLUDED IN THIS NOTICE
+BE LIABLE FOR ANY CLAIM, OR ANY SPECIAL INDIRECT OR CONSEQUENTIAL DAMAGES,
+OR ANY DAMAGES WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS,
+WHETHER IN AN ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION,
+ARISING OUT OF OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THE DATA
+FILES OR SOFTWARE.
+
+Except as contained in this notice, the name of a copyright holder shall
+not be used in advertising or otherwise to promote the sale, use or other
+dealings in these Data Files or Software without prior written
+authorization of the copyright holder.
+
+====================================================================================================
 zlib License
 Used by: foldhash
 ====================================================================================================
@@ -11077,6 +11122,8 @@ crates/terrio-crs/data/crs_catalog.tsv.zst are derived from the same dataset (EP
 through PROJ 9.9.0's database and GDAL (scripts/gen_crs_catalog.py), under the same terms.
 The EPSG names and aliases in crates/terrio-crs/data/crs_names.tsv.zst are derived from the
 same dataset, through PROJ 9.9.0's database (scripts/gen_crs_names.py), under the same terms.
+So are the EPSG datums' anchor epochs in crates/terrio-crs/data/datum_anchor_epochs.tsv, through
+PROJ 9.9.0's database (scripts/gen_datum_anchor_epochs.py).
 So are the EPSG WKTs and points of the test data crates/terrio-crs/tests/data/wkt_unresolved.json
 (PROJ 9.9.0's WKTs of EPSG CRSs and its placements of points in them, by
 scripts/gen_wkt_unresolved.py).

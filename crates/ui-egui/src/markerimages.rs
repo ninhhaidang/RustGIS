@@ -110,7 +110,7 @@ mod tests {
         let wide = png(40, 10);
         let first = image(&ctx, Marker::Picture(wide)).unwrap();
         assert_eq!(first.aspect, 0.25);
-        assert_eq!(first.texture.size(), [40, 10]);
+        assert_eq!(first.texture.resolution(), [40, 10]);
         assert_eq!(image(&ctx, Marker::Picture(wide)).unwrap().texture.id(), first.texture.id());
         let dropped = Picture::read(&"A".repeat(rustgis_engine::map::symbology::MAX_PICTURE_BYTES + 4));
         for circle in [Picture::default(), dropped, Picture::new("bm90IGFuIGltYWdl")] {

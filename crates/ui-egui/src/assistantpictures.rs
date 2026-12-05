@@ -177,7 +177,7 @@ fn pasted(app: &mut RustGisApp, image: std::sync::Arc<egui::ColorImage>) {
     if !room(app, &name) {
         return;
     }
-    let [w, h] = image.size;
+    let [w, h] = image.resolution();
     let (w, h) = (u32::try_from(w).unwrap_or(u32::MAX), u32::try_from(h).unwrap_or(u32::MAX));
     if !attach::fits(w, h) {
         app.assistant.pictures.refused.push(attach::too_many_pixels(name));
@@ -185,8 +185,8 @@ fn pasted(app: &mut RustGisApp, image: std::sync::Arc<egui::ColorImage>) {
     }
     // Its pixels are copied on the worker, with the rest of the reading.
     start(app, name.clone(), move || {
-        let mut rgba = Vec::with_capacity(image.pixels.len().saturating_mul(4));
-        for c in &image.pixels {
+        let mut rgba = Vec::with_capacity(image.pixels().len().saturating_mul(4));
+        for c in image.pixels() {
             rgba.extend_from_slice(&c.to_srgba_unmultiplied());
         }
         drop(image);

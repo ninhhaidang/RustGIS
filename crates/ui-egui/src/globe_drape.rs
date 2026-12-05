@@ -323,7 +323,7 @@ mod tests {
                 let built = d.drape.as_ref().map(|d| d.built);
                 assert!(d.prepare(&ctx, &mut m, key, 0, 1100.0, 800.0, 2.0, i as f64 / 60.0));
                 let pixels: usize =
-                    d.drape.as_ref().into_iter().flat_map(|d| &d.patches).map(|p| p.2.size().iter().product::<usize>()).sum();
+                    d.drape.as_ref().into_iter().flat_map(|d| &d.patches).map(|p| p.2.resolution().iter().product::<usize>()).sum();
                 assert!(pixels <= 2_097_152, "navigation textures grew to {pixels} pixels");
                 rebuilt += usize::from(d.drape.as_ref().map(|d| d.built) != built);
                 let g = Globe::new(&m.camera, 1100.0, 800.0);
