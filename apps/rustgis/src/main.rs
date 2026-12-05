@@ -63,6 +63,11 @@ mod prefs {
         SetAside(PathBuf),
         /// A setting couldn't be saved.
         NotSaved(String),
+        /// Settings were saved without the lock other copies of RustGIS share, and why.
+        Unlocked(String),
+        /// Changes of this many settings, left to save, were dropped in one retry: another copy
+        /// saved them since (the engine logs which).
+        Overtaken(usize),
     }
 
     static PREFS_UNAVAILABLE: AtomicBool = AtomicBool::new(false);
@@ -90,7 +95,14 @@ mod prefs {
 
     /// Keeps what a save came to for the window: a malformed file set aside (which also explains
     /// an earlier read failure still waiting), or a failure whose outcome changed since last time.
+    /// A save made without the shared lock is said once a session, whatever the save came to.
     pub fn saved(result: Result<Option<PathBuf>, String>) {
+        // Saved without the lock (said once a session): two copies can then write over each
+        // other's settings, data sources included. Asked whatever the save came to, as a file
+        // replaced without the lock whose sync then failed is an error.
+        if let Some(why) = rustgis_engine::prefs::unlocked_once() {
+            notices().push(Notice::Unlocked(why));
+        }
         match result {
             Ok(set_aside) => {
                 *LAST_FAILURE.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
@@ -113,6 +125,31 @@ mod prefs {
                 }
             }
         }
+    }
+
+    /// Writes again the settings left to save while another copy of RustGIS saved its own,
+    /// waiting up to `wait` for it (none on the UI thread); what they came to is kept as
+    /// [`saved`] keeps it. Whether any is still left.
+    pub fn retry_saves(wait: std::time::Duration) -> Option<rustgis_ui_egui::PrefsLeft> {
+        use rustgis_engine::prefs::Retried;
+        let (results, left) = rustgis_engine::prefs::retry_pending(wait);
+        let mut overtaken = 0;
+        for result in results {
+            match result {
+                Retried::Saved(set_aside) => saved(Ok(set_aside)),
+                Retried::Failed(error) => saved(Err(error)),
+                // Said once for the pass, with a count (the engine logs each key); the window
+                // reads them again (`overtaken_prefs`).
+                Retried::Overtaken(_) => overtaken += 1,
+            }
+        }
+        if overtaken > 0 {
+            notices().push(Notice::Overtaken(overtaken));
+        }
+        left.map(|why| match why {
+            rustgis_engine::prefs::Left::Busy => rustgis_ui_egui::PrefsLeft::Busy,
+            rustgis_engine::prefs::Left::Failed => rustgis_ui_egui::PrefsLeft::Failed,
+        })
     }
 
     /// The problems since the last call, oldest first.
@@ -140,6 +177,17 @@ mod prefs {
                 &[("path", &path.display().to_string())],
             ),
             Notice::NotSaved(error) => fmt("Settings could not be saved reliably ({error}).", &[("error", error)]),
+            Notice::Overtaken(1) => {
+                fmt("1 setting changed here wasn't saved: another copy of RustGIS saved it since, so that copy's value is kept.", &[])
+            }
+            Notice::Overtaken(count) => fmt(
+                "{count} settings changed here weren't saved: another copy of RustGIS saved them since, so that copy's values are kept.",
+                &[("count", &count.to_string())],
+            ),
+            Notice::Unlocked(why) => fmt(
+                "Settings are saved without a lock ({why}), so two copies of RustGIS open at once can overwrite each other's saved settings, data sources included.",
+                &[("why", why)],
+            ),
         }
     }
 
@@ -151,12 +199,54 @@ mod prefs {
         // The ChatGPT sign-in's tokens go to the same keychain (its accounts stay in the file).
         rustgis_assistant::chatgpt::set_secret_store(Some(secrets.clone()));
         Services {
-            load_pref: Some(Box::new(|key: &str| read().get(key).and_then(Value::as_str).map(str::to_string))),
-            save_pref: Some(Box::new(|key: &str, value: &str| saved(rustgis_engine::prefs::write(key, value)))),
-            load_access_pref: Some(Box::new(|key: &str| match read().get(key) {
-                Some(value) => Some(value.as_str().unwrap_or_default().to_owned()),
-                None if PREFS_UNAVAILABLE.load(Ordering::Relaxed) => Some("ask".into()),
-                None => None,
+            // A value left to save is newer than the file's: it is what the setting is.
+            load_pref: Some(Box::new(|key: &str| {
+                rustgis_engine::prefs::pending(key).or_else(|| read().get(key).and_then(Value::as_str).map(str::to_string))
+            })),
+            // While another copy of RustGIS saves its preferences, a value is kept to save and
+            // `retry_prefs` writes it on a later frame (and `on_exit` at the end).
+            save_pref: Some(Box::new(|key: &str, value: &str| match rustgis_engine::prefs::write(key, value) {
+                Ok(rustgis_engine::prefs::Updated::Saved(set_aside)) => saved(Ok(set_aside)),
+                // Never written over, nor tried again this session; said once for the key.
+                Ok(rustgis_engine::prefs::Updated::Newer) => {
+                    if let Some(notice) = rustgis_engine::prefs::newer_notice_once(key) {
+                        saved(Err(notice));
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => saved(Err(error)),
+            })),
+            retry_prefs: Some(Box::new(retry_saves)),
+            overtaken_prefs: Some(Box::new(rustgis_engine::prefs::take_overtaken)),
+            update_pref: Some(Box::new(|key: &str, value: &mut dyn FnMut(Option<&str>) -> Option<String>| {
+                use rustgis_engine::prefs::Updated;
+                use rustgis_ui_egui::PrefUpdate;
+                match rustgis_engine::prefs::update(key, value) {
+                    Ok(Updated::Saved(set_aside)) => {
+                        saved(Ok(set_aside));
+                        PrefUpdate::Saved
+                    }
+                    Ok(Updated::Unchanged) => PrefUpdate::Unchanged,
+                    Ok(Updated::Busy) => PrefUpdate::Busy,
+                    // Never written over; the window says it (once) and stops trying.
+                    Ok(Updated::Newer) => {
+                        log::warn!("{}", rustgis_engine::prefs::newer_notice(key));
+                        PrefUpdate::Refused
+                    }
+                    Err(error) => {
+                        saved(Err(error));
+                        PrefUpdate::Failed
+                    }
+                }
+            })),
+            // A value left to save is newer than the file's, as for `load_pref`.
+            load_access_pref: Some(Box::new(|key: &str| match rustgis_engine::prefs::pending(key) {
+                Some(value) => Some(value),
+                None => match read().get(key) {
+                    Some(value) => Some(value.as_str().unwrap_or_default().to_owned()),
+                    None if PREFS_UNAVAILABLE.load(Ordering::Relaxed) => Some("ask".into()),
+                    None => None,
+                },
             })),
             secrets: Some(secrets),
             ..Services::default()
@@ -616,6 +706,10 @@ impl eframe::App for App {
     fn on_exit(&mut self) {
         self.0.end_exports();
         self.0.end_autosave();
+        // Settings left to save while another copy of RustGIS saved its own: tried once more,
+        // waiting a little for it within one deadline (closing isn't the path that must answer at
+        // once); what still isn't saved is logged with why and said in the session.
+        self.0.save_prefs_at_exit(std::time::Duration::from_millis(1500));
         // Session plugins' programs end with the app, with what they started.
         rustgis_engine::plugins::session::stop_all();
         // The installer starts before the marker goes, so a RustGIS started meanwhile finds this
@@ -958,7 +1052,8 @@ mod tests {
             if case == "read-first" {
                 assert_eq!(access(), AssistantAccess::Ask, "a malformed file cannot widen access");
             }
-            prefs::saved(rustgis_engine::prefs::write("theme", "light"));
+            // Saved as the window saves it, which says what a save came to through `saved`.
+            services.save_pref.as_ref().unwrap()("theme", "light");
             assert!(file.with_extension("json.bad").is_file());
             assert_eq!(access(), AssistantAccess::Ask, "recovery cannot widen access");
             std::fs::write(&file, r#"{"assistant_access":"project"}"#).unwrap();
@@ -1172,6 +1267,20 @@ mod tests {
         assert!(blocked.contains("recovery"), "{blocked}");
         assert!(super::recovery_store(None).err().unwrap().contains("app data"));
         assert!(super::recovery_store(Some(dir.join("fresh"))).is_ok());
+    }
+
+    /// Settings dropped in one retry, as another copy saved them since, are said once with a count.
+    #[test]
+    fn dropped_settings_are_said_with_a_count() {
+        assert!(prefs::text(&prefs::Notice::Overtaken(1)).starts_with("1 setting changed here wasn't saved"));
+        assert!(prefs::text(&prefs::Notice::Overtaken(3)).starts_with("3 settings changed here weren't saved"));
+    }
+
+    /// A save without the lock says why, and that any setting can be written over.
+    #[test]
+    fn a_save_without_the_lock_says_why() {
+        let text = prefs::text(&prefs::Notice::Unlocked("couldn't open prefs.json.lock".into()));
+        assert!(text.contains("couldn't open prefs.json.lock") && text.contains("saved settings, data sources included"), "{text}");
     }
 
     #[test]

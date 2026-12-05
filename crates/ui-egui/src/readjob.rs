@@ -727,7 +727,7 @@ fn complete_here(app: &mut RustGisApp, asked: Asked, p: Value, done: Result<read
     if let Some(relay) = &asked.relay {
         relay.begin_archive_landing(&app.session);
     }
-    let before = app.session.sources.generation;
+    let before = app.session.sources.changes();
     let r = app.run_read(asked.command, p, read);
     service_result(app, &asked, r.as_ref().map(|_| ()).map_err(Clone::clone));
     if r.is_ok() {

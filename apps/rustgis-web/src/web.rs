@@ -1388,6 +1388,11 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
         })),
         load_pref: Some(load_pref),
         save_pref: Some(save_pref),
+        // One copy of RustGIS a page keeps its preferences: nothing stored to merge with.
+        update_pref: None,
+        retry_prefs: None,
+        // Nothing is left to save, so nothing is dropped.
+        overtaken_prefs: None,
         load_access_pref: None,
         // No keychain in the browser: script on the page could read anything stored (#754).
         secrets: None,

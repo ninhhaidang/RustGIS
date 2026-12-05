@@ -89,7 +89,7 @@ pub(crate) fn run_named(app: &mut RustGisApp, id: &str, params: Value, origin: O
         let name = params.get("name").or_else(|| params.get("layer")).and_then(Value::as_str).unwrap_or_default().to_string();
         return crate::readjob::run_service(app, params, &name, origin);
     }
-    let before = app.session.sources.generation;
+    let before = app.session.sources.changes();
     let r = app.run(id, params);
     if r.is_ok() {
         name_recent(app, before, origin);
@@ -97,13 +97,13 @@ pub(crate) fn run_named(app: &mut RustGisApp, id: &str, params: Value, origin: O
     r
 }
 
-/// Names the source the session noted since `before` (a [`Sources::generation`]) as Recent
+/// Names the source the session noted since `before` (a [`Sources::changes`]) as Recent
 /// shows it, after the connection it came from. The kind, address and `extra` are the ones noted
 /// (cleaned and redacted), so reopening it targets the same dataset; a name is a snapshot, taken
 /// when added. Nothing noted (a failed add, one still on its way) leaves Recent as it was.
 pub(crate) fn name_recent(app: &mut RustGisApp, before: u64, origin: Option<&str>) {
     let Some(origin) = origin else { return };
-    if app.session.sources.generation == before {
+    if app.session.sources.changes() == before {
         return;
     }
     let Some(mut added) = app.session.sources.recent.first().cloned() else { return };
@@ -760,6 +760,64 @@ mod tests {
     use std::io::{Read, Write};
 
     type Harness = egui_kittest::Harness<'static, RustGisApp>;
+
+    /// The first read of the stored data sources, while a connection's add runs, isn't a source
+    /// that add noted: the stored Recent entry keeps its name.
+    #[test]
+    fn a_first_read_meanwhile_does_not_rename_a_stored_recent_source() {
+        let stored = serde_json::json!({"recent": [{"kind": "file", "name": "Stored", "address": "/stored.csv"}]}).to_string();
+        let services = crate::Services { load_pref: Some(Box::new(move |_| Some(stored.clone()))), ..Default::default() };
+        let mut app = RustGisApp::with_sample().with_services(services);
+        let before = app.session.sources.changes();
+        crate::sourcespane::load(&mut app);
+        assert_eq!(app.session.sources.recent.first().map(|s| s.name.as_str()), Some("Stored"));
+        name_recent(&mut app, before, Some("Conn"));
+        assert_eq!(app.session.sources.recent.first().map(|s| s.name.as_str()), Some("Stored"));
+    }
+
+    /// A data sources save left for later that succeeds while a connection's add runs isn't a
+    /// source that add noted: the older Recent entry keeps its name.
+    #[test]
+    fn a_save_meanwhile_does_not_rename_an_older_recent_source() {
+        use std::sync::{Arc, Mutex};
+        let store: Arc<Mutex<Option<String>>> = Arc::default();
+        let busy = Arc::new(Mutex::new(true));
+        let (stored, held) = (store.clone(), busy.clone());
+        let services = crate::Services {
+            update_pref: Some(Box::new(move |_, value| {
+                if *held.lock().unwrap() {
+                    return crate::PrefUpdate::Busy;
+                }
+                let mut stored = stored.lock().unwrap();
+                match value(stored.as_deref()) {
+                    Some(next) => {
+                        *stored = Some(next);
+                        crate::PrefUpdate::Saved
+                    }
+                    None => crate::PrefUpdate::Unchanged,
+                }
+            })),
+            ..Default::default()
+        };
+        let mut app = RustGisApp::with_sample().with_services(services);
+        app.session.note_source(Source { kind: "file".into(), name: "old".into(), address: "/old.csv".into(), extra: Value::Null });
+        // Another copy saving: left to save.
+        crate::sourcespane::save(&mut app);
+        assert!(store.lock().unwrap().is_none());
+        *busy.lock().unwrap() = false;
+        std::thread::sleep(std::time::Duration::from_millis(300)); // test-wait: past the busy retry delay
+        let before = app.session.sources.changes();
+        // The retry succeeds while the add runs, which notes nothing.
+        crate::sourcespane::save(&mut app);
+        assert!(store.lock().unwrap().is_some(), "the retry saved");
+        name_recent(&mut app, before, Some("Conn"));
+        assert_eq!(app.session.sources.recent.first().map(|s| s.name.as_str()), Some("old"));
+        // An add that notes a source is named after its connection, as before.
+        let before = app.session.sources.changes();
+        app.session.note_source(Source { kind: "file".into(), name: "new".into(), address: "/new.csv".into(), extra: Value::Null });
+        name_recent(&mut app, before, Some("Conn"));
+        assert_eq!(app.session.sources.recent.first().map(|s| s.name.as_str()), Some("Conn"));
+    }
 
     /// A geodatabase's rows have icons: a feature class its kind of geometry's, a table and a
     /// feature dataset theirs. Other rows keep none.

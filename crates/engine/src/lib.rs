@@ -3375,7 +3375,9 @@ impl Session {
     /// any value it left out because, beside the source as now listed, it holds a secret.
     pub fn note_source(&mut self, src: sources::Source) {
         let before = self.sources.secrets_left_out();
+        let replaced = self.sources.replaced_details();
         self.sources.note(src);
+        self.say_replaced_source_details(self.sources.replaced_details().saturating_sub(replaced));
         let left_out = self.sources.secrets_left_out().saturating_sub(before);
         if left_out > 0 {
             self.notify(sources::secrets_notice(left_out), false);
@@ -3740,6 +3742,23 @@ impl Session {
         let mark = self.notice_mark();
         self.say(note);
         self.retain_written_notices(mark);
+    }
+
+    /// Reports the unsupported details removed when a saved data source's configuration changes.
+    pub fn say_replaced_source_details(&mut self, count: usize) {
+        if count > 0 {
+            self.notify_loss(
+                rustgis_data::loss::LossCode::DroppedSourceDetails,
+                notice_text::NoticeText::format(
+                    if count == 1 {
+                        "Unsupported details were removed from 1 saved data source because this session replaced its configuration."
+                    } else {
+                        "Unsupported details were removed from {count} saved data sources because this session replaced their configuration."
+                    },
+                    [("count", count.to_string().into())],
+                ),
+            );
+        }
     }
 
     /// Reports loss from an in-memory result, with text for translated interfaces.

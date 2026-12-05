@@ -185,6 +185,12 @@ before any export, without a code.
 
 **What to do:** Move or resize the element so it lies inside the page, or make the page larger.
 
+### `dropped.source-details` { #dropped.source-details }
+
+Unsupported details of a saved data source were left out when this session replaced its configuration.
+
+**What to do:** Review the saved data source and re-enter its details in a version of RustGIS that supports them.
+
 ### `dropped.reference` { #dropped.reference }
 
 Something that refers to an item that isn't there, such as a layout element or map series tied to a map frame its layout lacks, was left out.

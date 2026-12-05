@@ -20,7 +20,71 @@ pub struct State {
     /// The sources as last shown, and their generation.
     shown: Option<(u64, std::sync::Arc<rustgis_engine::sources::Sources>)>,
     connections: Option<(u64, std::sync::Arc<Vec<Connection>>)>,
+    /// The kinds of notice said of the stored sources, with the count each was said at: reading
+    /// them again at a save says a kind again only when more is affected than was said.
+    said: Vec<(&'static str, usize)>,
+    /// Whether a save refused to write over unreadable stored sources has been said since the
+    /// last save that happened.
+    refusal_said: bool,
+    /// What this session last wrote: a save that finds it stored has nothing to lay its changes
+    /// over.
+    last_written: Option<String>,
+    /// What the first read of them found stored: until this session writes, a save that finds it
+    /// still stored reads nothing new.
+    last_read: Option<String>,
+    /// Busy answers and failed writes in a row since the last save that happened (or was
+    /// refused), counted apart: each backs off on its own count, whichever comes between.
+    busy_tries: u32,
+    failed_tries: u32,
+    /// When a data sources save that didn't happen (the preferences busy, unreadable or
+    /// failing) is tried again.
+    retry: Retry,
+    /// Since when another copy of the app has kept the preferences busy.
+    busy_since: Option<web_time::Instant>,
+    /// When the other preferences left to save (`retry_prefs`) are tried again.
+    prefs_retry: Retry,
+    /// The generation of the sources when a save was refused because a newer RustGIS stored
+    /// them in a form this one can't read: not tried again until they change once more.
+    refused_at: Option<u64>,
 }
+
+/// When a save that didn't happen is tried again, so a frame doesn't retry it each time:
+/// shared by the data sources and the app's other preferences.
+#[derive(Default)]
+struct Retry {
+    at: Option<web_time::Instant>,
+    /// Failed tries in a row.
+    failures: u32,
+    /// The delay the last failure set.
+    last: std::time::Duration,
+}
+
+impl Retry {
+    fn due(&self, now: web_time::Instant) -> bool {
+        self.at.is_none_or(|at| now >= at)
+    }
+    /// One more failure in a row: tried again after `first`, doubling each time up to `most`.
+    fn failed(&mut self, now: web_time::Instant, first: std::time::Duration, most: std::time::Duration) {
+        self.failures = self.failures.saturating_add(1);
+        self.last = first.saturating_mul(1 << self.failures.saturating_sub(1).min(16)).min(most);
+        self.at = Some(now + self.last);
+    }
+    fn done(&mut self) {
+        *self = Retry::default();
+    }
+    /// How long until it is due, if it waits.
+    fn wait(&self, now: web_time::Instant) -> Option<std::time::Duration> {
+        self.at.map(|at| at.saturating_duration_since(now))
+    }
+}
+
+/// How soon a save is tried again while another copy of the app saves its preferences: after a
+/// quarter second, doubling up to five seconds while it stays busy, as the other settings are.
+const BUSY_RETRY: (std::time::Duration, std::time::Duration) = (std::time::Duration::from_millis(250), std::time::Duration::from_secs(5));
+/// How long another copy may keep them busy before that is said.
+const BUSY_SAY: std::time::Duration = std::time::Duration::from_secs(10);
+/// A failed data sources save is tried again after a second, doubling up to a minute.
+const FAILED_RETRY: (std::time::Duration, std::time::Duration) = (std::time::Duration::from_secs(1), std::time::Duration::from_secs(60));
 
 /// The sources to show this frame: the last snapshot unless they changed since.
 fn snapshot(app: &mut RustGisApp) -> std::sync::Arc<rustgis_engine::sources::Sources> {
@@ -60,18 +124,42 @@ pub fn load(app: &mut RustGisApp) {
         // What this session already has (added, saved or made favourite before the first read)
         // stays; the stored lists are added after it. What of them isn't used here is said.
         let stored = rustgis_engine::sources::Sources::from_json(&text);
-        app.session.sources.merge(stored);
+        let replaced = app.session.sources.merge(stored);
+        app.session.say_replaced_source_details(replaced);
+        app.ui.sources.last_read = Some(text);
         // After the merge: sources it moved past a list's limit are said too.
-        for said in app.session.sources.unread() {
-            app.session.warn(said);
-        }
+        say_unread(app);
     }
     if !changed {
         app.ui.sources_saved = app.session.sources.generation;
     }
 }
 
-/// Keeps the sources with the preferences when they changed.
+/// Says what of the stored sources isn't used here: each kind once, and again when more of it
+/// is affected than was said (another window's newer sources, more rows unreadable).
+fn say_unread(app: &mut RustGisApp) {
+    for (kind, count, said) in app.session.sources.unread_by_kind() {
+        say_more(app, kind, count, said);
+    }
+}
+
+/// Says `said` unless its kind was said at `count` or more already.
+fn say_more(app: &mut RustGisApp, kind: &'static str, count: usize, said: String) {
+    let known = &mut app.ui.sources.said;
+    match known.iter_mut().find(|(k, _)| *k == kind) {
+        Some((_, at)) if *at >= count => return,
+        Some((_, at)) => *at = count,
+        None => known.push((kind, count)),
+    }
+    app.session.warn(said);
+}
+
+/// Keeps the sources with the preferences when they changed. Where another copy of the app
+/// keeps them too (the desktop), what is stored is read again and this session's changes laid
+/// over it ([`Sources::rebase`](rustgis_engine::sources::Sources::rebase)), so neither copy
+/// writes over the other's. A save that doesn't happen (another copy saving, the stored
+/// sources unreadable, the file failing) leaves the changes to save, tried again later
+/// ([`retry_in`]); it never waits.
 pub fn save(app: &mut RustGisApp) {
     if !app.ui.sources.loaded {
         load(app);
@@ -79,9 +167,215 @@ pub fn save(app: &mut RustGisApp) {
     if app.session.sources.generation == app.ui.sources_saved {
         return;
     }
-    app.ui.sources_saved = app.session.sources.generation;
-    if let Some(save) = &app.services.save_pref {
-        save(PREF, &app.session.sources.to_json());
+    if app.services.update_pref.is_none() {
+        app.ui.sources_saved = app.session.sources.generation;
+        if let Some(save) = &app.services.save_pref {
+            save(PREF, &app.session.sources.to_json());
+        }
+        return;
+    }
+    // Refused for a newer RustGIS's stored sources: tried again only after another change here.
+    if !app.ui.sources.retry.due(web_time::Instant::now()) || app.ui.sources.refused_at == Some(app.session.sources.generation) {
+        return;
+    }
+    attempt(app);
+}
+
+/// One try at saving the data sources through `update_pref`: what it came to.
+fn attempt(app: &mut RustGisApp) -> Option<crate::PrefUpdate> {
+    let update = app.services.update_pref.as_ref()?;
+    let now = web_time::Instant::now();
+    let (mut next, mut unreadable, mut fresh) = (None, None, false);
+    let (sources, last) = (&app.session.sources, app.ui.sources.last_written.as_deref());
+    // What this session last wrote, else what its first read found: what was said of it is known.
+    let known = last.or(app.ui.sources.last_read.as_deref());
+    let outcome = update(PREF, &mut |stored| {
+        // What is stored isn't what this session last wrote or first read: another window changed
+        // it, and what reading it leaves out is counted from it alone.
+        fresh = stored.filter(|s| !s.trim_start_matches('\u{feff}').trim().is_empty()).is_some_and(|s| Some(s) != known);
+        let mut rebased = sources.clone();
+        match rebased.rebase(stored, last) {
+            Ok(()) => {
+                let text = rebased.to_json();
+                next = Some((rebased, text.clone()));
+                Some(text)
+            }
+            // Never written over: the changes wait until it can be read (or is removed).
+            Err(why) => {
+                unreadable = Some(why);
+                None
+            }
+        }
+    });
+    let state = &mut app.ui.sources;
+    match (outcome, next) {
+        (crate::PrefUpdate::Saved, Some((sources, text))) => {
+            state.retry.done();
+            (state.busy_tries, state.failed_tries) = (0, 0);
+            (state.busy_since, state.refusal_said, state.last_written, state.refused_at) = (None, false, Some(text), None);
+            // Saved: a later busy spell or refusal is said again. What the write left out of what
+            // it read (secrets, cut names, repeated rows) is gone from the store, so what a fresh
+            // read finds of them is new, and said whatever was said before.
+            let consumed = |kind: &str| fresh && matches!(kind, "secrets" | "cut" | "repeated");
+            state.said.retain(|(kind, _)| *kind != "busy" && *kind != "newer-format" && !consumed(kind));
+            let replaced = sources.replaced_details().saturating_sub(app.session.sources.replaced_details());
+            app.session.sources = sources;
+            app.session.say_replaced_source_details(replaced);
+            app.ui.sources_saved = app.session.sources.generation;
+            say_unread(app);
+        }
+        (crate::PrefUpdate::Busy, _) => {
+            let since = *state.busy_since.get_or_insert(now);
+            // Busy answers count apart from failed writes.
+            state.retry.failures = state.busy_tries;
+            state.retry.failed(now, BUSY_RETRY.0, BUSY_RETRY.1);
+            state.busy_tries = state.retry.failures;
+            if now.duration_since(since) >= BUSY_SAY {
+                let said =
+                    crate::tl!("The data sources aren't saved yet: another copy of RustGIS keeps its preferences busy. Trying again.");
+                say_more(app, "busy", 1, said.to_string());
+            }
+        }
+        // A newer RustGIS stored them in a form this one can't read: never written over, not
+        // tried again on a timer (only after another change here), and said once.
+        (crate::PrefUpdate::Refused, _) => {
+            state.busy_since = None;
+            state.retry.done();
+            (state.busy_tries, state.failed_tries) = (0, 0);
+            state.refused_at = Some(app.session.sources.generation);
+            let said = crate::tl!(
+                "The data sources aren't saved: a newer RustGIS saved them in a form this version can't read, so they are kept as they are."
+            );
+            say_more(app, "newer-format", 1, said.to_string());
+        }
+        _ => {
+            state.busy_since = None;
+            state.retry.failures = state.failed_tries;
+            state.retry.failed(now, FAILED_RETRY.0, FAILED_RETRY.1);
+            state.failed_tries = state.retry.failures;
+            // Said when a save refuses, though the same was said when the sources were read.
+            if let Some(why) = unreadable
+                && !state.refusal_said
+            {
+                state.refusal_said = true;
+                app.session.warn(why);
+            }
+        }
+    }
+    Some(outcome)
+}
+
+/// As the app closes: the data sources and the other settings left to save are tried once more
+/// whatever their retry delay, all within one `wait` while another copy of the app keeps the
+/// preferences busy (closing isn't the path that must answer at once). What still isn't saved
+/// is logged with why and said in this session's messages; with the window closing, only the
+/// log keeps it for later (the next start doesn't say it).
+pub fn save_prefs_at_exit(app: &mut RustGisApp, wait: std::time::Duration) {
+    let deadline = web_time::Instant::now() + wait;
+    save_sources_at_exit(app, deadline);
+    if let Some(retry) = &app.services.retry_prefs
+        && let Some(left) = retry(deadline.saturating_duration_since(web_time::Instant::now()))
+    {
+        let (why, said) = match left {
+            crate::PrefsLeft::Busy => {
+                ("another copy of RustGIS kept its preferences busy", crate::tl!("another copy of RustGIS kept its preferences busy"))
+            }
+            crate::PrefsLeft::Failed => ("they couldn't be written", crate::tl!("they couldn't be written")),
+        };
+        log::warn!("some settings changed in this session weren't saved: {why}");
+        app.session
+            .warn(crate::i18n::fmt("Some settings changed in this session weren't saved as RustGIS closed: {why}.", &[("why", said)]));
+    }
+}
+
+/// The data sources' part of [`save_prefs_at_exit`], until `deadline`.
+fn save_sources_at_exit(app: &mut RustGisApp, deadline: web_time::Instant) {
+    if !app.ui.sources.loaded || app.session.sources.generation == app.ui.sources_saved || app.services.update_pref.is_none() {
+        return;
+    }
+    loop {
+        let outcome = attempt(app);
+        if app.session.sources.generation == app.ui.sources_saved {
+            return;
+        }
+        let busy = outcome == Some(crate::PrefUpdate::Busy);
+        if !busy || web_time::Instant::now() >= deadline {
+            let (why, said) = match outcome {
+                Some(crate::PrefUpdate::Busy) => {
+                    ("another copy of RustGIS kept its preferences busy", crate::tl!("another copy of RustGIS kept its preferences busy"))
+                }
+                Some(crate::PrefUpdate::Refused) => (
+                    "a newer RustGIS saved them in a form this version can't read",
+                    crate::tl!("a newer RustGIS saved them in a form this version can't read"),
+                ),
+                // Never written over what is stored while it can't be read.
+                Some(crate::PrefUpdate::Unchanged) => {
+                    ("the stored sources couldn't be read", crate::tl!("the stored sources couldn't be read"))
+                }
+                _ => ("they couldn't be written", crate::tl!("they couldn't be written")),
+            };
+            log::warn!("the data sources changed in this session weren't saved: {why}");
+            app.session.warn(crate::i18n::fmt(
+                "The data sources changed in this session weren't saved as RustGIS closed: {why}.",
+                &[("why", said)],
+            ));
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+}
+
+/// At the end of a frame's interface: what a save during it left to save while another copy
+/// saved its preferences (the data sources, from a command the interface ran, and the other
+/// settings) asks for the frame that tries it again, which an idle window wouldn't otherwise
+/// draw: `logic` looked before this frame's panes and commands saved. The same backoff as there,
+/// so a save that keeps failing doesn't wake the window more often.
+pub fn wake_after_ui(app: &mut RustGisApp, ctx: &egui::Context) {
+    if let Some(retry) = retry_in(app) {
+        ctx.request_repaint_after(retry);
+    }
+    if let Some(retry) = retry_prefs(app) {
+        ctx.request_repaint_after(retry);
+    }
+}
+
+/// How soon a data sources save left to do is tried again, if one is: the frame that tries it
+/// is asked for.
+pub fn retry_in(app: &RustGisApp) -> Option<std::time::Duration> {
+    if app.session.sources.generation == app.ui.sources_saved || app.ui.sources.refused_at == Some(app.session.sources.generation) {
+        return None;
+    }
+    app.ui.sources.retry.wait(web_time::Instant::now())
+}
+
+/// Saves again the app's other preferences left to save while another copy saved its own
+/// (`Services::retry_prefs`): with nothing left, looked for each frame (which reads no file and
+/// takes no lock), so one a save this frame left is tried at once; with something left, tried
+/// after a quarter second, doubling up to five seconds, so a long-held lock or a failing write
+/// doesn't cost every frame, nor wake an idle window more often. How soon it is tried again, if
+/// anything is left (none: no frame is asked for).
+pub fn retry_prefs(app: &mut RustGisApp) -> Option<std::time::Duration> {
+    let retry = app.services.retry_prefs.as_ref()?;
+    let now = web_time::Instant::now();
+    let state = &mut app.ui.sources.prefs_retry;
+    if !state.due(now) {
+        return state.wait(now);
+    }
+    let left = retry(std::time::Duration::ZERO).is_some();
+    // A change dropped because another copy saved the setting meanwhile: what the window keeps of
+    // it is read again, so it isn't written back later.
+    let overtaken = app.services.overtaken_prefs.as_ref().map(|take| take()).unwrap_or_default();
+    if !overtaken.is_empty() {
+        app.reload_prefs(&overtaken);
+    }
+    let state = &mut app.ui.sources.prefs_retry;
+    if left {
+        state.failed(now, BUSY_RETRY.0, BUSY_RETRY.1);
+        state.wait(now)
+    } else {
+        state.done();
+        None
     }
 }
 
@@ -524,6 +818,148 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What a save left to save asks for the frame that tries it again: a data sources save that
+    /// found another copy saving, as a command run during `ui` leaves one; nothing left, nothing
+    /// asked for.
+    #[test]
+    fn a_data_sources_save_left_asks_for_its_retry() {
+        let services = crate::Services { update_pref: Some(Box::new(|_, _| crate::PrefUpdate::Busy)), ..Default::default() };
+        let mut app = RustGisApp::with_sample().with_services(services);
+        let ctx = egui::Context::default();
+        let wakes = |app: &mut RustGisApp| {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |ui| wake_after_ui(app, ui.ctx()));
+            output.textures_delta.clear();
+            ctx.has_requested_repaint()
+        };
+        // A new context asks for its first frames itself.
+        for _ in 0..4 {
+            let mut output = ctx.run_ui(egui::RawInput::default(), |_| {});
+            output.textures_delta.clear();
+        }
+        save(&mut app);
+        assert!(!wakes(&mut app), "nothing left");
+        app.session.note_source(rustgis_engine::sources::Source {
+            kind: "file".into(),
+            name: "a".into(),
+            address: "/a.csv".into(),
+            extra: serde_json::Value::Null,
+        });
+        save(&mut app);
+        assert!(retry_in(&app).is_some(), "left to save");
+        assert!(wakes(&mut app), "its retry asked for");
+    }
+
+    /// Single settings whose change here was dropped, as another copy saved them meanwhile, are
+    /// read again into what the window keeps, so a later save doesn't write the dropped value
+    /// back; the connections, never dropped, are left as they are.
+    #[test]
+    fn settings_another_copy_saved_are_read_again() {
+        use std::sync::{Arc, Mutex};
+        let store: Arc<Mutex<std::collections::HashMap<String, String>>> = Arc::default();
+        let dropped: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (load, take) = (store.clone(), dropped.clone());
+        let services = crate::Services {
+            load_pref: Some(Box::new(move |key| load.lock().unwrap().get(key).cloned())),
+            retry_prefs: Some(Box::new(|_| None)),
+            overtaken_prefs: Some(Box::new(move || std::mem::take(&mut *take.lock().unwrap()))),
+            ..Default::default()
+        };
+        let mut app = RustGisApp::with_sample().with_services(services);
+        assert!(app.ui.ask_layers);
+        // Another copy saved these since; the change made here to them was dropped.
+        let theirs =
+            serde_json::json!({"connections": [{"id": "c1", "name": "Theirs", "kind": "wms", "address": "https://theirs.example/wms"}]});
+        store.lock().unwrap().extend([
+            (rustgis_engine::connections::PREF.to_string(), theirs.to_string()),
+            ("ask_file_layers".to_string(), "off".to_string()),
+            ("sharp_tiles".to_string(), "off".to_string()),
+        ]);
+        // Nothing dropped: nothing read again.
+        retry_prefs(&mut app);
+        assert!(app.ui.ask_layers && app.ui.sharp_tiles);
+        let generation = app.session.connections.generation;
+        dropped.lock().unwrap().extend([
+            "ask_file_layers".to_string(),
+            "sharp_tiles".to_string(),
+            rustgis_engine::connections::PREF.to_string(),
+        ]);
+        app.ui.sources.prefs_retry.at = None;
+        retry_prefs(&mut app);
+        assert!(!app.ui.ask_layers && !app.ui.sharp_tiles, "read again");
+        assert_eq!(app.session.connections.generation, generation, "the connections aren't read again");
+        assert!(!app.session.connections.connections.iter().any(|c| c.name == "Theirs"));
+    }
+
+    /// A data sources save that finds another copy saving is tried again after a quarter second,
+    /// doubling while it stays busy, up to five seconds; a save that happens starts again.
+    #[test]
+    fn a_busy_data_sources_save_backs_off() {
+        use std::sync::{Arc, Mutex};
+        let busy = Arc::new(Mutex::new(true));
+        let held = busy.clone();
+        let services = crate::Services {
+            update_pref: Some(Box::new(move |_, value| {
+                if *held.lock().unwrap() {
+                    return crate::PrefUpdate::Busy;
+                }
+                value(None).map_or(crate::PrefUpdate::Unchanged, |_| crate::PrefUpdate::Saved)
+            })),
+            ..Default::default()
+        };
+        let mut app = RustGisApp::with_sample().with_services(services);
+        let source = |n: &str| rustgis_engine::sources::Source {
+            kind: "file".into(),
+            name: n.into(),
+            address: format!("/{n}.csv"),
+            extra: serde_json::Value::Null,
+        };
+        app.session.note_source(source("a"));
+        let mut delays = Vec::new();
+        for _ in 0..7 {
+            // Due now, whatever the delay was.
+            app.ui.sources.retry.at = None;
+            save(&mut app);
+            delays.push(app.ui.sources.retry.last.as_millis());
+        }
+        assert_eq!(delays, [250, 500, 1000, 2000, 4000, 5000, 5000]);
+        *busy.lock().unwrap() = false;
+        app.ui.sources.retry.at = None;
+        save(&mut app);
+        assert_eq!(retry_in(&app), None, "saved");
+        assert_eq!((app.ui.sources.retry.failures, app.ui.sources.busy_tries), (0, 0));
+    }
+
+    /// Busy answers and failed writes each count their own retries: a write failing after a busy
+    /// spell waits a failure's first delay, and busy again goes on from its own count, so
+    /// alternating still backs off to each one's cap.
+    #[test]
+    fn busy_and_failed_saves_back_off_apart() {
+        use std::sync::{Arc, Mutex};
+        let answer = Arc::new(Mutex::new(crate::PrefUpdate::Busy));
+        let given = answer.clone();
+        let services = crate::Services { update_pref: Some(Box::new(move |_, _| *given.lock().unwrap())), ..Default::default() };
+        let mut app = RustGisApp::with_sample().with_services(services);
+        app.session.note_source(rustgis_engine::sources::Source {
+            kind: "file".into(),
+            name: "a".into(),
+            address: "/a.csv".into(),
+            extra: serde_json::Value::Null,
+        });
+        let delay = |app: &mut RustGisApp, outcome: crate::PrefUpdate| {
+            *answer.lock().unwrap() = outcome;
+            app.ui.sources.retry.at = None;
+            save(app);
+            app.ui.sources.retry.last.as_millis()
+        };
+        let (busy, failed) = (crate::PrefUpdate::Busy, crate::PrefUpdate::Failed);
+        let first = FAILED_RETRY.0.as_millis();
+        let delays: Vec<u128> = [busy, busy, failed, failed, busy, failed].into_iter().map(|o| delay(&mut app, o)).collect();
+        assert_eq!(delays, [250, 500, first, 2 * first, 1000, 4 * first]);
+        // Alternating still reaches each cap.
+        let alternating: Vec<u128> = (0..16).map(|i| delay(&mut app, if i % 2 == 0 { busy } else { failed })).collect();
+        assert_eq!(alternating[14..], [BUSY_RETRY.1.as_millis(), FAILED_RETRY.1.as_millis()]);
+    }
     use rustgis_engine::render::rustgis_tiles::{
         address::{Origin, Reach},
         cache,

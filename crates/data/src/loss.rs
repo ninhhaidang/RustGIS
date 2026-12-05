@@ -101,6 +101,12 @@ loss_codes! {
         "A value could not be kept and was read or written as empty (null). Examples are spreadsheet error cells, text in a date or yes/no column, and a result that is not a number.",
         "Correct the value in the source, or, on export, use a destination field that can hold it.",
     ),
+    DroppedSourceDetails => (
+        "dropped.source-details",
+        Dropped,
+        "Unsupported details of a saved data source were left out when this session replaced its configuration.",
+        "Review the saved data source and re-enter its details in a version of RustGIS that supports them.",
+    ),
     DroppedCells => (
         "dropped.cells",
         Dropped,

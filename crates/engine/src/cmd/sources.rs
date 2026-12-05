@@ -81,7 +81,9 @@ fn source(p: &Value) -> Result<Source, String> {
 fn keep(s: &mut Session, p: &Value, list: &str) -> CmdResult {
     let src = source(p)?;
     let before = s.sources.secrets_left_out();
+    let replaced = s.sources.replaced_details();
     let kept = s.sources.keep(list, src)?;
+    s.say_replaced_source_details(s.sources.replaced_details().saturating_sub(replaced));
     let left_out = s.sources.secrets_left_out().saturating_sub(before);
     if left_out > 0 {
         s.notify(crate::sources::secrets_notice(left_out), false);
