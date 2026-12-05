@@ -328,6 +328,16 @@ impl Run {
         events
     }
 
+    pub(crate) fn models(&self) -> (Option<acp::Models>, bool) {
+        self.session.lock().map(|s| (s.models().cloned(), s.changing_model())).unwrap_or_default()
+    }
+
+    pub(crate) fn set_model(&self, model: &str) -> Result<(), String> {
+        let mut s = self.session.lock().map_err(|_| crate::tl!("The agent session closed."))?;
+        let Some(line) = s.set_model(model) else { return Err(crate::tl!("That model is unavailable now.").into()) };
+        send(&self.stdin, &line).inspect_err(|_| s.model_send_failed())
+    }
+
     /// Apply the current shared setting and start a follow-up under one session lock, then
     /// queue their lines in order. A reply cannot release work between those two decisions.
     pub fn follow_up(&self, task: &str, access: AssistantAccess) -> bool {
@@ -549,8 +559,19 @@ mod tests {
                     }
                     send(
                         &mut out,
-                        json!({"jsonrpc": "2.0", "id": id, "result": {"sessionId": "fake", "modes": {"currentModeId": "agent", "availableModes": modes}}}),
+                        json!({"jsonrpc": "2.0", "id": id, "result": {
+                            "sessionId": "fake", "modes": {"currentModeId": "agent", "availableModes": modes},
+                            "models": {"currentModelId": "standard", "availableModels": [
+                                {"modelId": "standard", "name": "Standard"},
+                                {"modelId": "fast", "name": "Fast"},
+                                {"modelId": "advanced", "name": "Advanced"}
+                            ]}
+                        }}),
                     );
+                }
+                Some("session/set_model") => {
+                    assert_eq!(msg["params"], json!({"sessionId": "fake", "modelId": "fast"}));
+                    send(&mut out, json!({"jsonrpc": "2.0", "id": id, "result": {}}));
                 }
                 Some("session/set_mode") if held_modes => {
                     let mode = msg["params"]["modeId"].as_str().unwrap().to_string();

@@ -107,6 +107,7 @@ impl Chat {
                     self.ended();
                     done = Some((report, error));
                 }
+                Event::ModelChangeFailed => self.feed(Feed::Status(tl!("The agent did not confirm the model change.").into())),
                 Event::Closed => self.ended(),
             }
         }
@@ -646,7 +647,8 @@ fn send_to_pane(app: &mut RustGisApp, ctx: &egui::Context) {
     let access = app.assistant.agents_access;
     let Some(pane) = &mut app.assistant.threads.pane else { return };
     let task = pane.input.trim().to_owned();
-    if task.is_empty() || pane.chat.working || pane.starting.is_some() {
+    // A message waits while a model change is unconfirmed, rather than ending the session.
+    if task.is_empty() || pane.chat.working || pane.starting.is_some() || pane.run.as_ref().is_some_and(|run| run.models().1) {
         return;
     }
     if let Some(run) = &pane.run {
@@ -822,10 +824,10 @@ fn pick(app: &mut RustGisApp, ui: &Ui, pick: Option<Pick>) {
     ui.ctx().request_repaint();
 }
 
-/// A header line's name (AI, Using, Access), as wide as the widest, so their menus line up.
+/// A header line's name, as wide as the widest, so their menus line up.
 fn header_label(ui: &mut Ui, t: &Tokens, text: &str) -> egui::Response {
     let font = egui::TextStyle::Small.resolve(ui.style());
-    let widest = [tl!("AI"), tl!("Using"), tl!("Access")]
+    let widest = [tl!("AI"), tl!("Using"), tl!("Model"), tl!("Access")]
         .into_iter()
         .map(|name| ui.fonts_mut(|f| f.layout_no_wrap(name.to_owned(), font.clone(), t.text_dim).size().x))
         .fold(0.0, f32::max);
@@ -1030,11 +1032,43 @@ fn agent_access_row(ui: &mut Ui, t: &Tokens, level: AssistantAccess) -> Option<A
     picked
 }
 
+fn agent_model_row(ui: &mut Ui, t: &Tokens, models: &acp::Models, busy: bool, changing: bool) -> Option<String> {
+    let (_, current) = models.choices.iter().find(|(id, _)| id == &models.current)?;
+    let mut picked = None;
+    ui.horizontal(|ui| {
+        let label = header_label(ui, t, tl!("Model"));
+        if models.choices.len() == 1 {
+            ui.add(egui::Label::new(current).truncate()).on_hover_text(current);
+            return;
+        }
+        ui.add_enabled_ui(!busy && !changing, |ui| {
+            egui::ComboBox::from_id_salt("agent_model")
+                .selected_text(current)
+                .width(0.0)
+                .truncate()
+                .show_ui(ui, |ui| {
+                    for (id, name) in &models.choices {
+                        if ui.add(egui::Button::selectable(id == &models.current, name).wrap()).clicked() && id != &models.current {
+                            picked = Some(id.clone());
+                        }
+                    }
+                })
+                .response
+                .labelled_by(label.id)
+                .on_disabled_hover_text(tl!("Choose a model between messages."))
+                .on_hover_text(current);
+        });
+    });
+    picked
+}
+
 /// Draws the selected local agent's conversation in place of the built-in one.
 pub(crate) fn show_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
     let Some(pane) = &app.assistant.threads.pane else { return false };
     let (mut send, mut stop) = (false, false);
     let mut access = None;
+    let mut picked_model = None;
+    let (models, changing) = pane.run.as_ref().map(Run::models).unwrap_or_default();
     let spec = pane.spec;
     let live = pane.live();
     let busy = pane.chat.working || pane.starting.is_some();
@@ -1052,6 +1086,9 @@ pub(crate) fn show_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
             });
         });
         route_line(app, ui, t, false, 0.0);
+        if let Some(models) = &models {
+            picked_model = agent_model_row(ui, t, models, busy, changing);
+        }
         access = agent_access_row(ui, t, app.assistant.agents_access);
         if app.assistant.agents_access == AssistantAccess::Full {
             ui.label(
@@ -1066,9 +1103,18 @@ pub(crate) fn show_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
         crate::assistant::set_agent_window_access(app, access);
     }
     let Some(pane) = &mut app.assistant.threads.pane else { return false };
+    let mut changing = changing;
+    if let Some(model) = picked_model
+        && let Some(run) = &pane.run
+    {
+        match run.set_model(&model) {
+            Ok(()) => changing = true,
+            Err(why) => pane.chat.feed(Feed::Status(why)),
+        }
+    }
     egui::Panel::bottom("agent_chat_composer").frame(frame.fill(t.pane)).show(ui, |ui| {
         let id = ui.make_persistent_id("agent_chat_message");
-        if !busy && ui.memory(|m| m.has_focus(id)) {
+        if !busy && !changing && ui.memory(|m| m.has_focus(id)) {
             send = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Enter));
         }
         egui::ScrollArea::vertical().max_height(68.0).show(ui, |ui| {
@@ -1082,9 +1128,15 @@ pub(crate) fn show_pane(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) -> bool {
             .accessible_name(tl!("Message to the agent"));
         });
         ui.horizontal_wrapped(|ui| {
-            if busy {
+            if busy || changing {
                 ui.spinner();
-                ui.label(if pane.starting.is_some() { tl!("Starting agent…") } else { tl!("Working") });
+                ui.label(if changing {
+                    tl!("Changing model…")
+                } else if pane.starting.is_some() {
+                    tl!("Starting agent…")
+                } else {
+                    tl!("Working")
+                });
             } else {
                 send |= crate::widgets::primary_button(ui, tl!("Send"), !pane.input.trim().is_empty(), vec2(64.0, 26.0)).clicked();
             }
@@ -1394,6 +1446,7 @@ mod tests {
         assert!(in_pane(h.state()));
         assert!(h.query_by_label("How it answers").is_none(), "goose runs the AI set up in it");
         h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Access");
+        assert!(h.query_by_label("Model").is_none());
         assert!(h.query_by_label("Assistant settings").is_none());
 
         // Submit a prepared child in place of a user's installed executable. The pane must
@@ -1423,6 +1476,24 @@ mod tests {
         wait_for(&mut h, "An agent on this computer asks to:");
         h.get_by_label("Decline").click();
         wait_for(&mut h, "Declined.");
+        wait_for(&mut h, "Send");
+        let model = |h: &Harness<'_, RustGisApp>| {
+            h.state().assistant.threads.pane.as_ref().unwrap().run.as_ref().unwrap().models().0.unwrap().current
+        };
+        assert_eq!(model(&h), "standard");
+        h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model").click();
+        h.run_steps(3);
+        h.get_by_label("Advanced");
+        h.get_by_label("Fast").click();
+        let until = std::time::Instant::now() + Duration::from_secs(10);
+        while model(&h) != "fast" {
+            h.step();
+            assert!(std::time::Instant::now() < until, "fake agent did not switch models");
+            std::thread::sleep(Duration::from_millis(10)); // test-wait: the child replies asynchronously
+        }
+
+        h.step();
+        assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Model").value().as_deref(), Some("Fast"));
         h.state_mut().assistant.threads.pane.as_mut().unwrap().input = "HANG".into();
         h.step();
         h.get_by_label("Stop");

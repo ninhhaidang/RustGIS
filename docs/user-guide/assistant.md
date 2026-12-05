@@ -142,6 +142,9 @@ and costs. Sending a message starts it. The chat shows the agent's steps and ask
 there. **Access** applies both here and in agent windows. The agent's own shell, files and web
 access follow its permissions. You can undo project edits made through RustGIS commands.
 
+When an agent says which models it offers, **Model** shows the one in use and lets you choose
+another between messages. A new session starts with the agent's own default.
+
 **Stop** ends the agent session. The next message starts a fresh session. Closing the pane,
 switching to another right-hand pane, opening the Project backstage or another project, or
 choosing another AI (including **Another AI…**) or route also ends the current agent session.
