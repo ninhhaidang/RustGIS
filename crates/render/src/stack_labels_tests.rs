@@ -211,8 +211,12 @@ fn only_a_label_that_finds_its_line_or_guide_is_kept_from_stacking() {
     let along = placed(&mut m, &v, NAME).unwrap();
     let end = along.glyphs.last().expect("along its guide");
     obstacle(&mut m, at(&v, (along.x + end.dx, along.y + end.dy)), 4.0);
+    m.label_display.show_unplaced = true;
     let r = render(&mut m, &v).unwrap();
-    assert!(r.labels.iter().all(|l| l.text != TWO), "{:?}", r.labels);
+    assert_eq!(label_of(&r.labels, NAME), None, "neither along its guide nor stacked: {:?}", r.labels);
+    let unplaced = label_of(&r.unplaced, NAME).expect("unplaced, not dropped");
+    assert_eq!(unplaced.text, NAME);
+    assert_eq!((unplaced.x, unplaced.y, &unplaced.glyphs), (along.x, along.y, &along.glyphs), "still along its guide");
     for guided in [true, false] {
         let mut m = with_line(500.0, guided);
         block_the_end(&mut m, &v, NAME);

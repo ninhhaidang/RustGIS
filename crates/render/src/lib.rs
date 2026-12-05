@@ -7817,7 +7817,9 @@ fn render_frame(
                             }
                             // A point's label may go round it when its own place is taken (#1011);
                             // locked, it goes where it went then, and nowhere else.
-                            let stacks = may_stack && !squared && glyphs.is_empty() && curves.is_none();
+                            // (Along its guide or square to a line, a point's label has `squared`;
+                            // nothing else gives a point characters one by one or curves.)
+                            let stacks = may_stack && !squared;
                             let others = || {
                                 if is_point {
                                     class
