@@ -857,6 +857,14 @@ pub(crate) fn family_picker(ui: &mut Ui, salt: impl std::hash::Hash + std::fmt::
     Picked { response, chosen }
 }
 
+/// The box that lets a point's or a polygon's label go on two lines where it doesn't fit on one.
+fn stack_box(app: &mut RustGisApp, ui: &mut Ui, c: &Class, help: &str) {
+    let mut on = c.it.stack;
+    if ui.checkbox(&mut on, tl!("Stack the text on two lines when it doesn't fit")).on_hover_text(help).changed() {
+        run(app, "labels.placement", c.params(json!({"stack": on})));
+    }
+}
+
 /// Edits this label class's placement, including overlap and callout options, through commands.
 fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
     let cur = c.it.placement;
@@ -883,13 +891,10 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         if ui.checkbox(&mut on, tl!("Try other places round the point")).on_hover_text(help).changed() {
             run(app, "labels.placement", c.params(json!({"otherPositions": on})));
         }
-        let mut on = c.it.stack;
         let help = tl!(
             "When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand, or a class showing all labels; nor for a label square to a line or along a guide where it finds one."
         );
-        if ui.checkbox(&mut on, tl!("Stack the text on two lines when it doesn't fit")).on_hover_text(help).changed() {
-            run(app, "labels.placement", c.params(json!({"stack": on})));
-        }
+        stack_box(app, ui, c, help);
         square_to(app, ui, l, c);
     }
     // Polygons: where the text fits best inside, tried before the label's own place (#3268), then
@@ -904,6 +909,15 @@ fn position(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, c: &Class) {
         if ui.checkbox(&mut on, tl!("Try other places inside and around the polygon")).on_hover_text(help).changed() {
             run(app, "labels.placement", c.params(json!({"otherPositions": on})));
         }
+    }
+    // A polygon's label on two lines (#3849), curved or along a guide too: it stacks where it finds
+    // no course.
+    if l.geometry_type() == rustgis_engine::data::GeometryType::Polygon {
+        ui.add_space(4.0);
+        let help = tl!(
+            "When the label fits nowhere on one line, it tries the same places with its text on two, broken at a space. Not for one word, text already on lines, a label moved by hand or turned by its angle expression, or a class showing all labels; nor for a label along a curve or a guide where it finds one."
+        );
+        stack_box(app, ui, c, help);
     }
     // Lines: the text along them, straight or bending with them.
     if l.geometry_type() == rustgis_engine::data::GeometryType::Polyline {
@@ -1665,11 +1679,11 @@ mod tests {
         assert!(h.query_by_role_and_label(Role::CheckBox, BOX).is_none(), "not for polygons");
     }
 
-    /// A point layer's labels can go on two lines where they don't fit on one (#3779): one undo
-    /// step, for the class chosen, kept and said while it shows all labels, and no such box for
-    /// lines or polygons.
+    /// A point or polygon layer's labels can go on two lines where they don't fit on one (#3779,
+    /// #3849): one undo step, for the class chosen, kept and said while it shows all labels, and no
+    /// such box for lines.
     #[test]
-    fn stack_is_set_in_the_pane_for_points() {
+    fn stack_is_set_in_the_pane_for_points_and_polygons() {
         use egui::accesskit::{Role, Toggled};
         const BOX: &str = "Stack the text on two lines when it doesn't fit";
         let mut app = with_cities();
@@ -1726,12 +1740,19 @@ mod tests {
         h.run();
         assert!(!labels(h.state()).class("Named").unwrap().stack);
         assert!(on(&h), "the Default's is its own");
-        for name in ["Rivers", "Countries"] {
-            let id = layer_id(h.state(), name);
-            h.state_mut().session.run("layer.select", &json!({"layer": id})).unwrap();
-            h.run();
-            assert!(h.query_by_role_and_label(Role::CheckBox, BOX).is_none(), "{name}");
-        }
+        let rivers = layer_id(h.state(), "Rivers");
+        h.state_mut().session.run("layer.select", &json!({"layer": rivers})).unwrap();
+        h.run();
+        assert!(h.query_by_role_and_label(Role::CheckBox, BOX).is_none(), "not for lines");
+        let countries = layer_id(h.state(), "Countries");
+        h.state_mut().session.run("layer.select", &json!({"layer": countries})).unwrap();
+        h.run();
+        h.get_by_role_and_label(Role::CheckBox, BOX).click();
+        h.run();
+        assert!(h.state().session.map().layer_by_name("Countries").unwrap().labels.default.stack);
+        h.state_mut().session.run("labels.placement", &json!({"layer": countries, "position": "curved"})).unwrap();
+        h.run();
+        assert!(ticked(&h), "curved, it stacks where its course doesn't fit");
     }
 
     /// A polygon layer's labels can try other places inside their polygons (#3268): the box is

@@ -104,7 +104,7 @@ impl Curves {
                 let (x, y, _) = line_labels::parallel_off((x, y, a), line_labels::side_off(self.spec.off, i));
                 (x, y)
             });
-            let mut preview = LabelPlace { x, y, angle, glyphs: Vec::new(), way: None };
+            let mut preview = LabelPlace { x, y, angle, glyphs: Vec::new(), way: None, two_only: false };
             if preview.transform(template, at) {
                 return Some(preview);
             }
@@ -141,7 +141,7 @@ impl Curves {
             count += 1;
         }
         glyphs.truncate(count);
-        let mut p = LabelPlace { x, y, angle: None, glyphs, way: None };
+        let mut p = LabelPlace { x, y, angle: None, glyphs, way: None, two_only: false };
         for change in &self.changes {
             match change {
                 Change::Project(at) => {

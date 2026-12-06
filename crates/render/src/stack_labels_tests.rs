@@ -375,6 +375,60 @@ fn a_tilted_view_stacks_by_the_place_that_is_left() {
     assert_eq!(c.alternatives.iter().map(|p| p.way).collect::<Vec<_>>(), [Some(LabelPlacement::Left)]);
 }
 
+/// With no place for one line in sight, a tilted view sets the label at one only two lines fit.
+#[test]
+fn a_tilted_view_keeps_a_label_with_only_a_two_line_place_in_sight() {
+    let mut c = offer(&[(250.0, LabelPlacement::Center), (350.0, LabelPlacement::Center)]);
+    c.alternatives.iter_mut().for_each(|p| p.two_only = true);
+    let c = tilt_candidate(c, &|x, y| (x > 200.0).then_some((x, y))).expect("not dropped");
+    let p = place_labels(vec![c.clone()], Vec::new(), 400.0, 200.0, false);
+    assert_eq!(p.labels.iter().map(|l| (l.text.as_str(), l.x)).collect::<Vec<_>>(), [(TWO, 250.0)]);
+    // The first taken, the next: every one in sight is tried. (Far enough apart for any font.)
+    let p = place_labels(vec![c], vec![blocker(250.0)], 400.0, 200.0, false);
+    assert_eq!(p.labels.get(1).map(|l| (l.text.as_str(), l.x)), Some((TWO, 350.0)));
+}
+
+/// The first place left in sight can't stack (further inside, its two lines wouldn't be): the
+/// others still do.
+#[test]
+fn a_tilted_view_stacks_the_others_when_the_first_left_cannot() {
+    let mut c = offer(&[(250.0, LabelPlacement::Center), (350.0, LabelPlacement::Center)]);
+    c.alternatives.first_mut().unwrap().way = None;
+    let c = tilt_candidate(c, &|x, y| (x > 200.0).then_some((x, y))).unwrap();
+    let w = text::measure(NAME, 10.0, false);
+    // One place taken whole; at the other, only where the end of its line reaches.
+    let beside = 350.0 + w / 2.0 + text::measure("Blocker", 10.0, false) / 2.0 - 4.0;
+    let p = place_labels(vec![c], vec![blocker(250.0), blocker(beside)], 600.0, 200.0, false);
+    assert_eq!(p.labels.get(2).map(|l| (l.text.as_str(), l.x)), Some((TWO, 350.0)));
+}
+
+/// With only two-line places in sight and none free, the label is unplaced, not gone.
+#[test]
+fn a_tilted_label_with_no_free_two_line_place_is_unplaced() {
+    let mut c = offer(&[(250.0, LabelPlacement::Center)]);
+    c.alternatives.iter_mut().for_each(|p| p.two_only = true);
+    let c = tilt_candidate(c, &|x, y| (x > 200.0).then_some((x, y))).unwrap();
+    let p = place_labels(vec![c], vec![blocker(250.0)], 400.0, 200.0, false);
+    assert_eq!(p.labels.len(), 1, "the blocker alone");
+    assert_eq!(p.unplaced.iter().map(|l| (l.text.as_str(), l.x)).collect::<Vec<_>>(), [(TWO, 250.0)]);
+}
+
+/// Of the bands offering one label, one with a place for one line stands for it over a nearer one
+/// that only two lines fit.
+#[test]
+fn a_band_with_a_place_for_one_line_comes_before_one_with_none() {
+    let near = Candidate { two_only: true, ..offer(&[]) };
+    let mut far = offer(&[]);
+    far.label.x = 300.0;
+    let flat = view();
+    let v = View { camera: Camera { pitch: 30.0, ..flat.camera }, ..flat };
+    let p = place_tilted_labels(&Map::new("bands"), &v, vec![near.clone(), far], None);
+    assert_eq!(p.labels.iter().map(|l| (l.text.as_str(), l.x)).collect::<Vec<_>>(), [(NAME, 300.0)]);
+    // With no other, the one that only two fit.
+    let p = place_tilted_labels(&Map::new("bands"), &v, vec![near], None);
+    assert_eq!(p.labels.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), [TWO]);
+}
+
 /// A lock that took a place on one line replays that place and no other: out of view, nothing, not
 /// the same place on two lines reaching back in.
 #[test]
@@ -392,3 +446,5 @@ fn a_locked_place_on_one_line_never_comes_back_on_two() {
         assert!(shown.as_ref().is_none_or(|l| l.text == NAME), "{below}: {shown:?}");
     }
 }
+
+mod polygons;

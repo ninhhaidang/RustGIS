@@ -409,6 +409,8 @@ fn narrow(rings: &mut [Vec<(f32, f32)>], aspect: f32) -> f32 {
 /// fits may be refused. Inside the rings as given: of an outline of more than about
 /// [`MAX_VERTICES`], the thinned one [`pole`] searches too, whose chords may pass over a notch.
 pub(super) fn holds(mut rings: Vec<Vec<(f32, f32)>>, (w, h): (f32, f32)) -> impl Fn((f32, f32)) -> bool {
+    #[cfg(test)]
+    HELD.with(|n| n.set(n.get() + 1));
     let aspect = narrow(&mut rings, w / h);
     let reach = (w / aspect).hypot(h) / 2.0;
     move |(x, y)| rustgis_tiles::symbols::signed_distance((x / aspect, y), &rings) >= reach
@@ -474,6 +476,8 @@ thread_local! {
     pub(super) static SEARCHES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
     /// The times [`shown_rings`] thinned a label's rings on this thread.
     pub(super) static THINNED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// The containment tests [`holds`] built on this thread.
+    pub(super) static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 /// [`glyphs`]' characters `advances` wide and `height` tall, as [`Line::curved`] takes them.

@@ -1,4 +1,4 @@
-//! A point's label on two lines where it doesn't fit on one (#3779): `labels.placement`'s `stack`,
+//! A point's or a polygon's label on two lines where it doesn't fit on one (#3779): `labels.placement`'s `stack`,
 //! how it is saved, what requires `label-stack` and when it locks the labels again.
 
 use super::*;
@@ -38,14 +38,30 @@ fn a_point_layer_stacks_its_labels() {
 }
 
 #[test]
-fn only_point_labels_stack() {
+fn point_and_polygon_labels_stack() {
     let mut s = world();
-    for name in ["Rivers", "Countries"] {
-        let err = s.run("labels.placement", &json!({"layer": name, "stack": true})).unwrap_err();
-        assert!(err.to_string().contains("stack is for points"), "{name}: {err}");
-        assert!(!stacks(&s, name));
-        // Off is taken anywhere.
-        s.run("labels.placement", &json!({"layer": name, "stack": false})).unwrap();
+    let err = s.run("labels.placement", &json!({"layer": "Rivers", "stack": true})).unwrap_err();
+    assert!(err.to_string().contains("stack is for points and polygons"), "{err}");
+    assert!(!stacks(&s, "Rivers"));
+    // Off is taken anywhere.
+    s.run("labels.placement", &json!({"layer": "Rivers", "stack": false})).unwrap();
+    s.run("labels.placement", &json!({"layer": "Countries", "stack": true})).unwrap();
+    assert!(stacks(&s, "Countries"));
+    let saved = serde_json::to_value(&s.project).unwrap();
+    assert_eq!(saved["requires"], json!(["label-stack"]));
+    assert!(stacks(&Session::new(Project::from_json(&saved.to_string()).unwrap()), "Countries"));
+    s.run("edit.undo", &json!({})).unwrap();
+    assert!(!stacks(&s, "Countries"), "undoes");
+}
+
+#[test]
+fn stacking_a_polygon_layer_locks_the_labels_again() {
+    let mut s = world();
+    let id = s.map().layer_by_name("Countries").unwrap().id;
+    for on in [true, false] {
+        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+        s.run("labels.placement", &json!({"layer": "Countries", "stack": on})).unwrap();
+        assert!(s.map().label_lock.is_none(), "{on}: its places are numbered anew");
     }
 }
 
@@ -135,4 +151,21 @@ fn saved_stacking_is_required_by_name() {
     s.run("style.new", &json!({"layer": "Cities", "name": "Stacked"})).unwrap();
     s.run("labels.placement", &json!({"layer": "Cities", "stack": false})).unwrap();
     assert_eq!(serde_json::to_value(&s.project).unwrap()["requires"], json!(["label-stack"]));
+}
+
+/// On a layer with points too, a guide leaves the class trying other places but ends those inside
+/// its polygons, whose numbers a lock names.
+#[test]
+fn a_guide_on_a_layer_with_points_and_polygons_locks_the_labels_again() {
+    use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value};
+    let mut s = world();
+    let mut d = Dataset::new("mixed", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
+    let ring = [(0.0, 0.0), (1.0, 0.0), (1.0, 1.0), (0.0, 0.0)].map(|(x, y)| rustgis_geom::Coord::new(x, y)).to_vec();
+    d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Text("Area".into())]);
+    d.push(Some(Geometry::Point(rustgis_geom::Coord::new(2.0, 2.0))), vec![Value::Text("Spot".into())]);
+    let id = s.map_mut().add_dataset(d);
+    s.run("labels.placement", &json!({"layer": id, "otherPositions": true, "stack": true})).unwrap();
+    s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 26, callout: None })]);
+    s.run("labels.placement", &json!({"layer": id, "guide": {"layer": "Rivers"}})).unwrap();
+    assert!(s.map().label_lock.is_none(), "its places are numbered anew");
 }
