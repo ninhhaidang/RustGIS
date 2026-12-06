@@ -1,0 +1,57 @@
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use egui_kittest::Harness;
+use rustgis_engine::{Project, Session, data::incident};
+use serde_json::{Value, json};
+
+use super::ui_command_ids;
+use crate::{RustGisApp, cache};
+
+#[test]
+fn ui_commands_handle_hostile_params() {
+    // STAC presets may fetch on dispatch. Take the same turn as the other cache tests.
+    let _turn = crate::fetching::turn();
+    cache::set_fetcher(|_, done| done(Err("offline UI dispatch test".into())));
+
+    let common = [
+        json!({}),
+        Value::Null,
+        json!([false]),
+        json!({"on": [], "name": {}, "layer": [], "url": false, "path": [], "format": {}, "command": []}),
+    ];
+    let bad_toggle = [json!({"on": []})];
+    let bad_port = [json!({"port": []})];
+    for id in ui_command_ids() {
+        let cases = match id {
+            // The native folder chooser bypasses the unit-test picker.
+            "ui.addFolder" => continue,
+            // This reads the user's installed theme files.
+            "ui.themeReload" => continue,
+            // Default arguments change process-wide settings or start the loopback listener.
+            "ui.datumGrids" | "ui.sharpTiles" => &bad_toggle[..],
+            "ui.mcpRelay" => &bad_port[..],
+            _ => &common[..],
+        };
+        let mut app = RustGisApp::new(Session::new(Project::default()));
+        app.session.view_size = (64.0, 64.0);
+        if id == "ui.installPlugin" {
+            // This command otherwise calls a native picker outside the unit-test picker.
+            app.services.open_async = Some(Box::new(|_| {}));
+        }
+        if id == "ui.printMap" {
+            // Receive the bytes in memory instead of opening the system's print viewer.
+            app.services.download = Some(Box::new(|_, _| Ok(())));
+        }
+        // Set up a frame context without pumping deferred effects such as quit, Open URL and
+        // Check for Updates. Synchronous file open/save dialogs already cancel in unit tests.
+        let mut h = Harness::builder().build_ui_state(|ui, app: &mut RustGisApp| app.frame_ctx = Some(ui.ctx().clone()), app);
+        for params in cases {
+            let outcome = catch_unwind(AssertUnwindSafe(|| h.state_mut().run_ui(id, params)))
+                .unwrap_or_else(|_| panic!("{id} panicked with {params}"));
+            if let Err(error) = outcome {
+                assert!(!error.starts_with("unknown command "), "{id} with {params}: {error}");
+                assert!(incident::named(&error).is_none(), "{id} with {params}: {error}");
+            }
+        }
+    }
+}

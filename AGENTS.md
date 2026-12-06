@@ -191,11 +191,13 @@ raise by commenting on the pull request with the line the failure prints for it,
 own (`<!-- ratchet-raise-approved: xtask/row-uses.txt count=790 -->`), then re-runs the job.
 The test `command_ids_in_hand_kept_lists_are_registered` (`crates/ui-egui/tests/command_ids.rs`) fails when
 non-test source holds a command id that no command has (a dotted literal in a registered namespace, such
-as `layer.add`, or a `ui.*` id with no match arm in `run_ui`, in `crates/ui-egui/src/lib.rs`): a renamed or removed
+as `layer.add`, or a `ui.*` id missing from the registry in `crates/ui-egui/src/uicmds.rs`): a renamed or removed
 command leaves the lists that name it, such as `ON_A_COPY`, the policy tables and Command Search, pointing
 at nothing. A literal that isn't a command goes in its `EXEMPT` list with a reason (file and host names
 ending in a `NOT_IDS` word need none), and an `EXEMPT` entry the source no longer
-holds fails it too.
+holds fails it too. The UI dispatch test `ui_commands_handle_hostile_params` runs registry ids through
+`run_ui` with malformed parameters. For a command that touches the machine even with missing parameters,
+stub the effect or explain which cases the test skips and why.
 The tests `every_control_can_be_reached_*` (`crates/ui-egui/src/layout_reach/desktop.rs`, and the phone's in
 `crates/ui-touch/src/layout_reach.rs`; Linux) show each ribbon tab, Workflows section and listed pane, dialog and
 main view, and each of the phone's sheets, with every English word 40% longer (labels that hold a placeholder, and

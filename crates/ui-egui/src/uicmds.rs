@@ -1,5 +1,8 @@
 //! Metadata for the UI commands dispatched by `RustGisApp::run_ui`.
 
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Shortcut {
     /// An existing binding can appear in the editor. Shortcut imports report the id as unknown.

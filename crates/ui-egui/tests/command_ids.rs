@@ -6,13 +6,11 @@
 //!
 //! A literal counts as an id when it is dotted words (`layer.add`) in a namespace some registered
 //! command has, or `ui`. It must then be a command the engine registers (`cmd::all()`), or, for
-//! `ui.*`, one the app handles: a match arm `"ui.pane.catalog" => …` in `run_ui`, which is in
-//! [`DISPATCH`]. The other dotted literals in
+//! `ui.*`, an id in `rustgis_ui_egui::ui_command_ids()`. Other dotted literals in
 //! those namespaces (file names, host names) are told apart by their last word ([`NOT_IDS`]) and
 //! [`EXEMPT`]. A literal in a namespace no registered command has is not looked at, so removing
 //! the last command of a namespace leaves its literals unchecked. This lives in the UI crate
-//! because only it can see both the engine's registry and the app's own table; the scan reads the
-//! files, so it needs no private access.
+//! because it can read both registries.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::{Path, PathBuf};
@@ -33,28 +31,9 @@ const NOT_IDS: &[&str] = &[
 const EXEMPT: &[(&str, &str)] = &[
     ("ui.layoutNudge", "an arrow key on a selected layout element, handled where the key is read (chrome.rs), not a command"),
     ("ui.undoHistory", "the toolbar's Undo History button: a menu, not a command"),
-    ("ui.stac.planet", "a Web Data preset: `ui.stac.*` is resolved by `stacui::Preset::from_id`"),
-    ("ui.stac.portolan", "a Web Data preset: `ui.stac.*` is resolved by `stacui::Preset::from_id`"),
-    ("ui.stac.sentinel2", "a Web Data preset: `ui.stac.*` is resolved by `stacui::Preset::from_id`"),
-    ("ui.stac.usgsLidar", "a Web Data preset: `ui.stac.*` is resolved by `stacui::Preset::from_id`"),
-    ("ui.stac.vantor", "a Web Data preset: `ui.stac.*` is resolved by `stacui::Preset::from_id`"),
     ("data.cityofberkeley.info", "an open-data portal's host name; `info` is not in `NOT_IDS`, because `time.info` is a command"),
     ("stac.cut_note", "a key for a widget's remembered state in the STAC pane (stacui.rs), not a command"),
 ];
-
-/// The file whose match arms handle the `ui.*` commands.
-const DISPATCH: &str = "crates/ui-egui/src/lib.rs";
-
-/// The byte range of `run_ui` in the dispatch file's `text`: from its signature to the first line
-/// that is only an indented closing brace (rustfmt puts a method's at four spaces), with `\n` or
-/// `\r\n` line ends.
-fn run_ui_range(text: &str) -> std::ops::Range<usize> {
-    let Some(start) = text.find("fn run_ui(") else { panic!("{DISPATCH} has no `fn run_ui(`") };
-    let ends_line = |at: usize| matches!(text.as_bytes().get(at), Some(b'\n' | b'\r'));
-    let end = text[start..].match_indices("\n    }").map(|(n, m)| start + n + m.len()).find(|&at| ends_line(at));
-    let Some(end) = end else { panic!("the end of `run_ui` in {DISPATCH} not found") };
-    start..end
-}
 
 /// The repository's root.
 fn root() -> PathBuf {
@@ -84,7 +63,7 @@ fn sources(dir: &Path, out: &mut Vec<PathBuf>) {
 
 /// A piece of Rust source that matters here: a string literal's text (undecoded), a word, or one
 /// punctuation character. Comments, char literals, lifetimes and whitespace make none, and only
-/// the words and punctuation [`non_test`] and [`is_arm`] look at are kept.
+/// the words and punctuation [`non_test`] looks at are kept.
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Tok<'a> {
     Str(&'a str),
@@ -95,13 +74,12 @@ enum Tok<'a> {
 /// A source token and the byte offset it starts at.
 type Lexed<'a> = (usize, Tok<'a>);
 
-/// The words [`non_test`] and [`is_arm`] look at.
+/// The words [`non_test`] looks at.
 const KEPT_WORDS: &[&str] = &[
     "cfg",
     "test",
     "all",
     "any",
-    "if",
     "macro_rules",
     "pub",
     "mod",
@@ -209,7 +187,7 @@ fn lex(text: &str) -> Vec<Lexed<'_>> {
                 i += 1;
             }
         } else {
-            if matches!(c, b'#' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b';' | b',' | b'|' | b'=' | b'>') {
+            if matches!(c, b'#' | b'[' | b']' | b'(' | b')' | b'{' | b'}' | b';') {
                 out.push((i, Tok::Punct(char::from(c))));
             }
             i += 1;
@@ -323,78 +301,17 @@ fn non_test(tokens: Vec<Lexed<'_>>) -> Vec<Lexed<'_>> {
     kept
 }
 
-/// Whether the string at `tokens[at - 1]` is (one of the alternatives of) a match arm: followed,
-/// through any more `| "…"` alternatives, by `=>` or an `if` guard. A list in `matches!(…)` ends
-/// in a bracket and isn't one.
-fn is_arm(tokens: &[Lexed<'_>], mut at: usize) -> bool {
-    loop {
-        match (tokens.get(at), tokens.get(at + 1)) {
-            (Some((_, Tok::Punct('='))), Some((_, Tok::Punct('>')))) => return true,
-            (Some((_, Tok::Word(w))), _) if *w == "if" => return guard_ends_in_arrow(tokens, at + 1),
-            (Some((_, Tok::Punct('|'))), Some((_, Tok::Str(_)))) => at += 2,
-            _ => return false,
-        }
-    }
-}
-
-/// Whether the guard that starts at `from` is followed by `=>` before the delimiter around it
-/// closes: a match arm's guard, not the guard of a `matches!(id, "x" if cond)`.
-fn guard_ends_in_arrow(tokens: &[Lexed<'_>], from: usize) -> bool {
-    let mut open = 0usize;
-    for (n, (_, tok)) in tokens.iter().enumerate().skip(from) {
-        match tok {
-            Tok::Punct('(' | '[' | '{') => open += 1,
-            Tok::Punct(')' | ']' | '}') => {
-                if open == 0 {
-                    return false;
-                }
-                open -= 1;
-            }
-            Tok::Punct(';') if open == 0 => return false,
-            Tok::Punct('=') if open == 0 && matches!(tokens.get(n + 1), Some((_, Tok::Punct('>')))) => return true,
-            _ => {}
-        }
-    }
-    false
-}
-
-/// An id-shaped string literal: its byte offset, its text, whether it is a match arm, and how many
-/// braces were open where it stands.
-type Literal<'a> = (usize, &'a str, bool, usize);
-
-/// The id-shaped string literals in the non-test code of `text`. Id-shaped is dotted words, the
-/// first a lower-case word, none empty; one ending in a dot is a prefix (`"ui.pane."`), not an id.
-fn literals(text: &str) -> Vec<Literal<'_>> {
-    let tokens = non_test(lex(text));
-    let (mut out, mut depth) = (Vec::new(), 0usize);
-    for (n, (at, tok)) in tokens.iter().enumerate() {
-        let s = match *tok {
-            Tok::Punct('{') => {
-                depth += 1;
-                continue;
-            }
-            Tok::Punct('}') => {
-                depth = depth.saturating_sub(1);
-                continue;
-            }
-            Tok::Str(s) => s,
-            _ => continue,
-        };
-        let words_ok = s.split('.').all(|w| !w.is_empty() && w.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
-        if words_ok && s.contains('.') && s.bytes().next().is_some_and(|c| c.is_ascii_lowercase()) {
-            out.push((*at, s, is_arm(&tokens, n + 1), depth));
-        }
-    }
-    out
-}
-
-/// The `ui.*` ids that are arms of the dispatch `match` within `range` of the file the `literals`
-/// are from: of the arms there, those at the least depth, since an inner `match` has more braces
-/// open (`let cmd = match id { "ui.copy" => "edit.copy", … }` inside an arm handles nothing).
-fn dispatch_arms<'a>(literals: &[Literal<'a>], range: std::ops::Range<usize>) -> HashSet<&'a str> {
-    let arms: Vec<_> = literals.iter().filter(|(at, id, arm, _)| *arm && id.starts_with("ui.") && range.contains(at)).collect();
-    let top = arms.iter().map(|(_, _, _, depth)| *depth).min();
-    arms.iter().filter(|(_, _, _, depth)| Some(*depth) == top).map(|(_, id, _, _)| *id).collect()
+/// The id-shaped string literals in the non-test code of `text`, with their byte offsets.
+/// Id-shaped is dotted words, the first a lower-case word, none empty. A trailing dot marks a prefix.
+fn literals(text: &str) -> Vec<(usize, &str)> {
+    non_test(lex(text))
+        .into_iter()
+        .filter_map(|(at, token)| {
+            let Tok::Str(s) = token else { return None };
+            let words_ok = s.split('.').all(|w| !w.is_empty() && w.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_'));
+            (words_ok && s.contains('.') && s.bytes().next().is_some_and(|c| c.is_ascii_lowercase())).then_some((at, s))
+        })
+        .collect()
 }
 
 /// The scan reads Rust as the compiler does: a literal in a comment or after a test module, in a
@@ -447,7 +364,7 @@ fn run(id: &str) {
 }
 "####;
     let found = literals(text);
-    let ids: Vec<&str> = found.iter().map(|(_, id, _, _)| *id).collect();
+    let ids: Vec<&str> = found.iter().map(|&(_, id)| id).collect();
     assert_eq!(
         ids,
         [
@@ -473,25 +390,19 @@ fn run(id: &str) {
         ],
         "{found:?}"
     );
-    let arms: Vec<&str> = found.iter().filter(|(_, _, arm, _)| *arm).map(|(_, id, _, _)| *id).collect();
-    assert_eq!(arms, ["ui.one", "ui.two", "ui.three", "ui.outer", "ui.inner", "ui.active"]);
-    // The dispatch is the outer match: not the inner one, and not a string that follows `=>`.
-    let mut dispatch: Vec<&str> = dispatch_arms(&found, 0..text.len()).into_iter().collect();
-    dispatch.sort_unstable();
-    assert_eq!(dispatch, ["ui.one", "ui.outer", "ui.three", "ui.two"]);
     assert_eq!(line_of(text, found[3].0), 12, "the line of a literal after a test module");
-    // `run_ui` ends at its closing brace whether the file has LF or CRLF line ends.
-    let crlf = "impl A {\r\n    fn run_ui(&mut self) {\r\n        x\r\n    }\r\n}\r\n";
-    assert_eq!(&crlf[run_ui_range(crlf)], "fn run_ui(&mut self) {\r\n        x\r\n    }");
 }
 
 #[test]
 fn command_ids_in_hand_kept_lists_are_registered() {
     let commands = rustgis_engine::cmd::all();
-    let ids: HashSet<&str> = commands.iter().map(|c| c.id).collect();
-    let mut namespaces: BTreeSet<&str> = ids.iter().filter_map(|id| id.split('.').next()).collect();
-    namespaces.insert("ui");
-    assert!(ids.len() > 500, "the registry has {} commands", ids.len());
+    assert!(commands.len() > 500, "the engine registry has {} commands", commands.len());
+    let mut ids: HashSet<&str> = commands.iter().map(|c| c.id).collect();
+    for id in rustgis_ui_egui::ui_command_ids() {
+        assert!(id.starts_with("ui."), "UI command {id} must start with ui.");
+        assert!(ids.insert(id), "duplicate UI command id {id}");
+    }
+    let namespaces: BTreeSet<&str> = ids.iter().filter_map(|id| id.split('.').next()).collect();
     let ends_like_a_file = ids.iter().filter(|id| id.rsplit('.').next().is_some_and(|w| NOT_IDS.contains(&w))).collect::<Vec<_>>();
     assert!(ends_like_a_file.is_empty(), "registered ids end in a word NOT_IDS treats as a file or host name: {ends_like_a_file:?}");
 
@@ -512,36 +423,21 @@ fn command_ids_in_hand_kept_lists_are_registered() {
     }
     files.sort();
     assert!(files.len() > 200, "the scan found {} source files", files.len());
-    // Each file is read once and lexed once, whatever lists of ids it holds.
-    let texts: Vec<(String, String)> = files
-        .iter()
-        .map(|f| {
-            let text = std::fs::read_to_string(f).unwrap_or_else(|e| panic!("{}: {e}", f.display()));
-            (f.strip_prefix(&root).unwrap_or(f).display().to_string().replace('\\', "/"), text)
-        })
-        .collect();
-    let found: Vec<(&str, &str, Vec<Literal<'_>>)> =
-        texts.iter().map(|(name, text)| (name.as_str(), text.as_str(), literals(text))).collect();
-
-    // The `ui.*` commands the app handles: those with a match arm in the dispatch in `run_ui` (an arm
-    // elsewhere, such as one that picks an icon or an inner `match`, handles nothing).
-    let ui_arms: HashSet<&str> =
-        found.iter().filter(|(file, _, _)| *file == DISPATCH).flat_map(|(_, text, l)| dispatch_arms(l, run_ui_range(text))).collect();
-    assert!(ui_arms.len() > 100, "the scan found {} ui commands with an arm", ui_arms.len());
-
     let (mut seen, mut exempt_seen, mut dangling) = (0, HashSet::new(), Vec::new());
-    for (file, text, literals) in &found {
-        for (at, word, _, _) in literals {
+    for path in files {
+        let text = std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("{}: {e}", path.display()));
+        for (at, word) in literals(&text) {
             let namespace = word.split('.').next().unwrap_or("");
             let last = word.rsplit('.').next().unwrap_or("");
             if !namespaces.contains(namespace) || NOT_IDS.contains(&last) {
                 continue;
             }
             seen += 1;
-            if let Some((id, _)) = EXEMPT.iter().find(|(id, _)| id == word) {
+            if let Some((id, _)) = EXEMPT.iter().find(|(id, _)| *id == word) {
                 exempt_seen.insert(*id);
-            } else if !(ids.contains(word) || ui_arms.contains(word)) {
-                dangling.push(format!("{file}:{}: \"{word}\"", line_of(text, *at)));
+            } else if !ids.contains(word) {
+                let file = path.strip_prefix(&root).unwrap_or(&path).display().to_string().replace('\\', "/");
+                dangling.push(format!("{file}:{}: \"{word}\"", line_of(&text, at)));
             }
         }
     }
