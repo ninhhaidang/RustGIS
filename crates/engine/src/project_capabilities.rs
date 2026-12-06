@@ -480,6 +480,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-halo", command_uses_legend_halo),
     ("layout-element-rotation", command_uses_element_rotation),
     ("layout-grid-halo", command_uses_grid_halo),
+    ("layout-grid-labels-outside", command_puts_grid_labels_outside),
     ("blank-paper", command_uses_blank_paper),
     ("blank-paper-white", command_uses_white_blank_paper),
     ("layout-frame-border", command_uses_frame_border),
@@ -2022,6 +2023,30 @@ fn command_uses_grid_halo(id: &str, params: &Value) -> bool {
     }
 }
 
+fn grids_with_labels_outside(e: &rustgis_map::layout::Element) -> bool {
+    e.kind.grid_has_outside_position()
+}
+
+/// A layout command that puts a grid's labels outside its frame (`labelPosition`, in a grid's own
+/// keys or a `"grid"` object): an older reader draws them inside.
+fn command_puts_grid_labels_outside(id: &str, params: &Value) -> bool {
+    let outside = |p: &Value| {
+        p.get("labelPosition").and_then(Value::as_str).and_then(rustgis_map::layout::LabelPosition::from_name)
+            == Some(rustgis_map::layout::LabelPosition::Outside)
+    };
+    match id {
+        "layout.addElement" => {
+            params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case("grid"))
+                && params.get("off").and_then(crate::cmd::bool_value) != Some(true)
+                && outside(params)
+        }
+        "layout.update" => params.get("grid").is_some_and(outside),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"label_position"], grids_with_labels_outside),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_puts_grid_labels_outside)),
+        _ => false,
+    }
+}
+
 /// Whether a `layout.addElement` of a `kind` element turns its halo on.
 fn adds_with_halo(params: &Value, kind: &str) -> bool {
     params.get("kind").and_then(Value::as_str).is_some_and(|k| k.trim().eq_ignore_ascii_case(kind))
@@ -2753,6 +2778,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(legends_with_halo), "layout-legend-halo"),
         (elements().any(turned_elements), "layout-element-rotation"),
         (elements().any(grids_with_halo), "layout-grid-halo"),
+        (elements().any(grids_with_labels_outside), "layout-grid-labels-outside"),
         (elements().any(|e| e.kind.has_custom_border()), "layout-frame-border"),
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
@@ -3291,6 +3317,9 @@ mod tests {
             "layout-grid-halo" if wanted => {
                 s.run("layout.addElement", &json!({"kind": "grid", "halo": false})).unwrap();
             }
+            "layout-grid-labels-outside" if wanted => {
+                s.run("layout.addElement", &json!({"kind": "grid", "labelPosition": "outside"})).unwrap();
+            }
             "label-obstacles" if wanted => {
                 let points = rustgis_data::Dataset::new("pts", rustgis_data::GeometryType::Point, Vec::new());
                 let id = s.map_mut().add_dataset(points);
@@ -3326,6 +3355,7 @@ mod tests {
             "layout-legend-halo",
             "layout-element-rotation",
             "layout-grid-halo",
+            "layout-grid-labels-outside",
         ];
         let mut listeners = Vec::new();
         for capability in checks {
@@ -3938,6 +3968,7 @@ mod tests {
             (&["layout-legend-halo"], "layout.addElement", json!({"kind": "legend", "halo": true})),
             (&["layout-element-rotation"], "layout.addElement", json!({"kind": "rectangle", "rotation": 30})),
             (&["layout-grid-halo"], "layout.addElement", json!({"kind": "grid", "halo": false})),
+            (&["layout-grid-labels-outside"], "layout.addElement", json!({"kind": "grid", "labelPosition": "outside"})),
         ];
         let mut covered = std::collections::BTreeSet::new();
         for (capability, id, params) in samples {
@@ -4245,6 +4276,7 @@ mod tests {
             "layout-legend-halo",
             "layout-scale-bar-division-value",
             "layout-grid-halo",
+            "layout-grid-labels-outside",
             "layout-frame-border",
             "layout-text-size",
             "layout-scale-bar-details",

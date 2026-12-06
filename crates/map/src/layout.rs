@@ -692,6 +692,7 @@ impl Layout {
         let mut next = self.elements.iter().map(|e| e.id).filter(|id| *id <= MAX_ID).max().unwrap_or(0).saturating_add(1);
         let mut changed = Vec::with_capacity(self.elements.len());
         let mut mgrs_off = 0usize;
+        let mut label_positions_unread = 0usize;
         let mut styles_unread = 0usize;
         let mut halos_unread = 0usize;
         let mut turns_dropped = 0usize;
@@ -806,6 +807,14 @@ impl Layout {
                             GridKind::Measured => step.clamp(MIN_MEASURED_STEP, MAX_MEASURED_STEP),
                         };
                         g.tick_length = finite_or(g.tick_length, tick_length()).clamp(0.0, MAX_TICK_MM);
+                        if g.label_position == LabelPosition::Unread {
+                            g.label_position = LabelPosition::Inside;
+                            label_positions_unread = label_positions_unread.saturating_add(1);
+                            // (Counted and said on its own: not an adjusted element too.)
+                            if let ElementKind::MapFrame { grid: Some(b), .. } = &mut before.kind {
+                                b.label_position = LabelPosition::Inside;
+                            }
+                        }
                         // MGRS labels name a WGS 84 UTM zone's squares, on a measured grid: on a
                         // graticule, or with another system named (only a hand-edited file has
                         // either), they are left off, and counted on their own.
@@ -1070,6 +1079,7 @@ impl Layout {
             page_adjusted: usize::from(page_adjusted),
             series_removed: usize::from(series_removed),
             mgrs_off,
+            label_positions_unread,
             styles_unread,
             halos_unread,
             turns_dropped,
@@ -1106,6 +1116,8 @@ pub struct LayoutRepairs {
     /// Map frames whose grid had MGRS labels on a graticule or over a system other than a WGS 84
     /// UTM zone, turned off.
     pub mgrs_off: usize,
+    /// Map frames whose grid's label position couldn't be read, left inside.
+    pub label_positions_unread: usize,
     /// Elements whose font name couldn't be kept as the file had it, left without one.
     pub fonts_unread: usize,
 }

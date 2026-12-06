@@ -298,6 +298,10 @@ mod layout_legend_halo;
 #[path = "tests/layout_grid_halo.rs"]
 mod layout_grid_halo;
 
+/// A layout grid's labels outside its map frame (#3847).
+#[path = "tests/layout_grid_labels_outside.rs"]
+mod layout_grid_labels_outside;
+
 /// A halo a file gives that can't be read (#3722).
 #[path = "tests/layout_halo_damage.rs"]
 mod layout_halo_damage;

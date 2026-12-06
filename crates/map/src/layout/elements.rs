@@ -1091,6 +1091,12 @@ impl ElementKind {
         matches!(self, ElementKind::MapFrame { grid: Some(g), .. } if g.has_own_halo())
     }
 
+    /// Whether this is a frame whose grid's labels are set outside it, drawn or off (#3847): an
+    /// older reader would draw them inside and save it again without.
+    pub fn grid_has_outside_position(&self) -> bool {
+        matches!(self, ElementKind::MapFrame { grid: Some(g), .. } if g.label_position == LabelPosition::Outside)
+    }
+
     /// Whether this is a legend with its halo on (#3722): an older reader would draw it
     /// without and save it again without.
     pub fn legend_uses_halo(&self) -> bool {

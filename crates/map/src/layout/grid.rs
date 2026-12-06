@@ -35,6 +35,10 @@ pub struct Grid {
     /// Vertical runs the left and right labels along their edge.
     #[serde(default)]
     pub label_orientation: Orientation,
+    /// Inside the frame, over the map, or outside it on the page; inside unless set, and left out
+    /// then, so layouts saved before keep their bytes.
+    #[serde(default, deserialize_with = "de_label_position", skip_serializing_if = "LabelPosition::is_inside")]
+    pub label_position: LabelPosition,
     /// A graticule, or a measured grid.
     #[serde(default, skip_serializing_if = "GridKind::is_graticule")]
     pub kind: GridKind,
@@ -79,6 +83,40 @@ fn is_grid_halo(halo: &TextHalo) -> bool {
 
 fn de_grid_halo<'de, D: serde::Deserializer<'de>>(d: D) -> Result<TextHalo, D::Error> {
     super::text::de_halo_over(d, GRID_HALO)
+}
+
+/// Where a grid writes its edge labels.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LabelPosition {
+    #[default]
+    Inside,
+    Outside,
+    /// A file's value that couldn't be read: inside, until the load that counts it puts it so.
+    #[serde(skip)]
+    Unread,
+}
+
+impl LabelPosition {
+    pub fn from_name(s: &str) -> Option<LabelPosition> {
+        let s = s.trim();
+        [("inside", LabelPosition::Inside), ("outside", LabelPosition::Outside)]
+            .into_iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(s))
+            .map(|(_, position)| position)
+    }
+
+    pub(super) fn is_inside(&self) -> bool {
+        *self != LabelPosition::Outside
+    }
+}
+
+fn de_label_position<'de, D: serde::Deserializer<'de>>(d: D) -> Result<LabelPosition, D::Error> {
+    Ok(match serde_json::Value::deserialize(d)? {
+        serde_json::Value::Null => LabelPosition::Inside,
+        serde_json::Value::String(s) => LabelPosition::from_name(&s).unwrap_or(LabelPosition::Unread),
+        _ => LabelPosition::Unread,
+    })
 }
 
 /// What a grid's lines are.
@@ -168,6 +206,7 @@ impl Default for Grid {
             hemisphere: true,
             edges: GridEdges::default(),
             label_orientation: Orientation::default(),
+            label_position: LabelPosition::Inside,
             kind: GridKind::Graticule,
             crs: None,
             short: false,
@@ -192,6 +231,11 @@ pub(super) fn grid_width() -> f64 {
 }
 
 impl Grid {
+    /// Whether it writes its edge labels on the page, outside its frame.
+    pub fn labels_outside(&self) -> bool {
+        self.labels && self.label_position == LabelPosition::Outside
+    }
+
     /// Whether its halo is one of its own rather than [`GRID_HALO`], its labels' usual border.
     pub fn has_own_halo(&self) -> bool {
         !is_grid_halo(&self.halo)

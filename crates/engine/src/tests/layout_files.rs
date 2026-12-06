@@ -147,6 +147,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("legend-level-style", include_str!("../../../../schema/fixtures/layout_legend_level_style.rgis")),
         ("legend-halo", include_str!("../../../../schema/fixtures/layout_legend_halo.rgis")),
         ("grid-halo", include_str!("../../../../schema/fixtures/layout_grid_halo.rgis")),
+        ("grid-labels-outside", include_str!("../../../../schema/fixtures/layout_grid_labels_outside.rgis")),
         ("legend-level-size", include_str!("../../../../schema/fixtures/layout_legend_level_size.rgis")),
         ("legend-nested-sizes", include_str!("../../../../schema/fixtures/layout_legend_nested_sizes.rgis")),
         ("extent-indicators", include_str!("../../../../schema/fixtures/layout_extent_indicators.rgis")),

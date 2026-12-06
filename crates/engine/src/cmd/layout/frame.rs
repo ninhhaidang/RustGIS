@@ -152,6 +152,9 @@ pub(in crate::cmd::layout) fn grid_params(p: &Value, base: Grid) -> Result<Grid,
     if let Some(o) = orientation_of(p, "labelOrientation")? {
         g.label_orientation = o;
     }
+    if let Some(v) = given_name(p, "labelPosition", "inside or outside")? {
+        g.label_position = LabelPosition::from_name(v).ok_or_else(|| format!("unknown labelPosition '{v}' (inside or outside)"))?;
+    }
     Ok(g)
 }
 

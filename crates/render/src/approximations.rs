@@ -34,6 +34,8 @@ pub(crate) enum Detail {
         subject: String,
         missing: MissingGlyphs,
     },
+    /// The map frames whose grid labels outside them run off the page, as each is named (#3847).
+    GridLabelsCut(BTreeSet<String>),
 }
 
 impl Detail {
@@ -41,6 +43,18 @@ impl Detail {
         match self {
             Self::Text(text) => Note::plain(text),
             Self::Loss(code, text) => Note::loss(code, text),
+            Self::GridLabelsCut(frames) => {
+                let named = frames.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+                let more = frames.len().saturating_sub(10);
+                let more = if more > 0 { format!(" and {more} more") } else { String::new() };
+                Note::loss(
+                    LossCode::DroppedOffPage,
+                    format!(
+                        "grid labels of {} map frame(s) run off the page, so they are cut off: {named}{more}; moving a frame in from the page's edge would show them",
+                        frames.len()
+                    ),
+                )
+            }
             Self::Glyphs { subject, missing } => {
                 let sample = missing.chars.iter().take(8).map(|c| format!("U+{:04X}", u32::from(*c))).collect::<Vec<_>>().join(", ");
                 let count = if missing.more { format!("at least {}", missing.chars.len()) } else { missing.chars.len().to_string() };
@@ -142,8 +156,10 @@ impl Relay {
 /// end of `to`; other entries are turned away (returns `false`).
 fn add(to: &mut Vec<Entry>, entry: Entry) -> bool {
     if let Some((_, detail)) = to.iter_mut().find(|(k, _)| *k == entry.0) {
-        if let (Detail::Glyphs { missing, .. }, Detail::Glyphs { missing: other, .. }) = (detail, entry.1) {
-            missing.merge(other);
+        match (detail, entry.1) {
+            (Detail::Glyphs { missing, .. }, Detail::Glyphs { missing: other, .. }) => missing.merge(other),
+            (Detail::GridLabelsCut(frames), Detail::GridLabelsCut(other)) => frames.extend(other),
+            _ => {}
         }
         return true;
     }
@@ -180,6 +196,15 @@ pub(crate) fn note(key: String, text: String) {
 /// [`note`], for a loss: said with its `code`.
 pub(crate) fn note_loss(key: String, code: LossCode, text: String) {
     if !SAID.with(|s| add(&mut s.borrow_mut(), (key, Detail::Loss(code, text)))) {
+        turn_away(1);
+    }
+}
+
+/// Notes the map frame `named` as drawn with grid labels outside it cut by the page: one loss for
+/// every such frame, counting them (#3847).
+pub(crate) fn grid_labels_cut(named: String) {
+    let entry = ("\0grid labels cut".to_string(), Detail::GridLabelsCut(BTreeSet::from([named])));
+    if !SAID.with(|s| add(&mut s.borrow_mut(), entry)) {
         turn_away(1);
     }
 }

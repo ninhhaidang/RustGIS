@@ -198,6 +198,9 @@ pub(super) struct GridPlan {
     label_px: f32,
     vertical: bool,
     labels: Vec<PlannedLabel>,
+    /// Its edge labels are outside the frame (#3847): [`GridPlan::paint_outside`] draws them on
+    /// the page, and nothing in the frame keeps clear of them.
+    outside: bool,
     /// `None` for the usual border. For a halo of the grid's own, what it draws behind its labels
     /// and square names: a colour and a width in points, or `None` when it is off.
     own_halo: Option<Option<(Rgba, f64)>>,
@@ -215,7 +218,8 @@ impl GridPlan {
     /// The labels kept: each one's edge and its box in points (left, top, right, bottom).
     pub(super) fn boxes(&self) -> Vec<(Edge, [f32; 4])> {
         let ppp = self.ppp;
-        let boxes = self.labels.iter().map(|l| {
+        let inside = if self.outside { &[][..] } else { &self.labels[..] };
+        let boxes = inside.iter().map(|l| {
             let ((cx, cy), (hw, hh)) = (l.centre, l.half);
             (l.edge, [(cx - hw) / ppp, (cy - hh) / ppp, (cx + hw) / ppp, (cy + hh) / ppp])
         });
@@ -237,31 +241,90 @@ impl GridPlan {
         covered.into_iter().map(|[l, t, r, b]| [l - reach, t - reach, r + reach, b + reach]).collect()
     }
 
-    /// Draws the lines, the MGRS square names and the labels on `pm`, in that order.
+    /// Draws on `pm` the lines, the MGRS square names and the labels inside the frame, in that
+    /// order.
     pub(super) fn paint(&self, pm: &mut Canvas) {
         if let Some(p) = &self.path {
             let stroke = Stroke { width: self.line_width.max(0.0) * self.ppp, ..Stroke::default() };
             pm.stroke_path(p, &paint(self.line_color, 1.0), &stroke, Transform::identity(), None);
         }
-        // The usual border is drawn with its letters; a halo of the grid's own goes all round
-        // them, every one before any letters, so a wide one covers no neighbour's.
-        let passes = match self.own_halo {
-            None => vec![LabelPass::Usual],
-            Some(own) => own.map(|h| LabelPass::Halo(h, self.ppp)).into_iter().chain([LabelPass::Letters]).collect(),
-        };
-        for pass in passes {
+        for pass in self.passes() {
             for (s, x, y) in &self.squares {
                 grid_text(pm, s, (x * self.ppp, y * self.ppp), self.mgrs_px, true, pass);
             }
-            for l in &self.labels {
-                let (cx, cy) = l.centre;
-                if matches!(l.edge, Edge::Left | Edge::Right) && self.vertical {
-                    rotated_text(pm, &l.text, cx, cy, self.label_px, pass);
-                } else {
-                    grid_text(pm, &l.text, (cx, cy), self.label_px, false, pass);
+            if !self.outside {
+                for l in &self.labels {
+                    self.paint_label(pm, l, l.centre, pass);
                 }
             }
         }
+    }
+
+    /// Draws labels that go outside the frame on the page's canvas, where the frame's top left is
+    /// at `origin`, each `push` pixels further out, past the frame's border.
+    pub(super) fn paint_outside(&self, pm: &mut Canvas, origin: (f32, f32), push: f32) {
+        if !self.outside {
+            return;
+        }
+        for pass in self.passes() {
+            for l in &self.labels {
+                self.paint_label(pm, l, l.placed(origin, push), pass);
+            }
+        }
+    }
+
+    /// The box in pixels round every label [`GridPlan::paint_outside`] draws with these, as left,
+    /// top, right and bottom; `None` when it draws none.
+    pub(super) fn outside_reach(&self, origin: (f32, f32), push: f32) -> Option<[f32; 4]> {
+        if !self.outside {
+            return None;
+        }
+        let boxes = self.labels.iter().map(|l| {
+            let ((cx, cy), (hw, hh)) = (l.placed(origin, push), l.half);
+            let pad = self.own_halo_pad(l.edge);
+            [cx - hw - pad, cy - hh - pad, cx + hw + pad, cy + hh + pad]
+        });
+        boxes.reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+    }
+
+    /// How far in pixels a halo of the grid's own reaches past the box of a label on `edge`; the
+    /// usual border is already in it.
+    fn own_halo_pad(&self, edge: Edge) -> f32 {
+        let Some((_, width)) = self.own_halo.flatten() else { return 0.0 };
+        let reach = text::halo_reach_px(width as f32, self.ppp);
+        // As [`rotated_text`] pads a side label run along its edge.
+        if matches!(edge, Edge::Left | Edge::Right) && self.vertical { reach.ceil() + 1.0 } else { reach }
+    }
+
+    /// The usual border is drawn with its letters; a halo of the grid's own goes all round them,
+    /// every one before any letters, so a wide one covers no neighbour's.
+    fn passes(&self) -> Vec<LabelPass> {
+        match self.own_halo {
+            None => vec![LabelPass::Usual],
+            Some(own) => own.map(|h| LabelPass::Halo(h, self.ppp)).into_iter().chain([LabelPass::Letters]).collect(),
+        }
+    }
+
+    fn paint_label(&self, pm: &mut Canvas, l: &PlannedLabel, (cx, cy): (f32, f32), pass: LabelPass) {
+        if matches!(l.edge, Edge::Left | Edge::Right) && self.vertical {
+            rotated_text(pm, &l.text, cx, cy, self.label_px, pass);
+        } else {
+            grid_text(pm, &l.text, (cx, cy), self.label_px, false, pass);
+        }
+    }
+}
+
+impl PlannedLabel {
+    /// Its centre on a canvas where the frame's top left is at `origin`, `push` pixels further out
+    /// from its edge.
+    fn placed(&self, (x, y): (f32, f32), push: f32) -> (f32, f32) {
+        let (dx, dy) = match self.edge {
+            Edge::Top => (0.0, -push),
+            Edge::Bottom => (0.0, push),
+            Edge::Left => (-push, 0.0),
+            Edge::Right => (push, 0.0),
+        };
+        (self.centre.0 + x + dx, self.centre.1 + y + dy)
     }
 }
 
@@ -426,7 +489,9 @@ pub(super) fn plan_grid(size: (f32, f32), map: &Map, view: &View, g: &Grid, comm
         draw_line(&mut pb, pts, label, lon);
     }
     let path = pb.finish();
-    // Labels sit just inside the frame, past the ticks.
+    // Labels sit just inside the frame, past the ticks, or just outside it.
+    let outside = g.labels_outside();
+    let gap = 3.0 * unit;
     let inset = tick + 3.0 * unit;
     let along = |edge: Edge, s: &str| match edge {
         Edge::Left | Edge::Right if !vertical => label_px,
@@ -435,6 +500,10 @@ pub(super) fn plan_grid(size: (f32, f32), map: &Map, view: &View, g: &Grid, comm
     // How far a label reaches in from its edge: past the inset, its height, or a side's flat
     // label its width.
     let across = |edge: Edge, s: &str| {
+        // Outside, none reaches into the frame, however long.
+        if outside {
+            return 0.0;
+        }
         inset
             + match edge {
                 Edge::Left | Edge::Right if !vertical => text::measure(s, label_px / 1.33, false),
@@ -449,6 +518,12 @@ pub(super) fn plan_grid(size: (f32, f32), map: &Map, view: &View, g: &Grid, comm
         let halo = (label_px * 0.09).max(1.0);
         let (flat, upright) = ((tw / 2.0 + halo, label_px * 0.6), (label_px * 0.6, tw / 2.0 + halo));
         let (cx, cy, (hw, hh)) = match edge {
+            Edge::Top if outside => (at, -gap - flat.1, flat),
+            Edge::Bottom if outside => (at, ph + gap + flat.1, flat),
+            Edge::Left if outside && vertical => (-gap - upright.0, at, upright),
+            Edge::Right if outside && vertical => (pw + gap + upright.0, at, upright),
+            Edge::Left if outside => (-gap - flat.0, at, flat),
+            Edge::Right if outside => (pw + gap + flat.0, at, flat),
             Edge::Top => (at, inset + label_px * 0.4, flat),
             Edge::Bottom => (at, ph - inset - label_px * 0.4, flat),
             Edge::Left if vertical => (inset + label_px * 0.4, at, upright),
@@ -468,6 +543,7 @@ pub(super) fn plan_grid(size: (f32, f32), map: &Map, view: &View, g: &Grid, comm
         label_px,
         vertical,
         labels: planned,
+        outside,
         own_halo: g.has_own_halo().then(|| g.halo.drawn(GRID_LABEL_INK)),
     })
 }

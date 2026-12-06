@@ -3,6 +3,7 @@ use super::*;
 mod colorbar_labels;
 mod element_rotation;
 mod grid_halo;
+mod grid_labels_outside;
 mod legend_breaks;
 mod legend_flush;
 mod legend_font;

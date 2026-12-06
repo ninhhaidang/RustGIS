@@ -1095,6 +1095,7 @@ fn hostile_layouts_are_repaired() {
             page_adjusted: 1,
             series_removed: 1,
             mgrs_off: 0,
+            label_positions_unread: 0,
             styles_unread: 0,
             halos_unread: 0,
             turns_dropped: 0,
