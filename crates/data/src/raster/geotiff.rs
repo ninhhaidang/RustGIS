@@ -6700,10 +6700,34 @@ mod tests {
         assert_eq!(r.bands[0].stats.count, 2);
         assert!(r.lost.iter().any(|l| l.loss == Some(crate::loss::LossCode::DroppedValue) && l.text.starts_with("1 value(s) scaled onto")));
         // A scale past f32's range: the values that overflow are counted.
+        // A scale past f32's range: the values that overflow have no value (NaN), and are said as
+        // dropped, not as rounded.
         let huge = r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">1e300</Item></GDALMetadata>"#;
         let mut r = read(std::io::Cursor::new(int16_tiff(&[1, 0, -9999, 2], Some(huge))), "huge").unwrap();
         r.to_physical();
-        assert_eq!(r.rounded, [2]);
+        assert!(r.rounded.is_empty(), "{:?}", r.rounded);
+        let d = &r.bands[0].data;
+        assert!(d[0].is_nan() && d[1] == 0.0 && d[2] == -9999.0 && d[3].is_nan(), "{d:?}");
+        assert_eq!(r.bands[0].stats.count, 1);
+        assert!(
+            r.lost.iter().any(|l| l.loss == Some(crate::loss::LossCode::DroppedValue) && l.text.starts_with("2 value(s) scaled past")),
+            "{:?}",
+            r.lost
+        );
+        // A scale so small that nonzero values become 0: said as rounded to 0, apart from the
+        // rounded count.
+        let tiny = r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">1e-50</Item></GDALMetadata>"#;
+        let mut r = read(std::io::Cursor::new(int16_tiff(&[1, 0, -9999, 2], Some(tiny))), "tiny").unwrap();
+        r.to_physical();
+        assert!(r.rounded.is_empty(), "{:?}", r.rounded);
+        assert_eq!(r.bands[0].data, [0.0, 0.0, -9999.0, 0.0]);
+        assert!(
+            r.lost
+                .iter()
+                .any(|l| l.loss == Some(crate::loss::LossCode::ChangedRounded) && l.text.starts_with("2 nonzero value(s) scaled to 0")),
+            "{:?}",
+            r.lost
+        );
     }
 
     /// A sidecar's scale of 1 and offset of 0 replace the file's own pair: the values are as
@@ -6723,6 +6747,26 @@ mod tests {
         assert!(r.lost.is_empty() && r.pending_scales().is_empty(), "{:?}", r.lost);
         assert!(r.to_physical().is_empty());
         assert_eq!((r.data_type.as_str(), r.bands[0].data[0]), ("Int16", 10.0));
+    }
+
+    /// A sidecar whose pair for a band isn't a number cancels the file's own scale for that band:
+    /// the band keeps its stored values, as the sidecar's notice says.
+    #[test]
+    fn a_sidecars_pair_that_isnt_a_number_cancels_the_files_scale() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("plain.tif");
+        let tag = r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">0.5</Item></GDALMetadata>"#;
+        std::fs::write(&path, int16_tiff(&[10, -9999, 20, 30], Some(tag))).unwrap();
+        std::fs::write(
+            dir.path().join("plain.tif.aux.xml"),
+            r#"<PAMDataset><PAMRasterBand band="1"><Scale>2oops</Scale></PAMRasterBand></PAMDataset>"#,
+        )
+        .unwrap();
+        let mut r = super::super::read_path(&path).unwrap();
+        assert!(r.pending_scales().is_empty(), "{:?}", r.pending_scales());
+        assert!(r.lost.iter().any(|l| l.text.contains("keep their stored values")), "{:?}", r.lost);
+        assert!(r.to_physical().is_empty());
+        assert_eq!(r.bands[0].data[0], 10.0);
     }
 
     /// A raster with an alpha band isn't scaled: its alpha's range follows the stored type, which
@@ -6766,15 +6810,17 @@ mod tests {
     fn scaling_counts_rounding_once_and_keeps_statistics_true() {
         use super::super::pam::{Pam, PamBand};
         let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
-        let huge = Pam { bands: vec![PamBand { band: 1, scale: Some(1e300), ..PamBand::default() }], ..Pam::default() };
+        // 16,777,216 × 0.3 doesn't come back from its f32; 1 × 0.3 and 3 × 0.3 do.
+        let third = Pam { bands: vec![PamBand { band: 1, scale: Some(0.3), ..PamBand::default() }], ..Pam::default() };
         let mut r = Raster::new("ids", 2, 1, vec![vec![16_777_216.0, 1.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Int32").unwrap();
         r.rounded = vec![1];
-        r.apply_pam(&huge, "its GDAL metadata");
+        r.apply_pam(&third, "its GDAL metadata");
         r.to_physical();
         assert!(r.band_rounded(0) && r.rounded.is_empty() && r.rounded_some == [true], "{:?} {:?}", r.rounded, r.rounded_some);
         // Without rounding on reading, scaling's is counted.
-        let mut r = Raster::new("ids", 2, 1, vec![vec![3.0, 1.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Int32").unwrap();
-        r.apply_pam(&huge, "its GDAL metadata");
+        let mut r =
+            Raster::new("ids", 2, 1, vec![vec![16_777_216.0, 16_777_214.0]], gt, Crs::LonLat, None, ColorHint::Gray, "Int32").unwrap();
+        r.apply_pam(&third, "its GDAL metadata");
         r.to_physical();
         assert_eq!((r.rounded.as_slice(), r.rounded_some.as_slice()), (&[2][..], &[][..]));
         // An overview: 5 + 5 lands on no-data 10, so only 20 + 5 is left.
@@ -6785,6 +6831,39 @@ mod tests {
         r.to_physical();
         let st = &r.bands[0].stats;
         assert_eq!((st.count, st.min, st.max, st.mean), (1, 25.0, 25.0, 25.0));
+        // An overview whose own values all stay, but whose whole band holds one (-4999.5) that
+        // scaling by 2 takes onto no-data -9999: the whole band's statistics aren't kept.
+        let mut r = Raster::new("ov", 2, 1, vec![vec![1.0, 5.0]], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+        r.overview = Some((4, 2));
+        r.bands[0].stats.min = -4999.5;
+        r.bands[0].stats.mean = -1664.5;
+        let double = Pam { bands: vec![PamBand { band: 1, scale: Some(2.0), ..PamBand::default() }], ..Pam::default() };
+        r.apply_pam(&double, "its GDAL metadata");
+        r.to_physical();
+        let st = &r.bands[0].stats;
+        assert_eq!((st.count, st.min, st.max, st.mean), (2, 2.0, 10.0, 6.0));
+        // One whose range scaling can't take onto no-data keeps them, scaled.
+        let mut r = Raster::new("ov", 2, 1, vec![vec![1.0, 5.0]], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Float32").unwrap();
+        r.overview = Some((4, 2));
+        r.bands[0].stats.min = 0.5;
+        r.apply_pam(&double, "its GDAL metadata");
+        r.to_physical();
+        assert_eq!(r.bands[0].stats.min, 1.0);
+    }
+
+    /// A raster scaled is no longer a few bits a sample: a 1-bit band isn't drawn black and white.
+    #[test]
+    fn scaling_clears_the_sample_bits() {
+        use super::super::pam::{Pam, PamBand};
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 1.0, pixel_height: -1.0 };
+        let mut r = Raster::new("bits", 2, 1, vec![vec![0.0, 1.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+        r.sample_bits = Some(1);
+        r.apply_pam(
+            &Pam { bands: vec![PamBand { band: 1, scale: Some(3.0), ..PamBand::default() }], ..Pam::default() },
+            "its GDAL metadata",
+        );
+        r.to_physical();
+        assert_eq!((r.sample_bits, r.bands[0].data.as_slice()), (None, &[0.0, 3.0][..]));
     }
 
     /// A file turned by its world file keeps its bands' scales, still not applied until asked.
@@ -6817,6 +6896,6 @@ mod tests {
         assert!(r.lost.len() == 2 && r.lost.iter().all(|l| l.loss == Some(crate::loss::LossCode::DroppedScale)), "{:?}", r.lost);
         r.to_physical();
         // What wasn't a number stays said; the scale applied isn't a loss.
-        assert!(r.lost.len() == 1 && r.lost[0].text.contains("aren't numbers"), "{:?}", r.lost);
+        assert!(r.lost.len() == 1 && r.lost[0].text.contains("isn't a number"), "{:?}", r.lost);
     }
 }

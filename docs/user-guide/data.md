@@ -1705,6 +1705,18 @@ of value ranges isn't read, and is said). The band
 descriptions GDAL and rasterio write inside a GeoTIFF (its `GDAL_METADATA` tag) name its bands
 too, a sidecar's taking precedence; a table's names don't replace class names the GeoTIFF itself
 gives, or the sidecar's category names, and a table left unread that way is said.
+A band's scale and offset (GDAL's `scale` and `offset` items in the GeoTIFF's metadata, or
+`<Scale>` and `<Offset>` in its sidecar, which takes precedence) are applied as the raster is read:
+each value becomes `stored × scale + offset`, in the units the file says it means (WaPOR's
+evapotranspiration, stored in tenths of a millimetre, reads as millimetres), and the raster is
+`Float32`. Cells holding the no-data value keep it, and a value scaling takes onto it, or past the
+range of 32-bit floats, has no value and is said. A band whose values are classes or a colour
+table's indexes, every band of a raster with an alpha band, and a scale of 0 or one that isn't a
+number keep their stored values, and that is said. `"scaled": false` on Add Data and
+`layer.addUrl` keeps the stored values. A cloud-optimised GeoTIFF read in place keeps them too (its
+tiles are drawn as stored), and says so; a window of one (`"bbox"`) is scaled. A raster in a project
+saved before RustGIS applied scales opens as it was, with its stored values. A Zarr store's CF
+`scale_factor` and `add_offset` are applied as it is read, as before, whatever `"scaled"` says.
 Exporting a raster opened from an overview writes that overview; the results of adding and of
 exporting it (`layer.addData`, `share.exportRaster`) give the full size as `overviewOf`, so scripts
 and the MCP server see it too. A GeoTIFF read in place that is added before its overview is in

@@ -27,6 +27,12 @@ pub struct RasterLayer {
     /// in view as it draws (see [`set_in_place_reader`]).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub in_place: bool,
+    /// Its bands' scales and offsets (GDAL's metadata or a `.aux.xml` sidecar) are applied as its
+    /// pixels are read, so its values are in the units the file says they mean
+    /// ([`Raster::to_physical`]). A layer saved without it (every one saved before RustGIS read
+    /// them, and one read in place) keeps the values as stored.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub scaled: bool,
     /// `path` is a file on this computer read in place this session, as a web address's is: a
     /// tiled GeoTIFF too large to hold whole (#2761), found so each time it is read (see
     /// [`set_tiled_probe`]). Never saved: a project keeps it as the file it is.
@@ -331,8 +337,9 @@ impl RasterLayer {
         let sub = subdataset.or(self.subdataset.as_deref());
         // A large tiled GeoTIFF is read in place, as when it was added (#2761): its overview,
         // waited for (a repair or reload reads ahead of the window, natively); read whole when
-        // that can't be read after all.
-        let in_place = if sub.is_none() && self.crs.is_none() && self.placement.is_none() && probed_tiled(path) {
+        // that can't be read after all. A layer in physical units is read whole, as tiles read in
+        // place aren't scaled yet.
+        let in_place = if sub.is_none() && self.crs.is_none() && self.placement.is_none() && !self.scaled && probed_tiled(path) {
             read_in_place_now(path)
         } else {
             None
@@ -343,7 +350,9 @@ impl RasterLayer {
             None => {
                 // Not read whole for a read asked to stop (a Cancel, a project replaced).
                 rustgis_data::source::remote::check_still(&rustgis_data::source::remote::current_still())?;
-                self.read_placed(path, sub, false).map_err(|e| format!("{path}: {e}"))?
+                let mut whole = self.read_placed(path, sub, false).map_err(|e| format!("{path}: {e}"))?;
+                physical_units(&mut whole, self.scaled);
+                whole
             }
         };
         self.validate_replacement(&r, path)?;
@@ -355,6 +364,8 @@ impl RasterLayer {
         let mut layer = RasterLayer {
             path: Some(path.into()),
             in_place: false,
+            // Read whole, in the units the layer had; read in place, as stored (and said so).
+            scaled: self.scaled && !tiled,
             tiled,
             file_name: None,
             embedded: None,
@@ -416,6 +427,7 @@ impl RasterLayer {
         RasterLayer {
             path: Some(path.into()),
             in_place: false,
+            scaled: false,
             tiled: false,
             file_name: None,
             embedded: None,
@@ -478,6 +490,7 @@ impl RasterLayer {
         RasterLayer {
             path: None,
             in_place: false,
+            scaled: false,
             tiled: false,
             file_name: Some(file_name.into()),
             embedded: Some(bytes),
@@ -516,6 +529,12 @@ impl RasterLayer {
         RasterLayer { in_place: true, ..RasterLayer::from_path(raster, address) }
     }
 
+    /// The layer, marked as one whose bands' scales and offsets are applied when it is read again
+    /// ([`RasterLayer::scaled`]), as its pixels were when it was added.
+    pub fn with_scaled(self, scaled: bool) -> RasterLayer {
+        RasterLayer { scaled, ..self }
+    }
+
     /// A large tiled GeoTIFF on this computer read in place ([`RasterLayer::tiled`]), its overview
     /// `raster` read.
     pub fn tiled_file(raster: Raster, path: impl Into<String>) -> RasterLayer {
@@ -528,6 +547,7 @@ impl RasterLayer {
         RasterLayer {
             path: Some(address.into()),
             in_place: true,
+            scaled: false,
             tiled: false,
             file_name: None,
             embedded: None,
@@ -720,6 +740,9 @@ impl RasterLayer {
                 && self.subdataset.is_none()
                 && self.crs.is_none()
                 && self.placement.is_none()
+                // A layer saved in physical units is read whole again, as tiles read in place
+                // aren't scaled yet: its values keep their units.
+                && !self.scaled
                 && self.path.as_deref().is_some_and(probed_tiled);
         }
         // Read in place: its overview, by the reader the app installed; waited for natively when
@@ -749,7 +772,11 @@ impl RasterLayer {
                     self.error_said = false;
                     return Err(e);
                 }
-                Ok(()) => return Ok(()),
+                // Read in place, its values are as stored (and said so).
+                Ok(()) => {
+                    self.scaled = false;
+                    return Ok(());
+                }
             }
         }
         if self.embedded.is_none()
@@ -766,6 +793,7 @@ impl RasterLayer {
                 .to_string();
             let fetch_path = self.fetch_address().unwrap_or(std::borrow::Cow::Borrowed(path)).into_owned();
             let placement = self.placement;
+            let scaled = self.scaled;
             // A PDF's page, read again from the download.
             let page = self.subdataset.clone();
             let slot = Arc::new(Mutex::new(None));
@@ -784,7 +812,10 @@ impl RasterLayer {
                         .and_then(|bytes| {
                             rustgis_data::raster::read_shared_page(&name, Arc::new(bytes), page.as_deref(), placement.is_none())
                                 .and_then(|r| placed(r, placement))
-                                .map(Arc::new)
+                                .map(|mut r| {
+                                    physical_units(&mut r, scaled);
+                                    Arc::new(r)
+                                })
                                 .map_err(|e| e.to_string())
                         });
                     *land.lock().unwrap_or_else(|e| e.into_inner()) = Some(result);
@@ -808,7 +839,8 @@ impl RasterLayer {
             return Err("the raster has no source".into());
         };
         match r {
-            Ok(r) => {
+            Ok(mut r) => {
+                physical_units(&mut r, self.scaled);
                 self.forget_ignored_options();
                 self.repair_style(&r);
                 self.say_stored_values(&r);
@@ -1009,6 +1041,8 @@ impl RasterLayer {
         let RasterLayer {
             path,
             in_place,
+            // How its pixels were read, which `data` holds.
+            scaled: _,
             // Read in place too.
             tiled,
             // Read into `data`, compared itself.
@@ -1749,6 +1783,16 @@ impl RasterLayer {
             self.subdataset = None;
             self.crs = None;
         }
+    }
+}
+
+/// Puts `raster`'s values in physical units when `scaled` ([`Raster::to_physical`]), saying what
+/// was applied with what reading it left out (a plain notice, not a loss): for a layer whose
+/// pixels were read whole. Done where they were read, before they are shared.
+pub fn physical_units(raster: &mut Raster, scaled: bool) {
+    if scaled {
+        let applied = raster.to_physical();
+        raster.lost.extend(applied.into_iter().map(rustgis_data::loss::Note::plain));
     }
 }
 
@@ -3502,6 +3546,7 @@ impl RasterLayer {
             read_still: _,
             read_generation: _,
             in_place: _,
+            scaled: _,
             tiled: _,
             restyle: _,
             look: _,

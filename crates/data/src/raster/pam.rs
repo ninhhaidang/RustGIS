@@ -67,6 +67,9 @@ pub struct PamBand {
     /// `v × scale + offset`. `None` when the file gives none.
     pub scale: Option<f64>,
     pub offset: Option<f64>,
+    /// Whether the band's scale or offset isn't a number: both are then `None`, and the band keeps
+    /// its stored values, even where an earlier document (the file's own tag) gave it a scale.
+    pub scale_refused: bool,
 }
 
 impl PamBand {
@@ -74,8 +77,9 @@ impl PamBand {
     /// document's (a sidecar's) replaces an earlier one's (the file's tag) for the band, as GDAL's
     /// sidecar overrides the file, and a scale of 1 with an offset of 0 says the values are as
     /// stored.
+    /// A pair refused as not a number ([`PamBand::scale_refused`]) gives one: the stored values.
     pub fn gives_scale(&self) -> bool {
-        self.scale.is_some() || self.offset.is_some()
+        self.scale.is_some() || self.offset.is_some() || self.scale_refused
     }
 
     /// The band's scale and offset, when it gives one that changes its values (not a scale of 1
@@ -412,11 +416,13 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
             continue;
         }
         let text_of = |tag: &str| b.children().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()).map(str::trim);
-        // A scale or offset that isn't a number is counted; an empty unit says nothing.
+        // A band whose scale or offset isn't a number keeps its stored values whole (its partner
+        // isn't applied alone), and is counted; an empty unit says nothing.
         let number = |tag: &str| text_of(tag).filter(|v| !v.is_empty()).map(|v| v.parse::<f64>().ok());
         let (scale, offset) = (number("Scale"), number("Offset"));
-        unscaled += usize::from(scale.is_some_and(|v| v.is_none())) + usize::from(offset.is_some_and(|v| v.is_none()));
-        let (scale, offset) = (scale.flatten(), offset.flatten());
+        let odd_pair = scale.is_some_and(|v| v.is_none()) || offset.is_some_and(|v| v.is_none());
+        unscaled += usize::from(odd_pair);
+        let (scale, offset) = if odd_pair { (None, None) } else { (scale.flatten(), offset.flatten()) };
         units += usize::from(text_of("UnitType").is_some_and(|u| !u.is_empty()));
         // A band's metadata items of any domain other than its statistics (`STATISTICS_*`, worked
         // out again from the values when not read) aren't read, as for the GDAL tag.
@@ -487,7 +493,18 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
                 rat.named += usize::from(name_column(&table_fields(table)).is_some());
             }
         }
-        pam.bands.push(PamBand { band, description, nodata, stats, categories, from_table, wavelength, scale, offset });
+        pam.bands.push(PamBand {
+            band,
+            description,
+            nodata,
+            stats,
+            categories,
+            from_table,
+            wavelength,
+            scale,
+            offset,
+            scale_refused: odd_pair,
+        });
     }
     if odd_bands > 0 {
         pam.lost.push(format!("{odd_bands} band record(s) for no band from 1 to {MAX_BANDS} left out"));
@@ -498,7 +515,7 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
     if unscaled > 0 {
         pam.lost.push(crate::loss::Note::loss(
             crate::loss::LossCode::DroppedScale,
-            format!("{unscaled} scale or offset(s) that aren't numbers left out: those values are as stored"),
+            format!("{unscaled} band(s) whose scale or offset isn't a number keep their stored values"),
         ));
     }
     if units > 0 {
@@ -764,13 +781,17 @@ pub fn parse_gdal_metadata(text: &str) -> Option<Pam> {
         }
     }
     let (odd_wavelengths, other_wavelengths, units_again) = read_wavelengths(root, &mut pam);
-    let (odd_scales, scales_again) = read_scales(root, &mut pam);
+    let (odd_scales, scales_again, not_numbers) = read_scales(root, &mut pam);
+    if not_numbers > 0 {
+        pam.lost.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedScale,
+            format!("{not_numbers} band(s) whose scale or offset isn't a number keep their stored values"),
+        ));
+    }
     if odd_scales > 0 {
         pam.lost.push(crate::loss::Note::loss(
             crate::loss::LossCode::DroppedScale,
-            format!(
-                "{odd_scales} scale or offset item(s) that aren't numbers, or for no band from 1 to {MAX_BANDS}, left out: those values are as stored"
-            ),
+            format!("{odd_scales} scale or offset item(s) for no band from 1 to {MAX_BANDS} left out"),
         ));
     }
     if scales_again > 0 {
@@ -861,10 +882,13 @@ pub fn parse_gdal_metadata(text: &str) -> Option<Pam> {
 }
 
 /// Reads the bands' scales and offsets of GDAL's metadata tag into `pam`: its `role="scale"` and
-/// `role="offset"` items, by `sample` (from 0). Returns how many were left out: not a number or
-/// for no band from 1 to `MAX_BANDS`, and given again for a band that has one (the first is read).
-fn read_scales(root: roxmltree::Node<'_, '_>, pam: &mut Pam) -> (usize, usize) {
+/// `role="offset"` items, by `sample` (from 0). Returns how many were left out: for no band from 1
+/// to `MAX_BANDS`, and given again for a band that has one (the first is read); and how many bands
+/// were given one that isn't a number, which keep their stored values whole.
+fn read_scales(root: roxmltree::Node<'_, '_>, pam: &mut Pam) -> (usize, usize, usize) {
     let (mut odd, mut again) = (0usize, 0usize);
+    // The bands an item that isn't a number is given for: they keep their stored values whole.
+    let mut not_numbers = std::collections::BTreeSet::new();
     // Where each band is in `pam.bands`, so a long document isn't searched again for each item.
     let mut at_of: std::collections::HashMap<usize, usize> = pam.bands.iter().enumerate().map(|(i, b)| (b.band, i)).collect();
     for item in root.children().filter(|n| n.has_tag_name("Item")) {
@@ -879,8 +903,12 @@ fn read_scales(root: roxmltree::Node<'_, '_>, pam: &mut Pam) -> (usize, usize) {
             .and_then(|s| s.checked_add(1))
             .filter(|n| *n <= MAX_BANDS);
         let value = item.text().and_then(|t| t.trim().parse::<f64>().ok());
-        let (Some(band), Some(value)) = (band, value) else {
+        let Some(band) = band else {
             odd += 1;
+            continue;
+        };
+        let Some(value) = value else {
+            not_numbers.insert(band);
             continue;
         };
         let at = *at_of.entry(band).or_insert_with(|| {
@@ -895,9 +923,18 @@ fn read_scales(root: roxmltree::Node<'_, '_>, pam: &mut Pam) -> (usize, usize) {
             *slot = Some(value);
         }
     }
+    for &band in &not_numbers {
+        let at = *at_of.entry(band).or_insert_with(|| {
+            pam.bands.push(PamBand { band, ..PamBand::default() });
+            pam.bands.len() - 1
+        });
+        if let Some(b) = pam.bands.get_mut(at) {
+            (b.scale, b.offset, b.scale_refused) = (None, None, true);
+        }
+    }
     // A band given only a scale of 1 and an offset of 0 is told nothing that changes it.
     pam.bands.retain(|b| b.scaling().is_some() || b != &PamBand { band: b.band, scale: b.scale, offset: b.offset, ..PamBand::default() });
-    (odd, again)
+    (odd, again, not_numbers.len())
 }
 
 /// Reads the bands' wavelengths of GDAL's metadata tag into `pam`: a band's (`sample`) first item
@@ -1031,6 +1068,23 @@ mod tests {
         assert_eq!(parse_gdal_metadata(&xml).unwrap().band(1).unwrap().description.as_deref(), Some("a b"));
     }
 
+    /// A band whose scale or offset isn't a number keeps its stored values whole: the number its
+    /// partner gives isn't applied alone, in a sidecar or in the file's tag.
+    #[test]
+    fn a_pair_with_one_item_that_isnt_a_number_is_left_whole() {
+        let side =
+            parse(r#"<PAMDataset><PAMRasterBand band="1"><Scale>2</Scale><Offset>oops</Offset></PAMRasterBand></PAMDataset>"#).unwrap();
+        assert_eq!(side.band(1).and_then(PamBand::scaling), None);
+        assert!(side.lost.iter().any(|l| l.text.starts_with("1 band(s) whose scale or offset isn't a number")), "{:?}", side.lost);
+        let tag = parse_gdal_metadata(
+            r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">2</Item><Item name="OFFSET" sample="0" role="offset">oops</Item></GDALMetadata>"#,
+        )
+        .unwrap();
+        assert_eq!(tag.band(1).and_then(PamBand::scaling), None);
+        assert!(tag.lost.iter().any(|l| l.text.starts_with("1 band(s) whose scale or offset isn't a number")), "{:?}", tag.lost);
+        assert!(side.lost.iter().chain(tag.lost.iter()).all(|l| l.loss == Some(crate::loss::LossCode::DroppedScale)));
+    }
+
     #[test]
     fn what_gdal_metadata_leaves_out_is_said() {
         // A clean document says nothing.
@@ -1079,9 +1133,8 @@ mod tests {
         assert_eq!(
             odd.lost.texts().collect::<Vec<_>>(),
             [
-                format!(
-                    "2 scale or offset item(s) that aren't numbers, or for no band from 1 to {MAX_BANDS}, left out: those values are as stored"
-                ),
+                "1 band(s) whose scale or offset isn't a number keep their stored values".to_string(),
+                format!("1 scale or offset item(s) for no band from 1 to {MAX_BANDS} left out"),
                 "1 other scale or offset item(s) for a band that has one left out (the first is kept)".to_string(),
             ]
         );
@@ -1207,7 +1260,7 @@ mod tests {
             [
                 format!("1 band record(s) for no band from 1 to {MAX_BANDS} left out"),
                 "1 band record(s) given again left out (the first is kept)".to_string(),
-                "1 scale or offset(s) that aren't numbers left out: those values are as stored".to_string(),
+                "1 band(s) whose scale or offset isn't a number keep their stored values".to_string(),
                 "1 band unit(s) not read: left out".to_string(),
                 "1 band metadata item(s) not read: left out".to_string(),
                 "1 band colour table(s) not read: left out (only the file's own is drawn)".to_string(),

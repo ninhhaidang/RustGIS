@@ -39721,6 +39721,213 @@ fn a_cog_tile_layer_added_before_its_header_is_in_says_its_losses_once_it_lands(
     }
 }
 
+/// A 2 × 2 GeoTIFF of `values` near 43° W, 21° S (no-data -9999) in `dir`, named `name`, with a
+/// `.aux.xml` sidecar giving band 1 a scale of 0.1, as WaPOR's files give theirs (#3882).
+fn scaled_tiff(dir: &std::path::Path, name: &str, values: [f32; 4]) -> std::path::PathBuf {
+    use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
+    let gt = GeoTransform { origin_x: -43.0, origin_y: -20.7, pixel_width: 0.1, pixel_height: -0.1 };
+    let r = Raster::new(name, 2, 2, vec![values.to_vec()], gt, Crs::LonLat, Some(-9999.0), ColorHint::Gray, "Int16").unwrap();
+    let path = dir.join(format!("{name}.tif"));
+    std::fs::write(&path, geotiff::write(&r, 0).unwrap()).unwrap();
+    std::fs::write(
+        dir.join(format!("{name}.tif.aux.xml")),
+        r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.1</Scale></PAMRasterBand></PAMDataset>"#,
+    )
+    .unwrap();
+    path
+}
+
+/// A raster added by path has its band's scale applied by default (28 is 2.8, Float32, said as a
+/// plain notice), keeps it when the project opens again, and keeps its stored values with
+/// `"scaled": false` (said as not applied, with `dropped.scale`); a project saved before RustGIS
+/// applied scales (no `scaled` key) opens with the values as stored. Undo takes the layer away.
+#[test]
+fn a_raster_added_by_path_is_in_physical_units() {
+    let dir = std::env::temp_dir().join(format!("rustgis-scaled-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = scaled_tiff(&dir, "aeti", [28.0, -9999.0, 46.0, 3.0]);
+    let mut s = Session::new(Project::default());
+    let pixels = |s: &Session, name: &str| {
+        let r = s.map().layer_by_name(name).unwrap().raster.as_ref().unwrap();
+        let d = r.data.clone().unwrap();
+        (r.scaled, d.data_type.clone(), d.bands[0].data.clone())
+    };
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    assert_eq!(pixels(&s, "aeti"), (true, "Float32".to_string(), vec![2.8, -9999.0, 4.6, 0.3]));
+    let info = s.run("raster.info", &json!({"layer": "aeti"})).unwrap();
+    assert_eq!(info["dataType"], "Float32", "{info}");
+    let said = s.notices_since(mark);
+    let applied = said.iter().find(|n| n.text.contains("band 1 scaled by 0.1 (.aux.xml sidecar), values in physical units, Float32"));
+    assert!(applied.is_some_and(|n| n.loss().is_none()), "{said:?}");
+    assert!(!said.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale)), "{said:?}");
+    // The project keeps it scaled.
+    let text = serde_json::to_string(&s.project).unwrap();
+    assert!(text.contains("\"scaled\":true"), "{text}");
+    let mut again = Session::new(Project::default());
+    again.run("project.openText", &json!({"text": text})).unwrap();
+    assert_eq!(pixels(&again, "aeti").2, vec![2.8, -9999.0, 4.6, 0.3]);
+    // Reloaded and repaired, it keeps its units.
+    again.run("layer.reloadData", &json!({"layer": "aeti"})).unwrap();
+    assert_eq!(pixels(&again, "aeti"), (true, "Float32".to_string(), vec![2.8, -9999.0, 4.6, 0.3]));
+    again.run("layer.repairSource", &json!({"layer": "aeti", "path": path.display().to_string()})).unwrap();
+    assert_eq!(pixels(&again, "aeti"), (true, "Float32".to_string(), vec![2.8, -9999.0, 4.6, 0.3]));
+    // One saved without the key opens as stored, and says so.
+    let old = text.replace("\"scaled\":true,", "").replace(",\"scaled\":true", "");
+    assert!(!old.contains("\"scaled\""));
+    let mut before = Session::new(Project::default());
+    let mark = before.notice_mark();
+    before.run("project.openText", &json!({"text": old})).unwrap();
+    let (scaled, _, values) = pixels(&before, "aeti");
+    assert_eq!((scaled, values), (false, vec![28.0, -9999.0, 46.0, 3.0]));
+    assert!(before.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale)));
+    // "scaled": false keeps the stored values.
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "name": "stored", "scaled": false})).unwrap();
+    let (scaled, _, values) = pixels(&s, "stored");
+    assert_eq!((scaled, values), (false, vec![28.0, -9999.0, 46.0, 3.0]));
+    let said = s.notices_since(mark);
+    assert!(
+        said.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale) && n.text.contains("not applied")),
+        "{said:?}"
+    );
+    // Undo takes the added layer away.
+    assert!(s.undo());
+    assert!(s.map().layer_by_name("stored").is_none());
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A project saved before RustGIS applied band scales (its raster layer has no `scaled` key, its
+/// embedded GeoTIFF a scale of 0.1 in its GDAL metadata) opens with the values as stored, so its
+/// stretch still fits, and says the scale isn't applied (#3882).
+#[test]
+fn a_project_saved_before_scales_opens_with_stored_values() {
+    let text = include_str!("../../../schema/fixtures/raster_scale_stored.rgis");
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run("project.openText", &json!({"text": text})).unwrap();
+    let r = s.map().layer_by_name("aeti").unwrap().raster.as_ref().unwrap();
+    let d = r.data.clone().unwrap();
+    // Pixel (x, y) is (x + y) % 256, as stored.
+    assert!(!r.scaled && d.data_type == "UInt8" && d.bands[0].data[3] == 3.0, "{:?}", &d.bands[0].data[..4]);
+    assert!(s.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale)));
+}
+
+/// `"scaled"` given for data with no raster bands (a table) is said to be ignored, as a plain
+/// notice; not given, or given for a raster, nothing is said of it (#3882).
+#[test]
+fn scaled_given_for_a_table_is_said_ignored() {
+    let dir = std::env::temp_dir().join(format!("rustgis-scaled-ignored-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("towns.csv");
+    std::fs::write(&csv, "name,x,y\nA,10,45\n").unwrap();
+    let tif = scaled_tiff(&dir, "aeti", [28.0, -9999.0, 46.0, 3.0]);
+    let ignored = |s: &Session, mark| s.notices_since(mark).iter().filter(|n| n.text.contains("scaled was ignored")).count();
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": csv.display().to_string(), "scaled": false})).unwrap();
+    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("scaled was ignored")).cloned().collect();
+    assert!(said.len() == 1 && said[0].loss().is_none(), "{said:?}");
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": csv.display().to_string(), "name": "again"})).unwrap();
+    assert_eq!(ignored(&s, mark), 0);
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": tif.display().to_string(), "scaled": false})).unwrap();
+    assert_eq!(ignored(&s, mark), 0);
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A project with a raster in physical units requires `raster-scaled`, so an older RustGIS, which
+/// would read its stored values under a stretch in physical units and save it without `scaled`,
+/// refuses it; one in stored values, one whose file gives no scale, and one saved before scales
+/// were applied don't. This
+/// version opens the fixture, with its values scaled (#3882).
+#[test]
+fn a_scaled_raster_requires_raster_scaled() {
+    use base64::Engine;
+    use rustgis_data::raster::cog::{Example, example_with};
+    let requires =
+        |s: &Session| serde_json::to_value(&s.project).unwrap()["requires"].as_array().is_some_and(|r| r.contains(&json!("raster-scaled")));
+    let bytes = example_with(&Example { size: 32, tile: 16, no_overviews: true, scaled: true, ..Example::default() });
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "kept.tif", "data": data, "scaled": false})).unwrap();
+    assert!(!requires(&s));
+    // A raster whose file gives no scale reads the same in an older reader.
+    let plain = example_with(&Example { size: 32, tile: 16, no_overviews: true, ..Example::default() });
+    s.run("layer.addDataBytes", &json!({"fileName": "plain.tif", "data": base64::engine::general_purpose::STANDARD.encode(&plain)}))
+        .unwrap();
+    assert!(s.map().layer_by_name("plain").unwrap().raster.as_ref().unwrap().scaled);
+    assert!(!requires(&s));
+    s.run("layer.addDataBytes", &json!({"fileName": "cube.tif", "data": data})).unwrap();
+    assert!(requires(&s));
+    let mut before = Session::new(Project::default());
+    before.run("project.openText", &json!({"text": include_str!("../../../schema/fixtures/raster_scale_stored.rgis")})).unwrap();
+    assert!(!requires(&before));
+    let text = include_str!("../../../schema/fixtures/raster_scaled.rgis");
+    let p = Project::from_json(text).unwrap();
+    assert_eq!(serde_json::to_value(&p).unwrap()["requires"], json!(["raster-scaled"]));
+    let mut again = Session::new(Project::default());
+    again.run("project.openText", &json!({"text": text})).unwrap();
+    let r = again.map().layer_by_name("aeti").unwrap().raster.as_ref().unwrap();
+    let d = r.data.clone().unwrap();
+    // Pixel (x, y) is (x + y) % 256, scaled by 0.1.
+    assert!(r.scaled && d.data_type == "Float32" && d.bands[0].data[3] == 0.3, "{:?}", &d.bands[0].data[..4]);
+    assert!(requires(&again));
+}
+
+/// A file's contents (the browser's upload) have their scale applied as a file read by path does.
+#[test]
+fn a_raster_uploaded_is_in_physical_units() {
+    use base64::Engine;
+    use rustgis_data::raster::cog::{Example, example_with};
+    let bytes = example_with(&Example { size: 32, tile: 16, no_overviews: true, scaled: true, ..Example::default() });
+    let data = base64::engine::general_purpose::STANDARD.encode(&bytes);
+    let mut s = Session::new(Project::default());
+    s.run("layer.addDataBytes", &json!({"fileName": "cube.tif", "data": data})).unwrap();
+    let r = s.map().layer_by_name("cube").unwrap().raster.as_ref().unwrap();
+    let d = r.data.clone().unwrap();
+    // Pixel (x, y) is (x + y) % 256, scaled by 0.1.
+    assert!(r.scaled && d.data_type == "Float32" && d.bands[0].data[3] == 0.3, "{:?}", &d.bands[0].data[..4]);
+    s.run("layer.addDataBytes", &json!({"fileName": "kept.tif", "data": data, "scaled": false})).unwrap();
+    let kept = s.map().layer_by_name("kept").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!((kept.data_type.as_str(), kept.bands[0].data[3]), ("UInt8", 3.0));
+}
+
+/// A cloud-optimised GeoTIFF read in place keeps its values as stored (its tiles are drawn so),
+/// saved so, and says its scale isn't applied; a window of it is in physical units.
+#[test]
+fn a_cog_read_in_place_stays_stored_and_a_window_is_scaled() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    let (base, _) = serve_ranges(example_with(&Example { size: 64, tile: 16, scaled: true, ..Example::default() }));
+    let url = format!("{base}/aeti.tif");
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    s.run("layer.addUrl", &json!({"url": url, "name": "inplace"})).unwrap();
+    let landed = |s: &Session| s.map().layer_by_name("inplace").and_then(|l| l.raster.as_ref()).is_some_and(|r| r.data.is_some());
+    draw_until(&mut s, landed);
+    let r = s.map().layer_by_name("inplace").unwrap().raster.as_ref().unwrap();
+    assert!(r.in_place && !r.scaled);
+    assert_eq!(r.data.as_ref().unwrap().data_type, "UInt8");
+    let text = serde_json::to_string(&s.project).unwrap();
+    assert!(!text.contains("\"scaled\""), "{text}");
+    let said = s.notices_since(mark);
+    assert!(
+        said.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale) && n.text.contains("not applied")),
+        "{said:?}"
+    );
+    // A window: in physical units. Cell (x, y) holds (x + y) % 256 at full resolution.
+    s.run("layer.addUrl", &json!({"url": url, "name": "window", "bbox": [10.0, 45.9, 10.1, 46.0]})).unwrap();
+    let w = s.map().layer_by_name("window").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!(w.data_type, "Float32");
+    assert!(w.bands[0].data.iter().all(|v| (v * 10.0 - (v * 10.0).round()).abs() < 1e-3), "{:?}", &w.bands[0].data[..4]);
+    let kept = s.run("layer.addUrl", &json!({"url": url, "name": "kept", "bbox": [10.0, 45.9, 10.1, 46.0], "scaled": false})).unwrap();
+    assert!(kept.is_object());
+    let k = s.map().layer_by_name("kept").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
+    assert_eq!(k.data_type, "UInt8");
+    assert!(w.bands[0].data.iter().zip(&k.bands[0].data).all(|(a, b)| (a - b * 0.1).abs() < 1e-4));
+}
+
 /// A cloud-optimised GeoTIFF drawn in place as a tile layer draws its values as stored, so a band
 /// scale in its GDAL metadata (WaPOR's 0.1) is said as not applied, with `dropped.scale`, once its
 /// header is in; a file without one says nothing of scales (#3882).
@@ -41459,14 +41666,15 @@ fn a_trend_over_stacked_and_multiband_geotiffs() {
     let side = s.map().layer_by_name("ndvi_side").unwrap().raster.as_ref().unwrap().data.clone().unwrap();
     assert_eq!((side.bands[0].name.as_str(), side.bands[1].name.as_str()), ("NDVI 2012-07-01", "NDVI 2014-07-01"));
     // What a sidecar leaves out is said as the file is added, and again as a project with it opens;
-    // a raster read whole says nothing either time.
+    // a raster read whole says nothing either time. Its scale is left out here by asking for the
+    // stored values (`"scaled": false`).
     let path = dir.join("ndvi_scaled.tif");
     std::fs::write(&path, multiband_tiff(4, 2, &bands, (x0, y0), px, Some(&described))).unwrap();
     let scaled = r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.0001</Scale></PAMRasterBand></PAMDataset>"#;
     std::fs::write(dir.join("ndvi_scaled.tif.aux.xml"), scaled).unwrap();
     let said = "ndvi_scaled: its .aux.xml sidecar: 1 scale or offset(s) not applied: the values are as stored";
     let mark = s.notice_mark();
-    s.run("layer.addData", &json!({"path": path.display().to_string()})).unwrap();
+    s.run("layer.addData", &json!({"path": path.display().to_string(), "scaled": false})).unwrap();
     assert!(s.notices_since(mark).iter().any(|n| n.text == said), "{:?}", s.notices_since(mark));
     let project = dir.join("scaled.rgis");
     s.run("project.saveAs", &json!({"path": project.display().to_string()})).unwrap();
@@ -41479,7 +41687,7 @@ fn a_trend_over_stacked_and_multiband_geotiffs() {
     let twin = dir.join("ndvi_twin.tif");
     std::fs::write(&twin, multiband_tiff(4, 2, &bands, (x0, y0), px, Some(&described))).unwrap();
     std::fs::write(dir.join("ndvi_twin.tif.aux.xml"), scaled).unwrap();
-    s.run("layer.addData", &json!({"path": twin.display().to_string()})).unwrap();
+    s.run("layer.addData", &json!({"path": twin.display().to_string(), "scaled": false})).unwrap();
     s.run("project.saveAs", &json!({"path": project.display().to_string()})).unwrap();
     let mark = s.notice_mark();
     s.run("project.open", &json!({"path": project.display().to_string()})).unwrap();

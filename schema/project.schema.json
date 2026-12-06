@@ -1372,6 +1372,7 @@
           "shaded-relief-adapt",
           "heat-map",
           "raster-relief-preset",
+          "raster-scaled",
           "point-clusters"
         ],
         "type": "string"
@@ -1556,6 +1557,7 @@
     "shaded-relief-adapt",
     "heat-map",
     "raster-relief-preset",
+    "raster-scaled",
     "point-clusters"
   ],
   "x-rustgis-reads-format": 2,

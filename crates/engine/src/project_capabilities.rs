@@ -2480,6 +2480,14 @@ fn zarr_window(layer: &Layer) -> bool {
     layer.raster.as_ref().and_then(|r| r.time_zarr.as_ref()).is_some_and(|z| z.window.is_some())
 }
 
+/// Whether a raster's values are in physical units, a band's scale applied (#3882): an older
+/// reader would read them as stored, under a style in physical units, and save it so. A raster
+/// read to scale whose file gives no scale reads the same either way, and needs nothing; one not
+/// read yet is counted, as its file may give one.
+fn raster_scaled(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| r.scaled && r.data.as_ref().is_none_or(|d| d.in_physical_units))
+}
+
 /// Whether a raster keeps where its rows were read from (#3055): an older reader would save it
 /// again without the address, range and box.
 fn grib_rows(layer: &Layer) -> bool {
@@ -2609,6 +2617,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (layer.raster_mask.is_some(), "layer-raster-mask"),
         // A credit of its own: an older reader would show the file's, or none, and save it so.
         (layer.credit.is_some(), "layer-credit"),
+        (raster_scaled(layer), "raster-scaled"),
         (keeps_class_order(&layer.renderer), UNIQUE_KEEP_ORDER),
         (label_guide(layer), "label-guide"),
         (label_weight(layer), "label-weight"),
@@ -2645,6 +2654,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         mut grid_color,
     ) = (false, false, false, false, false, false, false, false, false, false, false, false, false, false, false, false);
     let (mut polygon, mut svg, mut raster_mask, mut class_order, mut shared, mut credit) = (false, false, false, false, false, false);
+    let mut scaled = false;
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
         (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
@@ -2721,6 +2731,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         native |= map.layers.iter().any(|layer| held_natively(&layer.dataset));
         raster_mask |= map.layers.iter().any(|layer| layer.raster_mask.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
+        scaled |= map.layers.iter().any(raster_scaled);
         class_order |= map.layers.iter().any(|layer| keeps_class_order(&layer.renderer));
         shared |= shares_embedded_files(map);
         legends |= map.tiles.iter().any(|tile| {
@@ -2759,6 +2770,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (rows, "grib-rows-source"),
         (raster_mask, "layer-raster-mask"),
         (credit, "layer-credit"),
+        (scaled, "raster-scaled"),
         (class_order, UNIQUE_KEEP_ORDER),
         (guided, "label-guide"),
         (weighed, "label-weight"),

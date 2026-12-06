@@ -730,7 +730,9 @@ class _Api:
             encoding: A dBASE code page name or number (e.g. ``"Shift_JIS"`` or ``932``) for
                 Shapefiles and dBASE tables, including ZIP members. Overrides file metadata.
             **params: More ``layer.addData`` parameters, e.g. ``layer=`` for one table of a
-                GeoPackage, ``x=`` and ``y=`` for a CSV's coordinate columns.
+                GeoPackage, ``x=`` and ``y=`` for a CSV's coordinate columns, ``scaled=False``
+                to keep a raster's values as stored rather than applying its bands' scale and
+                offset.
 
         Returns:
             The new :class:`Layer`, a list of them when the file adds several (the tables

@@ -200,6 +200,7 @@ pub const CAPABILITIES: &[&str] = &[
     "shaded-relief-adapt",
     HEAT_MAP,
     "raster-relief-preset",
+    "raster-scaled",
     POINT_CLUSTERS,
 ];
 /// An offline area keeping the versions that lost a sync or a Bring Back
