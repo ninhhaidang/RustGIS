@@ -36,13 +36,15 @@ pub fn install() {
 /// Why a fetch failed, from the fetcher's error: its exact message, never a word found inside
 /// another (an address can hold "416" or "dropped").
 fn failed(e: &str) -> Failed {
+    // Told apart by the error's own words, not a refusing server's (#3938); kept whole.
+    let told = crate::cache::own_words(e);
     if e == DROPPED {
         Failed::Dropped
     } else if crate::cache::http_status(e) == Some(416) {
         Failed::PastEnd
-    } else if e.ends_with(&format!(": {NO_RANGES}")) {
+    } else if told.ends_with(&format!(": {NO_RANGES}")) {
         Failed::NoRanges
-    } else if is_larger_than(e) {
+    } else if is_larger_than(told) {
         Failed::TooLarge(e.to_string())
     } else {
         Failed::Other(e.to_string())

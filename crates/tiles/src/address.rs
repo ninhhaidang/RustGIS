@@ -319,7 +319,7 @@ pub fn is_refusal(error: &str) -> bool {
         "resolves to this computer or the local network",
     ]
     .iter()
-    .any(|m| error.contains(m))
+    .any(|m| crate::cache::own_words(error).contains(m))
 }
 
 #[cfg(test)]

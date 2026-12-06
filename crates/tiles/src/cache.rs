@@ -1839,6 +1839,16 @@ impl<'a> RequestDiagnostics<'a> {
     }
 }
 
+/// Whether a read-queue worker's read of `url` is a file's first (#3938): a range from byte 0 (a
+/// cloud-optimized GeoTIFF's or a PMTiles archive's header) or a connection's test tile. A refusal
+/// of one says what the server answered.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn first_read(url: &str) -> bool {
+    url.starts_with(TILE_SAMPLE) || split_range(split_download_limit(url).0).1.is_some_and(|(a, _)| a == 0)
+}
+
+pub use rustgis_data::source::remote::own_words;
+
 /// The HTTP status a fetch's error is, if it is one: the whole message, as the native fetcher
 /// (`http status: 404`) and the browser's (`HTTP 404`) give it — never a number found inside
 /// another message (an address can hold "404").
@@ -3516,7 +3526,11 @@ mod native {
             let _scope = capture.enter();
             let result = super::with_optional_still(still.clone(), || {
                 super::check_current()?;
-                fetch_answer(worker_agent(&url, ceiling), &url, ceiling, false, omit).map_err(|f| f.message)
+                // A file's first read says what a refusing server answered (#3938); later reads and
+                // map tiles keep the status alone, so a server refusing many costs nothing more.
+                let detail = super::first_read(&url);
+                fetch_answer(worker_agent(&url, ceiling), &url, ceiling, detail, omit)
+                    .map_err(|f| if detail { f.text() } else { f.message })
             });
             {
                 let mut jobs = q.jobs.lock().unwrap_or_else(|e| e.into_inner());
@@ -3661,9 +3675,15 @@ mod native {
             .filter(|(k, _)| crate::failure::KEPT_HEADERS.contains(&k.as_str()))
             .map(|(k, v)| (k.as_str().to_string(), String::from_utf8_lossy(v.as_bytes()).into_owned()))
             .collect();
-        let mut body = Vec::new();
-        let _ = resp.body_mut().as_reader().take(crate::failure::MAX_BODY).read_to_end(&mut body);
         let status = resp.status().as_u16();
+        // Read as the request's other bodies are: a Cancel ends it at the next bytes, and the
+        // agent's timeout bounds it. What came is checked for secrets either way; an answer not
+        // read whole (cut short, or no longer wanted once read) then loses its excerpt, not shown
+        // as if it were all the server said (#3938), and keeps its kept headers (a firewall's
+        // name, a request id).
+        let mut body = Vec::new();
+        let read = Wanted(resp.body_mut().as_reader().take(crate::failure::MAX_BODY), None).read_to_end(&mut body);
+        let whole = read.is_ok() && super::check_current().is_ok();
         let text = String::from_utf8_lossy(&body);
         let echoed = |t: &str| crate::logins::scrub(t) != t || secrets.iter().any(|s| repeats(t, s));
         let answered = Failure::answered("", status, &headers, &body).sent_as(USER_AGENT);
@@ -3686,6 +3706,9 @@ mod native {
         {
             let message = crate::failure::with_retry_after(format!("http status: {status}"), status, retry_after_header(resp));
             return Failure::without_answer("", message, Reason::Status(status));
+        }
+        if !whole {
+            return Failure::answered("", status, &headers, &[]).sent_as(USER_AGENT);
         }
         answered
     }
@@ -5618,6 +5641,145 @@ mod tests {
         wanted.store(false, Ordering::Relaxed);
         let r = rx.recv_timeout(std::time::Duration::from_secs(5)).expect("the download kept reading its body");
         assert!(r.as_ref().is_err_and(|e| e.contains(super::CANCELLED_READ)), "{r:?}");
+    }
+
+    /// A read-queue worker's error for `url`, as the file's reader gets it.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn worker_error(url: String) -> String {
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::fetch_bytes(url, Box::new(move |r| tx.send(r).unwrap_or_default()), &[]);
+        rx.recv_timeout(std::time::Duration::from_secs(30)).expect("the worker answered").unwrap_err()
+    }
+
+    /// A refused first read of a file (a range from byte 0: a COG's or PMTiles archive's header)
+    /// or of a connection's test tile says what the server answered (#3938); a later range keeps
+    /// the status alone.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_files_first_read_says_what_the_server_answered() {
+        let _turn = crate::cache::turn();
+        let said = "Coverage refused: bbox outside the collection";
+        let base = serve_bytes(vec![refusal("400 Bad Request", "Content-Type: text/plain\r\n", said.as_bytes())]);
+        let e = worker_error(format!("{base}/a.tif{RANGE}0-65535"));
+        assert!(e.ends_with(&format!("http status: 400: {said}")), "{e}");
+        let base = serve_bytes(vec![refusal("400 Bad Request", "Content-Type: text/plain\r\n", said.as_bytes())]);
+        let e = worker_error(format!("{base}/a.tif{RANGE}65536-131071"));
+        assert!(e.ends_with("http status: 400"), "{e}");
+        let base = serve_bytes(vec![refusal("400 Bad Request", "", b"Key expired")]);
+        let e = worker_error(format!("{TILE_SAMPLE}{base}/1/2/3.png"));
+        assert!(e.ends_with("http status: 400: Key expired"), "{e}");
+        // A map tile keeps its status alone.
+        let base = serve_bytes(vec![refusal("400 Bad Request", "", b"Key expired")]);
+        let e = worker_error(format!("{base}/1/2/3.png"));
+        assert!(e.ends_with("http status: 400"), "{e}");
+    }
+
+    /// A first read's refusal that repeats the login it carried keeps the status alone (#3938),
+    /// as a blocking download's does.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_first_reads_refusal_repeating_its_login_keeps_the_status() {
+        use crate::logins::{self, Method};
+        let _turn = crate::cache::turn();
+        let key = "first-read-key-55102";
+        let base = serve_bytes(vec![refusal("400 Bad Request", "", format!("Invalid key {key}").as_bytes())]);
+        let binding = logins::activate(&base, "first-read/echo", Method::Query("api_key".into()), key, true).unwrap();
+        let bound = logins::bind(&binding, &format!("{base}/a.tif")).unwrap();
+        let e = worker_error(format!("{bound}{RANGE}0-65535"));
+        assert!(logins::deactivate(&binding));
+        assert!(e.ends_with("http status: 400") && !e.contains(key), "{e}");
+    }
+
+    /// A Cancel while a first read's refusal is being read ends the read (#3938): the error keeps
+    /// the status alone, without the part of the answer that came.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_cancel_ends_a_first_reads_refusal() {
+        use std::io::Write;
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let _turn = crate::cache::turn();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else { return };
+            let _ = read_request(&mut stream);
+            let _ = write!(stream, "HTTP/1.1 400 Bad Request\r\nContent-Length: 100000\r\nConnection: close\r\n\r\nCoverage refused");
+            // A byte every 50 ms: over an hour for the whole answer.
+            for _ in 0..100_000 {
+                if stream.write_all(b" ").is_err() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(50)); // test-wait: simulate an answer that trickles in
+            }
+        });
+        let wanted = std::sync::Arc::new(AtomicBool::new(true));
+        let still_wanted = wanted.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::with_still(std::sync::Arc::new(move || still_wanted.load(Ordering::Relaxed)), || {
+            super::fetch_bytes(format!("http://{addr}/a.tif{RANGE}0-65535"), Box::new(move |r| tx.send(r).unwrap_or_default()), &[])
+        });
+        std::thread::sleep(std::time::Duration::from_millis(300)); // test-wait: let the worker start reading the answer
+        let asked = std::time::Instant::now();
+        wanted.store(false, Ordering::Relaxed);
+        let r = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the read went on after its Cancel");
+        assert!(asked.elapsed() < std::time::Duration::from_secs(10));
+        assert!(r.as_ref().is_err_and(|e| !e.contains("Coverage")), "{r:?}");
+    }
+
+    /// A refusal whose answer ends before its length (#3938): what came is not shown as all the server
+    /// said. Its error keeps the status, and its details keep its kept headers.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refusal_cut_short_keeps_its_headers_not_its_answer() {
+        let _turn = crate::cache::turn();
+        let cut =
+            b"HTTP/1.1 400 Bad Request\r\nX-Request-Id: req-3938\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nCoverage refused"
+                .to_vec();
+        let base = serve_bytes(vec![cut]);
+        let f = native::fetch_answer(&native::agent(), &format!("{base}/a.tif{RANGE}0-65535"), crate::address::Reach::Local, true, &[])
+            .expect_err("a refusal");
+        assert_eq!(f.text(), "http status: 400");
+        assert!(f.excerpt().is_none(), "{:?}", f.excerpt());
+        assert_eq!(f.header("x-request-id"), Some("req-3938"));
+    }
+
+    /// A refusal cut short that repeats the request's login is dropped whole, as one read whole is
+    /// (#3938): what came is checked before the excerpt is left out, and no header is kept.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_refusal_cut_short_repeating_its_login_keeps_only_the_status() {
+        use crate::logins::{self, Method};
+        let _turn = crate::cache::turn();
+        let key = "cut-short-key-80417";
+        let cut = format!(
+            "HTTP/1.1 400 Bad Request\r\nX-Request-Id: req-3938\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nInvalid key {key}"
+        );
+        let base = serve_bytes(vec![cut.into_bytes()]);
+        let binding = logins::activate(&base, "cut-short/echo", Method::Query("api_key".into()), key, true).unwrap();
+        let bound = logins::bind(&binding, &format!("{base}/a.tif")).unwrap();
+        let got = native::fetch_answer(&native::agent(), &format!("{bound}{RANGE}0-65535"), crate::address::Reach::Local, true, &[]);
+        assert!(logins::deactivate(&binding));
+        let f = got.expect_err("a refusal");
+        assert_eq!(f.text(), "http status: 400");
+        assert!(f.excerpt().is_none() && f.header("x-request-id").is_none(), "{f:?}");
+    }
+
+    /// What tells errors apart reads them without a refusing server's words (#3938).
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn own_words_leave_out_the_answer() {
+        assert_eq!(own_words("https://x.org/a: http status: 400: larger than 3 bytes"), "https://x.org/a: http status: 400");
+        for kept in ["http status: 400", "http status: 503 (retry after 3 s)", "larger than 3 bytes", "http status: 5x0: a"] {
+            assert_eq!(own_words(kept), kept);
+        }
+        // A server's words that read like the fallback to a download aren't taken for it.
+        let read_whole = rustgis_data::source::remote::READ_WHOLE;
+        assert!(!own_words(&format!("https://x.org/a.fgb: http status: 400: this file {read_whole}")).contains(read_whole));
+        assert!(first_read(&format!("https://x.org/a.tif{RANGE}0-16383")));
+        assert!(first_read(&format!("{DOWNLOAD}https://x.org/a.fgb{RANGE}0-7")));
+        assert!(first_read(&format!("{TILE_SAMPLE}https://x.org/1/2/3.png")));
+        assert!(!first_read(&format!("https://x.org/a.tif{RANGE}16384-32767")));
+        assert!(!first_read("https://x.org/1/2/3.png"));
     }
 
     /// A later part of a download (a Shapefile's) whose answer doesn't say its size leaves the
