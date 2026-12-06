@@ -1364,6 +1364,7 @@
           "project-open-layout",
           "label-obstacles",
           "line-width-by-field",
+          "raster-tone-curve",
           "shaded-relief-adapt",
           "heat-map",
           "raster-relief-preset"
@@ -1542,6 +1543,7 @@
     "project-open-layout",
     "label-obstacles",
     "line-width-by-field",
+    "raster-tone-curve",
     "shaded-relief-adapt",
     "heat-map",
     "raster-relief-preset"

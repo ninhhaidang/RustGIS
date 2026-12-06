@@ -7,6 +7,7 @@ pub mod arcgis_style;
 pub mod camera;
 pub mod color;
 pub mod content;
+pub mod curve;
 pub mod design;
 pub mod diagram;
 pub mod effects;

@@ -468,6 +468,7 @@ raster.bands layer? red? green? blue? preset?
 raster.change before after band? method? name? ran?
 raster.classify layer classes? bands? name? ran?
 raster.classifySupervised layer training classField bands? name? ran?
+raster.curve layer? points? channel? path? data? reset?
 raster.dra layer? on?
 raster.editPixels layer polygon value? band?
 raster.enhance layer? brightness? contrast? gamma?
@@ -488,6 +489,7 @@ raster.rasterize layer field? value? nodata? crs? cellSize? origin? extent? grid
 raster.reliefPreset layer? preset settings?
 raster.resampling layer? type
 raster.rotation layer? angle
+raster.saveCurve layer? path
 raster.saveReliefPreset layer? save? remove?
 raster.setDefaultStyle fromLayer? layer? ramp? invert? stretch? low? high? n? resampling? reset?
 raster.spectral layer lon? lat? points? zone?

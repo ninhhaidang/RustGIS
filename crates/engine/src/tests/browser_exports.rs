@@ -693,6 +693,7 @@ fn file_cases() -> Vec<(&'static str, Value, &'static str, bool)> {
         ("map.package", json!({"mobile": true}), "mobile.rgismpk", true),
         ("layer.save", json!({"layer": "Places"}), "l.rgislyr", true),
         ("style.save", json!({}), "s.rgisstyle", true),
+        ("raster.saveCurve", json!({"layer": "scene"}), "c.acv", true),
         ("ramp.save", json!({}), "r.rgisramp", true),
         ("project.saveTemplate", json!({}), "t.rgistemplate", false),
         ("project.newTemplate", json!({"name": "Mine"}), "n.rgistemplate", false),

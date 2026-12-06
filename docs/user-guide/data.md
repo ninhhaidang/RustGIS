@@ -1786,8 +1786,49 @@ With a raster layer selected in Layers, the **Style** and **Data** tabs show its
 | --- | --- |
 | Style › Visibility Range, Effects | Scale range, transparency |
 | Style › Rendering | **Symbology**: Stretch, RGB, Classify, Unique Values, Colormap, Shaded Relief; **Stretch Type**: None, Minimum Maximum, Custom Min/Max (your own bounds, one pair per colour channel on an RGB layer), Percent Clip, Standard Deviation, Histogram Equalize; **DRA** (stretch the pixels in view); **Resampling** (nearest or bilinear); **Band Combination** (natural colour, colour infrared, or any bands) |
-| Style › Enhancement | Brightness, contrast, gamma |
+| Style › Enhancement | Brightness, contrast, gamma; a tone **Curve** (in the Symbology pane) |
 | Data | Raster information (size, bands, statistics, coordinate system) and Export Raster (GeoTIFF) |
+
+**Curve** (`raster.curve`) gives a raster layer a tone curve: points that map the tones it draws
+(0 to 255) to new ones, so you can lift the darkest shadows without greying the lit slopes, or
+steepen only the mid-tones. It acts on the layer's final colours, after its symbology (Shaded
+Relief included) and brightness, contrast and gamma. The Symbology pane's **Curve** section shows
+it over a histogram of the tones the layer draws before it (a Shaded Relief's histogram is worked
+out from its sun alone, so it is close to the drawn one, not equal; with dynamic range adjustment
+the map stretches the pixels in view, while the histogram reads the whole raster): drag a point to move it,
+double-click to add one, right-click a point to remove it. **Channel** picks the composite (**All**,
+every colour channel) or **Red**, **Green** or **Blue** alone; each channel's own curve applies
+first, then the composite. **Reset** puts the channel back to a straight line, **Reset All** every
+channel.
+
+The points are joined by a monotone cubic (Fritsch and Carlson, 1980), so between two points the
+curve never overshoots or turns a tone back; before the first point and past the last it keeps
+their tones. A curve has 2 to 19 points, each input once: 19 is the most a Photoshop curves file holds for a
+curve, so every curve saves.
+
+```json
+{"layer": "relief", "points": [[0, 30], [64, 70], [192, 200], [255, 255]], "channel": "all"}
+```
+
+**Open…** (`"path": "*.acv"`, or the file's contents as base64 `"data"` in the browser) reads a
+Photoshop curves file: its composite, red, green and blue curves replace the layer's. The file
+doesn't record the image's colour mode, so curves listed in order are read as composite, red, green
+and blue whatever they were made for: a CMYK file's cyan, magenta and yellow curves are applied to
+red, green and blue. A version 1 file whose header is a bitmap of channels sends each curve to the
+channel its bit names. A `Crv ` extension after the curves names each curve's channel: each channel
+it names takes its curve, and one it doesn't name keeps the curve before it. A file with other
+bytes after its curves is refused. Curves with no channel here (past the fourth, or a slot past
+blue) that change tones, and a curve the extension replaces with another for its channel, are
+counted and said (`dropped.curve`). Save curves from an RGB image to
+bring them here. On the desktop, a curves file dropped on the window, added with Add Data or given
+on the command line opens the same way, as the selected raster layer's tone curve.
+**Save…** (`raster.saveCurve`, `"path": "*.acv"`) writes the layer's curves as one, a channel
+without a curve as the straight line, so the curve moves between RustGIS and an image editor.
+Photoshop joins the points with its own spline, so between points the two can differ by a few
+tones. A project that holds a curve needs a RustGIS that draws one: an older one refuses it.
+A legend's class swatches (Classify, Unique Values, a colour table) show the colours the map draws,
+after brightness, contrast, gamma and the curve; the Layers pane's ramp bar shows the ramp itself,
+while a layout's colour bar shows the colours the map draws.
 
 **See-through cells** of an image with an alpha band (RGBA, or grey and alpha) are left out of
 its colour bands' statistics. These are the cells the map draws fully see-through: an alpha of no

@@ -54,13 +54,16 @@ pub fn opens_as_project(name: &str) -> bool {
 }
 
 /// The command that opens a file given by its path, as the desktop app's command line and a file
-/// dropped on its window do: native projects replace it, GeoLibre projects import a map, and
-/// other files are added as data.
+/// dropped on its window do: native projects replace it, GeoLibre projects import a map, a
+/// Photoshop curves file (`.acv`, any case) is the selected raster's tone curve, as Tone Curve's
+/// Open… and the browser's item list read it, and other files are added as data.
 pub fn open_command(path: &str) -> &'static str {
     if rustgis_map::geolibre::is_project_file(path) {
         "project.importGeolibre"
     } else if opens_as_project(path) {
         "project.open"
+    } else if path.trim().to_ascii_lowercase().ends_with(".acv") {
+        "raster.curve"
     } else {
         "layer.addData"
     }
@@ -189,6 +192,7 @@ pub const CAPABILITIES: &[&str] = &[
     PROJECT_OPEN_LAYOUT,
     "label-obstacles",
     LINE_WIDTH_BY_CAPABILITY,
+    "raster-tone-curve",
     "shaded-relief-adapt",
     HEAT_MAP,
     "raster-relief-preset",
@@ -2355,7 +2359,9 @@ pub(crate) fn read_file(path: &Path, max: u64) -> Result<Vec<u8>, String> {
     if !meta.is_file() {
         return Err(format!("{} isn't a file", path.display()));
     }
-    let too_large = || format!("{} is too large (maximum {} MiB)", path.display(), max >> 20);
+    // In MiB, or KiB under one MiB (a small cap would read "0 MiB").
+    let cap = if max >= 1 << 20 { format!("{} MiB", max >> 20) } else { format!("{} KiB", max >> 10) };
+    let too_large = || format!("{} is too large (maximum {cap})", path.display());
     if meta.len() > max {
         return Err(too_large());
     }

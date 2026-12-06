@@ -7474,6 +7474,8 @@ fn project_extension_is_rgis_and_legacy_rgisx_opens() {
         assert_eq!(crate::project::opens_as_project(name), opens, "{name}");
     }
     assert_eq!(crate::project::open_command("dir/a.geojson"), "layer.addData");
+    // A curves file dropped or opened on the desktop is the raster's tone curve, as the browser reads it.
+    assert_eq!(crate::project::open_command("dir/Warm.ACV"), "raster.curve");
     std::fs::remove_dir_all(&dir).ok();
 }
 
@@ -8707,6 +8709,139 @@ fn shaded_relief_keeps_its_shadow_softness() {
     let fixture = Project::from_json(include_str!("../../../schema/fixtures/shaded_relief_shadow_softness.rgis")).unwrap();
     assert_eq!(softness(&Session::new(fixture.clone())), Some(1.5));
     assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["shaded-relief-effects", "shaded-relief-shadow-softness"]));
+}
+
+/// A raster layer's tone curve (#3148): points set one channel, a curves file every channel, and
+/// reset clears; bad points and files are refused by name, changing nothing; a file's curves past
+/// the composite, red, green and blue that change tones are a counted loss; Save Curve writes the
+/// file back; the curve is saved only when set, requires its capability, comes back when the
+/// project is opened again, and Undo takes it back.
+#[test]
+fn raster_tone_curve_is_set_saved_and_read_back() {
+    use rustgis_map::curve::{self, Channel, ToneCurve};
+    let mut s = with_raster();
+    let tone = |s: &Session| s.map().layers.iter().find_map(|l| l.raster.as_ref()).map(|r| r.style.curve.clone()).unwrap_or_default();
+    let saved = |s: &mut Session| s.project.saved_text(None).unwrap().0;
+    assert!(!saved(&mut s).contains("\"curve\""), "none saves nothing new");
+    let e = s.run("raster.curve", &json!({})).unwrap_err();
+    assert!(e.contains("required"), "{e}");
+    let points = json!([[0, 30], [64, 70], [192, 200], [255, 255]]);
+    s.run("raster.curve", &json!({"points": points})).unwrap();
+    assert_eq!(tone(&s).all, vec![[0, 30], [64, 70], [192, 200], [255, 255]]);
+    s.run("raster.curve", &json!({"channel": "Blue", "points": [[255, 240], [0, 10]]})).unwrap();
+    assert_eq!(tone(&s).blue, vec![[0, 10], [255, 240]], "sorted, by channel");
+    for (refused, says) in [
+        (json!({"points": [[0, 0]]}), "2 to 19"),
+        (json!({"points": [[0, 0], [0, 9]]}), "input 0"),
+        (json!({"points": [[0, 0], [300, 9]]}), "outside 0 to 255"),
+        (json!({"points": "steep"}), "[[input, output]"),
+        (json!({"channel": "alpha", "points": points}), "unknown channel"),
+        (json!({"channel": 5, "points": points}), "unknown channel"),
+        (json!({"channel": true, "reset": true}), "unknown channel"),
+        (json!({"points": points, "reset": true}), "one of"),
+        (json!({"data": "%%%"}), "base64"),
+        (json!({"data": "AAQABA==", "path": "c.acv"}), "not both"),
+        (json!({"path": 5, "points": points}), "path must be text"),
+        (json!({"data": 5, "path": "c.acv"}), "data must be text"),
+        (json!({"data": "AAIAAQ=="}), "Photoshop curves file"),
+    ] {
+        let e = s.run("raster.curve", &refused).unwrap_err();
+        assert!(e.contains(says), "{refused}: {e}");
+        assert_eq!(tone(&s).blue, vec![[0, 10], [255, 240]], "{refused}: refused, nothing changed");
+    }
+    let text = saved(&mut s);
+    assert!(text.contains("\"curve\":{\"all\":[[0,30]") && text.contains("raster-tone-curve"), "saved, and required by name");
+    // Save Curve writes the file; reading it back gives the same curve.
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    let dir = std::env::temp_dir().join(format!("rustgis-curve-{}-{nanos}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let acv = dir.join("relief.acv");
+    s.run("raster.saveCurve", &json!({"path": acv.display().to_string()})).unwrap();
+    let bytes = std::fs::read(&acv).unwrap();
+    assert_eq!(curve::read_acv(&bytes).unwrap().curve, tone(&s));
+    s.run("raster.curve", &json!({"reset": true})).unwrap();
+    assert!(tone(&s).is_identity(), "reset clears every channel");
+    s.run("raster.curve", &json!({"path": acv.display().to_string()})).unwrap();
+    assert_eq!(tone(&s).blue, vec![[0, 10], [255, 240]], "read back from the file");
+    s.run("raster.curve", &json!({"channel": "blue", "reset": true})).unwrap();
+    assert!(tone(&s).blue.is_empty() && !tone(&s).all.is_empty(), "reset with a channel clears that one only");
+    // A straight line or null is no curve.
+    s.run("raster.curve", &json!({"points": [[0, 0], [255, 255]]})).unwrap();
+    assert!(tone(&s).is_identity());
+    // A file of five curves, the fifth changing tones: four read, one counted as lost; clean, none.
+    use base64::Engine;
+    let mut five = curve::write_acv(&ToneCurve { red: vec![[0, 20], [255, 255]], ..ToneCurve::default() });
+    let lossless = base64::engine::general_purpose::STANDARD.encode(&five);
+    let mark = s.notices.len();
+    s.run("raster.curve", &json!({"data": lossless})).unwrap();
+    assert!(s.notices[mark..].iter().all(|n| n.loss().is_none()), "a clean file says no loss");
+    if let Some(count) = five.get_mut(3) {
+        *count = 5;
+    }
+    five.extend_from_slice(&[0, 2, 0, 9, 0, 0, 0, 255, 0, 255]);
+    let mark = s.notices.len();
+    s.run("raster.curve", &json!({"data": base64::engine::general_purpose::STANDARD.encode(&five)})).unwrap();
+    assert_eq!(tone(&s).red, vec![[0, 20], [255, 255]]);
+    assert!(
+        s.notices[mark..].iter().any(|n| n.text.starts_with("1 curve(s)") && n.loss() == Some(rustgis_data::loss::LossCode::DroppedCurve)),
+        "{:?}",
+        &s.notices[mark..]
+    );
+    // A `Crv ` extension naming red again: another red replaces the file's own, which is said as
+    // lost with its code; the same red again says nothing.
+    let extended = |red: [u16; 2]| {
+        let mut bytes = curve::write_acv(&ToneCurve { red: vec![[0, 20], [255, 255]], ..ToneCurve::default() });
+        bytes.extend_from_slice(b"Crv ");
+        // Version 4, one curve, for red (slot 1), of two points, each stored output then input.
+        for word in [4u16, 1, 1, 2, red[1], red[0], 255, 255] {
+            bytes.extend_from_slice(&word.to_be_bytes());
+        }
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    };
+    let mark = s.notices.len();
+    s.run("raster.curve", &json!({"data": extended([0, 20])})).unwrap();
+    assert!(s.notices[mark..].iter().all(|n| n.loss().is_none()), "the same red again says no loss: {:?}", &s.notices[mark..]);
+    let mark = s.notices.len();
+    s.run("raster.curve", &json!({"data": extended([0, 60])})).unwrap();
+    assert_eq!(tone(&s).red, vec![[0, 60], [255, 255]], "the extension's red is read");
+    assert!(
+        s.notices[mark..].iter().any(|n| n.text.starts_with("1 curve(s)") && n.loss() == Some(rustgis_data::loss::LossCode::DroppedCurve)),
+        "{:?}",
+        &s.notices[mark..]
+    );
+    s.run("raster.curve", &json!({"data": base64::engine::general_purpose::STANDARD.encode(&five)})).unwrap();
+    let path = dir.join("curve.rgis");
+    s.run("project.saveAs", &json!({"path": path.display().to_string()})).unwrap();
+    let mut t = Session::new(Project::default());
+    t.run("project.open", &json!({"path": path.display().to_string()})).unwrap();
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(tone(&t).red, vec![[0, 20], [255, 255]], "back when opened");
+    s.run("raster.curve", &json!({"reset": true})).unwrap();
+    assert!(tone(&s).points(Channel::Red).is_empty());
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(tone(&s).red, vec![[0, 20], [255, 255]], "undone");
+    // The fixture reads back as saved, requiring what it sets by name.
+    let fixture = Project::from_json(include_str!("../../../schema/fixtures/raster_tone_curve.rgis")).unwrap();
+    assert_eq!(tone(&Session::new(fixture.clone())).all, vec![[0, 30], [64, 70], [192, 200], [255, 255]]);
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["raster-tone-curve"]));
+    // Values between whole tones are rounded, and that is said with its code; whole ones aren't.
+    let mark = s.notices.len();
+    s.run("raster.curve", &json!({"points": [[0, 0.5], [128.4, 64], [255, 255]]})).unwrap();
+    let rounded: Vec<_> = s.notices[mark..].iter().filter(|n| n.text.contains("rounded")).map(|n| (n.text.clone(), n.loss())).collect();
+    assert!(
+        rounded.len() == 1 && rounded[0].0.contains('2') && rounded[0].1 == Some(rustgis_data::loss::LossCode::ChangedRounded),
+        "{rounded:?}"
+    );
+    let mark = s.notices.len();
+    s.run("raster.curve", &json!({"points": [[0, 0], [128, 64], [255, 255]]})).unwrap();
+    assert!(s.notices[mark..].iter().all(|n| !n.text.contains("rounded")));
+    // Data past the limit is refused as a file read from its path is, on the bytes it decodes to.
+    {
+        use base64::Engine;
+        let big = base64::engine::general_purpose::STANDARD.encode(vec![0u8; 64 * 1024 + 2]);
+        let e = s.run("raster.curve", &json!({"data": big})).unwrap_err();
+        assert!(e.contains("too large"), "{e}");
+    }
 }
 
 /// Shaded Relief's light adapted to the landforms (#3149) is set, kept when left out, refused by
@@ -42702,6 +42837,7 @@ fn saved_projects_keep_no_layer_tokens() {
         ("dlPackage", "a trained model holds no addresses"),
         ("hostedImagery", "tiles rendered from a raster layer: pictures, not addresses"),
         ("linkChart", "needs relationships the sample lacks"),
+        ("toneCurve", "a raster layer's tone curve: numbers, not addresses"),
     ];
     let mut report = Vec::new();
     for &(kind, _, _) in crate::cmd::items::ITEMS {

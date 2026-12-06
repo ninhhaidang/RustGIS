@@ -6,6 +6,7 @@ use std::sync::Arc;
 
 use rustgis_data::raster::{self, Raster};
 use rustgis_geom::Extent;
+use rustgis_map::curve::{self, Channel, ToneCurve};
 use rustgis_map::raster::{
     Flats, GENERALIZE_MAX, Normalizer, RasterLayer, RasterMask, RasterRenderer, RasterStyle, Resampling, Rock, Stretch, classify_masked,
     unique_values,
@@ -88,6 +89,14 @@ pub fn commands() -> Vec<C> {
         }).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
         .params(r#"{"layer"?, "brightness"?: -100..100, "contrast"?: -100..100, "gamma"?: 0.1..10}"#),
+        C::new("raster.curve", "Curve", "Style › Enhancement", curve).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+            .when(need_raster)
+            .params(r#"{"layer"?, "points"?: [[input, output], …] | null (a tone curve over the layer's drawn colours, after its symbology and brightness, contrast and gamma: 2 to 19 points (the most a Photoshop curves file holds) from 0 to 255, each input once, joined by a monotone cubic that never overshoots, flat before the first point and past the last; null or a straight line removes the channel's curve, back to a straight line; fractional values are rounded to whole tones), "channel"?: "all"|"red"|"green"|"blue" (the curve points or reset set; default all, the composite, applied after each channel's own), "path"?: "*.acv" (a Photoshop curves file: its composite, red, green and blue curves replace the layer's; Photoshop joins points with its own spline, which can differ a little between them), "data"?: "the .acv file's contents, base64 (the browser gives a picked file this way)", "reset"?: bool (every channel back to a straight line, or only the channel given)}"#),
+        C::new("raster.saveCurve", "Save Curve", "Style › Enhancement", |s, p| super::items::save_item(s, "raster.saveCurve", "toneCurve", p))
+            .roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
+            .view()
+            .when(need_raster)
+            .params(r#"{"layer"?, "path": "*.acv (a Photoshop curves file of the layer's composite, red, green and blue curves; a channel without a curve is the straight line)"}"#),
         C::new("raster.setDefaultStyle", "Save as Default Raster Style", "Style › Rendering", set_default_style).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)).view().params(
             r#"{"fromLayer"?: bool (the active or named layer's colour ramp stretch; the settings apply to every raster added later that would be a grey stretch, opened files and analysis results alike), "layer"?, "ramp"?, "invert"?: bool, "stretch"?: "none"|"minMax"|"percentClip"|"standardDeviation"|"histogramEqualize", "low"?, "high"?: %, "n"?: deviations, "resampling"?: "nearest"|"bilinear", "reset"?: bool (back to the black-to-white grey stretch)}"#,
         ),
@@ -96,6 +105,117 @@ pub fn commands() -> Vec<C> {
             r#"{"layer"?, "path": "*.tif", "band"?: 1.. (rasters that aren't colour ones; a colour raster writes its colour bands), "cog"?: bool (a cloud-optimised GeoTIFF: 512 px tiles, Deflate, overviews; default false, an untiled GeoTIFF), "tiles"?: "a tile layer's name, or its index (0 = top): its raster tiles (XYZ, WMTS, WMS, a raster archive) put together as an RGBA GeoTIFF in Web Mercator; by default the tile layer picked in the Layers pane, when no layer is given or active", "bbox"?: "[west, south, east, north] in degrees, for a tile layer (default: the view's)", "zoom"?: "0..30, the tiles' zoom (default: about the zoom the view shows at one pixel a point, as on a standard-density screen); at most 1024 tiles and 8192 pixels a side"}"#,
         ),
     ]
+}
+
+/// `raster.curve` (#3148): sets one channel's tone curve from points, reads a Photoshop curves file
+/// into every channel, or resets. It runs on the UI thread: a curve is at most
+/// [`ToneCurve::MAX_POINTS`] points and a curves file at most [`curve::ACV_MAX_BYTES`].
+fn curve(s: &mut Session, p: &Value) -> CmdResult {
+    // Anything but a channel's name is refused by name, never read as the composite.
+    let channel = match p.get("channel").filter(|v| !v.is_null()) {
+        None => None,
+        Some(c) => Some(c.as_str().and_then(Channel::from_code).ok_or_else(|| format!("unknown channel {c}: all, red, green or blue"))?),
+    };
+    // One of points, a curves file and reset, checked before any file is read.
+    let points = p.get("points");
+    let reset = b(p, "reset") == Some(true);
+    // A curves file's path or contents that aren't text are refused by name, never passed over.
+    let text = |k: &str| match p.get(k).filter(|v| !v.is_null()) {
+        None => Ok(None),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| format!("{k} must be text: a curves file's path, or its contents as base64")),
+    };
+    let (data, path) = (text("data")?, text("path")?);
+    if data.is_some() && path.is_some() {
+        return Err("give the curves file as path or as data, not both".into());
+    }
+    match [data.is_some() || path.is_some(), points.is_some(), reset].into_iter().filter(|given| *given).count() {
+        0 => return Err("points, a curves file (path or data) or reset is required".into()),
+        1 => {}
+        _ => return Err("give one of points, a curves file (path or data) or reset".into()),
+    }
+    if (data.is_some() || path.is_some()) && channel.is_some() {
+        return Err("a curves file sets every channel: leave out channel".into());
+    }
+    let file = match (data, path) {
+        (Some(d), _) => {
+            use base64::Engine;
+            if d.len() as u64 > curve::ACV_MAX_BYTES.saturating_mul(4) / 3 + 4 {
+                return Err(format!("the curves file is too large (at most {} KiB)", curve::ACV_MAX_BYTES >> 10));
+            }
+            let bytes = base64::engine::general_purpose::STANDARD.decode(d.trim()).map_err(|_| "data must be base64".to_string())?;
+            // The same limit as a file read from its path, on the bytes it decodes to.
+            if bytes.len() as u64 > curve::ACV_MAX_BYTES {
+                return Err(format!("the curves file is too large (at most {} KiB)", curve::ACV_MAX_BYTES >> 10));
+            }
+            Some(bytes)
+        }
+        (None, Some(path)) => Some(crate::project::read_file(Path::new(path), curve::ACV_MAX_BYTES)?),
+        (None, None) => None,
+    };
+    let read = file.map(|bytes| curve::read_acv(&bytes)).transpose()?;
+    // Values between whole tones are rounded to them: said, with how many.
+    let mut rounded = 0usize;
+    let points = match points {
+        None => None,
+        Some(Value::Null) => Some(Vec::new()),
+        Some(v) => {
+            let raw = curve_points(v)?;
+            rounded = raw.iter().flatten().filter(|t| t.fract() != 0.0).count();
+            Some(curve::checked_points(&raw)?)
+        }
+    };
+    let (id, _) = get(s, p)?;
+    let l = s.map_mut().layer_mut(id).ok_or("no such layer")?;
+    let name = l.name.clone();
+    let rl = l.raster.as_mut().ok_or_else(|| format!("{name} isn't a raster layer"))?;
+    let mut dropped = 0;
+    match (read, points) {
+        (Some(read), _) => {
+            dropped = read.dropped;
+            rl.style.curve = read.curve;
+        }
+        (None, Some(points)) => rl.style.curve.set(channel.unwrap_or(Channel::All), points),
+        (None, None) => match channel {
+            Some(c) => rl.style.curve.set(c, Vec::new()),
+            None => rl.style.curve = ToneCurve::default(),
+        },
+    }
+    let answer = json!({"curve": rl.style.curve});
+    s.notify_counted(
+        Some(rustgis_data::loss::LossCode::DroppedCurve),
+        "{n} curve(s) of the curves file not read: past its composite, red, green and blue (the file doesn't record its colour mode, so often a CMYK or Lab file's), or replaced by its extension's curve for the same channel",
+        u32::try_from(dropped).unwrap_or(u32::MAX),
+    );
+    s.notify_counted(
+        Some(rustgis_data::loss::LossCode::ChangedRounded),
+        "{n} curve value(s) between whole tones rounded to the nearest tone",
+        u32::try_from(rounded).unwrap_or(u32::MAX),
+    );
+    Ok(answer)
+}
+
+/// A curve's `points` as `raster.curve` takes them: `[[input, output], …]`, numbers.
+fn curve_points(v: &Value) -> Result<Vec<[f64; 2]>, String> {
+    let bad = || "points must be [[input, output], …], numbers from 0 to 255".to_string();
+    let list = v.as_array().ok_or_else(bad)?;
+    if list.len() > ToneCurve::MAX_POINTS {
+        return Err(format!("a curve takes 2 to {} points, [input, output]; {} given", ToneCurve::MAX_POINTS, list.len()));
+    }
+    list.iter()
+        .map(|pt| match pt.as_array().map(Vec::as_slice) {
+            Some([x, y]) => Ok([x.as_f64().ok_or_else(bad)?, y.as_f64().ok_or_else(bad)?]),
+            _ => Err(bad()),
+        })
+        .collect()
+}
+
+/// The tone curve of the active (or named) raster layer as a Photoshop curves file (#3148), named
+/// after the layer.
+pub(crate) fn curve_file(s: &Session, p: &Value) -> Result<(String, Vec<u8>), String> {
+    let id = s.layer_id(p)?;
+    let l = s.map().layer(id).ok_or("no such layer")?;
+    let rl = l.raster.as_ref().ok_or_else(|| format!("{} isn't a raster layer", l.name))?;
+    Ok((l.name.clone(), curve::write_acv(&rl.style.curve)))
 }
 
 /// Export Raster writes the active (or named) raster layer, or a tile layer: one a script names

@@ -860,7 +860,7 @@ pub fn pushed(dir: Option<PathBuf>, app: &mut RustGisApp) -> Vec<PathBuf> {
     // One project: each one opened would replace the one before it, and nothing would say so.
     let mut projects = 0usize;
     files.retain(|f| {
-        let project = rustgis_engine::project::open_command(&f.display().to_string()) != "layer.addData";
+        let project = matches!(rustgis_engine::project::open_command(&f.display().to_string()), "project.open" | "project.importGeolibre");
         projects += usize::from(project);
         !project || projects == 1
     });

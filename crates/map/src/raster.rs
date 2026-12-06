@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use web_time::Instant;
 
 use crate::color::{Ramp, Rgba};
+use crate::curve::ToneCurve;
 use crate::symbology::{ClassMethod, class_breaks, fmt_num};
 
 /// A raster layer's data source and style.
@@ -2385,6 +2386,10 @@ pub struct RasterStyle {
     /// Pixel values drawn as no data, on top of the file's own.
     #[serde(default, skip_serializing_if = "RasterMask::is_empty")]
     pub mask: RasterMask,
+    /// A tone curve over the drawn colours (#3148), after the symbology and brightness, contrast
+    /// and gamma. Stored only when it changes a tone.
+    #[serde(default, skip_serializing_if = "ToneCurve::is_identity")]
+    pub curve: ToneCurve,
 }
 
 /// Pixel values hidden from view without changing the data: values to treat as no data (a
@@ -2592,6 +2597,7 @@ impl RasterStyle {
             gamma: 1.0,
             rotation: 0.0,
             mask: RasterMask::default(),
+            curve: ToneCurve::default(),
         }
     }
 
@@ -2648,6 +2654,7 @@ impl RasterStyle {
             gamma: 1.0,
             rotation: 0.0,
             mask: RasterMask::default(),
+            curve: ToneCurve::default(),
         }
     }
 
@@ -2847,7 +2854,9 @@ pub struct Colorizer<'a> {
     norms: Vec<Normalizer>,
     /// Each band's byte for the whole values 0–255 (8-bit images), looked up instead of computed.
     bytes: Vec<[u8; 256]>,
-    lut: [u8; 256],
+    /// Each output channel's (red, green, blue) brightness, contrast and gamma, then its tone
+    /// curve (#3148).
+    lut: [[u8; 256]; 3],
     plain: bool,
     ramp_lut: Vec<[u8; 4]>,
     palette: &'a [[u8; 4]],
@@ -2881,9 +2890,10 @@ impl<'a> Colorizer<'a> {
             ColorHint::Palette(p) => p,
             _ => &[],
         };
-        let plain = style.brightness == 0.0 && style.contrast == 0.0 && (style.gamma - 1.0).abs() < 1e-9;
+        let plain = style.brightness == 0.0 && style.contrast == 0.0 && (style.gamma - 1.0).abs() < 1e-9 && style.curve.is_identity();
         let bytes = norms.iter().map(|n| std::array::from_fn(|i| Self::normalize(n, i as f32))).collect();
-        Colorizer { style, norms, bytes, lut: enhancement_lut(style.brightness, style.contrast, style.gamma), plain, ramp_lut, palette }
+        let lut = style.drawn_luts();
+        Colorizer { style, norms, bytes, lut, plain, ramp_lut, palette }
     }
 
     fn normalize(n: &Normalizer, v: f32) -> u8 {
@@ -2904,8 +2914,8 @@ impl<'a> Colorizer<'a> {
         if self.plain {
             return c;
         }
-        let l = |x: u8| self.lut[x as usize];
-        [l(c[0]), l(c[1]), l(c[2]), c[3]]
+        let l = |k: usize, x: u8| self.lut.get(k).and_then(|t| t.get(x as usize)).copied().unwrap_or(x);
+        [l(0, c[0]), l(1, c[1]), l(2, c[2]), c[3]]
     }
 
     /// The colour of a pixel from its renderer band values (`NaN` = no data), or `None` for
@@ -3030,6 +3040,100 @@ impl<'a> Colorizer<'a> {
     }
 }
 
+/// Most cells [`RasterStyle::tone_histogram`] reads (128 × 128).
+const TONE_HISTOGRAM_CELLS: u64 = 1 << 14;
+
+impl RasterStyle {
+    /// What brightness, contrast, gamma and then the tone curve make of each red, green and blue
+    /// value, as the map draws it.
+    pub fn drawn_luts(&self) -> [[u8; 256]; 3] {
+        let enhanced = enhancement_lut(self.brightness, self.contrast, self.gamma);
+        self.curve.luts().map(|curve| enhanced.map(|x| curve.get(x as usize).copied().unwrap_or(x)))
+    }
+
+    /// A colour as the map draws it after [`RasterStyle::drawn_luts`]: a legend's class swatch.
+    pub fn drawn_color(luts: &[[u8; 256]; 3], c: Rgba) -> Rgba {
+        let l = |k: usize, x: u8| luts.get(k).and_then(|t| t.get(x as usize)).copied().unwrap_or(x);
+        Rgba([l(0, c.0[0]), l(1, c.0[1]), l(2, c.0[2]), c.0[3]])
+    }
+
+    /// The tones the layer draws before its tone curve (#3148), counted over at most about 16,000
+    /// cells spread evenly over `r`: for [`Channel::All`] each colour's luma (Rec. 601), otherwise
+    /// the channel's own value. A Shaded Relief is lit here by its sun alone, without cast shadows,
+    /// sky, fill light or its other effects, so its histogram is close to the drawn one, not equal.
+    /// Cells drawn see-through are left out. The composite's tones are those after the red, green
+    /// and blue curves, which it is applied after.
+    ///
+    /// `stats` are the renderer bands' statistics without the masked pixels, as the map is drawn
+    /// with ([`RasterLayer::masked_stats`]). With dynamic range adjustment the map stretches the
+    /// pixels in view, which this, reading the whole raster, doesn't.
+    pub fn tone_histogram(&self, r: &Raster, stats: Option<&[BandStats]>, channel: crate::curve::Channel) -> [u32; 256] {
+        let mut counts = [0u32; 256];
+        // The input to the curve shown: the composite gets each colour after the channels' own
+        // curves, which stay; a channel's curve gets the colour before any.
+        let curve = match channel {
+            crate::curve::Channel::All => ToneCurve { all: Vec::new(), ..self.curve.clone() },
+            _ => ToneCurve::default(),
+        };
+        let style = RasterStyle { curve, ..self.clone() };
+        let colorizer = Colorizer::new(&style, r, stats);
+        let (w, h) = (u64::from(r.width), u64::from(r.height));
+        if w == 0 || h == 0 {
+            return counts;
+        }
+        // A step each way, so at most 128 × 128 cells are read whatever the raster's shape.
+        let side = (TONE_HISTOGRAM_CELLS as f64).sqrt();
+        let (step_x, step_y) = ((w as f64 / side).ceil().max(1.0) as i64, (h as f64 / side).ceil().max(1.0) as i64);
+        let bands = style.renderer.bands();
+        // Cells the map draws see-through (an alpha band's), left out as its statistics leave them.
+        let hidden = bands.first().and_then(|&b| r.see_through_cells(b));
+        let mut vals = vec![f32::NAN; bands.len()];
+        let (cx, cy) = r.cell_size_m();
+        let relief = match &style.renderer {
+            RasterRenderer::ShadedRelief { band, azimuth, altitude, z_factor, .. } => Some((*band, *azimuth, *altitude, *z_factor)),
+            _ => None,
+        };
+        let mut row = 0i64;
+        while row < h as i64 {
+            let mut col = 0i64;
+            while col < w as i64 {
+                if hidden.as_ref().is_some_and(|see_through| see_through(row as usize * w as usize + col as usize)) {
+                    col += step_x;
+                    continue;
+                }
+                for (v, &b) in vals.iter_mut().zip(&bands) {
+                    *v = r.value(b, col, row).unwrap_or(f32::NAN);
+                }
+                let shade = relief.and_then(|(b, az, alt, zf)| {
+                    let mut z = [0.0f64; 9];
+                    let centre = r.value(b, col, row)?;
+                    for (k, v) in z.iter_mut().enumerate() {
+                        let (dc, dr) = (k as i64 % 3 - 1, k as i64 / 3 - 1);
+                        *v = f64::from(r.value(b, col + dc, row + dr).unwrap_or(centre));
+                    }
+                    Some(hillshade(&z, cx, cy, az, alt, zf))
+                });
+                if let Some(c) = colorizer.color(&vals, shade).filter(|c| c[3] > 0) {
+                    let tone = match channel {
+                        crate::curve::Channel::All => {
+                            ((u32::from(c[0]) * 299 + u32::from(c[1]) * 587 + u32::from(c[2]) * 114 + 500) / 1000).min(255) as usize
+                        }
+                        crate::curve::Channel::Red => usize::from(c[0]),
+                        crate::curve::Channel::Green => usize::from(c[1]),
+                        crate::curve::Channel::Blue => usize::from(c[2]),
+                    };
+                    if let Some(n) = counts.get_mut(tone) {
+                        *n = n.saturating_add(1);
+                    }
+                }
+                col += step_x;
+            }
+            row += step_y;
+        }
+        counts
+    }
+}
+
 /// The slope (degrees) of a 3×3 window of elevations (row by row), from the gradient
 /// [`hillshade`] uses: the ground's own, with no Z factor.
 pub fn slope(z: &[f64; 9], cell_x: f64, cell_y: f64) -> f64 {
@@ -3078,6 +3182,9 @@ impl RasterLayer {
         let masked = self.masked_stats();
         let stats = |band: usize| masked.as_ref().and_then(|m| m.first()).or_else(|| r.bands.get(band).map(|b| &b.stats));
         let mask = &self.style.mask;
+        // A class's swatch as the map draws it: through brightness, contrast, gamma and the curve.
+        let luts = self.style.drawn_luts();
+        let drawn = |c: Rgba| RasterStyle::drawn_color(&luts, c);
         match &self.style.renderer {
             RasterRenderer::Stretch { band, ramp, invert } => {
                 let n = stats(*band).map(|s| Normalizer::drawn(&self.style, r, 0, s));
@@ -3104,14 +3211,14 @@ impl RasterLayer {
                     .map(|(i, b)| {
                         let label = format!("{} – {}", fmt_num(lo), fmt_num(*b));
                         lo = *b;
-                        RasterLegend::Class { color: ramp.pick(i, breaks.len()), label }
+                        RasterLegend::Class { color: drawn(ramp.pick(i, breaks.len())), label }
                     })
                     .collect()
             }
             RasterRenderer::UniqueValues { band, values, .. } => values
                 .iter()
                 .filter(|(v, _)| !mask.hides(*v as f32))
-                .map(|(v, c)| RasterLegend::Class { color: *c, label: class_label(*band, *v) })
+                .map(|(v, c)| RasterLegend::Class { color: drawn(*c), label: class_label(*band, *v) })
                 .collect(),
             RasterRenderer::Colormap => {
                 let ColorHint::Palette(p) = &r.color else { return Vec::new() };
@@ -3121,7 +3228,9 @@ impl RasterLayer {
                 cats.iter()
                     .filter(|v| **v >= 0.0 && !mask.hides(**v as f32))
                     .filter_map(|v| {
-                        p.get(*v as usize).filter(|c| c[3] > 0).map(|c| RasterLegend::Class { color: Rgba(*c), label: class_label(0, *v) })
+                        p.get(*v as usize)
+                            .filter(|c| c[3] > 0)
+                            .map(|c| RasterLegend::Class { color: drawn(Rgba(*c)), label: class_label(0, *v) })
                     })
                     .collect()
             }
@@ -3233,7 +3342,9 @@ impl RasterLayer {
                     (ColorHint::Palette(p), Some(left)) if !own => {
                         let label = |v: f64| r.bands.first().and_then(|b| b.class_name(v)).map_or_else(|| fmt_num(v), str::to_owned);
                         let shown = left.iter().filter(|v| **v >= 0.0 && !self.style.mask.hides(**v as f32));
-                        Some(shown.filter_map(|v| p.get(*v as usize).filter(|c| c[3] > 0).map(|c| (Rgba(*c), label(*v)))).collect())
+                        let luts = self.style.drawn_luts();
+                        let colour = |c: &[u8; 4]| RasterStyle::drawn_color(&luts, Rgba(*c));
+                        Some(shown.filter_map(|v| p.get(*v as usize).filter(|c| c[3] > 0).map(|c| (colour(c), label(*v)))).collect())
                     }
                     _ => Some(classes().collect()),
                 }
@@ -3570,6 +3681,47 @@ mod tests {
         let labels: Vec<String> = rl.legend_classes(false).unwrap().into_iter().map(|(_, l)| l).collect();
         assert_eq!(labels, ["1", "2"], "0 is transparent: not a class the map draws");
         assert_eq!(rl.legend().len(), 2, "the Layers pane alike");
+    }
+
+    /// The composite's histogram shows the colours after the red, green and blue curves, which
+    /// it is applied after; a channel's shows the colours before any curve (#3148).
+    #[test]
+    fn the_composite_histogram_follows_the_channel_curves() {
+        use crate::curve::Channel;
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.01, pixel_height: -0.01 };
+        let r = Raster::new("grey", 2, 1, vec![vec![0.0, 255.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+        let mut style = RasterStyle::default_for(&r);
+        let top = |h: [u32; 256]| h.iter().rposition(|n| *n > 0);
+        let luma = |c: [u8; 4]| ((u32::from(c[0]) * 299 + u32::from(c[1]) * 587 + u32::from(c[2]) * 114 + 500) / 1000) as usize;
+        let drawn = |style: &RasterStyle| Colorizer::new(style, &r, None).color(&[255.0], None).unwrap_or_default();
+        let plain = drawn(&style);
+        assert_eq!(top(style.tone_histogram(&r, None, Channel::All)), Some(luma(plain)));
+        style.curve.set(Channel::Red, vec![[0, 0], [255, 128]]);
+        let after_red = drawn(&style);
+        assert_ne!(after_red, plain, "the red curve changes the colour");
+        style.curve.set(Channel::All, vec![[0, 40], [255, 200]]);
+        // The brightest colour after the red curve, its luma, the composite left out.
+        assert_eq!(top(style.tone_histogram(&r, None, Channel::All)), Some(luma(after_red)));
+        assert_eq!(top(style.tone_histogram(&r, None, Channel::Red)), Some(usize::from(plain[0])), "before the red curve");
+        assert_eq!(style.tone_histogram(&r, None, Channel::All).iter().sum::<u32>(), 2);
+    }
+
+    /// A legend's class swatches are the colours the map draws: through the tone curve (#3148).
+    #[test]
+    fn legend_swatches_go_through_the_curve() {
+        use crate::curve::Channel;
+        let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.01, pixel_height: -0.01 };
+        let r = Raster::new("lc", 2, 1, vec![vec![1.0, 2.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+        let mut rl = RasterLayer::from_path(r, "lc.tif");
+        let values = vec![(1.0, Rgba::rgb(255, 255, 255)), (2.0, Rgba::rgb(0, 100, 200))];
+        rl.style.renderer = RasterRenderer::UniqueValues { band: 0, ramp: Ramp::Harbour, values };
+        let swatches = |rl: &RasterLayer| rl.legend_classes(true).unwrap_or_default().into_iter().map(|(c, _)| c).collect::<Vec<_>>();
+        assert_eq!(swatches(&rl), [Rgba::rgb(255, 255, 255), Rgba::rgb(0, 100, 200)]);
+        rl.style.curve.set(Channel::Red, vec![[0, 0], [255, 128]]);
+        let drawn = swatches(&rl);
+        assert_eq!(drawn.first(), Some(&Rgba::rgb(128, 255, 255)), "white, its red halved as the map draws it");
+        let c = Colorizer::new(&rl.style, rl.data.as_deref().unwrap(), None);
+        assert_eq!(drawn.get(1).map(|c| c.0), c.color(&[2.0], None), "the swatch is the pixel's colour");
     }
 
     /// A mask decides what a legend lists (#1679): one hiding every pixel leaves no Unique Values

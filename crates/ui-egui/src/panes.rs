@@ -8404,6 +8404,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
         raster_default_buttons(app, ui, &style);
     }
     raster_masking(app, ui, l, &d, &style, t);
+    raster_curve(app, ui, l, &d, &style, t);
     ui.add_space(6.0);
     egui::Frame::NONE.stroke(Stroke::new(1.0, t.border)).corner_radius(CornerRadius::same(6)).inner_margin(egui::Margin::same(6)).show(
         ui,
@@ -8538,6 +8539,289 @@ fn rock_on_slopes(app: &mut RustGisApp, ui: &mut Ui, layer: u32, rock: Option<Ro
         }
         ui.end_row();
     });
+}
+
+/// A curve point being dragged: the channel, the point, the points as dragged, the points it
+/// started from.
+type CurveDrag = (usize, usize, Vec<[u8; 2]>, Vec<[u8; 2]>);
+
+/// The Curve section of a raster's symbology (#3148): the layer's tone curve for the channel picked,
+/// over the histogram of the tones the layer draws before it. Drag a point to move it (the curve
+/// follows in the section; letting go runs `raster.curve` once, one Undo step, and a drag that ends
+/// any other way changes nothing), double-click to add one, right-click a point to remove it.
+fn raster_curve(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    l: &Layer,
+    d: &std::sync::Arc<rustgis_engine::data::raster::Raster>,
+    style: &RasterStyle,
+    t: &Tokens,
+) {
+    use rustgis_engine::map::curve::{self, Channel, ToneCurve};
+    // The channels' names, as literals the catalogues can find.
+    let named = |c: Channel| match c {
+        Channel::All => tl!("All"),
+        Channel::Red => tl!("Red"),
+        Channel::Green => tl!("Green"),
+        Channel::Blue => tl!("Blue"),
+    };
+    // Layer ids repeat from map to map: what the section keeps between frames is the map's own.
+    let map_id = app.session.map().instance_id();
+    let set = !style.curve.is_identity();
+    let title = if set { format!("{} ●", tl!("Curve")) } else { tl!("Curve").to_string() };
+    egui::CollapsingHeader::new(egui::RichText::new(title).font(semibold(12.5))).id_salt(("raster_curve", l.id)).default_open(set).show(
+        ui,
+        |ui| {
+            let channel_key = egui::Id::unique(("curve_channel", map_id, l.id));
+            let mut picked = ui.data(|m| m.get_temp::<usize>(channel_key)).unwrap_or(0);
+            ui.horizontal(|ui| {
+                let input_label = ui.label(tl!("Channel"));
+                egui::ComboBox::from_id_salt(("curve_channel_combo", l.id))
+                    .selected_text(named(Channel::ALL.get(picked).copied().unwrap_or(Channel::All)))
+                    .width(110.0)
+                    .show_ui(ui, |ui| {
+                        for (i, c) in Channel::ALL.into_iter().enumerate() {
+                            let marked = if style.curve.points(c).is_empty() { named(c).to_string() } else { format!("{} ●", named(c)) };
+                            if ui.selectable_label(picked == i, marked).clicked() {
+                                picked = i;
+                            }
+                        }
+                    })
+                    .response
+                    .labelled_by(input_label.id);
+            });
+            ui.data_mut(|m| m.insert_temp(channel_key, picked));
+            let channel = Channel::ALL.get(picked).copied().unwrap_or(Channel::All);
+            let ink = match channel {
+                Channel::All => t.accent,
+                Channel::Red => egui::Color32::from_rgb(214, 48, 49),
+                Channel::Green => egui::Color32::from_rgb(39, 160, 72),
+                Channel::Blue => egui::Color32::from_rgb(45, 108, 223),
+            };
+            let side = ui.available_width().clamp(120.0, 260.0);
+            let (rect, resp) = ui.allocate_exact_size(vec2(side, side), Sense::click_and_drag());
+            resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, tl!("Tone curve")));
+            let resp = resp.on_hover_text(tl!("Drag a point to move it, double-click to add one, right-click a point to remove it"));
+            let to_screen = |p: [u8; 2]| {
+                pos2(rect.left() + f32::from(p[0]) / 255.0 * rect.width(), rect.bottom() - f32::from(p[1]) / 255.0 * rect.height())
+            };
+            let from_screen = |q: egui::Pos2| -> [u8; 2] {
+                let x = ((q.x - rect.left()) / rect.width().max(1.0) * 255.0).round().clamp(0.0, 255.0);
+                let y = ((rect.bottom() - q.y) / rect.height().max(1.0) * 255.0).round().clamp(0.0, 255.0);
+                [x as u8, y as u8]
+            };
+            // Points added on the straight line change no tone, so the layer holds none: the section
+            // keeps them, until the channel has a curve, for the next drag to move.
+            let neutral_key = egui::Id::unique(("curve_neutral", map_id, l.id, picked));
+            // Once the channel has a curve, those points are let go, so a later reset (a script,
+            // Undo) doesn't bring back points placed before it.
+            if !style.curve.points(channel).is_empty() {
+                ui.data_mut(|m| m.remove::<Vec<[u8; 2]>>(neutral_key));
+            }
+            let neutral = ui.data(|m| m.get_temp::<Vec<[u8; 2]>>(neutral_key)).filter(|_| style.curve.points(channel).is_empty());
+            let neutral_held = neutral.is_some();
+            let shown = neutral.unwrap_or_else(|| style.curve.shown(channel));
+            // A point being dragged: its channel, which point, the points as dragged so far, and the
+            // points it started from. The layer isn't changed until the drag ends with a release
+            // here; one that ends any other way (the section no longer drawn, the pointer let go
+            // elsewhere), or whose channel changed meanwhile (a script, Undo), is dropped, so a
+            // release never writes stale points over that change.
+            let drag_key = egui::Id::unique(("curve_drag", map_id, l.id));
+            let mut dragging = ui.data(|m| m.get_temp::<CurveDrag>(drag_key)).filter(|(ch, ..)| *ch == picked);
+            if dragging.as_ref().is_some_and(|(.., base)| *base != shown) || (dragging.is_some() && !resp.dragged() && !resp.drag_stopped())
+            {
+                ui.data_mut(|m| m.remove::<CurveDrag>(drag_key));
+                dragging = None;
+            }
+            let points = dragging.as_ref().map_or_else(|| shown.clone(), |(_, _, p, _)| p.clone());
+            let painter = ui.painter_at(rect.expand(1.0));
+            painter.rect_filled(rect, CornerRadius::same(2), t.pane);
+            // The tones drawn before the curve, as a square root so the few stay visible.
+            // Worked out again only when the layer's pixels (the same raster held, not one at the
+            // same address), its style but the curve, or the channel change.
+            // The raster is held weakly, so the pixels go when the project drops them; compared
+            // where the cache is kept, so nothing is cloned a frame unless it changed.
+            type Kept = Option<(std::sync::Weak<rustgis_engine::data::raster::Raster>, RasterStyle, usize, [u32; 256])>;
+            let hist_key = egui::Id::unique(("curve_histogram", map_id, l.id));
+            let kept = ui.data_mut(|m| {
+                m.get_temp_mut_or_default::<Kept>(hist_key).as_ref().and_then(|(raster, made_from, ch, hist)| {
+                    let same = std::ptr::eq(raster.as_ptr(), std::sync::Arc::as_ptr(d))
+                        && *ch == picked
+                        // What colours the tones, the curve aside (rotation and resampling don't),
+                        // and for the composite the channels' curves before it.
+                        && made_from.renderer == style.renderer
+                        && made_from.stretch == style.stretch
+                        && made_from.dra == style.dra
+                        && (made_from.brightness, made_from.contrast, made_from.gamma) == (style.brightness, style.contrast, style.gamma)
+                        && made_from.mask == style.mask
+                        && (channel != Channel::All
+                            || (&made_from.curve.red, &made_from.curve.green, &made_from.curve.blue)
+                                == (&style.curve.red, &style.curve.green, &style.curve.blue));
+                    same.then_some(*hist)
+                })
+            });
+            let hist = match kept {
+                Some(hist) => hist,
+                None => {
+                    let stats = l.raster.as_ref().and_then(|r| r.masked_stats());
+                    let hist = style.tone_histogram(d, stats.as_deref().map(Vec::as_slice), channel);
+                    let made: Kept = Some((std::sync::Arc::downgrade(d), style.clone(), picked, hist));
+                    ui.data_mut(|m| m.insert_temp(hist_key, made));
+                    hist
+                }
+            };
+            let most = hist.iter().copied().max().unwrap_or(0).max(1) as f32;
+            let bar = rect.width() / 256.0;
+            for (i, n) in hist.iter().enumerate().filter(|(_, n)| **n > 0) {
+                let h = (*n as f32 / most).sqrt() * rect.height();
+                let x = rect.left() + i as f32 * bar;
+                painter.rect_filled(
+                    Rect::from_min_max(pos2(x, rect.bottom() - h), pos2(x + bar.max(1.0), rect.bottom())),
+                    0.0,
+                    t.text_dim.gamma_multiply(0.3),
+                );
+            }
+            for k in 1..4 {
+                let f = k as f32 / 4.0;
+                let grid = Stroke::new(1.0, t.border.gamma_multiply(0.6));
+                painter.line_segment(
+                    [pos2(rect.left() + f * rect.width(), rect.top()), pos2(rect.left() + f * rect.width(), rect.bottom())],
+                    grid,
+                );
+                painter.line_segment(
+                    [pos2(rect.left(), rect.top() + f * rect.height()), pos2(rect.right(), rect.top() + f * rect.height())],
+                    grid,
+                );
+            }
+            painter.line_segment([rect.left_bottom(), rect.right_top()], Stroke::new(1.0, t.border));
+            painter.rect_stroke(rect, CornerRadius::same(2), Stroke::new(1.0, t.border), egui::StrokeKind::Inside);
+            let lut = curve::lut(&points);
+            let line: Vec<egui::Pos2> = lut.iter().enumerate().map(|(i, y)| to_screen([i as u8, *y])).collect();
+            painter.add(egui::Shape::line(line, Stroke::new(1.8, ink)));
+            for p in &points {
+                painter.circle(to_screen(*p), 4.0, t.pane, Stroke::new(1.6, ink));
+            }
+            let near = |q: egui::Pos2| {
+                points
+                    .iter()
+                    .enumerate()
+                    .map(|(i, p)| (i, to_screen(*p).distance(q)))
+                    .filter(|(_, dist)| *dist <= 9.0)
+                    .min_by(|a, b| a.1.total_cmp(&b.1))
+                    .map(|(i, _)| i)
+            };
+            let ctx = ui.ctx().clone();
+            let held = !style.curve.points(channel).is_empty();
+            let run = |app: &mut RustGisApp, points: &[[u8; 2]]| {
+                let straight = curve::lut(points).iter().enumerate().all(|(i, v)| usize::from(*v) == i);
+                if straight {
+                    ctx.data_mut(|m| m.insert_temp(neutral_key, points.to_vec()));
+                } else {
+                    ctx.data_mut(|m| m.remove::<Vec<[u8; 2]>>(neutral_key));
+                }
+                // A straight line where the layer has none already changes nothing: no Undo step.
+                // Refused (the layer gone meanwhile, say): said, not passed over.
+                if (!straight || held)
+                    && let Err(e) = app.run("raster.curve", json!({"layer": l.id, "channel": channel.code(), "points": points}))
+                {
+                    app.session.notify(e, true);
+                }
+            };
+            // A point is grabbed where the button went down, not where the drag was first seen (a
+            // fast move can be far from it by then).
+            if resp.drag_started_by(egui::PointerButton::Primary)
+                && dragging.is_none()
+                && let Some(i) = ui.input(|input| input.pointer.press_origin()).and_then(near)
+            {
+                dragging = Some((picked, i, shown.clone(), shown.clone()));
+            }
+            if let Some((_, i, mut moved, base)) = dragging {
+                if let Some(q) = resp.interact_pointer_pos() {
+                    let [x, y] = from_screen(q);
+                    // Kept between its neighbours' inputs, so no two share one.
+                    let lo = i.checked_sub(1).and_then(|j| moved.get(j)).map_or(0, |p| p[0].saturating_add(1));
+                    let hi = moved.get(i + 1).map_or(255, |p| p[0].saturating_sub(1));
+                    if let Some(p) = moved.get_mut(i) {
+                        // No whole tone free between the neighbours: the input stays, the output moves.
+                        let kept = if lo <= hi { x.clamp(lo, hi) } else { p[0] };
+                        *p = [kept, y];
+                    }
+                }
+                if resp.drag_stopped() {
+                    // Let go over the curve, it is set; anywhere else the drag is dropped. The part
+                    // a scroll area clips away isn't over the curve, and Escape or another end
+                    // without a primary release isn't a release either.
+                    ui.data_mut(|m| m.remove::<CurveDrag>(drag_key));
+                    let shown_rect = rect.intersect(ui.clip_rect());
+                    let inside = resp.interact_pointer_pos().is_some_and(|q| shown_rect.contains(q));
+                    if inside && resp.drag_stopped_by(egui::PointerButton::Primary) && moved != shown {
+                        run(app, &moved);
+                    }
+                } else {
+                    ui.data_mut(|m| m.insert_temp(drag_key, (picked, i, moved, base)));
+                }
+            } else if resp.double_clicked()
+                && let Some(q) = resp.interact_pointer_pos()
+                && near(q).is_none()
+                && points.len() < ToneCurve::MAX_POINTS
+            {
+                let p = from_screen(q);
+                if points.iter().all(|o| o[0] != p[0]) {
+                    let mut added = points.clone();
+                    added.push(p);
+                    added.sort_by_key(|o| o[0]);
+                    run(app, &added);
+                }
+            } else if resp.secondary_clicked()
+                && points.len() > 2
+                && let Some(i) = resp.interact_pointer_pos().and_then(near)
+            {
+                let mut fewer = points.clone();
+                fewer.remove(i);
+                run(app, &fewer);
+            }
+            ui.horizontal_wrapped(|ui| {
+                // Points kept on the straight line are dropped too; the command runs only for a curve
+                // the layer holds, so a channel without one leaves no Undo step.
+                let held = !style.curve.points(channel).is_empty();
+                if ui
+                    .add_enabled(held || neutral_held, egui::Button::new(tl!("Reset")))
+                    .on_hover_text(tl!("This channel back to a straight line"))
+                    .clicked()
+                {
+                    ui.data_mut(|m| m.remove::<Vec<[u8; 2]>>(neutral_key));
+                    // Refused (the layer gone meanwhile, say): said, not passed over.
+                    if held && let Err(e) = app.run("raster.curve", json!({"layer": l.id, "channel": channel.code(), "reset": true})) {
+                        app.session.notify(e, true);
+                    }
+                }
+                let neutral_keys: Vec<egui::Id> =
+                    (0..Channel::ALL.len()).map(|i| egui::Id::unique(("curve_neutral", map_id, l.id, i))).collect();
+                let any_neutral = neutral_keys.iter().any(|k| ui.data(|m| m.get_temp::<Vec<[u8; 2]>>(*k)).is_some());
+                if ui
+                    .add_enabled(set || any_neutral, egui::Button::new(tl!("Reset All")))
+                    .on_hover_text(tl!("Every channel back to a straight line"))
+                    .clicked()
+                {
+                    ui.data_mut(|m| neutral_keys.iter().for_each(|k| m.remove::<Vec<[u8; 2]>>(*k)));
+                    // Refused (the layer gone meanwhile, say): said, not passed over.
+                    if set && let Err(e) = app.run("raster.curve", json!({"layer": l.id, "reset": true})) {
+                        app.session.notify(e, true);
+                    }
+                }
+                if ui
+                    .button(tl!("Open…"))
+                    .on_hover_text(tl!("Read a Photoshop curves file (.acv): its curves replace every channel's"))
+                    .clicked()
+                {
+                    let _ = app.run("ui.openItem", json!({"kind": "toneCurve"}));
+                }
+                if ui.button(tl!("Save…")).on_hover_text(tl!("Save the curves as a Photoshop curves file (.acv)")).clicked() {
+                    let _ = app.run("ui.saveItem", json!({"kind": "toneCurve"}));
+                }
+            });
+        },
+    );
 }
 
 /// The Masking section of a raster's symbology (#348): values drawn as no data, and a range of
@@ -11785,6 +12069,66 @@ pub(crate) mod tests {
         h.run_steps(2);
         assert_eq!(h.state().dialogs.open, Some("renameLayer"));
         assert_eq!(h.state().dialogs.text, "Rivers");
+    }
+
+    /// A curve drag whose channel a command changes before the release is dropped: letting go
+    /// keeps the command's points, not the drag's stale ones (#3148).
+    #[test]
+    fn a_curve_drag_never_overwrites_a_change_made_meanwhile() {
+        // The same gesture with and without a command in the middle: without, the point moves
+        // (the drag did start); with, the command's points survive the release.
+        let drag = |interrupt: bool| {
+            use egui::{Event, Modifiers, PointerButton};
+            use egui_kittest::kittest::Queryable;
+            use rustgis_engine::data::raster::{ColorHint, Crs, GeoTransform, Raster};
+            let mut app = RustGisApp::with_sample();
+            let gt = GeoTransform { origin_x: 0.0, origin_y: 1.0, pixel_width: 0.5, pixel_height: -0.5 };
+            let r =
+                Raster::new("grey", 2, 2, vec![vec![0.0, 80.0, 160.0, 255.0]], gt, Crs::LonLat, None, ColorHint::Gray, "UInt8").unwrap();
+            let id = app.session.map_mut().add_raster("grey", rustgis_engine::map::RasterLayer::from_path(r, "grey.tif"));
+            app.session.active_layer = Some(id);
+            // A curve set, so the Curve section opens, with a point in the middle to drag.
+            app.run("raster.curve", json!({"layer": id, "points": [[0, 0], [128, 64], [255, 255]]})).unwrap();
+            let mut fonts = false;
+            let mut h = egui_kittest::Harness::builder().with_size(vec2(420.0, 2400.0)).build_ui_state(
+                move |ui, app: &mut RustGisApp| {
+                    if !fonts {
+                        crate::theme::install_fonts(ui.ctx(), &[], None);
+                        fonts = true;
+                        return;
+                    }
+                    let layer = app.session.map().layer(id).unwrap().clone();
+                    egui::ScrollArea::vertical().show(ui, |ui| raster_symbology(app, ui, &layer, &Tokens::light()));
+                },
+                app,
+            );
+            h.run_steps(4);
+            let rect = h.get_by_label("Tone curve").rect();
+            let at = |p: [f32; 2]| egui::pos2(rect.left() + p[0] / 255.0 * rect.width(), rect.bottom() - p[1] / 255.0 * rect.height());
+            let button = |pos, pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers: Modifiers::NONE };
+            let (from, to) = (at([128.0, 64.0]), at([128.0, 160.0]));
+            h.event(Event::PointerMoved(from));
+            h.step();
+            h.event(button(from, true));
+            h.step();
+            for i in 1..=3 {
+                h.event(Event::PointerMoved(from + (to - from) * i as f32 / 3.0));
+                h.step();
+            }
+            if interrupt {
+                // A script (or Undo) changes the channel while the drag is held.
+                h.state_mut().run("raster.curve", json!({"layer": id, "points": [[0, 0], [255, 200]]})).unwrap();
+                h.step();
+            }
+            h.event(Event::PointerMoved(to));
+            h.step();
+            h.event(button(to, false));
+            h.step();
+            h.state().session.map().layer(id).and_then(|l| l.raster.as_ref()).map(|r| r.style.curve.all.clone())
+        };
+        let moved = drag(false).unwrap_or_default();
+        assert!(moved.len() == 3 && moved.get(1).is_some_and(|p| p[1] > 120), "the drag moves the point: {moved:?}");
+        assert_eq!(drag(true), Some(vec![[0, 0], [255, 200]]), "the command's points survive the release");
     }
 
     /// A Shaded Relief's style pane sets its generalisation (#3145), in metres: a size smooths the
