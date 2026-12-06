@@ -3434,6 +3434,8 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         // Its symbols' own fills are drawn, as with Apply Style; a style without symbols leaves
         // No Fill on.
         let no_fill_dropped = style.renderer.as_ref().and_then(|_| super::layer::end_no_fill_for_new_renderer(l));
+        // A heat map the layer has, which the style's own replaces (said after `check_heat`).
+        let heat_before = l.aggregation.as_ref().and_then(|a| a.heat.clone());
         // Its renderer takes the layer's heat map away, as in QGIS: said.
         if style.replaces_heat(l) {
             report.approximated(
@@ -3448,6 +3450,11 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
         }
         style.check_extrusion(l, name, report);
         style.check_heat(l, name, report);
+        // The layer's own heat map settings, replaced by the style's where they differ: said.
+        let heat_after = l.aggregation.as_ref().and_then(|a| a.heat.as_ref());
+        if style.heat.is_some() && heat_before.as_ref().is_some_and(|b| heat_after.is_some_and(|a| a != b)) {
+            report.approximated(name, "the layer's own heat map settings, which the style's heat map replaces");
+        }
         // Bound: the layer shows the slider's window at once (nothing changes while it is off).
         if bind_time(l, name, style.time.as_deref(), report) {
             s.map_mut().apply_time();

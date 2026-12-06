@@ -71269,6 +71269,12 @@ fn a_qgis_heat_map_style_draws_points_as_a_heat_map() {
     // A field of numbers as it is: an empty one counts nothing, as in QGIS.
     assert_eq!(heat(&s).unwrap().weight.as_deref(), Some("value"), "{r}");
     assert!(!r["notes"].to_string().contains("diagrams"), "{r}");
+    // The heat map the layer had (the first style's) is replaced by the second's: said; the same
+    // style again replaces nothing, so says nothing.
+    assert!(r["notes"].to_string().contains("the layer's own heat map settings, which the style's heat map replaces"), "{r}");
+    let again =
+        s.run("style.importQgis", &json!({"layer": "shops", "text": style("renderer-heatmapRenderer-weight-field-faded.qml")})).unwrap();
+    assert!(!again["notes"].to_string().contains("heat map settings"), "{again}");
     // A diagram doesn't show over the heat map, where QGIS draws it: said.
     s.run("layer.diagram", &json!({"layer": "shops", "kind": "pie", "fields": ["value"]})).unwrap();
     let r =
