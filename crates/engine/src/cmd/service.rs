@@ -1805,7 +1805,8 @@ fn features_area(s: &Session, p: &Value) -> Result<Option<[f64; 4]>, String> {
 /// for instead, unless one was (`area_given`).
 #[cfg(not(target_arch = "wasm32"))]
 fn slow_whole_layer(e: String, area_given: bool) -> String {
-    if !area_given && (e.contains("timeout") || e.contains("timed out")) {
+    // A refusal (the address may lead its text) is no timeout, whatever the server's words.
+    if !area_given && refusal_status(&e).is_none() && (e.contains("timeout") || e.contains("timed out")) {
         format!("{e}; or ask for the features in an area only, with \"bbox\": [west, south, east, north] or \"view\"")
     } else {
         e
@@ -2444,6 +2445,10 @@ mod tests {
         assert!(super::slow_whole_layer(slow.clone(), false).ends_with("with \"bbox\": [west, south, east, north] or \"view\""));
         assert_eq!(super::slow_whole_layer(slow.clone(), true), slow);
         assert_eq!(super::slow_whole_layer("404 Not Found".into(), false), "404 Not Found");
+        // A refusal whose answer says "timeout" is not one, whether or not the address leads it.
+        for refused in ["http status: 504: Gateway timeout", "https://x.org/wfs: http status: 504: Gateway timeout"] {
+            assert_eq!(super::slow_whole_layer(refused.into(), false), refused);
+        }
     }
 
     /// What a command is told it waits for has no keys in it: a saved login's may be in the address.

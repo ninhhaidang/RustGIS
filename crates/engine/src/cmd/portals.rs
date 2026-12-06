@@ -292,9 +292,11 @@ fn fetch_within(
     let fetched = cache::download_blocking_with_origin_within(url, cache::MAX_DOWNLOAD, cache::BLOCKING_TIMEOUT, &[], ceiling)
         .map_err(cache::large_file_hint);
     fetched.map(|f| (f.bytes, f.origin.reach())).map_err(|e| {
-        if e.contains("timeout") || e.contains("timed out") {
+        // A refusal's text holds what the server said: its words are no timeout, its status is read as one.
+        let status = cache::http_status(&e);
+        if status.is_none() && (e.contains("timeout") || e.contains("timed out")) {
             "the server didn't answer within a minute (it may be busy): try again later, or a smaller area".to_string()
-        } else if e.contains("504") || e.contains("429") {
+        } else if matches!(status, Some(504 | 429)) || (status.is_none() && (e.contains("504") || e.contains("429"))) {
             format!("{e}: the server is busy, try again in a minute")
         } else {
             e

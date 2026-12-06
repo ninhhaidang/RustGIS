@@ -781,7 +781,12 @@ that needs it left out.
   (`HTTPS_PROXY` and the like are ignored), since a proxy would reach addresses RustGIS can't
   check.
 - At most 2 MB, in UTF-8 (a byte-order mark is dropped). An answer that isn't a success (404,
-  500…) is an error ending in `HTTP <status>`.
+  500…) is an error that names the address (its keys and query left out) and then says
+  `http status: <status>` on the desktop and the command line, with `: ` and the start of the server's
+  answer when it said something (at most 200 characters of plain text; an HTML page gives its title;
+  braces, brackets, angle brackets and parentheses are left out), then the wait it asked for, if any
+  (`(retry after 30 s)`). The answer is left out when it repeats an address's user, password or secret
+  query value. In the web app the browser hides the answer: the error ends in `HTTP <status>` only.
 - Answers are kept for 10 minutes (up to 256 documents and 16 MB in all) while RustGIS runs,
   so asking for the same address again costs nothing. Each plugin has answers of its own: one
   never reads what another fetched. Errors are kept for 30 seconds,

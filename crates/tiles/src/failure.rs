@@ -138,6 +138,26 @@ impl Failure {
         self.answer.as_ref()?.user_agent.as_deref()
     }
 
+    /// The failure as a command's error text: `http status: 400: <excerpt>` when the server's answer
+    /// is known (#3892), else the message. The excerpt has no `{ } [ ] < >`, so the redaction every
+    /// error goes through keeps a JSON answer's words instead of omitting it as structured content;
+    /// no `( )` either, so the only `(retry after N s)` is the wait the server's header asked for, last,
+    /// where [`crate::cache::retry_after`] reads it.
+    pub fn text(&self) -> String {
+        let flat = self
+            .excerpt()
+            .map(|e| plain(&e.replace(['{', '}', '[', ']', '<', '>'], " ").replace(['(', ')'], "")))
+            .filter(|e| !e.is_empty());
+        let (Some(excerpt), true) = (flat, matches!(self.reason, Reason::Status(_)) && self.message.starts_with("http status: ")) else {
+            return self.message.clone();
+        };
+        let text = match self.message.split_once(" (retry after ") {
+            Some((status, wait)) => format!("{status}: {excerpt} (retry after {wait}"),
+            None => format!("{}: {excerpt}", self.message),
+        };
+        crate::logins::scrub_error(&text)
+    }
+
     /// The firewall in front of the server, when its headers say so beyond doubt. It adds them to
     /// every answer, the server's own refusals included: whether it refused the request itself is
     /// [`Failure::firewall_blocked`].
@@ -430,6 +450,44 @@ mod tests {
         // A title or tag never closed doesn't hang or panic.
         assert_eq!(Failure::answered("u", 404, &[], b"<html><title>Half").excerpt(), Some("Half"));
         assert_eq!(Failure::answered("u", 404, &[], b"<html><title").excerpt(), None);
+    }
+
+    /// A command's error text is the status, the answer's start flattened and the wait last; a failure
+    /// with nothing to add is its message.
+    #[test]
+    fn text_adds_the_answer_after_the_status() {
+        let _turn = crate::cache::turn();
+        let json = br#"{"code":"x.Error","list":[1,2],"description":"why <b>not</b>"}"#;
+        assert_eq!(
+            Failure::answered("u", 400, &[], json).text(),
+            r#"http status: 400: "code":"x.Error","list": 1,2 ,"description":"why b not /b ""#
+        );
+        let headers = h(&[("retry-after", "30")]);
+        assert_eq!(Failure::answered("u", 503, &headers, b"busy").text(), "http status: 503: busy (retry after 30 s)");
+        // A body that says `(retry after` itself is not trusted with the wait: its words stay, without parentheses.
+        assert_eq!(
+            Failure::answered("u", 503, &headers, b"x (retry after 99 s)").text(),
+            "http status: 503: x retry after 99 s (retry after 30 s)"
+        );
+        assert_eq!(Failure::answered("u", 500, &[], b"x (retry after 99 s)").text(), "http status: 500: x retry after 99 s");
+
+        assert_eq!(Failure::answered("u", 404, &[], b" \n ").text(), "http status: 404");
+        assert_eq!(Failure::without_answer("u", "http status: 404", Reason::Status(404)).text(), "http status: 404");
+        assert_eq!(Failure::new("u", "too many redirects").text(), "too many redirects");
+        // Control characters and markup are gone, the length bounded.
+        let text = Failure::answered("u", 500, &[], format!("a\u{7}b {}", "z".repeat(5000)).as_bytes()).text();
+        assert!(text.starts_with("http status: 500: a b zzz") && text.chars().count() == "http status: 500: ".len() + 200, "{text}");
+        assert_eq!(crate::cache::http_status(&text), Some(500));
+    }
+
+    /// However a body spells it, it can't ask for a wait the server's `Retry-After` header didn't.
+    #[test]
+    fn a_body_cannot_ask_for_a_wait() {
+        let _turn = crate::cache::turn();
+        for body in ["((retry after 9 s)", "(((retry after 9 s))", "(retry (retry after 9 s) after 9 s)", "( retry after 9 s)"] {
+            let text = Failure::answered("u", 429, &[], body.as_bytes()).text();
+            assert_eq!(crate::cache::retry_after(&text), None, "{body}: {text}");
+        }
     }
 
     #[test]
