@@ -30,7 +30,7 @@ fn need_layer_or_group(s: &Session) -> Option<&'static str> {
 }
 
 /// The most steps a task takes (`task.new`).
-const MAX_TASK_STEPS: usize = 200;
+pub(crate) const MAX_TASK_STEPS: usize = 200;
 
 /// What an item past [`max_file`] is told.
 fn too_large() -> String {
