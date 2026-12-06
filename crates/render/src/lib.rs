@@ -5474,6 +5474,8 @@ fn render_frame(
             alone: alone_allowed,
             map: rustgis_map::look::MapLook::of(map),
             view: *view,
+            tile_detail: rustgis_tiles::template::detail(view.pixels_per_point as f32),
+            scoped_tile_detail: rustgis_tiles::template::scoped_detail().is_some(),
             style_env: style_env.clone(),
             label_env: label_env.clone(),
             tiles: (!map.tiles.is_empty() || map.view.terrain.is_some()).then(rustgis_tiles::cache::generation),

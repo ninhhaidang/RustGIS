@@ -58,6 +58,8 @@ struct Key {
     step: i32,
     /// Pixels per point.
     ppp: u32,
+    /// Source tile detail, independent of the picture's pixel density.
+    detail: u32,
 }
 
 struct Entry {
@@ -230,6 +232,19 @@ pub(crate) fn cover(
     error: &mut Option<String>,
     absent: &mut Option<String>,
 ) -> Option<Vec<Item>> {
+    let detail = template::detail(frame.ppp);
+    template::with_optional_detail(Some(detail), || cover_at_detail(r, frame, view, reach, pending, error, absent))
+}
+
+fn cover_at_detail(
+    r: &Arc<Resolved>,
+    frame: &Frame,
+    view: &Extent,
+    reach: Option<&Extent>,
+    pending: &mut bool,
+    error: &mut Option<String>,
+    absent: &mut Option<String>,
+) -> Option<Vec<Item>> {
     let ppp = frame.ppp;
     if !(ppp.is_finite() && ppp > 0.0 && frame.m_per_px.is_finite() && frame.m_per_px > 0.0) || view.width() > template::HALF_WORLD {
         return None;
@@ -251,7 +266,8 @@ pub(crate) fn cover(
     if !draws_shapes(r, zoom) {
         return None;
     }
-    let key = |tile| Key { style: Arc::as_ptr(r) as usize, tile, step: step as i32, ppp: ppp.to_bits() };
+    let detail = template::detail(ppp).to_bits();
+    let key = |tile| Key { style: Arc::as_ptr(r) as usize, tile, step: step as i32, ppp: ppp.to_bits(), detail };
     let generation = cache::generation();
     // Decline before starting diagnostics or reads if this view needs straight drawing.
     let span = TileId::span(z);
@@ -322,7 +338,7 @@ pub(crate) fn cover(
         };
         missing.sort_by(|a, b| far(a).total_cmp(&far(b)));
         let s = lock();
-        let index = stand_ins(&s, r, step as i32);
+        let index = stand_ins(&s, r, step as i32, detail);
         for &i in &missing {
             if let Some(c) = found.get(i).and_then(|f| stand_in(f.0, &index, view)) {
                 covers.insert(i, c);
@@ -395,13 +411,14 @@ pub(crate) fn cover(
 
 /// The pictures of `r` drawn [`STAND_IN_LEVELS`] of zoom or less from `step`, at any
 /// resolution, that can stand in for others: by tile, the one at the nearest zoom, then the sharpest.
-fn stand_ins(s: &Store, r: &Arc<Resolved>, step: i32) -> HashMap<TileId, Key> {
+fn stand_ins(s: &Store, r: &Arc<Resolved>, step: i32, detail: u32) -> HashMap<TileId, Key> {
     let style = Arc::as_ptr(r) as usize;
     let mut best: HashMap<TileId, Key> = HashMap::new();
     // Pixels per point are positive: their bits order as they do.
     let rank = |k: &Key| ((k.step - step).abs(), std::cmp::Reverse(k.ppp));
     for (k, e) in &s.entries {
         if k.style != style
+            || k.detail != detail
             || (k.step - step).abs() > STEPS as i32 * i32::from(STAND_IN_LEVELS)
             || e.style.upgrade().is_none_or(|x| !Arc::ptr_eq(&x, r))
         {
@@ -498,7 +515,8 @@ fn draw_all(
 
 /// Draws the pictures of all of `squares` (see [`draw_all`]).
 fn draw_some(r: &Resolved, squares: &[Placed], side: u32, m_per_px: f64, ppp: f32, reach: f64) -> Vec<Option<DrawnPicture>> {
-    let one = |p: &Placed| draw_one(r, p, side, m_per_px, ppp, reach);
+    let detail = template::detail(ppp);
+    let one = |p: &Placed| template::with_optional_detail(Some(detail), || draw_one(r, p, side, m_per_px, ppp, reach));
     #[cfg(not(target_arch = "wasm32"))]
     {
         let threads = rustgis_data::threads::for_items(squares.len());
@@ -1016,6 +1034,84 @@ mod tests {
         assert!(!sprites_serve(Some(&a), false, Some(&both)) && !sprites_serve(Some(&a), false, Some(&b)));
         // Drawn while they were on their way: once they've come.
         assert!(!sprites_serve(None, false, Some(&both)));
+    }
+
+    /// #3750: picture helpers and cached pictures must use the caller's source detail.
+    #[test]
+    fn pictures_keep_display_detail_across_threads_and_cache_reuse() {
+        let _turn = cache::turn();
+        let tile = |r, g, b| {
+            let mut pm = Pixmap::new(256, 256).unwrap();
+            pm.fill(tiny_skia::Color::from_rgba8(r, g, b, 255));
+            pm.encode_png().unwrap()
+        };
+        let coarse = tile(220, 40, 40);
+        let sharp = tile(40, 40, 220);
+        let vector = crate::mvt::encode(&Tile::default());
+        cache::set_fetcher(move |url, done| {
+            done(Ok(if url.contains("/vector/") {
+                vector.clone()
+            } else if url.contains("/raster/5/") {
+                sharp.clone()
+            } else {
+                coarse.clone()
+            }));
+        });
+        let style = crate::style::Style::parse(&serde_json::json!({"version":8,
+            "sources":{
+                "r":{"type":"raster","tiles":["https://picture-detail.example/raster/{z}/{x}/{y}"],"tileSize":256},
+                "v":{"type":"vector","tiles":["https://picture-detail.example/vector/{z}/{x}/{y}"],"maxzoom":0}},
+            "layers":[{"id":"r","type":"raster","source":"r"},
+                {"id":"v","type":"fill","source":"v","source-layer":"empty"}]}))
+        .unwrap();
+        let r = Arc::new(Resolved {
+            style,
+            from: None,
+            sprites: Vec::new(),
+            attribution: Vec::new(),
+            left_out: Vec::new(),
+            made: Mutex::new(Instant::now()),
+            retry: false,
+            waiting: false,
+        });
+        let f = frame(3.0, 1.0);
+        let view = f.extent(600, 400);
+        // Fetch both source levels before drawing, so cache stand-ins cannot hide a wrong choice.
+        for display in [1.0, 2.0] {
+            template::with_display_scale(display, || {
+                draw_layers(None, (0, 0), &view.padded(1.0, 0.0), &r, &f, Pass::Shapes, &mut Drawn::default());
+            });
+        }
+        cache::wait(Duration::from_secs(2));
+        let squares = template::covering(&view, 4);
+        assert!(squares.len() > 1);
+        template::with_display_scale(2.0, || {
+            let pictures = draw_some(&r, &squares, 256, f.m_per_px, f.ppp, 0.0);
+            for picture in pictures {
+                let picture = picture.unwrap();
+                assert!(!picture.pending);
+                let pixel = picture.image.pixel(128, 128).unwrap();
+                assert_eq!([pixel.red(), pixel.green(), pixel.blue()], [40, 40, 220], "helpers must keep the display's zoom 5");
+            }
+        });
+        for display in [1.0, 2.0, 1.0] {
+            template::with_display_scale(display, || {
+                let (mut pending, mut error) = (false, None);
+                let (items, _) = paced(Pace::Moving, || cover(&r, &f, &view, None, &mut pending, &mut error).unwrap());
+                assert!(!pending && error.is_none(), "{error:?}");
+                assert!(!items.is_empty());
+                let expected = if display == 2.0 { [40, 40, 220] } else { [220, 40, 40] };
+                for item in items {
+                    let Payload::Image(image) = item.payload.as_ref() else { panic!("a picture") };
+                    let pixel = image.pixel(image.width() / 2, image.height() / 2).unwrap();
+                    assert_eq!(
+                        [pixel.red(), pixel.green(), pixel.blue()],
+                        expected,
+                        "cached or standing-in picture has the wrong source detail"
+                    );
+                }
+            });
+        }
     }
 
     #[test]

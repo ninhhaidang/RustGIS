@@ -172,6 +172,8 @@ impl<K: Copy + PartialEq> TiltSettle<K> {
         if self.busy() || self.failed == Some(key) {
             return;
         }
+        let detail = render::rustgis_tiles::template::detail(ctx.pixels_per_point());
+        let work = move || render::rustgis_tiles::template::with_optional_detail(Some(detail), work);
         let work = std::panic::AssertUnwindSafe(work);
         #[cfg(not(target_arch = "wasm32"))]
         {
@@ -249,6 +251,42 @@ impl<K: Copy + PartialEq> TiltSettle<K> {
 mod tests {
     use super::*;
     use rustgis_engine::map::Camera;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_worker_keeps_captured_detail_when_sharp_tiles_change() {
+        if crate::isolate_account_test("tilt_settle::tests::a_worker_keeps_captured_detail_when_sharp_tiles_change") {
+            return;
+        }
+        use render::rustgis_tiles::template;
+        template::set_sharp(true);
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput::default();
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+        let mut output = ctx.run_ui(input, |_| {});
+        output.textures_delta.clear();
+        assert_eq!(ctx.pixels_per_point(), 2.0);
+        let map = Map::new("m");
+        let view = View { width: 32.0, height: 24.0, pixels_per_point: 1.0, camera: map.camera, sky: true };
+        let stop = Stop::default();
+        let flag = stop.clone();
+        let mut s = TiltSettle::default();
+        template::with_display_scale(2.0, || {
+            assert_eq!(template::detail(1.0), 2.0);
+            template::set_sharp(false);
+            s.start_with(&ctx, 7u8, stop, move || {
+                let detail = template::detail(1.0);
+                let mut done = draw(map, view, Backend::Cpu, flag, &Default::default());
+                done.prepared = Some(Box::new(detail));
+                done
+            });
+        });
+        s.wait_for_result().unwrap();
+        template::set_sharp(true);
+        let (_, done) = s.take().unwrap();
+        let detail = done.prepared.unwrap().downcast::<f32>().unwrap();
+        assert_eq!(*detail, 2.0, "the worker must retain its captured source detail");
+    }
 
     #[test]
     fn draws_a_tilted_frame_and_hands_it_back_once() {

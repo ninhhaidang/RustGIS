@@ -86,6 +86,10 @@ pub(crate) struct Frame {
     pub alone: bool,
     pub map: MapLook,
     pub view: View,
+    /// Source tile detail can differ at the same preview resolution.
+    pub tile_detail: f32,
+    /// A scope fixes source detail even when a reprojection mosaic reduces its pixel density.
+    pub scoped_tile_detail: bool,
     pub style_env: Env,
     pub label_env: Env,
     /// [`rustgis_tiles::cache::generation`]: a tile arrived, on a map with tile layers or terrain
@@ -119,6 +123,8 @@ impl Frame {
             && a.width.to_bits() == b.width.to_bits()
             && a.height.to_bits() == b.height.to_bits()
             && a.pixels_per_point.to_bits() == b.pixels_per_point.to_bits()
+            && self.tile_detail.to_bits() == other.tile_detail.to_bits()
+            && self.scoped_tile_detail == other.scoped_tile_detail
             && a.camera == b.camera
             && a.sky == b.sky
             && self.style_env == other.style_env
@@ -564,6 +570,51 @@ mod tests {
         let texts = |r: &crate::Rendered| r.labels.iter().map(|l| (l.text.clone(), l.x.to_bits(), l.y.to_bits())).collect::<Vec<_>>();
         assert_eq!(texts(&kept), texts(&fresh), "its labels differ");
         started
+    }
+
+    #[test]
+    fn scoped_tile_detail_does_not_reuse_an_unscoped_mosaic() {
+        let (mut map, mut view, _, above) = map();
+        map.set_projection(rustgis_map::Projection::Custom("EPSG:32638".into()));
+        view.camera.center = map.to_map(Coord::new(45.0, 0.0)).unwrap();
+        view.camera.res = 0.75;
+        // Wider than the 2048-pixel mosaic cap, while keeping the regression small.
+        view.width = 1100.0;
+        view.height = 20.0;
+        view.pixels_per_point = 2.0;
+        crate::tiles::tests::serve();
+        let mut tiles = rustgis_map::TileLayer::new("Detail", rustgis_map::TileKind::Raster, "https://mosaic-detail.test/{z}/{x}/{y}.png");
+        tiles.max_zoom = 19;
+        map.tiles.push(tiles);
+        // Complete draws bypass frame checkpoints and load both source levels first.
+        for display in [1.0, 2.0] {
+            rustgis_tiles::template::with_display_scale(display, || {
+                crate::render_complete(&mut map, &view).unwrap();
+            });
+        }
+        let mut started = None;
+        for drag in 0..50u8 {
+            let before = rustgis_tiles::cache::generation();
+            for step in 0..4u8 {
+                let layer = map.layer_mut(above).unwrap();
+                layer.renderer = Renderer::Single(rustgis_map::Symbol { fill: Rgba::rgb(drag, 40, 100 + step), ..layer.symbol(0) });
+                started = draw(&mut map, &view);
+            }
+            if rustgis_tiles::cache::generation() == before {
+                break;
+            }
+        }
+        assert_eq!(started, Some(1), "could not establish an unscoped checkpoint while the tile cache was changing");
+        let center = |map: &mut Map| {
+            let output = render(map, &view).unwrap();
+            let p = output.pixmap.pixel(1100, 20).unwrap();
+            [p.red(), p.green(), p.blue()]
+        };
+        assert_eq!(center(&mut map), [220, 20, 20], "the capped local mosaic uses zoom 18");
+        rustgis_tiles::template::with_display_scale(2.0, || {
+            draw(&mut map, &view);
+            assert_eq!(center(&mut map), [20, 20, 220], "the scoped draw must use zoom 19");
+        });
     }
 
     #[test]

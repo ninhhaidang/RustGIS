@@ -479,7 +479,7 @@ pub struct MapView {
     snap: Option<([f64; 5], Option<Coord>)>,
     /// The side-by-side map's last render (texture and labels) and what it was drawn for, so it
     /// redraws only when that map, the project or the view changes.
-    split: Option<([f64; 11], egui::TextureHandle, Vec<PlacedLabel>)>,
+    split: Option<([f64; 13], egui::TextureHandle, Vec<PlacedLabel>)>,
     /// The picture an identified feature carries (a photo's thumbnail, a `data:image/…` value):
     /// a hash of the value, and its texture (or why it couldn't be read).
     picture: Option<(u64, Result<egui::TextureHandle, String>)>,
@@ -529,7 +529,7 @@ pub struct MapView {
     pub(crate) gpu_target: std::sync::Arc<std::sync::Mutex<Option<crate::mapgpu::SceneTarget>>>,
     /// The last side-by-side map's GPU scene (its key, buffers and labels), when the second
     /// map rendered on the GPU.
-    pub(crate) split_gpu: Option<([f64; 11], std::sync::Arc<crate::mapgpu::SceneBuffers>, Vec<PlacedLabel>)>,
+    pub(crate) split_gpu: Option<([f64; 13], std::sync::Arc<crate::mapgpu::SceneBuffers>, Vec<PlacedLabel>)>,
     /// The split map's offscreen MSAA target (its own slot — main and split differ in size).
     pub(crate) gpu_target_split: std::sync::Arc<std::sync::Mutex<Option<crate::mapgpu::SceneTarget>>>,
     pub(crate) render_state: Option<egui_wgpu::RenderState>,
@@ -1065,6 +1065,11 @@ fn animate(app: &mut RustGisApp, ui: &mut Ui) {
 
 /// The second map of a side-by-side view: drawn read-only at its own (or the linked) camera.
 fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &Tokens) {
+    let ppp = ui.ctx().pixels_per_point();
+    rustgis_engine::render::rustgis_tiles::template::with_display_scale(ppp, || paint_split_view(app, ui, other, rect, t));
+}
+
+fn paint_split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &Tokens) {
     let (w, h) = (rect.width() as f64, rect.height() as f64);
     if w < 4.0 || h < 4.0 {
         return;
@@ -1090,6 +1095,8 @@ fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &T
         w,
         h,
         f64::from(ppp),
+        f64::from(rustgis_engine::render::rustgis_tiles::template::detail(ppp)),
+        if fetches_tiles(m) { rustgis_engine::render::rustgis_tiles::cache::generation() as f64 } else { 0.0 },
     ];
     let gpu_ok = app.map.gpu_enabled
         && !m.projection.is_globe()
@@ -1110,6 +1117,9 @@ fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &T
             && let Some(rustgis_engine::render::RenderOutput::Gpu(scene)) =
                 rustgis_engine::render::render_backend(m, &view, rustgis_engine::render::Backend::Gpu)
         {
+            if scene.tiles_pending {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
             // None = the scene exceeds the device's limits: the CPU path below renders it.
             if let Some(bufs) = crate::mapgpu::SceneBuffers::from_scene(&rs.device, &rs.queue, r, &scene, m.camera, [w, h], ppp) {
                 app.map.split_gpu = Some((key, std::sync::Arc::new(bufs), scene.labels));
@@ -1122,6 +1132,9 @@ fn split_view(app: &mut RustGisApp, ui: &mut Ui, other: usize, rect: Rect, t: &T
         if app.map.split.as_ref().is_none_or(|(k, _, _)| *k != key)
             && let Some(r) = rustgis_engine::render::render(m, &view)
         {
+            if r.tiles_pending {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
+            }
             let img = egui::ColorImage::from_rgba_premultiplied([r.pixmap.width() as usize, r.pixmap.height() as usize], r.pixmap.data());
             match app.map.split.take() {
                 Some((_, mut tex, _)) => {
@@ -1216,7 +1229,7 @@ fn main_view(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     }
     let saved_paper = app.session.map().paper;
     app.session.map_mut().paper = paper.or(saved_paper);
-    paint_map(app, ui, rect, ppp, time);
+    rustgis_engine::render::rustgis_tiles::template::with_display_scale(ppp, || paint_map(app, ui, rect, ppp, time));
     app.session.map_mut().paper = saved_paper;
 
     if !app.map.hide_overlays {
@@ -1977,7 +1990,7 @@ fn paint_map(app: &mut RustGisApp, ui: &mut Ui, rect: Rect, ppp: f32, time: f64)
 /// What a drape of the map shows besides the view (see `DrapeKey`), and the tiles come so far (0
 /// for a map that fetches none): a change of either draws it again.
 fn drape_state(app: &RustGisApp) -> (crate::globe_drape::DrapeKey, u64) {
-    let key = crate::globe_drape::DrapeKey { rev: app.session.revision, sources: rustgis_engine::map::source::generation() };
+    let key = crate::globe_drape::DrapeKey::new(app.session.revision, rustgis_engine::map::source::generation());
     let tiles = if fetches_tiles(app.session.map()) { rustgis_engine::render::rustgis_tiles::cache::generation() } else { 0 };
     (key, tiles)
 }
@@ -6077,6 +6090,163 @@ fn clear_selection_quietly(app: &mut RustGisApp) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_split_map_uses_display_detail_and_refreshes_when_it_changes() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::isolate_account_test("mapview::tests::the_split_map_uses_display_detail_and_refreshes_when_it_changes") {
+            return;
+        }
+        use rustgis_engine::render::rustgis_tiles::{cache, template};
+        let _turn = crate::fetching::turn();
+        let ready = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let held = std::sync::Arc::new(std::sync::Mutex::new(Vec::<(cache::Done, Vec<u8>)>::new()));
+        let (deliver, requests) = (ready.clone(), held.clone());
+        cache::set_fetcher(move |url, done| {
+            let mut image = image::RgbaImage::from_pixel(256, 256, image::Rgba([220, 40, 40, 255]));
+            if url.starts_with("https://split-detail.test/19/") {
+                image = image::RgbaImage::from_pixel(256, 256, image::Rgba([40, 40, 220, 255]));
+            }
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image.write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            if url.starts_with("https://split-detail.test/19/") && !deliver.load(std::sync::atomic::Ordering::Acquire) {
+                requests.lock().unwrap().push((done, bytes.into_inner()));
+            } else {
+                done(Ok(bytes.into_inner()));
+            }
+        });
+        let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+        app.map.gpu_enabled = false;
+        app.run("ui.sharpTiles", json!({"on": true})).unwrap();
+        let map = app.session.map_mut();
+        map.basemap = rustgis_engine::map::Basemap::Blank;
+        map.graticule = false;
+        map.set_projection(Projection::Custom("EPSG:32638".into()));
+        map.camera.center = map.to_map(Coord::new(45.0, 0.0)).unwrap();
+        map.camera.res = 0.75;
+        let mut tiles = rustgis_engine::map::TileLayer::new(
+            "Detail",
+            rustgis_engine::map::TileKind::Raster,
+            "https://split-detail.test/{z}/{x}/{y}.png",
+        );
+        tiles.max_zoom = 19;
+        map.tiles.push(tiles);
+        let view = View { width: 1100.0, height: 20.0, pixels_per_point: 2.0, camera: map.camera, sky: true };
+        template::with_display_scale(1.0, || {
+            rustgis_engine::render::render(map, &view).unwrap();
+            cache::wait(std::time::Duration::from_secs(2));
+            rustgis_engine::render::render(map, &view).unwrap();
+        });
+        let ctx = egui::Context::default();
+        let mut input = egui::RawInput { max_texture_side: Some(4096), ..Default::default() };
+        input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+        let mut output = ctx.run_ui(input, |ui| {
+            split_view(&mut app, ui, 0, Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 20.0)), &Tokens::light());
+        });
+        output.textures_delta.clear();
+        ready.store(true, std::sync::atomic::Ordering::Release);
+        let held = std::mem::take(&mut *held.lock().unwrap());
+        assert!(!held.is_empty(), "fine source tiles must remain pending through the first split frame");
+        for (done, bytes) in held {
+            done(Ok(bytes));
+        }
+        cache::wait(std::time::Duration::from_secs(2));
+        for sharp in [true, false, true] {
+            app.run("ui.sharpTiles", json!({"on": sharp})).unwrap();
+            let mut input = egui::RawInput { max_texture_side: Some(4096), ..Default::default() };
+            input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+            let mut output = ctx.run_ui(input, |ui| {
+                split_view(&mut app, ui, 0, Rect::from_min_size(Pos2::ZERO, vec2(1100.0, 20.0)), &Tokens::light());
+            });
+            let texture = &app.map.split.as_ref().unwrap().1;
+            let deltas = output.textures_delta.set.get(&texture.id()).expect("the split map redraws when detail or available tiles change");
+            let egui::ImageData::Color(image) = &deltas.last().unwrap().image;
+            let expected = if sharp { Color32::from_rgb(40, 40, 220) } else { Color32::from_rgb(220, 40, 40) };
+            assert_eq!(image[(1100, 20)], expected, "the split map must match display source detail");
+            output.textures_delta.clear();
+        }
+    }
+
+    /// #3750: a cheaper pan preview must not swap the basemap's source imagery.
+    #[test]
+    fn dragging_keeps_the_display_tile_detail() {
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::isolate_account_test("mapview::tests::dragging_keeps_the_display_tile_detail") {
+            return;
+        }
+        use rustgis_engine::render::rustgis_tiles::cache;
+        let _turn = crate::fetching::turn();
+        let tile = |color| {
+            let mut bytes = std::io::Cursor::new(Vec::new());
+            image::RgbaImage::from_pixel(256, 256, image::Rgba(color)).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+            bytes.into_inner()
+        };
+        let coarse = tile([220, 40, 40, 255]);
+        let sharp = tile([40, 40, 220, 255]);
+        cache::set_fetcher(move |url, done| {
+            let z = url.strip_prefix("https://detail.test/").unwrap().split('/').next().unwrap();
+            done(Ok(if z == "19" { sharp.clone() } else { coarse.clone() }));
+        });
+        for projection in ["mercator", "EPSG:32638"] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.map.inline_frames = true;
+            app.map.hide_overlays = true;
+            app.run("ui.sharpTiles", json!({"on": true})).unwrap();
+            app.run("map.addTiles", json!({"url": "https://detail.test/{z}/{x}/{y}.png", "minZoom": 18, "maxZoom": 19})).unwrap();
+            app.run("map.projection", json!({"type": projection})).unwrap();
+            app.run("map.camera", json!({"lon": 45.449, "lat": 35.532, "scale": 1199})).unwrap();
+            let ctx = egui::Context::default();
+            let mut time = 0.0;
+            let mut pixel = Color32::TRANSPARENT;
+            let mut frame = |app: &mut RustGisApp| {
+                time += 1.0;
+                let mut input = egui::RawInput {
+                    screen_rect: Some(Rect::from_min_size(Pos2::ZERO, vec2(500.0, 300.0))),
+                    time: Some(time),
+                    ..Default::default()
+                };
+                input.viewports.get_mut(&egui::ViewportId::ROOT).unwrap().native_pixels_per_point = Some(2.0);
+                let mut out = ctx.run_ui(input, |ui| main_view(app, ui, &Tokens::light()));
+                #[cfg(not(target_arch = "wasm32"))]
+                if app.map.tilt_settle.busy() {
+                    app.map.tilt_settle.wait_for_result().unwrap();
+                }
+                if let Some(texture) = &app.map.texture
+                    && let Some(deltas) = out.textures_delta.set.get(&texture.id())
+                {
+                    let egui::ImageData::Color(image) = &deltas.last().unwrap().image;
+                    pixel = image[(image.resolution()[0] / 2, image.resolution()[1] / 2)];
+                }
+                out.textures_delta.clear();
+                pixel
+            };
+            for _ in 0..3 {
+                frame(&mut app);
+            }
+            assert_eq!(frame(&mut app), Color32::from_rgb(40, 40, 220), "{projection}: sharp resting tiles");
+            // Uncover the old frame so the actual map view draws a half-resolution gap frame.
+            app.map.drag = Some((Pos2::ZERO, DragKind::Pan));
+            app.map.motion_cost = 64.0;
+            let cam = &mut app.session.map_mut().camera;
+            cam.center.x += cam.res * 200.0;
+            for _ in 0..3 {
+                frame(&mut app);
+            }
+            assert!(app.map.key.unwrap().draft, "{projection}: the pan drew a preview");
+            assert!(
+                (app.map.texture.as_ref().unwrap().resolution_vec2().x as f64) < app.map.tex_size.0 * 2.0,
+                "{projection}: the preview is cheaper than the display"
+            );
+            assert_eq!(frame(&mut app), Color32::from_rgb(40, 40, 220), "{projection}: dragging must keep zoom 19");
+            app.map.drag = None;
+            app.map.last_interaction = -10.0;
+            for _ in 0..3 {
+                frame(&mut app);
+            }
+            assert!(!app.map.key.unwrap().draft);
+            assert_eq!(frame(&mut app), Color32::from_rgb(40, 40, 220), "{projection}: release keeps the same imagery");
+        }
+    }
 
     #[test]
     fn blank_paper_follows_the_theme_around_a_raster() {

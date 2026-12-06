@@ -9653,7 +9653,7 @@ pub(crate) fn click_in_one_frame(h: &mut egui_kittest::Harness<'_, RustGisApp>, 
     h.input_mut().time = None;
 }
 
-/// Runs a test that owns process-wide accounts/registrations in its own executable process.
+/// Runs a test that owns process-wide accounts, registrations or settings in its own executable process.
 #[cfg(all(test, not(target_arch = "wasm32")))]
 pub(crate) fn isolate_account_test(name: &str) -> bool {
     if std::env::var("RUSTGIS_ACCOUNT_SCENARIO").as_deref() == Ok(name) {

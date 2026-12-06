@@ -1026,6 +1026,8 @@ pub(crate) mod tests {
             let deep = url.strip_prefix("https://tiles.test/deep/").and_then(|p| p.split('/').next()?.parse::<u32>().ok());
             if gone || deep.is_some_and(|z| z < 8) || column.is_some_and(|x| x % 2 == 1) {
                 done(Err("http status: 404".into()));
+            } else if url.starts_with("https://mosaic-detail.test/") {
+                done(Ok(if url.contains("/19/") { color(20, 20, 220) } else { color(220, 20, 20) }));
             } else if url.starts_with("https://tiles.test/red/")
                 || url.starts_with("https://tiles.test/split/11/")
                 || column.is_some()
