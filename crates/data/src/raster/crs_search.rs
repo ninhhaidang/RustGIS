@@ -25,6 +25,11 @@ pub struct Found {
     pub area: Option<String>,
     /// Its projection's method, for a projected system: `Transverse Mercator`.
     pub method: Option<String>,
+    /// The bounding box of its area of use, in degrees: west, south, east and north (west is
+    /// greater than east for an area across the antimeridian, and then it may span almost the
+    /// whole world: `World centred on the Americas` runs from 90.01° east to 89.99°). A box, not
+    /// the area's outline.
+    pub bounds: Option<[f64; 4]>,
 }
 
 /// One catalog entry, with what a search compares in lower case.
@@ -82,12 +87,19 @@ fn entries() -> &'static [Entry] {
                     area: e.area_name.as_deref().unwrap_or_default().to_lowercase(),
                     places: places(e.area_name.as_deref().unwrap_or_default()),
                     method: e.projection_method.as_deref().unwrap_or_default().to_lowercase(),
-                    found: Found { code, name: e.name, kind, area: e.area_name, method: e.projection_method },
+                    found: Found { code, name: e.name, kind, area: e.area_name, method: e.projection_method, bounds: e.bounds },
                 });
             }
         }
         out
     })
+}
+
+/// Every system the pickers search, EPSG's then ESRI's, each in terrio-crs's own order, for a
+/// browser to list and filter. It holds geographic and projected systems alike: filter by `kind`,
+/// and by what a map can draw (the picker's own check) for the ones a map offers.
+pub fn catalog() -> impl Iterator<Item = &'static Found> {
+    entries().iter().map(|e| &e.found)
 }
 
 /// Where each entry is in [`entries`], by its `epsg:2056` key.
@@ -285,6 +297,46 @@ mod tests {
         // The code typed comes first.
         assert_eq!(search("2056", false, 5)[0].code, "EPSG:2056");
         assert_eq!(search("esri:102033", false, 5)[0].code, "ESRI:102033");
+    }
+
+    /// A system's area of use is a box in degrees (west, south, east, north), so a map of where it
+    /// applies can be drawn; across the antimeridian its west is greater than its east.
+    #[test]
+    fn a_system_carries_the_box_of_its_area_of_use() {
+        let [w, s, e, n] = lookup("EPSG:2056").unwrap().bounds.expect("LV95 has an area of use");
+        assert!((5.9..6.1).contains(&w) && (10.4..10.6).contains(&e), "{w} {e}");
+        assert!((45.7..45.9).contains(&s) && (47.7..47.9).contains(&n), "{s} {n}");
+        let across: Vec<&str> = catalog().filter(|f| f.bounds.is_some_and(|b| b[0] > b[2])).map(|f| f.code.as_str()).collect();
+        assert!(across.contains(&"EPSG:3460"), "Fiji's grid crosses 180°: {across:?}");
+        // Across the antimeridian a box can span almost the whole world, west just past east.
+        let [w, _, e, _] = lookup("EPSG:8858").unwrap().bounds.unwrap();
+        assert!(w > e && (e + 360.0 - w) > 359.0, "{w} {e}");
+        // Every system has one, within the world's degrees and with south not above north.
+        for f in catalog() {
+            let Some([w, s, e, n]) = f.bounds else { panic!("{} has no area of use box", f.code) };
+            assert!((-180.0..=180.0).contains(&w) && (-180.0..=180.0).contains(&e), "{}: {w} {e}", f.code);
+            assert!((-90.0..=90.0).contains(&s) && (-90.0..=90.0).contains(&n) && s <= n, "{}: {s} {n}", f.code);
+        }
+    }
+
+    /// The catalog lists every system a search can find, once each, so a browser shows what the
+    /// pickers offer.
+    #[test]
+    fn the_catalog_lists_every_system_the_pickers_offer_once() {
+        let all: Vec<&Found> = catalog().collect();
+        assert!(all.len() > 6500, "{}", all.len());
+        let codes: std::collections::HashSet<&str> = all.iter().map(|f| f.code.as_str()).collect();
+        assert_eq!(codes.len(), all.len(), "a code twice");
+        for code in ["EPSG:4326", "EPSG:2056", "ESRI:54030"] {
+            assert!(codes.contains(code), "{code}");
+        }
+        // The same entries lookup finds.
+        assert!(all.iter().all(|f| lookup(&f.code).is_some_and(|l| std::ptr::eq(l, *f))));
+        // EPSG's systems, then ESRI's.
+        let first_esri = all.iter().position(|f| f.code.starts_with("ESRI:")).unwrap();
+        assert!(all[..first_esri].iter().all(|f| f.code.starts_with("EPSG:")));
+        assert!(all[first_esri..].iter().all(|f| f.code.starts_with("ESRI:")));
+        assert!(!codes.contains("EPSG:4979"), "a 3D system is not offered");
     }
 
     #[test]
