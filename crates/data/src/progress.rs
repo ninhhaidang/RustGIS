@@ -34,7 +34,7 @@ pub fn install(probe: Option<Arc<dyn Probe>>) -> Installed {
 
 /// The calling thread's probe, for installing on workers of the same run.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn current() -> Option<Arc<dyn Probe>> {
+pub fn current() -> Option<Arc<dyn Probe>> {
     CURRENT.with(|c| c.borrow().clone())
 }
 

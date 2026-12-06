@@ -937,13 +937,43 @@ pub(crate) struct Unpaletted<R> {
 const MAX_IFDS: usize = 64;
 const MAX_ENTRIES: u64 = 4096;
 
+struct TiffMetadataRanges {
+    complete: bool,
+    bytes: Vec<std::ops::Range<u64>>,
+}
+
+/// The byte ranges the local overview decoder must never read as pixel chunks.
+/// The parser's cached ranges can include valid pixels. Only TIFF framing, directories,
+/// and out-of-line tag storage count here. Require the whole IFD chain, including directories
+/// beyond the level being held.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn metadata_ranges(mut r: impl Read + Seek, max_ifds: usize) -> Result<Vec<std::ops::Range<u64>>> {
+    let mut metadata = TiffMetadataRanges { complete: false, bytes: Vec::new() };
+    scan_tiff_header(&mut r, max_ifds, Some(&mut metadata));
+    if !metadata.complete {
+        return Err(err("could not verify the complete TIFF metadata scan"));
+    }
+    // Sort with cumulative ends to permit one binary search even for shared or nested tags.
+    metadata.bytes.sort_unstable_by_key(|range| range.start);
+    let mut end = 0;
+    for range in &mut metadata.bytes {
+        end = end.max(range.end);
+        range.end = end;
+    }
+    Ok(metadata.bytes)
+}
+
 /// Where the palette images' PhotometricInterpretation values are, and those of RGB images with
 /// samples past the colour ones (which the decoder would leave out, or refuse), walking the IFD
 /// chain (classic and BigTIFF). A file it can't walk has none: the decoder reports what's wrong.
 /// Each SampleFormat value of 4 (undefined) is patched to 1 too, in the entry or in the array it
 /// points to (#2593). Returns the patches, whether the first image is a palette image, whether it is
 /// such an RGB image, and whether it is grey with 0 as white.
-fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, bool, bool) {
+fn scan_tiff_header<R: Read + Seek>(
+    r: &mut R,
+    max_ifds: usize,
+    mut metadata: Option<&mut TiffMetadataRanges>,
+) -> (Vec<(u64, [u8; 2])>, bool, bool, bool) {
     use std::io::SeekFrom;
     let mut patches = Vec::new();
     // Whether the first image is one of them, and whether it is an RGB image with more samples.
@@ -981,7 +1011,10 @@ fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, boo
             u64::from(u32_(head.get(4..)?)?)
         };
         let (count_len, entry_len, next_len) = if big { (8u64, 20u64, 8usize) } else { (2, 12, 4) };
-        for k in 0..MAX_IFDS {
+        if let Some(metadata) = &mut metadata {
+            metadata.bytes.push(0..if big { 16 } else { 8 });
+        }
+        for k in 0..max_ifds {
             if ifd == 0 {
                 break;
             }
@@ -995,6 +1028,30 @@ fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, boo
             let mut entries = vec![0u8; usize::try_from(n * entry_len).ok()?];
             r.read_exact(&mut entries).ok()?;
             let value_at = if big { 12 } else { 8 };
+            if let Some(metadata) = &mut metadata {
+                metadata.bytes.push(ifd..ifd.checked_add(count_len + n * entry_len + next_len as u64)?);
+                let inline = if big { 8 } else { 4 };
+                for entry in entries.chunks_exact(entry_len as usize) {
+                    // TIFF field sizes, including the two words that store a rational.
+                    let width = match u16_(entry.get(2..)?)? {
+                        1 | 2 | 6 | 7 => 1,
+                        3 | 8 => 2,
+                        4 | 9 | 11 | 13 => 4,
+                        5 | 10 | 12 | 16..=18 => 8,
+                        _ => continue,
+                    };
+                    let count = if big { u64_(entry.get(4..)?)? } else { u64::from(u32_(entry.get(4..)?)?) };
+                    let len = count.checked_mul(width)?;
+                    if len > inline {
+                        let start = if big { u64_(entry.get(value_at..)?)? } else { u64::from(u32_(entry.get(value_at..)?)?) };
+                        metadata.bytes.push(start..start.checked_add(len)?);
+                    }
+                }
+                let mut next = [0u8; 8];
+                r.read_exact(&mut next[..next_len]).ok()?;
+                ifd = if big { u64_(&next)? } else { u64::from(u32_(&next)?) };
+                continue;
+            }
             // The SHORT 1: grey as a PhotometricInterpretation, unsigned as a SampleFormat.
             let one = if little { [1, 0] } else { [0, 1] };
             // PhotometricInterpretation (262): where its value is, and the value; SamplesPerPixel
@@ -1057,6 +1114,9 @@ fn palette_patches<R: Read + Seek>(r: &mut R) -> (Vec<(u64, [u8; 2])>, bool, boo
                 }
             }
         }
+        if let Some(metadata) = &mut metadata {
+            metadata.complete = ifd == 0;
+        }
         Some(())
     };
     let _ = walk();
@@ -1097,7 +1157,7 @@ impl<R> Unpaletted<R> {
 
 impl<R: Read + Seek> Unpaletted<R> {
     fn new(mut inner: R) -> std::io::Result<Self> {
-        let (patches, first_palette, first_wide_rgb, first_white_is_zero) = palette_patches(&mut inner);
+        let (patches, first_palette, first_wide_rgb, first_white_is_zero) = scan_tiff_header(&mut inner, MAX_IFDS, None);
         inner.seek(std::io::SeekFrom::Start(0))?;
         Ok(Unpaletted { inner, patches, first_palette, first_wide_rgb, first_white_is_zero, pos: 0 })
     }

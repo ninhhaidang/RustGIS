@@ -75,6 +75,10 @@ pub fn overview_choice(info: &Info) -> Result<usize, OverviewRefusal> {
 /// The raster says it is an overview of the full image when it is one.
 pub fn overview(url: &str, done: Box<dyn FnOnce(Result<Raster, String>) + Send>) {
     let file = split(url).0.to_string();
+    #[cfg(not(target_arch = "wasm32"))]
+    if super::is_local_file(&file) {
+        return local_overview(file, done);
+    }
     let f = file.clone();
     with_info(
         &file,
@@ -83,6 +87,40 @@ pub fn overview(url: &str, done: Box<dyn FnOnce(Result<Raster, String>) + Send>)
             Err(e) => done(Err(e)),
         }),
     );
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn local_overview(path: String, done: Box<dyn FnOnce(Result<Raster, String>) + Send>) {
+    use rustgis_data::progress;
+    let ceiling = crate::cache::ceiling_for(&path);
+    if let Err(error) = super::local_read_allowed(&path, ceiling) {
+        done(Err(error));
+        return;
+    }
+    let still = crate::cache::current_still();
+    let probe = progress::current();
+    let done = Arc::new(Mutex::new(Some(done)));
+    let worker = done.clone();
+    let started = std::thread::Builder::new().name("TIFF overview".into()).spawn(move || {
+        crate::cache::with_optional_still(still, || {
+            let _probe = progress::install(probe);
+            let answer = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                let answer = super::area::info_blocking(&path)
+                    .and_then(|info| super::drawn(info, false))
+                    .and_then(|info| local_overview_blocking(&path, info));
+                crate::cache::check_still(&crate::cache::current_still()).and(answer)
+            }))
+            .unwrap_or_else(|_| Err(format!("{path}: reading the TIFF overview panicked")));
+            if let Some(done) = worker.lock().unwrap_or_else(|e| e.into_inner()).take() {
+                done(answer);
+            }
+        });
+    });
+    if let Err(error) = started
+        && let Some(done) = done.lock().unwrap_or_else(|e| e.into_inner()).take()
+    {
+        crate::cache::caller_callback(done)(Err(format!("could not start reading the TIFF overview: {error}")));
+    }
 }
 
 /// [`overview`], waited for (natively; at most two minutes).
@@ -98,39 +136,48 @@ pub fn overview_blocking(url: &str) -> Result<Raster, String> {
 #[cfg(not(target_arch = "wasm32"))]
 pub fn local_overview_blocking(path: &str, info: Arc<Info>) -> Result<Raster, String> {
     super::local_read_allowed(path, crate::cache::ceiling_for(path))?;
+    crate::cache::check_still(&crate::cache::current_still())?;
+    rustgis_data::progress::check().map_err(|error| error.to_string())?;
     let before = info.revision.get();
     let now = rustgis_data::raster::FileRevision::of(std::path::Path::new(path));
     if before.is_none() || before != now.as_ref() {
         return Err(format!("{path}: the file changed or couldn't be verified after reading its header"));
     }
-    let (tx, rx) = std::sync::mpsc::channel();
-    read_overview(info, path.to_string(), Box::new(move |r| tx.send(r).unwrap_or_default()));
-    rx.recv_timeout(rustgis_data::raster::IN_PLACE_WAIT).map_err(|_| format!("{path}: no answer in two minutes"))?
+    let revision = before.cloned().ok_or("the local TIFF header has no verified file revision")?;
+    let level = overview_choice(&info).map_err(|reason| format!("{path}: {}", overview_error(&info, reason)))?;
+    let path_on_disk = std::path::Path::new(path);
+    let hold = rustgis_data::raster::cog::hold_local_level(path_on_disk, &revision, &info.header, &info.layout, level)
+        .map_err(|error| format!("{path}: {error}"))?;
+    rustgis_data::progress::check().map_err(|error| error.to_string())?;
+    let raster = hold.into_raster(&file_name(path), path, &info.layout, level, revision).map_err(|error| format!("{path}: {error}"))?;
+    rustgis_data::progress::check().map_err(|error| error.to_string())?;
+    raster.check_original_file(path_on_disk).map_err(|error| format!("{path}: {error}"))?;
+    crate::cache::check_still(&crate::cache::current_still())?;
+    Ok(raster)
+}
+
+fn overview_error(info: &Info, reason: OverviewRefusal) -> String {
+    match reason {
+        OverviewRefusal::NoImage => "the GeoTIFF has no image".to_string(),
+        OverviewRefusal::NoOverviews => {
+            "the GeoTIFF has no overviews and the full image is too large to hold. Add smaller overviews to read it in place".to_string()
+        }
+        OverviewRefusal::IncompleteScan => {
+            info.layout.scan_stop_reason().unwrap_or("the TIFF image directory scan ended before a usable overview was found").to_string()
+        }
+        OverviewRefusal::CoarsestTooLarge { width, height, bands } => format!(
+            "the smallest usable image ({width} × {height}, {bands} bands) exceeds the in-place overview limit. Use a smaller area or a coarser overview"
+        ),
+    }
 }
 
 /// Reads the level a layer holds ([`overview_level`]), every band, its tiles asked for together,
-/// as a raster with what the header says of it; `done` is given it, or why it can't be read. A
-/// file on this computer that changes meanwhile is an error, as its tiles would be of two files.
+/// as a raster with what the header says of it. The shared cache verifies remote ranges.
 fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raster, String>) + Send>) {
     let level = match overview_choice(&info) {
         Ok(level) => level,
         Err(reason) => {
-            let reason = match reason {
-                OverviewRefusal::NoImage => "the GeoTIFF has no image".to_string(),
-                OverviewRefusal::NoOverviews => {
-                    "the GeoTIFF has no overviews and the full image is too large to hold. Add smaller overviews to read it in place"
-                        .to_string()
-                }
-                OverviewRefusal::IncompleteScan => info
-                    .layout
-                    .scan_stop_reason()
-                    .unwrap_or("the TIFF image directory scan ended before a usable overview was found")
-                    .to_string(),
-                OverviewRefusal::CoarsestTooLarge { width, height, bands } => format!(
-                    "the smallest usable image ({width} × {height}, {bands} bands) exceeds the in-place overview limit. Use a smaller area or a coarser overview"
-                ),
-            };
-            done(Err(format!("{url}: {reason}")));
+            done(Err(format!("{url}: {}", overview_error(&info, reason))));
             return;
         }
     };
@@ -146,10 +193,6 @@ fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raste
     };
     let (w, h) = (l.width, l.height);
     let i = info.clone();
-    // A file on this computer: the revision its header was read at, which it must still be once
-    // its tiles are in.
-    #[cfg(not(target_arch = "wasm32"))]
-    let before = super::is_local_file(&url).then(|| info.revision.get().cloned());
     fetch_all(
         info,
         url.clone(),
@@ -194,42 +237,7 @@ fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raste
                         n
                     })
                     .collect();
-                if rounded.iter().any(|n| *n > 0) {
-                    r.rounded = rounded;
-                }
-                if let Some(full) = i.layout.levels.first().filter(|_| level > 0) {
-                    r.overview = Some((full.width, full.height));
-                }
-                // What the header holds for a raster: its colour table (drawn grey in place; the
-                // layer's symbology colours it), the bands' and classes' names, and what was lost.
-                if let Some(table) = &i.layout.palette {
-                    r.color = ColorHint::Palette(table.clone());
-                }
-                r.lost = i.layout.lost.clone();
-                r.white_is_zero = i.layout.white_is_zero;
-                r.sample_bits = i.layout.sample_bits;
-                r.copyright.clone_from(&i.layout.copyright);
-                if let Some(described) = &i.layout.described {
-                    r.apply_pam(described, rustgis_data::raster::pam::GDAL_METADATA);
-                }
-                r.source = Some(url.clone());
-                // A file on this computer: the revision its overview came from, which a read of
-                // the file's own grid is checked against.
-                #[cfg(not(target_arch = "wasm32"))]
-                if let Some(before) = before {
-                    let now = rustgis_data::raster::FileRevision::of(std::path::Path::new(&url));
-                    let revision = match (before, now) {
-                        (Some(before), Some(now)) if before == now => before,
-                        (Some(_), Some(_)) => return Err(format!("{url}: the file changed while its overview was read: read it again")),
-                        _ => {
-                            return Err(format!(
-                                "{url}: its modification details can't be read, so its overview can't be checked against the file: read it again"
-                            ));
-                        }
-                    };
-                    // The revision checked, recorded as is (not the file's again).
-                    r.set_source_revision(revision);
-                }
+                rustgis_data::raster::cog::describe_overview(&mut r, &url, &i.layout, level, rounded);
                 Ok(r)
             }))
         }),
@@ -680,6 +688,33 @@ mod tests {
         read_overview(Arc::new(info), "scan-limited.tif".to_string(), Box::new(move |r| tx.send(r).unwrap()));
         let error = rx.try_recv().unwrap().unwrap_err();
         assert!(error.contains(STOPPED), "{error}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn local_overview_reports_a_panicking_read_to_its_caller() {
+        use rustgis_data::progress::{Probe, install};
+        let _turn = crate::cache::turn();
+        struct PanicOnRead;
+        impl Probe for PanicOnRead {
+            fn cancelled(&self) -> bool {
+                panic!("test overview worker panic")
+            }
+            fn begin(&self, _: u64) {}
+            fn advance(&self, _: u64) {}
+        }
+
+        let path = std::env::temp_dir().join(format!("rustgis-cog-overview-panic-{}.tif", std::process::id()));
+        std::fs::write(&path, rustgis_data::raster::cog::example(16, 16)).unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let probe = install(Some(Arc::new(PanicOnRead)));
+        overview(path.to_str().unwrap(), Box::new(move |answer| tx.send(answer).unwrap()));
+        drop(probe);
+        // test-wait: allow the background read to report its terminal result.
+        let answer = rx.recv_timeout(std::time::Duration::from_secs(10));
+        super::super::forget_local_file(path.to_str().unwrap());
+        std::fs::remove_file(&path).unwrap();
+        assert!(answer.unwrap().unwrap_err().contains("reading the TIFF overview panicked"));
     }
 
     /// A project file may ask a window for any band number (its layer's renderer): the one past

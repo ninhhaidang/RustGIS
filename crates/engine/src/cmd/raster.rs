@@ -1035,11 +1035,11 @@ pub(crate) fn read_shared_pdf(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: 
 
 /// The raster at `path` (a PDF's `page`), read whole, or for a large tiled GeoTIFF on this
 /// computer its overview, read in place. A scan is read as the file holds it, without a
-/// world file (#2075). The existing read's fallback carries the reason if it holds an
-/// overview; a successful whole-file read needs no diagnostic about admission.
+/// world file (#2075). The fallback carries the admission reason if it holds an overview.
+/// When both reads fail, the error includes what stopped the in-place overview read.
 pub(crate) fn read_raster_as(path: &str, page: Option<&str>, scan: bool) -> RasterRead {
     #[cfg(not(target_arch = "wasm32"))]
-    let reason = if !scan && page.is_none() {
+    let refusal = if !scan && page.is_none() {
         use crate::render::rustgis_tiles::cog;
         let full = std::path::absolute(path).map(|p| p.display().to_string()).unwrap_or_else(|_| path.to_string());
         match tiled_admission(&full) {
@@ -1048,25 +1048,38 @@ pub(crate) fn read_raster_as(path: &str, page: Option<&str>, scan: bool) -> Rast
                     raster.name = Path::new(path).file_stem().and_then(|s| s.to_str()).unwrap_or("raster").to_string();
                     return Ok(ReadRaster { raster, admission: RasterAdmission::Tiled(info) });
                 }
-                Err(error) => Some(AdmissionRefusal::OverviewRead(error).message()),
+                Err(error) => {
+                    // An ordinary fallback is still possible, but a cancelled overview read is finished.
+                    rustgis_data::progress::check().map_err(|error| error.to_string())?;
+                    Some(AdmissionRefusal::OverviewRead(error))
+                }
             },
             Err(AdmissionRefusal::NotLocalTiff) => None,
-            Err(refusal) => Some(refusal.message()),
+            Err(refusal) => Some(refusal),
         }
     } else {
         None
     };
-    #[cfg(target_arch = "wasm32")]
-    let reason: Option<crate::notice_text::NoticeText> = None;
 
     let p = Path::new(path);
     let read = if scan { raster::read_path_unplaced(p, page, None) } else { raster::read_path_with(p, page, None) };
     match read {
         Ok(raster) => {
-            let reason = reason.filter(|_| raster.overview.is_some());
+            #[cfg(not(target_arch = "wasm32"))]
+            let reason = refusal.filter(|_| raster.overview.is_some()).map(AdmissionRefusal::message);
+            #[cfg(target_arch = "wasm32")]
+            let reason = None;
             Ok(ReadRaster { raster, admission: RasterAdmission::Held(reason) })
         }
-        Err(error) => Err(format!("{path}: {error}")),
+        Err(error) => {
+            #[cfg(not(target_arch = "wasm32"))]
+            if let Some(overview @ AdmissionRefusal::OverviewRead(_)) = refusal
+                && !matches!(error, rustgis_data::DataError::Cancelled)
+            {
+                return Err(format!("{path}: {error}\n{}", overview.message().english()));
+            }
+            Err(format!("{path}: {error}"))
+        }
     }
 }
 
@@ -2770,6 +2783,35 @@ fn like_name(p: &Value) -> Result<Option<&str>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_failed_raster_fallback_keeps_the_in_place_overview_error() {
+        use crate::render::rustgis_tiles::cog;
+        let path = std::env::temp_dir().join(format!("rustgis-unreadable-tile-{}.tif", std::process::id()));
+        let mut bytes = raster::cog::example(16, 16);
+        let ifd = u32::from_le_bytes(bytes[4..8].try_into().unwrap()) as usize;
+        let count = usize::from(u16::from_le_bytes(bytes[ifd..ifd + 2].try_into().unwrap()));
+        // Keep the layout readable but put its only tile beyond the end of the file.
+        let end = (bytes.len() as u32).to_le_bytes();
+        let entries = bytes[ifd + 2..ifd + 2 + 12 * count].as_chunks_mut::<12>().0;
+        let tile = entries.iter_mut().find(|tag| u16::from_le_bytes(tag[..2].try_into().unwrap()) == 324).unwrap();
+        tile[8..12].copy_from_slice(&end);
+        std::fs::write(&path, bytes).unwrap();
+        let whole_file = raster::read_path_with(&path, None, None).unwrap_err().to_string();
+        let name = path.to_str().unwrap();
+        let result = HELD_WHOLE.with(|limit| {
+            let before = limit.replace(Some(1));
+            let read = read_raster_as(name, None, false);
+            limit.set(before);
+            read
+        });
+        cog::forget_local_file(name);
+        std::fs::remove_file(path).unwrap();
+        let error = result.err().unwrap();
+        assert!(error.contains(&whole_file), "{error}");
+        assert!(error.contains("an overview chunk is outside the file"), "{error}");
+    }
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]

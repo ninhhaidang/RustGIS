@@ -228,6 +228,16 @@ pub(super) fn long_commands(boundaries: bool) {
         s.run("share.exportLayer", &json!({"layer": "Cities", "path": out(file)})).unwrap();
         read(&s, "layer.addData", &json!({"path": out(file), "stream": true}));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let path = out("tiled.tif");
+        std::fs::write(&path, rustgis_data::raster::cog::example(32, 16)).unwrap();
+        crate::cmd::raster::HELD_WHOLE.with(|limit| {
+            let before = limit.replace(Some(1));
+            read(&s, "layer.addData", &json!({"path": path}));
+            limit.set(before);
+        });
+    }
     // Past the first few thousand features, the GeoJSON scan looks at Cancel again.
     let many: Vec<Value> = (0..4097)
         .map(|i| json!({"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [10.0 + f64::from(i) * 1e-4, 45.0]}}))
