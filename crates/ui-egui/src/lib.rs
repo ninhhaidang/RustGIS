@@ -122,6 +122,7 @@ mod reportpane;
 mod ribbon;
 mod s3ui;
 mod saveprompt;
+mod scriptcollapse;
 mod scriptcolor;
 mod scriptcomplete;
 mod scriptfind;

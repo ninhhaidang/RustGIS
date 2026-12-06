@@ -383,10 +383,18 @@ pub fn unknown_ids(session: &rustgis_engine::Session, script: &str) -> Vec<Strin
 /// our own `Galley` instead would skip that clone but outlive egui's font atlas: after the atlas is
 /// rebuilt (a language with a CJK font, a change of UI zoom) it would draw stale glyphs, where
 /// egui's own galley cache is cleared. egui_extras' highlighter works the same way.
-pub fn layout(ui: &egui::Ui, script: &str, unknown: &[String], palette: Palette, wrap: f32) -> std::sync::Arc<egui::Galley> {
+pub fn layout(
+    ui: &egui::Ui,
+    script: &str,
+    unknown: &[String],
+    palette: Palette,
+    wrap: f32,
+    hidden: &[Range<usize>],
+) -> std::sync::Arc<egui::Galley> {
     let font = egui::TextStyle::Monospace.resolve(ui.style());
     let mut job = ui.memory_mut(|m| m.caches.cache::<Cache>().get((script, unknown, palette, &font)).clone());
     job.wrap.max_width = wrap;
+    crate::scriptcollapse::hide(&mut job, hidden);
     ui.fonts_mut(|f| f.layout_job(job))
 }
 

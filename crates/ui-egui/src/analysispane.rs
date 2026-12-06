@@ -68,6 +68,8 @@ pub struct Workflow {
     script_landed: Option<web_time::Instant>,
     /// The Script box's find and replace bar.
     pub(crate) script_find: crate::scriptfind::Bar,
+    /// Long lines of the Script editor show as one row.
+    pub(crate) script_collapse: bool,
     /// The Script editor in a window of its own.
     pub(crate) script_window: crate::scriptwindow::Detached,
     /// The project the Script pane's script, results and count are for
@@ -2499,8 +2501,6 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
     ui.label(egui::RichText::new(tl!("One command per line: id {json}. Lines starting with # are comments.")).small().weak());
     let unknown = crate::scriptcolor::unknown_ids_cached(ui, &app.session, &app.workflow.script);
     let palette = crate::scriptcolor::Palette::of(t);
-    let mut layouter =
-        |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| crate::scriptcolor::layout(ui, buf.as_str(), &unknown, palette, wrap);
     // The box grows with the script down to what the buttons and results leave (the pane's own
     // layout: `available_height` is what's left of the pane), then scrolls inside it.
     let min = script_rows(ui);
@@ -2544,6 +2544,20 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
     // With the find bar open the box keeps Escape too, to close it, rather than drop the focus.
     let mut filter = crate::scriptcomplete::filter(ui, box_id);
     filter.escape |= app.workflow.script_find.is_open();
+    // Long lines as one row, if asked: which stay whole is read before the box lays them out.
+    let collapse = app.workflow.script_collapse;
+    let open = if collapse {
+        crate::scriptcollapse::open_lines(ui.ctx(), box_id, &app.workflow.script, &mut app.workflow.script_find)
+    } else {
+        Vec::new()
+    };
+    let collapsed = std::cell::RefCell::new(crate::scriptcollapse::Collapsed::default());
+    let mut layouter = |ui: &Ui, buf: &dyn egui::TextBuffer, wrap: f32| {
+        if collapse {
+            collapsed.replace(crate::scriptcollapse::measure(ui, buf.as_str(), wrap, &open));
+        }
+        crate::scriptcolor::layout(ui, buf.as_str(), &unknown, palette, wrap, &collapsed.borrow().ranges)
+    };
     // In a window of its own the lines are numbered, as a run's error names them.
     let detached = app.workflow.script_window.out;
     let numbers = if detached { crate::scriptwindow::numbers_width(ui, &app.workflow.script) } else { 0 };
@@ -2558,6 +2572,9 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
             .margin(egui::Margin { left: numbers.max(4), right: 4, top: 2, bottom: 2 })
             .hint_text("map.goToXY {\"lon\": 2.35, \"lat\": 48.85, \"scale\": 5000000}\nselect.byAttributes {\"layer\": \"Cities\", \"where\": \"pop_max > 1000000\"}")
             .show(ui);
+        crate::scriptcollapse::paint(ui, &out, &collapsed.borrow());
+        crate::scriptcollapse::follow(ui, box_id, &out);
+        crate::scriptcollapse::beside(ui, box_id, &out, &collapsed.borrow());
         crate::scriptfind::paint(ui, &out, &app.workflow.script, &mut app.workflow.script_find);
         if numbers > 0 {
             crate::scriptwindow::paint_numbers(ui, &out, f32::from(numbers));
@@ -2596,6 +2613,10 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
     let w = &mut app.workflow;
     for cut in crate::scriptfind::show(ui, box_id, &mut w.script, running, out.inner_rect, &mut w.script_find) {
         app.session.notify(cut, false);
+    }
+    // The box was laid out with the lines open before its own keys and clicks.
+    if collapse {
+        crate::scriptcollapse::settle(ui.ctx(), box_id, &app.workflow.script, &mut app.workflow.script_find, &open);
     }
     // Where the box's cursor is (#2831), focused or not, on the right of a row of its own: the
     // row of buttons has no room for it in a narrow pane. The row is there before the box has a
@@ -2663,6 +2684,8 @@ fn script(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, fit: bool) {
         if ui.button(label).on_hover_text(hover).clicked() {
             let _ = app.run("ui.script.window", serde_json::json!({"detached": !detached}));
         }
+        ui.checkbox(&mut app.workflow.script_collapse, tl!("Collapse long lines"))
+            .on_hover_text(tl!("Show each line that doesn't fit one row as its beginning and …, except the one with the cursor"));
     });
     // How tall the buttons' row was: it wraps in a narrow pane, and the box leaves it room.
     ui.data_mut(|d| d.insert_temp(script_actions_key(), actions.response.rect.height()));

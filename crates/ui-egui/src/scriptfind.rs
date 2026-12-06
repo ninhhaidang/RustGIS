@@ -268,6 +268,16 @@ impl Bar {
         first_from(&self.found, self.anchor)
     }
 
+    /// The current match of `script` while the bar shows, in characters. `typing`: the box's
+    /// cursor while the box has the focus, as [`paint`] reads it.
+    pub(crate) fn current_match(&mut self, script: &str, typing: Option<usize>) -> Option<Range<usize>> {
+        if !self.open {
+            return None;
+        }
+        self.refresh(script, typing.unwrap_or(self.anchor));
+        self.current().and_then(|i| self.found.ranges.get(i)).cloned()
+    }
+
     /// The bar closed. What it found goes with it (up to 10,000 ranges), and is worked out again on
     /// opening.
     fn close(&mut self) {
@@ -350,8 +360,8 @@ impl Chord {
     }
 }
 
-/// The keyboard is in the Script box or on a widget of its bar: where the shortcuts work.
-fn here(ctx: &egui::Context, box_id: egui::Id, bar: &Bar) -> bool {
+/// Whether the keyboard is in the Script box or on a widget of its bar: where the shortcuts work.
+pub(crate) fn here(ctx: &egui::Context, box_id: egui::Id, bar: &Bar) -> bool {
     ctx.memory(|m| m.focused()).is_some_and(|f| f == box_id || bar.focus.is_some_and(|(w, _)| w == f))
 }
 

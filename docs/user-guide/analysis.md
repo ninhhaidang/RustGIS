@@ -2011,6 +2011,12 @@ where a window can't raise itself. In the system window there is no room beside 
 a command's parameters shows by the cursor, short, with **More**. The window isn't remembered the
 next time the app starts.
 
+**Collapse long lines**, beside Detach, shows each script line that doesn't fit one row, such as one
+with pasted GeoJSON, as its beginning and `…`. The line with the cursor or the selection shows whole
+while the box or its find bar has the focus, and so does the find bar's current match. Only the view
+changes: the script runs and saves as written. It is off until checked, and isn't remembered the
+next time the app starts.
+
 Ctrl+F (⌘+F on macOS) in the Script box opens a find bar over the box's top right, as a code editor
 does, with the selected text, if it is one line of up to 200 characters (the most each field takes:
 a longer paste is cut, and the bar and Messages say how many characters were left out), in its
