@@ -506,10 +506,14 @@ impl std::ops::Deref for Features {
     }
 }
 
-/// For tests only (`row-slice`): the rows as a list to change as tests did before they became
-/// columns, stored again as columns afterwards (each row given as many values as the longest).
+/// Storage helpers for tests only (`row-slice`).
 #[cfg(any(test, feature = "row-slice"))]
 impl Features {
+    /// Maximum rows in a storage part, for fixtures that cross part boundaries.
+    #[doc(hidden)]
+    pub const ROWS_PER_PART: usize = columns::PART;
+
+    /// Changes the rows as a list and stores them again as columns, sizing values to the longest row.
     pub fn edit_rows<R>(&mut self, f: impl FnOnce(&mut Vec<Feature>) -> R) -> R {
         let mut rows = self.to_rows();
         let r = f(&mut rows);

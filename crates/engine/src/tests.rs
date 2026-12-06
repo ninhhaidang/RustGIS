@@ -1881,6 +1881,40 @@ fn editing_features_and_fields() {
     assert_eq!(s.map().layer_by_name("Cities").unwrap().dataset.features.len(), n - 1);
 }
 
+#[test]
+fn deleting_features_repacks_changed_parts_and_undo_restores_them() {
+    use rustgis_data::{Coord, Dataset, Feature, Features, Field, FieldType, Geometry, GeometryType, Value as Attr};
+
+    // The final two parts fit together once each loses a row. Undo also
+    // holds the untouched first part, which should still be shared.
+    let part = Features::ROWS_PER_PART;
+    let removed = [part, 2 * part];
+    let mut s = world();
+    let mut ds = Dataset::new("points", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    let rows: Vec<_> = (0..2 * part + 2)
+        .map(|i| {
+            Feature::new(i as u64 + 1, Some(Geometry::Point(Coord::new(i as f64 / 100.0, 1.0))), vec![Attr::Text(format!("point {i}"))])
+        })
+        .collect();
+    ds.features = rows.clone().into();
+    let id = s.map_mut().add_layer(rustgis_map::Layer::new(0, ds));
+    s.run("select.rows", &json!({"layer": id, "rows": removed})).unwrap();
+    let features = |s: &Session| s.map().layer(id).unwrap().dataset.features.clone();
+    let before = features(&s);
+    let untouched: Vec<_> = before.pieces().take(3).map(|piece| piece.id()).collect();
+    assert_eq!(before.pieces().count(), 9);
+    s.run("edit.delete", &Value::Null).unwrap();
+    let after = features(&s);
+    assert_eq!(after.pieces().count(), 6);
+    assert_eq!(after.pieces().take(3).map(|piece| piece.id()).collect::<Vec<_>>(), untouched);
+    let expected: Vec<_> = rows.iter().enumerate().filter(|(i, _)| !removed.contains(i)).map(|(_, row)| row.clone()).collect();
+    assert_eq!(after.to_rows(), expected);
+    s.run("edit.undo", &Value::Null).unwrap();
+    assert_eq!(features(&s).to_rows(), rows);
+    s.run("edit.redo", &Value::Null).unwrap();
+    assert_eq!(features(&s), after);
+}
+
 /// A value written into a whole-number field says what it lost, with its code: a fraction cut, a
 /// value that isn't a number written as null, one past the 64-bit range clamped; a whole number
 /// and an empty value lose nothing.
