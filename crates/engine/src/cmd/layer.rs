@@ -6903,6 +6903,8 @@ pub(crate) fn cog_tile_losses(info: &crate::render::rustgis_tiles::cog::Info) ->
         .is_some_and(|d| d.bands.iter().any(|b| b.description.is_some() || !b.categories.is_empty() || b.wavelength.is_some()));
     let mut said: Vec<rustgis_data::loss::Note> = l.lost.to_vec();
     said.extend(l.described.iter().flat_map(|d| d.lost.iter().map(|x| x.clone().prefixed(rustgis_data::raster::pam::GDAL_METADATA))));
+    // Its tiles are drawn as stored: a band scale its header gives isn't applied.
+    said.extend(l.described.as_ref().and_then(|d| d.not_applied(l.bands, rustgis_data::raster::pam::GDAL_METADATA)));
     if named {
         said.push(rustgis_data::loss::Note::plain(
             "drawn in place without its band names, class names or wavelengths: a window (\"bbox\") reads them",

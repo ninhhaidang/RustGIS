@@ -39653,6 +39653,34 @@ fn a_cog_tile_layer_added_before_its_header_is_in_says_its_losses_once_it_lands(
     }
 }
 
+/// A cloud-optimised GeoTIFF drawn in place as a tile layer draws its values as stored, so a band
+/// scale in its GDAL metadata (WaPOR's 0.1) is said as not applied, with `dropped.scale`, once its
+/// header is in; a file without one says nothing of scales (#3882).
+#[test]
+fn a_cog_tile_layer_says_its_band_scale_is_not_applied() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    let scaled = example_with(&Example { size: 64, tile: 16, scaled: true, ..Example::default() });
+    let clean = example_with(&Example { size: 64, tile: 16, ..Example::default() });
+    for (file, expected) in [(scaled, 1), (clean, 0)] {
+        let (base, _) = serve_ranges(file);
+        let mut s = Session::new(Project::default());
+        let mark = s.notice_mark();
+        let r =
+            crate::cmd::layer::add_cog(&mut s, &json!({"name": "Cube", "cube": true}), &format!("{base}/cube-2020.tif"), false).unwrap();
+        assert_eq!(r["kind"], "cog", "{r}");
+        let landed = |s: &Session| s.map().tiles.first().is_some_and(|t| !t.headers_said.is_empty());
+        draw_until(&mut s, landed);
+        assert!(landed(&s), "its header never landed");
+        let notices = s.notices_since(mark);
+        let scale: Vec<_> = notices.iter().filter(|n| n.text.contains("scale or offset")).collect();
+        assert_eq!(scale.len(), expected, "{notices:?}");
+        for n in scale {
+            assert!(n.text.starts_with("Cube: ") && n.text.contains("its GDAL metadata: 1 scale or offset(s) not applied"), "{}", n.text);
+            assert_eq!(n.loss(), Some(rustgis_data::loss::LossCode::DroppedScale), "{}", n.text);
+        }
+    }
+}
+
 /// A dated series of cloud-optimised GeoTIFFs says what each date's file leaves out of its header,
 /// named by the file, each date's once its header lands, the first included, not only the first
 /// date's (#1331); a date shown again, or after an undo or a redo, isn't said again; a clean series

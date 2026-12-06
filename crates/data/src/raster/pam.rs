@@ -62,6 +62,80 @@ pub struct PamBand {
     pub from_table: bool,
     /// The band's central wavelength in nanometres, when the file gives one ([`wavelength_nm`]).
     pub wavelength: Option<f64>,
+    /// The band's scale and offset, as the file gives them (GDAL's `role="scale"` and
+    /// `role="offset"` items, or a sidecar's `<Scale>` and `<Offset>`): a stored value `v` means
+    /// `v × scale + offset`. `None` when the file gives none.
+    pub scale: Option<f64>,
+    pub offset: Option<f64>,
+}
+
+impl PamBand {
+    /// Whether the band gives a scale or an offset at all, even one that changes nothing: a later
+    /// document's (a sidecar's) replaces an earlier one's (the file's tag) for the band, as GDAL's
+    /// sidecar overrides the file, and a scale of 1 with an offset of 0 says the values are as
+    /// stored.
+    pub fn gives_scale(&self) -> bool {
+        self.scale.is_some() || self.offset.is_some()
+    }
+
+    /// The band's scale and offset, when it gives one that changes its values (not a scale of 1
+    /// with an offset of 0). A missing scale is 1, a missing offset 0.
+    pub fn scaling(&self) -> Option<Scaling> {
+        let s = Scaling { scale: self.scale.unwrap_or(1.0), offset: self.offset.unwrap_or(0.0) };
+        (self.scale.is_some() || self.offset.is_some()).then_some(s).filter(|s| s.changes())
+    }
+}
+
+/// A band's scale and offset: a stored value `v` means `v × scale + offset` (GDAL's definition).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Scaling {
+    pub scale: f64,
+    pub offset: f64,
+}
+
+impl Scaling {
+    /// Whether it changes a value: not a scale of 1 with an offset of 0.
+    pub fn changes(&self) -> bool {
+        self.scale != 1.0 || self.offset != 0.0
+    }
+
+    /// Why it can't be applied, if it can't: a scale or offset that isn't a finite number, or a
+    /// scale of 0, which would turn every value into the offset.
+    pub fn refused(&self) -> Option<&'static str> {
+        if !(self.scale.is_finite() && self.offset.is_finite()) {
+            Some("its scale or offset isn't a finite number")
+        } else if self.scale == 0.0 {
+            Some("its scale is 0, which would make every value its offset")
+        } else {
+            None
+        }
+    }
+
+    /// `stored` scaled, as `f32`, and whether `f32` holds it, by the rule the Zarr reader counts
+    /// with: a whole number (`whole`) is held when unscaling its `f32` gives it back; a float
+    /// states no more precision than `f32` holds, so it is counted only when scaling takes it out
+    /// of `f32`'s range (overflowing to infinity, or a nonzero value to 0).
+    pub fn apply(&self, stored: f32, whole: bool) -> (f32, bool) {
+        let x = f64::from(stored) * self.scale + self.offset;
+        let f = x as f32;
+        let held = if stored.is_finite() && f.is_infinite() {
+            false
+        } else if whole && self.scale != 0.0 {
+            ((f64::from(f) - self.offset) / self.scale).round() == f64::from(stored)
+        } else {
+            !(f == 0.0 && x != 0.0)
+        };
+        (f, held)
+    }
+
+    /// `text` for a notice: "scaled by 0.1", "scaled by 0.01 plus 273.15", "offset by -5".
+    pub fn describe(&self) -> String {
+        match (self.scale != 1.0, self.offset != 0.0) {
+            (true, true) => format!("scaled by {} plus {}", self.scale, self.offset),
+            (true, false) => format!("scaled by {}", self.scale),
+            _ => format!("offset by {}", self.offset),
+        }
+    }
 }
 
 /// What a sidecar says about a raster's bands.
@@ -90,6 +164,21 @@ impl Pam {
         self.bands.iter().find(|b| b.band == band)
     }
 
+    /// What says, with [`crate::loss::LossCode::DroppedScale`], that the scales and offsets this
+    /// document gives the bands from 1 to `bands` aren't applied, as `from`'s ([`GDAL_METADATA`],
+    /// [`SIDECAR`]): for a raster whose values are read as stored, such as a file drawn in place
+    /// as tiles. `None` when it gives none that changes the values.
+    pub fn not_applied(&self, bands: usize, from: &str) -> Option<crate::loss::Note> {
+        let items: usize = self
+            .bands
+            .iter()
+            .filter(|b| (1..=bands).contains(&b.band))
+            .filter_map(PamBand::scaling)
+            .map(|s| usize::from(s.scale != 1.0) + usize::from(s.offset != 0.0))
+            .sum();
+        (items > 0).then(|| not_applied_note(from, items))
+    }
+
     /// The no-data value the bands that give one agree on. A raster holds one no-data value for
     /// all its bands, so bands giving different ones give none.
     pub fn nodata(&self) -> Option<f64> {
@@ -102,6 +191,15 @@ impl Pam {
         let first = values.next()?;
         values.all(|v| v == first).then_some(first)
     }
+}
+
+/// The notice that `items` scales or offsets (a scale and an offset that change the values being
+/// one each) from `from` aren't applied, with [`crate::loss::LossCode::DroppedScale`].
+pub(crate) fn not_applied_note(from: &str, items: usize) -> crate::loss::Note {
+    crate::loss::Note::loss(
+        crate::loss::LossCode::DroppedScale,
+        format!("{from}: {items} scale or offset(s) not applied: the values are as stored"),
+    )
 }
 
 /// GDAL's item for a band's central wavelength, in micrometres (its `IMAGERY` metadata domain,
@@ -314,10 +412,11 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
             continue;
         }
         let text_of = |tag: &str| b.children().find(|n| n.has_tag_name(tag)).and_then(|n| n.text()).map(str::trim);
-        // A scale of 1 and an offset of 0 change nothing, and an empty unit says nothing.
-        let number = |tag: &str| text_of(tag).map(|v| v.parse::<f64>().ok());
-        unscaled += usize::from(number("Scale").is_some_and(|v| v != Some(1.0)));
-        unscaled += usize::from(number("Offset").is_some_and(|v| v != Some(0.0)));
+        // A scale or offset that isn't a number is counted; an empty unit says nothing.
+        let number = |tag: &str| text_of(tag).filter(|v| !v.is_empty()).map(|v| v.parse::<f64>().ok());
+        let (scale, offset) = (number("Scale"), number("Offset"));
+        unscaled += usize::from(scale.is_some_and(|v| v.is_none())) + usize::from(offset.is_some_and(|v| v.is_none()));
+        let (scale, offset) = (scale.flatten(), offset.flatten());
         units += usize::from(text_of("UnitType").is_some_and(|u| !u.is_empty()));
         // A band's metadata items of any domain other than its statistics (`STATISTICS_*`, worked
         // out again from the values when not read) aren't read, as for the GDAL tag.
@@ -388,7 +487,7 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
                 rat.named += usize::from(name_column(&table_fields(table)).is_some());
             }
         }
-        pam.bands.push(PamBand { band, description, nodata, stats, categories, from_table, wavelength });
+        pam.bands.push(PamBand { band, description, nodata, stats, categories, from_table, wavelength, scale, offset });
     }
     if odd_bands > 0 {
         pam.lost.push(format!("{odd_bands} band record(s) for no band from 1 to {MAX_BANDS} left out"));
@@ -397,7 +496,10 @@ fn parse_sidecar(text: &str) -> Result<Pam, String> {
         pam.lost.push(format!("{twice} band record(s) given again left out (the first is kept)"));
     }
     if unscaled > 0 {
-        pam.lost.push(format!("{unscaled} scale or offset(s) not applied: the values are as stored"));
+        pam.lost.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedScale,
+            format!("{unscaled} scale or offset(s) that aren't numbers left out: those values are as stored"),
+        ));
     }
     if units > 0 {
         pam.lost.push(format!("{units} band unit(s) not read: left out"));
@@ -662,19 +764,20 @@ pub fn parse_gdal_metadata(text: &str) -> Option<Pam> {
         }
     }
     let (odd_wavelengths, other_wavelengths, units_again) = read_wavelengths(root, &mut pam);
-    // A band's scale and offset aren't applied: the values stay as stored. One that changes
-    // nothing (a scale of 1, an offset of 0) isn't counted.
-    let unscaled = root
-        .children()
-        .filter(|n| n.has_tag_name("Item"))
-        .filter(|n| match n.attribute("role") {
-            Some("scale") => n.text().and_then(|t| t.trim().parse::<f64>().ok()) != Some(1.0),
-            Some("offset") => n.text().and_then(|t| t.trim().parse::<f64>().ok()) != Some(0.0),
-            _ => false,
-        })
-        .count();
-    if unscaled > 0 {
-        pam.lost.push(format!("{unscaled} scale or offset item(s) not applied: the values are as stored"));
+    let (odd_scales, scales_again) = read_scales(root, &mut pam);
+    if odd_scales > 0 {
+        pam.lost.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedScale,
+            format!(
+                "{odd_scales} scale or offset item(s) that aren't numbers, or for no band from 1 to {MAX_BANDS}, left out: those values are as stored"
+            ),
+        ));
+    }
+    if scales_again > 0 {
+        pam.lost.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedScale,
+            format!("{scales_again} other scale or offset item(s) for a band that has one left out (the first is kept)"),
+        ));
     }
     // Class names, by value: dataset items (no band, no role) named CLASS_ and a whole number. One
     // given for a band or a role isn't read, and is counted.
@@ -755,6 +858,46 @@ pub fn parse_gdal_metadata(text: &str) -> Option<Pam> {
         }
     }
     (!pam.bands.is_empty() || !pam.lost.is_empty()).then_some(pam)
+}
+
+/// Reads the bands' scales and offsets of GDAL's metadata tag into `pam`: its `role="scale"` and
+/// `role="offset"` items, by `sample` (from 0). Returns how many were left out: not a number or
+/// for no band from 1 to `MAX_BANDS`, and given again for a band that has one (the first is read).
+fn read_scales(root: roxmltree::Node<'_, '_>, pam: &mut Pam) -> (usize, usize) {
+    let (mut odd, mut again) = (0usize, 0usize);
+    // Where each band is in `pam.bands`, so a long document isn't searched again for each item.
+    let mut at_of: std::collections::HashMap<usize, usize> = pam.bands.iter().enumerate().map(|(i, b)| (b.band, i)).collect();
+    for item in root.children().filter(|n| n.has_tag_name("Item")) {
+        let is_scale = match item.attribute("role") {
+            Some("scale") => true,
+            Some("offset") => false,
+            _ => continue,
+        };
+        let band = item
+            .attribute("sample")
+            .and_then(|v| v.trim().parse::<usize>().ok())
+            .and_then(|s| s.checked_add(1))
+            .filter(|n| *n <= MAX_BANDS);
+        let value = item.text().and_then(|t| t.trim().parse::<f64>().ok());
+        let (Some(band), Some(value)) = (band, value) else {
+            odd += 1;
+            continue;
+        };
+        let at = *at_of.entry(band).or_insert_with(|| {
+            pam.bands.push(PamBand { band, ..PamBand::default() });
+            pam.bands.len() - 1
+        });
+        let Some(b) = pam.bands.get_mut(at) else { continue };
+        let slot = if is_scale { &mut b.scale } else { &mut b.offset };
+        if slot.is_some() {
+            again += 1;
+        } else {
+            *slot = Some(value);
+        }
+    }
+    // A band given only a scale of 1 and an offset of 0 is told nothing that changes it.
+    pam.bands.retain(|b| b.scaling().is_some() || b != &PamBand { band: b.band, scale: b.scale, offset: b.offset, ..PamBand::default() });
+    (odd, again)
 }
 
 /// Reads the bands' wavelengths of GDAL's metadata tag into `pam`: a band's (`sample`) first item
@@ -918,12 +1061,30 @@ mod tests {
         // A signed value isn't a class's.
         let signed = parse_gdal_metadata(r#"<GDALMetadata><Item name="CLASS_+5">Water</Item></GDALMetadata>"#).unwrap();
         assert!(signed.bands.is_empty() && signed.lost.len() == 1, "{signed:?}");
-        // A scale or offset that changes the values isn't applied, and is said; 1 and 0 aren't.
+        // A band's scale and offset are read by sample; 1 and 0 change nothing, and say nothing.
         let scaled = parse_gdal_metadata(
             r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">0.0001</Item><Item name="OFFSET" sample="0" role="offset">-0.1</Item></GDALMetadata>"#,
         )
         .unwrap();
-        assert_eq!(scaled.lost, ["2 scale or offset item(s) not applied: the values are as stored"]);
+        assert!(scaled.lost.is_empty(), "{scaled:?}");
+        assert_eq!(scaled.band(1).and_then(PamBand::scaling), Some(Scaling { scale: 0.0001, offset: -0.1 }));
+        // One that isn't a number or is for no band, and one given again, are said.
+        let odd = parse_gdal_metadata(
+            r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">0.1</Item><Item name="SCALE" sample="0" role="scale">0.5</Item>
+            <Item name="SCALE" sample="1" role="scale">x</Item><Item name="OFFSET" role="offset">3</Item></GDALMetadata>"#,
+        )
+        .unwrap();
+        assert_eq!(odd.band(1).and_then(|b| b.scale), Some(0.1));
+        assert!(odd.lost.iter().all(|l| l.loss == Some(crate::loss::LossCode::DroppedScale)), "{:?}", odd.lost);
+        assert_eq!(
+            odd.lost.texts().collect::<Vec<_>>(),
+            [
+                format!(
+                    "2 scale or offset item(s) that aren't numbers, or for no band from 1 to {MAX_BANDS}, left out: those values are as stored"
+                ),
+                "1 other scale or offset item(s) for a band that has one left out (the first is kept)".to_string(),
+            ]
+        );
         assert!(
             parse_gdal_metadata(
                 r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">1</Item><Item name="OFFSET" sample="0" role="offset">0</Item></GDALMetadata>"#
@@ -1018,8 +1179,8 @@ mod tests {
                 Some(crate::loss::LossCode::DroppedOverLimit)
             )]
         );
-        // A record for no band, a scale, an offset and a unit are said; a scale of 1 and an offset
-        // of 0 aren't.
+        // A record for no band and a unit are said; a scale and an offset are read (one that isn't a
+        // number is said).
         let odd = parse(
             r#"<PAMDataset><PAMRasterBand band="0"><Description>x</Description></PAMRasterBand>
             <PAMRasterBand band="1"><Scale>0.01</Scale><Offset>-5</Offset><UnitType>m</UnitType></PAMRasterBand>
@@ -1027,19 +1188,26 @@ mod tests {
             <Metadata domain="x"><MDI key="SOURCE">y</MDI><MDI key="STATISTICS_MEAN">1</MDI></Metadata>
             <ColorTable><Entry c1="0" c2="0" c3="0" c4="255"/></ColorTable><ColorTable/></PAMRasterBand>
             <PAMRasterBand band="3"><ColorTable/><NoDataValue>-9.999,0</NoDataValue></PAMRasterBand>
-            <PAMRasterBand band="4"><NoDataValue>nan</NoDataValue></PAMRasterBand>
+            <PAMRasterBand band="4"><NoDataValue>nan</NoDataValue><Scale>ten</Scale></PAMRasterBand>
             <PAMRasterBand band="1"><Description>again</Description></PAMRasterBand></PAMDataset>"#,
         )
         .unwrap();
         // A band given again keeps its first record.
         assert!(odd.bands.len() == 4 && odd.band(1).unwrap().description.is_none(), "{odd:?}");
         assert_eq!((odd.band(3).unwrap().nodata, odd.band(4).unwrap().nodata), (None, None));
+        assert_eq!(odd.band(1).and_then(PamBand::scaling), Some(Scaling { scale: 0.01, offset: -5.0 }));
+        assert_eq!((odd.band(2).and_then(PamBand::scaling), odd.band(4).and_then(PamBand::scaling)), (None, None));
+        // The scale is said with its code; the others aren't codes' (yet).
+        let scale_noted = |lost: &crate::loss::Notes| {
+            lost.iter().filter(|l| l.text.contains("scale or offset")).all(|l| l.loss == Some(crate::loss::LossCode::DroppedScale))
+        };
+        assert!(scale_noted(&odd.lost), "{:?}", odd.lost);
         assert_eq!(
-            odd.lost,
+            odd.lost.texts().collect::<Vec<_>>(),
             [
                 format!("1 band record(s) for no band from 1 to {MAX_BANDS} left out"),
                 "1 band record(s) given again left out (the first is kept)".to_string(),
-                "2 scale or offset(s) not applied: the values are as stored".to_string(),
+                "1 scale or offset(s) that aren't numbers left out: those values are as stored".to_string(),
                 "1 band unit(s) not read: left out".to_string(),
                 "1 band metadata item(s) not read: left out".to_string(),
                 "1 band colour table(s) not read: left out (only the file's own is drawn)".to_string(),

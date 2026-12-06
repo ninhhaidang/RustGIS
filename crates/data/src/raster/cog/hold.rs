@@ -193,7 +193,7 @@ fn hold(
                     file.seek(SeekFrom::Start(at))?;
                     file.read_exact(&mut piece.1)?;
                 }
-                let tile = decode_chunk(&mut decoder, layout, l, index as u32, &mut lerc)?;
+                let tile = decode_chunk(&mut decoder, layout, l, index as u32, &mut lerc, &[])?;
                 let mut out = out.lock().map_err(|_| err("an overview chunk couldn't be copied"))?;
                 out.copy_tile(l, layout.planar, index, &tile)?;
             }

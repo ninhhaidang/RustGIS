@@ -72,6 +72,14 @@ A value could not be kept and was read or written as empty (null). Examples are 
 
 **What to do:** Correct the value in the source, or, on export, use a destination field that can hold it.
 
+### `dropped.scale` { #dropped.scale }
+
+A raster band's scale or offset was not applied, so its values are as stored rather than in the units the file says they mean. Examples are a band read with its stored values, a band whose values are indexes or classes, and a scale or offset that is not a usable number.
+
+**Where you see it:** reading a GeoTIFF whose GDAL metadata or `.aux.xml` sidecar gives a band a scale or offset.
+
+**What to do:** Multiply the values by the band's scale and add its offset (Raster Calculator), or fix the scale in the file's metadata or its .aux.xml sidecar.
+
 ### `dropped.cells` { #dropped.cells }
 
 Cells of a raster inside the area asked for were left out, because they could not be laid out in one grid with the rest of the area. An area across the antimeridian on a grid that does not go round the globe is one example.

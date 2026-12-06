@@ -574,6 +574,78 @@ fn higher(max: f64, x: f64) -> f64 {
     if x > max { x } else { max }
 }
 
+/// What scaling a band changed beyond its values ([`scale_values`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct ScaleCounts {
+    /// Values `f32` didn't hold once scaled ([`pam::Scaling::apply`]).
+    rounded: u64,
+    /// Values that landed on the no-data value, which they then hold, as no-data.
+    landed: u64,
+    /// Finite values scaled past `f32`'s range, to an infinity (counted in `rounded` too).
+    overflowed: u64,
+}
+
+impl ScaleCounts {
+    /// Values that hold no value once scaled.
+    fn removed(&self) -> u64 {
+        self.landed + self.overflowed
+    }
+
+    fn add(self, o: ScaleCounts) -> ScaleCounts {
+        ScaleCounts { rounded: self.rounded + o.rounded, landed: self.landed + o.landed, overflowed: self.overflowed + o.overflowed }
+    }
+}
+
+/// Scales `data` in place by `s` ([`Raster::to_physical`]), leaving NaN, infinities and cells
+/// holding the no-data value `nd` as they are, on as many threads as its size calls for.
+fn scale_values(data: &mut [f32], s: pam::Scaling, whole: bool, nd: Option<f32>) -> ScaleCounts {
+    let run = |part: &mut [f32]| {
+        let mut c = ScaleCounts::default();
+        for v in part.iter_mut().filter(|v| v.is_finite() && nd.is_none_or(|d| **v != d)) {
+            let (f, held) = s.apply(*v, whole);
+            c.rounded += u64::from(!held);
+            c.landed += u64::from(nd == Some(f));
+            c.overflowed += u64::from(f.is_infinite());
+            *v = f;
+        }
+        c
+    };
+    let threads = threads_for(data.len());
+    if threads <= 1 {
+        return run(data);
+    }
+    // Each part behind its own lock, so a part whose thread the OS refuses is made on this one.
+    let parts: Vec<std::sync::Mutex<&mut [f32]>> = data.chunks_mut(data.len().div_ceil(threads)).map(std::sync::Mutex::new).collect();
+    let made = |part: &std::sync::Mutex<&mut [f32]>| run(&mut part.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+    let made = &made;
+    std::thread::scope(|scope| {
+        let started: Vec<_> = parts.iter().skip(1).map(|p| (p, std::thread::Builder::new().spawn_scoped(scope, move || made(p)))).collect();
+        let mut total = parts.first().map_or_else(ScaleCounts::default, made);
+        for (part, h) in started {
+            total = total.add(match h {
+                Ok(h) => h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)),
+                Err(_) => made(part),
+            });
+        }
+        total
+    })
+}
+
+/// `stats` of a band scaled by `s`, as whole-band statistics for [`BandStats::of_band`] (a
+/// reduced overview's stand-ins): `None` when it counted no value.
+fn scaled_stats(stats: &BandStats, s: pam::Scaling) -> Option<pam::Stats> {
+    if stats.count == 0 {
+        return None;
+    }
+    let (a, b) = (stats.min * s.scale + s.offset, stats.max * s.scale + s.offset);
+    Some(pam::Stats {
+        min: a.min(b),
+        max: a.max(b),
+        mean: Some(stats.mean * s.scale + s.offset),
+        std_dev: Some(stats.std_dev * s.scale.abs()),
+    })
+}
+
 /// The threads to count a band of `len` values on: at most [`crate::threads::max`], one per
 /// 256 Ki values, and one below [`PARALLEL_VALUES`], in the browser, or in a fuzzing build (whose
 /// coverage counters are shared across threads).
@@ -943,6 +1015,12 @@ pub struct Raster {
     /// clipping and imagery commands that keep its grey keep this too. Exporting to GeoTIFF
     /// writes byte or float samples, not sub-byte samples, so that copy reopens without this mark.
     pub sample_bits: Option<u8>,
+    /// By band, the scale and offset the file gives it ([`Raster::apply_pam`]) and where from,
+    /// not yet applied: [`Raster::to_physical`] applies them. Empty when none is given.
+    scales: Vec<Option<(pam::Scaling, String)>>,
+    /// The notices [`Raster::apply_pam`] left in `lost` that they aren't applied, which
+    /// [`Raster::to_physical`] takes back.
+    unscaled_said: Vec<String>,
     transformer: Transformer,
     extent: Extent,
 }
@@ -1134,6 +1212,8 @@ impl Raster {
             copyright: None,
             white_is_zero: false,
             sample_bits: None,
+            scales: Vec::new(),
+            unscaled_said: Vec::new(),
             transformer,
             extent: Extent::EMPTY,
         };
@@ -1152,18 +1232,19 @@ impl Raster {
     pub fn apply_pam(&mut self, pam: &pam::Pam, from: &str) {
         // Each with its code, named by where it came from.
         self.lost.extend(pam.lost.iter().map(|l| l.clone().prefixed(from)));
-        // Names and wavelengths for bands the raster doesn't have have nowhere to go.
-        let beyond = pam
-            .bands
-            .iter()
-            .filter(|b| {
-                (b.band == 0 || b.band > self.bands.len())
-                    && (b.description.is_some() || !b.categories.is_empty() || b.wavelength.is_some())
-            })
-            .count();
+        // Names and wavelengths for bands the raster doesn't have have nowhere to go, nor do scales.
+        let outside_bands = || pam.bands.iter().filter(|b| b.band == 0 || b.band > self.bands.len());
+        let beyond = outside_bands().filter(|b| b.description.is_some() || !b.categories.is_empty() || b.wavelength.is_some()).count();
         if beyond > 0 {
             self.lost
                 .push(format!("{from}: names or wavelengths for {beyond} band(s) it doesn't have (it has {}) left out", self.bands.len()));
+        }
+        let scales_beyond = outside_bands().filter(|b| b.scaling().is_some()).count();
+        if scales_beyond > 0 {
+            self.lost.push(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedScale,
+                format!("{from}: a scale or offset for {scales_beyond} band(s) it doesn't have (it has {}) left out", self.bands.len()),
+            ));
         }
         // So is a no-data value: it isn't the raster's.
         let outside = pam.bands.iter().filter(|b| (b.band == 0 || b.band > self.bands.len()) && b.nodata.is_some()).count();
@@ -1245,6 +1326,153 @@ impl Raster {
                 "{from}: {unused_tables} attribute table(s) of class names not read: the file's own metadata names those bands' classes"
             ));
         }
+        // The bands' scales and offsets, kept for [`Raster::to_physical`]: a later document's (a
+        // sidecar after the file's own tag) replaces an earlier one's for its band, as GDAL's
+        // sidecar overrides the file, a scale of 1 with an offset of 0 included (the values are
+        // then as stored).
+        let given: Vec<(usize, Option<pam::Scaling>)> =
+            (0..self.bands.len()).filter_map(|i| pam.band(i + 1).filter(|b| b.gives_scale()).map(|b| (i, b.scaling()))).collect();
+        if !given.is_empty() {
+            self.scales.resize(self.bands.len(), None);
+            for (i, s) in given {
+                if let Some(slot) = self.scales.get_mut(i) {
+                    *slot = s.map(|s| (s, from.to_string()));
+                }
+            }
+            if self.scales.iter().all(Option::is_none) {
+                self.scales.clear();
+            }
+        }
+        self.say_unscaled();
+    }
+
+    /// Says, in `lost`, the scales and offsets kept and not applied, each document's with its
+    /// count (a scale and an offset that change the values are one each), in place of what was
+    /// said before.
+    fn say_unscaled(&mut self) {
+        let said = std::mem::take(&mut self.unscaled_said);
+        self.lost.retain(|l| !said.contains(&l.text));
+        let mut counts: Vec<(String, usize)> = Vec::new();
+        for (s, from) in self.scales.iter().flatten() {
+            let items = usize::from(s.scale != 1.0) + usize::from(s.offset != 0.0);
+            match counts.iter_mut().find(|(f, _)| f == from) {
+                Some((_, n)) => *n += items,
+                None => counts.push((from.clone(), items)),
+            }
+        }
+        for (from, items) in counts {
+            let note = pam::not_applied_note(&from, items);
+            self.unscaled_said.push(note.text.clone());
+            self.lost.push(note);
+        }
+    }
+
+    /// The bands' scales and offsets [`Raster::apply_pam`] found and [`Raster::to_physical`]
+    /// hasn't applied, by band, with where each came from; empty when none is given.
+    pub fn pending_scales(&self) -> &[Option<(pam::Scaling, String)>] {
+        &self.scales
+    }
+
+    /// Applies the scales and offsets [`Raster::apply_pam`] found, in place: each valid value `v`
+    /// of such a band becomes `v × scale + offset`, so the values are in the units the file says
+    /// they mean, and the raster is `Float32`. No-data is compared before scaling, as GDAL defines
+    /// it: those cells keep the no-data value. Returns one line saying what was applied, for the
+    /// caller to say as a plain notice (it isn't a loss); empty when nothing was. A second call
+    /// changes nothing.
+    ///
+    /// Left as stored, and said in `lost` with the band, why, and
+    /// [`crate::loss::LossCode::DroppedScale`]: a band whose values are indexes (a colour
+    /// table's, or one whose classes are named), every band of a raster with an alpha band (whose
+    /// range follows the stored type), and a scale of 0 or a scale or offset that isn't finite.
+    /// A value `f32` doesn't hold once scaled is counted in `rounded` (the Zarr reader's rule,
+    /// [`pam::Scaling::apply`]); a band that already had values rounded as it was read is marked
+    /// in `rounded_some` instead, as the two can be the same cells. A value that lands on the
+    /// no-data value becomes no-data, counted and said with
+    /// [`crate::loss::LossCode::DroppedValue`].
+    ///
+    /// The bands are changed where they are, with no second copy; a large band is split across
+    /// [`crate::threads`], each value worked out alone, so the result is the same on any count.
+    /// Its statistics are worked out again (a reduced overview's from its whole band's, scaled,
+    /// unless scaling left some of its values without one). Its work grows with the bands' size
+    /// and it doesn't look at Cancel: a caller on the desktop runs it off the UI thread, with the
+    /// read it follows.
+    pub fn to_physical(&mut self) -> Vec<String> {
+        let pending = std::mem::take(&mut self.scales);
+        let said = std::mem::take(&mut self.unscaled_said);
+        self.lost.retain(|l| !said.contains(&l.text));
+        if pending.iter().all(Option::is_none) {
+            return Vec::new();
+        }
+        let n = self.bands.len();
+        let alpha = self.color.alpha(n);
+        let palette = matches!(self.color, ColorHint::Palette(_));
+        let whole = !self.data_type.starts_with("Float");
+        let nd = self.nodata.map(|v| v as f32);
+        let (mut applied, mut refused) = (Vec::new(), Vec::new());
+        let mut landed = 0u64;
+        let opaque = alpha_max(&self.data_type);
+        for (i, given) in pending.into_iter().enumerate().take(n) {
+            let Some((scaling, from)) = given else { continue };
+            let Some(band) = self.bands.get_mut(i) else { continue };
+            let why = if palette {
+                Some("its values are indexes of a colour table")
+            } else if !band.classes.is_empty() {
+                Some("its values are classes, which are named")
+            } else if alpha.is_some() {
+                Some("the raster has an alpha band, whose range follows the stored type")
+            } else {
+                scaling.refused()
+            };
+            if let Some(why) = why {
+                refused.push(crate::loss::Note::loss(
+                    crate::loss::LossCode::DroppedScale,
+                    format!("{from}: band {} isn't scaled ({}), as {why}: its values are as stored", i + 1, scaling.describe()),
+                ));
+                continue;
+            }
+            let counts = scale_values(&mut band.data, scaling, whole, nd);
+            if counts.rounded > 0 {
+                let before = self.rounded.get(i).copied().unwrap_or(0);
+                self.rounded.resize(n, 0);
+                if before > 0 {
+                    // The cells rounded as they were read may be among those scaling rounds: the
+                    // band holds some, how many isn't known.
+                    self.rounded_some.resize(n, false);
+                    if let Some(mark) = self.rounded_some.get_mut(i) {
+                        *mark = true;
+                    }
+                }
+                if let Some(c) = self.rounded.get_mut(i) {
+                    *c = if before > 0 { 0 } else { counts.rounded };
+                }
+                if self.rounded.iter().all(|c| *c == 0) {
+                    self.rounded.clear();
+                }
+            }
+            landed += counts.landed;
+            applied.push(format!("band {} {} ({})", i + 1, scaling.describe(), from.trim_start_matches("its ")));
+            // Its statistics, again: an overview's range, mean and spread from its whole band's,
+            // unless scaling took some of its values away.
+            let stored = (self.overview.is_some() && counts.removed() == 0).then(|| scaled_stats(&band.stats, scaling)).flatten();
+            let valid = move |v: f32| v.is_finite() && nd.is_none_or(|d| v != d);
+            let stats = self.bands.get(i).map(|b| BandStats::of_band(&b.data, valid, None, opaque, stored));
+            if let (Some(stats), Some(band)) = (stats, self.bands.get_mut(i)) {
+                band.stats = stats;
+            }
+        }
+        self.lost.extend(refused);
+        if landed > 0 {
+            self.lost.push(crate::loss::Note::loss(
+                crate::loss::LossCode::DroppedValue,
+                format!("{landed} value(s) scaled onto the no-data value: those cells have no value"),
+            ));
+        }
+        if applied.is_empty() {
+            return Vec::new();
+        }
+        self.data_type = "Float32".to_string();
+        applied.push("values in physical units, Float32".to_string());
+        vec![applied.join(", ")]
     }
 
     /// Longitude/latitude bounds, from points along the grid's edges.
@@ -1412,6 +1640,8 @@ impl Raster {
             r.white_is_zero = self.white_is_zero;
             r.sample_bits = self.sample_bits;
             (r.rounded, r.rounded_some) = (self.rounded, self.rounded_some);
+            // Its bands are the file's, turned: the scales they keep, and that they aren't applied.
+            (r.scales, r.unscaled_said) = (self.scales, self.unscaled_said);
             r
         };
         r.georeferenced = true;
@@ -3571,6 +3801,24 @@ mod scan_tests {
         }
         let message = read_bytes("huge.png", &png).unwrap_err().to_string();
         assert!(message.contains("save it as a TIFF"), "{message}");
+    }
+
+    /// A band large enough to scale on several threads comes out as on one, to the bit, with the
+    /// same counts.
+    #[test]
+    fn scaling_on_threads_is_scaling_on_one() {
+        let s = pam::Scaling { scale: 0.01, offset: -273.15 };
+        let data: Vec<f32> = (0..PARALLEL_VALUES * 3).map(|i| (i % 70_000) as f32 - 35_000.0).collect();
+        let mut threaded = data.clone();
+        let counts = scale_values(&mut threaded, s, true, Some(-35_000.0));
+        let (mut rounded, mut one) = (0u64, data.clone());
+        for v in one.iter_mut().filter(|v| **v != -35_000.0) {
+            let (f, held) = s.apply(*v, true);
+            rounded += u64::from(!held);
+            *v = f;
+        }
+        assert_eq!(counts, ScaleCounts { rounded, landed: 0, overflowed: 0 });
+        assert!(threaded.iter().zip(&one).all(|(a, b)| a.to_bits() == b.to_bits()));
     }
 }
 
