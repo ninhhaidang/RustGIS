@@ -117,11 +117,17 @@ fn plugins_ship_skills_and_skills_packages_have_no_code() {
 fn hostile_modules_are_stopped_not_crashes() {
     load("unit-hostile", &[]);
     let mut host = Recorder::default();
-    for (id, want) in [("s", "too long"), ("g", "out of bounds"), ("o", "error")] {
+    for (id, want) in [("s", "used its 500 million instructions and was stopped"), ("g", "out of bounds"), ("o", "error")] {
         let cmd = crate::command(&format!("plugin:unit-hostile/{id}")).unwrap();
         let e = crate::run_command(&cmd, &mut host, &json!({})).unwrap_err();
         assert!(e.contains(want), "{id}: {e}");
     }
+    // Running out of fuel says what to do instead, and isn't the clock's stop (the app adds
+    // its two minutes to that one only).
+    let cmd = crate::command("plugin:unit-hostile/s").unwrap();
+    let e = crate::run_command(&cmd, &mut host, &json!({})).unwrap_err();
+    assert!(e.contains("layer.addUrl") && e.contains("plugin tool"), "{e}");
+    assert!(!e.ends_with(crate::RAN_TOO_LONG), "{e}");
     crate::unload("unit-hostile");
 }
 
@@ -402,12 +408,76 @@ fn wasm_host_requests_stop_at_the_time_limit() {
     // The limit is far off for the first request, so no scheduling delay can end it early; the
     // deadline then passes before the second.
     let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
-    let mut timed = crate::Timed { host: &mut host, deadline };
+    let mut timed = crate::Timed { host: &mut host, deadline, limit: std::time::Duration::from_secs(600) };
     assert!(timed.call("a", &json!({})).is_ok());
     timed.deadline = std::time::Instant::now();
     let e = timed.call("b", &json!({})).unwrap_err();
-    assert!(e.contains("too long"), "{e}");
+    assert!(e.contains("ran for its 600 s and was stopped") && e.contains("plugin tool"), "{e}");
     assert_eq!(host.0, 1, "the request after the limit never reached the host");
+}
+
+/// A call that used all its fuel names the budget; a command is told where heavy work belongs, a
+/// tool (which has the larger budget) is not.
+#[test]
+fn a_fuel_stop_names_its_budget() {
+    let command = crate::runtime::fuel_stop(crate::runtime::COMMAND_FUEL);
+    assert!(command.starts_with("it used its 500 million instructions and was stopped: "), "{command}");
+    assert!(command.contains("layer.addUrl, layer.addDataText, host.addLayer") && command.ends_with("plugin tool"), "{command}");
+    assert_eq!(crate::runtime::fuel_stop(crate::runtime::TOOL_FUEL), "it used its 30 billion instructions and was stopped");
+}
+
+/// A command that answers after its declared `timeout` says how long it was given, and what to
+/// do instead of waiting on it.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_wasm_command_past_its_timeout_says_its_limit() {
+    struct Slow;
+    impl Host for Slow {
+        fn call(&mut self, _: &str, _: &Value) -> Result<Value, String> {
+            std::thread::sleep(std::time::Duration::from_millis(1_100)); // test-wait: pass the command's one-second limit
+            Ok(json!(1))
+        }
+    }
+    let mut manifest: Value = serde_json::from_str(&testing::manifest("unit-timeout", &[])).unwrap();
+    manifest["commands"][1]["timeout"] = json!(1);
+    let wasm = testing::wasm();
+    let pkg = Package::from_zip(&testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &wasm)])).unwrap();
+    crate::load(pkg, "test").unwrap();
+    let cmd = crate::command("plugin:unit-timeout/f").unwrap();
+    let e = crate::run_command(&cmd, &mut Slow, &json!({"op": "x"})).unwrap_err();
+    assert!(e.starts_with("Forward: it ran for its 1 s and was stopped: "), "{e}");
+    assert!(e.contains("layer.addUrl") && e.contains("plugin tool"), "{e}");
+    crate::unload("unit-timeout");
+}
+
+/// A command that fails after its `timeout` has passed gets the time-limit error too, not only one
+/// that answers: the slow request is why it failed.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_wasm_command_that_fails_past_its_timeout_says_its_limit() {
+    struct SlowAndFailing;
+    impl Host for SlowAndFailing {
+        fn call(&mut self, _: &str, _: &Value) -> Result<Value, String> {
+            std::thread::sleep(std::time::Duration::from_millis(1_100)); // test-wait: pass the command's one-second limit
+            Err("the server didn't answer".into())
+        }
+    }
+    let mut manifest: Value = serde_json::from_str(&testing::manifest("unit-timeout-fail", &[])).unwrap();
+    manifest["commands"][1]["timeout"] = json!(1);
+    let wasm = testing::wasm();
+    let pkg = Package::from_zip(&testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &wasm)])).unwrap();
+    crate::load(pkg, "test").unwrap();
+    let cmd = crate::command("plugin:unit-timeout-fail/f").unwrap();
+    let e = crate::run_command(&cmd, &mut SlowAndFailing, &json!({"op": "x"})).unwrap_err();
+    assert!(e.starts_with("Forward: it ran for its 1 s and was stopped: "), "{e}");
+    // Inside its limit, the plugin's own error stands.
+    manifest["commands"][1]["timeout"] = json!(60);
+    let pkg = Package::from_zip(&testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &wasm)])).unwrap();
+    crate::load(pkg, "test").unwrap();
+    let cmd = crate::command("plugin:unit-timeout-fail/f").unwrap();
+    let e = crate::run_command(&cmd, &mut SlowAndFailing, &json!({"op": "x"})).unwrap_err();
+    assert_eq!(e, "Forward: the server didn't answer");
+    crate::unload("unit-timeout-fail");
 }
 
 /// Enabled plugin tools register with geoprocessing and return layers or selections.

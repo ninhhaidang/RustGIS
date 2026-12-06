@@ -99,9 +99,11 @@ started them. Disabling, removing or reloading it prevents further stages and re
 Development process programs remain unsandboxed; this load binding does not attest their
 executable bytes or prevent a program from changing on disk.
 
-The install prompt lists these permissions. Each call has a fuel budget, so a plugin stuck in a
-loop is stopped. Memory is capped at 512 MB, and requests and replies are size-limited. A plugin
-that traps, panics or returns garbage produces an error message, never a crash.
+The install prompt lists these permissions. Each call has a fuel budget (500 million
+instructions for a command, 30 billion for a tool; see [Heavy work](#heavy-work)), so a plugin
+stuck in a loop is stopped. Memory is capped at 512 MB, and requests and replies are
+size-limited. A plugin that traps, panics or returns garbage produces an error message, never a
+crash.
 
 The registry is curated: plugins are reviewed before they are listed, and packages are
 hash-pinned. A `blocklist.json` beside a registry withdraws a plugin (every version, or one
@@ -259,9 +261,12 @@ cargo build --release --target wasm32-unknown-unknown
   ```
 - `commands[].timeout`: seconds the command may run, from 1 to 86400; unset is 120. It holds on
   the command line, in Python and in scripts. The desktop app runs commands on its window's own
-  thread, which can't draw or cancel until a command answers, so there a command still stops
-  after 120 seconds and its error says so. Long work such as downloading a dataset belongs in a
+  thread, which can't draw or cancel until a command answers, so there a `timeout` over 120
+  seconds isn't given: a process plugin's command still stops after 120 seconds and its error says
+  so, and a WebAssembly command has no clock limit, only its instruction budget. A `timeout` of
+  120 seconds or less holds there as elsewhere. Long work such as downloading a dataset belongs in a
   tool, which the desktop app runs in the background with progress and Cancel.
+  A `timeout` doesn't raise a command's instruction budget (see [Heavy work](#heavy-work)).
 - `commands[].login`: the sign-in the command's data needs, one RustGIS keeps for the user:
   `earthdata` (an Earthdata Login token), `copernicus` (a Copernicus Data Space sign-in) or
   `arcgis` (an ArcGIS session). On the plugin's tab, the command's button and menu row show a key
@@ -864,6 +869,28 @@ stay usable: the Tools pane shows the line the tool last logged, or a process pl
 `progress` message, and a **Cancel** button. Cancel stops a process plugin's program; a WebAssembly tool runs on to its
 end and its result is dropped. One plugin tool runs at a time. `gp.run`, scripts and
 `rustgis-cli` still wait for the result.
+
+### Heavy work
+
+A WebAssembly command has 500 million instructions, roughly half a second of work, and a tool
+30 billion. A command's `timeout` raises the clock limit only, not its instructions: a command
+runs on the thread that runs commands (the window's, in the desktop app), and a larger budget
+would hold the window. Parsing a few MB of JSON in the module can use all of it. A command stopped for it
+fails with `it used its 500 million instructions and was stopped`, and one past its `timeout`
+with `it ran for its {n} s and was stopped`; both go on to say where the work belongs.
+
+Let RustGIS do the heavy part, outside the module:
+
+- `layer.addUrl` reads a file from a web address in RustGIS itself (see
+  [Data formats](user-guide/data-formats.md) for what it reads).
+- `layer.addDataText` `{fileName: "x.csv", text, x, y}` reads text the plugin already has.
+- `host.addLayer` adds a GeoJSON layer.
+- The analysis commands do clips and computed fields.
+- `"json": false` on `host.fetch` leaves out the parsed copy of a document the plugin only passes on
+  (see [Fetching a document](#fetching-a-document)).
+
+Work that is heavy in itself belongs in a plugin tool, which has the larger budget and, in the
+desktop app, runs in the background with progress and Cancel.
 
 ### The ABI (version 1)
 

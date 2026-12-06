@@ -23,6 +23,23 @@ use wasmi::{Caller, Config, Engine, Extern, Linker, Memory, Module, Store, Store
 /// seconds in a release build before it is stopped.
 pub const COMMAND_FUEL: u64 = 500_000_000;
 pub const TOOL_FUEL: u64 = 30_000_000_000;
+/// What a command that ran out of fuel or time is told to do instead.
+pub(crate) const HEAVY_WORK: &str =
+    "parse large documents with RustGIS commands (layer.addUrl, layer.addDataText, host.addLayer), or make the work a plugin tool";
+
+/// The error for a call that used all its `fuel`: it names the budget, and a command (not a tool,
+/// which already has the larger one) is pointed to where heavy work belongs.
+pub(crate) fn fuel_stop(fuel: u64) -> String {
+    // The wording assumes a round budget, as the two constants above are.
+    let count = if fuel.is_multiple_of(1_000_000_000) {
+        format!("{} billion", fuel / 1_000_000_000)
+    } else {
+        format!("{} million", fuel / 1_000_000)
+    };
+    let stop = format!("it used its {count} instructions and was stopped");
+    if fuel == COMMAND_FUEL { format!("{stop}: {HEAVY_WORK}") } else { stop }
+}
+
 /// The most memory one instance may use.
 pub const MAX_MEMORY: usize = 512 * 1024 * 1024;
 /// The most host requests one call may make, and the largest request or reply.
@@ -177,7 +194,7 @@ pub fn call(module: &Module, host: &mut dyn Host, request: &Value, fuel: u64) ->
     link(&mut linker)?;
     let trap = |e: wasmi::Error| {
         if matches!(e.as_trap_code(), Some(wasmi::TrapCode::OutOfFuel)) {
-            crate::RAN_TOO_LONG.to_string()
+            fuel_stop(fuel)
         } else {
             format!("it stopped with an error ({e})")
         }

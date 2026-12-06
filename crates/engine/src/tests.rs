@@ -25577,6 +25577,28 @@ fn panel_input_notices_are_not_repeated_after_a_download_retry() {
     rustgis_plugins::unload(id);
 }
 
+/// On the desktop window's thread a WebAssembly command with a long `timeout` runs without a clock
+/// (its `timeout` is dropped there), so what stops a spinning one is its fuel: its error says so,
+/// and doesn't claim the app's two minutes did.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_wasm_command_out_of_fuel_on_the_window_thread_is_not_blamed_on_the_two_minutes() {
+    let id = "eng-fuel-window";
+    let mut manifest: Value = serde_json::from_str(&rustgis_plugins::testing::manifest(id, &[])).unwrap();
+    manifest["commands"][2]["timeout"] = json!(600);
+    let wasm = rustgis_plugins::testing::wasm();
+    let package = rustgis_plugins::testing::zip_of(&[("plugin.json", manifest.to_string().as_bytes()), ("plugin.wasm", &wasm)]);
+    rustgis_plugins::load(rustgis_plugins::Package::from_zip(&package).unwrap(), "test").unwrap();
+    for on_window_thread in [true, false] {
+        let mut s = world();
+        s.on_window_thread = on_window_thread;
+        let e = s.run(&format!("plugin:{id}/s"), &json!({})).unwrap_err();
+        assert!(e.contains("used its 500 million instructions and was stopped") && e.contains("layer.addUrl"), "{on_window_thread}: {e}");
+        assert!(!e.contains("after 120 seconds") && !e.contains("on the command line"), "{on_window_thread}: {e}");
+    }
+    rustgis_plugins::unload(id);
+}
+
 #[test]
 fn plugin_panels_keep_their_state_between_calls() {
     let mut s = world();

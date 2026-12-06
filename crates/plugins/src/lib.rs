@@ -485,17 +485,26 @@ fn call_with_timeout(
 }
 
 /// Calls a WebAssembly command that has a time limit. Once the limit has passed, host requests
-/// are refused, and a reply that arrives after it is an error. A host request already running
-/// runs to its end (the module's fuel bounds the rest).
+/// are refused, and a reply or an error that arrives after it is the time-limit error. A host
+/// request already running runs to its end (the module's fuel bounds the rest).
 #[cfg(not(target_arch = "wasm32"))]
 fn call_wasm_limited(module: &wasmi::Module, host: &mut dyn Host, request: &Value, limit: std::time::Duration) -> Result<Value, String> {
     let deadline = std::time::Instant::now() + limit;
-    let mut timed = Timed { host, deadline };
-    let out = runtime::call(module, &mut timed, request, runtime::COMMAND_FUEL)?;
+    let mut timed = Timed { host, deadline, limit };
+    let out = runtime::call(module, &mut timed, request, runtime::COMMAND_FUEL);
     if std::time::Instant::now() >= deadline {
-        return Err(RAN_TOO_LONG.into());
+        return Err(time_stop(limit));
     }
-    Ok(out)
+    out
+}
+
+/// The error for a WebAssembly command that passed its `timeout`. It isn't [`RAN_TOO_LONG`]: the
+/// desktop's explanation of its two minutes goes with that ending, for the process plugins it
+/// stops (a WebAssembly command whose `timeout` is over the app's two minutes has none left
+/// there, so what stops it is its fuel).
+#[cfg(not(target_arch = "wasm32"))]
+fn time_stop(limit: std::time::Duration) -> String {
+    format!("it ran for its {} s and was stopped: {}", limit.as_secs(), runtime::HEAVY_WORK)
 }
 
 /// The browser has no clock for this: its commands run within their fuel alone.
@@ -509,13 +518,15 @@ fn call_wasm_limited(module: &wasmi::Module, host: &mut dyn Host, request: &Valu
 struct Timed<'a> {
     host: &'a mut dyn Host,
     deadline: std::time::Instant,
+    /// The `timeout` it was given, for the error.
+    limit: std::time::Duration,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl Host for Timed<'_> {
     fn call(&mut self, op: &str, params: &Value) -> Result<Value, String> {
         if std::time::Instant::now() >= self.deadline {
-            return Err(RAN_TOO_LONG.into());
+            return Err(time_stop(self.limit));
         }
         self.host.call(op, params)
     }
