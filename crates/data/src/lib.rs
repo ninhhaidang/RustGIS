@@ -774,27 +774,12 @@ impl Dataset {
         if to.is_identity() {
             return Ok(Vec::new());
         }
-        let (mut unplaced, mut placed, mut beyond) = (0usize, 0usize, 0usize);
+        let mut places = ReadPlaces::default();
         for (i, g) in self.features.rows().filter_map(RowRef::geometry).enumerate() {
             stop_when_asked(i)?;
-            let (mut ok, mut e) = (true, Extent::EMPTY);
-            g.for_each_coord(|c| match to.point(c) {
-                Some(l) => e.expand(l),
-                None if !c.is_finite() => {}
-                None => ok = false,
-            });
-            if ok {
-                placed += 1;
-                beyond += usize::from(e.beyond_lonlat());
-            } else {
-                unplaced += 1;
-            }
+            places.count(g, &to);
         }
-        let crs = self.coord_crs();
-        Ok(io::kept_unplaced_note("features", unplaced, placed == 0, crs)
-            .into_iter()
-            .chain(io::beyond_lonlat_note("features", beyond, crs))
-            .collect())
+        Ok(places.notes(self.coord_crs()).collect())
     }
 
     /// [`Dataset::geometry_to_lonlat`] of `g`, feature `id`'s geometry, for an edit of that one
@@ -1284,6 +1269,39 @@ pub fn find_field(fields: &[Field], name: &str) -> std::result::Result<Option<us
             "field name '{name}' is ambiguous: case-insensitive collision between {}; use an exact field name",
             alike.iter().filter_map(|i| fields.get(*i)).map(|f| format!("'{}'", f.name)).collect::<Vec<_>>().join(" and ")
         )),
+    }
+}
+
+/// Places a reader keeps in the source's system, counted across a whole read.
+#[derive(Default)]
+pub(crate) struct ReadPlaces {
+    placed: usize,
+    unplaced: usize,
+    beyond: usize,
+}
+
+impl ReadPlaces {
+    pub(crate) fn count(&mut self, g: &Geometry, to: &raster::Reprojection) {
+        let (mut ok, mut e) = (true, Extent::EMPTY);
+        g.for_each_coord(|c| match to.point(c) {
+            Some(l) => e.expand(l),
+            None if !c.is_finite() => {}
+            None => ok = false,
+        });
+        if ok {
+            self.placed += 1;
+            self.beyond += usize::from(e.beyond_lonlat());
+        } else {
+            self.unplaced += 1;
+        }
+    }
+
+    pub(crate) fn notes(&self, crs: raster::Crs) -> impl Iterator<Item = String> {
+        io::kept_unplaced_note("features", self.unplaced, self.placed == 0, crs).into_iter().chain(io::beyond_lonlat_note(
+            "features",
+            self.beyond,
+            crs,
+        ))
     }
 }
 

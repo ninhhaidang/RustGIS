@@ -141,6 +141,26 @@ fn an_explicit_export_format_ignores_case_and_the_filename() {
 }
 
 #[test]
+fn shapefile_export_rejects_sidecar_destinations() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut ds = Dataset::new("roads", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    ds.push_next(Some(Geometry::Point(Coord::new(1.0, 2.0))), vec![Value::Text("road".into())]);
+    let src = Runs::new(&ds, 1);
+    for ext in ["dbf", "ShX", "qix"] {
+        let path = dir.path().join(format!("roads.{ext}"));
+        std::fs::write(&path, b"existing sidecar").unwrap();
+        assert!(write_source_as_in(&src, &ds, &path, Crs::LonLat, "SHP").unwrap_err().to_string().contains("sidecar"));
+        assert_eq!(std::fs::read(&path).unwrap(), b"existing sidecar");
+        std::fs::remove_file(path).unwrap();
+    }
+    assert_eq!(src.passes.load(std::sync::atomic::Ordering::Relaxed), 0);
+    assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    let path = dir.path().join("roads.shp");
+    assert_eq!(write_source_as_in(&src, &ds, &path, Crs::LonLat, "SHP").unwrap().written, 1);
+    assert_eq!(read_back(&path).features.len(), 1);
+}
+
+#[test]
 fn a_streamed_csv_counts_guarded_values_across_chunks() {
     let d = folder("csv-guarded");
     let mut ds = Dataset::new("places", GeometryType::None, vec![Field::new("value", FieldType::Text)]);
@@ -215,8 +235,36 @@ fn a_streamed_export_writes_what_a_whole_export_writes() {
                 let (a, b) =
                     (d.join(format!("{format}-streamed-{}.{ext}", crs.epsg())), d.join(format!("{format}-whole-{}.{ext}", crs.epsg())));
                 let streamed = write_chunks_in(src.as_ref(), &layer, &a, crs, 2048).unwrap();
-                let left_out = crate::io::write_path_in(&whole, &b, crs).unwrap();
                 let what = format!("{format} to .{ext} in {}", crs.label());
+                if matches!(ext, "shp" | "kml" | "kmz" | "gpx") {
+                    let (written, lonlat_extent) = crate::io::write_path_placed(&whole, &b, crs, &GpkgTable::default()).unwrap();
+                    let target = a.to_string_lossy();
+                    let whole_target = b.to_string_lossy();
+                    let mut format_notes =
+                        crate::io::export_losses_notes_in(&whole, ext, crate::io::name_field(&whole), &target, crs).unwrap();
+                    format_notes.extend(
+                        written.notes.into_iter().map(|note| note.map_text(|text| text.replacen(whole_target.as_ref(), &target, 1))),
+                    );
+                    let expected = Exported {
+                        written: whole.features.len() - written.left_out,
+                        left_out: written.left_out,
+                        not_utf8_in: src.text_encoding(),
+                        format_notes,
+                        lonlat_extent: Some(lonlat_extent),
+                        declaration_changes: written.declaration_changes,
+                        read_notes: src.info().notes.clone(),
+                        ..Default::default()
+                    };
+                    assert_eq!(streamed, expected, "{what}");
+                    let parts: &[_] = if ext == "shp" { &["shp", "shx", "dbf", "prj", "cpg"] } else { &[ext] };
+                    for part in parts {
+                        let a = std::fs::read(a.with_extension(part)).unwrap();
+                        let b = std::fs::read(b.with_extension(part)).unwrap();
+                        assert!(a == b, "{what}: {part}");
+                    }
+                    continue;
+                }
+                let left_out = crate::io::write_path_in(&whole, &b, crs).unwrap();
                 let unfit = streamed.unfit.clone();
                 assert!(unfit.iter().all(|n| *n == 0), "{what}: {unfit:?}");
                 let utc_dates = streamed.utc_dates.clone();
@@ -250,7 +298,7 @@ fn a_streamed_export_writes_what_a_whole_export_writes() {
                     fine_dates: if ext == "gpkg" { crate::io::fine_dates(whole.features.rows(), &whole.fields) } else { Vec::new() },
                     written_values: if ext == "fgb" { crate::io::written_values(whole.features.rows(), &whole.fields) } else { Vec::new() },
                     date_messages: Vec::new(),
-                    read_notes: Default::default(),
+                    ..Default::default()
                 };
                 assert_eq!(streamed, expected, "{what}");
                 let (a, b) = (read_back(&a), read_back(&b));
@@ -260,6 +308,46 @@ fn a_streamed_export_writes_what_a_whole_export_writes() {
             }
         }
     }
+}
+
+/// Both writers report the input's geographic extent even when projection drops a geometry.
+#[test]
+fn projected_shapefile_export_reports_the_same_extent_and_losses_in_chunks() {
+    let d = tempfile::tempdir().unwrap();
+    let path = d.path().join("places.shp");
+    let target = path.to_str().unwrap();
+    let crs = Crs::from_epsg(32631).unwrap();
+    let mut ds = Dataset::new("places", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+    ds.push_next(Some(Geometry::Point(Coord::new(2.0, 48.0))), vec![Value::Text("kept".into())]);
+    ds.push_next(Some(Geometry::Point(Coord::new(3.0, 100.0))), vec![Value::Text("unplaceable".into())]);
+    let src = Runs::new(&ds, 1);
+    let streamed = write_chunks_in(&src, &ds, &path, crs, 1).unwrap();
+    let parts = ["shp", "shx", "dbf", "prj", "cpg"];
+    let bytes = parts.map(|ext| std::fs::read(path.with_extension(ext)).unwrap());
+    let (whole, extent) = crate::io::write_path_placed(&ds, &path, crs, &GpkgTable::default()).unwrap();
+    assert_eq!(extent.max_y, 100.0);
+    assert_eq!(whole.left_out, 1);
+    assert_eq!(bytes, parts.map(|ext| std::fs::read(path.with_extension(ext)).unwrap()));
+    assert_eq!(
+        streamed,
+        Exported {
+            written: ds.features.len() - whole.left_out,
+            left_out: whole.left_out,
+            unplaced: 1,
+            not_utf8_in: src.text_encoding(),
+            lonlat_extent: Some(extent),
+            ..Default::default()
+        }
+    );
+    let mut streamed_notes = crate::export_notes([(&ds, streamed.lonlat_extent.unwrap())], target, crs);
+    streamed_notes.extend(crate::io::unplaced_export_note(target, &ds.name, streamed.unplaced, crs));
+    streamed_notes.extend(streamed.format_notes);
+    let mut whole_notes = crate::export_notes([(&ds, extent)], target, crs);
+    assert!(whole_notes.texts().any(|text| text.contains("coordinates of places aren't longitude/latitude")));
+    assert_eq!(whole.notes.len(), 1);
+    assert_eq!(whole.notes[0].loss, Some(crate::loss::LossCode::DroppedGeometry));
+    whole_notes.extend(whole.notes);
+    assert_eq!(streamed_notes, whole_notes);
 }
 
 /// Row positions span chunks, even when an entire chunk is filtered out.
@@ -436,13 +524,9 @@ fn streamed_exports_refuse_what_they_cant_write() {
     let src = Runs::new(&ds, 10);
     // GeoParquet says a system by its EPSG code only: one without is refused.
     let gnomonic = Crs::parse("+proj=gnom +lat_0=51 +lon_0=9 +datum=WGS84 +units=m +no_defs").unwrap();
-    for (name, crs) in [
-        ("out.shp", Crs::LonLat),
-        ("out.kml", Crs::LonLat),
-        ("out.geojson", Crs::WebMercator),
-        ("out.kml", Crs::WebMercator),
-        ("out.parquet", gnomonic),
-    ] {
+    for (name, crs) in
+        [("out.zip", Crs::LonLat), ("out.geojson", Crs::WebMercator), ("out.kml", Crs::WebMercator), ("out.parquet", gnomonic)]
+    {
         assert!(write_source_in(&src, &layer, &d.join(name), crs).is_err(), "{name}");
     }
     let whole_only = Runs { chunks: false, ..Runs::new(&ds, 10) };
@@ -757,4 +841,74 @@ fn a_streamed_export_writes_a_feature_it_cant_place_without_its_geometry_and_cou
         assert_eq!((e.left_out, e.unplaced), (0, 0));
     }
     let _ = std::fs::remove_dir_all(&d);
+}
+
+/// Later chunks determine the dBase precision, text width and Point/MultiPoint decision.
+#[test]
+fn streamed_shapefile_matches_whole_writer_and_counts_losses() {
+    use crate::loss::LossCode::ChangedCut;
+    let dir = folder("shapefile");
+    let fields =
+        vec![Field::new("long_label_name", FieldType::Text), Field::new("number", FieldType::Double), Field::new("width", FieldType::Text)];
+    let mut ds = Dataset::new("places", GeometryType::Point, fields);
+    for (geometry, number, width) in [
+        (Geometry::Point(Coord::new(10.0, 56.0)), 0.123_456_789_123_456, "short"),
+        (Geometry::MultiPoint(vec![Coord::new(11.0, 56.0), Coord::new(12.0, 56.0)]), 123_456_789_123_456.0, "late column width"),
+    ] {
+        ds.push_next(Some(geometry), vec![Value::Text("é".repeat(150)), Value::Float(number), Value::Text(width.to_string())]);
+    }
+    // This row doesn't affect the numeric precision, but the DBF writer leaves it out.
+    ds.push_next(None, vec![Value::Null, Value::Float(1e36), Value::Null]);
+    let crs = Crs::WebMercator;
+    let src = Runs::new(&ds, 1);
+    let whole = dir.join("whole.shp");
+    let stream = dir.join("stream.shp");
+    let (left_out, _, _) = crate::io::write_path_to(&ds, &whole, crs, &GpkgTable::default()).unwrap();
+    let exported = write_source_in(&src, &ds, &stream, crs).unwrap();
+    assert_eq!((exported.written, exported.left_out, left_out), (2, 1, 1));
+    assert_eq!(src.passes.load(std::sync::atomic::Ordering::Relaxed), 2);
+    for ext in ["shp", "shx", "dbf", "prj", "cpg"] {
+        assert!(std::fs::read(whole.with_extension(ext)).unwrap() == std::fs::read(stream.with_extension(ext)).unwrap(), "{ext}");
+    }
+    let cut: Vec<_> = exported.format_notes.iter().filter(|n| n.loss == Some(ChangedCut)).collect();
+    assert_eq!(cut.len(), 1);
+    assert!(cut[0].contains("2 text values") && cut[0].contains("long_label_name"), "{cut:?}");
+
+    // Fail on the write pass, after one record was staged. An existing set stays byte-for-byte.
+    let mut failing = Runs::new(&ds, 1);
+    failing.fail_pass = Some(1);
+    failing.fail_after = Some(1);
+    let files = || {
+        let mut files: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().path()).collect();
+        files.sort();
+        files.into_iter().map(|p| (std::fs::read(&p).unwrap(), p)).collect::<Vec<_>>()
+    };
+    let before = files();
+    assert!(write_source_in(&failing, &ds, &stream, crs).unwrap_err().to_string().contains("the source failed"));
+    assert!(before == files());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// Interleaved tracks and waypoints keep their GPX order. Large KML crosses the ZIP input
+/// buffer boundary. Text and geometry notices are compared across all the chunks.
+#[test]
+fn streamed_xml_matches_whole_writer_and_counts_losses() {
+    let dir = folder("streamed-xml");
+    let mut ds = squares();
+    ds.fields.push(Field::new(" ", FieldType::Text));
+    ds.push_next(Some(Geometry::Point(Coord::new(10.0, 40.0))), vec![Value::Text(" last point ".into())]);
+    ds.push_next(Some(Geometry::Point(Coord::new(11.0, 40.0))), vec![Value::Text("another".into())]);
+    let name = crate::io::name_field(&ds);
+    for ext in ["kml", "kmz", "gpx"] {
+        let src = Runs::new(&ds, 7);
+        let path = dir.join(format!("stream.{ext}"));
+        let (whole, left_out) = crate::io::write_bytes(&ds, ext).unwrap();
+        let exported = write_source_in(&src, &ds, &path, Crs::LonLat).unwrap();
+        assert!(std::fs::read(&path).unwrap() == whole, "{ext}");
+        assert_eq!(exported.left_out, left_out, "{ext}");
+        assert_eq!(src.passes.load(std::sync::atomic::Ordering::Relaxed), 1, "{ext}");
+        let notes = crate::io::export_losses_notes(&ds, ext, name, &path.to_string_lossy()).unwrap();
+        assert_eq!(exported.format_notes, notes, "{ext}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
 }

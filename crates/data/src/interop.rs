@@ -151,6 +151,12 @@ pub(crate) fn write_kml_of<'a>(
     name_field: Option<usize>,
     out: &mut impl Write,
 ) -> crate::Result<()> {
+    start_kml(ds, out)?;
+    write_kml_rows(ds, rows, name_field, out)?;
+    finish_kml(out)
+}
+
+pub(crate) fn start_kml(ds: &Dataset, out: &mut impl Write) -> crate::Result<()> {
     check_xml(&ds.name, "KML", || "layer name".to_string())?;
     out.write_all(b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<kml xmlns=\"http://www.opengis.net/kml/2.2\"")?;
     out.write_all(
@@ -170,6 +176,15 @@ pub(crate) fn write_kml_of<'a>(
         out.write_all(b"\" type=\"string\"/>")?;
     }
     out.write_all(b"</Schema>\n")?;
+    Ok(())
+}
+
+pub(crate) fn write_kml_rows<'a>(
+    ds: &Dataset,
+    rows: impl Iterator<Item = Row<'a>>,
+    name_field: Option<usize>,
+    out: &mut impl Write,
+) -> crate::Result<()> {
     // KML's description is text. Other types and differently-cased columns stay in
     // ExtendedData, where the reader preserves their values and reports name collisions.
     let description = ds.fields.iter().position(|f| f.name == "description" && f.ty == crate::FieldType::Text);
@@ -222,6 +237,10 @@ pub(crate) fn write_kml_of<'a>(
         write_kml_geometry(out, g)?;
         out.write_all(b"</Placemark>\n")?;
     }
+    Ok(())
+}
+
+pub(crate) fn finish_kml(out: &mut impl Write) -> crate::Result<()> {
     out.write_all(b"</Document></kml>\n")?;
     Ok(())
 }
@@ -271,54 +290,74 @@ pub(crate) fn write_gpx_of<'a, I: Iterator<Item = Row<'a>>>(
     name_field: Option<usize>,
     out: &mut impl Write,
 ) -> crate::Result<()> {
+    start_gpx(out)?;
+    for tracks in [false, true] {
+        write_gpx_rows(ds, rows(), name_field, tracks, out)?;
+    }
+    finish_gpx(out)
+}
+
+pub(crate) fn start_gpx(out: &mut impl Write) -> crate::Result<()> {
     out.write_all(
         b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<gpx version=\"1.1\" creator=\"RustGIS\" xmlns=\"http://www.topografix.com/GPX/1/1\">\n",
     )?;
-    for tracks in [false, true] {
-        for f in rows() {
-            // Each feature counts once, in the first pass.
-            if tracks {
-                crate::progress::check()?;
-            } else {
-                crate::progress::step(1)?;
-            }
-            let Some(g) = f.geometry.as_deref() else { continue };
-            // Waypoints in the first pass, tracks in the second: a feature the pass doesn't write
-            // costs it no name.
-            let written = match g {
-                Geometry::Point(_) | Geometry::MultiPoint(_) => !tracks,
-                Geometry::Line(_) | Geometry::Polygon(_) => tracks,
-            };
-            if !written {
-                continue;
-            }
-            let name = name_field.map_or_else(|| f.id.to_string().into(), |fi| f.value(fi).file_text());
-            check_xml(&name, "GPX", || feature_place(&ds.name, f.id, "name"))?;
-            match g {
-                Geometry::Point(c) if !tracks => write_gpx_waypoint(out, c, &name)?,
-                Geometry::MultiPoint(v) if !tracks => {
-                    for c in v {
-                        write_gpx_waypoint(out, c, &name)?;
-                    }
+    Ok(())
+}
+
+pub(crate) fn write_gpx_rows<'a>(
+    ds: &Dataset,
+    rows: impl Iterator<Item = Row<'a>>,
+    name_field: Option<usize>,
+    tracks: bool,
+    out: &mut impl Write,
+) -> crate::Result<()> {
+    for f in rows {
+        // Each feature counts once, in the first pass.
+        if tracks {
+            crate::progress::check()?;
+        } else {
+            crate::progress::step(1)?;
+        }
+        let Some(g) = f.geometry.as_deref() else { continue };
+        // Waypoints in the first pass, tracks in the second: a feature the pass doesn't write
+        // costs it no name.
+        let written = match g {
+            Geometry::Point(_) | Geometry::MultiPoint(_) => !tracks,
+            Geometry::Line(_) | Geometry::Polygon(_) => tracks,
+        };
+        if !written {
+            continue;
+        }
+        let name = name_field.map_or_else(|| f.id.to_string().into(), |fi| f.value(fi).file_text());
+        check_xml(&name, "GPX", || feature_place(&ds.name, f.id, "name"))?;
+        match g {
+            Geometry::Point(c) if !tracks => write_gpx_waypoint(out, c, &name)?,
+            Geometry::MultiPoint(v) if !tracks => {
+                for c in v {
+                    write_gpx_waypoint(out, c, &name)?;
                 }
-                Geometry::Line(parts) if tracks => {
-                    write_gpx_track_start(out, &name)?;
-                    for p in parts {
-                        write_gpx_segment(out, p)?;
-                    }
-                    out.write_all(b"</trk>\n")?;
-                }
-                Geometry::Polygon(polys) if tracks => {
-                    write_gpx_track_start(out, &name)?;
-                    for ring in polys.iter().filter_map(|r| r.first()) {
-                        write_gpx_segment(out, ring)?;
-                    }
-                    out.write_all(b"</trk>\n")?;
-                }
-                _ => {}
             }
+            Geometry::Line(parts) if tracks => {
+                write_gpx_track_start(out, &name)?;
+                for p in parts {
+                    write_gpx_segment(out, p)?;
+                }
+                out.write_all(b"</trk>\n")?;
+            }
+            Geometry::Polygon(polys) if tracks => {
+                write_gpx_track_start(out, &name)?;
+                for ring in polys.iter().filter_map(|r| r.first()) {
+                    write_gpx_segment(out, ring)?;
+                }
+                out.write_all(b"</trk>\n")?;
+            }
+            _ => {}
         }
     }
+    Ok(())
+}
+
+pub(crate) fn finish_gpx(out: &mut impl Write) -> crate::Result<()> {
     out.write_all(b"</gpx>\n")?;
     Ok(())
 }

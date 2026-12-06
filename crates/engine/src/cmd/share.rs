@@ -916,13 +916,19 @@ fn write_layer(
     // Whether a CSV has coordinate columns: a streamed layer that declares no type takes its
     // first geometry's, which the chunks written say.
     let mut csv_points = ds.geometry_type == rustgis_data::GeometryType::Point;
-    let mut lonlat_extent = None;
-    let mut declaration_changes = DeclarationChanges::Unchanged;
+    let lonlat_extent;
+    let declaration_changes;
+    let mut stream_zm_noted = false;
     let (written, left_out, skipped, table, unfit, null_numbers, moved, format_notes, dates) = match &chunks {
         Some((src, layer)) => {
             let (e, table) = rustgis_data::export::write_source_filtered(src.as_ref(), layer, Path::new(&path), crs, &gpkg, query)
                 .map_err(|e| e.to_string())?;
             query_report = e.query;
+            declaration_changes = e.declaration_changes;
+            lonlat_extent = e.lonlat_extent;
+            if lonlat_extent.is_some() {
+                stream_zm_noted = e.read_notes.iter().any(|n| n.loss == Some(rustgis_data::loss::LossCode::DroppedZm));
+            }
             csv_points |= e.csv.points;
             // Counted as the chunks were written, as the layer holds none of them.
             let unfit = rustgis_data::source::parquet::unfit_note(&layer.fields, &e.unfit, path);
@@ -952,12 +958,16 @@ fn write_layer(
             dates.extend(
                 e.read_notes.iter().map(|n| n.clone().map_text(|t| format!("{path}: {}: {t} when read for the export", layer.name))),
             );
+            if lonlat_extent.is_some() {
+                dates.extend(l.added_source_fields_note(&layer.fields).map(|n| n.prefixed(&format!("{path}: {}", layer.name))));
+            }
             let mut format_notes: rustgis_data::loss::Notes = e.csv.notes(&ds.fields, path).into();
             format_notes.extend(e.csv.coordinates_note_in(&ds.fields, path, crs));
             format_notes.extend(rustgis_data::io::unplaced_export_note(path, &layer.name, e.unplaced, crs));
             // Text that reading the file back changes: CSV reads a blank cell as null; KML and GPX trim
             // their values.
             format_notes.extend(e.text.notes(&ds.fields, path));
+            format_notes.extend(e.format_notes);
             (e.written, e.left_out, e.skipped, table, unfit, e.null_numbers, moved, format_notes, dates)
         }
         None => {
@@ -985,13 +995,14 @@ fn write_layer(
             (ds.features.len().saturating_sub(left_out), left_out, unread, table, unfit, null_numbers, None, format_notes, dates)
         }
     };
-    // The features written give their own extent, in longitude/latitude. A streamed layer written
-    // a chunk at a time has none at hand: its vertices beyond 85.05° in Web Mercator are counted
-    // as they're written (`e.beyond_web_mercator`), and its source's extent only serves the
-    // out-of-place check. A raster layer's extent is its raster's, which the file doesn't hold.
+    // Use the extent of the rows kept by the export when available. Streamed writers count
+    // vertices moved in Web Mercator separately. A raster layer's extent is its raster's.
     let extent = lonlat_extent.unwrap_or_else(|| l.extent());
     let mut notes: rustgis_data::loss::Notes = rustgis_data::export_notes([(ds, extent)], path, crs);
     coalesce_read_zm(&mut notes, path, ds, &unreadable);
+    if stream_zm_noted && let Some(generic) = rustgis_data::zm_export_note([ds], path) {
+        notes.retain(|note| *note != generic);
+    }
     notes.extend(default_note);
     let csv_type = if csv_points { rustgis_data::GeometryType::Point } else { ds.geometry_type };
     notes.extend(rustgis_data::io::csv_system_note(path, csv_type, crs));
@@ -1001,7 +1012,9 @@ fn write_layer(
     let mut dbf_notes = rustgis_data::loss::Notes::new();
     if shapefile {
         dbf_notes.extend(rustgis_data::io::shapefile_names_note(&ds.fields, path));
-        dbf_notes.extend(rustgis_data::io::shapefile_geometry_notes(ds, path, crs));
+        if chunks.is_none() {
+            dbf_notes.extend(rustgis_data::io::shapefile_geometry_notes(ds, path, crs));
+        }
     }
     if ext == "gpkg" {
         dbf_notes.extend(rustgis_data::io::geopackage_names_note(&ds.fields, path));

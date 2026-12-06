@@ -15,9 +15,15 @@ use crate::{DataError, Dataset, Feature, Field, GeometryType, Result, Value};
 /// The feature storage one chunk of an export holds.
 const CHUNK_BYTES: usize = 32 << 20;
 
-/// The formats exported a chunk at a time, by extension. The others (a Shapefile, whose field
-/// widths come from a pass over the data; KML, KMZ, GPX) are written from a whole layer.
-pub const STREAMED: [&str; 7] = ["geojson", "json", "csv", "fgb", "gpkg", "parquet", "geoparquet"];
+/// The formats exported a chunk at a time, by extension.
+pub const STREAMED: [&str; 11] = ["geojson", "json", "csv", "fgb", "gpkg", "parquet", "geoparquet", "shp", "kml", "kmz", "gpx"];
+
+#[cfg(not(target_arch = "wasm32"))]
+mod xml;
+
+/// A repeatable pass over the filtered features in output coordinates.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type Feed<'a> = dyn FnMut(&mut dyn FnMut(&[Feature]) -> Result<()>) -> Result<()> + 'a;
 
 /// Whether an export to extension `ext` can be written a chunk at a time (never in the web app).
 pub fn streams(ext: &str) -> bool {
@@ -25,7 +31,7 @@ pub fn streams(ext: &str) -> bool {
 }
 
 /// What an export wrote.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Exported {
     /// Features written.
     pub written: usize,
@@ -77,6 +83,12 @@ pub struct Exported {
     pub written_values: Vec<usize>,
     /// GeoParquet timestamp representation changes counted during export.
     pub date_messages: Vec<crate::loss::Note>,
+    /// Output losses and sidecar notices from the Shapefile and XML writers.
+    pub format_notes: crate::loss::Notes,
+    /// Geographic extent of rows kept by the query, where the writer counts it.
+    pub lonlat_extent: Option<rustgis_geom::Extent>,
+    /// dBase column declaration changes when replacing a Shapefile.
+    pub declaration_changes: crate::io::DeclarationChanges,
     /// What reading the source lost or assumed besides the counts above
     /// ([`crate::source::Batch::notes`]), said as they are.
     pub read_notes: crate::loss::Notes,
@@ -223,6 +235,17 @@ fn write_chunks_as(
     if !streams(ext) {
         return Err(DataError::Unsupported(format!(".{ext} written a chunk at a time")));
     }
+    #[cfg(not(target_arch = "wasm32"))]
+    if ext == "shp"
+        && path.extension().is_some_and(|ext| {
+            crate::sidecar::SHAPEFILE.iter().skip(1).any(|sidecar| ext.as_encoded_bytes().eq_ignore_ascii_case(sidecar.as_bytes()))
+        })
+    {
+        return Err(DataError::Format(format!(
+            "{}: the destination has a reserved Shapefile sidecar extension. Choose a .shp destination",
+            path.display()
+        )));
+    }
     if !src.visits_chunks() {
         return Err(DataError::Unsupported("a source that can't be read a chunk at a time".into()));
     }
@@ -243,6 +266,9 @@ fn write_chunks_as(
     let t = if crs == held { None } else { Some(held.to(crs).map_err(DataError::Format)?) };
     // The longitude/latitude of a place, for the count of those Web Mercator can't hold.
     let to_lonlat = if held == Crs::LonLat { None } else { Some(held.to(Crs::LonLat).map_err(DataError::Format)?) };
+    let shape_or_xml = matches!(ext, "shp" | "kml" | "kmz" | "gpx");
+    let count_read_places = shape_or_xml && !src.says_unplaced_at_open();
+    let mut lonlat_extent = rustgis_geom::Extent::EMPTY;
     let mut total = 0usize;
     let mut filtered = 0usize;
     let mut skipped = 0usize;
@@ -266,9 +292,11 @@ fn write_chunks_as(
         (expr, Cow::<Dataset>::Owned(input))
     });
     let mut feed = |add: &mut dyn FnMut(&[Feature]) -> Result<()>| -> Result<()> {
-        // A GeoPackage export that starts again feeds the features again, and counts them again.
+        // A writer that needs another pass feeds and counts the features again.
         total = 0;
         filtered = 0;
+        lonlat_extent = rustgis_geom::Extent::EMPTY;
+        let mut read_places = crate::ReadPlaces::default();
         beyond_web_mercator = 0;
         unplaced = 0;
         null_numbers = 0;
@@ -280,29 +308,52 @@ fn write_chunks_as(
         // The source counts scanned rows; nested writers only check Cancel, so rows count once.
         crate::progress::begin(src.info().count.map_or(0, |n| usize::try_from(n).unwrap_or(usize::MAX)));
         let batch = src.visit_chunks(None, bytes, &mut |mut chunk| {
+            if count_read_places && let Some(to) = &to_lonlat {
+                for g in chunk.iter().filter_map(|f| f.geometry.as_ref()) {
+                    crate::progress::check()?;
+                    read_places.count(g, to);
+                }
+            }
             if let Some((expr, input)) = &mut scratch {
                 input.to_mut().features = chunk.into();
                 filtered += retain_matches(input, expr, total.saturating_add(filtered), false)?;
                 chunk = std::mem::take(&mut input.to_mut().features).into_vec();
             }
-            // Counted from the longitude/latitude, before projecting. Every vertex is written:
-            // the formats written in Web Mercator a chunk at a time (GeoPackage, FlatGeobuf)
-            // leave out only features without geometry.
             if crs == Crs::WebMercator {
                 for g in chunk.iter().filter_map(|f| f.geometry.as_ref()) {
-                    g.for_each_coord(|c| {
+                    crate::progress::check()?;
+                    let count = |c| {
                         let c = match &to_lonlat {
                             Some(t) => t.point(c).unwrap_or(rustgis_geom::Coord::new(f64::NAN, f64::NAN)),
                             None => c,
                         };
-                        beyond_web_mercator += usize::from(c.x.is_finite() && c.y.abs() > rustgis_geom::MAX_LAT)
+                        beyond_web_mercator += usize::from(c.x.is_finite() && c.y.abs() > rustgis_geom::MAX_LAT);
+                    };
+                    if ext == "shp" {
+                        crate::io::shapefile_vertices(g, geometry_type, count);
+                    } else {
+                        g.for_each_coord(count);
+                    }
+                }
+            }
+            // If reprojection is already going to longitude/latitude, use its extent below.
+            if shape_or_xml && (t.is_none() || crs != Crs::LonLat) {
+                for g in chunk.iter().filter_map(|f| f.geometry.as_ref()) {
+                    crate::progress::check()?;
+                    g.for_each_coord(|c| {
+                        if let Some(c) = to_lonlat.as_ref().map_or(Some(c), |t| t.point(c)) {
+                            lonlat_extent.expand(c);
+                        }
                     });
                 }
             }
             if let Some(t) = &t {
-                // Counted by the source scan, so only stopped on a cancel here. A feature with a
-                // place the export's system can't hold is written without its geometry, and said.
-                unplaced = unplaced.saturating_add(project_each_leaving_out(&mut chunk, t, false)?.0);
+                // The source already counts progress. Leave out a geometry that can't be placed.
+                let (lost, placed) = project_each_leaving_out(&mut chunk, t, false)?;
+                unplaced = unplaced.saturating_add(lost);
+                if shape_or_xml && crs == Crs::LonLat {
+                    lonlat_extent = lonlat_extent.union(&placed);
+                }
             }
             total = total.saturating_add(chunk.len());
             null_numbers = null_numbers.saturating_add(numbers_written_as_null(chunk.iter().map(Feature::as_row), &layer.fields, ext));
@@ -334,12 +385,35 @@ fn write_chunks_as(
         null_text = batch.null_text;
         read_notes = batch.notes;
         not_utf8 = batch.not_utf8;
+        if shape_or_xml {
+            skipped = skipped.saturating_add(src.skipped_at_open());
+            let mut full_notes = src.info().notes.clone();
+            full_notes.extend(std::mem::take(&mut read_notes));
+            full_notes.extend(read_places.notes(held));
+            let mut seen = std::collections::HashSet::new();
+            full_notes.retain(|note| seen.insert(note.clone()));
+            read_notes = full_notes;
+        }
         Ok(())
     };
     let mut table = None;
     let mut unfit = Vec::new();
     let mut date_messages = Vec::new();
+    let (mut format_notes, mut declaration_changes) = (crate::loss::Notes::new(), crate::io::DeclarationChanges::Unchanged);
     let left_out = match ext {
+        #[cfg(not(target_arch = "wasm32"))]
+        "shp" => {
+            let written = crate::io::write_shapefile_chunks(layer, geometry_type, path, crs, &mut feed)?;
+            format_notes = written.notes.into();
+            declaration_changes = written.declaration_changes;
+            written.left_out
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        "kml" | "kmz" | "gpx" => {
+            let (left_out, notes) = xml::write(layer, path, ext, &mut feed)?;
+            format_notes = notes;
+            left_out
+        }
         #[cfg(not(target_arch = "wasm32"))]
         "gpkg" => {
             // Every feature is written: one of another kind makes the column GEOMETRY.
@@ -373,6 +447,8 @@ fn write_chunks_as(
             Ok::<_, DataError>(0)
         })?,
     };
+    #[cfg(target_arch = "wasm32")]
+    let _ = (&mut format_notes, &mut declaration_changes);
     let written = total.saturating_sub(left_out);
     Ok((
         Exported {
@@ -395,6 +471,9 @@ fn write_chunks_as(
             fine_dates,
             written_values,
             date_messages,
+            format_notes,
+            lonlat_extent: shape_or_xml.then_some(lonlat_extent),
+            declaration_changes,
             read_notes,
         },
         table,

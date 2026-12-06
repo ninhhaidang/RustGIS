@@ -414,12 +414,6 @@ fn column_descriptor(d: &[u8]) -> Option<Column> {
     Some(Column { name, ty: *d.get(11)?, len: *d.get(16)?, decimals: *d.get(17)? })
 }
 
-/// The generated descriptors precede the first record even if the writer's header length wrapped.
-pub(crate) fn written_declarations(dbf: &[u8], count: usize) -> Option<Vec<Column>> {
-    let end = count.checked_mul(32)?.checked_add(32)?;
-    dbf.get(32..end)?.as_chunks::<32>().0.iter().map(|d| column_descriptor(d)).collect()
-}
-
 impl Column {
     /// Compares on-disk types and widths. Legacy character widths use the decimals byte as
     /// the high byte of their width.

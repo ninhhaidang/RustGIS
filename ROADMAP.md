@@ -126,7 +126,6 @@ Big layers work, or say plainly where they stop
   still have it: everything but local or uploaded GeoPackage,
   FlatGeobuf, GeoParquet and Shapefiles read in place, which are read a chunk at a time
   (`visits_chunks`). Remote FlatGeobuf and GeoParquet still stop at the cap when read whole.
-- Shapefile, KML, KMZ and GPX exported a chunk at a time, as the other formats are.
 - Faster drawing: layers read in place read and projected once per draw, filtered by extent
   ([#1065](https://github.com/opengeos/RustGIS/issues/1065)) (only the changed layer redrawn
   and a heavy layer drawn on several cores are done).

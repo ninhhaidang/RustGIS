@@ -183,6 +183,15 @@ pub(super) fn long_commands(boundaries: bool) {
         }
     }
 
+    // Exercise the source scan and each streamed writer with a small linked layer.
+    let mut linked = session(&s);
+    let path = out("linked.shp");
+    linked.run("share.exportLayer", &json!({"layer": "Squares", "path": path})).unwrap();
+    linked.run("layer.addData", &json!({"path": path, "name": "Linked squares", "stream": true})).unwrap();
+    for file in ["streamed.shp", "streamed.kml", "streamed.kmz", "streamed.gpx"] {
+        exercise(&linked, "share.exportLayer", &json!({"layer": "Linked squares", "path": out(file)}), Kind::Export, &dir.0, boundaries);
+    }
+
     // Opening a field package from home keeps the rows it gave on a read of its own
     // (`offline.keepRows`); each run starts with none kept.
     let seed = std::fs::read(out("seed.rgisfield")).unwrap();

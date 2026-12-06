@@ -1086,7 +1086,7 @@ impl Layer {
 
     /// Names the first few appended columns once; a project with no saved schema has no change
     /// to compare, and a repeated view has already adopted the columns.
-    fn added_source_fields_note(&self, fields: &[rustgis_data::Field]) -> Option<rustgis_data::loss::Note> {
+    pub fn added_source_fields_note(&self, fields: &[rustgis_data::Field]) -> Option<rustgis_data::loss::Note> {
         let saved = self.dataset.fields.len();
         if saved == 0 || fields.len() <= saved {
             return None;

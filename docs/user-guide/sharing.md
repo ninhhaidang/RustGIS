@@ -170,6 +170,12 @@ command line still wait for the file. Printing a layout, and the exports of repo
 and animations, still run before the window goes on. So does Export Map while a style added with
 its own view is still loading: it waits for the map to move there, without progress or **Cancel**.
 
+On the desktop, Export Features reads a linked layer in chunks when its source supports it.
+This works for GeoJSON, CSV, FlatGeobuf, GeoPackage, GeoParquet, Shapefile (`.shp`), KML,
+KMZ and GPX. Shapefile reads the source twice to size its dBase columns before writing.
+KMZ stages its KML on disk, and GPX stages its tracks so waypoints appear first.
+Zipped Shapefiles (`.zip`) and browser downloads are prepared in memory.
+
 A GeoPackage export writes a new file by default, and refuses an existing `.gpkg` to protect its
 tables, even if the save dialog offers to replace the file. To put the layer into an existing
 GeoPackage instead, choose GeoPackage in **Export Features** (or **Export Table**), then under **Into** either
