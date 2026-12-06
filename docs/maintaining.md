@@ -505,6 +505,13 @@ and saving the legend again without the shape (#3835). Saved `layout.addElement`
 and `null` need nothing. A saved `layout.import` or `report.existingTemplate` carrying such a
 legend requires it as well, and a layout file (`.rgislayout`) with one lists it in its header.
 
+Projects with a legend whose names and labels are broken at a width (`wrap_width` on a legend
+element) require `layout-legend-wrap`, so an older reader refuses them instead of drawing one line
+each and saving the legend again without the width (#3854). Saved `layout.addElement` and
+`layout.update` commands whose `wrapWidth` is a width require it too; 0 and `null` need nothing. A
+saved `layout.import` or `report.existingTemplate` carrying such a legend requires it as well, and a
+layout file (`.rgislayout`) with one lists it in its header.
+
 Projects with a legend whose title, layer names or class labels have a weight or a colour of their
 own (`styles` on a legend element) require `layout-legend-level-style`, so an older reader refuses
 them instead of drawing the usual weights in the legend's ink and saving the legend again without

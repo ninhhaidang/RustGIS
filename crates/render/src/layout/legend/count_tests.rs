@@ -144,6 +144,7 @@ fn asked(all_classes: bool, show_no_data: bool, show_counts: bool) -> LegendAske
         patch: (16.0, 9.0),
         font: Default::default(),
         styles: Default::default(),
+        wrap: None,
     }
 }
 
@@ -410,6 +411,7 @@ fn counts_page(all_classes: bool) -> rustgis_map::layout::Layout {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             font: Default::default(),
             font_name: None,
             styles: Default::default(),

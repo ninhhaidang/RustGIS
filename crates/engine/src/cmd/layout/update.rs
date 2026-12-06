@@ -623,6 +623,10 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if gives(p, "patchHeight") && !is_legend {
         return Err(ONLY_LEGEND_PATCH_HEIGHT.into());
     }
+    if gives(p, "wrapWidth") && !is_legend {
+        return Err(ONLY_LEGEND_WRAP_WIDTH.into());
+    }
+    let new_wrap_width = legend_wrap_width_param(p)?;
     if gives(p, "patchShape") && !is_legend {
         return Err(ONLY_LEGEND_PATCH_SHAPE.into());
     }
@@ -828,6 +832,7 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             patch_width,
             patch_height,
             patch_shape,
+            wrap_width,
             font,
             font_name,
             styles,
@@ -849,6 +854,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             }
             if let Some(height) = new_patch.1 {
                 *patch_height = height;
+            }
+            if let Some(width) = new_wrap_width {
+                *wrap_width = width;
             }
             if let Some(shape) = new_patch_shape {
                 *patch_shape = shape;

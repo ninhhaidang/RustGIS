@@ -137,6 +137,7 @@ pub(in crate::cmd::layout) fn tells_legend_fit(kind: &ElementKind, p: &Value) ->
         .any(|k| given(k))
         || given("patchWidth")
         || given("patchHeight")
+        || given("wrapWidth")
         // A weight changes how wide the rows are, a size how tall too; `null` too, which gives a level
         // its own.
         || LEGEND_LEVEL_KEYS.iter().any(|(bold, _, size)| p.get(*bold).is_some() || p.get(*size).is_some())
@@ -174,6 +175,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         sizes,
         patch_width,
         patch_height,
+        wrap_width,
         font,
         font_name,
         styles,
@@ -201,6 +203,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
     let patch = (*patch_width, *patch_height);
     let (font, font_name) = (*font, font_name.clone());
     let styles = *styles;
+    let wrap = *wrap_width;
     let one_row = *one_row;
     let found = shown
         .and_then(|(name, center, scale)| Some((s.project.maps.iter_mut().find(|m| m.name.eq_ignore_ascii_case(&name))?, center, scale)));
@@ -226,6 +229,7 @@ pub(in crate::cmd::layout) fn say_legend_fit(s: &mut Session, li: usize, id: u32
         patch,
         font: (font, font_name.as_deref()),
         styles,
+        wrap,
     };
     // Broken into columns or in one row, how many it draws is the drawing's to say.
     let measured = if fit == LegendFit::Manual && column_breaks.is_empty() && !one_row {
@@ -405,6 +409,24 @@ pub(in crate::cmd::layout) const ONLY_LEGEND_PATCH_SHAPE: &str = "only legends t
 /// commands and the `layout-legend-patch-shape` capability check share.
 pub(crate) fn legend_patch_shape_param(p: &Value) -> Result<Option<LegendPatchShape>, String> {
     given_choice(p, "patchShape", LegendPatchShape::from_name, "rectangle, rounded or circle")
+}
+
+/// The refusal for `wrapWidth` on an element other than a legend.
+pub(in crate::cmd::layout) const ONLY_LEGEND_WRAP_WIDTH: &str = "only legends take wrapWidth";
+
+/// The `"wrapWidth"` a legend is given (#3854), in mm, `Some(None)` for 0, which turns it off
+/// (`null` is not given): the one reader the commands and the `layout-legend-wrap` capability
+/// check share.
+pub(crate) fn legend_wrap_width_param(p: &Value) -> Result<Option<Option<f64>>, String> {
+    let range = rustgis_map::layout::LEGEND_WRAP_RANGE;
+    match p.get("wrapWidth") {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => match v.as_f64() {
+            Some(0.0) => Ok(Some(None)),
+            Some(w) if range.contains(&w) => Ok(Some(Some(w))),
+            _ => Err(format!("wrapWidth is a number of mm, {} to {}, or 0 for none", range.start(), range.end())),
+        },
+    }
 }
 
 /// The keys a legend's levels of text are styled by (#3676): each one's weight, colour and size,

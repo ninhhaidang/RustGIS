@@ -50,6 +50,7 @@ use legend::*;
 pub(crate) use legend::{
     legend_columns_param, legend_counts_param, legend_fit_param, legend_names_param, legend_one_row_param, legend_patch_height_param,
     legend_patch_shape_param, legend_patch_width_param, legend_sizes_param, legend_styles_param, legend_subtitle_param,
+    legend_wrap_width_param,
 };
 mod picture;
 pub(crate) use picture::gives_picture;
@@ -240,6 +241,7 @@ pub fn commands() -> Vec<C> {
                 r##""classLabels"?: {"<layer>": {"<class label>": "<text>"}} (legend: its own text for a class, by the label the layer shows for it, up to 200 characters; the layer keeps its label; a layer or class it can't find is refused), "##,
                 r##""patchWidth"?: 4..100, "patchHeight"?: 3..100 (legend: the points a line, polygon or raster class row's patch is wide and tall at the default text size, 16 and 9 unless set; they grow with textSize; a point symbol keeps the size the map draws it at, and a legend of points only keeps the patch width's room before its labels; refused for other kinds), "##,
                 r##""patchShape"?: "rectangle"|"rounded"|"circle" (legend: the shape of a polygon, raster class or geometry-less row's patch, a rectangle unless set; rounded corners are a quarter of its shorter side, a circle is as wide as that side; refused for other kinds), "##,
+                r##""wrapWidth"?: mm, 5..2000 (legend: a layer name or class label wider than this is broken into lines, at spaces and inside a longer word, its row growing by them; 0 for none, the default; a block of nested sizes and the subtitle stay as they are; refused for other kinds), "##,
                 r##""titleBold"?: bool, "titleColor"?: "#RRGGBB"|"#RRGGBBAA", "layerNameBold"?: bool, "layerNameColor"?: "#RRGGBB"|"#RRGGBBAA", "labelBold"?: bool, "labelColor"?: "#RRGGBB"|"#RRGGBBAA" (legend: the weight and colour of its title, of its layers' names and of its classes' labels; unset, the title and the names over classes are bold, the rest regular, all in the legend's ink; refused for other kinds), "##,
                 r##""titleSizeFactor"?, "layerNameSizeFactor"?, "labelSizeFactor"?: 0.5 to 3 (legend: how many times its usual size that level is drawn at, a larger one's rows growing with it; null gives it back; refused for other kinds), "##,
                 r##""sizes"?: "rows" (default) | "nested" (legend: a point layer's rows of marker sizes drawn as one block, the markers one inside another on a common base, each led to its value; refused for other kinds), "##,
@@ -371,6 +373,7 @@ pub fn commands() -> Vec<C> {
                 r##""showLayerNames"?: bool (legend, as in layout.addElement; null leaves it as it is), "##,
                 r##""patchWidth"?: 4..100, "patchHeight"?: 3..100 (legend, as in layout.addElement; null leaves each as it is), "##,
                 r##""patchShape"?: "rectangle"|"rounded"|"circle" (legend, as in layout.addElement; null leaves it as it is), "##,
+                r##""wrapWidth"?: mm, 5..2000, or 0 for none (legend, as in layout.addElement; null leaves it as it is), "##,
                 r##""titleBold"?, "titleColor"?, "layerNameBold"?, "layerNameColor"?, "labelBold"?, "labelColor"? (legend, as in layout.addElement; null gives a level its own again, one not given stays), "##,
                 r##""titleSizeFactor"?, "layerNameSizeFactor"?, "labelSizeFactor"? (legend, as in layout.addElement; null gives a level its usual size, one not given stays), "##,
                 r##""sizes"?: "rows"|"nested" (legend, as in layout.addElement; null leaves it as it is), "##,
@@ -698,6 +701,7 @@ pub(crate) fn new_layout(s: &mut Session, p: &Value) -> CmdResult {
                     patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
                     patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
                     patch_shape: Default::default(),
+                    wrap_width: None,
                     font: Default::default(),
                     font_name: None,
                     styles: Default::default(),

@@ -19,6 +19,9 @@ pub const MAX_LEGEND_SUBTITLE_CHARS: usize = 200;
 /// shrink with the legend's text size, as its rows do.
 pub const LEGEND_PATCH_WIDTH_PT: f64 = 16.0;
 pub const LEGEND_PATCH_HEIGHT_PT: f64 = 9.0;
+/// The narrowest and widest a legend's names and labels may be broken to, in mm (#3854).
+pub const LEGEND_WRAP_RANGE: std::ops::RangeInclusive<f64> = 5.0..=2000.0;
+
 pub const LEGEND_PATCH_WIDTH_RANGE: std::ops::RangeInclusive<f64> = 4.0..=100.0;
 pub const LEGEND_PATCH_HEIGHT_RANGE: std::ops::RangeInclusive<f64> = 3.0..=100.0;
 

@@ -144,6 +144,7 @@ fn the_size_a_legend_is_asked_for_follows_its_names() {
             patch: (16.0, 9.0),
             font: Default::default(),
             styles: Default::default(),
+            wrap: None,
         };
         legend_sizes_asked_mm(&mut map.clone(), 1e6, &asked).map(|sizes| sizes[0].0)
     };

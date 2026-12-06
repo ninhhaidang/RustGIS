@@ -142,6 +142,7 @@ fn a_saved_layout_file_requires_what_its_elements_use_and_reads_back_the_same() 
         ("legend-subtitle", include_str!("../../../../schema/fixtures/layout_legend_subtitle.rgis")),
         ("legend-patch-size", include_str!("../../../../schema/fixtures/layout_legend_patch_size.rgis")),
         ("legend-patch-shape", include_str!("../../../../schema/fixtures/layout_legend_patch_shape.rgis")),
+        ("legend-wrap", include_str!("../../../../schema/fixtures/layout_legend_wrap.rgis")),
         ("legend-font", include_str!("../../../../schema/fixtures/layout_legend_font.rgis")),
         ("legend-level-style", include_str!("../../../../schema/fixtures/layout_legend_level_style.rgis")),
         ("legend-halo", include_str!("../../../../schema/fixtures/layout_legend_halo.rgis")),

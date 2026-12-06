@@ -42,6 +42,7 @@ fn options(sizes: LegendSizes) -> LegendOptions<'static> {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     }
 }
 

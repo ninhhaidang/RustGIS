@@ -175,6 +175,7 @@ impl PublicationLegend {
                     patch: (rustgis_map::layout::LEGEND_PATCH_WIDTH_PT, rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT),
                     font: Default::default(),
                     styles: Default::default(),
+                    wrap: None,
                 };
                 [legend_size_asked_mm(map, scale, &asked, columns)?; PUBLICATION_LEGEND_COLUMNS]
             }

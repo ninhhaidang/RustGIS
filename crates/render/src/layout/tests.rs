@@ -11,6 +11,7 @@ mod legend_levels;
 mod legend_patch;
 mod legend_patch_shape;
 mod legend_row;
+mod legend_wrap;
 mod scale_bar_labels;
 mod statistic_passes;
 mod text_halo;
@@ -771,6 +772,7 @@ fn an_ink_colours_legends_colorbars_tables_and_charts() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     let grey = ColorScale::Ramp { lo: 0.0, hi: 10.0, colors: vec![Rgba::rgb(0, 0, 0), Rgba::rgb(255, 255, 255)] };
     let bar = |ink| Bar {
@@ -1046,6 +1048,7 @@ fn layout_no_data_legend_follows_the_frame() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         legend_rows(map, drawn.as_deref(), &opts)
             .into_iter()
@@ -1121,6 +1124,7 @@ fn layout_text_clipping_uses_ink_and_visibility() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -1186,6 +1190,7 @@ fn legend_page(url: &str) -> (Layout, Vec<Map>) {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -1309,6 +1314,7 @@ fn an_svg_export_gives_up_on_held_legends_at_one_deadline() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -1382,6 +1388,7 @@ fn a_legend_says_from_the_lookup_that_draws_it_whether_a_picture_is_missing() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     let mut canvas = Canvas::new(200, 200).unwrap();
     let draw = |canvas: &mut Canvas| {
@@ -1704,6 +1711,7 @@ fn a_web_layers_legend_is_its_services_picture() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, width, 400.0).unwrap(), map, ("", 1), None, opts, 1.0));
         let hits: Vec<u32> = (0..pm.height())
@@ -1753,6 +1761,7 @@ fn a_web_layers_legend_is_its_services_picture() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 70.0, 200.0).unwrap(), &map, ("", 1), None, opts, 1.0));
     let red_rows =
@@ -2129,6 +2138,7 @@ fn a_legends_rows_go_into_columns() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     let rows = legend_rows(&map, None, &opts());
     assert_eq!(rows.len(), 32);
@@ -2241,6 +2251,7 @@ fn a_layers_name_stays_with_its_class_only_in_columns() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     let rows = legend_rows(&map, None, &opts());
     let (starts, _) = flow_at(&rows, 2, LEGEND_ROW, (1e6, 1.0));
@@ -2284,6 +2295,7 @@ fn a_legends_columns_hold_large_point_symbols() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     let rows = legend_rows(&map, None, &opts);
     let tall = rows[1].height(1e6, 1.0);
@@ -2370,6 +2382,7 @@ fn opts(names: bool) -> LegendOptions<'static> {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     }
 }
 
@@ -2551,6 +2564,7 @@ fn layer_names_can_be_left_off_a_legend() {
             patch: (16.0, 9.0),
             font: Default::default(),
             styles: Default::default(),
+            wrap: None,
         };
         legend_sizes_asked_mm(&mut map.clone(), 1e6, &asked).unwrap()[0].1
     };
@@ -2662,6 +2676,7 @@ fn fit_page(map: Map, (w, h): (f64, f64), (columns, fit): (usize, LegendFit), (t
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             font: Default::default(),
             font_name: None,
             styles: Default::default(),
@@ -2695,6 +2710,7 @@ fn a_legends_fit_is_the_same_at_every_resolution() {
         patch: (16.0, 9.0),
         font: Default::default(),
         styles: Default::default(),
+        wrap: None,
     };
     for (fit, room) in [(LegendFit::AdjustSize, (40.0, 20.0 * row)), (LegendFit::AdjustColumns, (100.0, 12.0 * row))] {
         let (page, mut maps, scale) = fit_page(rows_map(32), room, (1, fit), ("", 9.0));
@@ -2741,6 +2757,7 @@ fn a_fitted_legend_exports_as_a_manual_legend_of_its_fitted_size() {
         patch: (16.0, 9.0),
         font: Default::default(),
         styles: Default::default(),
+        wrap: None,
     };
     let info = PageInfo::default();
     let export = |(page, mut maps, _): (Layout, Vec<Map>, f64)| {
@@ -3077,6 +3094,7 @@ fn a_legend_measured_in_its_own_columns_lays_out_only_those() {
         patch: (16.0, 9.0),
         font: Default::default(),
         styles: Default::default(),
+        wrap: None,
     };
     let six = legend_sizes_asked_mm(&mut map, 1e6, &asked).unwrap();
     for (columns, laid_in) in [(0, 1), (1, 1), (2, 2), (3, 3), (6, 6), (9, 6)] {
@@ -3137,6 +3155,7 @@ fn a_legend_shows_a_layers_label() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         legend_rows(&map, None, &opts)
             .iter()
@@ -3182,6 +3201,7 @@ fn a_legend_shows_a_layers_label() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         crate::canvas::with_canvas(&mut pm, |c| {
             legend(c, Rect::from_xywh(0.0, 0.0, 400.0, 200.0).unwrap(), &map, ("", 1), None, opts, 1.0)
@@ -3245,6 +3265,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         crate::canvas::with_canvas(&mut pm, |c| {
             legend(c, Rect::from_xywh(0.0, 0.0, 300.0, 400.0).unwrap(), map, ("", 1), drawn, opts, 1.0)
@@ -3293,6 +3314,7 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
                     face: Default::default(),
                     styles: Default::default(),
                     halo: Default::default(),
+                    wrap: None,
                 },
                 1.0,
             )
@@ -3887,6 +3909,7 @@ fn a_legend_lists_a_classified_rasters_classes() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     let labels = |rows: &[LegendRow]| -> Vec<String> {
         rows.iter()
@@ -5656,6 +5679,7 @@ fn a_legends_title_lines_past_its_box_are_left_out_and_said() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
             layer_order: Default::default(),
@@ -5729,6 +5753,7 @@ fn a_legends_subtitle_is_checked_under_its_wrapped_title() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
             layer_order: Default::default(),
@@ -5801,6 +5826,7 @@ fn a_transparent_legends_title_is_not_lost_text() {
             patch_width: rustgis_map::layout::LEGEND_PATCH_WIDTH_PT,
             patch_height: rustgis_map::layout::LEGEND_PATCH_HEIGHT_PT,
             patch_shape: Default::default(),
+            wrap_width: None,
             one_row: false,
             column_breaks: Default::default(),
             layer_order: Default::default(),
@@ -8920,6 +8946,7 @@ fn point_legend(map: &Map) -> Pixmap {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 200.0, 200.0).unwrap(), map, ("", 1), None, opts, 1.0));
     pm
@@ -8948,6 +8975,7 @@ fn recorded_legend(map: &Map, side: u32) -> Pixmap {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     legend(&mut c, Rect::from_xywh(0.0, 0.0, side as f32, side as f32).unwrap(), map, ("", 1), None, opts, 1.0);
     let (_, _, items) = c.into_drawing().unwrap().finish();
@@ -9183,6 +9211,7 @@ fn a_legend_grows_to_hold_a_large_point() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 200.0, 47.0).unwrap(), &map, ("", 1), None, opts, 1.0));
     assert!(pm.data() == blank.data());
@@ -9237,6 +9266,7 @@ fn a_legends_text_size_scales_its_rows_but_not_its_point_symbols() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     crate::canvas::with_canvas(&mut pm, |c| legend(c, Rect::from_xywh(0.0, 0.0, 200.0, 200.0).unwrap(), &map, ("", 1), None, opts, 1.0));
     assert!(same_corner(&pm, &drawn_point(&s(40.0), &[], (24.0, 24.0), 1.0), 48, 48), "the symbol as the map draws it");
@@ -9682,6 +9712,7 @@ fn a_recorded_point_is_cut_at_its_box() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     legend(&mut c, Rect::from_xywh(0.5, 0.5, 2099.0, 2099.0).unwrap(), &map, ("", 1), None, opts, 1.0);
     let (_, _, items) = c.into_drawing().unwrap().finish();
@@ -9826,6 +9857,7 @@ fn an_oversized_point_stays_in_its_row() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         crate::canvas::with_canvas(&mut pm, |c| {
             legend(c, Rect::from_xywh(0.0, 0.0, 2100.0, 2100.0).unwrap(), &map, ("", 1), None, opts, 1.0)
@@ -9874,6 +9906,7 @@ fn a_see_through_point_larger_than_the_canvas_covers_it_from_off_its_edge() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     crate::canvas::with_canvas(&mut pm, |c| {
         legend(c, Rect::from_xywh(-50.0, -50.0, 2100.0, 2100.0).unwrap(), &map, ("", 1), None, opts, 1.0)
@@ -10275,6 +10308,7 @@ fn a_legend_labels_a_layers_classes_itself() {
         face: Default::default(),
         styles: Default::default(),
         halo: Default::default(),
+        wrap: None,
     };
     assert_eq!(labels_of(&legend_rows(&map, None, &opts(&listed, false))), ["c0", "c1", "c99"]);
     assert_eq!(class_row_labels(&map.layers[0]), ["c0", "c1", "c99"]);
@@ -10336,6 +10370,7 @@ fn a_legend_labels_a_layers_classes_itself() {
             patch: (16.0, 9.0),
             font: Default::default(),
             styles: Default::default(),
+            wrap: None,
         };
         legend_size_asked_mm(&mut map, 1e6, &asked, 1).unwrap().0
     };
@@ -10385,6 +10420,7 @@ fn a_legend_lists_its_layers_in_its_own_order() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         legend_rows(map, None, &opts)
             .iter()
@@ -10468,6 +10504,7 @@ fn a_legend_counts_the_features_of_each_row() {
             face: Default::default(),
             styles: Default::default(),
             halo: Default::default(),
+            wrap: None,
         };
         legend_rows(map, drawn.as_deref(), &opts)
             .iter()
