@@ -4736,8 +4736,8 @@ fn the_layout_view_says_a_picture_drawn_as_a_grey_box_once() {
         let mark = app.session.notice_mark();
         let layout = app.session.project.layouts[li].clone();
         use rustgis_engine::render::layout::{pictures_not_drawn, pictures_notices};
-        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout)));
-        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout)));
+        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout, &[])));
+        super::say_pictures(app, pictures_notices(&pictures_not_drawn(&layout, &[])));
         let notices = app.session.notices_since(mark);
         notices.iter().map(|n| n.text.clone()).filter(|t| t.contains("layout picture(s)")).collect()
     };

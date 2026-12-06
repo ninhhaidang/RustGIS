@@ -90,12 +90,15 @@ impl TableCut {
 /// counted while the series index can't be read, as the page isn't drawn then. Each table's layer has its definition query read over it, once a call, besides the read
 /// that draws it: what an export or a report pays to say them (#3478).
 pub fn tables_cut(layout: &Layout, maps: &[Map], dpi: f64) -> Vec<TableCut> {
+    // Where the page draws each table (#3925).
+    let layout = &*super::anchored_page(layout, maps);
     layout.elements.iter().filter_map(|e| cut_of(layout, e, maps, dpi)).collect()
 }
 
 /// [`tables_cut`] of the element `id` alone, reading no other table's layer: what a change to one
 /// table says.
 pub fn table_cut(layout: &Layout, id: u32, maps: &[Map], dpi: f64) -> Option<TableCut> {
+    let layout = &*super::anchored_page(layout, maps);
     cut_of(layout, layout.element(id)?, maps, dpi)
 }
 

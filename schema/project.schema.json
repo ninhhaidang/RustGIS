@@ -1373,7 +1373,8 @@
           "heat-map",
           "raster-relief-preset",
           "raster-scaled",
-          "point-clusters"
+          "point-clusters",
+          "layout-element-anchor"
         ],
         "type": "string"
       },
@@ -1558,7 +1559,8 @@
     "heat-map",
     "raster-relief-preset",
     "raster-scaled",
-    "point-clusters"
+    "point-clusters",
+    "layout-element-anchor"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

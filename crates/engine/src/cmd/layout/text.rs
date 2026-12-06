@@ -233,7 +233,7 @@ pub(in crate::cmd::layout) fn say_off_page(s: &mut Session, li: usize, id: u32) 
 /// [`rustgis_render::layout::element_off_page`] finds it: `None` when it doesn't, or isn't there.
 pub(in crate::cmd::layout) fn off_page(s: &Session, li: usize, id: u32) -> Option<rustgis_render::layout::OffPage> {
     let l = s.project.layouts.get(li)?;
-    l.element(id).and_then(|e| rustgis_render::layout::element_off_page(l, e))
+    rustgis_render::layout::element_off_page_placed(l, &s.project.maps, id)
 }
 
 /// [`say_off_page`] when the way the element `id` runs off the page differs from `before`, as a

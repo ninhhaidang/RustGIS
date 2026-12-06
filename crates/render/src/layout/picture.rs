@@ -85,7 +85,10 @@ pub struct PictureGap {
 /// box, in the order of its elements. A hidden picture draws nothing and isn't listed, nor is one
 /// with none of its box on the page ([`on_page`], the test legend pictures are checked by):
 /// the page shows none of its grey box.
-pub fn pictures_not_drawn(layout: &Layout) -> Vec<PictureGap> {
+pub fn pictures_not_drawn(layout: &Layout, maps: &[Map]) -> Vec<PictureGap> {
+    // Where the page draws each picture: an anchored one is where its frame shows its place, and
+    // not on the page where it doesn't (#3925).
+    let layout = &*super::anchored_page(layout, maps);
     let gaps = layout.elements.iter().filter(|e| e.visible && on_page(layout, e)).filter_map(|e| {
         let ElementKind::Picture { image, .. } = &e.kind else { return None };
         if picture_draws(image) {
@@ -249,7 +252,7 @@ mod tests {
             e.visible = false;
         }
         assert_eq!(l.elements.iter().map(|e| e.id).collect::<Vec<_>>(), [1, 2, 3, 4, 5, 6]);
-        let gaps = pictures_not_drawn(&l);
+        let gaps = pictures_not_drawn(&l, &[]);
         let listed: Vec<(u32, PictureLoss, Option<String>)> = gaps.iter().map(|g| (g.id, g.why, g.file.clone())).collect();
         assert_eq!(
             listed,
@@ -300,7 +303,7 @@ mod tests {
         let blank = draw(&Layout::new("Pictures", 100.0, 80.0));
         for (at, listed, clear) in boxes {
             let l = page(at);
-            assert_eq!(pictures_not_drawn(&l).len(), usize::from(listed), "{at:?}");
+            assert_eq!(pictures_not_drawn(&l, &[]).len(), usize::from(listed), "{at:?}");
             if clear {
                 assert_eq!(draw(&l).data() != blank.data(), listed, "{at:?}");
             }
@@ -308,7 +311,7 @@ mod tests {
         // `Layout::clamp`, which every layout read or edited goes through, gives a box a size.
         let mut l = page((10.0, 10.0, f64::NAN, 10.0));
         l.clamp();
-        assert_eq!(pictures_not_drawn(&l).len(), 1);
+        assert_eq!(pictures_not_drawn(&l, &[]).len(), 1);
     }
 
     /// One notice per kind, counted, the first ten named with their file's name, never a folder.
@@ -370,8 +373,8 @@ mod tests {
         for _ in 0..3 {
             render(&l, &mut Vec::new(), 96.0, &info).unwrap();
         }
-        assert!(pictures_not_drawn(&l).is_empty());
-        assert!(pictures_not_drawn(&l).is_empty());
+        assert!(pictures_not_drawn(&l, &[]).is_empty());
+        assert!(pictures_not_drawn(&l, &[]).is_empty());
         assert!(picture_draws(&first));
         assert_eq!(crate::picture::decodes() - before, 1);
         // The image changed to another PNG: one more.
@@ -380,7 +383,7 @@ mod tests {
             e.kind = ElementKind::Picture { image: second, source: None };
         }
         render(&l, &mut Vec::new(), 96.0, &info).unwrap();
-        assert!(pictures_not_drawn(&l).is_empty());
+        assert!(pictures_not_drawn(&l, &[]).is_empty());
         assert_eq!(crate::picture::decodes() - before, 2);
     }
 }

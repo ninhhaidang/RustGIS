@@ -150,6 +150,8 @@ mod layout_profiles;
 #[path = "tests/layout_sections.rs"]
 mod layout_sections;
 
+#[path = "tests/layout_anchor.rs"]
+mod layout_anchor;
 #[path = "tests/layout_rotation.rs"]
 mod layout_rotation;
 

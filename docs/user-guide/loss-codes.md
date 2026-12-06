@@ -201,6 +201,29 @@ before any export, without a code.
 
 **What to do:** Move or resize the element so it lies inside the page, or make the page larger.
 
+### `dropped.anchored` { #dropped.anchored }
+
+A layout element anchored to a place on a map frame was left out of the export, because the frame doesn't show that place.
+
+**Where you see it:** exporting a layout to PNG, PDF or SVG (or a region of its page to PNG), or a
+map series, with an element whose anchor the frame doesn't show on the page, or on some page of the
+series: the place is outside the frame, off the Earth in its projection, or on the far side of a
+globe, or the frame's map isn't in the project. The Layout view leaves it out the same way, without
+a code.
+
+**What to do:** Move the frame's centre or change its scale so the place is inside it, change the
+element's anchor, or remove the anchor. If the frame's map is missing, put the map back or point
+the frame at another one.
+
+### `dropped.anchor-unlinked` { #dropped.anchor-unlinked }
+
+A layout element that followed a place on a map frame is no longer anchored, because the frame was deleted. It keeps the place its box was set at.
+
+**Where you see it:** deleting a map frame (Delete Element, `layout.removeElement`, a script or a
+task) that other elements are anchored to. The notice names them.
+
+**What to do:** Anchor the element to another map frame, or move it to where it should be.
+
 ### `dropped.curve` { #dropped.curve }
 
 A curves file held curves a raster layer's tone curve has no channel for, or more than one curve for the same channel, and those were not read: curves past the fourth in a file that lists them in order (often a CMYK or Lab file's), in a slot past blue in a version 1 file whose header is a bitmap of channels, or in a slot past blue of its Crv extension, when they change tones; and a curve its Crv extension replaces with another for the same channel. A curves file doesn't record its colour mode: curves listed in order are read as composite, red, green and blue, a bitmap header's go to the channels its bits name, and an extension's to the channels it names.

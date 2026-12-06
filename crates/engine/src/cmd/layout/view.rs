@@ -115,7 +115,7 @@ pub fn draw_view_page(layout: &Layout, maps: &mut [Map], dpi: f64, info: &PageIn
     };
     let gaps = rustgis_render::layout::sections_not_drawn(layout, maps);
     let section_note = rustgis_render::layout::sections_notice(&gaps.into_iter().map(|g| (g, 1)).collect(), 1);
-    let pictures = pictures.then(|| rustgis_render::layout::pictures_notices(&rustgis_render::layout::pictures_not_drawn(layout)));
+    let pictures = pictures.then(|| rustgis_render::layout::pictures_notices(&rustgis_render::layout::pictures_not_drawn(layout, maps)));
     // From what the drawing read, not read again.
     let profiles = rustgis_render::layout::profiles_notice(&pending.profiles.into_iter().map(|n| (n, 1)).collect(), 1);
     Ok(ViewPage {

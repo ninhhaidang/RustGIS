@@ -153,8 +153,8 @@ fn a_picture_turned_onto_the_page_that_doesnt_draw_is_listed() {
     let kind: ElementKind = serde_json::from_str(r#"{"Picture": {"image": ""}}"#).unwrap();
     // Upright it lies left of the page; turned, it reaches onto it.
     let at = (-40.0, 50.0, 20.0, 200.0);
-    assert_eq!(pictures_not_drawn(&a4(kind.clone(), at, 0.0)).len(), 0);
-    assert_eq!(pictures_not_drawn(&a4(kind, at, 90.0)).len(), 1);
+    assert_eq!(pictures_not_drawn(&a4(kind.clone(), at, 0.0), &[]).len(), 0);
+    assert_eq!(pictures_not_drawn(&a4(kind, at, 90.0), &[]).len(), 1);
 }
 
 #[test]

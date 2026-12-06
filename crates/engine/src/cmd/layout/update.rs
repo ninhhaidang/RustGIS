@@ -239,6 +239,12 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     // shown again is told, and a colour picked step by step isn't told again.
     let off_before = off_page(s, li, id);
     let profiles_before: Vec<_> = frame_profiles(s, li, id).into_iter().map(|pid| (pid, off_page(s, li, pid))).collect();
+    // The elements anchored to this frame are drawn where it shows their place, so a frame that
+    // moves or changes its view moves them (#3925).
+    let frame_keys = ["x", "y", "w", "h", "center", "scale", "bearing", "pitch", "map"];
+    let anchored_ids =
+        if frame_keys.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null())) { frame_anchored(s, li, id) } else { Vec::new() };
+    let anchored_before = anchored_off_pages(s, li, &anchored_ids);
     // What a publication's scale bar box was measured from, before this change.
     let basis = scale_box_basis(s, li);
     // Locked, it takes no change but being unlocked, which may come with other changes.
@@ -254,7 +260,8 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     if matches!(current, Some(ElementKind::Legend { .. } | ElementKind::Colorbar { .. })) {
         given_name(p, "title", "text")?;
     }
-    let null_changes = |k: &str| matches!(k, "dash" | "background" | "border") || current.is_some_and(|kind| kind.null_resets(k));
+    let null_changes =
+        |k: &str| matches!(k, "dash" | "background" | "border" | "anchor") || current.is_some_and(|kind| kind.null_resets(k));
     let changes = p.as_object().is_some_and(|o| {
         o.iter().any(|(k, v)| (!v.is_null() || null_changes(k.as_str())) && !matches!(k.as_str(), "layout" | "element" | "locked"))
     });
@@ -592,6 +599,17 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
             BackgroundParam::Absent => None,
         }
     };
+    // Where it follows its frame's map (#3925): the keys given over those it has, or none with null.
+    let new_anchor = {
+        let l = s.project.layouts.get(li).ok_or("no layout")?;
+        let e = l.element(id).ok_or_else(|| format!("no element {id}"))?;
+        match element_anchor(p, l, e.anchor)? {
+            AnchorParam::Set(_) if !e.kind.takes_anchor() => return Err(NO_ANCHOR.into()),
+            AnchorParam::Set(a) => Some(Some(a)),
+            AnchorParam::Remove => Some(None),
+            AnchorParam::Absent => None,
+        }
+    };
     let new_columns = legend_columns_param(p)?;
     let new_names = legend_names_param(p)?;
     let new_counts = legend_counts_param(p)?;
@@ -739,6 +757,9 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     }
     if let Some(v) = new_background {
         e.background = v;
+    }
+    if let Some(v) = new_anchor {
+        e.anchor = v;
     }
     // A legend's, colorbar's, table's or chart's ink (#2257); null gives it the default again.
     if p.get("color").is_some()
@@ -1120,6 +1141,13 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     // Its frame drawn at another scale or width, or the text under its bar changed: a
     // publication's scale bar box measured again.
     let given = |keys: &[&str]| keys.iter().any(|k| p.get(*k).is_some_and(|v| !v.is_null()));
+    // A box moved on an element that follows a place on its frame's map changes nothing it draws
+    // (#3925): said, so the move isn't taken as applied.
+    if given(&["x", "y"]) && s.project.layouts.get(li).and_then(|l| l.element(id)).is_some_and(|e| e.anchor.is_some()) {
+        s.warn(format!(
+            "layout.update: element {id} is anchored to a place on its frame's map, so \"x\" and \"y\" don't move it; change its \"anchor\", or set it to null"
+        ));
+    }
     let refit = basis.filter(|basis| {
         // Anything that changes the bar's labels or their room, a text size or unit label given
         // back (`null`) included.
@@ -1148,9 +1176,10 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
         || (is_legend && ["titleBold", "titleColor", "titleSizeFactor"].iter().any(|k| p.get(*k).is_some()))
     {
         say_text_fit(s, li, id, true);
-    } else if given(&["x", "y", "rotation", "valign"]) {
+    } else if given(&["x", "y", "rotation", "valign"]) || p.get("anchor").is_some() {
         // A move, a turn or a block alignment changes no line a text breaks into, but can take its
-        // ink past the page's edge (#2703); a scale bar's labels move with it (#2581).
+        // ink past the page's edge (#2703); a scale bar's labels move with it (#2581). An anchor,
+        // given or taken away with `null`, moves where the page draws it (#3925).
         say_text_fit(s, li, id, false);
     }
     say_fit_unread(s, li, id, p);
@@ -1196,6 +1225,15 @@ pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
     for pid in frame_profiles(s, li, id) {
         let before = profiles_before.iter().find(|(p, _)| *p == pid).and_then(|(_, o)| o.as_ref());
         say_off_page_changed(s, li, pid, before);
+    }
+    for ((eid, before), (_, now)) in anchored_before.iter().zip(anchored_off_pages(s, li, &anchored_ids)) {
+        let same = |o: &rustgis_render::layout::OffPage, b: &rustgis_render::layout::OffPage| {
+            (o.past, o.whole, o.frame) == (b.past, b.whole, b.frame)
+        };
+        if let Some(off) = now.filter(|o| !before.as_ref().is_some_and(|b| same(o, b))) {
+            s.warn(rustgis_render::layout::element_off_page_notice(&off));
+        }
+        say_text_fit(s, li, *eid, false);
     }
     say_held(s, "Element Properties", held);
     if let Some(w) = font_told {
@@ -1319,6 +1357,22 @@ pub(in crate::cmd::layout) fn checked_update(
             _ => None,
         }
     })
+}
+
+/// How each of the elements `ids` of the layout `li` runs off the page where it is drawn, from one
+/// placement of the layout for all of them (#3925).
+fn anchored_off_pages(s: &Session, li: usize, ids: &[u32]) -> Vec<(u32, Option<rustgis_render::layout::OffPage>)> {
+    let Some(l) = s.project.layouts.get(li).filter(|_| !ids.is_empty()) else { return Vec::new() };
+    let off = rustgis_render::layout::elements_off_page_placed(l, &s.project.maps);
+    ids.iter().map(|id| (*id, off.iter().find(|o| o.id == *id).cloned())).collect()
+}
+
+/// The elements anchored to the frame `id` of the layout `li` (#3925): none when it isn't a frame.
+fn frame_anchored(s: &Session, li: usize, id: u32) -> Vec<u32> {
+    s.project
+        .layouts
+        .get(li)
+        .map_or_else(Vec::new, |l| l.elements.iter().filter(|e| e.anchor.is_some_and(|a| a.frame == id)).map(|e| e.id).collect())
 }
 
 /// The profiles that follow the frame `id` of the layout `li` (#2863): none when it isn't a frame.

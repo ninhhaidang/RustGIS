@@ -423,6 +423,12 @@ Projects with a layout legend whose halo is on (`halo.on` on a legend) require
 saving it again without (#3722). Saved commands require it as for a scale bar's halo, and a saved
 `layout.update` doesn't, for the reason given for a north arrow's font.
 
+Projects with a layout element anchored to a place on a map frame (`anchor` on the element) require
+`layout-element-anchor`, so an older reader refuses them instead of drawing the element at the box
+it was saved with, which the map no longer shows it at (#3925). Saved commands require it as for a
+scale bar's halo, and a saved `layout.update` that gives an anchor does too (`null` doesn't), as it
+does for a background.
+
 Projects with a layout element other than a text turned (`rotation` on the element) require
 `layout-element-rotation`, so an older reader refuses them instead of drawing it upright and
 saving it again without. Saved commands require it as for a scale bar's halo, and a saved

@@ -110,6 +110,10 @@ pub(super) fn bar_labels_cut(
 /// top whatever its alignment, so the same trailing lines are left out and counted as for a text
 /// at the top.
 pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, only: Option<u32>) -> Vec<TextLoss> {
+    // Measured where the page draws each element: an anchored one is where its frame shows its
+    // place (#3925), and not drawn where it doesn't.
+    let placed = super::with_anchors(layout, maps);
+    let layout = placed.as_ref().unwrap_or(layout);
     let (w, h, k) = page_geometry(layout, dpi);
     let ppp = (k / PT_PER_MM) as f32;
     let first = layout.first_frame().and_then(|id| layout.element(id)).and_then(|e| {
@@ -617,9 +621,11 @@ pub(super) fn drawn_box(e: &Element) -> Option<(f64, f64, f64, f64)> {
 /// Whether element `e` of `layout` runs off the page, and how far ([`OffPage`]): `None` when it
 /// doesn't, when it is hidden (an export doesn't draw it), or for a rectangle whose box is the
 /// page's own, a neatline, whose outline the page's edge cuts on purpose. A text or a scale bar is
-/// measured by its background only ([`drawn_box`]).
+/// measured by its background only ([`drawn_box`]). An anchored element isn't measured: the page
+/// draws it where its frame shows its place, and not at all where it doesn't (#3925).
 pub fn element_off_page(layout: &Layout, e: &Element) -> Option<OffPage> {
-    if !e.visible {
+    // An anchored element is drawn where its frame shows its place (#3925), not at its box.
+    if !e.visible || e.anchor.is_some() {
         return None;
     }
     let (pw, ph) = (layout.width, layout.height);
@@ -649,6 +655,22 @@ pub fn element_off_page(layout: &Layout, e: &Element) -> Option<OffPage> {
         }
     }
     Some(OffPage { id: e.id, name: e.name.clone(), past, whole, frame })
+}
+
+/// [`elements_off_page`] of the page as it is drawn: an anchored element is measured where its
+/// frame shows its place (#3925), which [`element_off_page`] alone can't know.
+pub fn elements_off_page_placed(layout: &Layout, maps: &[Map]) -> Vec<OffPage> {
+    let Some(mut placed) = super::with_anchors(layout, maps) else { return elements_off_page(layout) };
+    placed.elements.iter_mut().for_each(|e| e.anchor = None);
+    elements_off_page(&placed)
+}
+
+/// [`element_off_page`] of the element `id` where the page draws it: an anchored one where its
+/// frame shows its place (#3925).
+pub fn element_off_page_placed(layout: &Layout, maps: &[Map], id: u32) -> Option<OffPage> {
+    let Some(mut placed) = super::with_anchors(layout, maps) else { return element_off_page(layout, layout.element(id)?) };
+    placed.element_mut(id)?.anchor = None;
+    element_off_page(&placed, placed.element(id)?)
 }
 
 /// Every element of `layout` [`element_off_page`] finds off the page, in the layout's order.

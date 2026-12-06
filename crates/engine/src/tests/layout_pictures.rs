@@ -408,10 +408,10 @@ fn a_picture_is_read_again_from_a_file_and_relinked() {
     ]});
     s.run("layout.import", &json!({"text": imported.to_string()})).unwrap();
     let layout = |s: &Session| s.project.layouts.iter().find(|l| l.name == "Imported").unwrap().clone();
-    assert_eq!(rustgis_render::layout::pictures_not_drawn(&layout(&s)).len(), 1);
+    assert_eq!(rustgis_render::layout::pictures_not_drawn(&layout(&s), &s.project.maps).len(), 1);
     s.run("layout.update", &json!({"layout": "Imported", "element": 1, "path": second})).unwrap();
     assert_eq!(picture_in(&s, "Imported", &json!(1)), (second_b64, Some(second)));
-    assert!(rustgis_render::layout::pictures_not_drawn(&layout(&s)).is_empty());
+    assert!(rustgis_render::layout::pictures_not_drawn(&layout(&s), &s.project.maps).is_empty());
 }
 
 /// A missing, unreadable, too large, undrawable or not-a-picture file, or a path of the wrong kind,
@@ -767,7 +767,7 @@ fn a_picture_drawn_as_a_grey_box_is_said_by_every_export() {
         s.run("layout.update", &json!({"layout": "L", "element": id, "path": png.display().to_string()})).unwrap();
     }
     s.run("layout.removeElement", &json!({"layout": "L", "element": 102})).unwrap();
-    assert!(rustgis_render::layout::pictures_not_drawn(&s.project.layouts[0]).is_empty());
+    assert!(rustgis_render::layout::pictures_not_drawn(&s.project.layouts[0], &s.project.maps).is_empty());
     for (route, _, run) in &routes {
         let said = said(&mut s, run.as_ref());
         assert!(said.is_empty(), "{route}: {said:?}");

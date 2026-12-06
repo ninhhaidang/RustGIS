@@ -209,6 +209,18 @@ loss_codes! {
         "Part of a layout element lies past the page's edge, so the export cut it there, or the whole element is off the page and the export left it out.",
         "Move or resize the element so it lies inside the page, or make the page larger.",
     ),
+    DroppedAnchored => (
+        "dropped.anchored",
+        Dropped,
+        "A layout element anchored to a place on a map frame was left out of the export, because the frame doesn't show that place.",
+        "Move the frame's centre or change its scale so the place is inside it, change the element's anchor, or remove the anchor.",
+    ),
+    DroppedAnchorUnlinked => (
+        "dropped.anchor-unlinked",
+        Dropped,
+        "A layout element that followed a place on a map frame is no longer anchored, because the frame was deleted. It keeps the place its box was set at.",
+        "Anchor the element to another map frame, or move it to where it should be.",
+    ),
     DroppedChartShape => (
         "dropped.chart-shape",
         Dropped,

@@ -564,6 +564,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("layout-publication-crs", command_gives_publication_crs),
+    ("layout-element-anchor", command_anchors_element),
 ];
 
 /// A saved `raster.symbology` that colours a Shaded Relief's light (#3772): an older reader runs it
@@ -2018,6 +2019,19 @@ fn command_uses_legend_halo(id: &str, params: &Value) -> bool {
     }
 }
 
+/// Whether a layout command anchors an element to a place on a map frame (#3925): an older reader
+/// warns that it ignores the key and draws the element at the box it was saved with, a `layout.update`
+/// too, as for a background. `null` only takes an anchor away, which an older reader's elements
+/// never have.
+fn command_anchors_element(id: &str, params: &Value) -> bool {
+    match id {
+        "layout.addElement" | "layout.update" => params.get("anchor").is_some_and(Value::is_object),
+        "layout.import" | "report.existingTemplate" => imported_layout_uses(id, params, &["\"anchor\""], |e| e.anchor.is_some()),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_anchors_element)),
+        _ => false,
+    }
+}
+
 /// Whether a layout element other than a text is turned: an older reader would draw it upright.
 fn turned_elements(e: &rustgis_map::layout::Element) -> bool {
     use rustgis_map::layout::ElementKind;
@@ -2946,6 +2960,7 @@ fn layout_capabilities(layouts: &[rustgis_map::layout::Layout]) -> Vec<&'static 
         (elements().any(|e| e.kind.has_sections()), "layout-section"),
         (elements().any(|e| e.kind.is_profile()), "layout-profile"),
         (elements().any(|e| e.kind.has_custom_text_size()), "layout-text-size"),
+        (elements().any(|e| e.anchor.is_some()), "layout-element-anchor"),
         (elements().any(legends_fitting), "layout-legend-fit"),
         (elements().any(legend_labels_classes), "layout-legend-class-labels"),
         (elements().any(legend_counts_features), "layout-legend-counts"),
@@ -4299,6 +4314,7 @@ mod tests {
             (&["layout-text-halo"], "layout.addElement", json!({"kind": "text", "halo": true})),
             (&["layout-legend-halo"], "layout.addElement", json!({"kind": "legend", "halo": true})),
             (&["layout-element-rotation"], "layout.addElement", json!({"kind": "rectangle", "rotation": 30})),
+            (&["layout-element-anchor"], "layout.addElement", json!({"kind": "rectangle", "anchor": {"frame": 1, "lon": 0, "lat": 0}})),
             (&["layout-grid-halo"], "layout.addElement", json!({"kind": "grid", "halo": false})),
             (&["layout-grid-labels-outside"], "layout.addElement", json!({"kind": "grid", "labelPosition": "outside"})),
         ];

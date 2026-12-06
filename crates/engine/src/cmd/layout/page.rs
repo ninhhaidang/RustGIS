@@ -54,7 +54,7 @@ fn date_order(p: &Value) -> Result<Option<bool>, String> {
 /// scale bars whose ink crosses it, measured as [`say_text_fit`] measures them.
 fn say_page_off_page(s: &mut Session, li: usize) {
     let Some(l) = s.project.layouts.get(li) else { return };
-    let mut off = rustgis_render::layout::elements_off_page(l);
+    let mut off = rustgis_render::layout::elements_off_page_placed(l, &s.project.maps);
     let inked: Vec<u32> = l
         .elements
         .iter()

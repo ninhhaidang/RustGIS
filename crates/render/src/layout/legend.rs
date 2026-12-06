@@ -764,6 +764,8 @@ pub(super) fn on_page(layout: &Layout, e: &rustgis_map::layout::Element) -> bool
 /// on its way, at its frame's scale. The interactive page is drawn again once it lands. A legend
 /// wholly off the page shows none of its pictures, so it is not waited for.
 pub fn legends_pending(layout: &Layout, maps: &[Map]) -> bool {
+    // Where the page draws each legend (#3925).
+    let layout = &*super::anchored_page(layout, maps);
     layout.elements.iter().filter(|e| e.visible && on_page(layout, e)).any(|e| {
         let ElementKind::Legend { frame, exclude, .. } = &e.kind else { return false };
         let Some(ElementKind::MapFrame { map, center, scale, bearing, pitch, .. }) = layout.element(*frame).map(|f| &f.kind) else {

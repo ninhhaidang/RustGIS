@@ -921,6 +921,13 @@ impl ElementKind {
         !matches!(self, ElementKind::MapFrame { .. } | ElementKind::Line { .. })
     }
 
+    /// Whether an element of this kind can be anchored to a place on a map frame (#3925): not a
+    /// map frame or a line, which are placed by their own box and points, nor a profile, which
+    /// sits beside its frame.
+    pub fn takes_anchor(&self) -> bool {
+        !matches!(self, ElementKind::MapFrame { .. } | ElementKind::Line { .. } | ElementKind::Profile(_))
+    }
+
     /// Whether an element of this kind takes an ink (#2257): a legend, colorbar, table, chart or
     /// profile, whose text and lines are otherwise dark grey. The other kinds' colours are their own
     /// options.

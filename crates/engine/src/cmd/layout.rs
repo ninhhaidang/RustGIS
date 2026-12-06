@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 
 use rustgis_geom::{Coord, Extent};
 use rustgis_map::layout::{
-    Arrange, ArrowStyle, Background, CHART_BAR, CHART_BARS, CHART_OUTLINE, COLORBAR_TEXT_PT, ChartForm, ChartOrder, ChartOutline,
+    Anchor, Arrange, ArrowStyle, Background, CHART_BAR, CHART_BARS, CHART_OUTLINE, COLORBAR_TEXT_PT, ChartForm, ChartOrder, ChartOutline,
     ClassLabels, CoordFormat, ElementKind, ExtentIndicator, FeatureCounts, FontFamily, FrameShape, GRID_LABEL_PT, Grid, GridEdges,
     GridKind, GridStyle, Guides, LAYOUT_TEXT_SIZE, LINE_SPACING, LabelPosition, LayerNames, Layout, LegendFit, LegendLevel,
     LegendPatchShape, LegendSizes, LegendStyles, LineDir, LineHead, MAX_CHART_BARS, MAX_CHART_DECIMALS, MAX_CHART_OUTLINE_WIDTH,
@@ -221,6 +221,7 @@ pub fn commands() -> Vec<C> {
                 r##""align"?: "left"|"center"|"right", "##,
                 r##""letterSpacing"?: points, -5 to 50 (text, dynamicText), "##,
                 r##""rotation"?: degrees clockwise about the box's centre, 90 reading top to bottom and -90 bottom to top, kept within -180 to 180 (every kind but a map frame, a line and an arrow, which take none, nor does a grid, extent indicator or section), "##,
+                r##""anchor"?: {"frame": map frame id, "lon": degrees, "lat": degrees} (the centre of the element's box is drawn where that frame's map shows the point, so the element follows the map as the frame's centre, scale or bearing change; where the frame doesn't show the point the element isn't drawn; every kind but a map frame, a line, an arrow, a profile, a grid, an extent indicator or a section), "##,
                 r##""wrap"?: bool (text, dynamicText: broken into lines at spaces to fit the box's width when drawn, after its dynamic text is filled in, a word wider than the box broken across lines; default false, lines breaking only at the text's own line breaks; refused for other kinds), "##,
                 r##""halo"?: bool (grid: behind its labels and MGRS squares' names, default true, drawn as their usual white border; text, dynamicText: a halo behind its letters; scaleBar: behind its numbers and unit; northArrow: behind its N; kept as text in PDF and SVG; legend: behind all its texts, vector in PDF and SVG; default false), "haloColor"?: "#RRGGBB"|"#RRGGBBAA"|""|null (grid, text, dynamicText, scaleBar, northArrow, legend; ""/null: white or dark, whichever stands out from a text's or bar's "color", an arrow's "outline" or each level of a legend's texts), "haloWidth"?: points 0-10|null (grid, text, dynamicText, scaleBar, northArrow, legend: how far it reaches beyond the letters; default and null 1; held to its range; refused for other kinds), "##,
                 r##""valign"?: "top"|"middle"|"bottom" (text, dynamicText: where its block of lines sits down its box; default top; a block taller than its box is drawn from the top, its last lines left out, which a warning says; refused for other kinds), "##,
@@ -351,6 +352,7 @@ pub fn commands() -> Vec<C> {
                 r##""align"?, "##,
                 r##""letterSpacing"?, "##,
                 r##""rotation"?: degrees clockwise, as in layout.addElement (refused for map frames, lines and arrows), "##,
+                r##""anchor"?: {"frame"?, "lon"?, "lat"?}|null (as in layout.addElement: the keys given over those it has, null for none; refused for map frames, lines, arrows and profiles), "##,
                 r##""wrap"?: bool (text, as in layout.addElement; refused for other elements), "##,
                 r##""halo"?: bool, "haloColor"?, "haloWidth"? (text, dynamicText, scaleBar, northArrow, legend, as in layout.addElement; turned off, its colour and width are kept; refused for other elements), "##,
                 r##""valign"?, "##,
@@ -468,8 +470,22 @@ pub fn commands() -> Vec<C> {
             if let Some(locked) = l.locked_in_removal(id).map(|e| e.id) {
                 unlocked(l, locked)?;
             }
+            // The elements that follow this frame keep the box they were set at, unanchored (#3925).
+            let unanchored: Vec<String> = l
+                .elements
+                .iter()
+                .filter(|e| e.id != id && e.kind.frame() != Some(id) && e.anchor.is_some_and(|a| a.frame == id))
+                .map(|e| format!("\"{}\" ({})", e.name, e.id))
+                .collect();
             if !l.remove(id) {
                 return Err(format!("no element {id}"));
+            }
+            if !unanchored.is_empty() {
+                let shown = unanchored.iter().take(10).cloned().collect::<Vec<_>>().join(", ");
+                let more = unanchored.len().saturating_sub(10);
+                let rest = if more > 0 { format!(" and {more} more") } else { String::new() };
+                let note = format!("Delete Element: {shown}{rest} followed the frame, and now keep the place they were set at, no longer anchored");
+                s.notify_loss(rustgis_data::loss::LossCode::DroppedAnchorUnlinked, note.into());
             }
             say_map_texts(s, &named);
             Ok(Value::Null)
