@@ -7,7 +7,7 @@ use serde_json::{Value as Json, json};
 
 use super::{need_layer_or_table, ps};
 use crate::notice_text::NoticeText;
-use crate::{CmdResult, CommandSpec as C, Session};
+use crate::{CmdResult, CommandSpec as C, OffTheWindow, Session};
 
 pub fn commands() -> Vec<C> {
     let box_roles: &[crate::ParamRole] =
@@ -25,26 +25,33 @@ pub fn commands() -> Vec<C> {
         C::new("edit.addPoint", "Create Point by Coordinates", "Edit › Features", add_point).inputs(point_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"x": number or degrees text, "y": number or degrees text, "crs"?: coordinate system|"map"|layer name (omitted: longitude/latitude, including degrees text), "layer"?: name|id (otherwise the active loaded point layer, or a new Points layer), "newLayer"?: bool (true: create a new Points layer regardless of selection; incompatible with layer), "name"?: text (requires a text field named name in an existing layer)}"#),
         C::new("edit.addFeature", "Create Feature", "Edit › Features", add_feature).inputs(super::design::new_feature_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+            .table_edit("Add Row", add_feature)
             .when(super::design::need_editable_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table: adds a row, without geometry or template), "geometry": GeoJSON geometry (lon/lat; left out for a table), "attributes"?: {field: value}, "template"?: feature template}"#),
         C::new("edit.delete", "Delete", "Edit › Features", delete).roles(&[]).effects(crate::policy::Effects::NONE).key("Delete").when(super::design::need_editable_selection_or_table)
+            .table_edit("Delete Rows", delete)
             .params(r#"{"table"?: name|id (a standalone table: deletes its "rows"; left out, every layer's selected features are deleted), "rows"?: [number|[first, last]] (with "table": the rows to delete, numbered from 0 as the read_features tool's _row; [first, last] is a run of rows, both deleted)}"#),
         C::new("edit.setValue", "Edit Attribute", "Attribute Table", set_value).roles(&[]).effects(crate::policy::Effects::NONE).atomic()
+            .table_edit("Edit Attribute", set_value)
             .when(super::design::need_editable_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "row": number, "field": string (the exact name first; a name matching several fields only ignoring case is refused), "value": any, "classStyle"?: bool (a layer text field: ensure the applied class has a Unique Values colour rule, in the same undoable transaction)}"#),
         C::new("edit.addField", "Add Field", "Data › Data Design › Fields", add_field).roles(&[]).effects(crate::policy::Effects::NONE).atomic()
+            .table_edit("Add Field", add_field)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "name": string, "type": "long"|"double"|"text"|"boolean"|"date"|"datetime"}"#),
         C::new("edit.deleteField", "Delete Field", "Data › Data Design › Fields", delete_field).roles(&[]).effects(crate::policy::Effects::NONE)
+            .table_edit("Delete Field", delete_field)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused)}"#),
         C::new("edit.fieldAlias", "Rename Column", "Attribute Table", field_alias).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "alias"?: string|null (the column's display name, at most 255 characters; the field keeps its name; empty, null or left out shows the name again)}"#),
         C::new("edit.convertField", "Convert Field to Dates", "Attribute Table", convert_field).roles(&[]).effects(crate::policy::Effects::NONE)
+            .table_edit("Convert Field", convert_field)
             .when(need_layer_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "type": "date"|"datetime", "format"?: "iso" (default)|strftime numeric pattern|"excel1900"|"excel1904", "pivotYear"?: first year of the 100-year window for %y}"#),
         C::new("edit.calculateField", "Calculate Field", "Attribute Table", calculate_field).roles(&[]).effects(crate::policy::Effects::NONE)
+            .table_edit("Calculate Field", calculate_field)
             .when(super::design::need_editable_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table, instead of a layer: every row), "field": string (the exact name first; a name matching several fields only ignoring case is refused), "expression": expression (fields, 'text', numbers, + - * / % ^ ||, functions: see the Expressions page)}"#),
         C::new("edit.addBox", "Add Rotated Box", "Edit › Features", crate::box_edit::add).inputs(crate::box_edit::new_box_inputs).roles(box_roles).effects(crate::policy::Effects::NONE)
@@ -2021,22 +2028,18 @@ fn and_list(parts: &[&str]) -> String {
     }
 }
 
-/// Table writes use one admitted worker path, including the first copy of shared rows. The
-/// handler runs on a session containing only the input table, never the caller's layers or secrets.
-pub(crate) const TABLE_EDITS: &[(&str, &str, fn(&mut Session, &Json) -> CmdResult)] = &[
-    ("edit.setValue", "Edit Attribute", set_value),
-    ("edit.addFeature", "Add Row", add_feature),
-    ("edit.addField", "Add Field", add_field),
-    ("edit.deleteField", "Delete Field", delete_field),
-    ("edit.convertField", "Convert Field", convert_field),
-    ("edit.calculateField", "Calculate Field", calculate_field),
-    ("edit.delete", "Delete Rows", delete),
-];
+pub(crate) type TableHandler = fn(&mut Session, &Json) -> CmdResult;
+
+fn table_edit(command: &str) -> Option<(&'static str, &'static str, TableHandler)> {
+    let spec = super::spec(command)?;
+    let OffTheWindow::TableEdit { name, handler } = spec.off_the_window else { return None };
+    Some((spec.id, name, handler))
+}
 
 /// The registered command and progress label for a table write. Layer invocations keep their
 /// existing path except Add Field and date conversion, which also prepare loaded layer rows.
 pub fn table_edit_in_background(command: &str) -> Option<(&'static str, &'static str)> {
-    TABLE_EDITS.iter().find(|(id, ..)| *id == command).map(|(id, name, _)| (*id, *name))
+    table_edit(command).map(|(id, name, _)| (id, name))
 }
 
 /// One table edit's input and completed result. Shared rows let landing detect concurrent edits
@@ -2119,7 +2122,7 @@ pub(crate) fn table_ahead(s: &Session, command: &str, p: &Json) -> Result<Option
             Ok(None)
         };
     };
-    let &(_, name, handler) = TABLE_EDITS.iter().find(|(id, ..)| *id == command).ok_or("not a table edit")?;
+    let (_, name, handler) = table_edit(command).ok_or("not a table edit")?;
     let table = s.project.tables.get(i).ok_or("no such table")?.clone();
     let (opened, id, input, p, editing) = (s.opened, table.id, table.dataset.clone(), p.clone(), s.map().editing.settings.enabled);
     Ok(Some(super::reads::ahead(name, command.into(), move || {
@@ -2162,7 +2165,7 @@ fn layer_schema_ahead(s: &Session, command: &str, p: &Json) -> Result<super::rea
         };
         check_layer_dates(s, id, fi, ty)?;
     }
-    let &(command, name, handler) = TABLE_EDITS.iter().find(|(id, ..)| *id == command).ok_or("not a field edit")?;
+    let (command, name, handler) = table_edit(command).ok_or("not a field edit")?;
     let (opened, instance, input) = (s.opened, layer.instance_id(), layer.dataset.clone());
     let (dataset, mut p) = (input.clone(), p.clone());
     Ok(super::reads::ahead(name, command.into(), move || {

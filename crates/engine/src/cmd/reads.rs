@@ -364,9 +364,8 @@ pub fn read_ahead_scanned(s: &mut Session, p: &Value, scan: super::qgis::ImportS
 }
 
 /// The commands whose read the desktop app makes on a thread of its own before they land
-/// ([`read_ahead`]), each with what its read is called, besides the table edits
-/// (`edit::TABLE_EDITS`). The cancel tests (`tests/cancellation.rs`) exercise every one, or name
-/// why not.
+/// ([`read_ahead`]), each with what its read is called. Table edits are declared on their
+/// command specs. The cancel tests (`tests/cancellation.rs`) exercise every one, or name why not.
 pub(crate) const IN_BACKGROUND: &[(&str, &str)] = &[
     ("identify", "Read Full-resolution Pixels"),
     ("raster.spectral", "Read Spectral Points"),

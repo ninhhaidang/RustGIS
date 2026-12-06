@@ -404,7 +404,11 @@ pub(super) fn long_commands(boundaries: bool) {
         ("edit.calculateField", json!({"table": "calc", "field": "n", "expression": "n * 2"})),
         ("edit.delete", json!({"table": "calc", "rows": [0]})),
     ];
-    assert_eq!(listed(&edits), crate::cmd::edit::TABLE_EDITS.iter().map(|(id, ..)| *id).collect(), "add a new table worker here");
+    let table_edits = crate::cmd::all()
+        .into_iter()
+        .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::TableEdit { .. }).then_some(spec.id))
+        .collect::<std::collections::BTreeSet<_>>();
+    assert_eq!(listed(&edits), table_edits, "add a new table worker here");
     for (command, p) in edits {
         read(&s, command, &p);
         let script = json!({"script": format!("{command} {p}")});
@@ -522,11 +526,7 @@ pub(super) fn long_commands(boundaries: bool) {
     for (command, why) in exempt {
         assert!(!covered.contains(command), "{command} is run here: take it out of the exemptions ({why})");
     }
-    let registered = crate::cmd::reads::IN_BACKGROUND
-        .iter()
-        .map(|(c, _)| *c)
-        .chain(crate::cmd::edit::TABLE_EDITS.iter().map(|(c, ..)| *c))
-        .collect::<std::collections::BTreeSet<_>>();
+    let registered = crate::cmd::reads::IN_BACKGROUND.iter().map(|(c, _)| *c).chain(table_edits).collect::<std::collections::BTreeSet<_>>();
     let known = covered.iter().copied().chain(exempt.iter().map(|(c, _)| *c)).collect::<std::collections::BTreeSet<_>>();
     // The boundary sweep leaves out the reads that keep first-check coverage only, so the first-check
     // run is the one that must reach every read.
