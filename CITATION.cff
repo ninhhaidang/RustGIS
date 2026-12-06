@@ -21,8 +21,8 @@ authors:
   - given-names: Dominik
     family-names: Strebel
     orcid: "https://orcid.org/0000-0002-3529-1798"
-version: 0.9.0
-date-released: 2026-11-30
+version: 0.10.0
+date-released: 2026-12-06
 doi: "10.5281/zenodo.23633281"
 repository-code: "https://github.com/opengeos/RustGIS"
 url: "https://rustgis.app"
