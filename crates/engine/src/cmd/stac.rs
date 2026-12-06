@@ -547,8 +547,9 @@ pub fn cube_files(s: &mut Session, p: &Value, max_items: usize, mask: Option<&st
     let search = search_params(s, &q)?;
     // Every page of the search, up to the cap.
     let mut items: Vec<Item> = Vec::new();
-    // An empty page, or a next link back to a page already read, ends it; so does the page cap.
-    let mut next = if stac::catalog::is_static(&api) {
+    // The search's first page: an empty page, or a next link back to a page already read, ends it;
+    // so does the page cap ([`stac::pages::pages_async`]).
+    let next = if stac::catalog::is_static(&api) {
         // A static collection has no search: read by its layout, and no pages follow.
         crate::render::rustgis_tiles::address::check(&api, None)?;
         let filter = stac::catalog::Filter::from_search(&search, None)?;
@@ -569,41 +570,13 @@ pub fn cube_files(s: &mut Session, p: &Value, max_items: usize, mask: Option<&st
     } else {
         Some(stac::search_url(&api, &search)?)
     };
-    let mut read: Vec<String> = Vec::new();
-    // Pages are read from the API's own host: a next link elsewhere ends the search.
-    // Scheme, user part, host and port compared: `https://host:443`, never another host or http.
-    let host = |u: &str| {
-        let u = crate::render::rustgis_tiles::logins::inner(u);
-        u.split_once("://").map(|(scheme, r)| {
-            let authority = r.split(['/', '?', '#']).next().unwrap_or("");
-            let host = authority.rsplit_once('@').map_or(authority, |(_, h)| h).to_ascii_lowercase();
-            let scheme = scheme.to_ascii_lowercase();
-            // The scheme's own port written out is the same host.
-            let default = if scheme == "https" { ":443" } else { ":80" };
-            format!("{scheme}://{}", host.strip_suffix(default).unwrap_or(&host))
-        })
-    };
-    // An address with no scheme has no host to match: a next link is never taken on it.
-    let api_host = host(&api);
-    while let Some(url) = next.take() {
-        if read.contains(&url) || (!read.is_empty() && (api_host.is_none() || host(&url) != api_host)) {
-            break;
-        }
-        if read.len() >= MAX_CUBE_PAGES {
-            return Err(format!("more than {MAX_CUBE_PAGES} pages of results: take a shorter period or a smaller area"));
-        }
-        let fetch_url = crate::service_logins::fetch_url(s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true), &url);
-        let bytes = crate::render::rustgis_tiles::cache::download_blocking(&fetch_url)?;
-        let (page, more) = stac::parse_items(&bytes, &url)?;
-        read.push(url);
-        if page.is_empty() {
-            break;
-        }
-        items.extend(page);
-        if items.len() > max_items {
-            return Err(format!("more than {max_items} items: take a shorter period or a smaller area"));
-        }
-        next = more;
+    // Every page, from the API's own host (a next link elsewhere ends the search), read with the
+    // search the browser reads with too (#3883).
+    if let Some(first) = next {
+        let anonymous = s.web_logins.is_anonymous() || b(p, "anonymous") == Some(true);
+        items = stac::pages::pages_blocking(first, max_items, MAX_CUBE_PAGES, move |url| {
+            crate::render::rustgis_tiles::cache::download_blocking(&crate::service_logins::fetch_url(anonymous, url))
+        })?;
     }
     if items.is_empty() {
         return Err(format!("no item of {collection} in the area and period"));

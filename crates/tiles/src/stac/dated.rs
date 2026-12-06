@@ -10,7 +10,10 @@
 
 use serde_json::Value;
 
-use super::catalog::{AT_ONCE, Filter, links, too_many};
+use std::sync::{Arc, Mutex};
+
+use super::catalog::{Filter, links, too_many};
+use super::pages::{Answer, AsyncFetch, read_all_async};
 use super::{Item, is_web, resolve};
 
 /// How many dates, from the last, are tried for the area's items: the newest can be still coming.
@@ -108,63 +111,76 @@ fn catalog(bytes: &[u8]) -> Option<Value> {
     serde_json::from_slice::<Value>(bytes).ok().filter(|v| matches!(v.get("type").and_then(Value::as_str), Some("Catalog" | "Collection")))
 }
 
-/// Reads documents a few at a time, each on its own thread: the answers, in their order. Each
-/// thread carries the command's request context, so a request withdrawn meanwhile isn't sent.
-fn read_all(urls: &[String], fetch: Fetch<'_>) -> Vec<Result<Vec<u8>, String>> {
-    let mut out = Vec::with_capacity(urls.len());
-    let still = crate::cache::current_still();
-    for chunk in urls.chunks(AT_ONCE) {
-        std::thread::scope(|s| {
-            let handles: Vec<_> = chunk
-                .iter()
-                .map(|u| {
-                    let still = still.clone();
-                    std::thread::Builder::new()
-                        .spawn_scoped(s, move || crate::cache::with_optional_still(still, || fetch(u)))
-                        .map_err(|_| u)
-                })
-                .collect();
-            out.extend(handles.into_iter().map(|h| match h {
-                Ok(h) => h.join().unwrap_or_else(|_| Err("the read failed".to_string())),
-                // A thread the system refuses costs speed: its document is read here, in this context.
-                Err(u) => fetch(u),
-            }));
-        });
-    }
-    out
-}
-
-/// How a document is read.
+/// How a document is read, waiting for it.
 type Fetch<'a> = &'a (dyn Fn(&str) -> Result<Vec<u8>, String> + Sync);
+
+/// What [`search_async`] gives once its documents have answered.
+pub type FoundDone<'a> = Box<dyn FnOnce(Result<Found, String>) + Send + 'a>;
+
+/// A document's catalog, or why it isn't one.
+fn catalog_at(url: &str, bytes: Result<Vec<u8>, String>) -> Result<Value, String> {
+    catalog(&bytes?).ok_or_else(|| format!("{url} isn't a STAC catalog"))
+}
 
 /// The area's items below a date's folder, as addresses relative to it: its level's longitude
 /// folders that meet the area, and their items that do. Each date of `dates` reads them all, so
 /// more than `max_items` in the end is refused before they are read. Also how many items over the
 /// area were refused: an address a document on the web can't point to, or one that isn't below
-/// the date's folder as a plain path, which wouldn't stay in the other dates' folders.
-fn tiles_of(
+/// the date's folder as a plain path, which wouldn't stay in the other dates' folders. Given to
+/// `done` once its documents have answered.
+type TilesDone<'a> = Box<dyn FnOnce(Result<(Vec<String>, usize), String>) + Send + 'a>;
+
+fn tiles_of<'a>(search: Arc<Search<'a>>, date: String, dates: usize, done: TilesDone<'a>) {
+    let (asking, asked) = (search.clone(), date.clone());
+    asking.ask(
+        &asked,
+        Box::new(move |answer| {
+            let levels = match catalog_at(&date, answer) {
+                Ok(levels) => levels,
+                Err(e) => return done(Err(e)),
+            };
+            // A level refused, or written as a file rather than a folder, is a level missing: the
+            // error says so.
+            let wanted = |u: &str| name_of(u) == search.layout.level && is_folder(u);
+            let Some(level) = children(&levels, &date, wanted).0.into_iter().next() else {
+                return done(Err(format!("{date} has no level {}", search.layout.level)));
+            };
+            let (asking, asked) = (search.clone(), level.clone());
+            asking.ask(
+                &asked,
+                Box::new(move |answer| {
+                    let columns_doc = match catalog_at(&level, answer) {
+                        Ok(doc) => doc,
+                        Err(e) => return done(Err(e)),
+                    };
+                    let (west, east) = search.filter.bbox.map_or((-180.0, 180.0), |[w, _, e, _]| (w, e));
+                    let (columns, refused) = children(&columns_doc, &level, |u| may_meet(name_of(u), west, east));
+                    let asking = search.clone();
+                    asking.read_all(
+                        columns.clone(),
+                        Box::new(move |answers| done(tiles_in(&search, &date, dates, &columns, answers, refused))),
+                    );
+                }),
+            );
+        }),
+    );
+}
+
+/// The items over the area in a date's longitude folders `columns`, read as `answers`, after
+/// `refused` items refused before.
+fn tiles_in(
+    search: &Search<'_>,
     date: &str,
-    layout: &Layout,
-    filter: &Filter,
     dates: usize,
-    max_items: usize,
-    fetch: Fetch<'_>,
+    columns: &[String],
+    answers: Vec<Result<Vec<u8>, String>>,
+    mut refused: usize,
 ) -> Result<(Vec<String>, usize), String> {
-    let read = |url: &str| -> Result<Value, String> { catalog(&fetch(url)?).ok_or_else(|| format!("{url} isn't a STAC catalog")) };
-    let levels = read(date)?;
-    // A level refused, or written as a file rather than a folder, is a level missing: the error
-    // says so.
-    let level = children(&levels, date, |u| name_of(u) == layout.level && is_folder(u))
-        .0
-        .into_iter()
-        .next()
-        .ok_or_else(|| format!("{date} has no level {}", layout.level))?;
-    let (west, east, south, north) = filter.bbox.map_or((-180.0, 180.0, -90.0, 90.0), |[w, s, e, n]| (w, e, s, n));
-    let (columns, mut refused) = children(&read(&level)?, &level, |u| may_meet(name_of(u), west, east));
+    let (south, north) = search.filter.bbox.map_or((-90.0, 90.0), |[_, s, _, n]| (s, n));
     let folder = crate::logins::inner(date).rsplit_once('/').map_or("", |(folder, _)| folder).to_string() + "/";
     let mut tiles: Vec<String> = Vec::new();
-    for (column, answer) in columns.iter().zip(read_all(&columns, fetch)) {
-        let doc = catalog(&answer?).ok_or_else(|| format!("{column} isn't a STAC catalog"))?;
+    for (column, answer) in columns.iter().zip(answers) {
+        let doc = catalog_at(column, answer)?;
         // A column listing more items than are followed isn't read whole: counted.
         if too_many(&doc, "item") {
             refused += 1;
@@ -187,8 +203,8 @@ fn tiles_of(
                 continue;
             }
             tiles.push(path.to_string());
-            if tiles.len().saturating_mul(dates) > max_items {
-                return Err(format!("more than {max_items} items: take a shorter period or a smaller area"));
+            if tiles.len().saturating_mul(dates) > search.max_items {
+                return Err(format!("more than {} items: take a shorter period or a smaller area", search.max_items));
             }
         }
     }
@@ -204,79 +220,156 @@ pub struct Found {
     pub unread: usize,
 }
 
+/// A search of a collection laid out by date ([`search_async`]): what it is asked, and the
+/// collection's layout once its document is read.
+struct Search<'a> {
+    filter: Filter,
+    start: String,
+    end: String,
+    max_items: usize,
+    fetch: AsyncFetch<'a>,
+    layout: Layout,
+    /// The request context the search was asked in: every document is asked for within it, an
+    /// answer coming later on another thread or turn or not.
+    still: Option<crate::cache::Still>,
+}
+
+impl<'a> Search<'a> {
+    /// Asks for one document.
+    fn ask(&self, url: &str, answer: Answer<'a>) {
+        crate::cache::with_optional_still(self.still.clone(), || (self.fetch)(url, answer));
+    }
+    /// Asks for several, a few at a time ([`read_all_async`]).
+    fn read_all(&self, urls: Vec<String>, done: super::pages::Answers<'a>) {
+        crate::cache::with_optional_still(self.still.clone(), || read_all_async(urls, self.fetch.clone(), done));
+    }
+}
+
 /// A collection's items over `filter`'s area and dates, `period` being its first and last days as
 /// `YYYY-MM-DD`: at most `max_items`, or an error. A collection that doesn't describe its layout
-/// is refused, as are those whose dates can't make a data cube.
+/// is refused, as are those whose dates can't make a data cube. Waits for each document.
 pub fn search(root: &str, filter: &Filter, period: (&str, &str), max_items: usize, fetch: Fetch<'_>) -> Result<Found, String> {
-    let (start, end) = period;
-    let doc = catalog(&fetch(root)?).ok_or_else(|| format!("{root} isn't a STAC catalog or collection"))?;
-    let layout = layout(&doc)
-        .map_err(|why| format!("{root} can't be read as a data cube: {why}"))?
-        .ok_or("a data cube needs a STAC API's search, or a static collection laid out by date (JAXA Earth's); this one doesn't describe its layout")?;
-    // A date's folder, by its name: a year or a year and month, within the period at that length.
-    let within = |name: &str| {
-        let n = name.len();
-        matches!(n, 4 | 7)
-            && name.starts_with(|c: char| c.is_ascii_digit())
-            && start.get(..n).is_some_and(|s| s <= name)
-            && end.get(..n).is_some_and(|e| name <= e)
-    };
-    let (folders, mut unread) = children(&doc, root, |u| within(name_of(u)));
-    // A date is a folder of its own: a date written as a file (`2024-01.json`) would give every
-    // date the same items, so it is counted, not read.
-    let (folders, files): (Vec<String>, Vec<String>) = folders.into_iter().partition(|u| is_folder(u));
-    unread += files.len();
-    let mut dates: Vec<(String, String)> = Vec::new();
-    if layout.day_folders {
-        for (month, answer) in folders.iter().zip(read_all(&folders, fetch)) {
-            let Some(days) = answer.ok().as_deref().and_then(catalog) else {
-                unread += 1;
-                continue;
+    let found = Mutex::new(None);
+    let answer_now: AsyncFetch<'_> = Arc::new(move |u: &str, answer: Answer<'_>| answer(fetch(u)));
+    search_async(root, filter, period, max_items, answer_now, Box::new(|r| *found.lock().unwrap_or_else(|e| e.into_inner()) = Some(r)));
+    found.into_inner().unwrap_or_else(|e| e.into_inner()).unwrap_or_else(|| Err("the search ended without an answer".into()))
+}
+
+/// [`search`] with each document read by `fetch`, answered now or later (the browser, #3883):
+/// `done` gets what it finds. The documents of a step (a period's months, a date's longitude
+/// folders, the items) are read [`super::catalog::AT_ONCE`] at a time.
+pub fn search_async<'a>(root: &str, filter: &Filter, period: (&str, &str), max_items: usize, fetch: AsyncFetch<'a>, done: FoundDone<'a>) {
+    let (root, filter, (start, end)) = (root.to_string(), filter.clone(), (period.0.to_string(), period.1.to_string()));
+    let (first, asked, still) = (fetch.clone(), root.clone(), crate::cache::current_still());
+    let asked_in = still.clone();
+    crate::cache::with_optional_still(asked_in, || {
+        first(
+            &asked,
+            Box::new(move |answer| {
+                let doc = match answer.map(|bytes| catalog(&bytes)) {
+                    Ok(Some(doc)) => doc,
+                    Ok(None) => return done(Err(format!("{root} isn't a STAC catalog or collection"))),
+                    Err(e) => return done(Err(e)),
+                };
+                let layout = match layout(&doc) {
+                Ok(Some(layout)) => layout,
+                Ok(None) => return done(Err("a data cube needs a STAC API's search, or a static collection laid out by date (JAXA Earth's); this one doesn't describe its layout".into())),
+                Err(why) => return done(Err(format!("{root} can't be read as a data cube: {why}"))),
             };
-            let in_period = |day: &str| {
-                let date = format!("{}-{}", name_of(month), name_of(day));
-                date.as_str() >= start && date.as_str() <= end
-            };
-            let (days, refused) = children(&days, month, in_period);
-            let (days, files): (Vec<String>, Vec<String>) = days.into_iter().partition(|u| is_folder(u));
-            unread += refused + files.len();
-            for day in days {
-                dates.push((format!("{}-{}", name_of(month), name_of(&day)), day));
-            }
-        }
-    } else {
-        dates.extend(folders.into_iter().map(|f| (name_of(&f).to_string(), f)));
-    }
-    dates.sort();
-    // The area's items, from the last date that has them.
-    let mut tiles = Vec::new();
-    let mut last_error = None;
-    for (_, date) in dates.iter().rev().take(DATES_TRIED) {
-        match tiles_of(date, &layout, filter, dates.len(), max_items, fetch) {
-            Ok((t, refused)) => {
-                unread += refused;
-                if !t.is_empty() {
-                    tiles = t;
-                    last_error = None;
-                    break;
+                // A date's folder, by its name: a year or a year and month, within the period at that
+                // length.
+                let within = |name: &str| {
+                    let n = name.len();
+                    matches!(n, 4 | 7)
+                        && name.starts_with(|c: char| c.is_ascii_digit())
+                        && start.get(..n).is_some_and(|s| s <= name)
+                        && end.get(..n).is_some_and(|e| name <= e)
+                };
+                let (folders, mut unread) = children(&doc, &root, |u| within(name_of(u)));
+                // A date is a folder of its own: a date written as a file (`2024-01.json`) would give
+                // every date the same items, so it is counted, not read.
+                let (folders, files): (Vec<String>, Vec<String>) = folders.into_iter().partition(|u| is_folder(u));
+                unread += files.len();
+                let search = Arc::new(Search { filter, start, end, max_items, fetch, layout, still });
+                if !search.layout.day_folders {
+                    let dates = folders.into_iter().map(|f| (name_of(&f).to_string(), f)).collect();
+                    return with_dates(search, dates, unread, done);
                 }
-            }
+                let asking = search.clone();
+                asking.read_all(
+                    folders.clone(),
+                    Box::new(move |answers| {
+                        let mut dates: Vec<(String, String)> = Vec::new();
+                        for (month, answer) in folders.iter().zip(answers) {
+                            let Some(days) = answer.ok().as_deref().and_then(catalog) else {
+                                unread += 1;
+                                continue;
+                            };
+                            let in_period = |day: &str| {
+                                let date = format!("{}-{}", name_of(month), name_of(day));
+                                date.as_str() >= search.start.as_str() && date.as_str() <= search.end.as_str()
+                            };
+                            let (days, refused) = children(&days, month, in_period);
+                            let (days, files): (Vec<String>, Vec<String>) = days.into_iter().partition(|u| is_folder(u));
+                            unread += refused + files.len();
+                            for day in days {
+                                dates.push((format!("{}-{}", name_of(month), name_of(&day)), day));
+                            }
+                        }
+                        with_dates(search, dates, unread, done);
+                    }),
+                );
+            }),
+        )
+    });
+}
+
+/// The search once its dates are known: the area's items from the last date that has them, then
+/// every date's.
+fn with_dates<'a>(search: Arc<Search<'a>>, mut dates: Vec<(String, String)>, unread: usize, done: FoundDone<'a>) {
+    dates.sort();
+    let tried: Vec<String> = dates.iter().rev().take(DATES_TRIED).map(|(_, d)| d.clone()).collect();
+    try_dates(search, Arc::new(dates), tried, 0, None, unread, done);
+}
+
+/// Looks for the area's items in date `tried[k]`, then the next tried, until one has them.
+fn try_dates<'a>(
+    search: Arc<Search<'a>>,
+    dates: Arc<Vec<(String, String)>>,
+    tried: Vec<String>,
+    k: usize,
+    last_error: Option<String>,
+    unread: usize,
+    done: FoundDone<'a>,
+) {
+    let Some(date) = tried.get(k).cloned() else {
+        return match last_error {
+            Some(e) => done(Err(e)),
+            None => items_of(search, &dates, Vec::new(), unread, done),
+        };
+    };
+    let next = search.clone();
+    tiles_of(
+        search,
+        date,
+        dates.len(),
+        Box::new(move |r| match r {
+            Ok((tiles, refused)) if !tiles.is_empty() => items_of(next, &dates, tiles, unread + refused, done),
+            Ok((_, refused)) => try_dates(next, dates, tried, k + 1, last_error, unread + refused, done),
             // Too many is the answer however many dates are tried.
-            Err(e) if e.starts_with("more than") => return Err(e),
+            Err(e) if e.starts_with("more than") => done(Err(e)),
             // A date whose folders can't be read: an earlier one may give the area's items, but
             // tiles only this one has are missing then, so it is counted.
-            Err(e) => {
-                unread += 1;
-                last_error = Some(e);
-            }
-        }
-    }
-    if let Some(e) = last_error {
-        return Err(e);
-    }
+            Err(e) => try_dates(next, dates, tried, k + 1, Some(e), unread + 1, done),
+        }),
+    );
+}
+
+/// Every date's items `tiles`, each read from the date's own address.
+fn items_of<'a>(search: Arc<Search<'a>>, dates: &[(String, String)], tiles: Vec<String>, mut unread: usize, done: FoundDone<'a>) {
     // Each date's own address for an item, checked as a document's link is: one refused is counted.
     let mut urls: Vec<String> = Vec::new();
-    for (_, date) in &dates {
+    for (_, date) in dates {
         for t in &tiles {
             match resolve(date, t).filter(|u| crate::address::check(u, Some(date)).is_ok()) {
                 Some(u) => urls.push(u),
@@ -284,49 +377,60 @@ pub fn search(root: &str, filter: &Filter, period: (&str, &str), max_items: usiz
             }
         }
     }
-    let mut items: Vec<Item> = Vec::with_capacity(urls.len());
-    let mut last_error = None;
-    // The dates were chosen by their folders, which hold a month or a year: an item dated its
-    // month's first day is in a period that starts later in that month, so only the area is
-    // checked here.
-    let area = Filter { from: None, to: None, ..filter.clone() };
-    for (url, answer) in urls.iter().zip(read_all(&urls, fetch)) {
-        match answer.and_then(|bytes| super::parse_item(&bytes, url)) {
-            Ok(mut item) if area.keeps(&item, None) => {
-                // An item's files are judged from the item, as a document's links are: one on the
-                // web can't point into the local network. An item losing a file is counted.
-                let files = item.assets.len();
-                item.assets.retain(|a| crate::address::check(&a.href, Some(url)).is_ok());
-                if item.assets.len() < files {
-                    unread += 1;
+    let asking = search.clone();
+    asking.read_all(
+        urls.clone(),
+        Box::new(move |answers| {
+            let mut items: Vec<Item> = Vec::with_capacity(urls.len());
+            let mut last_error = None;
+            // The dates were chosen by their folders, which hold a month or a year: an item dated
+            // its month's first day is in a period that starts later in that month, so only the
+            // area is checked here.
+            let area = Filter { from: None, to: None, ..search.filter.clone() };
+            for (url, answer) in urls.iter().zip(answers) {
+                match answer.and_then(|bytes| super::parse_item(&bytes, url)) {
+                    Ok(mut item) if area.keeps(&item, None) => {
+                        // An item's files are judged from the item, as a document's links are: one
+                        // on the web can't point into the local network. An item losing a file is
+                        // counted.
+                        let files = item.assets.len();
+                        item.assets.retain(|a| crate::address::check(&a.href, Some(url)).is_ok());
+                        if item.assets.len() < files {
+                            unread += 1;
+                        }
+                        items.push(item);
+                    }
+                    Ok(_) => {}
+                    Err(e) => {
+                        unread += 1;
+                        last_error = Some(e);
+                    }
                 }
-                items.push(item);
             }
-            Ok(_) => {}
-            Err(e) => {
-                unread += 1;
-                last_error = Some(e);
+            // Nothing read, where something should have been: why, rather than an empty search.
+            if let (true, Some(e)) = (items.is_empty(), last_error) {
+                return done(Err(e));
             }
-        }
-    }
-    // Nothing read, where something should have been: why, rather than an empty search.
-    if let (true, Some(e)) = (items.is_empty(), last_error) {
-        return Err(e);
-    }
-    Ok(Found { items, unread })
+            done(Ok(Found { items, unread }));
+        }),
+    );
 }
 
-/// [`search`], waiting for each document (the command line, and the app's `stac.addCube`).
+/// [`search`], waiting for each document (the command line, and the app's `stac.addCube`): the
+/// documents of a step are read [`super::catalog::AT_ONCE`] at a time, each on its own thread.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn search_blocking(root: &str, filter: &Filter, period: (&str, &str), max_items: usize) -> Result<Found, String> {
     search_blocking_with(root, filter, period, max_items, false)
 }
 
 /// [`search_blocking`], suppressing implicit S3 and web-service credentials when `anonymous` is true.
+#[cfg(not(target_arch = "wasm32"))]
 pub fn search_blocking_with(root: &str, filter: &Filter, period: (&str, &str), max_items: usize, anonymous: bool) -> Result<Found, String> {
-    search(root, filter, period, max_items, &|u| {
+    let fetch = super::pages::blocking_fetch(move |u| {
         let fetch_u = if anonymous { crate::s3::anonymous_once(u) } else { u.to_string() };
         crate::cache::download_blocking(&fetch_u)
-    })
+    });
+    super::pages::wait_for(|done| search_async(root, filter, period, max_items, fetch, done))
 }
 
 #[cfg(test)]
@@ -600,6 +704,48 @@ mod tests {
         .unwrap();
         assert_eq!(found.items.len(), 2);
         assert!(without.into_inner().unwrap().is_empty(), "reads on a thread without the context");
+    }
+
+    /// The documents of a search answered later, on other threads and out of order, as the
+    /// browser's are, give what the waiting search gives: the same items and the same documents
+    /// counted unread (#3883). Each is asked for within the command's request context.
+    #[test]
+    fn a_search_read_with_callbacks_finds_what_the_waiting_one_does() {
+        use std::sync::Arc;
+        let mut docs = tree("YYYY-MM/DD", &["2024-01/30", "2024-01/31", "2024-02/01", "2024-02/02"]);
+        // A date's item gone, counted unread by both.
+        docs.remove("https://x.org/c/2024-02/01/1/E000.00-E090.00/S90.00-N00.00.json");
+        let filter = Filter { bbox: Some([-10.0, -10.0, 10.0, 10.0]), ..Default::default() };
+        let period = ("2024-01-31", "2024-02-02");
+        let waited = search(ROOT, &filter, period, 100, &|u| docs.get(u).cloned().ok_or_else(|| format!("{u}: 404"))).unwrap();
+        let docs = Arc::new(docs);
+        let without = Arc::new(Mutex::new(Vec::new()));
+        let (served, outside) = (docs.clone(), without.clone());
+        let fetch: AsyncFetch<'static> = Arc::new(move |u: &str, answer: Answer<'static>| {
+            if crate::cache::current_still().is_none() {
+                outside.lock().unwrap().push(u.to_string());
+            }
+            let r = served.get(u).cloned().ok_or_else(|| format!("{u}: 404"));
+            // Later answers for longer names: they come out of order.
+            let wait = std::time::Duration::from_micros((u.len() % 7) as u64 * 300);
+            std::thread::Builder::new()
+                .spawn(move || {
+                    std::thread::sleep(wait); // test-wait: answers out of the order asked
+                    answer(r);
+                })
+                .unwrap();
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let still: crate::cache::Still = Arc::new(|| true);
+        crate::cache::with_still(still, || {
+            search_async(ROOT, &filter, period, 100, fetch, Box::new(move |r| tx.send(r).unwrap()));
+        });
+        // test-wait: the documents are answered on threads of their own
+        let found = rx.recv_timeout(std::time::Duration::from_secs(20)).unwrap().unwrap();
+        let ids = |f: &Found| f.items.iter().map(|i| (i.datetime.clone(), i.id.clone())).collect::<Vec<_>>();
+        assert_eq!(ids(&found), ids(&waited));
+        assert_eq!((found.unread, waited.unread), (1, 1));
+        assert!(without.lock().unwrap().is_empty(), "asked for outside the command's context: {:?}", without.lock().unwrap());
     }
 
     #[test]

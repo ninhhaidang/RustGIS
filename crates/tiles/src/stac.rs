@@ -8,8 +8,8 @@ use serde_json::Value;
 pub mod area;
 pub mod bands;
 pub mod catalog;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod dated;
+pub mod pages;
 
 /// Element 84's Earth Search (Sentinel-2, Landsat, Copernicus DEM and more, on AWS), the default.
 pub const EARTH_SEARCH: &str = "https://earth-search.aws.element84.com/v1";
