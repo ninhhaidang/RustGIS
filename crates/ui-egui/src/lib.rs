@@ -176,6 +176,7 @@ pub use chrome::{DoubleClick, TitlebarMetrics};
 pub use coordreadout::{CoordReadout, MapSystem};
 pub use rustgis_assistant;
 pub use rustgis_engine;
+pub use uicmds::ui_command_ids;
 pub use vertexedit::unplaced_feature_notice;
 pub use widgets::big_split_menu;
 

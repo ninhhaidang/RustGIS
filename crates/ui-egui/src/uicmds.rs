@@ -210,6 +210,11 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::new("ui.worldview"),
 ];
 
+/// The ids declared in the UI command registry, including saved aliases.
+pub fn ui_command_ids() -> impl Iterator<Item = &'static str> {
+    UI_COMMANDS.iter().map(|command| command.id)
+}
+
 pub(crate) fn ui_command(id: &str) -> Option<&'static UiCommand> {
     if !id.starts_with("ui.") {
         return None;

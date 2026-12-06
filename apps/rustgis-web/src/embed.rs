@@ -68,6 +68,8 @@ pub fn parse(v: &Value) -> Option<Msg> {
 /// `load_pref` empty when `embedded`, so `localStorage` on the RustGIS origin is never read or
 /// written). Commands that fetch web addresses, open or export files, print, open pages, touch the
 /// clipboard, record tasks or recover autosaves stay out.
+///
+/// Keep the permission list here so changes to embedding access are visible in review.
 const UI_EMBED: &[&str] = &[
     "ui.about",
     "ui.animationPlay",
@@ -318,6 +320,11 @@ mod tests {
 
     #[test]
     fn the_page_runs_only_safe_interface_commands() {
+        let registered: std::collections::HashSet<_> = rustgis_ui_egui::ui_command_ids().collect();
+        for &id in UI_EMBED {
+            assert!(registered.contains(id), "embedded command {id} is missing from the UI command registry");
+        }
+
         for safe in [
             "ui.language",
             "ui.theme",
