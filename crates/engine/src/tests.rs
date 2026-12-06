@@ -65748,6 +65748,17 @@ fn the_thread_setting_is_the_whole_process() {
     assert!(!s.dirty() && !s.can_undo(), "nothing to undo, nothing to save");
 }
 
+#[test]
+fn read_budget_outside_the_range_reports_the_bounds() {
+    let mut s = Session::new(Project::default());
+    let max = rustgis_data::source::read_budget::MOST_MIB;
+    let expected = format!("expected a whole number from 1 to {max} MiB");
+    for mib in [json!(0), json!(-1), json!(u64::from(max) + 1), json!(1e30)] {
+        let error = s.run("gp.readBudget", &json!({"mib": mib})).unwrap_err();
+        assert_eq!(error, expected, "{mib}");
+    }
+}
+
 /// Only the user changes the thread setting: the assistant asks, and agents, plugins and imported
 /// items can't (`Reserved`), since it reaches every session of the process.
 #[test]

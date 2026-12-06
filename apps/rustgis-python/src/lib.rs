@@ -178,6 +178,26 @@ impl Engine {
         result.map_err(RustGISError::new_err)
     }
 
+    /// Writes a startup setting, optionally conditioned on the generation of its last write.
+    #[pyo3(signature = (key, params, expected=None))]
+    fn _write_setting(
+        &self,
+        py: Python<'_>,
+        key: &str,
+        params: &str,
+        expected: Option<u64>,
+    ) -> PyResult<Option<rustgis_engine::data::SettingWrite>> {
+        let params: Value = serde_json::from_str(params).map_err(|e| PyValueError::new_err(e.to_string()))?;
+        let value = params.get(key).ok_or_else(|| PyValueError::new_err("missing process setting"))?;
+        let command = match key {
+            "threads" => "gp.threads",
+            "mib" => "gp.readBudget",
+            _ => return Err(RustGISError::new_err("unknown process setting")),
+        };
+        with_native(py, || rustgis_engine::cmd::workflows::write_process_setting(command, value, expected))
+            .map_err(|e| RustGISError::new_err(format!("{command}: {e}")))
+    }
+
     /// The map as a PNG: `width` and `height` in pixels (the view's own size when left out) at
     /// `dpi` (96 when left out).
     #[pyo3(signature = (width=None, height=None, dpi=None))]

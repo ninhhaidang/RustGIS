@@ -44,6 +44,11 @@ cores), as [`gp.threads`](user-guide/analysis.md#analysis-workflows) sets it. Wi
 open app's own setting holds, so `--threads` is refused there. Without it, a run takes
 the computer's cores, up to 16.
 
+`--read-budget-mib N` caps the memory for complete chunked feature reads. The memory planner
+may choose a smaller budget. Without the option, it chooses the budget automatically.
+`mcp --attach` uses the open app's setting and refuses this option.
+See [Large files](user-guide/data.md#large-files).
+
 An option that takes a value (`--save`, `--data`, `--cmd`, `--width` and the rest) and gets none, or
 gets another option in its place, is refused with status 2 before anything runs, and so is a
 `--width`, `--height` or `--dpi` of `render` that isn't a number above 0. A value that starts with

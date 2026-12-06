@@ -350,6 +350,35 @@ fn projected_shapefile_export_reports_the_same_extent_and_losses_in_chunks() {
     assert_eq!(streamed_notes, whole_notes);
 }
 
+#[test]
+fn shape_and_xml_exports_count_source_notices_and_kept_geometry_separately() {
+    let dir = tempfile::tempdir().unwrap();
+    let held = Crs::Epsg(32632);
+    let project = Crs::LonLat.to(held).unwrap();
+    let mut ds = Dataset::new("places", GeometryType::Point, vec![Field::new("keep", FieldType::Integer)]);
+    for (x, y, keep) in [(9.0, 60.0, 1), (10.0, 86.0, 1), (11.0, 89.0, 0)] {
+        ds.push_next(Some(Geometry::Point(project.point(Coord::new(x, y)).unwrap())), vec![Value::Int(keep)]);
+    }
+    let unplaceable = Coord::new(f64::MAX, f64::MAX);
+    assert!(held.to(Crs::LonLat).unwrap().point(unplaceable).is_none());
+    ds.push_next(Some(Geometry::Point(unplaceable)), vec![Value::Int(0)]);
+    let src = Runs { held, ..Runs::new(&ds, 3) };
+    // XML only exports in longitude/latitude, so reprojection supplies its extent.
+    for (name, format, crs, query, counts, max_x, max_y) in [
+        ("kept.shp", "shp", Crs::WebMercator, Some("keep = 1"), (2, 2, 1, 0), 10.0, 86.0),
+        ("all.shp", "shp", Crs::WebMercator, None, (3, 0, 2, 1), 11.0, 89.0),
+        ("kept.kml", "kml", Crs::LonLat, Some("keep = 1"), (2, 2, 0, 0), 10.0, 86.0),
+    ] {
+        let exported = write_source_as_filtered(&src, &ds, &dir.path().join(name), crs, format, query).unwrap();
+        assert_eq!((exported.written, exported.query.filtered, exported.beyond_web_mercator, exported.unplaced), counts, "{name}");
+        let extent = exported.lonlat_extent.unwrap();
+        for (actual, expected) in [(extent.min_x, 9.0), (extent.min_y, 60.0), (extent.max_x, max_x), (extent.max_y, max_y)] {
+            assert!((actual - expected).abs() < 1e-6, "{name}: {extent:?}");
+        }
+        assert_eq!(exported.read_notes.texts().collect::<Vec<_>>(), [crate::io::kept_unplaced_note("features", 1, false, held).unwrap()]);
+    }
+}
+
 /// Row positions span chunks, even when an entire chunk is filtered out.
 #[test]
 fn streamed_export_counts_query_omissions_across_chunks() {

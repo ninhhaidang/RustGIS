@@ -884,16 +884,29 @@ fn environments(s: &mut Session, p: &Value) -> CmdResult {
     )
 }
 
+/// Parses and writes a process setting as its command does. A startup rollback supplies the
+/// generation it wrote, so it can restore the setting only while that write is still current.
+pub fn write_process_setting(command: &str, value: &Value, expected: Option<u64>) -> Result<Option<rustgis_data::SettingWrite>, String> {
+    use rustgis_data::{source::read_budget, threads};
+    match command {
+        "gp.threads" => {
+            if cfg!(target_arch = "wasm32") {
+                return Err("the browser runs everything on one thread".into());
+            }
+            threads::write_setting(threads::parse(value)?, expected)
+        }
+        "gp.readBudget" => read_budget::write_setting(read_budget::parse(value)?, expected),
+        _ => Err("unknown process setting".into()),
+    }
+}
+
 /// `gp.threads`: sets the most threads one piece of work uses (#1562), for the whole process
 /// (`null`: the default), and says the setting, the threads it gives now, the default's and the
 /// cores. The browser runs on one thread, so there it can't be set.
 fn threads(_: &mut Session, p: &Value) -> CmdResult {
     use rustgis_data::threads;
     if let Some(v) = p.get("threads") {
-        if cfg!(target_arch = "wasm32") {
-            return Err("the browser runs everything on one thread".into());
-        }
-        threads::set_max(threads::parse(v)?)?;
+        write_process_setting("gp.threads", v, None)?;
     }
     Ok(json!({"threads": threads::setting(), "max": threads::max(), "default": threads::default_max(), "cores": threads::cores()}))
 }
@@ -902,12 +915,7 @@ fn threads(_: &mut Session, p: &Value) -> CmdResult {
 fn read_budget(_: &mut Session, p: &Value) -> CmdResult {
     use rustgis_data::source::read_budget;
     if let Some(value) = p.get("mib") {
-        let setting = if value.is_null() {
-            None
-        } else {
-            Some(value.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("mib must be a whole number or null")?)
-        };
-        read_budget::set(setting)?;
+        write_process_setting("gp.readBudget", value, None)?;
     }
     Ok(json!({"mib": read_budget::setting(), "bytes": read_budget::bytes()}))
 }

@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import warnings
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Tuple, Union
 
@@ -918,6 +919,13 @@ class _Api:
         return self.run("map.zoomToExtent", extent=box)
 
 
+# The two settings are process-wide. Serialize the setting commands and startup
+# bookkeeping, leaving project loading free to run concurrently or start another session.
+_PROCESS_SETTINGS = {"gp.threads": "threads", "gp.readBudget": "mib"}
+_SETTINGS_LOCK = threading.RLock()
+_STARTING: Dict[str, List[Tuple[Optional[object], Optional[int], int]]] = {}
+
+
 class Session(_Api):
     """A RustGIS project open in memory: its maps, layers, symbology, layouts and undo history.
 
@@ -969,17 +977,23 @@ class Session(_Api):
             for problem in load_plugins():
                 warnings.warn(problem, RuntimeWarning, stacklevel=2)
         self._engine = _Engine(use_saved_secrets)
-        previous = None
-        previous_budget = None
-        budget_set = False
-        if threads is not None:
-            previous = self.run("gp.threads")["threads"]
-            self.run("gp.threads", threads=threads)
+        settings = []
+        for command, value in (("gp.threads", threads), ("gp.readBudget", read_budget_mib)):
+            if value is not None:
+                key = _PROCESS_SETTINGS[command]
+                encoded = self._encode_params(command, {key: value})
+                settings.append((command, key, json.loads(encoded)[key], encoded))
+        token = object()
         try:
-            if read_budget_mib is not None:
-                previous_budget = self.run("gp.readBudget")["mib"]
-                self.run("gp.readBudget", mib=read_budget_mib)
-                budget_set = True
+            if settings:
+                with _SETTINGS_LOCK:
+                    for command, key, value, encoded in settings:
+                        previous, before, written = self._write_setting(key, encoded)
+                        prior = _STARTING.get(command)
+                        if prior is None or prior[-1][2] != before:
+                            prior = [(None, previous, before)]
+                        prior.append((token, value, written))
+                        _STARTING[command] = prior
             if sample:
                 self.run("project.sample")
             if project is not None:
@@ -987,14 +1001,50 @@ class Session(_Api):
             if data is not None:
                 for path in [data] if isinstance(data, (str, os.PathLike)) else data:
                     self.add_data(path)
-        except BaseException:
-            # A session that failed to start leaves the process's setting as it found it, unless
-            # it was changed again meanwhile.
-            if threads is not None and self.run("gp.threads")["threads"] == threads:
-                self.run("gp.threads", threads=previous)
-            if budget_set and self.run("gp.readBudget")["mib"] == read_budget_mib:
-                self.run("gp.readBudget", mib=previous_budget)
+        except BaseException as failure:
+            if settings:
+                self._finish_start(token, failure)
             raise
+        else:
+            if settings:
+                self._finish_start(token)
+
+    def _finish_start(self, token: object, failure: Optional[BaseException] = None) -> None:
+        with _SETTINGS_LOCK:
+            for command, key in _PROCESS_SETTINGS.items():
+                starts = _STARTING.get(command)
+                if starts is None:
+                    continue
+                for index, (owner, value, generation) in enumerate(starts):
+                    if owner is token:
+                        if failure is None:
+                            # A committed value supersedes earlier starts, even for the same value.
+                            starts[:index + 1] = [(None, value, generation)]
+                        else:
+                            starts.pop(index)
+                            # Forget failed starts underneath a newer owner too, so a later
+                            # rollback cannot bring a failed start's setting back.
+                            if index == len(starts):
+                                try:
+                                    previous_owner, previous, _ = starts[-1]
+                                    restored = self._write_setting(key, json.dumps({key: previous}), generation)
+                                    if restored is None:
+                                        starts.clear()
+                                    else:
+                                        # Reactivate the prior start with the restore's generation.
+                                        starts[-1] = (previous_owner, previous, restored[2])
+                                except BaseException as restore_error:
+                                    BaseException.add_note(failure, f"Could not restore {command}: {restore_error}")
+                                    # The current setting is uncertain. No earlier start owns it.
+                                    starts.clear()
+                        if len(starts) <= 1:
+                            del _STARTING[command]
+                        break
+
+    def _write_setting(
+        self, key: str, encoded: str, expected: Optional[int] = None,
+    ) -> Optional[Tuple[Optional[int], int, int]]:
+        return self._engine._write_setting(key, encoded, expected)
 
     def run(self, command: str, params: Optional[Dict[str, Any]] = None, /, **kwargs: Any) -> Any:
         """Runs a RustGIS command by id.
@@ -1020,10 +1070,24 @@ class Session(_Api):
         """
         merged: Dict[str, Any] = dict(params or {})
         merged.update(kwargs)
+        encoded = self._encode_params(command, merged)
+        key = _PROCESS_SETTINGS.get(command)
+        if key is not None:
+            with _SETTINGS_LOCK:
+                result = self._run_encoded(command, encoded)
+                if key in merged:
+                    _STARTING.pop(command, None)
+                return result
+        return self._run_encoded(command, encoded)
+
+    @staticmethod
+    def _encode_params(command: str, merged: Dict[str, Any]) -> str:
         try:
-            encoded = json.dumps(merged, default=_jsonable, allow_nan=False) if merged else ""
+            return json.dumps(merged, default=_jsonable, allow_nan=False) if merged else ""
         except ValueError as e:
             raise ValueError(f"{command}: parameters must be finite numbers, text, lists and dicts ({e})") from e
+
+    def _run_encoded(self, command: str, encoded: str) -> Any:
         return json.loads(_native(self._engine, self._engine.run, command, encoded))
 
     def notices(self) -> List[Tuple[str, bool]]:

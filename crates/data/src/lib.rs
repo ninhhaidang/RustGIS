@@ -47,6 +47,8 @@ pub mod photo;
 pub mod png;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod process;
+mod process_setting;
+pub use process_setting::SettingWrite;
 pub mod progress;
 pub mod provenance;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1293,6 +1295,10 @@ impl ReadPlaces {
             None if !c.is_finite() => {}
             None => ok = false,
         });
+        self.record(e, ok);
+    }
+
+    pub(crate) fn record(&mut self, e: Extent, ok: bool) {
         if ok {
             self.placed += 1;
             self.beyond += usize::from(e.beyond_lonlat());

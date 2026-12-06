@@ -7399,18 +7399,41 @@ fn shapefile_keeps(g: Option<&Geometry>, gt: GeometryType) -> bool {
 /// once a projected export has made every coordinate finite (`project` refuses one it can't):
 /// none of another kind than the layer's, and of a line or a polygon only the parts it can draw,
 /// a line part of two vertices, a ring of three (a polygon's holes go with its outer ring).
-pub(crate) fn shapefile_vertices(g: &Geometry, gt: GeometryType, f: impl FnMut(Coord)) {
+pub(crate) fn shapefile_vertices(g: &Geometry, gt: GeometryType, mut f: impl FnMut(Coord)) {
+    shapefile_coords(g, gt, ShapefileCoords::Drawable, |c, _| f(c));
+}
+
+/// Which vertices to visit when counting Shapefile export statistics.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ShapefileCoords {
+    Drawable,
+    All,
+}
+
+/// Visits the vertices in order, marking which the writer can draw.
+pub(crate) fn shapefile_coords(g: &Geometry, gt: GeometryType, selection: ShapefileCoords, mut f: impl FnMut(Coord, bool)) {
+    let all = selection == ShapefileCoords::All;
+    let mut part = |coords: &[Coord], drawn: bool| {
+        if all || drawn {
+            coords.iter().copied().for_each(|c| f(c, drawn));
+        }
+    };
     match (g, gt) {
-        (Geometry::Point(_) | Geometry::MultiPoint(_), GeometryType::Point) => g.for_each_coord(f),
-        (Geometry::Line(parts), GeometryType::Polyline) => parts.iter().filter(|p| p.len() >= 2).flatten().copied().for_each(f),
-        (Geometry::Polygon(polys), GeometryType::Polygon) => polys
-            .iter()
-            .filter(|p| p.first().is_some_and(|outer| outer.len() >= 3))
-            .flatten()
-            .filter(|r| r.len() >= 3)
-            .flatten()
-            .copied()
-            .for_each(f),
+        (Geometry::Point(_) | Geometry::MultiPoint(_), GeometryType::Point) => g.for_each_coord(|c| f(c, true)),
+        (Geometry::Line(parts), GeometryType::Polyline) => {
+            for line in parts {
+                part(line, line.len() >= 2);
+            }
+        }
+        (Geometry::Polygon(polys), GeometryType::Polygon) => {
+            for rings in polys {
+                let outer = rings.first().is_some_and(|ring| ring.len() >= 3);
+                for ring in rings {
+                    part(ring, outer && ring.len() >= 3);
+                }
+            }
+        }
+        _ if all => g.for_each_coord(|c| f(c, false)),
         _ => {}
     }
 }

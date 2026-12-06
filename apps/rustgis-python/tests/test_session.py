@@ -596,3 +596,119 @@ def test_read_budget_applies_to_the_process_and_restores_after_failed_start(tmp_
     finally:
         rustgis.Session().run("gp.readBudget", mib=None)
     assert rustgis.Session().run("gp.readBudget")["mib"] is None
+
+
+@pytest.mark.parametrize("inner_succeeds", [True, False])
+def test_failed_start_does_not_undo_another_starts_settings(inner_succeeds):
+    s = rustgis.Session(threads=2, read_budget_mib=64)
+
+    def inner_data():
+        raise RuntimeError("inner start failed")
+        yield
+
+    def outer_data():
+        if inner_succeeds:
+            # Rewriting the same values is still a new successful setting of both.
+            rustgis.Session(threads=3, read_budget_mib=128)
+        else:
+            with pytest.raises(RuntimeError, match="inner start failed"):
+                rustgis.Session(data=inner_data(), threads=4, read_budget_mib=256)
+        raise RuntimeError("outer start failed")
+        yield
+
+    try:
+        with pytest.raises(RuntimeError, match="outer start failed"):
+            rustgis.Session(data=outer_data(), threads=3, read_budget_mib=128)
+        assert (s.run("gp.threads")["threads"], s.run("gp.readBudget")["mib"]) == (
+            (3, 128) if inner_succeeds else (2, 64)
+        )
+    finally:
+        s.run("gp.threads", threads=None)
+        s.run("gp.readBudget", mib=None)
+
+
+def test_start_error_survives_failed_settings_restore(monkeypatch):
+    s = rustgis.Session(threads=2, read_budget_mib=64)
+    write_setting = rustgis.Session._write_setting
+
+    def fail_thread_restore(self, key, encoded, expected=None):
+        if key == "threads" and expected is not None:
+            raise rustgis.RustGISError("restore failed")
+        return write_setting(self, key, encoded, expected)
+
+    def data():
+        raise RuntimeError("startup failed")
+        yield
+
+    try:
+        monkeypatch.setattr(rustgis.Session, "_write_setting", fail_thread_restore)
+        with pytest.raises(RuntimeError, match="startup failed") as error:
+            rustgis.Session(data=data(), threads=3, read_budget_mib=128)
+        assert error.value.__notes__ == ["Could not restore gp.threads: restore failed"]
+        assert s.run("gp.readBudget")["mib"] == 64
+    finally:
+        s.run("gp.threads", threads=None)
+        s.run("gp.readBudget", mib=None)
+
+
+def test_failed_nested_start_restores_normalized_setting():
+    class Scalar:
+        value = 3
+
+        def item(self):
+            return self.value
+
+    s = rustgis.Session(threads=2)
+    threads = Scalar()
+
+    def inner_data():
+        raise RuntimeError("inner start failed")
+        yield
+
+    def outer_data():
+        threads.value = 5
+        with pytest.raises(RuntimeError, match="inner start failed"):
+            rustgis.Session(data=inner_data(), threads=4)
+        assert s.run("gp.threads")["threads"] == 3
+        raise RuntimeError("outer start failed")
+        yield
+
+    try:
+        with pytest.raises(RuntimeError, match="outer start failed"):
+            rustgis.Session(data=outer_data(), threads=threads)
+        assert s.run("gp.threads")["threads"] == 2
+    finally:
+        s.run("gp.threads", threads=None)
+
+
+def test_failed_start_preserves_settings_written_by_a_script():
+    s = rustgis.Session(threads=2, read_budget_mib=64)
+
+    def data():
+        s.run("script.run", script='gp.threads {"threads":4}\ngp.readBudget {"mib":256}')
+        raise RuntimeError("startup failed")
+        yield
+
+    try:
+        with pytest.raises(RuntimeError, match="startup failed"):
+            rustgis.Session(data=data(), threads=3, read_budget_mib=128)
+        assert s.run("gp.threads")["threads"] == 4
+        assert s.run("gp.readBudget")["mib"] == 256
+    finally:
+        s.run("gp.threads", threads=None)
+        s.run("gp.readBudget", mib=None)
+
+
+def test_failed_start_preserves_same_value_setting_written_by_script():
+    s = rustgis.Session(threads=2)
+    try:
+        def data():
+            s.run("script.run", script='gp.threads {"threads":3}')
+            raise RuntimeError("startup failed")
+            yield
+
+        with pytest.raises(RuntimeError, match="startup failed"):
+            rustgis.Session(data=data(), threads=3)
+        assert s.run("gp.threads")["threads"] == 3
+    finally:
+        s.run("gp.threads", threads=None)

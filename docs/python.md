@@ -260,6 +260,11 @@ The GeoLibre and Whitebox tools run as they do in the app, through the `geolibre
 cores), for the whole process, every session in it included; `s.run("gp.threads", threads=None)`
 goes back to the default, the cores up to 16 (see [Environments](user-guide/analysis.md#analysis-workflows)).
 
+`Session(read_budget_mib=512)` caps the memory for complete chunked feature reads across all
+sessions in the process. The memory planner may choose a smaller budget. Omitting the argument
+leaves the current setting in place. Use `s.run("gp.readBudget", mib=None)` to return to Automatic.
+See [Large files](user-guide/data.md#large-files).
+
 ### Saved connections and secrets
 
 `rustgis.Session(use_saved_secrets=True)` loads the desktop app's saved connection definitions
