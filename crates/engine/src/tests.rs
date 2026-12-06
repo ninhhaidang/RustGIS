@@ -162,6 +162,9 @@ mod layout_removed_map;
 #[path = "tests/layout_edge.rs"]
 mod layout_edge;
 
+#[path = "tests/layout_page_noted.rs"]
+mod layout_page_noted;
+
 #[path = "tests/layout_panel_figures.rs"]
 mod layout_panel_figures;
 

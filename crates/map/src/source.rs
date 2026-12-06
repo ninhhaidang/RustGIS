@@ -258,6 +258,19 @@ pub struct SourceLayer {
     /// Last installed window examined by the session's display diagnostics.
     #[serde(skip)]
     display_read_said: u64,
+    /// The last window a copy of this layer read that [`SourceLayer::take_noted`] gave as news,
+    /// with the query it was read by.
+    #[serde(skip)]
+    noted_window: Option<(WindowKey, Option<Query>)>,
+    /// How often a failure was cleared ([`SourceLayer::clear_error`]): a recovery need not read a
+    /// window, as a whole-source draw's doesn't.
+    #[serde(skip)]
+    recovered: u64,
+    /// On a copy: what had happened to this layer's reads ([`SourceLayer::history`]) and the
+    /// failure it held when copied or when the copy last gave it one. A read that works on the
+    /// copy clears only that failure, on a layer that has read and recovered nothing since.
+    #[serde(skip)]
+    shared: ((u64, u64), Option<String>),
     /// Counts computed on the read worker, including unavailable rows removed by its query.
     #[serde(skip)]
     pub(crate) area_counts: AmbiguousAreas,
@@ -869,6 +882,14 @@ impl Tally {
         }
     }
 
+    /// Adds the counts of `other`, a window of both counted once.
+    fn take_in(&mut self, other: Tally) {
+        for (window, counts) in other.windows {
+            self.saw(window, &counts);
+        }
+        rustgis_data::source::add_unread_dates(&mut self.rest, &other.rest);
+    }
+
     /// Nothing is pending.
     fn is_empty(&self) -> bool {
         self.windows.is_empty() && self.rest.iter().all(|n| *n == 0)
@@ -957,6 +978,9 @@ impl SourceLayer {
             limit: _,
             reads: _,
             display_read_said: _,
+            noted_window: _,
+            recovered: _,
+            shared: _,
             area_counts: _,
             area_features: _,
             gdal: _,
@@ -1089,7 +1113,8 @@ impl SourceLayer {
     }
 
     /// Forgets which read notes were said, so the next view read says them again: the source was
-    /// opened anew or its file written.
+    /// opened anew or its file written. Call it from a command, so a page copy made before gives
+    /// none of its own back.
     pub fn forget_read_notes(&mut self) {
         self.read_notes.clear();
         self.read_note_kinds.clear();
@@ -1119,6 +1144,20 @@ impl SourceLayer {
         self.display_read_said = self.reads;
         true
     }
+
+    /// [`SourceLayer::take_display_window`] for the map's own layer: not the window a copy of it
+    /// read first and gave as news ([`SourceLayer::take_noted`]), looked at already. The first
+    /// window the layer looks at takes that mark: one come back to later is looked at again.
+    pub fn take_display_news(&mut self) -> bool {
+        if !self.take_display_window() {
+            return false;
+        }
+        match (self.noted_window.take(), &self.window) {
+            (Some((noted, query)), Some(window)) => noted != WindowKey::from(window) || query != self.query,
+            _ => true,
+        }
+    }
+
     /// The original local file, excluding embedded data, databases and query results.
     pub fn linked_file(&self) -> Option<&str> {
         if self.embedded.is_some() || self.postgis.is_some() || self.mysql.is_some() || self.sqlserver.is_some() {
@@ -1146,6 +1185,8 @@ impl SourceLayer {
 
     /// Clears a recovered failure, retaining any unresolved window-numbering refusal.
     pub fn clear_error(&mut self) {
+        // Counted only with one to clear: a whole-source draw clears on every frame.
+        self.recovered = self.recovered.wrapping_add(u64::from(self.error.is_some()));
         self.schema_refused = false;
         self.error = self.row_order_refused.then(|| window::ROW_ORDER_REFUSAL.to_string());
         self.error_said = None;
@@ -2095,8 +2136,122 @@ impl SourceLayer {
         handles && openings && self.path == other.path && self.table == other.table
     }
 
+    /// On a copy made to be drawn elsewhere: leaves to the layer it was copied from what that one
+    /// had still to say, so [`SourceLayer::take_noted`] gives back only what the copy's own reads
+    /// noted, and nothing the layer has said or got over since.
+    pub fn leave_unsaid(&mut self) {
+        self.unread_dates = Tally::default();
+        self.rounded_dates = Tally::default();
+        self.null_text = Tally::default();
+        self.not_utf8 = Tally::default();
+        self.read_notes.clear();
+        self.error_said.clone_from(&self.error);
+        self.shared = (self.history(), self.error.clone());
+        self.display_read_said = self.reads;
+    }
+
+    /// Takes what the open of `copy` gave it, when this layer hadn't opened its source, or waits
+    /// for an open the copy took first.
+    fn take_open(&mut self, copy: &mut SourceLayer) {
+        // An open both wait for lands in one slot, which the copy may have taken first.
+        let landed = self.opening.as_ref().filter(|_| self.handle.is_none()).and_then(|slot| slot.lock().ok()?.clone());
+        let shared = match (&landed, &copy.handle) {
+            (Some(Ok(a)), Some(b)) => Arc::ptr_eq(a, b),
+            (Some(Err(e)), None) => copy.opening.is_none() && copy.error.as_ref() == Some(e),
+            _ => false,
+        };
+        let unopened = self.handle.is_none() && self.opening.is_none() && self.error.is_none();
+        if shared || (unopened && self.path == copy.path && self.table == copy.table) {
+            self.opening = None;
+            self.handle.clone_from(&copy.handle);
+            self.conversion_info.clone_from(&copy.conversion_info);
+            self.conversion_fallback = copy.conversion_fallback.take();
+            self.conversion_notes_unsaid = std::mem::take(&mut copy.conversion_notes_unsaid);
+            (self.login, self.schema_refused) = (copy.login, copy.schema_refused);
+        }
+    }
+
+    /// Takes what reads on `copy` (a copy of this layer's source, drawn elsewhere, with the project
+    /// unchanged since) noted, for this one to say under its own marks of what is already said:
+    /// dates and text its reads couldn't give, their other notes, a failure and what its open gave.
+    /// Nothing is taken from a copy of another opening. A read that worked on the copy clears the
+    /// failure the two shared. Whether the copy holds a window whose ambiguous areas are still to
+    /// be said, `areas` saying the layer shows areas: one whose read counted some, that neither
+    /// this layer holds nor the last one a copy gave. As with the map view's own reads, a window
+    /// come back to after another is said again.
+    pub fn take_noted(&mut self, copy: &mut SourceLayer, areas: bool) -> bool {
+        self.take_open(copy);
+        if !self.same_opening(copy) {
+            return false;
+        }
+        let (unread, rounded) = (std::mem::take(&mut copy.unread_dates), std::mem::take(&mut copy.rounded_dates));
+        if !self.unread_dates_said {
+            self.unread_dates.take_in(unread);
+        }
+        if !self.rounded_dates_said {
+            self.rounded_dates.take_in(rounded);
+        }
+        let null_text = std::mem::take(&mut copy.null_text);
+        if !self.null_text_said {
+            self.null_text.take_in(null_text);
+        }
+        let not_utf8 = std::mem::take(&mut copy.not_utf8);
+        if !self.not_utf8_said && !not_utf8.is_empty() {
+            // As [`SourceLayer::saw_not_utf8`]: counts of another encoding aren't added up.
+            if self.not_utf8_in != copy.not_utf8_in {
+                self.not_utf8 = Tally::default();
+                self.not_utf8_in = copy.not_utf8_in;
+            }
+            self.not_utf8.take_in(not_utf8);
+        }
+        self.saw_read_notes(&copy.take_read_notes());
+        // Once for each failure of the copy, which may be drawn again.
+        if let Some(error) = copy.error_unsaid() {
+            self.error = Some(error);
+            // A refusal of the layer's fields comes with its error; one the layer holds stays.
+            self.schema_refused |= copy.schema_refused;
+            copy.shared = (self.history(), self.error.clone());
+        }
+        // A recovery of the copy's, by a read or by a whole-source draw that reads no window. Not
+        // of a failure the layer had since: the copy says nothing of that.
+        if copy.error.is_none() && self.error.is_some() && (self.history(), &self.error) == (copy.shared.0, &copy.shared.1) {
+            self.clear_error();
+        }
+        if !copy.take_display_window() {
+            return false;
+        }
+        // A copy kept across redraws can fail as it did before, after this layer got over it.
+        if let Some(error) = &copy.error
+            && self.error.is_none()
+        {
+            self.error = Some(error.clone());
+            self.schema_refused |= copy.schema_refused;
+            copy.shared = (self.history(), self.error.clone());
+        }
+        let Some(read) = copy.window.as_ref().map(WindowKey::from) else { return false };
+        // Only a read that counted ambiguous areas shows any: asked of the read itself, as the
+        // failure kept doesn't tell what it gave (a refused row numbering outlives later reads).
+        if !areas || copy.area_counts.rings == 0 {
+            return false;
+        }
+        let noted = Some((read, copy.query.clone()));
+        let held = self.error.is_none() && self.query == copy.query && self.window.as_ref().map(WindowKey::from) == Some(read);
+        if held || self.noted_window == noted {
+            return false;
+        }
+        // Only a window given as news: one this layer holds may still be waiting for its own check.
+        self.noted_window = noted;
+        true
+    }
+
+    /// The reads installed and the failures cleared: whether either moved since a copy was made.
+    fn history(&self) -> (u64, u64) {
+        (self.reads, self.recovered)
+    }
+
     /// Forgets the window, so the next view reads again (after the source changes).
     pub fn reset(&mut self) {
+        self.noted_window = None;
         self.render_lod = Default::default();
         self.render_view = Default::default();
         self.render_drawn = Default::default();
@@ -2508,6 +2663,9 @@ impl SourceLayer {
             limit: _,
             reads: _,
             display_read_said: _,
+            noted_window: _,
+            recovered: _,
+            shared: _,
             area_counts: _,
             area_features: _,
             conversion_info: _,
@@ -2586,6 +2744,238 @@ impl SourceLayer {
 
 #[cfg(test)]
 mod tests {
+    /// An open that failed in a shared slot, and what a copy's own open said, go to the layer.
+    #[test]
+    fn a_layer_takes_the_whole_outcome_of_an_open_its_copy_took() {
+        let slot = super::OpeningState::new();
+        let mut live = super::SourceLayer { opening: Some(slot.clone()), ..Default::default() };
+        let mut copy = live.clone();
+        *slot.lock().unwrap() = Some(Err("refused".into()));
+        (copy.opening, copy.error, copy.login) = (None, Some("refused".into()), true);
+        live.take_noted(&mut copy, true);
+        assert!(!live.is_pending() && live.login);
+        assert_eq!(live.error.as_deref(), Some("refused"));
+        let mut live = super::SourceLayer::default();
+        let mut copy = live.clone();
+        (copy.error, copy.login, copy.conversion_fallback) = (Some("log in".into()), true, Some("saved copy".into()));
+        live.take_noted(&mut copy, true);
+        assert!(live.login);
+        assert_eq!(live.take_conversion_fallback().as_deref(), Some("saved copy"));
+    }
+
+    /// A copy that holds no window for a moment doesn't make the one it read before news again.
+    #[test]
+    fn a_window_given_as_news_isnt_news_after_a_copy_held_none() {
+        let mut live = super::SourceLayer::default();
+        let mut copy = live.clone();
+        copy.area_counts = ambiguous();
+        let extent = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+        let window = super::Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, own: None };
+        (copy.window, copy.reads) = (Some(window), 1);
+        assert!(live.take_noted(&mut copy, true));
+        (copy.window, copy.reads) = (None, 2);
+        live.take_noted(&mut copy, true);
+        (copy.window, copy.reads) = (Some(window), 3);
+        assert!(!live.take_noted(&mut copy, true));
+        // Nor is holding none, beside a layer that holds one, which keeps what was given.
+        live.window = Some(super::Window { extent: rustgis_geom::Extent::new(2.0, 2.0, 3.0, 3.0), ..window });
+        (copy.window, copy.reads) = (None, 4);
+        assert!(!live.take_noted(&mut copy, true));
+        (copy.window, copy.reads) = (Some(window), 5);
+        assert!(!live.take_noted(&mut copy, true));
+        (live.window, live.reads) = (Some(window), 1);
+        assert!(!live.take_display_news());
+        // Gone elsewhere and come back, the layer says it as the map view alone would.
+        assert!(looks(&mut live, a_window(5.0), 2));
+        assert!(looks(&mut live, window, 3));
+        // Read by another query, a window a copy gave is looked at.
+        let mut live = super::SourceLayer::default();
+        assert!(
+            live.take_noted(
+                &mut super::SourceLayer { window: Some(window), reads: 1, area_counts: ambiguous(), ..Default::default() },
+                true
+            )
+        );
+        live.set_query(Some("1 = 1"), &[], &Default::default());
+        assert!(looks(&mut live, window, 1));
+    }
+
+    /// What a read that found a ring whose area is ambiguous counted.
+    fn ambiguous() -> super::AmbiguousAreas {
+        super::AmbiguousAreas { rings: 1, features: 1 }
+    }
+
+    fn a_window(west: f64) -> super::Window {
+        let extent = rustgis_geom::Extent::new(west, 0.0, west + 1.0, 1.0);
+        super::Window { extent, complete: true, whole: false, matched: 0, kept: 0, filtered: false, own: None }
+    }
+
+    /// Whether the layer, holding `window` as its read `reads`, looks at it.
+    fn looks(live: &mut super::SourceLayer, window: super::Window, reads: u64) -> bool {
+        (live.window, live.reads) = (Some(window), reads);
+        live.take_display_news()
+    }
+
+    /// A window a copy couldn't read, or showed on a layer with no area to say, isn't marked as
+    /// looked at.
+    #[test]
+    fn only_a_window_read_for_areas_is_marked_as_looked_at() {
+        // A numbering refusal stays through a later read that fails, which showed nothing.
+        for (areas, error, refused) in
+            [(true, Some("gone".to_string()), false), (false, None, false), (true, Some("gone".to_string()), true)]
+        {
+            let mut live = super::SourceLayer::default();
+            let mut copy = live.clone();
+            (copy.window, copy.reads, copy.error, copy.row_order_refused) = (Some(a_window(0.0)), 1, error.clone(), refused);
+            if !areas {
+                copy.area_counts = ambiguous();
+            }
+            assert!(!live.take_noted(&mut copy, areas), "areas: {areas}, error: {error:?}");
+            live.clear_error();
+            assert!(looks(&mut live, a_window(0.0), 1), "areas: {areas}, error: {error:?}");
+        }
+        // A whole-source draw after that failed read puts the refusal back as the failure, over a
+        // window that counted nothing.
+        let mut live = super::SourceLayer::default();
+        let mut copy = live.clone();
+        (copy.window, copy.reads, copy.row_order_refused) = (Some(a_window(0.0)), 1, true);
+        copy.error = Some("gone".into());
+        copy.clear_whole_draw_error();
+        assert!(!live.take_noted(&mut copy, true));
+        // The refusal itself keeps the rows the read gave.
+        let mut live = super::SourceLayer::default();
+        let mut copy = live.clone();
+        (copy.window, copy.reads, copy.row_order_refused) = (Some(a_window(0.0)), 1, true);
+        copy.error = Some(super::window::ROW_ORDER_REFUSAL.into());
+        copy.area_counts = ambiguous();
+        assert!(live.take_noted(&mut copy, true));
+    }
+
+    /// A window the layer holds as a failed read, or by another query, showed it nothing of the
+    /// copy's.
+    #[test]
+    fn a_window_the_layer_holds_otherwise_is_news_from_a_copy() {
+        let failed = super::SourceLayer { window: Some(a_window(0.0)), error: Some("gone".into()), ..Default::default() };
+        let mut other = super::SourceLayer { window: Some(a_window(0.0)), ..Default::default() };
+        other.set_query(Some("1 = 1"), &[], &Default::default());
+        other.window = Some(a_window(0.0));
+        for mut live in [failed, other] {
+            let mut copy = super::SourceLayer { window: Some(a_window(0.0)), reads: 1, area_counts: ambiguous(), ..Default::default() };
+            assert!(live.take_noted(&mut copy, true));
+        }
+    }
+
+    /// A failure back after a recovery that read no window, as a whole-source draw's, isn't the
+    /// one a copy made before it shares.
+    #[test]
+    fn a_copys_working_read_leaves_a_failure_back_after_a_whole_draw_recovered() {
+        let mut live = super::SourceLayer { error: Some("gone".into()), ..Default::default() };
+        let mut copy = live.clone();
+        copy.leave_unsaid();
+        live.clear_whole_draw_error();
+        live.error = Some("gone".into());
+        (copy.error, copy.reads) = (None, copy.reads + 1);
+        live.take_noted(&mut copy, false);
+        assert_eq!(live.error.as_deref(), Some("gone"));
+    }
+
+    /// A recovery by a whole-source draw reads no window, and still clears the failure shared.
+    #[test]
+    fn a_copys_whole_draw_recovery_clears_the_failure_it_shared() {
+        let mut live = super::SourceLayer { error: Some("gone".into()), ..Default::default() };
+        let mut copy = live.clone();
+        copy.leave_unsaid();
+        copy.clear_whole_draw_error();
+        live.take_noted(&mut copy, false);
+        assert_eq!(live.error, None);
+    }
+
+    /// A failure a copy gives with its refusal of the layer's fields carries the refusal.
+    #[test]
+    fn a_failure_a_copy_gives_brings_its_schema_refusal() {
+        let mut ds = rustgis_data::Dataset::new("p", rustgis_data::GeometryType::Point, Vec::new());
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), Vec::new());
+        let dir = Dir::new("refusal");
+        let shp = dir.0.join("p.shp");
+        rustgis_data::io::write_path(&ds, &shp).unwrap();
+        let mut live = super::SourceLayer { path: Some(shp.display().to_string()), ..Default::default() };
+        live.open().unwrap();
+        let mut copy = live.clone();
+        (copy.error, copy.schema_refused) = (Some("fields differ".into()), true);
+        live.take_noted(&mut copy, false);
+        assert_eq!(live.error.as_deref(), Some("fields differ"));
+        assert!(live.schema_refused);
+    }
+
+    /// Text read as null or not UTF-8, and other read notes, go back from a copy once.
+    #[test]
+    fn a_layer_takes_the_text_counts_and_notes_of_its_copy_once() {
+        let mut ds = rustgis_data::Dataset::new(
+            "t",
+            rustgis_data::GeometryType::Point,
+            vec![rustgis_data::Field::new("name", rustgis_data::FieldType::Text)],
+        );
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), vec![rustgis_data::Value::Text("a".into())]);
+        let dir = Dir::new("copy-counts");
+        let shp = dir.0.join("t.shp");
+        rustgis_data::io::write_path(&ds, &shp).unwrap();
+        let mut live = super::SourceLayer { path: Some(shp.display().to_string()), ..Default::default() };
+        live.open().unwrap();
+        let mut copy = live.clone();
+        let window = rustgis_geom::Extent::new(0.0, 0.0, 1.0, 1.0);
+        let (mut null, mut other, mut notes) = (0, 0, 0);
+        for _ in 0..3 {
+            copy.saw_null_text(&window, &[2]);
+            copy.saw_not_utf8(&window, &[3]);
+            copy.saw_read_notes(&["a note".into()]);
+            live.take_noted(&mut copy, true);
+            null += usize::from(live.take_null_text().is_some());
+            other += usize::from(live.take_not_utf8().is_some());
+            notes += live.take_read_notes().len();
+        }
+        assert_eq!((null, other, notes), (1, 1, 1));
+    }
+
+    /// A temporary directory of its own, removed when dropped.
+    struct Dir(std::path::PathBuf);
+
+    impl Dir {
+        fn new(tag: &str) -> Dir {
+            let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+            let dir = std::env::temp_dir().join(format!("rustgis-{tag}-{}-{nanos}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            Dir(dir)
+        }
+    }
+
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A layer whose open is still to be taken from its slot takes what a copy that took it noted.
+    #[test]
+    fn a_layer_still_to_take_a_shared_open_takes_what_its_copy_noted() {
+        let mut ds = rustgis_data::Dataset::new("p", rustgis_data::GeometryType::Point, Vec::new());
+        ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.0, 0.0))), Vec::new());
+        let dir = Dir::new("shared-open");
+        let shp = dir.0.join("p.shp");
+        rustgis_data::io::write_path(&ds, &shp).unwrap();
+        let mut opened = super::SourceLayer { path: Some(shp.display().to_string()), ..Default::default() };
+        opened.open().unwrap();
+        let handle = opened.handle.clone().unwrap();
+        let slot = super::OpeningState::new();
+        let mut live = super::SourceLayer { opening: Some(slot.clone()), ..Default::default() };
+        let mut copy = live.clone();
+        *slot.lock().unwrap() = Some(Ok(handle.clone()));
+        (copy.opening, copy.handle) = (None, Some(handle));
+        copy.saw_read_notes(&["a note".into()]);
+        live.take_noted(&mut copy, true);
+        assert!(live.is_open() && !live.is_pending());
+        assert_eq!(live.take_read_notes().len(), 1);
+    }
+
     /// A failed window read followed by successful whole drawing cannot erase its numbering refusal.
     #[test]
     fn row_number_refusal_survives_a_failed_read_and_recovered_draw() {

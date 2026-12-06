@@ -3187,7 +3187,7 @@ impl Session {
                 for note in layer.source.as_mut().map(|source| source.take_read_notes()).unwrap_or_default() {
                     dates.push(note.prefixed(&layer.name));
                 }
-                if layer.source.as_mut().is_some_and(|source| source.take_display_window()) {
+                if layer.source.as_mut().is_some_and(|source| source.take_display_news()) {
                     landed.push(&*layer);
                 }
             }

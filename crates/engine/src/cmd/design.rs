@@ -88,7 +88,7 @@ pub struct EditCounts {
 }
 
 /// Whether a retained display expression reads area; stale field references do not count.
-fn has_area_display(l: &rustgis_map::Layer) -> bool {
+pub(crate) fn has_area_display(l: &rustgis_map::Layer) -> bool {
     let uses_area =
         |text: &str| rustgis_data::query::parse_fields(text, &l.dataset).is_ok_and(|expr| rustgis_data::query::uses_area(&expr));
     let by = &l.symbol_by;

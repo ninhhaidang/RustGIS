@@ -6,6 +6,72 @@ use rustgis_map::layout::Layout;
 use rustgis_render::ShadowsSaid;
 use rustgis_render::layout::{PageInfo, TextLoss};
 
+use crate::Session;
+use crate::undo_memory::ReadRows;
+
+/// A copy of the project's maps, for a page drawn away from them. What drawing it notes in its
+/// layers goes back to the session with [`Session::land_noted`].
+pub struct PageMaps {
+    maps: Vec<Map>,
+    /// The project and revision copied ([`Session::opened`] and [`Session::revision`]): every
+    /// command, undo and redo moves them, and a copy made before gives nothing back.
+    made: (u64, u64),
+    /// Rows the copy shares stay counted while it holds them, should the session let them go.
+    _retained: ReadRows,
+}
+
+impl PageMaps {
+    pub fn maps_mut(&mut self) -> &mut [Map] {
+        &mut self.maps
+    }
+}
+
+impl Session {
+    /// A copy of the maps to draw a page on. Its streamed layers keep the window they hold and
+    /// read for themselves from then on ([`Map::detach_reads`]); what they had still to say
+    /// stays with the session.
+    pub fn page_maps(&self) -> PageMaps {
+        let retained = self.undo_memory.readers().retain(crate::undo_memory::allocations(&self.project));
+        let mut maps = self.project.maps.clone();
+        for m in &mut maps {
+            m.detach_reads();
+            for source in m.layers.iter_mut().filter_map(|l| l.source.as_mut()) {
+                source.leave_unsaid();
+            }
+        }
+        PageMaps { maps, made: (self.opened, self.revision), _retained: retained }
+    }
+
+    /// Takes what drawing `copy` noted in its layers' sources to the live layers, and says it.
+    /// What was noted leaves the copy, so landing it again after another drawing says nothing
+    /// twice; a layer removed or opened anew since keeps its own. Nothing is taken from a copy
+    /// made before the project changed: a new copy reads again.
+    pub fn land_noted(&mut self, copy: &mut PageMaps) {
+        // What the layers still had to say comes first: what the copy noted may replace it.
+        self.notice_landed_pixels();
+        if copy.made != (self.opened, self.revision) {
+            return;
+        }
+        let mut shown = Vec::new();
+        for layer in copy.maps.iter_mut().flat_map(|m| &mut m.layers) {
+            let instance = layer.instance_id();
+            let areas = layer.source.is_some() && crate::cmd::design::has_area_display(layer);
+            let live = self.project.maps.iter_mut().flat_map(|m| &mut m.layers).find(|l| l.instance_id() == instance);
+            if let Some(live) = live.and_then(|l| l.source.as_mut())
+                && let Some(source) = &mut layer.source
+                && live.take_noted(source, areas)
+            {
+                shown.push(&*layer);
+            }
+        }
+        if let Some(message) = crate::cmd::design::display_area_messages(shown.into_iter()) {
+            self.notify(message, false);
+        }
+        // Then what the copy's reads noted, now the layers hold it.
+        self.notice_landed_pixels();
+    }
+}
+
 /// A page drawn for the Layout view.
 pub struct ViewPage {
     pub pixmap: tiny_skia::Pixmap,
