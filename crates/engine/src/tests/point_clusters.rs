@@ -1,0 +1,194 @@
+//! A point layer drawn as clusters (#882 piece 8c): `layer.aggregation`'s `cluster` shape, how it
+//! is saved, and what requires `point-clusters`.
+
+use super::*;
+use rustgis_map::Rgba;
+use rustgis_map::effects::Cluster;
+
+fn cluster(s: &Session, name: &str) -> Option<Cluster> {
+    s.map().layer_by_name(name).and_then(|l| l.aggregation.as_ref()).and_then(|a| a.cluster.clone())
+}
+
+fn requires(s: &Session) -> Option<serde_json::Value> {
+    serde_json::to_value(&s.project).unwrap().get("requires").cloned()
+}
+
+#[test]
+fn a_point_layer_draws_as_clusters() {
+    let mut s = world();
+    // QGIS's defaults: 3 mm apart, a 4 mm circle in its points' colour, the number in white.
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster"})).unwrap();
+    assert_eq!(cluster(&s, "Cities"), Some(Cluster::default()));
+    assert_eq!(requires(&s), Some(json!(["point-clusters"])));
+    // Each key changes only itself.
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster", "distance": 20, "fill": "#2850C8"})).unwrap();
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster", "symbolSize": 16, "outline": "#FFFFFF", "count": "#000000"}))
+        .unwrap();
+    let c = cluster(&s, "Cities").unwrap();
+    assert_eq!((c.distance, c.size), (20.0, 16.0));
+    assert_eq!((c.fill, c.outline, c.count), (Some(Rgba::rgb(0x28, 0x50, 0xC8)), Rgba::rgb(255, 255, 255), Some(Rgba::rgb(0, 0, 0))));
+    // No number, then the default one again; a null fill is the points' own colour again.
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster", "count": false, "fill": null})).unwrap();
+    assert_eq!((cluster(&s, "Cities").unwrap().count, cluster(&s, "Cities").unwrap().fill), (None, None));
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster", "count": true})).unwrap();
+    assert_eq!(cluster(&s, "Cities").unwrap().count, Cluster::default().count);
+    // Refused, changing nothing.
+    let before = cluster(&s, "Cities");
+    for (bad, says) in [
+        (json!({"distance": 0}), "distance is 1 to 200 points"),
+        (json!({"distance": 500}), "distance is 1 to 200 points"),
+        (json!({"distance": "near"}), "distance is a number"),
+        (json!({"symbolSize": 2}), "symbolSize is 4 to 100 points"),
+        (json!({"fill": "blue"}), "fill must be #RRGGBB"),
+        (json!({"outline": 3}), "outline must be #RRGGBB"),
+        (json!({"count": "yes"}), "count is a colour"),
+        (json!({"radius": 20}), "radius is for another shape: clusters don't take it"),
+        (json!({"size": 20}), "size is for another shape: clusters don't take it"),
+    ] {
+        let mut p = bad.clone();
+        p["layer"] = json!("Cities");
+        p["shape"] = json!("cluster");
+        let err = s.run("layer.aggregation", &p).unwrap_err().to_string();
+        assert!(err.contains(says), "{bad}: {err}");
+        assert_eq!(cluster(&s, "Cities"), before, "{bad}");
+    }
+    // Other shapes don't take its keys.
+    for shape in ["hexagon", "heatmap", "none"] {
+        let err = s.run("layer.aggregation", &json!({"layer": "Cities", "shape": shape, "distance": 9})).unwrap_err().to_string();
+        assert!(err.contains("distance is for another shape"), "{shape}: {err}");
+    }
+    // Only point layers.
+    let err = s.run("layer.aggregation", &json!({"layer": "Countries", "shape": "cluster"})).unwrap_err().to_string();
+    assert!(err.contains("point layers"), "{err}");
+    // Saved, it reads back.
+    let saved = serde_json::to_value(&s.project).unwrap();
+    let read = Project::from_json(&saved.to_string()).unwrap();
+    let layer = read.maps[0].layers.iter().find(|l| l.name == "Cities").unwrap();
+    assert_eq!(layer.aggregation.as_ref().and_then(|a| a.cluster.clone()), cluster(&s, "Cities"));
+    // A heat map or bins in its place keep no cluster, nor require it; undo brings it back.
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "heatmap"})).unwrap();
+    assert!(cluster(&s, "Cities").is_none());
+    assert_eq!(requires(&s), Some(json!(["heat-map"])));
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "square", "size": 30})).unwrap();
+    assert!(cluster(&s, "Cities").is_none() && requires(&s).is_none());
+    s.run("edit.undo", &json!({})).unwrap();
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(cluster(&s, "Cities"), before, "undoes");
+}
+
+#[test]
+fn a_files_clusters_read_back() {
+    // The fixture (`point_clusters.rgis`) reads back as saved, saying nothing.
+    let mut fixture = Project::from_json(include_str!("../../../../schema/fixtures/point_clusters.rgis")).unwrap();
+    assert!(fixture.take_read_notices(&crate::project::ALL_PARTS).is_empty());
+    let c = fixture.maps[0].layers[0].aggregation.as_ref().and_then(|a| a.cluster.clone()).unwrap();
+    assert_eq!((c.distance, c.size, c.fill), (12.0, 14.0, Some(Rgba::rgb(40, 90, 200))));
+    assert_eq!(serde_json::to_value(&fixture).unwrap()["requires"], json!(["point-clusters"]));
+    // A cluster saved by hand out of range draws within it.
+    let wide = Cluster { distance: 1e9, size: f64::NAN, ..c };
+    assert_eq!(wide.drawn(), (200.0, Cluster::default().size));
+}
+
+#[test]
+fn saved_clusters_are_required_by_name() {
+    let s = world();
+    let required = |command: &str, params: serde_json::Value| {
+        let mut project = s.project.clone();
+        project.tasks =
+            vec![serde_json::from_value(json!({"name": "T", "steps": [{"title": "T", "command": command, "params": params}]})).unwrap()];
+        serde_json::to_value(&project).unwrap().get("requires").cloned()
+    };
+    assert_eq!(required("layer.aggregation", json!({"layer": "Cities", "shape": "cluster"})), Some(json!(["point-clusters"])));
+    let script = json!({"script": "layer.aggregation {\"layer\": \"Cities\", \"shape\": \"cluster\", \"distance\": 30}"});
+    assert_eq!(required("script.run", script), Some(json!(["point-clusters"])));
+    let mut clustered = world();
+    clustered.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster"})).unwrap();
+    let text = serde_json::to_string(&clustered.project).unwrap();
+    assert_eq!(required("map.import", json!({"text": text})), Some(json!(["point-clusters"])));
+}
+
+/// Clusters draw the points alone with what they carry: a diagram or sizes by a field don't say
+/// they are hidden, as they do under bins.
+#[test]
+fn clusters_say_nothing_of_diagrams_or_sizes() {
+    let mut s = world();
+    s.run("layer.diagram", &json!({"layer": "Cities", "kind": "pie", "fields": ["pop_max"]})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster"})).unwrap();
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(!said.iter().any(|t| t.contains("doesn't show")), "{said:?}");
+    let mark = s.notice_mark();
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "hexagon"})).unwrap();
+    let said: Vec<String> = s.notices_since(mark).iter().map(|n| n.text.clone()).collect();
+    assert!(said.iter().any(|t| t.contains("diagram doesn't show")), "{said:?}");
+}
+
+/// A QGIS style with a renderer of its own takes a clustered layer's clusters away, as in QGIS,
+/// where the cluster renderer is the layer's renderer: said.
+#[test]
+fn a_qgis_renderer_replaces_the_clusters_said() {
+    let mut s = world();
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster"})).unwrap();
+    let qml = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/qml/renderer-singleSymbol.qml"),
+    )
+    .unwrap();
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "text": qml})).unwrap();
+    assert_eq!(s.map().layer_by_name("Cities").unwrap().aggregation, None, "{r}");
+    assert!(r["notes"].to_string().contains("the layer's point clusters, which its renderer takes the place of"), "{r}");
+    // A heat map style takes their place too, keeping none of their settings: said.
+    s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "cluster"})).unwrap();
+    let heat = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../map/testdata/qgis/generated/qml/renderer-heatmapRenderer-weight-field-faded.qml"),
+    )
+    .unwrap();
+    let r = s.run("style.importQgis", &json!({"layer": "Cities", "text": heat})).unwrap();
+    let a = s.map().layer_by_name("Cities").unwrap().aggregation.clone().unwrap();
+    assert!(a.heat.is_some() && a.cluster.is_none(), "{r}");
+    assert!(r["notes"].to_string().contains("which the style's heat map takes the place of"), "{r}");
+}
+
+/// A click on a cluster's circle selects all its points, a rectangle reaching it too; a click on
+/// a point alone selects it alone.
+#[test]
+fn a_click_on_a_cluster_selects_its_points() {
+    let mut s = world();
+    let geojson = r#"{"type":"FeatureCollection","features":[
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[10.0,0.0]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[10.05,0.0]}},
+        {"type":"Feature","properties":{},"geometry":{"type":"Point","coordinates":[40.0,0.0]}}]}"#;
+    s.run("layer.addDataText", &json!({"fileName": "wells.geojson", "text": geojson})).unwrap();
+    s.run("layer.aggregation", &json!({"layer": "wells", "shape": "cluster"})).unwrap();
+    let selected = |s: &Session| s.map().layer_by_name("wells").unwrap().selection.clone();
+    let r = s.run("select.atPoint", &json!({"lon": 10.025, "lat": 0.0})).unwrap();
+    assert_eq!(r["rows"], json!([0, 1]), "{r}");
+    assert_eq!(selected(&s), vec![0, 1]);
+    let r = s.run("select.atPoint", &json!({"lon": 40.0, "lat": 0.0})).unwrap();
+    assert_eq!((r["row"].clone(), r.get("rows")), (json!(2), None), "{r}");
+    assert_eq!(selected(&s), vec![2]);
+    s.run("select.byRect", &json!({"minLon": 9.9, "minLat": -0.5, "maxLon": 10.2, "maxLat": 0.5})).unwrap();
+    assert_eq!(selected(&s), vec![0, 1]);
+}
+
+/// Clusters edited by hand out of range open drawing, their distance and size held to their
+/// ranges, and say so; in range, nothing is said.
+#[test]
+fn hand_edited_clusters_out_of_range_are_said_on_open() {
+    let fixture: serde_json::Value = serde_json::from_str(include_str!("../../../../schema/fixtures/point_clusters.rgis")).unwrap();
+    let said = |text: &serde_json::Value| -> Vec<String> {
+        let mut p = Project::from_json(&text.to_string()).unwrap();
+        p.take_read_notices(&crate::project::ALL_PARTS).into_iter().map(|n| n.text.english()).collect()
+    };
+    assert!(!said(&fixture).iter().any(|t| t.contains("clusters' distance")));
+    let mut text = fixture.clone();
+    let layer = text["maps"][0]["layers"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|l| l["aggregation"]["cluster"].is_object())
+        .expect("a clustered layer in the fixture");
+    layer["aggregation"]["cluster"]["distance"] = json!(5000.0);
+    let said = said(&text);
+    assert!(said.iter().any(|t| t.contains("clusters' distance or symbol size is out of range")), "{said:?}");
+}

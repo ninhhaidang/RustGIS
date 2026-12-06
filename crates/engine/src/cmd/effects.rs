@@ -3,7 +3,7 @@
 //! shadows.
 
 use rustgis_data::GeometryType;
-use rustgis_map::effects::{Aggregation, Blend, DisplayFilter, Extrusion, HeatMap, ValueMask};
+use rustgis_map::effects::{Aggregation, Blend, Cluster, DisplayFilter, Extrusion, HeatMap, ValueMask};
 use serde_json::{Value, json};
 
 use super::layer::with;
@@ -124,6 +124,41 @@ fn judge_weight(text: &str, e: &rustgis_data::query::Expr, ds: &rustgis_data::Da
     };
     // Past the rows worked out, fields empty throughout them aren't taken as new: said, unchecked.
     if any || rows > WEIGHT_EXPRESSION_ROWS || filled() { nothing(quoted(text), WEIGHT_EXPRESSION_ROWS) } else { Weighing::Weighs }
+}
+
+/// A cluster setting from `layer.aggregation`'s keys, each left out keeping `c`'s (#882 piece 8c).
+fn cluster(p: &Value, mut c: Cluster) -> Result<Cluster, String> {
+    // Opened out of range (edited by hand): it starts from what it draws with.
+    (c.distance, c.size) = c.drawn();
+    let number = |k: &str| p.get(k).filter(|v| !v.is_null()).map(|v| v.as_f64().ok_or(format!("{k} is a number of points")));
+    if let Some(d) = number("distance") {
+        c.distance = d?;
+    }
+    if let Some(d) = number("symbolSize") {
+        c.size = d?;
+    }
+    let colour = |k: &str, v: &Value| v.as_str().and_then(rustgis_map::Rgba::from_hex).ok_or(format!("{k} must be #RRGGBB or #RRGGBBAA"));
+    match p.get("fill") {
+        None => {}
+        Some(Value::Null) => c.fill = None,
+        Some(v) => c.fill = Some(colour("fill", v)?),
+    }
+    match p.get("outline") {
+        None | Some(Value::Null) => {}
+        Some(v) => c.outline = colour("outline", v)?,
+    }
+    match p.get("count") {
+        None => {}
+        Some(Value::Null | Value::Bool(false)) => c.count = None,
+        Some(Value::Bool(true)) => c.count = c.count.or(Cluster::default().count),
+        Some(v) => {
+            c.count = Some(
+                colour("count", v).map_err(|_| "count is a colour (#RRGGBB or #RRGGBBAA), true, or false or null for none".to_string())?,
+            )
+        }
+    }
+    c.check()?;
+    Ok(c)
 }
 
 /// The heat map `layer.aggregation` sets on layer `id`: `heat` (the layer's current one, else
@@ -258,17 +293,20 @@ pub fn commands() -> Vec<C> {
             }
             let current = s.map().layer(id).and_then(|l| l.aggregation.clone());
             if p.get("shape").is_some_and(|v| !v.is_null() && !v.is_string()) {
-                return Err("shape is \"hexagon\", \"square\", \"heatmap\" or \"none\"".into());
+                return Err("shape is \"hexagon\", \"square\", \"heatmap\", \"cluster\" or \"none\"".into());
             }
             // A key the chosen shape doesn't take is refused, changing nothing.
             let given = |keys: &[&'static str]| keys.iter().copied().filter(|k| p.get(*k).is_some_and(|v| !v.is_null())).collect::<Vec<_>>();
+            const HEAT: [&str; 5] = ["radius", "radiusUnit", "weight", "max", "ramp"];
+            const CLUSTER: [&str; 5] = ["distance", "symbolSize", "fill", "outline", "count"];
             let (wrong, shape) = match ps(p, "shape") {
-                Some("heatmap") => (given(&["size"]), "a heat map doesn't"),
-                Some("hexagon" | "square") => (given(&["radius", "radiusUnit", "weight", "max", "ramp"]), "bins don't"),
-                // Aggregation off (or "shape" left out, which turns it off) takes no heat map key.
-                // `size` stays ignored there: the menu sent it with "none" before heat maps, so
-                // saved steps and scripts carry it.
-                Some("none") | None => (given(&["radius", "radiusUnit", "weight", "max", "ramp"]), "no aggregation doesn't"),
+                Some("heatmap") => (given(&[&["size"][..], &CLUSTER].concat()), "a heat map doesn't"),
+                Some("hexagon" | "square") => (given(&[HEAT, CLUSTER].concat()), "bins don't"),
+                Some("cluster") => (given(&[&["size"][..], &HEAT].concat()), "clusters don't"),
+                // Aggregation off (or "shape" left out, which turns it off) takes no heat map or
+                // cluster key. `size` stays ignored there: the menu sent it with "none" before heat
+                // maps, so saved steps and scripts carry it.
+                Some("none") | None => (given(&[HEAT, CLUSTER].concat()), "no aggregation doesn't"),
                 _ => (Vec::new(), ""),
             };
             if !wrong.is_empty() {
@@ -283,7 +321,12 @@ pub fn commands() -> Vec<C> {
                     let heat;
                     (heat, unchecked) = heat_map(s, p, id, current.as_ref().and_then(|a| a.heat.clone()).unwrap_or_default())?;
                     let (hexagons, size) = current.as_ref().map_or((true, 24.0), |a| (a.hexagons, a.size));
-                    Some(Aggregation { hexagons, size, heat: Some(heat) })
+                    Some(Aggregation { heat: Some(heat), ..Aggregation::bins(hexagons, size) })
+                }
+                Some("cluster") => {
+                    let start = current.as_ref().and_then(|a| a.cluster.clone()).unwrap_or_default();
+                    let (hexagons, size) = current.as_ref().map_or((true, 24.0), |a| (a.hexagons, a.size));
+                    Some(Aggregation { cluster: Some(cluster(p, start)?), ..Aggregation::bins(hexagons, size) })
                 }
                 Some(o) => return Err(format!("unknown aggregation shape '{o}'")),
             };
@@ -300,7 +343,7 @@ pub fn commands() -> Vec<C> {
         .effects(crate::policy::Effects::NONE)
         .when(need_feature_layer)
         .params(
-            r#"{"layer"?, "shape": "hexagon"|"square"|"heatmap"|"none", "size"?: points (bins: 4 to 400, default 24), "radius"?: (heatmap: the kernel's radius; 1 to 200 points, or 0.01 to 1000000 metres; default 20 points), "radiusUnit"?: "points"|"metres" (heatmap: points stay the same size on the screen at every zoom, metres cover the same ground), "weight"?: expression|null (heatmap: each point's weight, in the language of queries: a numeric field's name, quoted when it holds a space ("\"Pop total\""), or an expression of fields; a weight that gives no number for any point is refused (said instead on a layer too large to read whole); a point whose weight is no number, or below 0, adds nothing; null: 1 each), "max"?: number|null (heatmap: the density drawn at the ramp's end, a lone point of weight 1 giving 1 at its centre; null: the densest place in the view), "ramp"?: colour ramp name (heatmap: default Inferno)} (heatmap: a key left out keeps the layer's current heat map setting, except that "radiusUnit" given without "radius" and changing the unit takes that unit's default radius (20 points or 1000 metres), and a stored radius or maximum out of range (a file edited by hand) is saved as drawn: the radius held to its range, a maximum not above 0 as null; "shape" left out removes the aggregation; a key of another shape (bins' "size", a heat map's keys, which "none" or no "shape" doesn't take either), given other than null, is refused)"#,
+            r#"{"layer"?, "shape": "hexagon"|"square"|"heatmap"|"cluster"|"none", "size"?: points (bins: 4 to 400, default 24), "distance"?: points (cluster: how near on the page a point must lie to a cluster's first point, across and down, to join it; 1 to 200, default 8.5, QGIS's 3 mm), "symbolSize"?: points (cluster: its circle's diameter; 4 to 100, default 11.3, QGIS's 4 mm), "fill"?: colour|null (cluster: its circle's fill; null: its points' own colour where they all have one, else the layer's first symbol's), "outline"?: colour (cluster: its circle's outline, default #232323), "count"?: colour|bool|null (cluster: the colour the number of its points is written in, default white; false or null: none), "radius"?: (heatmap: the kernel's radius; 1 to 200 points, or 0.01 to 1000000 metres; default 20 points), "radiusUnit"?: "points"|"metres" (heatmap: points stay the same size on the screen at every zoom, metres cover the same ground), "weight"?: expression|null (heatmap: each point's weight, in the language of queries: a numeric field's name, quoted when it holds a space ("\"Pop total\""), or an expression of fields; a weight that gives no number for any point is refused (said instead on a layer too large to read whole); a point whose weight is no number, or below 0, adds nothing; null: 1 each), "max"?: number|null (heatmap: the density drawn at the ramp's end, a lone point of weight 1 giving 1 at its centre; null: the densest place in the view), "ramp"?: colour ramp name (heatmap: default Inferno)} (heatmap and cluster: a key left out keeps the layer's current setting, except that "radiusUnit" given without "radius" and changing the unit takes that unit's default radius (20 points or 1000 metres), and a stored value out of range (a file edited by hand) is saved as drawn: a radius, distance or symbolSize held to its range, a maximum not above 0 as null; "shape" left out removes the aggregation; a key of another shape (bins' "size", a heat map's or clusters' keys, which "none" or no "shape" doesn't take either), given other than null, is refused)"#,
         ),
         C::new("layer.extrusion", "Layer Extrusion", "Style › Extrusion", extrusion)
             .roles(&[])

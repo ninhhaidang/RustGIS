@@ -1440,15 +1440,23 @@ impl Layer {
         kind != GeometryType::None && (self.geometry_type() == kind || self.geometry_kinds.contains(&self.dataset.features, kind))
     }
 
-    /// Whether the layer is drawn as clusters or a heat map in place of its points: only a point
-    /// layer is, whatever else carries the setting.
+    /// Whether the layer is drawn as bins or a heat map in place of its points: only a point
+    /// layer is, whatever else carries the setting. Clusters ([`Self::clusters`]) aren't: they
+    /// draw a point with no other near it.
     pub fn bins_points(&self) -> bool {
-        self.aggregation.is_some() && self.geometry_type() == GeometryType::Point
+        self.aggregation.as_ref().is_some_and(effects::Aggregation::hides_points) && self.geometry_type() == GeometryType::Point
+    }
+
+    /// The layer's clusters, if its points are drawn as clusters (#882 piece 8c): only a point
+    /// layer's, and not under a heat map.
+    pub fn clusters(&self) -> Option<&effects::Cluster> {
+        let a = self.aggregation.as_ref().filter(|a| a.heat.is_none())?;
+        a.cluster.as_ref().filter(|_| self.geometry_type() == GeometryType::Point)
     }
 
     /// Whether the layer's points, lines or polygons can be obstacles for labels (#3526, #3613,
     /// #3675): it has some and draws them (not a graphics layer, nor a point layer drawn as
-    /// clusters or a heat map, [`Self::bins_points`]), so an obstacle weight above 0 means something.
+    /// bins or a heat map, [`Self::bins_points`]), so an obstacle weight above 0 means something.
     /// The one rule for `labels.placement`'s `obstacleWeight` and the Labeling pane's row.
     pub fn takes_obstacle_weight(&self) -> bool {
         !self.graphics
@@ -2076,7 +2084,7 @@ impl Layer {
         let sized = self.size_by.as_ref().filter(|s| {
             symbol_by::SizeBy::applies_to(self)
                 // Only points are binned: lines keep their widths under an aggregation setting.
-                && !(self.aggregation.is_some() && self.geometry_type() == GeometryType::Point)
+                && !self.bins_points()
                 && self.dataset.field_index(&s.field).is_some()
                 // Only one that draws: an expression that doesn't parse is ignored on the map.
                 && if widths { !self.symbol_by.draws_stroke_width(&self.dataset) } else { !self.symbol_by.draws_size(&self.dataset) }
@@ -4007,6 +4015,15 @@ impl Map {
         self.hits_at(p, tol, scale, keep, true, 1).into_iter().next()
     }
 
+    /// As [`Map::hit`], with the rows a click selects: those of the cluster hit, all of them, when
+    /// it is a cluster's circle (#882 piece 8c), else the row hit; from the one grouping the hit
+    /// test makes.
+    pub fn hit_rows(&mut self, p: Coord, tol: f64, scale: f64, keep: impl Fn(&Layer) -> bool) -> Option<(u32, usize, Vec<usize>)> {
+        let mut cluster = None;
+        let (id, row) = self.hits_at_noting(p, tol, scale, keep, true, 1, &mut cluster).into_iter().next()?;
+        Some((id, row, cluster.unwrap_or_else(|| vec![row])))
+    }
+
     /// Every feature under a point in the visible layers `keep` accepts: top layer first and, in
     /// a layer, the one drawn on top first. At most `limit` of them; with `first_layer`, only
     /// those of the top layer with any. A shape whose kept box ([`Layer::projected_extents`]) is
@@ -4022,7 +4039,23 @@ impl Map {
         first_layer: bool,
         limit: usize,
     ) -> Vec<(u32, usize)> {
-        let (flat, key) = (self.flat(), self.projection.code());
+        self.hits_at_noting(p, tol, scale, keep, first_layer, limit, &mut None)
+    }
+
+    /// [`Map::hits_at`], noting in `first_cluster` the rows of the cluster the first hit is drawn
+    /// in, when it is a cluster's.
+    #[expect(clippy::too_many_arguments, reason = "hits_at's, and where to note the first hit's cluster")]
+    fn hits_at_noting(
+        &mut self,
+        p: Coord,
+        tol: f64,
+        scale: f64,
+        keep: impl Fn(&Layer) -> bool,
+        first_layer: bool,
+        limit: usize,
+        first_cluster: &mut Option<Vec<usize>>,
+    ) -> Vec<(u32, usize)> {
+        let (flat, key, res, clip) = (self.flat(), self.projection.code(), self.camera.res, self.view_clip());
         let mut out = Vec::new();
         // Top first, as drawn: a higher depth priority is above whatever the order.
         let mut order: Vec<usize> = (0..self.layers.len()).collect();
@@ -4040,6 +4073,20 @@ impl Map {
             let rows = l.drawn_rows(scale);
             let id = l.id;
             l.projected_in(&flat, &key);
+            // Clusters are drawn over the layer's points alone: a click on one reaches all its
+            // points, which aren't drawn themselves.
+            let (clustered, in_clusters) = drawn_clusters(l, &rows, res, scale, clip);
+            for (middle, radius, members) in clustered.iter().rev() {
+                if out.len() >= limit {
+                    break;
+                }
+                if (middle.0 - p.x).hypot(middle.1 - p.y) <= radius + tol {
+                    if out.is_empty() {
+                        *first_cluster = Some(members.clone());
+                    }
+                    out.extend(members.iter().map(|&row| (id, row)).take(limit - out.len()));
+                }
+            }
             let boxes = l.projected_extents();
             let hits = l
                 .projected_cache()
@@ -4049,12 +4096,29 @@ impl Map {
                 .filter(|(row, g)| {
                     // A point is measured sooner than its box.
                     let near = |g: &Geometry| matches!(g, Geometry::Point(_)) || boxes.get(*row).is_none_or(|e| box_may_hit(e, p, tol));
-                    rows.get(*row) == Some(&true) && g.as_ref().is_some_and(|g| near(g) && g.hit(p, tol))
+                    rows.get(*row) == Some(&true) && !in_clusters.contains(row) && g.as_ref().is_some_and(|g| near(g) && g.hit(p, tol))
                 })
                 .map(|(row, _)| (id, row));
-            out.extend(hits.take(limit - out.len()));
+            out.extend(hits.take(limit.saturating_sub(out.len())));
         }
         out
+    }
+
+    /// The rows of layer `id` drawn in its clusters of more than one point at this view and
+    /// `scale` (#882 piece 8c), which [`Map::hits_at`] and [`Map::hits_in`] reach by their
+    /// clusters' circles; none for a layer not drawn as clusters.
+    pub fn clustered_rows(&mut self, id: u32, scale: f64) -> std::collections::HashSet<usize> {
+        let (flat, key, res, clip) = (self.flat(), self.projection.code(), self.camera.res, self.view_clip());
+        let Some(l) = self.layer_mut(id).filter(|l| l.clusters().is_some()) else { return Default::default() };
+        let rows = l.drawn_rows(scale);
+        l.projected_in(&flat, &key);
+        drawn_clusters(l, &rows, res, scale, clip).1
+    }
+
+    /// View Clipping's centre (longitude/latitude) and distance in metres, when it is on: the
+    /// renderer draws nothing entirely beyond it ([`within_view_distance`]).
+    fn view_clip(&self) -> Option<(Coord, f64)> {
+        self.view.clip_distance.and_then(|d| Some((self.to_lonlat(self.camera.center)?, d)))
     }
 
     /// Layers eligible for map selection, including the visibility and scale of their groups.
@@ -4066,30 +4130,116 @@ impl Map {
     /// Rows of each selectable, visible layer inside a rectangle in the camera's coordinates. A
     /// shape whose kept box ([`Layer::projected_extents`]) misses it isn't read.
     pub fn hits_in(&mut self, e: &Extent, scale: f64) -> Vec<(u32, Vec<usize>)> {
-        let (flat, key) = (self.flat(), self.projection.code());
+        let (flat, key, res, clip) = (self.flat(), self.projection.code(), self.camera.res, self.view_clip());
         let mut out = Vec::new();
         for l in self.selectable_layers(scale) {
             // Only features drawn: the definition query and the display filters let them through.
             let rows = l.drawn_rows(scale);
             let id = l.id;
             l.projected_in(&flat, &key);
-            let boxes = l.projected_extents();
-            let hits: Vec<usize> = l
-                .projected_cache()
+            // A cluster the rectangle reaches brings all its points (#882 piece 8c).
+            let (clustered, in_clusters) = drawn_clusters(l, &rows, res, scale, clip);
+            let mut hits: Vec<usize> = clustered
                 .iter()
-                .enumerate()
-                .filter(|(r, g)| {
-                    rows.get(*r) == Some(&true)
-                        && g.as_ref().is_some_and(|g| boxes.get(*r).is_none_or(|b| b.intersects(e)) && g.intersects_extent(e))
-                })
-                .map(|(r, _)| r)
+                // (An empty rectangle, one the projection can't show, reaches none.)
+                .filter(|_| !e.is_empty())
+                // The rectangle's place nearest the circle's middle lies within its radius.
+                .filter(|(m, r, _)| (m.0.clamp(e.min_x, e.max_x) - m.0).hypot(m.1.clamp(e.min_y, e.max_y) - m.1) <= *r)
+                .flat_map(|(_, _, members)| members.iter().copied())
                 .collect();
+            let boxes = l.projected_extents();
+            hits.extend(
+                l.projected_cache()
+                    .iter()
+                    .enumerate()
+                    .filter(|(r, g)| {
+                        rows.get(*r) == Some(&true)
+                            && !in_clusters.contains(r)
+                            && g.as_ref().is_some_and(|g| boxes.get(*r).is_none_or(|b| b.intersects(e)) && g.intersects_extent(e))
+                    })
+                    .map(|(r, _)| r),
+            );
+            hits.sort_unstable();
             if !hits.is_empty() {
                 out.push((id, hits));
             }
         }
         out
     }
+}
+
+/// Leaves out of `rows` the features of `dataset` entirely beyond `d` metres of `centre` (the
+/// map's view distance, lon/lat): one reaching into it (its box's nearest point within the
+/// distance) is kept, one with no geometry isn't.
+#[expect(
+    clippy::disallowed_methods,
+    reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer, the map's hit tests and the map view test it alike"
+)]
+pub fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Dataset, centre: Coord, d: f64) {
+    // Each box in longitude/latitude, from the dataset's own coordinates: none is drawn when they
+    // can't be converted, as `Layer::projected_in` draws none.
+    let to = dataset.lonlat_conversion().ok();
+    for (r, keep) in rows.iter_mut().enumerate() {
+        if *keep {
+            let e = dataset.features.geometry(r).and_then(|g| to.as_ref().map(|t| t.feature_extent(&g.extent()))).filter(|e| !e.is_empty());
+            *keep = e.is_some_and(|e| {
+                let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
+                rustgis_geom::haversine_m(centre, near) <= d
+            });
+        }
+    }
+}
+
+/// A layer's clusters of more than one point as the map draws them at `res` map units a pixel
+/// (#882 piece 8c), grouped from its `rows` drawn in its projected copy (made first): each with its
+/// middle, its circle's radius (grown or shrunk with the map at `scale` under a reference scale,
+/// as its symbols are drawn) and its rows, in the order they were started; and all those rows.
+/// None for a layer not drawn as clusters.
+#[expect(clippy::type_complexity, reason = "each cluster's middle, radius and rows, and all their rows")]
+fn drawn_clusters(
+    l: &Layer,
+    rows: &[bool],
+    res: f64,
+    scale: f64,
+    clip: Option<(Coord, f64)>,
+) -> (Vec<((f64, f64), f64, Vec<usize>)>, std::collections::HashSet<usize>) {
+    let Some(c) = l.clusters() else { return Default::default() };
+    let (distance, size) = c.drawn();
+    // View Clipping leaves out what the renderer leaves out before grouping.
+    let clipped;
+    let rows = match clip {
+        Some((centre, d)) => {
+            let mut r = rows.to_vec();
+            within_view_distance(&mut r, &l.dataset, centre, d);
+            clipped = r;
+            &clipped[..]
+        }
+        None => rows,
+    };
+    let mut grouping = effects::ClusterGrouping::new(distance * res);
+    let mut went: Vec<(usize, usize)> = Vec::new();
+    for (row, g) in l.projected_cache().iter().enumerate() {
+        if rows.get(row) != Some(&true) {
+            continue;
+        }
+        if let Some(k) = g.as_ref().and_then(|g| effects::cluster_point(g)).and_then(|c| grouping.add(c.x, c.y)) {
+            went.push((row, k));
+        }
+    }
+    let groups = grouping.groups();
+    let mut members: Vec<Vec<usize>> = vec![Vec::new(); groups.len()];
+    let mut all = std::collections::HashSet::new();
+    for (row, k) in went {
+        if let (Some(g), Some(m)) = (groups.get(k), members.get_mut(k))
+            && g.count > 1
+        {
+            m.push(row);
+            all.insert(row);
+        }
+    }
+    let radius = size / 2.0 * res * f64::from(l.size_factor(scale));
+    let clusters = groups.iter().zip(members).filter(|(g, _)| g.count > 1).map(|(g, m)| (g.middle(), radius, m)).collect();
+    (clusters, all)
 }
 
 /// Whether a shape with the box `e` can be within `tol` of `p` ([`Geometry::hit`]): false only
@@ -5931,6 +6081,69 @@ mod tests {
         let mut l = long_line(1000);
         let full = l.projected().to_vec();
         assert_eq!(l.thinned_in(&flat, "mercator", 1e6), full[..]);
+    }
+
+    /// A click on a cluster's circle reaches all its points, which aren't drawn themselves, and a
+    /// rectangle reaching it selects them all (#882 piece 8c).
+    #[test]
+    fn a_cluster_is_hit_as_its_points() {
+        let mut m = Map::new("Map");
+        m.camera.res = 10.0;
+        let mut d = Dataset::new("towns", GeometryType::Point, vec![]);
+        // Two points 300 m apart (30 px), within 40 points of each other, and one 800 m off.
+        for x in [-150.0, 150.0, 800.0] {
+            d.push(Some(Geometry::Point(rustgis_geom::merc_to_lonlat(Coord::new(x, 0.0)))), vec![]);
+        }
+        let id = m.add_dataset(d);
+        let cluster = effects::Cluster { distance: 40.0, size: 10.0, ..effects::Cluster::default() };
+        m.layer_mut(id).unwrap().aggregation =
+            Some(effects::Aggregation { cluster: Some(cluster), ..effects::Aggregation::bins(true, 24.0) });
+        // Its circle, 50 m across the middle: both points.
+        let mut at = m.hits_at(Coord::new(20.0, 0.0), 5.0, 1e5, |_| true, false, 10);
+        at.sort_unstable();
+        assert_eq!(at, vec![(id, 0), (id, 1)]);
+        // Where a point in it lies, outside the circle: nothing, as nothing is drawn there.
+        assert_eq!(m.hit(Coord::new(150.0, 0.0), 5.0, 1e5, |_| true), None);
+        // The point alone is hit as before.
+        assert_eq!(m.hit(Coord::new(800.0, 0.0), 5.0, 1e5, |_| true), Some((id, 2)));
+        // A rectangle over the circle's edge selects both; one over a hidden point's place alone, none.
+        assert_eq!(m.hits_in(&Extent::new(40.0, -10.0, 100.0, 10.0), 1e5), vec![(id, vec![0, 1])]);
+        assert_eq!(m.hits_in(&Extent::new(100.0, -10.0, 200.0, 10.0), 1e5), vec![]);
+        // One by the circle's corner, inside its square but not the circle: none.
+        assert_eq!(m.hits_in(&Extent::new(40.0, 40.0, 45.0, 45.0), 1e5), vec![]);
+        // Its points' clicked members together, by any one of them.
+        assert_eq!(m.hit_rows(Coord::new(20.0, 0.0), 5.0, 1e5, |_| true).map(|(_, _, r)| r), Some(vec![0, 1]));
+        assert_eq!(m.hit_rows(Coord::new(800.0, 0.0), 5.0, 1e5, |_| true), Some((id, 2, vec![2])));
+        // An empty rectangle (one the projection can't show) reaches no cluster.
+        assert_eq!(m.hits_in(&Extent::EMPTY, 1e5), vec![]);
+        // Under a reference scale twice the map's, the circle is drawn twice as large: hit as drawn.
+        assert_eq!(m.hit(Coord::new(80.0, 0.0), 5.0, 1e5, |_| true), None);
+        m.layer_mut(id).unwrap().reference_scale = Some(2e5);
+        assert!(m.hit(Coord::new(80.0, 0.0), 5.0, 1e5, |_| true).is_some());
+        m.layer_mut(id).unwrap().reference_scale = None;
+        // Zoomed in until they part, each is its own again.
+        m.camera.res = 1.0;
+        assert_eq!(m.hit(Coord::new(150.0, 0.0), 5.0, 1e4, |_| true), Some((id, 1)));
+    }
+
+    /// View Clipping leaves out of the clusters what the renderer leaves out: a point drawn
+    /// alone, its neighbour beyond the distance, is hit alone.
+    #[test]
+    fn a_clipped_point_joins_no_cluster() {
+        let mut m = Map::new("Map");
+        m.camera.res = 10.0;
+        let mut d = Dataset::new("towns", GeometryType::Point, vec![]);
+        for x in [900.0, 1100.0] {
+            d.push(Some(Geometry::Point(rustgis_geom::merc_to_lonlat(Coord::new(x, 0.0)))), vec![]);
+        }
+        let id = m.add_dataset(d);
+        let cluster = effects::Cluster { distance: 40.0, size: 10.0, ..effects::Cluster::default() };
+        m.layer_mut(id).unwrap().aggregation =
+            Some(effects::Aggregation { cluster: Some(cluster), ..effects::Aggregation::bins(true, 24.0) });
+        assert_eq!(m.hit_rows(Coord::new(1000.0, 0.0), 5.0, 1e5, |_| true).map(|(_, _, r)| r), Some(vec![0, 1]));
+        m.view.clip_distance = Some(1000.0);
+        assert_eq!(m.hit_rows(Coord::new(900.0, 0.0), 5.0, 1e5, |_| true), Some((id, 0, vec![0])));
+        assert_eq!(m.hit(Coord::new(1000.0, 0.0), 5.0, 1e5, |_| true), None);
     }
 
     #[test]

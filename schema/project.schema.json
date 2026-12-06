@@ -1371,7 +1371,8 @@
           "raster-tone-curve",
           "shaded-relief-adapt",
           "heat-map",
-          "raster-relief-preset"
+          "raster-relief-preset",
+          "point-clusters"
         ],
         "type": "string"
       },
@@ -1554,7 +1555,8 @@
     "raster-tone-curve",
     "shaded-relief-adapt",
     "heat-map",
-    "raster-relief-preset"
+    "raster-relief-preset",
+    "point-clusters"
   ],
   "x-rustgis-reads-format": 2,
   "x-rustgis-writes-format": 2

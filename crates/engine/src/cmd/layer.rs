@@ -1031,8 +1031,9 @@ pub(crate) fn size_hidden_notice(s: &mut Session, id: u32) {
         .map()
         .layer(id)
         .filter(|l| {
-            // Only points are binned: a line layer kept under an aggregation setting draws its widths.
-            l.aggregation.is_some() && l.geometry_type() == GeometryType::Point && rustgis_map::symbol_by::SizeBy::applies_to(l)
+            // Only points are binned: a line layer kept under an aggregation setting draws its
+            // widths, and clusters draw the sizes of the points alone.
+            l.bins_points() && rustgis_map::symbol_by::SizeBy::applies_to(l)
         })
         .and_then(|l| {
             let by = l.size_by.as_ref()?;

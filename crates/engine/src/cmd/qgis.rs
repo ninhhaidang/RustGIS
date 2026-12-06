@@ -3443,6 +3443,18 @@ fn apply_style_to(s: &mut Session, id: u32, name: &str, style: &qgis::Style, rep
                 "the layer's heat map, which its renderer takes the place of: its points drawn with the style's symbols (the bins kept under the heat map aren't kept)",
             );
         }
+        if style.heat_replaces_clusters(l) {
+            report.approximated(
+                name,
+                "the layer's point clusters, which the style's heat map takes the place of (their settings aren't kept)",
+            );
+        }
+        if style.replaces_clusters(l) {
+            report.approximated(
+                name,
+                "the layer's point clusters, which its renderer takes the place of: its points drawn one by one with the style's symbols",
+            );
+        }
         style.apply(l);
         check_fields(l, name, &style.rules, style.categories_by.as_ref(), &style.bool_classes, report);
         if style.diagram.is_some() {

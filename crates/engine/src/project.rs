@@ -200,6 +200,7 @@ pub const CAPABILITIES: &[&str] = &[
     "shaded-relief-adapt",
     HEAT_MAP,
     "raster-relief-preset",
+    POINT_CLUSTERS,
 ];
 /// An offline area keeping the versions that lost a sync or a Bring Back
 /// (`OfflineArea::conflicts`, #2468): an older reader would save it again without them.
@@ -217,6 +218,9 @@ pub(crate) const PROJECT_OPEN_LAYOUT: &str = "project-open-layout";
 /// A point layer drawn as a heat map (`Aggregation::heat`, #882 piece 8b): an older reader would
 /// draw it as bins and save it so.
 pub(crate) const HEAT_MAP: &str = "heat-map";
+/// A point layer drawn as clusters (`Aggregation::cluster`, #882 piece 8c): an older reader would
+/// draw it as bins and save it so.
+pub(crate) const POINT_CLUSTERS: &str = "point-clusters";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
 /// Independent marker sizes alongside classified point colours (`Layer::size_by`).

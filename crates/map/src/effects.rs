@@ -130,12 +130,239 @@ pub struct Aggregation {
     /// `size` takes 24 points. A project saving one requires `heat-map`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub heat: Option<HeatMap>,
+    /// Drawn as clusters in place of bins (#882 piece 8c), when there is no heat map. `hexagons`
+    /// and `size` are kept as for a heat map. A project saving one requires `point-clusters`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cluster: Option<Cluster>,
 }
 
 impl Aggregation {
     /// Hexagon or square bins `size` points across.
     pub fn bins(hexagons: bool, size: f64) -> Self {
-        Aggregation { hexagons, size, heat: None }
+        Aggregation { hexagons, size, heat: None, cluster: None }
+    }
+
+    /// Whether the points are drawn as bins or a heat map, none of them on its own: clusters
+    /// draw the points that have no other near them.
+    pub fn hides_points(&self) -> bool {
+        self.heat.is_some() || self.cluster.is_none()
+    }
+}
+
+/// The nearest and farthest a cluster's points lie apart, and its symbol's smallest and largest
+/// size, in points on the page.
+pub const CLUSTER_DISTANCE_POINTS: (f64, f64) = (1.0, 200.0);
+pub const CLUSTER_SIZE_POINTS: (f64, f64) = (4.0, 100.0);
+
+/// Points drawn near one another on the page as one symbol, the number of them written on it, as
+/// QGIS's point cluster renderer draws them: in the layer's order, a point joins the cluster
+/// whose first point lies within `distance` of it across and down (the nearest by the cluster's
+/// middle, if more than one does), else it starts one. A cluster of one point draws that point
+/// with the layer's own symbol, its label and diagram; a cluster of more draws its symbol at the
+/// middle of its points. They are worked out again for every frame, so they follow the zoom.
+/// Identify and selection reach the points themselves.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Cluster {
+    /// How far apart, in points on the page ([`CLUSTER_DISTANCE_POINTS`]).
+    pub distance: f64,
+    /// The symbol's size, a circle's diameter in points ([`CLUSTER_SIZE_POINTS`]).
+    pub size: f64,
+    /// The symbol's fill; None: its points' own colour where they all have one, else the
+    /// layer's first symbol's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fill: Option<crate::Rgba>,
+    /// Its outline, half a point wide.
+    #[serde(default = "cluster_outline")]
+    pub outline: crate::Rgba,
+    /// The colour the number of its points is written in, at four fifths of its size; None: no
+    /// number.
+    #[serde(default = "cluster_count")]
+    pub count: Option<crate::Rgba>,
+}
+
+fn cluster_outline() -> crate::Rgba {
+    crate::Rgba::rgb(35, 35, 35)
+}
+
+fn cluster_count() -> Option<crate::Rgba> {
+    Some(crate::Rgba::rgb(255, 255, 255))
+}
+
+impl Default for Cluster {
+    /// QGIS 4.4.0's: 3 millimetres apart; a circle of 4 millimetres, outlined dark grey, its
+    /// number in white.
+    fn default() -> Self {
+        Cluster { distance: 3.0 * 72.0 / 25.4, size: 4.0 * 72.0 / 25.4, fill: None, outline: cluster_outline(), count: cluster_count() }
+    }
+}
+
+impl Cluster {
+    /// Why the settings can't be drawn, if they can't: a distance or a size outside its range.
+    pub fn check(&self) -> Result<(), String> {
+        let within = |v: f64, (lo, hi): (f64, f64)| v.is_finite() && (lo..=hi).contains(&v);
+        if !within(self.distance, CLUSTER_DISTANCE_POINTS) {
+            let (lo, hi) = CLUSTER_DISTANCE_POINTS;
+            return Err(format!("distance is {lo} to {hi} points"));
+        }
+        if !within(self.size, CLUSTER_SIZE_POINTS) {
+            let (lo, hi) = CLUSTER_SIZE_POINTS;
+            return Err(format!("symbolSize is {lo} to {hi} points"));
+        }
+        Ok(())
+    }
+
+    /// The distance and size drawn: the saved ones held to their ranges (a file edited by hand
+    /// may hold any number; not a number: the default).
+    pub fn drawn(&self) -> (f64, f64) {
+        let d = Cluster::default();
+        let hold = |v: f64, (lo, hi): (f64, f64), or: f64| if v.is_finite() { v.clamp(lo, hi) } else { or };
+        (hold(self.distance, CLUSTER_DISTANCE_POINTS, d.distance), hold(self.size, CLUSTER_SIZE_POINTS, d.size))
+    }
+}
+
+/// Points grouped into clusters as QGIS's point cluster renderer groups them, in a plane of any
+/// unit (a map's coordinates, or a picture's pixels): in the order they are added, a point joins
+/// the cluster whose first point lies within the distance of it across and down, the one whose
+/// middle is nearest when more do, else it starts one. The drawing ([`Cluster`]) and the map's
+/// hit tests ([`crate::Map::hits_at`], [`crate::Map::hits_in`]) group with it alike.
+pub struct ClusterGrouping {
+    distance: f64,
+    groups: Vec<ClusterAt>,
+    /// The last cluster started in each cell (cells `distance` across, by their first point),
+    /// and by cluster the one started before it in its cell: a chain per cell, with no list of
+    /// its own to hold.
+    cells: std::collections::HashMap<(i64, i64), usize, CellHash>,
+    before: Vec<usize>,
+}
+
+/// Hashes a cell's two indices with a multiply and a turn each, as FxHash does, from a seed
+/// drawn for each grouping: grouping looks up nine cells a point, every frame, and the standard
+/// hasher takes most of that time. The seed keeps a file's coordinates from being placed so
+/// that their cells collide, which would make the grouping quadratic.
+pub struct CellHash {
+    seed: u64,
+}
+
+impl Default for CellHash {
+    fn default() -> Self {
+        use std::hash::{BuildHasher, Hasher};
+        CellHash { seed: std::collections::hash_map::RandomState::new().build_hasher().finish() }
+    }
+}
+
+impl std::hash::BuildHasher for CellHash {
+    type Hasher = CellHasher;
+
+    fn build_hasher(&self) -> CellHasher {
+        CellHasher(self.seed)
+    }
+}
+
+/// The hasher of [`CellHash`].
+pub struct CellHasher(u64);
+
+impl std::hash::Hasher for CellHasher {
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.write_u64(u64::from(*b));
+        }
+    }
+
+    fn write_u64(&mut self, v: u64) {
+        self.0 = (self.0.rotate_left(5) ^ v).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+
+    fn write_i64(&mut self, v: i64) {
+        self.write_u64(v as u64);
+    }
+
+    fn finish(&self) -> u64 {
+        self.0
+    }
+}
+
+/// A cluster's first point, the sum of its points and how many it has.
+#[derive(Clone, Copy, Debug)]
+pub struct ClusterAt {
+    pub first: (f64, f64),
+    pub sum: (f64, f64),
+    pub count: u32,
+}
+
+impl ClusterAt {
+    /// The middle of its points, where its symbol is drawn.
+    pub fn middle(&self) -> (f64, f64) {
+        let n = self.count.max(1) as f64;
+        (self.sum.0 / n, self.sum.1 / n)
+    }
+}
+
+impl ClusterGrouping {
+    /// Grouping at `distance` in the plane's unit (held above 0).
+    pub fn new(distance: f64) -> Self {
+        let distance = if distance.is_finite() && distance > 0.0 { distance } else { f64::MIN_POSITIVE };
+        ClusterGrouping { distance, groups: Vec::new(), cells: Default::default(), before: Vec::new() }
+    }
+
+    /// Adds a point: the cluster it went to, or None for one with no place.
+    pub fn add(&mut self, x: f64, y: f64) -> Option<usize> {
+        if !(x.is_finite() && y.is_finite()) {
+            return None;
+        }
+        let d = self.distance;
+        // Held a step inside i64's range, so that a cell's neighbours exist (a far coordinate saturates).
+        let cell = |v: f64| ((v / d).floor() as i64).clamp(i64::MIN + 1, i64::MAX - 1);
+        let (cx, cy) = (cell(x), cell(y));
+        let mut best: Option<(f64, usize)> = None;
+        for i in cx - 1..=cx + 1 {
+            for j in cy - 1..=cy + 1 {
+                let mut at = self.cells.get(&(i, j)).copied();
+                while let Some(k) = at {
+                    at = self.before.get(k).copied().filter(|b| *b != usize::MAX);
+                    let Some(g) = self.groups.get(k) else { break };
+                    if (g.first.0 - x).abs() > d || (g.first.1 - y).abs() > d {
+                        continue;
+                    }
+                    let (mx, my) = g.middle();
+                    let dist = (mx - x).powi(2) + (my - y).powi(2);
+                    if best.is_none_or(|(b, _)| dist < b) {
+                        best = Some((dist, k));
+                    }
+                }
+            }
+        }
+        Some(match best {
+            Some((_, k)) => {
+                if let Some(g) = self.groups.get_mut(k) {
+                    g.sum = (g.sum.0 + x, g.sum.1 + y);
+                    g.count = g.count.saturating_add(1);
+                }
+                k
+            }
+            None => {
+                let k = self.groups.len();
+                self.groups.push(ClusterAt { first: (x, y), sum: (x, y), count: 1 });
+                self.before.push(self.cells.insert((cx, cy), k).unwrap_or(usize::MAX));
+                k
+            }
+        })
+    }
+
+    /// The clusters, in the order they were started.
+    pub fn groups(&self) -> &[ClusterAt] {
+        &self.groups
+    }
+}
+
+/// The point a feature is clustered by: a point's own, or a multipoint's one point; none for a
+/// multipoint of several or another shape, which is drawn as it is.
+pub fn cluster_point(g: &rustgis_data::Geometry) -> Option<rustgis_data::Coord> {
+    match g {
+        rustgis_data::Geometry::Point(c) => Some(*c),
+        rustgis_data::Geometry::MultiPoint(v) if v.len() == 1 => v.first().copied(),
+        // A multipoint of several points is drawn as it is: one place for all would hide those
+        // apart from the others under a cluster's circle.
+        _ => None,
     }
 }
 

@@ -761,27 +761,28 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   The inside is measured on a grid of 8 points, so a label may be kept up to that far from a fill's
   edge, and a part of a fill narrower than that, without an outline, may not be found. A polygon
   under 8 points across (on the globe, as drawn) is one obstacle over all of it: if filled, while
-  any of its fill shows, even where a layer mask or swipe hides the rest; if only outlined,
-  off the globe and where no layer mask or swipe applies to its layer. An extruded polygon counts
-  by its roof only while the roof isn't raised further than its edge reaches (no height, or a scale
-  at which it hardly shows): raised past it, it is no obstacle. The globe, and a tilted view while
-  it moves, draw polygons flat. A label never keeps off its own feature's point, line, outline or
-  fill (a border it shares with a neighbour is the neighbour's too, so it keeps off that), nor, for
-  a point's label, a point in the same place on the screen in any layer (an annotation goes over
-  the point it came from); it keeps off the other features, of its layer too. Only the features
-  drawn count (a clustered or heat map layer draws none), whether or not their layer's labels are
-  on; vector tile labels keep off them too. Features that show nothing (a wholly transparent layer,
-  symbol or stroke) are none. Obstacles in one point of the screen count as one, so a dense layer
-  takes room as the view does, not as its rows do, and a marker or a stroke counts as no more than
-  32 points from its centre. A frame holds only as many obstacles as memory allows (never fewer
-  than 250,000), and walks no more than 8 million samples of its lines and outlines and cells of
-  its fills: past either, the layer's remaining features aren't kept off, and a notice says how
-  many. Points a layer mask hides still count; the stretches of a line or outline, and the parts of
-  a fill, a mask or the swipe divider hides don't. The elements of a graphics layer are no
-  obstacle. A label moved by hand, one with Show all labels and locked labels are drawn where they
-  go, over them or not. The row is the same for every class of the layer, and a command sets it too
-  (`labels.placement={"layer": "Hospitals", "obstacleWeight": 5}`; a fraction is rounded and a
-  number past 0 or 10 brought to it, with a notice; `0` or `null` turns it off).
+  any of its fill shows, even where a layer mask or swipe hides the rest; if only outlined, off the
+  globe and where no layer mask or swipe applies to its layer. An extruded polygon counts by its
+  roof only while the roof isn't raised further than its edge reaches (no height, or a scale at
+  which it hardly shows): raised past it, it is no obstacle. The globe, and a tilted view while it
+  moves, draw polygons flat. A label never keeps off its own feature's point, line, outline or fill
+  (a border it shares with a neighbour is the neighbour's too, so it keeps off that), nor, for a
+  point's label, a point in the same place on the screen in any layer (an annotation goes over the
+  point it came from); it keeps off the other features, of its layer too. Only the features drawn
+  count (a binned or heat map layer draws none; a clustered layer only its points alone), whether
+  or not their layer's labels are on; vector tile labels keep off them too. Features that show
+  nothing (a wholly transparent layer, symbol or stroke) are none. Obstacles in one point of the
+  screen count as one, so a dense layer takes room as the view does, not as its rows do, and a
+  marker or a stroke counts as no more than 32 points from its centre. A frame holds only as many
+  obstacles as memory allows (never fewer than 250,000), and walks no more than 8 million samples
+  of its lines and outlines and cells of its fills: past either, the layer's remaining features
+  aren't kept off, and a notice says how many. Points a layer mask hides still count; the stretches
+  of a line or outline, and the parts of a fill, a mask or the swipe divider hides don't. The
+  elements of a graphics layer are no obstacle. A label moved by hand, one with Show all labels and
+  locked labels are drawn where they go, over them or not. The row is the same for every class of
+  the layer, and a command sets it too (`labels.placement={"layer": "Hospitals", "obstacleWeight":
+  5}`; a fraction is rounded and a number past 0 or 10 brought to it, with a notice; `0` or `null`
+  turns it off).
 - **Clearance** (Labeling pane › Position): the room, in points, a class's labels keep free of
   other labels (0 to 100, 2 to start with, the room every label kept before). Two labels keep
   both their clearances apart: a river's name with 10 keeps a town's with 2 at least 12 points
@@ -1100,7 +1101,8 @@ the Layers pane, it changes what that pane shows, not the layer, so it isn't a s
 
 On the **Style** tab, **Masking** shows a layer only inside another layer's polygons;
 **Display Filters** show different features at different scales (a SQL condition per scale
-range); **Aggregation** draws points as hexagon or square bins coloured by count, or as a heat map.
+range); **Aggregation** draws points as hexagon or square bins coloured by count, as a heat map, or
+near points as clusters.
 **Extrusion** raises polygons by a constant height or numeric field (in metres), multiplied by
 **Factor**, with **Face Culling**, **Lighting** and **Cast Shadow** controls. It draws in an
 oblique view on an untilted flat map and in perspective on a tilted map; the globe draws the
@@ -1144,6 +1146,43 @@ map key with `"shape": "none"` or no `shape`) is refused unless it is `null`; `s
 `"none"` is ignored, as before heat maps. A
 project, map or layer file with a heat map lists the `heat-map` capability, so a RustGIS from
 before it refuses the file instead of drawing bins.
+
+**Aggregation › Clusters** draws points that lie near one another on the page as one circle with the
+number of them written on it, as QGIS's point cluster renderer does. In the layer's order, a point
+joins the cluster whose first point lies within the distance of it across and down (the one whose
+middle is nearest, if more than one does), else it starts one; a cluster's circle is drawn at the
+middle of its points. A multipoint of several points isn't clustered. A point with no other near it
+is drawn as the layer draws it, with its own symbol, label and diagram; the points in a cluster
+aren't, nor are their labels (but see a layer read in parts, below). The clusters are worked out
+again for every view, so they follow the zoom, in the window, exports and layouts alike. On the
+globe the distance is measured as on the flat map at the view's scale, so a click reaches the
+circle's points there too. A count stays upright when the map turns, and the circle grows with the
+layer's symbols at a reference scale. A QGIS style with a renderer of its own, imported onto the
+layer, takes the clusters' place, as in QGIS (said). Clicking a cluster's circle identifies or
+selects all its points, as a selection rectangle reaching it does; selecting by a drawn outline or a
+radius goes by where the points lie. A cluster holding a selected point is ringed in the selection's
+colour. A layer read from its source in parts (a large file kept in place) groups each part's points
+with the clusters before it, so a point alone in its part that a later part's point joins is drawn
+under its cluster's circle. The **Clusters** menu beside **Aggregation** sets:
+
+- **Distance**, how near on the page, in points (8.5 by default, QGIS's 3 mm; 1 to 200);
+- **Symbol size**, the circle's diameter in points (11.3 by default, QGIS's 4 mm; 4 to 100);
+- **Show count**, the number written in white;
+- **Points' colour**: on, each circle takes its points' colour where they share one, else the
+  layer's first symbol's; off, the colour you pick.
+
+```text
+layer.aggregation={"layer":"Museums","shape":"cluster"}
+layer.aggregation={"layer":"Museums","shape":"cluster","distance":20,"symbolSize":16,"fill":"#2850C8"}
+layer.aggregation={"layer":"Museums","shape":"cluster","outline":"#FFFFFF","count":"#000000"}
+```
+
+The command's `outline` is the circle's outline (dark grey by default) and `count` the number's
+colour, or `false` for none. A cluster key left out keeps the layer's setting, and a distance or
+size saved out of range (a file edited by hand) draws, and is saved at its next change, held to its
+range. Bins or a heat map in the clusters' place keep none of their settings. A project, map or
+layer file with clusters lists the `point-clusters` capability, so a RustGIS from before it refuses
+the file instead of drawing bins.
 
 An extrusion can stand on a **base**: its walls rise from the base to the base plus the height,
 so a balcony or a bridge floats above the ground. The base is a numeric field's value (such as the

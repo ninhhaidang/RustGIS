@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 
 use crate::Canvas;
 use rustgis_data::{Dataset, Geometry};
-use rustgis_map::effects::{Aggregation, Extrusion, ExtrusionColumns, HeatMap};
+use rustgis_map::effects::{Aggregation, ClusterGrouping, Extrusion, ExtrusionColumns, HeatMap};
 use rustgis_map::{Ramp, Rgba, Symbol};
 use tiny_skia::{FillRule, GradientStop, LinearGradient, Paint, PathBuilder, Pixmap, PixmapPaint, Point, SpreadMode, Stroke, Transform};
 
@@ -88,6 +88,110 @@ impl AggregationBins {
             if let Some(p) = pb.finish() {
                 pm.fill_path(&p, &paint(fill, 1.0), FillRule::Winding, Transform::identity(), None);
                 pm.stroke_path(&p, &paint(base.stroke.with_alpha(160), 1.0), &stroke, Transform::identity(), None);
+            }
+        }
+    }
+}
+
+/// A layer's points grouped into clusters as they are drawn (#882 piece 8c), with
+/// [`ClusterGrouping`] as the map's hit tests group them. The clusters of more than one point are
+/// drawn when all the layer's points are in; a point alone is drawn by the layer itself, with its
+/// own symbol and label.
+#[derive(Default)]
+pub(crate) struct ClusterGroups {
+    grouping: Option<ClusterGrouping>,
+    /// On the globe, whose features are in longitude/latitude, the flat map's projection the
+    /// points are grouped in, as the map's hit tests group them; None on the flat map.
+    plane: Option<rustgis_map::projection::Flat>,
+    /// By cluster: its points' colour while they share one (None once they don't), and whether
+    /// any of them is selected.
+    fills: Vec<Option<Rgba>>,
+    selected: Vec<bool>,
+}
+
+impl ClusterGroups {
+    /// Groups a chunk's drawn points (`rows`) at `distance` in the map's coordinates (those of
+    /// `geoms`, or on the globe, where `geoms` are in longitude/latitude, those `plane` projects
+    /// them to): each point that joins another is left out of `rows`, so the layer draws only
+    /// those alone. `fill` gives a row's colour, `selected` whether it is selected.
+    ///
+    /// A layer read in parts groups each part's points with the clusters before it: a point
+    /// alone in its part, drawn with it, that a later part's point joins stays drawn, under its
+    /// cluster's symbol (the user guide says so).
+    pub fn add(
+        &mut self,
+        geoms: &[Option<&Geometry>],
+        rows: &mut [bool],
+        distance: f64,
+        plane: Option<&rustgis_map::projection::Flat>,
+        fill: impl Fn(usize) -> Rgba,
+        selected: impl Fn(usize) -> bool,
+    ) {
+        if self.grouping.is_none() {
+            self.plane = plane.cloned();
+        }
+        let grouping = self.grouping.get_or_insert_with(|| ClusterGrouping::new(distance));
+        // The cluster each of the chunk's points went to, to leave out those not alone.
+        let mut joined: Vec<(usize, usize)> = Vec::new();
+        for (row, g) in geoms.iter().enumerate() {
+            let Some(c) = g.and_then(rustgis_map::effects::cluster_point) else { continue };
+            let Some(c) = (match &self.plane {
+                Some(f) => f.forward_checked(c),
+                None => Some(c),
+            }) else {
+                continue;
+            };
+            if rows.get(row) != Some(&true) {
+                continue;
+            }
+            let Some(k) = grouping.add(c.x, c.y) else { continue };
+            let colour = fill(row);
+            if k == self.fills.len() {
+                self.fills.push(Some(colour));
+                self.selected.push(false);
+            } else if let Some(f) = self.fills.get_mut(k).filter(|f| **f != Some(colour)) {
+                *f = None;
+            }
+            if let Some(s) = self.selected.get_mut(k) {
+                *s |= selected(row);
+            }
+            joined.push((row, k));
+        }
+        for (row, k) in joined {
+            if grouping.groups().get(k).is_some_and(|g| g.count > 1) {
+                rows[row] = false;
+            }
+        }
+    }
+
+    /// Draws the clusters of more than one point: `c`'s circle at the middle of their points,
+    /// filled with their shared colour (else `c`'s fill, else `base`'s), ringed in the
+    /// selection's colour when one of its points is selected, the number of them written on it,
+    /// turned by `turn` (radians, clockwise) to read upright in a turned view.
+    pub fn draw(&self, pm: &mut Canvas, ctx: &Ctx, c: &rustgis_map::effects::Cluster, base: Rgba, turn: f32) {
+        let Some(grouping) = &self.grouping else { return };
+        let (_, size) = c.drawn();
+        let reach = size as f32 * ctx.ppp;
+        let (w, h) = (pm.width() as f32, pm.height() as f32);
+        for (k, gr) in grouping.groups().iter().enumerate().filter(|(_, g)| g.count > 1) {
+            let (mx, my) = gr.middle();
+            let m = rustgis_data::Coord::new(mx, my);
+            let Some(m) = (match &self.plane {
+                Some(f) => f.inverse(m),
+                None => Some(m),
+            }) else {
+                continue;
+            };
+            let (x, y) = ctx.px(m);
+            if !(x.is_finite() && y.is_finite()) || x < -reach || y < -reach || x > w + reach || y > h + reach {
+                continue;
+            }
+            let fill = c.fill.or(self.fills.get(k).copied().flatten()).unwrap_or(base);
+            let s = Symbol { fill, stroke: c.outline, stroke_width: 0.5, size: size as f32, marker: rustgis_map::Marker::Circle };
+            let _ = crate::draw_marker(pm, x, y, &s, 1.0, self.selected.get(k).is_some_and(|s| *s).then_some(crate::SELECTION), ctx.ppp);
+            if let Some(colour) = c.count {
+                let text = gr.count.to_string();
+                crate::text::text_turned_at(pm, &text, x, y, (0.8 * size) as f32 * 1.33 * ctx.ppp, colour, turn);
             }
         }
     }

@@ -5163,6 +5163,16 @@ fn sample_band(v: &View, pm: &Pixmap, m: Coord) -> Option<[f32; 4]> {
     }))
 }
 
+/// How far text drawn on a frame must be turned (radians, clockwise) to read upright in the view
+/// it is shown in: a turned view's frame is drawn facing north and turned into place
+/// ([`render_turned`]). None for a frame shown as drawn.
+fn upright_turn(labels_to: &Labels, ctx: &Ctx) -> f32 {
+    match labels_to {
+        Labels::Turned(to) => (to.camera.bearing - ctx.view.camera.bearing).to_radians() as f32,
+        _ => 0.0,
+    }
+}
+
 /// A view turned to a bearing, on the CPU: the map is drawn facing north over the box around
 /// the turned view, then turned into place. Labels are placed in the turned view and drawn
 /// upright, as MapLibre keeps them.
@@ -5313,27 +5323,7 @@ impl Drop for TiltGlint {
     }
 }
 
-/// Leaves out of `rows` the features of `dataset` entirely beyond `d` metres of `centre` (the
-/// map's view distance, lon/lat): one reaching into it (its box's nearest point within the
-/// distance) is kept, one with no geometry isn't.
-#[expect(
-    clippy::disallowed_methods,
-    reason = "View Clipping's draw distance, tested for each feature every frame: a cut-off, not a measurement, within 0.6% of the ellipsoid's at its edge; the renderer and the map view test it alike"
-)]
-pub(crate) fn within_view_distance(rows: &mut [bool], dataset: &rustgis_data::Dataset, centre: Coord, d: f64) {
-    // Each box in longitude/latitude, from the dataset's own coordinates: none is drawn when they
-    // can't be converted, as `Layer::projected_in` draws none.
-    let to = dataset.lonlat_conversion().ok();
-    for (r, keep) in rows.iter_mut().enumerate() {
-        if *keep {
-            let e = dataset.features.geometry(r).and_then(|g| to.as_ref().map(|t| t.feature_extent(&g.extent()))).filter(|e| !e.is_empty());
-            *keep = e.is_some_and(|e| {
-                let near = Coord::new(centre.x.clamp(e.min_x, e.max_x), centre.y.clamp(e.min_y, e.max_y));
-                rustgis_geom::haversine_m(centre, near) <= d
-            });
-        }
-    }
-}
+pub(crate) use rustgis_map::within_view_distance;
 
 /// The terrain's water a frame's Shaded Relief layers draw flat at its level with the even light
 /// of flat ground (#1915), and whether shore tiles it was read from are still on their way (see
@@ -6246,6 +6236,10 @@ fn render_frame(
         // A heat map's densities, made at the first batch that has points to add.
         let mut heat_grid: Option<effects::HeatGrid> = None;
         let mut aggregate_symbol = None;
+        // Its clusters (#882 piece 8c), gathered over all its parts, and the colour of its first
+        // symbol, which a cluster of points of more than one colour takes.
+        let mut clusters = effects::ClusterGroups::default();
+        let mut cluster_base: Option<Rgba> = None;
         // Only selected geometry is retained; paint directly after the whole layer to avoid
         // a second full-size canvas and transparent-intermediate rounding differences.
         let selected_order: std::collections::HashMap<u64, usize> = if complete_source {
@@ -6406,6 +6400,18 @@ fn render_frame(
             } else {
                 layer.projected_extents()
             };
+            // A point that joins others in a cluster is drawn as its cluster once all the layer's
+            // points are in (#882 piece 8c): the layer draws those alone, with all they carry.
+            if let Some(c) = layer.clusters() {
+                // In the map's coordinates at the view's map units a pixel, as the map's hit tests
+                // group them (on the globe too, its lon/lat points projected as the flat map's, so a
+                // click reaches the points of the circle drawn).
+                let (points, _) = c.drawn();
+                let picked: std::collections::HashSet<usize> = selection.iter().copied().collect();
+                let fill = |r: usize| styler.symbol(r).fill;
+                clusters.add(&geoms, &mut rows, points * view.camera.res, globe.is_some().then_some(&flat), fill, |r| picked.contains(&r));
+                cluster_base.get_or_insert_with(|| layer.symbol(0).fill);
+            }
             // GPU-eligible: a plain vector layer drawn at full opacity with no mask, blend,
             // aggregation, extrusion or per-row graphics (an inert aggregation/extrusion on the
             // "wrong" geometry type still falls back — conservative and correct).
@@ -6769,6 +6775,11 @@ fn render_frame(
             if !complete_source {
                 if let (Some(a), Some(base)) = (&layer.aggregation, aggregate_symbol) {
                     draw_aggregate(if direct { &mut pm } else { &mut target }, ctx, a, &base, &bins, heat_grid.as_ref());
+                }
+                if let (Some(c), Some(base)) = (layer.clusters(), cluster_base) {
+                    clusters.draw(if direct { &mut pm } else { &mut target }, ctx, c, base, upright_turn(&labels_to, ctx));
+                    cpu_dirty = true;
+                    layer_drew = true;
                 }
                 // The water layer's shore band, over its fill and with its opacity, mask and blend.
                 if let Some((water, darkness)) = &shore {
@@ -8567,6 +8578,11 @@ fn render_frame(
         if complete_source {
             if let (Some(a), Some(base)) = (&layer.aggregation, aggregate_symbol) {
                 draw_aggregate(if direct { &mut pm } else { &mut target }, ctx, a, &base, &bins, heat_grid.as_ref());
+            }
+            if let (Some(c), Some(base)) = (layer.clusters(), cluster_base) {
+                clusters.draw(if direct { &mut pm } else { &mut target }, ctx, c, base, upright_turn(&labels_to, ctx));
+                cpu_dirty = true;
+                layer_drew = true;
             }
             // The water layer's shore band, over its fill and with its opacity, mask and blend.
             if let Some((water, darkness)) = &shore {
@@ -20402,6 +20418,9 @@ mod stream_tests;
 
 #[cfg(test)]
 mod heat_tests;
+
+#[cfg(test)]
+mod cluster_tests;
 
 #[cfg(test)]
 mod budget_tests;

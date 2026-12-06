@@ -155,15 +155,14 @@ fn apply(s: &mut Session, id: u32, rows: Vec<usize>, m: Mode) {
     let rows: Vec<usize> = rows.into_iter().filter(|r| *r < n).collect();
     match m {
         Mode::New => l.selection = rows,
-        Mode::Add => {
-            for r in rows {
-                if !l.selection.contains(&r) {
-                    l.selection.push(r);
-                }
-            }
+        // Kept sorted and without repeats below, so a large set of rows (a cluster, a rectangle)
+        // costs no search of the selection for each.
+        Mode::Add => l.selection.extend(rows),
+        Mode::Remove | Mode::Subset => {
+            let rows: std::collections::HashSet<usize> = rows.into_iter().collect();
+            let keep = m == Mode::Subset;
+            l.selection.retain(|r| rows.contains(r) == keep);
         }
-        Mode::Remove => l.selection.retain(|r| !rows.contains(r)),
-        Mode::Subset => l.selection.retain(|r| rows.contains(r)),
     }
     l.normalize_selection();
 }
@@ -206,10 +205,12 @@ fn by_rect(s: &mut Session, p: &Value) -> CmdResult {
     // that reach into the requested rectangle.
     if !matches!(s.map().flat(), rustgis_map::projection::Flat::Mercator) {
         for (id, rows) in &mut hits {
+            // A cluster's points are selected by its circle, wherever they lie (#882 piece 8c).
+            let clustered = s.map_mut().clustered_rows(*id, scale);
             if let Some(l) = s.map().layer(*id) {
                 // The rectangle in the layer's own coordinates, as its features' boxes are.
                 let own = l.dataset.extent_from_lonlat(&ll);
-                rows.retain(|r| l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own)));
+                rows.retain(|r| clustered.contains(r) || l.dataset.features.geometry(*r).is_some_and(|g| g.extent().intersects(&own)));
             }
         }
         hits.retain(|(_, rows)| !rows.is_empty());
@@ -331,21 +332,25 @@ fn apply_hits(s: &mut Session, hits: Vec<(u32, Vec<usize>)>, m: Mode) -> CmdResu
     Ok(json!({"selected": total}))
 }
 
-fn hit(s: &mut Session, p: &Value) -> Result<Option<(u32, usize)>, String> {
+fn hit(s: &mut Session, p: &Value) -> Result<Option<(u32, usize, Vec<usize>)>, String> {
     let lon = f(p, "lon").ok_or("lon is required")?;
     let lat = f(p, "lat").ok_or("lat is required")?;
     let tol = f(p, "tolerancePx").unwrap_or(4.0).clamp(0.0, 50.0) * s.map().camera.res;
     let scale = s.scale();
     let Some(p) = s.map().to_map(Coord::new(lon, lat)) else { return Ok(None) };
     // The feature drawn on top among the selectable layers: one in a layer that isn't selectable
-    // doesn't hide those below it.
-    Ok(s.map_mut().hit(p, tol, scale, |l| l.selectable))
+    // doesn't hide those below it. A cluster's circle brings all its points (#882 piece 8c).
+    Ok(s.map_mut().hit_rows(p, tol, scale, |l| l.selectable))
 }
 
 fn at_point(s: &mut Session, p: &Value) -> CmdResult {
     let m = mode(p);
     match hit(s, p)? {
-        Some((id, row)) => {
+        Some((id, row, rows)) if rows.len() > 1 => {
+            set(s, id, rows.clone(), m);
+            Ok(json!({"layer": id, "row": row, "rows": rows}))
+        }
+        Some((id, row, _)) => {
             set(s, id, vec![row], m);
             Ok(json!({"layer": id, "row": row}))
         }

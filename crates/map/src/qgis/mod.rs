@@ -616,8 +616,12 @@ impl Style {
         if let Some(h) = self.heat.as_ref().filter(|_| layer.geometry_type() == rustgis_data::GeometryType::Point) {
             let mut a = layer.aggregation.take().unwrap_or_else(|| crate::effects::Aggregation::bins(true, 24.0));
             a.heat = Some(h.clone());
+            // A heat map takes the clusters' place, keeping none of their settings, as
+            // `layer.aggregation` does.
+            a.cluster = None;
             layer.aggregation = Some(a);
-        } else if self.renderer.is_some() && layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some()) {
+        } else if self.renderer.is_some() && layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some() || a.cluster.is_some()) {
+            // Clusters too: in QGIS a point cluster renderer is the layer's renderer.
             layer.aggregation = None;
         }
     }
@@ -755,6 +759,22 @@ impl Style {
     pub fn replaces_heat(&self, layer: &crate::Layer) -> bool {
         let heated = layer.aggregation.as_ref().is_some_and(|a| a.heat.is_some());
         heated && self.renderer.is_some() && !(self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point)
+    }
+
+    /// Whether a style applied to `layer` takes its point clusters away: another renderer takes
+    /// their place, as in QGIS, where the cluster renderer is the layer's renderer
+    /// ([`Style::apply`]). Asked before applying, so it can be said.
+    pub fn replaces_clusters(&self, layer: &crate::Layer) -> bool {
+        let clustered = layer.aggregation.as_ref().is_some_and(|a| a.cluster.is_some() && a.heat.is_none());
+        clustered && self.renderer.is_some() && !(self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point)
+    }
+
+    /// Whether a style's heat map applied to `layer` takes its point clusters away: a heat map
+    /// takes their place, keeping none of their settings ([`Style::apply`]). Asked before
+    /// applying, so it can be said.
+    pub fn heat_replaces_clusters(&self, layer: &crate::Layer) -> bool {
+        let clustered = layer.aggregation.as_ref().is_some_and(|a| a.cluster.is_some());
+        clustered && self.heat.is_some() && layer.geometry_type() == rustgis_data::GeometryType::Point
     }
 
     /// Checks an applied 2.5D extrusion against the layer it went on: its height field must be

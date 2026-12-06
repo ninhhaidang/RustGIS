@@ -1288,6 +1288,75 @@ pub fn text_at(pm: &mut Canvas, text: &str, x: f32, y: f32, px_size: f32, color:
     draw_text(pm, text, cx, y, px_size, color, bold, (0.0, 0.0));
 }
 
+/// Draws one line of text centred at pixel position (`x`, `y`), `px_size` pixels tall, turned by
+/// `angle` (radians, clockwise) about that place; [`text_at`] when it isn't turned.
+pub fn text_turned_at(pm: &mut Canvas, text: &str, x: f32, y: f32, px_size: f32, color: Rgba, angle: f32) {
+    if angle == 0.0 || !angle.is_finite() {
+        text_at(pm, text, x, y, px_size, color, false, Align::Center, false);
+        return;
+    }
+    if pm.is_recording() {
+        // Kept turned: the upright text's glyphs with the turn as their transform.
+        pm.with_transform(Transform::from_rotate_at(angle.to_degrees(), x, y), |c| {
+            text_at(c, text, x, y, px_size, color, false, Align::Center, false);
+        });
+        return;
+    }
+    // The glyphs' outlines as one path, filled turned: no picture of its own, whatever its size.
+    let Some(f0) = font(false) else { return };
+    let sf0 = f0.as_scaled(em(f0, px_size));
+    let (glyphs, width, missing) = shape(text, px_size, f0, None);
+    crate::approximations::missing_glyphs(missing);
+    let (x0, base) = (x - width / 2.0, y + (sf0.ascent() + sf0.descent()) / 2.0);
+    let mut pb = tiny_skia::PathBuilder::new();
+    for (f, id, gx, _) in glyphs {
+        let sf = f.as_scaled(em(f, px_size));
+        let (hs, vs) = (sf.h_scale_factor(), sf.v_scale_factor());
+        let Some(o) = f.outline(id) else { continue };
+        let at = |p: ab_glyph::Point| (x0 + gx + p.x * hs, base - p.y * vs);
+        let mut last: Option<ab_glyph::Point> = None;
+        for c in o.curves.iter().take(MAX_TURNED_CURVES) {
+            use ab_glyph::OutlineCurve;
+            let (start, end) = match c {
+                OutlineCurve::Line(a, b) | OutlineCurve::Quad(a, _, b) | OutlineCurve::Cubic(a, _, _, b) => (*a, *b),
+            };
+            if last != Some(start) {
+                if last.is_some() {
+                    pb.close();
+                }
+                let (sx, sy) = at(start);
+                pb.move_to(sx, sy);
+            }
+            match c {
+                OutlineCurve::Line(_, b) => {
+                    let (bx, by) = at(*b);
+                    pb.line_to(bx, by);
+                }
+                OutlineCurve::Quad(_, k, b) => {
+                    let ((kx, ky), (bx, by)) = (at(*k), at(*b));
+                    pb.quad_to(kx, ky, bx, by);
+                }
+                OutlineCurve::Cubic(_, k1, k2, b) => {
+                    let ((ax, ay), (cx, cy), (bx, by)) = (at(*k1), at(*k2), at(*b));
+                    pb.cubic_to(ax, ay, cx, cy, bx, by);
+                }
+            }
+            last = Some(end);
+        }
+        if last.is_some() {
+            pb.close();
+        }
+    }
+    let Some(path) = pb.finish() else { return };
+    let mut paint = Paint::default();
+    paint.set_color_rgba8(color.r(), color.g(), color.b(), color.a());
+    paint.anti_alias = true;
+    pm.fill_path(&path, &paint, tiny_skia::FillRule::Winding, Transform::from_rotate_at(angle.to_degrees(), x, y), None);
+}
+
+/// The most curves of one glyph [`text_turned_at`] draws: a damaged font's glyph can't hold it up.
+const MAX_TURNED_CURVES: usize = 4096;
+
 /// A glyph [`shape`] lays out: its face, glyph, pen position and character.
 type Shaped = (&'static FontRef<'static>, GlyphId, f32, char);
 

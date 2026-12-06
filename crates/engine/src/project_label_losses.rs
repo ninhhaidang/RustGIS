@@ -449,7 +449,22 @@ pub(crate) fn hidden<'a>(layers: impl Iterator<Item = &'a rustgis_map::Layer>) -
             Weighing::Unchecked(..) => unchecked.push(&l.name),
         }
     }
+    // Clusters edited by hand out of range are drawn with their distance and size held to their
+    // ranges, said, and kept as saved until they are next changed (#882 piece 8c).
+    let clusters_held: Vec<&String> = all
+        .iter()
+        .filter(|l| l.geometry_type() == rustgis_data::GeometryType::Point)
+        .filter(|l| l.aggregation.as_ref().and_then(|a| a.cluster.as_ref()).is_some_and(|c| c.check().is_err()))
+        .map(|l| &l.name)
+        .collect();
     let mut heat_notes = Vec::new();
+    if !clusters_held.is_empty() {
+        heat_notes.push(format!(
+            "{} layer(s) ({}): the clusters' distance or symbol size is out of range, so they are drawn with it held to its range (the next change to the clusters keeps that)",
+            clusters_held.len(),
+            names(&clusters_held)
+        ));
+    }
     if !radius_held.is_empty() {
         heat_notes.push(format!(
             "{} layer(s) ({}): the heat map's radius is out of range, so it is drawn with the radius held to its range (the next change to the heat map keeps that radius)",

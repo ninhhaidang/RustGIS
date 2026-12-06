@@ -257,7 +257,8 @@ pub(crate) fn hidden_text(l: &rustgis_map::Layer) -> Option<String> {
     // A name read from a file may be any length.
     let name = crate::project::short_name(&l.name);
     match l.geometry_type() {
-        GeometryType::Point if l.aggregation.is_some() => Some(format!(
+        // Clusters draw the diagrams of the points alone.
+        GeometryType::Point if l.bins_points() => Some(format!(
             "Layer '{}': its diagram doesn't show while its points are {}; turn Aggregation off to see it",
             name,
             aggregated_as(l)
