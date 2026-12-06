@@ -3,6 +3,7 @@
 mod flag_values;
 mod mcp;
 mod memory_override;
+mod read_budget;
 mod reproducible_exports;
 mod saved_secrets;
 mod strict;

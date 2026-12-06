@@ -150,6 +150,7 @@ gp.importGeolibreLanguage path
 gp.installGeolibre
 gp.installGeolibreLanguage locale
 gp.package path
+gp.readBudget mib?
 gp.run tool params
 gp.setGeolibre path?
 gp.spatialJoin target join match? distance? units? distanceField? operation? keepAll? merge? prefix? output?

@@ -1616,9 +1616,22 @@ as below.
 Geoprocessing tools, other exports and
 **Load All Features** read the whole source. A GeoPackage, FlatGeobuf or GeoParquet file, or a
 Shapefile read in place, is read a chunk at a time, with no limit on its feature count, up to
-4 GiB of features in memory (1 GiB in the web app). Other sources (a large GeoJSON read in
-place, LAS/LAZ, databases, a file by its web address) are read at once, up to 2 million features
-(500,000 in the web app; a source that doesn't report its feature count must have fewer than
+a budget for the features in memory. On the desktop, **Automatic** plans for up to a quarter of
+the computer's memory, between 256 MiB and 4 GiB, taking into account what RustGIS already holds
+and how much memory is free. If total memory is unknown, Automatic uses 4 GiB on the desktop and
+1 GiB in the web app.
+
+Use **Settings › Performance › Whole-Read Memory** to set a custom cap in MiB for subsequent
+reads. The desktop planner can still use less than the cap. When it can't determine total memory, the
+cap can lower the 4 GiB fallback. The web app allows caps up to
+1,024 MiB to leave space for the rest of the app. The preference is kept with the app's settings.
+For a command-line invocation, use `--read-budget-mib N`. In Python use
+`rustgis.Session(read_budget_mib=N)`, or `s.run("gp.readBudget", mib=N)` for an existing session.
+The Python setting applies to the whole process. Use `mib=None` to restore Automatic, or
+`s.run("gp.readBudget")` to see the current setting and budget.
+
+Other sources (a large GeoJSON read in place, LAS/LAZ, databases, a file by its web address)
+are read at once, up to 2 million features (500,000 in the web app; a source that doesn't report its feature count must have fewer than
 that, since a read that reaches the limit is refused). A source past its limit, memory or
 count, is refused rather than processed as a sample, and these limits also apply to a file added
 without streaming (`layer.addData` with `"stream": false`) or given to a geoprocessing tool as a

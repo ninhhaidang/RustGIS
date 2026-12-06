@@ -813,6 +813,9 @@ duplication and nudging have their own [layout shortcuts](layouts.md#layouts).
   more cores a higher setting lets the work use them. It is remembered for the next start and
   isn't saved with a project (`ui.threads={"threads": 8}`, `null` for Automatic; the same as
   [`gp.threads`](analysis.md#analysis-workflows)). The web app runs on one thread.
+  **Whole-Read Memory** beside it sets the memory cap for a streamed feature layer
+  [read whole a chunk at a time](data.md#large-files), on desktop and in the web app. A layer
+  read whole in one piece isn't covered by it.
 - **Start-up**: **Settings › Start-up** sets what RustGIS opens with: **Start With** the World Atlas
   sample or a blank map, or, in the desktop app, **Last Project** (the `.rgis` project last opened
   or saved) or **Choose Project…** (one you pick once), the **Projection** the map opens in (a

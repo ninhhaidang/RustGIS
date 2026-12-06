@@ -34,6 +34,7 @@ pub mod parquet;
 pub mod pgconn;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod postgis;
+pub mod read_budget;
 pub mod remote;
 pub mod sdefile;
 #[cfg(not(target_arch = "wasm32"))]
@@ -109,12 +110,11 @@ impl Family {
 pub const EXTENSIONS: &[&str] = &["gpkg", "parquet", "geoparquet", "fgb", "las", "laz"];
 
 /// The most features one read returns, whatever the request asks for. A whole read of a source
-/// read a chunk at a time is bounded by [`MAX_READ_BYTES`] instead.
+/// read a chunk at a time is bounded by [`read_budget::bytes`] instead.
 pub const MAX_LIMIT: usize = if cfg!(target_arch = "wasm32") { 500_000 } else { 2_000_000 };
 
-/// The most memory a whole read may hold of a source that can be read a chunk at a time
-/// ([`FeatureSource::visits_chunks`]): its features' storage, as [`chunk_memory::features_bytes`]
-/// counts it.
+/// The automatic ceiling and the fallback when physical memory is unknown, in bytes. The actual
+/// cap for a complete chunked feature read is [`read_budget::bytes`].
 pub const MAX_READ_BYTES: u64 = if cfg!(target_arch = "wasm32") { 1 << 30 } else { 4 << 30 };
 
 /// The chunk size a whole read asks for; each chunk is moved into the dataset as it comes.
@@ -1025,11 +1025,11 @@ pub fn layers(path: &Path) -> Result<Vec<String>> {
     }
 }
 
-/// Reads a whole source into a dataset: a chunk at a time up to [`MAX_READ_BYTES`] where the
+/// Reads a whole source into a dataset: a chunk at a time up to [`read_budget::bytes`] where the
 /// source can, otherwise in one read up to [`MAX_LIMIT`]. A larger source, or an incomplete read,
 /// is refused.
 pub fn materialize(src: &dyn FeatureSource) -> Result<(Dataset, ReadReport)> {
-    materialize_within(src, MAX_READ_BYTES, None)
+    materialize_within(src, None)
 }
 
 /// [`materialize`] for a caller that can hold only `budget` bytes of features: a larger source is
@@ -1052,20 +1052,23 @@ pub fn materialize_up_to(src: &dyn FeatureSource, budget: u64, refusal: &str) ->
             info.name
         )));
     }
-    materialize_within(src, budget, Some(refusal))
+    materialize_within(src, Some((budget, refusal)))
 }
 
-/// [`materialize`], with `budget` bytes for a source read a chunk at a time. `refusal`, given by a
-/// caller held to the budget, is the error for a source over it: then a source that can only be
-/// walked by extent is walked too, and one read at once is measured against the budget.
-fn materialize_within(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> Result<(Dataset, ReadReport)> {
+/// A complete read. A caller's own limit includes its refusal text and covers sources that can
+/// only be walked by extent, and sources that must be measured after a read at once.
+fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Result<(Dataset, ReadReport)> {
     let info = src.info();
-    let (batch, held) = if src.visits_chunks() || (refusal.is_some() && src.visits_extent_chunks()) {
+    let (batch, held) = if src.visits_chunks() || (limit.is_some() && src.visits_extent_chunks()) {
+        let (budget, refusal) = match limit {
+            Some((budget, refusal)) => (budget, Some(refusal)),
+            None => (read_budget::bytes(), None),
+        };
         let (batch, held) = read_chunks(src, budget, refusal)?;
         (batch, Some(held))
     } else {
         let batch = read_at_once(src)?;
-        if let Some(refusal) = refusal
+        if let Some((budget, refusal)) = limit
             && (chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64) > budget
         {
             return Err(DataError::Format(refusal.to_string()));
@@ -1160,7 +1163,14 @@ fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> R
         DataError::Format(match refusal {
             Some(refusal) => refusal.to_string(),
             None => {
-                format!("{}: the layer needs more than the {} MiB a whole read may hold: clip or filter it first", info.name, budget >> 20)
+                let change = if cfg!(target_arch = "wasm32") {
+                    "Settings › Performance › Whole-Read Memory"
+                } else {
+                    "Settings › Performance › Whole-Read Memory, CLI --read-budget-mib, or Python Session(read_budget_mib=…)"
+                };
+                let mib = 1 << 20;
+                let limit = if budget.is_multiple_of(mib) { format!("{} MiB", budget / mib) } else { format!("{budget} bytes") };
+                format!("{}: the whole-read budget is {limit}. Clip or filter it first, or change the cap in {change}.", info.name)
             }
         })
     };
@@ -1174,7 +1184,8 @@ fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> R
     // before the next is read, and the layer is never held as rows and columns at once.
     let mut features = crate::Features::default();
     let mut held = 0u64;
-    let batch = src.visit_chunks(None, READ_CHUNK_BYTES, &mut |chunk| {
+    let chunk_bytes = READ_CHUNK_BYTES.min(usize::try_from(budget).unwrap_or(usize::MAX)).max(1);
+    let batch = src.visit_chunks(None, chunk_bytes, &mut |chunk| {
         let old_width = features.width();
         let width = chunk.iter().map(|f| f.attrs.len()).fold(old_width, usize::max);
         let cell_bytes = size_of::<crate::Value>() as u64;

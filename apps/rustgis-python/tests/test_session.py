@@ -581,3 +581,18 @@ def test_threads_set_the_count_for_the_process():
     finally:
         rustgis.Session().run("gp.threads", threads=None)
     assert rustgis.Session().run("gp.threads")["threads"] is None
+
+
+def test_read_budget_applies_to_the_process_and_restores_after_failed_start(tmp_path):
+    try:
+        s = rustgis.Session(read_budget_mib=1)
+        assert s.run("gp.readBudget") == {"mib": 1, "bytes": 1 << 20}
+        assert rustgis.Session().run("gp.readBudget")["mib"] == 1
+        with pytest.raises(rustgis.RustGISError, match="expected a whole number"):
+            rustgis.Session(read_budget_mib=0)
+        with pytest.raises(rustgis.RustGISError):
+            rustgis.Session(tmp_path / "missing.rgis", read_budget_mib=2)
+        assert s.run("gp.readBudget")["mib"] == 1
+    finally:
+        rustgis.Session().run("gp.readBudget", mib=None)
+    assert rustgis.Session().run("gp.readBudget")["mib"] is None

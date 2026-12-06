@@ -54,7 +54,7 @@ mod mcp_input;
 
 fn usage() -> ExitCode {
     eprintln!(
-        "usage:\n  rustgis-cli commands | tools\n  rustgis-cli explain [CODE]\n  rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id> | browse | get <id> | prepare <id>] [--registry URL]\n  rustgis-cli skills [add <SKILL.md|folder|.zip> | remove <name> | enable <name> | disable <name>]\n  rustgis-cli info <data>\n  rustgis-cli logo <out.png|out.ico|out.bmp> [--size N] [--canvas WxH --at X,Y (.bmp only)]\n  rustgis-cli render <data|project> <out.png> [--basemap NAME] [--tiles URL] [--width N] [--height N] [--dpi N] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli run [--sample] [--project P] [--data F]… --cmd 'id={{json}}'… [--save P] [--strict [--allow KIND|CODE]…] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli ask [--sample] [--project P] [--data F]… \"request\" [--image PICTURE]… [--provider P] [--model M] [--base-url URL] [--yes] [--save P]\n  rustgis-cli ask --models [--provider P]\n  rustgis-cli ask --login [--another-account] [--account CLIENT_ID] | --logout\n  rustgis-cli ask --accounts | --account CLIENT_ID | --remove-account CLIENT_ID\n  common options: --use-saved-secrets (use the connections, passwords, keys, ChatGPT sign-in and Earthdata Login token the RustGIS app saved; reads the system keychain), --threads N (the most threads one piece of work uses, 1-1024; default: the cores, up to 16)\n  rustgis-cli mcp [--sample] [--project P] [--data F]… [--yes | --access ask|project|full] [--save P]\n  rustgis-cli mcp --attach [PORT] [--yes] [--token-file FILE] [--timeout SECONDS (5-600)]\n  rustgis-cli mcp-register [--client claude] [--name NAME] [--port PORT]"
+        "usage:\n  rustgis-cli commands | tools\n  rustgis-cli explain [CODE]\n  rustgis-cli plugins [install <file|folder> | uninstall <id> | enable <id> | disable <id> | browse | get <id> | prepare <id>] [--registry URL]\n  rustgis-cli skills [add <SKILL.md|folder|.zip> | remove <name> | enable <name> | disable <name>]\n  rustgis-cli info <data>\n  rustgis-cli logo <out.png|out.ico|out.bmp> [--size N] [--canvas WxH --at X,Y (.bmp only)]\n  rustgis-cli render <data|project> <out.png> [--basemap NAME] [--tiles URL] [--width N] [--height N] [--dpi N] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli run [--sample] [--project P] [--data F]… --cmd 'id={{json}}'… [--save P] [--strict [--allow KIND|CODE]…] [--worldview auto|default|CODE] [--worldview-detail simplified|original]\n  rustgis-cli ask [--sample] [--project P] [--data F]… \"request\" [--image PICTURE]… [--provider P] [--model M] [--base-url URL] [--yes] [--save P]\n  rustgis-cli ask --models [--provider P]\n  rustgis-cli ask --login [--another-account] [--account CLIENT_ID] | --logout\n  rustgis-cli ask --accounts | --account CLIENT_ID | --remove-account CLIENT_ID\n  common options: --use-saved-secrets (use the connections, passwords, keys, ChatGPT sign-in and Earthdata Login token the RustGIS app saved; reads the system keychain), --threads N (the most threads one piece of work uses, 1-1024; default: the cores, up to 16), --read-budget-mib N (memory cap for complete chunked feature reads)\n  rustgis-cli mcp [--sample] [--project P] [--data F]… [--yes | --access ask|project|full] [--save P]\n  rustgis-cli mcp --attach [PORT] [--yes] [--token-file FILE] [--timeout SECONDS (5-600)]\n  rustgis-cli mcp-register [--client claude] [--name NAME] [--port PORT]"
     );
     ExitCode::from(2)
 }
@@ -289,6 +289,7 @@ const VALUE_FLAGS: &[&str] = &[
     "--timeout",
     "--access",
     "--threads",
+    "--read-budget-mib",
     "--image",
     "--client",
     "--name",
@@ -492,6 +493,7 @@ fn ask_request(args: &[String]) -> Option<String> {
         "--worldview",
         "--worldview-detail",
         "--threads",
+        "--read-budget-mib",
         "--account",
         "--remove-account",
     ];
@@ -1196,6 +1198,20 @@ fn cli() -> ExitCode {
         eprintln!("rustgis-cli: {e}");
         return ExitCode::from(2);
     }
+    let attaching = cmd == "mcp" && args.iter().any(|a| a == "--attach");
+    if let Some(value) = args.iter().find_map(|a| a.strip_prefix("--read-budget-mib=")).or_else(|| opt(&args, "--read-budget-mib")) {
+        use rustgis_engine::data::source::read_budget;
+        if attaching {
+            eprintln!(
+                "rustgis-cli: --read-budget-mib applies to local reads. Set it in the open app under Settings › Performance › Whole-Read Memory."
+            );
+            return ExitCode::from(2);
+        }
+        if !value.parse::<u32>().is_ok_and(|n| read_budget::set(Some(n)).is_ok()) {
+            eprintln!("rustgis-cli: --read-budget-mib {value}: expected a whole number from 1 to {}", read_budget::MOST_MIB);
+            return ExitCode::from(2);
+        }
+    }
     if !args.iter().any(|a| a == "--no-plugins") {
         for e in rustgis_engine::cmd::plugins::load_installed() {
             eprintln!("rustgis-cli: warning: {e}");
@@ -1228,7 +1244,6 @@ fn cli() -> ExitCode {
     let wanted = rustgis_engine::sample::wanted_view(worldview, detail);
     // `mcp --attach` relays to the running app, which shows its own worldview; `ask`'s model,
     // sign-in and account options draw nothing.
-    let attaching = cmd == "mcp" && args.iter().any(|a| a == "--attach");
     let ask_setup = cmd == "ask"
         && (args.iter().any(|a| ["--models", "--login", "--logout", "--accounts", "--remove-account"].contains(&a.as_str()))
             // Without a request, nothing is drawn by `--account`, nor unless a project is read or saved.

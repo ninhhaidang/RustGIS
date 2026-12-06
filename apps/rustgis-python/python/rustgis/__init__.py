@@ -940,6 +940,10 @@ class Session(_Api):
             leaves it as it is, at first the cores up to 16. The same as
             ``s.run("gp.threads", threads=n)``, which also takes ``threads=None`` to go back to
             the default.
+        read_budget_mib: Cap in MiB for complete chunked feature reads. The memory
+            planner can choose a smaller budget. Applies to every session in the
+            process. ``None`` leaves the setting as it is, initially Automatic.
+            Use ``s.run("gp.readBudget", mib=None)`` to restore Automatic.
 
     Example:
         >>> s = rustgis.Session(data=["parcels.gpkg"])
@@ -956,6 +960,7 @@ class Session(_Api):
         plugins: bool = False,
         use_saved_secrets: bool = False,
         threads: Optional[int] = None,
+        read_budget_mib: Optional[int] = None,
     ) -> None:
         """Starts a session, optionally opening a project, the sample and data files."""
         if plugins:
@@ -963,10 +968,16 @@ class Session(_Api):
                 warnings.warn(problem, RuntimeWarning, stacklevel=2)
         self._engine = _Engine(use_saved_secrets)
         previous = None
+        previous_budget = None
+        budget_set = False
         if threads is not None:
             previous = self.run("gp.threads")["threads"]
             self.run("gp.threads", threads=threads)
         try:
+            if read_budget_mib is not None:
+                previous_budget = self.run("gp.readBudget")["mib"]
+                self.run("gp.readBudget", mib=read_budget_mib)
+                budget_set = True
             if sample:
                 self.run("project.sample")
             if project is not None:
@@ -979,6 +990,8 @@ class Session(_Api):
             # it was changed again meanwhile.
             if threads is not None and self.run("gp.threads")["threads"] == threads:
                 self.run("gp.threads", threads=previous)
+            if budget_set and self.run("gp.readBudget")["mib"] == read_budget_mib:
+                self.run("gp.readBudget", mib=previous_budget)
             raise
 
     def run(self, command: str, params: Optional[Dict[str, Any]] = None, /, **kwargs: Any) -> Any:

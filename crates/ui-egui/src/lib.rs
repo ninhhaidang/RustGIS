@@ -97,6 +97,7 @@ mod popupmedia;
 mod portalsui;
 mod problemreport;
 mod publicationwizard;
+mod readbudgetui;
 #[cfg(not(target_arch = "wasm32"))]
 mod readjob;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -2271,6 +2272,7 @@ impl RustGisApp {
         shortcutui::load(&mut self);
         // After the language, so a notice about the saved value is in it.
         threadsui::load(&mut self);
+        readbudgetui::load(&mut self);
         // A stored value that is neither `auto` nor a known worldview means `auto`; `china`, as
         // earlier versions saved it, is China's view. One this version doesn't know (from a newer
         // RustGIS) is said, and stays saved until another is chosen.
@@ -5179,6 +5181,7 @@ impl RustGisApp {
             }
             "ui.autosave" => return autosave::command(self, p),
             "ui.threads" => return threadsui::command(self, p),
+            "ui.readBudget" => return readbudgetui::command(self, p),
             // Adds a file as a drop or Add Data does: one holding several layers asks which (#934).
             "ui.addFile" => {
                 let path = p.get("path").and_then(Value::as_str).map(str::trim).filter(|p| !p.is_empty()).ok_or("path is required")?;

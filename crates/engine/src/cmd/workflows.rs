@@ -25,6 +25,9 @@ pub fn commands() -> Vec<C> {
         C::new("gp.threads", "Threads", "Analyze › Geoprocessing", threads).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)).view().params(
             r#"{"threads"?: the most threads one piece of work uses, 1–1024, for the whole process and not saved with the project (null: the default, the cores up to 16); without it, the setting is only said}"#,
         ),
+        C::new("gp.readBudget", "Whole-Read Memory", "Settings › Performance", read_budget).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved)).view().params(
+            r#"{"mib"?: whole-read cap in MiB for the process (null: Automatic); without it, reports the setting and current budget in bytes}"#,
+        ),
         C::new("gp.gallery", "Tool Gallery", "Analyze › Portal", gallery).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"kind": "ready"|"feature"|"raster"}"#),
         C::new("model.new", "Model Designer", "Analyze › Geoprocessing", new_model).roles(&[crate::ParamRole { key: "steps", role: crate::Role::ModelSteps }, crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files)).params(
             r#"{"name"?: string, "graph"?: {"nodes": [{"id", "kind": "input"|"tool"|"output", "x", "y" (optional), an input's "layer", a tool's "tool" and "params", an output's "name"}], "edges": [{"from", "fromPort": "out", "to", "toPort": a tool's layer parameter | "in" (output)}]}, "steps"?: [{"tool": id, "params": {…, "%1" for step 1's output}}], "fromHistory"?: bool, "imported"?: bool (from a file: its tools may not touch files)}"#,
@@ -892,6 +895,20 @@ fn threads(_: &mut Session, p: &Value) -> CmdResult {
         threads::set_max(threads::parse(v)?)?;
     }
     Ok(json!({"threads": threads::setting(), "max": threads::max(), "default": threads::default_max(), "cores": threads::cores()}))
+}
+
+/// The cap for complete chunked feature reads, for the process and independent of the project.
+fn read_budget(_: &mut Session, p: &Value) -> CmdResult {
+    use rustgis_data::source::read_budget;
+    if let Some(value) = p.get("mib") {
+        let setting = if value.is_null() {
+            None
+        } else {
+            Some(value.as_u64().and_then(|n| u32::try_from(n).ok()).ok_or("mib must be a whole number or null")?)
+        };
+        read_budget::set(setting)?;
+    }
+    Ok(json!({"mib": read_budget::setting(), "bytes": read_budget::bytes()}))
 }
 
 /// Curated tool lists: everyday tools, feature analysis and raster analysis.
