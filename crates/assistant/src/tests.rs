@@ -1351,11 +1351,13 @@ fn ordering_mixed_columns_never_panics() {
     let mixed = [V::Int(5), V::Text("abc".into()), V::Text("10".into()), V::Float(f64::NAN), V::Null, V::Text("9".into()), V::Bool(true)];
     if let Some(l) = s.map_mut().layer_mut(id) {
         let fi = l.dataset.fields.iter().position(|f| f.name == "name").unwrap_or(0);
-        for (i, f) in l.dataset.features.iter_mut().enumerate() {
-            if let Some(a) = f.attrs.get_mut(fi) {
-                *a = mixed[i % mixed.len()].clone();
+        l.dataset.features.edit_rows(|rows| {
+            for (i, f) in rows.iter_mut().enumerate() {
+                if let Some(a) = f.attrs.get_mut(fi) {
+                    *a = mixed[i % mixed.len()].clone();
+                }
             }
-        }
+        });
     }
     let t = ToolCall {
         id: "x".into(),

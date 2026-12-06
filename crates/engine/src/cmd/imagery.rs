@@ -1016,7 +1016,7 @@ enum GridSpec {
         crs: Crs,
         cell: Option<(f64, f64)>,
         origin: (f64, f64),
-        bounds: Option<Bounds>,
+        bounds: Option<Box<Bounds>>,
     },
 }
 
@@ -1110,7 +1110,7 @@ impl GridSpec {
         match self {
             GridSpec::Fixed(g) => Ok(g),
             GridSpec::Build { crs, cell, origin, bounds } => {
-                let bounds = bounds.map(|b| b.in_crs(crs, notes)).transpose()?;
+                let bounds = bounds.map(|b| (*b).in_crs(crs, notes)).transpose()?;
                 let (bounds, cell) = match (bounds, cell) {
                     (Some(b), Some(c)) => (b, c),
                     (b, c) => {
@@ -1191,14 +1191,14 @@ fn grid_spec_noting(s: &Session, p: &Value, crs: Crs, notes: &mut Notes) -> Resu
                     }
                     let rows = (!layer.selection.is_empty()).then(|| layer.selection.clone());
                     // Its rows shared, not copied ([`Bounds::in_crs`] reads them).
-                    Some(Bounds::Layer { name: l.to_string(), dataset: layer.dataset.clone(), rows })
+                    Some(Box::new(Bounds::Layer { name: l.to_string(), dataset: layer.dataset.clone(), rows }))
                 }
                 Some(v @ (Value::Array(_) | Value::String(_))) => {
                     let area = super::catalogs::area(s, &json!({"bbox": v})).map_err(|e| e.replacen("bbox", "extent", 1))?;
                     if area[0] > area[2] {
                         return Err("an extent across the antimeridian: give it one side at a time".into());
                     }
-                    Some(Bounds::Given(warp::bounds_in(area, crs)?))
+                    Some(Box::new(Bounds::Given(warp::bounds_in(area, crs)?)))
                 }
                 // A number, a flag or an object isn't an extent: refused, not read as the view.
                 Some(_) => return Err(EXTENT.into()),

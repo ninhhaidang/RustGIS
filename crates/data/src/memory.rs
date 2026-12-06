@@ -153,6 +153,12 @@ pub fn thread_scratch() -> usize {
     scaled(physical().map(|m| m / 4), SCRATCH_FLOOR, SCRATCH_CEILING, 1)
 }
 
+/// Estimates the system allocator's header and alignment cost for a heap allocation.
+/// Shared row copy accounting and the Undo budget use the same estimate.
+pub fn allocation_block(bytes: usize) -> usize {
+    if bytes == 0 { 0 } else { bytes.saturating_add(8 + 15).max(32) & !15 }
+}
+
 /// Estimated memory of Undo and Redo snapshots and data they alone retain. On desktop this is
 /// a quarter of physical memory, from 256 MiB up to 4 GiB. The browser and unknown hosts use
 /// the floor. A phone ([`on_phone`]) plans it from what is free too ([`planned`]), when a

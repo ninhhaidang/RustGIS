@@ -49,7 +49,7 @@ fn select_all(s: &mut Session) {
 /// Every vertex of layer `name`, as it holds them.
 fn stored(s: &Session, name: &str) -> Vec<Coord> {
     let mut out = Vec::new();
-    for f in &s.map().layer_by_name(name).unwrap().dataset.features {
+    for f in s.map().layer_by_name(name).unwrap().dataset.features.iter() {
         if let Some(g) = &f.geometry {
             g.for_each_coord(|c| out.push(c));
         }

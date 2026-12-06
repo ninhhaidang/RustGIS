@@ -188,15 +188,17 @@ fn layers(s: &mut Session, names: &[String]) -> Vec<u32> {
     for id in &ids {
         let Some(l) = s.map_mut().layer_mut(*id) else { continue };
         let (day, seen) = (l.dataset.ensure_field("day", FieldType::Date), l.dataset.ensure_field("seen", FieldType::DateTime));
-        for (i, f) in l.dataset.features.iter_mut().enumerate() {
-            let cell = |t: Option<&&str>, ty| t.map_or(DataValue::Null, |t| DataValue::parse(t, ty));
-            if let Some(c) = f.attrs.get_mut(day) {
-                *c = cell(DAYS.get(i), FieldType::Date);
+        l.dataset.features.edit_rows(|rows| {
+            for (i, f) in rows.iter_mut().enumerate() {
+                let cell = |t: Option<&&str>, ty| t.map_or(DataValue::Null, |t| DataValue::parse(t, ty));
+                if let Some(c) = f.attrs.get_mut(day) {
+                    *c = cell(DAYS.get(i), FieldType::Date);
+                }
+                if let Some(c) = f.attrs.get_mut(seen) {
+                    *c = cell(MOMENTS.get(i), FieldType::DateTime);
+                }
             }
-            if let Some(c) = f.attrs.get_mut(seen) {
-                *c = cell(MOMENTS.get(i), FieldType::DateTime);
-            }
-        }
+        });
     }
     // A file without features isn't read as a layer, so the empty one is added as a reader leaves it.
     let fields = ["name", "when"].map(|f| Field::new(f, FieldType::Text)).into_iter().chain([
@@ -247,8 +249,7 @@ fn apply(s: &mut Session, cmd: &str, params: &Value, ids: &[u32]) -> bool {
             };
             let Some(l) = s.map_mut().layer_mut(id as u32) else { return false };
             let pop = l.dataset.fields.iter().position(|f| f.name == "pop");
-            let cell = l.dataset.features.get_mut(row as usize).zip(pop).and_then(|(f, i)| f.attrs.get_mut(i));
-            cell.map(|c| *c = rustgis_engine::data::Value::Float(v)).is_some()
+            pop.and_then(|i| l.dataset.features.set_value(row as usize, i, rustgis_engine::data::Value::Float(v))).is_some()
         }
         _ => s.run(cmd, &p).is_ok(),
     }

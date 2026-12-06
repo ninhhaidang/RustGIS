@@ -138,7 +138,7 @@ fn document(ds: &Dataset, original: &Json) -> std::result::Result<Json, String> 
         _ => Vec::new(),
     };
     let has_ids = originals.iter().any(|f| f.get("id").is_some());
-    let rows_changed = ds.features.len() != originals.len() || ds.features.iter().enumerate().any(|(i, f)| f.id != i as u64 + 1);
+    let rows_changed = ds.features.len() != originals.len() || ds.features.rows().enumerate().any(|(i, f)| f.id() != i as u64 + 1);
     if has_ids && rows_changed {
         return Err(
             "it has feature ids; publishing added, removed or reordered rows couldn't preserve their identities; export a copy instead"
@@ -160,13 +160,13 @@ fn document(ds: &Dataset, original: &Json) -> std::result::Result<Json, String> 
     let mut total = None;
     crate::progress::begin(ds.features.len());
     let mut features = Vec::with_capacity(ds.features.len());
-    for (i, f) in ds.features.iter().enumerate() {
+    for (i, f) in ds.features.rows().enumerate() {
         crate::progress::step(1).map_err(|e| e.to_string())?;
         let mut properties = serde_json::Map::new();
-        if f.attrs.len() != ds.fields.len() {
+        if f.values().len() != ds.fields.len() {
             return Err("a row doesn't have one value per field".into());
         }
-        for (field, value) in ds.fields.iter().zip(&f.attrs) {
+        for (field, value) in ds.fields.iter().zip(f.values()) {
             if value.is_non_finite() {
                 return Err(format!("field '{}' has a number JSON can't hold", field.name));
             }
@@ -175,7 +175,7 @@ fn document(ds: &Dataset, original: &Json) -> std::result::Result<Json, String> 
             }
         }
         let mut feature =
-            json!({"type": "Feature", "properties": properties, "geometry": f.geometry.as_ref().map(crate::io::geometry_to_geojson)});
+            json!({"type": "Feature", "properties": properties, "geometry": f.geometry().map(crate::io::geometry_to_geojson)});
         if let Some(id) = originals.get(i).and_then(|f| f.get("id")) {
             feature["id"] = id.clone();
         }

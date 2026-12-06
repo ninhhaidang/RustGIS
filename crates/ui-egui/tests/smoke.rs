@@ -757,7 +757,7 @@ fn geopackage_edit_dialogs_refuse_map_and_project_identity_changes() {
                 let index = other.active_map;
                 let layer = other.maps[index].layer_mut(id).unwrap();
                 layer.gpkg.as_mut().unwrap().path = b.to_string_lossy().into_owned();
-                layer.dataset.features[0].attrs[0] = Value::Text("B pending".into());
+                layer.dataset.features.set_value(0, 0, Value::Text("B pending".into()));
                 let mut session = rustgis_engine::Session::new(other);
                 session.run("project.saveAs", &json!({"path": project})).unwrap();
             } else {

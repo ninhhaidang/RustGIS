@@ -13,12 +13,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
-use rustgis_engine::data::{Feature, Field, sync::Synced};
+use rustgis_engine::data::{Field, sync::Synced};
 use rustgis_engine::map::Layer;
 
 /// A layer's answer, or the hash under way for it.
 struct Entry {
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_engine::data::Table>,
     fields: Vec<Field>,
     crs: Option<rustgis_engine::data::raster::Crs>,
     synced: Synced,

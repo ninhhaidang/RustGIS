@@ -415,9 +415,11 @@ fn summary_picker_excludes_case_variant_output_collisions() {
     let mut h = harness("summaryStatistics", json!({"input":"Records","statistics":[{"field":"region","statistic":"COUNT"}]}));
     let table = &mut h.state_mut().session.project.tables[0].dataset;
     table.fields.push(Field::new("REGION", FieldType::Double));
-    for feature in &mut table.features {
-        feature.attrs.push(Value::Float(2.5));
-    }
+    table.features.edit_rows(|rows| {
+        for feature in rows.iter_mut() {
+            feature.attrs.push(Value::Float(2.5));
+        }
+    });
     h.run_steps(3);
     h.get_by_label("Add statistic").click();
     h.run_steps(2);

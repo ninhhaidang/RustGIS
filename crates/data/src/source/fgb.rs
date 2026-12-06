@@ -1106,7 +1106,7 @@ pub fn write(ds: &crate::Dataset) -> Result<Vec<u8>> {
 /// the file saying `crs`.
 pub fn write_in(ds: &crate::Dataset, crs: Crs) -> Result<Vec<u8>> {
     let mut out = Vec::new();
-    write_features(&ds.name, ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| add(&ds.features))?;
+    write_features(&ds.name, ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| ds.features.visit_row_chunks(add))?;
     Ok(out)
 }
 

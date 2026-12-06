@@ -252,7 +252,7 @@ fn ineligible_source_cancels_move_and_insertion() {
 fn in_place_geometry_change_cancels_insertion() {
     let mut h = harness();
     let to = drag(&mut h, true);
-    h.state_mut().session.map_mut().layers[0].dataset.features[0].geometry = Some(line(30.));
+    h.state_mut().session.map_mut().layers[0].dataset.features.set_geometry(0, Some(line(30.)));
     let expected = h.state().session.map().layers[0].dataset.features[0].geometry.clone();
     h.step();
     assert!(h.state().map.vertex_drag.is_none());

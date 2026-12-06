@@ -139,7 +139,7 @@ fn cut_polygon_with(s: &mut Session, id: u32, line: &[Coord], own: Option<super:
         changes.push(Change { before: Some(before.clone()), row: Some(r) });
         selection.push(r);
         for g in pieces {
-            l.dataset.push(Some(g), before.attrs.clone());
+            l.dataset.push(Some(g), before.as_row().values().cloned().collect());
             let row = l.dataset.features.len() - 1;
             changes.push(Change { before: None, row: Some(row) });
             selection.push(row);

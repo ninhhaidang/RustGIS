@@ -24,3 +24,7 @@ windows-native-keyring-store = "1"
 # The Secret Service (GNOME Keyring, KWallet) behind `Services::secrets`, over pure-Rust D-Bus:
 # no openssl, libdbus or tokio. Keep the `cfg` list identical to the one in `src/lib.rs`.
 zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
+
+[dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }

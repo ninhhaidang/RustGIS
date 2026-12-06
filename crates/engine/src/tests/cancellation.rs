@@ -27,18 +27,20 @@ pub(super) fn long_commands(boundaries: bool) {
         // A few sample rows and simple shapes exercise the same commands without a world-sized
         // overlay on every retry. Fields, names and renderers remain those of the sample.
         for layer in &mut s.map_mut().layers {
-            layer.dataset.features.truncate(4);
-            for (i, feature) in layer.dataset.features.iter_mut().enumerate() {
-                use rustgis_data::{Coord, Geometry};
-                let x = 10.0 + i as f64 * 0.01;
-                let a = Coord::new(x, 45.0);
-                let b = Coord::new(x + 0.02, 45.03);
-                feature.geometry = feature.geometry.as_ref().map(|g| match g {
-                    Geometry::Point(_) => Geometry::Point(Coord::new(x, 45.005 + i as f64 * 0.005)),
-                    Geometry::Line(_) => Geometry::Line(vec![vec![a, b]]),
-                    _ => Geometry::Polygon(vec![vec![vec![a, Coord::new(b.x, a.y), b, Coord::new(a.x, b.y), a]]]),
-                });
-            }
+            layer.dataset.features.truncate_rows(4);
+            layer.dataset.features.edit_rows(|rows| {
+                for (i, feature) in rows.iter_mut().enumerate() {
+                    use rustgis_data::{Coord, Geometry};
+                    let x = 10.0 + i as f64 * 0.01;
+                    let a = Coord::new(x, 45.0);
+                    let b = Coord::new(x + 0.02, 45.03);
+                    feature.geometry = feature.geometry.as_ref().map(|g| match g {
+                        Geometry::Point(_) => Geometry::Point(Coord::new(x, 45.005 + i as f64 * 0.005)),
+                        Geometry::Line(_) => Geometry::Line(vec![vec![a, b]]),
+                        _ => Geometry::Polygon(vec![vec![vec![a, Coord::new(b.x, a.y), b, Coord::new(a.x, b.y), a]]]),
+                    });
+                }
+            });
             layer.touch_geometry();
         }
     }
@@ -280,7 +282,7 @@ pub(super) fn long_commands(boundaries: bool) {
             vec![rustgis_data::Field::new("n", rustgis_data::FieldType::Integer)],
         );
         for i in 0..64 {
-            table.features.push(rustgis_data::Feature { id: i + 1, geometry: None, attrs: vec![rustgis_data::Value::Int(i as i64)] });
+            table.features.push_row(rustgis_data::Feature { id: i + 1, geometry: None, attrs: vec![rustgis_data::Value::Int(i as i64)] });
         }
         let data = base64::engine::general_purpose::STANDARD.encode(rustgis_data::source::parquet::write(&table).unwrap());
         read(&s, "layer.addDataBytes", &json!({"fileName": "t.parquet", "data": data}));

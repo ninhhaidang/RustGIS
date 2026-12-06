@@ -152,8 +152,8 @@ fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool) -> crate::Result<(Opt
         h.0 = (h.0 ^ 0xff).wrapping_mul(0x0100_0000_01b3);
     }
     /// The rows' values past their geometry: a number that isn't finite by its bits.
-    fn non_finite(h: &mut Fnv, attrs: &[crate::Value]) {
-        for (index, value) in attrs.iter().enumerate() {
+    fn non_finite<'a>(h: &mut Fnv, attrs: impl Iterator<Item = &'a crate::Value>) {
+        for (index, value) in attrs.enumerate() {
             if let crate::Value::Float(number) = value
                 && !number.is_finite()
             {
@@ -183,17 +183,17 @@ fn hashes(ds: &crate::Dataset, lonlat: bool, native: bool) -> crate::Result<(Opt
     let to = if lonlat { Some(ds.lonlat_conversion().map_err(crate::DataError::Format)?) } else { None };
     let converts = to.as_ref().filter(|t| !t.is_identity());
     crate::progress::begin(ds.features.len());
-    for f in ds.features.iter() {
+    for f in ds.features.rows() {
         if lonlat {
             match converts {
-                Some(to) => put(&mut a, &(&f.geometry.as_ref().map(|g| to.geometry(g)), &f.attrs)),
-                None => put(&mut a, &(&f.geometry, &f.attrs)),
+                Some(to) => put(&mut a, &(&f.geometry().map(|g| to.geometry(g)), f.saved_values())),
+                None => put(&mut a, &(f.geometry(), f.saved_values())),
             }
-            non_finite(&mut a, &f.attrs);
+            non_finite(&mut a, f.values());
         }
         if native {
-            put(&mut b, &(&f.geometry, &f.attrs));
-            non_finite(&mut b, &f.attrs);
+            put(&mut b, &(f.geometry(), f.saved_values()));
+            non_finite(&mut b, f.values());
         }
         crate::progress::step(1)?;
     }

@@ -5,8 +5,8 @@
 
 use std::sync::{Arc, Mutex, Weak};
 
+use rustgis_data::Geometry;
 use rustgis_data::raster::Raster;
-use rustgis_data::{Feature, Geometry};
 use rustgis_geom::{Coord, Extent, MERCATOR_R, lonlat_to_merc};
 use rustgis_map::view::TerrainEncoding;
 use rustgis_map::{Camera, Map};
@@ -437,7 +437,7 @@ fn ring_length(r: &[Coord]) -> f64 {
 /// What a water layer's lakes and levels were read from: rebuilt when any of it changes.
 #[derive(Clone)]
 struct Key {
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_data::Table>,
     /// The rows the layer draws ([`drawn_rows`]): `None` for all of them.
     drawn: Option<Vec<bool>>,
     layer: String,
@@ -566,7 +566,7 @@ fn drawn_rows(map: &Map, layer: &rustgis_map::Layer, camera: &Camera) -> Option<
 /// `Ground::of` runs a few times a frame, and each reads them over every row, so they are read
 /// again only when one of these changes.
 struct KeptKey {
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_data::Table>,
     fields: Vec<rustgis_data::Field>,
     query: Option<String>,
     /// The time binding's field and window.
@@ -961,7 +961,7 @@ mod tests {
         assert!((f.height(at(0.25, 0.0)).unwrap() - shore).abs() < 0.05 * shore);
         // An edited layer is read again: the lake moved off the slope leaves it on the ground.
         let l = m.layers.iter_mut().find(|l| l.name == "lagos").unwrap();
-        l.dataset.features.clear();
+        l.dataset.features.truncate_rows(0);
         let g = Ground::of(&m, &camera).unwrap();
         assert_eq!(g.height(at(0.25, 0.0)), g.raw_height(at(0.25, 0.0)).map(|h| h * 2.0));
         // No water layer of that name: the ground as before.
@@ -989,9 +989,9 @@ mod tests {
         lagos(&mut m).definition_query = Some("nivel > 0".into());
         assert_eq!(flat(&m), (false, true, 0), "the query keeps the reservoir only");
         // The rows the query kept are kept for the next view, not for edited features.
-        lagos(&mut m).dataset.features[0].attrs[0] = rustgis_data::Value::Float(3000.0);
+        lagos(&mut m).dataset.features.set_value(0, 0, rustgis_data::Value::Float(3000.0));
         assert_eq!(flat(&m), (true, true, 0), "the pond given a level: the query keeps it");
-        lagos(&mut m).dataset.features[0].attrs[0] = rustgis_data::Value::Null;
+        lagos(&mut m).dataset.features.set_value(0, 0, rustgis_data::Value::Null);
         assert_eq!(flat(&m), (false, true, 0));
         lagos(&mut m).definition_query = None;
         assert_eq!(flat(&m), (true, true, 1), "the query taken off: the water read again");

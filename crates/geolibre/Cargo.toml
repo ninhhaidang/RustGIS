@@ -24,5 +24,7 @@ tar = "0.4"
 zip = { version = "9", default-features = false, features = ["deflate"] }
 
 [dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }
 # Writing the UInt32 GeoTIFFs of packed colour GeoLibre's tools return.
 tiff = { workspace = true }

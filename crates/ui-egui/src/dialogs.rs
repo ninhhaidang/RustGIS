@@ -5145,7 +5145,7 @@ mod tests {
         h.state_mut().session.map_mut().layer_mut(id).unwrap().selection.clear();
         h.run_steps(2);
         assert!(h.query_by_label("Preview: 10 · 20 · 30").is_some(), "the first three rows");
-        h.state_mut().session.map_mut().layer_mut(id).unwrap().dataset.features.clear();
+        h.state_mut().session.map_mut().layer_mut(id).unwrap().dataset.features.truncate_rows(0);
         h.run_steps(2);
         assert!(h.query_by_label_contains("Preview:").is_none(), "no rows, no preview");
     }
@@ -6057,9 +6057,11 @@ mod tests {
         let mut ds = Dataset::new(name, GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
         for (i, x) in [0.0, 1.0, 2.0].into_iter().enumerate() {
             ds.push(Some(Geometry::Point(Coord::new(x, 20.0))), vec![Value::Text("original".into())]);
-            if let Some(f) = ds.features.get_mut(i) {
-                f.id = (i + 1) as u64;
-            }
+            ds.features.edit_rows(|rows| {
+                if let Some(f) = rows.get_mut(i) {
+                    f.id = (i + 1) as u64;
+                }
+            });
         }
         let baseline = versions_of(ds.features.rows(), &Default::default(), &[(1, 1), (2, 1), (3, 1)].into_iter().collect());
         let id = app.session.map_mut().add_dataset(ds);

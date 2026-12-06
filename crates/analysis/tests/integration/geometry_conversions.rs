@@ -85,14 +85,18 @@ fn conversions_pad_sparse_attributes_and_reject_values_without_fields() {
         let vertices = vec![Coord::new(0., 0.), Coord::new(2., 1.), Coord::new(0., 2.), Coord::new(0., 0.)];
         let geometry = if polygon { Geometry::Polygon(vec![vec![vertices]]) } else { Geometry::Line(vec![vertices]) };
         l.ds.push_next(Some(geometry), vec![]);
-        l.ds.features[0].attrs.clear();
+        l.ds.features.edit_rows(|rows| {
+            rows[0].attrs.clear();
+        });
         let r = run(tool, &l);
         assert!(r.messages.is_empty());
         let ds = dataset(r);
         assert!(!ds.features.is_empty());
         assert!(ds.features.iter().all(|f| f.attrs == vec![Value::Null]));
         assert_eq!(ds.fields, l.ds.fields);
-        l.ds.features[0].attrs = vec![Value::Text("retained".into()), Value::Text("extra".into())];
+        l.ds.features.edit_rows(|rows| {
+            rows[0].attrs = vec![Value::Text("retained".into()), Value::Text("extra".into())];
+        });
         let error = rustgis_analysis::run(tool, &l, &json!({"input":"input"})).unwrap_err();
         assert!(error.contains("feature 1 has attribute count 2 exceeding schema width 1"), "{tool}: {error}");
     }
@@ -148,7 +152,9 @@ fn unsplit_joins_sparse_and_explicit_null_attributes_and_keeps_disjoint_text() {
     let text = "road".repeat(1024);
     line(&mut l, &[&[0., 1.], &[10., 11.]], &text);
     line(&mut l, &[&[1., 2.]], &text);
-    l.ds.features[0].attrs.pop();
+    l.ds.features.edit_rows(|rows| {
+        rows[0].attrs.pop();
+    });
     let r = run("unsplitLine", &l);
     assert!(r.messages.is_empty());
     let ds = dataset(r);

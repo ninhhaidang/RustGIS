@@ -46,7 +46,7 @@ fn session(ds: Dataset) -> Session {
 fn stored(s: &Session) -> Vec<Coord> {
     let mut out = Vec::new();
     for f in &s.map().layers[0].dataset.features {
-        if let Some(g) = &f.geometry {
+        if let Some(g) = f.geometry() {
             g.for_each_coord(|c| out.push(c));
         }
     }

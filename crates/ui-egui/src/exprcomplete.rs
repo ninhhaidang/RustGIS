@@ -289,7 +289,7 @@ struct State {
     /// The rows [`worked`](Self::worked) read the values from, held: an edit then moves them
     /// (`Arc::make_mut` doesn't change rows in place while one is held), as do a streamed
     /// layer's view read and another layer, and the values offered are read again.
-    rows: Option<std::sync::Weak<Vec<rustgis_engine::data::Feature>>>,
+    rows: Option<std::sync::Weak<rustgis_engine::data::Table>>,
 }
 
 fn load(ui: &Ui, id: Id) -> State {

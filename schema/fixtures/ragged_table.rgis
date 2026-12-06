@@ -1,0 +1,18 @@
+{
+  "format": 2,
+  "name": "Ragged table",
+  "maps": [],
+  "active_map": 0,
+  "tables": [
+    {
+      "id": 1,
+      "name": "Attributes",
+      "geometry_type": "None",
+      "fields": [{"name": "name", "ty": "Text"}],
+      "features": [
+        {"id": 1, "geometry": null, "attrs": []},
+        {"id": 2, "geometry": null, "attrs": [{"Text": "Second"}]}
+      ]
+    }
+  ]
+}

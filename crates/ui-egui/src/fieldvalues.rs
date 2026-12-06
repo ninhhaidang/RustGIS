@@ -13,8 +13,8 @@ use std::sync::Weak;
 
 use egui::Ui;
 use egui::widgets::text_edit::TextEditState;
+use rustgis_engine::data::Dataset;
 use rustgis_engine::data::query::{self, Completion, Kw, Place};
-use rustgis_engine::data::{Dataset, Feature};
 
 use crate::exprcomplete::{ValuesRead, field_ref, fields_key};
 
@@ -43,7 +43,7 @@ pub struct Form {
 /// rows (an edit, a reload, a streamed layer's next view) or another type of field reads them
 /// again.
 struct Read {
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_engine::data::Table>,
     fields: u64,
     /// Which features they were read from, and how many have a value not listed.
     from: ValuesRead,

@@ -3,11 +3,11 @@
 
 use std::sync::{Arc, Mutex, Weak};
 
-use rustgis_data::{Feature, Features, GeometryType};
+use rustgis_data::{Features, GeometryType};
 
 #[derive(Debug, Default)]
 struct State {
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_data::Table>,
     kinds: u8,
 }
 
@@ -49,17 +49,19 @@ mod tests {
         let cache = Cache::default();
         assert!(!cache.contains(&ds.features, GeometryType::Polygon));
         let before = ds.features.clone();
-        ds.features[0].geometry = Some(Geometry::Polygon(vec![vec![vec![
-            Coord::new(0.0, 0.0),
-            Coord::new(1.0, 0.0),
-            Coord::new(1.0, 1.0),
-            Coord::new(0.0, 0.0),
-        ]]]));
+        ds.features.edit_rows(|rows| {
+            rows[0].geometry = Some(Geometry::Polygon(vec![vec![vec![
+                Coord::new(0.0, 0.0),
+                Coord::new(1.0, 0.0),
+                Coord::new(1.0, 1.0),
+                Coord::new(0.0, 0.0),
+            ]]]));
+        });
         assert!(cache.contains(&ds.features, GeometryType::Polygon));
         assert!(!cache.contains(&before, GeometryType::Polygon));
         assert!(cache.contains(&ds.features, GeometryType::Polygon));
         // A weak identity also invalidates when the rows have no other strong owner.
-        ds.features[0].geometry = None;
+        ds.features.set_geometry(0, None);
         assert!(!cache.contains(&ds.features, GeometryType::Polygon));
         assert!(!cache.contains(&ds.features, GeometryType::None));
     }

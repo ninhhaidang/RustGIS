@@ -1255,7 +1255,7 @@ fn add_field(s: &mut Session, p: &Json) -> CmdResult {
     }
     ds.fields.push(Field::new(name, ty));
     rustgis_data::progress::begin(ds.features.len());
-    // Shared rows are copied once, each at its new length, and Cancel is checked before each row.
+    // The new column is made with Cancel checked before each row; no shared row is copied.
     ds.features.try_add_columns(1, Value::Null, || rustgis_data::progress::step(1).map_err(|e| e.to_string()))?;
     Ok(Json::Null)
 }
@@ -2374,7 +2374,7 @@ pub fn preview_calculation(
         one.features.set_value(0, field, value.clone());
         let (cuts, _) = super::design::calculation_rules(d, &mut one, metadata, &[0], row);
         let written = cuts.iter().rfind(|(_, name, ..)| ds.field_index(name) == Some(field)).map(|(.., losses, _)| losses.previewed());
-        let refusal = super::design::refusal(d, &one, constraints, 0, Some(&super::design::Was::Row(&before)), row);
+        let refusal = super::design::refusal(d, &one, constraints, 0, Some(&super::design::Was::Row(before.as_row())), row);
         Some((written.map(|lost| (one.value(0, field).clone(), lost)), refusal))
     };
     Ok(rows

@@ -590,7 +590,7 @@ mod tests {
         restyle(&mut map, below, (10, 10, 120));
         assert_eq!(draw(&mut map, &view), Some(0));
         if let Some(l) = map.layer_mut(below) {
-            l.dataset.features.truncate(20);
+            l.dataset.features.truncate_rows(20);
         }
         assert_eq!(draw(&mut map, &view), Some(0), "an edit to the rows draws the layer again");
         // Moving the view draws everything.

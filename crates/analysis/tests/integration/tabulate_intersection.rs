@@ -524,7 +524,7 @@ fn small_features_in_large_zones_share_out_in_full() {
     let result = rustgis_analysis::run("tabulateIntersection", &l, &params).unwrap();
     assert_eq!(result.messages, ["Tabulate Intersection: 60 rows"]);
     let mut shared: HashMap<i64, f64> = HashMap::new();
-    for f in &table(result).features {
+    for f in table(result).features.iter() {
         let (Some(Value::Int(id)), Some(pop)) = (f.attrs.get(1), f.attrs.get(4).and_then(Value::as_f64)) else { panic!("{:?}", f.attrs) };
         *shared.entry(*id).or_default() += pop;
     }
@@ -691,9 +691,11 @@ fn a_zone_crossing_the_antimeridian_unsplit_is_reported() {
 #[test]
 fn zones_sharing_a_value_are_one_zone() {
     let mut z = zones();
-    for f in &mut z.features {
-        f.attrs[0] = Value::Text("all".into());
-    }
+    z.features.edit_rows(|rows| {
+        for f in rows.iter_mut() {
+            f.attrs[0] = Value::Text("all".into());
+        }
+    });
     let l = layers(z, classes());
     let params = json!({"zones": "zones", "zoneFields": "zone", "classes": "classes", "classFields": "kind"});
     let result = rustgis_analysis::run("tabulateIntersection", &l, &params).unwrap();

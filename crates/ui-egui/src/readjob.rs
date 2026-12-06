@@ -975,7 +975,7 @@ mod tests {
             let mut ds = Dataset::new("t", geometry, vec![Field::new("n", FieldType::Integer)]);
             for i in 0..3u32 {
                 let at = (geometry == GeometryType::Point).then(|| Geometry::Point(rustgis_engine::geom::Coord::new(f64::from(i), 1.0)));
-                ds.features.push(Feature { id: u64::from(i) + 1, geometry: at, attrs: vec![V::Int(i64::from(i))] });
+                ds.features.push_row(Feature { id: u64::from(i) + 1, geometry: at, attrs: vec![V::Int(i64::from(i))] });
             }
             base64::engine::general_purpose::STANDARD.encode(rustgis_engine::data::source::parquet::write(&ds).unwrap())
         };
@@ -2301,7 +2301,7 @@ mod tests {
             app.run_by_user("edit.addFeature", p).unwrap();
             if keeps_id {
                 let mut data = app.session.project.tables[0].dataset.clone();
-                data.features[0].attrs[0] = rustgis_engine::data::Value::Int(7);
+                data.features.set_value(0, 0, rustgis_engine::data::Value::Int(7));
                 app.session.project.put_table(data);
             } else {
                 app.session.run("table.remove", &json!({"table": "records"})).unwrap();

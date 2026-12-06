@@ -29,3 +29,7 @@ pyo3-build-config = "0.30"
 # Adds an injectable credential store only for deterministic Python tests.
 # Not enabled for distributed wheels.
 test-stores = []
+
+[dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }

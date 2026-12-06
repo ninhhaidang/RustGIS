@@ -40,4 +40,6 @@ ureq = { version = "3", default-features = false, features = ["rustls", "platfor
 testing = ["dep:wat"]
 
 [dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }
 wat = "1"

@@ -1,6 +1,6 @@
 //! Memoized allocation accounting. Weak identities invalidate on copy-on-write mutation without
 //! retaining old windows or forcing a deep clone of their rows.
-use rustgis_data::{Feature, Features, Geometry, source::memory};
+use rustgis_data::{Features, Geometry, Table};
 use rustgis_geom::Extent;
 use std::sync::{Arc, Mutex, Weak};
 
@@ -8,7 +8,7 @@ type Levels = Vec<(i32, Option<Arc<Vec<Option<Geometry>>>>)>;
 
 #[derive(Debug)]
 struct Allocation<T> {
-    key: Weak<Vec<T>>,
+    key: Weak<T>,
     bytes: usize,
 }
 
@@ -19,7 +19,7 @@ impl<T> Default for Allocation<T> {
 }
 
 impl<T> Allocation<T> {
-    fn get(&mut self, key: Weak<Vec<T>>, measure: impl FnOnce() -> usize) -> usize {
+    fn get(&mut self, key: Weak<T>, measure: impl FnOnce() -> usize) -> usize {
         if !self.key.ptr_eq(&key) {
             self.bytes = measure();
             self.key = key;
@@ -30,9 +30,9 @@ impl<T> Allocation<T> {
 
 #[derive(Debug, Default)]
 struct State {
-    rows: Allocation<Feature>,
-    projected: Allocation<Option<Geometry>>,
-    levels: Vec<Allocation<Option<Geometry>>>,
+    rows: Allocation<Table>,
+    projected: Allocation<Vec<Option<Geometry>>>,
+    levels: Vec<Allocation<Vec<Option<Geometry>>>>,
 }
 
 #[derive(Clone, Debug, Default)]
@@ -88,7 +88,7 @@ impl Cache {
 impl State {
     fn base(&mut self, rows: &Features, projected: &Arc<Vec<Option<Geometry>>>, extents: &Vec<Extent>) -> usize {
         self.rows
-            .get(rows.allocation_key(), || memory::features_bytes(rows))
+            .get(rows.allocation_key(), || rows.held_bytes())
             .saturating_add(self.projected.get(Arc::downgrade(projected), || crate::lod::cache_bytes(projected)))
             .saturating_add(extents.capacity().saturating_mul(std::mem::size_of::<Extent>()))
     }
@@ -100,7 +100,7 @@ mod tests {
 
     #[test]
     fn unchanged_allocations_reuse_totals_and_weak_keys_do_not_retain_rows() {
-        let mut rows: Features = vec![Feature { id: 1, geometry: None, attrs: vec![] }].into();
+        let mut rows: Features = vec![rustgis_data::Feature::new(1, None, vec![])].into();
         let key = rows.allocation_key();
         let mut measured = Allocation::default();
         assert_eq!(measured.get(key.clone(), || 123), 123);
@@ -108,10 +108,10 @@ mod tests {
             assert_eq!(measured.get(rows.allocation_key(), || panic!("unchanged rows were walked again")), 123);
         }
         // There is no strong snapshot here: even an in-place edit must invalidate the memo.
-        rows[0].attrs.push(rustgis_data::Value::Text("changed".into()));
+        rows.edit_rows(|rows| rows[0].attrs.push(rustgis_data::Value::Text("changed".into())));
         assert!(!key.ptr_eq(&rows.allocation_key()));
         assert!(key.upgrade().is_none());
-        let used = memory::features_bytes(&rows);
+        let used = rows.held_bytes();
         assert_eq!(measured.get(rows.allocation_key(), || used), used);
         let key = rows.allocation_key();
         drop(rows);
@@ -127,7 +127,7 @@ mod tests {
         ds.push(Some(Geometry::Line(vec![vec![rustgis_geom::Coord::new(0.0, 0.0); 100]])), vec![rustgis_data::Value::Text("x".into())]);
         let mut layer = crate::Layer::new(1, ds);
         let exact = |l: &crate::Layer| {
-            memory::features_bytes(&l.dataset.features)
+            l.dataset.features.held_bytes()
                 + crate::lod::cache_bytes(&l.projected)
                 + l.projected_extents.capacity() * std::mem::size_of::<Extent>()
                 + l.thinned.iter().filter_map(|(_, g)| g.as_ref()).map(|g| crate::lod::cache_bytes(g)).sum::<usize>()
@@ -136,14 +136,14 @@ mod tests {
         let original = layer.view_cache_bytes();
         assert_eq!(original, exact(&layer));
         let old = layer.clone();
-        layer.dataset.features[0].attrs[0] = rustgis_data::Value::Text("x".repeat(4096));
+        layer.dataset.features.set_value(0, 0, rustgis_data::Value::Text("x".repeat(4096)));
         let edited = layer.view_cache_bytes();
         assert!(edited > original);
         assert_eq!(edited, exact(&layer));
         assert_eq!(old.view_cache_bytes(), original);
         assert_eq!(layer.view_cache_bytes(), edited);
         // Public row mutation is detected without requiring a geometry revision bump.
-        layer.dataset.features[0].geometry = Some(Geometry::Line(vec![vec![rustgis_geom::Coord::new(0.0, 0.0); 500]]));
+        layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![vec![rustgis_geom::Coord::new(0.0, 0.0); 500]])));
         assert_eq!(layer.view_cache_bytes(), exact(&layer));
         Arc::make_mut(&mut layer.projected).reserve(100);
         Arc::make_mut(&mut layer.projected_extents).reserve(100);
@@ -154,7 +154,7 @@ mod tests {
         Arc::make_mut(&mut layer.thinned).insert(0, (6, None));
         assert_eq!(layer.view_cache_bytes(), exact(&layer));
         layer.clear_cache();
-        assert_eq!(layer.view_cache_bytes(), memory::features_bytes(&layer.dataset.features));
+        assert_eq!(layer.view_cache_bytes(), layer.dataset.features.held_bytes());
         layer.install(Vec::new());
         assert_eq!(layer.view_cache_bytes(), 0);
         assert_eq!(old.view_cache_bytes(), original);

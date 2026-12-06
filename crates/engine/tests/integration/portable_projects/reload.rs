@@ -471,12 +471,14 @@ fn numeric_reload_bindings_reject_text_but_accept_numeric_interchange_and_empty_
     let polygons = |x| {
         let mut ds = points(&["rank"], Some(x));
         ds.geometry_type = GeometryType::Polygon;
-        ds.features[0].geometry = Some(Geometry::Polygon(vec![vec![vec![
-            Coord::new(x, 48.0),
-            Coord::new(x + 0.1, 48.0),
-            Coord::new(x + 0.1, 48.1),
-            Coord::new(x, 48.0),
-        ]]]));
+        ds.features.edit_rows(|rows| {
+            rows[0].geometry = Some(Geometry::Polygon(vec![vec![vec![
+                Coord::new(x, 48.0),
+                Coord::new(x + 0.1, 48.0),
+                Coord::new(x + 0.1, 48.1),
+                Coord::new(x, 48.0),
+            ]]]));
+        });
         ds
     };
     for binding in ["graduated", "proportional", "rotation", "extrusion", "diagram", "categorical"] {
@@ -506,7 +508,7 @@ fn numeric_reload_bindings_reject_text_but_accept_numeric_interchange_and_empty_
         }
         let mut text = data(8.0);
         text.fields[0].ty = FieldType::Text;
-        text.features[0].attrs[0] = Value::Text("category".into());
+        text.features.set_value(0, 0, Value::Text("category".into()));
         replace_points(&path, &text);
         if binding == "categorical" {
             s.run("layer.reloadData", &json!({"layer": id})).unwrap();
@@ -516,7 +518,7 @@ fn numeric_reload_bindings_reject_text_but_accept_numeric_interchange_and_empty_
         }
         let mut doubles = data(9.0);
         doubles.fields[0].ty = FieldType::Double;
-        doubles.features[0].attrs[0] = Value::Float(7.5);
+        doubles.features.set_value(0, 0, Value::Float(7.5));
         replace_points(&path, &doubles);
         s.run("layer.reloadData", &json!({"layer": id})).unwrap();
         assert_eq!(loaded(&s, id).value(0, 0).as_f64(), Some(7.5));
@@ -809,7 +811,7 @@ fn shapefile_reload_reads_changed_dbf_and_prj_sidecars() {
     let id = add_stream(&mut s, &path, None);
     assert!(first_point(&loaded(&s, id)).x.abs() < 0.001);
     let mut replacement = original;
-    replacement.features[0].attrs[0] = Value::Int(12345);
+    replacement.features.set_value(0, 0, Value::Int(12345));
     // Leave .shp untouched: both changed observations must come from sidecars.
     for (ext, bytes) in io::shapefile_parts_in(&replacement, Crs::LonLat).unwrap().0 {
         if matches!(ext, "dbf" | "prj") {

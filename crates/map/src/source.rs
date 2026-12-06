@@ -81,20 +81,20 @@ pub struct AmbiguousAreas {
 
 impl AmbiguousAreas {
     /// Count each affected feature once and all of its ambiguous rings.
-    pub fn from_features(features: &[rustgis_data::Feature]) -> Self {
-        Self::from_geometries(features.iter().filter_map(|feature| feature.as_row().geometry()))
+    pub fn from_features<'a>(features: impl IntoIterator<Item = rustgis_data::RowRef<'a>>) -> Self {
+        Self::from_geometries(features.into_iter().filter_map(rustgis_data::RowRef::geometry))
     }
 
     /// [`AmbiguousAreas::from_features`] of features given in `crs`, read in longitude/latitude
     /// (a place that can't be given there is left out of its ring).
-    pub fn from_features_in(features: &[rustgis_data::Feature], crs: rustgis_data::raster::Crs) -> Self {
+    pub fn from_features_in<'a>(features: impl IntoIterator<Item = rustgis_data::RowRef<'a>>, crs: rustgis_data::raster::Crs) -> Self {
         if crs == rustgis_data::raster::Crs::LonLat {
             return Self::from_features(features);
         }
         let Ok(to) = crs.to(rustgis_data::raster::Crs::LonLat) else { return Self::default() };
         // One converted geometry at a time, not a copy of the layer.
         let mut counts = Self::default();
-        for g in features.iter().filter_map(|f| f.as_row().geometry()) {
+        for g in features.into_iter().filter_map(rustgis_data::RowRef::geometry) {
             counts.include(Self::from_geometries(std::iter::once(&to.geometry(g))));
         }
         counts
@@ -263,7 +263,7 @@ pub struct SourceLayer {
     pub(crate) area_counts: AmbiguousAreas,
     /// A public dataset mutation invalidates these counts just as it invalidates view caches.
     #[serde(skip)]
-    pub(crate) area_features: Option<Weak<Vec<rustgis_data::Feature>>>,
+    pub(crate) area_features: Option<Weak<rustgis_data::Table>>,
     /// For a layer read through GDAL: the original file, converted again into the cache when the
     /// converted copy is gone (desktop only).
     #[serde(default, skip_serializing_if = "Option::is_none")]

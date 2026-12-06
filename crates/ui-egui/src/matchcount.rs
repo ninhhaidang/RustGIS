@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
 
 use rustgis_engine::data::raster::Crs;
-use rustgis_engine::data::{Dataset, Feature, GeometryType, query};
+use rustgis_engine::data::{Dataset, GeometryType, query};
 
 use crate::Slot;
 
@@ -51,7 +51,7 @@ impl From<Answer> for Shown {
 struct Key {
     layer: String,
     text: String,
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_engine::data::Table>,
     fields: u64,
     windowed: bool,
     held_in: Crs,

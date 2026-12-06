@@ -129,9 +129,9 @@ fn min_and_max_pick_whole_numbers_exactly_in_any_order() {
     // kept as written; a decimal among them is compared exactly too.
     let mut pts = points();
     let n = field(&pts, "n");
-    pts.features[2].attrs[n] = Value::Text("9007199254740993".into());
-    pts.features[3].attrs[n] = Value::Text(" 9007199254740992 ".into());
-    pts.features[6].attrs[n] = Value::Float(2.5);
+    pts.features.set_value(2, n, Value::Text("9007199254740993".into()));
+    pts.features.set_value(3, n, Value::Text(" 9007199254740992 ".into()));
+    pts.features.set_value(6, n, Value::Float(2.5));
     let layers = Layers::default().with(zones()).with(pts);
     let out = layer(join(&layers, json!([{"field": "n", "rule": "max"}])));
     assert_eq!(column(&out, "join_n")[1..], [Value::Text("9007199254740993".into()), Value::Int(TWO_53 + 1), Value::Int(3)]);
@@ -141,9 +141,9 @@ fn min_and_max_pick_whole_numbers_exactly_in_any_order() {
     // "9007199254740993.0", after 2^53, is the max, though their decimals are equal.
     let mut pts = points();
     let n = field(&pts, "n");
-    pts.features[1].attrs[n] = Value::Text("9007199254740993.0".into());
-    pts.features[2].attrs[n] = Value::Text("90071992547409930e-1".into());
-    pts.features[3].attrs[n] = Value::Int(TWO_53 + 2);
+    pts.features.set_value(1, n, Value::Text("9007199254740993.0".into()));
+    pts.features.set_value(2, n, Value::Text("90071992547409930e-1".into()));
+    pts.features.set_value(3, n, Value::Int(TWO_53 + 2));
     let layers = Layers::default().with(zones()).with(pts);
     let out = layer(join(&layers, json!([{"field": "n", "rule": "max"}])));
     assert_eq!(column(&out, "join_n")[..2], [Value::Text("9007199254740993.0".into()), Value::Int(TWO_53 + 2)]);
@@ -178,13 +178,13 @@ fn an_integer_sum_past_the_64_bit_range_is_empty_and_said_so() {
     // Whole numbers written as text in the integer field are added exactly, not as decimals.
     let mut pts = points();
     let m = field(&pts, "m");
-    pts.features[6].attrs[m] = Value::Text("9007199254740993".into());
+    pts.features.set_value(6, m, Value::Text("9007199254740993".into()));
     let layers = Layers::default().with(zones()).with(pts);
     let out = layer(join(&layers, json!([{"field": "m", "rule": "sum"}])));
     assert_eq!(column(&out, "join_m")[3], Value::Int(TWO_53 + 5));
     // In any form a number is written: "9007199254740993.0" is 2^53 + 1, not its decimal, 2^53.
     let mut pts = points();
-    pts.features[6].attrs[m] = Value::Text("9007199254740993.0".into());
+    pts.features.set_value(6, m, Value::Text("9007199254740993.0".into()));
     let layers = Layers::default().with(zones()).with(pts);
     let out = layer(join(&layers, json!([{"field": "m", "rule": "sum"}])));
     assert_eq!(column(&out, "join_m")[3], Value::Int(TWO_53 + 5));
@@ -201,11 +201,11 @@ fn an_integer_sum_is_checked_once_and_says_what_it_leaves_out() {
     // B: a decimal with a fraction and a whole number past the range written as text, which the
     // field's whole numbers can't hold: both are left out, and the sum is empty. 2^63 as a decimal
     // is past it too (the unit test in `join.rs`).
-    pts.features[2].attrs[m] = Value::Float(2.5);
-    pts.features[3].attrs[m] = Value::Text("9223372036854775808".into());
+    pts.features.set_value(2, m, Value::Float(2.5));
+    pts.features.set_value(3, m, Value::Text("9223372036854775808".into()));
     // D: "1e309", a number past the range written as text, too large for a decimal, is left out of
     // 4. Text that isn't a number is no value, as for every numeric rule, and isn't counted.
-    pts.features[6].attrs[m] = Value::Text("1e309".into());
+    pts.features.set_value(6, m, Value::Text("1e309".into()));
     let mut fourth = pts.features[7].clone();
     fourth.attrs[m] = Value::Text("n/a".into());
     pts.push(fourth.geometry, fourth.attrs);
@@ -253,9 +253,11 @@ fn a_whole_mean_a_decimal_cant_hold_is_said_to_be_rounded() {
     // Two rounded means: A's, with 2^53 + 3 twice, and C's.
     let mut pts = points();
     let n = field(&pts, "n");
-    for f in &mut pts.features[..2] {
-        f.attrs[n] = Value::Int(TWO_53 + 3);
-    }
+    pts.features.edit_rows(|rows| {
+        for f in &mut rows[..2] {
+            f.attrs[n] = Value::Int(TWO_53 + 3);
+        }
+    });
     let layers = Layers::default().with(zones()).with(pts);
     let res = join(&layers, json!([{"field": "n", "rule": "mean"}]));
     assert_eq!(said(&res), [JOINED.to_string(), rounded("2 results", "join_n")]);
@@ -264,8 +266,8 @@ fn a_whole_mean_a_decimal_cant_hold_is_said_to_be_rounded() {
     // (3 * 2^53 + 4, over 3, would give 2^53 + 2).
     let mut pts = points();
     let n = field(&pts, "n");
-    pts.features[2].attrs[n] = Value::Int(TWO_53 + 1);
-    pts.features[3].attrs[n] = Value::Int(TWO_53 + 2);
+    pts.features.set_value(2, n, Value::Int(TWO_53 + 1));
+    pts.features.set_value(3, n, Value::Int(TWO_53 + 2));
     let third = pts.features[4].clone();
     pts.push(third.geometry.clone(), third.attrs.clone());
     // Text that isn't a number is no value, and leaves C's mean exact.
@@ -289,8 +291,8 @@ fn a_whole_mean_a_decimal_cant_hold_is_said_to_be_rounded() {
 fn a_number_too_large_for_a_decimal_is_left_out_and_counted() {
     let mut pts = points();
     let (n, d) = (field(&pts, "n"), field(&pts, "d"));
-    pts.features[6].attrs[n] = Value::Text("1e309".into());
-    pts.features[7].attrs[d] = Value::Text("-1E400".into());
+    pts.features.set_value(6, n, Value::Text("1e309".into()));
+    pts.features.set_value(7, d, Value::Text("-1E400".into()));
     let layers = Layers::default().with(zones()).with(pts);
     let notice = |n: &str, fields: &str| {
         format!(

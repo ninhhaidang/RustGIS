@@ -21,7 +21,7 @@ impl Fixture {
         // The DEM's centre, in longitude/latitude.
         let centre = Crs::from_epsg(32617).unwrap().transformer().unwrap().to_lonlat(Coord::new(500_600.0, 4_649_400.0)).unwrap();
         let mut points = Dataset::new("pts", rustgis_data::GeometryType::Point, vec![Field::new("id", FieldType::Integer)]);
-        points.features.push(Feature { id: 1, geometry: Some(Geometry::Point(centre)), attrs: vec![rustgis_data::Value::Int(1)] });
+        points.features.push_row(Feature { id: 1, geometry: Some(Geometry::Point(centre)), attrs: vec![rustgis_data::Value::Int(1)] });
         let tiff = rustgis_data::raster::geotiff::write(&dem, 0).unwrap();
         let scan = dem.clone().into_scan().unwrap();
         Fixture { dem, scan, points, tiff }
@@ -980,7 +980,7 @@ fn features_passed_without_geometry_keep_their_code_to_the_result() {
     stage(&f, "pts", Data::Vector, &tf, &mut job).unwrap();
     assert!(job.notes.is_empty(), "a clean layer says nothing: {:?}", job.notes);
     // A point with no place in the zone (no coordinates to give it).
-    f.points.features.push(Feature {
+    f.points.features.push_row(Feature {
         id: 2,
         geometry: Some(Geometry::Point(Coord::new(f64::NAN, f64::NAN))),
         attrs: vec![rustgis_data::Value::Int(2)],

@@ -388,7 +388,7 @@ mod tests {
             || h.step(),
         );
         assert!(fired);
-        assert_eq!(seen.load(Ordering::SeqCst), 2, "dates::show must drop dialog.dataset before running edit.convertField");
+        assert_eq!(seen.load(Ordering::SeqCst), 1, "dates::show must drop dialog.dataset before running edit.convertField");
         h.run_steps(2);
         assert_eq!(h.state().session.project.table(tid).unwrap().dataset.value(0, 0).to_string(), "2026-05-03");
     }

@@ -42,7 +42,7 @@ pub(crate) enum Before {
 /// What [`apply_with`] reads of a change's state before.
 #[derive(Clone, Copy)]
 pub(crate) enum Prior<'a> {
-    Row(&'a Feature),
+    Row(RowRef<'a>),
     Cell(usize, &'a Value),
 }
 
@@ -53,14 +53,14 @@ pub(crate) trait AsPrior {
 
 impl AsPrior for Feature {
     fn prior(&self) -> Prior<'_> {
-        Prior::Row(self)
+        Prior::Row(self.as_row())
     }
 }
 
 impl AsPrior for Before {
     fn prior(&self) -> Prior<'_> {
         match self {
-            Before::Row(f) => Prior::Row(f),
+            Before::Row(f) => Prior::Row(f.as_row()),
             Before::Cell { field, value } => Prior::Cell(*field, value),
         }
     }
@@ -75,7 +75,7 @@ impl<B: AsPrior> Change<B> {
 /// A row's state before an edit, as [`refusal`] compares it with the row now: the whole row, or
 /// the old values of the only fields the edit can have changed (every other field is as it was).
 pub(crate) enum Was<'a> {
-    Row(&'a Feature),
+    Row(RowRef<'a>),
     Cells(Vec<(usize, Cow<'a, Value>)>),
 }
 
@@ -316,7 +316,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
             // A cell edit leaves the geometry as it was.
             let reshaped = match change.before() {
                 None => true,
-                Some(Prior::Row(before)) => before.geometry.as_ref() != feature.geometry(),
+                Some(Prior::Row(before)) => before.geometry() != feature.geometry(),
                 Some(Prior::Cell(..)) => false,
             };
             (rule_area || reshaped).then_some(feature.geometry()).flatten()
@@ -385,11 +385,11 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
                 // The caller gives whole rows to a layer that archives (see `Before::Cell`).
                 Some(Prior::Cell(..)) => return Err(format!("{layer}: an edit of one cell can't be archived without its row")),
             };
-            let fid = before.map(|f| f.id).or_else(|| after.map(RowRef::id)).unwrap_or(0);
+            let fid = before.map(RowRef::id).or_else(|| after.map(RowRef::id)).unwrap_or(0);
             entries.push(rustgis_map::design::ArchiveEntry {
                 time: t,
                 id: fid,
-                before: before.cloned(),
+                before: before.map(RowRef::to_feature),
                 after: after.map(RowRef::to_feature),
             });
         }
@@ -426,7 +426,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
     // keeps its own cache snapshot.
     for change in &changes {
         let feature = match (change.before(), change.row) {
-            (Some(Prior::Row(before)), None) => Some(before.id),
+            (Some(Prior::Row(before)), None) => Some(before.id()),
             (None, Some(row)) => s.map().layer(id).and_then(|l| l.dataset.features.row(row)).map(RowRef::id),
             _ => None,
         };
@@ -553,7 +553,7 @@ pub(crate) fn refusal(
     let before = before.zip(ds.features.row(r));
     let touched = |fi: usize| match before {
         None => true,
-        Some((Was::Row(old), now)) => old.attrs.get(fi) != now.values().nth(fi),
+        Some((Was::Row(old), now)) => old.get(fi) != now.get(fi),
         // A cell the row doesn't hold reads as null, as the old value recorded for it did.
         Some((Was::Cells(cells), now)) => cells.iter().any(|(f, old)| *f == fi && old.as_ref() != now.value(fi)),
     };
@@ -1878,7 +1878,7 @@ fn explode(s: &mut Session, _: &Json) -> CmdResult {
             changes.push(Change { before: Some(f.clone()), row: Some(r) });
         }
         for g in it {
-            l.dataset.push(Some(g), f.attrs.clone());
+            l.dataset.push(Some(g), f.as_row().values().cloned().collect());
             let nr = l.dataset.features.len() - 1;
             new_rows.push(nr);
             changes.push(Change { before: None, row: Some(nr) });
@@ -3302,7 +3302,7 @@ fn retain_topology(s: &Session, inputs: &[TopologyInput]) -> crate::undo_memory:
     let rows = inputs
         .iter()
         .flat_map(|input| std::iter::once(&input.data).chain(input.by.as_ref()))
-        .map(|data| data.features.allocation_key())
+        .flat_map(|data| data.features.pieces())
         .collect();
     s.undo_memory.readers().retain(rows)
 }

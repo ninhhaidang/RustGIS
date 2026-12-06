@@ -314,8 +314,9 @@ fn terrain_lifts_line_places_at_their_own_height() {
 fn a_rendered_curved_label_can_leave_a_sharp_middle_bend() {
     let (mut map, id, view) = map_with_line(false);
     let layer = map.layer_mut(id).unwrap();
-    layer.dataset.features[0].geometry =
-        Some(Geometry::Line(vec![vec![Coord::new(-1.0, -1.0), Coord::new(1.0, -1.0), Coord::new(1.0, 1.0)]]));
+    layer.dataset.features.edit_rows(|rows| {
+        rows[0].geometry = Some(Geometry::Line(vec![vec![Coord::new(-1.0, -1.0), Coord::new(1.0, -1.0), Coord::new(1.0, 1.0)]]));
+    });
     layer.touch_geometry();
     layer.labels.default.placement = LabelPlacement::Curved;
     assert!(render(&mut map, &view).unwrap().labels.is_empty());
@@ -371,7 +372,7 @@ fn locked_line_anchors_survive_changes_to_the_visible_stretch() {
     for placement in [LabelPlacement::Parallel, LabelPlacement::Curved] {
         let (mut map, id, view) = map_with_line(true);
         let layer = map.layer_mut(id).unwrap();
-        layer.dataset.features[0].geometry = Some(Geometry::Line(vec![vec![Coord::new(-3.0, 0.0), Coord::new(3.0, 0.0)]]));
+        layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(-3.0, 0.0), Coord::new(3.0, 0.0)]])));
         layer.touch_geometry();
         layer.labels.default.placement = placement;
         layer.labels.default.other_positions = true;
@@ -716,8 +717,8 @@ fn an_unplaced_curved_label_sits_off_its_line() {
     map.label_display.show_unplaced = true;
     let layer = map.layer_mut(id).unwrap();
     // A line far shorter than its text: no place along it can take the curve.
-    layer.dataset.features[0].geometry = Some(Geometry::Line(vec![vec![Coord::new(-0.01, 0.0), Coord::new(0.01, 0.0)]]));
-    layer.dataset.features[0].attrs[0] = Value::Text("a river named at great length".into());
+    layer.dataset.features.set_geometry(0, Some(Geometry::Line(vec![vec![Coord::new(-0.01, 0.0), Coord::new(0.01, 0.0)]])));
+    layer.dataset.features.set_value(0, 0, Value::Text("a river named at great length".into()));
     layer.touch_geometry();
     layer.labels.default.placement = LabelPlacement::Curved;
     layer.labels.default.other_positions = true;
@@ -848,7 +849,7 @@ fn a_fitted_label_tries_the_other_side_of_its_straightest_stretch() {
     let fitted = |off| {
         let (mut map, id, view) = off_line_map(LabelPlacement::Curved, off);
         let layer = map.layer_mut(id).unwrap();
-        layer.dataset.features[0].attrs[0] = Value::Text(NAME.into());
+        layer.dataset.features.set_value(0, 0, Value::Text(NAME.into()));
         layer.touch_geometry();
         layer.labels.default.fit = rustgis_map::symbology::LabelFit::Auto;
         (map, view)

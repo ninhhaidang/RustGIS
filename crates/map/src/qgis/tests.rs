@@ -2570,7 +2570,7 @@ fn rules_keep_their_scales_else_rules_and_switched_off_groups() {
     // A sibling's filter that is unknown for a feature (a null value) isn't met: the else rule
     // takes it.
     let mut l = rule_points(&[("c", 0, "q")]);
-    l.dataset.features[0].attrs[1] = rustgis_data::Value::Null;
+    l.dataset.features.set_value(0, 1, rustgis_data::Value::Null);
     s.apply(&mut l);
     assert_eq!(rule_classes(&l, None), named(&[Some("Other c")]));
 }
@@ -2717,9 +2717,11 @@ fn label_else_rules_take_what_their_siblings_dont_at_their_scales() {
         let s = read_style(&qml, "points", &mut Report::default()).unwrap();
         let mut l = rule_points(&[("a", 1, "x"), ("b", 1, "y"), ("c", 1, "z")]);
         // A feature whose kind is unknown: A's filter is null for it.
-        if let Some(f) = l.dataset.features.get_mut(2).and_then(|f| f.attrs.get_mut(0)) {
-            *f = rustgis_data::Value::Null;
-        }
+        l.dataset.features.edit_rows(|rows| {
+            if let Some(f) = rows.get_mut(2).and_then(|f| f.attrs.get_mut(0)) {
+                *f = rustgis_data::Value::Null;
+            }
+        });
         s.apply(&mut l);
         l
     };
@@ -4088,13 +4090,13 @@ fn a_two_and_a_half_d_renderer_is_an_extrusion() {
     s.check_extrusion(&mut l, "polygons", &mut report);
     assert!(l.extrusion.is_some());
     assert_eq!(texts(&report), ["the 2.5D height of 2 of 3 features, whose `value` is no number above 0: drawn flat"]);
-    l.dataset.features.truncate(1);
+    l.dataset.features.truncate_rows(1);
     let mut report = Report::default();
     s.check_extrusion(&mut l, "polygons", &mut report);
     assert!(report.notes.is_empty(), "{:?}", report.notes);
     // A layer read in place holds only its view's rows: said, without a count. Its source not
     // open yet (none here), its units are taken as metres, said.
-    l.dataset.features.clear();
+    l.dataset.features.truncate_rows(0);
     l.source = Some(Default::default());
     let mut report = Report::default();
     s.check_extrusion(&mut l, "polygons", &mut report);

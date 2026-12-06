@@ -130,7 +130,7 @@ fn lod_landcover_matches_full_geometry_at_several_zooms_and_densities() {
             assert!(centre < 3.0, "cell-centre difference {centre} at {across}px, density {ppp}");
             if across == 3.0 || (across == 30.0 && ppp == 1.0) {
                 let mut omitted = base.clone();
-                omitted.layers[0].dataset.features[42 * 84 + 42].geometry = None;
+                omitted.layers[0].dataset.features.set_geometry(42 * 84 + 42, None);
                 let missing = render(&mut unthinned(&omitted), &view).unwrap();
                 let local = local_difference(&expected.pixmap, &missing.pixmap);
                 let centre = cell_center_difference(&expected.pixmap, &missing.pixmap, &view);
@@ -165,11 +165,13 @@ fn lod_display_survives_rejected_frame_and_returns_without_rebuilding() {
     // Every other vertex raised about a metre (by its own position, so shared vertices and ring
     // ends stay together): zoomed in a thousand times, a pixel is about 0.2 m and simplifying
     // keeps nearly every vertex, so that frame's level is rejected; zoomed out it drops them.
-    for f in map.layers[0].dataset.features.iter_mut() {
-        if let Some(g) = f.geometry.as_mut() {
-            *g = g.map_coords(&|c: Coord| Coord::new(c.x, c.y + if ((c.x * 1e7).round() as i64) % 2 == 0 { 1e-5 } else { 0.0 }));
+    map.layers[0].dataset.features.edit_rows(|rows| {
+        for f in rows.iter_mut() {
+            if let Some(g) = f.geometry.as_mut() {
+                *g = g.map_coords(&|c: Coord| Coord::new(c.x, c.y + if ((c.x * 1e7).round() as i64) % 2 == 0 { 1e-5 } else { 0.0 }));
+            }
         }
-    }
+    });
     let view = View {
         width: 420.0,
         height: 320.0,

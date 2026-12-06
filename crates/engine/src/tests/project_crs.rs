@@ -472,7 +472,7 @@ fn a_tool_output_made_in_longitude_latitude_is_held_in_the_project_system() {
     // The same rings, converted: each vertex reads back where the lon/lat run put it (within a
     // centimetre, the inverse's).
     let back = swiss.in_lonlat().unwrap();
-    for (a, b) in plain.features.iter().zip(&back.features) {
+    for (a, b) in plain.features.iter().zip(back.features.iter()) {
         let (Some(rustgis_data::Geometry::Polygon(a)), Some(rustgis_data::Geometry::Polygon(b))) = (&a.geometry, &b.geometry) else {
             panic!("not polygons")
         };
@@ -691,7 +691,7 @@ fn layers_made_from_another_in_longitude_latitude_take_the_project_system() {
         // The same places, converted.
         let back = ds.in_lonlat().unwrap();
         assert_eq!(back.features.len(), before.features.len(), "{}", ds.name);
-        for (a, b) in back.features.iter().zip(&before.features) {
+        for (a, b) in back.features.iter().zip(before.features.iter()) {
             let (mut pa, mut pb) = (Vec::new(), Vec::new());
             a.geometry.as_ref().unwrap().for_each_coord(|c| pa.push(c));
             b.geometry.as_ref().unwrap().for_each_coord(|c| pb.push(c));

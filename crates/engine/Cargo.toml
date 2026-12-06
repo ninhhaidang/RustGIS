@@ -46,7 +46,7 @@ schema = ["dep:schemars", "rustgis-data/schema", "rustgis-geom/schema"]
 # The declaration check in the integration tests.
 rustgis-engine = { path = ".", features = ["declaration-check"] }
 # Reading back the PDFs layouts export (#2336).
-rustgis-data = { workspace = true, features = ["pdf"] }
+rustgis-data = { workspace = true, features = ["pdf", "row-slice"] }
 miniz_oxide = { workspace = true }
 # Writing sample GeoPackages.
 rusqlite = { workspace = true }

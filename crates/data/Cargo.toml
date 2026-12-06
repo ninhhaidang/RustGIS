@@ -96,11 +96,17 @@ rustix = { version = "1.1", features = ["process", "fs"] }
 pdf = ["dep:hayro"]
 # The JSON Schema of the saved types (`cargo xtask schema`).
 schema = ["dep:schemars", "rustgis-geom/schema"]
+# Tests only (each package turns it on in its dev-dependencies): a layer's rows as a slice of
+# `Feature`s, built on first use and held beside the columns until the next change, for tests
+# written before the rows became columns (#2431). Programs never build it.
+row-slice = []
 # Marks direct uses of the row vector and of `Feature`'s fields as deprecated, so that
 # `cargo xtask rows` can count them outside this crate (#2431). Nothing else turns it on.
 count-row-uses = []
 
 [dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { path = ".", features = ["row-slice"] }
 # Writing sample GeoParquet files.
 parquet = { workspace = true, features = ["arrow"] }
 arrow-array = { workspace = true }

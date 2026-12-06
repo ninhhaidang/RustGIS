@@ -1,7 +1,7 @@
 //! Explicit, cancellable previews of polygon-to-shape replacement, using the shared read queue.
 use crate::{RightPane, RustGisApp};
+use rustgis_engine::geom::Coord;
 use rustgis_engine::shape_conversion::{Proposal, Shape};
-use rustgis_engine::{data::Feature, geom::Coord};
 use serde_json::{Value, json};
 
 #[derive(Default)]
@@ -41,7 +41,7 @@ struct Form {
     map: u64,
     instance: u64,
     replacement: u64,
-    rows: std::sync::Weak<Vec<Feature>>,
+    rows: std::sync::Weak<rustgis_engine::data::Table>,
     kind: String,
     image: Option<u32>,
     pending: bool,

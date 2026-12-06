@@ -1157,14 +1157,18 @@ mod tests {
         let order = |ds: &Dataset| group_rows(ds, &both, &[1]).into_iter().map(|g| g.key).collect::<Vec<_>>();
         let want = vec![vec![Value::Text("B".into())], vec![Value::Text("b".into())]];
         assert_eq!(order(&cased), want);
-        cased.features.reverse();
+        cased.features.edit_rows(|rows| {
+            rows.reverse();
+        });
         assert_eq!(order(&cased), want);
         // So are 1 and 1.0, which display alike: the whole number first.
         let mut mixed = table(&[(Value::Float(1.0), ""), (Value::Int(1), "")]);
         let want = vec![vec![Value::Int(1)], vec![Value::Float(1.0)]];
         let order = |ds: &Dataset| group_rows(ds, &both, &[0]).into_iter().map(|g| g.key).collect::<Vec<_>>();
         assert_eq!(order(&mixed), want);
-        mixed.features.reverse();
+        mixed.features.edit_rows(|rows| {
+            rows.reverse();
+        });
         assert_eq!(order(&mixed), want);
         // Text and numbers mixed in one field still sort totally: numbers by value, then text.
         let mut mix = Dataset::new("t", GeometryType::None, vec![Field::new("k", FieldType::Text)]);
@@ -1179,7 +1183,9 @@ mod tests {
                 .map(|v| vec![v])
                 .collect();
         assert_eq!(order(&mix), want);
-        mix.features.reverse();
+        mix.features.edit_rows(|rows| {
+            rows.reverse();
+        });
         assert_eq!(order(&mix), want);
         // A group first met as −0 is keyed 0.
         let neg = table(&[(Value::Float(-0.0), ""), (Value::Float(0.0), "")]);

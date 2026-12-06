@@ -160,7 +160,7 @@ fn changed_layer_or_toggle_cancels_a_shared_gesture() {
         if toggle {
             h.state_mut().run("ui.moveSharedVertices", json!({"on":false})).unwrap();
         } else {
-            h.state_mut().session.map_mut().layers[0].dataset.features[1].id = 999;
+            h.state_mut().session.map_mut().layers[0].dataset.features.set_id(1, 999);
         }
         let before = geometries(&h);
         release(&mut h, to);

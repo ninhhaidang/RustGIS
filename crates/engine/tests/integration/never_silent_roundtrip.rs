@@ -597,7 +597,9 @@ fn an_export_that_changes_a_layer_says_so() {
             // The notices the layer's own edges explain, which a clean trip may give.
             let mut explained: Vec<&str> = Vec::new();
             if GEOMETRY_ONLY.contains(&ext) {
-                held.features.retain(|f| f.geometry.is_some());
+                held.features.edit_rows(|rows| {
+                    rows.retain(|f| f.geometry.is_some());
+                });
                 let left = ds.features.len() - held.features.len();
                 // Said with how many: "2 features without geometry left out".
                 let says_left =
@@ -615,11 +617,13 @@ fn an_export_that_changes_a_layer_says_so() {
             // An export that says it wrote NaN and infinity as null holds them as null.
             let finite = said.export.iter().filter(|n| n.contains("aren't finite numbers")).map(String::as_str).collect::<Vec<_>>();
             if !finite.is_empty() {
-                for v in held.features.iter_mut().flat_map(|f| f.attrs.iter_mut()) {
-                    if matches!(v, Value::Float(x) if !x.is_finite()) {
-                        *v = Value::Null;
+                held.features.edit_rows(|rows| {
+                    for v in rows.iter_mut().flat_map(|f| f.attrs.iter_mut()) {
+                        if matches!(v, Value::Float(x) if !x.is_finite()) {
+                            *v = Value::Null;
+                        }
                     }
-                }
+                });
                 explained.extend(finite);
             }
             let notices: Vec<String> = said.export.iter().chain(&said.read).cloned().collect();

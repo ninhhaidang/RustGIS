@@ -1940,9 +1940,9 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
             // longitude/latitude.
             ds.held_in = *c;
             let (mut lost, mut placed, mut beyond) = (0usize, 0usize, 0usize);
-            for (f, varying) in ds.features.iter().zip(&flags) {
+            for (f, varying) in ds.features.rows().zip(&flags) {
                 crate::progress::check()?;
-                if let Some(g) = &f.geometry {
+                if let Some(g) = f.geometry() {
                     match crate::io::places_lonlat_extent(g, t) {
                         Some(e) => {
                             placed += 1;
@@ -1955,11 +1955,11 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
                 }
             }
             for (index, loss) in &losses {
-                if ds.features.get(*index).is_some_and(|f| f.geometry.is_some()) {
+                if ds.features.row(*index).is_some_and(|f| f.geometry().is_some()) {
                     recovered.add(*loss);
                 }
             }
-            ds.features.retain(|f| f.geometry.is_some());
+            ds.features.retain_rows(|f| f.geometry().is_some());
             rep.messages.extend(crate::io::kept_unplaced_note("features", lost, placed == 0, *c));
             rep.messages.extend(crate::io::beyond_lonlat_note("features", beyond, *c));
         }

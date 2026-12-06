@@ -232,12 +232,12 @@ fn a_streamed_export_writes_what_a_whole_export_writes() {
                     unplaced: 0,
                     // Counted over the chunks as the whole layer counts it.
                     csv: if ext == "csv" {
-                        crate::io::CsvLosses::of(&whole.features, whole.geometry_type, &whole.fields).unwrap()
+                        crate::io::CsvLosses::of(whole.features.rows(), whole.geometry_type, &whole.fields).unwrap()
                     } else {
                         Default::default()
                     },
                     text: if ext == "csv" {
-                        crate::io::TextLosses::of(&whole.features, &whole.fields, whole.geometry_type, ext, None)
+                        crate::io::TextLosses::of(whole.features.rows(), &whole.fields, whole.geometry_type, ext, None)
                     } else {
                         Default::default()
                     },
@@ -288,8 +288,8 @@ fn nonfinite_numbers_are_counted_across_export_chunks() {
         for lossy in [false, true] {
             let mut ds = squares();
             if lossy {
-                ds.features[0].attrs[2] = Value::Float(f64::NAN);
-                ds.features[1].attrs[2] = Value::Float(f64::INFINITY);
+                ds.features.set_value(0, 2, Value::Float(f64::NAN));
+                ds.features.set_value(1, 2, Value::Float(f64::INFINITY));
             }
             let src = Runs::new(&ds, 1);
             let out = d.join(format!("numbers-{lossy}.{ext}"));
@@ -326,16 +326,20 @@ fn a_streamed_geopackage_starts_again_when_later_features_need_another_table() {
         repeated.push_next(Some(Geometry::Point(Coord::new(i as f64, 1.0))), vec![Value::Int(i)]);
     }
     let first = repeated.features.first().map(|f| f.id).unwrap();
-    if let Some(f) = repeated.features.get_mut(12) {
-        f.id = first;
-    }
+    repeated.features.edit_rows(|rows| {
+        if let Some(f) = rows.get_mut(12) {
+            f.id = first;
+        }
+    });
     // Both: a multipoint, then a repeated id, so the export is written three times.
     let mut both = points.clone();
     both.name = "both".into();
     let first = both.features.first().map(|f| f.id).unwrap();
-    if let Some(f) = both.features.get_mut(18) {
-        f.id = first;
-    }
+    both.features.edit_rows(|rows| {
+        if let Some(f) = rows.get_mut(18) {
+            f.id = first;
+        }
+    });
     for ds in [points, repeated, both] {
         let (a, b) = (d.join(format!("{}-streamed.gpkg", ds.name)), d.join(format!("{}-whole.gpkg", ds.name)));
         let layer = Dataset::new(ds.name.clone(), ds.geometry_type, ds.fields.clone());
@@ -474,9 +478,11 @@ fn a_streamed_export_into_an_existing_geopackage_starts_again_inside_its_transac
         both.push_next(Some(g), vec![Value::Int(i)]);
     }
     let first = both.features.first().map(|f| f.id).unwrap();
-    if let Some(f) = both.features.get_mut(18) {
-        f.id = first;
-    }
+    both.features.edit_rows(|rows| {
+        if let Some(f) = rows.get_mut(18) {
+            f.id = first;
+        }
+    });
     let layer = Dataset::new("both", GeometryType::Point, fields);
     let add = GpkgTable { mode: crate::io::GpkgMode::AddTable, name: None };
     let src = Runs::new(&both, 4);
@@ -516,12 +522,12 @@ fn geoparquet_counts_values_written_as_null() {
     let mut ds = squares();
     // Two values the Integer column can't hold, one the Boolean column can't, one text cell
     // (always kept) and a null (not a loss).
-    ds.features[1].attrs[1] = Value::Float(2.5);
-    ds.features[2].attrs[1] = Value::Text("many".into());
-    ds.features[3].attrs[3] = Value::Text("yes".into());
-    ds.features[4].attrs[0] = Value::Int(4);
-    ds.features[5].attrs[1] = Value::Null;
-    ds.features[6].attrs[2] = Value::Float(f64::NAN);
+    ds.features.set_value(1, 1, Value::Float(2.5));
+    ds.features.set_value(2, 1, Value::Text("many".into()));
+    ds.features.set_value(3, 3, Value::Text("yes".into()));
+    ds.features.set_value(4, 0, Value::Int(4));
+    ds.features.set_value(5, 1, Value::Null);
+    ds.features.set_value(6, 2, Value::Float(f64::NAN));
     let layer = Dataset::new("squares", ds.geometry_type, ds.fields.clone());
     let streamed = write_chunks_in(&Runs::new(&ds, 40), &layer, &d.join("lossy.parquet"), Crs::LonLat, 2048).unwrap();
     assert_eq!(streamed.unfit, vec![0, 2, 1, 1]);
@@ -561,9 +567,11 @@ fn a_streamed_geopackage_of_a_mixed_layer_keeps_every_kind() {
     let mut mixed = squares();
     mixed.name = "mixed".into();
     for i in [0usize, 5, 6, 299] {
-        if let Some(f) = mixed.features.get_mut(i) {
-            f.geometry = Some(Geometry::Point(Coord::new(i as f64, 1.0)));
-        }
+        mixed.features.edit_rows(|rows| {
+            if let Some(f) = rows.get_mut(i) {
+                f.geometry = Some(Geometry::Point(Coord::new(i as f64, 1.0)));
+            }
+        });
     }
     let layer = Dataset::new(mixed.name.clone(), mixed.geometry_type, mixed.fields.clone());
     let (a, b) = (d.join("streamed.gpkg"), d.join("whole.gpkg"));
@@ -586,9 +594,11 @@ fn a_streamed_geopackage_of_a_mixed_layer_keeps_every_kind() {
     assert_eq!(points, 4);
     // A multipoint among them comes back a multipoint, with its members, streamed and whole.
     let pair = Geometry::MultiPoint(vec![Coord::new(1.5, 2.5), Coord::new(3.5, 4.5)]);
-    if let Some(f) = mixed.features.get_mut(10) {
-        f.geometry = Some(pair.clone());
-    }
+    mixed.features.edit_rows(|rows| {
+        if let Some(f) = rows.get_mut(10) {
+            f.geometry = Some(pair.clone());
+        }
+    });
     let (c, e) = (d.join("streamed-multi.gpkg"), d.join("whole-multi.gpkg"));
     write_chunks_in(&Runs::new(&mixed, 4), &layer, &c, Crs::LonLat, 1).unwrap();
     crate::io::write_path(&mixed, &e).unwrap();
@@ -615,9 +625,11 @@ fn a_typeless_layer_exports_the_same_geopackage_streamed_or_whole() {
     };
     let layer = Dataset::new(ds.name.clone(), ds.geometry_type, ds.fields.clone());
     for (with_point, want) in [(false, "MULTIPOLYGON"), (true, "GEOMETRY")] {
-        if with_point && let Some(f) = ds.features.get_mut(3) {
-            f.geometry = Some(Geometry::Point(Coord::new(3.0, 1.0)));
-        }
+        ds.features.edit_rows(|rows| {
+            if with_point && let Some(f) = rows.get_mut(3) {
+                f.geometry = Some(Geometry::Point(Coord::new(3.0, 1.0)));
+            }
+        });
         let (a, b) = (d.join(format!("streamed-{with_point}.gpkg")), d.join(format!("whole-{with_point}.gpkg")));
         assert_eq!(write_chunks_in(&Runs::new(&ds, 4), &layer, &a, Crs::LonLat, 1).unwrap().left_out, 0);
         assert_eq!(crate::io::write_path(&ds, &b).unwrap(), 0);
@@ -636,9 +648,11 @@ fn a_projected_streamed_geopackage_of_a_mixed_layer_keeps_every_kind() {
     let mut mixed = squares();
     mixed.name = "mixed".into();
     for i in [2usize, 7] {
-        if let Some(f) = mixed.features.get_mut(i) {
-            f.geometry = Some(Geometry::Point(Coord::new(3.0, 1.0)));
-        }
+        mixed.features.edit_rows(|rows| {
+            if let Some(f) = rows.get_mut(i) {
+                f.geometry = Some(Geometry::Point(Coord::new(3.0, 1.0)));
+            }
+        });
     }
     let utm = Crs::from_epsg(32631).unwrap();
     let layer = Dataset::new(mixed.name.clone(), mixed.geometry_type, mixed.fields.clone());
@@ -659,15 +673,13 @@ fn a_mixed_layer_added_to_a_geopackage_keeps_every_kind() {
     let mut mixed = squares();
     mixed.name = "mixed".into();
     for i in [1usize, 298] {
-        if let Some(f) = mixed.features.get_mut(i) {
-            f.geometry = Some(Geometry::Point(Coord::new(i as f64, 1.0)));
-        }
+        mixed.features.set_geometry(i, Some(Geometry::Point(Coord::new(i as f64, 1.0))));
     }
     let layer = Dataset::new(mixed.name.clone(), mixed.geometry_type, mixed.fields.clone());
     let add = GpkgTable { mode: crate::io::GpkgMode::AddTable, name: None };
     let mut other = squares();
     other.name = "other".into();
-    other.features.truncate(3);
+    other.features.truncate_rows(3);
     for (i, streamed) in [false, true].into_iter().enumerate() {
         let path = d.join(format!("county-{i}.gpkg"));
         crate::io::write_path(&other, &path).unwrap();

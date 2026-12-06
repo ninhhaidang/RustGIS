@@ -30,7 +30,7 @@ use crate::io::{DbfStyle, ShapefileParts};
 use crate::raster::Crs;
 use crate::sidecar::Sidecars;
 use crate::sync::{FileSync, Synced};
-use crate::{DataError, Dataset, Feature, FieldType, Geometry, Result, Value};
+use crate::{DataError, Dataset, FieldType, Geometry, Result, Value};
 use std::path::{Path, PathBuf};
 
 mod json;
@@ -531,9 +531,9 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
     // no place in longitude/latitude is kept, #2032 C2f-4b) can't be told apart from a feature
     // without one, whatever system the layer holds its coordinates in.
     if let Some((read, raw)) = as_held {
-        for (i, (f, r)) in read.features.iter().zip(raw.features.iter()).enumerate() {
+        for (i, (f, r)) in read.features.rows().zip(raw.features.rows()).enumerate() {
             crate::progress::check()?;
-            if f.geometry.is_none() && r.geometry.is_some() {
+            if f.geometry().is_none() && r.geometry().is_some() {
                 return Err(DataError::Format(format!(
                     "source shape {} was read without its geometry (a coordinate that isn't a number), so its native geometry can't be matched safely; add the file again; nothing was written",
                     i + 1
@@ -555,22 +555,24 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
         Some((read, _)) => Some(read.in_lonlat().map_err(DataError::of_conversion)?),
         None => None,
     };
-    let (read, raw): (Vec<&Feature>, Vec<&Feature>) = match (&read_in_lonlat, as_held) {
-        (Some(read), Some((_, raw))) => (read.features.iter().collect(), raw.features.iter().collect()),
+    let (read, raw): (Vec<crate::RowRef<'_>>, Vec<crate::RowRef<'_>>) = match (&read_in_lonlat, as_held) {
+        (Some(read), Some((_, raw))) => (read.features.rows().collect(), raw.features.rows().collect()),
         _ => (Vec::new(), Vec::new()),
     };
     // File reads number rows anew; persistent layer ids can have gaps after a deletion.
     // Exact geometry keys retain correspondence without trusting those regenerated ids.
-    let key = |f: &Feature| serde_json::to_vec(&f.geometry).map_err(|e| DataError::Format(e.to_string()));
+    let key = |f: crate::RowRef<'_>| serde_json::to_vec(&f.geometry()).map_err(|e| DataError::Format(e.to_string()));
     let mut at: std::collections::HashMap<Vec<u8>, (usize, bool)> = std::collections::HashMap::new();
     for (i, f) in read.iter().enumerate() {
         crate::progress::check()?;
-        at.entry(key(f)?)
-            .and_modify(|(first, ambiguous)| *ambiguous |= raw.get(*first).zip(raw.get(i)).is_some_and(|(a, b)| a.geometry != b.geometry))
+        at.entry(key(*f)?)
+            .and_modify(|(first, ambiguous)| {
+                *ambiguous |= raw.get(*first).zip(raw.get(i)).is_some_and(|(a, b)| a.geometry() != b.geometry())
+            })
             .or_insert((i, false));
     }
     let mut rows = Vec::with_capacity(ds.features.len());
-    for f in ds.features.iter() {
+    for f in ds.features.rows() {
         // A shape taken as the file holds it is quick, but a layer of many is not.
         crate::progress::check()?;
         let matched = at.get(&key(f)?);
@@ -578,9 +580,9 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
             return Err(DataError::Format("several source shapes read as the same geometry but have different native coordinates; their correspondence is ambiguous, so nothing was written".into()));
         }
         let held = matched.and_then(|&(i, _)| raw.get(i));
-        let mut row = f.clone();
+        let mut row = f.to_feature();
         match held {
-            Some(h) => row.geometry = h.geometry.clone(),
+            Some(h) => row.geometry = h.geometry().cloned(),
             // Looks at Cancel without counting: the write that follows counts the features.
             None => crate::io::project_each(std::slice::from_mut(&mut row), &t, false)?,
         }
@@ -594,7 +596,7 @@ fn in_file<'a>(ds: &'a Dataset, crs: Option<Crs>, as_held: Option<(&Dataset, &Da
 
 /// A bounded geometry key without retaining a second serialized copy of source coordinates.
 /// Hash collisions and duplicate geometry keys are treated as ambiguous, never as a match.
-fn number_geometry_key(geometry: &Option<Geometry>) -> Result<u64> {
+fn number_geometry_key(geometry: Option<&Geometry>) -> Result<u64> {
     use std::hash::Hasher;
     struct Key(std::collections::hash_map::DefaultHasher);
     impl std::io::Write for Key {
@@ -607,7 +609,7 @@ fn number_geometry_key(geometry: &Option<Geometry>) -> Result<u64> {
         }
     }
     let mut key = Key(std::collections::hash_map::DefaultHasher::new());
-    serde_json::to_writer(&mut key, geometry).map_err(|e| DataError::Format(e.to_string()))?;
+    serde_json::to_writer(&mut key, &geometry).map_err(|e| DataError::Format(e.to_string()))?;
     Ok(key.0.finish())
 }
 
@@ -634,22 +636,22 @@ fn retain_source_numbers(parts: &mut [(&str, Vec<u8>)], original: &RawTable<'_>,
     let source_of: Vec<Option<usize>> =
         columns.iter().map(|c| if matches!(c.ty, b'N' | b'F') { original.columns.iter().position(|old| old == c) } else { None }).collect();
     let mut by_shape = std::collections::HashMap::<u64, Option<usize>>::new();
-    for (i, row) in source.features.iter().enumerate() {
+    for (i, row) in source.features.rows().enumerate() {
         crate::progress::check()?;
-        by_shape.entry(number_geometry_key(&row.geometry)?).and_modify(|entry| *entry = None).or_insert(Some(i));
+        by_shape.entry(number_geometry_key(row.geometry())?).and_modify(|entry| *entry = None).or_insert(Some(i));
     }
-    for (row_index, row) in written.features.iter().enumerate() {
+    for (row_index, row) in written.features.rows().enumerate() {
         crate::progress::check()?;
-        let Some(Some(index)) = by_shape.get(&number_geometry_key(&row.geometry)?) else { continue };
-        let Some(before) = source.features.get(*index).filter(|before| before.geometry == row.geometry) else { continue };
+        let Some(Some(index)) = by_shape.get(&number_geometry_key(row.geometry())?) else { continue };
+        let Some(before) = source.features.row(*index).filter(|before| before.geometry() == row.geometry()) else { continue };
         let Some(record) = original.records.get(*index) else { continue };
         let mut offset = 1usize;
         for (column_index, column) in columns.iter().enumerate() {
             let start = header.checked_add(row_index.saturating_mul(stride)).and_then(|v| v.checked_add(offset));
             offset = offset.saturating_add(usize::from(column.len));
             let Some(Some(source_column)) = source_of.get(column_index).copied() else { continue };
-            let Some(old) = before.attrs.get(source_column) else { continue };
-            let Some(current) = row.attrs.get(column_index) else { continue };
+            let Some(old) = before.get(source_column) else { continue };
+            let Some(current) = row.get(column_index) else { continue };
             if old != current || !matches!(old, Value::Int(_) | Value::Float(_)) {
                 continue;
             }
@@ -928,9 +930,9 @@ fn geometry_parts(g: Option<&Geometry>) -> Vec<Vec<(f64, f64)>> {
 /// and the largest coordinate difference in degrees. Exact round-trips need no notice.
 fn projection_note(ds: &Dataset, back: &Dataset) -> Result<Option<String>> {
     let (mut count, mut first, mut largest) = (0usize, 0usize, 0.0_f64);
-    for (k, (f, g)) in ds.features.iter().zip(back.features.iter()).enumerate() {
+    for (k, (f, g)) in ds.features.rows().zip(back.features.rows()).enumerate() {
         crate::progress::check()?;
-        let (p, q) = (geometry_parts(f.geometry.as_ref()), geometry_parts(g.geometry.as_ref()));
+        let (p, q) = (geometry_parts(f.geometry()), geometry_parts(g.geometry()));
         if same_coords(&p, &q, 0.0) {
             continue;
         }
@@ -961,20 +963,20 @@ fn same_rows(ds: &Dataset, back: &Dataset, tolerance: f64) -> Option<String> {
         return Some(format!("its {} features would read back as {}", ds.features.len(), back.features.len()));
     }
     let (mut values, mut first_value, mut shapes, mut first_shape) = (0usize, None, 0usize, None);
-    for (k, (f, g)) in ds.features.iter().zip(back.features.iter()).enumerate() {
-        for (field, (a, b)) in ds.fields.iter().zip(f.attrs.iter().zip(&g.attrs)) {
+    for (k, (f, g)) in ds.features.rows().zip(back.features.rows()).enumerate() {
+        for (field, (a, b)) in ds.fields.iter().zip(f.values().zip(g.values())) {
             if !same_value(field.ty, a, b) {
                 values += 1;
                 first_value.get_or_insert((k, field.name.clone(), a.clone(), b.clone()));
             }
         }
         // Points are compared as parts of one point each, so a point and a multipoint of one agree.
-        let (p, q) = (geometry_parts(f.geometry.as_ref()), geometry_parts(g.geometry.as_ref()));
+        let (p, q) = (geometry_parts(f.geometry()), geometry_parts(g.geometry()));
         let grouping = |g: Option<&Geometry>| match g {
             Some(Geometry::Polygon(polys)) => Some(polys.iter().map(Vec::len).collect::<Vec<_>>()),
             _ => None,
         };
-        if grouping(f.geometry.as_ref()) != grouping(g.geometry.as_ref()) || !same_coords(&p, &q, tolerance) {
+        if grouping(f.geometry()) != grouping(g.geometry()) || !same_coords(&p, &q, tolerance) {
             shapes += 1;
             first_shape.get_or_insert(k);
         }

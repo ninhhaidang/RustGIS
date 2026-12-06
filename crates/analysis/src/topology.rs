@@ -1679,7 +1679,7 @@ mod tests {
         let other: Vec<Coord> = checked.errors.iter().filter(|e| e.rows == [1]).map(|e| e.at).collect();
         assert!(!checked.complete && other.len() == 2, "complete {}, {other:?}", checked.complete);
         // Measured as closely as it needs, a line winding a few times is complete.
-        ds.features.clear();
+        ds.features.truncate_rows(0);
         ds.push(Some(Geometry::Line(vec![vec![c(0.0, 89.9999), c(2_000.0, 89.9999)]])), vec![]);
         assert!(dangles(&ds, &[0], 20.0).complete);
     }

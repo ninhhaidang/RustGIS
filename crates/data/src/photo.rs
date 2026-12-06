@@ -347,7 +347,7 @@ impl Reader {
             return;
         }
         match feature(file, bytes, self.ds.features.len() as u64) {
-            Ok(f) => self.ds.features.push(f),
+            Ok(f) => self.ds.features.push_row(f),
             Err(e) => self.leave_out(e),
         }
     }

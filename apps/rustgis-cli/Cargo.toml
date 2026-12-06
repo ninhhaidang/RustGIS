@@ -17,3 +17,7 @@ rustgis-keychain = { workspace = true }
 
 [target.'cfg(any(unix, windows))'.dependencies]
 tokio = { workspace = true, features = ["signal", "sync", "time"] }
+
+[dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }

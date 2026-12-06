@@ -6,7 +6,7 @@
 
 use std::sync::{Mutex, Weak};
 
-use rustgis_data::{Feature, Features};
+use rustgis_data::Features;
 use rustgis_geom::Extent;
 
 /// The most cells a row's box is listed in; a box across more is listed as wide, and looked at by
@@ -16,7 +16,7 @@ const MAX_CELLS_PER_ROW: usize = 16;
 #[derive(Debug, Default)]
 struct Grid {
     /// The rows the grid was made from, without keeping them.
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_data::Table>,
     /// The box all the listed boxes are in.
     total: Extent,
     cols: usize,

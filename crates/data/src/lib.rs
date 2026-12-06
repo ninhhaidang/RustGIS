@@ -10,6 +10,7 @@ pub mod citygml;
 pub mod cityjson;
 mod citymodel;
 pub mod color;
+mod columns;
 pub mod date;
 pub mod date_format;
 mod dbf;
@@ -71,7 +72,7 @@ pub mod zip;
 
 pub use date::{Date, DateTime};
 pub use geometry::{Geometry, GeometryType, Measure, VertexId, ambiguous_area_message, pole_loop_count, pole_loop_message};
-pub use row_access::RowRef;
+pub use row_access::{RowRef, RowsIter, SavedValues, Values};
 pub use rustgis_geom::{Coord, Extent};
 pub use value::{Field, FieldType, Value};
 
@@ -273,19 +274,46 @@ pub struct Feature {
 mod rows_copy {
     use std::cell::RefCell;
 
+    /// The hook and its remaining allowance. None calls it on the first shared copy.
+    type Hook = (Box<dyn FnOnce()>, Option<u64>);
+
     thread_local! {
-        static HOOK: RefCell<Option<Box<dyn FnOnce()>>> = const { RefCell::new(None) };
+        static HOOK: RefCell<Option<Hook>> = const { RefCell::new(None) };
     }
 
-    /// Takes the hook out before calling it, so it runs once and may itself change rows.
-    pub(super) fn fire() {
-        if let Some(hook) = HOOK.try_with(|h| h.borrow_mut().take()).ok().flatten() {
+    /// Counts a copy of `bytes` against the room left, calling the hook (taken out first, so it
+    /// runs once and may itself change rows) when the copy doesn't fit in it.
+    pub(super) fn fire(bytes: usize) {
+        charge(bytes, true);
+    }
+
+    pub(super) fn allocate(bytes: usize) {
+        charge(bytes, false);
+    }
+
+    fn charge(bytes: usize, copy: bool) {
+        let bytes = u64::try_from(bytes).unwrap_or(u64::MAX);
+        let due = HOOK
+            .try_with(|h| {
+                let mut h = h.borrow_mut();
+                match h.as_mut() {
+                    Some((_, Some(room))) if bytes <= *room => {
+                        *room -= bytes;
+                        None
+                    }
+                    Some((_, None)) if !copy => None,
+                    _ => h.take().map(|(hook, _)| hook),
+                }
+            })
+            .ok()
+            .flatten();
+        if let Some(hook) = due {
             hook();
         }
     }
 
     /// Puts back the hook that was set before, also when `f` unwinds.
-    struct Restore(Option<Option<Box<dyn FnOnce()>>>);
+    struct Restore(Option<Option<Hook>>);
 
     impl Drop for Restore {
         fn drop(&mut self) {
@@ -295,8 +323,8 @@ mod rows_copy {
         }
     }
 
-    pub(super) fn with<R>(hook: Box<dyn FnOnce()>, f: impl FnOnce() -> R) -> (R, bool) {
-        let previous = HOOK.try_with(|h| h.borrow_mut().replace(hook)).unwrap_or(None);
+    pub(super) fn with<R>(room: Option<u64>, hook: Box<dyn FnOnce()>, f: impl FnOnce() -> R) -> (R, bool) {
+        let previous = HOOK.try_with(|h| h.borrow_mut().replace((hook, room))).unwrap_or(None);
         let restore = Restore(Some(previous));
         let result = f();
         let fired = HOOK.try_with(|h| h.borrow().is_none()).unwrap_or(true);
@@ -311,15 +339,27 @@ mod rows_copy {
 /// before writing keeps them. Any shared rows `f` copies call it, not only those it set out to
 /// change. A hook set before is put back afterwards.
 pub fn before_rows_copy<R>(hook: Box<dyn FnOnce()>, f: impl FnOnce() -> R) -> (R, bool) {
-    rows_copy::with(hook, f)
+    rows_copy::with(None, hook, f)
+}
+
+/// [`before_rows_copy`], calling `hook` once the copies and new column buffers tracked during `f`
+/// no longer fit in `room` bytes: an edit copies only the parts it changes, so one that changes a few values
+/// fits in memory that is free and needs no older Undo step freed for it.
+pub fn before_rows_copy_past<R>(room: u64, hook: Box<dyn FnOnce()>, f: impl FnOnce() -> R) -> (R, bool) {
+    rows_copy::with(Some(room), hook, f)
 }
 
 /// A dataset's features, shared until changed: cloning them (an undo snapshot, a copy of the
-/// project) copies a pointer, and the first change through one of the copies copies the rows
-/// for it. A large layer is then held once however many undo steps leave it alone.
+/// project) copies a pointer, and a change through one of the copies copies only the parts of it
+/// that change (#2431): one value set copies one part of one column ([`columns`]). A large layer is
+/// then held about once however many undo steps change it.
 #[derive(Clone, Default)]
 pub struct Features {
-    rows: std::sync::Arc<Vec<Feature>>,
+    table: std::sync::Arc<Table>,
+    /// The geometry's identity: replaced by any change to a row's geometry or to which rows there
+    /// are, kept by changes to values and ids, so caches of projected or simplified shapes survive
+    /// an attribute edit ([`Features::geometry_key`]).
+    shapes: std::sync::Arc<()>,
     /// The largest id, kept by [`Dataset::push`] and [`Dataset::push_next`] so that building `n`
     /// rows doesn't search them `n` times; `None` (search once) after any other change to the rows.
     max_id: Option<u64>,
@@ -329,85 +369,162 @@ pub struct Features {
     id_floor: u64,
 }
 
+pub use columns::Table;
+use columns::measured;
+
+/// One piece of a layer's storage that copies of it share (a part of a column, or of the ids or
+/// geometry), without keeping it: what Undo's memory budget counts once however many snapshots
+/// hold it ([`Features::pieces`]).
+#[derive(Clone)]
+pub struct Piece {
+    held: std::sync::Weak<dyn std::any::Any + Send + Sync>,
+}
+
+impl Piece {
+    fn of<T: std::any::Any + Send + Sync>(arc: &std::sync::Arc<T>) -> Piece {
+        let held: std::sync::Weak<dyn std::any::Any + Send + Sync> = std::sync::Arc::downgrade(arc) as _;
+        Piece { held }
+    }
+
+    /// Its identity while it is held: equal for the same piece shared by two layers or snapshots.
+    pub fn id(&self) -> usize {
+        self.held.as_ptr() as *const () as usize
+    }
+
+    /// Whether something still holds it (an address freed and used again isn't the same piece).
+    pub fn is_held(&self) -> bool {
+        self.held.strong_count() > 0
+    }
+
+    /// The heap memory it holds, each allocation of `n` bytes counted as `block(n)` (an
+    /// allocator's header and rounding); 0 once nothing holds it.
+    pub fn measure(&self, block: impl Fn(usize) -> usize) -> usize {
+        let Some(held) = self.held.upgrade() else { return 0 };
+        if let Some(values) = held.downcast_ref::<Vec<Value>>() {
+            return measured(values, &block);
+        }
+        if let Some(ids) = held.downcast_ref::<Vec<u64>>() {
+            return measured(ids, &block);
+        }
+        if let Some(geoms) = held.downcast_ref::<Vec<Option<Geometry>>>() {
+            return measured(geoms, &block);
+        }
+        0
+    }
+}
+
 impl Features {
     /// Whether two are the same rows in memory (one cloned from the other, neither changed since).
     pub fn shares(&self, other: &Features) -> bool {
-        std::sync::Arc::ptr_eq(&self.rows, &other.rows)
+        std::sync::Arc::ptr_eq(&self.table, &other.table)
     }
 
-    /// A non-owning allocation identity for derived caches. Mutable access dissociates weak
-    /// references through `Arc::make_mut`, even without another strong owner, so an identity
-    /// stops matching after any row, geometry or attribute edit. It does not retain the rows.
-    pub fn allocation_key(&self) -> std::sync::Weak<Vec<Feature>> {
-        std::sync::Arc::downgrade(&self.rows)
+    /// A non-owning identity of the rows for derived caches. Any change to a row, geometry or value
+    /// gives the rows a new identity (`Arc::make_mut` dissociates weak references even without
+    /// another strong owner), so a key stops matching after any edit. It does not retain the rows.
+    pub fn allocation_key(&self) -> std::sync::Weak<Table> {
+        std::sync::Arc::downgrade(&self.table)
     }
 
-    /// The rows, taking them out of the share (copying them only when another copy holds them).
+    /// Whether the two have the same geometry in the same rows: true across changes to values and
+    /// ids, so a cache of their shapes (projected, simplified, indexed) can be kept.
+    pub fn shares_geometry(&self, other: &Features) -> bool {
+        std::sync::Arc::ptr_eq(&self.shapes, &other.shapes)
+    }
+
+    /// A non-owning identity of the geometry for derived caches: unchanged by edits to values and
+    /// ids, replaced by any change to a geometry or to which rows there are.
+    pub fn geometry_key(&self) -> std::sync::Weak<()> {
+        std::sync::Arc::downgrade(&self.shapes)
+    }
+
+    /// Each piece of storage the rows hold, so that memory shared between snapshots is counted
+    /// once ([`Piece::measure`]).
+    pub fn pieces(&self) -> impl Iterator<Item = Piece> + '_ {
+        self.table.pieces()
+    }
+
+    /// The rows, built from the parts (moved out of those nothing else holds).
     #[cfg_attr(feature = "count-row-uses", deprecated(note = "use `Features::to_rows` or the row accessors; see cargo xtask rows"))]
     pub fn into_vec(self) -> Vec<Feature> {
-        self.before_copy();
-        std::sync::Arc::unwrap_or_clone(self.rows)
+        std::sync::Arc::unwrap_or_clone(self.table).into_rows()
     }
 
-    /// Calls the hook [`before_rows_copy`] set, when a change is about to copy rows another
-    /// owner shares.
-    fn before_copy(&self) {
-        if std::sync::Arc::strong_count(&self.rows) > 1 {
-            rows_copy::fire();
+    /// The table for a change, the hook [`before_rows_copy`] set called before the first part
+    /// another owner shares is copied. `shapes` replaces the geometry identity.
+    fn table_mut(&mut self, shapes: bool) -> (&mut Table, impl FnMut(usize) + use<>) {
+        // Replaced only when something could tell: a cache's key or a copy holds it.
+        if shapes && std::sync::Arc::get_mut(&mut self.shapes).is_none() {
+            self.shapes = std::sync::Arc::new(());
         }
+        let t = std::sync::Arc::make_mut(&mut self.table);
+        t.changing();
+        (t, rows_copy::fire)
     }
 
     /// Appends a row with the id one past the largest. `max_id` stays right because every change
-    /// that removes or reorders rows clears it (`DerefMut`, `remove_row`, `retain_rows`,
-    /// `truncate_rows`), and the pushes keep it.
+    /// that removes or reorders rows clears it (`remove_row`, `retain_rows`, `truncate_rows`), and
+    /// the pushes keep it.
     fn push_with_new_id(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
-        let max = self.max_id.unwrap_or_else(|| self.rows.iter().map(|f| f.id).max().unwrap_or(0)).max(self.id_floor);
+        let max = self.max_id.unwrap_or_else(|| self.highest_row_id()).max(self.id_floor);
         let id = max.saturating_add(1);
-        self.before_copy();
-        std::sync::Arc::make_mut(&mut self.rows).push(Feature { id, geometry, attrs });
+        let (t, mut copy) = self.table_mut(true);
+        t.push(Feature { id, geometry, attrs }, &mut copy);
         self.max_id = Some(id);
     }
 
     /// Appends a row with the id one past the last row's, keeping the largest id if it is known.
     fn push_after_last(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
-        let id = self.rows.last().map(|f| f.id.saturating_add(1)).unwrap_or(1);
-        self.before_copy();
-        std::sync::Arc::make_mut(&mut self.rows).push(Feature { id, geometry, attrs });
+        let id = self.row(self.len().wrapping_sub(1)).map_or(1, |r| r.id().saturating_add(1));
+        let (t, mut copy) = self.table_mut(true);
+        t.push(Feature { id, geometry, attrs }, &mut copy);
         self.max_id = self.max_id.map(|m| m.max(id));
     }
-}
 
-impl std::ops::Deref for Features {
-    type Target = Vec<Feature>;
-    fn deref(&self) -> &Vec<Feature> {
-        &self.rows
+    fn highest_row_id(&self) -> u64 {
+        self.table.parts().iter().flat_map(|p| p.ids.iter().copied()).max().unwrap_or(0)
     }
 }
 
-impl std::ops::DerefMut for Features {
-    fn deref_mut(&mut self) -> &mut Vec<Feature> {
-        // The caller may change ids, so the largest is searched for again on the next push.
-        self.max_id = None;
-        self.before_copy();
-        std::sync::Arc::make_mut(&mut self.rows)
+/// For tests only (`row-slice`): the rows as a slice of features, built on first use and held
+/// beside the columns until the next change, a second copy of the layer meanwhile.
+#[cfg(any(test, feature = "row-slice"))]
+impl std::ops::Deref for Features {
+    type Target = [Feature];
+    fn deref(&self) -> &[Feature] {
+        self.table.row_slice()
+    }
+}
+
+/// For tests only (`row-slice`): the rows as a list to change as tests did before they became
+/// columns, stored again as columns afterwards (each row given as many values as the longest).
+#[cfg(any(test, feature = "row-slice"))]
+impl Features {
+    pub fn edit_rows<R>(&mut self, f: impl FnOnce(&mut Vec<Feature>) -> R) -> R {
+        let mut rows = self.to_rows();
+        let r = f(&mut rows);
+        let id_floor = self.id_floor;
+        *self = Features::from(rows);
+        self.id_floor = id_floor;
+        r
     }
 }
 
 impl PartialEq for Features {
     fn eq(&self, other: &Features) -> bool {
-        self.shares(other) || *self.rows == *other.rows
+        self.shares(other) || (self.len() == other.len() && self.rows().zip(other.rows()).all(|(a, b)| a == b))
     }
 }
 
 impl std::fmt::Debug for Features {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.rows.fmt(f)
+        f.debug_list().entries(self.rows().map(RowRef::to_feature)).finish()
     }
 }
 
 impl From<Vec<Feature>> for Features {
     fn from(v: Vec<Feature>) -> Features {
-        Features { rows: std::sync::Arc::new(v), max_id: None, id_floor: 0 }
+        Features { table: std::sync::Arc::new(Table::from_rows(v)), shapes: Default::default(), max_id: None, id_floor: 0 }
     }
 }
 
@@ -421,29 +538,27 @@ impl IntoIterator for Features {
     type Item = Feature;
     type IntoIter = std::vec::IntoIter<Feature>;
     fn into_iter(self) -> Self::IntoIter {
-        self.into_vec().into_iter()
+        std::sync::Arc::unwrap_or_clone(self.table).into_rows().into_iter()
     }
 }
 
+/// Borrows each row as a [`RowRef`]. Use [`RowRef::to_feature`] when an owned row is needed.
 impl<'a> IntoIterator for &'a Features {
-    type Item = &'a Feature;
-    type IntoIter = std::slice::Iter<'a, Feature>;
+    type Item = RowRef<'a>;
+    type IntoIter = row_access::RowsIter<'a>;
     fn into_iter(self) -> Self::IntoIter {
-        self.rows.iter()
-    }
-}
-
-impl<'a> IntoIterator for &'a mut Features {
-    type Item = &'a mut Feature;
-    type IntoIter = std::slice::IterMut<'a, Feature>;
-    fn into_iter(self) -> Self::IntoIter {
-        std::ops::DerefMut::deref_mut(self).iter_mut()
+        self.rows()
     }
 }
 
 impl Serialize for Features {
     fn serialize<S: serde::Serializer>(&self, s: S) -> std::result::Result<S::Ok, S::Error> {
-        self.rows.serialize(s)
+        use serde::ser::SerializeSeq;
+        let mut seq = s.serialize_seq(Some(self.len()))?;
+        for row in self.rows() {
+            seq.serialize_element(&row)?;
+        }
+        seq.end()
     }
 }
 
@@ -460,7 +575,22 @@ impl schemars::JsonSchema for Features {
 
 impl<'de> Deserialize<'de> for Features {
     fn deserialize<D: serde::Deserializer<'de>>(d: D) -> std::result::Result<Features, D::Error> {
-        Vec::<Feature>::deserialize(d).map(Features::from)
+        let rows = Vec::<Feature>::deserialize(d)?;
+        let width = rows.iter().map(|row| row.attrs.len()).max().unwrap_or(0);
+        let padding = rows.iter().fold(0usize, |n, row| n.saturating_add(width - row.attrs.len()));
+        // One anomalously wide row can otherwise multiply a small saved layer into a huge
+        // dense table before project repair has a chance to report excess attributes.
+        const PADDING_FLOOR: usize = 64 << 20;
+        const PADDING_CEILING: usize = 512 << 20;
+        let bytes = padding.saturating_mul(size_of::<Value>());
+        if bytes > PADDING_FLOOR && bytes > memory::planned(PADDING_FLOOR, PADDING_CEILING, 1) {
+            return Err(serde::de::Error::custom(
+                "row widths would add too much attribute padding: repair the layer's extra attributes before opening it",
+            ));
+        }
+        let mut features = Features::default();
+        features.try_extend_read(rows, width).map_err(|_| serde::de::Error::custom("not enough memory to store the layer's rows"))?;
+        Ok(features)
     }
 }
 
@@ -590,19 +720,23 @@ impl Dataset {
             // or a Cancel changes nothing. Only geometry is kept twice meanwhile, never the
             // attributes, and rows no one else holds aren't copied.
             let mut converted = Vec::with_capacity(self.features.len());
-            for (i, f) in self.features.iter().enumerate() {
+            for (i, f) in self.features.rows().enumerate() {
                 stop_when_asked(i)?;
-                converted.push(match &f.geometry {
-                    Some(g) => Some(
-                        held(g)
-                            .ok_or_else(|| format!("{}: feature {} has a place that can't be held in {}", self.name, f.id, crs.label()))?,
-                    ),
+                converted.push(match f.geometry() {
+                    Some(g) => {
+                        Some(held(g).ok_or_else(|| {
+                            format!("{}: feature {} has a place that can't be held in {}", self.name, f.id(), crs.label())
+                        })?)
+                    }
                     None => None,
                 });
             }
-            for (f, g) in self.features.iter_mut().zip(converted) {
-                f.geometry = g;
-            }
+            let mut converted = converted.into_iter();
+            self.features.with_geometry_rows(|rows| {
+                for f in rows {
+                    f.geometry = converted.next().flatten();
+                }
+            });
         }
         self.held_in = crs;
         Ok(())
@@ -796,7 +930,11 @@ impl Serialize for Dataset {
         st.serialize_field("fields", &self.fields)?;
         let none: &[Feature] = &[];
         // In the system it holds them in, exactly, as it reads them back (`held_in`, below).
-        st.serialize_field("features", if self.windowed { none } else { self.features.as_slice() })?;
+        if self.windowed {
+            st.serialize_field("features", none)?;
+        } else {
+            st.serialize_field("features", &self.features)?;
+        }
         st.serialize_field("source", &self.source)?;
         if let Some(encoding) = &self.dbf_encoding {
             st.serialize_field("dbf_encoding", encoding)?;
@@ -1052,7 +1190,7 @@ fn web_mercator_note(layers: &[(&Dataset, rustgis_geom::Extent)], target: &str) 
                     };
                     moved += usize::from(c.x.is_finite() && c.y.abs() > MAX_LAT)
                 };
-                for g in ds.features.iter().filter_map(|f| f.geometry.as_ref()) {
+                for g in ds.features.rows().filter_map(|f| f.geometry()) {
                     if shapefile {
                         crate::io::shapefile_vertices(g, ds.geometry_type, &mut count);
                     } else {
@@ -1291,19 +1429,22 @@ impl Dataset {
         stop_when_asked(0)?;
         let mut out = self.clone();
         out.held_in = raster::Crs::LonLat;
-        for (i, f) in out.features.iter_mut().enumerate() {
-            stop_when_asked(i)?;
-            if let Some(g) = &mut f.geometry {
-                *g = convert_keeping_missing(&to, g, &HeldPlaces::default()).ok_or_else(|| {
-                    format!(
-                        "{}: feature {} has a place in {} that can't be given in longitude/latitude",
-                        self.name,
-                        f.id,
-                        to.source().label()
-                    )
-                })?;
+        out.features.with_geometry_rows(|rows| {
+            for (i, f) in rows.iter_mut().enumerate() {
+                stop_when_asked(i)?;
+                if let Some(g) = &mut f.geometry {
+                    *g = convert_keeping_missing(&to, g, &HeldPlaces::default()).ok_or_else(|| {
+                        format!(
+                            "{}: feature {} has a place in {} that can't be given in longitude/latitude",
+                            self.name,
+                            f.id,
+                            to.source().label()
+                        )
+                    })?;
+                }
             }
-        }
+            Ok::<(), String>(())
+        })?;
         Ok(Cow::Owned(out))
     }
 
@@ -1320,13 +1461,16 @@ impl Dataset {
         let mut out = self.clone();
         out.held_in = raster::Crs::LonLat;
         let mut unplaced = 0usize;
-        for (i, f) in out.features.iter_mut().enumerate() {
-            stop_when_asked(i)?;
-            if let Some(g) = f.geometry.take() {
-                f.geometry = lonlat_or_left_out(&g, &to);
-                unplaced += usize::from(f.geometry.is_none());
+        out.features.with_geometry_rows(|rows| {
+            for (i, f) in rows.iter_mut().enumerate() {
+                stop_when_asked(i)?;
+                if let Some(g) = f.geometry.take() {
+                    f.geometry = lonlat_or_left_out(&g, &to);
+                    unplaced += usize::from(f.geometry.is_none());
+                }
             }
-        }
+            Ok::<(), String>(())
+        })?;
         Ok((Cow::Owned(out), unplaced))
     }
 
@@ -1401,37 +1545,46 @@ impl Dataset {
         bare.sort_unstable();
         let mut unplaced = std::collections::HashMap::new();
         if !bare.is_empty() {
-            for (i, f) in self.features.iter().enumerate() {
+            for (i, f) in self.features.rows().enumerate() {
                 stop_when_asked(i)?;
-                if bare.binary_search(&f.id).is_ok()
-                    && let Some(g) = &f.geometry
+                if bare.binary_search(&f.id()).is_ok()
+                    && let Some(g) = f.geometry()
                     && convert_keeping_missing(&read, g, &HeldPlaces::default()).is_none()
                 {
-                    unplaced.insert(f.id, f);
+                    unplaced.insert(f.id(), f);
                 }
             }
         }
         // Before the rows are copied out of what shares them.
         stop_when_asked(0)?;
-        for (i, f) in results.features.iter_mut().enumerate() {
-            stop_when_asked(i)?;
-            match f.geometry.take() {
-                Some(g) => {
-                    f.geometry =
-                        Some(Self::edit_from_lonlat_by(&write, g, &held).map_err(|e| format!("{}: feature {}: {e}", self.name, f.id))?);
-                }
-                // Read without its geometry: left as it was, what the results add to it empty, as
-                // nothing was worked out from a geometry it wasn't given.
-                None => {
-                    if let Some(stored) = unplaced.get(&f.id) {
-                        f.geometry.clone_from(&stored.geometry);
-                        for (k, field) in results.fields.iter().enumerate() {
-                            if let Some(a) = f.attrs.get_mut(k) {
-                                *a = self.field_index(&field.name).and_then(|j| stored.attrs.get(j)).cloned().unwrap_or(Value::Null);
-                            }
+        // The stored rows put back, by position: their values are set after the geometry.
+        let mut restored = Vec::new();
+        results.features.with_geometry_rows(|rows| {
+            for (i, f) in rows.iter_mut().enumerate() {
+                stop_when_asked(i)?;
+                match f.geometry.take() {
+                    Some(g) => {
+                        f.geometry =
+                            Some(Self::edit_from_lonlat_by(&write, g, &held).map_err(|e| format!("{}: feature {}: {e}", self.name, f.id))?);
+                    }
+                    // Read without its geometry: left as it was, what the results add to it empty, as
+                    // nothing was worked out from a geometry it wasn't given.
+                    None => {
+                        if let Some(stored) = unplaced.get(&f.id) {
+                            f.geometry = stored.geometry().cloned();
+                            restored.push((i, *stored));
                         }
                     }
                 }
+            }
+            Ok::<(), String>(())
+        })?;
+        let width = results.features.width();
+        for (restored_row, (i, stored)) in restored.into_iter().enumerate() {
+            stop_when_asked(restored_row)?;
+            for (k, field) in results.fields.iter().enumerate().take(width) {
+                let v = self.field_index(&field.name).and_then(|j| stored.values().nth(j)).cloned().unwrap_or(Value::Null);
+                results.features.set_value(i, k, v);
             }
         }
         results.held_in = self.held_in;
@@ -1452,9 +1605,9 @@ impl Dataset {
         if read.is_identity() {
             return Ok(merged);
         }
-        let own: std::collections::HashMap<u64, &Feature> = self.features.iter().map(|f| (f.id, f)).collect();
+        let own: std::collections::HashMap<u64, RowRef<'_>> = self.features.rows().map(|f| (f.id(), f)).collect();
         let is_changed = |id: u64| changed.contains(&id) || !own.contains_key(&id);
-        let edits: Vec<&Geometry> = merged.features.iter().filter(|f| is_changed(f.id)).filter_map(|f| f.geometry.as_ref()).collect();
+        let edits: Vec<&Geometry> = merged.features.rows().filter(|f| is_changed(f.id())).filter_map(|f| f.geometry()).collect();
         // Every stored place is read, but only those an edit reads as are kept: what is held is
         // as large as the changes, and a place is found however far its system's inverse is from
         // exact (about a metre and a half in places for Robinson), which no box around the
@@ -1462,24 +1615,27 @@ impl Dataset {
         let mut held = HeldPlaces::default();
         if !edits.is_empty() {
             held.want_only_checking(&edits, stop_when_asked)?;
-            for (i, g) in self.features.iter().filter_map(|f| f.geometry.as_ref()).enumerate() {
+            for (i, g) in self.features.rows().filter_map(|f| f.geometry()).enumerate() {
                 stop_when_asked(i)?;
                 Self::hold_places_by(&read, g, None, &mut held);
             }
         }
         // Before the rows are copied out of what shares them.
         stop_when_asked(0)?;
-        for (i, f) in merged.features.iter_mut().enumerate() {
-            stop_when_asked(i)?;
-            if is_changed(f.id) {
-                if let Some(g) = f.geometry.take() {
-                    f.geometry =
-                        Some(Self::edit_from_lonlat_by(&write, g, &held).map_err(|e| format!("{}: feature {}: {e}", self.name, f.id))?);
+        merged.features.with_geometry_rows(|rows| {
+            for (i, f) in rows.iter_mut().enumerate() {
+                stop_when_asked(i)?;
+                if is_changed(f.id) {
+                    if let Some(g) = f.geometry.take() {
+                        f.geometry =
+                            Some(Self::edit_from_lonlat_by(&write, g, &held).map_err(|e| format!("{}: feature {}: {e}", self.name, f.id))?);
+                    }
+                } else if let Some(o) = own.get(&f.id) {
+                    f.geometry = o.geometry().cloned();
                 }
-            } else if let Some(o) = own.get(&f.id) {
-                f.geometry = o.geometry.clone();
             }
-        }
+            Ok::<(), String>(())
+        })?;
         merged.held_in = self.held_in;
         Ok(merged)
     }
@@ -1523,15 +1679,15 @@ impl Dataset {
     }
 
     /// The features `rows` keeps, by position; a row past its end counts, so `&[]` keeps them all.
-    pub fn kept_features<'a>(&'a self, rows: &'a [bool]) -> impl Iterator<Item = &'a Feature> {
-        self.features.iter().enumerate().filter(|(r, _)| rows.get(*r).copied().unwrap_or(true)).map(|(_, f)| f)
+    pub fn kept_features<'a>(&'a self, rows: &'a [bool]) -> impl Iterator<Item = RowRef<'a>> {
+        self.features.rows().enumerate().filter(|(r, _)| rows.get(*r).copied().unwrap_or(true)).map(|(_, f)| f)
     }
 
     /// Numeric (min, max) of a field over the features `rows` keeps, ignoring non-numbers.
     pub fn numeric_range(&self, field: usize, rows: &[bool]) -> Option<(f64, f64)> {
         let mut r: Option<(f64, f64)> = None;
         for f in self.kept_features(rows) {
-            if let Some(v) = f.attrs.get(field).and_then(Value::as_f64) {
+            if let Some(v) = f.get(field).and_then(Value::as_f64) {
                 r = Some(match r {
                     Some((a, b)) => (a.min(v), b.max(v)),
                     None => (v, v),
@@ -1552,8 +1708,8 @@ impl Dataset {
     pub fn unique_values_counted(&self, field: usize, rows: &[bool], limit: usize) -> (Vec<String>, value::PastClasses) {
         let mut drawn: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
         for f in self.kept_features(rows) {
-            let text = f.attrs.get(field).map(|x| x.to_string()).unwrap_or_default();
-            *drawn.entry(text).or_insert(0) += usize::from(f.geometry.is_some());
+            let text = f.get(field).map(|x| x.to_string()).unwrap_or_default();
+            *drawn.entry(text).or_insert(0) += usize::from(f.geometry().is_some());
         }
         // Each value read as a number once, not on every comparison.
         let mut v: Vec<(value::ClassText, usize)> = drawn.into_iter().map(|(t, n)| (value::ClassText::new(t), n)).collect();
@@ -1772,7 +1928,7 @@ mod tests {
             ds
         };
         let mut ds = made(48.0);
-        let (held, copied) = rows_copy::with(Box::new(|| {}), || ds.hold_in(utm));
+        let (held, copied) = before_rows_copy(Box::new(|| {}), || ds.hold_in(utm));
         held.unwrap();
         assert!(!copied && ds.coord_crs() == utm, "converted where the rows are");
         let Some(Geometry::Point(c)) = ds.features[0].geometry else { panic!("no point") };
@@ -1883,6 +2039,43 @@ mod tests {
         // Said in words, read back as a cancel by those that wrap it.
         assert!(matches!(ds.in_lonlat().map_err(DataError::of_conversion), Err(DataError::Cancelled)));
         assert!(matches!(DataError::of_conversion("no such system".into()), DataError::Format(_)));
+    }
+
+    #[test]
+    fn row_copies_can_use_all_the_available_room() {
+        let (_, fired) = before_rows_copy_past(10, Box::new(|| panic!("these copies fit")), || {
+            rows_copy::fire(4);
+            rows_copy::fire(6);
+        });
+        assert!(!fired);
+        assert!(before_rows_copy_past(10, Box::new(|| {}), || rows_copy::fire(11)).1);
+        assert!(before_rows_copy(Box::new(|| {}), || rows_copy::fire(0)).1);
+    }
+
+    #[test]
+    fn building_a_new_column_charges_for_its_cells_before_installing_it() {
+        let mut features = Features::from(vec![Feature::new(1, None, vec![])]);
+        let budget = memory::allocation_block(size_of::<Value>()) as u64;
+        let ((), fired) = before_rows_copy_past(budget - 1, Box::new(|| {}), || features.add_column(Value::Null));
+        assert!(fired);
+        assert_eq!(features.value(0, 0), &Value::Null);
+        let ((), fired) = before_rows_copy(Box::new(|| panic!("no existing column was copied")), || features.add_column(Value::Null));
+        assert!(!fired);
+    }
+
+    #[test]
+    fn cancellation_reaches_restoring_attributes_to_unplaced_rows() {
+        let mut ds = Dataset::new("held", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
+        ds.held_in = raster::Crs::Epsg(4269);
+        ds.push(Some(Geometry::Point(Coord::new(1000.0, 1000.0))), vec![Value::Text("stored".into())]);
+        let mut result = Dataset::new("result", GeometryType::Point, ds.fields.clone());
+        result.push(None, vec![Value::Null]);
+        let restored = ds.results_from_lonlat(result.clone()).unwrap();
+        assert_eq!(restored.features.value(0, 0), &Value::Text("stored".into()));
+        // One check for the unplaced scan, one before write-back and one for its geometry.
+        let probe = std::sync::Arc::new(progress::tests::Counted { after_checks: Some(3), ..Default::default() });
+        let _guard = progress::install(Some(probe));
+        assert!(matches!(ds.results_from_lonlat(result), Err(e) if e == DataError::Cancelled.to_string()));
     }
 
     /// A merge in longitude/latitude written back to a held dataset: what it left as it was stays
@@ -2036,8 +2229,8 @@ mod tests {
         copy.push(Some(Geometry::Point(Coord::new(3.0, 4.0))), vec![Value::Int(6)]);
         assert!(!copy.features.shares(&d.features));
         assert_eq!((d.features.len(), copy.features.len()), (1, 2));
-        for f in &mut copy.features {
-            f.attrs[0] = Value::Int(0);
+        for row in 0..copy.features.len() {
+            copy.features.set_value(row, 0, Value::Int(0));
         }
         assert_eq!(d.value(0, 0), &Value::Int(5));
         assert_ne!(copy, d);
@@ -2119,11 +2312,11 @@ mod tests {
         d.push(None, vec![]);
         assert_eq!(d.features.last().map(|f| f.id), Some(101));
         // Any other change may change ids, so the next push searches once.
-        d.features[0].id = 500;
+        d.features.set_id(0, 500);
         assert_eq!(d.features.max_id, None);
         d.push(None, vec![]);
         assert_eq!(d.features.last().map(|f| f.id), Some(501));
-        d.features.retain(|f| f.id != 501);
+        d.features.retain_rows(|f| f.id() != 501);
         d.push(None, vec![]);
         let ids: Vec<u64> = d.features.iter().map(|f| f.id).collect();
         assert_eq!(ids, vec![500, 2, 3, 101, 501]);

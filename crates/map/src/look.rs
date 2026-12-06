@@ -11,7 +11,7 @@
 
 use std::sync::Weak;
 
-use rustgis_data::{Dataset, Feature};
+use rustgis_data::Dataset;
 
 use crate::raster::RasterLook;
 use crate::{Layer, Map};
@@ -33,7 +33,7 @@ pub enum Change {
 pub struct LayerLook {
     /// The layer, its rows, raster and caches taken out.
     layer: Layer,
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_data::Table>,
     raster: Option<RasterLook>,
 }
 
@@ -568,12 +568,7 @@ mod tests {
         assert_eq!(change(|l| l.min_scale = Some(1000.0)), Change::Drawn);
         assert_eq!(change(|l| l.renderer = Renderer::Single(crate::Symbol { fill: Rgba::rgb(1, 2, 3), ..l.symbol(0) })), Change::Drawn);
         // A row's value or geometry, however small the edit.
-        assert_eq!(
-            change(|l| if let Some(f) = l.dataset.features.get_mut(0) {
-                f.attrs = vec![Value::Int(7)]
-            }),
-            Change::Drawn
-        );
+        assert_eq!(change(|l| drop(l.dataset.features.set_value(0, 0, Value::Int(7)))), Change::Drawn);
         assert_eq!(change(|l| l.dataset.push(None, vec![Value::Int(8)])), Change::Drawn);
         assert_eq!(change(|l| l.touch_geometry()), Change::Drawn);
     }

@@ -1421,7 +1421,7 @@ impl Parser<'_> {
         if self.validate_areas
             && m == Measure::Area
             && let Some(message) =
-                self.area_check.get_or_init(|| self.ds.ambiguous_area_message(self.ds.features.iter().filter_map(|f| f.geometry.as_ref())))
+                self.area_check.get_or_init(|| self.ds.ambiguous_area_message(self.ds.features.rows().filter_map(|f| f.geometry())))
         {
             return Err(format!("{}: {message}", self.ds.name));
         }
@@ -2250,8 +2250,8 @@ impl<'a> Eval<'a> {
                     .and_then(|r| r.checked_add(1))
                     .map(Value::Int)
                     .unwrap_or(Value::Null),
-                Var::Id => self.ds.features.get(self.row).and_then(|f| i64::try_from(f.id).ok()).map(Value::Int).unwrap_or(Value::Null),
-                Var::Measure(m, size) => match self.ds.features.get(self.row).and_then(|f| f.geometry.as_ref()) {
+                Var::Id => self.ds.features.row(self.row).and_then(|f| i64::try_from(f.id()).ok()).map(Value::Int).unwrap_or(Value::Null),
+                Var::Measure(m, size) => match self.ds.features.row(self.row).and_then(|f| f.geometry()) {
                     None => Value::Null,
                     // Measured in longitude/latitude: a place that can't be converted is an error.
                     Some(g) => match self.ds.wgs84_measure(g, *m) {

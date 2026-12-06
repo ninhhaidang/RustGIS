@@ -6,7 +6,7 @@
 use std::borrow::Cow;
 
 use egui::{Color32, Painter, Pos2, Rect, Stroke, vec2};
-use rustgis_engine::data::{Dataset, Feature, Geometry, VertexId};
+use rustgis_engine::data::{Dataset, Geometry, VertexId};
 use rustgis_engine::geom::Coord;
 use serde_json::json;
 
@@ -98,7 +98,7 @@ pub(crate) struct DragOwner {
     map_name: String,
     /// The map's projection: a drag's place is in its view coordinates ([`VertexDrag::at`]).
     projection: Projection,
-    rows: std::sync::Weak<Vec<Feature>>,
+    rows: std::sync::Weak<rustgis_engine::data::Table>,
     shared: bool,
     /// Bounded geographic edges captured once, discarded with this gesture's row identity.
     preview: Option<SharedPreview>,
@@ -805,7 +805,10 @@ pub fn draw(app: &RustGisApp, p: &Painter, rect: Rect, accent: Color32) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rustgis_engine::{Project, Session, data::Dataset};
+    use rustgis_engine::{
+        Project, Session,
+        data::{Dataset, Feature},
+    };
 
     std::thread_local! {
         /// Deterministic traversal evidence, confined to the current test thread.
@@ -858,7 +861,7 @@ mod tests {
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         let far =
             |x: f64| Geometry::Polygon(vec![vec![vec![Coord::new(x, 0.), Coord::new(1e9, 0.), Coord::new(x, 1.), Coord::new(x, 0.)]]]);
-        layer.dataset.features[0].geometry = Some(far(500_000.));
+        layer.dataset.features.set_geometry(0, Some(far(500_000.)));
         layer.touch_geometry();
         let mark = app.session.notice_mark();
         say_unplaced(&mut app);
@@ -869,7 +872,7 @@ mod tests {
         assert!(targets(&app).is_empty());
         // Two of them, selected: counted, once.
         let layer = app.session.map_mut().layer_mut(id).unwrap();
-        layer.dataset.features[1].geometry = Some(far(500_100.));
+        layer.dataset.features.set_geometry(1, Some(far(500_100.)));
         layer.touch_geometry();
         layer.selection = vec![0, 1, 2];
         let mark = app.session.notice_mark();
@@ -901,7 +904,7 @@ mod tests {
         ]]]);
         let layer = app.session.map_mut().layer_mut(id).unwrap();
         layer.dataset.hold_in(utm).unwrap();
-        layer.dataset.features[0].geometry = Some(far.clone());
+        layer.dataset.features.set_geometry(0, Some(far.clone()));
         layer.touch_geometry();
         app.run("map.projection", json!({"type": "EPSG:32631"})).unwrap();
         let cam = &mut app.session.map_mut().camera;
@@ -1143,7 +1146,7 @@ mod tests {
             assert_eq!(SCANNED_EDGES.get(), 2008, "no layer scan on movement or redraw");
             assert_eq!(app.map.vertex_drag_owner.as_ref().unwrap().preview.as_ref().unwrap().edges.as_ptr(), allocation);
         }
-        app.session.map_mut().layers[0].dataset.features[1].id = 999;
+        app.session.map_mut().layers[0].dataset.features.set_id(1, 999);
         cancel_stale_drag(&mut app);
         assert!(app.map.vertex_drag_owner.is_none());
         assert!(app.map.vertex_drag.is_none());

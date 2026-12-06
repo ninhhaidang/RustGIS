@@ -19,3 +19,4 @@ web-time = { workspace = true }
 # The layout check, for the phone's surfaces.
 rustgis-ui-egui = { workspace = true, features = ["testing"] }
 egui_kittest = { workspace = true }
+rustgis-data = { workspace = true, features = ["row-slice"] }

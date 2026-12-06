@@ -138,7 +138,9 @@ mod tests {
         layer.dataset.features = vec![full.features[2].clone()].into();
         layer.definition_query = Some("n = 3".into());
         assert_eq!(layer.resolve_rows(&full, Policy::SelectionAndQuery, None).unwrap().rows, Rows::Subset(vec![2]));
-        full.features.pop();
+        full.features.edit_rows(|rows| {
+            rows.pop();
+        });
         assert!(layer.resolve_rows(&full, Policy::SelectionAndQuery, None).unwrap_err().contains("no longer in the source"));
     }
 }

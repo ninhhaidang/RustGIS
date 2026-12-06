@@ -204,8 +204,9 @@ fn write_notices_keep_tool_losses_from_a_failed_model() {
     let dir = Files::new();
     let path = dir.path().join("places.pmtiles");
     let mut s = places();
-    s.map_mut().layers.iter_mut().find(|l| l.name == "Places").unwrap().dataset.features[0].geometry =
-        Some(Geometry::Point(rustgis_data::Coord::new(1.0, 89.0)));
+    s.map_mut().layers.iter_mut().find(|l| l.name == "Places").unwrap().dataset.features.edit_rows(|rows| {
+        rows[0].geometry = Some(Geometry::Point(rustgis_data::Coord::new(1.0, 89.0)));
+    });
     let params = json!({"input":"Places","minZoom":0,"maxZoom":0,"output":path});
     s.run(
         "model.new",
@@ -497,7 +498,7 @@ fn write_notices_keep_table_and_null_losses_in_refused_receipts() {
                 s.run("layer.addDataText", &json!({"fileName":"ranks.csv","text":"number\n1\n2\n"})).unwrap();
                 let table = s.project.tables.iter_mut().find(|t| t.dataset.name == "ranks").unwrap();
                 table.dataset.fields[0].ty = FieldType::Double;
-                table.dataset.features[0].attrs[0] = Cell::Float(f64::NAN);
+                table.dataset.features.set_value(0, 0, Cell::Float(f64::NAN));
                 s.run("share.exportTable", &json!({"table":"ranks","path":path})).unwrap();
                 let db = rusqlite::Connection::open(&path).unwrap();
                 db.execute("CREATE INDEX old_index ON ranks(number)", []).unwrap();
@@ -518,7 +519,7 @@ fn write_notices_keep_table_and_null_losses_in_refused_receipts() {
             } else {
                 let layer = s.map_mut().layers.iter_mut().find(|l| l.name == "Places").unwrap();
                 let field = layer.dataset.ensure_field("number", FieldType::Double);
-                layer.dataset.features[0].attrs[field] = Cell::Float(f64::NAN);
+                layer.dataset.features.set_value(0, field, Cell::Float(f64::NAN));
                 (
                     if mode == "convert" { "data.convert" } else { "share.exportLayer" },
                     json!({"layer":"Places","path":path,"format":"geojson"}),
@@ -589,7 +590,7 @@ fn export_declarations_on_shapefile_overwrite() {
     let layer = s.map_mut().layers.first_mut().unwrap();
     layer.dataset.fields[0].name = "café".into();
     let code = layer.dataset.ensure_field("code", FieldType::Integer);
-    layer.dataset.features[0].attrs[code] = Cell::Int(7);
+    layer.dataset.features.set_value(0, code, Cell::Int(7));
     let mark = s.notice_mark();
     s.run("share.exportLayer", &params).unwrap();
     assert!(s.notices_since(mark).iter().all(|n| !n.text.contains("column declaration")));
@@ -672,7 +673,7 @@ fn export_declarations_on_geopackage_replace() {
     let layer = s.map_mut().layers.first_mut().unwrap();
     layer.dataset.fields[0].name = "label".into();
     let code = layer.dataset.ensure_field("code", FieldType::Integer);
-    layer.dataset.features[0].attrs[code] = Cell::Int(7);
+    layer.dataset.features.set_value(0, code, Cell::Int(7));
     s.run("share.exportLayer", &json!({"layer": "Places", "path": path})).unwrap();
     {
         let db = rusqlite::Connection::open(&path).unwrap();
@@ -736,7 +737,7 @@ fn export_declarations_report_type_and_decimals_even_if_delivery_is_refused() {
         let mut s = places();
         let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
         ds.fields[0] = Field::new("label", FieldType::Double);
-        ds.features[0].attrs[0] = Cell::Float(1.25);
+        ds.features.set_value(0, 0, Cell::Float(1.25));
         let params = json!({"layer":"Places","path":path});
         s.run("share.exportLayer", &params).unwrap();
         let expected = std::fs::read(&dbf).unwrap();
@@ -780,9 +781,9 @@ fn export_declarations_match_exact_names_before_unambiguous_shortened_names() {
     let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
     ds.fields[0].name = "ABCDEFGHI".into();
     let padded = ds.ensure_field("ABCDEFGHI JK", FieldType::Text);
-    ds.features[0].attrs[padded] = Cell::Text("kept".into());
+    ds.features.set_value(0, padded, Cell::Text("kept".into()));
     let legacy = ds.ensure_field("ééééé", FieldType::Text);
-    ds.features[0].attrs[legacy] = Cell::Text("kept".into());
+    ds.features.set_value(0, legacy, Cell::Text("kept".into()));
     s.run("share.exportLayer", &params).unwrap();
     let mut old = std::fs::read(&dbf).unwrap();
     assert_eq!(&old[64..74], b"ABCDEFGHI ");
@@ -814,7 +815,7 @@ fn export_declarations_match_exact_names_before_unambiguous_shortened_names() {
         let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
         ds.fields[0].name = "ABCDEFGHIJK".into();
         let number = ds.ensure_field("ABCDEFGHIJL", FieldType::Integer);
-        ds.features[0].attrs[number] = Cell::Int(7);
+        ds.features.set_value(0, number, Cell::Int(7));
         s.run("share.exportLayer", &params).unwrap();
         let mut old = std::fs::read(&dbf).unwrap();
         old[32..43].copy_from_slice(b"ABCDEFGHIJK");
@@ -823,7 +824,9 @@ fn export_declarations_match_exact_names_before_unambiguous_shortened_names() {
         if reversed {
             let ds = &mut s.map_mut().layers.first_mut().unwrap().dataset;
             ds.fields.swap(0, 1);
-            ds.features[0].attrs.swap(0, 1);
+            ds.features.edit_rows(|rows| {
+                rows[0].attrs.swap(0, 1);
+            });
         }
         let mark = s.notice_mark();
         s.run("share.exportLayer", &params).unwrap();
@@ -907,7 +910,9 @@ fn export_declarations_compare_old_metadata_independently() {
         for name in fields {
             let slot = ds.fields.len();
             ds.fields.push(Field::new(*name, FieldType::Text));
-            ds.features[0].attrs.resize(slot + 1, Cell::Text("kept".into()));
+            ds.features.edit_rows(|rows| {
+                rows[0].attrs.resize(slot + 1, Cell::Text("kept".into()));
+            });
         }
         s.run("share.exportLayer", &params).unwrap();
         let mut old = fs::read(&dbf).unwrap()[..32].to_vec();

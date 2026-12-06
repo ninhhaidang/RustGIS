@@ -157,7 +157,7 @@ fn polygons_across_the_antimeridian_are_measured() {
     s.run("gp.run", &json!({"tool": "buffer", "params": {"input": name, "distance": 10, "units": "Kilometers"}})).unwrap();
     let buffer = s.map().layers.iter().find(|l| l.geometry_type() == GeometryType::Polygon).map(|l| l.id).unwrap();
     let mut max_x = f64::MIN;
-    for f in &s.map().layer(buffer).unwrap().dataset.features {
+    for f in s.map().layer(buffer).unwrap().dataset.features.iter() {
         f.geometry.as_ref().unwrap().for_each_coord(|c| max_x = max_x.max(c.x));
     }
     assert!(max_x > 180.0, "the buffer crosses the antimeridian: {max_x}");

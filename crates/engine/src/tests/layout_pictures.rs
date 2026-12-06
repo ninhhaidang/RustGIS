@@ -747,7 +747,7 @@ fn a_picture_drawn_as_a_grey_box_is_said_by_every_export() {
     let mut series = grey_pictures();
     for layer in &mut series.map_mut().layers {
         if layer.name == "Countries" {
-            layer.dataset.features.truncate(3);
+            layer.dataset.features.truncate_rows(3);
         }
     }
     series.run("layout.series", &json!({"layout": "L", "layer": "Countries"})).unwrap();

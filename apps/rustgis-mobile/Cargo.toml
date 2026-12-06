@@ -30,6 +30,8 @@ too_many_arguments = "allow"
 type_complexity = "allow"
 
 [dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }
 rustgis-ui-touch = { workspace = true }
 # A test plugin package, to see one installed in an earlier run load at start.
 rustgis-plugins = { workspace = true, features = ["testing"] }

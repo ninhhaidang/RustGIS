@@ -1,6 +1,6 @@
 //! Budget for Undo/Redo snapshots and data retained by them, the live project and queued readers.
 use crate::{Project, Step, notice_text::NoticeText};
-use rustgis_data::{Coord, Feature, Features, Geometry, Value};
+use rustgis_data::{Features, Piece};
 use std::{
     collections::{HashMap, HashSet},
     mem::size_of,
@@ -10,7 +10,9 @@ use std::{
     },
 };
 
-type Key = Weak<Vec<Feature>>;
+/// A shared piece of a layer's rows (a part of a column, of the ids or of the geometry), without
+/// keeping it: snapshots that share a piece are charged for it once (#2431).
+type Key = Piece;
 
 // Every snapshot occupies a slot in a history stack, even if all its data is shared.
 const STEP_BYTES: usize = size_of::<Step>();
@@ -26,7 +28,7 @@ fn key_buffer_bytes(keys: &Allocations) -> usize {
     block(keys.capacity().saturating_mul(size_of::<Key>()))
 }
 
-/// The allocation identities in a snapshot. The project keeps the corresponding rows alive.
+/// The pieces of rows in a snapshot. The project keeps them alive.
 pub(crate) type Allocations = Vec<Key>;
 
 /// Row identities and the cost of large owned buffers in a snapshot. Cache the latter so
@@ -511,9 +513,9 @@ impl Default for Budget {
 
 impl Budget {
     pub(crate) fn clear(&mut self) {
-        let retained: HashSet<_> = self.readers.allocations().iter().map(|key| key.as_ptr() as usize).collect();
+        let retained: HashSet<_> = self.readers.allocations().iter().map(Piece::id).collect();
         // Clearing history must not discard the cached measurement of reader-only old rows.
-        self.estimates.retain(|id, (key, _)| retained.contains(id) && key.strong_count() > 0);
+        self.estimates.retain(|id, (key, _)| retained.contains(id) && key.is_held());
         self.said = false;
         self.ceiling_said = false;
         self.room_said = false;
@@ -528,8 +530,8 @@ impl Budget {
     /// rows and rasters (pixels and embedded files). Count each shared data allocation only at its
     /// highest-priority owner, with no charge for data the open project or a queued reader holds.
     pub(crate) fn trim(&mut self, live: &Project, undo: &mut Vec<Step>, redo: &mut Vec<Step>) -> Option<NoticeText> {
-        let mut seen: HashSet<_> = rows(live).map(|features| features.allocation_key().as_ptr() as usize).collect();
-        seen.extend(self.readers.allocations().iter().map(|key| key.as_ptr() as usize));
+        let mut seen: HashSet<_> = rows(live).flat_map(Features::pieces).map(|piece| piece.id()).collect();
+        seen.extend(self.readers.allocations().iter().map(Piece::id));
         // Rasters the open project holds cost history nothing, as its rows don't (#2908).
         let mut rasters_seen = HashSet::new();
         raster_bytes(std::iter::once(live), &mut rasters_seen);
@@ -561,7 +563,7 @@ impl Budget {
         let redo_drop = redo.len() - redo_keep;
         undo.drain(..undo_drop);
         redo.drain(..redo_drop);
-        self.estimates.retain(|id, (key, _)| seen.contains(id) && key.strong_count() > 0);
+        self.estimates.retain(|id, (key, _)| seen.contains(id) && key.is_held());
         if undo_drop + redo_drop == 0 {
             return None;
         }
@@ -623,7 +625,7 @@ impl Budget {
             self.holding.set(held);
             // Estimates of rows nothing holds any more go, as `trim` does, which runs only when the
             // history moves: a command that replaces rows without a step would otherwise leave them.
-            self.estimates.retain(|_, (key, _)| key.strong_count() > 0);
+            self.estimates.retain(|_, (key, _)| key.is_held());
         }
     }
 
@@ -670,7 +672,10 @@ impl Budget {
             let free = if planned(open) { free } else { None };
             return Err(NoRoom { held: open.saturating_add(running), usable, free });
         }
-        let mut aside = Aside::default();
+        // The largest copy that fits beside everything held now.
+        let room = usable.saturating_sub(before.saturating_add(running));
+        let room = free.map_or(room, |free| room.min(free.saturating_sub(margin)));
+        let mut aside = Aside { room, ..Aside::default() };
         while !fits(self.held_with_live_buffers(live, undo, redo, live_buffers)) {
             if !redo.is_empty() {
                 aside.redo.push(redo.remove(0));
@@ -707,24 +712,21 @@ impl Budget {
         self.readers = readers;
     }
 
-    /// The estimated size of `features`' rows: what the first write to them copies while a
-    /// snapshot shares them.
+    /// The size of `features`' rows: the most an edit of them copies while a snapshot shares
+    /// them (one that rewrites every column); an edit of some values copies only their parts.
     pub(crate) fn rows_bytes(&mut self, features: &Features) -> u64 {
-        self.private_bytes(&vec![features.allocation_key()], &mut HashSet::new()) as u64
+        self.private_bytes(&features.pieces().collect(), &mut HashSet::new()) as u64
     }
 
     /// Measure only history-owned allocations with no cached estimate. The other work visits
     /// cached allocation identities, independent of the number of rows.
     fn private_bytes(&mut self, allocations: &Allocations, seen: &mut HashSet<usize>) -> usize {
         allocations.iter().fold(0, |sum, key| {
-            let id = key.as_ptr() as usize;
+            let id = key.id();
             if !seen.insert(id) {
                 return sum;
             }
-            let (_, bytes) = self.estimates.entry(id).or_insert_with(|| {
-                let bytes = key.upgrade().as_deref().map_or(0, estimate);
-                (key.clone(), bytes)
-            });
+            let (_, bytes) = self.estimates.entry(id).or_insert_with(|| (key.clone(), key.measure(block)));
             sum.saturating_add(*bytes)
         })
     }
@@ -738,6 +740,9 @@ pub(crate) struct Aside {
     /// The steps' own memory, still held until they are freed or put back: counted by the checks
     /// of other edits meanwhile.
     held: Option<Reservation>,
+    /// The copy that fitted without them: the steps are freed only once the edit's copies pass it
+    /// ([`rustgis_data::before_rows_copy_past`]), since an edit copies only the parts it changes.
+    pub(crate) room: u64,
 }
 
 impl Aside {
@@ -814,7 +819,7 @@ pub(crate) fn size_said(bytes: u64) -> String {
 
 /// Records identities once when the snapshot enters history or has a reservation removed.
 pub(crate) fn allocations(project: &Project) -> Allocations {
-    rows(project).map(Features::allocation_key).collect()
+    rows(project).flat_map(Features::pieces).collect()
 }
 
 fn rows(project: &Project) -> impl Iterator<Item = &Features> {
@@ -824,52 +829,14 @@ fn rows(project: &Project) -> impl Iterator<Item = &Features> {
         .chain(project.offline_areas.iter().map(|area| &area.data))
         .flat_map(|map| map.layers.iter().map(|layer| &layer.dataset.features))
         .chain(project.tables.iter().map(|table| &table.dataset.features))
-        .filter(|features| features.capacity() > 0)
+        .filter(|features| !features.is_empty())
 }
 
-/// Count the row vector's capacity and extrapolate the heap storage of up to 64 evenly spaced
-/// rows, each heap allocation as a block of the system allocator ([`block`]).
-fn estimate(features: &Vec<Feature>) -> usize {
-    let stride = features.len().div_ceil(64).max(1);
-    let (sum, count) =
-        features.iter().step_by(stride).fold((0usize, 0usize), |(sum, count), row| (sum.saturating_add(row_bytes(row)), count + 1));
-    block(features.capacity().saturating_mul(size_of::<Feature>()))
-        .saturating_add(sum.div_ceil(count.max(1)).saturating_mul(features.len()))
-}
-
-/// A row's heap storage, block by block: its attribute list, each text, and its geometry's parts.
-fn row_bytes(row: &Feature) -> usize {
-    let attrs = row.attrs.iter().fold(block(row.attrs.capacity().saturating_mul(size_of::<Value>())), |n, v| {
-        n.saturating_add(match v {
-            Value::Text(s) => block(s.capacity()),
-            _ => 0,
-        })
-    });
-    let ring = |r: &Vec<Coord>| block(r.capacity().saturating_mul(size_of::<Coord>()));
-    let parts =
-        |p: &Vec<Vec<Coord>>| p.iter().fold(block(p.capacity().saturating_mul(size_of::<Vec<Coord>>())), |n, r| n.saturating_add(ring(r)));
-    let geometry = match &row.geometry {
-        None | Some(Geometry::Point(_)) => 0,
-        Some(Geometry::MultiPoint(p)) => ring(p),
-        Some(Geometry::Line(p)) => parts(p),
-        Some(Geometry::Polygon(p)) => {
-            p.iter().fold(block(p.capacity().saturating_mul(size_of::<Vec<Vec<Coord>>>())), |n, r| n.saturating_add(parts(r)))
-        }
-    };
-    attrs.saturating_add(geometry)
-}
-
-/// What an allocation of `bytes` takes from the system allocator: a header and 16-byte rounding,
-/// 32 bytes at the least (glibc's malloc; others are alike). It is most of a short text's cost:
-/// a layer of short texts measured about 0.74 GB a copy where its bytes alone came to 0.54
-/// (#2431). Nothing is allocated for none.
-fn block(bytes: usize) -> usize {
-    if bytes == 0 { 0 } else { bytes.saturating_add(8 + 15).max(32) & !15 }
-}
+pub(crate) use rustgis_data::memory::allocation_block as block;
 
 #[cfg(test)]
 mod tests {
-    use super::{STEP_BYTES, allocations, key_buffer_bytes, owned_buffer_bytes};
+    use super::{Allocations, STEP_BYTES, allocations, key_buffer_bytes, owned_buffer_bytes};
     use crate::Session;
     use rustgis_data::{Dataset, Field, FieldType, GeometryType, Value};
     use serde_json::json;
@@ -1657,11 +1624,11 @@ mod tests {
         session.undo_memory.memory = None;
         let first = session.map().layer_by_name("rows").unwrap().dataset.clone();
         let second = first.clone();
-        let key = first.features.allocation_key();
+        let keys: Allocations = first.features.pieces().collect();
         let size = session.undo_memory.rows_bytes(&first.features);
         let readers = session.undo_memory.readers();
-        let one = readers.retain(vec![key.clone()]);
-        let two = readers.retain(vec![key.clone(), key.clone()]);
+        let one = readers.retain(keys.clone());
+        let two = readers.retain(keys.iter().chain(&keys).cloned().collect());
         assert_eq!(
             session.undo_memory.held(&session.project, &[], &[]),
             size + owned_buffer_bytes(&session.project) as u64,
@@ -1671,10 +1638,14 @@ mod tests {
         session.clear_history();
         let live = session.map().layer_by_name("rows").unwrap().dataset.features.clone();
         let live_size = session.undo_memory.rows_bytes(&live) + owned_buffer_bytes(&session.project) as u64;
-        assert!(session.undo_memory.estimates.contains_key(&(key.as_ptr() as usize)), "reader-only size stays cached");
-        assert_eq!(session.undo_memory.held(&session.project, &[], &[]), size + live_size);
+        assert!(keys.iter().all(|key| session.undo_memory.estimates.contains_key(&key.id())), "reader-only size stays cached");
+        // The edit copied one column: the readers alone hold its old part, the rest is shared.
+        let live_pieces: std::collections::HashSet<usize> = live.pieces().map(|p| p.id()).collect();
+        let old_only = keys.iter().filter(|k| !live_pieces.contains(&k.id())).map(|k| k.measure(super::block) as u64).sum::<u64>();
+        assert!(old_only > 4096 && old_only < size);
+        assert_eq!(session.undo_memory.held(&session.project, &[], &[]), old_only + live_size);
         drop((one, first));
-        assert_eq!(session.undo_memory.held(&session.project, &[], &[]), size + live_size, "another reader still owns the old rows");
+        assert_eq!(session.undo_memory.held(&session.project, &[], &[]), old_only + live_size, "another reader still owns the old rows");
         drop((two, second));
         assert_eq!(session.undo_memory.held(&session.project, &[], &[]), live_size);
     }
@@ -1684,7 +1655,7 @@ mod tests {
         let mut session = session(4096);
         session.undo_memory.memory = None;
         let snapshot = session.map().layer_by_name("rows").unwrap().dataset.clone();
-        let retained = session.undo_memory.readers().retain(vec![snapshot.features.allocation_key()]);
+        let retained = session.undo_memory.readers().retain(snapshot.features.pieces().collect());
         edit(&mut session, &"b".repeat(4096));
         session.clear_history();
         let live = session.map().layer_by_name("rows").unwrap().dataset.features.clone();
@@ -2032,7 +2003,7 @@ mod tests {
         // A selection with no shape, so Move changes nothing.
         let id = session.map().layer_by_name("rows").unwrap().id;
         let layer = session.map_mut().layer_mut(id).unwrap();
-        layer.dataset.features[0].geometry = None;
+        layer.dataset.features.set_geometry(0, None);
         layer.selection = vec![0];
         session.active_layer = Some(id);
         for text in ["b", "c"] {

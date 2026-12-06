@@ -1,20 +1,26 @@
-//! Reading and changing a layer's rows through [`Features`] without depending on how they are
-//! stored (#2431). Today the rows are one shared `Vec<Feature>`, and any change copies all of them
-//! for Undo. The plan is to keep attribute values in columns split into shared chunks, so that an
-//! edit copies one chunk. Code that goes through these accessors keeps working when that happens;
-//! code that reads a [`Feature`]'s fields or the row vector directly has to change with it, and
-//! `cargo xtask rows` counts it outside this crate.
+//! Reading and changing a layer's rows through [`Features`] (#2431). The rows are kept as columns
+//! in parts ([`crate::columns`]), so a [`Feature`] is built only when a caller asks for one
+//! ([`RowRef::to_feature`], [`Features::to_rows`]); reads go to the values where they are kept, and
+//! a change copies only the parts it changes.
 //!
-//! Row positions stay dense: removing a row moves the rows after it up, as today.
+//! Row positions stay dense: removing a row moves the rows after it up.
 
+use crate::columns::{Part, Rows};
 use crate::{Feature, Features, Geometry, Value};
 use std::sync::Arc;
 
-/// One row of a layer, read where it is stored: its id, geometry and values. A view rather than
-/// a `&Feature`, which a layer stored as columns won't have to lend.
+/// One row of a layer, read where it is stored: its id, geometry and values.
 #[derive(Clone, Copy, Debug)]
 pub struct RowRef<'a> {
-    row: &'a Feature,
+    at: At<'a>,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum At<'a> {
+    /// A standalone feature.
+    Row(&'a Feature),
+    /// Row `i` of a part of a layer.
+    Part(&'a Part, usize),
 }
 
 impl Feature {
@@ -26,7 +32,7 @@ impl Feature {
 
     /// Borrows a standalone feature as a row, for callers reading a source batch.
     pub fn as_row(&self) -> RowRef<'_> {
-        RowRef { row: self }
+        RowRef { at: At::Row(self) }
     }
 
     /// Gives this standalone row exactly `width` values, padding with Null or cutting the last.
@@ -43,243 +49,415 @@ impl Feature {
 
 impl<'a> RowRef<'a> {
     /// The row's id.
+    #[inline]
     pub fn id(self) -> u64 {
-        self.row.id
+        match self.at {
+            At::Row(f) => f.id,
+            At::Part(p, i) => p.ids.get(i).copied().unwrap_or(0),
+        }
     }
 
     /// The row's geometry, if it has one.
+    #[inline]
     pub fn geometry(self) -> Option<&'a Geometry> {
-        self.row.geometry.as_ref()
+        match self.at {
+            At::Row(f) => f.geometry.as_ref(),
+            At::Part(p, i) => p.geoms.get(i).and_then(Option::as_ref),
+        }
     }
 
     /// The value of field `field`, or Null where the row has none.
+    #[inline]
     pub fn value(self, field: usize) -> &'a Value {
-        self.row.attrs.get(field).unwrap_or(&Value::Null)
+        match self.at {
+            At::Row(f) => f.attrs.get(field),
+            At::Part(p, i) => p.cols.get(field).and_then(|c| c.get(i)),
+        }
+        .unwrap_or(&Value::Null)
+    }
+
+    /// The value of field `field`, or `None` past the row's last field.
+    #[inline]
+    pub fn get(self, field: usize) -> Option<&'a Value> {
+        match self.at {
+            At::Row(f) => f.attrs.get(field),
+            At::Part(p, i) => p.cols.get(field).and_then(|c| c.get(i)),
+        }
     }
 
     /// The row's values in field order.
-    pub fn values(self) -> impl ExactSizeIterator<Item = &'a Value> + DoubleEndedIterator + Clone + 'a {
-        self.row.attrs.iter()
+    pub fn values(self) -> Values<'a> {
+        match self.at {
+            At::Row(f) => Values::Row(f.attrs.iter()),
+            At::Part(p, i) => Values::Part(p.cols.iter(), i),
+        }
     }
 
     /// A copy of the row, for code that keeps or hands on whole rows (a clipboard, a writer, an
     /// output layer).
     pub fn to_feature(self) -> Feature {
-        self.row.clone()
+        match self.at {
+            At::Row(f) => f.clone(),
+            At::Part(p, i) => p.feature(i).unwrap_or(Feature { id: 0, geometry: None, attrs: Vec::new() }),
+        }
     }
 }
 
+impl PartialEq for RowRef<'_> {
+    fn eq(&self, other: &RowRef<'_>) -> bool {
+        self.id() == other.id() && self.geometry() == other.geometry() && self.values().eq(other.values())
+    }
+}
+
+/// Saved exactly as the [`Feature`] it is.
+impl serde::Serialize for RowRef<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let mut st = s.serialize_struct("Feature", 3)?;
+        st.serialize_field("id", &self.id())?;
+        st.serialize_field("geometry", &self.geometry())?;
+        st.serialize_field("attrs", &self.saved_values())?;
+        st.end()
+    }
+}
+
+impl<'a> RowRef<'a> {
+    /// The row's values, serialized exactly as a [`Feature`]'s `attrs` (a list of values): for a
+    /// digest or a writer that records them as saved.
+    pub fn saved_values(self) -> SavedValues<'a> {
+        SavedValues(self)
+    }
+}
+
+/// A row's values serialized as a list ([`RowRef::saved_values`]).
+#[derive(Clone, Copy, Debug)]
+pub struct SavedValues<'a>(RowRef<'a>);
+
+impl serde::Serialize for SavedValues<'_> {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        use serde::ser::SerializeSeq;
+        let values = self.0.values();
+        let mut seq = s.serialize_seq(Some(values.len()))?;
+        for v in values {
+            seq.serialize_element(v)?;
+        }
+        seq.end()
+    }
+}
+
+/// A row's values in field order ([`RowRef::values`]).
+#[derive(Clone, Debug)]
+pub enum Values<'a> {
+    #[doc(hidden)]
+    Row(std::slice::Iter<'a, Value>),
+    #[doc(hidden)]
+    Part(std::slice::Iter<'a, Arc<Vec<Value>>>, usize),
+}
+
+impl<'a> Iterator for Values<'a> {
+    type Item = &'a Value;
+
+    #[inline]
+    fn next(&mut self) -> Option<&'a Value> {
+        match self {
+            Values::Row(it) => it.next(),
+            Values::Part(it, i) => it.next().map(|c| c.get(*i).unwrap_or(&Value::Null)),
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let n = match self {
+            Values::Row(it) => it.len(),
+            Values::Part(it, _) => it.len(),
+        };
+        (n, Some(n))
+    }
+
+    fn nth(&mut self, n: usize) -> Option<&'a Value> {
+        match self {
+            Values::Row(it) => it.nth(n),
+            Values::Part(it, i) => it.nth(n).map(|c| c.get(*i).unwrap_or(&Value::Null)),
+        }
+    }
+}
+
+impl DoubleEndedIterator for Values<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        match self {
+            Values::Row(it) => it.next_back(),
+            Values::Part(it, i) => it.next_back().map(|c| c.get(*i).unwrap_or(&Value::Null)),
+        }
+    }
+}
+
+impl ExactSizeIterator for Values<'_> {}
+
+/// A layer's rows in order ([`Features::rows`]).
+#[derive(Clone)]
+pub struct RowsIter<'a>(Rows<'a>);
+
+impl<'a> Iterator for RowsIter<'a> {
+    type Item = RowRef<'a>;
+
+    #[inline]
+    fn next(&mut self) -> Option<RowRef<'a>> {
+        self.0.next().map(|(p, i)| RowRef { at: At::Part(p, i) })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl DoubleEndedIterator for RowsIter<'_> {
+    fn next_back(&mut self) -> Option<Self::Item> {
+        self.0.next_back().map(|(p, i)| RowRef { at: At::Part(p, i) })
+    }
+}
+
+impl ExactSizeIterator for RowsIter<'_> {}
+
 impl Features {
     /// How many rows there are.
+    #[inline]
     pub fn len(&self) -> usize {
-        self.rows.len()
+        self.table.len()
     }
 
     /// Whether there are no rows.
     pub fn is_empty(&self) -> bool {
-        self.rows.is_empty()
+        self.len() == 0
     }
 
     /// The memory the rows hold, their geometry, attribute text and spare capacity included.
     pub fn held_bytes(&self) -> usize {
-        crate::source::chunk_memory::features_bytes(&self.rows)
+        self.table.bytes()
+    }
+
+    /// Heap storage these rows will hold after conversion to columns.
+    pub fn held_bytes_for_rows(rows: &[Feature]) -> usize {
+        crate::Table::held_bytes_for_rows(rows)
     }
 
     /// Row `row`, if there is one.
+    #[inline]
     pub fn row(&self, row: usize) -> Option<RowRef<'_>> {
-        self.rows.get(row).map(Feature::as_row)
+        self.table.part_of(row).map(|(p, i)| RowRef { at: At::Part(p, i) })
     }
 
     /// Every row, in order.
-    pub fn rows(&self) -> impl ExactSizeIterator<Item = RowRef<'_>> + DoubleEndedIterator + Clone + '_ {
-        self.rows.iter().map(Feature::as_row)
+    pub fn rows(&self) -> RowsIter<'_> {
+        RowsIter(Rows::new(&self.table))
     }
 
     /// The value of field `field` in row `row`, or Null where there is none: a cell read without
-    /// going through the row, which stays one lookup when values are kept by column.
+    /// going through the row.
+    #[inline]
     pub fn value(&self, row: usize, field: usize) -> &Value {
         self.row(row).map_or(&Value::Null, |r| r.value(field))
     }
 
     /// The geometry of row `row`, if the row exists and has one.
+    #[inline]
     pub fn geometry(&self, row: usize) -> Option<&Geometry> {
         self.row(row).and_then(RowRef::geometry)
     }
 
     /// Field `field`'s value in every row, in order (Null where a row has none): what a whole-column
-    /// read (a statistic, a renderer's classes) will get without visiting other fields.
+    /// read (a statistic, a renderer's classes) gets without visiting other fields.
     pub fn column(&self, field: usize) -> impl ExactSizeIterator<Item = &Value> + DoubleEndedIterator + Clone + '_ {
         self.rows().map(move |r| r.value(field))
     }
 
     /// Sets field `field` of row `row` to `value`, returning the value it replaced; `None`, and
-    /// nothing changes, when the row or the field doesn't exist.
+    /// nothing changes, when the row or the field doesn't exist. Copies at most one part of the
+    /// column, when an Undo snapshot shares it.
     pub fn set_value(&mut self, row: usize, field: usize, value: Value) -> Option<Value> {
-        self.rows.get(row)?.attrs.get(field)?;
-        let cell = self.rows_mut().get_mut(row)?.attrs.get_mut(field)?;
-        Some(std::mem::replace(cell, value))
+        if row >= self.len() || field >= self.table.ncols() {
+            return None;
+        }
+        let (t, mut copy) = self.table_mut(false);
+        t.set_value(row, field, value, &mut copy)
     }
 
     /// Sets row `row`'s geometry, returning the one it replaced; `None`, and nothing changes, when
     /// there is no row `row`.
     pub fn set_geometry(&mut self, row: usize, geometry: Option<Geometry>) -> Option<Option<Geometry>> {
-        self.rows.get(row)?;
-        let old = &mut self.rows_mut().get_mut(row)?.geometry;
-        Some(std::mem::replace(old, geometry))
+        if row >= self.len() {
+            return None;
+        }
+        let (t, mut copy) = self.table_mut(true);
+        t.set_geometry(row, geometry, &mut copy)
     }
 
     /// Sets row `row`'s id, returning the one it replaced; `None`, and nothing changes, when there
-    /// is no row `row`: for a save that gives new rows the keys a table assigned them.
+    /// is no row `row`.
     pub fn set_id(&mut self, row: usize, id: u64) -> Option<u64> {
-        self.rows.get(row)?;
+        if row >= self.len() {
+            return None;
+        }
         self.max_id = None;
-        let old = &mut self.rows_mut().get_mut(row)?.id;
-        Some(std::mem::replace(old, id))
+        let (t, mut copy) = self.table_mut(false);
+        t.set_id(row, id, &mut copy)
     }
 
     /// Replaces row `row` (its id, geometry and values) with `feature`, returning the row it
-    /// replaced; gives `feature` back, and nothing changes, when there is no row `row`. For an
-    /// edit restoring a row it kept whole (Undo of a design edit).
+    /// replaced; gives `feature` back, and nothing changes, when there is no row `row`. Copies at
+    /// most the part of each column the row is in.
     pub fn replace_row(&mut self, row: usize, feature: Feature) -> Result<Feature, Feature> {
-        if row >= self.rows.len() {
-            return Err(feature);
+        let Some(old) = self.row(row).map(RowRef::to_feature) else { return Err(feature) };
+        let width = self.width();
+        if feature.attrs.len() > width {
+            self.add_columns(feature.attrs.len() - width, Value::Null);
         }
-        self.max_id = None;
-        match self.rows_mut().get_mut(row) {
-            Some(slot) => Ok(std::mem::replace(slot, feature)),
-            None => Err(feature),
+        let Feature { id, geometry, attrs } = feature;
+        self.set_id(row, id);
+        self.set_geometry(row, geometry);
+        let mut values = attrs.into_iter();
+        for k in 0..self.width() {
+            self.set_value(row, k, values.next().unwrap_or(Value::Null));
         }
+        Ok(old)
     }
 
-    /// Makes room for `n` more rows, or says there isn't the memory, before a tool pushes them:
-    /// running out partway would be a crash. Rows another owner shares (an Undo step) are copied
-    /// first, as for any change, so call it on a tool's fresh output.
+    /// Advisory allocator check for tools that push rows individually. It does not hold a
+    /// reservation. Readers reserve their actual destination vectors via `try_extend_read`.
     pub fn try_reserve_rows(&mut self, n: usize) -> Result<(), std::collections::TryReserveError> {
-        self.rows_mut().try_reserve(n)
+        // The parts' vectors of values, ids and geometry for `n` rows, asked for and given back.
+        let cells = n.saturating_mul(self.width().saturating_add(2));
+        let mut probe: Vec<Value> = Vec::new();
+        probe.try_reserve_exact(cells)
     }
 
     /// Gives every row exactly `width` values, padding with Null or cutting the last, and returns
-    /// how many rows changed: a layer whose rows came from elsewhere fitted to its fields. With
-    /// none to change, nothing is copied. When values are kept by column every row has the same
-    /// width, so this adds or drops whole columns.
+    /// how many rows changed: a layer whose rows came from elsewhere fitted to its fields. Every
+    /// row has the same width, so this adds or drops whole columns; with none to change, nothing
+    /// is copied.
     pub fn fit_values(&mut self, width: usize) -> usize {
-        let changed = self.rows.iter().filter(|f| f.attrs.len() != width).count();
-        if changed > 0 {
-            for f in self.rows_mut() {
-                f.fit_values(width);
+        let have = self.width();
+        if have == width || self.is_empty() {
+            if have < width {
+                self.add_columns(width - have, Value::Null);
+            }
+            while self.width() > width {
+                self.remove_column(self.width() - 1);
+            }
+            return 0;
+        }
+        if have < width {
+            self.add_columns(width - have, Value::Null);
+        } else {
+            while self.width() > width {
+                self.remove_column(self.width() - 1);
             }
         }
-        changed
+        self.len()
     }
 
-    /// Pads row `row` with Null up to `width`, preserving any extra values.
+    /// Pads row `row` with Null up to `width` values. Every row has the same width, so this adds
+    /// columns of Null when the rows have fewer than `width`.
     pub fn pad_row_values(&mut self, row: usize, width: usize) {
-        if self.row(row).is_some_and(|f| f.values().len() < width)
-            && let Some(f) = self.rows_mut().get_mut(row)
-        {
-            f.fit_values(width);
+        if row < self.len() && self.width() < width {
+            self.add_columns(width - self.width(), Value::Null);
         }
     }
 
-    /// Adds a column after the last, holding `value` in every row (Add Field): one new column
-    /// when values are kept by column, not a change to every row.
+    /// [`Features::remove_column`], calling `step` once first (for Cancel); its error leaves the
+    /// rows as they were. With no column `field`, nothing changes and `step` isn't called.
+    pub fn try_remove_column<E>(&mut self, field: usize, mut step: impl FnMut() -> Result<(), E>) -> Result<(), E> {
+        if field >= self.width() {
+            return Ok(());
+        }
+        step()?;
+        self.remove_column(field);
+        Ok(())
+    }
+
+    /// Adds a column after the last, holding `value` in every row (Add Field): one new column,
+    /// nothing else changed or copied.
     pub fn add_column(&mut self, value: Value) {
         self.add_columns(1, value);
     }
 
-    /// Adds `n` columns after the last, each holding `value` in every row: several fields added at
-    /// once, with each row changed once rather than once per field.
+    /// Adds `n` columns after the last, each holding `value` in every row.
     pub fn add_columns(&mut self, n: usize, value: Value) {
-        // A step that never fails: the change can't stop part way.
         let done: Result<(), std::convert::Infallible> = self.try_add_columns(n, value, || Ok(()));
         let Ok(()) = done;
     }
 
     /// [`Features::add_columns`], calling `step` before each row (for progress and Cancel); its
-    /// error ends the change there, leaving shared rows as they were and rows of its own with the
-    /// columns in the rows before. A caller that added the fields first drops the dataset on an
-    /// error, as Add Field's table edit does with its copy.
-    ///
-    /// Rows another owner shares (an Undo snapshot) are copied once, each at its new length. Copied
-    /// first and then grown, every row would take a second allocation and leave the first as a gap
-    /// that rows of the same length can't fill: on a large layer, about one more copy of it held
-    /// (#2431). Rows of its own grow in place by exactly `n`, even while a cache holds their
-    /// [`Features::allocation_key`]: that key stops matching, and nothing is copied.
+    /// error leaves the rows as they were, as the columns are added only once made. The new
+    /// columns are the only memory it takes: every other column stays shared with copies of the
+    /// rows (an Undo snapshot).
     pub fn try_add_columns<E>(&mut self, n: usize, value: Value, mut step: impl FnMut() -> Result<(), E>) -> Result<(), E> {
         if n == 0 {
             return Ok(());
         }
-        let added = std::iter::repeat_n(value, n);
-        // The strong count, not `Arc::get_mut`, which also refuses while a cache's weak key is
-        // alive: with no other owner, `rows_mut` moves the rows out from under the key uncopied.
-        if Arc::strong_count(&self.rows) == 1 {
-            for f in self.rows_mut() {
-                step()?;
-                // Exactly `n` more slots: a doubled capacity in every row would cost more than the columns.
-                f.attrs.reserve_exact(n);
-                f.attrs.extend(added.clone());
-            }
+        if self.is_empty() {
+            let (t, _) = self.table_mut(false);
+            t.add_columns(n, &value);
             return Ok(());
         }
-        // The first row's check comes before the hook that frees older Undo steps, so a cancel
-        // there leaves them, as an edit that fails before writing does; the loop skips it.
-        if !self.rows.is_empty() {
-            step()?;
-        }
-        self.before_copy();
-        let mut copy = Vec::with_capacity(self.rows.len());
-        for (i, f) in self.rows.iter().enumerate() {
-            if i > 0 {
-                step()?;
-            }
-            let mut attrs = Vec::with_capacity(f.attrs.len().saturating_add(n));
-            attrs.extend_from_slice(&f.attrs);
-            attrs.extend(added.clone());
-            copy.push(Feature { id: f.id, geometry: f.geometry.clone(), attrs });
-        }
-        self.rows = Arc::new(copy);
+        let built = self.table.build_columns(n, &value, &mut step)?;
+        let (t, _) = self.table_mut(false);
+        t.install_columns(built);
         Ok(())
     }
 
-    /// Removes column `field` from every row that has it (Delete Field).
+    /// New rows holding these rows' values, their columns shared rather than copied, with
+    /// `geometry` (one per row, in order) and ids numbered from 1: for a tool whose output keeps
+    /// every input row's values with a new shape (Feature To Point). Gives `geometry` back when
+    /// there isn't one per row.
+    pub fn with_geometry(&self, geometry: Vec<Option<Geometry>>) -> Result<Features, Vec<Option<Geometry>>> {
+        let n = geometry.len();
+        let table = self.table.with_geometry(geometry)?;
+        Ok(Features { table: Arc::new(table), shapes: Default::default(), max_id: Some(n as u64), id_floor: 0 })
+    }
+
+    /// Adds a column after the last holding `values`, one per row in order; gives `values` back,
+    /// and nothing changes, when there isn't one per row (Join Field's new columns).
+    pub fn push_column(&mut self, values: Vec<Value>) -> Result<(), Vec<Value>> {
+        if values.len() != self.len() {
+            return Err(values);
+        }
+        let (t, _) = self.table_mut(false);
+        t.push_column(values)
+    }
+
+    /// How many values each row has: the number of columns.
+    pub fn width(&self) -> usize {
+        self.table.ncols()
+    }
+
+    /// Removes column `field` (Delete Field); nothing else is copied.
     pub fn remove_column(&mut self, field: usize) {
-        // A step that never fails: the change can't stop part way.
-        let done: Result<(), std::convert::Infallible> = self.try_remove_column(field, || Ok(()));
-        let Ok(()) = done;
-    }
-
-    /// [`Features::remove_column`], calling `step` before each row (for progress and Cancel); its
-    /// error ends the change there, with the column gone from the rows before. A caller that
-    /// removed the field first drops the dataset on an error, as Delete Field's table edit does
-    /// with its copy. With no row holding the column, nothing is copied and `step` isn't called.
-    pub fn try_remove_column<E>(&mut self, field: usize, mut step: impl FnMut() -> Result<(), E>) -> Result<(), E> {
-        if self.rows.iter().all(|f| f.attrs.len() <= field) {
-            return Ok(());
+        if field >= self.table.ncols() {
+            return;
         }
-        // The first check comes before the copy of shared rows, which calls the hook that frees
-        // older Undo steps: a Cancel there leaves them and the rows as they were.
-        step()?;
-        for (i, f) in self.rows_mut().iter_mut().enumerate() {
-            if i > 0 {
-                step()?;
-            }
-            if field < f.attrs.len() {
-                f.attrs.remove(field);
-            }
-        }
-        Ok(())
+        let (t, _) = self.table_mut(false);
+        t.remove_column(field);
     }
 
     /// Replaces column `field` with `values`, one per row in order, returning the old column
     /// (Calculate Field): the change a column-shaped edit records. Gives `values` back, and
-    /// nothing changes, when there isn't one per row or a row has no field `field`.
+    /// nothing changes, when there isn't one per row or there is no field `field`.
     pub fn replace_column(&mut self, field: usize, values: Vec<Value>) -> Result<Vec<Value>, Vec<Value>> {
-        if values.len() != self.rows.len() || self.rows.iter().any(|f| f.attrs.len() <= field) {
+        if values.len() != self.len() || field >= self.table.ncols() {
             return Err(values);
         }
-        let rows = self.rows_mut();
-        let old = rows.iter_mut().zip(values).filter_map(|(f, v)| f.attrs.get_mut(field).map(|c| std::mem::replace(c, v))).collect();
-        Ok(old)
+        let (t, mut copy) = self.table_mut(false);
+        t.replace_column(field, values, true, &mut copy)
+    }
+
+    /// Sets column `field` to `values`, one per row in order, dropping the old ones (Calculate
+    /// Geometry's fields): only the new column is new memory. Gives `values` back, and nothing
+    /// changes, when there isn't one per row or there is no field `field`.
+    pub fn set_column(&mut self, field: usize, values: Vec<Value>) -> Result<(), Vec<Value>> {
+        if values.len() != self.len() || field >= self.table.ncols() {
+            return Err(values);
+        }
+        let (t, mut copy) = self.table_mut(false);
+        t.replace_column(field, values, false, &mut copy).map(drop)
     }
 
     /// From now on, new rows ([`crate::Dataset::push`]) are given ids above `id`, even once the rows
@@ -297,7 +475,7 @@ impl Features {
     /// The highest id a row has, or that new rows are kept above ([`Features::keep_ids_above`]):
     /// the next new row's id is one more.
     pub fn highest_id(&self) -> u64 {
-        self.rows.iter().map(|f| f.id).max().unwrap_or(0).max(self.id_floor)
+        self.highest_row_id().max(self.id_floor)
     }
 
     /// The id the first of `n` new rows takes, one above [`Features::highest_id`], when all `n`
@@ -316,7 +494,8 @@ impl Features {
     /// Appends `feature` as the last row, keeping its id.
     pub fn push_row(&mut self, feature: Feature) {
         let id = feature.id;
-        self.rows_mut().push(feature);
+        let (t, mut copy) = self.table_mut(true);
+        t.push(feature, &mut copy);
         self.max_id = self.max_id.map(|m| m.max(id));
     }
 
@@ -326,62 +505,134 @@ impl Features {
         self.push_row(Feature { id, geometry, attrs });
     }
 
-    /// The rows for a change, copied first when another owner (an Undo snapshot) shares them.
-    /// Every change goes through it, or calls `before_copy` itself where it copies the rows its own
-    /// way ([`Features::try_add_columns`]), so the hook [`crate::before_rows_copy`] sets runs before a
-    /// copy, as it does through `DerefMut`.
-    fn rows_mut(&mut self) -> &mut Vec<Feature> {
-        self.before_copy();
-        Arc::make_mut(&mut self.rows)
+    /// Appends every row of `rows`, keeping their ids: whole parts at a time, so a reader's
+    /// chunks are kept as columns as they come rather than as rows first.
+    pub fn extend_rows(&mut self, rows: impl IntoIterator<Item = Feature>) {
+        let rows: Vec<Feature> = rows.into_iter().collect();
+        if rows.is_empty() {
+            return;
+        }
+        self.max_id = None;
+        let (t, mut copy) = self.table_mut(true);
+        t.extend(rows, &mut copy);
+    }
+
+    /// Appends rows to a fresh reader-owned table, propagating allocation failures. A reader
+    /// discards the table if allocation fails.
+    pub(crate) fn try_extend_read(&mut self, rows: Vec<Feature>, width: usize) -> Result<(), std::collections::TryReserveError> {
+        self.max_id = None;
+        let (table, _) = self.table_mut(true);
+        table.try_extend_read(rows, width)
     }
 
     /// Removes row `row`, moving the rows after it up one, and returns it; `None`, and nothing
     /// changes, when there is no row `row`.
     pub fn remove_row(&mut self, row: usize) -> Option<Feature> {
-        if row >= self.rows.len() {
+        if row >= self.len() {
             return None;
         }
         self.max_id = None;
-        Some(self.rows_mut().remove(row))
+        let (t, mut copy) = self.table_mut(true);
+        t.remove_row(row, &mut copy)
     }
 
     /// Keeps the rows `keep` says yes to, in order, asking it once per row. When it keeps them
-    /// all, nothing changes and the rows stay shared.
+    /// all, nothing changes and the rows stay shared; otherwise only the parts that lose rows are
+    /// copied.
     pub fn retain_rows(&mut self, mut keep: impl FnMut(RowRef<'_>) -> bool) {
-        let kept: Vec<bool> = self.rows.iter().map(|row| keep(RowRef { row })).collect();
+        let kept: Vec<bool> = self.rows().map(&mut keep).collect();
         if kept.iter().all(|k| *k) {
             return;
         }
         self.max_id = None;
-        // `Vec::retain` visits each row once, in order.
-        let mut kept = kept.into_iter();
-        self.rows_mut().retain(|_| kept.next().unwrap_or(true));
+        let (t, mut copy) = self.table_mut(true);
+        t.retain(&kept, &mut copy);
     }
 
     /// Keeps the first `len` rows.
     pub fn truncate_rows(&mut self, len: usize) {
-        if len < self.rows.len() {
+        if len < self.len() {
             self.max_id = None;
-            self.rows_mut().truncate(len);
+            let (t, mut copy) = self.table_mut(true);
+            t.truncate(len, &mut copy);
         }
     }
 
     /// Copies each row's id from the matching row of `other`, truncating to `other.len()` if
     /// `self` has more rows. Updates in place when these rows aren't shared.
     pub fn copy_ids_from(&mut self, other: &Features) {
-        let keep = self.rows.len().min(other.rows.len());
+        self.truncate_rows(other.len());
         self.max_id = None;
-        let rows = self.rows_mut();
-        rows.truncate(keep);
-        for (dst, src) in rows.iter_mut().zip(other.rows.iter()) {
-            dst.id = src.id;
+        let ids: Vec<u64> = other.rows().map(RowRef::id).collect();
+        if self.rows().map(RowRef::id).eq(ids.iter().copied()) {
+            return;
         }
+        let (t, mut copy) = self.table_mut(false);
+        for (row, id) in ids.into_iter().enumerate() {
+            t.set_id(row, id, &mut copy);
+        }
+    }
+
+    /// Runs `f` on every row's id and geometry, as features without values, for work that rewrites
+    /// geometry in place (a change of coordinate system); the geometry and ids are put back by
+    /// position afterwards, the values untouched. Geometry is moved, not copied, except out of
+    /// parts a copy of the layer (an Undo snapshot) holds. The slice keeps row positions and count.
+    /// Changes made by `f` are put back even when it returns an error. Callers doing fallible work
+    /// use a copy and discard it on error, since taking a geometry before failing can leave it empty.
+    pub fn with_geometry_rows<R>(&mut self, f: impl FnOnce(&mut [Feature]) -> R) -> R {
+        let (t, mut copy) = self.table_mut(true);
+        let mut rows = t.take_geometry(&mut copy);
+        let r = f(&mut rows);
+        t.put_geometry(rows);
+        self.max_id = None;
+        r
+    }
+
+    /// Calls `f` with each row's position and its value of field `field`, to change it in place:
+    /// a column rewritten without building rows (parsing text to numbers, trimming). Copies only
+    /// the parts of the column a copy of the layer (an Undo snapshot) holds. An error from `f`
+    /// stops it there, the rows before changed.
+    pub fn try_each_value_mut<E>(&mut self, field: usize, f: impl FnMut(usize, &mut Value) -> Result<(), E>) -> Result<(), E> {
+        if field >= self.table.ncols() || self.is_empty() {
+            return Ok(());
+        }
+        let (t, mut copy) = self.table_mut(false);
+        t.each_value_mut(field, &mut copy, f)
+    }
+
+    /// Calls `visit` with the rows as features, a part (up to a few thousand rows) at a time, in
+    /// order: for a writer that takes a slice of rows, building no more than one part's worth.
+    pub fn visit_row_chunks<E>(&self, mut visit: impl FnMut(&[Feature]) -> Result<(), E>) -> Result<(), E> {
+        for p in self.table.parts() {
+            let rows: Vec<Feature> = (0..p.len()).filter_map(|i| p.feature(i)).collect();
+            visit(&rows)?;
+        }
+        Ok(())
+    }
+
+    /// Calls `visit` with the rows as features, `n` at a time (the last run can be shorter), in
+    /// order: for a writer whose output follows the runs it is given (a GeoParquet row group), at
+    /// the cost of building `n` rows at once.
+    pub fn visit_rows_by<E>(&self, n: usize, mut visit: impl FnMut(&[Feature]) -> Result<(), E>) -> Result<(), E> {
+        let n = n.max(1);
+        let mut run = Vec::with_capacity(n.min(self.len()));
+        for row in self.rows() {
+            run.push(row.to_feature());
+            if run.len() == n {
+                visit(&run)?;
+                run.clear();
+            }
+        }
+        if !run.is_empty() {
+            visit(&run)?;
+        }
+        Ok(())
     }
 
     /// A copy of every row as a [`Feature`]: for tests and for code that needs the rows as a list,
     /// at the cost of building it.
     pub fn to_rows(&self) -> Vec<Feature> {
-        self.rows.to_vec()
+        self.rows().map(RowRef::to_feature).collect()
     }
 }
 
@@ -423,7 +674,8 @@ mod tests {
 
         let old = copy.replace_row(0, spare.clone());
         assert_eq!(old.map(|f| f.into_parts().0), Ok(1));
-        assert_eq!(copy.row(0).map(RowRef::to_feature), Some(spare));
+        // Every row has a value per column: the replacement's missing ones read Null.
+        assert_eq!(copy.row(0).map(RowRef::to_feature), Some(Feature::new(9, None, vec![Value::Null, Value::Null])));
         assert_eq!(copy.len(), 3);
     }
 
@@ -443,32 +695,27 @@ mod tests {
         let mut copy = ds.features.clone();
         assert_eq!(copy.fit_values(2), 0);
         assert!(copy.shares(&ds.features));
+        // Rows are stored with a value per column, a short one padded with Null already.
         let mut short = Features::from(vec![Feature::new(1, None, vec![Value::Int(1)]), Feature::new(2, None, vec![])]);
-        assert_eq!(short.fit_values(1), 1);
+        assert_eq!(short.fit_values(1), 0);
         assert_eq!(short.column(0).cloned().collect::<Vec<_>>(), [Value::Int(1), Value::Null]);
+        assert_eq!(short.fit_values(2), 2);
+        assert_eq!(short.column(1).cloned().collect::<Vec<_>>(), [Value::Null, Value::Null]);
         assert_eq!(copy.fit_values(1), 3);
         assert_eq!(copy.row(0).map(|r| r.values().len()), Some(1));
         assert_eq!(copy.value(0, 0), &Value::Text("a".into()));
     }
 
     #[test]
-    fn removing_a_column_checks_each_row_and_stops_where_told() {
+    fn removing_a_column_checks_once_and_stops_where_told() {
         let ds = layer();
         let mut copy = ds.features.clone();
-        let mut steps = 0;
         assert_eq!(copy.try_remove_column(5, || Err::<(), _>(())), Ok(()));
         assert!(copy.shares(&ds.features));
-        assert_eq!(
-            copy.try_remove_column(0, || {
-                steps += 1;
-                if steps == 2 { Err("stop") } else { Ok(()) }
-            }),
-            Err("stop")
-        );
-        // Gone from the first row only; the original is untouched.
-        assert_eq!(copy.row(0).map(|r| r.values().len()), Some(1));
+        // Stopped at its check, before anything changed.
+        assert_eq!(copy.try_remove_column(0, || Err("stop")), Err("stop"));
+        assert!(copy.shares(&ds.features));
         assert_eq!(copy.value(1, 0), &Value::Text("b".into()));
-        assert_eq!(ds.features.value(0, 0), &Value::Text("a".into()));
         let mut whole = ds.features.clone();
         assert_eq!(whole.try_remove_column(0, || Ok::<(), ()>(())), Ok(()));
         assert_eq!(whole.column(0).cloned().collect::<Vec<_>>(), [Value::Int(1), Value::Int(2), Value::Null]);
@@ -534,13 +781,21 @@ mod tests {
         assert!(!fired(&mut copy, &|f| {
             f.set_value(9, 0, Value::Null);
         }));
-        assert!(fired(&mut copy, &|f| f.add_column(Value::Null)));
-        // The rows are its own now: nothing more to copy.
-        assert!(!fired(&mut copy, &|f| {
+        // A new column copies nothing shared.
+        assert!(!fired(&mut copy, &|f| f.add_column(Value::Null)));
+        assert!(fired(&mut copy, &|f| {
             f.set_value(0, 0, Value::Null);
+        }));
+        // That part of that column is its own now: nothing more to copy there.
+        assert!(!fired(&mut copy, &|f| {
+            f.set_value(1, 0, Value::Null);
         }));
         let mut other = ds.features.clone();
         assert!(fired(&mut other, &|f| f.truncate_rows(1)));
+        // With room for the copies, the hook isn't called.
+        let mut roomy = ds.features.clone();
+        assert!(!crate::before_rows_copy_past(1 << 20, Box::new(|| {}), || roomy.set_value(0, 0, Value::Null)).1);
+        assert!(crate::before_rows_copy_past(1, Box::new(|| {}), || ds.features.clone().set_value(0, 0, Value::Null)).1);
     }
 
     #[test]
@@ -554,76 +809,50 @@ mod tests {
         assert_eq!(ds.features.row(2).map(|r| r.values().cloned().collect::<Vec<_>>()), Some(vec![Value::Int(9), Value::Null]));
     }
 
-    /// A cancel at the first check of shared rows leaves the hook unfired (older Undo steps
-    /// kept) and the rows as they were; one at the second fires it, the copy under way.
+    /// Adding or removing a column copies nothing shared, so it never frees older Undo steps; a
+    /// cancel at its check leaves the rows as they were.
     #[test]
-    fn a_column_cancelled_at_once_keeps_older_undo_steps() {
-        let ds = layer();
-        for (cancel_at, fires) in [(1, false), (2, true)] {
-            let mut copy = ds.features.clone();
-            let mut asked = 0;
-            let step = || {
-                asked += 1;
-                if asked == cancel_at { Err("cancelled") } else { Ok(()) }
-            };
-            let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_add_columns(1, Value::Int(0), step));
-            assert_eq!(done, Err("cancelled"));
-            assert_eq!(fired, fires, "cancelled at check {cancel_at}");
-            assert!(copy.shares(&ds.features));
-        }
-    }
-
-    #[test]
-    fn a_column_removal_cancelled_at_once_keeps_older_undo_steps() {
-        let ds = layer();
-        for (cancel_at, fires) in [(1, false), (2, true)] {
-            let mut copy = ds.features.clone();
-            let mut asked = 0;
-            let step = || {
-                asked += 1;
-                if asked == cancel_at { Err("cancelled") } else { Ok(()) }
-            };
-            let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_remove_column(0, step));
-            assert_eq!(done, Err("cancelled"));
-            assert_eq!(fired, fires, "cancelled at check {cancel_at}");
-            if !fires {
-                assert!(copy.shares(&ds.features));
-            }
-        }
-    }
-
-    #[test]
-    fn a_column_stopped_part_way_leaves_shared_rows_as_they_were() {
+    fn columns_added_or_removed_keep_older_undo_steps() {
         let ds = layer();
         let mut copy = ds.features.clone();
-        // Cancelled at the second row.
-        let mut asked = 0;
-        let step = || {
-            asked += 1;
-            if asked == 2 { Err("cancelled") } else { Ok(()) }
-        };
-        assert_eq!(copy.try_add_columns(1, Value::Int(0), step), Err("cancelled"));
+        let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_add_columns(1, Value::Int(0), || Err("cancelled")));
+        assert_eq!((done, fired), (Err("cancelled"), false));
+        assert!(copy.shares(&ds.features));
+        let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_remove_column(0, || Err("cancelled")));
+        assert_eq!((done, fired), (Err("cancelled"), false));
+        assert!(copy.shares(&ds.features));
+        let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_add_columns(1, Value::Int(0), || Ok::<(), ()>(())));
+        assert_eq!((done, fired), (Ok(()), false));
+        let (done, fired) = crate::before_rows_copy(Box::new(|| {}), || copy.try_remove_column(0, || Ok::<(), ()>(())));
+        assert_eq!((done, fired), (Ok(()), false));
+    }
+
+    #[test]
+    fn a_column_cancelled_or_added_leaves_shared_rows_as_they_were() {
+        let ds = layer();
+        let mut copy = ds.features.clone();
+        assert_eq!(copy.try_add_columns(1, Value::Int(0), || Err("cancelled")), Err("cancelled"));
         assert!(copy.shares(&ds.features));
         // Rows of its own take the column in place.
         let mut own: Features = ds.features.to_rows().into();
         own.add_column(Value::Int(0));
         assert!(own.rows().all(|r| r.value(2) == &Value::Int(0)));
-        // Shared rows are copied at their new length, with the same values.
+        // Shared rows take the new column beside their columns, which stay shared.
         copy.add_column(Value::Int(0));
         assert!(!copy.shares(&ds.features));
+        assert!(ds.features.pieces().all(|p| copy.pieces().any(|q| q.id() == p.id())));
         assert_eq!(copy.to_rows(), own.to_rows());
-        assert!(copy.iter().all(|f| f.attrs.len() == f.attrs.capacity()));
         assert!(ds.features.rows().all(|r| r.values().len() == 2));
     }
 
     #[test]
     fn a_column_added_to_rows_of_its_own_under_a_cache_key_copies_nothing() {
         let mut ds = layer();
-        let rows = ds.features.as_slice().as_ptr();
+        let pieces: Vec<usize> = ds.features.pieces().map(|p| p.id()).collect();
         let key = ds.features.allocation_key();
         ds.features.add_column(Value::Null);
-        // The same rows, moved rather than copied, and the key no longer matches them.
-        assert_eq!(ds.features.as_slice().as_ptr(), rows);
+        // The same columns, kept rather than copied, and the key no longer matches them.
+        assert!(pieces.iter().all(|p| ds.features.pieces().any(|q| q.id() == *p)));
         assert!(!std::sync::Weak::ptr_eq(&key, &ds.features.allocation_key()));
         assert!(ds.features.rows().all(|r| r.values().len() == 3));
     }
@@ -681,263 +910,5 @@ mod tests {
         assert!(fired);
         assert_eq!(dst.features.len(), 3);
         assert_eq!(shared.len(), 4);
-    }
-}
-
-/// With the `count-row-uses` feature, which only `cargo xtask rows` turns on, the row vector's
-/// methods are reached through these deprecated copies (and [`Feature`]'s fields are deprecated),
-/// so the compiler names every place that uses them. Each behaves exactly as the vector's own,
-/// reached through `Deref` or `DerefMut` as before.
-#[cfg(feature = "count-row-uses")]
-mod counted {
-    use crate::{Feature, Features};
-    use std::ops::{Deref, DerefMut};
-    use std::slice::SliceIndex;
-
-    impl Features {
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn get<I: SliceIndex<[Feature]>>(&self, i: I) -> Option<&I::Output> {
-            self.deref().get(i)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn get_mut<I: SliceIndex<[Feature]>>(&mut self, i: I) -> Option<&mut I::Output> {
-            self.deref_mut().get_mut(i)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn iter(&self) -> std::slice::Iter<'_, Feature> {
-            self.deref().iter()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn iter_mut(&mut self) -> std::slice::IterMut<'_, Feature> {
-            self.deref_mut().iter_mut()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn first(&self) -> Option<&Feature> {
-            self.deref().first()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn first_mut(&mut self) -> Option<&mut Feature> {
-            self.deref_mut().first_mut()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn last(&self) -> Option<&Feature> {
-            self.deref().last()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn push(&mut self, f: Feature) {
-            self.deref_mut().push(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn pop(&mut self) -> Option<Feature> {
-            self.deref_mut().pop()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn remove(&mut self, i: usize) -> Feature {
-            self.deref_mut().remove(i)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn retain<F: FnMut(&Feature) -> bool>(&mut self, f: F) {
-            self.deref_mut().retain(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn truncate(&mut self, n: usize) {
-            self.deref_mut().truncate(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn clear(&mut self) {
-            self.deref_mut().clear()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn extend<I: IntoIterator<Item = Feature>>(&mut self, it: I) {
-            self.deref_mut().extend(it)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn reverse(&mut self) {
-            self.deref_mut().reverse()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn sort_by_key<K: Ord, F: FnMut(&Feature) -> K>(&mut self, f: F) {
-            self.deref_mut().sort_by_key(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn to_vec(&self) -> Vec<Feature> {
-            self.deref().to_vec()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn as_slice(&self) -> &[Feature] {
-            self.deref().as_slice()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn chunks(&self, n: usize) -> std::slice::Chunks<'_, Feature> {
-            self.deref().chunks(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn windows(&self, n: usize) -> std::slice::Windows<'_, Feature> {
-            self.deref().windows(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn contains(&self, f: &Feature) -> bool {
-            self.deref().contains(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn capacity(&self) -> usize {
-            self.deref().capacity()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn reserve(&mut self, n: usize) {
-            self.deref_mut().reserve(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn try_reserve(&mut self, n: usize) -> Result<(), std::collections::TryReserveError> {
-            self.deref_mut().try_reserve(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn try_reserve_exact(&mut self, n: usize) -> Result<(), std::collections::TryReserveError> {
-            self.deref_mut().try_reserve_exact(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn shrink_to_fit(&mut self) {
-            self.deref_mut().shrink_to_fit()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn insert(&mut self, i: usize, f: Feature) {
-            self.deref_mut().insert(i, f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn drain<R: std::ops::RangeBounds<usize>>(&mut self, r: R) -> std::vec::Drain<'_, Feature> {
-            self.deref_mut().drain(r)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn append(&mut self, other: &mut Vec<Feature>) {
-            self.deref_mut().append(other)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn split_off(&mut self, at: usize) -> Vec<Feature> {
-            self.deref_mut().split_off(at)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn swap(&mut self, a: usize, b: usize) {
-            self.deref_mut().swap(a, b)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn swap_remove(&mut self, i: usize) -> Feature {
-            self.deref_mut().swap_remove(i)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn resize(&mut self, n: usize, f: Feature) {
-            self.deref_mut().resize(n, f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn resize_with<F: FnMut() -> Feature>(&mut self, n: usize, f: F) {
-            self.deref_mut().resize_with(n, f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn retain_mut<F: FnMut(&mut Feature) -> bool>(&mut self, f: F) {
-            self.deref_mut().retain_mut(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn dedup_by_key<K: PartialEq, F: FnMut(&mut Feature) -> K>(&mut self, f: F) {
-            self.deref_mut().dedup_by_key(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn sort_by<F: FnMut(&Feature, &Feature) -> std::cmp::Ordering>(&mut self, f: F) {
-            self.deref_mut().sort_by(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn sort_unstable_by<F: FnMut(&Feature, &Feature) -> std::cmp::Ordering>(&mut self, f: F) {
-            self.deref_mut().sort_unstable_by(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn sort_unstable_by_key<K: Ord, F: FnMut(&Feature) -> K>(&mut self, f: F) {
-            self.deref_mut().sort_unstable_by_key(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn binary_search_by<F: FnMut(&Feature) -> std::cmp::Ordering>(&self, f: F) -> Result<usize, usize> {
-            self.deref().binary_search_by(f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn binary_search_by_key<B: Ord, F: FnMut(&Feature) -> B>(&self, b: &B, f: F) -> Result<usize, usize> {
-            self.deref().binary_search_by_key(b, f)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn last_mut(&mut self) -> Option<&mut Feature> {
-            self.deref_mut().last_mut()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn split_at(&self, mid: usize) -> (&[Feature], &[Feature]) {
-            self.deref().split_at(mid)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn split_at_mut(&mut self, mid: usize) -> (&mut [Feature], &mut [Feature]) {
-            self.deref_mut().split_at_mut(mid)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn as_mut_slice(&mut self) -> &mut [Feature] {
-            self.deref_mut().as_mut_slice()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn chunks_mut(&mut self, n: usize) -> std::slice::ChunksMut<'_, Feature> {
-            self.deref_mut().chunks_mut(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn chunks_exact(&self, n: usize) -> std::slice::ChunksExact<'_, Feature> {
-            self.deref().chunks_exact(n)
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn split_first(&self) -> Option<(&Feature, &[Feature])> {
-            self.deref().split_first()
-        }
-
-        #[deprecated(note = "use the row accessors (`Features::row`, `rows`, `set_value`, ...); see cargo xtask rows")]
-        pub fn split_last(&self) -> Option<(&Feature, &[Feature])> {
-            self.deref().split_last()
-        }
     }
 }

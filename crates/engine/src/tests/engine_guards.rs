@@ -605,9 +605,11 @@ fn web_map_and_locator_notify_when_feature_limit_is_reached() {
 
     let make_session = |count: usize| -> Session {
         let mut ds = Dataset::new("Places", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
-        ds.features.reserve(count);
+        ds.features.edit_rows(|rows| {
+            rows.reserve(count);
+        });
         for i in 0..count {
-            ds.features.push(Feature {
+            ds.features.push_row(Feature {
                 id: i as u64 + 1,
                 geometry: Some(Geometry::Point(Coord::new(0.0, 0.0))),
                 attrs: vec![AttrValue::Text("p".into())],
@@ -654,7 +656,7 @@ fn web_map_and_locator_notify_when_feature_limit_is_reached() {
     let places = &mut big.map_mut().layers[0].dataset;
     let nan = Some(Geometry::Point(Coord::new(f64::NAN, 1.0)));
     for (id, geometry) in [(300_001, None), (300_002, Some(Geometry::MultiPoint(Vec::new()))), (300_003, nan)] {
-        places.features.push(Feature { id, geometry, attrs: vec![AttrValue::Text("p".into())] });
+        places.features.push_row(Feature { id, geometry, attrs: vec![AttrValue::Text("p".into())] });
     }
     let mark = big.notice_mark();
     big.run("share.locator", &json!({"layer": "Places", "path": dir.join("big.rgisloc").display().to_string()})).unwrap();
@@ -811,12 +813,14 @@ fn web_map_past_the_feature_limit_still_refuses_a_layer_it_cannot_place() {
 
     let point = |id: u64| Feature { id, geometry: Some(Geometry::Point(Coord::new(0.0, 0.0))), attrs: vec![AttrValue::Text("p".into())] };
     let mut big = Dataset::new("Many", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
-    big.features.reserve(200_001);
+    big.features.edit_rows(|rows| {
+        rows.reserve(200_001);
+    });
     for id in 1..=200_001 {
-        big.features.push(point(id));
+        big.features.push_row(point(id));
     }
     let mut odd = Dataset::new("Unplaceable", GeometryType::Point, vec![Field::new("name", FieldType::Text)]);
-    odd.features.push(point(1));
+    odd.features.push_row(point(1));
     let mut saved = serde_json::to_value(&odd).unwrap();
     saved["held_in"] = json!({"Epsg": 1});
     let odd: Dataset = serde_json::from_value(saved).unwrap();

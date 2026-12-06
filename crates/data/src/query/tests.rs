@@ -828,8 +828,8 @@ fn the_user_guide_lists_what_the_catalogs_hold() {
 fn page_variables_are_typed_and_null_without_a_series() {
     let mut ds = ds();
     let id = 1_u64 << 53;
-    ds.features[0].id = id;
-    ds.features[1].id = id + 1;
+    ds.features.set_id(0, id);
+    ds.features.set_id(1, id + 1);
     let env = Env { page: Some(std::sync::Arc::new(SeriesPage { feature_id: id, name: "North".into(), number: 2 })), ..Env::default() };
     for (text, expected) in [
         ("@PAGE_FEATURE_ID", Value::Int(i64::try_from(id).unwrap())),

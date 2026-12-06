@@ -3,7 +3,6 @@ use crate::mapview::{lonlat_to_screen, screen_to_lonlat};
 use crate::{RightPane, RustGisApp};
 use egui::{Color32, Painter, Pos2, Rect, Stroke, vec2};
 use rustgis_engine::box_edit::{BoxSpec, Frame};
-use rustgis_engine::data::Feature;
 use rustgis_engine::{Tool, geom::Coord};
 use serde_json::json;
 
@@ -20,7 +19,7 @@ struct Gesture {
     layer: u32,
     instance: u64,
     replacement: u64,
-    rows: std::sync::Weak<Vec<Feature>>,
+    rows: std::sync::Weak<rustgis_engine::data::Table>,
     row: Option<usize>,
     feature: Option<u64>,
     original: BoxSpec,
@@ -524,7 +523,9 @@ mod tests {
         let center = at(&app, rect(), &b.frame, b.center).unwrap();
         assert!(drag_start(&mut app, rect(), center, false));
         drag_to(&mut app, rect(), center + vec2(50., 20.), false);
-        app.session.map_mut().layer_mut(id).unwrap().dataset.features[row].id += 1;
+        let features = &mut app.session.map_mut().layer_mut(id).unwrap().dataset.features;
+        let next = features.row(row).unwrap().id() + 1;
+        features.set_id(row, next);
         drag_stop(&mut app);
         assert!(app.session.box_spec(id, row).is_none());
         let depth = app.session.undo_depth();

@@ -509,16 +509,16 @@ fn a_grouped_chart_draws_the_statistic_per_value() {
     assert_eq!(bars(&grouped("max"))[0], (10.0, "N"));
     // A value whose features have no number has no bar.
     let mut only_null = places();
-    only_null.features.truncate(1);
+    only_null.features.truncate_rows(1);
     let i = only_null.field_index("people").unwrap();
-    only_null.features[0].attrs[i] = rustgis_data::Value::Null;
+    only_null.features.set_value(0, i, rustgis_data::Value::Null);
     let d = chart(serde_json::json!({"field": "people", "group": "region"})).chart_data(&only_null).unwrap();
     assert_eq!((d.bars.len(), d.no_number), (0, 1));
     // A value that reads "(blank)" is a bar of its own; a blank one joins the features with none.
     let mut blanks = places();
     let i = blanks.field_index("region").unwrap();
-    blanks.features[0].attrs[i] = rustgis_data::Value::Text(CHART_BLANK.into());
-    blanks.features[1].attrs[i] = rustgis_data::Value::Text("  ".into());
+    blanks.features.set_value(0, i, rustgis_data::Value::Text(CHART_BLANK.into()));
+    blanks.features.set_value(1, i, rustgis_data::Value::Text("  ".into()));
     let d = chart(serde_json::json!({"field": "people", "group": "region", "statistic": "count", "order": "layer"}))
         .chart_data(&blanks)
         .unwrap();
@@ -582,9 +582,11 @@ fn a_chart_past_its_limit_leaves_bars_out_or_gathers_them() {
     // An Other bar past a number's range isn't drawn: the bars it would gather are left out.
     let mut huge = places();
     let i = huge.field_index("people").unwrap();
-    for f in &mut huge.features {
-        f.attrs[i] = rustgis_data::Value::Float(f64::MAX);
-    }
+    huge.features.edit_rows(|rows| {
+        for f in rows.iter_mut() {
+            f.attrs[i] = rustgis_data::Value::Float(f64::MAX);
+        }
+    });
     let d = chart(serde_json::json!({"field": "people", "bars": 2, "other": true})).chart_data(&huge).unwrap();
     assert_eq!((d.bars.len(), d.left_out, d.out_of_range), (1, 0, 6));
     // So is a grouped bar's: N sums two of them; a count of the same features is drawn.
@@ -718,9 +720,11 @@ fn a_chart_groups_numbers_by_what_they_read() {
 fn a_charts_mean_stays_in_range_where_its_sum_doesnt() {
     let mut huge = places();
     let i = huge.field_index("people").unwrap();
-    for f in &mut huge.features {
-        f.attrs[i] = rustgis_data::Value::Float(f64::MAX);
-    }
+    huge.features.edit_rows(|rows| {
+        for f in rows.iter_mut() {
+            f.attrs[i] = rustgis_data::Value::Float(f64::MAX);
+        }
+    });
     let mean = chart(serde_json::json!({"field": "people", "group": "region", "statistic": "mean"})).chart_data(&huge).unwrap();
     assert_eq!((mean.bars.len(), mean.out_of_range), (5, 0));
     assert!(mean.bars.iter().all(|(v, _)| *v == f64::MAX), "{:?}", mean.bars);
@@ -731,7 +735,7 @@ fn a_charts_mean_stays_in_range_where_its_sum_doesnt() {
     assert_eq!((bars(&other).last().copied(), other.out_of_range), (Some((f64::MAX, CHART_OTHER)), 0));
     // Gathered from groups of opposite signs, too: the largest number and twice its opposite.
     let mut mixed = places();
-    mixed.features.clear();
+    mixed.features.truncate_rows(0);
     for (region, n) in [("A", f64::MAX), ("B", -f64::MAX), ("B", -f64::MAX)] {
         mixed.push(
             None,
@@ -2323,7 +2327,7 @@ fn a_table_lists_rows_sorted_and_selected() {
     assert_eq!(order(&layer, Some("people"), false, true, 20), [6, 3, 0]);
     assert_eq!(order(&layer, Some("people"), true, true, 2), [0, 3]);
     assert_eq!(table_listing(&layer, TableRows::default(), &Env::default()).count(), 7);
-    layer.dataset.features.clear();
+    layer.dataset.features.truncate_rows(0);
     assert!(order(&layer, Some("people"), false, false, 500).is_empty());
 }
 

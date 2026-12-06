@@ -84,7 +84,7 @@ impl Input {
             name: l.name.clone(),
             data: l.dataset.clone(),
             visibility,
-            _retained: s.undo_memory.readers().retain(vec![l.dataset.features.allocation_key()]),
+            _retained: s.undo_memory.readers().retain(l.dataset.features.pieces().collect()),
         })
     }
 

@@ -769,6 +769,50 @@ fn materialize_refuses_oversized_and_incomplete_sources() {
     assert_eq!(report.skipped, 1);
 }
 
+#[test]
+fn whole_read_budget_includes_padding_when_a_later_batch_widens() {
+    struct Ragged(SourceInfo);
+    impl FeatureSource for Ragged {
+        fn info(&self) -> &SourceInfo {
+            &self.0
+        }
+        fn read(&self, _: &Request) -> Result<Batch> {
+            let mut features = Vec::new();
+            let batch = self.visit_chunks(None, usize::MAX, &mut |chunk| {
+                features.extend(chunk);
+                Ok(())
+            })?;
+            Ok(Batch { features, ..batch })
+        }
+        fn visit_chunks(&self, _: Option<Extent>, _: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+            visit((0..16).map(|id| Feature::new(id, None, vec![])).collect())?;
+            visit(vec![Feature::new(16, None, vec![Value::Null; 64])])?;
+            Ok(Batch { matched: 17, complete: true, ..Batch::default() })
+        }
+    }
+    let source = Ragged(SourceInfo {
+        name: "ragged".into(),
+        format: "Test",
+        geometry_type: GeometryType::None,
+        fields: vec![],
+        extent: Extent::EMPTY,
+        count: Some(17),
+        crs: "EPSG:4326".into(),
+        indexed: false,
+        notes: Default::default(),
+        zm_dropped: false,
+    });
+    assert!(
+        matches!(read_chunks(&source, 4096, Some("padding exceeds the budget")), Err(DataError::Format(e)) if e == "padding exceeds the budget")
+    );
+    assert!(
+        matches!(materialize_up_to(&source, 4096, "padding exceeds the budget"), Err(DataError::Format(e)) if e == "padding exceeds the budget")
+    );
+    let (_, read) = read_chunks(&source, 1 << 20, None).unwrap();
+    assert_eq!((read.len(), read.width()), (17, 64));
+    assert_eq!(read.value(0, 63), &Value::Null);
+}
+
 /// A whole read of a source that can be read a chunk at a time holds what one read gives, and is
 /// refused once its features outgrow the memory budget (#1111).
 #[test]
@@ -2008,7 +2052,7 @@ fn writes_geopackage_geoparquet_and_shapefile() {
     }
     // Single-file formats can replace their old exports, but GeoPackages may hold other tables.
     let mut fewer = ds.clone();
-    fewer.features.truncate(1);
+    fewer.features.truncate_rows(1);
     for ext in ["parquet", "shp"] {
         let p = d.join(format!("parcels.{ext}"));
         crate::io::write_path(&fewer, &p).unwrap();
@@ -2035,7 +2079,7 @@ fn geoparquet_exports_keep_exact_values_and_remote_extent_reads() {
     let back = local.read(&Request::all()).unwrap();
     assert_eq!(back.features.len(), 3);
     assert!(back.complete && back.skipped == 0);
-    for (got, original) in back.features.iter().zip(&ds.features) {
+    for (got, original) in back.features.iter().zip(ds.features.iter()) {
         // Comparing WKB bytes also checks the coordinate bits, rather than numeric equality.
         assert_eq!(got.geometry.as_ref().map(wkb::encode), original.geometry.as_ref().map(wkb::encode));
         assert_eq!(got.attrs, original.attrs);
@@ -2386,7 +2430,7 @@ fn big(n: usize, parquet: bool) -> Vec<u8> {
         for j in 0..n {
             let c = Coord::new(-179.0 + 358.0 * i as f64 / n as f64, -80.0 + 160.0 * j as f64 / n as f64);
             let id = (i * n + j) as u64;
-            ds.features.push(crate::Feature {
+            ds.features.push_row(crate::Feature {
                 id: id + 1,
                 geometry: Some(Geometry::Point(c)),
                 attrs: vec![Value::Text(format!("p{i}_{j}")), Value::Int(id as i64)],
@@ -2810,7 +2854,7 @@ fn shapefile_samples() {
             println!("{}: whole {:?} / in place {:?}", p.display(), whole.as_ref().err(), inplace.as_ref().err());
             continue;
         };
-        let same_geometry = whole.features.iter().zip(&inplace.features).all(|(a, b)| a.geometry == b.geometry);
+        let same_geometry = whole.features.iter().zip(inplace.features.iter()).all(|(a, b)| a.geometry == b.geometry);
         let same = whole.features == inplace.features && whole.fields == inplace.fields;
         println!(
             "{}: {} features, whole {whole_t:?}, in place {inplace_t:?}; same={same} (geometry {same_geometry}, fields {})",
@@ -3326,7 +3370,7 @@ fn exports_are_written_in_the_system_the_layer_was_read_in() {
             let (back, _) = materialize(src.as_ref()).unwrap();
             assert_eq!(back.crs, Some(crs), "{ext}");
             // (FlatGeobuf orders features along its index.)
-            for b in &back.features {
+            for b in back.features.iter() {
                 let a = ds.features.iter().find(|a| a.attrs == b.attrs).unwrap();
                 let (a, b) = (a.geometry.as_ref().unwrap().extent(), b.geometry.as_ref().unwrap().extent());
                 assert!((a.min_x - b.min_x).abs() < 1e-9 && (a.max_y - b.max_y).abs() < 1e-9, "{ext}: {a:?} {b:?}");
@@ -3404,7 +3448,7 @@ fn a_geoparquet_export_keeps_a_system_with_an_epsg_code() {
         assert_eq!(back.coord_crs(), utm, "{ext}");
         let coords = |ds: &Dataset| {
             let mut v = Vec::new();
-            for f in &ds.features {
+            for f in ds.features.iter() {
                 f.geometry.as_ref().unwrap().for_each_coord(|c| v.push((c.x, c.y)));
             }
             v
@@ -3496,9 +3540,11 @@ fn a_csv_export_takes_x_and_y_in_a_system_asked_for() {
     let mut every = xy.clone();
     every.fields.push(Field::new("easting", FieldType::Integer));
     every.fields.push(Field::new("northing", FieldType::Integer));
-    for f in &mut every.features {
-        f.attrs.extend([Value::Int(3), Value::Int(4)]);
-    }
+    every.features.edit_rows(|rows| {
+        for f in rows.iter_mut() {
+            f.attrs.extend([Value::Int(3), Value::Int(4)]);
+        }
+    });
     assert!(crate::io::to_csv_in(&every, lv95).unwrap().starts_with("x_1,y_1,"));
     let notes = crate::io::export_losses_notes_in(&every, "csv", None, "xy.csv", lv95).unwrap();
     assert!(notes.iter().any(|n| n.contains("'x', 'easting', 'y' and 'northing'") && n.contains("'x_1' and 'y_1'")), "{notes:?}");
@@ -4710,7 +4756,7 @@ fn geopackage_export_adds_and_replaces_tables_and_keeps_the_others() {
     // table is named, as it reads the new one.
     rusqlite::Connection::open(&path).unwrap().execute_batch("CREATE VIEW recent_permits AS SELECT * FROM permits").unwrap();
     let mut fewer = permits.clone();
-    fewer.features.truncate(1);
+    fewer.features.truncate_rows(1);
     // The replaced table's `last_change` (here later than now, as a pinned time can be) is moved
     // past, so saving edits loaded before can't take the new table for the old one.
     let stamp = |p: &Path| {
@@ -5014,7 +5060,7 @@ fn native_file_dates_preserve_zone_policy_and_fractional_seconds() {
     );
     let (streamed, _) = crate::io::read_path(&path).unwrap();
     assert_eq!(streamed.fields, back.fields);
-    ds.features[0].attrs[0] = Value::Text("2026-02-30".into());
+    ds.features.set_value(0, 0, Value::Text("2026-02-30".into()));
     assert!(fgb::write(&ds).unwrap_err().to_string().contains("invalid date"));
     let note = parquet::values_note(&ds, "bad.parquet").unwrap().text;
     assert!(note.contains("1 value couldn't be written"));
@@ -5023,7 +5069,7 @@ fn native_file_dates_preserve_zone_policy_and_fractional_seconds() {
     // Date fields accept the same unzoned midnight text as stored-value conversion;
     // non-midnight times and zoned midnight still cannot be narrowed to a calendar date.
     for (text, valid) in [("2026-03-05T00:00:00", true), ("2026-03-05T00:00:01", false), ("2026-03-05T00:00:00Z", false)] {
-        ds.features[0].attrs[0] = Value::Text(text.into());
+        ds.features.set_value(0, 0, Value::Text(text.into()));
         let (read, _) = crate::io::read_bytes("midnight.parquet", &parquet::write(&ds).unwrap()).unwrap();
         assert_eq!(read.features[0].attrs[0].is_null(), !valid, "{text}");
         if valid {
@@ -6901,7 +6947,7 @@ fn plain_parquet_table(rows: i64) -> Dataset {
             Value::Date(crate::Date::from_days(20_727 + i).unwrap()),
             Value::DateTime(crate::DateTime::local(1_790_856_000_000_000 + i * 1_000_000).unwrap()),
         ];
-        ds.features.push(crate::Feature { id: i as u64 + 1, geometry: None, attrs });
+        ds.features.push_row(crate::Feature { id: i as u64 + 1, geometry: None, attrs });
     }
     ds
 }
@@ -6946,7 +6992,7 @@ fn parquet_naming_a_missing_geometry_column_still_fails() {
     assert!(error.contains("no column 'geom'"), "{error}");
 
     let mut points = Dataset::new("pts", crate::GeometryType::Point, vec![Field::new("n", FieldType::Integer)]);
-    points.features.push(crate::Feature { id: 1, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: vec![Value::Int(7)] });
+    points.features.push_row(crate::Feature { id: 1, geometry: Some(Geometry::Point(Coord::new(1.0, 2.0))), attrs: vec![Value::Int(7)] });
     let src = open_bytes("pts.parquet", parquet::write(&points).unwrap(), None).unwrap();
     assert_eq!((src.info().format, src.info().geometry_type), ("GeoParquet", crate::GeometryType::Point));
     let batch = src.read(&Request::all()).unwrap();

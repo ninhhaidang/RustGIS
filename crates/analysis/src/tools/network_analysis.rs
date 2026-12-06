@@ -730,8 +730,8 @@ mod tests {
         assert!(r.messages.iter().any(|m| m.contains("3 feature(s) of 'roads' have no line, and were left out")), "{:?}", r.messages);
         assert!(!r.messages.iter().any(|m| m.contains("no number in cost")), "a feature with no line is counted once: {:?}", r.messages);
         let mut costs = roads();
-        costs.features[3].attrs[0] = Value::Null;
-        costs.features[2].attrs[0] = Value::Float(0.0);
+        costs.features.set_value(3, 0, Value::Null);
+        costs.features.set_value(2, 0, Value::Float(0.0));
         let inputs = map(vec![costs, points("shops", &[Some(c(0.005, 0.0))])]);
         let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "5", "costField": "cost"})).unwrap();
         assert!(r.messages.iter().any(|m| m.contains("1 line(s) of 'roads' have no number in cost")), "{:?}", r.messages);
@@ -743,7 +743,7 @@ mod tests {
         assert!(!r.messages.iter().any(|m| m.contains("past the largest number")), "{:?}", r.messages);
         // A cost so large its segments' costs overflow closes the line too, counted apart.
         let mut huge = roads();
-        huge.features[3].attrs[0] = Value::Float(1e306);
+        huge.features.set_value(3, 0, Value::Float(1e306));
         let inputs = map(vec![huge, points("shops", &[Some(c(0.005, 0.0))])]);
         let r = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "5", "costField": "cost"})).unwrap();
         assert!(
@@ -754,9 +754,11 @@ mod tests {
         );
         // Every line closed so: the refusal says why.
         let mut all = roads();
-        for f in all.features.iter_mut() {
-            f.attrs[0] = Value::Float(1e306);
-        }
+        all.features.edit_rows(|rows| {
+            for f in rows.iter_mut() {
+                f.attrs[0] = Value::Float(1e306);
+            }
+        });
         let inputs = map(vec![all, points("shops", &[Some(c(0.005, 0.0))])]);
         let e = service_area(&inputs, &json!({"network": "roads", "facilities": "shops", "breaks": "5", "costField": "cost"})).unwrap_err();
         assert!(e.contains("has no lines to search") && e.contains("4 line(s) of 'roads' cost so much"), "{e}");
@@ -780,7 +782,7 @@ mod tests {
     #[test]
     fn od_rows_keep_negative_ids_and_count_pairs_past_the_kept_ones() {
         let mut from = points("from", &[Some(c(0.0, 0.0))]);
-        from.features[0].id = (-2i64).cast_unsigned();
+        from.features.set_id(0, (-2i64).cast_unsigned());
         let to = points("to", &[Some(c(0.01, 0.0)), Some(c(1.005, 1.0))]);
         let inputs = map(vec![roads(), from, to]);
         let r = od_cost_matrix(&inputs, &json!({"network": "roads", "origins": "from", "destinations": "to", "count": 1})).unwrap();
@@ -791,7 +793,7 @@ mod tests {
         let r = service_area(
             &map(vec![roads(), {
                 let mut shops = points("shops", &[Some(c(0.005, 0.0))]);
-                shops.features[0].id = (-7i64).cast_unsigned();
+                shops.features.set_id(0, (-7i64).cast_unsigned());
                 shops
             }]),
             &json!({"network": "roads", "facilities": "shops", "breaks": "1"}),

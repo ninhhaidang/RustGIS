@@ -657,7 +657,7 @@ fn series_style_follows_the_index_feature_in_both_frames() {
     let mut ds = Dataset::new("Tracts", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
     for (x, id, name) in [(-0.18, 71, "West"), (0.04, 295, "East")] {
         let ring = [(x, -0.06), (x + 0.14, -0.06), (x + 0.14, 0.06), (x, 0.06), (x, -0.06)];
-        ds.features.push(Feature {
+        ds.features.push_row(Feature {
             id,
             geometry: Some(Geometry::Polygon(vec![vec![ring.map(|(x, y)| Coord::new(x, y)).to_vec()]])),
             attrs: vec![Value::Text(name.into())],
@@ -857,7 +857,7 @@ fn a_table_draws_its_fields_at_its_size_headed_or_not() {
     assert_ne!(bare, draw(&ds, &["n"], 8.0, true));
     let short = {
         let mut ds = ds.clone();
-        ds.features.truncate(2);
+        ds.features.truncate_rows(2);
         ds
     };
     assert_eq!(ends(&draw(&short, &["n"], 8.0, true)).1, 52, "a header and two rows");
@@ -3353,7 +3353,9 @@ fn legends_leave_out_what_the_frame_does_not_draw() {
         });
     }
     if let Some(l) = map.layers.iter_mut().find(|l| l.id == pts) {
-        l.dataset.features.iter_mut().for_each(|f| f.attrs = vec![Value::Text(rustgis_map::symbology::OTHER_VALUES.into())]);
+        l.dataset.features.edit_rows(|rows| {
+            rows.iter_mut().for_each(|f| f.attrs = vec![Value::Text(rustgis_map::symbology::OTHER_VALUES.into())]);
+        });
     }
     let drawn = shown_legends(&map, 1e6, false, &Env::default());
     assert!(depth(&map, Some(&drawn), true) > 0, "the class named like the fallback is still listed");

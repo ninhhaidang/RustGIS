@@ -15,7 +15,7 @@ pub(super) struct Identity {
     id: u32,
     instance: u64,
     replacement: u64,
-    data: std::sync::Weak<Vec<rustgis_data::Feature>>,
+    data: std::sync::Weak<rustgis_data::Table>,
     crs: Crs,
     row: usize,
 }

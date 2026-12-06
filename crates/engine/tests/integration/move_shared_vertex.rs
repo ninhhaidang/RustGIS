@@ -120,13 +120,17 @@ fn multipart_holes_and_repeated_nodes_follow_the_original_coordinate() {
 fn near_vertices_and_other_layers_remain_unchanged() {
     let (mut s, id) = fixture();
     let near = rectangle(f64::EPSILON, 0., 2., 2.);
-    s.map_mut().layer_mut(id).unwrap().dataset.features.push(Feature { id: 99, geometry: Some(near.clone()), attrs: vec![Cell::Int(9)] });
-    s.map_mut().layer_mut(id).unwrap().dataset.features.push(Feature {
+    s.map_mut().layer_mut(id).unwrap().dataset.features.push_row(Feature {
+        id: 99,
+        geometry: Some(near.clone()),
+        attrs: vec![Cell::Int(9)],
+    });
+    s.map_mut().layer_mut(id).unwrap().dataset.features.push_row(Feature {
         id: 100,
         geometry: Some(Geometry::Point(Coord::new(0., 0.))),
         attrs: vec![Cell::Int(10)],
     });
-    s.map_mut().layer_mut(id).unwrap().dataset.features.push(Feature { id: 101, geometry: None, attrs: vec![Cell::Int(11)] });
+    s.map_mut().layer_mut(id).unwrap().dataset.features.push_row(Feature { id: 101, geometry: None, attrs: vec![Cell::Int(11)] });
     let unchanged = features(&s, id).into_iter().skip(4).collect::<Vec<_>>();
     let other = add_layer(&mut s, "Other", vec![rectangle(0., 0., 1., 1.)]);
     let untouched = features(&s, other);
@@ -286,7 +290,7 @@ fn malformed_inputs_and_wrong_geometry_are_rejected_without_mutation() {
     for index in [4, 999] {
         assert!(s.run("edit.moveSharedVertex", &json!({"layer":id,"row":0,"index":index,"lon":0.2,"lat":0.3})).is_err());
     }
-    s.map_mut().layer_mut(id).unwrap().dataset.features[0].geometry = Some(Geometry::Point(Coord::new(0., 0.)));
+    s.map_mut().layer_mut(id).unwrap().dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(0., 0.))));
     assert!(s.run("edit.moveSharedVertex", &json!({"layer":id,"row":0,"index":0,"lon":0.2,"lat":0.3})).is_err());
 }
 

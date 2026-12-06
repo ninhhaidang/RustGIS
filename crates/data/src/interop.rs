@@ -181,7 +181,7 @@ pub(crate) fn write_kml_of<'a>(
             Some(crate::Value::Text(text)) => Some(text),
             _ => None,
         };
-        let data = || ds.fields.iter().zip(f.attrs).filter(|(_, v)| !v.is_null());
+        let data = || ds.fields.iter().zip(f.values()).filter(|(_, v)| !v.is_null());
         // All the placemark's text is checked before any of it is written.
         if let Some(text) = description {
             check_xml(text, "KML", || feature_place(&ds.name, f.id, "description"))?;
@@ -754,7 +754,7 @@ pub(crate) fn write_wkt_csv_of<'a>(ds: &Dataset, rows: impl Iterator<Item = Row<
             write_wkt(out, g)?;
             out.write_all(quote)?;
         }
-        for v in f.attrs {
+        for v in f.values() {
             let (guard, text) = crate::io::csv_cell(v);
             cell(out, guard, &text)?;
         }

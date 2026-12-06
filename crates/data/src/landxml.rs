@@ -356,7 +356,7 @@ fn read_with_max_faces(file_name: &str, bytes: &[u8], crs: Option<Crs>, max_face
             // longitude/latitude.
             ds.held_in = *c;
             let (mut lost, mut placed, mut beyond) = (0usize, 0usize, 0usize);
-            for g in ds.features.iter().filter_map(|f| f.geometry.as_ref()) {
+            for g in ds.features.rows().filter_map(|f| f.geometry()) {
                 match crate::io::places_lonlat_extent(g, t) {
                     Some(e) => {
                         placed += 1;

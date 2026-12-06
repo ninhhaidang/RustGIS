@@ -37,5 +37,7 @@ zip = { version = "9", default-features = false, features = ["deflate"] }
 rustix = { version = "1", features = ["process"] }
 
 [dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }
 # Exercise the existing real Wasm fixture through Agent and MCP entry points.
 rustgis-engine = { workspace = true, features = ["testing"] }

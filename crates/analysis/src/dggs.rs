@@ -1603,7 +1603,7 @@ mod tests {
         let cells = layer(grid(&Centred(150.0, d), &p).unwrap());
         assert!(!cells.features.is_empty());
         // Every corner is near the area, not across the middle of the map.
-        for f in &cells.features {
+        for f in cells.features.iter() {
             let Some(Geometry::Polygon(poly)) = &f.geometry else { panic!("a polygon") };
             for c in poly.iter().flatten().flatten() {
                 let from = ((c.x + 30.0 + 540.0).rem_euclid(360.0) - 180.0).abs();

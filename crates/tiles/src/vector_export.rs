@@ -659,7 +659,7 @@ mod tests {
 
     fn dataset(geometry: Geometry) -> Dataset {
         let mut ds = Dataset::new("Deterministic export", geometry.kind(), vec![]);
-        ds.features.push(Feature { id: u64::MAX, geometry: Some(geometry), attrs: vec![] });
+        ds.features.push_row(Feature { id: u64::MAX, geometry: Some(geometry), attrs: vec![] });
         ds
     }
     fn coords(points: &[(f64, f64)]) -> Vec<Coord> {
@@ -734,7 +734,9 @@ mod tests {
             Field::new("active", FieldType::Boolean),
             Field::new("empty", FieldType::Text),
         ];
-        ds.features[0].attrs = vec![Value::Text("a\"b".into()), Value::Int(1i64 << 53), Value::Float(1.25), Value::Bool(true), Value::Null];
+        ds.features.edit_rows(|rows| {
+            rows[0].attrs = vec![Value::Text("a\"b".into()), Value::Int(1i64 << 53), Value::Float(1.25), Value::Bool(true), Value::Null];
+        });
         let a = export(&ds, &[], 0, 0, "source_id")?;
         let b = export(&ds, &[], 0, 0, "source_id")?;
         assert_eq!(a.bytes, b.bytes);
@@ -796,11 +798,11 @@ mod tests {
     fn invalid_polygon_reports_feature_id_without_returning_a_partial_archive() -> Result<(), String> {
         let mut ds =
             dataset(Geometry::Polygon(vec![vec![coords(&[(10.0, 10.0), (20.0, 10.0), (20.0, 20.0), (10.0, 20.0), (10.0, 10.0)])]]));
-        ds.features[0].id = 7;
+        ds.features.set_id(0, 7);
         let valid = export(&ds, &[], 0, 0, "polygons")?;
         assert_eq!(only_tile(&valid.bytes)?.layers[0].features[0].id, Some(7));
         let invalid_id = 98_765_432;
-        ds.features.push(Feature {
+        ds.features.push_row(Feature {
             id: invalid_id,
             geometry: Some(Geometry::Polygon(vec![vec![coords(&[(30.0, 10.0), (40.0, 20.0), (30.0, 20.0), (40.0, 10.0), (30.0, 10.0)])]])),
             attrs: vec![],
@@ -821,7 +823,9 @@ mod tests {
         let mut ds = dataset(Geometry::Point(Coord::new(0.0, 0.0)));
         ds.fields.push(Field::new("n", FieldType::Integer));
         for value in [Value::Int((1i64 << 53) + 1), Value::Int(-((1i64 << 53) + 1)), Value::Int(i64::MIN), Value::Float(f64::NAN)] {
-            ds.features[0].attrs = vec![value];
+            ds.features.edit_rows(|rows| {
+                rows[0].attrs = vec![value];
+            });
             assert!(export(&ds, &[], 0, 0, "test").is_err());
         }
     }
@@ -1052,7 +1056,7 @@ mod tests {
     #[test]
     fn selected_rows_multipart_and_invalid_coordinates() -> Result<(), String> {
         let mut ds = dataset(Geometry::MultiPoint(coords(&[(1.0, 2.0), (3.0, 4.0)])));
-        ds.features.push(Feature { id: 42, geometry: Some(Geometry::Point(Coord::new(10.0, 20.0))), attrs: vec![] });
+        ds.features.push_row(Feature { id: 42, geometry: Some(Geometry::Point(Coord::new(10.0, 20.0))), attrs: vec![] });
         let selected = export(&ds, &[1], 0, 0, "test")?;
         assert_eq!(only_tile(&selected.bytes)?.layers[0].features[0].id, Some(42));
         assert!(export(&ds, &[2], 0, 0, "test").is_err());

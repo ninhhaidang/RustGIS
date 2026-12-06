@@ -24,4 +24,6 @@ log = { workspace = true }
 testing = []
 
 [dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }
 proptest = { workspace = true }

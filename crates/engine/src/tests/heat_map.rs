@@ -175,9 +175,9 @@ fn a_heat_maps_weight_reads_numbers() {
     let ds = &mut s.map_mut().layer_mut(id).unwrap().dataset;
     let (l, d, p) = (ds.field_index("label").unwrap(), ds.field_index("digits").unwrap(), ds.field_index("pop_total").unwrap());
     ds.fields[p].name = "Pop total".into();
-    for (k, f) in ds.features.iter_mut().enumerate() {
-        f.attrs[l] = rustgis_data::Value::Text(format!("city {k}"));
-        f.attrs[d] = rustgis_data::Value::Text(format!("{k}"));
+    for k in 0..ds.features.len() {
+        ds.features.set_value(k, l, rustgis_data::Value::Text(format!("city {k}")));
+        ds.features.set_value(k, d, rustgis_data::Value::Text(format!("{k}")));
     }
     let set = |s: &mut Session, w: &str| s.run("layer.aggregation", &json!({"layer": "Cities", "shape": "heatmap", "weight": w}));
     set(&mut s, "").unwrap();

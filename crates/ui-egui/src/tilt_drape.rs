@@ -748,7 +748,7 @@ mod tests {
                 Coord::new(10.0, 48.5),
                 Coord::new(10.0, 20.0),
             ];
-            l.dataset.features.clear();
+            l.dataset.features.truncate_rows(0);
             l.dataset.push(Some(Geometry::Polygon(vec![vec![long]])), vec![]);
             l.touch_geometry();
         }

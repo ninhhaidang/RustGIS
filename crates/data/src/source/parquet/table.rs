@@ -247,7 +247,7 @@ mod tests {
     fn a_table_past_the_read_budget_is_refused() {
         let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("note", FieldType::Text)]);
         for i in 0..100u64 {
-            ds.features.push(Feature { id: i + 1, geometry: None, attrs: vec![Value::Text("x".repeat(1000))] });
+            ds.features.push_row(Feature { id: i + 1, geometry: None, attrs: vec![Value::Text("x".repeat(1000))] });
         }
         let bytes = bytes::Bytes::from(super::super::write(&ds).unwrap());
         let open = |read_bytes| {
@@ -265,7 +265,7 @@ mod tests {
     #[test]
     fn a_cancelled_read_stops() {
         let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
-        ds.features.push(Feature { id: 1, geometry: None, attrs: vec![Value::Int(7)] });
+        ds.features.push_row(Feature { id: 1, geometry: None, attrs: vec![Value::Int(7)] });
         let reader = SerializedFileReader::new(bytes::Bytes::from(super::super::write(&ds).unwrap())).unwrap();
         let table = ParquetTable::new(Arc::new(reader), "t", None);
         let probe = Arc::new(crate::progress::tests::Counted::default());
@@ -287,7 +287,7 @@ mod tests {
     fn integers(rows: u64) -> ParquetTable {
         let mut ds = Dataset::new("t", GeometryType::None, vec![Field::new("n", FieldType::Integer)]);
         for i in 0..rows {
-            ds.features.push(Feature { id: i + 1, geometry: None, attrs: vec![Value::Int(i as i64)] });
+            ds.features.push_row(Feature { id: i + 1, geometry: None, attrs: vec![Value::Int(i as i64)] });
         }
         let reader = SerializedFileReader::new(bytes::Bytes::from(super::super::write(&ds).unwrap())).unwrap();
         assert_eq!(reader.metadata().num_row_groups(), 1);
@@ -326,7 +326,7 @@ mod tests {
         let mut ds = Dataset::new("t", GeometryType::None, fields);
         for i in 1..=2u64 {
             let attrs = vec![Value::Int(i as i64), Value::Text(format!("r{i}")), Value::Float(i as f64 / 2.0)];
-            ds.features.push(Feature { id: i, geometry: None, attrs });
+            ds.features.push_row(Feature { id: i, geometry: None, attrs });
         }
         let reader = SerializedFileReader::new(bytes::Bytes::from(super::super::write(&ds).unwrap())).unwrap();
         ParquetTable::new(Arc::new(reader), "t", None)

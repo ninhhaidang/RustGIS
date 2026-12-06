@@ -3343,7 +3343,7 @@ mod tests {
         let layer = app.session.map_mut().layer_mut(cities.id).unwrap();
         layer.dataset.hold_in(Crs::from_epsg(8857).unwrap()).unwrap();
         let id = layer.dataset.features[0].id;
-        layer.dataset.features[0].geometry = Some(Geometry::Point(Coord::new(1e9, 0.0)));
+        layer.dataset.features.set_geometry(0, Some(Geometry::Point(Coord::new(1e9, 0.0))));
         assert!(edit::shape_ref(&app, cities.id, 0).is_none());
         let why = edit::unplaced(&app, cities.id, 0).unwrap();
         assert!(why.contains(&format!("feature {id} has a place")) && why.contains("can't be edited there"), "{why}");

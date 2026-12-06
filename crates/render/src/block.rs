@@ -3,7 +3,7 @@
 
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
-use rustgis_data::{Feature, Geometry};
+use rustgis_data::Geometry;
 use rustgis_geom::{Coord, Extent, lonlat_to_merc, merc_to_lonlat};
 use rustgis_map::fills::{FillLayer, FillPattern};
 use rustgis_map::{Map, Rgba};
@@ -625,7 +625,7 @@ const MAX_BED_SAMPLES: usize = 16_384;
 /// The rows, layer, query, query context, box, circle and outline a [`Cut`] was read for, whether
 /// for the water, and the bed raster (by name and data) read with it (#2434).
 struct Key {
-    rows: Weak<Vec<Feature>>,
+    rows: Weak<rustgis_data::Table>,
     layer: String,
     query: Option<String>,
     page: Option<Arc<rustgis_data::query::SeriesPage>>,
@@ -2837,8 +2837,8 @@ mod tests {
         let deg = |x: f64, y: f64| rustgis_geom::merc_to_lonlat(Coord::new(x, y));
         let a = vec![deg(-5000.0, -5000.0), deg(-gap, -5000.0), deg(-gap, 5000.0), deg(-5000.0, 5000.0), deg(-5000.0, -5000.0)];
         let bb = vec![deg(gap, 0.0), deg(5000.0, 0.0), deg(5000.0, 5000.0), deg(gap, 5000.0), deg(gap, 0.0)];
-        l.dataset.features[0].geometry = Some(Geometry::Polygon(vec![vec![a]]));
-        l.dataset.features[1].geometry = Some(Geometry::Polygon(vec![vec![bb]]));
+        l.dataset.features.set_geometry(0, Some(Geometry::Polygon(vec![vec![a]])));
+        l.dataset.features.set_geometry(1, Some(Geometry::Polygon(vec![vec![bb]])));
         l.touch_geometry();
         let u = units(m.layer_by_name("geo").unwrap(), &b, false, &Default::default()).units;
         u.get(2).cloned().unwrap_or_default()

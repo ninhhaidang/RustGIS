@@ -684,9 +684,11 @@ pub(crate) struct RoomMade {
 }
 
 impl RoomMade {
-    /// The hook that frees the steps just before the edit copies, on the thread it runs on.
-    pub(crate) fn free_on_copy(&self) -> Box<dyn FnOnce()> {
-        undo_memory::free_on_copy(&self.slot)
+    /// Runs `f`, the edit, freeing the steps just before its copies pass the memory that was free
+    /// without them, on the thread it runs on.
+    pub(crate) fn copying<R>(&self, f: impl FnOnce() -> R) -> R {
+        let room = self.slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map_or(0, |aside| aside.room);
+        rustgis_data::before_rows_copy_past(room, undo_memory::free_on_copy(&self.slot), f).0
     }
 }
 
@@ -2326,7 +2328,7 @@ impl Session {
         let res = match room.as_ref().filter(|room| room.count > 0) {
             None => self.invoke(op, policy::Txn::Own),
             Some(room) => {
-                let (res, _) = rustgis_data::before_rows_copy(undo_memory::free_on_copy(&room.slot), || self.invoke(op, policy::Txn::Own));
+                let res = room.copying(|| self.invoke(op, policy::Txn::Own));
                 self.put_back(room, res.is_err(), true);
                 res
             }

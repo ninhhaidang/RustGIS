@@ -666,6 +666,6 @@ fn a_date_column_of_nulls_in_a_flatgeobuf_comes_back_as_a_date_time_and_is_said(
     let types: Vec<_> = back.fields.iter().map(|f| f.ty).collect();
     assert_eq!(types, [FieldType::DateTime, FieldType::Date]);
     // A value in every date field: nothing to say.
-    ds.features[0].attrs[0] = Value::parse("2026-03-06", FieldType::Date);
+    ds.features.set_value(0, 0, Value::parse("2026-03-06", FieldType::Date));
     assert_eq!(note(&ds), None);
 }

@@ -3848,11 +3848,28 @@ fn interior_point(g: &Geometry) -> Option<Geometry> {
 fn feature_to_point(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> {
     let ds = input(inp, p, "input")?;
     let mut out = copy_schema(ds, out_name(p, format!("{}_Points", ds.name)), GeometryType::Point);
-    let features: Vec<rustgis_data::RowRef<'_>> = rows(inp, p, "input", ds).into_iter().filter_map(|r| ds.features.row(r)).collect();
+    let picked = rows(inp, p, "input", ds);
+    let every_row = picked.len() == ds.features.len() && picked.iter().enumerate().all(|(i, r)| i == *r);
+    let features: Vec<rustgis_data::RowRef<'_>> = picked.into_iter().filter_map(|r| ds.features.row(r)).collect();
     // Each feature's point made on several cores for many (#1252), placed in their order.
     crate::control::begin(features.len());
     let points =
         crate::parallel::try_map(&features, PARALLEL_FEATURES, || (), |_, _, f| Ok::<_, String>(f.geometry().and_then(interior_point)))?;
+    let points = if every_row {
+        // Every row, in order: the points keep the input's columns of values, shared (#2431).
+        let mut values = ds.features.clone();
+        values.fit_values(out.fields.len());
+        match values.with_geometry(points) {
+            Ok(rows) => {
+                out.features = rows;
+                let n = out.features.len();
+                return result(out, format!("Feature To Point: {n} points"));
+            }
+            Err(points) => points,
+        }
+    } else {
+        points
+    };
     for (f, point) in features.iter().zip(points) {
         out.push(point, f.values().cloned().collect());
     }
@@ -10234,7 +10251,7 @@ mod tests {
         // Minimum Bounding Geometry, each feature's own hull; the one with no geometry has none.
         let hulls = layer(crate::run("convexHull", &m, &serde_json::json!({"input": "polys", "group": "None"})).unwrap());
         assert_eq!(hulls.features.len(), n - 1);
-        for (f, h) in polys.features.iter().filter(|f| f.geometry.is_some()).zip(&hulls.features) {
+        for (f, h) in polys.features.iter().filter(|f| f.geometry.is_some()).zip(hulls.features.iter()) {
             let mut these = Vec::new();
             f.geometry.as_ref().unwrap().for_each_coord(|c| {
                 let m = rustgis_geom::lonlat_to_merc(c);
@@ -10246,12 +10263,12 @@ mod tests {
         }
         // Calculate Geometry, polygons and lines.
         let areas = layer(crate::run("calculateGeometry", &m, &serde_json::json!({"input": "polys"})).unwrap());
-        for (f, out) in polys.features.iter().zip(&areas.features) {
+        for (f, out) in polys.features.iter().zip(areas.features.iter()) {
             let (a, per) = f.geometry.as_ref().map_or((0.0, 0.0), ground_area_perimeter);
             assert_eq!(out.attrs[1..].iter().map(bits).collect::<Vec<_>>(), [bits(&Value::Float(a / 1e6)), bits(&Value::Float(per / 1e3))]);
         }
         let lengths = layer(crate::run("calculateGeometry", &m, &serde_json::json!({"input": "lines"})).unwrap());
-        for (f, out) in lines.features.iter().zip(&lengths.features) {
+        for (f, out) in lines.features.iter().zip(lengths.features.iter()) {
             let Some(Geometry::Line(parts)) = &f.geometry else { panic!("a line") };
             let len: f64 = parts.iter().map(|p| Geodesic.length(&lonlat_line(p))).sum();
             assert_eq!(bits(&out.attrs[1]), bits(&Value::Float(len / 1e3)));
@@ -11139,7 +11156,7 @@ mod tests {
             ]
         );
         assert!(!layer(result).features.is_empty());
-        inputs.0.get_mut("lines").unwrap().features.truncate(1);
+        inputs.0.get_mut("lines").unwrap().features.truncate_rows(1);
         assert_eq!(crate::run("pointsAlongLines", &inputs, &params).unwrap().messages.len(), 1);
     }
 
@@ -12245,14 +12262,14 @@ mod tests {
         assert!(union.features[0].geometry.as_ref().unwrap().coord_count() > outline_vertices);
         assert!(buffer_with_limits(&cross_inputs, &params, outline_vertices, MAX_BUFFER_BYTES).unwrap_err().contains("vertex budget"));
         // All discs overlap: the final union fits, but collecting the discs must still stop.
-        m.0.get_mut("p").unwrap().features.clear();
+        m.0.get_mut("p").unwrap().features.truncate_rows(0);
         m.0.get_mut("p").unwrap().push(Some(Geometry::MultiPoint(vec![point; 3])), vec![]);
         for dissolve in ["None", "All"] {
             let params = serde_json::json!({"input": "p", "distance": 1, "dissolve": dissolve});
             assert!(buffer_with_limits(&m, &params, 2 * vertices, MAX_BUFFER_BYTES).unwrap_err().contains("vertex budget"));
         }
         // Each feature's discs fit alone, but their combined pre-union charge does not.
-        m.0.get_mut("p").unwrap().features.clear();
+        m.0.get_mut("p").unwrap().features.truncate_rows(0);
         for _ in 0..2 {
             m.0.get_mut("p").unwrap().push(Some(Geometry::MultiPoint(vec![point; 2])), vec![]);
         }
@@ -14977,7 +14994,7 @@ mod tests {
         let out = layer(crate::run("clip", &m, &serde_json::json!({"input":"pts", "clip":"masks"})).unwrap());
         let kept: Vec<_> = out.features.iter().map(|f| f.attrs[0].as_f64().unwrap()).collect();
         assert_eq!(kept, [0.5, 0.6, 4.5, 8.5, 0.7, 4.7, 4.8]);
-        for f in &out.features {
+        for f in out.features.iter() {
             assert_eq!(f.geometry, Some(Geometry::Point(Coord::new(f.attrs[0].as_f64().unwrap(), 0.5))));
         }
     }
@@ -15088,11 +15105,11 @@ mod tests {
         // A zero-distance predicate does not allocate buffer outlines.
         let p = serde_json::json!({"input":"features", "select":"selectors", "distance":0});
         assert!(select_by_location_with_limits(&m, &p, 0, MAX_BUFFER_BYTES).is_ok());
-        m.0.get_mut("selectors").unwrap().features.clear();
+        m.0.get_mut("selectors").unwrap().features.truncate_rows(0);
         m.0.get_mut("selectors").unwrap().push(Some(Geometry::MultiPoint(vec![point; 3])), vec![]);
         let p = serde_json::json!({"input":"features", "select":"selectors", "distance":1});
         assert!(select_by_location_with_limits(&m, &p, 2 * vertices, MAX_BUFFER_BYTES).unwrap_err().contains("vertex budget"));
-        m.0.get_mut("selectors").unwrap().features.clear();
+        m.0.get_mut("selectors").unwrap().features.truncate_rows(0);
         for _ in 0..2 {
             m.0.get_mut("selectors").unwrap().push(Some(Geometry::MultiPoint(vec![point; 2])), vec![]);
         }
@@ -15174,7 +15191,7 @@ mod tests {
         assert!(select_by_location_with_work_limit(&m, &p, MAX_BUFFER_VERTICES, MAX_BUFFER_BYTES, 0).is_ok());
         // Seventeen circles fit the grid. Unique candidates on this path consume the same
         // allowance: one early match followed by seventeen misses needs eighteen checks.
-        m.0.get_mut("selectors").unwrap().features.truncate(17);
+        m.0.get_mut("selectors").unwrap().features.truncate_rows(17);
         for invert in ["No", "Yes"] {
             let p = serde_json::json!({"input":"points", "select":"selectors", "distance":1, "invert":invert});
             let result = select_by_location_with_work_limit(&m, &p, MAX_BUFFER_VERTICES, MAX_BUFFER_BYTES, 18).unwrap();
@@ -15841,9 +15858,11 @@ mod tests {
         let mut m = parcels_and_zones();
         let zones = m.0.get_mut("zones").unwrap();
         zones.fields.push(Field::new("ID", FieldType::Text));
-        for f in &mut zones.features {
-            f.attrs.push(Value::Null);
-        }
+        zones.features.edit_rows(|rows| {
+            for f in rows.iter_mut() {
+                f.attrs.push(Value::Null);
+            }
+        });
         // `use` matches nothing; the parcels' `id` matches the zones' `id` exactly, so that is fine.
         assert!(crate::run("update", &m, &serde_json::json!({"input": "parcels", "update": "zones"})).is_ok());
         // `Id` matches `id` and `ID` alike.
@@ -15885,7 +15904,7 @@ mod tests {
     fn split_names_a_value_of_control_characters_by_its_id() {
         let mut m = parcels_and_zones();
         // z1's zone is only a control character (trim leaves it), so its layer is named by its id.
-        m.0.get_mut("zones").unwrap().features[0].attrs[1] = Value::Text("\u{1}".into());
+        m.0.get_mut("zones").unwrap().features.set_value(0, 1, Value::Text("\u{1}".into()));
         let out = layers_of(crate::run("split", &m, &serde_json::json!({"input": "parcels", "split": "zones", "field": "zone"})).unwrap());
         let names: Vec<&str> = out.iter().map(|d| d.name.as_str()).collect();
         assert_eq!(names, ["parcels_1"]);
@@ -16136,7 +16155,7 @@ mod tests {
             for threads in [None, Some(2), Some(7), Some(16)] {
                 let many = layer(overlay_on(&m, &p, op, threads).unwrap());
                 assert_eq!(many.features.len(), one.features.len(), "{op:?}, {threads:?} threads");
-                for (a, b) in one.features.iter().zip(&many.features) {
+                for (a, b) in one.features.iter().zip(many.features.iter()) {
                     assert_eq!(
                         format!("{:?}", (&a.geometry, &a.attrs)),
                         format!("{:?}", (&b.geometry, &b.attrs)),
@@ -16192,7 +16211,7 @@ mod tests {
             for threads in [2, 7, 16] {
                 let many = layer(run(&m, &p, Some(threads)).unwrap());
                 assert_eq!(many.features.len(), one.features.len(), "{name}, {threads} threads");
-                for (a, b) in one.features.iter().zip(&many.features) {
+                for (a, b) in one.features.iter().zip(many.features.iter()) {
                     assert_eq!(
                         format!("{:?}", (&a.geometry, &a.attrs)),
                         format!("{:?}", (&b.geometry, &b.attrs)),
@@ -16591,7 +16610,7 @@ mod tests {
                     assert_eq!(many.messages, one_messages, "{name}, {threads} threads, cache {cache:?}");
                     let many = layer(many);
                     assert_eq!(many.features.len(), one.features.len(), "{name}, {threads} threads, cache {cache:?}");
-                    for (a, b) in one.features.iter().zip(&many.features) {
+                    for (a, b) in one.features.iter().zip(many.features.iter()) {
                         assert_eq!(
                             format!("{:?}", (&a.geometry, &a.attrs)),
                             format!("{:?}", (&b.geometry, &b.attrs)),
@@ -16678,7 +16697,7 @@ mod tests {
                 assert_eq!(many.messages, one_messages, "{name}, {threads:?} threads");
                 let many = layer(many);
                 assert_eq!(many.features.len(), one.features.len(), "{name}, {threads:?} threads");
-                for (a, b) in one.features.iter().zip(&many.features) {
+                for (a, b) in one.features.iter().zip(many.features.iter()) {
                     assert_eq!(
                         format!("{:?}", (&a.geometry, &a.attrs)),
                         format!("{:?}", (&b.geometry, &b.attrs)),
@@ -16713,7 +16732,7 @@ mod tests {
             for threads in [2, 7, 16] {
                 let many = layer(near_on(&m, &p, Some(threads)).unwrap());
                 assert_eq!(many.features.len(), one.features.len());
-                for (a, b) in one.features.iter().zip(&many.features) {
+                for (a, b) in one.features.iter().zip(many.features.iter()) {
                     assert_eq!(format!("{:?}", a.attrs), format!("{:?}", b.attrs), "{threads} threads, {p}");
                 }
             }
@@ -17646,7 +17665,7 @@ mod tests {
     fn summarize_within_statistics_fill_short_rows() {
         let mut polys =
             Dataset::new("polys", GeometryType::Polygon, vec![Field::new("a", FieldType::Text), Field::new("b", FieldType::Text)]);
-        polys.features.push(Feature { id: 0, geometry: Some(sq(0.0, 0.0, 2.0)), attrs: vec![] });
+        polys.features.push_row(Feature { id: 0, geometry: Some(sq(0.0, 0.0, 2.0)), attrs: vec![] });
         let mut pts = Dataset::new("pts", GeometryType::Point, vec![Field::new("v", FieldType::Integer)]);
         pts.push(Some(Geometry::Point(Coord::new(1.0, 1.0))), vec![Value::Int(4)]);
         pts.push(Some(Geometry::Point(Coord::new(1.5, 1.0))), vec![Value::Int(6)]);
@@ -17927,8 +17946,8 @@ mod tests {
         // An integer field's sum takes a whole number held as a decimal, and skips one that isn't
         // whole.
         let mut mixed = m.0["permits"].clone();
-        mixed.features[1].attrs[0] = Value::Float(4.0);
-        mixed.features[2].attrs[0] = Value::Float(2.5);
+        mixed.features.set_value(1, 0, Value::Float(4.0));
+        mixed.features.set_value(2, 0, Value::Float(2.5));
         let m_mixed = Map(HashMap::from([("districts".to_string(), m.0["districts"].clone()), ("permits".to_string(), mixed)]));
         let summed = layer(
             crate::run(
@@ -17942,9 +17961,11 @@ mod tests {
 
         // An integer sum past 64 bits is null, not wrapped.
         let mut big = m.0["permits"].clone();
-        for f in &mut big.features {
-            f.attrs[0] = Value::Int(i64::MAX);
-        }
+        big.features.edit_rows(|rows| {
+            for f in rows.iter_mut() {
+                f.attrs[0] = Value::Int(i64::MAX);
+            }
+        });
         let m2 = Map(HashMap::from([("districts".to_string(), m.0["districts"].clone()), ("permits".to_string(), big)]));
         let r = layer(
             crate::run(
@@ -18566,15 +18587,15 @@ mod tests {
         let geom = Some(sq_geom(0.0, 3.0, 2.0, 4.0)); // 2 cells: 1.0, 2.0
 
         // Feature 1: shorter attribute array (only 1 attribute instead of 3)
-        ds.features.push(Feature { id: 1, geometry: geom.clone(), attrs: vec![Value::Text("FeatureA".into())] });
+        ds.features.push_row(Feature { id: 1, geometry: geom.clone(), attrs: vec![Value::Text("FeatureA".into())] });
         // Feature 2: full attribute array (3 attributes)
-        ds.features.push(Feature {
+        ds.features.push_row(Feature {
             id: 2,
             geometry: geom.clone(),
             attrs: vec![Value::Text("FeatureB".into()), Value::Text("Cat1".into()), Value::Float(88.5)],
         });
         // Feature 3: empty attribute array (0 attributes)
-        ds.features.push(Feature { id: 3, geometry: geom, attrs: vec![] });
+        ds.features.push_row(Feature { id: 3, geometry: geom, attrs: vec![] });
 
         let m =
             RasterMap { datasets: HashMap::from([("zones_pad".to_string(), ds)]), rasters: HashMap::from([("elev".to_string(), &raster)]) };
@@ -18678,18 +18699,18 @@ mod tests {
             sq_ring(0.0, 1.0, 3.0, 4.0), // outer 3x3 = 9 cells
             sq_ring(1.0, 2.0, 2.0, 3.0), // hole 1x1 = 1 cell
         ]]);
-        ds.features.push(Feature { id: 101, geometry: Some(f1_geom), attrs: vec![Value::Int(1)] });
+        ds.features.push_row(Feature { id: 101, geometry: Some(f1_geom), attrs: vec![Value::Int(1)] });
 
         // Feature 2: Defective polygon: hole has fewer than 3 vertices!
         let f2_geom = Geometry::Polygon(vec![vec![
             sq_ring(0.0, 1.0, 3.0, 4.0),
             vec![Coord::new(1.0, 2.0), Coord::new(2.0, 3.0)], // only 2 points!
         ]]);
-        ds.features.push(Feature { id: 102, geometry: Some(f2_geom), attrs: vec![Value::Int(2)] });
+        ds.features.push_row(Feature { id: 102, geometry: Some(f2_geom), attrs: vec![Value::Int(2)] });
 
         // Feature 3: Valid simple polygon
         let f3_geom = Geometry::Polygon(vec![vec![sq_ring(0.0, 3.0, 1.0, 4.0)]]); // 1 cell
-        ds.features.push(Feature { id: 103, geometry: Some(f3_geom), attrs: vec![Value::Int(3)] });
+        ds.features.push_row(Feature { id: 103, geometry: Some(f3_geom), attrs: vec![Value::Int(3)] });
 
         let m = RasterMap {
             datasets: HashMap::from([("mixed_zones".to_string(), ds)]),

@@ -13303,8 +13303,8 @@ mod tests {
         for (name, lon) in [("Alpha", -0.1), ("Beta", 0.1)] {
             d.push(Some(Geometry::Point(Coord::new(lon, 0.0))), vec![Value::Text(name.into())]);
         }
-        d.features[0].id = 1;
-        d.features[1].id = (1_u64 << 32) + 1;
+        d.features.set_id(0, 1);
+        d.features.set_id(1, (1_u64 << 32) + 1);
         let id = m.add_dataset(d);
         m.layer_mut(id).unwrap().labels.enabled = true;
         m.label_display.locked = true;
@@ -16435,12 +16435,12 @@ mod tests {
         assert!(camera.try_to_screen(lonlat_to_merc(Coord::new(0.0, -40.0)), 400.0, 300.0).is_none(), "behind the eye");
         let mut flat_map = m.clone();
         if let Some(l) = m.layers.first_mut() {
-            l.dataset.features.clear();
+            l.dataset.features.truncate_rows(0);
             l.dataset.push(Some(Geometry::Polygon(vec![vec![long.clone()]])), vec![Value::Text("Long".into())]);
             l.touch_geometry();
         }
         if let Some(l) = flat_map.layers.first_mut() {
-            l.dataset.features.clear();
+            l.dataset.features.truncate_rows(0);
             l.dataset.push(Some(Geometry::Polygon(vec![vec![long]])), vec![Value::Text("Long".into())]);
             l.touch_geometry();
             l.extrusion = None;
@@ -16452,7 +16452,7 @@ mod tests {
         if let Some(l) = m.layers.first_mut() {
             let north =
                 vec![Coord::new(-1.0, 59.0), Coord::new(1.0, 59.0), Coord::new(1.0, 61.0), Coord::new(-1.0, 61.0), Coord::new(-1.0, 59.0)];
-            l.dataset.features.clear();
+            l.dataset.features.truncate_rows(0);
             l.dataset.push(Some(Geometry::Polygon(vec![vec![north]])), vec![Value::Text("North".into())]);
             l.touch_geometry();
         }
@@ -16477,7 +16477,7 @@ mod tests {
             d.push(Some(Geometry::Polygon(vec![vec![ring.clone()]])), vec![Value::Float(h)]);
         }
         // The first one deleted: the tall one (id 2) is row 0 and the low one (id 3) row 1.
-        d.features.remove(0);
+        d.features.remove_row(0);
         let id = m.add_dataset(d);
         m.layer_mut(id).unwrap().extrusion = Some(rustgis_map::effects::Extrusion {
             field: Some("h".into()),

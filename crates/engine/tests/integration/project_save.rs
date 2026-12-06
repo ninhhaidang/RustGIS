@@ -288,8 +288,8 @@ fn numbers_that_are_not_finite_never_make_a_project_unopenable() -> Result<(), S
 
     // As a reader leaves them (a NaN REAL in a GeoPackage): saved as null, and counted.
     let ds = &mut s.map_mut().layer_mut(id).ok_or("no layer")?.dataset;
-    ds.features[0].attrs[0] = V::Float(f64::NAN);
-    ds.features[1].attrs[0] = V::Float(f64::NEG_INFINITY);
+    ds.features.set_value(0, 0, V::Float(f64::NAN));
+    ds.features.set_value(1, 0, V::Float(f64::NEG_INFINITY));
     let (text, report) = s.project.saved_text(None)?;
     assert_eq!(
         losses(report.notices()),

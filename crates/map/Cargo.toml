@@ -17,3 +17,7 @@ web-time = { workspace = true }
 terrio-crs = { workspace = true }
 roxmltree = { workspace = true }
 serde_json = { workspace = true }
+
+[dev-dependencies]
+# A layer's rows as a slice, for tests written before they became columns (#2431).
+rustgis-data = { workspace = true, features = ["row-slice"] }

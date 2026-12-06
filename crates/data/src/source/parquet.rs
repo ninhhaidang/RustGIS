@@ -2779,7 +2779,7 @@ fn read_lists(rg: &dyn RowGroupReader, col: usize, take: &[bool]) -> Result<Vec<
 }
 
 /// Rows per row group written.
-const WRITE_GROUP_ROWS: usize = 65_536;
+pub(crate) const WRITE_GROUP_ROWS: usize = 65_536;
 
 /// A column name not taken by a field (`base`, else `base_1`, `base_2`, …).
 fn free_name(fields: &[Field], base: &str) -> String {
@@ -2810,7 +2810,8 @@ pub fn write(ds: &crate::Dataset) -> Result<Vec<u8>> {
 /// As [`write`], for a dataset whose coordinates are in `crs`, which the geometry column's `crs`
 /// says ([`projjson`]); refused for a system it can't say.
 pub fn write_in(ds: &crate::Dataset, crs: Crs) -> Result<Vec<u8>> {
-    write_features(ds.geometry_type, &ds.fields, crs, Vec::new(), &mut |add| add(&ds.features)).map(|(bytes, _, _)| bytes)
+    write_features(ds.geometry_type, &ds.fields, crs, Vec::new(), &mut |add| ds.features.visit_rows_by(WRITE_GROUP_ROWS, add))
+        .map(|(bytes, _, _)| bytes)
 }
 
 /// The GeoParquet `crs` (PROJJSON) of a system other than longitude/latitude, which GeoParquet
@@ -2866,19 +2867,23 @@ struct DateLayout {
 }
 impl DateLayout {
     /// Accumulates the column's zone policy without keeping any rows; the export feed is replayable.
-    fn add(&mut self, fields: &[Field], rows: &[Feature]) {
+    fn add<'a>(&mut self, fields: &[Field], rows: impl IntoIterator<Item = crate::RowRef<'a>>) -> Result<()> {
         self.modes.resize(fields.len(), 0);
         self.offsets.resize(fields.len(), 0);
         self.counts.resize(fields.len(), 0);
-        for row in rows {
+        for (i, row) in rows.into_iter().enumerate() {
+            if i.is_multiple_of(BATCH) {
+                crate::progress::check()?;
+            }
             for (k, _f) in fields.iter().enumerate().filter(|(_, f)| f.ty == FieldType::DateTime) {
-                if let Some(t) = row.attrs.get(k).and_then(datetime_cell) {
+                if let Some(t) = row.get(k).and_then(datetime_cell) {
                     self.modes[k] |= if t.offset().is_some() { 2 } else { 1 };
                     self.offsets[k] += usize::from(t.offset().is_some_and(|o| o != 0));
                     self.counts[k] += 1;
                 }
             }
         }
+        Ok(())
     }
     /// Counts each representation change and names its fields for the user-facing export notice,
     /// each after `target: ` (nothing before it when `target` is empty: the caller adds the path).
@@ -2970,12 +2975,11 @@ pub fn unfit_note(fields: &[Field], counts: &[usize], target: &str) -> Option<cr
 pub fn values_note(ds: &crate::Dataset, target: &str) -> Option<crate::loss::Note> {
     let mut counts = vec![0usize; ds.fields.len()];
     let mut layout = DateLayout::default();
-    for chunk in ds.features.chunks(BATCH) {
-        crate::progress::check().ok()?;
-        layout.add(&ds.fields, chunk);
-        for row in chunk {
+    layout.add(&ds.fields, ds.features.rows()).ok()?;
+    {
+        for row in ds.features.rows() {
             crate::progress::check().ok()?;
-            for ((field, value), n) in ds.fields.iter().zip(&row.attrs).zip(counts.iter_mut()) {
+            for ((field, value), n) in ds.fields.iter().zip(row.values()).zip(counts.iter_mut()) {
                 if unfit(field.ty, value) {
                     *n = n.saturating_add(1);
                 }
@@ -3023,8 +3027,7 @@ pub(crate) fn write_features<W: std::io::Write + Send>(
     if fields.iter().any(|f| f.ty == FieldType::DateTime) {
         feed(&mut |rows| {
             for chunk in rows.chunks(BATCH) {
-                crate::progress::check()?;
-                layout.add(fields, chunk);
+                layout.add(fields, chunk.iter().map(crate::Feature::as_row))?;
             }
             Ok(())
         })?;
@@ -3663,6 +3666,18 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn timestamp_layout_stops_before_scanning_the_whole_layer() {
+        let fields = [Field::new("date", FieldType::DateTime)];
+        let row = crate::Feature::new(1, None, vec![Value::DateTime(crate::DateTime::with_offset(0, 60).unwrap())]);
+        let mut layout = DateLayout::default();
+        let probe = Arc::new(crate::progress::tests::Counted { after_checks: Some(1), ..Default::default() });
+        let _guard = crate::progress::install(Some(probe));
+        let rows = std::iter::repeat_n(row.as_row(), BATCH * 2);
+        assert!(matches!(layout.add(&fields, rows), Err(DataError::Cancelled)));
+        assert_eq!(layout.counts, vec![BATCH]);
     }
 
     /// A DELTA_BINARY_PACKED stream of `count` values, written as the format lays it out: blocks of

@@ -126,7 +126,7 @@ pub struct ReadAhead {
     room: Option<crate::RoomMade>,
     reservation: Option<crate::undo_memory::Reservation>,
     /// The rows a layer edit copies or a standalone-table delete addresses, as prepared.
-    rows: Option<std::sync::Weak<Vec<rustgis_data::Feature>>>,
+    rows: Option<std::sync::Weak<rustgis_data::Table>>,
 }
 
 impl ReadAhead {
@@ -280,7 +280,7 @@ impl ReadAhead {
                         .map(|ReadWork { key, work, .. }| {
                             // History set aside for this edit is freed just before it copies.
                             let value = match &room {
-                                Some(room) => rustgis_data::before_rows_copy(room.free_on_copy(), || work.run()).0,
+                                Some(room) => room.copying(|| work.run()),
                                 None => work.run(),
                             }?;
                             Ok::<_, String>(Ready { key, value })

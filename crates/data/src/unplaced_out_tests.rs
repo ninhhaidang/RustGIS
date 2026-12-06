@@ -168,7 +168,7 @@ fn a_shapefile_keeps_a_shape_with_no_longitude_latitude_place() {
         let (ds, report) = crate::io::read_path(&path).unwrap();
         assert_eq!(ds.coord_crs(), utm31());
         assert!(!ds.crs_incomplete);
-        let far = ds.features.rows().last().and_then(|r| r.geometry().cloned());
+        let far = ds.features.rows().next_back().and_then(|r| r.geometry().cloned());
         assert_eq!(far, Some(Geometry::Point(Coord::new(1e12, 1e12))), "kept as the file holds it");
         let said: Vec<&str> = report.messages.texts().collect();
         let expected = if far_only {
@@ -189,7 +189,7 @@ fn a_csv_keeps_a_row_with_no_longitude_latitude_place() {
     let opts = crate::io::CsvOptions { x: Some("x".into()), y: Some("y".into()), crs: Some(utm31()), ..Default::default() };
     let (ds, report) = crate::io::read_csv_with(text, "pts", &opts).unwrap();
     assert_eq!(ds.features.len(), 2);
-    assert_eq!(ds.features.rows().last().and_then(|r| r.geometry().cloned()), Some(Geometry::Point(Coord::new(1e12, 1e12))));
+    assert_eq!(ds.features.rows().next_back().and_then(|r| r.geometry().cloned()), Some(Geometry::Point(Coord::new(1e12, 1e12))));
     let said: Vec<&str> = report.messages.texts().collect();
     assert!(
         said.iter().any(|m| m.contains("one of the rows has a place in EPSG:32631") && m.contains("kept as the file holds it")),

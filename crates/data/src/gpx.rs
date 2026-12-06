@@ -177,10 +177,9 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
                 field.ty = FieldType::DateTime;
             }
             let (mut counts, mut rounded) = (Vec::new(), Vec::new());
-            for feature in &mut ds.features {
+            ds.features.try_each_value_mut(k, |_, value| {
                 crate::progress::step(1)?;
-                if let Some(value @ Value::Text(_)) = feature.attrs.get_mut(k) {
-                    let Value::Text(s) = &*value else { continue };
+                if let Value::Text(s) = &*value {
                     // Digits past the microsecond (.NET writes seven) are rounded to it and counted.
                     let (parsed, was_rounded) =
                         if s.contains(['T', 't']) { Value::parse_stored_counted(s, FieldType::DateTime) } else { (Value::Null, false) };
@@ -191,7 +190,8 @@ pub fn read(file_name: &str, bytes: &[u8]) -> Result<Vec<(Dataset, ReadReport)>>
                     }
                     *value = parsed;
                 }
-            }
+                Ok::<(), crate::DataError>(())
+            })?;
             report.unread_dates = crate::source::unread_dates_note(&ds.fields, &counts);
             report.messages.extend(report.unread_dates.clone());
             report.rounded_dates = crate::source::rounded_dates_note(&ds.fields, &rounded);

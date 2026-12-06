@@ -179,12 +179,12 @@ marks, not the help text): a pull request that adds, removes or renames a comman
 `cargo xtask commands` and commits the file. A removal or rename is a coordinate-first change.
 `cargo xtask memory` (in CI on Linux) fails when a command line workflow's peak memory grows past
 its limit in `xtask/memory-limits.txt`; a change that lowers one commits the lower limit with it.
-`cargo xtask rows` (also in CI) fails when code outside `rustgis-data` uses a layer's rows directly
-(`Feature` fields, the row vector) more often than `xtask/row-uses.txt` allows: use the accessors on
-`Features` (`row`, `rows`, `value`, `set_value`, …), and `--update` when you lower the count (#2431).
+`cargo xtask rows` (also in CI) fails when code outside `rustgis-data` reads or sets a `Feature`'s
+fields directly: `xtask/row-uses.txt` allows none, as a layer's rows are kept in columns (#2431). Use
+the accessors on `Features` (`row`, `rows`, `value`, `set_value`, …) and `Feature::new`/`into_parts`.
 It counts only the libraries and programs built for the host, not tests, examples, benches or code
-built only for other targets, nor a row indexed without reading a field (`features[i]` alone); use
-the accessors there too.
+built only for other targets. Tests may read rows as a slice and change them with `edit_rows`
+through `rustgis-data`'s `row-slice` feature, which only dev-dependencies turn on.
 Both limit files only go down: CI's `Limits only go down` job fails a pull request that raises or
 removes a limit against its base (a new memory scenario is fine). A maintainer approves a deliberate
 raise by commenting on the pull request with the line the failure prints for it, on a line of its

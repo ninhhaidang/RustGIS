@@ -184,17 +184,16 @@ fn retain_matches(ds: &mut Cow<'_, Dataset>, query: &Query, offset: usize, count
     if filtered > 0 {
         match ds {
             Cow::Borrowed(source) => {
-                let mut kept = Vec::new();
-                kept.try_reserve_exact(len - filtered).map_err(|_| DataError::Format("not enough memory to filter export rows".into()))?;
-                for feature in source.kept_features(&keep) {
-                    crate::progress::check()?;
-                    kept.push(feature.clone());
-                }
-                ds.to_mut().features = kept.into();
+                // The parts that lose no rows stay shared with the layer; the others are copied.
+                crate::progress::check()?;
+                let mut kept = source.features.clone();
+                let mut keep = keep.into_iter();
+                kept.retain_rows(|_| keep.next().unwrap_or(true));
+                ds.to_mut().features = kept;
             }
             Cow::Owned(dataset) => {
                 let mut keep = keep.into_iter();
-                dataset.features.retain(|_| keep.next().unwrap_or(false));
+                dataset.features.retain_rows(|_| keep.next().unwrap_or(false));
             }
         }
     }
@@ -306,10 +305,10 @@ fn write_chunks_as(
                 unplaced = unplaced.saturating_add(project_each_leaving_out(&mut chunk, t, false)?.0);
             }
             total = total.saturating_add(chunk.len());
-            null_numbers = null_numbers.saturating_add(numbers_written_as_null(&chunk, &layer.fields, ext));
+            null_numbers = null_numbers.saturating_add(numbers_written_as_null(chunk.iter().map(Feature::as_row), &layer.fields, ext));
             if ext == "csv" {
-                csv += crate::io::CsvLosses::of(&chunk, geometry_type, &layer.fields)?;
-                text += crate::io::TextLosses::of(&chunk, &layer.fields, geometry_type, ext, None);
+                csv += crate::io::CsvLosses::of(chunk.iter().map(crate::Feature::as_row), geometry_type, &layer.fields)?;
+                text += crate::io::TextLosses::of(chunk.iter().map(crate::Feature::as_row), &layer.fields, geometry_type, ext, None);
             }
             if ext == "gpkg" {
                 crate::source::add_unread_dates(
@@ -404,13 +403,12 @@ fn write_chunks_as(
 
 /// Counts attributes a GeoJSON or GeoPackage writer replaces with null. Other formats have
 /// their own loss reports or keep the number as text. Only fields the writer exports count.
-pub fn numbers_written_as_null(features: &[Feature], fields: &[Field], ext: &str) -> usize {
+pub fn numbers_written_as_null<'a>(rows: impl IntoIterator<Item = crate::RowRef<'a>>, fields: &[Field], ext: &str) -> usize {
     if !matches!(ext, "geojson" | "json" | "gpkg") {
         return 0;
     }
-    features
-        .iter()
-        .flat_map(|f| f.attrs.iter().zip(fields))
+    rows.into_iter()
+        .flat_map(|f| f.values().zip(fields))
         .filter(|(v, field)| {
             v.is_non_finite()
                 || (ext == "gpkg"

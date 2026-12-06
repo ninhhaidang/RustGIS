@@ -10575,9 +10575,11 @@ pub(crate) mod tests {
             app.run("layer.symbology", json!({"layer": id, "type": "unique", "field": "name"})).unwrap();
             let l = app.session.map_mut().layer_mut(id).unwrap();
             let field = l.dataset.field_index("pop_max").unwrap();
-            for feature in l.dataset.features.iter_mut() {
-                feature.attrs[field] = value.clone();
-            }
+            l.dataset.features.edit_rows(|rows| {
+                for feature in rows.iter_mut() {
+                    feature.attrs[field] = value.clone();
+                }
+            });
             let mut h = egui_kittest::Harness::builder().with_size(vec2(600.0, 400.0)).with_max_steps(64).build_ui_state(
                 move |ui, app: &mut RustGisApp| {
                     let l = app.session.map().layer(id).unwrap().clone();

@@ -4,7 +4,7 @@
 use std::sync::Weak;
 
 use egui::{Context, Event, Key, Rangef, Stroke, StrokeKind, Ui};
-use rustgis_engine::data::{Dataset, Feature, Value};
+use rustgis_engine::data::{Dataset, Value};
 
 use super::{CellEdit, ViewKey, tag};
 use crate::RustGisApp;
@@ -143,7 +143,7 @@ pub(super) struct Current {
     row: usize,
     at: usize,
     /// The rows it was found in ([`rustgis_engine::data::Features::allocation_key`]).
-    source: Weak<Vec<Feature>>,
+    source: Weak<rustgis_engine::data::Table>,
 }
 
 impl Current {

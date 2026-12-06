@@ -821,9 +821,9 @@ fn a_rounded_text_in_overlapping_polygons_is_counted_once() {
     ]);
     let (mut pts, _) = read_geojson(&geojson, "sites").unwrap();
     assert_eq!(field_ty(&pts, "n"), FieldType::Integer, "premise");
-    pts.features[0].attrs[0] = text(HUGE);
-    pts.features[2].attrs[0] = text(HUGE);
-    pts.features[3].attrs[0] = text(LOW);
+    pts.features.set_value(0, 0, text(HUGE));
+    pts.features.set_value(2, 0, text(HUGE));
+    pts.features.set_value(3, 0, text(LOW));
     let statistics = json!([{"field": "n", "statistic": "MIN"}, {"field": "n", "statistic": "MAX"}, {"field": "n", "statistic": "COUNT"}]);
     let p = |rows: &str| json!({"polygons": "zones", "points": rows, "statistics": statistics});
     // Site 0 alone: one value, in two polygons. Site 1's 2^53 + 1 is the MIN picked in both, a
@@ -867,9 +867,9 @@ fn a_rounded_text_in_overlapping_polygons_is_counted_once() {
     let (mut ds, _) = read_geojson(&geojson, "parcels").unwrap();
     assert_eq!(names(&ds), ["n", "zone"], "premise");
     assert_eq!(field_ty(&ds, "n"), FieldType::Integer, "premise");
-    ds.features[0].attrs[0] = text(HUGE);
-    ds.features[2].attrs[0] = text(HUGE);
-    ds.features[3].attrs[0] = text(LOW);
+    ds.features.set_value(0, 0, text(HUGE));
+    ds.features.set_value(2, 0, text(HUGE));
+    ds.features.set_value(3, 0, text(LOW));
     let layers = Layers::default().with(ds.clone());
     let res = rustgis_analysis::run("dissolve", &layers, &json!({"input": "parcels", "field": "zone", "statistics": statistics})).unwrap();
     assert_eq!(
@@ -943,7 +943,7 @@ fn whole_numbers_written_as_text_are_counted_and_joined_exactly() {
     let geojson = collection(vec![(square(0.0, 0.0, 1.0), json!({"n": 1}))]);
     let (mut ds, _) = read_geojson(&geojson, "codes").unwrap();
     assert_eq!(field_ty(&ds, "n"), FieldType::Integer);
-    ds.features.clear();
+    ds.features.truncate_rows(0);
     for t in ["9007199254740993", "9.007199254740992e15", "9007199254740993", "9007199254740995.0"] {
         ds.push(Some(rustgis_data::Geometry::Point(rustgis_geom::Coord::new(0.5, 0.5))), vec![text(t)]);
     }
@@ -1022,7 +1022,7 @@ fn pivot_table_reports_rounded_cells() {
     // the statistic says so once, the placed value is kept as it is.
     let mut ds = ds;
     let v = ds.fields.iter().position(|f| f.name == "v").unwrap();
-    ds.features[4].attrs[v] = text("123456789012345678901");
+    ds.features.set_value(4, v, text("123456789012345678901"));
     let layers = Layers::default().with(ds);
     let pivot = |p: Json| rustgis_analysis::run("pivotTable", &layers, &p).unwrap_or_else(|e| panic!("{p}: {e}"));
     let res = pivot(json!({"input": "years", "fields": "r", "pivot": "y", "value": "v", "statistic": "MIN"}));

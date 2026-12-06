@@ -125,7 +125,7 @@ fn run_with_room(
         crate::control::check()?;
         crate::control::reached(i);
         let Some(f) = ds.features.row(*row) else { continue };
-        tally.extra += usize::from(f.values().len() > width);
+        tally.extra += usize::from(f.values().skip(width).any(|v| !v.is_null()));
         let (repairs, geometry) = match repair(f.geometry(), rule) {
             Outcome::Valid => (String::new(), Written::Same),
             Outcome::Repaired(r) => {

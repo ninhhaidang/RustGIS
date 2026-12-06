@@ -279,7 +279,7 @@ impl Session {
                         }
                         // An edit without a worker copies here, when it lands.
                         let result = match room.as_ref().filter(|room| room.count > 0) {
-                            Some(room) => rustgis_data::before_rows_copy(room.free_on_copy(), || s.invoke(op, Txn::Own)).0,
+                            Some(room) => room.copying(|| s.invoke(op, Txn::Own)),
                             None => s.invoke(op, Txn::Own),
                         };
                         if result.is_ok()
