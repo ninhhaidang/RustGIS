@@ -15,6 +15,9 @@ use crate::{Coord, DataError, Dataset, Field, FieldType, Geometry, GeometryType,
 
 pub use crate::dbf::{CPG_SPELLINGS, DBF_SPELLINGS};
 
+pub(crate) mod vector_read;
+use vector_read::{FirstLayer, ReadInput, layer_reader};
+
 #[cfg(not(target_arch = "wasm32"))]
 mod shapefile_export;
 #[cfg(not(target_arch = "wasm32"))]
@@ -260,82 +263,8 @@ pub fn read_layers(file_name: &str, bytes: &[u8]) -> Result<Vec<LayerRead>> {
 
 /// Keeps the loose-file GML fallback off when reading archive members.
 fn read_layers_inner(file_name: &str, bytes: &[u8], gml_application_members: bool, encoding: Option<&str>) -> Result<Vec<LayerRead>> {
-    let ext = Path::new(file_name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    // KML and KMZ, LandXML, RSS, Atom, GeoRSS and other XML that isn't a city model are read as
-    // they are added, on the desktop's UI thread, never ahead: within [`BYTES_FLOOR`] whatever the
-    // memory (#2408), wherever they come from.
-    let as_added = matches!(ext.as_str(), "kml" | "kmz" | "rss" | "atom" | "georss" | "landxml")
-        || (ext == "xml" && !crate::citygml::looks_like_citygml(bytes));
-    let max = if as_added { BYTES_FLOOR } else { max_bytes() };
-    if bytes.len() as u64 > max {
-        return Err(DataError::Format(file_size_error(file_name, max)));
-    }
-    let plain =
-        |v: Vec<(Dataset, ReadReport)>| v.into_iter().map(|(dataset, report)| LayerRead { dataset, report, styles: Vec::new() }).collect();
-    let mut out: Vec<LayerRead> = match ext.as_str() {
-        "zip" => read_zip_layers_with_encoding(file_name, bytes, &CsvOptions::default(), encoding)?,
-        "kml" | "kmz" => crate::kml::read(file_name, bytes)?
-            .into_iter()
-            .map(|l| LayerRead { dataset: l.dataset, report: l.report, styles: l.styles })
-            .collect(),
-        "gpx" => plain(crate::gpx::read(file_name, bytes)?),
-        "rss" | "atom" | "georss" => plain(crate::georss::read(file_name, bytes)?),
-        "landxml" => plain(crate::landxml::read(file_name, bytes, None)?),
-        // Plain XML: whichever of the XML formats its contents say.
-        "xml" => {
-            let text = String::from_utf8_lossy(bytes.get(..bytes.len().min(8192)).unwrap_or(bytes));
-            if crate::citygml::looks_like_citygml(bytes) {
-                plain(crate::citygml::read(file_name, bytes, None)?)
-            } else if crate::landxml::looks_like_landxml(&text) {
-                plain(crate::landxml::read(file_name, bytes, None)?)
-            } else if crate::georss::looks_like_georss(&text) {
-                plain(crate::georss::read(file_name, bytes)?)
-            } else if text.contains("<gpx") {
-                plain(crate::gpx::read(file_name, bytes)?)
-            } else if text.contains("<kml") {
-                crate::kml::read(file_name, bytes)?
-                    .into_iter()
-                    .map(|l| LayerRead { dataset: l.dataset, report: l.report, styles: l.styles })
-                    .collect()
-            } else {
-                return Err(DataError::Format(format!(
-                    "{file_name}: an XML file RustGIS doesn't read (it reads GeoRSS, LandXML, CityGML, KML and GPX)"
-                )));
-            }
-        }
-        // A CityGML city model, or the features of a collection.
-        "gml" if crate::citygml::looks_like_citygml(bytes) => plain(crate::citygml::read(file_name, bytes, None)?),
-        "gml" => plain(crate::gml::read_with_members(file_name, bytes, gml_application_members)?),
-        "dxf" => plain(crate::dxf::read(file_name, bytes, &crate::dxf::Options::default())?),
-        // OpenStreetMap PBF, not a vector tile (`.pbf` too).
-        "pbf" if crate::osm::looks_like_osm_pbf(bytes) => plain(crate::osm::read(file_name, bytes)?),
-        // An ArcGIS feature service's answer to a query (`f=pbf`), fetched or saved: told by its
-        // content, as `.pbf` names OpenStreetMap too.
-        "pbf" if crate::esripbf::is_esripbf(bytes) => {
-            let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
-            plain(vec![crate::esripbf::read(bytes, name)?])
-        }
-        "pbf" => {
-            return Err(DataError::Unsupported(format!(
-                "{file_name}: a .pbf that isn't OpenStreetMap data or an ArcGIS feature service's answer (vector tiles are added with Add Tile Layer)"
-            )));
-        }
-        // A CityJSON model, named .city.json or .json.
-        "json" if is_cityjson(file_name, bytes) => plain(crate::cityjson::read(file_name, bytes, None)?),
-        // A TopoJSON topology, named .topojson or .json.
-        "topojson" | "json" if ext == "topojson" || std::str::from_utf8(bytes).is_ok_and(crate::topojson::looks_like_topojson) => {
-            let text = std::str::from_utf8(bytes).map_err(|_| DataError::Format(format!("{file_name} is not UTF-8 text")))?;
-            plain(crate::topojson::read(file_name, text)?)
-        }
-        _ => plain(vec![read_bytes(file_name, bytes)?]),
-    };
-    if out.is_empty() {
-        return Err(DataError::Format(format!("{file_name}: nothing to draw")));
-    }
-    for l in &mut out {
-        l.dataset.source.get_or_insert_with(|| file_name.to_string());
-    }
-    Ok(out)
+    let input = ReadInput { gml_application_members, ..ReadInput::new(file_name, bytes, encoding) };
+    vector_read::read(&input)
 }
 
 /// The extension of a file from its first bytes, for a download whose address doesn't say:
@@ -414,36 +343,36 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<(Dataset, ReadReport)
 pub fn read_bytes_with_encoding(file_name: &str, bytes: &[u8], encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
     let path = Path::new(file_name);
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     let max = max_bytes();
     if bytes.len() as u64 > max {
         return Err(DataError::Format(file_size_error(file_name, max)));
     }
+    if layer_reader(&ext).is_some_and(|reader| reader.first.accepts(file_name, bytes)) {
+        return first_layer(file_name, bytes, encoding);
+    }
+    read_single_bytes(file_name, bytes, encoding, &ext)
+}
+
+fn read_single_bytes(file_name: &str, bytes: &[u8], encoding: Option<&str>, ext: &str) -> Result<(Dataset, ReadReport)> {
+    let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
     let text = || std::str::from_utf8(bytes).map_err(|_| DataError::Format(format!("{file_name} is not UTF-8 text")));
-    let mut out = match ext.as_str() {
-        // A CityJSON model or a TopoJSON topology named .json: its first layer, saying what else
-        // it holds.
-        "json" if is_cityjson(file_name, bytes) => return first_layer(file_name, bytes, encoding),
-        "json" if crate::topojson::looks_like_topojson(text()?) => return first_layer(file_name, bytes, encoding),
-        "geojson" | "json" => read_geojson(text()?, &name)?,
+    let mut out = match ext {
+        "geojson" => read_geojson(text()?, name)?,
         "csv" | "tsv" | "txt" | "dat" => read_delimited_bytes(file_name, bytes, &CsvOptions::default())?,
         "gz" => read_gzip_text(bytes, file_name, &CsvOptions::default())?,
         // A MIF without its .mid (an upload of the one file): no attributes.
-        "mif" => crate::mapinfo::read_bytes(bytes, None, &name)?,
+        "mif" => crate::mapinfo::read_bytes(bytes, None, name)?,
         // Picked or dropped with its .dbf, a Shapefile comes zipped (`gather_shapefiles`).
         "shp" => {
             return Err(DataError::Unsupported(
                 "shp on its own: add it together with its .dbf, which it needs, and its .shx and .prj if it has them (pick or drop them at once), or add them zipped".into(),
             ));
         }
-        "dbf" => read_dbf(bytes.to_vec(), None, &name, &mut csv_memory_budget(), encoding)?,
+        "dbf" => read_dbf(bytes.to_vec(), None, name, &mut csv_memory_budget(), encoding)?,
         "shx" | "prj" | "cpg" => {
             return Err(DataError::Unsupported(format!("{ext} on its own: it is part of a Shapefile; add it together with its .shp")));
         }
-        // The first layer (`read_layers` reads them all), saying what else the file holds.
-        "xml" if is_citygml(file_name, bytes) => return first_layer(file_name, bytes, encoding),
-        "zip" | "kml" | "kmz" | "gpx" | "gml" | "dxf" | "pbf" | "topojson" => return first_layer(file_name, bytes, encoding),
-        "las" | "laz" => crate::lidar::read_bytes(bytes, &name, None)?,
+        "las" | "laz" => crate::lidar::read_bytes(bytes, name, None)?,
         // A copy, since only borrowed bytes are given; `read_owned` takes them without one.
         e if crate::source::EXTENSIONS.contains(&e) => return read_owned(file_name, bytes.to_vec()),
         other => return Err(DataError::Unsupported(other.to_string())),
@@ -484,13 +413,17 @@ pub fn read_path_with_encoding(path: &Path, encoding: Option<&str>) -> Result<(D
     }
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
+    let first = layer_reader(&ext).map(|reader| reader.first);
     let mut out = match ext.as_str() {
-        "geojson" | "json" => {
+        "geojson" => {
+            check_size(path)?;
+            read_geojson(&crate::provenance::read_to_string(path)?, &name)?
+        }
+        _ if matches!(first, Some(FirstLayer::JsonText)) => {
             check_size(path)?;
             let text = crate::provenance::read_to_string(path)?;
-            // A CityJSON model or a TopoJSON topology named .json, as read_bytes reads it.
             let leaf = path.file_name().and_then(|n| n.to_str()).unwrap_or("layer.json");
-            if ext == "json" && (is_cityjson(leaf, text.as_bytes()) || crate::topojson::looks_like_topojson(&text)) {
+            if is_cityjson(leaf, text.as_bytes()) || crate::topojson::looks_like_topojson(&text) {
                 first_layer(leaf, text.as_bytes(), None)?
             } else {
                 read_geojson(&text, &name)?
@@ -516,17 +449,14 @@ pub fn read_path_with_encoding(path: &Path, encoding: Option<&str>) -> Result<(D
             (ds, report)
         }
         "shp" => read_shapefile_with_encoding(path, &name, None, encoding)?,
-        "zip" | "kml" | "kmz" | "gpx" | "gml" | "dxf" | "pbf" | "topojson" => {
+        _ if let Some(first @ (FirstLayer::Bytes | FirstLayer::CityGmlXml)) = first => {
             check_size(path)?;
-            read_bytes_with_encoding(&path.display().to_string(), &crate::provenance::read(path)?, encoding)?
-        }
-        "xml" => {
-            check_size(path)?;
+            let file_name = path.display().to_string();
             let bytes = crate::provenance::read(path)?;
-            if !is_citygml(&path.display().to_string(), &bytes) {
-                return Err(DataError::Unsupported("xml".into()));
+            if !first.accepts(&file_name, &bytes) {
+                return Err(DataError::Unsupported(ext));
             }
-            read_bytes(&path.display().to_string(), &bytes)?
+            read_bytes_with_encoding(&file_name, &bytes, encoding)?
         }
         // With its .mid beside it (spelt mid, MID or Mid).
         "mif" => {

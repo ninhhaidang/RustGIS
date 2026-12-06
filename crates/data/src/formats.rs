@@ -1,5 +1,7 @@
 //! Vector format capabilities shared by the readers, exporters and file pickers.
-//! Format recognition by contents and I/O dispatch live with the readers and writers.
+//! Read adapters distinguish the contents of container formats.
+
+use crate::io::vector_read::{self, FirstLayer, LayerReader};
 
 /// How a writer records an output coordinate system.
 #[derive(Clone, Copy)]
@@ -57,6 +59,7 @@ pub struct Format {
     pub companions: &'static [&'static str],
     /// A name alone selects the multi-layer reader (some others need a content check).
     pub multi_layer_name: bool,
+    pub(crate) layer_reader: Option<LayerReader>,
     pub write: Option<Write>,
     /// The extension normally opens through a windowed provider.
     pub source: bool,
@@ -72,6 +75,7 @@ const READ: Format = Format {
     extensions: &[],
     companions: &[],
     multi_layer_name: false,
+    layer_reader: None,
     write: None,
     source: false,
     ask_link: false,
@@ -92,7 +96,15 @@ pub const FORMATS: &[Format] = &[
         batch: true,
         ..READ
     },
-    Format { name: "JSON", extensions: &["json"], write: Some(TEXT), linked_files: LinkedFiles::Single, batch: true, ..READ },
+    Format {
+        name: "JSON",
+        extensions: &["json"],
+        layer_reader: Some(LayerReader::new(vector_read::json, FirstLayer::JsonText)),
+        write: Some(TEXT),
+        linked_files: LinkedFiles::Single,
+        batch: true,
+        ..READ
+    },
     Format {
         name: "CSV",
         extensions: &["csv"],
@@ -112,10 +124,37 @@ pub const FORMATS: &[Format] = &[
         ..READ
     },
     Format { name: "dBASE", extensions: &["dbf"], companions: &["cst"], ..READ },
-    Format { name: "ZIP", extensions: &["zip"], write: Some(Write { streamed: false, ..BINARY }), ..LAYERS },
-    Format { name: "KML", extensions: &["kml"], write: Some(Write { dialog_order: Some(6), ..TEXT }), batch: true, ..LAYERS },
-    Format { name: "KMZ", extensions: &["kmz"], write: Some(Write { dialog_order: Some(7), ..TEXT }), batch: true, ..LAYERS },
-    Format { name: "GPX", extensions: &["gpx"], write: Some(Write { dialog_order: Some(8), ..TEXT }), batch: true, ..LAYERS },
+    Format {
+        name: "ZIP",
+        extensions: &["zip"],
+        layer_reader: Some(LayerReader::new(vector_read::zip, FirstLayer::Bytes)),
+        write: Some(Write { streamed: false, ..BINARY }),
+        ..LAYERS
+    },
+    Format {
+        name: "KML",
+        extensions: &["kml"],
+        layer_reader: Some(LayerReader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame()),
+        write: Some(Write { dialog_order: Some(6), ..TEXT }),
+        batch: true,
+        ..LAYERS
+    },
+    Format {
+        name: "KMZ",
+        extensions: &["kmz"],
+        layer_reader: Some(LayerReader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame()),
+        write: Some(Write { dialog_order: Some(7), ..TEXT }),
+        batch: true,
+        ..LAYERS
+    },
+    Format {
+        name: "GPX",
+        extensions: &["gpx"],
+        layer_reader: Some(LayerReader::new(vector_read::gpx, FirstLayer::Bytes)),
+        write: Some(Write { dialog_order: Some(8), ..TEXT }),
+        batch: true,
+        ..LAYERS
+    },
     Format {
         name: "GeoPackage",
         extensions: &["gpkg"],
@@ -148,14 +187,29 @@ pub const FORMATS: &[Format] = &[
     },
     Format { name: "Excel", extensions: &["xlsx", "xlsm", "xlsb", "xls"], ..READ },
     Format { name: "OpenDocument Spreadsheet", extensions: &["ods"], ..READ },
-    Format { name: "GeoRSS", extensions: &["rss", "atom", "georss"], ..LAYERS },
-    Format { name: "LandXML", extensions: &["landxml"], ..LAYERS },
-    Format { name: "XML", extensions: &["xml"], ..LAYERS },
-    Format { name: "GML", extensions: &["gml"], ..LAYERS },
-    Format { name: "DXF", extensions: &["dxf"], ..LAYERS },
+    Format {
+        name: "GeoRSS",
+        extensions: &["rss", "atom", "georss"],
+        layer_reader: Some(LayerReader::new(vector_read::georss, FirstLayer::LayersOnly).added_on_frame()),
+        ..LAYERS
+    },
+    Format {
+        name: "LandXML",
+        extensions: &["landxml"],
+        layer_reader: Some(LayerReader::new(vector_read::landxml, FirstLayer::LayersOnly).added_on_frame()),
+        ..LAYERS
+    },
+    Format { name: "XML", extensions: &["xml"], layer_reader: Some(LayerReader::new(vector_read::xml, FirstLayer::CityGmlXml)), ..LAYERS },
+    Format { name: "GML", extensions: &["gml"], layer_reader: Some(LayerReader::new(vector_read::gml, FirstLayer::Bytes)), ..LAYERS },
+    Format { name: "DXF", extensions: &["dxf"], layer_reader: Some(LayerReader::new(vector_read::dxf, FirstLayer::Bytes)), ..LAYERS },
     Format { name: "MapInfo", extensions: &["mif"], companions: &["mid"], ..READ },
-    Format { name: "PBF", extensions: &["pbf"], ..LAYERS },
-    Format { name: "TopoJSON", extensions: &["topojson"], ..LAYERS },
+    Format { name: "PBF", extensions: &["pbf"], layer_reader: Some(LayerReader::new(vector_read::pbf, FirstLayer::Bytes)), ..LAYERS },
+    Format {
+        name: "TopoJSON",
+        extensions: &["topojson"],
+        layer_reader: Some(LayerReader::new(vector_read::topojson, FirstLayer::Bytes)),
+        ..LAYERS
+    },
     Format { name: "LiDAR", extensions: &["las", "laz"], source: true, linked_files: LinkedFiles::Single, ..READ },
 ];
 
