@@ -430,7 +430,7 @@ complete instructions do not fit. RustGIS comes with these:
 | `explore-data` | What's in a layer: fields, value ranges, top records, counts, filters and summary statistics |
 | `print-layout` | A page layout with a map frame, title, legend, north arrow and scale bar, exported to PDF or PNG |
 | `geoprocessing` | Running and chaining tools: buffer, clip, erase, dissolve, select by location, summarize within |
-| `add-data` | Adding files, web addresses, DuckDB SQL queries, STAC catalogs and Overture Maps |
+| `add-data` | Adding files, web addresses, DuckDB SQL queries, databases, STAC catalogs and Overture Maps |
 | `share-web-map` | Sharing the map or a layer as files that work without a server: a web map, a web layer, a style, an image |
 
 On the desktop, the settings' **Skills** list shows every skill and where it comes from,
