@@ -483,7 +483,22 @@ fn gradient(burst: bool, l: Node, p: &Props, reference: Option<f64>, layer: &str
         if !gradient {
             report.approximated(layer, "gradient fills' colour ramps other than gradients, drawn from their first colour to their last");
         }
-        let stops = if gradient { ramp_stops(prop(r, "stops").unwrap_or_default()) } else { Stops::default() };
+        let stops = if gradient {
+            let read = read_gradient_stops(prop(r, "stops").unwrap_or_default(), crate::fills::MAX_STOPS);
+            if read.unread > 0 {
+                report.skipped(layer, format!("{} of a gradient fill's colour ramp stops, which don't read", read.unread));
+            }
+            if read.stops.len() > crate::fills::MAX_STOPS {
+                report.skipped(layer, format!("gradient fills' colour ramp stops past the first {}", crate::fills::MAX_STOPS));
+            }
+            // Its colour model, or one a stop sets for its own interval: blended in RGB.
+            if prop(r, "spec").is_some_and(|m| m.trim() != "rgb") || read.other_model > 0 {
+                report.approximated(layer, "gradient fills' colour ramps, blended in RGB rather than their colour model");
+            }
+            Stops::new(read.stops)
+        } else {
+            Stops::default()
+        };
         match (prop(r, "color1").and_then(color), prop(r, "color2").and_then(color)) {
             (Some(a), Some(b)) => (a, b, stops, gradient && prop(r, "discrete") == Some("1")),
             _ => (two.0, two.1, Stops::default(), false),
@@ -539,17 +554,43 @@ fn gradient(burst: bool, l: Node, p: &Props, reference: Option<f64>, layer: &str
     (first, FillLayer { color: None, pattern }.clamped().pattern)
 }
 
+/// What [`read_gradient_stops`] read of a gradient's `stops`.
+pub(super) struct GradientStops {
+    /// The valid stops, up to one more than asked for.
+    pub stops: Vec<Stop>,
+    /// Entries that don't read as a stop (no position, or no colour), among those looked at.
+    pub unread: usize,
+    /// Valid stops whose interval QGIS blends in a colour model of its own other than RGB.
+    pub other_model: usize,
+}
+
 /// A QGIS gradient ramp's `stops`: `position;colour` pairs split by colons (a colour may carry
-/// its own colon, in `…,rgb:0.2,0.4,…`, and a stop its colour spec and direction after it).
-fn ramp_stops(stops: &str) -> Stops {
-    // Each stop read as it ends, so only valid ones count towards what a fill keeps (and one
-    // more, to tell it has more), however many entries before them aren't.
+/// its own colon, in `…,rgb:0.2,0.4,…`, and a stop its colour spec and direction after it). The
+/// valid ones, up to one more than `most` (so a caller can tell there were more), with the
+/// entries that don't read and the stops blended in another colour model than RGB counted.
+pub(super) fn read_gradient_stops(stops: &str, most: usize) -> GradientStops {
+    // Each stop read as it ends, so only valid ones count towards what is kept (and one more,
+    // to tell it has more), however many entries before them aren't.
     let parse = |s: &str| {
         let mut f = s.split(';');
         let at = f.next()?.trim().parse::<f32>().ok().filter(|a| a.is_finite())?;
-        Some(Stop { at, color: color(f.next()?)? })
+        let stop = Stop { at, color: color(f.next()?)? };
+        let other = f.next().map(str::trim).is_some_and(|m| !m.is_empty() && m != "rgb");
+        Some((stop, other))
     };
-    let mut valid: Vec<Stop> = Vec::new();
+    let mut read = GradientStops { stops: Vec::new(), unread: 0, other_model: 0 };
+    let take = |read: &mut GradientStops, s: Option<String>| {
+        let Some(s) = s.filter(|s| !s.trim().is_empty()) else { return };
+        match parse(&s) {
+            // Past the stops kept, only those that don't read are counted.
+            Some(_) if read.stops.len() > most => {}
+            Some((stop, other)) => {
+                read.other_model += usize::from(other);
+                read.stops.push(stop);
+            }
+            None => read.unread += 1,
+        }
+    };
     let mut current: Option<String> = None;
     for part in stops.split(':') {
         // A new stop starts with its position and a semicolon; anything else goes on the last.
@@ -560,16 +601,13 @@ fn ramp_stops(stops: &str) -> Stops {
                 last.push_str(part);
             }
             _ => {
-                valid.extend(current.take().as_deref().and_then(parse));
-                if valid.len() > crate::fills::MAX_STOPS {
-                    break;
-                }
+                take(&mut read, current.take());
                 current = Some(part.to_string());
             }
         }
     }
-    valid.extend(current.as_deref().and_then(parse));
-    Stops::new(valid)
+    take(&mut read, current);
+    read
 }
 
 fn line(layers: &[(Node, Props)], reference: Option<f64>, layer: &str, report: &mut Report) -> Converted {

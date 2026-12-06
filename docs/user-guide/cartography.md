@@ -1120,6 +1120,9 @@ follows the zoom, in the window, exports and layouts alike. The **Heat Map** men
   set does, so maps of several places compare. A lone point of weight 1 gives 1 at its centre;
 - **Colours**, any colour ramp, the project's own among them (Inferno by default).
 
+A QGIS layer drawn with QGIS's heat map renderer comes in as a heat map
+([QGIS projects and styles](workspace.md#qgis-projects-and-styles)).
+
 ```text
 layer.aggregation={"layer":"Museums","shape":"heatmap","radius":30,"weight":"visitors"}
 layer.aggregation={"layer":"Museums","shape":"heatmap","radiusUnit":"metres","radius":500,"max":10}

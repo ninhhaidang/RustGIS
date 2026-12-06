@@ -301,6 +301,50 @@ def write_25d():
 attempt("2.5D renderers", write_25d)
 
 
+def write_heatmaps():
+    """Heat map renderers with their radius, unit, weight, maximum, quality and ramp set, as
+    QGIS's renderer widget sets them."""
+    from qgis.core import QgsGradientStop, QgsPresetSchemeColorRamp
+
+    def faded(r):
+        # From transparent through orange to dark red, by the `value` field, 8 mm.
+        ramp = QgsGradientColorRamp(QColor(255, 255, 178, 0), QColor(189, 0, 38), False, [QgsGradientStop(0.5, QColor(253, 141, 60))])
+        r.setColorRamp(ramp)
+        r.setRadius(8)
+        r.setRadiusUnit(Qgis.RenderUnit.Millimeters)
+        r.setWeightExpression("value")
+
+    def map_units(r):
+        # 200 map units (metres in EPSG:2056), a fixed maximum, the best quality, the default ramp.
+        r.setRadius(200)
+        r.setRadiusUnit(Qgis.RenderUnit.MapUnits)
+        r.setMaximumValue(2.5)
+        r.setRenderQuality(1)
+
+    def preset(r):
+        # 20 points, weighed by an expression, a preset ramp of three colours.
+        r.setColorRamp(QgsPresetSchemeColorRamp([QColor(0, 0, 255, 0), QColor(0, 200, 0), QColor(255, 255, 0)]))
+        r.setRadius(20)
+        r.setRadiusUnit(Qgis.RenderUnit.Points)
+        r.setWeightExpression('"value" / 10 + 1')
+
+    for name, setup in [
+        ("heatmapRenderer-weight-field-faded", faded),
+        ("heatmapRenderer-map-units-fixed-max", map_units),
+        ("heatmapRenderer-points-expression-preset", preset),
+    ]:
+        def one(name=name, setup=setup):
+            vl = layer("points")
+            r = QgsHeatmapRenderer()
+            setup(r)
+            vl.setRenderer(r)
+            save_qml(vl, f"renderer-{name}")
+        attempt(f"renderer {name}", one)
+
+
+attempt("heat map renderers", write_heatmaps)
+
+
 # ---------------------------------------------------------------------------------------------
 # Data-defined properties
 

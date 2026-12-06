@@ -1,14 +1,15 @@
 //! QGIS renderers (`<renderer-v2>`) as RustGIS ones: single symbol, categorized (Unique Values, by
 //! a field or an expression), graduated (Graduated Colors), rule-based (Unique Values on one field
-//! or by an expression), the null renderer, and the renderers that wrap another (point cluster and
-//! displacement, inverted polygons, merged features) by the one inside.
+//! or by an expression), the null renderer, 2.5D (an extrusion), the heat map, and the renderers
+//! that wrap another (point cluster and displacement, inverted polygons, merged features) by the
+//! one inside.
 
 use std::collections::BTreeMap;
 
 use roxmltree::Node;
 
 use super::symbol::{self, Converted};
-use super::{QGIS_SCALE, Report, Style, child, expr, has_effect};
+use super::{NoteKind, QGIS_SCALE, Report, Style, child, expr, has_effect};
 use crate::color::Ramp;
 use crate::symbol_by::SymbolBy;
 use crate::symbology::{ClassMethod, LineStroke, Renderer, Symbol};
@@ -105,7 +106,7 @@ fn read_depth(r: Node, layer: &str, style: &mut Style, report: &mut Report, dept
                 read_depth(inner, layer, style, report, depth + 1);
             }
         }
-        "heatmapRenderer" => report.skipped(layer, "its heatmap renderer"),
+        "heatmapRenderer" => heatmap(r, layer, style, report),
         other => report.skipped(layer, format!("its {other} renderer")),
     }
     // A renderer read here (not by the one inside a wrapper) says whether its markers turn.
@@ -217,7 +218,7 @@ fn two_and_a_half_d<'a, 'i>(
         None => Some(70.0),
         Some(a) => a.parse::<f64>().ok().filter(|a| a.is_finite()),
     };
-    let at = angle.map_or("QGIS's angle".to_string(), |a| format!("QGIS's {}° from east", fmt_degrees(a)));
+    let at = angle.map_or("QGIS's angle".to_string(), |a| format!("QGIS's {}° from east", super::two_places(a)));
     let mut notes =
         vec![format!("its 2.5D renderer, drawn as an extrusion: roofs raised straight up the map (RustGIS's oblique view), not at {at}")];
     if let Some(w) = wall.and_then(fill_of)
@@ -234,10 +235,166 @@ fn two_and_a_half_d<'a, 'i>(
     style.extrusion_notes = notes;
 }
 
-/// `12.5` as `12.5`, `70` as `70`.
-fn fmt_degrees(a: f64) -> String {
-    let r = (a * 100.0).round() / 100.0;
-    if r.fract() == 0.0 { format!("{r:.0}") } else { format!("{r}") }
+/// QGIS's heat map renderer as RustGIS's heat map ([`crate::effects::HeatMap`]): its radius in
+/// millimetres, points, pixels or inches as RustGIS points, in metres as metres, and in map units
+/// as the map's units (made metres where the layer is added, [`super::Style::check_heat`]); its
+/// weight expression; its fixed maximum (0: the densest place in the view, as RustGIS's); and its
+/// colour ramp. Its render quality sets how coarse QGIS's cells are: RustGIS picks its own, noted.
+fn heatmap(r: Node, layer: &str, style: &mut Style, report: &mut Report) {
+    // Noted once read, and kept so they can be taken back where no heat map is drawn.
+    let mut notes: Vec<(NoteKind, String)> = Vec::new();
+    let mut note = |kind: NoteKind, text: String| notes.push((kind, text));
+    let num = |k: &str| r.attribute(k).and_then(|v| v.trim().parse::<f64>().ok()).filter(|v| v.is_finite());
+    let mut heat = crate::effects::HeatMap::default();
+    // QGIS's default radius: 50 in its unit (50 millimetres in its default unit). Its unit by
+    // number (`Qgis::RenderUnit`); QGIS reads anything else (a unit's name) as millimetres, as
+    // here, noted.
+    let radius = match r.attribute("radius").map(str::trim) {
+        None => 50.0,
+        Some(v) => num("radius").unwrap_or_else(|| {
+            let shown: String = v.chars().take(40).collect();
+            note(
+                NoteKind::Approximated,
+                format!("its heat map radius `{shown}`, which doesn't read: taken as 50 in its unit, QGIS's default"),
+            );
+            50.0
+        }),
+    };
+    let mm = radius * 96.0 / 25.4;
+    (heat.radius, heat.metres) = match r.attribute("radius_unit").map(str::trim).unwrap_or("0") {
+        "0" => (mm, false),
+        "4" => (radius * 96.0 / 72.0, false),
+        "2" => (radius, false),
+        "5" => (radius * 96.0, false),
+        "7" => (radius, true),
+        "1" => {
+            style.heat_in_map_units = true;
+            (radius, true)
+        }
+        other => {
+            let unit = match other {
+                "3" => "percent".to_string(),
+                "6" => "an unknown unit".to_string(),
+                o => format!("unit `{}`", o.chars().take(40).collect::<String>()),
+            };
+            note(NoteKind::Approximated, format!("its heat map radius in {unit}, taken as millimetres"));
+            (mm, false)
+        }
+    };
+    let limited = r
+        .attribute("radius_map_unit_scale")
+        .is_some_and(|v| v.trim_start_matches("3x:").split(',').any(|n| n.trim().parse::<f64>().is_ok_and(|n| n != 0.0)));
+    if heat.metres && limited {
+        note(NoteKind::Approximated, "its heat map radius's size limits, left out".into());
+    }
+    // Kept as written: a field of its name is looked up before it is read as an expression, once
+    // the layer's fields are known ([`super::Style::check_heat`]).
+    heat.weight = r.attribute("weight_expression").map(str::trim).filter(|w| !w.is_empty()).map(str::to_string);
+    // The data isn't read here, so whether a weight goes below 0 isn't known: said as a may.
+    if heat.weight.is_some() {
+        note(
+            NoteKind::Approximated,
+            "its heat map weight, where a weight below 0 adds nothing (QGIS takes it off), if there is one".into(),
+        );
+    }
+    // QGIS takes a maximum that doesn't read, or isn't above 0, as none: the densest place.
+    heat.max = num("max_value").filter(|m| *m > 0.0);
+    match child(r, "colorramp").and_then(|c| heat_ramp(c, &mut note)) {
+        Some((ramp, first)) => {
+            heat.ramp = ramp;
+            // QGIS paints its ramp's first colour wherever no point reaches; RustGIS fades the
+            // lowest densities to transparent (alike where that colour is transparent).
+            if first.a() > 0 {
+                note(
+                    NoteKind::Approximated,
+                    format!(
+                        "its heat map's lowest density, which QGIS paints over the whole view in its ramp's first colour ({}): faded to transparent",
+                        first.hex()
+                    ),
+                );
+            }
+        }
+        None => {
+            let kind = child(r, "colorramp").and_then(|c| c.attribute("type")).filter(|k| !matches!(*k, "gradient" | "preset"));
+            let kind = kind.map(|k| format!("{} ", k.chars().take(40).collect::<String>())).unwrap_or_default();
+            note(NoteKind::Approximated, format!("its heat map {kind}colour ramp, which isn't read: drawn with Inferno"));
+        }
+    }
+    if r.attribute("quality").is_some_and(|q| q.trim() != "3") {
+        note(NoteKind::Approximated, "its heat map render quality, which RustGIS picks for itself".into());
+    }
+    note(NoteKind::Approximated, "its heat map legend's colour bar, shown as the layer's point symbol".into());
+    for (kind, text) in &notes {
+        report.note(layer, *kind, text.clone());
+    }
+    style.heat = Some(heat);
+    style.heat_notes = notes;
+}
+
+/// A heat map's QGIS colour ramp (`<colorramp>`) as a RustGIS ramp, and its first colour: a
+/// gradient with its stops, or a preset ramp's n colours as QGIS steps them, each in an equal
+/// n-th of the densities. Another kind isn't read.
+fn heat_ramp(c: Node, note: &mut impl FnMut(NoteKind, String)) -> Option<(Ramp, crate::Rgba)> {
+    use crate::color::{CustomRamp, MAX_RAMP_STOPS, RampKind};
+    let p = super::props(c);
+    let get = |k: &str| p.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
+    let kind = c.attribute("type").or(get("rampType")).unwrap_or("gradient");
+    let stops: Vec<(Option<f64>, crate::Rgba)> = match kind {
+        "gradient" => {
+            let (first, last) = (get("color1").and_then(super::color)?, get("color2").and_then(super::color)?);
+            let read = super::symbol::read_gradient_stops(get("stops").unwrap_or_default(), MAX_RAMP_STOPS - 2);
+            let inner = read.stops;
+            if read.unread > 0 {
+                note(NoteKind::Skipped, format!("{} of its heat map colour ramp's stops, which don't read", read.unread));
+            }
+            if inner.len() > MAX_RAMP_STOPS - 2 {
+                note(NoteKind::Approximated, format!("its heat map colour ramp's stops past the first {}, left out", MAX_RAMP_STOPS - 2));
+            }
+            if get("discrete") == Some("1") {
+                note(NoteKind::Approximated, "its heat map colour ramp's steps, drawn blended".into());
+            }
+            // The ramp's colour model, or one a stop sets for its own interval.
+            if get("spec").is_some_and(|s| s.trim() != "rgb") || read.other_model > 0 {
+                note(NoteKind::Approximated, "its heat map colour ramp, blended in RGB rather than its colour model".into());
+            }
+            let mut inner: Vec<_> = inner.into_iter().take(MAX_RAMP_STOPS - 2).collect();
+            let count = inner.len();
+            inner.retain(|s| (0.0..=1.0).contains(&s.at));
+            if inner.len() < count {
+                note(NoteKind::Skipped, format!("{} of its heat map colour ramp's stops, placed outside the ramp", count - inner.len()));
+            }
+            inner.sort_by(|a, b| a.at.total_cmp(&b.at));
+            std::iter::once((Some(0.0), first))
+                .chain(inner.into_iter().map(|s| (Some(f64::from(s.at)), s.color)))
+                .chain(std::iter::once((Some(1.0), last)))
+                .collect()
+        }
+        // QGIS gives colour k of n to the densities from k/n to (k+1)/n (its last also to 1): a
+        // hard step at each k/n, each colour held across its share.
+        "preset" => {
+            // In index order, up to the first index missing (as QGIS reads them).
+            let mut indexed: Vec<(usize, &str)> =
+                p.iter().filter_map(|(k, v)| Some((k.strip_prefix("preset_color_")?.parse::<usize>().ok()?, v.as_str()))).collect();
+            indexed.sort_by_key(|(i, _)| *i);
+            let given: Vec<&str> = indexed.iter().enumerate().take_while(|(k, (i, _))| k == i).map(|(_, (_, v))| *v).collect();
+            let colors: Vec<crate::Rgba> = given.iter().filter_map(|v| super::color(v)).collect();
+            if colors.len() < given.len() {
+                note(NoteKind::Skipped, format!("{} of its heat map's preset colours, which don't read", given.len() - colors.len()));
+            }
+            let most = MAX_RAMP_STOPS / 2;
+            if colors.len() > most {
+                note(NoteKind::Approximated, format!("its heat map's preset colours past the first {most}, left out"));
+            }
+            let colors = &colors[..colors.len().min(most)];
+            let n = colors.len() as f64;
+            colors.iter().enumerate().flat_map(|(k, c)| [(Some(k as f64 / n), *c), (Some((k + 1) as f64 / n), *c)]).collect()
+        }
+        // Another kind: said by the caller, as a ramp that isn't read.
+        _ => return None,
+    };
+    let first = stops.first()?.1;
+    let ramp = CustomRamp::new("QGIS heat map", RampKind::Sequential, stops).ok()?;
+    Some((Ramp::Custom(Box::new(ramp)), first))
 }
 
 /// A 2.5D height expression as an extrusion's field, height and factor: a number (`25`), a
