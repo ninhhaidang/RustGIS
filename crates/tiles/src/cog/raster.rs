@@ -198,6 +198,7 @@ fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raste
         url.clone(),
         level,
         (0..n).collect(),
+        None,
         Box::new(move |r| {
             done(r.and_then(|got| {
                 let (data, _) = assemble(&i, level, (0, w), (0, h), &bands, |c| got.get(c as usize).cloned());

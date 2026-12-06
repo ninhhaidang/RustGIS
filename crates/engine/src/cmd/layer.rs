@@ -51,7 +51,7 @@ pub fn commands() -> Vec<C> {
             .params(r#"{"layer"?: name|id, "crs": "EPSG:… or WKT; reinterpret native coordinates, without rewriting the source file"}"#),
         C::new("layer.loadAll", "Load All Features", "Layers", load_all).inputs(super::whole::read_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_streamed).params(r#"{"layer"?: name|id}"#),
         C::new("layer.addUrl", "Add Data From URL", "Home › Add › Add Data", add_url).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Network)).params(
-            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.zip|.dbf|.shp (its .dbf fetched beside it, and its .shx, .prj and .cpg when there)|.kml|.kmz|.gpx|.tif|.grb|.grib|.grb2|.grib2 (GRIB)|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "bytes"?: "[first, last]: only these octets of a GRIB file (counted from 0, both included, as HTTP's Range and curl -r write them; at most 64 MiB), read as the file (desktop and command line): a record found in its wgrib inventory; with bbox (desktop and command line), only the headers (a bitmap with them) and the rows of the box are downloaded from a record of simple packing, and any other record is downloaded whole and cut to the box, with a notice", "format"?: "grib: with bytes, the address is a GRIB file whatever its name says", "name"?: text, "layer"?: "one layer of a zip, KML or GPX", "zoom"?: "bool: true frames everything added; false keeps the view, even on an empty map; omitted, the first content on an empty map is framed (a GeoParquet, FlatGeobuf or cloud-optimised GeoTIFF read in place likewise; a PMTiles or MBTiles archive ignores zoom and is framed on its bounds unless it covers the whole world)", "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?: "scan" (a TIFF, PNG, JPEG or PDF as a picture with no coordinates; without it a JPEG address is read as a photo), "pdfLayers"?, "fields"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "bbox"?: "[west, south, east, north] in degrees | "view": a cloud-optimised GeoTIFF's window as a raster layer (desktop and command line), read by range at full resolution, in the file's coordinate system, with its colour table and class names; at most 64 million values (all bands); with bytes, the cells of a GRIB record the box touches, also across the antimeridian (west greater than east)", "cellSize"?: "with bbox: the coarsest overview whose cells are at most this size is read (the file's units; metres for longitude/latitude, a degree taken as 111.32 km); a GeoTIFF in strips, its overviews in strips too when it has some, then takes one strip and column in as many as that size holds on that level", "cube"?: "bool: a data cube's file: a tile layer that follows the time slider (stac.addCube adds them), kept one when the project opens again", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on", "connection"?: "the id of the saved web-service connection it comes from (as service.add)", "allPages"?: "bool: a web service's features (an ArcGIS query, WFS GetFeature, OGC API Features items): read every page, up to the limit, as service.add reads them, known by the address as its layers are, and an ArcGIS layer drawn as its description says; without it the first answer only is added, and a cut one is said", "service"?: "bool: the older name of allPages", "bounds"?: "with service: [west, south, east, north], the layer's longitude/latitude bounds its axes are checked against", "from"?: "the web document address that named url (internal: enforces public-address reach)", "fromDocument"?: bool, "anonymous"?: bool (internal: a plugin-origin download must never adopt a saved login), "coverage"?: bool (a WCS coverage's GetCoverage address, service.coverage's: a GeoTIFF, else the service's error; one that doesn't say its system is read in the one the address asks for), "coverageCrs"?: "EPSG:<code> (with coverage: the system it was asked in, service.coverage's coverageCrs, when the address doesn't say it)", "request"?: "number (internal: the download a plugin command left to the app, #1202)"}"#,
+            r#"{"url": "https://…/data.geojson|.csv|.parquet|.fgb|.gpkg|.zip|.dbf|.shp (its .dbf fetched beside it, and its .shx, .prj and .cpg when there)|.kml|.kmz|.gpx|.tif|.grb|.grib|.grb2|.grib2 (GRIB)|.jp2 (JPEG 2000: desktop, through GDAL) (the format from the address, else the contents) | a .pmtiles archive", "bytes"?: "[first, last]: only these octets of a GRIB file (counted from 0, both included, as HTTP's Range and curl -r write them; at most 64 MiB), read as the file (desktop and command line): a record found in its wgrib inventory; with bbox (desktop and command line), only the headers (a bitmap with them) and the rows of the box are downloaded from a record of simple packing, and any other record is downloaded whole and cut to the box, with a notice", "format"?: "grib: with bytes, the address is a GRIB file whatever its name says", "name"?: text, "layer"?: "one layer of a zip, KML or GPX", "zoom"?: "bool: true frames everything added; false keeps the view, even on an empty map; omitted, the first content on an empty map is framed (a GeoParquet, FlatGeobuf or cloud-optimised GeoTIFF read in place likewise; a PMTiles or MBTiles archive ignores zoom and is framed on its bounds unless it covers the whole world)", "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?: "scan" (a TIFF, PNG, JPEG or PDF as a picture with no coordinates; without it a JPEG address is read as a photo), "pdfLayers"?, "fields"? (as layer.addData), "whole"?: "bool: download a cloud-optimised GeoTIFF whole (as a raster layer) instead of reading it in place (an address without a file name is read in place when its first bytes are a cloud-optimised GeoTIFF)", "cog"?: "bool: the address is a cloud-optimised GeoTIFF whatever its name says (the app's probe found it so)", "bbox"?: "[west, south, east, north] in degrees | "view": a cloud-optimised GeoTIFF's window as a raster layer (in the web app read off the page's frame and answered pending, as a download), read by range at full resolution, in the file's coordinate system, with its colour table and class names; at most 64 million values (all bands); with bytes, the cells of a GRIB record the box touches, also across the antimeridian (west greater than east)", "cellSize"?: "with bbox: the coarsest overview whose cells are at most this size is read (the file's units; metres for longitude/latitude, a degree taken as 111.32 km); a GeoTIFF in strips, its overviews in strips too when it has some, then takes one strip and column in as many as that size holds on that level", "cube"?: "bool: a data cube's file: a tile layer that follows the time slider (stac.addCube adds them), kept one when the project opens again", "start"?, "end"?, "unit"?, "interval"?, "dates"?: "a GeoTIFF address with date placeholders ({date:YYYY}, {YYYY}{MM}{DD}), one file per date: the dates it spans and steps through (as time.set), turning the time slider on", "connection"?: "the id of the saved web-service connection it comes from (as service.add)", "allPages"?: "bool: a web service's features (an ArcGIS query, WFS GetFeature, OGC API Features items): read every page, up to the limit, as service.add reads them, known by the address as its layers are, and an ArcGIS layer drawn as its description says; without it the first answer only is added, and a cut one is said", "service"?: "bool: the older name of allPages", "bounds"?: "with service: [west, south, east, north], the layer's longitude/latitude bounds its axes are checked against", "from"?: "the web document address that named url (internal: enforces public-address reach)", "fromDocument"?: bool, "anonymous"?: bool (internal: a plugin-origin download must never adopt a saved login), "coverage"?: bool (a WCS coverage's GetCoverage address, service.coverage's: a GeoTIFF, else the service's error; one that doesn't say its system is read in the one the address asks for), "coverageCrs"?: "EPSG:<code> (with coverage: the system it was asked in, service.coverage's coverageCrs, when the address doesn't say it)", "request"?: "number (internal: the download a plugin command left to the app, #1202)"}"#,
         ),
         C::new("layer.addDownload", "Add Downloaded Data", "Home › Add", add_download).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved).with(crate::policy::Effect::Files))
             .params(r#"{"id": a download the app finished (Home › Add › Add Data › From URL), "url": its address, "name"?: text, "layer"?: text, "zoom"?: bool, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "service"?: bool (a service's features: their axes (when they came as GeoJSON) and paging are checked, and the address is kept as the layer's source), "bounds"?: [west, south, east, north] (with service: the layer's longitude/latitude bounds from its capabilities, which its axes are checked against; without bounds they are left as they come; ignored without service), "coverage"?: bool (a WCS coverage: a GeoTIFF, else the service's error, and its request kept as the layer's source), "coverageCrs"?: "EPSG:<code>" (internal, with coverage: the system service.coverage's request asks it in (its coverageCrs), for an answer that doesn't say its own, when the address doesn't say it), "drawingInfo"?: object (internal, with service: an ArcGIS layer's drawingInfo from its description, which the layer is drawn with), "geolibreProject"?: bool (internal: downloaded project JSON), "geolibreLayer"?: {"token", "record"} (internal: reserved imported layer and its saved style), "geolibreZarr"?: bool (internal: an imported Zarr slice as GeoTIFF), "connection"?: "as layer.addUrl", "anonymous"?: bool (internal: preserves a plugin-origin download's anonymous reads), "request"?: number (internal: the download a plugin command left to the app, #1202), "window"?: {"bbox", "cellSize"?, "cog"?} (internal: what a cloud-optimised GeoTIFF's window the app read off the frame asked for, for a task to read it again, #1330)}"#),
@@ -5829,7 +5829,6 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     // Answering it changes nothing (the layer is its own undo step).
     let wanted = s.asked_for(p);
     // A window of the view is answered by the one asked in the view the command sees now.
-    #[cfg(not(target_arch = "wasm32"))]
     let wanted = match p.get("bbox") {
         Some(b) if s.leave_downloads && is_view(Some(b)) => {
             let at = ps(p, "url").map(str::trim).unwrap_or_default();
@@ -5912,23 +5911,25 @@ fn add_url_as_given(s: &mut Session, p: &Value) -> CmdResult {
     }
     if window {
         window_checks(p, url, scan)?;
-        // A plugin's command run by the app leaves what would wait to the app, off the frame
-        // ([`read_cog_window`]); a box that can't be read is refused now, while the command runs.
+        // Read here, waiting for its tiles, by the desktop and the command line. A plugin's command
+        // run by the app leaves what would wait to the app, off the frame ([`read_cog_window`]), as
+        // the browser does with every window (#3881); a box that can't be read is refused now, while
+        // the command runs.
         #[cfg(not(target_arch = "wasm32"))]
-        if s.leave_downloads {
-            let settled = window_settled(s, p, url, None)?;
-            let mut asked = p.clone();
-            asked["url"] = json!(url);
-            // `"view"` is the view now: the app reads the window on a later frame, and a command
-            // run again after a download sees the view it first ran with only while it runs. The
-            // request keeps the box beside what was asked, by which a run again is answered.
-            s.window_view = is_view(p.get("bbox")).then_some(settled.bbox);
-            let queued = s.request_url(&asked);
-            s.window_view = None;
-            return queued;
+        if !s.leave_downloads {
+            dbf_encoding_ignored(s, encoding.as_deref());
+            return add_cog_window(s, p, url);
         }
-        dbf_encoding_ignored(s, encoding.as_deref());
-        return add_cog_window(s, p, url);
+        let settled = window_settled(s, p, url, None)?;
+        let mut asked = p.clone();
+        asked["url"] = json!(url);
+        // `"view"` is the view now: the app reads the window on a later frame, and a command run
+        // again after a download sees the view it first ran with only while it runs. The request
+        // keeps the box beside what was asked, by which a run again is answered.
+        s.window_view = is_view(p.get("bbox")).then_some(settled.bbox);
+        let queued = s.request_url(&asked);
+        s.window_view = None;
+        return queued;
     }
     // A PMTiles archive is read a tile at a time, never downloaded whole.
     if lower.split(['?', '#']).next().is_some_and(|p| p.ends_with(".pmtiles")) {
@@ -6283,7 +6284,6 @@ fn add_url_rows(s: &mut Session, p: &Value, url: &str, public: bool) -> CmdResul
 /// The rows of a box of a GRIB record (`p`, a `layer.addUrl` with `"bytes"` and `"bbox"`), checked
 /// on the frame, which holds the view (`"view"` is `seen` when given): what [`read_grib_rows_until`]
 /// needs, on any thread. `public`: the address may reach only the internet (a plugin's).
-#[cfg(not(target_arch = "wasm32"))]
 fn rows_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>, public: bool) -> Result<WindowAsked, String> {
     use crate::render::rustgis_tiles::{address::Reach, cache};
     let Some(range) = byte_range(p, url)? else { return Err("\"bbox\" with \"bytes\" needs the range".into()) };
@@ -7025,12 +7025,10 @@ fn add_in_place(
 
 /// The most values a window of a cloud-optimised GeoTIFF holds, all its bands together: one read's
 /// most (256 MB of 32-bit values). Under test, 300,000, so the refusal is tried on a small file.
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_WINDOW_VALUES: u64 = if cfg!(test) { 300_000 } else { crate::render::rustgis_tiles::cog::MAX_VALUES_READ };
 
 /// The most bands a window reads, [`WINDOW_BATCH`] a read (8 under test, whose examples
 /// have 16 bands at most).
-#[cfg(not(target_arch = "wasm32"))]
 const MAX_WINDOW_BANDS: usize = if cfg!(test) { 8 } else { 256 };
 
 /// How long a window's bands are read for, all together: past it, no band more is asked for.
@@ -7038,7 +7036,6 @@ const MAX_WINDOW_BANDS: usize = if cfg!(test) { 8 } else { 256 };
 const WINDOW_WAIT: std::time::Duration = std::time::Duration::from_secs(300);
 
 /// The bands of a window read together, at most: their tiles asked for at once.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) const WINDOW_BATCH: usize = 16;
 
 /// How long a window's band may be waited for: a batch of bands has this much a band.
@@ -7079,7 +7076,6 @@ const WINDOW_UNREAD: [&str; 17] = [
 ];
 
 /// Metres in a degree, to compare a cell size in metres with a longitude/latitude file's pixels.
-#[cfg(not(target_arch = "wasm32"))]
 const METRES_PER_DEGREE: f64 = 111_320.0;
 
 /// A web address's lowercase form (the address it wraps when read through a saved connection), or
@@ -7131,7 +7127,6 @@ fn window_checks(p: &Value, url: &str, scan: bool) -> Result<(), String> {
 
 /// A window asked for, with its box settled (`"view"` is the view when it was asked for): what
 /// [`read_cog_window`] needs, on any thread.
-#[cfg(not(target_arch = "wasm32"))]
 pub struct WindowAsked {
     url: String,
     bbox: [f64; 4],
@@ -7148,13 +7143,21 @@ pub struct WindowAsked {
 }
 
 /// A GRIB record's range whose rows of a box are read ([`read_grib_rows_until`]).
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg_attr(target_arch = "wasm32", expect(dead_code, reason = "a GRIB record's rows are read on the desktop and the command line only"))]
 struct RowsAsked {
     range: (u64, u64),
     /// Whether its requests may reach only the internet (a plugin's).
     public: bool,
     /// Whether its requests go without any saved login or implicit credentials.
     anonymous: bool,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl WindowAsked {
+    /// The address read, which its reach is taken from ([`read_cog_window_async`]'s `ceiling`).
+    pub fn address(&self) -> &str {
+        &self.url
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -7183,7 +7186,6 @@ impl WindowAsked {
 
 /// A window read by [`read_cog_window`], waiting to be added to the project: its raster made and
 /// its GeoTIFF written, so that adding it holds no frame for long.
-#[cfg(not(target_arch = "wasm32"))]
 pub struct CogWindow {
     name: String,
     layer: rustgis_map::RasterLayer,
@@ -7195,7 +7197,6 @@ pub struct CogWindow {
 }
 
 /// `p`'s box and cell size, read on the frame, which holds the view.
-#[cfg(not(target_arch = "wasm32"))]
 fn window_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>) -> Result<WindowAsked, String> {
     let named = |e: String| if e.starts_with(url) { e } else { format!("{url}: {e}") };
     let bbox = window_box(s, p, seen).map_err(named)?;
@@ -7215,14 +7216,12 @@ fn window_settled(s: &Session, p: &Value, url: &str, seen: Option<[f64; 4]>) -> 
 /// A window the app reads off the frame: `p`, a `layer.addUrl` with `"bbox"` and its address bound
 /// to its login, checked as the command checks it; with `"bytes"`, the rows of a box of a GRIB
 /// record ([`rows_settled`]). Errors quote the address without its keys.
-#[cfg(not(target_arch = "wasm32"))]
 pub fn window_asked(s: &Session, p: &Value) -> Result<WindowAsked, String> {
     window_asked_in(s, p, None)
 }
 
 /// [`window_asked`], `"bbox": "view"` being `seen` when given: the box the view was when a request
 /// was queued ([`crate::UrlRequest::view_asked`]).
-#[cfg(not(target_arch = "wasm32"))]
 pub fn window_asked_in(s: &Session, p: &Value, seen: Option<[f64; 4]>) -> Result<WindowAsked, String> {
     let url = ps(p, "url").map(str::trim).filter(|u| !u.is_empty()).ok_or("url is required")?;
     if asks_rows(p) {
@@ -7262,28 +7261,49 @@ pub fn read_cog_window(asked: &WindowAsked) -> Result<CogWindow, String> {
 
 /// The cell size to say is finer than the file's own: the one asked, when no level has cells that
 /// small (`fits` false) and the user asked it (not `auto`, a size the caller worked out).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn finer_than_file(cell: Option<f64>, fits: bool, auto: bool) -> Option<f64> {
     cell.filter(|_| !fits && !auto)
 }
 
-/// [`read_cog_window`]'s raster, giving up within a moment of `stop` being set (the app's Cancel of
-/// the download, or its project closed): in the wait on the header, before each batch of bands
-/// and in the wait on their tiles. Making the raster, once the values are in, doesn't look.
-#[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::AtomicBool) -> Result<WindowRaster, String> {
-    use crate::render::rustgis_tiles::cog;
+/// A window placed in a file from its header ([`plan_window`]): the level read, its columns and
+/// rows, the step a file in strips takes, and what the finished window says of its placement.
+pub(crate) struct WindowPlan {
+    info: std::sync::Arc<crate::render::rustgis_tiles::cog::Info>,
+    level: usize,
+    columns: (u32, u32),
+    rows: (u32, u32),
+    step: u32,
+    /// The file's bands, all read.
+    count: usize,
+    /// Stored bottom-up: the rows are turned over once read.
+    bottom_up: bool,
+    /// The cells' unit, as said.
+    unit: &'static str,
+    /// The level's cell size (its longer side, in metres for a longitude/latitude file).
+    level_size: f64,
+    /// The cell size asked, when it is finer than the file's finest ([`finer_than_file`]).
+    finer: Option<f64>,
+    /// The sides of the box past the file's edges, which the window is cut at.
+    cut: Vec<&'static str>,
+    /// Bent pieces of the box's edges not followed, and points of them unplaced, of `points`.
+    unrefined: usize,
+    unplaced: usize,
+    points: usize,
+}
+
+/// Where a window of `asked` lies in the file whose header is `info`, and whether it may be read:
+/// the box placed in the file's coordinates, the level its cell size takes, its columns and rows,
+/// its size and bands checked against the limits. Needs no [`Session`], and waits for nothing.
+pub(crate) fn plan_window(
+    asked: &WindowAsked,
+    info: std::sync::Arc<crate::render::rustgis_tiles::cog::Info>,
+) -> Result<WindowPlan, String> {
     use rustgis_data::raster::cog::Level;
-    // The address fetched (wrapped when read anonymously, [`window_settled`]) and the one said.
     let fetch = asked.url.as_str();
     let url = crate::render::rustgis_tiles::s3::split_anonymous(fetch).0;
     let named = |e: String| crate::sources::message_with_address(url, &e);
     let [west, south, east, north] = asked.bbox;
     let cell = asked.cell;
-    // The five minutes count from the header's read.
-    let started = std::time::Instant::now();
-    // A file in strips too (#2592): a strip is a tile as wide as the image.
-    let info = cog::window_info_until(fetch, stop).map_err(named)?;
     let layout = &info.layout;
     let (pw, ph) = (layout.transform.pixel_width, layout.transform.pixel_height);
     if !(pw.is_finite() && ph.is_finite() && pw != 0.0 && ph != 0.0) {
@@ -7454,27 +7474,58 @@ pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::
     if count > MAX_WINDOW_BANDS {
         return Err(named(format!("the file has {count} bands; a window reads {MAX_WINDOW_BANDS} at most")));
     }
-    // One read a batch of bands (their tiles asked for together, so a file of many bands stored
-    // apart isn't read one band after another), each waiting up to two minutes a band
-    // ([`batch_wait`]); no batch is started once five minutes are up (the header's read counted),
-    // and none runs past two minutes more, as the last band started could when they were read
-    // one at a time.
-    // The values `f32` rounded (32- and 64-bit whole numbers and floats), a count a band, are said
-    // when the layer is added, as for a file read whole.
-    // Those past its range can't be held: left out (no value), and said apart.
-    let (mut bands, mut rounded, mut overflowed) = (Vec::with_capacity(count), Vec::with_capacity(count), 0u64);
-    let all: Vec<usize> = (0..count).collect();
-    for batch in all.chunks(WINDOW_BATCH) {
-        band_in_time(batch.first().copied().unwrap_or(0), count, started.elapsed(), WINDOW_WAIT).map_err(named)?;
-        let wait = batch_wait(batch.len(), started.elapsed());
-        for (values, changed, past) in
-            cog::read_bands_stepped_blocking(&info, fetch, level, batch, (c0, c1), (r0, r1), step, wait, stop).map_err(named)?
-        {
-            bands.push(values);
-            rounded.push(changed);
-            overflowed += past;
-        }
-    }
+    let level_size = size_of(lv);
+    let (columns, rows) = ((c0, c1), (r0, r1));
+    Ok(WindowPlan {
+        info: info.clone(),
+        level,
+        columns,
+        rows,
+        step,
+        count,
+        bottom_up,
+        unit,
+        level_size,
+        finer,
+        cut,
+        unrefined,
+        unplaced,
+        points,
+    })
+}
+
+/// The window `plan` places, made a raster from its bands' values (`bands`, with the counts a band
+/// of values `f32` rounded and those past its range, `overflowed`), with what to say of the read.
+/// Waits for nothing.
+pub(crate) fn finish_window(
+    asked: &WindowAsked,
+    plan: &WindowPlan,
+    mut bands: Vec<Vec<f32>>,
+    rounded: Vec<u64>,
+    overflowed: u64,
+) -> Result<WindowRaster, String> {
+    let url = crate::render::rustgis_tiles::s3::split_anonymous(&asked.url).0;
+    let named = |e: String| crate::sources::message_with_address(url, &e);
+    let WindowPlan {
+        info,
+        level,
+        columns: (c0, c1),
+        rows: (r0, r1),
+        step,
+        bottom_up,
+        unit,
+        level_size,
+        finer,
+        cut,
+        unrefined,
+        unplaced,
+        points,
+        ..
+    } = plan;
+    let (level, c0, c1, r0, r1, step, bottom_up, unit) = (*level, *c0, *c1, *r0, *r1, *step, *bottom_up, *unit);
+    let (unrefined, unplaced, points) = (*unrefined, *unplaced, *points);
+    let layout = &info.layout;
+    let lv = layout.levels.get(level).ok_or_else(|| named("the file has no image".into()))?;
     let lt = layout.transform_of(lv);
     // Each value a block of `step × step` cells, the last ones cut by the window's edge.
     let (width, height) = ((c1 - c0).div_ceil(step), (r1 - r0).div_ceil(step));
@@ -7522,7 +7573,7 @@ pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::
     if let Some(described) = &layout.described {
         r.apply_pam(described, rustgis_data::raster::pam::GDAL_METADATA);
     }
-    let size = size_of(lv) * f64::from(step);
+    let size = level_size * f64::from(step);
     let of = if level == 0 { "the full image".to_string() } else { format!("overview {level} of {}", layout.levels.len() - 1) };
     let every = if step > 1 { format!(" (one strip and column in {step})") } else { String::new() };
     let read = format!("a {} × {} window of {of}{every}, cells of {size:.1}{unit}, read by range from its address", r.width, r.height);
@@ -7544,6 +7595,46 @@ pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::
     Ok(WindowRaster { raster: r, read, finer, edges, columns: [c0, c1], rows: [r0, r1], level, cell_size: size })
 }
 
+/// [`read_cog_window`]'s raster, giving up within a moment of `stop` being set (the app's Cancel of
+/// the download, or its project closed): in the wait on the header, before each batch of bands
+/// and in the wait on their tiles. Making the raster, once the values are in, doesn't look.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn read_window_raster(asked: &WindowAsked, stop: &std::sync::atomic::AtomicBool) -> Result<WindowRaster, String> {
+    use crate::render::rustgis_tiles::cog;
+    // The address fetched (wrapped when read anonymously, [`window_settled`]) and the one said.
+    let fetch = asked.url.as_str();
+    let url = crate::render::rustgis_tiles::s3::split_anonymous(fetch).0;
+    let named = |e: String| crate::sources::message_with_address(url, &e);
+    // The five minutes count from the header's read.
+    let started = std::time::Instant::now();
+    // A file in strips too (#2592): a strip is a tile as wide as the image.
+    let info = cog::window_info_until(fetch, stop).map_err(named)?;
+    let plan = plan_window(asked, info.clone())?;
+    let (count, level, (c0, c1), (r0, r1), step) = (plan.count, plan.level, plan.columns, plan.rows, plan.step);
+    // One read a batch of bands (their tiles asked for together, so a file of many bands stored
+    // apart isn't read one band after another), each waiting up to two minutes a band
+    // ([`batch_wait`]); no batch is started once five minutes are up (the header's read counted),
+    // and none runs past two minutes more, as the last band started could when they were read
+    // one at a time.
+    // The values `f32` rounded (32- and 64-bit whole numbers and floats), a count a band, are said
+    // when the layer is added, as for a file read whole.
+    // Those past its range can't be held: left out (no value), and said apart.
+    let (mut bands, mut rounded, mut overflowed) = (Vec::with_capacity(count), Vec::with_capacity(count), 0u64);
+    let all: Vec<usize> = (0..count).collect();
+    for batch in all.chunks(WINDOW_BATCH) {
+        band_in_time(batch.first().copied().unwrap_or(0), count, started.elapsed(), WINDOW_WAIT).map_err(named)?;
+        let wait = batch_wait(batch.len(), started.elapsed());
+        for (values, changed, past) in
+            cog::read_bands_stepped_blocking(&info, fetch, level, batch, (c0, c1), (r0, r1), step, wait, stop).map_err(named)?
+        {
+            bands.push(values);
+            rounded.push(changed);
+            overflowed += past;
+        }
+    }
+    finish_window(asked, &plan, bands, rounded, overflowed)
+}
+
 /// [`read_cog_window`], giving up within a moment of `stop` being set (the app's Cancel of the
 /// download, or its project closed): in the wait on the header, before each batch of bands and in
 /// the wait on their tiles. Making the raster and writing its GeoTIFF, once the values are in,
@@ -7554,9 +7645,16 @@ pub fn read_cog_window_until(asked: &WindowAsked, stop: &std::sync::atomic::Atom
     if let Some(rows) = &asked.rows {
         return read_grib_rows_until(asked, rows, stop);
     }
+    window_layer(asked, read_window_raster(asked, stop)?)
+}
+
+/// A window's raster made the layer the project keeps ([`CogWindow`]): written as a GeoTIFF of the
+/// window (a cloud-optimised one, or plain when it can't be), with what to say of it. Waits for
+/// nothing.
+pub(crate) fn window_layer(asked: &WindowAsked, read: WindowRaster) -> Result<CogWindow, String> {
     let shown = crate::render::rustgis_tiles::s3::split_anonymous(&asked.url).0;
     let named = |e: String| crate::sources::message_with_address(shown, &e);
-    let WindowRaster { raster: r, read, finer, edges, columns, rows, level, cell_size } = read_window_raster(asked, stop)?;
+    let WindowRaster { raster: r, read, finer, edges, columns, rows, level, cell_size } = read;
     let name = asked.name.clone().unwrap_or_else(|| cog_name(shown));
     // Kept in the project as a GeoTIFF of the window: a cloud-optimised one, which keeps a colour
     // table; one it can't write (a palette with no index left for no-data) is kept plain, and said so.
@@ -7595,10 +7693,172 @@ pub fn read_cog_window_until(asked: &WindowAsked, stop: &std::sync::atomic::Atom
     Ok(CogWindow { name, layer, notes, answer: Some(answer) })
 }
 
+/// What [`read_cog_window_async`] calls, once, with the window read or why it wasn't.
+#[cfg(any(target_arch = "wasm32", test))]
+pub type WindowDone = Box<dyn FnOnce(Result<CogWindow, String>) + Send>;
+
+/// [`read_cog_window_until`] for a reader that can't wait (the browser, #3881): the header, then
+/// the bands a batch at a time ([`WINDOW_BATCH`]), each read with callbacks
+/// ([`cog::read_bands_stepped`]), the window placed and finished on later turns of the host
+/// ([`crate::cooperative`]), as a spectral zone's tiles are read. `done` gets the window as the
+/// desktop makes it, with the same checks, limits and notes. Once `stop` is set it asks for
+/// nothing more and ends with [`cog::STOPPED`]; the request's own `Still` (a download's Cancel)
+/// is carried to each read it starts later. It reaches no further than `ceiling`, what the
+/// address could reach when the read was asked for ([`cog::window_ceiling`]), however long it
+/// waited for its turn. It has no deadline of its own: a request the browser gives up on ends
+/// it. A GRIB record's rows (`"bytes"`) are read on the desktop for now.
+///
+/// [`cog::read_bands_stepped`]: crate::render::rustgis_tiles::cog::read_bands_stepped
+/// [`cog::window_ceiling`]: crate::render::rustgis_tiles::cog::window_ceiling
+/// [`cog::STOPPED`]: crate::render::rustgis_tiles::cog::STOPPED
+#[cfg(any(target_arch = "wasm32", test))]
+pub fn read_cog_window_async(
+    asked: WindowAsked,
+    ceiling: crate::render::rustgis_tiles::address::Reach,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    done: WindowDone,
+) {
+    use crate::render::rustgis_tiles::{cache, cog};
+    let shown = crate::render::rustgis_tiles::s3::split_anonymous(&asked.url).0.to_string();
+    if asked.rows.is_some() {
+        return done(Err(crate::sources::message_with_address(
+            &shown,
+            "the rows of a box of a GRIB record (\"bytes\" with \"bbox\") are read on the desktop and the command line for now",
+        )));
+    }
+    let scheduler = crate::cooperative::current();
+    #[cfg(target_arch = "wasm32")]
+    if scheduler.is_none() {
+        return done(Err(crate::sources::message_with_address(&shown, "the browser has no scheduler to read a window with")));
+    }
+    let still = cache::current_still();
+    let fetch = asked.url.clone();
+    let run = WindowRun { asked, scheduler, stop, still: still.clone(), shown };
+    // Cancelled before it starts: nothing asked for.
+    if let Err(e) = run.go_on() {
+        return done(Err(e));
+    }
+    cache::with_optional_still(still, || {
+        cog::window_info_at(
+            &fetch,
+            ceiling,
+            Box::new(move |info| {
+                let scheduler = run.scheduler.clone();
+                on_turn(
+                    scheduler,
+                    Box::new(move |turn| {
+                        let planned = turn
+                            .and_then(|()| run.go_on())
+                            .and_then(|()| info.map_err(|e| run.named(e)))
+                            .and_then(|info| plan_window(&run.asked, info));
+                        match planned {
+                            Ok(plan) => read_window_batches(std::sync::Arc::new((run, plan)), 0, (Vec::new(), Vec::new(), 0), done),
+                            Err(e) => done(Err(e)),
+                        }
+                    }),
+                );
+            }),
+        );
+    });
+}
+
+/// A window being read by [`read_cog_window_async`].
+#[cfg(any(target_arch = "wasm32", test))]
+struct WindowRun {
+    asked: WindowAsked,
+    scheduler: Option<crate::cooperative::Scheduler>,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    still: Option<crate::render::rustgis_tiles::cache::Still>,
+    /// The address as said, without its keys.
+    shown: String,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+impl WindowRun {
+    fn named(&self, e: String) -> String {
+        crate::sources::message_with_address(&self.shown, &e)
+    }
+    /// Whether the read may go on: not once `stop` is set, or the request's `Still` is false.
+    fn go_on(&self) -> Result<(), String> {
+        use crate::render::rustgis_tiles::{cache, cog};
+        if self.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            return Err(self.named(cog::STOPPED.into()));
+        }
+        cache::check_still(&self.still).map_err(|e| self.named(e))
+    }
+}
+
+/// Runs `then` on a later turn of the host when there is a scheduler (the browser), else now.
+#[cfg(any(target_arch = "wasm32", test))]
+fn on_turn(scheduler: Option<crate::cooperative::Scheduler>, then: crate::cooperative::Resume) {
+    match scheduler {
+        Some(scheduler) => scheduler.resume(then),
+        None => then(Ok(())),
+    }
+}
+
+/// The window's bands from `from` on, a batch at a time, added to `got` (each band's values, the
+/// counts `f32` rounded, and those past its range); once all are in, the window finished on a
+/// later turn and given to `done`.
+#[cfg(any(target_arch = "wasm32", test))]
+fn read_window_batches(w: std::sync::Arc<(WindowRun, WindowPlan)>, from: usize, mut got: (Vec<Vec<f32>>, Vec<u64>, u64), done: WindowDone) {
+    use crate::render::rustgis_tiles::{cache, cog};
+    let count = w.1.count;
+    if from >= count {
+        let scheduler = w.0.scheduler.clone();
+        return on_turn(
+            scheduler,
+            Box::new(move |turn| {
+                let (run, plan) = &*w;
+                let (bands, rounded, overflowed) = got;
+                // The file may have changed in the turns since its last tiles came: a header another
+                // read retired meanwhile is said as the read itself would say it.
+                done(
+                    turn.and_then(|()| run.go_on())
+                        .and_then(|()| plan.info.version().check().map_err(|e| run.named(e)))
+                        .and_then(|()| finish_window(&run.asked, plan, bands, rounded, overflowed))
+                        .and_then(|raster| window_layer(&run.asked, raster)),
+                )
+            }),
+        );
+    }
+    if let Err(e) = w.0.go_on() {
+        return done(Err(e));
+    }
+    let batch: Vec<usize> = (from..(from + WINDOW_BATCH).min(count)).collect();
+    let next = from + batch.len();
+    let (run, plan) = &*w;
+    let (info, url, stop, still) = (plan.info.clone(), run.asked.url.clone(), run.stop.clone(), run.still.clone());
+    let (level, columns, rows, step) = (plan.level, plan.columns, plan.rows, plan.step);
+    let reading = w.clone();
+    cache::with_optional_still(still, || {
+        cog::read_bands_stepped(
+            &info,
+            &url,
+            level,
+            &batch,
+            columns,
+            rows,
+            step,
+            stop,
+            Box::new(move |read| match read {
+                Ok(read) => {
+                    for (values, changed, past) in read {
+                        got.0.push(values);
+                        got.1.push(changed);
+                        got.2 += past;
+                    }
+                    read_window_batches(reading, next, got, done);
+                }
+                Err(e) => done(Err(reading.0.named(e))),
+            }),
+        );
+    });
+}
+
 /// A window's raster as [`read_window_raster`] reads it, every band kept, and what to say of the
 /// read: its size and level, a cell size finer than the file's, and the box's edges (cut to the
 /// file, not followed, unplaced).
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct WindowRaster {
     pub(crate) raster: rustgis_data::raster::Raster,
     read: String,
@@ -7629,7 +7889,6 @@ impl WindowRaster {
 
 /// Adds a window read by [`read_cog_window`] and says what it read. `p` is the command adding it
 /// (`layer.addUrl`, or `layer.addDownload` when the app read it off the frame).
-#[cfg(not(target_arch = "wasm32"))]
 fn add_window(s: &mut Session, p: &Value, read: CogWindow) -> CmdResult {
     let CogWindow { name, layer, notes, answer } = read;
     let mut out = super::raster::add_raster_after(s, &name, layer, b(p, "zoom"))?;
@@ -7669,20 +7928,11 @@ pub(crate) fn batch_wait(bands: usize, elapsed: std::time::Duration) -> std::tim
     BAND_WAIT.saturating_mul(u32::try_from(bands.max(1)).unwrap_or(u32::MAX)).min(left)
 }
 
-/// A window can't be read in the web app yet: nothing there may wait for the tiles.
-#[cfg(target_arch = "wasm32")]
-fn add_cog_window(_: &mut Session, _: &Value, url: &str) -> CmdResult {
-    Err(format!(
-        "{url}: a window of a cloud-optimised GeoTIFF (\"bbox\") is read on the desktop and the command line for now; here, leave out \"bbox\" to draw the file in place"
-    ))
-}
-
 /// A longitude/latitude box's west and east, `x0..x1`, in the range of a file whose columns span
 /// `fx0..fx1` degrees: shifted by 360° when that puts more of it over the file (a file stored 0°
 /// to 360°, a box given −180° to 180°). A box across the file's seam, which would take columns at
 /// both of its ends (one part as given and one shifted), is refused rather than cut at the seam.
 /// A box of the whole world takes the world from the file's west edge: all of a 0° to 360° file.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn box_in_file_longitudes(x0: f64, x1: f64, fx0: f64, fx1: f64) -> Result<(f64, f64), String> {
     if x1 - x0 >= 360.0 - 1e-9 {
         return Ok((fx0, fx0 + 360.0));
@@ -7710,7 +7960,6 @@ pub(crate) fn box_in_file_longitudes(x0: f64, x1: f64, fx0: f64, fx1: f64) -> Re
 }
 
 /// A window's box: `[west, south, east, north]` in degrees, or `"view"`, the map's extent.
-#[cfg(not(target_arch = "wasm32"))]
 fn window_box(s: &Session, p: &Value, seen: Option<[f64; 4]>) -> Result<[f64; 4], String> {
     const NEED: &str = "bbox is [west, south, east, north] in degrees, or \"view\"";
     let [w, so, e, n] = match p.get("bbox") {
@@ -7743,7 +7992,6 @@ fn window_box(s: &Session, p: &Value, seen: Option<[f64; 4]>) -> Result<[f64; 4]
 }
 
 /// Whether a box's longitudes are within ±180° and its latitudes within ±90°, south below north.
-#[cfg(not(target_arch = "wasm32"))]
 fn in_degrees([w, so, e, n]: [f64; 4]) -> bool {
     let (lon, lat) = (|x: f64| (-180.0..=180.0).contains(&x), |y: f64| (-90.0..=90.0).contains(&y));
     so < n && lon(w) && lon(e) && lat(so) && lat(n)
@@ -7757,7 +8005,6 @@ pub(crate) fn window_box_of(s: &Session, p: &Value) -> Result<[f64; 4], String> 
 }
 
 /// `"bbox": "view"`, in any case or spacing.
-#[cfg(not(target_arch = "wasm32"))]
 fn is_view(bbox: Option<&Value>) -> bool {
     bbox.and_then(Value::as_str).is_some_and(|v| v.trim().eq_ignore_ascii_case("view"))
 }
@@ -7806,8 +8053,7 @@ fn add_download(s: &mut Session, p: &Value) -> CmdResult {
     if (service || coverage) && ps(p, "url").is_none_or(|url| url.trim().is_empty()) {
         return Err("url is required for a service or coverage download".into());
     }
-    // A window the app read off the frame (#1330).
-    #[cfg(not(target_arch = "wasm32"))]
+    // A window the app read off the frame (#1330), in the browser too (#3881).
     if let Some(i) = s.landed_windows.iter().position(|(d, _)| *d == id) {
         dbf_encoding_ignored(s, encoding.as_deref());
         let (_, read) = s.landed_windows.remove(i);

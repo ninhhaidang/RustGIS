@@ -57692,6 +57692,132 @@ fn a_plugin_command_runs_again_when_its_window_is_added() {
     assert!(s.take_url_requests().is_empty() && !s.plugin_retries_waiting());
 }
 
+/// In the browser a window is read with callbacks on later turns of the page (#3881). With a test
+/// scheduler, the async read of a plugin's window lands with the raster the command line reads,
+/// and `layer.addDownload` adds it as the app does: the command runs again and is answered the
+/// layer. Cancelled before its header, it asks for nothing; cancelled once its tiles are asked
+/// for, it ends with the read stopped, and nothing is added.
+#[test]
+fn a_window_read_with_callbacks_lands_and_is_added() {
+    use crate::cmd::layer::{read_cog_window_async, window_asked};
+    use rustgis_data::raster::cog::example;
+    use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+    use std::sync::{Arc, Mutex};
+    let (base, sent) = serve_ranges(example(1024, 256));
+    let mut s = world();
+    plugin("eng-window-async", &["edit", "network"]);
+    // Its downloads come from this computer (a test server).
+    fetch_mode(true, true);
+    let layers = s.map().layers.len();
+    let url = format!("{base}/scene.tif");
+    let bbox = json!([10.25, 45.5, 10.5, 45.75]);
+    let p = json!({"op": "layer.addUrl", "params": {"url": url, "bbox": bbox, "name": "Window"}});
+    s.run_leaving_downloads("plugin:eng-window-async/f", &p).unwrap();
+    let asked = s.take_url_requests();
+    assert_eq!(asked.len(), 1);
+    let window = || window_asked(&s, asked[0].params()).unwrap();
+    // The page's turns, run here one at a time.
+    let turns: Arc<Mutex<std::collections::VecDeque<crate::cooperative::Resume>>> = Arc::default();
+    let put = turns.clone();
+    let _scheduler = crate::cooperative::scoped(move |resume| put.lock().unwrap().push_back(resume));
+    // Reads the window, running the turns as they come; `stop` is set once `after` turns have run.
+    let read = |w: crate::cmd::layer::WindowAsked, stop: Arc<AtomicBool>, after: usize| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let ceiling = crate::render::rustgis_tiles::cog::window_ceiling(w.address());
+        read_cog_window_async(w, ceiling, stop.clone(), Box::new(move |r| tx.send(r).unwrap_or_default()));
+        let mut ran = 0;
+        loop {
+            if let Ok(r) = rx.try_recv() {
+                return r;
+            }
+            let next = turns.lock().unwrap().pop_front();
+            match next {
+                Some(turn) => {
+                    turn(Ok(()));
+                    ran += 1;
+                    if ran == after {
+                        stop.store(true, Relaxed);
+                    }
+                }
+                // test-wait: the test server answers on its own thread; its answer schedules a turn
+                None => {
+                    if let Ok(r) = rx.recv_timeout(std::time::Duration::from_millis(10)) {
+                        return r;
+                    }
+                }
+            }
+        }
+    };
+    // Cancelled before its header: nothing asked for.
+    let before = sent.load(Relaxed);
+    let e = read(window(), Arc::new(AtomicBool::new(true)), usize::MAX).err().unwrap();
+    assert!(e.contains(crate::render::rustgis_tiles::cog::STOPPED), "{e}");
+    assert_eq!(sent.load(Relaxed), before, "nothing asked for");
+    // Cancelled once its header is in and its tiles asked for: stopped.
+    let e = read(window(), Arc::new(AtomicBool::new(false)), 1).err().unwrap();
+    assert!(e.contains(crate::render::rustgis_tiles::cog::STOPPED), "{e}");
+    assert_eq!(s.map().layers.len(), layers, "nothing added");
+    // Read through, landed and added as the app adds it.
+    let landed = read(window(), Arc::new(AtomicBool::new(false)), usize::MAX).unwrap();
+    let id = s.download_started_for(&asked[0]).unwrap();
+    assert!(s.download_landed_window(id, landed));
+    let mut add = asked[0].params().clone();
+    add["id"] = json!(id);
+    add["window"] = json!({"bbox": bbox});
+    let mark = s.notice_mark();
+    s.complete_download(id, &add).unwrap();
+    assert_eq!(s.map().layers.len(), layers + 1);
+    let added = s.map().layer_by_name("Window").filter(|l| l.is_raster()).unwrap().id;
+    assert!(s.notices_since(mark).iter().any(|n| n.text.contains("read by range from its address")), "the read is said");
+    let ran = s.poll_plugin_retries();
+    assert_eq!(ran.len(), 1, "{ran:?}");
+    assert_eq!(ran[0].1.as_ref().unwrap()["layer"], json!(added), "{ran:?}");
+    // The raster the command line reads, waiting for it.
+    let mut t = Session::new(Project::default());
+    t.run("layer.addUrl", &json!({"url": url, "bbox": bbox, "name": "Window"})).unwrap();
+    let data = |s: &Session| s.map().layer_by_name("Window").and_then(|l| l.raster.as_ref()?.data.clone()).unwrap();
+    let (a, b) = (data(&s), data(&t));
+    assert_eq!((a.width, a.height, a.transform), (b.width, b.height, b.transform));
+    let cells = |r: &rustgis_data::raster::Raster| {
+        (0..r.height as i64).flat_map(|y| (0..r.width as i64).map(move |x| (x, y))).map(|(x, y)| r.value(0, x, y)).collect::<Vec<_>>()
+    };
+    assert_eq!(cells(&a), cells(&b), "the same values");
+}
+
+/// A browser window keeps the reach its address had when it was asked for (#3928): one asked for
+/// while the address could reach only the internet, then named directly (which lets it reach this
+/// computer) while the window waited its turn, still can't read a file on this computer.
+#[test]
+fn a_window_waiting_its_turn_keeps_the_reach_it_was_asked_with() {
+    use crate::cmd::layer::{read_cog_window_async, window_asked};
+    use crate::render::rustgis_tiles::{address::Reach, cache, cog};
+    use rustgis_data::raster::cog::example;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let (base, sent) = serve_ranges(example(1024, 256));
+    let url = format!("{base}/kept-reach.tif");
+    let s = world();
+    let asked = || window_asked(&s, &json!({"url": url, "bbox": [10.25, 45.5, 10.5, 45.75], "name": "Window"})).unwrap();
+    // Asked for from a document: the internet only.
+    cache::restrict_to_public(&url);
+    let ceiling = cog::window_ceiling(&url);
+    assert_eq!(ceiling, Reach::Public);
+    // Named directly while it waits: the address may now reach this computer.
+    cache::allow_named(&url);
+    assert_eq!(cog::window_ceiling(&url), Reach::Local);
+    let read = |ceiling: Reach| {
+        let (tx, rx) = std::sync::mpsc::channel();
+        read_cog_window_async(asked(), ceiling, Arc::new(AtomicBool::new(false)), Box::new(move |r| tx.send(r).unwrap_or_default()));
+        // test-wait: the test server answers on its own thread
+        rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the read ended")
+    };
+    let before = sent.load(std::sync::atomic::Ordering::Relaxed);
+    let e = read(ceiling).err().expect("a file on this computer isn't read with the internet's reach");
+    assert_eq!(sent.load(std::sync::atomic::Ordering::Relaxed), before, "nothing asked of this computer: {e}");
+    // Asked for now, with the reach it has now, it is read.
+    assert!(read(cog::window_ceiling(&url)).is_ok());
+}
+
 /// A file whose 0 is white keeps its stored values and stays drawn that way round however its
 /// pixels get there: read in place, as a window, georeferenced, and kept in the project (#2761).
 #[test]

@@ -854,14 +854,14 @@ fn sources_opening(app: &RustGisApp) -> bool {
     app.session.project.maps.iter().flat_map(|m| &m.layers).filter_map(|l| l.source.as_ref()).any(|s| s.opening_progress().is_some())
 }
 
-/// Whether Parquet tables are being read by range, or windows or PDF pages off the frame (none
-/// in the browser).
+/// Whether Parquet tables are being read by range, or windows or PDF pages off the frame (PDF
+/// pages on the desktop only).
 fn reads_under_way(app: &RustGisApp) -> bool {
-    if !app.ui.table_reads.is_empty() {
+    if !app.ui.table_reads.is_empty() || !app.ui.window_reads.is_empty() {
         return true;
     }
     #[cfg(not(target_arch = "wasm32"))]
-    return !app.ui.window_reads.is_empty() || !app.ui.page_reads.is_empty() || !app.ui.page_queue.is_empty();
+    return !app.ui.page_reads.is_empty() || !app.ui.page_queue.is_empty();
     #[cfg(target_arch = "wasm32")]
     false
 }

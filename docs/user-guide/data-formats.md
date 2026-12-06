@@ -211,8 +211,8 @@ A GeoTIFF in strips, a rotated image or an unsupported tiled image downloads who
 GeoTIFF added with `"whole": true` (for raster tools that need every pixel at full resolution).
 The web app needs the server to allow range requests (CORS with the `Range` header).
 
-On the desktop and the command line, `"bbox"` reads just an area of a cloud-optimised GeoTIFF as
-a raster layer, for files too large to download whole (a national land-cover map, a 1° elevation
+On the desktop, the command line and in the web app, `"bbox"` reads just an area of a
+cloud-optimised GeoTIFF as a raster layer, for files too large to download whole (a national land-cover map, a 1° elevation
 tile), without a STAC catalogue:
 
 ```json
@@ -232,7 +232,12 @@ tile), without a STAC catalogue:
 - A window holds 64 million values at most, all bands together (256 MB), and 4,096 of the file's
   tiles a band. A window over the first limit is refused, naming the cell size that fits when an
   overview does, or asking for a smaller box; one over the second asks for a coarser level or a
-  smaller box. The header and then each band's tiles are waited for up to two minutes each. No
+  smaller box. The tiles a window crosses are held decoded while it is read, so a window whose
+  tiles would take more than the read may hold (what the computer can spare, from 1 GiB to
+  16 GiB, on the desktop; 256 MiB in the web app), such as a narrow strip across very large tiles,
+  is refused once the file's header is read, before any of its tiles are asked for, asking for a
+  smaller box or a larger `"cellSize"`. The header and then each band's tiles are waited for up
+  to two minutes each. No
   band is started after five minutes in all, the header's read counted (the last one started
   may take two minutes more): past that the window is given up, saying how many bands were read.
   A read of more than 1 MiB (a large tile) is no longer cut at the 30 seconds of a map tile, but the
@@ -248,7 +253,17 @@ tile), without a STAC catalogue:
   script or model is answered `"pending"` and goes on, as with a whole file it downloads). These
   are read one at a time, with 16 under way at most, and the next starts once the app has taken
   the last. If another project is opened meanwhile, one still waiting isn't read, and one being
-  read can't be cancelled yet: it runs to its end and isn't added. Each is said in a notice.
+  read is stopped and isn't added; Cancel in the status bar stops one too. Each is said in a
+  notice.
+  In the web app every window of a cloud-optimised GeoTIFF (`layer.addUrl` with `"bbox"`) is read
+  this way, from a script or a plugin's command alike, with callbacks on the page's later turns
+  instead of a thread, under the same limits and with the same notices; the rows of a GRIB
+  record's box (`"bytes"` with `"bbox"`) are still read on the desktop and the command line only.
+  There the waits above don't apply (the browser's own request limits do, and a request that
+  sends nothing for 30 seconds is given up), and windows are read one at a time, as on the
+  desktop: the others wait their turn in the status bar, where each can be cancelled. Cancel in the status
+  bar, or another project opened, asks for no more of its tiles and starts no next batch of bands;
+  tiles already asked for may still be fetched and decoded.
 - The file's no-data, colour table (a palette file draws in its colours) and band names come
   with it, and class names given as `CLASS_<value>` items in GDAL's metadata tag, as the MapBiomas
   files on Source Cooperative give theirs. These come from the file's own tags: an `.aux.xml`
@@ -257,8 +272,7 @@ tile), without a STAC catalogue:
 - The window is kept in the project as a GeoTIFF, with its colour table and class names, not
   read again from the address. A window of several bands that aren't colour (or grey and alpha)
   keeps only its first band once the project is reopened, with a notice. Files stored bottom up
-  aren't read this way yet. In the web app, `"bbox"` is refused for now: the file is drawn in
-  place without it. An address that names another kind of file (`.geojson`, `.fgb`) is refused
+  aren't read this way yet. An address that names another kind of file (`.geojson`, `.fgb`) is refused
   with `"bbox"` before anything is read; `"cog": true` takes a GeoTIFF by another name. A
   window is a raster layer that the time slider doesn't step through, so `"cube": true` is
   refused with it.

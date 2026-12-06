@@ -90,6 +90,7 @@ impl Reader {
             0,
             vec![index],
             bands,
+            None,
             Box::new(move |answer| {
                 done(answer.and_then(|picked| {
                     #[cfg(not(target_arch = "wasm32"))]

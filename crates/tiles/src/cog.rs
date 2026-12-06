@@ -1399,6 +1399,7 @@ fn with_stretch(info: Arc<Info>, file: String, look: Look, then: StretchThen) {
         coarsest,
         tiles,
         read,
+        None,
         Box::new(move |r| match r {
             Ok(picked) => {
                 let s: Vec<(f32, f32)> = (0..colour.len())
@@ -1538,6 +1539,7 @@ fn read_world_bands(
         0,
         vec![tile],
         bands,
+        None,
         Box::new(move |answer| {
             then(answer.and_then(|picked| {
                 #[cfg(not(target_arch = "wasm32"))]
@@ -1621,6 +1623,7 @@ fn fetch_bands(
     level: usize,
     tiles: Vec<u32>,
     bands: Vec<usize>,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
     then: Box<dyn FnOnce(Result<Vec<Picked>, String>) + Send>,
 ) {
     if let Err(e) = info.remote.check() {
@@ -1653,6 +1656,7 @@ fn fetch_bands(
         file,
         level,
         want,
+        stop,
         Box::new(move |r| {
             then(r.and_then(|got| {
                 if got.len() != chunks.len() {
@@ -1689,15 +1693,32 @@ pub(super) const AT_ONCE: usize = 256;
 /// queue dropped (other reads filled it: see [`crate::cache::DROPPED`]) is asked for again, so a
 /// drop is a delay, not a failure, until the drops pass [`drops_allowed`]: then the read fails,
 /// saying so, rather than asking without end (the layer reads again later).
-fn fetch_all(info: Arc<Info>, url: String, level: usize, wanted: Vec<u32>, then: Gathered) {
-    fetch_all_with(Arc::new(get_tile), info, url, level, wanted, then)
+/// Once `stop` is set it asks for no more tiles, and ends with [`STOPPED`] when those asked for
+/// have answered (they are kept in the cache).
+fn fetch_all(
+    info: Arc<Info>,
+    url: String,
+    level: usize,
+    wanted: Vec<u32>,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    then: Gathered,
+) {
+    fetch_all_with(Arc::new(get_tile), info, url, level, wanted, stop, then)
 }
 
 /// How [`fetch_all_with`] gets a tile: [`get_tile`], or a test's stand-in.
 type GetTile = Arc<dyn Fn(Arc<Info>, String, usize, u32, Box<dyn FnOnce(Result<Bands, String>) + Send>) + Send + Sync>;
 
 /// [`fetch_all`] through `get`.
-fn fetch_all_with(get: GetTile, info: Arc<Info>, url: String, level: usize, wanted: Vec<u32>, then: Gathered) {
+fn fetch_all_with(
+    get: GetTile,
+    info: Arc<Info>,
+    url: String,
+    level: usize,
+    wanted: Vec<u32>,
+    stop: Option<Arc<std::sync::atomic::AtomicBool>>,
+    then: Gathered,
+) {
     if wanted.is_empty() {
         then(Ok(Vec::new()));
         return;
@@ -1718,6 +1739,7 @@ fn fetch_all_with(get: GetTile, info: Arc<Info>, url: String, level: usize, want
         /// Tiles the fetch queue dropped so far, bounded by [`drops_allowed`].
         dropped: usize,
         failed: Option<String>,
+        stop: Option<Arc<std::sync::atomic::AtomicBool>>,
         then: Option<Gathered>,
     }
     let n = wanted.len();
@@ -1733,6 +1755,7 @@ fn fetch_all_with(get: GetTile, info: Arc<Info>, url: String, level: usize, want
         asking: false,
         dropped: 0,
         failed: None,
+        stop,
         then: Some(then),
     }));
     ask(&g);
@@ -1745,6 +1768,10 @@ fn fetch_all_with(get: GetTile, info: Arc<Info>, url: String, level: usize, want
                 let mut s = g.lock().unwrap_or_else(|e| e.into_inner());
                 if s.asking {
                     return;
+                }
+                // Stopped: nothing more is asked for, and the read ends once those asked for answer.
+                if s.failed.is_none() && !s.to_ask.is_empty() && s.stop.as_ref().is_some_and(|f| f.load(Ordering::Relaxed)) {
+                    s.failed = Some(message_with_address(&s.url, STOPPED));
                 }
                 if s.in_flight == 0 && (s.to_ask.is_empty() || s.failed.is_some()) {
                     if let Some(then) = s.then.take() {
@@ -2146,6 +2173,7 @@ fn draw(info: Arc<Info>, url: String, look: &Look, stretch: &[(f32, f32)], z: u8
         level,
         wanted,
         shown,
+        None,
         Box::new(move |r| match r {
             Ok(bands) => done(paint(&pen, &spots, &w2, &bands)),
             Err(e) => done(Err(e)),
@@ -2332,11 +2360,9 @@ pub fn probe(url: &str, then: Box<dyn FnOnce(Result<bool, String>) + Send>) {
 }
 
 /// The most tiles of a file one read of values takes.
-#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_VALUE_TILES: usize = 4096;
 
 /// The most values one read returns: 64 million, 256 MB, refused before anything is allocated.
-#[cfg(not(target_arch = "wasm32"))]
 pub const MAX_VALUES_READ: u64 = 64_000_000;
 
 /// A file's header, waiting for it: for an analysis that reads the values (opengeos/RustGIS#579).
@@ -2372,7 +2398,6 @@ fn info_until_then(url: &str, stop: &std::sync::atomic::AtomicBool, strips: bool
 }
 
 /// What a read given up for its `stop` says.
-#[cfg(not(target_arch = "wasm32"))]
 pub const STOPPED: &str = "stopped before it was read";
 
 /// How often a blocking read looks at its `stop` while it waits.
@@ -2462,11 +2487,39 @@ pub fn read_bands_counted_blocking(
     read_bands_stepped_blocking(info, url, level, bands, cols, rows, 1, wait, stop)
 }
 
+/// The values of a window's bands as [`read_bands_stepped`] reads them, in the order asked: each
+/// band's values, how many of them `f32` rounded, and how many it can't hold (left out, NaN).
+pub type BandsRead = Vec<(Vec<f32>, u64, u64)>;
+
+/// What [`read_bands_stepped`] calls, once, with the window's bands or why they weren't read.
+pub type BandsDone = Box<dyn FnOnce(Result<BandsRead, String>) + Send>;
+
+/// [`window_info_until`] for a reader that can't wait (the browser, #3881): `then` gets the
+/// header of a file for a window, a file in strips too.
+pub fn window_info(url: &str, then: Box<dyn FnOnce(Result<Arc<Info>, String>) + Send>) {
+    window_info_at(url, window_ceiling(url), then);
+}
+
+/// What a window of `url` may reach now: its read keeps it, so a window that waits its turn
+/// (the browser's, #3928) doesn't reach further for the address being named directly meanwhile.
+pub fn window_ceiling(url: &str) -> crate::address::Reach {
+    crate::cache::ceiling_for(split(url).0)
+}
+
+/// [`window_info`] reaching no further than `ceiling` ([`window_ceiling`] when the read was
+/// asked for), nor than the address may reach now. The window's tiles keep the header's reach.
+pub fn window_info_at(url: &str, ceiling: crate::address::Reach, then: Box<dyn FnOnce(Result<Arc<Info>, String>) + Send>) {
+    let url = split(url).0;
+    ask_again_if_dropped(url);
+    with_info_at(url, ceiling, Box::new(move |r| then(r.and_then(|info| drawn(info, true)))));
+}
+
 /// [`read_bands_counted_blocking`] taking every `step`-th column and row of the window, in a
 /// window of `⌈w / step⌉ × ⌈h / step⌉` values: each is the cell in the middle of its block of
 /// `step × step` (nearest), or the last inside the file of a block the file's edge cuts. Only a
 /// file in strips reads fewer bytes for it, the strips of the rows taken (#2592); a tiled file's
-/// tiles are read whole, as its overviews are what make it cheap.
+/// tiles are read whole, as its overviews are what make it cheap. It waits for
+/// [`read_bands_stepped`], which reads them, so the two read the same (#3881).
 #[cfg(not(target_arch = "wasm32"))]
 pub fn read_bands_stepped_blocking(
     info: &Arc<Info>,
@@ -2478,8 +2531,100 @@ pub fn read_bands_stepped_blocking(
     step: u32,
     wait: Duration,
     stop: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<(Vec<f32>, u64, u64)>, String> {
+) -> Result<BandsRead, String> {
+    let shown = split(url).0.to_string();
+    // The read's own stop: set once this one gives up, so it asks for nothing more.
+    let given_up = Arc::new(std::sync::atomic::AtomicBool::new(stop.load(Ordering::Relaxed)));
+    let (tx, rx) = std::sync::mpsc::channel();
+    read_bands_stepped(info, url, level, bands, cols, rows, step, given_up.clone(), Box::new(move |r| tx.send(r).unwrap_or_default()));
+    let late = if info.layout.strips {
+        format!("strips not read in {} s", wait.as_secs())
+    } else if wait == Duration::from_secs(120) {
+        "tiles not read in two minutes".to_string()
+    } else {
+        format!("tiles not read in {} s", wait.as_secs())
+    };
+    let read = wait_until(&rx, wait, stop);
+    if read.is_err() {
+        given_up.store(true, Ordering::Relaxed);
+    }
+    read.map_err(|stopped| stopped_or(stopped, &shown, &late))?
+}
+
+/// [`read_bands_stepped_blocking`] for a reader that can't wait (the browser, #3881): `done` gets
+/// the window's bands once all of its tiles (or strips) have landed, with the same checks, limits
+/// and counts. It asks for nothing more once `stop` is set, and then ends with [`STOPPED`]; the
+/// tiles already asked for are still fetched, for the cache. It has no deadline of its own: a
+/// caller that waits gives it one ([`read_bands_stepped_blocking`]).
+pub fn read_bands_stepped(
+    info: &Arc<Info>,
+    url: &str,
+    level: usize,
+    bands: &[usize],
+    cols: (u32, u32),
+    rows: (u32, u32),
+    step: u32,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    done: BandsDone,
+) {
     let url = split(url).0.to_string();
+    let planned = match plan_bands(info, level, bands, cols, rows, step) {
+        Ok(planned) => planned,
+        Err(e) => return done(Err(e)),
+    };
+    match planned {
+        Planned::Empty(outs) => done(Ok(outs)),
+        Planned::Strips(window, outs) => read_strips(info, &url, level, bands, window, outs, stop, done),
+        Planned::Tiles { window, mut outs, tiles, across, tw, th } => {
+            if stop.load(Ordering::Relaxed) {
+                return done(Err(message_with_address(&url, STOPPED)));
+            }
+            let shown = url.clone();
+            fetch_bands(
+                info.clone(),
+                url,
+                level,
+                tiles.clone(),
+                bands.to_vec(),
+                Some(stop.clone()),
+                Box::new(move |r| {
+                    if stop.load(Ordering::Relaxed) {
+                        return done(Err(message_with_address(&shown, STOPPED)));
+                    }
+                    let picked = match r {
+                        Ok(picked) => picked,
+                        Err(e) => return done(Err(e)),
+                    };
+                    for (&t, p) in tiles.iter().zip(&picked) {
+                        let at = ((t % across).saturating_mul(tw), (t / across).saturating_mul(th), tw, th);
+                        for ((chunk, b), out) in p.iter().zip(outs.iter_mut()) {
+                            window.copy(chunk, *b, at, out);
+                        }
+                    }
+                    done(Ok(outs));
+                }),
+            );
+        }
+    }
+}
+
+/// What a window's read takes, checked from its header before any tile is asked for
+/// ([`plan_bands`]).
+enum Planned {
+    /// The window lies outside the file: its values, all none.
+    Empty(BandsRead),
+    /// A file in strips: the strips of its rows ([`read_strips`]).
+    Strips(Window, BandsRead),
+    /// A tiled file: its tiles, in rows of `across`, each `tw × th`.
+    Tiles { window: Window, outs: BandsRead, tiles: Vec<u32>, across: u32, tw: u32, th: u32 },
+}
+
+/// The checks and the values a window's read takes, from its header before any tile is asked
+/// for: the level and bands, the window's size (at most [`MAX_VALUES_READ`] values, reserved here
+/// so a window the machine can't hold is an error, not a crash: #1291) and, for a tiled file, its
+/// tiles (at most [`MAX_VALUE_TILES`], counted in checked arithmetic, so a hostile header can't
+/// make a long list or a wrapped index) and what they take decoded ([`decoded_budget`]).
+fn plan_bands(info: &Arc<Info>, level: usize, bands: &[usize], cols: (u32, u32), rows: (u32, u32), step: u32) -> Result<Planned, String> {
     let l = info.layout.levels.get(level).ok_or("no such overview")?;
     if bands.iter().any(|b| *b >= info.layout.bands.max(1)) {
         return Err(format!("the file has {} band(s)", info.layout.bands));
@@ -2494,54 +2639,66 @@ pub fn read_bands_stepped_blocking(
     // The part of the window inside the file.
     let (x0, x1) = (cols.0.min(l.width), cols.1.min(l.width));
     let (y0, y1) = (rows.0.min(l.height), rows.1.min(l.height));
-    // Reserved first: a window the machine can't hold is an error, not a crash (#1291).
-    let mut outs = bands
+    let outs = bands
         .iter()
         .map(|_| rustgis_data::raster::filled(w, h, f32::NAN).map(|v| (v, 0u64, 0u64)).map_err(|e| e.to_string()))
-        .collect::<Result<Vec<_>, String>>()?;
+        .collect::<Result<BandsRead, String>>()?;
     if x1 <= x0 || y1 <= y0 {
-        return Ok(outs);
+        return Ok(Planned::Empty(outs));
     }
     let nodata = info.layout.nodata.map(|v| v as f32);
     let window = Window { x: (x0, x1), y: (y0, y1), from: (cols.0, rows.0), w, step, off: (step - 1) / 2, nodata };
     if info.layout.strips {
-        read_strips(info, &url, level, bands, &window, &mut outs, wait, stop)?;
-        return Ok(outs);
+        return Ok(Planned::Strips(window, outs));
     }
     let (tw, th, across) = (l.tile_width.max(1), l.tile_height.max(1), l.across().max(1));
-    // The tiles the window takes, counted before they are listed, in checked arithmetic: a
-    // hostile header can't make a long list or a wrapped index.
     let (c0, c1, r0, r1) = (x0 / tw, (x1 - 1) / tw, y0 / th, (y1 - 1) / th);
     let count = (u64::from(c1 - c0) + 1) * (u64::from(r1 - r0) + 1);
     if count > MAX_VALUE_TILES as u64 {
         return Err(format!("{count} tiles of the file for one read; at most {MAX_VALUE_TILES}: take a coarser level or a smaller area"));
     }
+    // Every tile is held decoded until the read copies them out: refused before any is asked for
+    // when they would take more than the read may hold (a narrow window across large tiles).
+    let chunks = if info.layout.planar {
+        let mut distinct = bands.to_vec();
+        distinct.sort_unstable();
+        distinct.dedup();
+        count.saturating_mul(distinct.len() as u64)
+    } else {
+        count
+    };
+    let decoded = chunks
+        .saturating_mul(u64::from(tw))
+        .saturating_mul(u64::from(th))
+        .saturating_mul(info.layout.chunk_bands() as u64)
+        .saturating_mul(std::mem::size_of::<f32>() as u64);
+    let budget = decoded_budget();
+    if decoded > budget {
+        return Err(format!(
+            "its {count} tiles of {tw} × {th} take {} MB decoded at once, more than the {} MB one read may hold: take a smaller box or a larger cellSize",
+            decoded.div_ceil(1 << 20),
+            budget >> 20
+        ));
+    }
     let tiles: Vec<u32> =
         (r0..=r1).flat_map(|ty| (c0..=c1).filter_map(move |tx| ty.checked_mul(across).and_then(|t| t.checked_add(tx)))).collect();
-    if stop.load(std::sync::atomic::Ordering::Relaxed) {
-        return Err(message_with_address(&url, STOPPED));
-    }
-    let (tx, rx) = std::sync::mpsc::channel();
-    fetch_bands(info.clone(), url.clone(), level, tiles.clone(), bands.to_vec(), Box::new(move |r| tx.send(r).unwrap_or_default()));
-    let late = if wait == Duration::from_secs(120) {
-        "tiles not read in two minutes".to_string()
-    } else {
-        format!("tiles not read in {} s", wait.as_secs())
-    };
-    let picked = wait_until(&rx, wait, stop).map_err(|stopped| stopped_or(stopped, &url, &late))??;
-    for (&t, p) in tiles.iter().zip(&picked) {
-        let at = ((t % across).saturating_mul(tw), (t / across).saturating_mul(th), tw, th);
-        for ((chunk, b), out) in p.iter().zip(outs.iter_mut()) {
-            window.copy(chunk, *b, at, out);
-        }
-    }
-    Ok(outs)
+    Ok(Planned::Tiles { window, outs, tiles, across, tw, th })
+}
+
+/// The most bytes the decoded tiles of one read of values may take at once (#3928): what the
+/// computer can spare now ([`rustgis_data::memory::planned`]), from 1 GiB up to 16 GiB, on the
+/// desktop; 256 MiB in the browser, whose 4 GiB a page shares with the whole app and the window's
+/// own values, raster and GeoTIFF (64 tiles of 1024 × 1024 one-band values fit).
+fn decoded_budget() -> u64 {
+    #[cfg(target_arch = "wasm32")]
+    return 256 << 20;
+    #[cfg(not(target_arch = "wasm32"))]
+    return (rustgis_data::memory::planned(1 << 10, 16 << 10, 1 << 20) as u64).saturating_mul(1 << 20);
 }
 
 /// Where a read's values go: the window's part inside the file (columns `x`, rows `y` of the
 /// level's grid), its first column and row (`from`), its width (in values), the cells it steps
 /// by and where in a step's block it takes one (`off`), and the value that means none.
-#[cfg(not(target_arch = "wasm32"))]
 struct Window {
     x: (u32, u32),
     y: (u32, u32),
@@ -2552,7 +2709,6 @@ struct Window {
     nodata: Option<f32>,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Window {
     /// The cell of the level's grid the window's value `i` takes along one axis: `from + i × step
     /// + off`, or the last inside the file (before `end`) when the file's edge cuts its block.
@@ -2598,24 +2754,20 @@ impl Window {
 
 /// The most bytes one request of a window of a file in strips asks for (#2592): strips that
 /// follow one another in the file are read together up to this (a strip larger is read alone).
-#[cfg(not(target_arch = "wasm32"))]
 const STRIP_RUN_BYTES: u64 = 4 << 20;
 
 /// Strips this close in the file are read in one request, with the bytes between them: those a
 /// window that steps over strips (`cellSize`) leaves out, when a request costs about as much as
 /// reading them from a slow server (#2592).
-#[cfg(not(target_arch = "wasm32"))]
 const STRIP_GAP_BYTES: u64 = 256 << 10;
 
 /// The requests of a window of a file in strips under way at once.
-#[cfg(not(target_arch = "wasm32"))]
 const STRIP_RUNS_AT_ONCE: usize = 8;
 
 /// The chunks of `chunks` (in the order of the file's index) split into runs whose bytes follow
 /// one another in the file, or with at most `gap` bytes between two, of at most `max` bytes each
 /// (gaps counted) unless a chunk alone is larger: each run (a range of places in `chunks`) is one
 /// request. A chunk without bytes is in no run (see [`cog::Layout::absent_value`]).
-#[cfg(not(target_arch = "wasm32"))]
 fn strip_runs(l: &Level, chunks: &[u32], max: u64, gap: u64) -> Vec<std::ops::Range<usize>> {
     let place = |c: u32| Some((*l.offsets.get(c as usize)?, *l.counts.get(c as usize)?));
     let mut runs: Vec<std::ops::Range<usize>> = Vec::new();
@@ -2636,135 +2788,317 @@ fn strip_runs(l: &Level, chunks: &[u32], max: u64, gap: u64) -> Vec<std::ops::Ra
     runs
 }
 
-/// [`read_bands_stepped_blocking`] for a file in strips (#2592): the strips of the rows the window
-/// takes, those that follow one another in the file (or lie within [`STRIP_GAP_BYTES`]) read in
-/// requests of up to [`STRIP_RUN_BYTES`],
-/// [`STRIP_RUNS_AT_ONCE`] under way at once, and each strip, decoded, is copied out to the
-/// window's columns. The strips aren't kept in the tile cache: no map tile draws them. The
-/// [`MAX_VALUE_TILES`] bound counts the requests, not the strips.
-#[cfg(not(target_arch = "wasm32"))]
+/// A window of a file in strips being read ([`read_strips`]): what doesn't change while it is.
+struct StripRead {
+    info: Arc<Info>,
+    url: String,
+    level: usize,
+    window: Window,
+    /// Each chunk the window takes, with the bands it holds: (place in the values, place in the chunk).
+    wanted: BTreeMap<u32, Vec<(usize, usize)>>,
+    chunks: Vec<u32>,
+    /// The requests: ranges of places in `chunks` ([`strip_runs`]).
+    runs: Vec<std::ops::Range<usize>>,
+    ceiling: crate::address::Reach,
+    /// The request's own (a download's Cancel), carried to each request made later.
+    still: Option<crate::cache::Still>,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    state: Mutex<StripState>,
+}
+
+/// What changes as a window of a file in strips is read.
+struct StripState {
+    outs: BandsRead,
+    /// The next request not yet made, those to make again (the fetch queue dropped them), and how
+    /// many are under way.
+    next: usize,
+    again: Vec<usize>,
+    in_flight: usize,
+    dropped: usize,
+    /// Whether requests are being made: one that answers at once doesn't make more itself.
+    making: bool,
+    /// Why the read failed (or was stopped), once it has: no request is made after it, and the
+    /// read ends with it once those under way have answered, so a read cancelled again and again
+    /// doesn't leave requests and their values behind the place it gave back.
+    failed: Option<String>,
+    /// Taken once the read ends, well or not: later answers then do nothing.
+    done: Option<BandsDone>,
+}
+
+impl StripState {
+    /// Fails the read with `e` (the first failure kept), and ends it if nothing is under way.
+    fn fail(&mut self, e: String) -> Option<(BandsDone, String)> {
+        let e = self.failed.get_or_insert(e).clone();
+        if self.in_flight > 0 {
+            return None;
+        }
+        self.done.take().map(|done| (done, e))
+    }
+}
+
+impl StripRead {
+    fn state(&self) -> std::sync::MutexGuard<'_, StripState> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Where request `k`'s bytes start and end in the file, with its chunks.
+    fn span(&self, k: usize) -> (&[u32], u64, u64) {
+        let l = self.info.layout.levels.get(self.level);
+        let place = |c: u32| {
+            l.map_or((0, 0), |l| (l.offsets.get(c as usize).copied().unwrap_or(0), l.counts.get(c as usize).copied().unwrap_or(0)))
+        };
+        let run = self.runs.get(k).and_then(|r| self.chunks.get(r.clone())).unwrap_or_default();
+        let (first, last) = (place(run.first().copied().unwrap_or(0)).0, run.last().map_or(0, |&c| place(c).0.saturating_add(place(c).1)));
+        (run, first, last)
+    }
+}
+
+/// [`read_bands_stepped`] for a file in strips (#2592): the strips of the rows the window takes,
+/// those that follow one another in the file (or lie within [`STRIP_GAP_BYTES`]) read in requests
+/// of up to [`STRIP_RUN_BYTES`], [`STRIP_RUNS_AT_ONCE`] under way at once, and each strip, decoded,
+/// copied out to the window's columns as its request answers. The strips aren't kept in the tile
+/// cache: no map tile draws them. The [`MAX_VALUE_TILES`] bound counts the requests, not the strips.
 fn read_strips(
     info: &Arc<Info>,
     url: &str,
     level: usize,
     bands: &[usize],
-    window: &Window,
-    outs: &mut [(Vec<f32>, u64, u64)],
-    wait: Duration,
-    stop: &std::sync::atomic::AtomicBool,
-) -> Result<(), String> {
-    info.remote.check()?;
-    let l = info.layout.levels.get(level).ok_or("no such overview")?;
-    let th = l.tile_height.max(1);
-    // Each chunk the window takes, with the bands it holds: (place in `outs`, place in the chunk).
-    let mut wanted: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
-    let (from, end) = (window.from.1, window.y.1);
-    let mut strips: Vec<u32> = window.picks(from, end, window.y.0, end).map(|j| window.cell(from, end, j) / th).collect();
-    strips.dedup();
-    for strip in strips {
-        for (i, &b) in bands.iter().enumerate() {
-            let (c, at) = info.layout.chunk(l, strip, b).ok_or_else(|| format!("no band {} in strip {strip}", b + 1))?;
-            wanted.entry(c).or_default().push((i, at));
-        }
-    }
-    // Those the file leaves out (no bytes, as a tile is) are in no run: 0, or no data where the
-    // file has a no-data value.
-    let left_out = |c: u32| l.counts.get(c as usize) == Some(&0);
-    let fill = info.layout.absent_value();
-    if !fill.is_nan() && wanted.keys().any(|&c| left_out(c)) {
-        let blank: cog::Tile = vec![vec![fill; l.tile_width.max(1) as usize * th as usize]; info.layout.chunk_bands()].into();
-        for (&c, places) in wanted.iter().filter(|(c, _)| left_out(**c)) {
-            let strip = c % l.tiles().max(1);
-            for &(i, b) in places {
-                if let Some(out) = outs.get_mut(i) {
-                    window.copy(&blank, b, (0, strip.saturating_mul(th), l.tile_width.max(1), th), out);
-                }
-            }
-        }
-    }
-    let chunks: Vec<u32> = wanted.keys().copied().collect();
-    let runs = strip_runs(l, &chunks, STRIP_RUN_BYTES, STRIP_GAP_BYTES);
-    if runs.len() > MAX_VALUE_TILES {
-        return Err(format!("{} reads of the file's strips for one read; at most {MAX_VALUE_TILES}: take a smaller area", runs.len()));
-    }
-    let ceiling = info.reach.min(crate::cache::ceiling_for(url));
-    let end = Instant::now() + wait;
-    let late = format!("strips not read in {} s", wait.as_secs());
-    let (tx, rx) = std::sync::mpsc::channel::<(usize, Result<Vec<u8>, String>)>();
-    // A run's chunks, and where its bytes start and end in the file (`strip_runs` saw them all).
-    let place = |c: u32| (l.offsets.get(c as usize).copied().unwrap_or(0), l.counts.get(c as usize).copied().unwrap_or(0));
-    let span = |k: usize| {
-        let run = runs.get(k).and_then(|r| chunks.get(r.clone())).unwrap_or_default();
-        let (first, last) = (place(run.first().copied().unwrap_or(0)).0, run.last().map_or(0, |&c| place(c).0.saturating_add(place(c).1)));
-        (run, first, last)
-    };
-    let (mut next, mut again, mut in_flight, mut dropped) = (0, Vec::new(), 0, 0);
-    loop {
+    window: Window,
+    mut outs: BandsRead,
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    done: BandsDone,
+) {
+    let planned = (|| -> Result<_, String> {
         info.remote.check()?;
-        while in_flight < STRIP_RUNS_AT_ONCE {
-            let k = match again.pop() {
-                Some(k) => k,
-                None if next < runs.len() => {
-                    next += 1;
-                    next - 1
-                }
-                None => break,
-            };
-            if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(message_with_address(url, STOPPED));
+        let l = info.layout.levels.get(level).ok_or("no such overview")?;
+        let th = l.tile_height.max(1);
+        let mut wanted: BTreeMap<u32, Vec<(usize, usize)>> = BTreeMap::new();
+        let (from, end) = (window.from.1, window.y.1);
+        let mut strips: Vec<u32> = window.picks(from, end, window.y.0, end).map(|j| window.cell(from, end, j) / th).collect();
+        strips.dedup();
+        for strip in strips {
+            for (i, &b) in bands.iter().enumerate() {
+                let (c, at) = info.layout.chunk(l, strip, b).ok_or_else(|| format!("no band {} in strip {strip}", b + 1))?;
+                wanted.entry(c).or_default().push((i, at));
             }
-            crate::cache::check_still(&crate::cache::current_still())?;
-            crate::logins::check(url).map_err(str::to_string)?;
-            if ceiling > crate::cache::ceiling_for(url) {
+        }
+        // Those the file leaves out (no bytes, as a tile is) are in no run: 0, or no data where
+        // the file has a no-data value.
+        let left_out = |c: u32| l.counts.get(c as usize) == Some(&0);
+        let fill = info.layout.absent_value();
+        if !fill.is_nan() && wanted.keys().any(|&c| left_out(c)) {
+            let blank: cog::Tile = vec![vec![fill; l.tile_width.max(1) as usize * th as usize]; info.layout.chunk_bands()].into();
+            for (&c, places) in wanted.iter().filter(|(c, _)| left_out(**c)) {
+                let strip = c % l.tiles().max(1);
+                for &(i, b) in places {
+                    if let Some(out) = outs.get_mut(i) {
+                        window.copy(&blank, b, (0, strip.saturating_mul(th), l.tile_width.max(1), th), out);
+                    }
+                }
+            }
+        }
+        let chunks: Vec<u32> = wanted.keys().copied().collect();
+        let runs = strip_runs(l, &chunks, STRIP_RUN_BYTES, STRIP_GAP_BYTES);
+        if runs.len() > MAX_VALUE_TILES {
+            return Err(format!("{} reads of the file's strips for one read; at most {MAX_VALUE_TILES}: take a smaller area", runs.len()));
+        }
+        Ok((wanted, chunks, runs))
+    })();
+    let (wanted, chunks, runs) = match planned {
+        Ok(planned) => planned,
+        Err(e) => return done(Err(e)),
+    };
+    let read = Arc::new(StripRead {
+        info: info.clone(),
+        url: url.to_string(),
+        level,
+        window,
+        wanted,
+        chunks,
+        runs,
+        ceiling: info.reach.min(crate::cache::ceiling_for(url)),
+        still: crate::cache::current_still(),
+        stop,
+        state: Mutex::new(StripState {
+            outs,
+            next: 0,
+            again: Vec::new(),
+            in_flight: 0,
+            dropped: 0,
+            making: false,
+            failed: None,
+            done: Some(done),
+        }),
+    });
+    make_strip_requests(&read);
+}
+
+/// Makes the requests of a window of a file in strips while fewer than [`STRIP_RUNS_AT_ONCE`] are
+/// under way, and ends the read once all have answered. An answer that comes at once (from the
+/// cache, or a test's fetcher) is taken in place, and this goes on making them.
+fn make_strip_requests(read: &Arc<StripRead>) {
+    let stopped = |read: &StripRead| message_with_address(&read.url, STOPPED);
+    {
+        let mut state = read.state();
+        if state.making || state.done.is_none() {
+            return;
+        }
+        state.making = true;
+    }
+    loop {
+        let k = {
+            let mut state = read.state();
+            if state.done.is_none() {
+                return;
+            }
+            // Failed: those under way end it as they answer.
+            if state.failed.is_some() {
+                state.making = false;
+                return;
+            }
+            let k = if state.in_flight >= STRIP_RUNS_AT_ONCE {
+                None
+            } else if let Some(k) = state.again.pop() {
+                Some(k)
+            } else if state.next < read.runs.len() {
+                state.next += 1;
+                Some(state.next - 1)
+            } else {
+                None
+            };
+            match k {
+                Some(k) => {
+                    state.in_flight += 1;
+                    k
+                }
+                None => {
+                    state.making = false;
+                    let finished = state.in_flight == 0 && state.again.is_empty() && state.next >= read.runs.len();
+                    // The values and the read's end are taken together: another answer that
+                    // finds nothing under way then finds the read ended, not its values gone.
+                    let ended = if finished { state.done.take().map(|done| (done, std::mem::take(&mut state.outs))) } else { None };
+                    drop(state);
+                    if let Some((done, outs)) = ended {
+                        done(Ok(outs));
+                    }
+                    return;
+                }
+            }
+        };
+        let checked = (|| -> Result<(), String> {
+            read.info.remote.check()?;
+            if read.stop.load(Ordering::Relaxed) {
+                return Err(stopped(read));
+            }
+            crate::cache::check_still(&read.still)?;
+            crate::logins::check(&read.url).map_err(str::to_string)?;
+            if read.ceiling > crate::cache::ceiling_for(&read.url) {
                 return Err(REACH_CHANGED.into());
             }
-            let (run, at, until) = span(k);
+            Ok(())
+        })();
+        let (run, at, until) = read.span(k);
+        let checked = checked.and_then(|()| {
             // Bytes at offset 0 would be the file's header: a broken index, said.
             if at == 0 {
-                return Err(format!("strip {} of level {level} has bytes but no offset", run.first().copied().unwrap_or(0)));
+                Err(format!("strip {} of level {} has bytes but no offset", run.first().copied().unwrap_or(0), read.level))
+            } else {
+                Ok(())
             }
-            let tx = tx.clone();
-            read(url, at, until - at, ceiling, info.remote.clone(), Box::new(move |r| tx.send((k, r)).unwrap_or_default()));
-            in_flight += 1;
+        });
+        if let Err(e) = checked {
+            // Never asked for: not under way. The read ends once those that are have answered.
+            let ended = {
+                let mut state = read.state();
+                state.making = false;
+                state.in_flight = state.in_flight.saturating_sub(1);
+                state.fail(e)
+            };
+            if let Some((done, e)) = ended {
+                done(Err(e));
+            }
+            return;
         }
-        if in_flight == 0 {
-            return Ok(());
+        let answered = read.clone();
+        crate::cache::with_optional_still(read.still.clone(), || {
+            self::read(
+                &read.url,
+                at,
+                until - at,
+                read.ceiling,
+                read.info.remote.clone(),
+                Box::new(move |r| strip_request_answered(&answered, k, r)),
+            );
+        });
+    }
+}
+
+/// Request `k` of a window of a file in strips has answered: its strips are decoded and copied
+/// out, a dropped one asked for again, and the next requests made.
+fn strip_request_answered(read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, String>) {
+    let mut state = read.state();
+    if state.done.is_none() {
+        return;
+    }
+    state.in_flight = state.in_flight.saturating_sub(1);
+    let taken = (|state: &mut StripState| -> Result<(), String> {
+        // The read failed already: this answer is only counted.
+        if let Some(e) = &state.failed {
+            return Err(e.clone());
         }
-        let left = end.saturating_duration_since(Instant::now());
-        let (k, r) = wait_until(&rx, left, stop).map_err(|stopped| stopped_or(stopped, url, &late))?;
-        in_flight -= 1;
         // The address may reach less than when its strips were asked for: not used (#2592).
-        if ceiling > crate::cache::ceiling_for(url) {
+        if read.ceiling > crate::cache::ceiling_for(&read.url) {
             return Err(REACH_CHANGED.into());
         }
         let bytes = match r {
             // Dropped by the fetch queue (other reads filled it): asked for again, a delay, until
             // the drops pass `drops_allowed`.
             Err(e) if e == crate::cache::DROPPED => {
-                dropped += 1;
-                if dropped > drops_allowed(runs.len()) {
-                    return Err(format!("the fetch queue dropped its strips {dropped} times (other reads filled it): busy"));
+                state.dropped += 1;
+                if state.dropped > drops_allowed(read.runs.len()) {
+                    return Err(format!("the fetch queue dropped its strips {} times (other reads filled it): busy", state.dropped));
                 }
-                again.push(k);
-                continue;
+                state.again.push(k);
+                return Ok(());
             }
             Err(e) => return Err(e),
             Ok(b) => b,
         };
-        let (run, start, _) = span(k);
+        let l = read.info.layout.levels.get(read.level).ok_or("no such overview")?;
+        let th = l.tile_height.max(1);
+        let (run, start, _) = read.span(k);
         for &c in run {
-            if stop.load(std::sync::atomic::Ordering::Relaxed) {
-                return Err(message_with_address(url, STOPPED));
+            if read.stop.load(Ordering::Relaxed) {
+                return Err(message_with_address(&read.url, STOPPED));
             }
-            let (at, len) = place(c);
+            let (at, len) = (l.offsets.get(c as usize).copied().unwrap_or(0), l.counts.get(c as usize).copied().unwrap_or(0));
             let at = (at - start) as usize;
-            let own = bytes.get(at..at.saturating_add(len as usize)).ok_or_else(|| format!("strip {c} of level {level} cut short"))?;
-            let tile = cog::decode_tile_counted(&info.header, &info.layout, level, c, own.to_vec()).map_err(|e| e.to_string())?;
+            let own =
+                bytes.get(at..at.saturating_add(len as usize)).ok_or_else(|| format!("strip {c} of level {} cut short", read.level))?;
+            let tile =
+                cog::decode_tile_counted(&read.info.header, &read.info.layout, read.level, c, own.to_vec()).map_err(|e| e.to_string())?;
             let strip = c % l.tiles().max(1);
-            for &(i, b) in wanted.get(&c).into_iter().flatten() {
-                if let Some(out) = outs.get_mut(i) {
-                    window.copy(&tile, b, (0, strip.saturating_mul(th), l.tile_width.max(1), th), out);
+            for &(i, b) in read.wanted.get(&c).into_iter().flatten() {
+                if let Some(out) = state.outs.get_mut(i) {
+                    read.window.copy(&tile, b, (0, strip.saturating_mul(th), l.tile_width.max(1), th), out);
                 }
+            }
+        }
+        Ok(())
+    })(&mut state);
+    match taken {
+        Ok(()) => {
+            drop(state);
+            make_strip_requests(read);
+        }
+        // Failed under the lock that counted this answer: another that answers after it finds the
+        // read failed, and can't end it as read with this request's cells left empty. It ends
+        // once the last request under way has answered.
+        Err(e) => {
+            let ended = state.fail(e);
+            drop(state);
+            if let Some((done, e)) = ended {
+                done(Err(e));
             }
         }
     }
@@ -3430,6 +3764,57 @@ mod tests {
         super::forget_file(url);
     }
 
+    /// The callback read of a window ([`super::read_bands_stepped`], the browser's, #3881) gives
+    /// the same values and counts as the blocking one, which waits on it: for a file in strips and
+    /// a tiled one, a window inside the file, one stepped and one reaching past its edge. A read
+    /// stopped before it starts asks for nothing and ends with [`super::STOPPED`].
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn the_callback_read_of_a_window_gives_what_the_blocking_one_does() {
+        let _turn = crate::cache::turn();
+        let never = std::sync::atomic::AtomicBool::new(false);
+        let wait = Duration::from_secs(120);
+        let by_callback = |info: &Arc<super::Info>, url: &str, cols: (u32, u32), rows: (u32, u32), step: u32| {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let stop = Arc::new(std::sync::atomic::AtomicBool::new(false));
+            super::read_bands_stepped(info, url, 0, &[0], cols, rows, step, stop, Box::new(move |r| tx.send(r).unwrap_or_default()));
+            rx.recv_timeout(wait).expect("the callback is called")
+        };
+        let bits = |read: &super::BandsRead| {
+            read.iter().map(|(v, r, o)| (v.iter().map(|x| x.to_bits()).collect::<Vec<_>>(), *r, *o)).collect::<Vec<_>>()
+        };
+        let windows = [((40, 90), (51, 101), 1), ((10, 50), (20, 61), 4), ((280, 320), (190, 230), 1)];
+        let strips = Arc::new(cog::example_strips(300, 200, 2));
+        serve_strips(strips, Arc::new(AtomicU64::new(u64::MAX)), 0);
+        let url = "https://strips-cog.invalid/callback.tif";
+        let info = super::window_info_until(url, &never).unwrap();
+        assert!(info.layout.strips);
+        for (cols, rows, step) in windows {
+            let blocking = super::read_bands_stepped_blocking(&info, url, 0, &[0], cols, rows, step, wait, &never).unwrap();
+            let called = by_callback(&info, url, cols, rows, step).unwrap();
+            assert_eq!(bits(&called), bits(&blocking), "strips: {cols:?} {rows:?} step {step}");
+        }
+        super::forget_file(url);
+        let tiled = Arc::new(cog::example(512, 128));
+        serve_strips(tiled, Arc::new(AtomicU64::new(u64::MAX)), 0);
+        let url = "https://tiled-cog.invalid/callback.tif";
+        let info = super::info_until(url, &never).unwrap();
+        assert!(!info.layout.strips);
+        for (cols, rows, step) in [((3, 300), (5, 250), 1), ((3, 300), (5, 250), 5), ((480, 540), (0, 64), 1)] {
+            let blocking = super::read_bands_stepped_blocking(&info, url, 0, &[0], cols, rows, step, wait, &never).unwrap();
+            let called = by_callback(&info, url, cols, rows, step).unwrap();
+            assert_eq!(bits(&called), bits(&blocking), "tiled: {cols:?} {rows:?} step {step}");
+        }
+        // Stopped before it starts: nothing asked for, and said so.
+        let (tx, rx) = std::sync::mpsc::channel();
+        let stop = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        super::read_bands_stepped(&info, url, 0, &[0], (0, 64), (0, 64), 1, stop, Box::new(move |r| tx.send(r).unwrap_or_default()));
+        let e = rx.recv_timeout(wait).unwrap().unwrap_err();
+        assert!(e.contains(super::STOPPED), "{e}");
+        crate::cache::clear_fetcher();
+        super::forget_file(url);
+    }
+
     /// A strip the file leaves out (a sparse file's: no offset, no bytes) is read as 0 in a window,
     /// the file giving no no-data value, as GDAL reads it, and isn't asked for (#2761).
     #[cfg(not(target_arch = "wasm32"))]
@@ -3976,16 +4361,24 @@ mod tests {
         forget_file(&url);
     }
 
-    /// A joint read whose tiles the fetch queue keeps dropping ends, saying so, rather than
-    /// asking without end: within eight drops a tile (64 at least).
-    #[test]
-    fn a_read_the_queue_keeps_dropping_ends() {
-        use rustgis_data::raster::cog::{Parse, Sparse, example, layout};
-        use std::sync::atomic::{AtomicUsize, Ordering};
+    /// A header for the joint read's tests ([`super::fetch_all_with`]), whose tiles a stand-in gets.
+    fn gather_info() -> std::sync::Arc<super::Info> {
+        info_of(|_| {})
+    }
+
+    /// The header of a small tiled file, its layout changed by `change`, read from nowhere.
+    fn info_of(change: impl FnOnce(&mut rustgis_data::raster::cog::Layout)) -> std::sync::Arc<super::Info> {
+        info_from(rustgis_data::raster::cog::example(64, 16), change)
+    }
+
+    /// The header of the file `bytes`, its layout changed by `change`, read from nowhere.
+    fn info_from(bytes: Vec<u8>, change: impl FnOnce(&mut rustgis_data::raster::cog::Layout)) -> std::sync::Arc<super::Info> {
+        use rustgis_data::raster::cog::{Parse, Sparse, layout};
         use std::sync::{Arc, Mutex};
-        let Ok(Parse::Done(layout)) = layout(&Sparse::default().with(0, example(64, 16))) else { panic!("not a COG") };
+        let Ok(Parse::Done(mut layout)) = layout(&Sparse::default().with(0, bytes)) else { panic!("not a COG") };
+        change(&mut layout);
         let transformer = layout.crs.transformer().unwrap();
-        let info = Arc::new(super::Info {
+        Arc::new(super::Info {
             id: next_header(),
             remote: Arc::default(),
             layout: *layout,
@@ -4004,7 +4397,143 @@ mod tests {
             revision: OnceLock::new(),
             #[cfg(not(target_arch = "wasm32"))]
             kept_for_local_layer: Default::default(),
+        })
+    }
+
+    /// A window narrow enough for the limits on values and tiles, across tiles too large to hold
+    /// decoded at once, is refused before any tile is asked for, saying what to do (#3928).
+    #[test]
+    fn a_window_whose_tiles_wont_fit_decoded_is_refused_first() {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+        let side = 32768;
+        let info = info_of(|l| {
+            if let Some(level) = l.levels.get_mut(0) {
+                *level = rustgis_data::raster::cog::Level {
+                    ifd: level.ifd,
+                    width: 3 * side,
+                    height: 2 * side,
+                    tile_width: side,
+                    tile_height: side,
+                    offsets: vec![8; 6],
+                    counts: vec![1; 6],
+                };
+            }
         });
+        // 20 rows and 32,780 columns, across six tiles of 32,768 × 32,768: 24 GiB decoded.
+        let (cols, rows) = ((side - 8, 2 * side + 4), (side - 8, side + 12));
+        let r = Arc::new(Mutex::new(None));
+        let put = r.clone();
+        super::read_bands_stepped(
+            &info,
+            "test://huge-tiles.tif",
+            0,
+            &[0],
+            cols,
+            rows,
+            1,
+            Arc::new(AtomicBool::new(false)),
+            Box::new(move |read| *put.lock().unwrap() = Some(read.map(|_| ()))),
+        );
+        let e = r.lock().unwrap().take().expect("refused at once, before any tile is asked for").unwrap_err();
+        assert!(e.contains("6 tiles of 32768 × 32768") && e.contains("take a smaller box or a larger cellSize"), "{e}");
+    }
+
+    /// A read of strips stopped (or failed) while several of its requests are under way ends once
+    /// the last of them has answered, asking for nothing more meanwhile: the place it holds isn't
+    /// given back while its requests and their values are still about (#3928).
+    #[test]
+    fn a_stopped_read_of_strips_ends_once_its_requests_have_answered() {
+        use std::sync::atomic::AtomicBool;
+        let _turn = crate::cache::turn();
+        // 64 strips of a row, each a megabyte from the next: a request each.
+        let info = info_from(cog::example_strips(16, 64, 1), |l| {
+            if let Some(level) = l.levels.get_mut(0) {
+                for (i, at) in level.offsets.iter_mut().enumerate() {
+                    *at = (i as u64 + 1) << 20;
+                }
+            }
+        });
+        let held = Arc::new(Mutex::new(Vec::<(String, Done)>::new()));
+        let hold = held.clone();
+        crate::cache::set_fetcher(move |url, done| hold.lock().unwrap().push((url, done)));
+        let answer = |(url, done): (String, Done)| {
+            let (a, b) = crate::cache::split_range(&url).1.unwrap();
+            done(Ok(vec![0; (b + 1 - a) as usize]));
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        super::read_bands_stepped(
+            &info,
+            "https://strips-stopped.example/rows.tif",
+            0,
+            &[0],
+            (0, 16),
+            (0, 64),
+            1,
+            stop.clone(),
+            Box::new(move |r| tx.send(r.map(|_| ())).unwrap_or_default()),
+        );
+        let asked = std::mem::take(&mut *held.lock().unwrap());
+        assert_eq!(asked.len(), super::STRIP_RUNS_AT_ONCE, "as many as are under way at once");
+        stop.store(true, Ordering::Relaxed);
+        let last = asked.len() - 1;
+        for (i, request) in asked.into_iter().enumerate() {
+            answer(request);
+            assert!(held.lock().unwrap().is_empty(), "nothing more asked for once stopped");
+            if i < last {
+                assert!(rx.try_recv().is_err(), "not ended while {} requests are under way", last - i);
+            }
+        }
+        let e = rx.try_recv().expect("ended with the last answer").unwrap_err();
+        assert!(e.contains(STOPPED), "{e}");
+        crate::cache::clear_fetcher();
+    }
+
+    #[test]
+    fn a_stopped_joint_read_asks_for_no_more_tiles() {
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::sync::{Arc, Mutex};
+        type Answer = Box<dyn FnOnce(Result<super::Bands, String>) + Send>;
+        let held: Arc<Mutex<Vec<Answer>>> = Arc::default();
+        let asked = Arc::new(AtomicUsize::new(0));
+        let (h, a) = (held.clone(), asked.clone());
+        // Tiles asked for are held, unanswered, until the test answers them.
+        let get: super::GetTile = Arc::new(move |_: Arc<super::Info>, _: String, _: usize, _: u32, done: Answer| {
+            a.fetch_add(1, Ordering::Relaxed);
+            h.lock().unwrap().push(done);
+        });
+        let stop = Arc::new(AtomicBool::new(false));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wanted: Vec<u32> = (0..(super::AT_ONCE as u32 + 44)).collect();
+        super::fetch_all_with(
+            get,
+            gather_info(),
+            "test://stopped.tif".into(),
+            0,
+            wanted,
+            Some(stop.clone()),
+            Box::new(move |r| tx.send(r).unwrap_or_default()),
+        );
+        assert_eq!(asked.load(Ordering::Relaxed), super::AT_ONCE, "as many as are under way at once");
+        stop.store(true, Ordering::Relaxed);
+        // Each answer frees a place, which a read not stopped would fill.
+        let answers = std::mem::take(&mut *held.lock().unwrap());
+        for answer in answers {
+            answer(Err(crate::cache::DROPPED.into()));
+        }
+        assert_eq!(asked.load(Ordering::Relaxed), super::AT_ONCE, "nothing more asked for once stopped");
+        let e = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the read ended").map(|_| ()).unwrap_err();
+        assert!(e.contains(super::STOPPED), "{e}");
+    }
+
+    /// A joint read whose tiles the fetch queue keeps dropping ends, saying so, rather than
+    /// asking without end: within eight drops a tile (64 at least).
+    #[test]
+    fn a_read_the_queue_keeps_dropping_ends() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let info = gather_info();
         let asked = Arc::new(AtomicUsize::new(0));
         let a = asked.clone();
         let get: super::GetTile = Arc::new(
@@ -4015,7 +4544,7 @@ mod tests {
         );
         let (tx, rx) = std::sync::mpsc::channel();
         let wanted: Vec<u32> = (0..16).collect();
-        super::fetch_all_with(get, info, "test://dropping.tif".into(), 0, wanted, Box::new(move |r| tx.send(r).unwrap_or_default()));
+        super::fetch_all_with(get, info, "test://dropping.tif".into(), 0, wanted, None, Box::new(move |r| tx.send(r).unwrap_or_default()));
         let r = rx.recv_timeout(std::time::Duration::from_secs(10)).expect("the read ended");
         let e = r.map(|_| ()).unwrap_err();
         // Eight drops a tile, then the read fails on the next; the rest of that batch isn't counted.
