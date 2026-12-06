@@ -453,6 +453,16 @@ impl Features {
     /// The table for a change, the hook [`before_rows_copy`] set called before the first part
     /// another owner shares is copied. `shapes` replaces the geometry identity.
     fn table_mut(&mut self, shapes: bool) -> (&mut Table, impl FnMut(usize) + use<>) {
+        let (t, copy) = self.table_for_change(shapes);
+        t.clear_reservation();
+        (t, copy)
+    }
+
+    fn table_for_append(&mut self) -> (&mut Table, impl FnMut(usize) + use<>) {
+        self.table_for_change(true)
+    }
+
+    fn table_for_change(&mut self, shapes: bool) -> (&mut Table, impl FnMut(usize) + use<>) {
         // Replaced only when something could tell: a cache's key or a copy holds it.
         if shapes && std::sync::Arc::get_mut(&mut self.shapes).is_none() {
             self.shapes = std::sync::Arc::new(());
@@ -468,7 +478,7 @@ impl Features {
     fn push_with_new_id(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
         let max = self.max_id.unwrap_or_else(|| self.highest_row_id()).max(self.id_floor);
         let id = max.saturating_add(1);
-        let (t, mut copy) = self.table_mut(true);
+        let (t, mut copy) = self.table_for_append();
         t.push(Feature { id, geometry, attrs }, &mut copy);
         self.max_id = Some(id);
     }
@@ -476,7 +486,7 @@ impl Features {
     /// Appends a row with the id one past the last row's, keeping the largest id if it is known.
     fn push_after_last(&mut self, geometry: Option<Geometry>, attrs: Vec<Value>) {
         let id = self.row(self.len().wrapping_sub(1)).map_or(1, |r| r.id().saturating_add(1));
-        let (t, mut copy) = self.table_mut(true);
+        let (t, mut copy) = self.table_for_append();
         t.push(Feature { id, geometry, attrs }, &mut copy);
         self.max_id = self.max_id.map(|m| m.max(id));
     }

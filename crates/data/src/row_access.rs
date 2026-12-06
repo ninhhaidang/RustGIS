@@ -6,7 +6,7 @@
 //! Row positions stay dense: removing a row moves the rows after it up.
 
 use crate::columns::{Part, Rows};
-use crate::{Feature, Features, Geometry, Value};
+use crate::{Feature, Features, Geometry, Table, Value};
 use std::sync::Arc;
 
 /// One row of a layer, read where it is stored: its id, geometry and values.
@@ -320,13 +320,13 @@ impl Features {
         Ok(old)
     }
 
-    /// Advisory allocator check for tools that push rows individually. It does not hold a
-    /// reservation. Readers reserve their actual destination vectors via `try_extend_read`.
+    /// Reserves the table's id, geometry and column buffers for at least `n` more rows at its
+    /// current width. Consecutive appends use those buffers without growing them. A wider row
+    /// can allocate, as can appending after another edit or after sharing the table with a clone.
+    /// Reserve again before appending in those cases. Memory owned by the values being appended,
+    /// such as text or the vertices of a line, is the caller's responsibility.
     pub fn try_reserve_rows(&mut self, n: usize) -> Result<(), std::collections::TryReserveError> {
-        // The parts' vectors of values, ids and geometry for `n` rows, asked for and given back.
-        let cells = n.saturating_mul(self.width().saturating_add(2));
-        let mut probe: Vec<Value> = Vec::new();
-        probe.try_reserve_exact(cells)
+        Table::try_reserve_rows(&mut self.table, n)
     }
 
     /// Gives every row exactly `width` values, padding with Null or cutting the last, and returns
@@ -494,7 +494,7 @@ impl Features {
     /// Appends `feature` as the last row, keeping its id.
     pub fn push_row(&mut self, feature: Feature) {
         let id = feature.id;
-        let (t, mut copy) = self.table_mut(true);
+        let (t, mut copy) = self.table_for_append();
         t.push(feature, &mut copy);
         self.max_id = self.max_id.map(|m| m.max(id));
     }
@@ -513,7 +513,7 @@ impl Features {
             return;
         }
         self.max_id = None;
-        let (t, mut copy) = self.table_mut(true);
+        let (t, mut copy) = self.table_for_append();
         t.extend(rows, &mut copy);
     }
 
@@ -680,13 +680,48 @@ mod tests {
     }
 
     #[test]
-    fn reserving_rows_changes_none() {
+    fn reserved_push_keeps_tail_buffers() {
+        let mut ds = layer();
+        ds.features.try_reserve_rows(10).unwrap();
+        let buffers = |features: &Features| {
+            let p = &features.table.parts()[0];
+            (p.ids.capacity(), p.geoms.capacity(), p.cols.iter().map(|c| c.capacity()).collect::<Vec<_>>())
+        };
+        let before = buffers(&ds.features);
+        for _ in 0..10 {
+            ds.push_next(None, vec![Value::Null, Value::Null]);
+        }
+        assert_eq!(buffers(&ds.features), before);
+        assert_eq!(ds.features.len(), 13);
+    }
+
+    #[test]
+    fn reserving_rows_keeps_a_shared_tail() {
+        let ds = layer();
+        let parts: Vec<_> = ds.features.pieces().map(|p| p.id()).collect();
+        let mut copy = ds.features.clone();
+        copy.try_reserve_rows(2).unwrap();
+        assert_eq!(copy.pieces().map(|p| p.id()).collect::<Vec<_>>(), parts);
+        assert_eq!(copy, ds.features);
+        let (_, copied) = crate::before_rows_copy(Box::new(|| {}), || {
+            copy.push_row(Feature::new(4, None, vec![Value::Int(7)]));
+            copy.extend_rows([Feature::new(5, None, vec![])]);
+        });
+        assert!(!copied);
+        assert_eq!(copy.pieces().take(parts.len()).map(|p| p.id()).collect::<Vec<_>>(), parts);
+        assert_eq!(ds.features.len(), 3);
+        assert_eq!(copy.rows().map(|r| r.id()).collect::<Vec<_>>(), [1, 2, 3, 4, 5]);
+        assert_eq!(copy.value(3, 0), &Value::Int(7));
+        assert_eq!(copy.value(4, 0), &Value::Null);
+    }
+
+    #[test]
+    fn impossible_row_reservation_changes_none() {
         let ds = layer();
         let mut copy = ds.features.clone();
-        assert!(copy.try_reserve_rows(10).is_ok());
+        assert!(copy.try_reserve_rows(usize::MAX / 2).is_err());
+        assert!(copy.shares(&ds.features));
         assert_eq!(copy, ds.features);
-        assert!(copy.try_reserve_rows(usize::MAX).is_err());
-        assert_eq!(copy.len(), 3);
     }
 
     #[test]

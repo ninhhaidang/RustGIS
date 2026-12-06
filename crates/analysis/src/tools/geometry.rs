@@ -404,6 +404,7 @@ pub(super) fn unsplit(inp: &dyn Inputs, p: &Json) -> Result<ToolResult, String> 
         return Err("Unsplit Line needs a line layer".into());
     }
     let mut out = converted_dataset(ds, p, "Unsplit", GeometryType::Polyline);
+    out.features.add_columns(out.fields.len(), Value::Null);
     let mut edges = Vec::new();
     let mut nodes: HashMap<_, Vec<(usize, bool)>> = HashMap::new();
     let mut skipped = 0;
