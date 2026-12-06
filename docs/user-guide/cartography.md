@@ -858,8 +858,10 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   has its label on one line along its centre line, the longest path down the middle of its part
   in view, as a lake's or a valley's name follows its shape: from its middle, else as near it as
   the text fits, with the polygon at least half the text's height either side and the centre
-  line trimmed short of its tips. A polygon too short, narrow or sharply bent for its text is
-  labelled as automatic (`labels.placement={"layer": "Lakes", "position": "curved"}`).
+  line trimmed short of its tips. A polygon narrower than the text (a river drawn as an area, at
+  a scale where it is thin) has its label along the same line moved off it to one side, above as
+  the text reads or else below, clear of the outline. A polygon too short or sharply bent for its
+  text is labelled as automatic (`labels.placement={"layer": "Lakes", "position": "curved"}`).
 - **Guide lines**: a point's or a polygon's label can be curved along a line of another layer,
   as a range's name follows its ridge (ridge and valley lines from GeoLibre's
   `ridge_and_valley_vectors`, or lines drawn by hand; the guide layer needn't be shown). Each
