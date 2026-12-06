@@ -95,8 +95,8 @@ measures.
 | apps | `rustgis`, `rustgis-cli`, `rustgis-web`, `rustgis-python`, `rustgis-mobile` | desktop, command line, browser, Python package, Android and iOS |
 
 - **Everything is a command**: a `CommandSpec` in `crates/engine/src/cmd/*.rs`. UI-only
-  commands (`ui.*`) live in `crates/ui-egui/src/lib.rs`. The ribbon, shortcuts, command search
-  and CLI dispatch by id. Commands never open dialogs.
+  commands (`ui.*`) are declared in `crates/ui-egui/src/uicmds.rs` and handled in `run_ui`.
+  The ribbon, shortcuts, command search and CLI dispatch by id. Commands never open dialogs.
 - **`.view()` leaves the layers as they are**: a command that adds, removes or reorders layers
   mutates, even when it fails part way. Declared `.view()`, it leaves no Undo step when it runs by
   itself. Only Undo, Redo (`Effect::History`) and a project replaced (`Effect::Replaces`) may.

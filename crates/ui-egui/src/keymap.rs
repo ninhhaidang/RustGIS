@@ -75,18 +75,6 @@ pub const MAP_TOOLS: &[(&str, &str)] = &[
     ("reshape", "Reshape"),
 ];
 
-/// Labels of the `ui.*` commands that have a shortcut but no entry in Command Search.
-const UI_LABELS: &[(&str, &str)] = &[
-    ("ui.commandSearch", "Command Search"),
-    ("ui.exportLayer", "Export Features…"),
-    ("ui.convertShape", "Convert Polygon to Shape…"),
-    ("ui.modelDesigner", "Model Designer"),
-    ("ui.open", "Open Project…"),
-    ("ui.save", "Save Project"),
-    ("ui.saveAs", "Save Project As…"),
-    ("ui.ribbon", "Collapse or Expand the Ribbon"),
-];
-
 /// A key with its modifiers.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub struct Chord {
@@ -195,16 +183,12 @@ impl std::fmt::Display for Chord {
 
 /// The id a command has now, for one a saved setting may hold under an older id.
 pub(crate) fn current_id(id: &str) -> &str {
-    match id {
-        "ui.modelBuilder" => "ui.modelDesigner",
-        _ => id,
-    }
+    crate::uicmds::ui_command(id).and_then(|command| command.alias_of).unwrap_or(id)
 }
 
 /// The name of a `ui.*` command that has one, untranslated.
 pub(crate) fn ui_label(id: &str) -> Option<&'static str> {
-    let names = UI_LABELS.iter().copied().chain(crate::chrome::UI_COMMANDS.iter().map(|&(id, label, _)| (id, label)));
-    names.into_iter().find(|(known, _)| *known == id).map(|(_, label)| label)
+    crate::uicmds::ui_command(id).and_then(|command| command.label)
 }
 
 /// A key combination that runs a command.

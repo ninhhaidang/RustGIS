@@ -164,22 +164,7 @@ fn merge(app: &RustGisApp, text: &str) -> Result<(Keymap, Value, Vec<Chord>), St
 fn known(app: &RustGisApp, id: &str) -> bool {
     app.session.registry.get(id).is_some()
         || rustgis_engine::plugins::command(id).is_some()
-        || crate::chrome::UI_COMMANDS.iter().any(|(c, _, _)| *c == id)
-        || matches!(
-            id,
-            "ui.shortcuts"
-                | "ui.commandSearch"
-                | "ui.open"
-                | "ui.save"
-                | "ui.saveAs"
-                | "ui.ribbon"
-                | "ui.modelDesigner"
-                | "ui.identify"
-                | "ui.shortcuts.set"
-                | "ui.shortcuts.reset"
-                | "ui.about"
-                | "ui.pane.contents"
-        )
+        || crate::uicmds::ui_command(id).is_some_and(|command| command.shortcut != crate::uicmds::Shortcut::Unlisted)
 }
 
 /// Export just the overrides, leaving future defaults free to arrive on another device.

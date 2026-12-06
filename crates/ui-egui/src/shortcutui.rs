@@ -2,6 +2,7 @@
 use crate::{
     RustGisApp,
     keymap::{self, Chord, Keymap},
+    uicmds::{self, Shortcut},
 };
 use egui::{Context, Event};
 use serde_json::{Value, json};
@@ -122,9 +123,6 @@ fn assign(app: &mut RustGisApp, editor: &mut Editor, chord: Chord, target: Targe
     }
 }
 
-/// UI commands that need parameters only their dialog supplies, so a bare shortcut would fail.
-const NEEDS_DIALOG: &[&str] = &["ui.importShapefile"];
-
 fn rows(app: &RustGisApp, web: bool) -> Vec<(String, Value, String)> {
     let mut rows = Vec::new();
     for c in &app.session.registry.commands {
@@ -132,9 +130,9 @@ fn rows(app: &RustGisApp, web: bool) -> Vec<(String, Value, String)> {
             rows.push((c.id.to_string(), Value::Null, tl!(c.label).to_string()));
         }
     }
-    for &(id, label, _) in crate::chrome::UI_COMMANDS {
-        if !NEEDS_DIALOG.contains(&id) {
-            rows.push((id.to_string(), Value::Null, tl!(label).to_string()));
+    for command in uicmds::UI_COMMANDS.iter().filter(|command| command.shortcut == Shortcut::Customizable) {
+        if let Some(label) = command.label {
+            rows.push((command.id.to_string(), Value::Null, tl!(label).to_string()));
         }
     }
     for c in rustgis_engine::plugins::commands() {
@@ -161,11 +159,14 @@ pub fn can_customize(app: &RustGisApp, id: &str) -> bool {
     if !crate::chrome::command_available(id, cfg!(target_arch = "wasm32"))
         || crate::extensionsui::hidden(app, id)
         || matches!(id, "edit.copy" | "edit.cut" | "edit.paste")
-        || NEEDS_DIALOG.contains(&id)
     {
         return false;
     }
-    crate::chrome::UI_COMMANDS.iter().any(|(command, _, _)| *command == id)
+    let shortcut = uicmds::ui_command(id).map(|command| command.shortcut);
+    if shortcut == Some(Shortcut::NeedsDialog) {
+        return false;
+    }
+    shortcut == Some(Shortcut::Customizable)
         || app.session.registry.commands.iter().any(|c| c.id == id && !c.needs_input())
         || rustgis_engine::plugins::command(id).is_some()
         || app.ui.keymap.bindings.iter().any(|b| b.command == id)
@@ -487,7 +488,7 @@ mod tests {
             assert!(can_customize(&app, id), "{id} has an editor row but Command Search cannot customize it");
         }
         let registry = app.session.registry.commands.iter().map(|c| c.id.to_string());
-        let ui = crate::chrome::UI_COMMANDS.iter().map(|&(id, _, _)| id.to_string());
+        let ui = uicmds::search_entries().map(|(id, _, _)| id.to_string());
         let plugin_commands = plugins::commands().into_iter().map(|c| c.id);
         let bound = app.ui.keymap.bindings.iter().map(|b| b.command.clone());
         for id in registry.chain(ui).chain(plugin_commands).chain(bound).filter(|id| ours(id)) {

@@ -71,8 +71,8 @@ use Entry::{Item, Separator};
 
 /// The menus, in order: (title, rows). Titles and labels are translated; the first menu's title
 /// is replaced by the app's name. They are catalog keys translated in the menu's language
-/// ([`label`]), not `tl!` (a `const` can't call it), as keymap.rs's `UI_LABELS` are: new ones go
-/// into the catalogs by hand (docs/i18n.md).
+/// ([`label`]), just like the labels in `crates/ui-egui/src/uicmds.rs`. Add new keys to the
+/// catalogs by hand (docs/i18n.md).
 const MENUS: &[(&str, &[Entry])] = &[
     (
         "RustGIS",

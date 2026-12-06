@@ -1574,73 +1574,11 @@ fn renames_view(app: &RustGisApp, pane: Pane) -> Option<&'static str> {
     }
 }
 
-/// Whether a UI command is available on the current platform.
+/// Whether Command Search and shortcut settings offer a command on this platform.
 pub(crate) fn command_available(id: &str, web: bool) -> bool {
-    !web || !matches!(
-        id,
-        "ui.checkUpdate"
-            | "ui.mcpRelay"
-            | "ui.themeLoad"
-            | "ui.themeReload"
-            | "ui.reloadData"
-            | "layer.reloadData"
-            | "map.reloadTiles"
-            | "map.repairTiles"
-    )
+    !web || (!matches!(id, "layer.reloadData" | "map.reloadTiles" | "map.repairTiles")
+        && crate::uicmds::ui_command(id).is_none_or(|c| c.web))
 }
-
-/// The `ui.*` commands Command Search lists: (id, label, ribbon location).
-pub(crate) const UI_COMMANDS: &[(&str, &str, &str)] = &[
-    ("ui.spectral.clearZone", "Clear Spectral Zone Result", "Imagery › Image Analysis"),
-    ("ui.shortcuts.import", "Import Keyboard Shortcuts…", "Settings › Customize › Keyboard Shortcuts"),
-    ("ui.shortcuts.export", "Export Keyboard Shortcuts…", "Settings › Customize › Keyboard Shortcuts"),
-    ("ui.customizeShortcuts", "Keyboard Shortcuts", "Settings › Customize"),
-    ("ui.addData", "Add Data…", "Home › Add"),
-    ("ui.addDelimited", "Add Delimited Text…", "Home › Add › Add Data"),
-    ("ui.addDxf", "Import DXF…", "Home › Add › Add Data"),
-    ("ui.addUrl", "Add Data From URL…", "Home › Add › Add Data"),
-    ("ui.addZarr", "Add Zarr Variable…", "Home › Add › Add Data"),
-    ("ui.addService", "Add From Service…", "Home › Add › Add Data"),
-    ("ui.searchOpenData", "Search Open Data…", "Home › Add › Web Data"),
-    ("ui.stac.planet", "Planet Open Data…", "Home › Add › Web Data"),
-    ("ui.stac.portolan", "Portolan…", "Home › Add › Web Data"),
-    ("ui.stac.sentinel2", "Sentinel-2 Explorer…", "Home › Add › Web Data"),
-    ("ui.stac.vantor", "Vantor…", "Home › Add › Web Data"),
-    ("ui.stac.usgsLidar", "USGS LiDAR…", "Home › Add › Web Data › United States"),
-    ("ui.pane.sources", "Data Sources", "Home › Add"),
-    ("ui.plugins", "Plugin Manager…", "Plugins"),
-    ("ui.extensions", "Extensions…", "Plugins › Extensions"),
-    ("ui.mcpRelay", "MCP Relay", "Help › Help"),
-    ("ui.pane.geoprocessing", "Tools Pane", "View › Windows"),
-    ("ui.pane.symbology", "Symbology Pane", "Style › Drawing"),
-    ("ui.pane.annotation", "Annotate", "Analyze › Annotate"),
-    ("ui.pane.labeling", "Labeling Pane", "View › Windows"),
-    ("ui.pane.layerProperties", "Layer Properties Pane", "View › Windows"),
-    ("ui.pane.diagnosticLog", "Messages", "View › Windows"),
-    ("ui.pane.assistant", "AI Assistant", "Analyze › AI"),
-    ("ui.pane.sql", "SQL Pane", "Analyze › Workflows"),
-    ("ui.pane.script", "Script", "Analyze › Geoprocessing"),
-    ("ui.script.window", "Script in Its Own Window", "Analyze › Geoprocessing"),
-    ("ui.pane.directions", "Directions", "Home › Navigate"),
-    ("ui.pane.bookmarks", "Bookmarks Pane", "Home › Navigate › Bookmarks"),
-    ("ui.theme", "Toggle Dark Mode", "Settings › Theme"),
-    ("ui.themeFile", "Follow the System", "Settings › Theme"),
-    ("ui.themeLoad", "Load a Theme from File…", "Settings › Theme"),
-    ("ui.themeReload", "Reload Themes", "Settings › Theme"),
-    ("ui.scale", "Reset Interface Scale", "Settings › Theme"),
-    ("ui.datumGrids", "Toggle Downloading Datum Grids", "Settings › Datum Grids"),
-    ("ui.sharpTiles", "Toggle Sharp Tiles on HiDPI Displays", "Settings › Map Tiles"),
-    ("ui.map.gpu", "Toggle GPU Rendering", "View"),
-    ("ui.importShapefile", "Import Shapefile with Projection…", "Home › Add"),
-    ("ui.measurementUnits", "Toggle Imperial Measurements", "Home › Inspect › Measure"),
-    ("ui.coordinateFormat", "Next Coordinate Format", "View"),
-    ("ui.moveSharedVertices", "Shared Vertices", "Edit › Features"),
-    ("ui.traceEdges", "Trace", "Edit › Features"),
-    ("ui.exportMap", "Export Map…", "Publish › Output"),
-    ("ui.checkUpdate", "Check for Updates…", "Help › Help"),
-    ("ui.reportProblem", "Report a Problem", "Help › Help"),
-    ("ui.touchInterface", "Use the Touch Interface", "View › Interface"),
-];
 
 /// Command Search's interactive entry points. These collect input without changing the engine API.
 #[derive(Clone, Copy)]
@@ -2148,7 +2086,7 @@ pub fn command_search(app: &mut RustGisApp, ctx: &egui::Context) {
                 hits.push((format!("panel:{}", m.id), label, format!("{} › {}", tl!("Plugins"), m.translate(lang, &m.name))));
             }
         }
-        for &(id, label, loc) in UI_COMMANDS {
+        for (id, label, loc) in crate::uicmds::search_entries() {
             // Match the platform availability used by the shortcut editor, including desktop
             // theme files and the loopback relay.
             if !command_available(id, cfg!(target_arch = "wasm32")) {
