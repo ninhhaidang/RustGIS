@@ -222,7 +222,7 @@ fn surfaces() -> Vec<Surface> {
         })
         .then(|app, _| {
             let legend = json!({"kind": "legend", "fit": "adjustColumnsAndSize", "sizes": "nested",
-                "titleBold": false, "layerNameBold": false, "labelBold": false});
+                "wrapWidth": 22.5, "titleBold": false, "layerNameBold": false, "labelBold": false});
             let added = app.run("layout.addElement", legend).expect("a legend is added");
             app.layout.selected = added["element"].as_u64().map(|id| id as u32);
         }),

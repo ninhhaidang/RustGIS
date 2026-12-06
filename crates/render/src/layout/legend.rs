@@ -2069,6 +2069,18 @@ pub fn legend_title_width_mm(title: &str, text_size: f64) -> f64 {
     f64::from(text::measure(title, LEGEND_TITLE_PT * legend_size(text_size), true)) / PT_PER_MM
 }
 
+/// How wide in mm a class label can be before it runs past the legend's box (#3854): the room of
+/// one of `columns` columns in a box `box_mm` wide, less the gaps between columns, the patch (which
+/// is `patch_width` points at the default text size) and the indent of the label's text, in a
+/// legend whose text is `text_size` points. A point layer's larger symbols and a fit that shrinks
+/// the text change it; this is the start a width is offered from. Never below 0.
+pub fn legend_wrap_room_mm(box_mm: f64, columns: usize, text_size: f64, patch_width: f64) -> f64 {
+    let size = f64::from(legend_size(text_size));
+    let columns = columns.max(1) as f64;
+    let column = (box_mm * PT_PER_MM - f64::from(LEGEND_COLUMN_GAP) * size * (columns - 1.0)) / columns;
+    ((column - (patch_width + f64::from(class_indents(false).1)) * size) / PT_PER_MM).max(0.0)
+}
+
 /// The height in mm [`legend`] gives a title of one line above its rows, which [`legend_sizes_mm`]
 /// leaves out, in a legend whose text is `text_size` points (#2581).
 pub fn legend_title_mm(text_size: f64) -> f64 {

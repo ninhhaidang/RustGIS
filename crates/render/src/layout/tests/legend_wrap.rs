@@ -356,3 +356,21 @@ fn a_fit_that_breaks_no_name_tries_no_more_sizes_than_without_a_width() {
     };
     assert_eq!(measured(Some(2000.0)), measured(None));
 }
+
+/// The width offered to start a wrap from is the room a class label has: the box less the patch and
+/// the label's indent, and one column's share of it with several (#3854).
+#[test]
+fn the_wrap_room_is_what_a_label_has_in_its_column() {
+    let pt = rustgis_map::layout::LEGEND_TEXT_PT;
+    let patch = f64::from(LEGEND_SWATCH);
+    let (indent, gap) = (f64::from(class_indents(false).1), f64::from(LEGEND_COLUMN_GAP));
+    let near = |a: f64, b: f64| assert!((a - b).abs() < 1e-9, "{a} against {b}");
+    near(legend_wrap_room_mm(60.0, 1, pt, patch), 60.0 - (patch + indent) / PT_PER_MM);
+    near(legend_wrap_room_mm(80.0, 2, pt, patch), (80.0 * PT_PER_MM - gap) / 2.0 / PT_PER_MM - (patch + indent) / PT_PER_MM);
+    // A patch and indent twice the size take twice as much of the box, so the room is less.
+    let big = legend_wrap_room_mm(60.0, 1, pt * 2.0, patch);
+    assert!(big < legend_wrap_room_mm(60.0, 1, pt, patch), "{big}");
+    // No column count of 0, and never a negative room in a box the patch fills.
+    near(legend_wrap_room_mm(60.0, 0, pt, patch), legend_wrap_room_mm(60.0, 1, pt, patch));
+    assert_eq!(legend_wrap_room_mm(2.0, 1, pt, patch), 0.0);
+}

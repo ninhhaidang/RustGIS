@@ -7,11 +7,11 @@ use crate::RustGisApp;
 use crate::widgets::Dragged;
 use egui::{Ui, vec2};
 use rustgis_engine::map::layout::{
-    Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, Layout, LegendFit, LegendLevel,
-    LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
+    Element, ElementKind, INK, LEGEND_LEVEL_SIZE, LEGEND_PATCH_HEIGHT_RANGE, LEGEND_PATCH_WIDTH_RANGE, LEGEND_WRAP_RANGE, Layout,
+    LegendFit, LegendLevel, LegendPatchShape, LegendSizes, MAX_LEGEND_COLUMNS,
 };
 use rustgis_engine::map::{Drawn, Rgba};
-use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place};
+use rustgis_engine::render::layout::{class_row_labels, legend_lists, legend_place, legend_wrap_room_mm};
 use serde_json::{Value, json};
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -36,6 +36,7 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         patch_width,
         patch_height,
         patch_shape,
+        wrap_width,
         font,
         font_name,
         color,
@@ -213,6 +214,36 @@ pub(super) fn legend_property_rows(app: &mut RustGisApp, ui: &mut Ui, li: usize,
         .labelled_by(input_label.id)
         .on_hover_text(tl!("The shape of the patches of polygons, raster classes and layers without geometry"));
     ui.end_row();
+    // Long names and labels broken into lines (#3854); on, it starts at the room a class label has in
+    // its column, so what runs past the box breaks at once.
+    let input_label = ui.label(tl!("Wrap names"));
+    let mut wrap = wrap_width.is_some();
+    if ui
+        .checkbox(&mut wrap, "")
+        .labelled_by(input_label.id)
+        .on_hover_text(tl!("Break a layer name or class label wider than the wrap width into lines"))
+        .changed()
+    {
+        let room = legend_wrap_room_mm(e.w, drawn_columns(app, li, e), *text_size, *patch_width);
+        let width = if wrap { room.clamp(*LEGEND_WRAP_RANGE.start(), *LEGEND_WRAP_RANGE.end()) } else { 0.0 };
+        update(app, json!({"wrapWidth": width}));
+    }
+    ui.end_row();
+    if let Some(current) = *wrap_width {
+        let input_label = ui.label(tl!("Wrap width"));
+        let mut mm = current;
+        let drag = Dragged::lend(ui, drag_key("wrapWidth"), &mut mm);
+        let r = ui
+            .add(
+                egui::DragValue::new(&mut mm).update_while_editing(false).range(LEGEND_WRAP_RANGE).speed(0.5).max_decimals(1).suffix(" mm"),
+            )
+            .labelled_by(input_label.id)
+            .on_hover_text(tl!("How wide a name or label may be before it is broken into lines"));
+        if drag.settled(ui, &r, &mut mm) && (mm - current).abs() > 1e-6 {
+            update(app, json!({"wrapWidth": mm}));
+        }
+        ui.end_row();
+    }
     // Its names' and labels' points; the title, rows and swatches follow (#2581).
     if let Some(pt) = text_size_row(ui, tl!("Text size"), drag_key("textSize"), *text_size) {
         update(app, json!({"textSize": pt}));
@@ -368,6 +399,28 @@ fn label_box(app: &mut RustGisApp, ui: &mut Ui, key: &DraftKey, current: &str, h
         app.layout.typing.insert(key.clone(), buf);
     }
     None
+}
+
+/// How many columns a legend's rows are drawn in, as far as its settings say: one for each class in
+/// one row (#3487, which has no limit), one more than its column breaks (#3445) else, its `columns`
+/// otherwise. Counted over every class a layer can list, so with some left out it is more than are
+/// drawn and the room per column less. A fit that adds columns (adjust columns, or columns and
+/// size) picks its own count when it is drawn, which this doesn't know: the start is then wider
+/// than the room its columns have.
+fn drawn_columns(app: &RustGisApp, li: usize, e: &Element) -> usize {
+    let ElementKind::Legend { frame, exclude, one_row, column_breaks, columns, .. } = &e.kind else { return 1 };
+    if *one_row {
+        let map = app.session.project.layouts.get(li).and_then(|l| l.element(*frame)).and_then(|f| match &f.kind {
+            ElementKind::MapFrame { map, .. } => app.session.project.maps.iter().find(|m| m.name.eq_ignore_ascii_case(map)),
+            _ => None,
+        });
+        let Some(map) = map else { return *columns };
+        let left_out = |name: &str| exclude.iter().any(|x| x.eq_ignore_ascii_case(name));
+        let layers = map.layers.iter().filter(|l| legend_lists(l) && !left_out(&l.name)).map(|l| class_row_labels(l).len().max(1));
+        let tiles = map.tiles.iter().filter(|t| !t.legends.is_empty() && !left_out(&t.name)).map(|_| 1);
+        return layers.chain(tiles).sum::<usize>().max(1);
+    }
+    if column_breaks.is_empty() { *columns } else { (column_breaks.len() + 1).min(MAX_LEGEND_COLUMNS) }
 }
 
 /// The layers a legend lists, below the grid.
