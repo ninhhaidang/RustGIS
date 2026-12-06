@@ -308,6 +308,7 @@ fn class(
         placement,
         other_positions: false,
         stack: false,
+        min_size: None,
         italic,
         font,
         halo_color,

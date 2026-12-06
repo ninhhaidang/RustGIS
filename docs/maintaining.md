@@ -244,6 +244,10 @@ A label class stacking (`labels.placement` with `"stack": true`) requires `label
 a saved style or a saved `labels.placement` step: an older reader would keep its labels on one line
 and save the layer again without the setting, or run the step without it.
 
+A label class with a minimum size (`labels.placement` with a `minSize`) requires `label-shrink`, in
+a layer, a saved style or a saved `labels.placement` step: an older reader would leave out the labels
+that don't fit at their size and save the layer again without the setting, or run the step without it.
+
 Projects and map files with a tile layer drawn nearest (`map.setTiles` with `"resampling":
 "nearest"`) require `tile-resampling`, so an older reader refuses them instead of drawing the layer
 blended and saving it again without the setting. So do projects with a saved `map.addTiles` or

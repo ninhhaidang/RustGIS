@@ -430,3 +430,20 @@ fn round_a_polygon_a_place_in_view_only_on_two_lines_is_tried_on_two() {
     }
     assert!(there, "tried left of the box on two lines");
 }
+
+/// A minimum size a file holds for a polygon layer (the command refuses it) leaves its labels as they
+/// were: polygons don't shrink in this part (#3898).
+#[test]
+fn a_polygons_label_is_not_shrunk() {
+    let v = view();
+    for stack in [false, true] {
+        let (mut m, id) = area(NAME, WIDE_AREA);
+        class(&mut m, id).stack = stack;
+        class(&mut m, id).size = 12.0;
+        block_the_end(&mut m, &v, NAME);
+        let without = placed(&mut m, &v, NAME);
+        class(&mut m, id).min_size = Some(6.0);
+        assert_eq!(placed(&mut m, &v, NAME), without, "stack {stack}");
+        assert!(without.is_none_or(|l| (l.size - 12.0).abs() < 0.01));
+    }
+}

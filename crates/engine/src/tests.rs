@@ -68,6 +68,7 @@ mod plugin_summaries;
 mod heat_map;
 #[path = "tests/label_obstacles.rs"]
 mod label_obstacles;
+mod label_shrink;
 mod label_stack;
 
 #[path = "tests/scan_gps.rs"]

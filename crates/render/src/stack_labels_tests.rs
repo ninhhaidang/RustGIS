@@ -305,7 +305,12 @@ fn offer(places: &[(f32, LabelPlacement)]) -> Candidate {
     let mut l = label(NAME, 100.0, None, 0.0);
     l.y = 100.0;
     let alternatives = places.iter().map(|&(x, way)| LabelPlace { way: Some(way), ..LabelPlace::from((x, 100.0)) }).collect();
-    Candidate { alternatives, stack: Some(LabelPlacement::Center), ..(l, 1.0, (1, 0, 0, 0)).into() }
+    Candidate {
+        alternatives,
+        way: Some(LabelPlacement::Center),
+        forms: Forms { two: true, smaller: None },
+        ..(l, 1.0, (1, 0, 0, 0)).into()
+    }
 }
 
 fn blocker(x: f32) -> PlacedLabel {
@@ -352,7 +357,7 @@ fn a_stacked_twin_is_still_a_duplicate() {
         priority,
         key,
         remove_duplicates: Some(500.0),
-        stack: None,
+        way: None,
         label: PlacedLabel { x: 300.0, y: 100.0, ..label(NAME, 300.0, None, 0.0) },
         ..offer(&[])
     };
@@ -371,7 +376,7 @@ fn a_stacked_twin_is_still_a_duplicate() {
 fn a_tilted_view_stacks_by_the_place_that_is_left() {
     let c = offer(&[(250.0, LabelPlacement::Right), (300.0, LabelPlacement::Left)]);
     let c = tilt_candidate(c, &|x, y| (x > 200.0).then_some((x, y))).unwrap();
-    assert_eq!((c.label.x, c.stack), (250.0, Some(LabelPlacement::Right)));
+    assert_eq!((c.label.x, c.way), (250.0, Some(LabelPlacement::Right)));
     assert_eq!(c.alternatives.iter().map(|p| p.way).collect::<Vec<_>>(), [Some(LabelPlacement::Left)]);
 }
 
@@ -448,3 +453,4 @@ fn a_locked_place_on_one_line_never_comes_back_on_two() {
 }
 
 mod polygons;
+mod shrink;

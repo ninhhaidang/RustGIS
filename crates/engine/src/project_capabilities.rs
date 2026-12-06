@@ -192,6 +192,8 @@ fn style_capabilities(styles: &[super::StyleItem]) -> Vec<&'static str> {
         (labels().any(|c| c.remove_duplicates.is_some()), "label-duplicates"),
         // And stacking (#3779).
         (labels().any(|c| c.stack), "label-stack"),
+        // And smaller sizes (#3898).
+        (labels().any(|c| c.min_size.is_some()), "label-shrink"),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -538,6 +540,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("label-clearance", command_clears_labels),
     ("label-duplicates", command_removes_duplicate_labels),
     ("label-stack", command_stacks_labels),
+    ("label-shrink", command_shrinks_labels),
     ("layer-raster-mask", command_masks_by_raster),
     ("tile-resampling", command_resamples_tiles),
     ("tile-style-file", command_adds_style_file),
@@ -796,6 +799,16 @@ fn command_stacks_labels(id: &str, params: &Value) -> bool {
     match id {
         "labels.placement" => params.get("stack").and_then(Value::as_bool) == Some(true),
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_stacks_labels)),
+        _ => false,
+    }
+}
+
+/// A saved `labels.placement` that gives a class a minimum size (#3898): an older reader runs it
+/// without the key, saying nothing, so a label that doesn't fit would be left out.
+fn command_shrinks_labels(id: &str, params: &Value) -> bool {
+    match id {
+        "labels.placement" => params.get("minSize").and_then(crate::cmd::labels::number).is_some(),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_shrinks_labels)),
         _ => false,
     }
 }
@@ -2515,6 +2528,12 @@ fn stacks_labels(layer: &Layer) -> bool {
     layer.labels.in_order().any(|c| c.stack)
 }
 
+/// Whether a layer's label classes have a minimum size (#3898): an older reader would drop it, and
+/// place and save the labels at their size only.
+fn shrinks_labels(layer: &Layer) -> bool {
+    layer.labels.in_order().any(|c| c.min_size.is_some())
+}
+
 /// A Unique Values class order kept as listed (#3319).
 const UNIQUE_KEEP_ORDER: &str = "unique-keep-order";
 
@@ -2579,6 +2598,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (label_clearance(layer), "label-clearance"),
         (removes_duplicate_labels(layer), "label-duplicates"),
         (stacks_labels(layer), "label-stack"),
+        (shrinks_labels(layer), "label-shrink"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
     ]
@@ -2610,6 +2630,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut offline_area_id, mut paper, mut native, mut guided, mut weighed, mut cleared, mut deduped, mut stacked) =
         (false, false, false, false, false, false, false, false);
     let mut obstructing = false;
+    let mut shrunk = false;
     let mut dbf_encoding = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
@@ -2631,6 +2652,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         cleared |= map.layers.iter().any(label_clearance);
         deduped |= map.layers.iter().any(removes_duplicate_labels);
         stacked |= map.layers.iter().any(stacks_labels);
+        shrunk |= map.layers.iter().any(shrinks_labels);
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
@@ -2723,6 +2745,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (cleared, "label-clearance"),
         (deduped, "label-duplicates"),
         (stacked, "label-stack"),
+        (shrunk, "label-shrink"),
         (crisp, "tile-resampling"),
         (style_file, "tile-style-file"),
         (offline_area_id, "offline-map-area-id"),
@@ -4120,6 +4143,7 @@ mod tests {
             (&["label-clearance"], "labels.placement", json!({"clearance": 9})),
             (&["label-duplicates"], "labels.placement", json!({"removeDuplicates": 20})),
             (&["label-stack"], "labels.placement", json!({"stack": true})),
+            (&["label-shrink"], "labels.placement", json!({"minSize": 6})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
             (&["tile-style-file"], "map.addTiles", json!({"url": "/data/maps/style.json"})),
             (&["layout-page-color"], "layout.page", json!({"color": "#0B1B2B"})),

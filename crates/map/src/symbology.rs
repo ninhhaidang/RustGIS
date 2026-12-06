@@ -3082,6 +3082,10 @@ pub struct LabelClass {
     /// #3779). Off by default: placed so, it may take the place another label has today.
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
     pub stack: bool,
+    /// A point's label that fits nowhere at its size tries smaller ones down to this (points,
+    /// within [`LABEL_SIZE`]; #3898). None keeps its size.
+    #[serde(default, deserialize_with = "de_label_min_size", skip_serializing_if = "Option::is_none")]
+    pub min_size: Option<f32>,
     /// Slanted (an italic face where the font has one).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub italic: bool,
@@ -3583,6 +3587,17 @@ fn de_label_duplicates<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<
     Ok(lenient::<D, f64>(d)?.map(label_duplicates))
 }
 
+/// A smallest label size, held to [`LABEL_SIZE`]; off for NaN or infinity (which no JSON number
+/// holds).
+pub fn label_min_size(v: f64) -> Option<f32> {
+    v.is_finite().then(|| v.clamp(*LABEL_SIZE.start(), *LABEL_SIZE.end()) as f32)
+}
+
+/// Off when it isn't a number (or is null).
+fn de_label_min_size<'de, D: serde::Deserializer<'de>>(d: D) -> Result<Option<f32>, D::Error> {
+    Ok(lenient::<D, f64>(d)?.and_then(label_min_size))
+}
+
 fn is_no_offset(o: &[f32; 2]) -> bool {
     *o == [0.0; 2]
 }
@@ -3994,6 +4009,7 @@ impl LabelClass {
             placement: LabelPlacement::Auto,
             other_positions: false,
             stack: false,
+            min_size: None,
             italic: false,
             font: None,
             halo_color: None,
