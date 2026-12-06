@@ -3830,7 +3830,7 @@ fn gpu_turned(
     // budget takes, and the view is drawn on the CPU.
     // A masked layer's mask that can't be read sends the frame to the CPU, whose frame reports it
     // (`extrusions_tilted`), rather than its features dropping out unsaid.
-    let standing = standing(map, view, 0.0, None, full_res_rasters, failed_source)?;
+    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, true, full_res_rasters, failed_source)?;
     for cmd in extrusion_cmds(&extruded_shapes_with(map, view, &standing, env), origin)? {
         cmds.push(cmd);
         clips.push(CmdClip::ALL);
@@ -4075,7 +4075,7 @@ pub struct ExtrudedShape {
 /// or read, or the frame was stopped (see `cancel`): no shapes rather than the rest without that
 /// layer's.
 pub fn extruded_shapes(map: &mut Map, view: &View) -> Option<Vec<ExtrudedShape>> {
-    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, false, &mut None)?;
+    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, false, false, &mut None)?;
     Some(extruded_shapes_with(map, view, &standing, &Env::default()))
 }
 
@@ -4087,7 +4087,7 @@ pub fn extruded_shapes(map: &mut Map, view: &View) -> Option<Vec<ExtrudedShape>>
 /// couldn't be allocated or read, or the drape was stopped (see `cancel`): a drape without those
 /// features isn't to be shown, the view's own frame drawing them and saying why.
 pub fn extruded_shapes_on_drape(map: &mut Map, view: &View, margin: f64, max_side: u32) -> Option<Vec<ExtrudedShape>> {
-    let standing = standing(map, view, margin, Some(max_side), false, &mut None)?;
+    let standing = standing(map, view, margin, Some(max_side), false, false, &mut None)?;
     Some(extruded_shapes_with(map, view, &standing, &Env::default()))
 }
 
@@ -4629,7 +4629,8 @@ fn markers_tilted(map: &Map, markers: &[UprightMarker], view: &View, pm: &mut Ca
 }
 
 /// How far the moving view's drape grows each band of a tilted view ([`render_tilt_drape`]), as a
-/// fraction of its size on every side: what [`extruded_shapes`] stands up past the view's edge.
+/// fraction of its size on every side: what [`extruded_shapes`] stands up past the view's edge,
+/// and the frames read a masked layer's ground to ([`standing`]).
 pub const TILT_DRAPE_MARGIN: f64 = 0.3;
 
 /// Which rows of each masked or swiped extruded layer stand up in a tilted view, by layer id
@@ -4700,11 +4701,12 @@ fn footprint_middle(g: &Geometry) -> Option<Coord> {
 /// and stands up, as every feature did before its ground was read, rather than reading a
 /// picture's edge. A feature across the mask's edge thus stands up whole or not at all.
 ///
-/// Each band is grown by `margin` (a fraction of its size on every side). A frame reads with
-/// none, so the swipe divider falls where its bands draw it; a moving view's drape with its own,
-/// as it draws its grown bands ([`render_tilt_drape`]), so a feature it shows past the view's edge
-/// reads its own ground. With `drape` (its `max_side`), each band is read with the camera that
-/// drape draws it with ([`drape_band`]), coarser past the size limit, so a layer drawn only at
+/// Each band is grown by `margin` (a fraction of its size on every side), so a middle just past
+/// the view's edge reads its own ground. A frame (`on_frame`) takes a middle in the view from the
+/// band's own, ungrown picture (the warp's ground is there), as it keeps the swipe divider where
+/// its bands draw it, on that picture; a moving view's drape doesn't, as it draws the
+/// divider on its grown bands ([`render_tilt_drape`]). With `drape` (its `max_side`), each band is
+/// read with the camera that drape draws it with ([`drape_band`]), coarser past the size limit, so a layer drawn only at
 /// some scales is judged at the scale its ground is drawn. Either way the masks are read at most
 /// [`STANDING_MASK_PX`] a side, which may be coarser than the band's picture (a drape's can be up
 /// to 8192 px): a middle within a few of the picture's pixels of the mask's edge may be read on
@@ -4725,6 +4727,7 @@ fn standing(
     view: &View,
     margin: f64,
     drape: Option<u32>,
+    on_frame: bool,
     full_res: bool,
     failed_source: &mut Option<u64>,
 ) -> Option<Standing> {
@@ -4812,7 +4815,8 @@ fn standing(
             sprites: Default::default(),
             bursts: Default::default(),
         };
-        let masks = layer_masks(map, &ctx, w, h, &flat, &key, band_scale, full_res, failed_source, Some(&ids))?;
+        let grown = if on_frame { margin } else { 0.0 };
+        let masks = layer_masks(map, &ctx, w, h, &flat, &key, band_scale, grown, full_res, failed_source, Some(&ids))?;
         for (id, mask) in &masks {
             let (Some(l), Some((_, at, shown))) = (map.layer(*id), reads.iter_mut().find(|(m, ..)| m == id)) else { continue };
             let data = mask.data();
@@ -4829,16 +4833,28 @@ fn standing(
                 if !(px.is_finite() && py.is_finite()) {
                     continue;
                 }
-                if !(0.0..f64::from(w)).contains(&px) || !(0.0..f64::from(h)).contains(&py) {
+                let (col, row) = view.camera.to_screen(p, view.width, view.height);
+                // A frame's ground is the band's own picture, inside the view: a middle there past
+                // the picture but in its grown part isn't on this band's ground, and one past the
+                // view reads the grown picture.
+                let held = on_frame && (0.0..view.width).contains(&col) && (0.0..view.height).contains(&row);
+                let edge = if held { margin / (1.0 + 2.0 * margin) } else { 0.0 };
+                let inside = |at: f64, n: u32| (f64::from(n) * edge..f64::from(n) * (1.0 - edge)).contains(&at);
+                if !inside(px, w) || !inside(py, h) {
                     // The warp's slack gives a middle on the far edge's row to the nearer band, whose
                     // picture may stop short of it: the next band, whose rows hold it, reads it.
-                    let (_, row) = view.camera.to_screen(p, view.width, view.height);
                     let next = usize::from(bi) + 1;
                     match u8::try_from(next) {
                         Ok(n) if rows.get(next).is_some_and(|(top, bottom)| row >= *top && row < *bottom) => *a = n,
-                        _ => *s = true,
+                        _ if held && (0.0..f64::from(w)).contains(&px) && (0.0..f64::from(h)).contains(&py) => {}
+                        _ => {
+                            *s = true;
+                            continue;
+                        }
                     }
-                    continue;
+                    if *a != bi {
+                        continue;
+                    }
                 }
                 let (x, y) = (px.floor() as usize, py.floor() as usize);
                 *s = data.get(y * w as usize + x).is_some_and(|a| *a >= 128);
@@ -4864,9 +4880,9 @@ fn extrusions_tilted(
     env: &Env,
     failed_source: &mut Option<u64>,
 ) -> Option<()> {
-    // Read on the frame's own bands, as the GPU frame's are, so the swipe divider falls where they
-    // draw it; a middle past them stands up.
-    let standing = standing(map, view, 0.0, None, full_res, failed_source)?;
+    // Read on the frame's own bands, as the GPU frame's are, grown past the view as the drape's are,
+    // with the swipe divider where the frame draws it; a middle past those stands up.
+    let standing = standing(map, view, TILT_DRAPE_MARGIN, None, true, full_res, failed_source)?;
     let scale = map.ground_res_at(&view.camera) / rustgis_geom::PIXEL_M;
     // Layers a hidden or out-of-scale group holds aren't drawn, as in `render_frame`.
     let held = map.held_by_group(scale);
@@ -5803,7 +5819,7 @@ fn render_frame(
     let n_layers = map.layers.len();
     // Masks: layers shown only inside another layer's polygons or where a raster's values say,
     // or left of the swipe divider.
-    let masks = layer_masks(map, &ctx, w, h, &flat, &key, scale, full_res_rasters, failed_source, None)?;
+    let masks = layer_masks(map, &ctx, w, h, &flat, &key, scale, 0.0, full_res_rasters, failed_source, None)?;
     // The lines point labels are turned square to (#2263), on the screen.
     // Of those held in another system, the ids, noted read once a label is squared to them.
     let mut square_held = std::collections::HashMap::new();
@@ -8774,8 +8790,11 @@ pub(crate) fn blend_mode(b: rustgis_map::effects::Blend) -> tiny_skia::BlendMode
 
 /// The mask of every masked or swiped layer (of those `only` names, when given): inside its mask
 /// layer's polygons, where its mask raster's values show it (#3147, `full_res` as rasters are
-/// drawn) and left of the swipe divider. `None` when a mask can't be allocated or its read failed;
-/// a failed read returns its source layer's identity through `failed_source`.
+/// drawn) and left of the swipe divider. `grown` is how far the picture reaches past the one the
+/// divider's fraction is of (a band's, grown on every side by that fraction of its size; 0 for the
+/// picture itself), so the divider keeps its place on the ground. `None` when a mask can't be
+/// allocated or its read failed; a failed read returns its source layer's identity through
+/// `failed_source`.
 fn layer_masks(
     map: &mut Map,
     ctx: &Ctx,
@@ -8784,6 +8803,7 @@ fn layer_masks(
     flat: &rustgis_map::projection::Flat,
     key: &str,
     scale: f64,
+    grown: f64,
     full_res: bool,
     failed_source: &mut Option<u64>,
     only: Option<&[u32]>,
@@ -8894,7 +8914,7 @@ fn layer_masks(
             }
         }
         if let Some(x) = swipe
-            && let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, (w as f64 * x) as f32, h as f32)
+            && let Some(r) = tiny_skia::Rect::from_xywh(0.0, 0.0, (w as f64 * (grown + x) / (1.0 + 2.0 * grown)) as f32, h as f32)
         {
             m.intersect_path(&PathBuilder::from_rect(r), FillRule::Winding, false, Transform::identity());
         }
@@ -17105,6 +17125,75 @@ mod tests {
         }
     }
 
+    /// A masked-out block whose middle is just below the view's edge, its walls rising into view,
+    /// doesn't stand in the frame (#3753), and the swipe divider stays where the frame's ground
+    /// draws it: a block left of it stands, one right of it doesn't.
+    #[test]
+    fn a_masked_out_block_just_below_the_view_doesnt_stand_in_the_frame() {
+        let c = Coord::new;
+        let camera = Camera { center: c(0.0, 0.0), res: 2_000.0, bearing: 0.0, pitch: 60.0 };
+        let view = View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
+        let band = view.camera.tilt_bands(view.width, view.height).remove(0);
+        let ext = band.camera.extent(band.width, band.height);
+        // The ground 310 rows down the screen, 10 points past its bottom edge.
+        let below = view.camera.to_map(200.0, 310.0, view.width, view.height);
+        let divider = ext.min_x + 0.3 * (ext.max_x - ext.min_x);
+        // A map with a block whose middle is `x` map units east on that row, and (`swiped`) the
+        // swipe divider 30% across, else a mask over ground the block isn't on.
+        let build = |x: Option<f64>, swiped: bool| {
+            let square = |x0: f64, x1: f64, y0: f64, y1: f64| {
+                Geometry::Polygon(vec![vec![vec![c(x0, y0), c(x1, y0), c(x1, y1), c(x0, y1), c(x0, y0)]]])
+            };
+            let mut m = Map::new("Map");
+            m.basemap = rustgis_map::Basemap::Blank;
+            let mut district = Dataset::new("district", GeometryType::Polygon, vec![]);
+            district.push(Some(square(-20.0, -19.0, 10.0, 11.0)), vec![]);
+            let district = m.add_dataset(district);
+            if let Some(l) = m.layer_mut(district) {
+                l.visible = false;
+            }
+            let mut d = Dataset::new("blocks", GeometryType::Polygon, vec![]);
+            if let Some(ll) = x.and_then(|x| m.flat().inverse(c(x, below.y))) {
+                d.push(Some(square(ll.x - 0.15, ll.x + 0.15, ll.y - 0.15, ll.y + 0.15)), vec![]);
+            }
+            let id = m.add_dataset(d);
+            if let Some(l) = m.layer_mut(id) {
+                l.extrusion = Some(rustgis_map::effects::Extrusion { height: 200_000.0, factor: 1.0, ..Default::default() });
+                if !swiped {
+                    l.mask = Some("district".into());
+                }
+            }
+            if swiped {
+                m.swipe = Some((id, 0.3));
+            }
+            (m, id)
+        };
+        let bytes = |m: &mut Map| render(m, &view).unwrap().pixmap.data().to_vec();
+        let res = band.camera.res;
+        // Masked out, its middle past the bottom edge: the frame is the frame with no block.
+        let (mut none, _) = build(None, false);
+        let (mut out, id) = build(Some(0.0), false);
+        let (flat, key) = (out.flat(), out.projection.code());
+        let middle = out.layer_mut(id).and_then(|l| l.projected_in(&flat, &key).iter().next().flatten().and_then(footprint_middle));
+        let sy = view.camera.to_screen(middle.unwrap(), view.width, view.height).1;
+        assert!((300.0..330.0).contains(&sy), "just below the view's edge: {sy}");
+        assert!(bytes(&mut out) == bytes(&mut none), "the masked-out block stands up");
+        // Its walls do reach the view: with no mask the block changes the frame.
+        let mut unmasked = out.clone();
+        if let Some(l) = unmasked.layer_mut(id) {
+            l.mask = None;
+        }
+        assert!(bytes(&mut unmasked) != bytes(&mut none), "the unmasked block's walls rise into view");
+        // Not covered: a middle beside the edge (a wall doesn't lean in from there) and one past the
+        // grown picture, which stands up by design (`a_middle_past_the_bands_picture_stands_up`).
+        // Swiped: left of the divider it stands up and right of it it doesn't.
+        let (mut bare, _) = build(None, true);
+        let (mut left, _) = build(Some(divider - 10.0 * res), true);
+        let (mut right, _) = build(Some(divider + 10.0 * res), true);
+        assert!(bytes(&mut left) != bytes(&mut bare), "the block left of the divider stands up");
+        assert!(bytes(&mut right) == bytes(&mut bare), "the block right of the divider doesn't stand up");
+    }
+
     /// Which blocks stand up is what the tilted ground shows at each one's middle (#3333): with the
     /// map turned and the swipe divider off the middle, where the bands' pictures each put the
     /// divider elsewhere on the ground, each middle is read in the band the view shows there. The
@@ -17135,7 +17224,7 @@ mod tests {
         if let Some(l) = m.layer_mut(id) {
             l.extrusion = Some(rustgis_map::effects::Extrusion { height: 1_000.0, factor: 1.0, ..Default::default() });
         }
-        let shown = standing(&mut m, &view, 0.0, None, false, &mut None).unwrap().remove(&id).unwrap();
+        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &mut None).unwrap().remove(&id).unwrap();
         // The middles on the map's projection, as `standing` reads them.
         let middles: Vec<Coord> = m.layer(id).unwrap().projected_cache().iter().map(|g| g.and_then(footprint_middle).unwrap()).collect();
         assert_eq!(middles.len(), 900);
@@ -17226,7 +17315,7 @@ mod tests {
         }
         let camera = Camera { center: c(0.0, 0.0), res: 2_000.0, bearing: 0.0, pitch: 40.0 };
         let view = View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
-        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, false, &mut None).unwrap().remove(&id).unwrap();
+        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, false, false, &mut None).unwrap().remove(&id).unwrap();
         assert_eq!(shown, vec![false, true], "the block in view reads its ground; the one far past it stands");
     }
 
@@ -17264,10 +17353,83 @@ mod tests {
             l.extrusion = Some(rustgis_map::effects::Extrusion { height: 10.0, factor: 1.0, ..Default::default() });
             l.mask = Some("district".into());
         }
-        let shown = standing(&mut m, &view, 0.0, None, false, &mut None).unwrap().remove(&id).unwrap();
+        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &mut None).unwrap().remove(&id).unwrap();
         let standing_up: Vec<f64> = shown.iter().zip(&on_screen).filter(|(s, _)| **s).map(|(_, sy)| *sy).collect();
         assert!(on_screen.len() > 1000, "{} blocks", on_screen.len());
         assert!(standing_up.is_empty(), "{} stand on hidden ground, at rows {standing_up:?}", standing_up.len());
+    }
+
+    /// A middle on a row the warp's slack gives to the next band is read in that band, whose ground
+    /// the frame shows there, though the nearer band's grown picture holds it too (#3753): with the
+    /// swipe divider where the bands' pictures each put it elsewhere on the ground, every middle
+    /// by a band boundary reads what the frame draws there.
+    #[test]
+    fn a_middle_by_a_band_boundary_reads_the_swipe_of_the_band_the_frame_shows() {
+        let c = Coord::new;
+        let mut m = Map::new("Map");
+        m.basemap = rustgis_map::Basemap::Blank;
+        let camera = Camera { center: c(0.0, 0.0), res: 2_000.0, bearing: 0.0, pitch: 65.0 };
+        let view = View { width: 400.0, height: 300.0, pixels_per_point: 1.0, camera, sky: false };
+        // Overlapping blocks, a middle on each half row just above each boundary (the slack, past the
+        // nearer band's own picture), across the divider.
+        let mut d = Dataset::new("blocks", GeometryType::Polygon, vec![]);
+        let mut at = Vec::new();
+        for band in view.camera.tilt_bands(view.width, view.height).iter().take(7) {
+            let edge = view.camera.depth_y(band.depth.1, view.height);
+            for r in -8..=-1 {
+                for k in 1..100 {
+                    let (sx, sy) = (f64::from(k) * 4.0, edge + f64::from(r) * 0.5);
+                    let p = view.camera.to_map(sx, sy, view.width, view.height);
+                    let Some(ll) = p.is_finite().then(|| m.flat().inverse(p)).flatten() else { continue };
+                    let h = 0.4;
+                    d.push(
+                        Some(Geometry::Polygon(vec![vec![vec![
+                            c(ll.x - h, ll.y - h),
+                            c(ll.x + h, ll.y - h),
+                            c(ll.x + h, ll.y + h),
+                            c(ll.x - h, ll.y + h),
+                            c(ll.x - h, ll.y - h),
+                        ]]])),
+                        vec![],
+                    );
+                    at.push((sx, sy));
+                }
+            }
+        }
+        let id = m.add_dataset(d);
+        m.swipe = Some((id, 0.3));
+        let flat = render(&mut m, &view).unwrap().pixmap;
+        let mut bare = m.clone();
+        if let Some(l) = bare.layer_mut(id) {
+            l.visible = false;
+        }
+        let ground = render(&mut bare, &view).unwrap().pixmap;
+        if let Some(l) = m.layer_mut(id) {
+            l.extrusion = Some(rustgis_map::effects::Extrusion { height: 1_000.0, factor: 1.0, ..Default::default() });
+        }
+        let shown = standing(&mut m, &view, TILT_DRAPE_MARGIN, None, true, false, &mut None).unwrap().remove(&id).unwrap();
+        let (w, h) = (flat.width() as i64, flat.height() as i64);
+        let (mut checked, mut wrong) = (0, Vec::new());
+        for (k, (sx, sy)) in at.iter().enumerate() {
+            let (x, y) = (sx.floor() as i64, sy.floor() as i64);
+            let painted: Vec<bool> = (-4..=4)
+                .map(|dx| (x + dx, y))
+                .filter(|(x, y)| (0..w).contains(x) && (0..h).contains(y))
+                .map(|(x, y)| {
+                    let i = (y * w + x) as usize;
+                    flat.pixels().get(i) != ground.pixels().get(i)
+                })
+                .collect();
+            if painted.len() < 9 || painted.iter().any(|q| *q != painted[0]) {
+                continue;
+            }
+            checked += 1;
+            if shown.get(k).copied() != Some(painted[0]) {
+                wrong.push((*sx, *sy, painted[0]));
+            }
+        }
+        assert!(checked > 300, "{checked} middles on clear ground");
+        assert!(wrong.is_empty(), "{} of {checked} read against their ground: {:?}", wrong.len(), wrong.get(..5.min(wrong.len())));
     }
 
     /// A drape past its size limit draws its bands coarser ([`drape_band`]): a masked layer drawn

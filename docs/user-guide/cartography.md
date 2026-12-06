@@ -1086,8 +1086,8 @@ range); **Aggregation** draws points as hexagon or square bins coloured by count
 oblique view on an untilted flat map and in perspective on a tilted map; the globe draws the
 polygons flat. See [Rotating and tilting the map](maps.md#navigating). On a tilted map, a masked or
 swiped layer's extrusions stand up only where its ground shows them, each by the ground at its
-footprint's middle: a building across the mask's edge or the swipe divider stands up whole or not
-at all.
+footprint's middle, read on a margin of about 30% of each band's picture past the view's edge: a
+building across the mask's edge or the swipe divider stands up whole or not at all.
 
 **Aggregation › Heat Map** draws a point layer's density: each point spreads its weight over a disc
 with a quartic kernel, and the sums are coloured on a colour ramp whose lowest fifth fades in from
