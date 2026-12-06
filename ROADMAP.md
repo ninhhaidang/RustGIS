@@ -145,9 +145,7 @@ Big layers work, or say plainly where they stop
   ([#891](https://github.com/opengeos/RustGIS/issues/891)).
 - Waiting on upstream releases: Control-click menus on macOS
   ([#707](https://github.com/opengeos/RustGIS/issues/707)) and asking to save on ⌘Q
-  ([#966](https://github.com/opengeos/RustGIS/issues/966)), both on winit; FlatGeobuf export in
-  the web app, on a `flatgeobuf` crate release
-  ([#1111](https://github.com/opengeos/RustGIS/issues/1111)).
+  ([#966](https://github.com/opengeos/RustGIS/issues/966)), both on winit.
 - Docs: a pass over the user guide and the comparison pages against the app today, and short task
   tutorials for newcomers: buffer, select and export a list; edit a layer and save the result; a
   print layout _(open)_.

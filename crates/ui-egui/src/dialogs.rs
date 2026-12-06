@@ -1135,11 +1135,10 @@ pub const EXPORT_FORMATS: &[(&str, &str)] = &[
 pub const GPKG_MODES: &[(&str, &str)] =
     &[("newFile", "A new GeoPackage"), ("addTable", "A new table in a GeoPackage"), ("replaceTable", "A table replaced in a GeoPackage")];
 
-/// The formats Export Features offers: all of [`EXPORT_FORMATS`] on the desktop. The web app
-/// leaves out GeoPackage, written with SQLite, and FlatGeobuf, whose writer needs a temporary
-/// file; the browser has neither.
+/// The formats Export Features offers: all of [`EXPORT_FORMATS`] on the desktop, and all
+/// except GeoPackage in the web app.
 pub(crate) fn export_formats(web: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    EXPORT_FORMATS.iter().filter(move |(_, e)| !(web && matches!(*e, "gpkg" | "fgb")))
+    EXPORT_FORMATS.iter().filter(move |(_, e)| !(web && *e == "gpkg"))
 }
 
 /// The formats Export Table offers: [`export_formats`], less, for a table without geometry,
@@ -5391,11 +5390,10 @@ mod tests {
         assert_ne!(tiled, map_stamp(&map));
     }
 
-    /// The web app's Export Features offers only formats it can write: no GeoPackage (SQLite) or
-    /// FlatGeobuf (whose writer needs a temporary file; choosing it aborted the app). The
-    /// dialog's own Format list is opened and read, as a user would.
+    /// The web app's Export Features offers FlatGeobuf and leaves GeoPackage to the desktop.
+    /// Open the dialog's Format list to check the choices users see.
     #[test]
-    fn the_web_export_dialog_offers_no_geopackage_or_flatgeobuf() {
+    fn the_web_export_dialog_offers_flatgeobuf_but_no_geopackage() {
         use egui_kittest::kittest::Queryable;
         for web in [true, false] {
             let mut app = RustGisApp::with_sample();
@@ -5417,11 +5415,11 @@ mod tests {
             h.run_steps(4);
             let offered = |label: &str| h.query_all_by_label(label).count() > 0;
             assert!(offered("GeoParquet") && offered("KML"), "web {web}: the Format list is open");
-            assert_eq!(offered("FlatGeobuf"), !web, "web {web}");
+            assert!(offered("FlatGeobuf"), "web {web}");
             assert_eq!(offered("GeoPackage"), !web, "web {web}");
         }
         let web: Vec<&str> = export_formats(true).map(|(_, e)| *e).collect();
-        assert_eq!(web, ["geojson", "parquet", "shp", "csv", "kml", "kmz", "gpx"]);
+        assert_eq!(web, ["geojson", "parquet", "shp", "fgb", "csv", "kml", "kmz", "gpx"]);
     }
 
     /// Export Table opened with no table named takes the last added; picking another renames a

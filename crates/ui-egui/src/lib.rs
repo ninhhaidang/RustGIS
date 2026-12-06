@@ -6563,9 +6563,7 @@ impl RustGisApp {
                 let annotation_export = id == "ui.annotationExport";
                 let table = id == "ui.exportTable";
                 let id = if table { self.export_table_target(p)? } else { self.export_target(p)? };
-                // Any format the dialog offers here (`dialogs::export_formats`): not GeoPackage or
-                // FlatGeobuf, which the command refuses in the browser. A Shapefile, several files,
-                // goes in a zip.
+                // A Shapefile is downloaded as a zip containing all its component files.
                 let ext = p.get("format").and_then(Value::as_str).unwrap_or("geojson").to_ascii_lowercase();
                 rustgis_engine::cmd::share::gpkg_table(p, &ext)?;
                 let name = self.export_file_name(id, if ext == "shp" { "zip" } else { &ext }, table, annotation_export)?;

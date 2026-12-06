@@ -81,7 +81,7 @@ A feature with a place that can't be given in the system written (one far past w
 layer's own system reaches, exported in WGS 84) is written without its geometry, and the export
 says how many; a format that holds only features with geometry leaves it out. Copy, Data
 Interop, the shared web map, web layer, geodata service and locator, 3D files and the mobile
-map package do the same. The web app downloads every format but GeoPackage and FlatGeobuf. **Data › Export** also writes
+map package do the same. The web app downloads every format except GeoPackage. **Data › Export** also writes
 rasters to GeoTIFF, and **Data Interop** converts layers to KML, GPX or CSV with WKT. Layouts, reports and
 presentations export from their own tabs and panes (see [Layouts and Reports](layouts.md)).
 
@@ -135,7 +135,7 @@ A downloaded file can't be written again, so:
 - `raster.project`, `raster.rasterize`, `raster.mosaic` and `raster.georeference` refuse a
   `path`, which the new layer would read: leave it out, then export the layer.
 
-GeoPackage and FlatGeobuf, a tile layer as a raster, an orbit, a block, animations, the time
+GeoPackage, a tile layer as a raster, an orbit, a block, animations, the time
 slider's steps, `layout.publication`'s `coverage` image and publishing to a source need the
 desktop app; for a field package, use **Package for the Field** on the ribbon.
 

@@ -90,6 +90,7 @@ fn a_browser_export_by_path_downloads_the_desktops_file_and_says_the_same() {
         ("share.exportLayer", json!({"layer": "Places"}), "z.csv", true),
         ("share.exportLayer", json!({"layer": "Places"}), "z.zip", true),
         ("share.exportLayer", json!({"layer": "Places", "crs": "EPSG:3857"}), "z.parquet", true),
+        ("share.exportLayer", json!({"layer": "Places"}), "z.FGB", true),
         ("share.exportLayer", json!({"layer": "Places"}), "z.kml", true),
         ("share.exportLayer", json!({"layer": "Places"}), "z.kmz", true),
         ("share.exportLayer", json!({"layer": "Places"}), "z.gpx", true),
@@ -205,9 +206,8 @@ fn a_browser_export_says_when_its_download_is_named_otherwise() {
 
 /// What the browser can't write: the command, its path, and what its refusal says to do.
 const REFUSED: &[(&str, &str, &str)] = &[
-    ("share.exportLayer", "z.gpkg", "can't write GeoPackage or FlatGeobuf files; export to .geojson"),
-    ("share.exportLayer", "z.FGB", "can't write GeoPackage or FlatGeobuf files; export to .geojson"),
-    ("share.exportTable", "rows.gpkg", "can't write GeoPackage or FlatGeobuf files; export to .geojson"),
+    ("share.exportLayer", "z.gpkg", "can't write GeoPackage files; export to .geojson"),
+    ("share.exportTable", "rows.gpkg", "can't write GeoPackage files; export to .geojson"),
     ("share.exportLayer", "out/", "this one has none"),
     ("share.exportMap", "..", "this one has none"),
     ("offline.package", "site.rgisfield", "use Package for the Field on the ribbon"),

@@ -12,6 +12,7 @@ type Failure = Rc<RefCell<Option<io::Error>>>;
 pub(super) struct Reader<R> {
     inner: FgbReader<Guard<R>>,
     failure: Failure,
+    empty_index: bool,
 }
 
 impl<R: Read + Seek> Reader<R> {
@@ -37,8 +38,13 @@ impl<R: Read + Seek> Reader<R> {
         } else {
             0
         };
-        start.set(8 + h._tab.buf().len() as u64 + index);
-        Ok(Self { inner, failure })
+        let features_start = 8 + h._tab.buf().len() as u64 + index;
+        start.set(features_start);
+        // The writer advertises an index even when there are no features and writes no tree.
+        // The dependency now rejects a zero count with an index flag. Accept only a header
+        // that ends exactly at EOF, so an inconsistent header cannot hide feature data.
+        let empty_index = h.index_node_size() > 0 && h.features_count() == 0 && end == Some(features_start);
+        Ok(Self { inner, failure, empty_index })
     }
 
     /// The verified schema and file metadata, without exposing an unchecked selection.
@@ -48,31 +54,36 @@ impl<R: Read + Seek> Reader<R> {
 
     /// Selects a whole file, preserving errors from its first size prefix.
     pub(super) fn select_all(self) -> flatgeobuf::Result<Features<R>> {
-        Ok(Features { inner: self.inner.select_all()?, failure: self.failure, seen: 0 })
+        let kind = self.header().geometry_type();
+        let inner = if self.empty_index { None } else { Some(self.inner.select_all()?) };
+        Ok(Features { inner, kind, failure: self.failure, seen: 0 })
     }
 
     /// Selects indexed features; seeks reset the prefix boundary to the selected feature.
     pub(super) fn select_bbox(self, min_x: f64, min_y: f64, max_x: f64, max_y: f64) -> flatgeobuf::Result<Features<R>> {
-        Ok(Features { inner: self.inner.select_bbox(min_x, min_y, max_x, max_y)?, failure: self.failure, seen: 0 })
+        let kind = self.header().geometry_type();
+        let inner = Some(self.inner.select_bbox(min_x, min_y, max_x, max_y)?);
+        Ok(Features { inner, kind, failure: self.failure, seen: 0 })
     }
 }
 
 /// A selection that reports prefix failures rather than silently ending a read.
 pub(super) struct Features<R> {
     seen: usize,
-    inner: flatgeobuf::FeatureIter<Guard<R>, flatgeobuf::reader_trait::Seekable>,
+    inner: Option<flatgeobuf::FeatureIter<Guard<R>, flatgeobuf::reader_trait::Seekable>>,
+    kind: flatgeobuf::GeometryType,
     failure: Failure,
 }
 
 impl<R: Read + Seek> Features<R> {
     /// The dependency's selected feature count, used for stable IDs and sampling.
     pub(super) fn features_count(&self) -> Option<usize> {
-        self.inner.features_count()
+        self.inner.as_ref().map_or(Some(0), |inner| inner.features_count())
     }
 
     /// The file's geometry type, which the reader reads a feature as unless it is Unknown.
     pub(super) fn geometry_type(&self) -> flatgeobuf::GeometryType {
-        self.inner.header().geometry_type()
+        self.kind
     }
 
     /// Checks failures even when selection or advance swallowed them as end-of-file.
@@ -80,12 +91,13 @@ impl<R: Read + Seek> Features<R> {
         if let Some(e) = self.failure.borrow_mut().take() {
             return Err(e.into());
         }
-        self.inner.advance()?;
+        let Some(inner) = &mut self.inner else { return Ok(None) };
+        inner.advance()?;
         if let Some(e) = self.failure.borrow_mut().take() {
             return Err(e.into());
         }
-        let feature = self.inner.get();
-        if feature.is_none() && self.inner.features_count().is_some_and(|count| self.seen < count) {
+        let feature = FallibleStreamingIterator::get(&*inner);
+        if feature.is_none() && inner.features_count().is_some_and(|count| self.seen < count) {
             return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "a missing feature size prefix").into());
         }
         self.seen += usize::from(feature.is_some());
@@ -170,6 +182,20 @@ impl<R: Seek> Seek for Guard<R> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_indexed_file_must_end_at_its_header() {
+        let writer = flatgeobuf::FgbWriter::create("empty", flatgeobuf::GeometryType::Polygon).unwrap();
+        let mut bytes = Vec::new();
+        writer.write(&mut bytes).unwrap();
+        let mut iter = Reader::open(io::Cursor::new(&bytes)).unwrap().select_all().unwrap();
+        assert_eq!(iter.geometry_type(), flatgeobuf::GeometryType::Polygon);
+        assert_eq!(iter.features_count(), Some(0));
+        assert!(iter.next().unwrap().is_none());
+
+        bytes.push(0);
+        assert!(matches!(Reader::open(io::Cursor::new(&bytes)).unwrap().select_all(), Err(flatgeobuf::Error::NoIndex)));
+    }
 
     #[test]
     fn known_length_still_caps_feature_allocation() {
