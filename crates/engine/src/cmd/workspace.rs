@@ -257,35 +257,39 @@ pub fn commands() -> Vec<C> {
         // Offline areas.
         C::new("offline.download", "Download Map", "Data › Offline", offline_download).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"name"?: string, "extent"?: [minLon, minLat, maxLon, maxLat] (the map view when omitted)}"#),
-        C::new("offline.package", "Package for the Field", "Data › Offline", |s, p| {
-            let written = s.notice_mark();
-            let path = super::ps(p, "path").ok_or("path is required")?.to_string();
-            // Refused before the package, and its offline area, are made.
-            if s.downloads_files() {
-                return Err(format!(
-                    "{path}: the web app can't write a field package to a path, from a script or the Assistant either; use Package for the Field on the ribbon, which downloads it"
-                ));
-            }
-            super::field::not_the_project(s, std::path::Path::new(&path))?;
-            let had = s.project.offline_areas.len();
-            let (area, bytes, notes) = super::field::package_output(s, p)?;
-            if let Err(e) = rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes) {
-                super::field::forget_new_areas(s, had);
-                return Err(format!("{path}: {e}"));
-            }
-            for note in notes { s.say(note); }
-            // A return written spends its package (only a field project's own identity).
+        {
+            let command = C::new("offline.package", "Package for the Field", "Data › Offline", |s, p| {
+                let written = s.notice_mark();
+                let path = super::ps(p, "path").ok_or("path is required")?.to_string();
+                // Refused before the package, and its offline area, are made.
+                if s.downloads_files() {
+                    return Err(format!(
+                        "{path}: the web app can't write a field package to a path, from a script or the Assistant either; use Package for the Field on the ribbon, which downloads it"
+                    ));
+                }
+                super::field::not_the_project(s, std::path::Path::new(&path))?;
+                let had = s.project.offline_areas.len();
+                let (area, bytes, notes) = super::field::package_output(s, p)?;
+                if let Err(e) = rustgis_data::io::write_atomic(std::path::Path::new(&path), &bytes) {
+                    super::field::forget_new_areas(s, had);
+                    return Err(format!("{path}: {e}"));
+                }
+                for note in notes { s.say(note); }
+                // A return written spends its package (only a field project's own identity).
+                #[cfg(not(target_arch = "wasm32"))]
+                {
+                    let spent = super::field::spent_package(s);
+                    super::field::spend(s, spent);
+                }
+                s.retain_written_notices(written);
+                Ok(super::field::packaged(&path, &area, bytes.len()))
+            })
+            .roles(&[])
+            .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files));
             #[cfg(not(target_arch = "wasm32"))]
-            {
-                let spent = super::field::spent_package(s);
-                super::field::spend(s, spent);
-            }
-            s.retain_written_notices(written);
-            Ok(super::field::packaged(&path, &area, bytes.len()))
-        })
-        .roles(&[])
-        .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
-        .params(r#"{"path": "*.rgisfield", "name"?: offline area name, "extent"?: [minLon, minLat, maxLon, maxLat], "legacyReturn"?: "native User only: send an old ID-less field project saved as a plain project; its return requires explicit legacyArea confirmation at home"}"#),
+            let command = command.export("Package for the Field", super::field::export_work);
+            command.params(r#"{"path": "*.rgisfield", "name"?: offline area name, "extent"?: [minLon, minLat, maxLon, maxLat], "legacyReturn"?: "native User only: send an old ID-less field project saved as a plain project; its return requires explicit legacyArea confirmation at home"}"#)
+        },
         C::new("offline.bringBack", "Bring Back Edits", "Data › Offline", super::field::bring_back)
             .roles(&[])
             .effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))

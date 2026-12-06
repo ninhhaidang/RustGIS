@@ -69,7 +69,7 @@ fn sub(a: [f32; 3], b: [f32; 3]) -> [f32; 3] {
 
 /// `map.exportBlock`'s reading of the session (the path, the texture's size, a copy of the map
 /// with its block), and the work that writes the model: on a thread of its own from the app, with
-/// progress and Cancel, as an export is (`exports::IN_BACKGROUND`), since it waits for elevation
+/// progress and Cancel, since it waits for elevation
 /// tiles and draws a texture of up to 8192 pixels a side.
 pub(crate) fn export_work(s: &Session, p: &Value) -> Result<super::exports::Work, String> {
     // Refused where files are downloaded: the web app doesn't wait for elevation tiles ([`read_ground`]).

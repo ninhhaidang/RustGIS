@@ -694,8 +694,7 @@ fn styled_features(
     // Visible features with a geometry from `from` on: the ones the limit leaves out. Features past
     // the limit are never converted, so one that couldn't be placed is counted here too: it is left
     // out of the page either way. One pass over the rows, reading no coordinates and without a
-    // Cancel check, like the rest of this command, which runs on the UI thread (not in
-    // `exports::IN_BACKGROUND`).
+    // Cancel check, like the rest of this command, which runs on the UI thread.
     let left_out = |from: usize| {
         l.dataset.features.rows().enumerate().skip(from).filter(|(i, ft)| rows.get(*i) == Some(&true) && ft.geometry().is_some()).count()
     };
@@ -1304,8 +1303,8 @@ fn locator(
         if taken >= feature_limit {
             // A row without a place (`place`, as below) or a search term has no locator entry to
             // omit. Each row is looked at as the rows before the limit were, so the count is what
-            // the limit cut. Like the rest of share.locator, this pass runs on the UI thread (not
-            // in exports::IN_BACKGROUND) and has no Cancel check.
+            // the limit cut. Like the rest of share.locator, this pass runs on the UI thread
+            // and has no Cancel check.
             let mut unconverted = 0;
             *limited = ds
                 .features

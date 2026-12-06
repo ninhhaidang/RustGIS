@@ -161,7 +161,10 @@ pub(super) fn long_commands(boundaries: bool) {
     s.run("report.new", &json!({"layer": "Cities"})).unwrap();
     // A standalone table to export ranked and limited.
     s.run("layer.addDataText", &json!({"fileName": "ranks.csv", "text": "name,score\na,1\nb,3\n"})).unwrap();
-    let registered = crate::cmd::exports::IN_BACKGROUND.iter().map(|(c, ..)| *c).collect::<std::collections::BTreeSet<_>>();
+    let registered = crate::cmd::all()
+        .into_iter()
+        .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::Export { .. }).then_some(spec.id))
+        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(listed(&exports), registered, "add a new background export here");
     // Reuse the same origin and generation on every retry (each package's own identity is new, and
     // `comparable` blanks it). The open area includes a real streamed layer to exercise

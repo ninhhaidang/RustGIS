@@ -11,7 +11,11 @@ use rustgis_data::{Dataset, Feature, Field, FieldType, Geometry, GeometryType, V
 use serde_json::{Value, json};
 
 use super::write_notices::Files;
-use crate::{CmdResult, Project, Session};
+use crate::{CmdResult, OffTheWindow, Project, Session};
+
+fn declared_exports() -> impl Iterator<Item = &'static str> {
+    crate::cmd::all().into_iter().filter_map(|spec| matches!(spec.off_the_window, OffTheWindow::Export { .. }).then_some(spec.id))
+}
 
 /// A point layer, a standalone table and a raster, a layout and a report. A field name longer
 /// than a Shapefile holds and a NaN, which GeoJSON can't, give exports something to say.
@@ -105,8 +109,8 @@ fn a_browser_export_by_path_downloads_the_desktops_file_and_says_the_same() {
         ("report.export", json!({"report": "List", "dpi": 72}), "list.pdf", false),
     ];
     // A new export is listed here, or among those refused.
-    for (command, ..) in crate::cmd::exports::IN_BACKGROUND {
-        assert!(cases.iter().any(|c| c.0 == *command) || REFUSED.iter().any(|r| r.0 == *command), "{command}");
+    for command in declared_exports() {
+        assert!(cases.iter().any(|c| c.0 == command) || REFUSED.iter().any(|r| r.0 == command), "{command}");
     }
     for (command, params, file, same_bytes) in cases {
         let files = Files::new();
@@ -459,8 +463,8 @@ fn a_browser_export_over_the_limit_is_stopped_as_it_is_made() {
         ("report.export", json!({"report": "List", "dpi": 72}), "list.png", STOPPED),
         ("share.exportRaster", json!({"layer": "Made"}), "made.tif", MADE),
     ];
-    for (command, ..) in crate::cmd::exports::IN_BACKGROUND {
-        assert!(cases.iter().any(|c| c.0 == *command) || REFUSED.iter().any(|r| r.0 == *command), "{command}");
+    for command in declared_exports() {
+        assert!(cases.iter().any(|c| c.0 == command) || REFUSED.iter().any(|r| r.0 == command), "{command}");
     }
     let files = Files::new();
     let mut s = session(&files, true);
