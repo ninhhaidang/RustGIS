@@ -181,11 +181,12 @@ pub(super) fn file_places(l: &Layer) -> Option<Vec<std::path::PathBuf>> {
 
 /// Readers with a single file or a fixed set of companion paths.
 pub(super) fn direct_file_places(path: &std::path::Path) -> Option<Vec<std::path::PathBuf>> {
+    use rustgis_data::formats::{LinkedFiles, by_extension};
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
-    match ext.as_str() {
-        "geojson" | "json" | "fgb" | "parquet" | "geoparquet" | "las" | "laz" => Some(vec![path.to_path_buf()]),
-        "gpkg" => Some(super::gpkg::file_places(path)),
-        _ => None,
+    match by_extension(&ext)?.linked_files {
+        LinkedFiles::Single => Some(vec![path.to_path_buf()]),
+        LinkedFiles::GeoPackage => Some(super::gpkg::file_places(path)),
+        LinkedFiles::Unbound => None,
     }
 }
 

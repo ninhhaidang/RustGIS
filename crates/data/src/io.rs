@@ -193,42 +193,8 @@ pub fn file_size_error_args(error: &str) -> Option<(&str, &str, FileSizeAdvice)>
 }
 
 /// File types the readers understand, for open dialogs.
-pub const READ_EXTENSIONS: &[&str] = &[
-    "geojson",
-    "json",
-    "csv",
-    "tsv",
-    "txt",
-    "dat",
-    "gz",
-    "shp",
-    "dbf",
-    "zip",
-    "kml",
-    "kmz",
-    "gpx",
-    "gpkg",
-    "parquet",
-    "geoparquet",
-    "fgb",
-    "xlsx",
-    "xlsm",
-    "xlsb",
-    "xls",
-    "ods",
-    "rss",
-    "atom",
-    "georss",
-    "landxml",
-    "xml",
-    "gml",
-    "dxf",
-    "mif",
-    "pbf",
-    "topojson",
-    "las",
-    "laz",
-];
+pub const READ_EXTENSIONS: &[&str] =
+    &crate::formats::ExtensionList::Readable.extensions::<{ crate::formats::ExtensionList::Readable.count() }>();
 
 /// Most XML nodes parsed from one document (KML, GPX): each costs tens of bytes, and the
 /// browser's memory is smaller (a 1M-point GPX track is about 8M nodes).
@@ -246,11 +212,7 @@ pub struct LayerRead {
 /// `.city.json`, among others.
 pub fn is_multi_layer_name(name: &str) -> bool {
     let ext = Path::new(name).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    crate::cityjson::is_cityjson_name(name)
-        || matches!(
-            ext.as_str(),
-            "zip" | "kml" | "kmz" | "gpx" | "rss" | "atom" | "georss" | "landxml" | "xml" | "gml" | "dxf" | "pbf" | "topojson"
-        )
+    crate::cityjson::is_cityjson_name(name) || crate::formats::by_extension(&ext).is_some_and(|format| format.multi_layer_name)
 }
 
 /// Whether a `.json` file is CityJSON, by its name or its contents.
@@ -623,7 +585,8 @@ pub fn write_bytes(ds: &Dataset, ext: &str) -> Result<(Vec<u8>, usize)> {
 /// The formats that can be written in a coordinate system other than WGS 84 longitude/latitude
 /// (GeoJSON, KML and GPX are longitude/latitude by definition). GeoParquet takes only a system with
 /// an EPSG code ([`check_projected`]).
-pub const PROJECTED_FORMATS: [&str; 6] = ["gpkg", "shp", "zip", "fgb", "parquet", "geoparquet"];
+pub const PROJECTED_FORMATS: [&str; crate::formats::ExtensionList::Projected.count()] =
+    crate::formats::ExtensionList::Projected.extensions();
 
 /// Whether a format of extension `ext` can be written in a coordinate system other than WGS 84
 /// longitude/latitude when one is asked for: those of [`PROJECTED_FORMATS`], and CSV, whose x and
@@ -631,7 +594,9 @@ pub const PROJECTED_FORMATS: [&str; 6] = ["gpkg", "shp", "zip", "fgb", "parquet"
 /// ([`csv_system_note`]); CSV is never written in another by default.
 pub fn holds_a_system(ext: &str) -> bool {
     let ext = ext.to_ascii_lowercase();
-    PROJECTED_FORMATS.contains(&ext.as_str()) || ext == "csv"
+    crate::formats::by_extension(&ext)
+        .and_then(|format| format.write)
+        .is_some_and(|write| !matches!(write.crs, crate::formats::CrsSupport::Wgs84))
 }
 
 /// What is said of a CSV export of a point layer written in `crs` other than longitude/latitude:
@@ -1207,7 +1172,7 @@ pub fn sizes_apart(more: usize, less: usize) -> (String, String) {
 /// Whether a file of extension `ext` is written from one feature after another, so each can be
 /// converted as it is reached.
 fn goes_a_feature_at_a_time(ext: &str) -> bool {
-    matches!(ext, "geojson" | "json" | "csv" | "kml" | "kmz" | "gpx")
+    crate::formats::by_extension(ext).and_then(|format| format.write).is_some_and(|write| write.feature_at_a_time)
 }
 
 /// [`projected_bytes_within`] for those formats, its features as `walk` gives them, in `crs`'s

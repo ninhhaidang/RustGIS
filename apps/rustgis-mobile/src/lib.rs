@@ -31,30 +31,22 @@ pub use ios::main as ios_main;
 /// beside it (a Shapefile's `.dbf`, `.shx`, `.prj`, `.cpg` and unused `.cst`, a DBF's unused
 /// `.cst`, a MapInfo file's `.mid`), matched by name whatever the case. A part picked without
 /// its main file stays, and is refused by name.
-#[cfg_attr(not(any(target_os = "android", target_os = "ios", test)), expect(dead_code, reason = "only a phone picks files"))]
+#[cfg(any(target_os = "android", target_os = "ios", test))]
 fn without_sidecars(picked: Vec<std::path::PathBuf>) -> Vec<std::path::PathBuf> {
+    use rustgis_engine::data::formats::FORMATS;
+
     let lower = |part: Option<&std::ffi::OsStr>| part.map(|p| p.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let named: Vec<(String, String)> = picked.iter().map(|p| (lower(p.file_stem()), lower(p.extension()))).collect();
-    let has = |stem: &str, extension: &str| named.iter().any(|(s, e)| s == stem && e == extension);
-    let mut kept = Vec::new();
-    for (path, (stem, extension)) in picked.iter().zip(&named) {
-        let read_by = match extension.as_str() {
-            "dbf" | "shx" | "prj" | "cpg" => "shp",
-            "cst" => {
-                if has(stem, "shp") {
-                    "shp"
-                } else {
-                    "dbf"
-                }
-            }
-            "mid" => "mif",
-            _ => "",
-        };
-        if read_by.is_empty() || !has(stem, read_by) {
-            kept.push(path.clone());
-        }
-    }
-    kept
+    let named: Vec<_> = picked.iter().map(|p| (lower(p.file_stem()), lower(p.extension()))).collect();
+    picked
+        .into_iter()
+        .zip(&named)
+        .filter_map(|(path, (stem, extension))| {
+            let companion = FORMATS.iter().filter(|format| format.companions.contains(&extension.as_str())).any(|format| {
+                named.iter().any(|(other_stem, other_ext)| other_stem == stem && format.extensions.contains(&other_ext.as_str()))
+            });
+            (!companion).then_some(path)
+        })
+        .collect()
 }
 
 /// What starts the name of a file from the picker for `purpose` in the inbox, as the browser's

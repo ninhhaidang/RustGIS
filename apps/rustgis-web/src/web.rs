@@ -17,61 +17,21 @@ use rustgis_ui_egui::{FindChords, Inbox, RustGisApp, Services, Slot};
 use crate::parts::Notes;
 use wasm_bindgen::JsCast as _;
 
-const DATA_EXTS: &[&str] = &[
-    "geojson",
-    // A QGIS style, picked together with its data file (#882 piece 15).
-    "qml",
-    // Geotagged photos (points in the Photos layer).
-    "jpg",
-    "jpeg",
-    "json",
-    "csv",
-    "tsv",
-    "txt",
-    "dat",
-    "gz",
-    "xlsx",
-    "xlsm",
-    "xlsb",
-    "xls",
-    "ods",
-    "rss",
-    "atom",
-    "georss",
-    "xml",
-    "landxml",
-    "zip",
-    // A Shapefile's loose files, picked together.
-    "shp",
-    "dbf",
-    "shx",
-    "prj",
-    "cpg",
-    "cst",
-    "kml",
-    "kmz",
-    "gpx",
-    "gpkg",
-    "parquet",
-    "geoparquet",
-    "fgb",
-    "mbtiles",
-    "gml",
-    "dxf",
-    "mif",
-    "pbf",
-    "topojson",
-    "las",
-    "laz",
-    "tif",
-    "tiff",
-    "asc",
-    "grb",
-    "grib",
-    "grb2",
-    "grib2",
-    // SRTM height tiles and DTED are added below (`ELEVATION_EXTENSIONS`).
-];
+fn data_extensions() -> Vec<&'static str> {
+    use rustgis_ui_egui::rustgis_engine::data::{formats::by_extension, io::READ_EXTENSIONS, raster::ELEVATION_EXTENSIONS};
+
+    // Loose Shapefiles can be picked together with their companion files.
+    let parts =
+        by_extension("shp").into_iter().flat_map(|format| format.companions.iter().copied()).filter(|ext| !READ_EXTENSIONS.contains(ext));
+    READ_EXTENSIONS
+        .iter()
+        .copied()
+        .chain(parts)
+        // Styles picked beside their data, geotagged photos, tile packages and rasters.
+        .chain(["qml", "jpg", "jpeg", "mbtiles", "tif", "tiff", "asc", "grb", "grib", "grb2", "grib2"])
+        .chain(ELEVATION_EXTENSIONS)
+        .collect()
+}
 const CANVAS_ID: &str = "rustgis_canvas";
 const LOADING_ID: &str = "rustgis_loading";
 
@@ -1482,10 +1442,7 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
             } else if purpose == "picture" {
                 rfd::AsyncFileDialog::new().add_filter(rustgis_ui_egui::tl!("Pictures"), &["png", "jpg", "jpeg"])
             } else {
-                rfd::AsyncFileDialog::new().add_filter(
-                    "Vector and raster data",
-                    &[DATA_EXTS, &rustgis_ui_egui::rustgis_engine::data::raster::ELEVATION_EXTENSIONS[..]].concat(),
-                )
+                rfd::AsyncFileDialog::new().add_filter("Vector and raster data", &data_extensions())
             };
             // Data may come several files at once (photos gather in one layer), as may the
             // assistant's pictures.

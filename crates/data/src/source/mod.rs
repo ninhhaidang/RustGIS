@@ -107,7 +107,7 @@ impl Family {
 }
 
 /// File types read through a provider.
-pub const EXTENSIONS: &[&str] = &["gpkg", "parquet", "geoparquet", "fgb", "las", "laz"];
+pub const EXTENSIONS: &[&str] = &crate::formats::ExtensionList::Source.extensions::<{ crate::formats::ExtensionList::Source.count() }>();
 
 /// The most features one read returns, whatever the request asks for. A whole read of a source
 /// read a chunk at a time is bounded by [`read_budget::bytes`] instead.

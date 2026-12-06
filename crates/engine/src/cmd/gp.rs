@@ -2637,7 +2637,7 @@ pub(crate) const MAX_BATCH_ITEMS: usize = 10_000;
 /// Whether a folder batch runs files with this lowercase extension.
 #[cfg(not(target_arch = "wasm32"))]
 fn is_folder_target_ext(ext: &str) -> bool {
-    matches!(ext, "shp" | "geojson" | "json" | "gpkg" | "fgb" | "parquet" | "geoparquet" | "kml" | "kmz" | "gpx" | "csv")
+    rustgis_data::formats::by_extension(ext).is_some_and(|format| format.batch)
 }
 
 /// Whether a file with this lowercase extension may be a Shapefile or GeoPackage sidecar.

@@ -16,7 +16,7 @@ use crate::{DataError, Dataset, Feature, Field, GeometryType, Result, Value};
 const CHUNK_BYTES: usize = 32 << 20;
 
 /// The formats exported a chunk at a time, by extension.
-pub const STREAMED: [&str; 11] = ["geojson", "json", "csv", "fgb", "gpkg", "parquet", "geoparquet", "shp", "kml", "kmz", "gpx"];
+pub const STREAMED: [&str; crate::formats::ExtensionList::Streamed.count()] = crate::formats::ExtensionList::Streamed.extensions();
 
 #[cfg(not(target_arch = "wasm32"))]
 mod xml;

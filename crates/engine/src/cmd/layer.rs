@@ -2874,15 +2874,13 @@ pub(crate) fn open_read(
 
 /// Whether Add Data asks whether to copy the file at `path` into the project or link to it
 /// (#2350): a `.geojson` file, a Shapefile, and a source read in place
-/// ([`rustgis_data::source::EXTENSIONS`]) but LiDAR. The one list of those formats: the dialog
-/// asks by it and [`link_choice`] decides by it. Not asked: a `.json` (it may be a city model),
-/// LiDAR (always linked), files read whole. Case doesn't count; the path is read as given, so the
-/// dialog trims what was typed before it asks.
+/// other than LiDAR. The dialog and [`link_choice`] follow [`rustgis_data::formats::Format::ask_link`].
+/// A `.json` might be a city model, and LiDAR always links. Case doesn't count; the path is read
+/// as given, so the dialog trims what was typed before it asks.
 #[cfg(not(target_arch = "wasm32"))]
 pub fn asks_link(path: &str) -> bool {
-    let lower = path.to_ascii_lowercase();
-    let ends = |ext: &str| lower.strip_suffix(ext).is_some_and(|rest| rest.ends_with('.'));
-    ends("geojson") || ends("shp") || rustgis_data::source::EXTENSIONS.iter().any(|e| !matches!(*e, "las" | "laz") && ends(e))
+    path.rsplit_once('.')
+        .is_some_and(|(_, ext)| rustgis_data::formats::by_extension(&ext.to_ascii_lowercase()).is_some_and(|format| format.ask_link))
 }
 
 /// What Add Data's question, copy a file into the project or link to it (#2350), starts from:
@@ -10332,7 +10330,7 @@ mod geodatabase_tests {
         }
     }
 
-    /// A format added to the sources that are read in place asks with no other edit.
+    /// The current windowed formats other than LiDAR offer the link-or-copy choice.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn asks_link_follows_the_source_extensions() {

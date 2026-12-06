@@ -1118,33 +1118,32 @@ fn save_project(app: &mut RustGisApp, ui: &mut egui::Ui) -> bool {
     })
 }
 
-/// The formats Export Features writes: (name, extension). Format names aren't translated.
-pub const EXPORT_FORMATS: &[(&str, &str)] = &[
-    ("GeoJSON", "geojson"),
-    ("GeoPackage", "gpkg"),
-    ("GeoParquet", "parquet"),
-    ("Shapefile", "shp"),
-    ("FlatGeobuf", "fgb"),
-    ("CSV", "csv"),
-    ("KML", "kml"),
-    ("KMZ", "kmz"),
-    ("GPX", "gpx"),
-];
-
 /// Where Export Features puts a GeoPackage's table: (`share.exportLayer` mode, label shown).
 pub const GPKG_MODES: &[(&str, &str)] =
     &[("newFile", "A new GeoPackage"), ("addTable", "A new table in a GeoPackage"), ("replaceTable", "A table replaced in a GeoPackage")];
 
-/// The formats Export Features offers: all of [`EXPORT_FORMATS`] on the desktop, and all
-/// except GeoPackage in the web app.
-pub(crate) fn export_formats(web: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
-    EXPORT_FORMATS.iter().filter(move |(_, e)| !(web && *e == "gpkg"))
+/// The formats Export Features offers, in dialog order. Format names are not translated.
+pub(crate) fn export_formats(web: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
+    use std::sync::LazyLock;
+
+    static FORMATS: LazyLock<Vec<(u8, &'static str, &'static str, bool)>> = LazyLock::new(|| {
+        let mut formats: Vec<_> = rustgis_engine::data::formats::FORMATS
+            .iter()
+            .filter_map(|format| {
+                let write = format.write?;
+                Some((write.dialog_order?, format.name, *format.extensions.first()?, write.web))
+            })
+            .collect();
+        formats.sort_unstable_by_key(|(order, ..)| *order);
+        formats
+    });
+    FORMATS.iter().filter(move |(_, _, _, downloadable)| !web || *downloadable).map(|(_, label, ext, _)| (*label, *ext))
 }
 
 /// The formats Export Table offers: [`export_formats`], less, for a table without geometry,
 /// Shapefile and FlatGeobuf (which refuse it) and KML, KMZ and GPX (whose file would hold none
 /// of its rows).
-pub(crate) fn table_formats(web: bool, geometry: bool) -> impl Iterator<Item = &'static (&'static str, &'static str)> {
+pub(crate) fn table_formats(web: bool, geometry: bool) -> impl Iterator<Item = (&'static str, &'static str)> {
     export_formats(web).filter(move |(_, e)| geometry || !matches!(*e, "shp" | "fgb" | "kml" | "kmz" | "gpx"))
 }
 
@@ -1208,17 +1207,17 @@ fn export_data(app: &mut RustGisApp, ui: &mut egui::Ui, table: bool) -> bool {
                 .is_some_and(|t| t.dataset.geometry_type != GeometryType::None);
         let formats = || table_formats(web, geometry);
         // Another table picked may not take the format chosen for the last one.
-        if table && !formats().any(|(_, e)| *e == app.dialogs.mode) {
+        if table && !formats().any(|(_, e)| e == app.dialogs.mode) {
             app.dialogs.mode = "csv";
         }
         let input_label = ui.label(tl!("Format"));
-        let shown = EXPORT_FORMATS.iter().find(|(_, e)| *e == app.dialogs.mode).map(|(l, _)| *l).unwrap_or("GeoJSON");
+        let shown = export_formats(false).find(|(_, e)| *e == app.dialogs.mode).map(|(l, _)| l).unwrap_or("GeoJSON");
         egui::ComboBox::from_id_salt("export_format")
             .selected_text(shown)
             .width(220.0)
             .show_ui(ui, |ui| {
                 for (label, ext) in formats() {
-                    ui.selectable_value(&mut app.dialogs.mode, *ext, *label);
+                    ui.selectable_value(&mut app.dialogs.mode, ext, label);
                 }
             })
             .response
@@ -5418,7 +5417,7 @@ mod tests {
             assert!(offered("FlatGeobuf"), "web {web}");
             assert_eq!(offered("GeoPackage"), !web, "web {web}");
         }
-        let web: Vec<&str> = export_formats(true).map(|(_, e)| *e).collect();
+        let web: Vec<&str> = export_formats(true).map(|(_, e)| e).collect();
         assert_eq!(web, ["geojson", "parquet", "shp", "fgb", "csv", "kml", "kmz", "gpx"]);
     }
 

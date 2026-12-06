@@ -22,6 +22,7 @@ pub mod esripbf;
 pub mod export;
 pub mod filegdb;
 mod footprint;
+pub mod formats;
 pub mod geometry;
 pub mod georss;
 pub mod gml;

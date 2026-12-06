@@ -231,6 +231,18 @@ fn siblings_allow(parent: &Path, name: &str, how: Use) -> bool {
 mod tests {
     use super::*;
 
+    #[test]
+    fn folder_policy_names_readable_and_writable_vector_formats() {
+        use rustgis_data::formats::by_extension;
+
+        for ext in READ {
+            assert!(by_extension(ext).is_some(), "the read policy names unknown format .{ext}");
+        }
+        for ext in DATA {
+            assert!(by_extension(ext).and_then(|format| format.write).is_some(), "the write policy names unwritable format .{ext}");
+        }
+    }
+
     /// The home folder, those above it and a filesystem's root are no project folder; one inside
     /// home, or beside it, is.
     #[test]
