@@ -192,6 +192,7 @@ pub(crate) mod tests {
         )
         .map_err(|e| e.to_string())?;
         overview.overview = Some((full.width, full.height));
+        overview.set_source_revision(rustgis_data::raster::FileRevision::of(&file.0).ok_or("no source revision")?);
         let mut layer = RasterLayer::from_path(overview, file.0.display().to_string());
         layer.in_place = true;
         let mut s = Session::new(crate::Project::default());
@@ -464,23 +465,35 @@ pub(crate) mod tests {
             s.run("edit.elevation", &json!({"mode":"surface","surface":"image"})).unwrap();
             let mark = s.notice_mark();
             s.run("edit.addFeature", &json!({"layer":"points","geometry":{"type":"Point","coordinates":[10.005,45.995]}})).unwrap();
-            let notices: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("overview's values")).collect();
-            assert_eq!(notices.len(), usize::from(reduced));
-            assert_eq!(
-                s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedOverview)).count(),
-                usize::from(reduced)
-            );
-            if reduced {
+            let coarse = reduced && !in_place;
+            let notices: Vec<_> =
+                s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedOverview)).collect();
+            assert_eq!(notices.len(), usize::from(coarse));
+            if coarse {
                 assert!(notices[0].text.contains("image: surface elevation for 1 added features"));
             }
             let points = s.map().layer_by_name("points").unwrap();
-            assert_eq!(points.dataset.value(0, points.dataset.field_index("z").unwrap()).as_f64(), Some(7.));
-            for geometry in [json!({"type":"Point","coordinates":[0.,0.]}), json!({"type":"Point","coordinates":[10.025,45.995]})] {
+            assert_eq!(points.dataset.value(0, points.dataset.field_index("z").unwrap()).as_f64(), if in_place { None } else { Some(7.) });
+            assert_eq!(
+                s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedCalculationResult)).count(),
+                usize::from(in_place)
+            );
+            for (geometry, in_grid) in
+                [(json!({"type":"Point","coordinates":[0.,0.]}), false), (json!({"type":"Point","coordinates":[10.025,45.995]}), true)]
+            {
                 let mark = s.notice_mark();
                 s.run("edit.addFeature", &json!({"layer":"points","geometry":geometry})).unwrap();
-                assert!(
-                    s.notices_since(mark).iter().all(|n| n.loss() != Some(rustgis_data::loss::LossCode::ApproximatedOverview)),
-                    "a feature without a surface value does not use the overview"
+                assert_eq!(
+                    s.notices_since(mark).iter().filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::ApproximatedOverview)).count(),
+                    usize::from(coarse && in_grid),
+                    "an in-grid no-data cell still uses the held overview"
+                );
+                assert_eq!(
+                    s.notices_since(mark)
+                        .iter()
+                        .filter(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedCalculationResult))
+                        .count(),
+                    usize::from(!in_grid || !in_place)
                 );
             }
         }

@@ -219,6 +219,11 @@ fn parsed(p: &Value, previous_frame: Option<&Frame>) -> Result<BoxSpec, String> 
 fn row(p: &Value) -> Result<usize, String> {
     p.get("row").and_then(Value::as_u64).and_then(|r| usize::try_from(r).ok()).ok_or_else(|| "row is required".into())
 }
+pub(crate) fn prospective(s: &Session, p: &Value) -> Result<Geometry, String> {
+    let id = s.layer_id(p)?;
+    check_layer(s, id)?;
+    parsed(p, None)?.built()?.stored(s, id)
+}
 pub(crate) fn add(s: &mut Session, p: &Value) -> CmdResult {
     reject_table(p)?;
     let id = s.layer_id(p)?;

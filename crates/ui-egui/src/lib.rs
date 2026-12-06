@@ -99,6 +99,8 @@ mod problemreport;
 mod publicationwizard;
 #[cfg(not(target_arch = "wasm32"))]
 mod readjob;
+#[cfg(any(target_arch = "wasm32", test))]
+mod surfaceui;
 #[cfg(not(target_arch = "wasm32"))]
 mod syncmark;
 
@@ -1651,18 +1653,14 @@ impl Default for UiState {
     }
 }
 
-/// Native UI dispatch choices share one pre/post lifecycle; command JSON cannot select them.
+/// UI dispatch choices share one pre/post lifecycle; command JSON cannot select them.
 enum AppDispatch {
     Direct,
     Prepared(Box<rustgis_engine::policy::PreparedCommand>),
     InPlace(u64),
     Download(u64),
-    #[cfg(not(target_arch = "wasm32"))]
     Read(Box<rustgis_engine::cmd::reads::Read>),
-    ResolvedTiles {
-        template: String,
-        crossed_origin: bool,
-    },
+    ResolvedTiles { template: String, crossed_origin: bool },
 }
 
 /// The resolution of a layout copied to the clipboard.
@@ -1768,6 +1766,8 @@ pub struct RustGisApp {
     /// Add Data's and Load All's reads on their own thread, and those waiting (see [`readjob`]).
     #[cfg(not(target_arch = "wasm32"))]
     reads: readjob::Reads,
+    #[cfg(any(target_arch = "wasm32", test))]
+    surface_reads: surfaceui::State,
     /// Add Data and Load All Features read on a thread of their own (the desktop app; see
     /// [`readjob`]). Off, as for tests and the examples, they read as the command runs.
     pub reads_off_frame: bool,
@@ -1874,9 +1874,7 @@ pub struct RustGisApp {
     /// Where the relay snapshot's window screenshot lands.
     #[cfg(not(target_arch = "wasm32"))]
     relay_arrived: relayshot::Arrived,
-    /// The frame's `egui::Context`, kept so `ui.mcpRelay` can hand the relay its wake callback:
-    /// a queued message asks for a repaint, or it waits for the user to move the mouse.
-    #[cfg(not(target_arch = "wasm32"))]
+    /// The frame's context, retained for native relay wakes and browser surface-read completion.
     frame_ctx: Option<egui::Context>,
     /// Set when `ui.mcpRelay` started the relay before the first frame, where there is no context
     /// to give its wake callback yet: `logic` installs the wake as soon as a context exists.
@@ -2170,6 +2168,8 @@ impl RustGisApp {
             export_job: None,
             #[cfg(not(target_arch = "wasm32"))]
             reads: readjob::Reads::default(),
+            #[cfg(any(target_arch = "wasm32", test))]
+            surface_reads: surfaceui::State::default(),
             reads_off_frame: false,
             chrome: None,
             touch: None,
@@ -2223,7 +2223,6 @@ impl RustGisApp {
             relay_arrived: relayshot::Arrived::default(),
             #[cfg(not(target_arch = "wasm32"))]
             connect: Default::default(),
-            #[cfg(not(target_arch = "wasm32"))]
             frame_ctx: None,
             #[cfg(not(target_arch = "wasm32"))]
             relay_wake_pending: false,
@@ -3951,6 +3950,53 @@ impl RustGisApp {
         self.ui.last_project = Some(path);
     }
 
+    /// Adds a map feature, delivering its actual outcome to `completed` even when heights read
+    /// in the background. A queued acknowledgement is not an edit result. Tables use their own
+    /// worker path and are not accepted here.
+    pub fn add_map_feature_by_user(&mut self, params: Value, completed: Slot<Landed>) -> Result<Value, String> {
+        self.run_surface_edit_by_user("edit.addFeature", params, completed)
+    }
+    /// Only map feature creation commands may use this completion path; table workers differ.
+    pub(crate) fn run_surface_edit_by_user(
+        &mut self,
+        command: &'static str,
+        mut params: Value,
+        completed: Slot<Landed>,
+    ) -> Result<Value, String> {
+        i18n::unmark_params(&mut params);
+        if !rustgis_engine::cmd::surface::COMMANDS.contains(&command) {
+            let error = tl!("This completion path needs a map feature creation command.").to_string();
+            *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Landed::NotRun(error.clone()));
+            return Err(error);
+        }
+        if params.get("table").is_some_and(|v| !v.is_null()) {
+            let error = tl!("This addition needs a map layer, not a table.").to_string();
+            *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Landed::NotRun(error.clone()));
+            return Err(error);
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.session.statistics_need_read_ahead(self.reads_off_frame);
+        if rustgis_engine::cmd::surface::reads_in_place(&self.session, command, &params)
+            && (cfg!(target_arch = "wasm32") || self.reads_off_frame)
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            let result = readjob::run_with_reply(self, command, params, completed.clone());
+            #[cfg(target_arch = "wasm32")]
+            let result = surfaceui::start_with_reply(self, command, params, completed.clone());
+            if let Err(error) = &result {
+                let mut slot = completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                if slot.is_none() {
+                    *slot = Some(Landed::NotRun(error.clone()));
+                }
+            }
+            result
+        } else {
+            let result = self.run_by_user(command, params);
+            *completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Landed::Ran(result.clone()));
+            result
+        }
+    }
+
     /// Puts the open project first in the Start page's Recent Projects, by its full path. A project
     /// opened or saved by a command run here counts at once, even at the path already open (a
     /// project taken off the list returns); one a script or an agent opened or saved on the session
@@ -4125,6 +4171,17 @@ impl RustGisApp {
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         // Names and values made from interface text are data from here on.
         i18n::unmark_params(&mut params);
+        #[cfg(not(target_arch = "wasm32"))]
+        self.session.statistics_need_read_ahead(self.reads_off_frame);
+        if rustgis_engine::cmd::surface::reads_in_place(&self.session, id, &params)
+            && (cfg!(target_arch = "wasm32") || self.reads_off_frame)
+            && let Some(command) = rustgis_engine::cmd::surface::COMMANDS.iter().find(|c| **c == id)
+        {
+            #[cfg(not(target_arch = "wasm32"))]
+            return readjob::run(self, command, params);
+            #[cfg(target_arch = "wasm32")]
+            return surfaceui::start(self, command, params);
+        }
         #[cfg(target_arch = "wasm32")]
         if id == "raster.spectral" && rustgis_engine::cmd::imagery::spectral_reads_in_place(&self.session, &params) {
             return spectralui::start(self, params, None);
@@ -4133,8 +4190,7 @@ impl RustGisApp {
         if let Some(answer) = self.browser_identify(id, &params) {
             return answer;
         }
-        #[cfg(not(target_arch = "wasm32"))]
-        self.session.statistics_need_read_ahead(self.reads_off_frame);
+
         #[cfg(not(target_arch = "wasm32"))]
         if id == "identify" && self.reads_off_frame && params.get("defer").and_then(rustgis_engine::cmd::bool_value) != Some(true) {
             return self.identify_in_popup(&params);
@@ -4289,13 +4345,19 @@ impl RustGisApp {
     }
 
     /// Lands an admitted read through the same notices, recording and preferences as a command.
-    #[cfg(not(target_arch = "wasm32"))]
     fn run_read(&mut self, id: &str, params: Value, read: rustgis_engine::cmd::reads::Read) -> Result<Value, String> {
         self.run_with_prepared(id, params, AppDispatch::Read(Box::new(read)))
     }
 
     /// Keeps direct, prepared and resolved-service dispatch within the same UI lifecycle.
-    fn run_with_prepared(&mut self, id: &str, params: Value, dispatch: AppDispatch) -> Result<Value, String> {
+    fn run_with_prepared(&mut self, id: &str, mut params: Value, dispatch: AppDispatch) -> Result<Value, String> {
+        if id == "edit.addPoint"
+            && let AppDispatch::Read(read) = &dispatch
+            && read.creates_point_layer()
+            && let Some(params) = params.as_object_mut()
+        {
+            params.insert("newLayer".into(), Value::Bool(true));
+        }
         let _diagnostics = self.session.diagnostics.enter();
         if !matches!(id, "ui.menu" | "ui.ribbon" | "ui.language" | "ui.worldview") {
             self.ui.ribbon_peek = false;
@@ -4306,7 +4368,6 @@ impl RustGisApp {
             // A read on a thread bound to its layer's id (`readjob`): the step names the layer, as
             // every step does, so it replays on that layer by name. One given no layer names the
             // layer it acts on, as a command run here does.
-            #[cfg(not(target_arch = "wasm32"))]
             AppDispatch::Read(_) => self.layer_named(&params).or_else(|| self.layer_acted_on(id, &params)),
             _ => self.layer_acted_on(id, &params),
         };
@@ -4345,7 +4406,6 @@ impl RustGisApp {
             AppDispatch::Prepared(prepared) => self.session.run_prepared(*prepared),
             AppDispatch::InPlace(id) => self.session.add_in_place_for(id, &params),
             AppDispatch::Download(id) => self.session.complete_download(id, &params),
-            #[cfg(not(target_arch = "wasm32"))]
             AppDispatch::Read(read) => rustgis_engine::cmd::reads::read_land(&mut self.session, *read),
             AppDispatch::ResolvedTiles { template, crossed_origin } => {
                 rustgis_engine::cmd::service::add_resolved_tiles(&mut self.session, &params, &template, crossed_origin)
@@ -4522,6 +4582,9 @@ impl RustGisApp {
         }
         // Coordinate entry uses only a loaded point layer; a fallback must not record the
         // incompatible selection as an explicit target that replay would refuse.
+        if id == "edit.addPoint" && params.get("newLayer").and_then(rustgis_engine::cmd::bool_value) == Some(true) {
+            return None;
+        }
         if id == "edit.addPoint"
             && !self
                 .session
@@ -4549,7 +4612,6 @@ impl RustGisApp {
     }
 
     /// The name of the layer `params` gives by id, and whether another layer shares it.
-    #[cfg(not(target_arch = "wasm32"))]
     fn layer_named(&self, params: &Value) -> Option<(String, bool)> {
         let map = self.session.map();
         let id = params.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok())?;
@@ -8118,11 +8180,11 @@ impl RustGisApp {
             map.basemap = basemap;
             self.session.revision = self.session.revision.wrapping_add(1);
         }
+        self.frame_ctx = Some(ctx.clone());
         // The MCP relay: what attached agents sent runs here, on this session, before the frame
         // draws (Session lives on this thread; the listener only queues messages).
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.frame_ctx = Some(ctx.clone());
             // Agents the user turned on last time: the relay starts with the app.
             connectui::resume(self);
             // The Earthdata token remembered on this computer is read now, off the frame, so a
@@ -8674,6 +8736,11 @@ impl RustGisApp {
         {
             ctx.request_repaint_after(std::time::Duration::from_millis(200));
         }
+        #[cfg(any(target_arch = "wasm32", test))]
+        if surfaceui::follow(self) {
+            ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        }
+        dialogs::follow_point(self);
         if self.ui.backstage {
             backstage::show(self, ui);
         } else if let Some(chrome) = self.chrome {
@@ -13685,5 +13752,26 @@ mod datum_grid_setting_tests {
             assert!(!app.ui.download_grids && !rustgis_engine::grids::enabled());
         }
         assert_eq!(saved.lock().unwrap().len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod surface_recording_tests {
+    use super::*;
+    #[test]
+    fn new_layer_recording_accepts_the_engines_true_values() {
+        for value in [json!(1), json!("true"), json!(true)] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.run("layer.template", json!({"template":"points","name":"Existing"})).unwrap();
+            let existing = app.session.active_layer.unwrap();
+            app.ws.recording = Some(Vec::new());
+            app.run("edit.addPoint", json!({"x":1,"y":2,"newLayer":value})).unwrap();
+            let step = app.ws.recording.as_ref().unwrap().last().unwrap();
+            assert!(step.params.get("layer").is_none(), "{:?}", step.params);
+            let params = step.params.clone();
+            app.session.active_layer = Some(existing);
+            app.run("edit.addPoint", params).unwrap();
+            assert!(app.session.map().layer(existing).unwrap().dataset.features.is_empty());
+        }
     }
 }

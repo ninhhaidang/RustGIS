@@ -51,6 +51,8 @@ impl MapOwner {
 
 #[derive(Default)]
 pub struct Dialogs {
+    pub(crate) point_read: Option<PointRead>,
+    pub(crate) point_focus: bool,
     /// Project Properties: the system text last read, and what was said of it (and whether that is
     /// an error); empty when the dialog opens, so each opening reads its text once.
     pub project_crs_said: Option<(String, Option<(String, bool)>)>,
@@ -1306,17 +1308,67 @@ pub fn open_dxf_path(app: &mut RustGisApp, path: &str) -> Result<Value, String> 
     open_dxf(app, path, DxfSource::Path(path.to_string()))
 }
 
-/// A repeat-use form: errors retain the entry, successful creation clears it and keeps focus
-/// on X. The current selection is named each frame because this dialog is not modal.
+pub(crate) struct PointRead {
+    destination: Option<(u32, u64, String)>,
+    done: crate::Slot<crate::Landed>,
+    opened: u64,
+    map: u64,
+    fields: [String; 4],
+}
+/// Follow even while the dialog is hidden; reopening replaces the ticket with the dialog.
+pub(crate) fn follow_point(app: &mut RustGisApp) {
+    let result = app.dialogs.point_read.as_ref().and_then(|r| r.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+    let Some(result) = result else {
+        return;
+    };
+    let Some(read) = app.dialogs.point_read.take() else {
+        return;
+    };
+    if app.session.opened != read.opened
+        || app.session.map().instance_id() != read.map
+        || app.dialogs.open != Some("createPointXY")
+        || read.fields != [app.dialogs.a.clone(), app.dialogs.b.clone(), app.dialogs.c.clone(), app.dialogs.text.clone()]
+    {
+        return;
+    }
+    match result {
+        crate::Landed::Ran(Ok(_)) => {
+            app.dialogs.a.clear();
+            app.dialogs.b.clear();
+            app.dialogs.text.clear();
+            app.dialogs.error = None;
+            app.dialogs.point_focus = true;
+        }
+        crate::Landed::Ran(Err(e)) | crate::Landed::NotRun(e) => app.dialogs.error = Some(e),
+    }
+}
+/// A repeat-use form: queued reads retain input until their edit actually succeeds.
 fn create_point_xy(app: &mut RustGisApp, ui: &mut egui::Ui) {
+    follow_point(app);
+    let waiting = app.dialogs.point_read.is_some();
+    if waiting {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tl!("Saving point… Coordinates kept until the edit finishes."));
+        });
+    }
+    ui.add_enabled_ui(!waiting, |ui| create_point_xy_body(app, ui, waiting));
+}
+fn create_point_xy_body(app: &mut RustGisApp, ui: &mut egui::Ui, waiting: bool) {
     let target = app
         .session
         .active_layer
         .and_then(|id| app.session.map().layer(id))
         .filter(|l| rustgis_engine::cmd::edit::accepts_coordinate_point(l));
-    let target = target.map(|l| l.name.clone()).unwrap_or_else(|| tl!("New Points layer").into());
+    let target = match &app.dialogs.point_read {
+        Some(read) => read.destination.as_ref().map(|(id, instance, name)| {
+            app.session.map().layer(*id).filter(|l| l.instance_id() == *instance).map_or_else(|| name.clone(), |l| l.name.clone())
+        }),
+        None => target.map(|l| l.name.clone()),
+    }
+    .unwrap_or_else(|| tl!("New Points layer").into());
     ui.label(i18n::fmt("Add to: {layer}", &[("layer", &target)]));
-    if app.session.active_layer.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.dataset.windowed) {
+    if !waiting && app.session.active_layer.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.dataset.windowed) {
         ui.label(tl!("The selected layer is read in place. Points will go into a new layer instead."));
     }
     if !app.session.map().editing.settings.enabled {
@@ -1357,21 +1409,36 @@ fn create_point_xy(app: &mut RustGisApp, ui: &mut egui::Ui) {
             (add, close)
         })
         .inner;
-    if add || enter {
+    if app.dialogs.point_focus {
+        app.dialogs.point_focus = false;
+        x.request_focus();
+    }
+    if !waiting && (add || enter) {
         let crs = app.dialogs.c.trim();
         let mut p = json!({"x":app.dialogs.a.trim(), "y":app.dialogs.b.trim(), "name":app.dialogs.text.trim()});
         if !crs.is_empty() {
             p["crs"] = json!(crs);
         }
-        match app.run("edit.addPoint", p) {
-            Ok(_) => {
-                app.dialogs.a.clear();
-                app.dialogs.b.clear();
-                app.dialogs.text.clear();
-                app.dialogs.error = None;
-                x.request_focus();
-            }
-            Err(e) => app.dialogs.error = Some(e),
+        let done = crate::Slot::default();
+        app.dialogs.point_read = Some(PointRead {
+            destination: app
+                .session
+                .active_layer
+                .and_then(|id| app.session.map().layer(id))
+                .filter(|l| rustgis_engine::cmd::edit::accepts_coordinate_point(l))
+                .map(|l| (l.id, l.instance_id(), l.name.clone())),
+            done: done.clone(),
+            opened: app.session.opened,
+            map: app.session.map().instance_id(),
+            fields: [app.dialogs.a.clone(), app.dialogs.b.clone(), app.dialogs.c.clone(), app.dialogs.text.clone()],
+        });
+        if let Err(error) = app.run_surface_edit_by_user("edit.addPoint", p, done) {
+            app.dialogs.error = Some(error);
+        }
+        follow_point(app);
+        if app.dialogs.point_focus {
+            app.dialogs.point_focus = false;
+            x.request_focus();
         }
     }
     if close {
@@ -5866,6 +5933,95 @@ mod tests {
         assert!(h.query_by_label("On the map").is_some(), "the collection is in the imported group");
         assert!(h.query_by_label("Add").is_none(), "grouped features have no individual Add");
         assert!(h.query_by_label("Remove").is_none(), "grouped features are removed in the Layers pane");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn coordinate_surface_read_keeps_input_until_actual_completion() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_engine::data::raster::{ColorHint, Crs, FileRevision, GeoTransform, Raster, cogwrite};
+        let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
+        let mut raster = Raster::new(
+            "DEM",
+            1,
+            1,
+            vec![vec![7144.75]],
+            GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        std::fs::write(file.path(), cogwrite::write(&raster, 0).unwrap()).unwrap();
+        raster.set_source_revision(FileRevision::of(file.path()).unwrap());
+        for outcome in ["success", "constraint", "cancel"] {
+            let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
+            app.run("layer.template", json!({"template":"points","name":"Survey"})).unwrap();
+            let target = app.session.active_layer.unwrap();
+            app.run("layer.template", json!({"template":"points","name":"Other"})).unwrap();
+            let other = app.session.active_layer.unwrap();
+            app.session.active_layer = Some(target);
+            if outcome == "constraint" {
+                app.run("data.attributeRule", json!({"layer":target,"name":"refuse","kind":"constraint","expression":"1 = 0"})).unwrap();
+            }
+            let mut layer = rustgis_engine::map::raster::RasterLayer::from_path(raster.clone(), file.path().display().to_string());
+            layer.in_place = true;
+            app.session.map_mut().add_raster("DEM", layer);
+            app.run("edit.elevation", json!({"mode":"surface","surface":"DEM"})).unwrap();
+            app.run("edit.enable", json!({"on":true})).unwrap();
+            app.run("ui.dialog", json!({"name":"createPointXY"})).unwrap();
+            app.dialogs.a = "10.2".into();
+            app.dialogs.b = "45.8".into();
+            app.dialogs.text = "retained name".into();
+            app.reads_off_frame = true;
+            let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(vec2(900., 600.)).build_ui_state(
+                |ui, state: &mut (RustGisApp, bool)| {
+                    if state.1 {
+                        state.0.logic(ui.ctx());
+                        state.0.ui(ui);
+                    } else {
+                        create_point_xy(&mut state.0, ui);
+                        crate::readjob::status(&state.0, ui, &Tokens::get(ui.ctx()));
+                    }
+                },
+                (app, false),
+            );
+            h.get_by_label("Add Point").click();
+            h.run_steps(1);
+            assert_eq!(h.state().0.dialogs.a, "10.2", "a queued receipt must retain X");
+            assert_eq!(h.state().0.dialogs.b, "45.8");
+            assert_eq!(h.state().0.dialogs.text, "retained name");
+            h.state_mut().0.session.active_layer = Some(other);
+            h.run_steps(1);
+            assert!(h.query_by_label("Add to: Survey").is_some(), "a pending form keeps its admitted destination");
+            h.run_steps(2); // Settle the pending label/status layout before locating Cancel.
+            if outcome == "cancel" {
+                h.get_by_label("Cancel").click();
+                h.run_steps(1);
+            }
+            h.state_mut().1 = true;
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while h.state().0.background_busy() {
+                assert!(std::time::Instant::now() < end);
+                h.run_steps(1);
+                std::thread::yield_now();
+            }
+            h.run_steps(1);
+            assert!(h.query_by_label("Add to: Other").is_some(), "a completed form follows selection again");
+            assert!(h.state().0.session.map().layer(other).unwrap().dataset.features.is_empty());
+            if outcome == "success" {
+                assert!(h.state().0.dialogs.a.is_empty());
+                assert!(h.state().0.dialogs.b.is_empty());
+                assert!(h.state().0.dialogs.text.is_empty());
+                assert_eq!(h.state().0.session.map().layer(target).unwrap().dataset.features.len(), 1);
+            } else {
+                assert_eq!(h.state().0.dialogs.a, "10.2", "{outcome}: {:?}", h.state().0.session.notices);
+                assert_eq!(h.state().0.dialogs.b, "45.8");
+                assert_eq!(h.state().0.dialogs.text, "retained name");
+                assert!(h.state().0.session.map().layer(target).unwrap().dataset.features.is_empty());
+            }
+        }
     }
 
     /// Drive the full app, including the shortcuts that own Escape and the dialog's Enter.

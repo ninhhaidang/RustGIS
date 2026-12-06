@@ -297,7 +297,7 @@ loss_codes! {
         "approximated.overview",
         Approximated,
         "A raster's overview values were used instead of full-resolution samples.",
-        "Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. Load the whole raster before assigning surface elevations when full-resolution values matter."
+        "Run Spectral Analysis directly in the app, through the Assistant or MCP, for full-resolution in-place points or zones. For a script overview fallback, undo the script when appropriate or remove the affected features before recreating them with the feature-creation command separately in the app. Move that command out of the script before future runs to read original elevation pixels before the edit lands. For a reduced raster that cannot be read in place, load the whole raster before assigning heights when full-resolution values matter."
     ),
     ApproximatedResolution => (
         "approximated.resolution",

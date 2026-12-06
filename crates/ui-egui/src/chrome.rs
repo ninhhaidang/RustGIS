@@ -675,6 +675,11 @@ fn readouts(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
         sep(ui, t);
         crate::exportjob::status(app, ui, t);
     }
+    #[cfg(target_arch = "wasm32")]
+    if crate::surfaceui::busy(app) {
+        sep(ui, t);
+        crate::surfaceui::status(app, ui);
+    }
     // A file read for Add Data, or a layer's features for Load All.
     #[cfg(not(target_arch = "wasm32"))]
     if crate::readjob::showing(app) {
@@ -805,6 +810,11 @@ fn summaries_status(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
 /// Whether work is running that the status bar shows with its progress and Cancel: an export, a
 /// file or a layer being read, a download, a plugin command's summary.
 pub(crate) fn background_busy(app: &RustGisApp) -> bool {
+    #[cfg(target_arch = "wasm32")]
+    if crate::surfaceui::busy(app) {
+        return true;
+    }
+
     #[cfg(not(target_arch = "wasm32"))]
     if app.export_job.is_some() || crate::readjob::showing(app) || sources_opening(app) || !app.session.plugin_summaries().is_empty() {
         return true;
@@ -814,6 +824,9 @@ pub(crate) fn background_busy(app: &RustGisApp) -> bool {
 
 /// That work's progress and Cancel, as the status bar draws them, for a shell without one.
 pub(crate) fn background_status(app: &mut RustGisApp, ui: &mut Ui) {
+    #[cfg(target_arch = "wasm32")]
+    crate::surfaceui::status(app, ui);
+
     let t = Tokens::get(ui.ctx());
     if history_jump_status(app, ui) {
         sep(ui, &t);

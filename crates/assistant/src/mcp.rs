@@ -170,6 +170,12 @@ impl ArchiveBatch {
                         Some(
                             "identify"
                                 | "raster.spectral"
+                                | "edit.addFeature"
+                                | "edit.addPoint"
+                                | "edit.traverse"
+                                | "edit.paste"
+                                | "edit.addBox"
+                                | "edit.addCircle"
                                 | "map.reloadTiles"
                                 | "map.repairTiles"
                                 | "table.statistics"
@@ -186,6 +192,12 @@ impl ArchiveBatch {
                 if args.get("command").and_then(Value::as_str).map(str::trim) == Some("raster.spectral")
                     && !rustgis_engine::cmd::imagery::spectral_reads_in_place(s, args.get("params").unwrap_or(&Value::Null))
                 {
+                    return None;
+                }
+                if args.get("command").and_then(Value::as_str).is_some_and(|c| {
+                    rustgis_engine::cmd::surface::COMMANDS.contains(&c)
+                        && !rustgis_engine::cmd::surface::reads_in_place(s, c, args.get("params").unwrap_or(&Value::Null))
+                }) {
                     return None;
                 }
                 Some((id.clone(), ToolCall { id: request.clone(), name: name.into(), args }))
@@ -536,7 +548,7 @@ fn tool_list() -> Vec<Value> {
         .into_iter()
         .map(|d| {
             let description = match d.name {
-                "run_command" => "Run a RustGIS command by id with JSON parameters (see search_commands for ids and parameters). Each run that changes the project is one undo step (edit.undo undoes it). File and network commands follow the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant). A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess.".to_string(),
+                "run_command" => "Run a RustGIS command by id with JSON parameters (see search_commands for ids and parameters). Each run that changes the project is one undo step (edit.undo undoes it). For edit.addPoint, newLayer:true creates a new Points layer regardless of selection (omit layer). File and network commands follow the desktop access level and approval prompts, or the standalone server's --access level (or legacy --yes grant). A notice that reports lost data with a loss code is also in the result's losses, as {code, kind, text, action}; for an assumed.* code, ask the user rather than guess.".to_string(),
                 "read_doc" => {
                     let pages: Vec<&str> = docs::PAGES.iter().map(|p| p.path).collect();
                     format!("Read a RustGIS documentation page or section as Markdown. Use next_offset to continue budgeted results. Pages: {}.", pages.join(", "))

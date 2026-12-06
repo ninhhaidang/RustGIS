@@ -31,6 +31,12 @@ impl FileRevision {
         })
     }
 
+    /// Checks fresh metadata at the live path against this verified revision.
+    pub fn check_file(&self, path: &Path) -> std::result::Result<(), String> {
+        let metadata = std::fs::metadata(path).map_err(|e| format!("Could not read the current image file metadata: {e}"))?;
+        self.check_metadata(&metadata)
+    }
+
     fn check_metadata(&self, metadata: &Metadata) -> std::result::Result<(), String> {
         let current = Self::capture(metadata).map_err(|e| format!("Could not verify the current image file metadata: {e}"))?;
         if *self == current {
@@ -56,7 +62,8 @@ impl super::Raster {
         self.source_file = Some(Ok(revision));
     }
 
-    fn original_revision(&self) -> std::result::Result<&FileRevision, String> {
+    /// Verified metadata of the original file that supplied these pixels, without reading it.
+    pub fn original_file_revision(&self) -> std::result::Result<&FileRevision, String> {
         match &self.source_file {
             Some(Ok(original)) => Ok(original),
             Some(Err(error)) => Err(format!(
@@ -66,11 +73,9 @@ impl super::Raster {
         }
     }
 
-    /// Checks fresh metadata at the live path on the reader's worker, never per frame.
+    /// Checks fresh metadata at the live path when a read starts or its prepared result lands.
     pub fn check_original_file(&self, path: &Path) -> std::result::Result<(), String> {
-        let original = self.original_revision()?;
-        let metadata = std::fs::metadata(path).map_err(|e| format!("Could not read the current image file metadata: {e}"))?;
-        original.check_metadata(&metadata)
+        self.original_file_revision()?.check_file(path)
     }
 
     /// Whether this raster's pixels came from the file at `revision`, as it was then.
@@ -81,7 +86,7 @@ impl super::Raster {
     /// Checks fresh metadata from this open handle against the original source.
     /// This does not verify that the live path still names the handle; check_original_file does.
     pub fn check_original_handle(&self, file: &std::fs::File) -> std::result::Result<(), String> {
-        let original = self.original_revision()?;
+        let original = self.original_file_revision()?;
         let metadata = file.metadata().map_err(|e| format!("Could not read the open image file metadata: {e}"))?;
         original.check_metadata(&metadata)
     }

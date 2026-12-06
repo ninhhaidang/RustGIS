@@ -54,6 +54,13 @@ impl Built {
         let l = s.map().layer(id)?;
         (self.crs == Some(l.dataset.coord_crs()) && !l.dataset.edits_in_lonlat()).then_some(&self.world)
     }
+    /// The prospective stored construction, without inserting it.
+    pub(crate) fn stored(self, s: &Session, id: u32) -> Result<Geometry, String> {
+        match self.own(s, id).cloned() {
+            Some(g) => Ok(g),
+            None => crate::cmd::edit::stored_geometry(s, id, self.lonlat),
+        }
+    }
     /// Adds it to layer `id` with `p`'s attributes and template.
     pub(crate) fn add(self, s: &mut Session, id: u32, p: &serde_json::Value) -> crate::CmdResult {
         match self.own(s, id).cloned() {

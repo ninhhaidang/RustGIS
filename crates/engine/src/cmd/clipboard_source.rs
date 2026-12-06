@@ -1,0 +1,247 @@
+//! Prospective pasted rows, independent of the destination's row storage. Surface reads prepare
+//! these on their worker (in bounded host turns in the browser) and insert the admitted rows.
+use super::{Session, ps};
+use rustgis_data::{
+    Dataset, Geometry, GeometryType, Value,
+    io::PASTE_SCHEMA_BYTES_PER_FIELD,
+    loss::Notes,
+    raster::{Crs, Reprojection},
+};
+use rustgis_geom::Coord;
+use serde_json::Value as Json;
+
+/// Plans paste space for both the admitted input and converted output.
+pub(super) fn preparation_budget() -> usize {
+    rustgis_data::memory::planned(1 << 20, 64 << 20, 2)
+}
+
+pub(super) enum Input {
+    Text(String),
+    Copied(Dataset),
+}
+pub(super) struct Seed {
+    input: Input,
+    own: Crs,
+    want: GeometryType,
+    name: String,
+}
+#[derive(Clone)]
+pub(super) struct Pasted {
+    pub src: Dataset,
+    pub said: Notes,
+    pub unplaced: usize,
+    pub want: GeometryType,
+}
+pub(super) struct Preparing {
+    pasted: Pasted,
+    own: Crs,
+    name: String,
+    budget: usize,
+    bytes: usize,
+    row: usize,
+    sizing: bool,
+    steps: Vec<Reprojection>,
+    input: Option<Dataset>,
+    points: Vec<Option<Coord>>,
+}
+impl Seed {
+    pub(super) fn capture(s: &Session, p: &Json) -> Result<(u32, Self), String> {
+        let id = s.layer_id(p)?;
+        let layer = s.map().layer(id).ok_or("no such layer")?;
+        if layer.is_raster() {
+            return Err("features can't be pasted into a raster layer".into());
+        }
+        let input = match ps(p, "text").map(str::trim).filter(|t| !t.is_empty()) {
+            Some(text) => {
+                // One text parse cannot yield or check Cancel. Use a smaller cap than ordinary
+                // Paste, especially for the browser, leaving room for parsed rows and heights.
+                let cap = preparation_budget() / 8;
+                if text.len() > cap {
+                    return Err(format!("the pasted text is too large for this read ({cap} bytes); paste fewer features at a time"));
+                }
+                Input::Text(text.to_string())
+            }
+            None => {
+                let src = &s.clipboard.as_ref().ok_or("nothing has been copied")?.data;
+                {
+                    super::surface::check_size(src.features.len())?;
+                    let bytes = src
+                        .fields
+                        .iter()
+                        .fold(src.fields.len().saturating_mul(PASTE_SCHEMA_BYTES_PER_FIELD), |n, f| n.saturating_add(f.name.len()));
+                    if bytes > preparation_budget() {
+                        return Err("the copied schema is too large; paste fewer fields at a time".into());
+                    }
+                }
+                Input::Copied(src.clone())
+            }
+        };
+        Ok((id, Self { input, own: layer.dataset.coord_crs(), want: layer.geometry_type(), name: layer.name.clone() }))
+    }
+    /// Parsing one bounded GeoJSON text and converting one geometry cannot be interrupted
+    /// internally. Row sizing, conversion and label-point work check Cancel between rows.
+    pub(super) fn start(self) -> Result<Preparing, String> {
+        let (src, said) = match self.input {
+            Input::Copied(src) => (src, Notes::default()),
+            Input::Text(text) => {
+                let (src, report) = rustgis_data::io::read_geojson_with_limit(&text, "Pasted", preparation_budget())
+                    .map_err(|e| format!("the pasted text isn't GeoJSON features: {e}"))?;
+                (src, report.messages.prefixed("Pasted text"))
+            }
+        };
+        if src.features.is_empty() {
+            return Err("the clipboard has no features".into());
+        }
+        super::surface::check_size(src.features.len())?;
+        let bytes = src.fields.len().saturating_mul(PASTE_SCHEMA_BYTES_PER_FIELD);
+        Ok(Preparing {
+            pasted: Pasted { src, said, unplaced: 0, want: self.want },
+            own: self.own,
+            name: self.name,
+            budget: preparation_budget(),
+            bytes,
+            row: 0,
+            sizing: true,
+            steps: Vec::new(),
+            input: None,
+            points: Vec::new(),
+        })
+    }
+    pub(super) fn read(self) -> Result<(Pasted, Vec<Option<Coord>>), String> {
+        let mut state = self.start()?;
+        rustgis_data::progress::begin(state.pasted.src.features.len().saturating_mul(2));
+        while !state.step()? {}
+        state.finish()
+    }
+}
+pub(super) fn operations(from: Crs, own: Crs) -> Result<Vec<Reprojection>, String> {
+    if from == own {
+        Ok(Vec::new())
+    } else if own == Crs::WebMercator && from != Crs::LonLat {
+        Ok(vec![from.to(Crs::LonLat)?, Crs::LonLat.to(own)?])
+    } else {
+        Ok(vec![from.to(own)?])
+    }
+}
+pub(super) fn place(g: Geometry, steps: &[Reprojection]) -> Result<Geometry, String> {
+    let none = rustgis_data::HeldPlaces::default();
+    steps.iter().try_fold(g, |g, to| Dataset::edit_from_lonlat_by(to, g, &none))
+}
+fn geometry_bytes(g: &Geometry) -> usize {
+    let ring = |points: &Vec<Coord>| points.len().saturating_mul(std::mem::size_of::<Coord>());
+    let header = std::mem::size_of::<Vec<Coord>>();
+    match g {
+        Geometry::Point(_) => std::mem::size_of::<Coord>(),
+        Geometry::MultiPoint(points) => ring(points),
+        Geometry::Line(parts) => parts.iter().fold(parts.len().saturating_mul(header), |n, r| n.saturating_add(ring(r))),
+        Geometry::Polygon(parts) => parts.iter().fold(parts.len().saturating_mul(header), |n, p| {
+            p.iter().fold(n.saturating_add(p.len().saturating_mul(header)), |n, r| n.saturating_add(ring(r)))
+        }),
+    }
+}
+
+impl Preparing {
+    /// One row per step; all projection operations are made once after sizing, before conversion.
+    pub(super) fn step(&mut self) -> Result<bool, String> {
+        rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        if self.sizing {
+            if let Some(row) = self.pasted.src.features.row(self.row) {
+                let mut bytes = std::mem::size_of::<rustgis_data::Feature>();
+                for value in row.values() {
+                    bytes = bytes.saturating_add(std::mem::size_of::<Value>());
+                    if let Value::Text(t) = value {
+                        bytes = bytes.saturating_add(t.len());
+                    }
+                }
+                bytes = bytes.saturating_add(row.geometry().map_or(0, geometry_bytes));
+                self.bytes = self.bytes.saturating_add(bytes);
+                if self.bytes > self.budget {
+                    return Err(format!(
+                        "the copied features need more than {} bytes of paste preparation; paste fewer features at a time",
+                        self.budget
+                    ));
+                }
+                self.row += 1;
+                rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
+                return Ok(false);
+            }
+            self.steps = operations(self.pasted.src.coord_crs(), self.own)?;
+            let features = std::mem::take(&mut self.pasted.src.features);
+            let output = self.pasted.src.clone();
+            let mut input = std::mem::replace(&mut self.pasted.src, output);
+            input.features = features;
+            self.input = Some(input);
+            self.sizing = false;
+            self.row = 0;
+        }
+        let input = self.input.as_ref().ok_or("paste input disappeared")?;
+        let Some(row) = input.features.row(self.row) else { return Ok(true) };
+        self.row += 1;
+        rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
+        let id = row.id();
+        let mut geometry = row.geometry().cloned();
+        let attrs = row.values().cloned().collect();
+        let fits = geometry.as_ref().is_none_or(|g| self.pasted.want == GeometryType::None || g.kind() == self.pasted.want);
+        if fits
+            && !self.steps.is_empty()
+            && let Some(g) = geometry.take()
+        {
+            match place(g, &self.steps) {
+                Ok(g) => geometry = Some(g),
+                Err(_) => {
+                    self.pasted.unplaced += 1;
+                    return Ok(false);
+                }
+            }
+        }
+        if fits {
+            self.points.push(geometry.as_ref().and_then(Geometry::label_point));
+        }
+        self.pasted.src.features.push_parts(id, geometry, attrs);
+        Ok(false)
+    }
+    pub(super) fn finish(self) -> Result<(Pasted, Vec<Option<Coord>>), String> {
+        if self.sizing || self.input.as_ref().is_none_or(|input| self.row < input.features.len()) {
+            return Err("paste preparation is incomplete".into());
+        }
+        // One slot per row insertion accepts, including rows without geometry.
+        if self.points.is_empty() {
+            return Err(format!("Paste: the copied feature(s) have a place that layer {} ({}) can't hold", self.name, self.own.label()));
+        }
+        Ok((self.pasted, self.points))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn aggregate_clipboard_without_admissible_rows_is_refused() {
+        let mut src = Dataset::new("mixed", GeometryType::None, Vec::new());
+        src.push(Some(Geometry::Point(Coord::new(1., 2.))), Vec::new());
+        let seed = Seed { input: Input::Copied(src), own: Crs::LonLat, want: GeometryType::Polyline, name: "lines".into() };
+        assert!(seed.read().is_err(), "an aggregate type must not hide that every row has the wrong shape");
+
+        let mut src = Dataset::new("attributes", GeometryType::None, Vec::new());
+        src.push(None, Vec::new());
+        let seed = Seed { input: Input::Copied(src), own: Crs::LonLat, want: GeometryType::Polyline, name: "lines".into() };
+        let (pasted, points) = seed.read().unwrap();
+        assert_eq!(pasted.src.features.len(), 1);
+        assert_eq!(points, vec![None], "geometry-less rows remain admissible, as in insertion");
+    }
+
+    #[test]
+    fn sparse_paste_is_refused_before_dense_materialization() {
+        let features: Vec<_> =
+            (0..1800).map(|i| serde_json::json!({"type":"Feature","geometry":null,"properties":{format!("f{i}"):i}})).collect();
+        let text = serde_json::json!({"type":"FeatureCollection","features":features}).to_string();
+        let seed = Seed { input: Input::Text(text), own: Crs::LonLat, want: GeometryType::Point, name: "points".into() };
+        assert!(seed.start().is_err(), "refuse the expanded table before allocating its dense rows");
+        let text =
+            serde_json::json!({"type":"Feature","geometry":{"type":"Point","coordinates":[1,2]},"properties":{"name":"small"}}).to_string();
+        let seed = Seed { input: Input::Text(text), own: Crs::LonLat, want: GeometryType::Point, name: "points".into() };
+        let (pasted, points) = seed.read().unwrap();
+        assert_eq!(pasted.src.features.len(), 1);
+        assert_eq!(points, vec![Some(Coord::new(1., 2.))]);
+    }
+}

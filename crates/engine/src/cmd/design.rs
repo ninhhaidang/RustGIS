@@ -188,6 +188,25 @@ pub(crate) fn apply(s: &mut Session, id: u32, changes: Vec<Change>) -> Result<()
 /// (the pieces of a cut): they keep them, with no subtype defaults or elevation filled in.
 /// Calculation rules and checks still run on every row.
 pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Change<B>>, new_defaults: bool) -> Result<(), String> {
+    apply_core(s, id, changes, new_defaults, None)
+}
+
+pub(crate) fn apply_sampled(
+    s: &mut Session,
+    id: u32,
+    changes: Vec<Change>,
+    samples: Option<super::surface::Samples>,
+) -> Result<(), String> {
+    apply_core(s, id, changes, true, samples)
+}
+
+fn apply_core<B: AsPrior>(
+    s: &mut Session,
+    id: u32,
+    changes: Vec<Change<B>>,
+    new_defaults: bool,
+    samples: Option<super::surface::Samples>,
+) -> Result<(), String> {
     if changes.is_empty() {
         return Ok(());
     }
@@ -206,7 +225,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
     // gets none.
     let (layer_name, layer_crs) = s.map().layer(id).map(|l| (l.name.clone(), l.dataset.coord_crs())).ok_or("no such layer")?;
     let to_surface = match &elevation {
-        Elevation::Surface(name) if !new_rows.is_empty() => {
+        Elevation::Surface(name) if !new_rows.is_empty() && samples.is_none() => {
             match surface_layer(s, name).and_then(|l| l.raster.as_ref()?.data.as_ref()).map(|r| r.crs) {
                 Some(crs) if crs != layer_crs => Some(layer_crs.to(crs).map_err(|e| format!("{layer_name}: {e}"))),
                 _ => None,
@@ -215,11 +234,12 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
         _ => None,
     };
     let overview_surface = match &elevation {
-        Elevation::Surface(name) if !new_rows.is_empty() => surface_layer(s, name)
+        Elevation::Surface(name) if !new_rows.is_empty() && samples.is_none() => surface_layer(s, name)
             .filter(|l| l.raster.as_ref().and_then(|r| r.data.as_ref()).is_some_and(|r| r.overview.is_some()))
             .map(|l| l.name.clone()),
         _ => None,
     };
+    let consulted = std::cell::Cell::new(0usize);
     let z_of = |s: &Session, g: &Geometry| -> Result<Option<f64>, String> {
         match &elevation {
             Elevation::None => Ok(None),
@@ -238,18 +258,26 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
                     })?,
                     None => c,
                 };
-                Ok(r.pixel_at_world(w).and_then(|(col, row)| r.value(0, col, row)).map(f64::from))
+                Ok(r.pixel_at_world(w)
+                    .and_then(|(col, row)| {
+                        consulted.set(consulted.get() + 1);
+                        r.value(0, col, row)
+                    })
+                    .map(f64::from))
             }
         }
     };
     // Sampled from a surface at each place in the layer's own coordinates (see `z_of`). Done before
     // anything below changes the session, so a refusal leaves it as it was.
     let mut zs: Vec<(usize, Option<f64>)> = Vec::with_capacity(new_rows.len());
-    for r in &new_rows {
+    for (i, r) in new_rows.iter().enumerate() {
         let stored = s.map().layer(id).and_then(|l| l.dataset.features.geometry(*r));
-        let z = match stored {
-            Some(g) => z_of(s, g)?,
-            None => None,
+        let z = match &samples {
+            Some(samples) => *samples.values.get(i).ok_or("the prepared surface heights do not match the added features")?,
+            None => match stored {
+                Some(g) => z_of(s, g)?,
+                None => None,
+            },
         };
         zs.push((*r, z));
     }
@@ -402,7 +430,7 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
             archive.drain(..drop);
         }
     }
-    let approximated = zs.iter().filter(|(_, z)| z.is_some()).count();
+    let approximated = consulted.get();
     if let Some(name) = overview_surface
         && approximated > 0
     {
@@ -411,6 +439,38 @@ pub(crate) fn apply_with<B: AsPrior>(s: &mut Session, id: u32, changes: Vec<Chan
             crate::notice_text::NoticeText::format(
                 "{layer}: surface elevation for {count} added features uses the overview's values, not full-resolution samples",
                 [("layer", name.into()), ("count", approximated.to_string().into())],
+            ),
+        );
+    }
+    if let Elevation::Surface(surface) = &elevation {
+        let missing =
+            zs.iter().filter(|(r, z)| z.is_none() && s.map().layer(id).and_then(|l| l.dataset.features.geometry(*r)).is_some()).count();
+        if missing > 0 {
+            s.notify_loss(
+                rustgis_data::loss::LossCode::DroppedCalculationResult,
+                crate::notice_text::NoticeText::format(
+                    if missing == 1 {
+                        "{surface}: surface elevation is unavailable for {count} added feature in {layer}"
+                    } else {
+                        "{surface}: surface elevation is unavailable for {count} added features in {layer}"
+                    },
+                    [("surface", surface.clone().into()), ("count", missing.to_string().into()), ("layer", layer_name.clone().into())],
+                ),
+            );
+        }
+    }
+    if let Some(samples) = samples
+        && samples.rounded > 0
+    {
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ChangedRounded,
+            crate::notice_text::NoticeText::format(
+                if samples.rounded == 1 {
+                    "{surface}: {count} full-resolution surface elevation sample rounded to f32"
+                } else {
+                    "{surface}: {count} full-resolution surface elevation samples rounded to f32"
+                },
+                [("surface", samples.name.into()), ("count", samples.rounded.to_string().into())],
             ),
         );
     }
@@ -830,7 +890,7 @@ pub fn commands() -> Vec<C> {
         C::new("edit.trace", "Trace Edge Path", "Edit › Features", sketch::trace).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
             r#"{"from": [lon, lat], "to": [lon, lat], "layer"?, "row"?: number (else the nearest edge within the tolerance), "tolerancePx"?: number (default: the snapping tolerance); returns fromOffM and toOffM: Web Mercator metres, or metres of the grid of a layer held in a projected system}"#,
         ),
-        C::new("edit.traverse", "Traverse", "Edit › Features › Modify", traverse).roles(&[]).effects(crate::policy::Effects::NONE).when(need_editable).params(
+        C::new("edit.traverse", "Traverse", "Edit › Features › Modify", traverse).inputs(new_feature_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_editable).params(
             r#"{"layer"?, "start": [lon, lat], "units"?: "Meters" (default)|"Feet"|"Kilometers"|"Miles", "legs": [{"distance": number, "bearing": degrees from north}]} (closed in a polygon layer, open in a line layer)"#,
         ),
         C::new("edit.tools", "Editor Tools", "Edit › Tools", |s, _| {
@@ -2284,6 +2344,12 @@ fn nearest_on_ground(at: Coord, (a, b): (Coord, Coord), (da, db): (f64, f64), bo
 /// Draws a line (or a closed polygon) from a start point by distances and bearings, corrected by
 /// ground to grid when it's on.
 fn traverse(s: &mut Session, p: &Json) -> CmdResult {
+    let (id, g) = traverse_geometry(s, p)?;
+    super::edit::add_feature_own(s, id, &json!({"layer":id}), g)
+}
+
+/// Constructs the stored traverse without changing the layer.
+pub(super) fn traverse_geometry(s: &Session, p: &Json) -> Result<(u32, Geometry), String> {
     let start = p
         .get("start")
         .and_then(Json::as_array)
@@ -2338,27 +2404,19 @@ fn traverse(s: &mut Session, p: &Json) -> CmdResult {
             None => shift(last, dx, dy),
         });
     }
-    // The layer decides: a polygon layer gets a closed traverse, a line layer an open one.
-    if let Some(first) = start_own {
-        let g = match gt {
-            GeometryType::Polygon => {
-                pts.push(first);
-                Geometry::Polygon(vec![vec![pts]])
-            }
-            GeometryType::Polyline => Geometry::Line(vec![pts]),
-            _ => return Err("traverses go into a line or polygon layer".into()),
-        };
-        return super::edit::add_feature_own(s, id, &json!({"layer": id}), g);
-    }
     let g = match gt {
         GeometryType::Polygon => {
-            pts.push(start);
-            json!({"type": "Polygon", "coordinates": [pts.iter().map(|c| [c.x, c.y]).collect::<Vec<_>>()]})
+            pts.push(start_own.unwrap_or(start));
+            Geometry::Polygon(vec![vec![pts]])
         }
-        GeometryType::Polyline => json!({"type": "LineString", "coordinates": pts.iter().map(|c| [c.x, c.y]).collect::<Vec<_>>()}),
+        GeometryType::Polyline => Geometry::Line(vec![pts]),
         _ => return Err("traverses go into a line or polygon layer".into()),
     };
-    super::edit::add_feature(s, &json!({"layer": id, "geometry": g}))
+    let g = if start_own.is_some() { g } else { super::edit::stored_geometry(s, id, g)? };
+    if !g.is_finite() {
+        return Err("the traverse reaches a place that has no finite coordinates".into());
+    }
+    Ok((id, g))
 }
 
 /// The field design names `name` ([`super::edit::kept_field`]): design reads its field by name,

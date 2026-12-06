@@ -2309,15 +2309,16 @@ impl Session {
             return Err(format!("{}: {why}", spec.label));
         }
         let (mutates, label) = (spec.mutates, spec.label);
+        let target = if id == "edit.addPoint" { cmd::edit::point_target(self, params)? } else { named.or(active) };
         // An edit of a table edits no layer: a streamed active layer doesn't stop it.
-        if let Some(e) = self.streamed_edit(id, mutates, label, if table.is_some() { None } else { named.or(active) }) {
+        if let Some(e) = self.streamed_edit(id, mutates, label, if table.is_some() { None } else { target }) {
             // Said, as a failure in `guarded` is: this returns before it (#468).
             self.notify(e.clone(), true);
             return Err(e);
         }
         let op = self.authorize(id, params)?;
         // After authorizing: an edit refused there (an Assistant call not approved) costs no history.
-        let room = match self.room_for_edit(id, mutates, label, named.or(active), table) {
+        let room = match self.room_for_edit(id, mutates, label, target, table) {
             Ok(room) => room,
             Err(e) => {
                 self.notify(e.clone(), true);

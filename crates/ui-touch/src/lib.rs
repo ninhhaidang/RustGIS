@@ -115,6 +115,7 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
     let shown = sheet(&ctx);
     // Each position the shell reported goes to the average and the track being taken; while a
     // track is being recorded, positions keep coming with the app out of sight.
+    follow_capture(app, &ctx);
     track::take(app, &ctx);
     // What Remove Unused Copies found or removed, off the window's thread.
     copies::poll(app, &ctx);
@@ -126,7 +127,11 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
         let typed = std::mem::take(&mut app.typed);
         let typed = assistant::take_typed(app, &ctx, typed);
         let mut state = form(&ctx);
-        state.take_typed(app, typed);
+        if capture_waiting(&state) {
+            app.typed.extend(typed);
+        } else {
+            state.take_typed(app, typed);
+        }
         set_form(&ctx, state);
     }
     // With positioning off (Hide My Position, or Android ending it), an average being taken
@@ -156,16 +161,24 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
         track::set_field(&ctx, field);
     }
     // A track being recorded says so over the bar, with its Stop, whatever sheet is up.
-    if let Some(recording) = track::field(&ctx).track {
+    if let Some(recording) = track::recording(&ctx) {
         let margin = egui::Margin::symmetric(12, 0);
         egui::Panel::bottom("touch_track").exact_size(TARGET).frame(frame.inner_margin(margin)).show(ui, |ui| {
             ui.horizontal_centered(|ui| {
-                ui.label(RichText::new(track::track_text(&recording, app.locate)).size(14.0).color(t.text));
+                ui.label(
+                    RichText::new(if track::saving(&ctx) {
+                        tl!("Saving track…").to_string()
+                    } else {
+                        track::track_text(&recording, app.locate)
+                    })
+                    .size(14.0)
+                    .color(t.text),
+                );
                 ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if action(ui, &t, tl!("Stop"), 88.0, true, true) {
+                    if action(ui, &t, tl!("Stop"), 88.0, true, !track::saving(&ctx)) {
                         stop_track(app, &ctx);
                     }
-                    if !app.locate && action(ui, &t, tl!("Resume"), 96.0, false, true) {
+                    if !track::saving(&ctx) && !app.locate && action(ui, &t, tl!("Resume"), 96.0, false, true) {
                         app.locate = true;
                     }
                 });
@@ -204,7 +217,7 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
                 MORE_ROWS
                     + if app.locate {
                         MORE_POSITION_ROWS
-                    } else if track::field(&ctx).track.is_some() {
+                    } else if track::recording(&ctx).is_some() {
                         1
                     } else {
                         0
@@ -267,7 +280,7 @@ pub fn chrome(app: &mut RustGisApp, ui: &mut Ui) {
             position(app, &ui.painter().with_clip_rect(map), fix, &t);
         }
         // The track being recorded, as it grows.
-        if let (Some(recording), Some((map, _))) = (track::field(&ctx).track, app.map.view_rect) {
+        if let (Some(recording), Some((map, _))) = (track::recording(&ctx), app.map.view_rect) {
             let painter = ui.painter().with_clip_rect(map);
             // One line for each run of points the view shows (a point behind the globe breaks it,
             // as do a break in the track and a step across the antimeridian, which would be drawn
@@ -346,6 +359,10 @@ fn pinched(ui: &Ui) -> bool {
 
 /// Starts recording a track, turning the device's position on when it is off.
 fn start_track(app: &mut RustGisApp, ctx: &egui::Context) {
+    if track::saving(ctx) {
+        app.session.notify(tl!("Wait for the track to save or press Cancel first."), true);
+        return;
+    }
     let mut state = track::field(ctx);
     state.track = Some(track::Track::new());
     track::set_field(ctx, state);
@@ -357,10 +374,20 @@ fn start_track(app: &mut RustGisApp, ctx: &egui::Context) {
 /// being recorded, and that is said, so its positions aren't lost: Stop tries again. Says whether
 /// no track is being recorded now.
 fn stop_track(app: &mut RustGisApp, ctx: &egui::Context) -> bool {
+    if track::saving(ctx) {
+        return false;
+    }
     let mut state = track::field(ctx);
     let Some(recorded) = state.track.take() else { return true };
     track::set_field(ctx, state);
-    let Err(kept) = track::finish(app, recorded) else { return true };
+    let kept = match track::finish(app, recorded) {
+        Ok(Some(pending)) => {
+            track::keep_save(ctx, pending);
+            return false;
+        }
+        Ok(None) => return true,
+        Err(track) => track,
+    };
     let mut state = track::field(ctx);
     state.track = Some(kept);
     track::set_field(ctx, state);
@@ -747,6 +774,8 @@ fn toggle_button(ui: &mut Ui, t: &Tokens, icon: &str, hint: &str, on: bool) -> b
 /// next feature's fields (by field name), and the vertices placed so far of a line or polygon.
 #[derive(Clone, Default)]
 struct Form {
+    /// The draft stays here, frozen, until the feature's actual result arrives.
+    pending: rustgis_ui_egui::Slot<CaptureWrite>,
     /// The layer a chip chose; `None` follows the active layer. A layer is named here by its
     /// `Layer::instance_id`, not its id: ids start again in each map and each project, and a
     /// choice or a draft must never pass to another map's layer of the same id.
@@ -785,6 +814,90 @@ struct Form {
     entering: Option<Entering>,
     /// How many times the system's text field was opened: each opening's id is its own.
     entries: u64,
+}
+
+struct CaptureWrite {
+    done: rustgis_ui_egui::Slot<rustgis_ui_egui::Landed>,
+    layer: u32,
+    instance: u64,
+    opened: u64,
+    map: u64,
+    kind: GeometryType,
+    state: u64,
+    photos: Option<(String, bool, usize)>,
+}
+impl CaptureWrite {
+    fn current(&self, app: &RustGisApp) -> bool {
+        app.session.opened == self.opened
+            && app.session.map().instance_id() == self.map
+            && app.session.map().layer(self.layer).is_some_and(|l| l.instance_id() == self.instance)
+    }
+}
+fn capture_slot(ctx: &egui::Context) -> rustgis_ui_egui::Slot<CaptureWrite> {
+    ctx.data_mut(|d| d.get_temp_mut_or_default::<Form>(egui::Id::unique("touch_capture")).pending.clone())
+}
+fn capture_waiting(form: &Form) -> bool {
+    form.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some()
+}
+fn follow_capture(app: &mut RustGisApp, ctx: &egui::Context) {
+    let slot = capture_slot(ctx);
+    let answer = {
+        let mut pending = slot.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let answer = pending.as_ref().and_then(|p| p.done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take());
+        answer.and_then(|answer| pending.take().map(|pending| (pending, answer)))
+    };
+    let Some((write, answer)) = answer else {
+        return;
+    };
+    let mut state = form(ctx);
+    if !std::sync::Arc::ptr_eq(&slot, &state.pending) {
+        return;
+    }
+
+    let current = write.current(app);
+    let saved = capture_completed(app, &write, answer);
+    if current && state.shown == Some(write.instance) {
+        if saved {
+            state.values.clear();
+            state.vertices.clear();
+            state.photos.clear();
+            state.entering = None;
+        } else {
+            // Selection may have moved while saving: retain this draft on its own layer.
+            state.layer = Some(write.instance);
+        }
+    }
+    set_form(ctx, state);
+}
+fn capture_completed(app: &mut RustGisApp, write: &CaptureWrite, answer: rustgis_ui_egui::Landed) -> bool {
+    if !write.current(app) {
+        return false;
+    }
+    if !matches!(answer, rustgis_ui_egui::Landed::Ran(Ok(_))) {
+        // An intervening edit may have used the new field; an older failure must keep it.
+        if let Some((field, true, _)) = &write.photos
+            && app.session.state() == write.state
+            && app.run_by_user("edit.deleteField", json!({"layer":write.layer,"field":field})).is_ok()
+        {
+            app.session.notify(i18n::fmt("The {field} field added for it was taken away again.", &[("field", field)]), false);
+        }
+        return false;
+    }
+    let name = app.session.map().layer(write.layer).map(|l| l.name.as_str()).unwrap_or_default();
+    let added = match write.kind {
+        GeometryType::Polyline => i18n::fmt("Added a line to {layer}.", &[("layer", name)]),
+        GeometryType::Polygon => i18n::fmt("Added a polygon to {layer}.", &[("layer", name)]),
+        _ => i18n::fmt("Added a point to {layer}.", &[("layer", name)]),
+    };
+    let added = match &write.photos {
+        Some((field, _, count)) => i18n::fmt(
+            "{added} Its {n} photo(s) are named in its {field} field.",
+            &[("added", &added), ("n", &count.to_string()), ("field", field)],
+        ),
+        None => added,
+    };
+    app.session.notify(added, false);
+    true
 }
 
 /// The system's text field open for a field of the Capture form.
@@ -924,6 +1037,10 @@ fn capture_layers(app: &RustGisApp) -> Vec<Target> {
 /// this map that takes features, else the active layer when it is one, else the top such layer.
 fn capture_layer(app: &RustGisApp, form: &Form) -> Option<Target> {
     let layers = capture_layers(app);
+    let pending = form.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner).as_ref().map(|p| p.instance);
+    if let Some(instance) = pending {
+        return layers.into_iter().find(|l| l.instance == instance);
+    }
     let chosen = form.layer.and_then(|instance| layers.iter().find(|l| l.instance == instance));
     let active = app.session.active_layer.and_then(|id| layers.iter().find(|l| l.id == id));
     chosen.or(active).or(layers.first()).cloned()
@@ -933,7 +1050,9 @@ fn capture_layer(app: &RustGisApp, form: &Form) -> Option<Target> {
 /// its buttons (two rows of them for a line or polygon).
 fn capture_rows(app: &RustGisApp, ctx: &egui::Context) -> usize {
     let state = form(ctx);
-    let Some(target) = capture_layer(app, &state) else { return 2 };
+    let Some(target) = capture_layer(app, &state) else {
+        return 2;
+    };
     let layer = app.session.map().layer(target.id);
     let fields = layer
         .map_or(0, |l| l.dataset.fields.len() + usize::from(!l.design.templates.is_empty()) + usize::from(!form::required(l).is_empty()));
@@ -1032,7 +1151,10 @@ fn geometry(kind: GeometryType, vertices: &[(f64, f64)]) -> Option<Value> {
 /// refuses.
 fn add_feature(app: &mut RustGisApp, id: u32, form: &Form, geometry: Value) -> bool {
     let Some(layer) = app.session.map().layer(id) else { return false };
-    let (name, kind) = (layer.name.clone(), layer.geometry_type());
+    if capture_waiting(form) {
+        return false;
+    }
+    let (instance, kind) = (layer.instance_id(), layer.geometry_type());
     let mut attributes = serde_json::Map::new();
     let mut not_numbers = Vec::new();
     for field in &layer.dataset.fields {
@@ -1092,32 +1214,27 @@ fn add_feature(app: &mut RustGisApp, id: u32, form: &Form, geometry: Value) -> b
     if let Some(name) = template {
         feature["template"] = json!(name);
     }
-    if app.run_by_user("edit.addFeature", feature).is_err() {
-        // A photos field made for a feature that then wasn't added goes again: a refused add
-        // leaves the layer's design as it was.
-        if let Some((field, true, _)) = &photos_in
-            && app.run_by_user("edit.deleteField", json!({"layer": id, "field": field})).is_ok()
-        {
-            app.session
-                .notify(rustgis_ui_egui::i18n::fmt("The {field} field added for it was taken away again.", &[("field", field)]), false);
+    let done = rustgis_ui_egui::Slot::default();
+    let write = CaptureWrite {
+        done: done.clone(),
+        layer: id,
+        instance,
+        opened: app.session.opened,
+        map: app.session.map().instance_id(),
+        kind,
+        state: app.session.state(),
+        photos: photos_in,
+    };
+    let result = app.add_map_feature_by_user(feature, done.clone());
+    let answer = done.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    if let Some(answer) = answer {
+        capture_completed(app, &write, answer)
+    } else {
+        if result.is_ok() {
+            *form.pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(write);
         }
-        return false;
+        false
     }
-    let added = match kind {
-        GeometryType::Polyline => rustgis_ui_egui::i18n::fmt("Added a line to {layer}.", &[("layer", &name)]),
-        GeometryType::Polygon => rustgis_ui_egui::i18n::fmt("Added a polygon to {layer}.", &[("layer", &name)]),
-        _ => rustgis_ui_egui::i18n::fmt("Added a point to {layer}.", &[("layer", &name)]),
-    };
-    // Where its photos went: the layer's own field of that name, maybe.
-    let added = match photos_in {
-        Some((field, _, count)) => rustgis_ui_egui::i18n::fmt(
-            "{added} Its {n} photo(s) are named in its {field} field.",
-            &[("added", &added), ("n", &count.to_string()), ("field", &field)],
-        ),
-        None => added,
-    };
-    app.session.notify(added, false);
-    true
 }
 
 /// Whether the field `name` of a new feature takes a value from what the form chose: the default
@@ -1269,24 +1386,36 @@ fn action(ui: &mut Ui, t: &Tokens, label: &str, width: f32, main: bool, enabled:
 fn capture(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
     heading(ui, t, tl!("Capture"));
     let ctx = ui.ctx().clone();
-    let available = ui.available_height();
-    let crowded = ctx.egui_wants_keyboard_input() && available < CROWDED_ROWS * TARGET;
-    // Measure the drawn controls so location, edit mode and wrapped labels all count.
-    let layout_id = egui::Id::unique("touch_capture_layout");
-    let previous = ctx.data(|data| data.get_temp::<(f32, bool)>(layout_id));
-    let form_room = TARGET + ui.spacing().item_spacing.y;
-    let fits = |actions_height| actions_height + form_room <= available;
-    let scroll_all = crowded || previous.is_none_or(|(height, _)| !fits(height));
-    let layout_changed = previous.is_none_or(|(_, scrolled)| scrolled != scroll_all);
-    let height = if scroll_all {
-        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| capture_body(app, ui, t, crowded, true, layout_changed)).inner
-    } else {
-        capture_body(app, ui, t, crowded, false, layout_changed)
-    };
-    ctx.data_mut(|data| data.insert_temp(layout_id, (height, scroll_all)));
-    if scroll_all != (crowded || !fits(height)) {
-        ctx.request_repaint();
+    let waiting = capture_slot(&ctx).lock().unwrap_or_else(std::sync::PoisonError::into_inner).is_some();
+    if waiting {
+        ui.horizontal(|ui| {
+            ui.spinner();
+            ui.label(tl!("Saving feature… Draft kept until the edit finishes."));
+        });
     }
+    ui.add_enabled_ui(!waiting, |ui| {
+        let available = ui.available_height();
+        let crowded = ctx.egui_wants_keyboard_input() && available < CROWDED_ROWS * TARGET;
+        // Measure the drawn controls so location, edit mode and wrapped labels all count.
+        let layout_id = egui::Id::unique("touch_capture_layout");
+        let previous = ctx.data(|data| data.get_temp::<(f32, bool)>(layout_id));
+        let form_room = TARGET + ui.spacing().item_spacing.y;
+        let fits = |actions_height| actions_height + form_room <= available;
+        let scroll_all = crowded || previous.is_none_or(|(height, _)| !fits(height));
+        let layout_changed = previous.is_none_or(|(_, scrolled)| scrolled != scroll_all);
+        let height = if scroll_all {
+            egui::ScrollArea::vertical()
+                .auto_shrink([false, true])
+                .show(ui, |ui| capture_body(app, ui, t, crowded, true, layout_changed))
+                .inner
+        } else {
+            capture_body(app, ui, t, crowded, false, layout_changed)
+        };
+        ctx.data_mut(|data| data.insert_temp(layout_id, (height, scroll_all)));
+        if scroll_all != (crowded || !fits(height)) {
+            ctx.request_repaint();
+        }
+    });
 }
 
 /// Draws the Capture controls and form once, then returns the height needed to pin the controls.
@@ -1318,7 +1447,7 @@ fn capture_body(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, crowded: bool, sc
     state.editing = picked.map(|(_, e)| e);
     // Photos the camera took: for the feature being edited, attached to it now; else kept for
     // the next feature.
-    if !app.photos.is_empty() {
+    if !capture_waiting(&state) && !app.photos.is_empty() {
         let taken = std::mem::take(&mut app.photos);
         match picked.filter(|_| state.edit_mode) {
             Some((row, _)) => {
@@ -1435,6 +1564,9 @@ fn capture_body(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens, crowded: bool, sc
                 }
             });
         }
+    }
+    if capture_waiting(&state) {
+        ui.disable();
     }
     // The layer: one chip for each layer that takes features, in a row that scrolls sideways.
     egui::ScrollArea::horizontal().id_salt("touch_capture_layers").show(ui, |ui| {
@@ -1879,7 +2011,7 @@ fn more(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
             go_to_position(app);
         }
         // A track: where the device goes, drawn as it goes, and added to the map when stopped.
-        let recording = track::field(&ctx).track.is_some();
+        let recording = track::recording(&ctx).is_some();
         if app.locate || recording {
             let label = if recording { tl!("Stop the Track") } else { tl!("Record a Track") };
             if row(ui, t, "line_tool", label) {
@@ -3290,6 +3422,30 @@ mod tests {
     }
 
     #[test]
+    fn capture_cleanup_keeps_a_photo_field_changed_while_reading() {
+        let mut app = RustGisApp::with_sample();
+        let id = target(&mut app, GeometryType::Point).id;
+        app.run_by_user("edit.enable", json!({"on":true})).unwrap();
+        let (field, made) = photos::ensure_field(&mut app, id).unwrap();
+        assert!(made);
+        let write = CaptureWrite {
+            done: rustgis_ui_egui::Slot::default(),
+            layer: id,
+            instance: app.session.map().layer(id).unwrap().instance_id(),
+            opened: app.session.opened,
+            map: app.session.map().instance_id(),
+            kind: GeometryType::Point,
+            state: app.session.state(),
+            photos: Some((field.clone(), true, 1)),
+        };
+        app.run_by_user("edit.setValue", json!({"layer":id,"row":0,"field":field,"value":"newer.jpg"})).unwrap();
+        assert!(!capture_completed(&mut app, &write, rustgis_ui_egui::Landed::NotRun("cancelled".into())));
+        let ds = &app.session.map().layer(id).unwrap().dataset;
+        let column = ds.field_index(&field).expect("newer photo data must not be removed by a failed older capture");
+        assert_eq!(ds.value(0, column).to_string(), "newer.jpg");
+    }
+
+    #[test]
     fn a_photos_field_the_layer_has_stays_typeable_and_one_not_of_text_is_said() {
         let mut app = RustGisApp::with_sample();
         let cities = target(&mut app, GeometryType::Point);
@@ -3367,6 +3523,203 @@ mod tests {
         assert!(!edit::move_point(&mut app, cities.id, row, (5.0, 5.0)));
         assert_eq!(app.session.map().layer(cities.id).unwrap().dataset.features[row].geometry, before);
         assert!(app.session.notices_since(mark).iter().any(|n| n.error && n.text.contains("multipoint")));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn capture_keeps_its_draft_until_the_surface_edit_lands() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_ui_egui::rustgis_engine::data::raster::{ColorHint, Crs, FileRevision, GeoTransform, Raster, cogwrite};
+        struct File(std::path::PathBuf);
+        impl Drop for File {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = File(std::env::temp_dir().join(format!("rustgis-capture-surface-{}.tif", std::process::id())));
+        let mut raster = Raster::new(
+            "DEM",
+            1,
+            1,
+            vec![vec![7144.75]],
+            GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        std::fs::write(&file.0, cogwrite::write(&raster, 0).unwrap()).unwrap();
+        raster.set_source_revision(FileRevision::of(&file.0).unwrap());
+        for outcome in ["success", "constraint", "cancel"] {
+            let mut app = RustGisApp::with_sample();
+            app.chrome = Some(chrome);
+            app.session.run("layer.template", &json!({"template":"lines","name":"Captured"})).unwrap();
+            let target = app.session.active_layer.unwrap();
+            let instance = app.session.map().layer(target).unwrap().instance_id();
+            app.session.run("layer.template", &json!({"template":"lines","name":"Other"})).unwrap();
+            let other = app.session.active_layer.unwrap();
+            if outcome == "constraint" {
+                app.session
+                    .run("data.attributeRule", &json!({"layer":target,"name":"refuse","kind":"constraint","expression":"1 = 0"}))
+                    .unwrap();
+            }
+            let mut layer =
+                rustgis_ui_egui::rustgis_engine::map::raster::RasterLayer::from_path(raster.clone(), file.0.display().to_string());
+            layer.in_place = true;
+            app.session.map_mut().add_raster("DEM", layer);
+            app.session.active_layer = Some(target);
+            app.session.run("edit.elevation", &json!({"mode":"surface","surface":"DEM"})).unwrap();
+            app.reads_off_frame = true;
+            let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(411., 914.)).build_ui_state(
+                |ui, state: &mut (RustGisApp, bool)| {
+                    if state.1 {
+                        state.0.logic(ui.ctx());
+                        state.0.ui(ui);
+                    } else {
+                        chrome(&mut state.0, ui);
+                    }
+                },
+                (app, false),
+            );
+            let ctx = h.ctx.clone();
+            set_sheet(&ctx, Sheet::Capture);
+            set_form(
+                &ctx,
+                Form {
+                    layer: None,
+                    shown: Some(instance),
+                    vertices: vec![(10.1, 45.8), (10.2, 45.8)],
+                    values: std::collections::BTreeMap::from([("name".into(), "retained draft".into())]),
+                    ..Form::default()
+                },
+            );
+            h.run_steps(2);
+            h.get_by_label("Finish Line").click();
+            h.run_steps(1);
+            assert_eq!(form(&ctx).vertices.len(), 2, "a queued receipt must not clear the draft");
+            assert_eq!(form(&ctx).values.get("name").map(String::as_str), Some("retained draft"));
+            h.run_steps(2); // Settle the pending label/status layout before locating Cancel.
+            if outcome == "cancel" {
+                h.get_by_label("Cancel").click();
+                h.run_steps(1);
+            }
+            if outcome != "success" {
+                h.state_mut().0.session.active_layer = Some(other);
+            }
+            h.state_mut().1 = true;
+            let end = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while h.state().0.background_busy() {
+                assert!(std::time::Instant::now() < end);
+                h.run_steps(1);
+                std::thread::yield_now();
+            }
+            h.run_steps(1);
+            if outcome == "success" {
+                assert!(form(&ctx).vertices.is_empty());
+                assert!(form(&ctx).values.get("name").is_none_or(String::is_empty));
+                assert_eq!(h.state().0.session.map().layer(target).unwrap().dataset.features.len(), 1);
+            } else {
+                assert_eq!(form(&ctx).vertices.len(), 2);
+                assert_eq!(form(&ctx).values.get("name").map(String::as_str), Some("retained draft"));
+                assert!(h.state().0.session.map().layer(target).unwrap().dataset.features.is_empty());
+            }
+        }
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_surface_track_is_retained_until_real_save_completion() {
+        use egui_kittest::kittest::Queryable;
+        use rustgis_ui_egui::rustgis_engine::{
+            data::raster::{ColorHint, Crs, FileRevision, GeoTransform, Raster, cogwrite},
+            platform::Fix,
+        };
+        struct File(std::path::PathBuf);
+        impl Drop for File {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let file = File(std::env::temp_dir().join(format!("rustgis-track-surface-{}.tif", std::process::id())));
+        let mut raster = Raster::new(
+            "DEM",
+            1,
+            1,
+            vec![vec![7144.75]],
+            GeoTransform { origin_x: 10., origin_y: 46., pixel_width: 1., pixel_height: -1. },
+            Crs::LonLat,
+            None,
+            ColorHint::Gray,
+            "Float32",
+        )
+        .unwrap();
+        std::fs::write(&file.0, cogwrite::write(&raster, 0).unwrap()).unwrap();
+        raster.set_source_revision(FileRevision::of(&file.0).unwrap());
+        for outcome in ["success", "constraint", "cancel"] {
+            let mut app = RustGisApp::with_sample();
+            app.chrome = Some(chrome);
+            app.session.run("layer.template", &json!({"template":"lines","name":"Tracks"})).unwrap();
+            let target = app.session.active_layer.unwrap();
+            if outcome == "constraint" {
+                app.session
+                    .run("data.attributeRule", &json!({"layer":target,"name":"refuse","kind":"constraint","expression":"1 = 0"}))
+                    .unwrap();
+            }
+            let mut layer =
+                rustgis_ui_egui::rustgis_engine::map::raster::RasterLayer::from_path(raster.clone(), file.0.display().to_string());
+            layer.in_place = true;
+            app.session.map_mut().add_raster("DEM", layer);
+            app.session.run("edit.elevation", &json!({"mode":"surface","surface":"DEM"})).unwrap();
+            app.reads_off_frame = true;
+            let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_size(egui::vec2(411., 914.)).build_ui_state(
+                |ui, state: &mut (RustGisApp, bool)| {
+                    if state.1 {
+                        state.0.logic(ui.ctx());
+                        state.0.ui(ui);
+                    } else {
+                        chrome(&mut state.0, ui);
+                    }
+                },
+                (app, false),
+            );
+            let ctx = h.ctx.clone();
+            start_track(&mut h.state_mut().0, &ctx);
+            for lon in [10.1, 10.2] {
+                h.state_mut().0.report_position(Fix { lon, lat: 45.8, accuracy: Some(3.), time: None, elapsed_realtime_nanos: None });
+            }
+            h.run_steps(1);
+            let mark = h.state().0.session.notice_mark();
+            assert!(!stop_track(&mut h.state_mut().0, &ctx), "a queued acknowledgement is not a completed track save");
+            assert!(track::saving(&ctx));
+            assert!(track::field(&ctx).track.is_none(), "recording pauses until the original input is saved");
+            h.state_mut().0.report_position(Fix { lon: 10.3, lat: 45.8, accuracy: Some(3.), time: None, elapsed_realtime_nanos: None });
+            h.run_steps(1);
+            assert_eq!(track::recording(&ctx).unwrap().points.len(), 2, "the retained input stays frozen");
+            assert!(!h.state().0.session.notices_since(mark).iter().any(|n| n.text.starts_with("Added the track")));
+            if outcome == "cancel" {
+                h.get_by_label("Cancel").click();
+                h.run_steps(1);
+            }
+            h.state_mut().1 = true;
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+            while h.state().0.background_busy() {
+                assert!(std::time::Instant::now() < deadline, "track save never completed");
+                h.run_steps(1);
+                std::thread::yield_now();
+            }
+            h.run_steps(1);
+            let app = &h.state().0;
+            let ds = &app.session.map().layer(target).unwrap().dataset;
+            if outcome == "success" {
+                assert!(track::field(&ctx).track.is_none());
+                assert_eq!(ds.features.len(), 1);
+                assert_eq!(ds.value(0, ds.field_index("z").unwrap()).as_f64(), Some(7144.75));
+            } else {
+                assert_eq!(track::field(&ctx).track.as_ref().map(|t| t.points.len()), Some(2));
+                assert!(ds.features.is_empty());
+            }
+        }
     }
 
     #[test]

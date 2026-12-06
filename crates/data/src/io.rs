@@ -2529,15 +2529,29 @@ impl Serialize for Polygons<'_> {
 /// A FeatureCollection is read a feature at a time: each one is parsed, turned into a feature and
 /// dropped before the next, so the whole document is never held as JSON values.
 pub fn read_geojson(text: &str, name: &str) -> Result<(Dataset, ReadReport)> {
-    let mut features = Collector::default();
+    read_geojson_budget(text, name, None)
+}
+
+/// Conservative per-field schema allowance when planning clipboard preparation, beyond cells.
+pub const PASTE_SCHEMA_BYTES_PER_FIELD: usize = 1024;
+
+/// Bounds dense attribute expansion before materializing clipboard rows.
+pub fn read_geojson_with_limit(text: &str, name: &str, bytes: usize) -> Result<(Dataset, ReadReport)> {
+    read_geojson_budget(text, name, Some(bytes))
+}
+
+fn read_geojson_budget(text: &str, name: &str, budget: Option<usize>) -> Result<(Dataset, ReadReport)> {
+    let mut features = Collector { budget, ..Collector::default() };
     match stream_features(text, &mut features) {
         Ok(rest) => match rest.get("type").and_then(Json::as_str) {
             Some("FeatureCollection") => features.finish(name, &rest),
-            Some(_) => read_geojson_value(Json::Object(rest), name),
+            Some(_) => read_geojson_value_budget(Json::Object(rest), name, budget),
             None => Err(DataError::Format("GeoJSON: missing \"type\"".into())),
         },
         // Not an object, or "features" not an array: read whole, as before.
-        Err(_) => read_geojson_value(serde_json::from_str(text).map_err(|e| DataError::Format(format!("GeoJSON: {e}")))?, name),
+        Err(_) => {
+            read_geojson_value_budget(serde_json::from_str(text).map_err(|e| DataError::Format(format!("GeoJSON: {e}")))?, name, budget)
+        }
     }
 }
 
@@ -2901,6 +2915,7 @@ pub(crate) fn geojson_geometry(f: &Json) -> std::result::Result<Option<Geometry>
 /// Features as they're read, and the schema so far.
 #[derive(Default)]
 struct Collector {
+    budget: Option<usize>,
     schema: Schema,
     /// Each feature's geometry, its values by field (typed once every feature is in) and whether
     /// its geometry had heights, which are dropped.
@@ -2910,7 +2925,7 @@ struct Collector {
 
 impl FeatureSink for Collector {
     fn restart(&mut self) {
-        *self = Collector::default();
+        *self = Collector { budget: self.budget, ..Collector::default() };
     }
 
     fn feature(&mut self, raw: &str) {
@@ -2949,6 +2964,15 @@ impl Collector {
         // guards the desktop, and the browser no less than before #2408.
         let cells = (self.features.len() as u64).saturating_mul(fields.len() as u64);
         let table = cells.saturating_mul(std::mem::size_of::<Value>() as u64);
+        if let Some(budget) = self.budget {
+            let rows = (self.features.len() as u64).saturating_mul(std::mem::size_of::<crate::Feature>() as u64);
+            let schema = (fields.len() as u64).saturating_mul(PASTE_SCHEMA_BYTES_PER_FIELD as u64);
+            if table.saturating_add(rows).saturating_add(schema) > budget as u64 {
+                return Err(DataError::Format(format!(
+                    "{name}: the expanded features exceed {budget} bytes of paste preparation; paste fewer features or fields at a time"
+                )));
+            }
+        }
         let planned = max_bytes().saturating_mul(MEMORY_PER_BYTE);
         if table > planned {
             return Err(DataError::Format(format!(
@@ -3014,8 +3038,8 @@ impl Collector {
 
 /// Reads a GeoJSON document already parsed: a FeatureCollection, Feature or bare geometry. Only a
 /// FeatureCollection's `crs` is read (a Feature's or a geometry's isn't part of the legacy text).
-fn read_geojson_value(root: Json, name: &str) -> Result<(Dataset, ReadReport)> {
-    let mut features = Collector::default();
+fn read_geojson_value_budget(root: Json, name: &str, budget: Option<usize>) -> Result<(Dataset, ReadReport)> {
+    let mut features = Collector { budget, ..Collector::default() };
     let mut top = Map::new();
     match root.get("type").and_then(Json::as_str) {
         Some("FeatureCollection") => {

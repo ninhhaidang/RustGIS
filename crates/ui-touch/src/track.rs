@@ -103,6 +103,7 @@ pub(crate) fn set_field(ctx: &egui::Context, field: Field) {
 /// being taken, if any. Taken each frame either way, so positions don't wait for one to start.
 pub(crate) fn take(app: &mut RustGisApp, ctx: &egui::Context) {
     if app.fixes.is_empty() {
+        follow_saved(app, ctx);
         return;
     }
     // Taken out of egui's memory while positions go in, so the points' `Arc` has one owner and
@@ -127,6 +128,7 @@ pub(crate) fn take(app: &mut RustGisApp, ctx: &egui::Context) {
         }
     }
     set_field(ctx, state);
+    follow_saved(app, ctx);
 }
 
 /// The average of some positions.
@@ -189,36 +191,16 @@ pub(crate) fn track_text(track: &Track, locating: bool) -> String {
 
 /// Adds a finished track to the map's Tracks layer, made when the map has none, and says what was
 /// added and what was left out. A track of fewer than two positions adds nothing, and says so.
-/// `Ok` once a line was added or the track was too short to be one; a track that couldn't be
+/// `Ok(None)` once a line was added or the track was too short to be one; a track that couldn't be
 /// added (editing or the layer refused, the front end says why) comes back, to be kept rather
 /// than lost. A track with breaks (the device's position was off) is stored in parts, one for
 /// each run of positions, and that is said.
 ///
-/// Runs on the window's thread, as `edit.addFeature` does: it is one feature, one edit that
+/// A pending surface read keeps the original track until its actual edit result arrives.
+/// Geometry preparation runs on the window's thread: it is one feature, one edit that
 /// undoes, of a line of a position a second (a day's track is under 100,000 coordinates, read and
 /// copied once), not work that grows with the map's data.
-pub(crate) fn finish(app: &mut RustGisApp, track: Track) -> Result<(), Track> {
-    let left_out = |app: &mut RustGisApp, track: &Track, alone: usize| {
-        if track.poor > 0 {
-            let text = i18n::fmt(
-                "{n} positions were left out of the track: each was less exact than {m} m.",
-                &[("n", &track.poor.to_string()), ("m", &TRACK_ACCURACY.to_string())],
-            );
-            app.session.notify(text, false);
-        }
-        if track.late > 0 {
-            let text =
-                i18n::fmt("{n} positions were left out of the track: each came after a later one.", &[("n", &track.late.to_string())]);
-            app.session.notify(text, false);
-        }
-        if alone > 0 {
-            let text = i18n::fmt(
-                "{n} positions were left out of the track: each was alone between two breaks, too few for a line.",
-                &[("n", &alone.to_string())],
-            );
-            app.session.notify(text, false);
-        }
-    };
+pub(crate) fn finish(app: &mut RustGisApp, track: Track) -> Result<Option<PendingSave>, Track> {
     let parts: Vec<&[Fix]> = track.parts().into_iter().filter(|p| p.len() >= 2).collect();
     let alone = track.points.len() - parts.iter().map(|p| p.len()).sum::<usize>();
     if parts.is_empty() {
@@ -232,7 +214,7 @@ pub(crate) fn finish(app: &mut RustGisApp, track: Track) -> Result<(), Track> {
             );
             left_out(app, &track, alone);
         }
-        return Ok(());
+        return Ok(None);
     }
     // Editing first: a Tracks layer isn't made for a track that then can't be added.
     if !super::edit::ensure_editing(app) {
@@ -254,20 +236,100 @@ pub(crate) fn finish(app: &mut RustGisApp, track: Track) -> Result<(), Track> {
         many => json!({"type": "MultiLineString", "coordinates": many.iter().map(|p| line(p)).collect::<Vec<_>>()}),
     };
     let feature = json!({"layer": layer, "geometry": geometry, "attributes": {"name": name, "notes": notes}});
-    if app.run_by_user("edit.addFeature", feature).is_err() {
+    let summary = SaveSummary { layer, notes, alone, parts: parts.len() };
+    let completed = rustgis_ui_egui::Slot::default();
+    if app.add_map_feature_by_user(feature, completed.clone()).is_err() {
         return Err(track);
     }
-    let named = app.session.map().layer(layer).map_or_else(|| TRACKS.to_string(), |l| l.name.clone());
-    app.session.notify(i18n::fmt("Added the track to {layer}: {notes}.", &[("layer", &named), ("notes", &notes)]), false);
-    if parts.len() > 1 {
+    let result = completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    match result {
+        Some(rustgis_ui_egui::Landed::Ran(Ok(_))) => {
+            added(app, &track, &summary);
+            Ok(None)
+        }
+        Some(_) => Err(track),
+        None => Ok(Some(PendingSave { track, completed, summary })),
+    }
+}
+
+#[derive(Clone)]
+struct SaveSummary {
+    layer: u32,
+    notes: String,
+    alone: usize,
+    parts: usize,
+}
+/// The original positions stay owned here until the edit actually lands, not just its read.
+#[derive(Clone)]
+pub(crate) struct PendingSave {
+    track: Track,
+    completed: rustgis_ui_egui::Slot<rustgis_ui_egui::Landed>,
+    summary: SaveSummary,
+}
+fn pending_id() -> egui::Id {
+    egui::Id::unique("touch_track_save")
+}
+pub(crate) fn saving(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp::<PendingSave>(pending_id()).is_some())
+}
+pub(crate) fn keep_save(ctx: &egui::Context, pending: PendingSave) {
+    ctx.data_mut(|d| d.insert_temp(pending_id(), pending));
+}
+/// Used only to draw the retained input. Pending positions are frozen until saving finishes.
+pub(crate) fn recording(ctx: &egui::Context) -> Option<Track> {
+    field(ctx).track.or_else(|| ctx.data(|d| d.get_temp::<PendingSave>(pending_id()).map(|p| p.track)))
+}
+fn follow_saved(app: &mut RustGisApp, ctx: &egui::Context) {
+    let Some(pending) = ctx.data(|d| d.get_temp::<PendingSave>(pending_id())) else {
+        return;
+    };
+    let result = pending.completed.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+    let Some(result) = result else {
+        return;
+    };
+    ctx.data_mut(|d| d.remove::<PendingSave>(pending_id()));
+    if matches!(result, rustgis_ui_egui::Landed::Ran(Ok(_))) {
+        added(app, &pending.track, &pending.summary);
+    } else {
+        let mut state = field(ctx);
+        let mut track = pending.track;
+        track.broken = true;
+        state.track = Some(track);
+        set_field(ctx, state);
+        app.session.notify(tl!("The track is kept and still recorded: Stop tries to add it again."), true);
+    }
+}
+fn left_out(app: &mut RustGisApp, track: &Track, alone: usize) {
+    if track.poor > 0 {
         let text = i18n::fmt(
-            "The track has breaks where this device's position was off: it is stored in {n} parts, not joined across them.",
-            &[("n", &parts.len().to_string())],
+            "{n} positions were left out of the track: each was less exact than {m} m.",
+            &[("n", &track.poor.to_string()), ("m", &TRACK_ACCURACY.to_string())],
         );
         app.session.notify(text, false);
     }
-    left_out(app, &track, alone);
-    Ok(())
+    if track.late > 0 {
+        let text = i18n::fmt("{n} positions were left out of the track: each came after a later one.", &[("n", &track.late.to_string())]);
+        app.session.notify(text, false);
+    }
+    if alone > 0 {
+        let text = i18n::fmt(
+            "{n} positions were left out of the track: each was alone between two breaks, too few for a line.",
+            &[("n", &alone.to_string())],
+        );
+        app.session.notify(text, false);
+    }
+}
+fn added(app: &mut RustGisApp, track: &Track, summary: &SaveSummary) {
+    let named = app.session.map().layer(summary.layer).map_or_else(|| TRACKS.to_string(), |l| l.name.clone());
+    app.session.notify(i18n::fmt("Added the track to {layer}: {notes}.", &[("layer", &named), ("notes", &summary.notes)]), false);
+    if summary.parts > 1 {
+        let text = i18n::fmt(
+            "The track has breaks where this device's position was off: it is stored in {n} parts, not joined across them.",
+            &[("n", &summary.parts.to_string())],
+        );
+        app.session.notify(text, false);
+    }
+    left_out(app, track, summary.alone);
 }
 
 /// The map's Tracks layer: its line layer of that name with a text `name` and `notes` field, or
@@ -320,6 +382,31 @@ mod tests {
 
     fn fix(lon: f64, lat: f64, accuracy: Option<f64>, time: Option<i64>) -> Fix {
         Fix { lon, lat, accuracy, time, elapsed_realtime_nanos: None }
+    }
+
+    #[test]
+    fn paused_positions_never_enter_a_restored_track_but_still_reach_averaging() {
+        for batch in [false, true] {
+            let mut app = RustGisApp::with_sample();
+            let ctx = egui::Context::default();
+            let mut track = Track::default();
+            track.push(fix(10., 45., None, None));
+            track.push(fix(11., 45., None, None));
+            set_field(&ctx, Field { averaging: Some(Arc::default()), track: None });
+            let completed = rustgis_ui_egui::Slot::default();
+            *completed.lock().unwrap() = Some(rustgis_ui_egui::Landed::NotRun("cancelled".into()));
+            keep_save(&ctx, PendingSave { track, completed, summary: SaveSummary { layer: 0, notes: String::new(), alone: 0, parts: 1 } });
+            if batch {
+                app.report_position(fix(12., 45., None, None));
+            }
+            take(&mut app, &ctx);
+            let state = field(&ctx);
+            assert_eq!(state.track.unwrap().points.len(), 2);
+            assert_eq!(state.averaging.unwrap().len(), usize::from(batch));
+            app.report_position(fix(13., 45., None, None));
+            take(&mut app, &ctx);
+            assert_eq!(field(&ctx).track.unwrap().points.len(), 3, "positions after completion resume recording");
+        }
     }
 
     #[test]

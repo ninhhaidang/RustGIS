@@ -265,6 +265,21 @@ pub(super) fn long_commands(boundaries: bool) {
         read(&point, "identify", &json!({"lon": at.x, "lat": at.y, "mode": "visible"}));
         read(&point, "raster.spectral", &json!({"layer":id,"points":[[at.x,at.y],[at.x,at.y]]}));
         read(&point, "raster.spectral", &json!({"layer":id,"zone":"Squares"}));
+        let surface = point.map().layer(id).unwrap().name.clone();
+        point.map_mut().editing.settings.elevation = rustgis_map::design::Elevation::Surface(surface);
+        let target = point.map_mut().add_dataset(rustgis_data::Dataset::new("Surface points", rustgis_data::GeometryType::Point, vec![]));
+        let geometry = json!({"type":"Point","coordinates":[at.x,at.y]});
+        read(&point, "edit.addFeature", &json!({"layer":target,"geometry":geometry}));
+        read(&point, "edit.addPoint", &json!({"layer":target,"x":at.x,"y":at.y}));
+        let text = json!({"type":"FeatureCollection","features":[{"type":"Feature","geometry":geometry,"properties":{}}]}).to_string();
+        read(&point, "edit.paste", &json!({"layer":target,"text":text}));
+        let lines = point.map_mut().add_dataset(rustgis_data::Dataset::new("Surface lines", rustgis_data::GeometryType::Polyline, vec![]));
+        read(&point, "edit.traverse", &json!({"layer":lines,"start":[at.x,at.y],"legs":[{"distance":1.,"bearing":90.}]}));
+        let polygons =
+            point.map_mut().add_dataset(rustgis_data::Dataset::new("Surface polygons", rustgis_data::GeometryType::Polygon, vec![]));
+        let merc = rustgis_geom::lonlat_to_merc(at);
+        read(&point, "edit.addBox", &json!({"layer":polygons,"box":{"center":[merc.x,-merc.y],"width":1.,"height":1.,"angle":0.}}));
+        read(&point, "edit.addCircle", &json!({"layer":polygons,"circle":{"center":[merc.x,-merc.y],"radius":1.}}));
     }
     // A PDF's page is read on the same queue: the file, then its drawing, Cancel looked at between
     // (#2336).
@@ -604,6 +619,16 @@ fn history(s: &Session) -> Value {
 /// A fresh session with meaningful Undo and Redo, on the same fixture, for each boundary.
 fn session(fixture: &Session) -> Session {
     let mut s = Session::new(fixture.project.clone());
+    // restore recreates the same fixture bytes with new file identities between runs. Refresh
+    // only at this fresh-session boundary, never before the immediate retry after Cancel.
+    for layer in &mut s.map_mut().layers {
+        if let Some(raster) = layer.raster.as_mut().filter(|r| r.in_place)
+            && let (Some(path), Some(data)) = (&raster.path, &mut raster.data)
+            && let Some(revision) = rustgis_data::raster::FileRevision::of(std::path::Path::new(path))
+        {
+            std::sync::Arc::make_mut(data).set_source_revision(revision);
+        }
+    }
     s.active_layout = fixture.active_layout;
     s.active_layer = fixture.active_layer;
     for name in ["Cities before", "Cities", "Cities redo"] {

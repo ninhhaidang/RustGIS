@@ -171,6 +171,15 @@ pub(super) fn command(s: &crate::cmd::InputContext<'_>, spec: &CommandSpec, para
     {
         effects = effects.with(if crate::render::rustgis_tiles::cog::is_local_file(path) { Effect::Files } else { Effect::Network });
     }
+    if crate::cmd::surface::COMMANDS.contains(&spec.id)
+        && !(spec.id == "edit.addFeature" && params.get("table").is_some_and(|t| !t.is_null()))
+        && let rustgis_map::design::Elevation::Surface(name) = &s.map().editing.settings.elevation
+        && let Some(raster) = s.map().layer_by_name(name).and_then(|l| l.raster.as_ref())
+        && raster.reads_in_place()
+        && let Some(path) = raster.path.as_deref()
+    {
+        effects = effects.with(if crate::render::rustgis_tiles::cog::is_local_file(path) { Effect::Files } else { Effect::Network });
+    }
     if spec.id == "layer.loadAll"
         && let Some(source) = layer.and_then(|layer| layer.source.as_ref())
     {

@@ -1252,13 +1252,14 @@ impl Agent {
         let permit = self.pending_policy.take().filter(|_| allow).map(Pending::allow);
         // Source point reads retain this exact scope and permit. The adapter waits for
         // their real completion; neither the model nor the UI receives a pending pixel as data.
-        let command = call.args.get("command").and_then(serde_json::Value::as_str).map(str::trim);
-        let params = call.args.get("params").unwrap_or(&serde_json::Value::Null);
+        let target = tools::target(&call);
+        let command = target.as_ref().map(|(command, _)| command.trim());
+        let params = target.as_ref().map(|(_, params)| params).unwrap_or(&serde_json::Value::Null);
         let identify = command == Some("identify") && params.get("defer").and_then(rustgis_engine::cmd::bool_value) != Some(true);
         let spectral = command == Some("raster.spectral") && rustgis_engine::cmd::imagery::spectral_reads_in_place(s, params);
         if allow
             && call.name == "run_command"
-            && (identify || spectral)
+            && (identify || spectral || command.is_some_and(|c| rustgis_engine::cmd::surface::reads_in_place(s, c, params)))
             && s.map().layers.iter().any(|l| l.raster.as_ref().is_some_and(|r| r.reads_in_place()))
         {
             let mut completion = tools::CommandCompletion::capture(s);
@@ -2070,6 +2071,28 @@ mod tests {
         layer.in_place = true;
         s.map_mut().add_raster("pixel", layer);
         s
+    }
+
+    #[test]
+    fn encoded_table_params_do_not_start_a_surface_read() {
+        for encoded in [false, true] {
+            let mut s = identify_session();
+            s.project.add_table(rustgis_engine::data::Dataset::new("T", rustgis_engine::data::GeometryType::None, Vec::new()));
+            s.run("edit.elevation", &json!({"mode":"surface","surface":"pixel"})).unwrap();
+            let mut a = Agent::new(test_cfg(), &s);
+            let params = json!({"table":"T"});
+            let params = if encoded { serde_json::Value::String(params.to_string()) } else { params };
+            a.state = State::Calls(
+                std::collections::VecDeque::from([ToolCall {
+                    id: "table".into(),
+                    name: "run_command".into(),
+                    args: json!({"command":"edit.addFeature","params":params}),
+                }]),
+                vec![],
+            );
+            a.run_front(&mut s, true);
+            assert!(a.pending_read.is_none(), "table params encoded={encoded} were classified as a surface read");
+        }
     }
 
     #[test]

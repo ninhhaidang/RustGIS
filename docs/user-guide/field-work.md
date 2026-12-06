@@ -81,6 +81,10 @@ downloaded again when the map needs them, so offline they stay blank until there
 **Capture** adds features to one of the map's point, line or polygon layers. A cross marks the
 middle of the map: move the map under it, then fill in the sheet's fields.
 
+With an in-place elevation surface, **Saving feature…** keeps the fields, photos and drawn
+vertices while heights are read. The draft is frozen until the edit finishes: success clears it,
+and Cancel or a failed save keeps it for another try.
+
 - For a point layer, **Add Point Here** puts the point at the cross.
 - For a line or polygon layer, **Add Vertex Here** places a vertex at the cross. The shape so far
   is drawn over the map. **Undo Vertex** and **Start Over** take vertices back, and **Finish Line**
@@ -164,9 +168,13 @@ the map's **Tracks** layer (made if the map has none), named for when it started
 of positions and its length in minutes. Positions less exact than 50 m are left out, and the
 notice says how many.
 
+When an in-place elevation surface is selected, **Saving track…** keeps the recorded positions
+while heights are read. Recording pauses while saving. The track is cleared only when
+the edit succeeds; Cancel or a failed save keeps it for another **Stop** attempt.
+
 Recording goes on while the app is out of sight or the screen is off. Android shows a notice,
 "RustGIS is recording a track"; iOS shows its indicator that an app is using the location. The
-track is kept in memory until it is stopped: if the app is closed or the system ends it, the track
+track is kept in memory until saving succeeds: if the app is closed or the system ends it, the track
 is lost.
 
 ## Offline basemaps

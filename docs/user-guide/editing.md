@@ -14,6 +14,9 @@ change the entered coordinates' meaning.
 The dialog stays open and clears X, Y and Name after success; ++esc++ closes it when
 its fields have focus or no other work owns the key. On the map, Escape still cancels a sketch.
 
+A surface read keeps X, Y and Name in the form while it runs. They clear only after the point
+is added; a failed or cancelled read keeps them for retry.
+
 Points join the selected loaded point layer. Otherwise, a new **Points** layer is created
 in the project using the existing point-layer template and the project's coordinate system;
 a layer read in place must first be loaded to receive edits. A name uses a
@@ -21,6 +24,7 @@ text field named `name` (ignoring case); new Points layers include it. Leave Nam
 an existing layer has no such field. Each addition, including a new layer, is one Undo step.
 The same operation is available through Command Search and `edit.addPoint`, for example:
 `edit.addPoint {"x":14.3,"y":-41.2,"name":"Survey"}`.
+Set `"newLayer":true` to create a Points layer regardless of selection; do not combine it with `layer`. Recorded pending additions that admitted a new layer keep this option when replayed.
 
 **Edit › Create** draws new points, lines and polygons into the layer selected in Layers: click once
 for a point, or click each vertex and double-click to finish a line or polygon (++esc++ cancels;
@@ -203,7 +207,20 @@ you edit the value or choose units; click **Apply elevation** to apply the new i
 - **Elevation**: new features get a `z` attribute, constant or sampled from a raster surface at
   the feature's label point, as the layer holds it, placed on the surface by the transformation
   between the two systems; this is not a change to its geometry's coordinates. An edit whose
-  label point the surface's system can't give is refused.
+  label point the surface's system can't give is refused. For an in-place raster, new features,
+  coordinate points, traverses and pasted features read band 1 of the original file at full
+  resolution. The app reads in the background with Cancel; it adds the features and their heights
+  together as one Undo step, and cancelling leaves neither behind. No-data or an off-grid label
+  point leaves `z` null with a `dropped.calculation-result` notice. A reduced raster that is not
+  read in place still uses its held cells and reports `approximated.overview`.
+  Large pastes are limited to the height batch that fits the memory budget; paste fewer features
+  at a time if refused. Text pastes prepared for an in-place surface use one eighth of the
+  preparation budget (at most 8 MiB), compared with ordinary Paste's 64 MiB text cap: parsing one
+  text cannot yield or check Cancel, and the read also needs space for parsed rows and heights.
+  CLI and Python scripts read full-resolution heights. A surface-height line inside
+  a desktop or browser script uses held cells when it cannot prepare a source read, reporting
+  `approximated.overview` with a count when those cells are coarser. Run the creation command
+  separately in the app for full-resolution values.
 - **Ground to grid**: a scale factor and rotation applied to entered distances and directions
   (Move, and `edit.traverse`, which draws a line or polygon from distances and bearings). Into a
   layer held in a projected system, a traverse starts at the given longitude/latitude converted

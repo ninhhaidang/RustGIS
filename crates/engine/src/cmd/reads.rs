@@ -36,6 +36,14 @@ pub struct Read {
     pub(crate) reservation: Option<crate::undo_memory::Reservation>,
 }
 
+impl Read {
+    /// Whether the admitted coordinate point creates its own layer, independently of selection.
+    pub fn creates_point_layer(&self) -> bool {
+        matches!(self.op.op(), CommandOp::Registered {spec, ..} if spec.id == "edit.addPoint")
+            && matches!(super::surface::prepared_target(self.ready.as_ref()), Ok(Some(None)))
+    }
+}
+
 /// A reader chosen only after the command and its original input have been admitted.
 pub(crate) struct ReadWork {
     name: &'static str,
@@ -159,7 +167,8 @@ impl ReadAhead {
     ///
     /// An edit's copy is checked against memory here, with the session's history as it is now and
     /// the copies of edits still running counted (#2431): refused when it can't fit, or with
-    /// older history set aside for it, freed on the worker just before it copies.
+    /// older history set aside for it, freed on the worker just before it copies. Height-only
+    /// surface reads keep no destination rows and check their current copy when they land.
     pub fn refresh_table_input(self, s: &mut Session) -> Result<Self, String> {
         self.owner.check()?;
         let mut ahead = self.refresh_input(s)?;
@@ -170,8 +179,13 @@ impl ReadAhead {
     fn make_room(&mut self, s: &mut Session) -> Result<(), String> {
         let CommandOp::Registered { spec, params } = self.op.op() else { return Ok(()) };
         s.reclaim_rooms();
+        // Heights retain no destination rows: measure the current copy only when they land.
+        if self.work.as_ref().is_some_and(|work| super::surface::is_prepared_key(&work.key)) {
+            return Ok(());
+        }
         let table = s.named_table(spec, params);
-        let layer = s.layer_id(params).ok().or(s.active_layer);
+        let layer =
+            if spec.id == "edit.addPoint" { super::edit::point_target(s, params)? } else { s.layer_id(params).ok().or(s.active_layer) };
         let pending = s.room_pending();
         let Some(room) = s.room_for_edit(spec.id, spec.mutates, spec.label, layer, table)? else { return Ok(()) };
         if pending && room.count > 0 {
@@ -356,6 +370,12 @@ pub fn read_ahead_scanned(s: &mut Session, p: &Value, scan: super::qgis::ImportS
 pub(crate) const IN_BACKGROUND: &[(&str, &str)] = &[
     ("identify", "Read Full-resolution Pixels"),
     ("raster.spectral", "Read Spectral Points"),
+    ("edit.addFeature", "Read Surface Elevation"),
+    ("edit.addPoint", "Read Surface Elevation"),
+    ("edit.traverse", "Read Surface Elevation"),
+    ("edit.paste", "Read Surface Elevation"),
+    ("edit.addBox", "Read Surface Elevation"),
+    ("edit.addCircle", "Read Surface Elevation"),
     ("service.layers", "List Service Layers"),
     ("service.add", "Add Service Layer"),
     ("layer.addData", "Add Data"),
@@ -410,6 +430,7 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
             (plan.work, None)
         }
         "raster.spectral" => (super::imagery::spectral_ahead(s, params)?, None),
+        command if super::surface::reads_in_place(s, command, params) => (super::surface::ahead(s, command, params)?, None),
         "service.layers" => {
             #[cfg(not(target_arch = "wasm32"))]
             let work = super::service::listing_ahead(s, params)?;
@@ -490,6 +511,7 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
             let work = None;
             (work, None)
         }
+        command if super::surface::COMMANDS.contains(&command) => (None, None),
         // Listed in IN_BACKGROUND without a read here.
         id => return Err(not_in_background(id)),
     };
@@ -501,7 +523,7 @@ pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continu
     // starts, so the memory checked then is what it copies (#2431).
     let rows = match table {
         Some((_, id, _)) if spec.id == "edit.delete" => s.project.table(id).map(|t| t.dataset.features.allocation_key()),
-        None if work.is_some() && spec.mutates && crate::edits_features(spec.id) => {
+        None if work.is_some() && spec.mutates && crate::edits_features(spec.id) && !super::surface::reads_in_place(s, spec.id, params) => {
             s.layer_id(params).ok().and_then(|id| s.map().layer(id)).map(|l| l.dataset.features.allocation_key())
         }
         _ => None,
