@@ -349,3 +349,56 @@ fn a_label_tries_only_the_sizes_it_has_below_its_own() {
     assert_eq!((Forms::new(true, 12.0, None).count(), Forms::new(true, 12.0, None).available()), (2, 2));
     assert_eq!(Forms::default().available(), 1);
 }
+
+/// A label of size 20 that stacks and shrinks to 8 (8 forms: one line then two at 20, 16, 12 and
+/// 8), its own place at x 700 and another at x 100 that `fits` says which forms fit.
+fn masked(fits: u8) -> Candidate {
+    let mut l = label(NAME, 700.0, None, 0.0);
+    (l.y, l.size) = (100.0, 20.0);
+    Candidate {
+        alternatives: vec![LabelPlace { way: Some(LabelPlacement::Center), fits, ..LabelPlace::from((100.0, 100.0)) }],
+        way: Some(LabelPlacement::Center),
+        forms: Forms::new(true, 20.0, Some(8.0)),
+        ..(l, 1.0, (1, 0, 0, 0)).into()
+    }
+}
+
+/// A label that covers the place at x 700 at every size and not the one at 100.
+fn covering() -> PlacedLabel {
+    PlacedLabel { size: 90.0, ..label("Blocker", 700.0, None, 0.0) }
+}
+
+/// A place is tried only in the forms its `fits` names, however free it is in the others (#3898).
+#[test]
+fn a_place_is_tried_only_in_the_forms_that_fit_it() {
+    // Form 3: on two lines at 16 (the second size down).
+    let p = place_labels(vec![masked(0b1000)], vec![PlacedLabel { y: 100.0, ..covering() }], 900.0, 200.0, false);
+    let l = p.labels.get(1).expect("placed");
+    assert_eq!((l.text.as_str(), l.x), (TWO, 100.0));
+    assert!((l.size - 16.0).abs() < 0.01, "{}", l.size);
+    // Form 3's number: 3 forms of 2 places before it, then the second place.
+    assert_eq!(p.keys.first().map(|k| k.1.place), Some(7));
+    // Two lines at every size: never one line at a smaller one.
+    let p = place_labels(vec![masked(0b1010_1010)], vec![PlacedLabel { y: 100.0, ..covering() }], 900.0, 200.0, false);
+    let l = p.labels.get(1).expect("placed");
+    assert_eq!((l.text.as_str(), l.x), (TWO, 100.0));
+    assert!((l.size - 20.0).abs() < 0.01, "{}", l.size);
+    // A place no form fits is never one: the label is unplaced, not put there.
+    let p = place_labels(vec![masked(0)], vec![PlacedLabel { y: 100.0, ..covering() }], 900.0, 200.0, false);
+    assert_eq!(p.labels.len(), 1, "the blocker alone");
+}
+
+/// A tilted view that leaves a label no place in sight for it as built keeps the first that fits
+/// another form (form 2: one line at the first size down), and tries it there.
+#[test]
+fn a_tilted_view_keeps_a_place_only_a_smaller_size_fits() {
+    let mut c = masked(0b0100);
+    c.label.x = 100.0;
+    c.alternatives.first_mut().unwrap().x = 300.0;
+    let c = tilt_candidate(c, &|x, y| (x > 200.0).then_some((x, y))).expect("not dropped");
+    assert_eq!(c.fits, 0b0100);
+    let p = place_labels(vec![c], Vec::new(), 600.0, 200.0, false);
+    let l = p.labels.first().expect("placed");
+    assert_eq!(l.text, NAME);
+    assert!((l.size - 16.0).abs() < 0.01 && (l.x - 300.0).abs() < 0.01, "{} {}", l.size, l.x);
+}

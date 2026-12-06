@@ -9,6 +9,8 @@ use rustgis_map::{Camera, LabelPlacement};
 
 const NAME: &str = "San Marino";
 const TWO: &str = "San\nMarino";
+/// A [`LabelPlace::fits`] of a place only the label on two lines fits.
+const ON_TWO: u8 = 0b10;
 
 fn view() -> View {
     let camera = Camera { center: lonlat_to_merc(Coord::new(0.0, 0.0)), res: 100.0, bearing: 0.0, pitch: 0.0 };
@@ -384,7 +386,7 @@ fn a_tilted_view_stacks_by_the_place_that_is_left() {
 #[test]
 fn a_tilted_view_keeps_a_label_with_only_a_two_line_place_in_sight() {
     let mut c = offer(&[(250.0, LabelPlacement::Center), (350.0, LabelPlacement::Center)]);
-    c.alternatives.iter_mut().for_each(|p| p.two_only = true);
+    c.alternatives.iter_mut().for_each(|p| p.fits = ON_TWO);
     let c = tilt_candidate(c, &|x, y| (x > 200.0).then_some((x, y))).expect("not dropped");
     let p = place_labels(vec![c.clone()], Vec::new(), 400.0, 200.0, false);
     assert_eq!(p.labels.iter().map(|l| (l.text.as_str(), l.x)).collect::<Vec<_>>(), [(TWO, 250.0)]);
@@ -411,7 +413,7 @@ fn a_tilted_view_stacks_the_others_when_the_first_left_cannot() {
 #[test]
 fn a_tilted_label_with_no_free_two_line_place_is_unplaced() {
     let mut c = offer(&[(250.0, LabelPlacement::Center)]);
-    c.alternatives.iter_mut().for_each(|p| p.two_only = true);
+    c.alternatives.iter_mut().for_each(|p| p.fits = ON_TWO);
     let c = tilt_candidate(c, &|x, y| (x > 200.0).then_some((x, y))).unwrap();
     let p = place_labels(vec![c], vec![blocker(250.0)], 400.0, 200.0, false);
     assert_eq!(p.labels.len(), 1, "the blocker alone");
@@ -422,7 +424,7 @@ fn a_tilted_label_with_no_free_two_line_place_is_unplaced() {
 /// that only two lines fit.
 #[test]
 fn a_band_with_a_place_for_one_line_comes_before_one_with_none() {
-    let near = Candidate { two_only: true, ..offer(&[]) };
+    let near = Candidate { fits: ON_TWO, ..offer(&[]) };
     let mut far = offer(&[]);
     far.label.x = 300.0;
     let flat = view();

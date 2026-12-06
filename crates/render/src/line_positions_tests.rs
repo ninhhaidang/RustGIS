@@ -20,7 +20,7 @@ fn curved(line: &[(f32, f32)]) -> Candidate {
         way: None,
         forms: Default::default(),
         lock_form: 0,
-        two_only: false,
+        fits: EVERY_FORM,
         line: Some(LinePlaces::default()),
         curves: Some(label_places::Curves::new(
             Arc::new(label_places::CurveSpec {

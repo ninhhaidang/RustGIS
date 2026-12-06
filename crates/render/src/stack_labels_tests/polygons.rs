@@ -6,9 +6,16 @@ use super::*;
 /// A map with one square polygon named `name`, `half` degrees from the view's centre to each
 /// side, its labels stacking.
 fn area(name: &str, half: f64) -> (Map, u32) {
+    rect(name, half, half)
+}
+
+/// The same, `half_x` degrees from the view's centre to each side and `half_y` to the top and bottom.
+fn rect(name: &str, half_x: f64, half_y: f64) -> (Map, u32) {
     let mut m = Map::new("Map");
     let mut d = Dataset::new("areas", GeometryType::Polygon, vec![Field::new("name", FieldType::Text)]);
-    let ring = [(-half, -half), (half, -half), (half, half), (-half, half), (-half, -half)].map(|(x, y)| Coord::new(x, y)).to_vec();
+    let ring = [(-half_x, -half_y), (half_x, -half_y), (half_x, half_y), (-half_x, half_y), (-half_x, -half_y)]
+        .map(|(x, y)| Coord::new(x, y))
+        .to_vec();
     d.push(Some(Geometry::Polygon(vec![vec![ring]])), vec![Value::Text(name.into())]);
     let id = m.add_dataset(d);
     let l = m.layer_mut(id).unwrap();
@@ -431,19 +438,205 @@ fn round_a_polygon_a_place_in_view_only_on_two_lines_is_tried_on_two() {
     assert!(there, "tried left of the box on two lines");
 }
 
-/// A minimum size a file holds for a polygon layer (the command refuses it) leaves its labels as they
-/// were: polygons don't shrink in this part (#3898).
+const SIZE: f32 = 12.0;
+const LEAST: f32 = 6.0;
+
+/// A wide polygon whose label of `SIZE` shrinks down to `LEAST` (#3898).
+fn shrinking_area() -> (Map, u32) {
+    let (mut m, id) = area(NAME, WIDE_AREA);
+    let c = class(&mut m, id);
+    c.stack = false;
+    c.size = SIZE;
+    c.min_size = Some(LEAST);
+    (m, id)
+}
+
 #[test]
-fn a_polygons_label_is_not_shrunk() {
+fn a_polygons_label_that_fits_nowhere_takes_a_smaller_size_where_it_was() {
     let v = view();
-    for stack in [false, true] {
-        let (mut m, id) = area(NAME, WIDE_AREA);
-        class(&mut m, id).stack = stack;
-        class(&mut m, id).size = 12.0;
+    let (mut m, id) = shrinking_area();
+    let free = placed(&mut m.clone(), &v, NAME).unwrap();
+    assert!((free.size - SIZE).abs() < 0.01, "it fits: its size");
+    block_the_end(&mut m, &v, NAME);
+    let l = placed(&mut m, &v, NAME).unwrap();
+    assert_eq!(l.text, NAME);
+    assert!(l.size < SIZE && l.size >= LEAST, "{}", l.size);
+    assert!((l.center_x() - free.center_x()).abs() < 0.5 && (l.y - free.y).abs() < 1.0, "{l:?} {free:?}");
+    class(&mut m, id).min_size = None;
+    assert_eq!(placed(&mut m, &v, NAME), None, "no minimum: left out as before");
+}
+
+/// With stacking too, each size tries one line, then two: where two lines at its size fit, it
+/// doesn't shrink.
+#[test]
+fn a_polygon_that_stacks_tries_two_lines_at_a_size_before_the_next_size_down() {
+    let v = view();
+    let (mut m, id) = shrinking_area();
+    class(&mut m, id).stack = true;
+    block_the_end(&mut m, &v, NAME);
+    let l = placed(&mut m, &v, NAME).unwrap();
+    assert_eq!((l.text.as_str(), l.size), (TWO, SIZE));
+}
+
+/// A label shown over the others, or turned by an expression, keeps its size.
+#[test]
+fn a_polygons_label_shown_over_others_or_turned_is_not_shrunk() {
+    let v = view();
+    let (mut m, id) = shrinking_area();
+    let free = placed(&mut m.clone(), &v, NAME).unwrap();
+    // A marker at the end of the label turned 30 degrees, where a label at 8 pt (and not 12) clears it.
+    let reach = text::label_width(&free) / 2.0 - 3.0;
+    let turn = 30.0_f32.to_radians();
+    obstacle(&mut m, at(&v, (free.center_x() + reach * turn.cos(), free.y + reach * turn.sin())), 4.0);
+    class(&mut m, id).by.angle = Some("30".into());
+    assert_eq!(placed(&mut m, &v, NAME), None, "turned by an expression: left out, not shrunk");
+    // Turned, nothing shrinks; upright, the same minimum does: the marker isn't what saves it.
+    class(&mut m, id).by.angle = None;
+    assert!(placed(&mut m, &v, NAME).is_some(), "upright it fits at its size");
+    // Shown over the others: drawn at its size, never tried smaller.
+    let (mut m, id) = shrinking_area();
+    block_the_end(&mut m, &v, NAME);
+    class(&mut m, id).show_all = true;
+    let shown = placed(&mut m, &v, NAME).expect("shown over the others");
+    assert!((shown.size - SIZE).abs() < 0.01, "{}", shown.size);
+}
+
+/// A lock keeps the place and the form a polygon's label took: at its size and place again.
+#[test]
+fn a_polygons_locked_smaller_label_comes_back_at_its_size_and_place() {
+    let v = view();
+    for inside in [false, true] {
+        let (mut m, id) = shrinking_area();
+        class(&mut m, id).other_positions = inside;
         block_the_end(&mut m, &v, NAME);
-        let without = placed(&mut m, &v, NAME);
-        class(&mut m, id).min_size = Some(6.0);
-        assert_eq!(placed(&mut m, &v, NAME), without, "stack {stack}");
-        assert!(without.is_none_or(|l| (l.size - 12.0).abs() < 0.01));
+        m.label_display.locked = true;
+        let first = placed(&mut m, &v, NAME).unwrap();
+        m.layers.retain(|l| l.name != "hospitals");
+        let again = placed(&mut m, &v, NAME).unwrap();
+        assert!((again.size - first.size).abs() < 0.01, "inside {inside}: {} {}", again.size, first.size);
+        assert!((again.x - first.x).abs() < 0.5 && (again.y - first.y).abs() < 0.5, "inside {inside}: {again:?} {first:?}");
+        if !inside {
+            assert!(first.size < SIZE, "{}", first.size);
+        }
+    }
+}
+
+/// A lock's number counts the places in each form: a polygon trying other places keeps all of its
+/// `STACKING_PLACES` a form, whatever the view, and 208 numbers fit a `u8` for all 8 forms.
+#[test]
+fn a_lock_names_the_form_a_polygons_label_took() {
+    let v = view();
+    // Its own place, in the third form (8 pt: 12 down to 6 in three steps).
+    for (inside, each) in [(false, 1), (true, usize::from(STACKING_PLACES))] {
+        let (mut m, id) = shrinking_area();
+        class(&mut m, id).other_positions = inside;
+        m.label_display.locked = true;
+        placed(&mut m, &v, NAME);
+        for (_, w) in m.label_lock.as_mut().unwrap() {
+            w.place = u8::try_from(2 * each).unwrap();
+        }
+        let l = placed(&mut m, &v, NAME).unwrap();
+        assert!((l.size - 8.0).abs() < 0.01, "inside {inside}: {}", l.size);
+        assert_eq!(l.text, NAME);
+    }
+    // The last form of a label that stacks too: 2 lines at 6 pt, the most any lock numbers.
+    let (mut m, id) = shrinking_area();
+    class(&mut m, id).other_positions = true;
+    class(&mut m, id).stack = true;
+    m.label_display.locked = true;
+    placed(&mut m, &v, NAME);
+    for (_, w) in m.label_lock.as_mut().unwrap() {
+        w.place = u8::try_from(7 * usize::from(STACKING_PLACES)).unwrap();
+    }
+    let l = placed(&mut m, &v, NAME).unwrap();
+    assert_eq!(l.text, TWO);
+    assert!((l.size - LEAST).abs() < 0.01, "{}", l.size);
+}
+
+/// A square polygon with every place round its middle taken but the two beside it, which 12 pt
+/// doesn't fit and 8 pt does; with the distance from the middle to those.
+fn only_a_smaller_label_fits_beside_the_middle(v: &View) -> (Map, u32, f32) {
+    let px = |p: f32| f64::from(p) * v.camera.res / 111_319.49;
+    let (free, id) = shrinking_area();
+    let own = placed(&mut free.clone(), v, NAME).unwrap();
+    let (w, h) = (text::label_width(&own), text::block_height(NAME, own.size));
+    let clearance = free.layer(id).unwrap().labels.default.clearance;
+    let (across, down) = (w + 2.0 * clearance, h + 2.0 * clearance);
+    // Where a circle round the box of the label at 8 pt, and not at 10, fits beside the middle.
+    let at8 = text::measure(NAME, 8.0, false);
+    let half = across + at8 / std::f32::consts::SQRT_2 + 3.0;
+    let (mut m, id) = rect(NAME, px(half), px(half));
+    let c = class(&mut m, id);
+    (c.stack, c.size, c.min_size, c.other_positions) = (false, SIZE, Some(LEAST), true);
+    let middle = (v.width as f32 / 2.0, v.height as f32 / 2.0);
+    // The middle, above and below it, and the corners: all taken.
+    let taken = [(0.0, 0.0), (0.0, -down), (0.0, down), (0.0, -2.0 * down), (0.0, 2.0 * down)]
+        .into_iter()
+        .chain([-across, across].into_iter().flat_map(|x| [(x, -down), (x, down)]));
+    for (dx, dy) in taken {
+        obstacle(&mut m, at(v, (middle.0 + dx, middle.1 + dy)), 4.0);
+    }
+    (m, id, across)
+}
+
+/// A place further inside a polygon that only a smaller size fits is tried at that size, not before.
+#[test]
+fn a_place_further_inside_that_only_a_smaller_size_fits_is_tried_at_that_size() {
+    let v = view();
+    let (mut m, id, across) = only_a_smaller_label_fits_beside_the_middle(&v);
+    let l = placed(&mut m, &v, NAME).expect("beside the middle at a smaller size");
+    assert!(l.size < SIZE && l.size >= 8.0 - 0.01, "{}", l.size);
+    assert!((l.center_x() - v.width as f32 / 2.0).abs() > across * 0.8, "beside the middle: {l:?}");
+    class(&mut m, id).min_size = None;
+    assert_eq!(placed(&mut m, &v, NAME), None, "without a minimum, left out");
+}
+
+/// A lock taken there names a place past the first two in a later form (a number of 52 or more) and
+/// brings the label back at that place and size, at another zoom too.
+#[test]
+fn a_lock_keeps_a_smaller_label_at_a_place_further_inside() {
+    let v = view();
+    let (mut m, _, _) = only_a_smaller_label_fits_beside_the_middle(&v);
+    m.label_display.locked = true;
+    let first = placed(&mut m, &v, NAME).expect("beside the middle at a smaller size");
+    assert!(first.size < SIZE);
+    assert!(m.label_lock.as_ref().unwrap().iter().all(|(_, w)| usize::from(w.place) >= 2 * usize::from(STACKING_PLACES)));
+    m.layers.retain(|l| l.name != "hospitals");
+    let again = placed(&mut m, &v, NAME).expect("locked");
+    assert!((again.size - first.size).abs() < 0.01, "{} {}", again.size, first.size);
+    assert!((again.x - first.x).abs() < 0.5 && (again.y - first.y).abs() < 0.5, "{again:?} {first:?}");
+}
+
+/// A lock that took a smaller size, once an expression turns the label: it keeps its place, as built,
+/// and isn't dropped.
+#[test]
+fn a_locked_smaller_polygon_label_turned_by_an_expression_afterwards_keeps_its_place() {
+    let v = view();
+    for others in [false, true] {
+        let (mut m, id) = shrinking_area();
+        class(&mut m, id).other_positions = others;
+        m.label_display.locked = true;
+        let own = placed(&mut m, &v, NAME).unwrap();
+        let each = if others { usize::from(STACKING_PLACES) } else { 1 };
+        for (_, w) in m.label_lock.as_mut().unwrap() {
+            w.place = u8::try_from(2 * each).unwrap();
+        }
+        assert!((placed(&mut m.clone(), &v, NAME).unwrap().size - 8.0).abs() < 0.01, "others {others}: its form");
+        class(&mut m, id).by.angle = Some("30".into());
+        let l = placed(&mut m, &v, NAME).expect("not dropped");
+        assert_eq!(l.text, NAME, "others {others}");
+        assert!((l.center_x() - own.center_x()).abs() < 1.0 && (l.y - own.y).abs() < 1.0, "others {others}: {l:?} {own:?}");
+    }
+}
+
+#[test]
+fn turned_and_tilted_views_shrink_a_polygons_label() {
+    for (bearing, pitch) in [(30.0, 0.0), (0.0, 30.0)] {
+        let flat = view();
+        let v = View { camera: Camera { bearing, pitch, ..flat.camera }, ..flat };
+        let (mut m, _) = shrinking_area();
+        block_the_end(&mut m, &v, NAME);
+        let l = placed(&mut m, &v, NAME).unwrap_or_else(|| panic!("bearing {bearing}, pitch {pitch}: left out"));
+        assert!(l.size < SIZE && l.size >= LEAST, "bearing {bearing}, pitch {pitch}: {}", l.size);
     }
 }

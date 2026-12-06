@@ -3082,8 +3082,8 @@ pub struct LabelClass {
     /// #3779). Off by default: placed so, it may take the place another label has today.
     #[serde(default, deserialize_with = "de_flag", skip_serializing_if = "std::ops::Not::not")]
     pub stack: bool,
-    /// A point's label that fits nowhere at its size tries smaller ones down to this (points,
-    /// within [`LABEL_SIZE`]; #3898). None keeps its size.
+    /// A point's or a polygon's label that fits nowhere at its size tries smaller ones down to this
+    /// (within [`LABEL_SIZE`]; #3898). None keeps its size.
     #[serde(default, deserialize_with = "de_label_min_size", skip_serializing_if = "Option::is_none")]
     pub min_size: Option<f32>,
     /// Slanted (an italic face where the font has one).

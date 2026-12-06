@@ -2849,9 +2849,10 @@ struct Candidate {
     /// Replaying a lock that took a place in another form, that form's number (0: as built): its own
     /// place is that one.
     lock_form: u8,
-    /// Its own place is one only two lines fit, as a tilted view leaves a label with no place for
-    /// one in sight: tried on two, with the others.
-    two_only: bool,
+    /// The forms its own place is tried in, as [`LabelPlace::fits`] says: not as built where a
+    /// tilted view leaves a label with no place for that in sight, only in the forms that fit its
+    /// first one there.
+    fits: u8,
     curves: Option<label_places::Curves>,
     line: Option<LinePlaces>,
     /// Offered row hint (a streamed chunk's row), verified against the feature id before use;
@@ -2942,11 +2943,12 @@ struct LinePlaces {
 const ROUND_PLACES: usize = 8;
 /// The places further inside it (#3500): those ways a text box away, then two.
 const INSIDE_PLACES: usize = 2 * ROUND_PLACES;
-/// The places on one line of a polygon's label that may stack and tries others: its first, its
-/// label point and those. A lock numbers each on two lines from here.
+/// The places as built of a polygon's label that may take another form and tries others: its
+/// first, its label point and those. A lock numbers each in a later form from here.
 const STACKING_PLACES: u8 = (2 + INSIDE_PLACES + ROUND_PLACES) as u8;
-/// (A lock's number, a `u8`, counts them on one line and again on two.)
-const _: () = assert!(2 * (2 + INSIDE_PLACES + ROUND_PLACES) <= u8::MAX as usize);
+/// (A lock's number, a `u8`, counts them as built and again in each of a label's forms: on two
+/// lines too and at every smaller size, which is 2 * (1 + `SHRINK_STEPS`) forms at most.)
+const _: () = assert!(2 * (1 + SHRINK_STEPS as usize) * (2 + INSIDE_PLACES + ROUND_PLACES) <= u8::MAX as usize);
 
 /// Geometry of a possible text placement; style and the stationary icon belong to the candidate.
 #[derive(Clone, Debug, PartialEq)]
@@ -2958,10 +2960,19 @@ struct LabelPlace {
     /// Which way a point's place lies from it, for a label that may take another form there
     /// ([`Candidate::way`]).
     way: Option<LabelPlacement>,
-    /// A place further inside a polygon that two lines fit and one doesn't: tried on two only. Its
-    /// `x` and `y` are still those on one line, which `way` moves.
-    two_only: bool,
+    /// The forms of its label ([`Forms`], by number: bit `f` for form `f`) that fit this place, where
+    /// a polygon's label can tell before it is placed: a place further inside the polygon that two
+    /// lines fit and one doesn't, or only a smaller size does, is tried in those forms alone
+    /// (#3849, #3898). Its `x` and `y` are still those as built, which `way` moves for the others.
+    fits: u8,
 }
+
+/// A [`LabelPlace::fits`] bit: the label as built.
+const AS_BUILT: u8 = 1;
+
+/// A place every form of a label may be tried at: any of a point's, and those of a polygon's that
+/// are known only when they are placed.
+const EVERY_FORM: u8 = u8::MAX;
 
 /// How many smaller sizes a label with a minimum tries (#3898): fixed, so a lock's form number stays
 /// in range whatever size the label has since. A form's size is worked from the label's size when
@@ -3020,19 +3031,19 @@ impl Forms {
 /// Point places only: these labels stay upright and never carry an angle or curved glyphs.
 impl From<(f32, f32)> for LabelPlace {
     fn from((x, y): (f32, f32)) -> Self {
-        Self { x, y, angle: None, glyphs: Vec::new(), way: None, two_only: false }
+        Self { x, y, angle: None, glyphs: Vec::new(), way: None, fits: EVERY_FORM }
     }
 }
 
 impl LabelPlace {
     #[cfg(test)]
     fn of(l: &PlacedLabel) -> Self {
-        Self { x: l.x, y: l.y, angle: l.angle, glyphs: l.glyphs.clone(), way: None, two_only: false }
+        Self { x: l.x, y: l.y, angle: l.angle, glyphs: l.glyphs.clone(), way: None, fits: EVERY_FORM }
     }
 
     /// Move glyph ownership out; the label has no glyphs until a place is swapped back in.
     fn take(l: &mut PlacedLabel) -> Self {
-        Self { x: l.x, y: l.y, angle: l.angle, glyphs: std::mem::take(&mut l.glyphs), way: None, two_only: false }
+        Self { x: l.x, y: l.y, angle: l.angle, glyphs: std::mem::take(&mut l.glyphs), way: None, fits: EVERY_FORM }
     }
 
     fn swap(&mut self, l: &mut PlacedLabel) {
@@ -3080,7 +3091,7 @@ impl From<(PlacedLabel, f64, rustgis_map::LabelKey)> for Candidate {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
-            two_only: false,
+            fits: EVERY_FORM,
             curves: None,
             line: None,
             row: usize::MAX,
@@ -3932,7 +3943,8 @@ fn place_tilted_labels(map: &Map, view: &View, gathered: impl Into<Gathered>, gr
     let mut seen_repeat = std::collections::HashSet::new();
     let near = |c: &Candidate| ((c.label.x / 4.0).round() as i64, (c.label.y / 4.0).round() as i64);
     // The labels some band has a place for on one line.
-    let on_one_line: std::collections::HashSet<_> = candidates.iter().filter(|c| c.line.is_none() && !c.two_only).map(|c| c.key).collect();
+    let on_one_line: std::collections::HashSet<_> =
+        candidates.iter().filter(|c| c.line.is_none() && c.fits & AS_BUILT != 0).map(|c| c.key).collect();
     candidates.retain(|c| match c.key {
         (u32::MAX, ..) => seen_tile.insert((c.label.text.clone(), near(c))),
         // A line's repeats: each band numbers those on its own stretch, so they are told apart by
@@ -3941,7 +3953,7 @@ fn place_tilted_labels(map: &Map, view: &View, gathered: impl Into<Gathered>, gr
         // Non-repeated line alternatives claim the key only once a band is placed.
         _ if c.line.is_some() => true,
         // A band with a place for one line stands for the label over a nearer one with none.
-        key if c.two_only && on_one_line.contains(&key) => false,
+        key if c.fits & AS_BUILT == 0 && on_one_line.contains(&key) => false,
         key => seen.insert(key),
     });
     raise_labels(map, view, &mut candidates);
@@ -7461,6 +7473,13 @@ fn render_frame(
                         // (#3779, #3849).
                         let may_stack =
                             class.stack && (is_point || matches!(g, Geometry::Polygon(_))) && moved.is_none() && !class.show_all;
+                        // And at a smaller size, down to its class's minimum (#3898).
+                        let may_shrink = class.min_size.is_some()
+                            && (is_point || matches!(g, Geometry::Polygon(_)))
+                            && moved.is_none()
+                            && !class.show_all;
+                        // The forms a polygon's lock numbers count by, however it is placed now.
+                        let numbered = Forms::new(may_stack, csize, class.min_size.filter(|_| may_shrink));
                         // Where it goes, each with its repeat's index: by its feature (0), or along
                         // a line at its middle and, repeated, every so far either side.
                         let mut places: Vec<(usize, f32, f32, Option<f32>, Vec<LabelGlyph>)> = Vec::new();
@@ -7716,7 +7735,7 @@ fn render_frame(
                                                 angle: Some(angle),
                                                 glyphs: Vec::new(),
                                                 way: None,
-                                                two_only: false,
+                                                fits: EVERY_FORM,
                                             });
                                         } else {
                                             places.push((i, x, y, Some(angle), Vec::new()));
@@ -7729,7 +7748,7 @@ fn render_frame(
                                             angle: None,
                                             glyphs: Vec::new(),
                                             way: None,
-                                            two_only: false,
+                                            fits: EVERY_FORM,
                                         });
                                     }
                                 }
@@ -7829,18 +7848,18 @@ fn render_frame(
                             // or guided one has its own course, which this is only what's left of.
                             let tries = moved.is_none() && goes_inside(class, g);
                             let key = (lid, label_id(row), ci, 0);
-                            // A polygon's label that may stack and tries other places keeps a slot for
-                            // each it may try, so a lock's number on two lines names the same one at
-                            // any view: its first place, its label point, those further inside, then
-                            // those round its box.
-                            let fixed_places = may_stack && tries;
-                            // With its places kept (`fixed_places`), a lock's number on two lines maps
-                            // back to that place on one; otherwise the number is used as it is here.
-                            let locked_at =
-                                lock.as_ref().and_then(|k| k.get(&key)).map(|won| match won.place.checked_sub(STACKING_PLACES) {
-                                    Some(on_two) if fixed_places => on_two,
-                                    _ => won.place,
-                                });
+                            // A polygon's label that may take another form (stack, shrink) and tries
+                            // other places keeps a slot for each it may try, so a lock's number in
+                            // another form names the same one at any view: its first place, its
+                            // label point, those further inside, then those round its box.
+                            let fixed_places = (may_stack || may_shrink) && tries;
+                            // With its places kept (`fixed_places`), a lock's number in another form
+                            // maps back to that place as built; otherwise the number is used as it is
+                            // here.
+                            let locked_at = lock
+                                .as_ref()
+                                .and_then(|k| k.get(&key))
+                                .map(|won| if fixed_places { won.place % STACKING_PLACES } else { won.place });
                             // Whether a place in the frame's points is in the view shown.
                             let on_shown = |(x, y): (f64, f64)| (0.0..=shown_w).contains(&x) && (0.0..=shown_h).contains(&y);
                             let in_view = |at: (f32, f32)| to_shown(at).is_some_and(|(x, y)| on_shown((f64::from(x), f64::from(y))));
@@ -7956,19 +7975,29 @@ fn render_frame(
                                     })
                                     .collect();
                                 let (w, h) = (bw * label_factor, bh * label_factor);
-                                // Its text's box on two lines, where it may stack and breaks, and how
-                                // far the centre of a label set `p` moves for it.
-                                let broken = may_stack
-                                    .then(|| rustgis_map::symbology::stacked(&text))
-                                    .flatten()
-                                    .map(|t| (text::spaced_block_width(&t, csize, face, class.spacing), text::block_height(&t, csize)));
-                                let on_two_lines = |p: LabelPlacement| {
-                                    broken.map(|(tw, th)| {
-                                        let at = |w, h| p.offset(w, h, marker, is_point);
-                                        let ((x2, y2), (x1, y1)) = (at(tw, th), at(bw, bh));
-                                        ((tw * label_factor, th * label_factor), ((x2 - x1) * label_factor, (y2 - y1) * label_factor))
+                                // Its text's box in each form it may take (#3779, #3898), where it has
+                                // it (it may stack and the text breaks; it may shrink and is above its
+                                // minimum), and how far the centre of a label set `p` moves for it.
+                                let shapes: Vec<Option<(f32, f32)>> = (0..numbered.count())
+                                    .map(|f| {
+                                        if f == 0 {
+                                            return Some((bw, bh));
+                                        }
+                                        let (two, share) = numbered.get(f)?;
+                                        let at = csize * share;
+                                        let t = if two { rustgis_map::symbology::stacked(&text)? } else { text.clone() };
+                                        Some((text::spaced_block_width(&t, at, face, class.spacing), text::block_height(&t, at)))
                                     })
+                                    .collect();
+                                let in_form = |f: usize, p: LabelPlacement| {
+                                    let (tw, th) = shapes.get(f).copied().flatten()?;
+                                    let at = |w, h| p.offset(w, h, marker, is_point);
+                                    let ((x2, y2), (x1, y1)) = (at(tw, th), at(bw, bh));
+                                    Some(((tw * label_factor, th * label_factor), ((x2 - x1) * label_factor, (y2 - y1) * label_factor)))
                                 };
+                                // The forms (as a `LabelPlace::fits`) that `fit` says fit a place.
+                                let forms_that =
+                                    |fit: &dyn Fn(usize) -> bool| (0..numbered.count()).filter(|&f| fit(f)).fold(0u8, |m, f| m | 1 << f);
                                 if w > right - left || h > bottom - top {
                                     let along = |way: f32, lo: f32, hi: f32| (lo + hi) / 2.0 + way * (hi - lo) / 2.0;
                                     if fixed_places {
@@ -7976,12 +8005,12 @@ fn render_frame(
                                     }
                                     later.extend(ways.iter().map(|&(p, x, y)| {
                                         let there = nudged((along(x, left, right), along(y, top, bottom)), p);
-                                        // On one line and on two, each where its centre is in view.
+                                        // In each form, where its centre is in view.
                                         let seen = |(x, y): (f32, f32)| on_shown((f64::from(x), f64::from(y)));
-                                        let on_one = seen(there);
-                                        let on_two = on_two_lines(p).is_some_and(|(_, (dx, dy))| seen((there.0 + dx, there.1 + dy)));
-                                        let place = slot((on_one || on_two).then_some(there));
-                                        LabelPlace { way: on_two.then_some(p), two_only: on_two && !on_one, ..place }
+                                        let fits =
+                                            forms_that(&|f| in_form(f, p).is_some_and(|(_, (dx, dy))| seen((there.0 + dx, there.1 + dy))));
+                                        let place = slot((fits != 0).then_some(there));
+                                        LabelPlace { way: (fits & !AS_BUILT != 0).then_some(p), fits, ..place }
                                     }));
                                 } else if let Some(((x0, y0), clip)) = search_origin
                                     && let Some(rings) = ringed(clip)
@@ -7995,23 +8024,26 @@ fn render_frame(
                                             .into_iter()
                                             .all(|(x, y)| on_shown((f64::from(x), f64::from(y))))
                                     };
-                                    // The box its text takes on two lines and how far its centre moves
-                                    // for it there. Each place is asked of both, as two lines may fit
-                                    // where one doesn't; whether two are inside only of a place in
-                                    // view on two (the test copies the rings).
-                                    let two = on_two_lines(class.placement);
-                                    let holds_two = std::cell::OnceCell::new();
-                                    for boxes in [1.0, 2.0] {
+                                    // Each place is asked of every form, as two lines or a smaller size
+                                    // may fit where the label as built doesn't; whether a form is inside
+                                    // only of a place in view in it (each test copies the rings).
+                                    let holds_in: [std::cell::OnceCell<_>; 2 * (1 + SHRINK_STEPS as usize)] = Default::default();
+                                    for n in [1.0, 2.0] {
                                         later.extend(ways.iter().map(|&(_, x, y)| {
-                                            let there = nudged((x0 + x * boxes * across, y0 + y * boxes * down), class.placement);
-                                            let on_one = seen(there, (w, h)) && holds(there);
-                                            let on_two = two.is_some_and(|(size, (dx, dy))| {
-                                                let there = (there.0 + dx, there.1 + dy);
-                                                seen(there, size)
-                                                    && holds_two.get_or_init(|| area_labels::holds(rings.clone(), size))(there)
+                                            let there = nudged((x0 + x * n * across, y0 + y * n * down), class.placement);
+                                            let fits = forms_that(&|f| {
+                                                in_form(f, class.placement).is_some_and(|(size, (dx, dy))| {
+                                                    let there = (there.0 + dx, there.1 + dy);
+                                                    seen(there, size)
+                                                        && if f == 0 {
+                                                            holds(there)
+                                                        } else {
+                                                            holds_in[f].get_or_init(|| area_labels::holds(rings.clone(), size))(there)
+                                                        }
+                                                })
                                             });
-                                            let place = slot((on_one || on_two).then_some(there));
-                                            LabelPlace { way: on_two.then_some(class.placement), two_only: on_two && !on_one, ..place }
+                                            let place = slot((fits != 0).then_some(there));
+                                            LabelPlace { way: (fits & !AS_BUILT != 0).then_some(class.placement), fits, ..place }
                                         }));
                                     }
                                 }
@@ -8028,12 +8060,15 @@ fn render_frame(
                                     anchors.push(own.then(|| on_map(label_point)).flatten());
                                 }
                                 anchors.extend(later.iter().map(|p: &LabelPlace| on_map((p.x, p.y))));
-                                // On two lines, each is locked by its place on one: with every slot
+                                // In another form, each is locked by its place as built: with every slot
                                 // kept, there are `STACKING_PLACES` of them, and a lock's number
-                                // `STACKING_PLACES + i` on two lines reads anchor `i` again.
+                                // `STACKING_PLACES * form + i` reads anchor `i` again.
                                 if fixed_places {
                                     debug_assert_eq!(anchors.len(), usize::from(STACKING_PLACES));
-                                    anchors.extend_from_within(..);
+                                    let built = anchors.clone();
+                                    for _ in 1..numbered.count() {
+                                        anchors.extend_from_slice(&built);
+                                    }
                                 }
                                 line_places = Some(LinePlaces { anchors, ..Default::default() });
                             }
@@ -8047,10 +8082,10 @@ fn render_frame(
                                     angle: turned,
                                     glyphs: Vec::new(),
                                     way: Some(class.placement),
-                                    two_only: false,
+                                    fits: EVERY_FORM,
                                 });
                                 line_alternatives.append(&mut later);
-                                // Its first place and these: what a lock's two-line numbers count from.
+                                // Its first place and these: what a lock's form numbers count from.
                                 debug_assert!(!fixed_places || line_alternatives.len() + 1 == usize::from(STACKING_PLACES));
                             }
                             let (px, py) = first.map_or((lx, ly), |first| place_at(first, class.placement));
@@ -8075,10 +8110,12 @@ fn render_frame(
                             // locked, it goes where it went then, and nowhere else.
                             // (Along its guide or square to a line, a label has `squared`; curved along
                             // a polygon's centre line, characters one by one. A polygon's turned by
-                            // its expression doesn't stack.)
-                            let stacks = may_stack && !squared && (is_point || (angle.is_none() && glyphs.is_empty()));
-                            // A point's may take a smaller size instead of being left out (#3898).
-                            let least = class.min_size.filter(|_| is_point && moved.is_none() && !class.show_all && !squared);
+                            // its expression doesn't stack or shrink: its forms come to one.)
+                            let upright = is_point || (angle.is_none() && glyphs.is_empty());
+                            let stacks = may_stack && !squared && upright;
+                            // A point's or a polygon's may take a smaller size instead of being left
+                            // out (#3898).
+                            let least = class.min_size.filter(|_| may_shrink && !squared && upright);
                             let forms = Forms::new(stacks, csize, least);
                             let reshapes = forms.count() > 1;
                             let others = || {
@@ -8091,7 +8128,7 @@ fn render_frame(
                                         .collect::<Vec<_>>()
                                 } else {
                                     let mut places = line_alternatives.clone();
-                                    if !stacks {
+                                    if !reshapes {
                                         places.iter_mut().for_each(|p| p.way = None);
                                     }
                                     places
@@ -8104,9 +8141,9 @@ fn render_frame(
                                     let mut slots = others();
                                     let mut won_place = usize::from(won.place);
                                     // A place past those as built is one of them again, in the
-                                    // same order, in a later form. A polygon's that no longer stacks
-                                    // (turned by an expression, or on a course, since) keeps that
-                                    // place, on one line. So does a point's whose form this size has
+                                    // same order, in a later form. A polygon's that no longer takes
+                                    // other forms (turned by an expression, or on a course, since)
+                                    // keeps that place, as built. So does a point's whose form this size has
                                     // no more (an expression lowered it, or its text no longer
                                     // stacks): the place it took, as built; one with no other forms
                                     // at all (no minimum or stacking any more) goes back to its own.
@@ -8114,12 +8151,12 @@ fn render_frame(
                                     if won_place >= each {
                                         let form = won_place / each;
                                         if reshapes && form < forms.count() {
-                                            // (Fits: `form < forms.count()`, at most 2 * (1 + SHRINK_STEPS); the `const _` assertion by
-                                            // `SHRINK_STEPS` keeps a lock's place number within a `u8` for all of them.)
+                                            // (`form < forms.count()`, which is at most 2 * (1 + SHRINK_STEPS): the
+                                            // `const _` assertions keep a lock's number within a `u8`.)
                                             lock_form = u8::try_from(form).unwrap_or(0);
                                             won_place %= each;
-                                        } else if may_stack && !is_point {
-                                            won_place -= each;
+                                        } else if !is_point && form < numbered.count() {
+                                            won_place %= each;
                                         }
                                     }
                                     if let Some(i) = won_place.checked_sub(1) {
@@ -8201,7 +8238,7 @@ fn render_frame(
                                 way,
                                 forms,
                                 lock_form,
-                                two_only: false,
+                                fits: EVERY_FORM,
                                 curves: curves.take(),
                                 line: line_places.take(),
                                 row,
@@ -9785,26 +9822,26 @@ fn tilt_candidate(mut c: Candidate, at: &(impl Fn(f32, f32) -> Option<(f32, f32)
     } else {
         let mut first = None;
         let mut alternatives = Vec::new();
-        let own = LabelPlace { way: c.way, ..LabelPlace::take(&mut c.label) };
+        let own = LabelPlace { way: c.way, fits: c.fits, ..LabelPlace::take(&mut c.label) };
         for mut p in std::iter::once(own).chain(std::mem::take(&mut c.alternatives)) {
             if p.transform(&mut c.label, at) {
-                // (Its own place is tried on one line, so not one only two fit.)
-                if first.is_none() && !p.two_only {
+                // (Its own place is tried as built, so not one only another form fits.)
+                if first.is_none() && p.fits & AS_BUILT != 0 {
                     first = Some(p);
                 } else {
                     alternatives.push(p);
                 }
             }
         }
-        // With none in sight for one line, the first only two lines fit.
+        // With none in sight as built, the first that fits another form.
         let mut first: LabelPlace = match first {
             Some(first) => first,
             None => {
-                let i = alternatives.iter().position(|p| p.two_only)?;
-                c.two_only = true;
+                let i = alternatives.iter().position(|p| p.fits != 0)?;
                 alternatives.remove(i)
             }
         };
+        c.fits = first.fits;
         c.way = first.way;
         first.swap(&mut c.label);
         c.alternatives = alternatives;
@@ -10171,7 +10208,7 @@ fn place_labels_with_previews(
             way,
             forms,
             lock_form,
-            two_only,
+            fits,
             curves,
             line,
             remove_duplicates,
@@ -10213,11 +10250,13 @@ fn place_labels_with_previews(
             // may, whether or not its own does.
             let may_reshape = lock_form == 0 && forms.available() > 1 && (way.is_some() || alternatives.iter().any(|p| p.way.is_some()));
             let bases: Option<Vec<_>> = may_reshape.then(|| {
-                std::iter::once((l.x, l.y, l.angle, way)).chain(alternatives.iter().map(|p| (p.x, p.y, p.angle, p.way))).collect()
+                std::iter::once((l.x, l.y, l.angle, way, fits))
+                    .chain(alternatives.iter().map(|p| (p.x, p.y, p.angle, p.way, p.fits)))
+                    .collect()
             });
             // The form `l` holds, by its number.
             let mut form = 0;
-            let original = LabelPlace { two_only, ..LabelPlace::take(&mut l) };
+            let original = LabelPlace { fits, ..LabelPlace::take(&mut l) };
             // A failed curve at the middle still appears there once in View Unplaced.
             if curves.is_some() {
                 let (text, icon) = label_boxes(&l);
@@ -10248,15 +10287,19 @@ fn place_labels_with_previews(
                         curves.place(i, &mut l)
                     }
                     None if i < count => ready.next(),
-                    None => {
-                        bases.as_ref().and_then(|bases| bases.get(i % count)).zip(reshaped.as_ref()).and_then(|(&(x, y, angle, way), r)| {
+                    None => bases.as_ref().and_then(|bases| bases.get(i % count)).zip(reshaped.as_ref()).and_then(
+                        |(&(x, y, angle, way, fits), r)| {
+                            // Only in a form that fits this place.
+                            if (fits >> form) & 1 == 0 {
+                                return None;
+                            }
                             let (dx, dy) = r.moved(way?, marks_point);
                             Some(LabelPlace { angle, ..LabelPlace::from((x + dx, y + dy)) })
-                        })
-                    }
+                        },
+                    ),
                 };
                 let Some(mut place) = place else { continue };
-                if !place.x.is_finite() || !place.y.is_finite() || (i < count && place.two_only) {
+                if !place.x.is_finite() || !place.y.is_finite() || (i < count && place.fits & AS_BUILT == 0) {
                     continue;
                 }
                 // Locking: a place whose anchor cannot be back-projected cannot be replayed, so never
@@ -10278,9 +10321,10 @@ fn place_labels_with_previews(
                 }
                 let (show_text, show_icon) = shows(&l, &text, &icon, taken, locked);
                 let whole = show_text == has_text && show_icon == has_icon;
-                // (Its own place, or on two lines where only two fit it, is kept to fall back on:
-                // a callout and View Unplaced start there.)
-                if i == 0 || whole || (two_only && i == count && at.is_none()) {
+                // (Its own place is kept to fall back on, as built, or, where only later forms fit it,
+                // in the lowest of them (that form's first slot): a callout and View Unplaced start
+                // there. `fits` has a bit set then, or no form is ever reached.)
+                if i == 0 || whole || (fits & AS_BUILT == 0 && i == count * fits.trailing_zeros() as usize && at.is_none()) {
                     at = Some((i, LabelPlace::take(&mut l), text, icon, show_text, show_icon));
                 }
                 if whole {
@@ -12276,7 +12320,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
-            two_only: false,
+            fits: EVERY_FORM,
             curves: None,
             line: None,
             row: 0,
@@ -12315,7 +12359,7 @@ mod tests {
                 LabelGlyph { text: "a".into(), dx: -5.0, dy: 1.0, angle: 0.2 },
                 LabelGlyph { text: "b".into(), dx: 5.0, dy: -1.0, angle: 0.4 },
             ],
-            two_only: false,
+            fits: EVERY_FORM,
             way: None,
         };
         let candidate = Candidate {
@@ -12326,7 +12370,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
-            two_only: false,
+            fits: EVERY_FORM,
             curves: None,
             line: None,
             row: 0,
@@ -12361,7 +12405,7 @@ mod tests {
                 LabelGlyph { text: "a".into(), dx: -5.0, dy: 1.0, angle: 0.2 },
                 LabelGlyph { text: "b".into(), dx: 5.0, dy: -1.0, angle: 0.4 },
             ],
-            two_only: false,
+            fits: EVERY_FORM,
             way: None,
         };
         let c = Candidate {
@@ -12372,7 +12416,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
-            two_only: false,
+            fits: EVERY_FORM,
             curves: None,
             line: None,
             row: 0,
@@ -12405,7 +12449,7 @@ mod tests {
             way: None,
             forms: Forms::default(),
             lock_form: 0,
-            two_only: false,
+            fits: EVERY_FORM,
             curves: None,
             line: None,
             row: 0,
@@ -12467,7 +12511,7 @@ mod tests {
                         way: None,
                         forms: Forms::default(),
                         lock_form: 0,
-                        two_only: false,
+                        fits: EVERY_FORM,
                         curves: None,
                         line: None,
                         row: usize::MAX,

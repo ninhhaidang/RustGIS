@@ -906,21 +906,24 @@ Turn labels on per layer (Labeling › Labels › **Label**), then:
   pane › Position › **Stack the text on two lines when it doesn't fit** (point and polygon layers),
   or with
   `labels.placement={"layer": "Cities", "stack": true}`.
-- **Smaller labels**: a point's label that fits nowhere at its size, at any place it tries, tries
-  them all again at up to three smaller sizes, spread evenly down to a minimum you give: a 12 pt
-  label with a minimum of 6 tries 10, 8 and 6. The minimum is a size like the label's own, in
-  points, so where a layer's reference scale makes its labels bigger or smaller the minimum scales
-  with them. At each size it tries one line first, then, where it stacks, two. Only where those fail
-  too does a callout move it, at its own size, and View Unplaced shows it at that size. A label
-  sized by expression shrinks from its own size, and one already at the minimum or under it keeps
-  it. A label moved by hand, of a class showing all labels, or set square to a line or following a
-  guide where it finds one, isn't shrunk. Off by default: a label that now fits can take the place a
-  less important one had. Lock keeps the place a label took and the form it took, which is a step
-  down towards the minimum, not a size in points: where an expression gives the label another size
-  later, it replays that form at the new one (a 12 pt label with a minimum of 6, locked at 10, is
-  about 15.3 pt after the expression gives 20), and where that size has no form so small it keeps
-  the place, at its size. Turn it on with
-  `labels.placement={"layer": "Cities", "minSize": 7}`, for point layers.
+- **Smaller labels**: a point's or a polygon's label that fits nowhere at its size, at any place it
+  tries, tries them all again at up to three smaller sizes, spread evenly down to a minimum you
+  give: a 12 pt label with a minimum of 6 tries 10, 8 and 6. The minimum is a size like the
+  label's own, in points, so where a layer's reference scale makes its labels bigger or smaller the
+  minimum scales with them. At each size it tries one line first, then, where it stacks, two. A
+  polygon's label tries at each size the places further inside it too, and one that only a smaller
+  size fits is placed there at that size; one wider than the box of its polygon keeps going round
+  that box, at every size. Only where those fail too does a callout move it, at its own size, and
+  View Unplaced shows it at that size. A label sized by expression shrinks from its own size, and
+  one already at the minimum or under it keeps it. A label moved by hand, of a class showing all
+  labels, set square to a line or following a guide or curve where it finds one, or a polygon's
+  turned by its angle expression, isn't shrunk. Off by default: a label that now fits can take the
+  place a less important one had. Lock keeps the place a label took and the form it took, which is
+  a step down towards the minimum, not a size in points: where an expression gives the label
+  another size later, it replays that form at the new one (a 12 pt label with a minimum of 6,
+  locked at 10, is about 15.3 pt after the expression gives 20), and where that size has no form so
+  small it keeps the place, at its size. Turn it on with
+  `labels.placement={"layer": "Cities", "minSize": 7}`, for point and polygon layers.
 - **Other places inside polygons**: a polygon's label goes where its shape fits best inside the
   polygon, as seen on the screen (the point with the most room round it for something as wide and
   tall as the text), so a name sits in the body of a lake or bay rather than against a shore. Where

@@ -1,4 +1,4 @@
-//! A point's label that fits nowhere tries smaller sizes (#3898): `labels.placement`'s `minSize`,
+//! A point's or a polygon's label that fits nowhere tries smaller sizes (#3898): `labels.placement`'s `minSize`,
 //! how it is saved, what requires `label-shrink` and when it locks the labels again.
 
 use super::*;
@@ -40,14 +40,30 @@ fn a_point_layer_takes_a_minimum_size() {
 }
 
 #[test]
-fn only_point_labels_take_a_minimum_size() {
+fn point_and_polygon_labels_take_a_minimum_size() {
     let mut s = world();
-    for layer in ["Rivers", "Countries"] {
-        let err = s.run("labels.placement", &json!({"layer": layer, "minSize": 6})).unwrap_err();
-        assert!(err.to_string().contains("minSize is for points"), "{layer}: {err}");
-        assert_eq!(least(&s, layer), None);
-        // Off is taken anywhere.
-        s.run("labels.placement", &json!({"layer": layer, "minSize": null})).unwrap();
+    let err = s.run("labels.placement", &json!({"layer": "Rivers", "minSize": 6})).unwrap_err();
+    assert!(err.to_string().contains("minSize is for points and polygons"), "{err}");
+    assert_eq!(least(&s, "Rivers"), None);
+    // Off is taken anywhere.
+    s.run("labels.placement", &json!({"layer": "Rivers", "minSize": null})).unwrap();
+    s.run("labels.placement", &json!({"layer": "Countries", "minSize": 6})).unwrap();
+    assert_eq!(least(&s, "Countries"), Some(6.0));
+    let saved = serde_json::to_value(&s.project).unwrap();
+    assert_eq!(saved["requires"], json!(["label-shrink"]));
+    assert_eq!(least(&Session::new(Project::from_json(&saved.to_string()).unwrap()), "Countries"), Some(6.0));
+    s.run("edit.undo", &json!({})).unwrap();
+    assert_eq!(least(&s, "Countries"), None, "undoes");
+}
+
+#[test]
+fn a_minimum_size_on_a_polygon_layer_locks_the_labels_again() {
+    let mut s = world();
+    let id = s.map().layer_by_name("Countries").unwrap().id;
+    for least in [json!(6), json!(8), json!(null)] {
+        s.map_mut().label_lock = Some(vec![((id, 0, 0, 0), rustgis_map::LockedPlace { place: 0, callout: None })]);
+        s.run("labels.placement", &json!({"layer": "Countries", "minSize": least})).unwrap();
+        assert!(s.map().label_lock.is_none(), "{least}: its places are numbered anew");
     }
 }
 
