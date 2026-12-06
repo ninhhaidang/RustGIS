@@ -1,7 +1,7 @@
 //! Shaded Relief presets (#3150): a saved set of a relief's lighting settings, applied in one click.
 //! A preset holds only the light (sun, Z factor, cast shadows and their softness, sky, fill light,
 //! ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation,
-//! texture shading, adapted light and rock), not the colour ramp, stretch or resampling: the ramp belongs to the
+//! texture shading, adapted light, coloured light and rock), not the colour ramp, stretch or resampling: the ramp belongs to the
 //! data and the map's purpose, the light to the terrain, so one preset serves many maps. A few come
 //! built in ([`BUILT_IN`]); those the user saves are kept with the app's preferences
 //! (`Session::relief_presets`), not the project, which holds only the values applied. A preset is
@@ -31,6 +31,8 @@ const LIGHT_DEFAULTS: &[(&str, fn() -> Value)] = &[
     ("flats", || json!(false)),
     ("generalize", || Value::Null),
     ("texture", || Value::Null),
+    ("sunColor", || Value::Null),
+    ("shadowColor", || Value::Null),
     ("adapt", || Value::Null),
     ("rock", || json!(false)),
 ];
@@ -67,7 +69,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("raster.reliefPreset", "Relief Preset", "Style › Rendering", apply).roles(&[]).effects(crate::policy::Effects::NONE)
             .when(super::raster::need_raster)
-            .params(r##"{"layer"?, "preset": "a preset's name: one built in (\"classic\", today's defaults; \"alpine\", low sun, strong shadows, rock; \"plain\", high Z factor, balanced, flat-area detail; \"softPrint\", light shadows, high ambient; \"rollingHills\", for seas of convex hills in the humid tropics; \"coastalEscarpment\", for a coastal plain under a steep range) or one saved with raster.saveReliefPreset (the layer becomes a Shaded Relief lit by the preset's sun, Z factor, cast shadows, sky, fill light, ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms and rock, each one the preset leaves out at its default; its band, colour ramp (a qualitative one gives a grey relief) and resampling are kept, and an existing Shaded Relief's stretch; a layer drawn otherwise takes raster.symbology's stretch for a new relief)", "settings"?: "the preset's settings as an object, used in place of the named preset's (a recorded step holds them, so a replay doesn't depend on the presets saved where it runs)"}"##),
+            .params(r##"{"layer"?, "preset": "a preset's name: one built in (\"classic\", today's defaults; \"alpine\", low sun, strong shadows, rock; \"plain\", high Z factor, balanced, flat-area detail; \"softPrint\", light shadows, high ambient; \"rollingHills\", for seas of convex hills in the humid tropics; \"coastalEscarpment\", for a coastal plain under a steep range) or one saved with raster.saveReliefPreset (the layer becomes a Shaded Relief lit by the preset's sun, Z factor, cast shadows, sky, fill light, ambient, balanced light, aerial perspective, terrain type, flat-area detail, generalisation, texture shading, light adapted to the landforms, coloured light and rock, each one the preset leaves out at its default; its band, colour ramp (a qualitative one gives a grey relief) and resampling are kept, and an existing Shaded Relief's stretch; a layer drawn otherwise takes raster.symbology's stretch for a new relief)", "settings"?: "the preset's settings as an object, used in place of the named preset's (a recorded step holds them, so a replay doesn't depend on the presets saved where it runs)"}"##),
         C::new("raster.saveReliefPreset", "Save Relief Preset", "Style › Rendering", save).roles(&[]).effects(crate::policy::Effects::NONE)
             .view()
             .params(r##"{"layer"?, "save"?: "a name (1 to 40 characters, not a built-in preset's) to save the Shaded Relief layer's light under, with the app's preferences (at most 50; one saved under it already, case aside, is replaced)", "remove"?: "a saved preset's name, to remove it"}"##),
@@ -352,6 +354,8 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
         flats,
         generalize,
         texture,
+        sun_color,
+        shadow_color,
         adapt,
         // Every field named, so one a later change adds isn't left out of presets unnoticed. The
         // band and ramp belong to the data, not the light.
@@ -376,6 +380,8 @@ pub fn preset_of(renderer: &RasterRenderer) -> Option<Map<String, Value>> {
     m.insert("flats".into(), flats.map_or(json!(false), |f| json!({"amount": f.amount, "size": f.size})));
     m.insert("generalize".into(), json!(generalize));
     m.insert("texture".into(), json!(texture));
+    m.insert("sunColor".into(), sun_color.map_or(Value::Null, |c| json!(c.hex())));
+    m.insert("shadowColor".into(), shadow_color.map_or(Value::Null, |c| json!(c.hex())));
     m.insert("adapt".into(), json!(adapt));
     m.insert("rock".into(), rock.map_or(json!(false), |r| json!({"from": r.from, "to": r.to, "color": r.color.hex()})));
     Some(m)

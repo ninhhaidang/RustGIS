@@ -8136,6 +8136,8 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
             terrain_type,
             flats,
             generalize,
+            sun_color,
+            shadow_color,
             adapt,
         } => {
             use rustgis_engine::map::shadow::{SOFT_EDGE_MAX, SOFT_EDGE_MIN, soft_edge};
@@ -8263,6 +8265,7 @@ fn raster_symbology(app: &mut RustGisApp, ui: &mut Ui, l: &Layer, t: &Tokens) {
                 let _ = app.run("raster.symbology", p);
             }
             rock_on_slopes(app, ui, l.id, *rock, relief(*band, az, alt, zf, sh));
+            coloured_light(app, ui, l.id, (*sun_color, *shadow_color), relief(*band, az, alt, zf, sh));
             let mut tint = ramp.is_some();
             if ui.checkbox(&mut tint, tl!("Tint by elevation")).changed() {
                 let mut p = relief(*band, az, alt, zf, sh);
@@ -8534,11 +8537,76 @@ fn rock_on_slopes(app: &mut RustGisApp, ui: &mut Ui, layer: u32, rock: Option<Ro
         }
         let input_label = ui.label(tl!("Color"));
         let mut c = egui::Color32::from_rgb(rock.color.r(), rock.color.g(), rock.color.b());
-        if crate::widgets::color_button(ui, &mut c).labelled_by(input_label.id).changed() {
+        let resp = crate::widgets::color_button(ui, &mut c).labelled_by(input_label.id);
+        if resp.changed() {
+            crate::widgets::one_step_per_press(app, &resp);
             send(app, json!({"color": rustgis_engine::map::Rgba::rgb(c.r(), c.g(), c.b()).hex()}));
         }
         ui.end_row();
     });
+}
+
+/// Shaded Relief's coloured light (#3772): a check box, on with a warm sun and a cool shadow (the
+/// tones of a hand-finished relief map), and when on a colour for each. On a grey relief the
+/// colours change the light's hue, not its brightness. `relief` is the layer's Shaded Relief as
+/// `raster.symbology` takes it.
+fn coloured_light(
+    app: &mut RustGisApp,
+    ui: &mut Ui,
+    layer: u32,
+    (sun, shadow): (Option<rustgis_engine::map::Rgba>, Option<rustgis_engine::map::Rgba>),
+    relief: Value,
+) {
+    let send = |app: &mut RustGisApp, sun: Value, shadow: Value| {
+        let mut p = relief.clone();
+        p["sunColor"] = sun;
+        p["shadowColor"] = shadow;
+        let _ = app.run("raster.symbology", p);
+    };
+    let mut on = sun.is_some() || shadow.is_some();
+    if ui
+        .checkbox(&mut on, tl!("Coloured light"))
+        .on_hover_text(tl!(
+            "A warm sun and a cool light in the shadows, which come from the sky: on a grey relief the hue changes, not the brightness"
+        ))
+        .changed()
+    {
+        if on { send(app, json!("#FFFBF3"), json!("#95A7BB")) } else { send(app, Value::Null, Value::Null) }
+    }
+    if !on {
+        return;
+    }
+    let white = rustgis_engine::map::Rgba::rgb(255, 255, 255);
+    let hex = |c: Option<rustgis_engine::map::Rgba>| c.map_or(Value::Null, |c| json!(c.hex()));
+    egui::Grid::new(("relief_light_colour", layer)).num_columns(2).spacing(vec2(10.0, 4.0)).show(ui, |ui| {
+        for which in [0, 1] {
+            // Literals, so the catalogues find them.
+            let input_label = ui.label(if which == 0 { tl!("Sun colour") } else { tl!("Shadow colour") });
+            let now = if which == 0 { sun } else { shadow }.unwrap_or(white);
+            let mut c = egui::Color32::from_rgb(now.r(), now.g(), now.b());
+            let resp = crate::widgets::opaque_color_button(ui, &mut c)
+                .labelled_by(input_label.id)
+                .on_hover_text(tl!("Only the hue counts on a grey relief: its brightness is kept. A grey or black colour is white light."));
+            if let Some(picked) = resp.changed().then(|| light_pick(c, now)).flatten() {
+                // A pick dragged across the picker is one Undo step.
+                crate::widgets::one_step_per_press(app, &resp);
+                if which == 0 { send(app, json!(picked.hex()), hex(shadow)) } else { send(app, hex(sun), json!(picked.hex())) }
+            }
+            ui.end_row();
+        }
+    });
+}
+
+/// The light colour to send for colour `picked` in a light picker showing `now`, if it is another:
+/// only black, which has no hue to scale, is refused, so it is sent as the darkest grey. A change
+/// the colour doesn't show (a hue moved on a grey, black picked over that darkest grey) sends
+/// nothing, so it leaves no empty Undo step.
+fn light_pick(picked: egui::Color32, now: rustgis_engine::map::Rgba) -> Option<rustgis_engine::map::Rgba> {
+    let rgb = match (picked.r(), picked.g(), picked.b()) {
+        (0, 0, 0) => (1, 1, 1),
+        rgb => rgb,
+    };
+    (rgb != (now.r(), now.g(), now.b())).then(|| rustgis_engine::map::Rgba::rgb(rgb.0, rgb.1, rgb.2))
 }
 
 /// A curve point being dragged: the channel, the point, the points as dragged, the points it
@@ -9011,6 +9079,19 @@ pub(crate) fn layout_menu(app: &mut RustGisApp, ui: &mut Ui, n: &str) {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A light picker sends a colour only when the colour shown changes: a hue moved on a grey (the
+    /// RGB unchanged) or black picked over the darkest grey it is sent as sends nothing, so leaves
+    /// no empty Undo step; black over another colour is sent as that darkest grey.
+    #[test]
+    fn a_light_pick_that_changes_nothing_sends_nothing() {
+        use rustgis_engine::map::Rgba;
+        let grey = Rgba::rgb(128, 128, 128);
+        assert_eq!(light_pick(egui::Color32::from_rgb(128, 128, 128), grey), None, "a hue moved on a grey");
+        assert_eq!(light_pick(egui::Color32::BLACK, Rgba::rgb(1, 1, 1)), None, "black over the darkest grey");
+        assert_eq!(light_pick(egui::Color32::BLACK, grey), Some(Rgba::rgb(1, 1, 1)));
+        assert_eq!(light_pick(egui::Color32::from_rgb(149, 167, 187), grey), Some(Rgba::rgb(149, 167, 187)));
+    }
 
     /// A toolbox's parts skip the empty ones and stop at the deepest level drawn, so a hostile
     /// manifest's `toolbox` neither adds blank groups nor nests a thousand deep (#3022).

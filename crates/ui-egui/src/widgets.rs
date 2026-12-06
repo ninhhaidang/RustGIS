@@ -1139,6 +1139,13 @@ pub fn color_button(ui: &mut Ui, color: &mut egui::Color32) -> Response {
     egui::color_picker::color_edit_button_srgba(ui, color, egui::color_picker::Alpha::OnlyBlend)
 }
 
+/// A colour button with no opacity, for a colour that has none, such as a light's: at an opacity
+/// of 0, [`color_button`]'s `Color32` loses its red, green and blue, so a blue picked there would
+/// come back black.
+pub fn opaque_color_button(ui: &mut Ui, color: &mut egui::Color32) -> Response {
+    egui::color_picker::color_edit_button_srgba(ui, color, egui::color_picker::Alpha::Opaque)
+}
+
 /// A colour button for a symbol's fill, which may be transparent: its hue survives an opacity of
 /// 0, where `Color32` (and [`color_button`]) loses it. The colour picked, if one was.
 pub fn rgba_button(ui: &mut Ui, color: rustgis_engine::map::Rgba) -> (Response, Option<rustgis_engine::map::Rgba>) {
@@ -1367,6 +1374,34 @@ mod tests {
             let [r, g, b, a] = c.to_srgba_unmultiplied();
             super::rgba_button(ui, rustgis_engine::map::Rgba([r, g, b, a]));
         }));
+    }
+
+    /// Opens a colour button's picker and counts its number fields: red, green and blue, and
+    /// opacity when it offers one.
+    fn number_fields(button: fn(&mut egui::Ui, &mut egui::Color32)) -> usize {
+        let mut h = egui_kittest::Harness::builder()
+            .build_ui_state(|ui, c: &mut egui::Color32| button(ui, c), egui::Color32::from_rgb(40, 90, 220));
+        h.get_by_role(egui::accesskit::Role::ColorWell).click();
+        h.run();
+        h.query_all_by_role(egui::accesskit::Role::SpinButton).count()
+    }
+
+    /// A light's colour picker offers no opacity, which would turn its colour black at 0.
+    #[test]
+    fn the_opaque_colour_button_offers_no_opacity() {
+        // The ordinary button offers it, so the count can tell.
+        assert_eq!(
+            number_fields(|ui, c| {
+                super::color_button(ui, c);
+            }),
+            4
+        );
+        assert_eq!(
+            number_fields(|ui, c| {
+                super::opaque_color_button(ui, c);
+            }),
+            3
+        );
     }
 
     /// A field being typed into lets go of its focus on a press on the panel outside it, but keeps

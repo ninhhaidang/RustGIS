@@ -15150,6 +15150,8 @@ mod tests {
                 terrain_type: 0.0,
                 flats: None,
                 generalize: 0.0,
+                sun_color: None,
+                shadow_color: None,
                 adapt: 0.0,
             };
         };
@@ -15194,6 +15196,8 @@ mod tests {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         };
         // Drawn only zoomed out past a scale between the centre's and the far band's.
@@ -15249,6 +15253,8 @@ mod tests {
                 terrain_type: 0.0,
                 flats: None,
                 generalize: 0.0,
+                sun_color: None,
+                shadow_color: None,
                 adapt: 0.0,
             };
             // Drawn only zoomed in past 1:1: or in a group drawn only there.

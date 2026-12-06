@@ -527,12 +527,32 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("shaded-relief-terrain-type", command_sets_terrain_type),
     ("shaded-relief-generalize", command_sets_generalize),
     ("shaded-relief-flats", command_sets_flats),
+    ("shaded-relief-light-color", command_colours_light),
     ("raster-tone-curve", command_sets_tone_curve),
     ("shaded-relief-adapt", command_sets_adapt),
     ("raster-relief-preset", command_uses_relief_preset),
     ("shaded-relief-texture", command_sets_texture),
     ("layout-publication-crs", command_gives_publication_crs),
 ];
+
+/// A saved `raster.symbology` that colours a Shaded Relief's light (#3772): an older reader runs it
+/// without the keys, saying nothing, so the light would be white. Read as the command reads it:
+/// `null` asks for white, which an older reader draws, a colour it refuses is never saved, and
+/// another renderer reads none. A recorded `raster.reliefPreset` step's settings are read the same way.
+fn command_colours_light(id: &str, params: &Value) -> bool {
+    match id {
+        "raster.symbology" => {
+            crate::cmd::raster::symbology_is_relief(params)
+                && ["sunColor", "shadowColor"].iter().any(|k| crate::cmd::raster::relief_light_color(params, k).is_ok_and(|c| c.is_some()))
+        }
+        // A recorded preset step holds the preset's settings, which carry the light colours too.
+        "raster.reliefPreset" => params.get("settings").is_some_and(|settings| {
+            ["sunColor", "shadowColor"].iter().any(|k| crate::cmd::raster::relief_light_color(settings, k).is_ok_and(|c| c.is_some()))
+        }),
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_colours_light)),
+        _ => false,
+    }
+}
 
 /// A saved `raster.curve` or `raster.saveCurve` step (#3148), whatever it sets: an older reader has
 /// no such command, so the step would fail where it runs.
@@ -2261,6 +2281,14 @@ fn sets_flats(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| matches!(&r.style.renderer, RasterRenderer::ShadedRelief { flats: Some(_), .. }))
 }
 
+/// Whether a layer colours its Shaded Relief's light (#3772): an older reader would draw it white
+/// and save the layer again without the colours.
+fn colours_light(layer: &Layer) -> bool {
+    layer.raster.as_ref().is_some_and(|r| {
+        matches!(&r.style.renderer, RasterRenderer::ShadedRelief { sun_color, shadow_color, .. } if sun_color.is_some() || shadow_color.is_some())
+    })
+}
+
 /// Whether a raster layer has a tone curve (#3148): an older reader would draw it without and save
 /// the layer again without the curve.
 fn sets_tone_curve(layer: &Layer) -> bool {
@@ -2379,6 +2407,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (sets_terrain_type(layer), "shaded-relief-terrain-type"),
         (sets_flats(layer), "shaded-relief-flats"),
         (sets_generalize(layer), "shaded-relief-generalize"),
+        (colours_light(layer), "shaded-relief-light-color"),
         (sets_tone_curve(layer), "raster-tone-curve"),
         (sets_adapt(layer), "shaded-relief-adapt"),
         (sets_texture(layer), "shaded-relief-texture"),
@@ -2435,6 +2464,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
+    let mut light_color = false;
     let mut widths = false;
     let mut tone_curve = false;
     let mut adapt = false;
@@ -2485,6 +2515,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         terrain_type |= map.layers.iter().any(sets_terrain_type);
         flats |= map.layers.iter().any(sets_flats);
         generalize |= map.layers.iter().any(sets_generalize);
+        light_color |= map.layers.iter().any(colours_light);
         tone_curve |= map.layers.iter().any(sets_tone_curve);
         adapt |= map.layers.iter().any(sets_adapt);
         texture |= map.layers.iter().any(sets_texture);
@@ -2521,6 +2552,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (terrain_type, "shaded-relief-terrain-type"),
         (flats, "shaded-relief-flats"),
         (generalize, "shaded-relief-generalize"),
+        (light_color, "shaded-relief-light-color"),
         (tone_curve, "raster-tone-curve"),
         (adapt, "shaded-relief-adapt"),
         (texture, "shaded-relief-texture"),
@@ -3792,6 +3824,28 @@ mod tests {
             // the default's; false, null and an amount of 0 are the none an older reader draws, and
             // a refused one is never saved.
             (&["shaded-relief-flats"], "raster.symbology", json!({"type": "shadedRelief", "flats": {"amount": 0.5, "size": 4}})),
+            (&["shaded-relief-light-color"], "raster.symbology", json!({"type": "shadedRelief", "sunColor": "#FFFBF3"})),
+            (&["shaded-relief-light-color"], "raster.symbology", json!({"type": "shadedRelief", "shadowColor": "#95A7BB"})),
+            // White (null), a colour refused and another renderer: what an older reader draws.
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "sunColor": null, "shadowColor": null})),
+            (&[], "raster.symbology", json!({"type": "shadedRelief", "sunColor": "#000000"})),
+            (&[], "raster.symbology", json!({"type": "stretch", "sunColor": "#FFFBF3"})),
+            // Commands an older reader doesn't have, whatever they are given.
+            (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "classic"})),
+            (&["raster-relief-preset"], "raster.saveReliefPreset", json!({"remove": "Mine"})),
+            // A recorded preset step whose settings colour the light needs that too; white (null)
+            // and a colour refused don't.
+            (
+                &["shaded-relief-light-color", "raster-relief-preset"],
+                "raster.reliefPreset",
+                json!({"preset": "Mine", "settings": {"sunColor": "#FFFBF3"}}),
+            ),
+            (
+                &["raster-relief-preset"],
+                "raster.reliefPreset",
+                json!({"preset": "Mine", "settings": {"sunColor": null, "shadowColor": null}}),
+            ),
+            (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "Mine", "settings": {"shadowColor": "#000000"}})),
             // A command an older reader doesn't have, whatever it is given.
             (&["raster-tone-curve"], "raster.curve", json!({"reset": true})),
             (&["raster-tone-curve"], "raster.saveCurve", json!({"path": "c.acv"})),
@@ -3801,9 +3855,6 @@ mod tests {
             (&[], "raster.symbology", json!({"type": "shadedRelief", "adapt": "0"})),
             (&[], "raster.symbology", json!({"type": "shadedRelief", "adapt": 60})),
             (&[], "raster.symbology", json!({"type": "stretch", "adapt": 30})),
-            // Commands an older reader doesn't have, whatever they are given.
-            (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "classic"})),
-            (&["raster-relief-preset"], "raster.saveReliefPreset", json!({"remove": "Mine"})),
             // A recorded preset step whose settings adapt the light needs that too; none, null or 0 don't.
             (&["shaded-relief-adapt", "raster-relief-preset"], "raster.reliefPreset", json!({"preset": "Mine", "settings": {"adapt": 30}})),
             (&["raster-relief-preset"], "raster.reliefPreset", json!({"preset": "Mine", "settings": {"adapt": 0}})),
@@ -6418,12 +6469,15 @@ mod tests {
             "generalize",
             "adapt",
             "texture",
+            "sun_color",
+            "shadow_color",
         ] {
             let mut value = serde_json::to_value(&clean).unwrap();
             value["raster"]["style"]["renderer"]["ShadedRelief"][field] = match field {
                 "rock" => serde_json::to_value(rustgis_map::raster::Rock::DEFAULT).unwrap(),
                 "flats" => json!({"amount": 0.0, "size": 6}),
                 "balanced" => json!(true),
+                "sun_color" | "shadow_color" => serde_json::to_value(rustgis_map::Rgba::rgb(0xFF, 0xFB, 0xF3)).unwrap(),
                 _ => json!(0.4),
             };
             let layer: Layer = serde_json::from_value(value).unwrap();
@@ -6443,6 +6497,7 @@ mod tests {
                     "generalize" => "shaded-relief-generalize",
                     "adapt" => "shaded-relief-adapt",
                     "texture" => "shaded-relief-texture",
+                    "sun_color" | "shadow_color" => "shaded-relief-light-color",
                     _ => "shaded-relief-effects",
                 };
                 assert_eq!(document["requires"], json!([needs]), "{field}: {document}");

@@ -3444,6 +3444,8 @@ fn a_page_says_why_a_frame_drew_no_cast_shadows() {
         terrain_type: 0.0,
         flats: None,
         generalize: 0.0,
+        sun_color: None,
+        shadow_color: None,
         adapt: 0.0,
     };
     for shadow in [0.0, 1.0] {
@@ -3577,6 +3579,8 @@ fn page_settles_with_suns(suns: &[f64]) {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         };
         let mut m = Map::new(name.clone());
@@ -3657,6 +3661,8 @@ fn a_reliefs_shadow_softness_changes_its_page_only_off_the_default() {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         };
         let mut m = Map::new("m");
@@ -3719,6 +3725,8 @@ fn a_reliefs_aerial_perspective_lightens_its_page() {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         };
         let map = ramp_map(relief, rustgis_map::raster::Stretch::MinMax);
@@ -3760,6 +3768,8 @@ fn a_reliefs_terrain_type_changes_its_frames_contrast_not_its_colour_bar() {
             terrain_type,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         };
         let mut m = Map::new("m");

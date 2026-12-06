@@ -2474,6 +2474,8 @@ mod tests {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         }
     }
@@ -2577,6 +2579,8 @@ mod tests {
                 terrain_type: 0.0,
                 flats: None,
                 generalize: 0.0,
+                sun_color: None,
+                shadow_color: None,
                 adapt: 0.0,
             };
             style.resampling = Resampling::Nearest;
@@ -2842,6 +2846,8 @@ mod tests {
                 terrain_type: 0.0,
                 flats: None,
                 generalize: 0.0,
+                sun_color: None,
+                shadow_color: None,
                 adapt: 0.0,
             };
             style.resampling = Resampling::Nearest;
@@ -2905,6 +2911,8 @@ mod tests {
                 terrain_type,
                 flats: None,
                 generalize: 0.0,
+                sun_color: None,
+                shadow_color: None,
                 adapt: 0.0,
             };
             style.resampling = Resampling::Nearest;
@@ -3277,6 +3285,8 @@ mod tests {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         };
         style.resampling = resampling;

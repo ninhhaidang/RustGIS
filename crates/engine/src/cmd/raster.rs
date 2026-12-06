@@ -42,7 +42,7 @@ pub fn commands() -> Vec<C> {
         C::new("layer.addDataBytes", "Add Data (from file contents)", "Home › Add", |s, p| super::qgis::with_style_text(s, p, add_bytes::<MAX_UPLOAD_BYTES>)).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"fileName": "name.tif|.tiff|.asc|.grb|.grib|.grb2|.grib2 (GRIB)|.hgt|.dt0|.dt1|.dt2|.geojson|.csv|.dbf|.zip|.kml|.kmz|.gpx|.parquet|.fgb|.gpkg|.mbtiles|.jp2|.j2k|.dxf|.pdf (JPEG 2000: desktop, through GDAL; PDF: desktop, command line and Python)", "data": base64, "zoom"?: bool, "layer"?: "one layer of a zip, KML or GPX by name, or a PDF's page number (the first when left out or blank)", "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "encoding"?, "delimiter"?, "paperSpace"?, "blocks"?, "stream"?, "as"?, "pdfLayers"?, "fields"? (as layer.addData), "qgisStyleText"?: "a QGIS style (.qml)'s text, applied to the layers the file adds, as Add Data applies a style beside a file (the browser gives a .qml picked with the file this way); only images embedded in it are read", "qgisStyleFile"?: "its file name, for the notice (the file's base name with .qml when left out)"}"#),
         C::new("raster.symbology", "Symbology", "Style › Rendering", symbology).when(need_raster).roles(&[]).effects(crate::policy::Effects::NONE).params(
-            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: 1.., "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?, "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "grey"?: bool (shadedRelief without its colour ramp)}"#,
+            r#"{"layer"?, "type": "stretch"|"rgb"|"classify"|"unique"|"colormap"|"shadedRelief", "band"?: 1.., "ramp"?, "invert"?: bool, "classes"?: 1..32, "method"?, "azimuth"?, "altitude"?, "zFactor"?, "shadow"?: 0..1 (shadedRelief: how dark the shadows the terrain casts are; left out, kept; 0 casts none), "sky"?: 0..1 (shadedRelief: how much the share of the sky each cell sees dims its ambient light; left out, kept; 0 leaves it whole), "texture"?: 0..1|null (shadedRelief: texture shading, Leland Brown's fractional Laplacian of the heights (alpha 0.5, stretched between their 0.5% and 99.5%), multiplying the sun's light as the cast shadows do: valleys dark and ridges light at every scale; worked out once in the background; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "fill"?: 0..1 (shadedRelief: a fill light from the side opposite the sun that lightens the slopes turned toward it; left out, kept; 0 has none), "ambient"?: 0..1|null (shadedRelief: the share of the colour a slope turned fully from the sun keeps; left out, kept; null, the default: 0.25, or 0.5 balanced), "balanced"?: bool (shadedRelief: flat ground keeps the ramp's colour and slopes facing the sun brighten, up to 1.3; left out, kept; false, the default, lights as before), "shadowSoftness"?: 0.5..15|null (shadedRelief: how soft the edges of its cast shadows are, as half the sun's apparent size in degrees; left out, kept; outside 0.5 to 15, refused; null, the default: 5), "aerial"?: 0..1|null (shadedRelief: aerial perspective, low ground on the layer's stretch lit with less contrast and hazed toward #ECECEC, the more the lower; left out, kept; outside 0 to 1, refused; null or 0, the default: none), "terrain"?: -1..1|null (shadedRelief: terrain type, each cell's gradient g reshaped for the sun's light only as tan 30° × (g / tan 30°)^(1 − 0.5 × terrain), steepened at most 8 times: above 0 gentle relief shows, below 0 steep ground stands out; cast shadows, sky, fill light and rock keep the ground's slope; left out, kept; outside -1 to 1, refused; null or 0, the default: lit as before), "flats"?: {"amount"?: 0..1, "size"?: 1..32} | false (shadedRelief: flat ground's detail, each cell's direct light moved by its height above the mean within size cells around it, 40 per unit of height (a metre on most DEMs) within 80, times amount, fading out by 4° of slope; best on a terrain model, as a surface model's trees and roads show too; left out, kept; an object's missing keys keep the current one's, or 1 and 6; amount 0, false or null: none, the default; outside, refused), "generalize"?: 0..10000|null (shadedRelief: generalisation, in metres: the lights read from the slopes (sun, fill light, rock) are worked out from the heights smoothed with a Gaussian of that size, so small landforms fade and large ones stay; the colour ramp keeps each cell's own height; left out, kept; outside 0 to 10000, refused; null or 0, the default: none), "rock"?: {"from"?: 0..90, "to"?: 0..90, "color"?: #RRGGBB} | false (shadedRelief: steep slopes tinted toward a rock colour before the light, from the ground's own slope in degrees, without the Z factor: the ramp below from, the colour above to, blended between; left out, kept; an object's missing keys keep the current rock's, or 25, 40 and #B2ACA4; false or null removes it), "adapt"?: 0..45|null (shadedRelief: adapt light to landforms, after Marston and Jenny 2015: the heights generalised with a Gaussian of 8 cells, the light on each cell turned toward its major slope's face or back, whichever is nearer the sun's azimuth, by at most this many degrees, in full from 10° of generalised slope and less on gentler ground, then the turn smoothed over 4 cells, so a ridge along the light is lit across; the fill light turns with the sun, the cast shadows keep the sun's own azimuth; left out, kept; outside 0 to 45, refused; below about a third of a degree, a step of the stored turn, no cell turns; null or 0, the default: one light), "sunColor"?: #RRGGBB|null (shadedRelief: the sun's colour, the direct light's hue, scaled to unit luminance with Rec. 709's weights so on a grey relief it changes the hue and not the brightness (a channel lit past white is brought back toward the colour's grey; a coloured ramp's brightness can change), as #FFFBF3 for a warm sun; left out, kept; black refused, it has no hue to scale; null, the default: white), "shadowColor"?: #RRGGBB|null (shadedRelief: the colour of the light from the sky, the ambient and fill light's hue, scaled likewise, as #95A7BB for a cool shadow; left out, kept; null, the default: white), "grey"?: bool (shadedRelief without its colour ramp)}"#,
         ),
         C::new("raster.stretch", "Stretch Type", "Style › Rendering", stretch).inputs(stretch_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
         .when(need_raster)
@@ -1573,6 +1573,32 @@ pub(crate) fn add_named_bytes_read(
 }
 
 pub(crate) fn symbology(s: &mut Session, p: &Value) -> CmdResult {
+    // A light colour is checked whatever the renderer, so one that isn't a colour is refused by
+    // name on any of them, as on a Shaded Relief.
+    for k in ["sunColor", "shadowColor"] {
+        relief_light_color(p, k)?;
+    }
+    let done = symbology_applied(s, p)?;
+    say_unused_light_colours(s, p);
+    Ok(done)
+}
+
+/// The light colours (#3772) given to a renderer other than a Shaded Relief, which passes them
+/// over: said once the command has done what it was asked, so a refused one says only its error.
+/// `null` clears a colour, which asks nothing of another renderer: not said.
+fn say_unused_light_colours(s: &mut Session, p: &Value) {
+    let unused: Vec<&str> = ["sunColor", "shadowColor"].into_iter().filter(|k| p.get(*k).is_some_and(|v| !v.is_null())).collect();
+    if !unused.is_empty() && !symbology_is_relief(p) {
+        use crate::notice_text::NoticeText;
+        let key = match unused.as_slice() {
+            [one] => NoticeText::format("{key} ignored: it colours only a Shaded Relief's light", [("key", one.to_string().into())]),
+            _ => NoticeText::term("sunColor and shadowColor ignored: they colour only a Shaded Relief's light"),
+        };
+        s.notify_text(key, false);
+    }
+}
+
+fn symbology_applied(s: &mut Session, p: &Value) -> CmdResult {
     let (id, r) = get(s, p)?;
     let kind = symbology_kind(p);
     // A custom ramp deleted from the project is still found on the raster that uses it.
@@ -1653,6 +1679,11 @@ pub(crate) fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                     }
                     _ => (0.0, None, 0.0, 0.0, 0.0),
                 };
+                // And its light's colours (#3772).
+                let (cur_sun, cur_shade) = match rl.style.renderer {
+                    RasterRenderer::ShadedRelief { sun_color, shadow_color, .. } => (sun_color, shadow_color),
+                    _ => (None, None),
+                };
                 RasterRenderer::ShadedRelief {
                     band: bi,
                     ramp: ramp.or(Some(Ramp::Terrain)).filter(|_| !b(p, "grey").unwrap_or(false)),
@@ -1701,6 +1732,14 @@ pub(crate) fn symbology(s: &mut Session, p: &Value) -> CmdResult {
                         None => cur_generalize,
                         Some(Value::Null) => 0.0,
                         Some(_) => relief_generalize(f(p, "generalize"))?,
+                    },
+                    sun_color: match p.get("sunColor") {
+                        None => cur_sun,
+                        Some(_) => relief_light_color(p, "sunColor")?,
+                    },
+                    shadow_color: match p.get("shadowColor") {
+                        None => cur_shade,
+                        Some(_) => relief_light_color(p, "shadowColor")?,
                     },
                     adapt: match p.get("adapt") {
                         None => cur_adapt,
@@ -1964,7 +2003,8 @@ fn relief_aerial(v: Option<f64>) -> Result<f64, String> {
 /// notice too, as `raster.symbology` says them when a relief is applied (#3837). A relief whose
 /// pixels are still being read is recorded, and both said as they land ([`say_landed_reliefs`]).
 /// Its light adapted to the landforms (#3149) likewise, within 0 to 45°
-/// ([`say_adapt_out_of_range`]).
+/// ([`say_adapt_out_of_range`]), and its light colours (#3772)
+/// the command would refuse are made usable too ([`repair_relief_light_colours`]).
 pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<usize>, which: impl Fn(&rustgis_map::Layer) -> bool) {
     let (mut generalized, mut textured, mut holes, mut odd, mut landing) = (Vec::new(), Vec::new(), Vec::new(), Vec::new(), Vec::new());
     for m in s.project.maps.get_mut(range.clone()).unwrap_or_default() {
@@ -2017,7 +2057,57 @@ pub(crate) fn say_relief_out_of_range(s: &mut Session, range: std::ops::Range<us
     s.reliefs_landing.extend(landing);
     say_holes(s, &holes);
     say_out_of_range(s, &odd);
+    repair_relief_light_colours(s, range.clone(), &which);
     say_adapt_out_of_range(s, range, &which);
+}
+
+/// A Shaded Relief's light colours (#3772) the command would refuse, in the layers `which` picks
+/// of the maps `range` (a file written by hand), made usable as they are drawn: black, which has no
+/// luminance to scale, is none (white); a see-through colour is opaque, its alpha never drawn. Said
+/// as a loss (`changed.repaired`), in translatable phrases with each layer's details as data.
+fn repair_relief_light_colours(s: &mut Session, range: std::ops::Range<usize>, which: &impl Fn(&rustgis_map::Layer) -> bool) {
+    use crate::notice_text::NoticeText;
+    let mut fixed: Vec<NoticeText> = Vec::new();
+    for m in s.project.maps.get_mut(range).unwrap_or_default() {
+        let map = m.name.clone();
+        for l in m.layers.iter_mut().filter(|l| which(l)) {
+            let name = l.name.clone();
+            if let Some(RasterRenderer::ShadedRelief { sun_color, shadow_color, .. }) = l.raster.as_mut().map(|r| &mut r.style.renderer) {
+                for (key, colour) in [(NoticeText::term("sun"), sun_color), (NoticeText::term("shadow"), shadow_color)] {
+                    let args = |change: NoticeText| {
+                        [("layer", name.clone().into()), ("map", map.clone().into()), ("which", key.clone()), ("change", change)]
+                    };
+                    match *colour {
+                        Some(c) if c.r() == 0 && c.g() == 0 && c.b() == 0 => {
+                            fixed.push(NoticeText::format(
+                                "{layer} in {map} ({which} colour {change})",
+                                args(NoticeText::term("black, now white")),
+                            ));
+                            *colour = None;
+                        }
+                        Some(c) if c.0[3] != 255 => {
+                            let change = NoticeText::format("{colour}, now opaque", [("colour", c.hex8().into())]);
+                            fixed.push(NoticeText::format("{layer} in {map} ({which} colour {change})", args(change)));
+                            *colour = Some(rustgis_map::Rgba([c.0[0], c.0[1], c.0[2], 255]));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+        }
+    }
+    if !fixed.is_empty() {
+        let n = fixed.len();
+        let key = if n == 1 {
+            "{count} Shaded Relief light colour from a file can't light a relief and was changed: {colours}"
+        } else {
+            "{count} Shaded Relief light colours from a file can't light a relief and were changed: {colours}"
+        };
+        s.notify_loss(
+            rustgis_data::loss::LossCode::ChangedRepaired,
+            NoticeText::format(key, [("count", n.to_string().into()), ("colours", NoticeText::list_capped(fixed))]),
+        );
+    }
 }
 
 /// A Shaded Relief's light adapted to the landforms (#3149) outside 0 to 45° in the layers `which`
@@ -2128,6 +2218,21 @@ fn holes_notice(holes: &[(String, usize)]) -> Option<NoticeText> {
         [(layer, n)] => Some(holes_said(layer, *n)),
         _ => Some(holes_said_of_many(holes)),
     }
+}
+
+/// A Shaded Relief's light colour `k` (`"sunColor"` or `"shadowColor"`, #3772): `null` for white,
+/// or `#RRGGBB`. Refused by name otherwise, and for a colour that isn't opaque or has no luminance
+/// (black), which can't be scaled to unit luminance.
+pub(crate) fn relief_light_color(p: &Value, k: &str) -> Result<Option<rustgis_map::Rgba>, String> {
+    if p.get(k).is_none_or(Value::is_null) {
+        return Ok(None);
+    }
+    let bad = || format!("\"{k}\" must be an opaque colour #RRGGBB with some brightness (not black), or null for white");
+    let c = super::layout::color(p, k, rustgis_map::Rgba::rgb(255, 255, 255)).map_err(|_| bad())?;
+    if c.a() != 255 || (c.r(), c.g(), c.b()) == (0, 0, 0) {
+        return Err(bad());
+    }
+    Ok(Some(c))
 }
 
 /// A Shaded Relief's `"adapt"` (#3149, see `raster.symbology`), `v` being the number of degrees

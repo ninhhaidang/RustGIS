@@ -921,6 +921,8 @@ fn raster_renderers_read_as_rustgis_raster_styles() {
             terrain_type: 0.0,
             flats: None,
             generalize: 0.0,
+            sun_color: None,
+            shadow_color: None,
             adapt: 0.0,
         }
     );
