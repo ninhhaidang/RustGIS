@@ -3,6 +3,9 @@ use serde_json::{Value, json};
 
 use crate::{Project, Session, sample};
 
+#[path = "tests/raster_palette.rs"]
+mod raster_palette;
+
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "tests/export_own_source.rs"]
 mod export_own_source;
