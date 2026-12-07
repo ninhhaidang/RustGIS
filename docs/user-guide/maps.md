@@ -794,9 +794,10 @@ saved with the map.
 
 The basemaps come from [OpenPlanetaryMap](https://www.openplanetary.org/opm) and
 [USGS Astrogeology](https://astrogeology.usgs.gov/). OpenPlanetaryMap's mosaics sit in storage
-that browsers can't read from another site, and USGS serves its mosaics in lon/lat only, so both
-are read through the opengeos tile service (`tiles.geolibre.app`, shared with GeoLibre), which
-adds what browsers need, reprojects the USGS mosaics and caches the tiles. From scripts:
+that browsers can't read from another site, so they are read through the opengeos tile service
+(`tiles.geolibre.app`, shared with GeoLibre), which adds what browsers need and caches the tiles.
+USGS serves its mosaics in lon/lat only: RustGIS asks its WMS for each tile's area and reprojects
+the picture, as for any WMS layer in another coordinate system. From scripts:
 `map.body={"name": "mars"}` (`"basemap"` picks another of its basemaps, or `false` adds none, still
 taking other bodies' basemaps off) and `map.bodies`.
 
