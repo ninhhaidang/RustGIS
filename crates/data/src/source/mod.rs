@@ -641,6 +641,15 @@ pub trait FeatureSource: Send + Sync {
     fn reads_own_box(&self) -> bool {
         false
     }
+    /// Bounds in the source's own coordinates for a complete extent read, when supported.
+    fn complete_extent_bounds(&self) -> Option<Extent> {
+        None
+    }
+    /// Reads every match in source order and retains rows without geometry for the caller's
+    /// diagnostics. A reader must refuse an oversized read instead of returning a sample.
+    fn read_complete_extent(&self, _req: &Request) -> Result<Batch> {
+        Err(DataError::Unsupported("a complete read by extent from this source".into()))
+    }
     /// The window's ordering, when it proves the positions of its rows in the whole layer.
     /// Physical record positions alone are insufficient when earlier records can be skipped.
     fn window_row_order(&self, _batch: &Batch) -> Option<WindowRowOrder> {
@@ -1058,7 +1067,6 @@ pub fn materialize_up_to(src: &dyn FeatureSource, budget: u64, refusal: &str) ->
 /// A complete read. A caller's own limit includes its refusal text and covers sources that can
 /// only be walked by extent, and sources that must be measured after a read at once.
 fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Result<(Dataset, ReadReport)> {
-    let info = src.info();
     let (batch, held) = if src.visits_chunks() || (limit.is_some() && src.visits_extent_chunks()) {
         let (budget, refusal) = match limit {
             Some((budget, refusal)) => (budget, Some(refusal)),
@@ -1075,6 +1083,56 @@ fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Re
         }
         (batch, None)
     };
+    materialize_batch(src, batch, held)
+}
+
+/// Reads every matching feature and any rows without geometry, within the row and memory caps.
+/// An extent read can refuse a request a chunked whole read could satisfy: it has a row cap
+/// and holds read buffers across groups. On a source that can be walked, retry with the
+/// whole reader and its memory budget. Cancellation stops either path.
+pub fn materialize_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Request) -> Result<(Dataset, ReadReport)> {
+    match materialize_bounded_extent(src, req) {
+        Err(error) if src.visits_chunks() && !matches!(error, DataError::Cancelled) => {
+            crate::progress::check()?;
+            materialize(src.as_ref())
+        }
+        result => result,
+    }
+}
+
+fn materialize_bounded_extent(src: &std::sync::Arc<dyn FeatureSource>, req: &Request) -> Result<(Dataset, ReadReport)> {
+    let budget = read_budget::bytes();
+    #[cfg(not(target_arch = "wasm32"))]
+    let batch = if let Some(file) = src.remote() {
+        let (src, req) = (src.clone(), *req);
+        let probe = crate::progress::current();
+        remote::drive_blocking(
+            file,
+            std::sync::Arc::new(move || {
+                // A range can resume the read on the fetcher's thread.
+                let _progress = crate::progress::install(probe.clone());
+                src.read_complete_extent(&req)
+            }),
+        )?
+    } else {
+        src.read_complete_extent(req)?
+    };
+    #[cfg(target_arch = "wasm32")]
+    let batch = src.read_complete_extent(req)?;
+    if !batch.complete || batch.features.len() > MAX_LIMIT {
+        return Err(DataError::Format(format!("{}: the requested area exceeds the {MAX_LIMIT} feature read limit", src.info().name)));
+    }
+    if chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64 > budget {
+        return Err(DataError::Format(format!(
+            "{}: the requested area exceeds the feature memory budget; use a smaller clip area",
+            src.info().name
+        )));
+    }
+    materialize_batch(src.as_ref(), batch, None)
+}
+
+fn materialize_batch(src: &dyn FeatureSource, batch: Batch, held: Option<crate::Features>) -> Result<(Dataset, ReadReport)> {
+    let info = src.info();
     let Batch { features, skipped, unread_dates, rounded_dates, null_text, notes, not_utf8, .. } = batch;
     let mut ds = Dataset::new(info.name.clone(), info.geometry_type, info.fields.clone());
     ds.crs = info.coordinate_system();

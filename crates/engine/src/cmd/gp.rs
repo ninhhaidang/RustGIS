@@ -1525,7 +1525,7 @@ fn inputs_of<'a>(
     params: &Value,
     tiled: Tiled,
 ) -> Result<MapInputs<'a>, String> {
-    let (full, said) = streamed_inputs(&snap.map, spec, params)?;
+    let (full, said) = streamed_inputs(&snap.map, spec, params, snap.env.extent.is_some())?;
     let (mut messages, mut losses) = (Vec::new(), Vec::new());
     for m in said {
         match m.loss {
@@ -1989,29 +1989,121 @@ fn reads_whole(tool: &str, param: &str) -> bool {
     matches!((tool, param), ("calculateGeometry", "input") | ("countPoints", "polygons"))
 }
 
-/// Complete streamed inputs without selections, plus selected PMTiles inputs: that exporter
-/// requires the complete source. Their selected window rows are remapped in `map_inputs`. With
-/// them, what each read couldn't read as it is (rows left out, dates read as null or rounded), for
-/// the tool's messages.
+/// Streamed inputs without selections, plus selected PMTiles inputs. Clip can read a complete
+/// subset of its input. Selected window rows are remapped in `map_inputs`. With each read,
+/// return the same reader diagnostics as a whole read.
 fn streamed_inputs(
     map: &rustgis_map::Map,
     spec: Option<&rustgis_analysis::ToolSpec>,
     params: &Value,
+    has_environment_extent: bool,
 ) -> Result<(std::collections::HashMap<String, Dataset>, rustgis_data::loss::Notes), String> {
     let mut full = std::collections::HashMap::new();
     let mut said = rustgis_data::loss::Notes::new();
+    let clip = (!has_environment_extent && spec.is_some_and(|t| t.id == "clip" && t.works_in_own_system()))
+        .then(|| {
+            let input = map.layer_by_name(params.get("input")?.as_str()?)?;
+            let mask = map.layer_by_name(params.get("clip")?.as_str()?)?;
+            // A definition query or environment extent can refuse a run based on all the input
+            // rows it would read, even when the mask misses them. Keep that check on the whole
+            // input. A selected input already reads only its selected window.
+            (reads_full_source(input, spec) && input.definition_query.is_none() && input.id != mask.id).then_some((input, mask))
+        })
+        .flatten();
+    let whole = |l: &rustgis_map::Layer| l.load_all_counted().map_err(|e| format!("{}: {e}", l.name));
+    let mut loaded_mask = None;
     for n in layer_names(spec, params) {
         let key = n.to_ascii_lowercase();
         if full.contains_key(&key) {
             continue;
         }
         if let Some(l) = map.layer_by_name(n).filter(|l| reads_full_source(l, spec)) {
-            let (ds, unread) = l.load_all_counted().map_err(|e| format!("{}: {e}", l.name))?;
+            let narrowed = match clip {
+                Some((input, mask)) if l.id == input.id => {
+                    l.load_extent_counted(|crs, bounds| {
+                        // Only the indexed input path needs a mask read ahead of its place
+                        // in the list. Keep the mask's read and notices for that place.
+                        if reads_full_source(mask, spec) {
+                            loaded_mask = Some(whole(mask)?);
+                        }
+                        let dataset = loaded_mask.as_ref().map(|(ds, _)| ds).unwrap_or(&mask.dataset);
+                        clip_extent_request(dataset, crs, bounds)
+                    })
+                    .map_err(|e| format!("{}: {e}", l.name))?
+                }
+                Some((_, mask)) if l.id == mask.id => loaded_mask.take(),
+                _ => None,
+            };
+            let (ds, unread) = match narrowed {
+                Some(read) => read,
+                None => whole(l)?,
+            };
             said.extend(super::whole::Unread::of(l.name.clone(), unread).lines());
             full.insert(key, ds);
         }
     }
     Ok((full, said))
+}
+
+/// Bounds the mask by all its vertices in Clip's working plane, where Clip joins the vertices
+/// by straight segments. This covers curved projections without guessing from the four corners
+/// of the original bounding box. The pad covers Clip's overlay grid rounding, sized against
+/// the entire source so a feature extending well past the mask still gets read.
+/// Fall back when the bounds can't be placed, when a mask can reach a pole at any longitude,
+/// or when it spans most of both source axes, where a separate spatial read gives little savings.
+fn clip_extent_request(mask: &Dataset, crs: Crs, bounds: rustgis_geom::Extent) -> Result<Option<rustgis_data::source::Request>, String> {
+    use rustgis_geom::{Coord, Extent, lonlat_to_plane, plane_to_lonlat};
+
+    if (crs != Crs::LonLat && !works_in(crs)) || bounds.is_empty() || mask.geometry_type != rustgis_data::GeometryType::Polygon {
+        return Ok(None);
+    }
+    let Ok(to) = mask.coord_crs().to(crs) else { return Ok(None) };
+    let geographic = crs == Crs::LonLat;
+    let plane = |p| if geographic { lonlat_to_plane(p) } else { p };
+    let corners = |e: Extent| [Coord::new(e.min_x, e.min_y), Coord::new(e.max_x, e.max_y)];
+    let [lo, hi] = corners(bounds).map(plane);
+    let source = Extent::from_points(lo, hi);
+    let mut area = Extent::EMPTY;
+    let mut valid = lo.is_finite() && hi.is_finite();
+    for (i, row) in mask.features.rows().enumerate() {
+        if i.is_multiple_of(256) {
+            rustgis_data::progress::check().map_err(|e| e.to_string())?;
+        }
+        if let Some(g) = row.geometry() {
+            g.for_each_coord(|p| {
+                if let Some(p) = to.point(p).filter(|p| !geographic || p.y.abs() < 90.0 - rustgis_geom::POLE_TOLERANCE) {
+                    area.expand(plane(p));
+                } else {
+                    valid = false;
+                }
+            });
+        }
+    }
+    if !valid || area.is_empty() {
+        return Ok(None);
+    }
+    let domain = source.union(&area);
+    let margin = domain.width().max(domain.height()) / f64::from(1_u32 << 25);
+    let area = area.padded(0.0, margin.max(1e-8));
+    if !corners(area).iter().all(|p| p.is_finite())
+        || (area.width() >= source.width() * 0.75 && area.height() >= source.height() * 0.75 && area.intersects(&source))
+    {
+        return Ok(None);
+    }
+    let native = if geographic {
+        let [lo, hi] = corners(area).map(plane_to_lonlat);
+        Extent::from_points(lo, hi)
+    } else {
+        area
+    };
+    // The geographic box identifies a spatial request. The reader uses the exact native
+    // box for projected inputs and does its geometry test there.
+    let extent = if geographic { native } else { crs.to(Crs::LonLat).ok().map_or(Extent::EMPTY, |to| to.extent(&native)) };
+    Ok((!extent.is_empty()).then_some(rustgis_data::source::Request {
+        extent: Some(extent),
+        limit: rustgis_data::source::MAX_LIMIT,
+        own: (!geographic).then_some((crs, native)),
+    }))
 }
 
 /// Whether a run works in `crs`: [`rustgis_analysis::works_in`].
@@ -8439,5 +8531,127 @@ mod raster_input_tests {
             assert_eq!(upload.embedded.is_some(), whole, "upload {id}");
             assert_eq!((file.raster.width, upload.raster.width), (2, 2));
         }
+    }
+}
+
+#[cfg(test)]
+mod clip_read_tests {
+    use super::*;
+    use rustgis_data::source::{self, FeatureSource, Request, SourceInfo};
+    use rustgis_data::{Geometry, GeometryType};
+    use rustgis_geom::{Coord, Extent};
+    use rustgis_map::source::SourceLayer;
+
+    fn fixture() -> (Dataset, Box<dyn FeatureSource>) {
+        let mut mask = Dataset::new("Mask", GeometryType::Polygon, vec![]);
+        mask.push(
+            Some(Geometry::Polygon(vec![vec![vec![
+                Coord::new(2.5, 0.0),
+                Coord::new(3.5, 0.0),
+                Coord::new(3.5, 1.0),
+                Coord::new(2.5, 1.0),
+                Coord::new(2.5, 0.0),
+            ]]])),
+            vec![],
+        );
+        // A notice from Clip itself must survive either input path.
+        mask.push(None, vec![]);
+
+        let mut input =
+            Dataset::new("Roads", GeometryType::Polyline, vec![rustgis_data::Field::new("route", rustgis_data::FieldType::Integer)]);
+        for (n, (a, b)) in [((2.1, 0.4), (4.0, 0.4)), ((5.2, 2.0), (5.3, 2.2)), ((3.4, 0.8), (3.6, 0.8))].into_iter().enumerate() {
+            input.push(
+                Some(Geometry::Line(vec![vec![Coord::new(a.0, a.1), Coord::new(b.0, b.1)]])),
+                vec![rustgis_data::Value::Int(n as i64 + 1)],
+            );
+        }
+        input.push(None, vec![rustgis_data::Value::Int(4)]);
+        let crs = Crs::from_epsg(32631).unwrap();
+        input.hold_in(crs).unwrap();
+        let bytes = source::parquet::write_in(&input, crs).unwrap();
+        (mask, source::open_bytes("roads.parquet", bytes, None).unwrap())
+    }
+
+    // Model large source metadata without encoding two million fixture rows. The real
+    // GeoParquet reader still has to honor the projected request and retain both crossing lines.
+    struct LargeSource {
+        info: SourceInfo,
+        parquet: Box<dyn FeatureSource>,
+    }
+
+    impl FeatureSource for LargeSource {
+        fn info(&self) -> &SourceInfo {
+            &self.info
+        }
+        fn coord_crs(&self) -> Crs {
+            self.parquet.coord_crs()
+        }
+        fn complete_extent_bounds(&self) -> Option<Extent> {
+            self.parquet.complete_extent_bounds()
+        }
+        fn read_complete_extent(&self, req: &Request) -> rustgis_data::Result<source::Batch> {
+            assert_eq!(req.own.map(|(crs, _)| crs), Some(self.coord_crs()));
+            self.parquet.read_complete_extent(req)
+        }
+        fn read(&self, req: &Request) -> rustgis_data::Result<source::Batch> {
+            self.parquet.read(req)
+        }
+    }
+
+    fn session(mask: Dataset, handle: Box<dyn FeatureSource>) -> Session {
+        let mut s = Session::new(crate::Project::default());
+        s.map_mut().add_dataset(mask);
+        s.map_mut().add_streamed("Roads", SourceLayer::from_path("roads.parquet", None, handle));
+        s
+    }
+
+    fn params() -> Value {
+        json!({"input": "Roads", "clip": "Mask", "output": "Clipped"})
+    }
+
+    #[test]
+    fn clip_extent_read_matches_whole_read() {
+        let (mask, handle) = fixture();
+        let mut narrowed = session(mask.clone(), handle);
+        let mut whole = Session::new(crate::Project::default());
+        whole.map_mut().add_dataset(mask);
+        let input = narrowed.map().layer_by_name("Roads").unwrap().load_all().unwrap();
+        assert_eq!(input.features.len(), 4);
+        whole.map_mut().add_dataset(input);
+
+        let p = params();
+        let spec = rustgis_analysis::TOOLS.iter().find(|t| t.id == "clip");
+        let (data, _) = streamed_inputs(narrowed.map(), spec, &p, false).unwrap();
+        assert_eq!(data["roads"].features.len(), 3);
+        let cmd = json!({"tool": "clip", "params": p});
+        narrowed.run("gp.run", &cmd).unwrap();
+        whole.run("gp.run", &cmd).unwrap();
+
+        let output = |s: &Session| s.map().layer_by_name("Clipped").unwrap().dataset.clone();
+        let (a, b) = (output(&narrowed), output(&whole));
+        assert_eq!(a.fields, b.fields);
+        assert_eq!(a.coord_crs(), b.coord_crs());
+        assert_eq!(a.features, b.features);
+        assert_eq!(narrowed.notices, whole.notices);
+        assert!(narrowed.notices.iter().any(|n| {
+            n.loss() == Some(LossCode::DroppedFeature) && n.text.contains("1 feature(s) of 'Roads' left out: they have no geometry to clip")
+        }));
+        assert!(narrowed.notices.iter().any(|n| n.text.contains("1 feature(s) of 'Mask' left out")));
+    }
+
+    #[test]
+    fn clip_extent_read_works_when_source_is_over_the_whole_read_cap() {
+        let (mask, parquet) = fixture();
+        let mut info = parquet.info().clone();
+        info.count = Some(source::MAX_LIMIT as u64 + 1);
+        let mut s = session(mask, Box::new(LargeSource { info, parquet }));
+        let err = s.map().layer_by_name("Roads").unwrap().load_all().unwrap_err();
+        assert!(err.contains("more than") && err.contains("read at once"), "{err}");
+
+        s.run("gp.run", &json!({"tool": "clip", "params": params()})).unwrap();
+        let rows = &s.map().layer_by_name("Clipped").unwrap().dataset.features;
+        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.value(0, 0), &rustgis_data::Value::Int(1));
+        assert_eq!(rows.value(1, 0), &rustgis_data::Value::Int(3));
     }
 }

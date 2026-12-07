@@ -614,16 +614,13 @@ impl ParquetSource {
     /// that a box is present if and only if a non-empty geometry is present.
     fn needs_geometry_filter(&self, md: &ParquetMetaData, g: usize) -> bool {
         let Some(c) = self.covering else { return true };
-        !self.declared_covering
-            && c.into_iter()
-                .chain([self.geom_col])
-                .any(|i| md.row_group(g).columns().get(i).and_then(|col| col.statistics()).and_then(|s| s.null_count_opt()) != Some(0))
+        !self.declared_covering && c.into_iter().chain([self.geom_col]).any(|i| column_nulls(md, g, i) != Some(0))
     }
 
     /// Which rows of row group `g` have a bounding box meeting the native extent `e`, read from
-    /// the covering columns `c` alone. Null boxes cannot match a declared covering; inferred
-    /// bounds leave them for the geometry to decide.
-    fn covered_rows(&self, md: &ParquetMetaData, g: usize, e: &Extent, c: [usize; 4]) -> Result<Vec<bool>> {
+    /// the covering columns `c` alone. A complete extent read also checks rows with no box,
+    /// so the caller can account for missing geometry.
+    fn covered_rows(&self, md: &ParquetMetaData, g: usize, e: &Extent, c: [usize; 4], complete_extent: bool) -> Result<Vec<bool>> {
         let rg = self.reader.get_row_group(g).map_err(err)?;
         let n = self.rows_in(md, g);
         let cols: Vec<Vec<Option<f64>>> = c.iter().map(|&i| read_f64(rg.as_ref(), i, n)).collect::<Result<_>>()?;
@@ -645,7 +642,7 @@ impl ParquetSource {
         Ok((0..n)
             .map(|r| {
                 let [Some(min_x), Some(min_y), Some(max_x), Some(max_y)] = [v(0, r), v(1, r), v(2, r), v(3, r)] else {
-                    return !self.declared_covering;
+                    return complete_extent || !self.declared_covering;
                 };
                 let be = Extent::new(min_x, min_y, max_x, max_y);
                 be.is_empty() || be.intersects(e)
@@ -709,30 +706,85 @@ impl FeatureSource for ParquetSource {
         self.reproject.crs()
     }
 
+    fn complete_extent_bounds(&self) -> Option<Extent> {
+        if cfg!(target_arch = "wasm32") && self.remote.is_some() {
+            return None;
+        }
+        let c = self.covering?;
+        let md = self.reader.metadata();
+        (0..md.num_row_groups()).try_fold(Extent::EMPTY, |bounds, g| {
+            if self.needs_geometry_filter(md, g) {
+                return None;
+            }
+            let rows = u64::try_from(md.row_group(g).num_rows()).ok()?;
+            if self.declared_covering && c.iter().all(|&i| column_nulls(md, g, i) == Some(rows)) {
+                return Some(bounds);
+            }
+            Some(bounds.union(&group_extent(md, g, c)?))
+        })
+    }
+
+    fn read_complete_extent(&self, req: &Request) -> Result<Batch> {
+        self.read_batch(req, true)
+    }
+
+    fn read(&self, req: &Request) -> Result<Batch> {
+        self.read_batch(req, false)
+    }
+
+    fn remote(&self) -> Option<Arc<Remote>> {
+        self.remote.clone()
+    }
+
+    /// A file or an upload; a file by its web address is read a view at a time, not in full.
+    fn visits_chunks(&self) -> bool {
+        self.remote.is_none()
+    }
+
+    fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+        self.visit_file_chunks(extent, bytes, visit)
+    }
+}
+
+impl ParquetSource {
     /// Keeps rows with null geometry in whole reads; they have no location to match an extent.
     /// Unbounded spatial scans bound retained row masks and refuse groups over the decoded-column
     /// budget before decoding, count rows and check Cancel between them. They decode every selected group's geometry
     /// and fields before sampling matches; a refused view therefore scans the selected file.
-    fn read(&self, req: &Request) -> Result<Batch> {
+    /// Complete extent reads never thin groups or rows. They use the whole-read budget for
+    /// feature storage and check Cancel between groups and rows as in an unbounded scan.
+    fn read_batch(&self, req: &Request, complete_extent: bool) -> Result<Batch> {
         self.attribute();
         let decoded = std::cell::LazyCell::new(|| self.decoded_limit());
         let limit = clamp_limit(req.limit);
         let md = self.reader.metadata();
         let native = self.reproject.request_box(req);
+        if complete_extent && (req.extent.is_none() || native.is_none() || limit == 0) {
+            return Err(DataError::Format("GeoParquet: a complete extent read needs source bounds and a positive feature limit".into()));
+        }
+        let checked = complete_extent || (req.extent.is_some() && native.is_none());
+        let area_too_large = || DataError::Format("GeoParquet: the requested area exceeds the read budget; use a smaller clip area".into());
+        let feature_budget = std::cell::LazyCell::new(super::read_budget::bytes);
         // Preserve ordinary candidate counts; a refused view needs a geometry scan to count.
         if limit == 0 && req.extent.is_some() && native.is_none() {
             return Err(super::unbounded_count());
         }
         let rows_in = |g: usize| self.rows_in(md, g);
-        // Row groups whose bounding box meets the extent.
+        let all_boxes = |g, cols: [usize; 4]| cols.iter().all(|&i| column_nulls(md, g, i) == Some(0));
+        // A complete read also checks groups that may hold rows without a box. Even a group
+        // entirely outside the extent can contain a geometry-less row the tool must count.
         let mut groups: Vec<usize> = (0..md.num_row_groups())
             .filter(|&g| match (native, self.covering) {
-                (Some(e), Some(c)) => self.needs_geometry_filter(md, g) || group_extent(md, g, c).is_none_or(|ge| ge.intersects(&e)),
+                (Some(e), Some(c)) => {
+                    self.needs_geometry_filter(md, g)
+                        || complete_extent && !all_boxes(g, c)
+                        || group_extent(md, g, c).is_none_or(|ge| ge.intersects(&e))
+                }
                 _ => true,
             })
             .collect();
         // A catalog's reader takes the rows for all of them, so a group is read whole or refused.
-        if self.exact {
+        if self.exact || complete_extent {
             for &g in &groups {
                 let rows = whole_group(g, md.row_group(g).num_rows(), self.group_rows)?;
                 if rows_in(g) != rows {
@@ -745,34 +797,36 @@ impl FeatureSource for ParquetSource {
         // A row group wholly inside the extent with no null boxes: every row matches,
         // its covering unread. Unknown null counts must be checked in the covering.
         let inside = |g: usize| match (native, self.covering) {
-            (Some(e), Some(c)) => {
-                let all_boxes = c.iter().all(|&i| {
-                    md.row_group(g).columns().get(i).and_then(|col| col.statistics()).and_then(|s| s.null_count_opt()) == Some(0)
-                });
-                all_boxes && group_extent(md, g, c).is_some_and(|ge| contains(&e, &ge))
-            }
+            (Some(e), Some(c)) => all_boxes(g, c) && group_extent(md, g, c).is_some_and(|ge| contains(&e, &ge)),
             _ => true,
         };
         let mut thinned = 1usize;
         // Without native bounds every group may contain view matches. Scan within the budget,
         // or refuse explicitly: thinning groups first could discard all of a nonempty view.
         let unbounded = req.extent.is_some() && native.is_none();
-        if unbounded {
-            // Keep/take headers and one bool per candidate row stay live across all groups.
+        if checked {
+            // Keep/take headers and row masks stay live across all groups.
             // A per-group decode bound and a compressed-byte budget do not bound their sum.
             let headers = groups.len().saturating_mul(std::mem::size_of::<Option<Vec<bool>>>() + std::mem::size_of::<Vec<bool>>());
             let mask_bytes = groups.iter().try_fold(headers as u64, |n, &g| {
                 crate::progress::check()?;
                 Ok::<_, DataError>(n.saturating_add(rows_in(g) as u64))
             })?;
-            if mask_bytes > self.scan_bytes {
+            if complete_extent {
+                let largest = groups.iter().map(|&g| rows_in(g)).max().unwrap_or(0) as u64;
+                let covering = largest.saturating_mul(4 * std::mem::size_of::<Option<f64>>() as u64);
+                // The extent can have both a covering mask and a take mask per row.
+                if mask_bytes.saturating_mul(2).saturating_add(covering) > *feature_budget / 2 {
+                    return Err(area_too_large());
+                }
+            } else if mask_bytes > self.scan_bytes {
                 return Err(DataError::Format(format!(
                     "GeoParquet: the unbounded view exceeds the {} byte row-mask budget; choose a view that can be bounded in the file's coordinate system",
                     self.scan_bytes
                 )));
             }
             // Every selected group must be scanned before sampling its view matches.
-            for &g in &groups {
+            for &g in groups.iter().filter(|_| unbounded) {
                 crate::progress::check()?;
                 self.check_scan_bytes(md, g, false)?;
                 let declared = u64::try_from(md.row_group(g).num_rows()).unwrap_or(0);
@@ -787,34 +841,44 @@ impl FeatureSource for ParquetSource {
                 }
             }
         }
+        let mut covering_bytes = 0u64;
+        let remote_budget = std::cell::LazyCell::new(|| crate::memory::planned(32 << 20, remote::READ_BUDGET as usize, 1) as u64);
         if let Some(file) = &self.remote {
             // Far more rows than the read takes: a sample of row groups evenly spread over them
             // (the read samples their rows), so what is fetched stays near what is shown. No more
             // bytes than a read may fetch.
             let rows: u64 = groups.iter().map(|&g| rows_in(g) as u64).sum();
-            if rows > (limit as u64).saturating_mul(8) && !groups.is_empty() && !self.exact && !unbounded {
+            if rows > (limit as u64).saturating_mul(8) && !groups.is_empty() && !self.exact && !checked {
                 thinned = usize::try_from(rows.div_ceil((limit as u64).saturating_mul(4).max(1))).unwrap_or(usize::MAX).max(2);
             }
             // A read without native bounds never fetches the covering columns.
             let cols: Vec<usize> = if native.is_some() { self.covering.map(|c| c.to_vec()).unwrap_or_default() } else { Vec::new() };
-            let all: Vec<usize> = cols.iter().copied().chain([self.geom_col]).chain(self.field_cols.iter().copied()).collect();
-            let cost: u64 = groups.iter().step_by(thinned).map(|&g| chunks_size(md, g, &all)).sum();
-            if cost > remote::READ_BUDGET && unbounded {
-                return Err(remote::view_budget());
-            }
-            if cost > remote::READ_BUDGET && self.exact {
-                return Err(DataError::Format(format!(
-                    "GeoParquet: the extent needs {} MB of the file, more than one read takes",
-                    cost >> 20
-                )));
-            }
-            if cost > remote::READ_BUDGET {
-                thinned = thinned.saturating_mul(usize::try_from(cost.div_ceil(remote::READ_BUDGET)).unwrap_or(usize::MAX).max(2));
+            if !complete_extent {
+                let all: Vec<usize> = cols.iter().copied().chain([self.geom_col]).chain(self.field_cols.iter().copied()).collect();
+                let cost = groups.iter().step_by(thinned).map(|&g| chunks_size(md, g, &all)).fold(0, u64::saturating_add);
+                if cost > remote::READ_BUDGET {
+                    if unbounded {
+                        return Err(remote::view_budget());
+                    }
+                    if self.exact {
+                        return Err(DataError::Format(format!(
+                            "GeoParquet: the extent needs {} MB of the file, more than one read takes",
+                            cost >> 20
+                        )));
+                    }
+                    thinned = thinned.saturating_mul(usize::try_from(cost.div_ceil(remote::READ_BUDGET)).unwrap_or(usize::MAX).max(2));
+                }
             }
             if thinned > 1 {
                 groups = groups.into_iter().step_by(thinned).collect();
             }
             let edge: Vec<usize> = groups.iter().copied().filter(|&g| !inside(g)).collect();
+            if complete_extent {
+                covering_bytes = edge.iter().map(|&g| chunks_size(md, g, &cols)).fold(0, u64::saturating_add);
+                if covering_bytes > *remote_budget {
+                    return Err(area_too_large());
+                }
+            }
             if native.is_some() && !want_chunks(file, md, &edge, &cols)? {
                 return Err(remote::need());
             }
@@ -824,9 +888,12 @@ impl FeatureSource for ParquetSource {
         // bounding box meets it (read from the covering alone); otherwise all of them.
         let mut keep: Vec<Option<Vec<bool>>> = Vec::with_capacity(groups.len());
         for &g in &groups {
+            if complete_extent {
+                crate::progress::check()?;
+            }
             keep.push(match (native, self.covering) {
                 (Some(_), Some(_)) if inside(g) => None,
-                (Some(e), Some(c)) => Some(self.covered_rows(md, g, &e, c)?),
+                (Some(e), Some(c)) => Some(self.covered_rows(md, g, &e, c, complete_extent)?),
                 _ => None,
             });
         }
@@ -841,8 +908,9 @@ impl FeatureSource for ParquetSource {
         // A box the asker gave in the file's own system is the one `place` tests too, so the
         // covering is as exact for it as for any native box.
         let exact = self.reproject.own_box(req).is_some();
-        let late = req.extent.is_some()
-            && (native.is_none() || (native != req.extent && !exact) || groups.iter().any(|&g| self.needs_geometry_filter(md, g)));
+        let late = complete_extent
+            || req.extent.is_some()
+                && (native.is_none() || (native != req.extent && !exact) || groups.iter().any(|&g| self.needs_geometry_filter(md, g)));
         let mut sample = if late { Sampler::new(limit) } else { Sampler::with_total(limit, matched) };
         // The rows of each group the sample takes, decided before anything else is read.
         let takes: Vec<Vec<bool>> = groups
@@ -856,6 +924,10 @@ impl FeatureSource for ParquetSource {
         if let Some(file) = &self.remote {
             let cols: Vec<usize> = [self.geom_col].into_iter().chain(self.field_cols.iter().copied()).collect();
             let used: Vec<usize> = groups.iter().zip(&takes).filter(|(_, t)| t.iter().any(|&t| t)).map(|(&g, _)| g).collect();
+            if complete_extent && used.iter().map(|&g| chunks_size(md, g, &cols)).fold(covering_bytes, u64::saturating_add) > *remote_budget
+            {
+                return Err(area_too_large());
+            }
             if !want_chunks(file, md, &used, &cols)? {
                 return Err(remote::need());
             }
@@ -869,7 +941,7 @@ impl FeatureSource for ParquetSource {
             starts.push(first_row);
             first_row = first_row.saturating_add(u64::try_from(md.row_group(g).num_rows()).unwrap_or(0));
         }
-        if unbounded {
+        if checked {
             crate::progress::begin(usize::try_from(matched).unwrap_or(0));
         }
         // What the features kept hold, across every group: the per-group budget bounds one
@@ -877,19 +949,29 @@ impl FeatureSource for ParquetSource {
         // are kept, and counted again over what the sample still holds when it has thinned (a
         // pass over its rows that thinning has just made anyway). Within twice the budget: a row
         // kept holds its slots and string capacity besides the values the budget counts.
-        let mut held = 0u64;
-        let held_limit = decoded.saturating_mul(2);
-        let mut charge = |items: &Vec<Feature>, added: u64, thinned: bool, g: usize| -> Result<()> {
-            held = if thinned { items.iter().map(|f| super::memory::feature_bytes(f) as u64).sum() } else { held.saturating_add(added) };
-            if held > held_limit {
+        let held = std::cell::Cell::new(0u64);
+        let held_limit = if complete_extent { (*feature_budget / 2).min(decoded.saturating_mul(2)) } else { decoded.saturating_mul(2) };
+        let charge = |items: &Vec<Feature>, added: u64, thinned: bool, g: usize| -> Result<()> {
+            let bytes =
+                if thinned { items.iter().map(|f| super::memory::feature_bytes(f) as u64).sum() } else { held.get().saturating_add(added) };
+            held.set(bytes);
+            let bytes = if complete_extent {
+                bytes.saturating_add(items.capacity().saturating_mul(std::mem::size_of::<Feature>()) as u64)
+            } else {
+                bytes
+            };
+            if bytes > held_limit {
+                if complete_extent {
+                    return Err(area_too_large());
+                }
                 return Err(DataError::Format(format!(
-                    "GeoParquet: the features kept up to row group {g} hold {held} bytes, more than the {held_limit} bytes a read keeps (twice the decoded-column budget): choose a smaller view or a lower limit"
+                    "GeoParquet: the features kept up to row group {g} hold {bytes} bytes, more than the {held_limit} bytes a read keeps (twice the decoded-column budget): choose a smaller view or a lower limit"
                 )));
             }
             Ok(())
         };
         for (&g, take) in groups.iter().zip(&takes) {
-            if unbounded {
+            if checked {
                 crate::progress::check()?;
             }
             if !take.iter().any(|&t| t) {
@@ -899,7 +981,7 @@ impl FeatureSource for ParquetSource {
                 self.check_scan_bytes(md, g, true)?;
             }
             let rg = self.reader.get_row_group(g).map_err(err)?;
-            let budget = Budget::new(*decoded, g);
+            let budget = Budget::new(if complete_extent { (*decoded).min(*feature_budget / 2) } else { *decoded }, g);
             let geoms = read_bytes(rg.as_ref(), self.geom_col, take, &budget)?;
             // A catalog's reader gives no notices, so a value dropped from a row is refused.
             if self.exact && geoms.iter().flatten().any(|b| wkb::has_zm(b)) {
@@ -930,8 +1012,9 @@ impl FeatureSource for ParquetSource {
                     return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
                 }
                 let mut thinned = false;
+                let mut geometry_bytes = 0u64;
                 for (k, (r, _)) in take.iter().enumerate().filter(|(_, t)| **t).enumerate() {
-                    if unbounded {
+                    if checked {
                         crate::progress::step(1)?;
                     }
                     let geometry = match geoms.get(k).and_then(|b| b.as_deref()) {
@@ -944,15 +1027,26 @@ impl FeatureSource for ParquetSource {
                         }
                         None => None,
                     };
-                    if !geometry.as_ref().map_or(req.extent.is_none(), |g| g.inside) || !sample.wants() {
+                    let matches = geometry
+                        .as_ref()
+                        .map_or(complete_extent || req.extent.is_none(), |g| g.inside || complete_extent && g.geometry.coord_count() == 0);
+                    if !matches || !sample.wants() {
                         continue;
                     }
+                    if complete_extent && sample.items.len() == limit {
+                        return Err(DataError::Format(format!("GeoParquet: the requested area exceeds the {limit} feature read limit")));
+                    }
+                    let feature =
+                        Feature { id: base.saturating_add(r as u64 + 1), geometry: geometry.map(|p| p.geometry), attrs: Vec::new() };
+                    if complete_extent {
+                        geometry_bytes = geometry_bytes.saturating_add(super::memory::feature_bytes(&feature) as u64);
+                        let slots = (sample.items.len() + 1).saturating_mul(2 * std::mem::size_of::<Feature>()) as u64;
+                        if held.get().saturating_add(geometry_bytes).saturating_add(slots) > held_limit {
+                            return Err(area_too_large());
+                        }
+                    }
                     let before = sample.items.len();
-                    sample.keep(Feature {
-                        id: base.saturating_add(r as u64 + 1),
-                        geometry: geometry.map(|p| p.geometry),
-                        attrs: Vec::new(),
-                    });
+                    sample.keep(feature);
                     thinned |= sample.items.len() <= before;
                 }
                 // The rows of this group the sample still holds, in order (it may have dropped some).
@@ -963,8 +1057,29 @@ impl FeatureSource for ParquetSource {
                 }
                 // A cancel during the last geometry step is heard as a cancel, not as the budget
                 // the attribute pass would refuse.
-                if unbounded {
+                if checked {
                     crate::progress::check()?;
+                }
+                if complete_extent {
+                    // The columns and the row values coexist during conversion. Allow space
+                    // for both sets of values, date flags and the column headers before decoding.
+                    let fields = self.field_cols.len();
+                    let slots = mine
+                        .len()
+                        .saturating_mul(fields)
+                        .saturating_mul(2 * (std::mem::size_of::<Value>() + 1))
+                        .saturating_add(fields.saturating_mul(std::mem::size_of::<ColumnValues>()));
+                    let held_rows = sample.items.capacity().saturating_mul(std::mem::size_of::<Feature>()) as u64;
+                    let reserved = held.get().saturating_add(geometry_bytes).saturating_add(held_rows).saturating_add(slots as u64);
+                    let remaining = held_limit.checked_sub(reserved).ok_or_else(area_too_large)?;
+                    budget.charge(slots, "attribute storage").map_err(|_| {
+                        DataError::Format(format!(
+                            "GeoParquet: attribute storage exceeds the decoded-column budget in row group {g}; use a smaller clip area"
+                        ))
+                    })?;
+                    // Decoded text and its row copies are live together. Bound the text as it is
+                    // decoded using what earlier groups and fixed storage have left of the cap.
+                    budget.left.set(budget.left.get().min(remaining / 2));
                 }
                 let attrs: Vec<ColumnValues> =
                     self.field_cols.iter().map(|&c| read_values(rg.as_ref(), c, &chosen, &budget)).collect::<Result<_>>()?;
@@ -1035,22 +1150,13 @@ impl FeatureSource for ParquetSource {
         })
     }
 
-    fn remote(&self) -> Option<Arc<Remote>> {
-        self.remote.clone()
-    }
-
-    /// A file or an upload; a file by its web address is read a view at a time, not in full.
-    fn visits_chunks(&self) -> bool {
-        self.remote.is_none()
-    }
-
     /// A row group at a time, in file order: the features, ids and skipped rows of a complete
     /// read of the same extent. The taken rows of one row group are decoded together before
     /// they are chunked, so the peak is a row group's columns plus a chunk. Null geometry is
     /// retained without an extent filter, keeping its row and attributes in whole exports.
     /// Checks Cancel between groups and scanned rows; each group's column decoding finishes
     /// before the next check. An unbounded view also checks the decoded-column budget first.
-    fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
+    fn visit_file_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
         self.attribute();
         let decoded = std::cell::LazyCell::new(|| self.decoded_limit());
         let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
@@ -1096,7 +1202,7 @@ impl FeatureSource for ParquetSource {
                 return Err(DataError::Format(format!("GeoParquet: row group {g} has columns shorter than its rows")));
             }
             let take = match area {
-                Some((e, c, ge)) if !ge.is_some_and(|ge| contains(&e, &ge)) => self.covered_rows(md, g, &e, c)?,
+                Some((e, c, ge)) if !ge.is_some_and(|ge| contains(&e, &ge)) => self.covered_rows(md, g, &e, c, false)?,
                 _ => vec![true; readable],
             };
             if !take.iter().any(|&t| t) {
@@ -1234,7 +1340,7 @@ fn chunk_range(md: &ParquetMetaData, g: usize, col: usize) -> Option<(u64, u64)>
 
 /// The bytes of some columns' chunks of a row group.
 fn chunks_size(md: &ParquetMetaData, g: usize, cols: &[usize]) -> u64 {
-    cols.iter().filter_map(|&c| chunk_range(md, g, c)).map(|(_, n)| n).sum()
+    cols.iter().filter_map(|&c| chunk_range(md, g, c)).map(|(_, n)| n).fold(0, u64::saturating_add)
 }
 
 /// Asks for some columns' chunks of some row groups: `true` when all are held.
@@ -2023,6 +2129,10 @@ fn number_stat(s: &Statistics, max: bool) -> Option<f64> {
         }),
         _ => stat(Some(s), max),
     }
+}
+
+fn column_nulls(md: &ParquetMetaData, group: usize, col: usize) -> Option<u64> {
+    md.row_groups().get(group)?.columns().get(col)?.statistics()?.null_count_opt()
 }
 
 /// A row group's bounding box from its covering statistics.
@@ -3229,6 +3339,84 @@ fn rows_held<T>(items: &[T], id: impl Fn(&T) -> u64, base: u64, rows: usize) -> 
 mod tests {
     use super::*;
     use parquet::column::page::{Page, PageMetadata, PageReader};
+
+    #[test]
+    fn clip_extent_read_falls_back_when_a_local_area_exceeds_the_row_cap() {
+        use crate::{Coord, Geometry};
+        let rows: Vec<_> = [1.0, 2.0, 10.0]
+            .into_iter()
+            .enumerate()
+            .map(|(i, x)| Feature::new(i as u64 + 1, Some(Geometry::Point(Coord::new(x, x))), Vec::new()))
+            .collect();
+        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap();
+        let source: Arc<dyn FeatureSource> = Arc::new(ParquetSource::open_bytes(bytes, "points").unwrap());
+        let req = Request { extent: Some(Extent::new(0.5, 0.5, 2.5, 2.5)), limit: 1, own: None };
+        let error = source.read_complete_extent(&req).unwrap_err().to_string();
+        assert!(error.contains("exceeds the 1 feature read limit"), "{error}");
+        let (dataset, report) = super::super::materialize_extent(&source, &req).unwrap();
+        assert_eq!(dataset.features.rows().map(|row| row.id()).collect::<Vec<_>>(), [1, 2, 3]);
+        assert_eq!(report.skipped, 0);
+    }
+
+    #[test]
+    fn clip_extent_read_charges_text_against_remaining_memory() {
+        use crate::{Coord, Geometry};
+        let fields = [Field::new("text", FieldType::Text)];
+        let row = |id, x| Feature::new(id, Some(Geometry::Point(Coord::new(x, x))), vec![Value::Text("x".repeat(56 << 10))]);
+        let (bytes, _, _) = write_features(GeometryType::Point, &fields, Crs::LonLat, Vec::new(), &mut |add| {
+            add(&[row(1, 1.0)])?;
+            add(&[row(2, 2.0)])
+        })
+        .unwrap();
+        let source = ParquetSource::open_bytes(bytes, "text").unwrap().with_decoded_bytes(64 << 10);
+        let read = |east| source.read_complete_extent(&Request { extent: Some(Extent::new(0.5, 0.5, east, east)), ..Request::all() });
+        assert_eq!(read(1.5).unwrap().features.len(), 1);
+        let error = read(2.5).unwrap_err().to_string();
+        assert!(error.contains("row group 1") && error.contains("decoded-column budget"), "{error}");
+    }
+
+    #[test]
+    fn clip_extent_read_keeps_geometry_less_rows_in_disjoint_groups() {
+        use crate::{Coord, Geometry};
+        let point = |id, x| Feature::new(id, Some(Geometry::Point(Coord::new(x, x))), Vec::new());
+        let missing = Feature::new(3, None, Vec::new());
+        let empty = Feature::new(5, Some(Geometry::MultiPoint(Vec::new())), Vec::new());
+        let (bytes, _, _) = write_features(GeometryType::Point, &[], Crs::LonLat, Vec::new(), &mut |add| {
+            add(&[point(1, 1.0)])?;
+            add(&[point(2, 10.0), missing.clone()])?;
+            add(&[point(4, 20.0), empty.clone()])?;
+            add(&[Feature::new(6, None, Vec::new())])
+        })
+        .unwrap();
+        let source = ParquetSource::open_bytes(bytes, "points").unwrap();
+        assert_eq!(source.complete_extent_bounds(), Some(Extent::new(1.0, 1.0, 20.0, 20.0)));
+        let req = Request { extent: Some(Extent::new(0.5, 0.5, 1.5, 1.5)), ..Request::all() };
+        let batch = source.read_complete_extent(&req).unwrap();
+        assert!(batch.complete);
+        assert_eq!(batch.features.into_iter().map(|row| row.id).collect::<Vec<_>>(), [1, 3, 6]);
+        assert_eq!(batch.skipped, 1, "the empty WKB is unreadable in a whole read too");
+        let view = source.read(&req).unwrap();
+        assert_eq!(view.features.into_iter().map(|row| row.id).collect::<Vec<_>>(), [1]);
+        assert_eq!(view.skipped, 0);
+    }
+
+    #[test]
+    fn clip_extent_read_budgets_numeric_attributes_before_decoding() {
+        use crate::{Coord, Geometry};
+        let fields: Vec<_> = (0..64).map(|n| Field::new(format!("field_{n}"), FieldType::Integer)).collect();
+        let rows: Vec<_> = (1..=64)
+            .map(|id| Feature::new(id, Some(Geometry::Point(Coord::new(id as f64 / 64.0, 1.0))), vec![Value::Int(7); fields.len()]))
+            .collect();
+        let (bytes, _, _) = write_features(GeometryType::Point, &fields, Crs::LonLat, Vec::new(), &mut |add| add(&rows)).unwrap();
+        let budget = (rows.len() * fields.len() * std::mem::size_of::<Value>() + (32 << 10)) as u64;
+        let source = ParquetSource::open_bytes(bytes, "wide").unwrap().with_decoded_bytes(budget);
+        let read = |west| source.read_complete_extent(&Request { extent: Some(Extent::new(west, 0.5, 1.0, 1.5)), ..Request::all() });
+        let error = read(0.0).unwrap_err().to_string();
+        assert!(error.contains("attribute storage"), "{error}");
+        let small = read(0.95).unwrap();
+        assert!(small.complete);
+        assert_eq!(small.features.len(), 4);
+    }
 
     /// Pages handed out one by one, as a file's would be.
     struct Pages(std::vec::IntoIter<Page>);

@@ -1186,7 +1186,23 @@ impl Layer {
 
     /// The whole read behind [`Layer::load_all_counted`], within `limit` when given.
     fn counted(&self, limit: Option<(u64, &str)>) -> Result<(Dataset, Unreadable), String> {
-        let (ds, report) = self.load_all_with_notices(limit)?;
+        self.load_all_with_notices(limit).map(Self::counted_report)
+    }
+
+    /// Reads a complete subset when the source can provide it and the caller can bound the
+    /// request in the source's coordinates. Returns `None` when a whole read is needed.
+    pub fn load_extent_counted(
+        &self,
+        request: impl FnOnce(rustgis_data::raster::Crs, Extent) -> Result<Option<rustgis_data::source::Request>, String>,
+    ) -> Result<Option<(Dataset, Unreadable)>, String> {
+        let Some(copy) = self.open_source()? else { return Ok(None) };
+        let Some((src, bounds)) = copy.extent_source() else { return Ok(None) };
+        let Some(req) = request(src.coord_crs(), bounds)? else { return Ok(None) };
+        self.read_source_reported(&copy, || rustgis_data::source::materialize_extent(src, &req).map_err(|e| e.to_string()))
+            .map(|(ds, report)| Some(Self::counted_report((ds, report))))
+    }
+
+    fn counted_report((ds, report): (Dataset, rustgis_data::ReadReport)) -> (Dataset, Unreadable) {
         // materialize also puts the typed date diagnostics in messages. Existing consumers
         // give them their own export wording, so preserve only the other messages here.
         let date_notes: Vec<_> = report.unread_dates.iter().chain(&report.rounded_dates).map(|n| format!(": {}", n.as_str())).collect();
@@ -1199,7 +1215,7 @@ impl Layer {
             .collect();
         // A Z/M note found by this read too, not only one the source said when it opened.
         let zm_noted = messages.iter().any(|m| m.loss == Some(rustgis_data::loss::LossCode::DroppedZm));
-        Ok((ds, Unreadable { rows: report.skipped, dates: report.unread_dates, rounded: report.rounded_dates, messages, zm_noted }))
+        (ds, Unreadable { rows: report.skipped, dates: report.unread_dates, rounded: report.rounded_dates, messages, zm_noted })
     }
 
     /// A whole read with its complete reader report, including messages beyond rows and dates.
@@ -1212,9 +1228,17 @@ impl Layer {
     /// given, and names and types what is read as the layer does.
     fn load_all_with_notices(&self, limit: Option<(u64, &str)>) -> Result<(Dataset, rustgis_data::ReadReport), String> {
         let Some(copy) = self.open_source()? else { return Ok((self.dataset.clone(), rustgis_data::ReadReport::default())) };
+        self.read_source_reported(&copy, || copy.read_all_within(limit))
+    }
+
+    fn read_source_reported(
+        &self,
+        copy: &source::SourceLayer,
+        read: impl FnOnce() -> Result<(Dataset, rustgis_data::ReadReport), String>,
+    ) -> Result<(Dataset, rustgis_data::ReadReport), String> {
         // Refuse an incompatible header before reading an arbitrarily large source's rows.
         let fields = copy.info().map(|info| self.fields_from_source(&info.fields, info.format)).transpose()?;
-        let (mut ds, mut report) = copy.read_all_within(limit)?;
+        let (mut ds, mut report) = read()?;
         if let Some(info) = copy.info() {
             ds.zm_dropped |= info.zm_dropped;
             for note in &info.notes {

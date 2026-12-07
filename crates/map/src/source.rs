@@ -1420,6 +1420,11 @@ impl SourceLayer {
         self.handle.as_ref().filter(|h| h.visits_extent_chunks()).cloned()
     }
 
+    pub(super) fn extent_source(&self) -> Option<(&Arc<dyn FeatureSource>, Extent)> {
+        let source = self.handle.as_ref()?;
+        Some((source, source.complete_extent_bounds()?))
+    }
+
     /// A source capable of a complete, ordered render traversal. An incompatible schema must
     /// not bypass its refusal. Other read/render errors retain the handle for recovery/retry.
     pub fn chunk_source(&self) -> Option<Arc<dyn FeatureSource>> {
