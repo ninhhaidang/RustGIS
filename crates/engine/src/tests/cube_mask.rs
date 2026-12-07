@@ -28,6 +28,12 @@ fn red(k: usize, col: usize, row: usize) -> f32 {
 /// only in the two east columns, no-data elsewhere (0.25). A fourth item, the earliest, has no
 /// mask and is left out. The cells no date has clear (two north rows, columns 4 and 5) are empty.
 fn collection() -> (String, String) {
+    let (api, files, _) = collection_logged();
+    (api, files)
+}
+
+/// [`collection`], with the files' requests (a path and its range).
+fn collection_logged() -> (String, String, std::sync::Arc<std::sync::Mutex<Vec<(String, String)>>>) {
     let band = |k: usize| cog((0..64).map(|c| red(k, c % 8, c / 8)).collect(), 8, None);
     let masks = [
         cog((0..64).map(|c| if c % 8 < 4 { 4.0 } else { 9.0 }).collect(), 8, Some(0.0)),
@@ -36,7 +42,7 @@ fn collection() -> (String, String) {
     ];
     let mut files: Vec<(String, Vec<u8>)> = (0..4).map(|k| (format!("/b{k}.tif"), band(k))).collect();
     files.extend(masks.into_iter().enumerate().map(|(k, m)| (format!("/m{k}.tif"), m)));
-    let (files, _) = serve_ranged_files(files);
+    let (files, asked) = serve_ranged_files(files);
     let dates = ["2024-01-01", "2024-01-17", "2024-02-02", "2023-12-16"];
     let features: Vec<String> = dates
         .iter()
@@ -51,7 +57,7 @@ fn collection() -> (String, String) {
         })
         .collect();
     let search = format!(r#"{{"type": "FeatureCollection", "features": [{}]}}"#, features.join(","));
-    (format!("{}/v1", serve_routes(vec![("/v1/search", search)], 64)), files)
+    (format!("{}/v1", serve_routes(vec![("/v1/search", search)], 64)), files, asked)
 }
 
 /// Which dates are clear at cell (col, row), in date order.
@@ -335,4 +341,91 @@ fn items_sharing_a_data_file_keep_their_own_masks() {
     let r = s.run("cube.reduce", &p).unwrap_or_else(|e| panic!("{e}"));
     let data = s.map().layer(r["layers"][0].as_u64().unwrap() as u32).unwrap().raster.as_ref().unwrap().data.clone().unwrap();
     assert!(data.bands[0].data.iter().all(|v| *v == 1.0), "{:?}", data.bands[0].data);
+}
+
+/// What a read with callbacks gives, its reads answered on their own threads.
+fn with_callbacks<T: Send + 'static>(start: impl FnOnce(Box<dyn FnOnce(Result<T, String>) + Send>)) -> Result<T, String> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    start(Box::new(move |r| tx.send(r).unwrap_or_default()));
+    // test-wait: the files are served on threads of their own
+    rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the read ended")
+}
+
+/// Whether two slices hold the same cells (NaN for none), on one grid.
+pub(super) fn same_slice(
+    a: &Option<(std::sync::Arc<rustgis_data::raster::Raster>, usize)>,
+    b: &Option<(std::sync::Arc<rustgis_data::raster::Raster>, usize)>,
+) {
+    let ((a, ab), (b, bb)) = (a.as_ref().unwrap(), b.as_ref().unwrap());
+    assert_eq!((a.width, a.height, ab, a.bands.len()), (b.width, b.height, bb, b.bands.len()));
+    assert_eq!(a.transform, b.transform);
+    for (x, y) in a.bands.iter().zip(&b.bands) {
+        for (c, (u, v)) in x.data.iter().zip(&y.data).enumerate() {
+            assert!(u == v || (u.is_nan() && v.is_nan()), "cell {c}: {u} vs {v}");
+        }
+    }
+}
+
+/// A STAC cube's slice read with callbacks, as the browser will read it (#3883), is the slice
+/// waited for: each date's mean, its first with the cells already decided left out, its mask
+/// applied, and its clear share.
+#[test]
+fn a_slice_read_with_callbacks_is_the_one_waited_for() {
+    use crate::cmd::cube::TimeCube;
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let (api, _) = collection();
+    let mut s = Session::new(Project::default());
+    let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2023-12-01",
+        "end": "2024-02-29", "mask": {"asset": "SCL", "keep": [4, 5, 6]}});
+    let cube = Arc::new(crate::cmd::stac::stac_cube(&mut s, &p).unwrap());
+    let decided = |c: usize| c % 8 < 2;
+    assert_eq!(cube.dates().len(), 3);
+    for i in 0..cube.dates().len() {
+        let waited = cube.slice_of(i, 0).unwrap();
+        let called = with_callbacks(|done| cube.read_slice_with_callbacks(i, 0, None, Arc::default(), done)).unwrap();
+        same_slice(&waited, &called);
+        let waited = cube.first_slice_of(i, 0, &decided).unwrap();
+        let called = with_callbacks(|done| cube.read_slice_with_callbacks(i, 0, Some(Box::new(decided)), Arc::default(), done)).unwrap();
+        same_slice(&waited, &called);
+        let waited = cube.clear_share(i, &AtomicBool::new(false)).unwrap();
+        let called = with_callbacks(|done| cube.clear_share_with_callbacks(i, Arc::default(), done)).unwrap();
+        assert_eq!(waited, called, "date {i}'s clear share");
+        assert!(waited.is_some());
+    }
+}
+
+/// A read with callbacks cancelled asks for nothing more: before it starts it asks for nothing,
+/// and cancelled between its reads it asks for none after (#3883).
+#[test]
+fn a_cancelled_slice_read_asks_for_nothing_more() {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (api, _, asked) = collection_logged();
+    let mut s = Session::new(Project::default());
+    let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2023-12-01",
+        "end": "2024-02-29", "mask": {"asset": "SCL", "keep": [4, 5, 6]}});
+    let cube = Arc::new(crate::cmd::stac::stac_cube(&mut s, &p).unwrap());
+    let before = asked.lock().unwrap().len();
+    let e = with_callbacks(|done| cube.read_slice_with_callbacks(0, 0, None, Arc::new(AtomicBool::new(true)), done)).unwrap_err();
+    assert_eq!(e, "cancelled");
+    assert_eq!(asked.lock().unwrap().len(), before, "nothing asked for");
+    // Cancelled once the band's header is in, as first looks at the cells decided: its mask and
+    // bands aren't asked for.
+    let stop = Arc::new(AtomicBool::new(false));
+    let (cancel, log) = (stop.clone(), asked.clone());
+    let at = Arc::new(std::sync::Mutex::new(None));
+    let seen = at.clone();
+    let decided = move |_: usize| {
+        if !cancel.swap(true, Ordering::SeqCst) {
+            *seen.lock().unwrap() = Some(log.lock().unwrap().len());
+        }
+        false
+    };
+    let e = with_callbacks(|done| cube.read_slice_with_callbacks(1, 0, Some(Box::new(decided)), stop, done)).unwrap_err();
+    assert_eq!(e, "cancelled");
+    let at = at.lock().unwrap().expect("cancelled between its reads");
+    std::thread::sleep(std::time::Duration::from_millis(200)); // test-wait: a request already sent would have been logged by now
+    let after = asked.lock().unwrap().get(at..).map(<[_]>::to_vec).unwrap_or_default();
+    assert!(after.is_empty(), "nothing asked for after the cancel: {after:?}");
 }

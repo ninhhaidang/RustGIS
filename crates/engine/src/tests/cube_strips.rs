@@ -156,3 +156,29 @@ fn a_cubes_cell_size_read_at_another_size_says_so() {
     let rounded = said(0.025);
     assert!(rounded.iter().any(|n| n.contains("cellSize 0.025 is read as 0.03")), "{rounded:?}");
 }
+
+/// A slice of a collection in strips read with callbacks, as the browser will read it (#3883), is
+/// the slice waited for, at the full cells and averaged in blocks.
+#[test]
+fn a_slice_in_strips_read_with_callbacks_is_the_one_waited_for() {
+    use crate::cmd::cube::TimeCube;
+    use std::sync::Arc;
+    let (api, _) = collection();
+    let mut s = Session::new(Project::default());
+    for extra in [json!({}), json!({"resampling": "average", "cellSize": 0.03})] {
+        let mut p = json!({"url": api, "collection": "wpm", "asset": "BAND0", "bbox": [10.5, 45.0, 10.8, 45.3],
+            "start": "2026-04-01", "end": "2026-05-31"});
+        for (k, v) in extra.as_object().unwrap() {
+            p[k] = v.clone();
+        }
+        let cube = Arc::new(crate::cmd::stac::stac_cube(&mut s, &p).unwrap());
+        for i in 0..cube.dates().len() {
+            let waited = cube.slice_of(i, 0).unwrap();
+            let (tx, rx) = std::sync::mpsc::channel();
+            cube.read_slice_with_callbacks(i, 0, None, Arc::default(), Box::new(move |r| tx.send(r).unwrap_or_default()));
+            // test-wait: the files are served on threads of their own
+            let called = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the read ended").unwrap();
+            super::cube_mask::same_slice(&waited, &called);
+        }
+    }
+}

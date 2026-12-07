@@ -1135,31 +1135,29 @@ type Mask = (String, Vec<f32>);
 #[cfg(not(target_arch = "wasm32"))]
 type MaskPlace = (std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, usize, Vec<Option<u32>>, Vec<Option<u32>>);
 
-/// A window of a mask's values (band 1), as [`read_values_counted_blocking`] reads them: refused
-/// when `f32` rounded any (whole numbers past 2^24, in a 32- or 64-bit band), whose classes or
-/// bits can't then be told; `stop` heard within the read.
-///
-/// [`read_values_counted_blocking`]: crate::render::rustgis_tiles::cog::read_values_counted_blocking
+/// A window of a mask's values (band 1), as `reads` reads them: refused when `f32` rounded any
+/// (whole numbers past 2^24, in a 32- or 64-bit band), whose classes or bits can't then be told.
 #[cfg(not(target_arch = "wasm32"))]
 fn mask_values(
+    reads: &mut dyn SliceReads,
     info: &std::sync::Arc<crate::render::rustgis_tiles::cog::Info>,
     href: &str,
     level: usize,
     cols: (u32, u32),
     rows: (u32, u32),
-    stop: &std::sync::atomic::AtomicBool,
-) -> Result<Vec<f32>, String> {
-    let (values, rounded, lost) = crate::render::rustgis_tiles::cog::read_values_counted_blocking(info, href, level, 0, cols, rows, stop)?;
-    if rounded > 0 || lost > 0 {
-        return Err(crate::sources::message_with_address(
+) -> Result<std::sync::Arc<Values>, Miss> {
+    let read = reads.values(info, href, level, cols, rows)?;
+    let (_, rounded, lost) = &*read;
+    if rounded + lost > 0 {
+        return Err(Miss::Failed(crate::sources::message_with_address(
             href,
             &format!(
                 "a mask with {} value(s) past 2^24, which can't be read exactly, so its classes or bits can't be tested",
                 rounded + lost
             ),
-        ));
+        )));
     }
-    Ok(values)
+    Ok(read)
 }
 
 /// A file's header for reading its values (a cube's windows, its range's sample): a GeoTIFF in
@@ -1194,18 +1192,19 @@ impl StacCube {
     /// Where a band window's pixels (as [`mask_window`](Self::mask_window) takes them) fall in
     /// the mask file `href`: its header, the level read, and each column's and row's pixel of it
     /// (`None` off the file). Only the header is read, cached per address; its first read is a
-    /// step Cancel doesn't interrupt.
+    /// step Cancel doesn't interrupt on the desktop.
     fn mask_place(
         &self,
         href: &str,
         lt: &rustgis_data::raster::GeoTransform,
         cols: (u32, u32),
         rows: (u32, u32),
-    ) -> Result<MaskPlace, String> {
+        reads: &mut dyn SliceReads,
+    ) -> Result<MaskPlace, Miss> {
         use super::cube_mask::nearest;
-        let info = values_header(href, &uncancelled())?;
+        let info = reads.header(href)?;
         if info.layout.crs != self.crs {
-            return Err(crate::sources::message_with_address(href, "a mask in another coordinate system than its band"));
+            return Err(crate::sources::message_with_address(href, "a mask in another coordinate system than its band").into());
         }
         let level = level_near(&info.layout, lt.pixel_width.abs());
         let lv = info.layout.levels.get(level).ok_or_else(|| crate::sources::message_with_address(href, "a mask with no image"))?;
@@ -1225,11 +1224,13 @@ impl StacCube {
         lt: &rustgis_data::raster::GeoTransform,
         cols: (u32, u32),
         rows: (u32, u32),
-    ) -> Result<Vec<Option<bool>>, String> {
+        reads: &mut dyn SliceReads,
+    ) -> Result<Vec<Option<bool>>, Miss> {
         use super::cube_mask::span;
-        let (info, level, xs, ys) = self.mask_place(href, lt, cols, rows)?;
+        let (info, level, xs, ys) = self.mask_place(href, lt, cols, rows, reads)?;
         let (Some(mc), Some(mr)) = (span(&xs), span(&ys)) else { return Ok(vec![None; xs.len() * ys.len()]) };
-        let m = mask_values(&info, href, level, mc, mr, &std::sync::atomic::AtomicBool::new(false))?;
+        let read = mask_values(reads, &info, href, level, mc, mr)?;
+        let m = &read.0;
         let across = (mc.1 - mc.0) as usize;
         let mut out = Vec::with_capacity(xs.len() * ys.len());
         for y in &ys {
@@ -1322,66 +1323,10 @@ impl super::cube::TimeCube for StacCube {
     /// checked between them and heard within each read; the area's cells no file covers count
     /// as not clear.
     fn clear_share(&self, i: usize, cancel: &std::sync::atomic::AtomicBool) -> Result<Option<f64>, String> {
-        use super::cube_mask::{nearest, span};
-        use std::sync::atomic::Ordering::Relaxed;
-        let Some(test) = &self.mask else { return Ok(None) };
-        let files = self.files.get(i).ok_or_else(|| format!("no date {i}"))?;
-        let t = &self.transform;
-        let (x0, x1) = (t.origin_x, t.origin_x + f64::from(self.width) * t.pixel_width);
-        let (y1, y0) = (t.origin_y, t.origin_y + f64::from(self.height) * t.pixel_height);
-        let size = (((x1 - x0) * (y1 - y0)).abs() / SHARE_PIXELS).sqrt().max(t.pixel_width.abs());
-        let cells = |a: f64, b: f64| ((b - a).abs() / size).ceil().clamp(1.0, 1e5) as u32;
-        let (gw, gh) = (cells(x0, x1), cells(y0, y1));
-        // The grid fitted to the area, so every sample's centre is inside it.
-        let (sx, sy) = ((x1 - x0) / f64::from(gw), (y1 - y0).abs() / f64::from(gh));
-        let mut clear = vec![false; gw as usize * gh as usize];
-        for (href, stored) in files.iter().filter_map(|f| f.3.as_ref()) {
-            let info = match values_header(href, cancel) {
-                Err(_) if cancel.load(Relaxed) => return Err("cancelled".into()),
-                header => header?,
-            };
-            if info.layout.crs != self.crs {
-                return Err(crate::sources::message_with_address(href, "a mask in another coordinate system than its band"));
-            }
-            let level = level_near(&info.layout, size);
-            let Some(lv) = info.layout.levels.get(level) else { continue };
-            let mt = info.layout.transform_of(lv);
-            let xs = nearest(x0, sx, (0, gw), mt.origin_x, mt.pixel_width, lv.width);
-            let Some(mc) = span(&xs) else { continue };
-            // A band of grid rows reads about SHARE_PIXELS of the mask's pixels.
-            let per_row = f64::from(mc.1 - mc.0) * (sy / mt.pixel_height.abs()).max(1.0);
-            let band = (SHARE_PIXELS / per_row).floor().clamp(1.0, f64::from(gh)) as u32;
-            let mut r = 0;
-            while r < gh {
-                if cancel.load(Relaxed) {
-                    return Err("cancelled".into());
-                }
-                let next = r.saturating_add(band).min(gh);
-                let ys = nearest(y1, -sy, (r, next), mt.origin_y, mt.pixel_height, lv.height);
-                if let Some(mr) = span(&ys) {
-                    let m = match mask_values(&info, href, level, mc, mr, cancel) {
-                        Ok(m) => m,
-                        Err(_) if cancel.load(Relaxed) => return Err("cancelled".into()),
-                        Err(e) => return Err(e),
-                    };
-                    let across = (mc.1 - mc.0) as usize;
-                    for (j, y) in ys.iter().enumerate() {
-                        let Some(y) = y else { continue };
-                        for (k, x) in xs.iter().enumerate() {
-                            let Some(x) = x else { continue };
-                            let v = m.get((y - mr.0) as usize * across + (x - mc.0) as usize);
-                            if v.is_some_and(|v| !stored.contains(v) && test.accepts(*v))
-                                && let Some(c) = clear.get_mut((r as usize + j) * gw as usize + k)
-                            {
-                                *c = true;
-                            }
-                        }
-                    }
-                }
-                r = next;
-            }
+        match ClearSteps::new(self, i, cancel)? {
+            Some(steps) => read_waiting(steps, cancel),
+            None => Ok(None),
         }
-        Ok(Some(clear.iter().filter(|c| **c).count() as f64 / clear.len().max(1) as f64))
     }
     /// Rows `piece × rows` on of the area at date `i`: each file's part of them, its values
     /// scaled as its metadata says, a cell the mean of the pixels read in it (one, or a block of
@@ -1407,202 +1352,720 @@ impl super::cube::TimeCube for StacCube {
 #[cfg(not(target_arch = "wasm32"))]
 impl StacCube {
     /// [`TimeCube::slice_of`](super::cube::TimeCube::slice_of), or with `decided`
-    /// [`TimeCube::first_slice_of`](super::cube::TimeCube::first_slice_of). The first read of a
-    /// file's header is a step Cancel doesn't interrupt.
+    /// [`TimeCube::first_slice_of`](super::cube::TimeCube::first_slice_of): its files' reads waited
+    /// for one after another ([`read_waiting`]). The first read of a file's header is a step Cancel
+    /// doesn't interrupt.
     fn read_slice(
         &self,
         i: usize,
         piece: usize,
         decided: Option<&(dyn Fn(usize) -> bool + Sync)>,
     ) -> Result<Option<(std::sync::Arc<rustgis_data::raster::Raster>, usize)>, String> {
-        use crate::render::rustgis_tiles::cog;
-        let files = self.files.get(i).ok_or_else(|| format!("no date {i}"))?;
-        let top = u32::try_from(piece).ok().and_then(|p| p.checked_mul(self.rows)).filter(|t| *t < self.height).ok_or("no such piece")?;
-        let h = self.rows.min(self.height - top);
-        let w = self.width;
-        let f = self.factor.max(1);
-        // Each band's cells' sum and count of the pixels read in them.
-        let nb = self.assets.len().max(1);
-        let cells = w as usize * h as usize;
-        let mut sums = vec![vec![0.0f64; cells]; nb];
-        let mut counts = vec![vec![0u32; cells]; nb];
-        // The area's grid at the level read: a cell is `f` × `f` of its pixels.
-        let grid = rustgis_data::raster::GeoTransform {
-            pixel_width: self.transform.pixel_width / f64::from(f),
-            pixel_height: self.transform.pixel_height / f64::from(f),
-            ..self.transform
+        let decided = decided.map(|d| Box::new(move |c: usize| d(c)) as Decided<'_>);
+        read_waiting(SliceSteps::new(self, i, piece, decided)?, &uncancelled())
+    }
+}
+
+/// A window's values as a read gives them: the values, how many `f32` rounded, and how many it
+/// can't hold (left out, NaN).
+#[cfg(not(target_arch = "wasm32"))]
+type Values = (Vec<f32>, u64, u64);
+
+/// Which cells of a piece already hold a better date's value, for first ([`SliceSteps`]).
+#[cfg(not(target_arch = "wasm32"))]
+type Decided<'a> = Box<dyn Fn(usize) -> bool + Send + Sync + 'a>;
+
+/// A read a step of a slice (or of a clear share) needs and doesn't have yet (#3883).
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+#[cfg_attr(not(test), expect(dead_code, reason = "asked for by the reads with callbacks, which the browser takes in #3883's part 3"))]
+enum Want {
+    /// A file's header ([`values_header`]).
+    Header(String),
+    /// A window of a file's first band, its header read: the file, its level, columns and rows.
+    Values(String, usize, (u32, u32), (u32, u32)),
+}
+
+/// Why a step stopped: a read it needs, not had yet ([`Want`]), or why it can't go on.
+#[cfg(not(target_arch = "wasm32"))]
+enum Miss {
+    #[cfg_attr(not(test), expect(dead_code, reason = "said by the reads with callbacks, which the browser takes in #3883's part 3"))]
+    Need(Want),
+    Failed(String),
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl From<String> for Miss {
+    fn from(e: String) -> Self {
+        Miss::Failed(e)
+    }
+}
+
+/// How the steps of a slice or a clear share read: waiting for each read ([`Waiting`], the
+/// desktop's readers), or from what was read for them so far, saying what they need next
+/// ([`Stored`], read with callbacks).
+#[cfg(not(target_arch = "wasm32"))]
+trait SliceReads {
+    /// A file's header, for reading its values (a GeoTIFF in strips too).
+    fn header(&mut self, href: &str) -> Result<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, Miss>;
+    /// A window of a file's first band.
+    fn values(
+        &mut self,
+        info: &std::sync::Arc<crate::render::rustgis_tiles::cog::Info>,
+        href: &str,
+        level: usize,
+        cols: (u32, u32),
+        rows: (u32, u32),
+    ) -> Result<std::sync::Arc<Values>, Miss>;
+}
+
+/// Reads waited for, as the desktop's readers wait: `stop` heard within each (a header's first
+/// read is a step it doesn't interrupt; see [`values_header`]).
+#[cfg(not(target_arch = "wasm32"))]
+struct Waiting<'a> {
+    stop: &'a std::sync::atomic::AtomicBool,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SliceReads for Waiting<'_> {
+    fn header(&mut self, href: &str) -> Result<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, Miss> {
+        Ok(values_header(href, self.stop)?)
+    }
+    fn values(
+        &mut self,
+        info: &std::sync::Arc<crate::render::rustgis_tiles::cog::Info>,
+        href: &str,
+        level: usize,
+        cols: (u32, u32),
+        rows: (u32, u32),
+    ) -> Result<std::sync::Arc<Values>, Miss> {
+        let read = crate::render::rustgis_tiles::cog::read_values_counted_blocking(info, href, level, 0, cols, rows, self.stop)?;
+        Ok(std::sync::Arc::new(read))
+    }
+}
+
+/// A read in steps that each read what they need through [`SliceReads`] and change nothing until
+/// they have it all, so a step that needs a read not had yet can be taken again once it is
+/// (#3883): a slice's files ([`SliceSteps`]), a date's masks ([`ClearSteps`]).
+#[cfg(not(target_arch = "wasm32"))]
+trait ReadSteps: Send {
+    type Out: Send;
+    /// How many steps there are.
+    fn count(&self) -> usize;
+    /// Step `k`: the reads it needs through `reads`, then what it adds to the read.
+    fn step(&mut self, k: usize, reads: &mut dyn SliceReads) -> Result<(), Miss>;
+    /// What the read gives once every step has been taken.
+    fn finish(self) -> Result<Self::Out, String>;
+}
+
+/// `steps` taken one after another, each read waited for ([`Waiting`], with `stop`).
+#[cfg(not(target_arch = "wasm32"))]
+fn read_waiting<T: ReadSteps>(mut steps: T, stop: &std::sync::atomic::AtomicBool) -> Result<T::Out, String> {
+    let mut reads = Waiting { stop };
+    for k in 0..steps.count() {
+        match steps.step(k, &mut reads) {
+            Ok(()) => {}
+            Err(Miss::Failed(e)) => return Err(e),
+            // A waiting read reads what it is asked for: never left for later.
+            Err(Miss::Need(want)) => return Err(format!("{want:?} wasn't read")),
+        }
+    }
+    steps.finish()
+}
+
+/// What a read with callbacks ([`read_with_callbacks`]) gives once its steps are taken.
+#[cfg(test)]
+type StepsDone<T> = Box<dyn FnOnce(Result<T, String>) + Send>;
+
+/// What a read with callbacks had for the step under way.
+#[cfg(test)]
+enum Got {
+    Header(std::sync::Arc<crate::render::rustgis_tiles::cog::Info>),
+    Values(std::sync::Arc<Values>),
+}
+
+/// The reads had so far for the step under way: one not had yet is said ([`Miss::Need`]).
+#[cfg(test)]
+struct Stored<'a>(&'a std::collections::HashMap<Want, Result<Got, String>>);
+
+#[cfg(test)]
+impl SliceReads for Stored<'_> {
+    fn header(&mut self, href: &str) -> Result<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>, Miss> {
+        let want = Want::Header(href.to_string());
+        match self.0.get(&want) {
+            Some(Ok(Got::Header(info))) => Ok(info.clone()),
+            Some(Ok(Got::Values(_))) => Err(Miss::Failed(format!("{href}: a header was read as values"))),
+            Some(Err(e)) => Err(Miss::Failed(e.clone())),
+            None => Err(Miss::Need(want)),
+        }
+    }
+    fn values(
+        &mut self,
+        _: &std::sync::Arc<crate::render::rustgis_tiles::cog::Info>,
+        href: &str,
+        level: usize,
+        cols: (u32, u32),
+        rows: (u32, u32),
+    ) -> Result<std::sync::Arc<Values>, Miss> {
+        let want = Want::Values(href.to_string(), level, cols, rows);
+        match self.0.get(&want) {
+            Some(Ok(Got::Values(read))) => Ok(read.clone()),
+            Some(Ok(Got::Header(_))) => Err(Miss::Failed(format!("{href}: values were read as a header"))),
+            Some(Err(e)) => Err(Miss::Failed(e.clone())),
+            None => Err(Miss::Need(want)),
+        }
+    }
+}
+
+/// A read with callbacks under way ([`read_with_callbacks`]).
+#[cfg(test)]
+struct Stepping<T: ReadSteps> {
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// The request context it was asked in: every read is asked for within it.
+    still: Option<crate::render::rustgis_tiles::cache::Still>,
+    state: std::sync::Mutex<SteppingState<T>>,
+}
+
+#[cfg(test)]
+struct SteppingState<T: ReadSteps> {
+    steps: Option<T>,
+    /// The step under way, and what was read for it so far.
+    k: usize,
+    store: std::collections::HashMap<Want, Result<Got, String>>,
+    /// Someone is taking the steps: a read answered at once leaves the next to them.
+    driving: bool,
+    /// The step under way can be taken (again): it has what it needed last.
+    ready: bool,
+    done: Option<StepsDone<T::Out>>,
+}
+
+/// `steps` taken one after another, each read they need asked for with callbacks and the step
+/// taken again once it is had (#3883): the browser's reads, which can't wait. Once `stop` is set,
+/// no more is asked for (the reads under way end, for the cache) and `done` gets "cancelled".
+#[cfg(test)]
+fn read_with_callbacks<T: ReadSteps + 'static>(steps: T, stop: std::sync::Arc<std::sync::atomic::AtomicBool>, done: StepsDone<T::Out>) {
+    let run = std::sync::Arc::new(Stepping {
+        stop,
+        still: crate::render::rustgis_tiles::cache::current_still(),
+        state: std::sync::Mutex::new(SteppingState {
+            steps: Some(steps),
+            k: 0,
+            store: std::collections::HashMap::new(),
+            driving: false,
+            ready: true,
+            done: Some(done),
+        }),
+    });
+    step_on(&run);
+}
+
+#[cfg(test)]
+impl<T: ReadSteps> Stepping<T> {
+    fn state(&self) -> std::sync::MutexGuard<'_, SteppingState<T>> {
+        self.state.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+/// Takes the steps while they have what they need, asking for what one needs next; ends the read
+/// once every step is taken, a step fails, or `stop` is set. A read answered at once is taken in
+/// place, and this goes on without calling itself again.
+#[cfg(test)]
+fn step_on<T: ReadSteps + 'static>(run: &std::sync::Arc<Stepping<T>>) {
+    {
+        // Called with what a step needed (or to start): the step can be taken again, here or by
+        // whoever is taking them now.
+        let mut state = run.state();
+        state.ready = true;
+        if state.driving {
+            return;
+        }
+        state.driving = true;
+    }
+    loop {
+        let mut state = run.state();
+        if !state.ready || state.done.is_none() {
+            state.driving = false;
+            return;
+        }
+        state.ready = false;
+        if run.stop.load(std::sync::atomic::Ordering::Relaxed) {
+            let done = state.done.take();
+            state.driving = false;
+            drop(state);
+            if let Some(done) = done {
+                done(Err("cancelled".into()));
+            }
+            return;
+        }
+        let count = state.steps.as_ref().map_or(0, ReadSteps::count);
+        if state.k >= count {
+            let (steps, done) = (state.steps.take(), state.done.take());
+            state.driving = false;
+            drop(state);
+            if let (Some(steps), Some(done)) = (steps, done) {
+                done(steps.finish());
+            }
+            return;
+        }
+        let SteppingState { steps, store, k, .. } = &mut *state;
+        let taken = match steps {
+            Some(steps) => steps.step(*k, &mut Stored(store)),
+            None => Ok(()),
         };
-        let (wf, top_f, hf) = (i64::from(w) * i64::from(f), i64::from(top) * i64::from(f), i64::from(h) * i64::from(f));
-        for (href, scale, fill, mask, more) in files {
-            // Cached per address for the process (`with_info`, a failure too, for a while), so a
-            // file's header is fetched once however many pieces and dates read it.
-            let info = values_header(href, &uncancelled())?;
-            if info.layout.crs != self.crs {
-                return Err(crate::sources::message_with_address(href, "in another coordinate system than the first file"));
+        match taken {
+            Ok(()) => {
+                state.k += 1;
+                state.store.clear();
+                state.ready = true;
             }
-            let lv = info
-                .layout
-                .levels
-                .get(self.level)
-                .ok_or_else(|| crate::sources::message_with_address(href, "has fewer overviews than the first file"))?;
-            let lt = info.layout.transform_of(lv);
-            let (dx, dy) = offset_in(&grid, &lt)
-                .ok_or_else(|| crate::sources::message_with_address(href, "on another grid of pixels than the first file"))?;
-            // Averaged, a cell is a block of `f` × `f` of the file's pixels: a tiled file's corner
-            // has to fall on a block's, or the blocks would straddle cells ("nearest" reads its
-            // overview instead). A file in strips has none to take (#2592): a block its corner
-            // cuts takes its pixels from the files on both sides, each counted in the cell's mean.
-            if !info.layout.strips && (dx.rem_euclid(i64::from(f)) != 0 || dy.rem_euclid(i64::from(f)) != 0) {
-                return Err(crate::sources::message_with_address(
-                    href,
-                    "its pixels don't fall in whole cells of the area: take \"resampling\": \"nearest\"",
-                ));
-            }
-            // The piece's columns and rows in the file's pixels, within the file.
-            let (fc0, fc1) = (dx.max(0), (dx + wf).min(i64::from(lv.width)));
-            let (fr0, fr1) = ((dy + top_f).max(0), (dy + top_f + hf).min(i64::from(lv.height)));
-            if fc1 <= fc0 || fr1 <= fr0 {
-                continue;
-            }
-            self.met.store(true, std::sync::atomic::Ordering::Relaxed);
-            let cols = (fc0 as u32, fc1 as u32);
-            let rows = (fr0 as u32, fr1 as u32);
-            let across = (fc1 - fc0) as usize;
-            let pixels = across * (fr1 - fr0) as usize;
-            // The piece's cell of the window's pixel `i`.
-            let cell_of = |i: usize| {
-                let row = ((fr0 - dy - top_f) as usize + i / across) / f as usize;
-                let col = ((fc0 - dx) as usize + i % across) / f as usize;
-                row * w as usize + col
-            };
-            // First: an item whose window's cells all hold a better date's value, its mask file
-            // covering the window (its header says), could fill none and has no pixel to say
-            // outside its mask, so neither its mask nor its bands are read.
-            if let Some(decided) = decided
-                && (0..pixels).all(|i| decided(cell_of(i)))
-                && match (&self.mask, mask) {
-                    (Some(_), Some((m, _))) => {
-                        let (_, _, xs, ys) = self.mask_place(m, &lt, cols, rows)?;
-                        xs.iter().chain(&ys).all(Option::is_some)
-                    }
-                    _ => self.mask.is_none(),
+            Err(Miss::Failed(e)) => {
+                let done = state.done.take();
+                state.driving = false;
+                drop(state);
+                if let Some(done) = done {
+                    done(Err(e));
                 }
-            {
-                continue;
+                return;
             }
-            // A masked cube's pixels go in only where the same item's mask lets them through.
-            let keep = match (&self.mask, mask) {
-                (Some(test), Some(m)) => Some(self.mask_window(m, test, &lt, cols, rows)?),
-                // Every file of a masked cube has its item's mask (cube_files leaves out the items
-                // without one): one that doesn't would let clouds through unsaid.
-                (Some(_), None) => return Err(crate::sources::message_with_address(href, "has no quality band to mask its cells by")),
-                _ => None,
-            };
-            // First: an item that could fill no cell (each pixel the mask lets through falls in one
-            // holding a better date's value) isn't read; one with pixels its mask doesn't cover
-            // is, so they are counted and said as they would be.
-            if let Some(decided) = decided
-                && !keep.as_ref().is_some_and(|k| k.iter().any(Option::is_none))
-            {
-                let lets = |i: usize| keep.as_ref().is_none_or(|k| k.get(i).copied().flatten() == Some(true));
-                if !(0..pixels).any(|i| lets(i) && !decided(cell_of(i))) {
-                    continue;
+            // Cancelled meanwhile (the step itself may have heard it): nothing more asked for.
+            Err(Miss::Need(_)) if run.stop.load(std::sync::atomic::Ordering::Relaxed) => {
+                let done = state.done.take();
+                state.driving = false;
+                drop(state);
+                if let Some(done) = done {
+                    done(Err("cancelled".into()));
                 }
+                return;
             }
-            // The item's pixels with a value that the mask file doesn't cover, and those with a value
-            // in only some of the bands asked for.
-            let mut outside = 0u64;
-            let mut partial = 0u64;
-            let bands = std::iter::once((href, scale, fill)).chain(more.iter().map(|(h, s, f)| (h, s, f)));
-            // Every band's window is read before any pixel goes in, so a cell's bands are the mean of
-            // the same pixels: one with a value in only some of them goes in none (said).
-            let mut reads: Vec<(Vec<f32>, Vec<f32>, (f64, f64))> = Vec::with_capacity(nb);
-            for (b, (bh, (k, o), fill)) in bands.enumerate() {
-                let fill: Vec<f32> = fill.iter().map(|v| *v as f32).collect();
-                // The item's other bands are read on its first band's pixels, the same window.
-                let read = if b == 0 {
-                    cog::read_values_blocking(&info, href, self.level, 0, cols, rows)?
-                } else {
-                    let bi = values_header(bh, &uncancelled())?;
-                    let same = bi.layout.crs == self.crs
-                        && bi.layout.levels.get(self.level).is_some_and(|l| {
-                            (l.width, l.height) == (lv.width, lv.height) && offset_in(&grid, &bi.layout.transform_of(l)) == Some((dx, dy))
-                        });
-                    if !same {
-                        return Err(crate::sources::message_with_address(
-                            bh,
-                            &format!("not on the pixels of its item's {}: assets takes bands of one cell size", self.assets.join(", ")),
-                        ));
-                    }
-                    cog::read_values_blocking(&bi, bh, self.level, 0, cols, rows)?
-                };
-                #[cfg(test)]
-                if let Ok(mut read) = BANDS_READ.lock() {
-                    read.push(bh.clone());
-                }
-                reads.push((read, fill, (*k, *o)));
-            }
-            let pixels = reads.iter().map(|(r, ..)| r.len()).min().unwrap_or(0);
-            for i in 0..pixels {
-                let valued = reads.iter().filter(|(read, fill, _)| read[i].is_finite() && !fill.contains(&read[i])).count();
-                if valued == 0 {
-                    continue;
-                }
-                let clear = match &keep {
-                    None => true,
-                    Some(kept) => match kept.get(i).copied().flatten() {
-                        Some(clear) => clear,
-                        None => {
-                            outside += 1;
-                            false
-                        }
+            Err(Miss::Need(want)) => {
+                // A window's header was read for this step: it is in the store.
+                let info = match &want {
+                    Want::Values(href, ..) => match state.store.get(&Want::Header(href.clone())) {
+                        Some(Ok(Got::Header(info))) => Some(info.clone()),
+                        _ => None,
                     },
+                    Want::Header(_) => None,
                 };
-                if !clear {
-                    continue;
-                }
-                if valued < reads.len() {
-                    partial += 1;
-                    continue;
-                }
-                let cell = cell_of(i);
-                for ((read, _, (k, o)), (sum, count)) in reads.iter().zip(sums.iter_mut().zip(&mut counts)) {
-                    if let (Some(s), Some(n)) = (sum.get_mut(cell), count.get_mut(cell)) {
-                        *s += f64::from(read[i]) * k + o;
-                        *n += 1;
-                    }
-                }
-            }
-            self.partial.fetch_add(partial, std::sync::atomic::Ordering::Relaxed);
-            if outside > 0
-                && let (Ok(mut u), Some((m, _))) = (self.uncovered.lock(), mask)
-            {
-                u.0 += outside;
-                u.1.get_or_insert_with(|| m.clone());
+                drop(state);
+                ask_for(run, want, info);
             }
         }
-        let bands: Vec<Vec<f32>> = sums
+    }
+}
+
+/// Asks for `want` within the read's request context; its answer is stored and the step taken
+/// again.
+#[cfg(test)]
+fn ask_for<T: ReadSteps + 'static>(
+    run: &std::sync::Arc<Stepping<T>>,
+    want: Want,
+    info: Option<std::sync::Arc<crate::render::rustgis_tiles::cog::Info>>,
+) {
+    use crate::render::rustgis_tiles::{cache, cog};
+    let answered = run.clone();
+    let key = want.clone();
+    let answer = move |got: Result<Got, String>| {
+        answered.state().store.insert(key, got);
+        step_on(&answered);
+    };
+    cache::with_optional_still(run.still.clone(), || match want {
+        Want::Header(href) => cog::window_info(&href, Box::new(move |r| answer(r.map(Got::Header)))),
+        Want::Values(href, level, cols, rows) => match info {
+            Some(info) => cog::read_bands_stepped(
+                &info,
+                &href,
+                level,
+                &[0],
+                cols,
+                rows,
+                1,
+                run.stop.clone(),
+                Box::new(move |r| {
+                    let read = r.and_then(|mut bands| bands.pop().ok_or_else(|| "no band was read".to_string()));
+                    answer(read.map(|v| Got::Values(std::sync::Arc::new(v))));
+                }),
+            ),
+            None => answer(Err(format!("{href}: its window was asked for before its header was read"))),
+        },
+    });
+}
+
+#[cfg(test)]
+impl StacCube {
+    /// [`StacCube::read_slice`] with callbacks (#3883): the same slice, its files' reads asked for
+    /// as they are needed. Once `stop` is set nothing more is asked for, and `done` gets
+    /// "cancelled".
+    pub(crate) fn read_slice_with_callbacks(
+        self: &std::sync::Arc<Self>,
+        i: usize,
+        piece: usize,
+        decided: Option<Decided<'static>>,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        done: StepsDone<Option<(std::sync::Arc<rustgis_data::raster::Raster>, usize)>>,
+    ) {
+        match SliceSteps::new(self.clone(), i, piece, decided) {
+            Ok(steps) => read_with_callbacks(steps, stop, done),
+            Err(e) => done(Err(e)),
+        }
+    }
+
+    /// [`TimeCube::clear_share`](super::cube::TimeCube::clear_share) with callbacks (#3883).
+    pub(crate) fn clear_share_with_callbacks(
+        self: &std::sync::Arc<Self>,
+        i: usize,
+        stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+        done: StepsDone<Option<f64>>,
+    ) {
+        // The steps hear Cancel through the read's own stop, between their reads.
+        match ClearSteps::new(self.clone(), i, &NEVER) {
+            Ok(Some(steps)) => read_with_callbacks(steps, stop, done),
+            Ok(None) => done(Ok(None)),
+            Err(e) => done(Err(e)),
+        }
+    }
+}
+
+/// A Cancel never set, for steps that hear theirs elsewhere (a read with callbacks' stop).
+#[cfg(test)]
+static NEVER: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Rows `piece × rows` on of the area at date `i`, read file by file ([`StacCube::read_slice`]):
+/// each file's part of them, its values scaled as its metadata says, a cell the mean of the
+/// pixels read in it (one, or a block of the full images'); a cell no file covers (or none has a
+/// value for) is NaN. `C` is the cube, borrowed when waited for, shared when read with callbacks.
+#[cfg(not(target_arch = "wasm32"))]
+struct SliceSteps<'a, C: std::ops::Deref<Target = StacCube>> {
+    cube: C,
+    i: usize,
+    decided: Option<Decided<'a>>,
+    top: u32,
+    h: u32,
+    /// Each band's cells' sum and count of the pixels read in them.
+    sums: Vec<Vec<f64>>,
+    counts: Vec<Vec<u32>>,
+    /// The area's grid at the level read: a cell is `factor` × `factor` of its pixels.
+    grid: rustgis_data::raster::GeoTransform,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a, C: std::ops::Deref<Target = StacCube>> SliceSteps<'a, C> {
+    fn new(cube: C, i: usize, piece: usize, decided: Option<Decided<'a>>) -> Result<Self, String> {
+        cube.files.get(i).ok_or_else(|| format!("no date {i}"))?;
+        let top = u32::try_from(piece).ok().and_then(|p| p.checked_mul(cube.rows)).filter(|t| *t < cube.height).ok_or("no such piece")?;
+        let h = cube.rows.min(cube.height - top);
+        let f = cube.factor.max(1);
+        let nb = cube.assets.len().max(1);
+        let cells = cube.width as usize * h as usize;
+        let grid = rustgis_data::raster::GeoTransform {
+            pixel_width: cube.transform.pixel_width / f64::from(f),
+            pixel_height: cube.transform.pixel_height / f64::from(f),
+            ..cube.transform
+        };
+        Ok(SliceSteps { i, decided, top, h, sums: vec![vec![0.0f64; cells]; nb], counts: vec![vec![0u32; cells]; nb], grid, cube })
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<C: std::ops::Deref<Target = StacCube> + Send> ReadSteps for SliceSteps<'_, C> {
+    type Out = Option<(std::sync::Arc<rustgis_data::raster::Raster>, usize)>;
+    fn count(&self) -> usize {
+        self.cube.files.get(self.i).map_or(0, Vec::len)
+    }
+    fn step(&mut self, k: usize, reads: &mut dyn SliceReads) -> Result<(), Miss> {
+        let cube = &*self.cube;
+        let Some((href, scale, fill, mask, more)) = cube.files.get(self.i).and_then(|f| f.get(k)) else { return Ok(()) };
+        let (w, h, top, f) = (cube.width, self.h, self.top, cube.factor.max(1));
+        let grid = &self.grid;
+        let (wf, top_f, hf) = (i64::from(w) * i64::from(f), i64::from(top) * i64::from(f), i64::from(h) * i64::from(f));
+        // Cached per address for the process (`with_info`, a failure too, for a while), so a
+        // file's header is fetched once however many pieces and dates read it.
+        let info = reads.header(href)?;
+        if info.layout.crs != cube.crs {
+            return Err(crate::sources::message_with_address(href, "in another coordinate system than the first file").into());
+        }
+        let lv = info
+            .layout
+            .levels
+            .get(cube.level)
+            .ok_or_else(|| crate::sources::message_with_address(href, "has fewer overviews than the first file"))?;
+        let lt = info.layout.transform_of(lv);
+        let (dx, dy) = offset_in(grid, &lt)
+            .ok_or_else(|| crate::sources::message_with_address(href, "on another grid of pixels than the first file"))?;
+        // Averaged, a cell is a block of `f` × `f` of the file's pixels: a tiled file's corner
+        // has to fall on a block's, or the blocks would straddle cells ("nearest" reads its
+        // overview instead). A file in strips has none to take (#2592): a block its corner
+        // cuts takes its pixels from the files on both sides, each counted in the cell's mean.
+        if !info.layout.strips && (dx.rem_euclid(i64::from(f)) != 0 || dy.rem_euclid(i64::from(f)) != 0) {
+            return Err(crate::sources::message_with_address(
+                href,
+                "its pixels don't fall in whole cells of the area: take \"resampling\": \"nearest\"",
+            )
+            .into());
+        }
+        // The piece's columns and rows in the file's pixels, within the file.
+        let (fc0, fc1) = (dx.max(0), (dx + wf).min(i64::from(lv.width)));
+        let (fr0, fr1) = ((dy + top_f).max(0), (dy + top_f + hf).min(i64::from(lv.height)));
+        if fc1 <= fc0 || fr1 <= fr0 {
+            return Ok(());
+        }
+        cube.met.store(true, std::sync::atomic::Ordering::Relaxed);
+        let cols = (fc0 as u32, fc1 as u32);
+        let rows = (fr0 as u32, fr1 as u32);
+        let across = (fc1 - fc0) as usize;
+        let pixels = across * (fr1 - fr0) as usize;
+        // The piece's cell of the window's pixel `i`.
+        let cell_of = |i: usize| {
+            let row = ((fr0 - dy - top_f) as usize + i / across) / f as usize;
+            let col = ((fc0 - dx) as usize + i % across) / f as usize;
+            row * w as usize + col
+        };
+        let decided = self.decided.as_deref();
+        // First: an item whose window's cells all hold a better date's value, its mask file
+        // covering the window (its header says), could fill none and has no pixel to say
+        // outside its mask, so neither its mask nor its bands are read.
+        if let Some(decided) = decided
+            && (0..pixels).all(|i| decided(cell_of(i)))
+            && match (&cube.mask, mask) {
+                (Some(_), Some((m, _))) => {
+                    let (_, _, xs, ys) = cube.mask_place(m, &lt, cols, rows, reads)?;
+                    xs.iter().chain(&ys).all(Option::is_some)
+                }
+                _ => cube.mask.is_none(),
+            }
+        {
+            return Ok(());
+        }
+        // A masked cube's pixels go in only where the same item's mask lets them through.
+        let keep = match (&cube.mask, mask) {
+            (Some(test), Some(m)) => Some(cube.mask_window(m, test, &lt, cols, rows, reads)?),
+            // Every file of a masked cube has its item's mask (cube_files leaves out the items
+            // without one): one that doesn't would let clouds through unsaid.
+            (Some(_), None) => return Err(crate::sources::message_with_address(href, "has no quality band to mask its cells by").into()),
+            _ => None,
+        };
+        // First: an item that could fill no cell (each pixel the mask lets through falls in one
+        // holding a better date's value) isn't read; one with pixels its mask doesn't cover
+        // is, so they are counted and said as they would be.
+        if let Some(decided) = decided
+            && !keep.as_ref().is_some_and(|k| k.iter().any(Option::is_none))
+        {
+            let lets = |i: usize| keep.as_ref().is_none_or(|k| k.get(i).copied().flatten() == Some(true));
+            if !(0..pixels).any(|i| lets(i) && !decided(cell_of(i))) {
+                return Ok(());
+            }
+        }
+        let bands = std::iter::once((href, scale, fill)).chain(more.iter().map(|(h, s, f)| (h, s, f)));
+        // Every band's window is read before any pixel goes in, so a cell's bands are the mean of
+        // the same pixels: one with a value in only some of them goes in none (said).
+        let nb = cube.assets.len().max(1);
+        let mut reads_of: Vec<(std::sync::Arc<Values>, Vec<f32>, (f64, f64))> = Vec::with_capacity(nb);
+        for (b, (bh, (k, o), fill)) in bands.enumerate() {
+            let fill: Vec<f32> = fill.iter().map(|v| *v as f32).collect();
+            // The item's other bands are read on its first band's pixels, the same window.
+            let read = if b == 0 {
+                reads.values(&info, href, cube.level, cols, rows)?
+            } else {
+                let bi = reads.header(bh)?;
+                let same = bi.layout.crs == cube.crs
+                    && bi.layout.levels.get(cube.level).is_some_and(|l| {
+                        (l.width, l.height) == (lv.width, lv.height) && offset_in(grid, &bi.layout.transform_of(l)) == Some((dx, dy))
+                    });
+                if !same {
+                    return Err(crate::sources::message_with_address(
+                        bh,
+                        &format!("not on the pixels of its item's {}: assets takes bands of one cell size", cube.assets.join(", ")),
+                    )
+                    .into());
+                }
+                reads.values(&bi, bh, cube.level, cols, rows)?
+            };
+            #[cfg(test)]
+            if let Ok(mut read) = BANDS_READ.lock() {
+                read.push(bh.clone());
+            }
+            reads_of.push((read, fill, (*k, *o)));
+        }
+        // Every read had: from here the step changes the slice, and can't be taken again.
+        // The item's pixels with a value that the mask file doesn't cover, and those with a value
+        // in only some of the bands asked for.
+        let mut outside = 0u64;
+        let mut partial = 0u64;
+        let pixels = reads_of.iter().map(|(r, ..)| r.0.len()).min().unwrap_or(0);
+        for i in 0..pixels {
+            let valued = reads_of.iter().filter(|(read, fill, _)| read.0[i].is_finite() && !fill.contains(&read.0[i])).count();
+            if valued == 0 {
+                continue;
+            }
+            let clear = match &keep {
+                None => true,
+                Some(kept) => match kept.get(i).copied().flatten() {
+                    Some(clear) => clear,
+                    None => {
+                        outside += 1;
+                        false
+                    }
+                },
+            };
+            if !clear {
+                continue;
+            }
+            if valued < reads_of.len() {
+                partial += 1;
+                continue;
+            }
+            let cell = cell_of(i);
+            for ((read, _, (k, o)), (sum, count)) in reads_of.iter().zip(self.sums.iter_mut().zip(&mut self.counts)) {
+                if let (Some(s), Some(n)) = (sum.get_mut(cell), count.get_mut(cell)) {
+                    *s += f64::from(read.0[i]) * k + o;
+                    *n += 1;
+                }
+            }
+        }
+        cube.partial.fetch_add(partial, std::sync::atomic::Ordering::Relaxed);
+        if outside > 0
+            && let (Ok(mut u), Some((m, _))) = (cube.uncovered.lock(), mask)
+        {
+            u.0 += outside;
+            u.1.get_or_insert_with(|| m.clone());
+        }
+        Ok(())
+    }
+    fn finish(self) -> Result<Self::Out, String> {
+        let cube = &*self.cube;
+        let bands: Vec<Vec<f32>> = self
+            .sums
             .iter()
-            .zip(&counts)
+            .zip(&self.counts)
             .map(|(sum, count)| sum.iter().zip(count).map(|(s, n)| if *n > 0 { (s / f64::from(*n)) as f32 } else { f32::NAN }).collect())
             .collect();
         let transform = rustgis_data::raster::GeoTransform {
-            origin_y: self.transform.origin_y + f64::from(top) * self.transform.pixel_height,
-            ..self.transform
+            origin_y: cube.transform.origin_y + f64::from(self.top) * cube.transform.pixel_height,
+            ..cube.transform
         };
         let r = rustgis_data::raster::Raster::new(
-            &self.label,
-            w,
-            h,
+            &cube.label,
+            cube.width,
+            self.h,
             bands,
             transform,
-            self.crs,
+            cube.crs,
             None,
             rustgis_data::raster::ColorHint::Gray,
             "Float32",
         )
         .map_err(|e| e.to_string())?;
         Ok(Some((std::sync::Arc::new(r), 0)))
+    }
+}
+
+/// Date `i`'s clear share of the area, mask by mask ([`TimeCube::clear_share`]): the share of a
+/// grid of about [`SHARE_PIXELS`] points over the area where some item's mask lets its centre
+/// through. Each mask is read at its level nearest the grid's cells, in bands of rows of about
+/// that many pixels, `cancel` checked between them and heard within each read.
+///
+/// [`TimeCube::clear_share`]: super::cube::TimeCube::clear_share
+#[cfg(not(target_arch = "wasm32"))]
+struct ClearSteps<'a, C: std::ops::Deref<Target = StacCube>> {
+    cube: C,
+    test: super::cube_mask::Test,
+    masks: Vec<Mask>,
+    cancel: &'a std::sync::atomic::AtomicBool,
+    /// The grid's west, top and bottom, its points' spacing, and its size.
+    x0: f64,
+    y1: f64,
+    size: f64,
+    step: (f64, f64),
+    across: u32,
+    down: u32,
+    clear: Vec<bool>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<'a, C: std::ops::Deref<Target = StacCube>> ClearSteps<'a, C> {
+    /// `None` for a cube with no mask, which has no clear share.
+    fn new(cube: C, i: usize, cancel: &'a std::sync::atomic::AtomicBool) -> Result<Option<Self>, String> {
+        let Some(test) = cube.mask.clone() else { return Ok(None) };
+        let files = cube.files.get(i).ok_or_else(|| format!("no date {i}"))?;
+        let masks: Vec<Mask> = files.iter().filter_map(|f| f.3.clone()).collect();
+        let t = &cube.transform;
+        let (x0, x1) = (t.origin_x, t.origin_x + f64::from(cube.width) * t.pixel_width);
+        let (y1, y0) = (t.origin_y, t.origin_y + f64::from(cube.height) * t.pixel_height);
+        let size = (((x1 - x0) * (y1 - y0)).abs() / SHARE_PIXELS).sqrt().max(t.pixel_width.abs());
+        let cells = |a: f64, b: f64| ((b - a).abs() / size).ceil().clamp(1.0, 1e5) as u32;
+        let (across, down) = (cells(x0, x1), cells(y0, y1));
+        // The grid fitted to the area, so every sample's centre is inside it.
+        let step = ((x1 - x0) / f64::from(across), (y1 - y0).abs() / f64::from(down));
+        let clear = vec![false; across as usize * down as usize];
+        Ok(Some(ClearSteps { cube, test, masks, cancel, x0, y1, size, step, across, down, clear }))
+    }
+
+    /// Cancel, said as the run's: a read it cut short says so too.
+    fn heard<T>(&self, r: Result<T, Miss>) -> Result<T, Miss> {
+        match r {
+            Err(Miss::Failed(_)) if self.cancel.load(std::sync::atomic::Ordering::Relaxed) => Err(Miss::Failed("cancelled".into())),
+            r => r,
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl<C: std::ops::Deref<Target = StacCube> + Send> ReadSteps for ClearSteps<'_, C> {
+    type Out = Option<f64>;
+    fn count(&self) -> usize {
+        self.masks.len()
+    }
+    /// Mask `k`: the grid's points it lets through marked clear. Taken again after a read it
+    /// needed, it marks the same points again.
+    fn step(&mut self, k: usize, reads: &mut dyn SliceReads) -> Result<(), Miss> {
+        use super::cube_mask::{nearest, span};
+        use std::sync::atomic::Ordering::Relaxed;
+        let Some((href, stored)) = self.masks.get(k).cloned() else { return Ok(()) };
+        let header = reads.header(&href);
+        let info = self.heard(header)?;
+        if info.layout.crs != self.cube.crs {
+            return Err(crate::sources::message_with_address(&href, "a mask in another coordinate system than its band").into());
+        }
+        let level = level_near(&info.layout, self.size);
+        let Some(lv) = info.layout.levels.get(level) else { return Ok(()) };
+        let mt = info.layout.transform_of(lv);
+        let (sx, sy) = self.step;
+        let (gw, gh) = (self.across, self.down);
+        let xs = nearest(self.x0, sx, (0, gw), mt.origin_x, mt.pixel_width, lv.width);
+        let Some(mc) = span(&xs) else { return Ok(()) };
+        // A band of grid rows reads about SHARE_PIXELS of the mask's pixels.
+        let per_row = f64::from(mc.1 - mc.0) * (sy / mt.pixel_height.abs()).max(1.0);
+        let band = (SHARE_PIXELS / per_row).floor().clamp(1.0, f64::from(gh)) as u32;
+        let mut r = 0;
+        while r < gh {
+            if self.cancel.load(Relaxed) {
+                return Err(Miss::Failed("cancelled".into()));
+            }
+            let next = r.saturating_add(band).min(gh);
+            let ys = nearest(self.y1, -sy, (r, next), mt.origin_y, mt.pixel_height, lv.height);
+            if let Some(mr) = span(&ys) {
+                let read = mask_values(reads, &info, &href, level, mc, mr);
+                let read = self.heard(read)?;
+                let m = &read.0;
+                let across = (mc.1 - mc.0) as usize;
+                for (j, y) in ys.iter().enumerate() {
+                    let Some(y) = y else { continue };
+                    for (kx, x) in xs.iter().enumerate() {
+                        let Some(x) = x else { continue };
+                        let v = m.get((y - mr.0) as usize * across + (x - mc.0) as usize);
+                        if v.is_some_and(|v| !stored.contains(v) && self.test.accepts(*v))
+                            && let Some(c) = self.clear.get_mut((r as usize + j) * gw as usize + kx)
+                        {
+                            *c = true;
+                        }
+                    }
+                }
+            }
+            r = next;
+        }
+        Ok(())
+    }
+    fn finish(self) -> Result<Self::Out, String> {
+        Ok(Some(self.clear.iter().filter(|c| **c).count() as f64 / self.clear.len().max(1) as f64))
     }
 }
 
