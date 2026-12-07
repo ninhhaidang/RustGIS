@@ -1423,7 +1423,7 @@ fn build_library() -> Vec<(&'static str, Source)> {
                 "Sentinel-2 cloudless 2016",
                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg",
                 json!({
-                    "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016)",
+                    "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016); CC BY 4.0",
                     "maxZoom": "15"
                 }),
             ),
@@ -1435,7 +1435,7 @@ fn build_library() -> Vec<(&'static str, Source)> {
                 "Sentinel-2 cloudless 2025 (non-commercial)",
                 "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg",
                 json!({
-                    "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025)",
+                    "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025); CC BY-NC-SA 4.0",
                     "maxZoom": "15"
                 }),
             ),
