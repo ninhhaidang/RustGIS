@@ -3888,6 +3888,11 @@ fn shapefile_complete_chunks_keep_all_rows_order_attributes_and_budget() {
     let source = shp::ShpSource::open_path(&path, "chunks").unwrap();
     let expected = source.read(&Request::all()).unwrap();
     assert!(source.streams_chunks());
+    // The shape and attribute read buffers alone take 2 MiB, before any rows are kept.
+    assert!(matches!(materialize_up_to(&source, 2 << 20, "test budget"), Err(DataError::Format(e)) if e == "test budget"));
+    let (whole, report) = materialize_up_to(&source, 4 << 20, "test budget").unwrap();
+    assert_eq!(whole.features.to_rows(), expected.features);
+    assert!(report.messages.is_empty());
     for budget in [256, 1024, 8192] {
         let mut rows = Vec::new();
         let mut calls = 0;

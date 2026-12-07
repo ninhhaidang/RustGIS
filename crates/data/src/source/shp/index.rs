@@ -454,6 +454,20 @@ impl Index {
         }
         Ok(Self { count: u64::from(count), bounds, unboxed, storage: Storage::Scan { path: path.to_path_buf(), len } })
     }
+    /// Additional workspace for a whole read. The scan opens a new file buffer; the disk
+    /// directory opens its own connection with an 8 MiB page cache and no mmap. Charge the
+    /// smaller of the file and cache, allowing for page bookkeeping and statement memory.
+    pub fn whole_read_workspace(&self) -> usize {
+        match &self.storage {
+            Storage::Disk(disk) => {
+                let cap = 8 << 20;
+                let len = std::fs::metadata(disk._lease.path()).ok().and_then(|m| usize::try_from(m.len()).ok()).unwrap_or(cap);
+                len.min(cap).saturating_mul(2).saturating_add(64 << 10)
+            }
+            Storage::Scan { .. } => crate::memory::allocation_block(BUFFER),
+        }
+    }
+
     /// Complete file-order traversal without holding the shared interaction connection.
     pub fn visit_complete(&self, extent: Option<[f32; 4]>, visit: impl FnMut(u32, Place) -> Result<()>) -> Result<(u64, bool)> {
         match &self.storage {

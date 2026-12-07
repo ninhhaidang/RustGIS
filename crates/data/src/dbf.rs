@@ -341,22 +341,30 @@ fn retype_columns(dbf: &mut [u8], from: u8, to: u8) -> Vec<usize> {
 /// dBASE's reader gives every record the header counts, one for each shape: it passes over a
 /// deleted record, which would pair every later shape with the next record. Only the records the
 /// header counts that the file holds are looked at.
-pub(crate) fn take_deleted(dbf: &mut [u8]) -> Vec<usize> {
+pub(crate) fn take_deleted(dbf: &mut [u8], allowance: usize, too_large: impl FnOnce() -> crate::DataError) -> crate::Result<Vec<usize>> {
     let le16 = |at: usize| Some(usize::from(u16::from_le_bytes([*dbf.get(at)?, *dbf.get(at + 1)?])));
-    let (Some(header_len), Some(record_len)) = (le16(8), le16(10)) else { return Vec::new() };
+    let (Some(header_len), Some(record_len)) = (le16(8), le16(10)) else { return Ok(Vec::new()) };
     let count = dbf.get(4..8).and_then(|b| <[u8; 4]>::try_from(b).ok()).map_or(0, u32::from_le_bytes);
     if record_len == 0 {
-        return Vec::new();
+        return Ok(Vec::new());
     }
-    let Some(body) = dbf.get_mut(header_len..) else { return Vec::new() };
+    let Some(body) = dbf.get_mut(header_len..) else { return Ok(Vec::new()) };
+    let rows = usize::try_from(count).unwrap_or(usize::MAX);
+    let marked = body.chunks_exact(record_len).take(rows).filter(|record| record.first() == Some(&b'*')).count();
+    if crate::memory::allocation_block(marked.saturating_mul(size_of::<usize>())) > allowance {
+        return Err(too_large());
+    }
     let mut deleted = Vec::new();
-    for (k, record) in body.chunks_exact_mut(record_len).take(usize::try_from(count).unwrap_or(usize::MAX)).enumerate() {
-        if let Some(flag) = record.first_mut().filter(|f| **f == b'*') {
-            *flag = b' ';
-            deleted.push(k);
+    if marked != 0 {
+        deleted.try_reserve_exact(marked).map_err(|_| crate::DataError::Format("not enough memory for deleted dBASE records".into()))?;
+        for (k, record) in body.chunks_exact_mut(record_len).take(rows).enumerate() {
+            if let Some(flag) = record.first_mut().filter(|f| **f == b'*') {
+                *flag = b' ';
+                deleted.push(k);
+            }
         }
     }
-    deleted
+    Ok(deleted)
 }
 
 /// A column of a `.dbf` as its header describes it: its name's bytes (up to the first NUL),
