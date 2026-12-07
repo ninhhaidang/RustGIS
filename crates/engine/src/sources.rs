@@ -1415,6 +1415,31 @@ fn build_library() -> Vec<(&'static str, Source)> {
             "Imagery",
             s("service", "EOX Sentinel-2 cloudless", "https://tiles.maps.eox.at/wmts/1.0.0/WMTSCapabilities.xml", json!({"type": "wmts"})),
         ),
+        // Attributions as EOX's WMTS capabilities give them; 2016 is CC BY 4.0, later years CC BY-NC-SA 4.0.
+        (
+            "Imagery",
+            s(
+                "tiles",
+                "Sentinel-2 cloudless 2016",
+                "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg",
+                json!({
+                    "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2016); CC BY 4.0",
+                    "maxZoom": "15"
+                }),
+            ),
+        ),
+        (
+            "Imagery",
+            s(
+                "tiles",
+                "Sentinel-2 cloudless 2025 (non-commercial)",
+                "https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless-2025_3857/default/g/{z}/{y}/{x}.jpg",
+                json!({
+                    "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data 2025); CC BY-NC-SA 4.0",
+                    "maxZoom": "15"
+                }),
+            ),
+        ),
         (
             "Imagery",
             s(

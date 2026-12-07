@@ -1090,11 +1090,12 @@ Data Sources** also opens it) gathers the places data comes from:
   service layer or a STAC collection, **Add With Options…** opens the database, service or STAC
   add dialog on it; on a connection, it opens the kind's add dialog. Right-click a connection to
   edit, test, duplicate, copy its address or remove it.
-- **Library**: well-known public sources: OpenStreetMap tiles, EOX Sentinel-2 cloudless and
-  NASA GIBS (WMTS), USGS imagery, topographic and hydrography maps (ArcGIS), GEBCO bathymetry
-  (WMS), swisstopo's maps and imagery (geo.admin.ch) as WMTS tiles and as a WMS (most of its
-  layers answer Identify), Earth Search and Planetary Computer (STAC), and the Natural Earth
-  sample layers.
+- **Library**: well-known public sources: OpenStreetMap tiles, EOX Sentinel-2 cloudless
+  mosaics (2016 as ready tiles under CC BY 4.0; the latest year for non-commercial use only,
+  and the WMTS service), NASA GIBS (WMTS), USGS imagery, topographic and hydrography maps
+  (ArcGIS), GEBCO bathymetry (WMS), swisstopo's maps and imagery (geo.admin.ch) as WMTS tiles
+  and as a WMS (most of its layers answer Identify), Earth Search and Planetary Computer (STAC),
+  and the Natural Earth sample layers.
 
 A click on a file, a web address, a tile layer or a sample adds it at once. The lists are kept
 with the app's preferences, never in a project. They hold no secrets: a web address loses its
