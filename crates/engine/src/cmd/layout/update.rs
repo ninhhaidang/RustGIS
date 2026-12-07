@@ -197,7 +197,22 @@ pub(in crate::cmd::layout) fn restyle(kind: &ElementKind, p: &Value) -> Result<O
     }
 }
 
+/// `layout.update`. A change that leaves the layout as it was (no key given, nulls, a value it
+/// already has) is no step to undo and leaves the project as saved: the layout is compared before
+/// and after, as only it changes. The copy is of one layout, never of a layer's rows. Not while a
+/// raster waits to give the project its system: the next command that changes the project takes
+/// it, inside that command's step, so this one keeps its step to hold it
+/// ([`crate::cmd::project::first_layer_watch`]).
 pub(in crate::cmd::layout) fn update(s: &mut Session, p: &Value) -> CmdResult {
+    let before = index(s, p).ok().and_then(|li| s.project.layouts.get(li).map(|l| (li, l.clone())));
+    let res = update_element(s, p);
+    if res.is_ok() && s.project.first_layer.pending.is_empty() && before.is_some_and(|(li, l)| s.project.layouts.get(li) == Some(&l)) {
+        s.request_only = true;
+    }
+    res
+}
+
+fn update_element(s: &mut Session, p: &Value) -> CmdResult {
     let id = element_id(p)?;
     // A profile reads its own keys (#2863 part 2), several of them other kinds' too.
     if let Ok(li) = index(s, p)

@@ -240,6 +240,9 @@ mod layout_legend_wrap;
 #[path = "tests/layout_legend_sizes.rs"]
 mod layout_legend_sizes;
 
+#[path = "tests/layout_update_unchanged.rs"]
+mod layout_update_unchanged;
+
 #[path = "tests/layout_report_text.rs"]
 mod layout_report_text;
 
