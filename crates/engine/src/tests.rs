@@ -135,6 +135,7 @@ mod scopes_and_redaction;
 
 #[path = "tests/engine_guards.rs"]
 mod engine_guards;
+mod scaled_in_place;
 #[path = "tests/tiled_files.rs"]
 mod tiled_files;
 
@@ -39961,28 +39962,14 @@ fn a_raster_uploaded_is_in_physical_units() {
     assert_eq!((kept.data_type.as_str(), kept.bands[0].data[3]), ("UInt8", 3.0));
 }
 
-/// A cloud-optimised GeoTIFF read in place keeps its values as stored (its tiles are drawn so),
-/// saved so, and says its scale isn't applied; a window of it is in physical units.
+/// A window of a cloud-optimised GeoTIFF is in physical units (its band's scale applied), and in
+/// its values as stored with `"scaled": false`. Read in place, see `tests::scaled_in_place`.
 #[test]
-fn a_cog_read_in_place_stays_stored_and_a_window_is_scaled() {
+fn a_cog_window_is_in_physical_units() {
     use rustgis_data::raster::cog::{Example, example_with};
     let (base, _) = serve_ranges(example_with(&Example { size: 64, tile: 16, scaled: true, ..Example::default() }));
     let url = format!("{base}/aeti.tif");
     let mut s = Session::new(Project::default());
-    let mark = s.notice_mark();
-    s.run("layer.addUrl", &json!({"url": url, "name": "inplace"})).unwrap();
-    let landed = |s: &Session| s.map().layer_by_name("inplace").and_then(|l| l.raster.as_ref()).is_some_and(|r| r.data.is_some());
-    draw_until(&mut s, landed);
-    let r = s.map().layer_by_name("inplace").unwrap().raster.as_ref().unwrap();
-    assert!(r.in_place && !r.scaled);
-    assert_eq!(r.data.as_ref().unwrap().data_type, "UInt8");
-    let text = serde_json::to_string(&s.project).unwrap();
-    assert!(!text.contains("\"scaled\""), "{text}");
-    let said = s.notices_since(mark);
-    assert!(
-        said.iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale) && n.text.contains("not applied")),
-        "{said:?}"
-    );
     // A window: in physical units. Cell (x, y) holds (x + y) % 256 at full resolution.
     s.run("layer.addUrl", &json!({"url": url, "name": "window", "bbox": [10.0, 45.9, 10.1, 46.0]})).unwrap();
     let w = s.map().layer_by_name("window").unwrap().raster.as_ref().unwrap().data.clone().unwrap();

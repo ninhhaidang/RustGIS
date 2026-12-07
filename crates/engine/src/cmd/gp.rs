@@ -1561,7 +1561,7 @@ fn inputs_of<'a>(
     #[cfg(not(target_arch = "wasm32"))]
     let mut held = Vec::new();
     #[cfg(not(target_arch = "wasm32"))]
-    let rasters = tiled_inputs(&snap.map, spec, params, tiled, &mut messages, &mut held)?;
+    let rasters = tiled_inputs(&snap.map, spec, params, tiled, &mut messages, &mut losses, &mut held)?;
     #[cfg(target_arch = "wasm32")]
     let (rasters, held) = {
         let _ = tiled;
@@ -1601,6 +1601,7 @@ pub(crate) fn tiled_inputs(
     params: &Value,
     tiled: Tiled,
     messages: &mut Vec<String>,
+    losses: &mut Vec<LossMessage>,
     held: &mut Vec<std::sync::Arc<rustgis_data::memory::Holding>>,
 ) -> Result<std::collections::HashMap<String, std::sync::Arc<rustgis_data::raster::Raster>>, String> {
     use rustgis_analysis::ParamKind;
@@ -1664,9 +1665,10 @@ pub(crate) fn tiled_inputs(
             }
             let displayed =
                 l.raster.as_ref().and_then(|r| r.data.as_deref()).ok_or("the raster pixels are unavailable. Use Reload Data")?;
-            let (r, count) = read_tiled(&l.name, path, displayed)?;
+            // In the units the layer holds.
+            let (r, count, lost) = read_tiled(&l.name, path, displayed)?;
             held.push(count);
-            said.push(ReadNote::of(&l.name, &r));
+            said.push(ReadNote::of(&l.name, &r).losses(lost));
             read.insert(key, r);
         }
     }
@@ -1678,6 +1680,7 @@ pub(crate) fn tiled_inputs(
         ));
     }
     messages.extend(tiled_read_notes(&said, "the tool's"));
+    losses.extend(tiled_read_losses(&said));
     Ok(read)
 }
 
@@ -1685,7 +1688,9 @@ pub(crate) fn tiled_inputs(
 /// from the file at the finest level whose part fits `1 / share` of what a run can hold, in its
 /// turn ([`tiled_turn`]), with its count in [`rustgis_data::memory::held`]. On `None`, a
 /// [`read_tiled`] fallback verifies the displayed revision again before reading pixels.
-/// Each batch item reads its own part.
+/// Each batch item reads its own part. In the units `held` is in: in physical units when the
+/// layer's overview was put in them
+/// ([`Raster::applied_scales`](rustgis_data::raster::Raster::applied_scales)).
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_tiled_part(
     name: &str,
@@ -1693,7 +1698,7 @@ pub(crate) fn read_tiled_part(
     part: rustgis_data::raster::Part,
     share: usize,
     held: &rustgis_data::raster::Raster,
-) -> Result<Option<(rustgis_data::raster::PartRead, std::sync::Arc<rustgis_data::memory::Holding>)>, String> {
+) -> Result<Option<TiledPart>, String> {
     let _turn = tiled_turn().map_err(|e| format!("{name}: {e}"))?;
     // Planned in its turn, with what the reads before it hold counted.
     let max = rustgis_data::raster::max_samples() / share.max(1);
@@ -1701,10 +1706,17 @@ pub(crate) fn read_tiled_part(
     let max = PART_SAMPLES.with(std::cell::Cell::get).unwrap_or(max);
     let read =
         rustgis_data::raster::read_path_part(std::path::Path::new(path), part, max, Some(held)).map_err(|e| format!("{name}: {e}"))?;
-    let Some(read) = read else { return Ok(None) };
+    let Some(mut read) = read else { return Ok(None) };
+    let lost = rustgis_map::raster::physical_units(&mut read.raster, !held.applied_scales.is_empty());
     let bytes: usize = read.raster.bands.iter().map(|b| b.data.len().saturating_mul(4)).sum();
-    Ok(Some((read, std::sync::Arc::new(rustgis_data::memory::Holding::of(bytes as u64)))))
+    Ok(Some((read, std::sync::Arc::new(rustgis_data::memory::Holding::of(bytes as u64)), lost)))
 }
+
+/// A part of a raster file read in place ([`read_tiled_part`]), its count in
+/// [`rustgis_data::memory::held`], and what putting it in physical units took away.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type TiledPart =
+    (rustgis_data::raster::PartRead, std::sync::Arc<rustgis_data::memory::Holding>, rustgis_data::raster::ScaleCounts);
 
 /// What a run says of a raster file read in place it read again from its file ([`read_tiled`]):
 /// its layer's name, how many of its values were rounded as it was read, and, read coarser than
@@ -1719,25 +1731,46 @@ pub(crate) struct ReadNote {
     part: Option<(u32, u32)>,
     /// The count of values rounded is at most `rounded`: some were read twice or more.
     at_most: bool,
+    /// Some values were rounded that `rounded` doesn't count: rounded as they were read and again
+    /// as they were scaled, how many isn't known ([`rustgis_data::raster::Raster::rounded_some`]).
+    some: bool,
+    /// What putting its values in physical units took away ([`tiled_read_losses`]).
+    losses: rustgis_data::raster::ScaleCounts,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
 impl ReadNote {
     pub(crate) fn of(name: &str, r: &rustgis_data::raster::Raster) -> ReadNote {
         let overview = r.overview.map(|full| ((r.width, r.height), full));
-        ReadNote { name: name.to_string(), rounded: r.rounded.iter().sum(), overview, part: None, at_most: false }
+        ReadNote {
+            name: name.to_string(),
+            rounded: r.rounded.iter().sum(),
+            overview,
+            part: None,
+            at_most: false,
+            some: r.rounded_some.contains(&true),
+            losses: Default::default(),
+        }
     }
 
     /// Of a part of a file ([`read_tiled_part`]): read from a level `level` pixels in size of the
     /// file's `full` image.
     pub(crate) fn of_part(name: &str, r: &rustgis_data::raster::Raster, level: (u32, u32), full: (u32, u32)) -> ReadNote {
         let overview = r.overview.map(|_| (level, full));
-        ReadNote { name: name.to_string(), rounded: r.rounded.iter().sum(), overview, part: Some((r.width, r.height)), at_most: false }
+        ReadNote {
+            name: name.to_string(),
+            rounded: r.rounded.iter().sum(),
+            overview,
+            part: Some((r.width, r.height)),
+            at_most: false,
+            some: r.rounded_some.contains(&true),
+            losses: Default::default(),
+        }
     }
 
     /// Of a file read at its full size in pieces, `rounded` of its values rounded as they were.
     pub(crate) fn rounded(name: &str, rounded: u64) -> ReadNote {
-        ReadNote { name: name.to_string(), rounded, overview: None, part: None, at_most: false }
+        ReadNote { name: name.to_string(), rounded, overview: None, part: None, at_most: false, some: false, losses: Default::default() }
     }
 
     /// Its count of values rounded is at most the one said when `at_most`: a block read with a
@@ -1746,6 +1779,44 @@ impl ReadNote {
         self.at_most = at_most;
         self
     }
+
+    /// With some values rounded that its count doesn't hold (how many isn't known).
+    pub(crate) fn some(mut self, some: bool) -> ReadNote {
+        self.some = some;
+        self
+    }
+
+    /// With what putting its values in physical units took away.
+    pub(crate) fn losses(mut self, losses: rustgis_data::raster::ScaleCounts) -> ReadNote {
+        self.losses = losses;
+        self
+    }
+}
+
+/// What putting the raster files read in place a run read again in physical units took away
+/// ([`ReadNote::losses`]): one notice of each kind (by code), naming each raster with its count.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) fn tiled_read_losses(read: &[ReadNote]) -> Vec<LossMessage> {
+    // Each raster's counts added up first (a file read a block at a time counts each block).
+    let mut each: Vec<(&str, rustgis_data::raster::ScaleCounts)> = Vec::new();
+    for note in read {
+        match each.iter_mut().find(|(name, _)| *name == note.name) {
+            Some((_, counts)) => *counts = *counts + note.losses,
+            None => each.push((&note.name, note.losses)),
+        }
+    }
+    let mut by: Vec<(LossCode, Vec<String>)> = Vec::new();
+    for (name, counts) in each {
+        for lost in counts.notes() {
+            let Some(code) = lost.loss else { continue };
+            let said = format!("{name} {}", lost.text);
+            match by.iter_mut().find(|(c, _)| *c == code) {
+                Some((_, all)) => all.push(said),
+                None => by.push((code, vec![said])),
+            }
+        }
+    }
+    by.into_iter().map(|(code, all)| LossMessage { code, text: format!("as the file was read for the run: {}", all.join("; ")) }).collect()
 }
 
 /// What a run says of the raster files read in place it read again from their file
@@ -1754,8 +1825,15 @@ impl ReadNote {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn tiled_read_notes(read: &[ReadNote], whose: &str) -> Vec<String> {
     let (mut rounded, mut overviews) = (Vec::new(), Vec::new());
-    for ReadNote { name, rounded: n, overview, part, at_most } in read {
-        if *n > 0 {
+    for ReadNote { name, rounded: n, overview, part, at_most, some, .. } in read {
+        if *some {
+            // Rounded as they were read and again as they were scaled: how many isn't known.
+            rounded.push(if *n > 0 {
+                format!("{name} more than {n}, how many isn't known")
+            } else {
+                format!("{name} some, how many isn't known")
+            });
+        } else if *n > 0 {
             rounded.push(if *at_most { format!("{name} at most {n}") } else { format!("{name} {n}") });
         }
         if let Some(((w, h), (fw, fh))) = overview {
@@ -1780,19 +1858,19 @@ pub(crate) fn tiled_read_notes(read: &[ReadNote], whose: &str) -> Vec<String> {
 /// finest level the run can hold, with its count in [`rustgis_data::memory::held`]: a batch's
 /// read of it while the file is unchanged ([`BATCH_READS`]), else read now, in its turn
 /// ([`tiled_turn`]). The GeoTIFF reader looks at Cancel between its chunks through the progress
-/// probe the run installed.
+/// probe the run installed. In physical units when `displayed`, the layer's overview, is
+/// ([`rustgis_map::raster::physical_units`]), in place on the bands read.
 #[cfg(not(target_arch = "wasm32"))]
-pub(crate) fn read_tiled(
-    name: &str,
-    path: &str,
-    displayed: &rustgis_data::raster::Raster,
-) -> Result<(std::sync::Arc<rustgis_data::raster::Raster>, std::sync::Arc<rustgis_data::memory::Holding>), String> {
+pub(crate) fn read_tiled(name: &str, path: &str, displayed: &rustgis_data::raster::Raster) -> Result<TiledRead, String> {
     let on_disk = std::path::Path::new(path);
     displayed.check_original_file(on_disk).map_err(|e| format!("{name}: {e}"))?;
     let world = rustgis_data::raster::world::beside(on_disk).and_then(|(p, _)| rustgis_data::raster::FileRevision::of(&p));
-    let kept = BATCH_READS.with(|b| b.borrow().as_ref().and_then(|reads| reads.get(path).cloned()));
-    let (r, count) = match kept.filter(|(raster, _, at)| displayed.matches_original_source(raster) && *at == world) {
-        Some((r, count, _)) => (r, count),
+    // In the units the layer holds: a batch's read is used again only in the same units.
+    let scaled = !displayed.applied_scales.is_empty();
+    let key = if scaled { format!("{path}#scaled") } else { path.to_string() };
+    let kept = BATCH_READS.with(|b| b.borrow().as_ref().and_then(|reads| reads.get(&key).cloned()));
+    let (r, count, lost) = match kept.filter(|(raster, _, at, _)| displayed.matches_original_source(raster) && *at == world) {
+        Some((r, count, _, lost)) => (r, count, lost),
         None => {
             #[cfg(test)]
             TILED_READS.with(|n| n.set(n.get() + 1));
@@ -1804,30 +1882,40 @@ pub(crate) fn read_tiled(
                 }
             });
             let _turn = tiled_turn().map_err(|e| format!("{name}: {e}"))?;
-            let r = std::sync::Arc::new(rustgis_data::raster::read_displayed_tiff(on_disk, displayed).map_err(|e| format!("{name}: {e}"))?);
+            let mut r = rustgis_data::raster::read_displayed_tiff(on_disk, displayed).map_err(|e| format!("{name}: {e}"))?;
+            let lost = rustgis_map::raster::physical_units(&mut r, scaled);
+            let r = std::sync::Arc::new(r);
             // Counted as held from before the next run's turn, for as long as anything (this
             // run, the batch) holds it.
             let bytes: usize = r.bands.iter().map(|b| b.data.len().saturating_mul(4)).sum();
             let count = std::sync::Arc::new(rustgis_data::memory::Holding::of(bytes as u64));
             BATCH_READS.with(|b| {
                 if let Some(reads) = b.borrow_mut().as_mut() {
-                    reads.insert(path.to_string(), (r.clone(), count.clone(), world));
+                    reads.insert(key.clone(), (r.clone(), count.clone(), world, lost));
                 }
             });
-            (r, count)
+            (r, count, lost)
         }
     };
-    Ok((r, count))
+    Ok((r, count, lost))
 }
 
+/// A raster file read in place for a run ([`read_tiled`]): the raster, its count in
+/// [`rustgis_data::memory::held`], and what putting it in physical units took away.
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) type TiledRead =
+    (std::sync::Arc<rustgis_data::raster::Raster>, std::sync::Arc<rustgis_data::memory::Holding>, rustgis_data::raster::ScaleCounts);
+
 /// A raster file read in place for a run, its count in [`rustgis_data::memory::held`], which lasts
-/// as long as anything holds it, and the revision of its world file. The raster records the
-/// revisions of the original TIFF and its PAM sidecars.
+/// as long as anything holds it, the revision of its world file (the raster records the
+/// revisions of the original TIFF and its PAM sidecars), and what putting it in physical units
+/// took away ([`rustgis_map::raster::physical_units`]).
 #[cfg(not(target_arch = "wasm32"))]
 type CountedRead = (
     std::sync::Arc<rustgis_data::raster::Raster>,
     std::sync::Arc<rustgis_data::memory::Holding>,
     Option<rustgis_data::raster::FileRevision>,
+    rustgis_data::raster::ScaleCounts,
 );
 
 /// Taken by each read of a raster file read in place for a run ([`tiled_inputs`]): such reads

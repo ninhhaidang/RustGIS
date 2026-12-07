@@ -1713,9 +1713,13 @@ evapotranspiration, stored in tenths of a millimetre, reads as millimetres), and
 range of 32-bit floats, has no value and is said. A band whose values are classes or a colour
 table's indexes, every band of a raster with an alpha band, and a scale of 0 or one that isn't a
 number keep their stored values, and that is said. `"scaled": false` on Add Data and
-`layer.addUrl` keeps the stored values. A cloud-optimised GeoTIFF read in place keeps them too (its
-tiles are drawn as stored), and says so; a window of one (`"bbox"`) is scaled. A raster in a project
-saved before RustGIS applied scales opens as it was, with its stored values. A Zarr store's CF
+`layer.addUrl` keeps the stored values. A raster read in place (a cloud-optimised GeoTIFF by its
+address, a large tiled GeoTIFF on this computer) is scaled too: its overview, the map, identify,
+spectral profiles and the tools that read its file all give the values in physical units, and a
+window of one (`"bbox"`) is scaled as well. A dated series, a data cube's file and embeddings, drawn
+as tile layers, keep their stored values, and say so. A raster in a project saved before RustGIS
+applied scales (to a raster read in place, before it applied them to those) opens as it was, with
+its stored values. A Zarr store's CF
 `scale_factor` and `add_offset` are applied as it is read, as before, whatever `"scaled"` says.
 Exporting a raster opened from an overview writes that overview; the results of adding and of
 exporting it (`layer.addData`, `share.exportRaster`) give the full size as `overviewOf`, so scripts

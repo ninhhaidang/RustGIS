@@ -48,6 +48,8 @@ pub(crate) struct Samples {
     pub values: Vec<Option<f64>>,
     pub rounded: usize,
     pub name: String,
+    /// What putting the samples in physical units took away.
+    pub scaled: rustgis_data::raster::ScaleCounts,
 }
 #[derive(Clone)]
 struct Prepared {
@@ -81,6 +83,8 @@ struct Plan {
     path: String,
     raster: Option<Arc<rustgis_data::raster::Raster>>,
     paste: Option<super::clipboard_source::Seed>,
+    /// In the units of the surface's overview, as identify gives them.
+    units: crate::cmd::raster::InUnits,
 }
 pub(super) fn check_size(n: usize) -> Result<(), String> {
     let limit = rustgis_data::memory::planned(1 << 20, 32 << 20, 1) / 128;
@@ -101,7 +105,7 @@ fn plan(s: &Session, target: Option<u32>, crs: Crs, points: Vec<Option<Coord>>) 
             surface_id: layer.id,
             crs,
             points,
-            samples: Samples { values: Vec::new(), rounded: 0, name: layer.name.clone() },
+            samples: Samples { values: Vec::new(), rounded: 0, name: layer.name.clone(), scaled: Default::default() },
             paste: None,
             #[cfg(not(target_arch = "wasm32"))]
             file: None,
@@ -112,6 +116,7 @@ fn plan(s: &Session, target: Option<u32>, crs: Crs, points: Vec<Option<Coord>>) 
         ),
         raster: raster.data.clone(),
         paste: None,
+        units: crate::cmd::raster::InUnits::of(raster.data.as_deref()),
     })
 }
 fn prospective(s: &Session, command: &str, p: &Value) -> Result<Plan, String> {
@@ -215,7 +220,7 @@ pub(super) fn sample(s: &mut Session, id: u32, points: Vec<Option<Coord>>) -> Re
         return Ok(None);
     }
     if !points.iter().any(Option::is_some) {
-        return Ok(Some(Samples { values: vec![None; points.len()], rounded: 0, name: layer.name.clone() }));
+        return Ok(Some(Samples { values: vec![None; points.len()], rounded: 0, name: layer.name.clone(), scaled: Default::default() }));
     }
     if layer.raster.as_ref().and_then(|r| r.data.as_ref()).is_none() {
         return Err("the elevation surface pixels are not loaded; reload it or choose another surface".into());
@@ -322,6 +327,8 @@ impl Plan {
         self.prepared.crs.to(original.crs)
     }
     fn accept(&mut self, point: Option<cog::Point>) {
+        let point = point.map(|p| self.units.point(p));
+        self.prepared.samples.scaled = self.units.counts();
         self.prepared.samples.rounded += usize::from(point.as_ref().and_then(|p| p.rounded.first()).copied().unwrap_or(false));
         self.prepared.samples.values.push(point.and_then(|p| p.values.first().copied().flatten()).filter(|z| z.is_finite()).map(f64::from));
     }

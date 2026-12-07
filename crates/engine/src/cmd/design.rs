@@ -459,6 +459,9 @@ fn apply_core<B: AsPrior>(
             );
         }
     }
+    if let Some(samples) = &samples {
+        crate::cmd::raster::say_scaled(s, &samples.name, samples.scaled, false);
+    }
     if let Some(samples) = samples
         && samples.rounded > 0
     {

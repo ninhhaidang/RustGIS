@@ -884,6 +884,13 @@ pub fn tile_scalings(layout: &Layout, sidecar: Option<&super::pam::Pam>) -> Vec<
         .collect()
 }
 
+/// [`tile_scalings`] of a file read in place, with the `.aux.xml` sidecar its layout was read
+/// with (if any): the scale and offset each band's values are put in physical units with, as a
+/// raster read whole from the file is.
+pub fn layout_scalings(layout: &Layout) -> Vec<Option<super::pam::Scaling>> {
+    tile_scalings(layout, layout.sidecar.as_deref())
+}
+
 /// [`decode_tile_counted`], with each band's values scaled by `scalings` (by band of the file,
 /// from 0, [`tile_scalings`]; empty for the values as stored), as
 /// [`super::Raster::to_physical`] scales a raster read from the file: a value that lands on the
@@ -1108,6 +1115,8 @@ pub struct Example {
     /// Without `classes` or `wavelengths`: band 1's scale, 0.1, in GDAL's metadata (its only
     /// item there), as WaPOR's files give theirs.
     pub scaled: bool,
+    /// With `scaled`: band 1's scale in place of 0.1.
+    pub scale: Option<f64>,
 }
 
 impl Default for Example {
@@ -1136,6 +1145,7 @@ impl Default for Example {
             strips: false,
             global: None,
             scaled: false,
+            scale: None,
         }
     }
 }
@@ -1297,7 +1307,8 @@ pub fn example_with(e: &Example) -> Vec<u8> {
                 let items: String = (0..nb).map(|b| format!(r#"<Item name="wavelength" sample="{b}">{}</Item>"#, 400 + 100 * b)).collect();
                 t.push((42112, V::A([format!("<GDALMetadata>{items}</GDALMetadata>").as_bytes(), b"\0"].concat())));
             } else if e.scaled {
-                let xml = r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">0.1</Item></GDALMetadata>"#;
+                let scale = e.scale.unwrap_or(0.1);
+                let xml = format!(r#"<GDALMetadata><Item name="SCALE" sample="0" role="scale">{scale}</Item></GDALMetadata>"#);
                 t.push((42112, V::A([xml.as_bytes(), b"\0"].concat())));
             }
         }

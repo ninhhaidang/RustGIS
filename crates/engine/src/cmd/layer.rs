@@ -27,7 +27,7 @@ pub fn commands() -> Vec<C> {
     vec![
         C::new("layer.addData", "Add Data", "Home › Add", add_data).inputs(add_data_inputs).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
             .read_ahead("Add Data", false, |_, p, _| Ok(with_style_beside_ahead(p, add_data_ahead(p)).into()))
-            .params(r#"{"path": string, "name"?: "string; for a PDF opened as its layers, the group's (its layers keep the PDF's names)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo, a GeoTIFF or a GeoPDF, as a picture with no coordinates), "crs"?: "EPSG:… (or WKT) for Shapefile coordinates (overrides .prj), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place keeps its values as stored either way, and says so"}"#),
+            .params(r#"{"path": string, "name"?: "string; for a PDF opened as its layers, the group's (its layers keep the PDF's names)", "layer"?: "GeoPackage, GDAL, DuckDB or DXF layer, or a PDF's page number (the first when left out or blank)", "pdfLayers"?: "bool: a PDF page with layers (optional content groups) as a group of them, one raster each, true by default; false opens the page as one picture", "paperSpace"?: "bool: a DXF's layout entities too", "blocks"?: "bool: a DXF's block (图块) contents, true by default", "stream"?: "bool: true links the file instead of copying it (read in place, a view at a time; the project keeps its path, not its features), false copies it into the project; left out, decided by its size or feature count", "as"?: "scan" (a TIFF, PNG, JPEG or PDF page, even a photo, a GeoTIFF or a GeoPDF, as a picture with no coordinates), "crs"?: "EPSG:… (or WKT) for Shapefile coordinates (overrides .prj), a CSV, a DXF (which never says), a CityJSON or CityGML model (it replaces the system a model file names; in a zip, it is used for a model naming none RustGIS knows), or a GDAL or DuckDB file that doesn't say (GDAL takes an authority code such as EPSG:2263 or the exact names WGS84, WGS72, NAD27, NAD83, not WKT or a file)", "encoding"?: "dBASE text code page name or number (such as Shift_JIS or 932), overriding .cpg and the DBF language driver, for Shapefiles and .dbf tables, including in ZIP", "x"?: "CSV or workbook x/longitude column (in a zip, for each CSV and workbook member that has it)", "y"?: "CSV or workbook y/latitude column (as x)", "wkt"?: "CSV or workbook WKT geometry column (as x)", "delimiter"?: ","|";"|"\\t"|"|", "fields"?: "[column names]: of a Parquet file with no geometry column (a standalone table), read only these, in this order (the others are never decoded)", "qgisStyle"?: "bool: a QGIS style (.qml) of the file's base name beside it (roads.qml beside roads.shp) is applied to the layers it adds, as QGIS applies it, true by default; false leaves it unapplied; in the browser, where a picked file has no folder to look in, a .qml picked with the file is given to layer.addDataBytes or addDataText as qgisStyleText", "scaled"?: "bool: a raster's bands with a scale and offset (in its GDAL metadata or a .aux.xml sidecar) have them applied, so its values are in the units the file says they mean (Float32), true by default; false keeps the values as stored. A raster read in place is scaled too (its overview, the map, identify and tools); a dated series, a data cube's file and embeddings keep their stored values, and say so"}"#),
         C::new("layer.addPhotos", "Add Photos", "Home › Add", add_photos).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files)).params(
             r#"{"paths"?: [JPEG photo files], "folder"?: "a folder of photos (every JPEG in it)", "name"?: "the layer (default Photos; photos join it when it exists)"}"#,
         ),
@@ -6825,8 +6825,15 @@ pub(crate) fn add_cog_with(s: &mut Session, p: &Value, url: &str, strict: bool, 
     look.cube |= b(p, "cube") == Some(true);
     let dated = rustgis_data::time::is_template(file) || ["start", "end", "unit", "interval", "dates"].iter().any(|k| given(k).is_some());
     if !dated && !look.aef && !look.cube {
-        return add_in_place(s, name, file, &look, strict, b(p, "zoom"), probed, anonymous);
+        return add_in_place(s, name, file, &look, strict, b(p, "zoom"), probed, anonymous, scaled(p));
     }
+    // A tile layer's tiles are drawn as stored, its stretch and range in stored units: said
+    // when its band scales aren't applied ([`cog_tile_losses`]).
+    scaled_ignored(
+        s,
+        p,
+        "scaled was ignored because a dated series, a data cube's file and embeddings are drawn with their values as stored",
+    );
     let url = crate::render::rustgis_tiles::cog::with_look(url, &look);
     let mut q = json!({"url": url, "kind": "cog", "name": name, "top": true});
     // A dated address's span and steps (see map.addTiles).
@@ -6966,7 +6973,8 @@ pub(crate) fn cog_tile_losses(info: &crate::render::rustgis_tiles::cog::Info) ->
 /// view read as the map draws. A look at the address's end (`#bands=…&range=…`) is its style.
 /// `zoom` is the adding command's `"zoom"`:
 /// `Some(true)` frames it, `Some(false)` keeps the view, `None` frames it only as the first content
-/// on an empty map. `probed` is [`add_cog`]'s.
+/// on an empty map. `probed` is [`add_cog`]'s. `scaled` puts its values in physical units
+/// ([`RasterLayer::scaled`](rustgis_map::raster::RasterLayer::scaled)).
 #[expect(clippy::too_many_arguments, reason = "in-place COG helper mirrors add_cog_with options")]
 fn add_in_place(
     s: &mut Session,
@@ -6977,6 +6985,7 @@ fn add_in_place(
     zoom: Option<bool>,
     probed: bool,
     anonymous: bool,
+    scaled: bool,
 ) -> CmdResult {
     use crate::render::rustgis_tiles::cog;
     // Judged as an address a project keeps is (a host, no spaces, not too long) before it is read.
@@ -6990,18 +6999,20 @@ fn add_in_place(
     let fetch_file = crate::service_logins::fetch_url(anonymous, file);
     #[cfg(not(target_arch = "wasm32"))]
     let layer = if strict && s.in_place_wait {
-        rustgis_map::raster::RasterLayer::in_place(cog::raster::overview_blocking(&fetch_file)?, file).with_anonymous(anonymous)
+        let mut overview = cog::raster::overview_blocking(&fetch_file)?;
+        rustgis_map::raster::physical_units(&mut overview, scaled);
+        rustgis_map::raster::RasterLayer::in_place(overview, file).with_anonymous(anonymous).with_scaled(scaled)
     } else if strict {
-        let mut layer = rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous);
+        let mut layer = rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous).with_scaled(scaled);
         let _ = layer.begin_reload();
         layer
     } else {
-        rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous)
+        rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous).with_scaled(scaled)
     };
     #[cfg(target_arch = "wasm32")]
     let layer = {
         let _ = strict;
-        let mut layer = rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous);
+        let mut layer = rustgis_map::raster::RasterLayer::unread_in_place(file).with_anonymous(anonymous).with_scaled(scaled);
         let _ = layer.begin_reload();
         layer
     };

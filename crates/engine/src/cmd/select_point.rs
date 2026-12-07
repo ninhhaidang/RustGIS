@@ -13,11 +13,16 @@ pub(super) fn key(p: &Value) -> String {
 pub(super) struct Prepared {
     pub(super) info: Value,
     sources: Vec<Source>,
+    /// What putting the values read in physical units took away, by layer.
+    scaled: Vec<(String, rustgis_data::raster::ScaleCounts)>,
 }
 struct Pick {
     id: u32,
+    layer: String,
     path: String,
     names: Vec<String>,
+    /// How its values are put in the units of the layer's overview.
+    units: crate::cmd::raster::InUnits,
     #[cfg(not(target_arch = "wasm32"))]
     raster: Option<Arc<rustgis_data::raster::Raster>>,
 }
@@ -41,6 +46,7 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
         let raster = layer.raster.as_ref().ok_or("no raster")?;
         picks.push(Pick {
             id,
+            layer: layer.name.clone(),
             path: crate::service_logins::fetch_url(
                 s.web_logins.is_anonymous() || layer.anonymous || raster.anonymous,
                 raster.path.as_deref().ok_or("the in-place raster has no source file")?,
@@ -48,16 +54,24 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
             #[cfg(not(target_arch = "wasm32"))]
             raster: raster.data.clone(),
             names: raster.data.as_ref().map(|r| r.bands.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(),
+            units: crate::cmd::raster::InUnits::of(raster.data.as_deref()),
         });
         sources.push(Source::capture(s, id)?);
     }
-    Ok(Plan { prepared: Prepared { info, sources }, picks, at: Coord::new(f(p, "lon").unwrap_or(0.), f(p, "lat").unwrap_or(0.)) })
+    Ok(Plan {
+        prepared: Prepared { info, sources, scaled: Vec::new() },
+        picks,
+        at: Coord::new(f(p, "lon").unwrap_or(0.), f(p, "lat").unwrap_or(0.)),
+    })
 }
 
 impl Prepared {
     pub(super) fn land(self, s: &mut Session) -> CmdResult {
         if self.sources.iter().any(|source| !source.current(s)) {
             return Err("the identified raster changed while its pixel was being read; identify again".into());
+        }
+        for (layer, counts) in &self.scaled {
+            crate::cmd::raster::say_scaled(s, layer, *counts, false);
         }
         let values =
             self.info.get("results").and_then(Value::as_array).map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(&self.info));
@@ -79,7 +93,10 @@ impl Prepared {
         }
         Ok(self.info)
     }
-    fn answer(&mut self, pick: &Pick, answer: Result<Option<cog::Point>, String>) {
+    fn answer(&mut self, pick: &mut Pick, answer: Result<Option<cog::Point>, String>) {
+        let answer = answer.map(|p| p.map(|p| pick.units.point(p)));
+        self.scaled.push((pick.layer.clone(), pick.units.counts()));
+        let pick = &*pick;
         fn set(value: &mut Value, pick: &Pick, answer: &Result<Option<cog::Point>, String>) {
             if value["layerId"].as_u64() != Some(u64::from(pick.id)) || value["pixelState"] != "pending" {
                 return;
@@ -120,7 +137,7 @@ impl Plan {
     #[cfg(not(target_arch = "wasm32"))]
     pub(super) fn read(mut self) -> Result<Prepared, String> {
         rustgis_data::progress::begin(self.picks.len());
-        for pick in &self.picks {
+        for pick in &mut self.picks {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let path = pick.path.clone();
             let answer = match &pick.raster {
@@ -143,7 +160,7 @@ impl Plan {
     }
     #[cfg(target_arch = "wasm32")]
     pub(super) fn read_async(mut self, done: Box<dyn FnOnce(Result<Prepared, String>) + Send>) {
-        let Some(pick) = self.picks.pop() else {
+        let Some(mut pick) = self.picks.pop() else {
             done(Ok(self.prepared));
             return;
         };
@@ -153,7 +170,7 @@ impl Plan {
             path,
             at,
             Box::new(move |answer| {
-                self.prepared.answer(&pick, answer);
+                self.prepared.answer(&mut pick, answer);
                 self.read_async(done);
             }),
         );

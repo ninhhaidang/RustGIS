@@ -215,6 +215,8 @@ struct Scan {
     count: u64,
     rounded: u64,
     checks: u8,
+    /// In the units of the layer's overview, as identify gives them.
+    units: crate::cmd::raster::InUnits,
 }
 impl Scan {
     fn start(plan: Plan, info: Arc<cog::Info>) -> Result<Self, String> {
@@ -225,7 +227,9 @@ impl Scan {
         let reader = cog::area::Reader::new(info.clone(), plan.path.clone())?;
         let planning = Some(Planning::new(&plan)?);
         let setup = rasterops::ZonalSetup::new(&plan.raster, plan.crs)?;
+        let units = crate::cmd::raster::InUnits::of(Some(&plan.raster));
         Ok(Self {
+            units,
             sums: vec![0.; plan.raster.band_count()],
             plan,
             info,
@@ -284,7 +288,8 @@ impl Scan {
         }
     }
     #[cfg(not(target_arch = "wasm32"))]
-    fn answer(&mut self, tile: cog::area::Tile) -> Result<(), String> {
+    fn answer(&mut self, mut tile: cog::area::Tile) -> Result<(), String> {
+        self.units.raster(&mut tile.raster, &self.info.layout);
         let (sums, n, rounded) =
             self.setup
                 .sums_in(&tile.raster, &self.plan.rings, (&self.info.layout.transform, tile.origin), &|b, i| tile.rounded_at(b, i))?;
@@ -310,7 +315,7 @@ impl Scan {
             value["wavelengths"] = json!(self.plan.raster.bands.iter().map(|b| b.wavelength).collect::<Vec<_>>());
             value["wavelengthUnit"] = json!("nm");
         }
-        Ok(spectral_point::Prepared::zone(self.plan.source, self.plan.identity, self.plan.name, value, self.rounded))
+        Ok(spectral_point::Prepared::zone(self.plan.source, self.plan.identity, self.plan.name, value, self.rounded, self.units.counts()))
     }
 }
 impl Plan {
@@ -543,7 +548,13 @@ fn pump(shared: &Arc<Mutex<Pending>>) {
                 let scheduler = {
                     let mut state = pending.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                     match cache::check_still(&state.still).and(answer) {
-                        Ok(tile) => state.reducing = Some(Reducing::new(tile)),
+                        Ok(mut tile) => {
+                            // In the units of the layer's overview, as identify gives them.
+                            if let Some(scan) = state.scan.as_mut() {
+                                scan.units.raster(&mut tile.raster, &scan.info.layout);
+                            }
+                            state.reducing = Some(Reducing::new(tile));
+                        }
                         Err(error) => state.error = Some(error),
                     }
                     state.waiting = false;

@@ -949,6 +949,14 @@ pub(super) fn is_ycbcr_jpeg<R: Read + Seek>(dec: &mut Decoder<R>) -> bool {
     matches!(dec.colortype(), Ok(ColorType::YCbCr(_))) && dec.find_tag_unsigned::<u16>(Tag::Compression).ok().flatten() == Some(7)
 }
 
+/// Bits per sample of the GeoTIFF at `path`'s first image (the most of any sample): the width its
+/// samples are decoded at, whatever type they are held as once read. `None` when it can't be read.
+pub(crate) fn sample_bits(path: &std::path::Path) -> Option<u16> {
+    let file = std::io::BufReader::new(std::fs::File::open(path).ok()?);
+    let mut dec = Decoder::new(reader(file).ok()?).ok()?.with_limits(Limits::default());
+    Some(bits(&mut dec))
+}
+
 /// Bits per sample of the current image (the most of any sample).
 fn bits<R: Read + Seek>(dec: &mut Decoder<R>) -> u16 {
     // A missing BitsPerSample is 1, the TIFF default, as the decoder reads it.

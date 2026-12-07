@@ -328,6 +328,11 @@ pub struct Window {
     /// Tiles in it couldn't be read lately (other levels stand in for them, and they are asked
     /// for again when their wait is over).
     pub failed: bool,
+    /// The scale and offset of each band read, in the order asked for, as the header the window
+    /// was read with gives them ([`rustgis_data::raster::cog::layout_scalings`]): `None` for a band
+    /// without one. A reader putting its values in physical units scales by these, so a file
+    /// rewritten since its layer was read is drawn as it now says.
+    pub scalings: Vec<Option<rustgis_data::raster::pam::Scaling>>,
 }
 
 /// Tiles whose read failed lately, and until when they aren't asked for again ([`RETRY`] after, or
@@ -417,7 +422,7 @@ fn remember_failed(f: &mut HashMap<FailedKey, Instant>, key: FailedKey, until: I
 /// goes up as each lands, so the map is drawn again.
 pub fn window(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands: &[usize], color: ColorHint) -> Result<Window, String> {
     let file = split(url).0;
-    let Some(info) = super::info(file)? else { return Ok(Window { raster: None, pending: true, failed: false }) };
+    let Some(info) = super::info(file)? else { return Ok(Window { raster: None, pending: true, failed: false, scalings: Vec::new() }) };
     window_with_info(&info, file, level, cols, rows, bands, color)
 }
 
@@ -539,7 +544,9 @@ pub fn window_with_info(
     raster.sample_bits = info.layout.sample_bits;
     info.remote.check()?;
     crate::cache::check_still(&still)?;
-    Ok(Window { raster: Some(raster), pending, failed: waiting })
+    let all = rustgis_data::raster::cog::layout_scalings(&info.layout);
+    let scalings = bands.iter().map(|b| all.get(*b).copied().flatten()).collect();
+    Ok(Window { raster: Some(raster), pending, failed: waiting, scalings })
 }
 
 /// A part of a window a chunk not kept leaves empty: the band (its place among those read), and
