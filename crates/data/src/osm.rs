@@ -1014,7 +1014,7 @@ fn read_with_limits(file_name: &str, bytes: &[u8], text_limit: usize, min_ref_co
             if over_copy_limit == 1 { "relation left out because its member ways" } else { "relations left out because their member ways" };
         report.messages.push(crate::loss::Note::loss(
             crate::loss::LossCode::DroppedOverLimit,
-            format!("{over_copy_limit} OSM {subject} would pass the limit of {copy_limit} node references copied into multipolygons ({REF_COPIES_PER_WAY_REF} times those the ways hold; use a smaller extract)"),
+            format!("{over_copy_limit} OSM {subject} would pass the limit of {copy_limit} node references copied into multipolygons (use a smaller extract)"),
         ));
     }
     if short_ways > 0 {
@@ -1579,7 +1579,7 @@ pub(crate) mod tests {
         assert_eq!(
             layers[0].1.messages.texts().collect::<Vec<_>>(),
             [format!(
-                "1 OSM relation left out because its member ways would pass the limit of {limit} node references copied into multipolygons (16 times those the ways hold; use a smaller extract)"
+                "1 OSM relation left out because its member ways would pass the limit of {limit} node references copied into multipolygons (use a smaller extract)"
             )]
         );
         assert_eq!(layers[0].1.messages[0].loss, Some(crate::loss::LossCode::DroppedOverLimit));
