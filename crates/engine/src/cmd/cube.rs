@@ -132,6 +132,171 @@ pub trait TimeCube: Send + Sync {
     fn assets(&self) -> &[String] {
         &[]
     }
+    /// Its reads with callbacks, for the browser, which can't wait for a read (#3883): a STAC
+    /// cube's. `None` for a cube whose slices are had at once (a stack of layers), which a run
+    /// reads in turn.
+    fn with_callbacks(self: Arc<Self>) -> Option<Arc<dyn CubeCallbacks>> {
+        None
+    }
+}
+
+/// What a run given back later is handed: its result, or why it couldn't be had.
+pub type Then<T> = Box<dyn FnOnce(Result<T, String>) + Send>;
+
+/// The Cancel of a run with callbacks ([`Stop`](super::stac::Stop)).
+pub use super::stac::Stop;
+
+/// A cube's reads with callbacks ([`TimeCube::with_callbacks`], #3883): those of
+/// [`TimeCube::slice_of`], [`TimeCube::first_slice_of`] and [`TimeCube::clear_share`], each
+/// answered later. Once `stop` is set, nothing more is asked for and the read ends as "cancelled".
+pub trait CubeCallbacks: Send + Sync {
+    /// Date `i`'s piece `piece`, leaving out the cells `decided` says (first's), when given.
+    fn read_slice(
+        self: Arc<Self>,
+        i: usize,
+        piece: usize,
+        decided: Option<Box<dyn Fn(usize) -> bool + Send + Sync>>,
+        stop: Arc<Stop>,
+        done: Then<Option<(Arc<Raster>, usize)>>,
+    );
+    /// Date `i`'s clear share of the area.
+    fn clear_share(self: Arc<Self>, i: usize, stop: Arc<Stop>, done: Then<Option<f64>>);
+}
+
+/// Reads `count` things one after another with callbacks (#3883): `read(k, then)` asks for the
+/// `k`th, and once it answers `place(k, got)` takes it, then the next is asked for. A read answered
+/// at once is taken in place, without nesting. `done` gets the first error, or "cancelled" once
+/// `stop` is set (nothing more is asked for then).
+fn each_with_callbacks<T: Send + 'static>(
+    count: usize,
+    stop: Arc<Stop>,
+    read: Box<dyn FnMut(usize, Then<T>) + Send>,
+    place: Box<dyn FnMut(usize, T) -> Result<(), String> + Send>,
+    done: Then<()>,
+) {
+    let each = Arc::new(std::sync::Mutex::new(Each {
+        k: 0,
+        count,
+        read: Some(read),
+        place,
+        got: None,
+        waiting: false,
+        driving: true,
+        done: Some(done),
+    }));
+    drive_each(&each, &stop);
+}
+
+/// [`each_with_callbacks`] under way.
+struct Each<T> {
+    /// The read under way, or the next.
+    k: usize,
+    count: usize,
+    /// Let go while a read is asked for, so the lock isn't held across it.
+    read: Option<Box<dyn FnMut(usize, Then<T>) + Send>>,
+    place: Box<dyn FnMut(usize, T) -> Result<(), String> + Send>,
+    /// The read under way's answer, once it has come.
+    got: Option<Result<T, String>>,
+    waiting: bool,
+    /// Someone is taking the steps: an answer that comes then only leaves itself for them.
+    driving: bool,
+    done: Option<Then<()>>,
+}
+
+/// Takes [`Each`]'s steps until a read is under way or it ends.
+fn drive_each<T: Send + 'static>(each: &Arc<std::sync::Mutex<Each<T>>>, stop: &Arc<Stop>) {
+    let lock = || each.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let end = |mut st: std::sync::MutexGuard<'_, Each<T>>, r: Result<(), String>| {
+        let done = st.done.take();
+        drop(st);
+        if let Some(done) = done {
+            done(r);
+        }
+    };
+    loop {
+        let mut st = lock();
+        if let Some(got) = st.got.take() {
+            st.waiting = false;
+            let k = st.k;
+            let placed = got.and_then(|t| (st.place)(k, t));
+            if let Err(e) = placed {
+                return end(st, Err(if stop.is_stopped() { "cancelled".into() } else { e }));
+            }
+            st.k += 1;
+        }
+        if st.waiting {
+            // Its answer takes the next step.
+            st.driving = false;
+            return;
+        }
+        if st.done.is_none() {
+            return;
+        }
+        if stop.is_stopped() {
+            return end(st, Err("cancelled".into()));
+        }
+        if st.k >= st.count {
+            return end(st, Ok(()));
+        }
+        let k = st.k;
+        st.waiting = true;
+        let Some(mut read) = st.read.take() else { return end(st, Err("a read was asked for twice".into())) };
+        drop(st);
+        let (me, heard) = (each.clone(), stop.clone());
+        read(
+            k,
+            Box::new(move |got| {
+                let mut st = me.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                st.got = Some(got);
+                let take = !st.driving;
+                st.driving = true;
+                drop(st);
+                if take {
+                    drive_each(&me, &heard);
+                }
+            }),
+        );
+        lock().read = Some(read);
+    }
+}
+
+/// [`cube_from`] with callbacks (#3883): a STAC collection's cube built with its reads answered
+/// later ([`stac_cube_with_callbacks`](super::stac::stac_cube_with_callbacks)), `done` given it and
+/// what building it had to say, a warning or not each; any other cube is had at once.
+pub fn cube_with_callbacks(
+    s: &mut Session,
+    p: &Value,
+    needs: Needs,
+    stop: Arc<Stop>,
+    done: Then<(Arc<dyn TimeCube>, Vec<(String, bool)>)>,
+) {
+    let collection = (|| -> Result<bool, String> {
+        date_list(p)?;
+        let collection = matches!(cube_choice(s, p)?, CubeChoice::Collection);
+        if collection {
+            many_bands(p, needs)?;
+        }
+        Ok(collection)
+    })();
+    match collection {
+        Err(e) => done(Err(e)),
+        Ok(true) => super::stac::stac_cube_with_callbacks(
+            s,
+            p,
+            stop,
+            Box::new(move |r| done(r.map(|(cube, said)| (Arc::new(cube) as Arc<dyn TimeCube>, said)))),
+        ),
+        Ok(false) => done(cube_from(s, p, needs).map(|cube| (cube.into(), Vec::new()))),
+    }
+}
+
+/// Whether `"assets"`, several bands, can be asked of a collection's cube for `needs`: a summary's,
+/// not a trend's.
+fn many_bands(p: &Value, needs: Needs) -> Result<(), String> {
+    if p.get("assets").is_some_and(|a| !a.is_null()) && needs.ordered {
+        return Err(format!("a {} is of one band: give \"asset\", not \"assets\"", needs.what));
+    }
+    Ok(())
 }
 
 /// `outputs` with what reading the cube's slices said ([`TimeCube::lost`]) on the first of them:
@@ -591,7 +756,7 @@ const CELL_PARTS: usize = 100;
 /// A trend over a cube, prepared on the session and computed anywhere with [`TrendRun::run`]:
 /// the desktop app runs it on a thread of its own, with progress and Cancel.
 pub struct TrendRun {
-    cube: Box<dyn TimeCube>,
+    cube: Arc<dyn TimeCube>,
     steps: Vec<usize>,
     test: Test,
     alpha: f64,
@@ -646,6 +811,89 @@ impl TrendRun {
     /// by piece, the outputs put together row by row. `done` counts the slices read, and the last
     /// unit once the cells are done; `cancel` stops it between slices or rows.
     pub fn run(&self, cancel: &AtomicBool, done: &AtomicUsize) -> Result<Vec<Raster>, String> {
+        let mut fold = self.fold()?;
+        for piece in 0..self.cube.pieces().max(1) {
+            let mut block = PieceBlock::default();
+            read_slices(self.cube.as_ref(), &self.steps, piece, cancel, false, &mut |k, slice| {
+                self.place(&fold, &mut block, k, slice, done)
+            })?;
+            self.end_piece(&mut fold, piece, block, cancel, done)?;
+        }
+        self.outputs(fold, done)
+    }
+
+    /// [`TrendRun::run`] with callbacks, for the browser, which can't wait for a read (#3883):
+    /// the same fold, each piece's slices read one after another through the cube's reads with
+    /// callbacks ([`TimeCube::with_callbacks`]) and its cells worked out once they are in, `done`
+    /// given the outputs. `progress` counts as `run`'s `done` does. Once `stop` is set nothing more
+    /// is asked for, and `done` gets "cancelled". A cube whose slices are had at once is run here.
+    /// Working a piece's cells out is one step, on as many threads as `run` takes (one in the
+    /// browser): Cancel is heard between its cells.
+    pub fn run_with_callbacks(self: Arc<Self>, stop: Arc<Stop>, progress: Arc<AtomicUsize>, done: Then<Vec<Raster>>) {
+        let Some(reads) = self.cube.clone().with_callbacks() else {
+            return done(self.run(stop.flag(), &progress));
+        };
+        match self.fold() {
+            Ok(fold) => self.piece_with_callbacks(reads, fold, 0, stop, progress, done),
+            Err(e) => done(Err(e)),
+        }
+    }
+
+    /// Piece `piece` on, read with callbacks ([`TrendRun::run_with_callbacks`]).
+    fn piece_with_callbacks(
+        self: Arc<Self>,
+        reads: Arc<dyn CubeCallbacks>,
+        fold: TrendFold,
+        piece: usize,
+        stop: Arc<Stop>,
+        progress: Arc<AtomicUsize>,
+        done: Then<Vec<Raster>>,
+    ) {
+        if piece >= self.cube.pieces().max(1) {
+            return done(self.outputs(fold, &progress));
+        }
+        let held = Arc::new(std::sync::Mutex::new(Some((fold, PieceBlock::default()))));
+        let (run, asked, heard) = (self.clone(), reads.clone(), stop.clone());
+        let (placing, counted, kept) = (self.clone(), progress.clone(), held.clone());
+        each_with_callbacks(
+            self.steps.len(),
+            stop.clone(),
+            Box::new(move |k, got| {
+                let i = run.steps.get(k).copied().unwrap_or(0);
+                asked.clone().read_slice(i, piece, None, heard.clone(), got);
+            }),
+            Box::new(move |k, slice| {
+                let mut g = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some((fold, at)) = g.as_mut() else { return Err("the run ended".into()) };
+                placing.place(fold, at, k, slice, &counted)
+            }),
+            Box::new(move |r| {
+                let taken = held.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+                let Some((mut fold, at)) = taken else { return done(Err("the run ended".into())) };
+                if let Err(e) = r.and_then(|()| self.end_piece(&mut fold, piece, at, stop.flag(), &progress)) {
+                    return done(Err(e));
+                }
+                self.piece_with_callbacks(reads, fold, piece + 1, stop, progress, done);
+            }),
+        );
+    }
+
+    /// Why a run of `cells` cells is too long, comparing `per_cell` pairs of dates a cell.
+    fn too_long(&self, per_cell: u64, cells: usize) -> Option<String> {
+        let pairs = (cells as u64).saturating_mul(per_cell);
+        (pairs > self.max_pairs).then(|| {
+            let how = if self.max_pairs < MAX_PAIRS { " (or run it from the Workflows pane, which can take more)" } else { "" };
+            format!(
+                "{cells} cells × {} dates is too long a run: take a smaller area, a coarser cell size or fewer dates{how}",
+                self.steps.len()
+            )
+        })
+    }
+
+    /// The fold's start (#3883): the dates' times and seasons; a cube that knows its size is
+    /// refused before it reads anything, one read whole (a stack, whose slices may be resampled) by
+    /// its values too, which a cube read in pieces checks piece by piece.
+    fn fold(&self) -> Result<TrendFold, String> {
         let n = self.steps.len();
         // Times in the slope's unit.
         let year = 365.2425 * 86_400_000.0 * self.per;
@@ -657,49 +905,92 @@ impl TrendRun {
             _ => Vec::new(),
         };
         let per_cell = self.pairs_per_cell(&seasons);
-        let too_long = |cells: usize| {
-            let pairs = (cells as u64).saturating_mul(per_cell);
-            (pairs > self.max_pairs).then(|| {
-                let how = if self.max_pairs < MAX_PAIRS { " (or run it from the Workflows pane, which can take more)" } else { "" };
-                format!("{cells} cells × {n} dates is too long a run: take a smaller area, a coarser cell size or fewer dates{how}")
-            })
-        };
-        // A cube that knows its size is refused before it reads anything; one read whole (a stack,
-        // whose slices may be resampled) by its values too, which a cube read in pieces checks
-        // piece by piece.
         let whole = self.cube.size().map(|(w, h)| w.saturating_mul(h));
-        if let Some(e) = whole.and_then(too_long) {
+        if let Some(e) = whole.and_then(|cells| self.too_long(per_cell, cells)) {
             return Err(e);
         }
         if let Some(e) = whole.filter(|_| self.cube.pieces() <= 1).and_then(|cells| too_many_values(cells, n)) {
             return Err(e);
         }
         let need = self.min_valid.unwrap_or((n / 2).max(trend::MIN_VALUES)).max(trend::MIN_VALUES);
-        let mut stitch = Stitch::default();
-        // The four outputs, a band each, filled piece by piece (never held interleaved whole).
-        let mut bands: [Vec<f32>; OUTPUTS] = Default::default();
-        let mut cells_done = 0usize;
-        for piece in 0..self.cube.pieces().max(1) {
-            let (grid, block, cells) = self.read_piece(piece, cancel, done, whole.is_none().then_some(&too_long))?;
-            stitch.check(&grid)?;
-            // Progress through all the cells: a part of the bar every `tick` cells.
-            let tick = whole.unwrap_or(cells).div_ceil(CELL_PARTS).max(1);
-            let part = self.work_out(&block, cells, cells_done, tick, need, &times, &seasons, cancel, done)?;
-            // The values are read: their block goes before the next piece's is read.
-            drop(block);
-            // Their full length when the cube knows it, so they don't grow by doubling: once the
-            // first piece is worked out, so a run cancelled or refused before then hasn't taken it.
-            if let (0, Some(total)) = (piece, whole) {
-                for band in &mut bands {
-                    reserve(band, total)?;
+        Ok(TrendFold { times, seasons, per_cell, whole, need, stitch: Stitch::default(), bands: Default::default(), cells_done: 0 })
+    }
+
+    /// Step `k`'s piece put in the piece's block, cell by date (a date with nothing written leaves
+    /// its cells empty); the run's length checked on the first slice when the cube didn't know its
+    /// size. `done` counts it.
+    fn place(
+        &self,
+        fold: &TrendFold,
+        at: &mut PieceBlock,
+        k: usize,
+        slice: Option<(Arc<Raster>, usize)>,
+        done: &AtomicUsize,
+    ) -> Result<(), String> {
+        let n = self.steps.len();
+        let i = self.steps.get(k).copied().unwrap_or(0);
+        let Some((r, b)) = slice else {
+            done.fetch_add(1, Ordering::Relaxed);
+            return Ok(());
+        };
+        let vals = &r.bands.get(b).ok_or("the slice has no such band")?.data;
+        match &at.grid {
+            None => {
+                at.cells = vals.len();
+                if let Some(e) = too_many_values(at.cells, n) {
+                    return Err(e);
                 }
+                if let Some(e) = fold.whole.is_none().then(|| self.too_long(fold.per_cell, at.cells)).flatten() {
+                    return Err(e);
+                }
+                // Reserved first: a block the machine can't hold is an error, not a crash (#1291).
+                at.block = raster::filled(at.cells, n, f32::NAN).map_err(|e| e.to_string())?;
+                at.grid = Some(r.clone());
             }
-            for (k, band) in bands.iter_mut().enumerate() {
-                band.extend(part.chunks(OUTPUTS).map(|o| o.get(k).copied().unwrap_or(f32::NAN)));
-            }
-            cells_done += cells;
-            stitch.add(grid);
+            Some(g) => off_grid(self.cube.as_ref(), i, g, &r)?,
         }
+        let nodata = r.nodata.map(|v| v as f32);
+        for (c, v) in vals.iter().enumerate().take(at.cells) {
+            if v.is_finite()
+                && Some(*v) != nodata
+                && let Some(slot) = at.block.get_mut(c * n + k)
+            {
+                *slot = *v;
+            }
+        }
+        done.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// A piece's slices all read: each of its cells' trend worked out, and put below the pieces'
+    /// before.
+    fn end_piece(&self, fold: &mut TrendFold, piece: usize, at: PieceBlock, cancel: &AtomicBool, done: &AtomicUsize) -> Result<(), String> {
+        let PieceBlock { grid, block, cells } = at;
+        let grid = grid.ok_or("no date to read")?;
+        fold.stitch.check(&grid)?;
+        // Progress through all the cells: a part of the bar every `tick` cells.
+        let tick = fold.whole.unwrap_or(cells).div_ceil(CELL_PARTS).max(1);
+        let part = self.work_out(&block, cells, fold.cells_done, tick, fold.need, &fold.times, &fold.seasons, cancel, done)?;
+        // The values are read: their block goes before the next piece's is read.
+        drop(block);
+        // Their full length when the cube knows it, so they don't grow by doubling: once the
+        // first piece is worked out, so a run cancelled or refused before then hasn't taken it.
+        if let (0, Some(total)) = (piece, fold.whole) {
+            for band in &mut fold.bands {
+                reserve(band, total)?;
+            }
+        }
+        for (k, band) in fold.bands.iter_mut().enumerate() {
+            band.extend(part.chunks(OUTPUTS).map(|o| o.get(k).copied().unwrap_or(f32::NAN)));
+        }
+        fold.cells_done += cells;
+        fold.stitch.add(grid);
+        Ok(())
+    }
+
+    /// The four outputs once every piece is worked out.
+    fn outputs(&self, fold: TrendFold, done: &AtomicUsize) -> Result<Vec<Raster>, String> {
+        let TrendFold { stitch, bands, .. } = fold;
         let (grid, height) = stitch.whole()?;
         if let Some(e) = self.cube.nothing_read() {
             return Err(e);
@@ -721,60 +1012,6 @@ impl TrendRun {
             })
             .collect();
         with_lost(outputs, self.cube.as_ref())
-    }
-
-    /// One piece's slices read into a block, cell by date: the piece's first slice (its grid), the
-    /// block, and its cells. Dates are read [`TimeCube::readers`] at a time; `too_long` checks the
-    /// run's length on the first slice when the cube didn't know its size.
-    fn read_piece(
-        &self,
-        piece: usize,
-        cancel: &AtomicBool,
-        done: &AtomicUsize,
-        too_long: Option<&dyn Fn(usize) -> Option<String>>,
-    ) -> Result<(Arc<Raster>, Vec<f32>, usize), String> {
-        let n = self.steps.len();
-        let mut grid: Option<Arc<Raster>> = None;
-        let mut block: Vec<f32> = Vec::new();
-        let mut cells = 0usize;
-        // Step `k`'s slice put in the block (a date with nothing written leaves its cells empty).
-        let mut place = |k: usize, slice: Option<(Arc<Raster>, usize)>| -> Result<(), String> {
-            let i = self.steps.get(k).copied().unwrap_or(0);
-            let Some((r, b)) = slice else {
-                done.fetch_add(1, Ordering::Relaxed);
-                return Ok(());
-            };
-            let vals = &r.bands.get(b).ok_or("the slice has no such band")?.data;
-            match &grid {
-                None => {
-                    cells = vals.len();
-                    if let Some(e) = too_many_values(cells, n) {
-                        return Err(e);
-                    }
-                    if let Some(e) = too_long.and_then(|f| f(cells)) {
-                        return Err(e);
-                    }
-                    // Reserved first: a block the machine can't hold is an error, not a crash (#1291).
-                    block = raster::filled(cells, n, f32::NAN).map_err(|e| e.to_string())?;
-                    grid = Some(r.clone());
-                }
-                Some(g) => off_grid(self.cube.as_ref(), i, g, &r)?,
-            }
-            let nodata = r.nodata.map(|v| v as f32);
-            for (c, v) in vals.iter().enumerate().take(cells) {
-                if v.is_finite()
-                    && Some(*v) != nodata
-                    && let Some(slot) = block.get_mut(c * n + k)
-                {
-                    *slot = *v;
-                }
-            }
-            done.fetch_add(1, Ordering::Relaxed);
-            Ok(())
-        };
-        read_slices(self.cube.as_ref(), &self.steps, piece, cancel, false, &mut place)?;
-        let grid = grid.ok_or("no date to read")?;
-        Ok((grid, block, cells))
     }
 
     /// Each cell's trend in `block` (cells × dates), worked out on as many threads as there are
@@ -869,6 +1106,30 @@ impl TrendRun {
         }
         Ok(out)
     }
+}
+
+/// A trend's fold over its pieces (#3883): what stays from one piece to the next, taken by the
+/// run waiting ([`TrendRun::run`]) and with callbacks ([`TrendRun::run_with_callbacks`]).
+struct TrendFold {
+    times: Vec<f64>,
+    seasons: Vec<usize>,
+    /// The pairs of dates a cell compares.
+    per_cell: u64,
+    whole: Option<usize>,
+    /// The values a cell needs for a trend.
+    need: usize,
+    stitch: Stitch,
+    /// The four outputs, a band each, filled piece by piece (never held interleaved whole).
+    bands: [Vec<f32>; OUTPUTS],
+    cells_done: usize,
+}
+
+/// A piece's slices read into a block, cell by date: its first slice (its grid), and its cells.
+#[derive(Default)]
+struct PieceBlock {
+    grid: Option<Arc<Raster>>,
+    block: Vec<f32>,
+    cells: usize,
 }
 
 /// Why a block of `cells` × `n` dates is too large to read at once ([`MAX_VALUES`]), if it is.
@@ -1034,6 +1295,35 @@ impl Stitch {
 
 /// Prepares `cube.trend`: the cube, the dates, the test and its options checked.
 pub fn trend_start(s: &mut Session, p: &Value) -> Result<TrendRun, String> {
+    let ask = trend_ask(p)?;
+    let cube = cube_from(s, &ask.p, TREND)?.into();
+    ask.run_of(cube)
+}
+
+/// [`trend_start`] with callbacks (#3883): a STAC collection's cube built with callbacks
+/// ([`cube_with_callbacks`]), `done` given the run and what building it had to say. The browser
+/// can't wait for a collection's search and headers.
+pub fn trend_start_with_callbacks(s: &mut Session, p: &Value, stop: Arc<Stop>, done: Then<(TrendRun, Vec<(String, bool)>)>) {
+    let ask = match trend_ask(p) {
+        Ok(ask) => ask,
+        Err(e) => return done(Err(e)),
+    };
+    let p = ask.p.clone();
+    cube_with_callbacks(s, &p, TREND, stop, Box::new(move |r| done(r.and_then(|(cube, said)| Ok((ask.run_of(cube)?, said))))));
+}
+
+/// `cube.trend`'s parameters, read before its cube.
+struct TrendAsk {
+    /// The parameters, with a catalogue entry's ([`with_entry`](super::cube_catalog::with_entry)).
+    p: Value,
+    test: Test,
+    alpha: f64,
+    min_valid: Option<usize>,
+    per: f64,
+}
+
+/// Reads `cube.trend`'s parameters: the test and its options checked.
+fn trend_ask(p: &Value) -> Result<TrendAsk, String> {
     let merged = super::cube_catalog::with_entry(p)?;
     let p: &Value = &merged;
     // Read for the seasonal test only: another test leaves it alone, whatever it holds.
@@ -1059,27 +1349,35 @@ pub fn trend_start(s: &mut Session, p: &Value) -> Result<TrendRun, String> {
         Some("decade") => 10.0,
         Some(x) => return Err(format!("per is year or decade, not {x}")),
     };
-    let cube = cube_from(s, p, TREND)?;
-    let period = cube.period();
-    let steps = steps(cube.dates(), period, p)?;
-    if steps.len() < trend::MIN_VALUES {
-        return Err(format!("{} dates; a trend needs {} or more", steps.len(), trend::MIN_VALUES));
+    Ok(TrendAsk { p: merged.into_owned(), test, alpha, min_valid, per })
+}
+
+impl TrendAsk {
+    /// The run over `cube`: its dates checked and the outputs named.
+    fn run_of(self, cube: Arc<dyn TimeCube>) -> Result<TrendRun, String> {
+        let TrendAsk { p, test, alpha, min_valid, per } = self;
+        let p = &p;
+        let period = cube.period();
+        let steps = steps(cube.dates(), period, p)?;
+        if steps.len() < trend::MIN_VALUES {
+            return Err(format!("{} dates; a trend needs {} or more", steps.len(), trend::MIN_VALUES));
+        }
+        if steps.len() > MAX_DATES {
+            return Err(format!("{} dates; a trend takes {MAX_DATES} at most: take a shorter period", steps.len()));
+        }
+        // More valid dates asked for than there are would leave every cell out.
+        if let Some(m) = min_valid.filter(|m| *m > steps.len()) {
+            return Err(format!("minValid is {m}, more than the {} dates", steps.len()));
+        }
+        let day = |i: usize| rustgis_data::time::format(cube.dates().get(i).copied().unwrap_or(f64::NAN), "YYYY-MM-DD");
+        let (a, z) = (steps.first().copied().unwrap_or(0), steps.last().copied().unwrap_or(0));
+        let label = format!("{} {}–{}", cube.label(), day(a), day(z));
+        let name = match ps(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
+            Some(n) => super::within("name", "the outputs' name", n, 200)?,
+            None => label,
+        };
+        Ok(TrendRun { cube, steps, test, alpha, min_valid, per, name, max_pairs: MAX_PAIRS })
     }
-    if steps.len() > MAX_DATES {
-        return Err(format!("{} dates; a trend takes {MAX_DATES} at most: take a shorter period", steps.len()));
-    }
-    // More valid dates asked for than there are would leave every cell out.
-    if let Some(m) = min_valid.filter(|m| *m > steps.len()) {
-        return Err(format!("minValid is {m}, more than the {} dates", steps.len()));
-    }
-    let day = |i: usize| rustgis_data::time::format(cube.dates().get(i).copied().unwrap_or(f64::NAN), "YYYY-MM-DD");
-    let (a, z) = (steps.first().copied().unwrap_or(0), steps.last().copied().unwrap_or(0));
-    let label = format!("{} {}–{}", cube.label(), day(a), day(z));
-    let name = match ps(p, "name").map(str::trim).filter(|n| !n.is_empty()) {
-        Some(n) => super::within("name", "the outputs' name", n, 200)?,
-        None => label,
-    };
-    Ok(TrendRun { cube, steps, test, alpha, min_valid, per, name, max_pairs: MAX_PAIRS })
 }
 
 /// Whether two slices' grids are one: origins and pixel sizes within a thousandth of a pixel, so
@@ -1832,7 +2130,7 @@ pub enum Order {
 /// [`ReduceRun::run`]: the slices folded into running totals as they are read, so a long period
 /// takes no more memory than a short one.
 pub struct ReduceRun {
-    cube: Box<dyn TimeCube>,
+    cube: Arc<dyn TimeCube>,
     steps: Vec<usize>,
     stat: Stat,
     min_share: f64,
@@ -1871,37 +2169,38 @@ impl ReduceRun {
     /// share of the area (read here, each date's masks, as many at once as the cube reads slices),
     /// the clearest first and the earliest of those tied.
     fn ranks(&self, cancel: &AtomicBool, done: &AtomicUsize) -> Result<Vec<u32>, String> {
+        if self.order != Order::Clear {
+            return Ok(self.rank_by(&[]));
+        }
+        let mut share = vec![0.0f64; self.steps.len()];
+        let cube = self.cube.as_ref();
+        let steps = &self.steps;
+        read_each(cube, steps.len(), cancel, false, &|k| cube.clear_share(steps.get(k).copied().unwrap_or(0), cancel), &mut |k, got| {
+            if let Some(s) = share.get_mut(k) {
+                *s = got.unwrap_or(0.0);
+            }
+            done.fetch_add(1, Ordering::Relaxed);
+            Ok(())
+        })?;
+        Ok(self.rank_by(&share))
+    }
+
+    /// Each step's rank for first given the dates' clear shares (`share`, a step's each; read
+    /// only for [`Order::Clear`]).
+    fn rank_by(&self, share: &[f64]) -> Vec<u32> {
         let date = |k: usize| self.steps.get(k).and_then(|i| self.cube.dates().get(*i)).copied().unwrap_or(f64::NAN);
+        let clear = |k: usize| share.get(k).copied().unwrap_or(0.0);
         let mut by: Vec<usize> = (0..self.steps.len()).collect();
         match self.order {
             Order::Date => by.sort_by(|a, b| date(*a).total_cmp(&date(*b))),
             Order::Latest => by.sort_by(|a, b| date(*b).total_cmp(&date(*a))),
-            Order::Clear => {
-                let mut share = vec![0.0f64; self.steps.len()];
-                let cube = self.cube.as_ref();
-                let steps = &self.steps;
-                read_each(
-                    cube,
-                    steps.len(),
-                    cancel,
-                    false,
-                    &|k| cube.clear_share(steps.get(k).copied().unwrap_or(0), cancel),
-                    &mut |k, got| {
-                        if let Some(s) = share.get_mut(k) {
-                            *s = got.unwrap_or(0.0);
-                        }
-                        done.fetch_add(1, Ordering::Relaxed);
-                        Ok(())
-                    },
-                )?;
-                by.sort_by(|a, b| share[*b].total_cmp(&share[*a]).then(date(*a).total_cmp(&date(*b))));
-            }
+            Order::Clear => by.sort_by(|a, b| clear(*b).total_cmp(&clear(*a)).then(date(*a).total_cmp(&date(*b)))),
         }
         let mut rank = vec![0u32; by.len()];
         for (r, k) in by.into_iter().enumerate() {
             rank[k] = u32::try_from(r).unwrap_or(u32::MAX - 1);
         }
-        Ok(rank)
+        rank
     }
 
     /// How many dates it reads.
@@ -1916,6 +2215,140 @@ impl ReduceRun {
     /// rank order (with one group, its best first, alone), and leave out what can't change a cell
     /// ([`ReduceRun::skips`]).
     pub fn run(&self, cancel: &AtomicBool, done: &AtomicUsize) -> Result<Vec<Raster>, String> {
+        let mut fold = self.fold()?;
+        if self.stat.picks_first() {
+            fold.rank = self.ranks(cancel, done)?;
+        }
+        let cube = self.cube.as_ref();
+        for piece in 0..cube.pieces().max(1) {
+            // First's: each group's cells' best rank so far, which the readers look at to leave
+            // out what can't change a cell. Made with the group's totals and let go with them
+            // (once the readers holding it are done); a rank only goes down.
+            let best = Best::new(fold.outputs);
+            let mut at = PieceFold::new(piece, &fold);
+            for wave in self.waves(&fold) {
+                // Changes and the longest run compare each date with the one before: read in date order.
+                read_each(
+                    cube,
+                    wave.len(),
+                    cancel,
+                    self.stat.in_order(),
+                    &|j| self.read_asked(self.ask(&fold, &best, wave.get(j).copied().unwrap_or(0)), piece),
+                    &mut |j, slice| self.place(&fold, &best, &mut at, wave.get(j).copied().unwrap_or(0), slice, done),
+                )?;
+            }
+            self.end_piece(&mut fold, at)?;
+        }
+        self.outputs(fold, done)
+    }
+
+    /// [`ReduceRun::run`] with callbacks, for the browser, which can't wait for a read (#3883):
+    /// the same fold, its dates' clear shares and pieces read one after another through the cube's
+    /// reads with callbacks ([`TimeCube::with_callbacks`]), `done` given the outputs. `progress`
+    /// counts as `run`'s `done` does. Once `stop` is set nothing more is asked for, and `done` gets
+    /// "cancelled". A cube whose slices are had at once is run here, in turn.
+    pub fn run_with_callbacks(self: Arc<Self>, stop: Arc<Stop>, progress: Arc<AtomicUsize>, done: Then<Vec<Raster>>) {
+        let Some(reads) = self.cube.clone().with_callbacks() else {
+            return done(self.run(stop.flag(), &progress));
+        };
+        let fold = match self.fold() {
+            Ok(fold) => fold,
+            Err(e) => return done(Err(e)),
+        };
+        let (run, heard, counted) = (self.clone(), stop.clone(), progress.clone());
+        let ranked = reads.clone();
+        let then: Then<Vec<u32>> = Box::new(move |rank| match rank {
+            Ok(rank) => run.piece_with_callbacks(ranked, ReduceFold { rank, ..fold }, 0, heard, counted, done),
+            Err(e) => done(Err(e)),
+        });
+        if !(self.stat.picks_first() && self.order == Order::Clear) {
+            return then(Ok(self.rank_by(&[])));
+        }
+        // The dates' clear shares, one after another.
+        let share = Arc::new(std::sync::Mutex::new(vec![0.0f64; self.steps.len()]));
+        let (run, kept) = (self.clone(), share.clone());
+        let heard = stop.clone();
+        each_with_callbacks(
+            self.steps.len(),
+            stop,
+            Box::new(move |k, got| {
+                let i = run.steps.get(k).copied().unwrap_or(0);
+                reads.clone().clear_share(i, heard.clone(), got);
+            }),
+            Box::new(move |k, got: Option<f64>| {
+                if let Some(s) = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get_mut(k) {
+                    *s = got.unwrap_or(0.0);
+                }
+                progress.fetch_add(1, Ordering::Relaxed);
+                Ok(())
+            }),
+            Box::new(move |r| {
+                let share = std::mem::take(&mut *share.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
+                then(r.map(|()| self.rank_by(&share)));
+            }),
+        );
+    }
+
+    /// Piece `piece` on, read with callbacks ([`ReduceRun::run_with_callbacks`]): its dates in the
+    /// order the waiting run asks for them, one after another, each folded as it comes.
+    fn piece_with_callbacks(
+        self: Arc<Self>,
+        reads: Arc<dyn CubeCallbacks>,
+        fold: ReduceFold,
+        piece: usize,
+        stop: Arc<Stop>,
+        progress: Arc<AtomicUsize>,
+        done: Then<Vec<Raster>>,
+    ) {
+        if piece >= self.cube.pieces().max(1) {
+            return done(self.outputs(fold, &progress));
+        }
+        // The waiting run's waves one after another: its dates in turn.
+        let order = Arc::new(self.waves(&fold).concat());
+        let best = Arc::new(Best::new(fold.outputs));
+        let at = PieceFold::new(piece, &fold);
+        let held = Arc::new(std::sync::Mutex::new(Some((fold, at))));
+        let take =
+            |h: &std::sync::Mutex<Option<(ReduceFold, PieceFold)>>| h.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
+        let (run, asked, heard, ranks, from, looked) =
+            (self.clone(), reads.clone(), stop.clone(), best.clone(), order.clone(), held.clone());
+        let (placing, placed, counted, kept) = (self.clone(), best, progress.clone(), held.clone());
+        each_with_callbacks(
+            order.len(),
+            stop.clone(),
+            Box::new(move |j, got| {
+                let k = from.get(j).copied().unwrap_or(0);
+                let ask = match &*looked.lock().unwrap_or_else(std::sync::PoisonError::into_inner) {
+                    Some((fold, _)) => run.ask(fold, &ranks, k),
+                    None => return got(Err("the run ended".into())),
+                };
+                match ask {
+                    Ask::Skip => got(Ok(None)),
+                    Ask::Slice(i) => asked.clone().read_slice(i, piece, None, heard.clone(), got),
+                    Ask::First(i, ranks, at) => {
+                        let decided = move |c: usize| ranks.0.get(c).is_some_and(|r| r.load(Ordering::Relaxed) < at);
+                        asked.clone().read_slice(i, piece, Some(Box::new(decided)), heard.clone(), got);
+                    }
+                }
+            }),
+            Box::new(move |j, slice| {
+                let k = order.get(j).copied().unwrap_or(0);
+                let mut g = kept.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+                let Some((fold, at)) = g.as_mut() else { return Err("the run ended".into()) };
+                placing.place(fold, &placed, at, k, slice, &counted)
+            }),
+            Box::new(move |r| {
+                let Some((mut fold, at)) = take(&held) else { return done(Err("the run ended".into())) };
+                if let Err(e) = r.and_then(|()| self.end_piece(&mut fold, at)) {
+                    return done(Err(e));
+                }
+                self.piece_with_callbacks(reads, fold, piece + 1, stop, progress, done);
+            }),
+        );
+    }
+
+    /// The fold's start (#3883): a cube that knows its size is refused before it reads anything.
+    fn fold(&self) -> Result<ReduceFold, String> {
         let outputs = self.groups.len();
         // A slot for each band of each group (one band but for "assets"; firstDate's one date for
         // all of them): group `g`'s are `g * per..(g + 1) * per`, folded together so a cell's
@@ -1923,235 +2356,262 @@ impl ReduceRun {
         let nb = self.cube.assets().len().max(1);
         let per = if self.stat == Stat::FirstDate { 1 } else { nb };
         let slots = outputs * per;
-        let too_many = |cells: usize| {
-            let values = (cells as u64).saturating_mul(slots as u64);
-            (values > MAX_REDUCED).then(|| {
-                format!("{cells} cells × {slots} output bands is {values} values, more than {MAX_REDUCED}: take a smaller area, a coarser cell size or fewer outputs")
-            })
-        };
-        // A cube that knows its size is refused before it reads anything.
         let whole = self.cube.size().map(|(w, h)| w.saturating_mul(h));
-        if let Some(e) = whole.and_then(too_many) {
+        if let Some(e) = whole.and_then(|cells| too_many_reduced(cells, slots)) {
             return Err(e);
         }
-        let rank = if self.stat.picks_first() { self.ranks(cancel, done)? } else { Vec::new() };
-        // The steps' places in the order they are asked for: first's in rank order, so the readers
-        // start with the dates likeliest to fill cells; the others' in theirs.
-        let mut asked: Vec<usize> = (0..self.steps.len()).collect();
+        Ok(ReduceFold {
+            rank: Vec::new(),
+            skips: self.skips(),
+            whole,
+            nb,
+            per,
+            slots,
+            outputs,
+            frequency: self.stat == Stat::Frequency,
+            stitch: Stitch::default(),
+            // Each group's columns so far, by class for frequency; and for frequency each group's
+            // value where a class is missing, for a class met first in a later piece.
+            bands: vec![Vec::new(); slots],
+            masks: vec![Vec::new(); slots],
+            // The cells of the pieces read so far, for a cube that didn't know its size.
+            read_cells: 0,
+        })
+    }
+
+    /// The steps' places in the waves they are asked for in, for each piece. First's dates are
+    /// asked for a group after another, each's in rank order, so the groups open are those of the
+    /// dates in flight however the ranks interleave them (one at a time, read in turn), with no
+    /// wait between groups; the readers start with the dates likeliest to fill cells. Leaving
+    /// dates out with one group, its best-ranked date is read before the rest, so they can be left
+    /// out against it rather than read alongside it: over a dry season, the clearest date often
+    /// fills every cell. The others' dates are read as asked, in their order.
+    fn waves(&self, fold: &ReduceFold) -> Vec<Vec<usize>> {
+        let mut order: Vec<usize> = (0..self.steps.len()).collect();
         if self.stat.picks_first() {
-            asked.sort_by_key(|k| rank.get(*k).copied().unwrap_or(u32::MAX));
+            order.sort_by_key(|k| fold.rank.get(*k).copied().unwrap_or(u32::MAX));
+            order.sort_by_key(|k| self.group_of.get(*k).copied().unwrap_or(usize::MAX));
         }
-        let skips = self.skips();
-        let mut stitch = Stitch::default();
-        // Each group's columns so far, by class for frequency; and for frequency each group's
-        // value where a class is missing, for a class met first in a later piece.
-        let mut bands: Vec<Columns> = vec![Vec::new(); slots];
-        let mut masks: Vec<Vec<f32>> = vec![Vec::new(); slots];
-        let frequency = self.stat == Stat::Frequency;
-        // The cells of the pieces read so far, for a cube that didn't know its size.
-        let mut read_cells = 0usize;
-        for piece in 0..self.cube.pieces().max(1) {
-            let mut grid: Option<Arc<Raster>> = None;
-            // A group's totals are made at its first date read and turned into its output at its
-            // last. Dates are asked for in order: read one at a time they come in order, so a
-            // summary by year holds one year's totals at a time; with several readers (a STAC
-            // cube's) they come as read, and the groups open are those of the dates in flight, a
-            // couple of years' for 16-day composites. First and firstDate ask for a group after
-            // another, so they hold those of the dates in flight however their ranks order them.
-            // Totals are f64 and the outputs f32, so the order of arrival can move an output's
-            // last bit at most, and only then.
-            let mut totals: Vec<Option<Totals>> = (0..slots).map(|_| None).collect();
-            let mut seen = vec![0usize; outputs];
-            let mut finished: Vec<Option<(Columns, Vec<f32>)>> = vec![None; slots];
-            // First's: each group's cells' best rank so far, which the readers look at to leave
-            // out what can't change a cell. Made with the group's totals and let go with them
-            // (once the readers holding it are done); a rank only goes down.
-            let best: Vec<std::sync::RwLock<Option<Arc<Ranks>>>> = (0..outputs).map(|_| std::sync::RwLock::new(None)).collect();
-            let ranks_of = |g: usize| best.get(g).and_then(|b| b.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone());
-            let mut place = |k: usize, slice: Option<(Arc<Raster>, usize)>| -> Result<(), String> {
-                let g = self.group_of.get(k).copied().filter(|g| *g < outputs).ok_or("a date in no group")?;
-                let span = g * per..(g + 1) * per;
-                // A date with nothing written (or left out, as it can't change a cell) only lowers
-                // the counts.
-                if let Some((r, b)) = slice {
-                    let i = self.steps.get(k).copied().unwrap_or(0);
-                    let layers: Vec<&[f32]> = (b..b + nb)
-                        .map(|j| r.bands.get(j).map(|x| x.data.as_slice()).ok_or("the slice has no such band"))
-                        .collect::<Result<_, _>>()?;
-                    let vals = layers.first().copied().unwrap_or_default();
-                    match &grid {
-                        None => {
-                            if let Some(e) = too_many(vals.len()) {
-                                return Err(e);
-                            }
-                            // The median holds every date's value of the piece's cells, each band's.
-                            if self.stat == Stat::Median
-                                && let Some(e) = too_many_values(vals.len().saturating_mul(nb), self.steps.len())
-                            {
-                                return Err(e);
-                            }
-                            grid = Some(r.clone());
-                        }
-                        Some(first) => off_grid(self.cube.as_ref(), i, first, &r)?,
-                    }
-                    let group = totals.get_mut(span.clone()).ok_or("a date in no group")?;
-                    let dates = self.groups.get(g).map_or(0, |(_, d)| *d);
-                    for slot in group.iter_mut().filter(|t| t.is_none()) {
-                        *slot = Some(Totals::new(self.stat, vals.len(), dates)?);
-                    }
-                    let mut ts: Vec<&mut Totals> = group.iter_mut().flatten().collect();
-                    let cells = ts.first().map_or(0, |t| t.cells());
-                    let at = rank.get(k).copied().unwrap_or(0);
-                    for t in &mut ts {
-                        t.at(at);
-                    }
-                    let ranks = match (skips, best.get(g)) {
-                        (true, Some(b)) => {
-                            let mut held = b.write().unwrap_or_else(std::sync::PoisonError::into_inner);
-                            if held.is_none() {
-                                *held = Some(Arc::new(Ranks::new(cells)?));
-                            }
-                            held.clone()
-                        }
-                        _ => None,
-                    };
-                    // FirstDate's value: the date's day.
-                    let day = (self.stat == Stat::FirstDate).then(|| (self.cube.dates().get(i).copied().unwrap_or(f64::NAN) / DAY).floor());
-                    let nodata = r.nodata.map(|v| v as f32);
-                    let valued = |v: Option<&f32>| v.is_some_and(|v| v.is_finite() && Some(*v) != nodata);
-                    // A cell goes in at a date only with a value in every band, so they keep together.
-                    for c in 0..cells {
-                        if !layers.iter().all(|l| valued(l.get(c))) {
-                            continue;
-                        }
-                        match day {
-                            Some(day) => ts.iter_mut().for_each(|t| t.add(c, day)),
-                            None => {
-                                for (t, l) in ts.iter_mut().zip(&layers) {
-                                    t.add(c, f64::from(l.get(c).copied().unwrap_or(f32::NAN)));
-                                }
-                            }
-                        }
-                        if let Some(b) = ranks.as_ref().and_then(|b| b.0.get(c)) {
-                            b.fetch_min(at, Ordering::Relaxed);
-                        }
-                    }
-                    if let Some(e) = ts.iter().find_map(|t| t.refused()) {
-                        return Err(e.to_string());
-                    }
-                    // The groups being read at once (every month's, by month) share the cap.
-                    if let Some(e) = classes_over(&totals, &finished, class_cap(self.stat)) {
+        let lead = usize::from(fold.skips && fold.outputs == 1).min(order.len());
+        let rest = order.split_off(lead);
+        [order, rest].into_iter().filter(|w| !w.is_empty()).collect()
+    }
+
+    /// What step `k`'s piece is read as. First's leaves out a date none of whose cells it could
+    /// fill: once each of its group's cells holds a better-ranked date's value, an unmasked cube's
+    /// date reads nothing (a masked one's is still asked, so that its items' pixels outside their
+    /// mask files are counted and said as a read would), and until then the cube leaves out what it
+    /// can tell can't fill a cell. The ranks compared, not whether a cell is filled, so a worse
+    /// date read first never makes a better one look idle: the outputs are the same whatever order
+    /// the dates come in.
+    fn ask(&self, fold: &ReduceFold, best: &Best, k: usize) -> Ask {
+        let i = self.steps.get(k).copied().unwrap_or(0);
+        let ranks = if fold.skips { self.group_of.get(k).and_then(|g| best.of(*g)) } else { None };
+        let Some(ranks) = ranks else { return Ask::Slice(i) };
+        let at = fold.rank.get(k).copied().unwrap_or(0);
+        if !self.cube.masked() && !ranks.0.is_empty() && ranks.0.iter().all(|r| r.load(Ordering::Relaxed) < at) {
+            return Ask::Skip;
+        }
+        Ask::First(i, ranks, at)
+    }
+
+    /// A piece asked for ([`ReduceRun::ask`]), read waiting.
+    fn read_asked(&self, ask: Ask, piece: usize) -> Result<Option<(Arc<Raster>, usize)>, String> {
+        match ask {
+            Ask::Skip => Ok(None),
+            Ask::Slice(i) => self.cube.slice_of(i, piece),
+            Ask::First(i, ranks, at) => {
+                self.cube.first_slice_of(i, piece, &|c| ranks.0.get(c).is_some_and(|r| r.load(Ordering::Relaxed) < at))
+            }
+        }
+    }
+
+    /// Step `k`'s piece folded into its group's totals; `done` counts it.
+    fn place(
+        &self,
+        fold: &ReduceFold,
+        best: &Best,
+        at: &mut PieceFold,
+        k: usize,
+        slice: Option<(Arc<Raster>, usize)>,
+        done: &AtomicUsize,
+    ) -> Result<(), String> {
+        let (outputs, per, nb) = (fold.outputs, fold.per, fold.nb);
+        let g = self.group_of.get(k).copied().filter(|g| *g < outputs).ok_or("a date in no group")?;
+        let span = g * per..(g + 1) * per;
+        // A date with nothing written (or left out, as it can't change a cell) only lowers
+        // the counts.
+        if let Some((r, b)) = slice {
+            let i = self.steps.get(k).copied().unwrap_or(0);
+            let layers: Vec<&[f32]> = (b..b + nb)
+                .map(|j| r.bands.get(j).map(|x| x.data.as_slice()).ok_or("the slice has no such band"))
+                .collect::<Result<_, _>>()?;
+            let vals = layers.first().copied().unwrap_or_default();
+            match &at.grid {
+                None => {
+                    if let Some(e) = too_many_reduced(vals.len(), fold.slots) {
                         return Err(e);
                     }
-                }
-                let n = seen.get_mut(g).ok_or("a date in no group")?;
-                *n += 1;
-                let dates = self.groups.get(g).map_or(0, |(_, d)| *d);
-                if *n >= dates
-                    && let Some(outs) = finish_group(totals.get_mut(span.clone()).unwrap_or_default(), self.min_share, dates, frequency)
-                {
-                    for (out, slot) in outs.into_iter().zip(finished.get_mut(span).unwrap_or_default()) {
-                        *slot = Some(out);
-                    }
-                    // Its dates are all read: its ranks go with its totals.
-                    if let Some(b) = best.get(g) {
-                        *b.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
-                    }
-                    if let Some(e) = classes_over(&totals, &finished, class_cap(self.stat)) {
+                    // The median holds every date's value of the piece's cells, each band's.
+                    if self.stat == Stat::Median
+                        && let Some(e) = too_many_values(vals.len().saturating_mul(nb), self.steps.len())
+                    {
                         return Err(e);
                     }
+                    at.grid = Some(r.clone());
                 }
-                done.fetch_add(1, Ordering::Relaxed);
-                Ok(())
-            };
-            let cube = self.cube.as_ref();
-            // Step `k`'s piece. First's leaves out a date none of whose cells it could fill: once
-            // each of its group's cells holds a better-ranked date's value, an unmasked cube's
-            // date reads nothing (a masked one's is still asked, so that its items' pixels outside
-            // their mask files are counted and said as a read would), and until then the cube
-            // leaves out what it can tell can't fill a cell. The ranks compared, not whether a cell
-            // is filled, so a worse date read first never makes a better one look idle: the
-            // outputs are the same whatever order the dates come in.
-            let read = |k: usize| -> Result<Option<(Arc<Raster>, usize)>, String> {
-                let i = self.steps.get(k).copied().unwrap_or(0);
-                let ranks = if skips { self.group_of.get(k).and_then(|g| ranks_of(*g)) } else { None };
-                let Some(ranks) = ranks else { return cube.slice_of(i, piece) };
-                let at = rank.get(k).copied().unwrap_or(0);
-                if !cube.masked() && !ranks.0.is_empty() && ranks.0.iter().all(|r| r.load(Ordering::Relaxed) < at) {
-                    return Ok(None);
+                Some(first) => off_grid(self.cube.as_ref(), i, first, &r)?,
+            }
+            let group = at.totals.get_mut(span.clone()).ok_or("a date in no group")?;
+            let dates = self.groups.get(g).map_or(0, |(_, d)| *d);
+            for slot in group.iter_mut().filter(|t| t.is_none()) {
+                *slot = Some(Totals::new(self.stat, vals.len(), dates)?);
+            }
+            let mut ts: Vec<&mut Totals> = group.iter_mut().flatten().collect();
+            let cells = ts.first().map_or(0, |t| t.cells());
+            let rank = fold.rank.get(k).copied().unwrap_or(0);
+            for t in &mut ts {
+                t.at(rank);
+            }
+            let ranks = match (fold.skips, best.0.get(g)) {
+                (true, Some(b)) => {
+                    let mut held = b.write().unwrap_or_else(std::sync::PoisonError::into_inner);
+                    if held.is_none() {
+                        *held = Some(Arc::new(Ranks::new(cells)?));
+                    }
+                    held.clone()
                 }
-                cube.first_slice_of(i, piece, &|c| ranks.0.get(c).is_some_and(|r| r.load(Ordering::Relaxed) < at))
+                _ => None,
             };
-            // First's dates are asked for a group after another, each's in rank order, so the
-            // groups open are those of the dates in flight however the ranks interleave them (one
-            // at a time, read in turn), with no wait between groups. Leaving dates out with one
-            // group, its best-ranked date is read before the rest, so they can be left out against
-            // it rather than read alongside it: over a dry season, the clearest date often fills
-            // every cell. The others' dates are read as asked.
-            let mut order: Vec<usize> = asked.clone();
-            if self.stat.picks_first() {
-                order.sort_by_key(|k| self.group_of.get(*k).copied().unwrap_or(usize::MAX));
+            // FirstDate's value: the date's day.
+            let day = (self.stat == Stat::FirstDate).then(|| (self.cube.dates().get(i).copied().unwrap_or(f64::NAN) / DAY).floor());
+            let nodata = r.nodata.map(|v| v as f32);
+            let valued = |v: Option<&f32>| v.is_some_and(|v| v.is_finite() && Some(*v) != nodata);
+            // A cell goes in at a date only with a value in every band, so they keep together.
+            for c in 0..cells {
+                if !layers.iter().all(|l| valued(l.get(c))) {
+                    continue;
+                }
+                match day {
+                    Some(day) => ts.iter_mut().for_each(|t| t.add(c, day)),
+                    None => {
+                        for (t, l) in ts.iter_mut().zip(&layers) {
+                            t.add(c, f64::from(l.get(c).copied().unwrap_or(f32::NAN)));
+                        }
+                    }
+                }
+                if let Some(b) = ranks.as_ref().and_then(|b| b.0.get(c)) {
+                    b.fetch_min(rank, Ordering::Relaxed);
+                }
             }
-            let lead = usize::from(skips && outputs == 1).min(order.len());
-            let waves = [&order[..lead], &order[lead..]];
-            for wave in waves.iter().filter(|w| !w.is_empty()) {
-                // Changes and the longest run compare each date with the one before: read in date order.
-                read_each(
-                    cube,
-                    wave.len(),
-                    cancel,
-                    self.stat.in_order(),
-                    &|j| read(wave.get(j).copied().unwrap_or(0)),
-                    &mut |j, slice| place(wave.get(j).copied().unwrap_or(0), slice),
-                )?;
+            if let Some(e) = ts.iter().find_map(|t| t.refused()) {
+                return Err(e.to_string());
             }
-            let grid = grid.ok_or("none of the dates in the period has data written")?;
-            stitch.check(&grid)?;
-            let cells = (grid.width as usize).saturating_mul(grid.height as usize);
-            read_cells = read_cells.saturating_add(cells);
-            if whole.is_none()
-                && let Some(e) = too_many(read_cells)
-            {
+            // The groups being read at once (every month's, by month) share the cap.
+            if let Some(e) = classes_over(&at.totals, &at.finished, class_cap(self.stat)) {
                 return Err(e);
             }
-            for g in 0..outputs {
-                let dates = self.groups.get(g).map_or(0, |(_, d)| *d);
-                let span = g * per..(g + 1) * per;
-                let done_before: Vec<_> = finished.get_mut(span.clone()).unwrap_or_default().iter_mut().filter_map(Option::take).collect();
-                // A group with no data written in this piece: no values, as its totals would give.
-                let outs = if done_before.len() == per {
-                    done_before
-                } else if let Some(outs) = finish_group(totals.get_mut(span.clone()).unwrap_or_default(), self.min_share, dates, frequency)
-                {
-                    outs
-                } else {
-                    let none = finish(&Totals::new(self.stat, cells, 0)?, self.min_share, dates, frequency);
-                    vec![none; per]
-                };
-                for ((columns, piece_mask), (band, mask)) in outs
-                    .into_iter()
-                    .zip(bands.get_mut(span.clone()).unwrap_or_default().iter_mut().zip(masks.get_mut(span).unwrap_or_default()))
-                {
-                    // Their full length when the cube knows it, so they don't grow by doubling.
-                    stack_columns(band, mask, columns, &piece_mask, whole)?;
-                    if let (0, Some(total)) = (piece, whole)
-                        && frequency
-                    {
-                        reserve(mask, total)?;
-                    }
-                    mask.extend(piece_mask);
-                }
+        }
+        let n = at.seen.get_mut(g).ok_or("a date in no group")?;
+        *n += 1;
+        let dates = self.groups.get(g).map_or(0, |(_, d)| *d);
+        if *n >= dates
+            && let Some(outs) = finish_group(at.totals.get_mut(span.clone()).unwrap_or_default(), self.min_share, dates, fold.frequency)
+        {
+            for (out, slot) in outs.into_iter().zip(at.finished.get_mut(span).unwrap_or_default()) {
+                *slot = Some(out);
             }
-            // Frequency's columns are known as they are met: their values within the outputs' cap.
-            let columns: usize = bands.iter().map(Vec::len).sum();
-            let values = (read_cells as u64).saturating_mul(columns as u64);
+            // Its dates are all read: its ranks go with its totals.
+            if let Some(b) = best.0.get(g) {
+                *b.write().unwrap_or_else(std::sync::PoisonError::into_inner) = None;
+            }
+            if let Some(e) = classes_over(&at.totals, &at.finished, class_cap(self.stat)) {
+                return Err(e);
+            }
+        }
+        done.fetch_add(1, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// A piece's dates all read: each group's outputs for it put below the pieces' before.
+    fn end_piece(&self, fold: &mut ReduceFold, at: PieceFold) -> Result<(), String> {
+        let PieceFold { piece, grid, mut totals, seen: _, mut finished } = at;
+        let (outputs, per, whole, frequency) = (fold.outputs, fold.per, fold.whole, fold.frequency);
+        let grid = grid.ok_or("none of the dates in the period has data written")?;
+        fold.stitch.check(&grid)?;
+        let cells = (grid.width as usize).saturating_mul(grid.height as usize);
+        fold.read_cells = fold.read_cells.saturating_add(cells);
+        if whole.is_none()
+            && let Some(e) = too_many_reduced(fold.read_cells, fold.slots)
+        {
+            return Err(e);
+        }
+        let mut pieces = Vec::with_capacity(outputs);
+        for g in 0..outputs {
+            let dates = self.groups.get(g).map_or(0, |(_, d)| *d);
+            let span = g * per..(g + 1) * per;
+            let done_before: Vec<_> = finished.get_mut(span.clone()).unwrap_or_default().iter_mut().filter_map(Option::take).collect();
+            // A group with no data written in this piece: no values, as its totals would give.
+            let outs = if done_before.len() == per {
+                done_before
+            } else if let Some(outs) = finish_group(totals.get_mut(span.clone()).unwrap_or_default(), self.min_share, dates, frequency) {
+                outs
+            } else {
+                let none = finish(&Totals::new(self.stat, cells, 0)?, self.min_share, dates, frequency);
+                vec![none; per]
+            };
+            pieces.push(outs);
+        }
+        // Frequency's columns over the whole grid, when the cube knows it, within the outputs' cap
+        // before a column of its length is reserved for each class met first in this piece.
+        if let Some(whole) = whole {
+            let met: usize = pieces
+                .iter()
+                .flatten()
+                .zip(&fold.bands)
+                .map(|((columns, _), band)| columns.iter().filter(|(class, _)| !band.iter().any(|(k, _)| k == class)).count())
+                .sum();
+            let columns = fold.bands.iter().map(Vec::len).sum::<usize>() + met;
+            let values = (whole as u64).saturating_mul(columns as u64);
             if values > MAX_REDUCED {
                 return Err(format!(
-                    "{read_cells} cells × {columns} classes and groups is {values} values, more than {MAX_REDUCED}: take a smaller area, a coarser cell size or fewer groups"
+                    "{whole} cells × {columns} classes and groups is {values} values, more than {MAX_REDUCED}: take a smaller area, a coarser cell size or fewer groups"
                 ));
             }
-            stitch.add(grid);
         }
+        for (g, outs) in pieces.into_iter().enumerate() {
+            let span = g * per..(g + 1) * per;
+            for ((columns, piece_mask), (band, mask)) in outs
+                .into_iter()
+                .zip(fold.bands.get_mut(span.clone()).unwrap_or_default().iter_mut().zip(fold.masks.get_mut(span).unwrap_or_default()))
+            {
+                // Their full length when the cube knows it, so they don't grow by doubling.
+                stack_columns(band, mask, columns, &piece_mask, whole)?;
+                if let (0, Some(total)) = (piece, whole)
+                    && frequency
+                {
+                    reserve(mask, total)?;
+                }
+                mask.extend(piece_mask);
+            }
+        }
+        // Frequency's columns are known as they are met: their values within the outputs' cap.
+        let columns: usize = fold.bands.iter().map(Vec::len).sum();
+        let values = (fold.read_cells as u64).saturating_mul(columns as u64);
+        if values > MAX_REDUCED {
+            return Err(format!(
+                "{} cells × {columns} classes and groups is {values} values, more than {MAX_REDUCED}: take a smaller area, a coarser cell size or fewer groups",
+                fold.read_cells
+            ));
+        }
+        fold.stitch.add(grid);
+        Ok(())
+    }
+
+    /// The run's outputs once every piece is read: a raster for each group (for frequency, one for
+    /// each class of each group; with several bands, one a group with a band each).
+    fn outputs(&self, fold: ReduceFold, done: &AtomicUsize) -> Result<Vec<Raster>, String> {
+        let ReduceFold { stitch, bands, per, .. } = fold;
         let (grid, height) = stitch.whole()?;
         if let Some(e) = self.cube.nothing_read() {
             return Err(e);
@@ -2217,6 +2677,82 @@ impl ReduceRun {
         }
         self.stat.picks_first() && self.groups.iter().all(|(_, dates)| needed(self.min_share, *dates) <= 1)
     }
+}
+
+/// Why a summary's outputs, `slots` bands of `cells` cells, are too many values, if they are.
+fn too_many_reduced(cells: usize, slots: usize) -> Option<String> {
+    let values = (cells as u64).saturating_mul(slots as u64);
+    (values > MAX_REDUCED).then(|| {
+        format!("{cells} cells × {slots} output bands is {values} values, more than {MAX_REDUCED}: take a smaller area, a coarser cell size or fewer outputs")
+    })
+}
+
+/// A summary's fold over its pieces (#3883): what stays from one piece to the next, taken by the
+/// run waiting ([`ReduceRun::run`]) and with callbacks ([`ReduceRun::run_with_callbacks`]).
+struct ReduceFold {
+    /// Each step's rank for first ([`ReduceRun::ranks`]); empty for the others.
+    rank: Vec<u32>,
+    skips: bool,
+    /// The whole grid's cells, when the cube knows them.
+    whole: Option<usize>,
+    nb: usize,
+    per: usize,
+    slots: usize,
+    outputs: usize,
+    frequency: bool,
+    stitch: Stitch,
+    bands: Vec<Columns>,
+    masks: Vec<Vec<f32>>,
+    read_cells: usize,
+}
+
+/// A piece being folded: its grid (its first slice's), each group's totals, made at its first
+/// date read and turned into its outputs at its last, and how many of each group's dates are in.
+/// Dates are asked for in order: read one at a time they come in order, so a summary by year
+/// holds one year's totals at a time; with several readers (a STAC cube's) they come as read, and
+/// the groups open are those of the dates in flight, a couple of years' for 16-day composites.
+/// First and firstDate ask for a group after another, so they hold those of the dates in flight
+/// however their ranks order them. Totals are f64 and the outputs f32, so the order of arrival can
+/// move an output's last bit at most, and only then.
+struct PieceFold {
+    piece: usize,
+    grid: Option<Arc<Raster>>,
+    totals: Vec<Option<Totals>>,
+    seen: Vec<usize>,
+    finished: Vec<Option<(Columns, Vec<f32>)>>,
+}
+
+impl PieceFold {
+    fn new(piece: usize, fold: &ReduceFold) -> PieceFold {
+        PieceFold {
+            piece,
+            grid: None,
+            totals: (0..fold.slots).map(|_| None).collect(),
+            seen: vec![0; fold.outputs],
+            finished: vec![None; fold.slots],
+        }
+    }
+}
+
+/// First's best rank so far of each group's cells in a piece ([`Ranks`]), which the readers look
+/// at while the run places dates.
+struct Best(Vec<std::sync::RwLock<Option<Arc<Ranks>>>>);
+
+impl Best {
+    fn new(groups: usize) -> Best {
+        Best((0..groups).map(|_| std::sync::RwLock::new(None)).collect())
+    }
+    fn of(&self, g: usize) -> Option<Arc<Ranks>> {
+        self.0.get(g).and_then(|b| b.read().unwrap_or_else(std::sync::PoisonError::into_inner).clone())
+    }
+}
+
+/// What a summary asks of a date's piece ([`ReduceRun::ask`]): nothing (it can't change a cell),
+/// the piece, or first's piece leaving out the cells a better-ranked date holds.
+enum Ask {
+    Skip,
+    Slice(usize),
+    First(usize, Arc<Ranks>, u32),
 }
 
 /// A day in milliseconds.
@@ -2423,6 +2959,34 @@ fn reserve<T>(v: &mut Vec<T>, cells: usize) -> Result<(), String> {
 /// Prepares `cube.reduce`: the cube, the statistic, and the dates of the period (and months)
 /// asked for, in their groups.
 pub fn reduce_start(s: &mut Session, p: &Value) -> Result<ReduceRun, String> {
+    let ask = reduce_ask(p)?;
+    let cube = cube_from(s, &ask.p, SUMMARY)?.into();
+    ask.run_of(cube)
+}
+
+/// [`reduce_start`] with callbacks (#3883): a STAC collection's cube built with callbacks
+/// ([`cube_with_callbacks`]), `done` given the run and what building it had to say.
+pub fn reduce_start_with_callbacks(s: &mut Session, p: &Value, stop: Arc<Stop>, done: Then<(ReduceRun, Vec<(String, bool)>)>) {
+    let ask = match reduce_ask(p) {
+        Ok(ask) => ask,
+        Err(e) => return done(Err(e)),
+    };
+    let p = ask.p.clone();
+    cube_with_callbacks(s, &p, SUMMARY, stop, Box::new(move |r| done(r.and_then(|(cube, said)| Ok((ask.run_of(cube)?, said))))));
+}
+
+/// `cube.reduce`'s parameters, read before its cube.
+struct ReduceAsk {
+    /// The parameters, with a catalogue entry's ([`with_entry`](super::cube_catalog::with_entry)).
+    p: Value,
+    stat: Stat,
+    min_share: f64,
+    by: By,
+    order: Option<Order>,
+}
+
+/// Reads `cube.reduce`'s parameters: the statistic, the groups and first's order checked.
+fn reduce_ask(p: &Value) -> Result<ReduceAsk, String> {
     let merged = super::cube_catalog::with_entry(p)?;
     let p: &Value = &merged;
     let stat = Stat::parse(p)?;
@@ -2454,70 +3018,81 @@ pub fn reduce_start(s: &mut Session, p: &Value) -> Result<ReduceRun, String> {
             _ => return Err(format!("order is clear, date or -date, not {v}")),
         }),
     };
-    let cube = cube_from(s, p, SUMMARY)?;
-    let order = match order {
-        Some(Order::Clear) if !cube.masked() => {
-            return Err("order clear ranks the dates by the share of the area their mask lets through: give \"mask\"".into());
+    Ok(ReduceAsk { p: merged.into_owned(), stat, min_share, by, order })
+}
+
+impl ReduceAsk {
+    /// The run over `cube`: first's order settled, the dates checked and put in their groups.
+    fn run_of(self, cube: Arc<dyn TimeCube>) -> Result<ReduceRun, String> {
+        let ReduceAsk { p, stat, min_share, by, order } = self;
+        let p = &p;
+        let order = match order {
+            Some(Order::Clear) if !cube.masked() => {
+                return Err("order clear ranks the dates by the share of the area their mask lets through: give \"mask\"".into());
+            }
+            Some(o) => o,
+            None if cube.masked() => Order::Clear,
+            None => Order::Date,
+        };
+        let mut steps = steps(cube.dates(), cube.period(), p)?;
+        let date = |i: usize| cube.dates().get(i).copied().unwrap_or(f64::NAN);
+        // Changes and runs are counted from each date to the next: the dates in order, which a Zarr
+        // axis out of order doesn't give.
+        if stat.in_order() {
+            steps.sort_by(|x, y| date(*x).total_cmp(&date(*y)));
         }
-        Some(o) => o,
-        None if cube.masked() => Order::Clear,
-        None => Order::Date,
-    };
-    let mut steps = steps(cube.dates(), cube.period(), p)?;
-    let date = |i: usize| cube.dates().get(i).copied().unwrap_or(f64::NAN);
-    // Changes and runs are counted from each date to the next: the dates in order, which a Zarr
-    // axis out of order doesn't give.
-    if stat.in_order() {
-        steps.sort_by(|x, y| date(*x).total_cmp(&date(*y)));
+        // A date that can't be read would go to no year or month: said, not put in a group of its own.
+        if let Some(&i) = steps.iter().find(|&&i| !date(i).is_finite()) {
+            return Err(format!("the cube's date {} can't be read: give the dates (\"dates\")", i + 1));
+        }
+        let part = |i: usize, f: &str| rustgis_data::time::format(date(i), f).parse::<u32>().unwrap_or(0);
+        // Each step's group: its calendar year, its month, or the one group.
+        let keys: Vec<u32> = steps
+            .iter()
+            .map(|&i| match by {
+                By::All => 0,
+                By::Year => part(i, "YYYY"),
+                By::Month => part(i, "MM"),
+            })
+            .collect();
+        let mut found: Vec<u32> = keys.clone();
+        found.sort_unstable();
+        found.dedup();
+        let group_of: Vec<usize> = keys.iter().map(|k| found.binary_search(k).unwrap_or(0)).collect();
+        // The outputs' names: the cube's label, the statistic and the period, or the name given.
+        let day = |i: usize| rustgis_data::time::format(date(i), "YYYY-MM-DD");
+        // The earliest and the latest date, which a Zarr axis out of order doesn't put first and last.
+        let earliest = steps.iter().copied().min_by(|x, y| date(*x).total_cmp(&date(*y)));
+        let latest = steps.iter().copied().max_by(|x, y| date(*x).total_cmp(&date(*y)));
+        let (a, z) = (earliest.unwrap_or(0), latest.unwrap_or(0));
+        let months = months(p)?;
+        let season = if months.is_empty() {
+            String::new()
+        } else {
+            format!(" (months {})", months.iter().map(u32::to_string).collect::<Vec<_>>().join(","))
+        };
+        let given = ps(p, "name")
+            .map(str::trim)
+            .filter(|n| !n.is_empty())
+            .map(|n| super::within("name", "the outputs' name", n, 200))
+            .transpose()?;
+        let base = format!("{} {}", cube.label(), stat.code());
+        let groups = found
+            .iter()
+            .map(|&key| {
+                let name = match (by, &given) {
+                    (By::All, Some(n)) => n.clone(),
+                    (By::All, None) => format!("{base} {}–{}{season}", day(a), day(z)),
+                    (By::Year, Some(n)) => format!("{n} {key}"),
+                    (By::Year, None) => format!("{base} {key}{season}"),
+                    (By::Month, Some(n)) => format!("{n} month {key:02}"),
+                    (By::Month, None) => format!("{base} {}–{} month {key:02}", part(a, "YYYY"), part(z, "YYYY")),
+                };
+                (name, keys.iter().filter(|k| **k == key).count())
+            })
+            .collect();
+        Ok(ReduceRun { cube, steps, stat, min_share, group_of, groups, order })
     }
-    // A date that can't be read would go to no year or month: said, not put in a group of its own.
-    if let Some(&i) = steps.iter().find(|&&i| !date(i).is_finite()) {
-        return Err(format!("the cube's date {} can't be read: give the dates (\"dates\")", i + 1));
-    }
-    let part = |i: usize, f: &str| rustgis_data::time::format(date(i), f).parse::<u32>().unwrap_or(0);
-    // Each step's group: its calendar year, its month, or the one group.
-    let keys: Vec<u32> = steps
-        .iter()
-        .map(|&i| match by {
-            By::All => 0,
-            By::Year => part(i, "YYYY"),
-            By::Month => part(i, "MM"),
-        })
-        .collect();
-    let mut found: Vec<u32> = keys.clone();
-    found.sort_unstable();
-    found.dedup();
-    let group_of: Vec<usize> = keys.iter().map(|k| found.binary_search(k).unwrap_or(0)).collect();
-    // The outputs' names: the cube's label, the statistic and the period, or the name given.
-    let day = |i: usize| rustgis_data::time::format(date(i), "YYYY-MM-DD");
-    // The earliest and the latest date, which a Zarr axis out of order doesn't put first and last.
-    let earliest = steps.iter().copied().min_by(|x, y| date(*x).total_cmp(&date(*y)));
-    let latest = steps.iter().copied().max_by(|x, y| date(*x).total_cmp(&date(*y)));
-    let (a, z) = (earliest.unwrap_or(0), latest.unwrap_or(0));
-    let months = months(p)?;
-    let season = if months.is_empty() {
-        String::new()
-    } else {
-        format!(" (months {})", months.iter().map(u32::to_string).collect::<Vec<_>>().join(","))
-    };
-    let given =
-        ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).map(|n| super::within("name", "the outputs' name", n, 200)).transpose()?;
-    let base = format!("{} {}", cube.label(), stat.code());
-    let groups = found
-        .iter()
-        .map(|&key| {
-            let name = match (by, &given) {
-                (By::All, Some(n)) => n.clone(),
-                (By::All, None) => format!("{base} {}–{}{season}", day(a), day(z)),
-                (By::Year, Some(n)) => format!("{n} {key}"),
-                (By::Year, None) => format!("{base} {key}{season}"),
-                (By::Month, Some(n)) => format!("{n} month {key:02}"),
-                (By::Month, None) => format!("{base} {}–{} month {key:02}", part(a, "YYYY"), part(z, "YYYY")),
-            };
-            (name, keys.iter().filter(|k| **k == key).count())
-        })
-        .collect();
-    Ok(ReduceRun { cube, steps, stat, min_share, group_of, groups, order })
 }
 
 /// `cube.reduce`: the summary computed here (blocking), its progress told where only a shell waits
@@ -2538,6 +3113,122 @@ fn reduce_cmd(s: &mut Session, p: &Value) -> CmdResult {
 
 #[cfg(test)]
 mod tests {
+    /// Things read one after another with callbacks (#3883): each placed in turn whether answered
+    /// at once or later on another thread, 100,000 answered at once without the stack growing, and
+    /// none asked for once cancelled, the run ending as cancelled.
+    #[test]
+    fn reads_with_callbacks_are_placed_in_turn_and_heard_cancelled() {
+        use super::{Stop, Then, each_with_callbacks};
+        use std::sync::{Arc, Mutex, mpsc};
+        let run = |count: usize, later: bool, stop_at: Option<usize>| {
+            let stop = Arc::new(Stop::default());
+            let (asked, placed) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+            let (a, p, heard) = (asked.clone(), placed.clone(), stop.clone());
+            let (tx, rx) = mpsc::channel();
+            each_with_callbacks(
+                count,
+                stop,
+                Box::new(move |k, got: Then<usize>| {
+                    a.lock().unwrap().push(k);
+                    if stop_at == Some(k) {
+                        heard.cancel();
+                    }
+                    if later {
+                        std::thread::Builder::new().spawn(move || got(Ok(k * 2))).unwrap();
+                    } else {
+                        got(Ok(k * 2));
+                    }
+                }),
+                Box::new(move |k, v| {
+                    p.lock().unwrap().push((k, v));
+                    Ok(())
+                }),
+                Box::new(move |r| tx.send(r).unwrap()),
+            );
+            // test-wait: the answers given on threads of their own
+            let r = rx.recv_timeout(std::time::Duration::from_secs(60)).unwrap();
+            (r, asked.lock().unwrap().clone(), placed.lock().unwrap().clone())
+        };
+        for later in [false, true] {
+            let (r, asked, placed) = run(50, later, None);
+            assert_eq!(r, Ok(()));
+            assert_eq!(asked, (0..50).collect::<Vec<_>>());
+            assert_eq!(placed, (0..50).map(|k| (k, k * 2)).collect::<Vec<_>>());
+            // Cancelled while the third is read: it is placed, none is asked for after it.
+            let (r, asked, placed) = run(50, later, Some(2));
+            assert_eq!(r, Err("cancelled".to_string()));
+            assert_eq!(asked, vec![0, 1, 2]);
+            assert_eq!(placed.len(), 3);
+        }
+        let (r, asked, _) = run(100_000, false, None);
+        assert_eq!((r, asked.len()), (Ok(()), 100_000));
+    }
+
+    /// Frequency over a cube that knows its size refuses its classes over the whole grid past the
+    /// outputs' cap once a piece has met them, before a column the grid's length is reserved for
+    /// each: not once the cells read reach the cap, pieces later.
+    #[test]
+    fn frequency_refuses_its_classes_over_the_whole_grid_before_reserving_them() {
+        use super::{Order, Stat};
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, AtomicUsize};
+        const DATES: [f64; 2] = [0.0, super::DAY];
+        /// Two dates of 20 million cells, in pieces of a row of 1,000; each row holds classes 1 and 2.
+        struct Big;
+        impl super::TimeCube for Big {
+            fn dates(&self) -> &[f64] {
+                &DATES
+            }
+            fn label(&self) -> String {
+                "big".into()
+            }
+            fn pieces(&self) -> usize {
+                2
+            }
+            fn size(&self) -> Option<(usize, usize)> {
+                Some((1000, 20_000))
+            }
+            fn slice(&self, i: usize) -> Result<Option<(Arc<super::Raster>, usize)>, String> {
+                self.slice_of(i, 0)
+            }
+            fn slice_of(&self, _: usize, piece: usize) -> Result<Option<(Arc<super::Raster>, usize)>, String> {
+                let cells = (0..1000).map(|c| (c % 2) as f32 + 1.0).collect();
+                let t = rustgis_data::raster::GeoTransform {
+                    origin_x: 0.0,
+                    origin_y: 20_000.0 - piece as f64,
+                    pixel_width: 1.0,
+                    pixel_height: -1.0,
+                };
+                let r = super::Raster::new(
+                    "s",
+                    1000,
+                    1,
+                    vec![cells],
+                    t,
+                    rustgis_data::raster::Crs::LonLat,
+                    None,
+                    super::raster::ColorHint::Gray,
+                    "Float32",
+                )
+                .map_err(|e| e.to_string())?;
+                Ok(Some((Arc::new(r), 0)))
+            }
+        }
+        let run = super::ReduceRun {
+            cube: Arc::new(Big),
+            steps: vec![0, 1],
+            stat: Stat::Frequency,
+            min_share: 0.0,
+            group_of: vec![0; 2],
+            groups: vec![("big".into(), 2)],
+            order: Order::Date,
+        };
+        let done = AtomicUsize::new(0);
+        let e = run.run(&AtomicBool::new(false), &done).err().unwrap_or_default();
+        assert!(e.starts_with("20000000 cells × 2 classes and groups is 40000000 values"), "{e}");
+        assert_eq!(done.load(std::sync::atomic::Ordering::SeqCst), 2, "refused once the first piece is read");
+    }
+
     /// First and firstDate over a cube whose readers deliver the dates out of rank order (the
     /// best date's read the slowest): the same outputs as read one at a time, a date left out
     /// once every cell holds a better one, and the progress bar's total reached.
@@ -2592,7 +3283,7 @@ mod tests {
         let run = |readers: usize, stat: Stat, order: Order| {
             let read = Arc::new(Mutex::new(Vec::new()));
             let run = super::ReduceRun {
-                cube: Box::new(Cube { readers, read: read.clone() }),
+                cube: Arc::new(Cube { readers, read: read.clone() }),
                 steps: vec![0, 1, 2, 3],
                 stat,
                 min_share: 0.0,
@@ -2695,7 +3386,7 @@ mod tests {
             [(Stat::Mean, Order::Date), (Stat::First, Order::Date), (Stat::First, Order::Clear), (Stat::FirstDate, Order::Clear)]
         {
             let run = super::ReduceRun {
-                cube: Box::new(Cube),
+                cube: Arc::new(Cube),
                 steps: (0..6).collect(),
                 stat,
                 min_share: 0.0,

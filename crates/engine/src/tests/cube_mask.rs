@@ -450,12 +450,17 @@ fn a_clear_share_taken_again_reads_each_band_once() {
     let cube = Arc::new(crate::cmd::stac::stac_cube(&mut s, &p).unwrap());
     // A few points, so each mask is read in several bands of rows.
     crate::cmd::stac::SHARE_POINTS.with(|n| n.set(Some(16.0)));
+    let mut most_bands = 0;
     for i in 0..cube.dates().len() {
         let waited = cube.clear_share(i, &AtomicBool::new(false)).unwrap();
-        let (stepped, looks) = cube.clear_share_needing_each_read(i).unwrap();
+        let (stepped, looks, bands) = cube.clear_share_needing_each_read(i).unwrap();
         assert_eq!(stepped, waited, "date {i}");
         assert_eq!(looks, 1, "date {i}: each band's window looked at once");
+        most_bands = most_bands.max(bands);
     }
+    // At least one mask is read in more than one band of rows, so a step is taken again past its
+    // first band.
+    assert!(most_bands > 1, "a mask read in {most_bands} band(s) of rows");
     crate::cmd::stac::SHARE_POINTS.with(|n| n.set(None));
 }
 
@@ -526,4 +531,207 @@ fn a_cube_built_with_callbacks_is_the_one_waited_for() {
     let called = with_callbacks(|done| crate::cmd::stac::stac_cube_with_callbacks(&mut s, &away, Arc::default(), done)).err();
     assert!(waited.as_deref().is_some_and(|e| e.contains("covers the area")), "{waited:?}");
     assert_eq!(called, waited);
+}
+
+/// A cube built with callbacks and cancelled while its search is under way ends as cancelled,
+/// not with what the search cut short found (here nothing), and asks for no more documents
+/// (#3883).
+#[test]
+fn a_cube_build_cancelled_during_its_search_ends_as_cancelled() {
+    use std::io::{Read, Write};
+    use std::sync::Arc;
+    // A STAC API whose every answer, an empty page, is held until the test lets it go; each
+    // request said as it comes.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let api = format!("http://{}/v1", listener.local_addr().unwrap());
+    let (asked_tx, asked) = std::sync::mpsc::channel::<()>();
+    let (go_tx, go) = std::sync::mpsc::channel::<()>();
+    std::thread::Builder::new()
+        .spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut c) = stream else { continue };
+                let mut head = Vec::new();
+                let mut buf = [0u8; 4096];
+                while !head.windows(4).any(|w| w == b"\r\n\r\n") {
+                    match c.read(&mut buf) {
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => head.extend_from_slice(&buf[..n]),
+                    }
+                }
+                asked_tx.send(()).unwrap_or_default();
+                // test-wait: the answer held until the test has cancelled
+                go.recv_timeout(std::time::Duration::from_secs(60)).unwrap_or_default();
+                let body = r#"{"type": "FeatureCollection", "features": []}"#;
+                let _ = write!(
+                    c,
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+            }
+        })
+        .unwrap();
+    let mut s = Session::new(Project::default());
+    let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2024-01-01", "end": "2024-01-31"});
+    let stop = Arc::new(crate::cmd::stac::Stop::default());
+    let (tx, rx) = std::sync::mpsc::channel();
+    crate::cmd::stac::stac_cube_with_callbacks(&mut s, &p, stop.clone(), Box::new(move |r| tx.send(r.err()).unwrap_or_default()));
+    // The search's first page is being asked for, held: cancelled then, and the page let go.
+    // test-wait: the search's request reaching the server
+    asked.recv_timeout(std::time::Duration::from_secs(30)).expect("the search asked for its page");
+    stop.cancel();
+    go_tx.send(()).unwrap();
+    // test-wait: the held page answered on the download's thread
+    let e = rx.recv_timeout(std::time::Duration::from_secs(60)).expect("the build ended");
+    assert_eq!(e.as_deref(), Some("cancelled"));
+    assert!(asked.try_recv().is_err(), "no document asked for after the Cancel");
+}
+
+/// A run's outputs as the browser will have them (#3883): its cube built with callbacks
+/// (`start`), then its slices read and folded one after another with callbacks; with the
+/// progress counted and the run's total.
+fn run_with_callbacks<R: Send + 'static>(
+    s: &mut Session,
+    p: &Value,
+    start: fn(&mut Session, &Value, std::sync::Arc<crate::cmd::cube::Stop>, crate::cmd::cube::Then<(R, Vec<(String, bool)>)>),
+    run: fn(
+        std::sync::Arc<R>,
+        std::sync::Arc<crate::cmd::cube::Stop>,
+        std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        crate::cmd::cube::Then<Vec<rustgis_data::raster::Raster>>,
+    ),
+) -> Result<(Vec<rustgis_data::raster::Raster>, usize), String> {
+    use std::sync::Arc;
+    let (made, _) = with_callbacks(|done| start(s, p, Arc::default(), done))?;
+    let made = Arc::new(made);
+    let progress = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let out = with_callbacks(|done| run(made, Arc::default(), progress.clone(), done))?;
+    Ok((out, progress.load(std::sync::atomic::Ordering::SeqCst)))
+}
+
+/// Whether two runs' outputs are the same, bit for bit (NaN for no value).
+fn same_outputs(a: &[rustgis_data::raster::Raster], b: &[rustgis_data::raster::Raster], what: &str) {
+    assert_eq!(a.len(), b.len(), "{what}: outputs");
+    for (x, y) in a.iter().zip(b) {
+        assert_eq!((&x.name, x.width, x.height, x.bands.len()), (&y.name, y.width, y.height, y.bands.len()), "{what}");
+        assert_eq!(x.transform, y.transform, "{what}: {}", x.name);
+        for (u, v) in x.bands.iter().zip(&y.bands) {
+            assert_eq!(u.name, v.name, "{what}: {}", x.name);
+            for (c, (p, q)) in u.data.iter().zip(&v.data).enumerate() {
+                assert!(p.to_bits() == q.to_bits() || (p.is_nan() && q.is_nan()), "{what}: {} cell {c}: {p} vs {q}", x.name);
+            }
+        }
+    }
+}
+
+/// `cube.reduce` over a STAC collection run with callbacks, as the browser will run it (#3883), is
+/// the summary waited for, bit for bit: the mean, the median, first by clear share (its dates'
+/// masks read with callbacks first), by date and latest first, firstDate, by month, unmasked, and
+/// read in pieces; its progress reaches the run's total.
+#[test]
+fn a_summary_run_with_callbacks_is_the_one_waited_for() {
+    use crate::cmd::cube::{ReduceRun, reduce_start, reduce_start_with_callbacks};
+    use crate::cmd::stac::PIECE_VALUES;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    let (api, files) = collection();
+    let mut s = Session::new(Project::default());
+    let base = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2023-12-01",
+        "end": "2024-02-29", "mask": {"asset": "SCL", "keep": [4, 5, 6]}});
+    let with = |extra: Value| {
+        let mut p = base.clone();
+        for (k, v) in extra.as_object().unwrap() {
+            if v.is_null() {
+                p.as_object_mut().unwrap().remove(k);
+            } else {
+                p[k] = v.clone();
+            }
+        }
+        p
+    };
+    // Each run is to succeed both ways; `check_refused` takes one that is to fail.
+    let check = |s: &mut Session, p: &Value, what: &str| {
+        let waited = reduce_start(s, p).and_then(|run| run.run(&AtomicBool::new(false), &AtomicUsize::new(0)));
+        let total = reduce_start(s, p).map(|run| run.total());
+        let asked = dispatched(&files).len();
+        let called = run_with_callbacks(s, p, reduce_start_with_callbacks, ReduceRun::run_with_callbacks);
+        assert!(dispatched(&files).len() > asked, "{what}: read with callbacks");
+        let waited = waited.unwrap_or_else(|e| panic!("{what}, waited for: {e}"));
+        let (called, progress) = called.unwrap_or_else(|e| panic!("{what}, with callbacks: {e}"));
+        same_outputs(&waited, &called, what);
+        assert_eq!(Ok(progress), total, "{what}: the progress counted");
+    };
+    let check_refused = |s: &mut Session, p: &Value, said: &str| {
+        let waited = reduce_start(s, p).and_then(|run| run.run(&AtomicBool::new(false), &AtomicUsize::new(0))).err();
+        let called = run_with_callbacks(s, p, reduce_start_with_callbacks, ReduceRun::run_with_callbacks).err();
+        assert!(waited.as_deref().is_some_and(|e| e.contains(said)), "{waited:?}");
+        assert_eq!(called, waited);
+    };
+    for (extra, what) in [
+        (json!({"stat": "mean"}), "mean"),
+        (json!({"stat": "median"}), "median"),
+        (json!({"stat": "first"}), "first, clearest"),
+        (json!({"stat": "first", "order": "date"}), "first, by date"),
+        (json!({"stat": "first", "order": "-date"}), "first, latest"),
+        (json!({"stat": "firstDate"}), "firstDate"),
+        (json!({"stat": "mean", "by": "month"}), "mean by month"),
+        (json!({"stat": "median", "mask": null}), "unmasked median"),
+        (json!({"stat": "first", "mask": null}), "unmasked first"),
+        (json!({"stat": "count"}), "count"),
+    ] {
+        check(&mut s, &with(extra), what);
+    }
+    // Read in two pieces of four rows.
+    PIECE_VALUES.with(|v| v.set(Some(8 * 4 * 3)));
+    check(&mut s, &with(json!({"stat": "first"})), "first in pieces");
+    check(&mut s, &with(json!({"stat": "median"})), "median in pieces");
+    PIECE_VALUES.with(|v| v.set(None));
+    // What can't be run fails the same way: first by clear share without a mask.
+    check_refused(
+        &mut s,
+        &with(json!({"stat": "first", "order": "clear", "mask": null})),
+        "order clear ranks the dates by the share of the area their mask lets through: give \"mask\"",
+    );
+}
+
+/// `cube.trend` over a STAC collection run with callbacks is the trend waited for, bit for bit,
+/// whole and in pieces (#3883).
+#[test]
+fn a_trend_run_with_callbacks_is_the_one_waited_for() {
+    use crate::cmd::cube::{TrendRun, trend_start, trend_start_with_callbacks};
+    use crate::cmd::stac::PIECE_VALUES;
+    use std::sync::atomic::{AtomicBool, AtomicUsize};
+    let (api, _) = collection();
+    let mut s = Session::new(Project::default());
+    // Unmasked, the four items are four dates.
+    let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2023-12-01",
+        "end": "2024-02-29", "test": "original"});
+    for pieces in [None, Some(8 * 4 * 4)] {
+        PIECE_VALUES.with(|v| v.set(pieces));
+        let run = trend_start(&mut s, &p).unwrap();
+        let waited = run.run(&AtomicBool::new(false), &AtomicUsize::new(0)).unwrap();
+        let (called, progress) = run_with_callbacks(&mut s, &p, trend_start_with_callbacks, TrendRun::run_with_callbacks).unwrap();
+        same_outputs(&waited, &called, &format!("trend, pieces {pieces:?}"));
+        assert_eq!(progress, run.total(), "the progress counted");
+        assert!(called[0].bands[0].data.iter().any(|v| v.is_finite()), "a slope worked out");
+    }
+    PIECE_VALUES.with(|v| v.set(None));
+}
+
+/// A summary run with callbacks and cancelled asks for no more slices and ends as cancelled
+/// (#3883): before it starts, nothing is asked for at all.
+#[test]
+fn a_summary_run_with_callbacks_cancelled_asks_for_nothing_more() {
+    use crate::cmd::cube::{Stop, reduce_start_with_callbacks};
+    use std::sync::Arc;
+    let (api, files) = collection();
+    let mut s = Session::new(Project::default());
+    let p = json!({"url": api, "collection": "s2", "asset": "B04", "bbox": [10, 45, 11, 46], "start": "2023-12-01",
+        "end": "2024-02-29", "mask": {"asset": "SCL", "keep": [4, 5, 6]}, "stat": "first"});
+    let (run, _) = with_callbacks(|done| reduce_start_with_callbacks(&mut s, &p, Arc::default(), done)).unwrap();
+    let run = Arc::new(run);
+    let stop = Arc::new(Stop::default());
+    stop.cancel();
+    let before = dispatched(&files).len();
+    let e = with_callbacks(|done| run.clone().run_with_callbacks(stop, Arc::default(), done)).err();
+    assert_eq!(e.as_deref(), Some("cancelled"));
+    assert_eq!(dispatched(&files).len(), before, "nothing asked for");
 }
