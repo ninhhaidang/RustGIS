@@ -216,14 +216,13 @@ impl CustomRamp {
         if t <= first.0 {
             return first.1;
         }
-        for w in s.windows(2) {
-            if let [(p0, c0), (p1, c1)] = w
-                && t <= *p1
-            {
-                return if p1 > p0 { c0.lerp(*c1, (t - p0) / (p1 - p0)) } else { *c1 };
-            }
+        // Raster cells sample their full position, so finding a segment must not scan every
+        // stop per cell. The first stop at or above t preserves repeated stops' boundary colour.
+        let i = s.partition_point(|(p, _)| *p < t);
+        match (i.checked_sub(1).and_then(|i| s.get(i)), s.get(i)) {
+            (Some((p0, c0)), Some((p1, c1))) if p1 > p0 => c0.lerp(*c1, (t - p0) / (p1 - p0)),
+            _ => last.1,
         }
-        last.1
     }
 }
 
@@ -953,6 +952,26 @@ mod tests {
             assert!(all.iter().skip(i + 1).all(|b| b != a), "{all:?}");
         }
         assert_eq!(q.at(0.7), Rgba::rgb(0x11, 0x11, 0x11));
+    }
+
+    #[test]
+    fn custom_ramp_sampling_keeps_duplicate_stops_and_endpoints() {
+        let r = CustomRamp::new(
+            "A step",
+            RampKind::Sequential,
+            vec![
+                (Some(0.0), Rgba::rgb(0, 0, 0)),
+                (Some(0.5), Rgba::rgb(255, 0, 0)),
+                (Some(0.5), Rgba::rgb(0, 255, 0)),
+                (Some(1.0), Rgba::rgb(0, 0, 255)),
+            ],
+        )
+        .unwrap();
+        assert_eq!(r.at(0.0), Rgba::rgb(0, 0, 0));
+        assert_eq!(r.at(0.25), Rgba::rgb(128, 0, 0));
+        assert_eq!(r.at(0.5), Rgba::rgb(255, 0, 0), "the first stop at the boundary");
+        assert_eq!(r.at(0.75), Rgba::rgb(0, 128, 128), "the last stop at the boundary starts the next segment");
+        assert_eq!(r.at(1.0), Rgba::rgb(0, 0, 255));
     }
 
     #[test]

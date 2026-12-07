@@ -2957,7 +2957,10 @@ pub struct Colorizer<'a> {
     /// curve (#3148).
     lut: [[u8; 256]; 3],
     plain: bool,
+    /// Stretch/relief colours indexed by the input whole numbers 0–255, or Classify's colours.
+    /// Indexing by the input keeps the fast path exact even with narrow custom ramp stops.
     ramp_lut: Vec<[u8; 4]>,
+    ramp_invert: bool,
     palette: &'a [[u8; 4]],
     /// A Shaded Relief's coloured light (#3772): the sun's tint and the sky's ([`light_tint`]), when
     /// either is set. None draws as white light, today's pixels.
@@ -2976,12 +2979,19 @@ impl<'a> Colorizer<'a> {
                 s.map(|s| Normalizer::drawn(style, r, i, s)).unwrap_or(Normalizer { lo: 0.0, hi: 1.0, cdf: None })
             })
             .collect();
+        let ramp_invert = matches!(&style.renderer, RasterRenderer::Stretch { invert, .. } if *invert != r.white_is_zero);
         let ramp_lut = match &style.renderer {
-            RasterRenderer::Stretch { ramp, invert, .. } => {
-                let invert = *invert != r.white_is_zero;
-                (0..256).map(|i| ramp.at(if invert { 1.0 - i as f64 / 255.0 } else { i as f64 / 255.0 }).0).collect()
-            }
-            RasterRenderer::ShadedRelief { ramp: Some(ramp), .. } => (0..256).map(|i| ramp.at(i as f64 / 255.0).0).collect(),
+            RasterRenderer::Stretch { ramp, .. } | RasterRenderer::ShadedRelief { ramp: Some(ramp), .. } => norms
+                .first()
+                .map(|n| {
+                    (0..256)
+                        .map(|i| {
+                            let t = n.t(f64::from(i));
+                            ramp.at(if ramp_invert { 1.0 - t } else { t }).0
+                        })
+                        .collect()
+                })
+                .unwrap_or_default(),
             // Each class's colour once, not once a cell: past a qualitative ramp's stops a colour
             // is worked out in OKLab (`Ramp::pick`).
             // (No breaks draw every cell in the first colour, as before.)
@@ -3002,7 +3012,7 @@ impl<'a> Colorizer<'a> {
             _ => None,
         };
         let lut = style.drawn_luts();
-        Colorizer { style, norms, bytes, lut, plain, ramp_lut, palette, tint }
+        Colorizer { style, norms, bytes, lut, plain, ramp_lut, ramp_invert, palette, tint }
     }
 
     fn normalize(n: &Normalizer, v: f32) -> u8 {
@@ -3017,6 +3027,16 @@ impl<'a> Colorizer<'a> {
             return *b;
         }
         self.norms.get(band).map(|n| Self::normalize(n, v)).unwrap_or(0)
+    }
+
+    /// Sample before rounding to output colour channels (#3024). A colour grid indexed by a
+    /// rounded stretch position loses stops closer than 1/255; only actual byte inputs are cached.
+    fn ramp_color(&self, ramp: &Ramp, v: f32) -> Option<[u8; 4]> {
+        if (0.0..=255.0).contains(&v) && v.fract() == 0.0 {
+            return self.ramp_lut.get(v as usize).copied();
+        }
+        let t = self.norms.first()?.t(f64::from(v));
+        Some(ramp.at(if self.ramp_invert { 1.0 - t } else { t }).0)
     }
 
     fn enhance(&self, c: [u8; 4]) -> [u8; 4] {
@@ -3086,7 +3106,7 @@ impl<'a> Colorizer<'a> {
                 [g(0), g(1), g(2), 255]
             }
             _ if v0.is_nan() => return None,
-            RasterRenderer::Stretch { .. } => *self.ramp_lut.get(self.byte(0, v0) as usize)?,
+            RasterRenderer::Stretch { ramp, .. } => self.ramp_color(ramp, v0)?,
             RasterRenderer::Classify { breaks, .. } => {
                 let k = breaks.iter().position(|b| v0 as f64 <= *b).unwrap_or(breaks.len().saturating_sub(1));
                 *self.ramp_lut.get(k)?
@@ -3104,7 +3124,7 @@ impl<'a> Colorizer<'a> {
             }
             RasterRenderer::ShadedRelief { ramp, rock: steep, altitude, ambient: setting, balanced, aerial, .. } => {
                 let h = hillshade.unwrap_or(180) as f64 / 255.0;
-                let base = if ramp.is_some() { *self.ramp_lut.get(self.byte(0, v0) as usize)? } else { [255, 255, 255, 255] };
+                let base = if let Some(ramp) = ramp { self.ramp_color(ramp, v0)? } else { [255, 255, 255, 255] };
                 // Steep ground first takes on the rock colour; the light then shades either.
                 let base = match (steep, rock) {
                     (Some(steep), Some(share)) if share > 0 => Rgba(base).lerp(steep.color.with_alpha(255), f64::from(share) / 255.0).0,
@@ -3647,6 +3667,163 @@ mod tests {
     use rustgis_data::raster::{Crs, GeoTransform};
 
     use super::*;
+
+    fn fine_ramp() -> Ramp {
+        use crate::color::{CustomRamp, RampKind};
+        let colors = [Rgba::rgb(255, 0, 0), Rgba::rgb(0, 255, 0), Rgba::rgb(0, 0, 255), Rgba::rgb(255, 255, 0)];
+        Ramp::Custom(
+            CustomRamp::new(
+                "Fine stops",
+                RampKind::Sequential,
+                colors.into_iter().enumerate().map(|(i, c)| (Some((i + 1) as f64 / 1_048_576.0), c)).collect(),
+            )
+            .unwrap()
+            .into(),
+        )
+    }
+
+    #[test]
+    fn fine_ramp_stops_keep_their_colors_over_a_wide_stretch() {
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert: false });
+        style.stretch = Stretch::Custom { min: 0.0, max: 1.0, bands: None };
+        let c = Colorizer::new(&style, &r, None);
+        let colors: Vec<_> = (1..=4).map(|i| c.color(&[i as f32 / 1_048_576.0], None)).collect();
+        assert_eq!(colors, [Some([255, 0, 0, 255]), Some([0, 255, 0, 255]), Some([0, 0, 255, 255]), Some([255, 255, 0, 255])]);
+    }
+
+    #[test]
+    fn fine_ramp_interpolates_between_stops_instead_of_rounding_the_position() {
+        use crate::color::{CustomRamp, RampKind};
+        let ramp = Ramp::Custom(
+            CustomRamp::new(
+                "Narrow grey",
+                RampKind::Sequential,
+                vec![(Some(0.0), Rgba::rgb(0, 0, 0)), (Some(1.0 / 256.0), Rgba::rgb(255, 255, 255))],
+            )
+            .unwrap()
+            .into(),
+        );
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false });
+        style.stretch = Stretch::Custom { min: 0.0, max: 1.0, bands: None };
+        let c = Colorizer::new(&style, &r, None);
+        assert_eq!(c.color(&[1.0 / 512.0], None), Some([128, 128, 128, 255]));
+        assert_eq!(c.color(&[3.0 / 1024.0], None), Some([191, 191, 191, 255]));
+    }
+
+    #[test]
+    fn fine_ramp_keeps_integer_samples_precise_with_custom_bounds_and_inversion() {
+        let (mut r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert: false });
+        for white in [false, true] {
+            r.white_is_zero = white;
+            for invert in [false, true] {
+                style.renderer = RasterRenderer::Stretch { band: 0, ramp: fine_ramp(), invert };
+                style.stretch = if white != invert {
+                    Stretch::Custom { min: 4.0 - 1_048_576.0, max: 4.0, bands: None }
+                } else {
+                    Stretch::Custom { min: 0.0, max: 1_048_576.0, bands: None }
+                };
+                let c = Colorizer::new(&style, &r, None);
+                assert_eq!(c.color(&[2.0], None), Some([0, 255, 0, 255]), "white={white}, invert={invert}");
+            }
+        }
+    }
+
+    #[test]
+    fn fine_ramp_shaded_relief_and_its_key_keep_the_same_precise_base_color() {
+        let (r, mut style) = heights_relief(lit_relief(Some(fine_ramp()), 45.0, Some(0.0), false, None, 0.0));
+        style.stretch = Stretch::Custom { min: 0.0, max: 1.0, bands: None };
+        let c = Colorizer::new(&style, &r, None);
+        let v = [2.0 / 1_048_576.0];
+        assert_eq!(c.color(&v, Some(255)), Some([0, 255, 0, 255]));
+        assert_eq!(c.key_color(&v, Some(255)), Some([0, 255, 0, 255]));
+    }
+
+    #[test]
+    fn fine_ramp_handles_the_reported_physical_bounds() {
+        use crate::color::{CustomRamp, RampKind};
+        let expected = [[255, 0, 0, 255], [0, 255, 0, 255], [0, 0, 255, 255], [255, 255, 0, 255]];
+        let ramp = Ramp::Custom(
+            CustomRamp::new(
+                "Physical units",
+                RampKind::Sequential,
+                expected.iter().enumerate().map(|(i, c)| (Some((i + 1) as f64 * 1e-6), Rgba(*c))).collect(),
+            )
+            .unwrap()
+            .into(),
+        );
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false });
+        style.stretch = Stretch::Custom { min: 0.2, max: 500.0, bands: None };
+        let c = Colorizer::new(&style, &r, None);
+        for (i, want) in expected.iter().enumerate() {
+            let v = (0.2 + (i + 1) as f64 * 1e-6 * (500.0 - 0.2)) as f32;
+            let drawn = c.color(&[v], None).unwrap();
+            assert!(drawn.into_iter().zip(want).all(|(a, b)| a.abs_diff(*b) <= 1), "{v}: {drawn:?} versus {want:?}");
+        }
+    }
+
+    #[test]
+    fn fine_ramp_keeps_alpha_masks_and_output_enhancement() {
+        use crate::color::{CustomRamp, RampKind};
+        let ramp = Ramp::Custom(
+            CustomRamp::new(
+                "Alpha",
+                RampKind::Sequential,
+                vec![(Some(0.0), Rgba::new(0, 0, 0, 0)), (Some(1.0 / 256.0), Rgba::new(200, 100, 0, 128))],
+            )
+            .unwrap()
+            .into(),
+        );
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp, invert: false });
+        style.stretch = Stretch::Custom { min: 0.0, max: 1.0, bands: None };
+        style.curve.set(crate::curve::Channel::Red, vec![[0, 0], [255, 0]]);
+        let c = Colorizer::new(&style, &r, None);
+        assert_eq!(c.color(&[1.0 / 512.0], None), Some([0, 50, 0, 64]));
+        assert_eq!(c.color(&[0.0], None), None);
+        assert_eq!(c.color(&[f32::NAN], None), None);
+        style.mask.values = vec![1.0 / 512.0];
+        assert_eq!(Colorizer::new(&style, &r, None).color(&[1.0 / 512.0], None), None);
+    }
+
+    #[test]
+    fn qualitative_stretch_uses_exact_boundary_positions() {
+        let (r, mut style) = heights_relief(RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: false });
+        // Harbour's first swatch boundary is at 100 / 18; these fractional inputs straddle it.
+        let c = Colorizer::new(&style, &r, None);
+        assert_eq!(c.color(&[5.55], None), Some([0x3B, 0x7D, 0xD8, 255]));
+        assert_eq!(c.color(&[5.56], None), Some([0xE8, 0x7A, 0x41, 255]));
+        style.renderer = RasterRenderer::Stretch { band: 0, ramp: Ramp::Harbour, invert: true };
+        let c = Colorizer::new(&style, &r, None);
+        // At the exact middle, the raw-integer cache must pick swatch 5, not the old grid's 4.
+        assert_eq!(c.color(&[49.99], None), Some([0x6F, 0x5B, 0xC9, 255]));
+        assert_eq!(c.color(&[50.0], None), Some([0x6F, 0x5B, 0xC9, 255]));
+        assert_eq!(c.color(&[50.01], None), Some([0xE3, 0xBE, 0x3C, 255]));
+    }
+
+    #[test]
+    fn qualitative_relief_and_its_key_use_exact_boundary_positions() {
+        let (r, style) = heights_relief(lit_relief(Some(Ramp::Harbour), 45.0, Some(0.0), false, None, 0.0));
+        let c = Colorizer::new(&style, &r, None);
+        // Full light leaves the chosen swatch unchanged. Relief and its key share the boundary.
+        for (v, expected) in [(5.55, [0x3B, 0x7D, 0xD8, 255]), (5.56, [0xE8, 0x7A, 0x41, 255]), (50.0, [0x6F, 0x5B, 0xC9, 255])] {
+            assert_eq!(c.color(&[v], Some(255)), Some(expected), "relief at {v}");
+            assert_eq!(c.key_color(&[v], Some(255)), Some(expected), "key at {v}");
+        }
+    }
+
+    #[test]
+    fn qualitative_classify_keeps_its_explicit_breaks() {
+        let (r, style) = heights_relief(RasterRenderer::Classify {
+            band: 0,
+            ramp: Ramp::Harbour,
+            method: ClassMethod::EqualInterval,
+            classes: 2,
+            breaks: vec![50.0, 100.0],
+        });
+        let c = Colorizer::new(&style, &r, None);
+        assert_eq!(c.color(&[49.99], None), Some([0x3B, 0x7D, 0xD8, 255]));
+        assert_eq!(c.color(&[50.0], None), Some([0x3B, 0x7D, 0xD8, 255]));
+        assert_eq!(c.color(&[50.01], None), Some([0xE8, 0x7A, 0x41, 255]));
+    }
 
     /// A Shaded Relief without a ramp or rock, lit from `azimuth` and `altitude`.
     fn grey_relief(azimuth: f64, altitude: f64, z_factor: f64, shadow: f64, sky: f64) -> RasterRenderer {
@@ -4887,19 +5064,19 @@ mod tests {
         assert!((0..=255).all(|h| paint(&greys, h) == before[h as usize]));
     }
 
-    /// Without aerial perspective (#3141), its default, a Shaded Relief is painted exactly as before
-    /// it existed: every pixel against the formula main drew with, copied here, over heights, every
-    /// hillshade, the sky, the fill light, rock, ambient, the balanced light, the sun's altitude and
-    /// the brightness. A project from before it reads as none.
+    /// Without aerial perspective (#3141), its default, Shaded Relief keeps the previous lighting
+    /// formula, applied to the precisely sampled ramp colour (#3024): over heights, every hillshade,
+    /// the sky, fill light, rock, ambient, balanced light, sun's altitude and brightness.
+    /// A project from before aerial perspective reads as none.
     #[test]
     fn no_aerial_perspective_paints_as_before() {
-        // Main's Shaded Relief colour before #3141, as it was.
+        // The lighting before #3141, with the ramp now sampled at full precision (#3024).
         let before = |c: &Colorizer, v0: f32, hillshade: Option<u8>, sky: Option<u8>, fill: Option<u8>, rock: Option<u8>| {
             let RasterRenderer::ShadedRelief { ramp, rock: steep, altitude, ambient: setting, balanced, .. } = &c.style.renderer else {
                 panic!("a relief")
             };
             let h = hillshade.unwrap_or(180) as f64 / 255.0;
-            let base = if ramp.is_some() { *c.ramp_lut.get(c.byte(0, v0) as usize).unwrap() } else { [255, 255, 255, 255] };
+            let base = ramp.as_ref().map(|r| r.at(c.norms[0].t(f64::from(v0))).0).unwrap_or([255, 255, 255, 255]);
             let base = match (steep, rock) {
                 (Some(steep), Some(share)) if share > 0 => Rgba(base).lerp(steep.color.with_alpha(255), f64::from(share) / 255.0).0,
                 _ => base,
@@ -4987,7 +5164,7 @@ mod tests {
         // A colour bar's key: the haze, not the pull toward flat ground's light.
         let (r, style) = heights_relief(lit_relief(Some(Ramp::Terrain), 45.0, None, false, None, 0.6));
         let c = Colorizer::new(&style, &r, None);
-        let ramp = |v: f32| *c.ramp_lut.get(c.byte(0, v) as usize).unwrap();
+        let ramp = |v: f32| Ramp::Terrain.at(c.norms[0].t(f64::from(v))).0;
         for v in [0.0f32, 30.0, 100.0] {
             let k = aerial_share(0.6, f64::from(c.byte(0, v)) / 255.0) * 0.45;
             let hazed = ramp(v).map(|x| (f64::from(x) + (236.0 - f64::from(x)) * k).round() as u8);
