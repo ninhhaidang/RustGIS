@@ -318,7 +318,7 @@ pub(crate) fn number_text(
     // `NaN` and `inf` written as words are kept as they are (a field holds them, and a save writes
     // them back); a number in digits past a decimal's range (`1e400`) would be infinity, which it
     // isn't: empty, and said as text that isn't a number.
-    let words = |t: &str| matches!(t.trim().trim_start_matches(['-', '+']).to_ascii_lowercase().as_str(), "nan" | "inf" | "infinity");
+    let words = |t: &str| ["nan", "inf", "infinity"].iter().any(|word| t.trim().trim_start_matches(['-', '+']).eq_ignore_ascii_case(word));
     let v = match crate::Value::parse_source(text, ty) {
         crate::Value::Float(f) if !f.is_finite() && !words(text) => crate::Value::Null,
         v => v,
@@ -1139,6 +1139,19 @@ fn materialize_within(src: &dyn FeatureSource, limit: Option<(u64, &str)>) -> Re
         let (batch, held) = read_chunks(src, budget, refusal)?;
         (batch, Some(held))
     } else {
+        // An extent-only source can supply its rows directly while retaining the row cap
+        // it had when read at once. Its export and view routing still use the old capability.
+        if src.visits_extent_chunks() {
+            check_read_at_once_count(src.info())?;
+            let builder = crate::columns::ReadBuilder::new(&src.info().fields);
+            let budget = usize::try_from(read_budget::bytes()).unwrap_or(usize::MAX);
+            let too_large = || whole_read_budget_error(src.info(), budget as u64, None);
+            if let Some(result) = read_whole_rows(src, builder, budget, too_large) {
+                let (batch, held) = result?;
+                check_read_at_once_summary(src.info(), &batch, held.len())?;
+                return materialize_batch(src, batch, Some(held));
+            }
+        }
         let batch = read_at_once(src)?;
         if let Some((budget, refusal)) = limit
             && (chunk_memory::features_bytes(&batch.features).max(crate::Features::held_bytes_for_rows(&batch.features)) as u64) > budget
@@ -1251,28 +1264,38 @@ fn materialize_batch(src: &dyn FeatureSource, batch: Batch, held: Option<crate::
 /// ([`Batch::unread_dates`]), refusing a source over [`MAX_LIMIT`] and an incomplete read.
 fn read_at_once(src: &dyn FeatureSource) -> Result<Batch> {
     let info = src.info();
-    let too_many = |n| DataError::Format(format!("{}: the layer has {n} features, more than the {MAX_LIMIT} read at once", info.name));
-    // Refuse before reading or allocating a sample when the source already knows its size.
-    if let Some(n) = info.count.filter(|n| *n > MAX_LIMIT as u64) {
-        return Err(too_many(n));
-    }
+    check_read_at_once_count(info)?;
     let batch = src.read(&Request::all())?;
-    if !batch.complete {
+    check_read_at_once_summary(info, &batch, batch.features.len())?;
+    Ok(batch)
+}
+
+fn too_many_at_once(info: &SourceInfo, count: u64) -> DataError {
+    DataError::Format(format!("{}: the layer has {count} features, more than the {MAX_LIMIT} read at once", info.name))
+}
+
+fn check_read_at_once_count(info: &SourceInfo) -> Result<()> {
+    if let Some(n) = info.count.filter(|n| *n > MAX_LIMIT as u64) {
+        return Err(too_many_at_once(info, n));
+    }
+    Ok(())
+}
+
+fn check_read_at_once_summary(info: &SourceInfo, batch: &Batch, rows: usize) -> Result<()> {
+    if !batch.complete || rows > MAX_LIMIT {
         if batch.matched > MAX_LIMIT as u64 {
-            return Err(too_many(batch.matched));
+            return Err(too_many_at_once(info, batch.matched));
         }
         return Err(DataError::Format(format!(
             "{}: could not read the whole source ({} of {} features; read limit {MAX_LIMIT})",
-            info.name,
-            batch.features.len(),
-            batch.matched
+            info.name, rows, batch.matched
         )));
     }
     // Preserve Load All Features' conservative refusal when the source cannot give a count.
-    if info.count.is_none() && batch.features.len() >= MAX_LIMIT {
+    if info.count.is_none() && rows >= MAX_LIMIT {
         return Err(DataError::Format(format!("{}: the layer has more features than the {MAX_LIMIT} read at once", info.name)));
     }
-    Ok(batch)
+    Ok(())
 }
 
 /// Every feature of a source that can be read a chunk at a time, with the rows it skipped and the
@@ -1281,40 +1304,17 @@ fn read_at_once(src: &dyn FeatureSource) -> Result<Batch> {
 fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> Result<(Batch, crate::Features)> {
     let info = src.info();
     let row_bytes = std::mem::size_of::<Feature>() as u64;
-    let too_large = || {
-        DataError::Format(match refusal {
-            Some(refusal) => refusal.to_string(),
-            None => {
-                let change = if cfg!(target_arch = "wasm32") {
-                    "Settings › Performance › Whole-Read Memory"
-                } else {
-                    "Settings › Performance › Whole-Read Memory, CLI --read-budget-mib, or Python Session(read_budget_mib=…)"
-                };
-                let mib = 1 << 20;
-                let limit = if budget.is_multiple_of(mib) { format!("{} MiB", budget / mib) } else { format!("{budget} bytes") };
-                format!("{}: the whole-read budget is {limit}. Clip or filter it first, or change the cap in {change}.", info.name)
-            }
-        })
-    };
+    let too_large = || whole_read_budget_error(info, budget, refusal);
     let no_memory = || DataError::Format(format!("{}: not enough memory to read the whole layer", info.name));
     // A count that alone is too many rows is refused before reading. It isn't trusted to size the
     // rows: a file's header can claim any count.
     if info.count.is_some_and(|n| n.saturating_mul(row_bytes) > budget) {
         return Err(too_large());
     }
-    let mut builder = crate::columns::ReadBuilder::new(&info.fields);
+    let builder = crate::columns::ReadBuilder::new(&info.fields);
     let limit = usize::try_from(budget).unwrap_or(usize::MAX);
-    let held = std::cell::Cell::new(builder.held_bytes());
-    let check_workspace = |scratch: usize| {
-        if held.get().saturating_add(scratch) > limit { Err(too_large()) } else { Ok(()) }
-    };
-    if let Some(batch) = src.visit_whole_rows(&check_workspace, &mut |f, decoder| {
-        builder.push(f.id, f.geometry, f.attrs, limit.saturating_sub(decoder), too_large)?;
-        held.set(builder.held_bytes());
-        Ok(())
-    }) {
-        let batch = batch?;
-        return Ok((batch, builder.finish()));
+    if let Some(result) = read_whole_rows(src, builder, limit, too_large) {
+        return result;
     }
     // Each chunk is kept as columns as it comes (#2431), so the rows a chunk was read as are freed
     // before the next is read, and the layer is never held as rows and columns at once.
@@ -1340,6 +1340,56 @@ fn read_chunks(src: &dyn FeatureSource, budget: u64, refusal: Option<&str>) -> R
         Ok(())
     })?;
     Ok((Batch { features: Vec::new(), ..batch }, features))
+}
+
+fn whole_read_budget_error(info: &SourceInfo, budget: u64, refusal: Option<&str>) -> DataError {
+    DataError::Format(match refusal {
+        Some(refusal) => refusal.to_string(),
+        None => {
+            let change = if cfg!(target_arch = "wasm32") {
+                "Settings › Performance › Whole-Read Memory"
+            } else {
+                "Settings › Performance › Whole-Read Memory, CLI --read-budget-mib, or Python Session(read_budget_mib=…)"
+            };
+            let mib = 1 << 20;
+            let limit = if budget.is_multiple_of(mib) { format!("{} MiB", budget / mib) } else { format!("{budget} bytes") };
+            format!("{}: the whole-read budget is {limit}. Clip or filter it first, or change the cap in {change}.", info.name)
+        }
+    })
+}
+
+fn read_whole_rows(
+    src: &dyn FeatureSource,
+    mut builder: crate::columns::ReadBuilder,
+    budget: usize,
+    too_large: impl Fn() -> DataError,
+) -> Option<Result<(Batch, crate::Features)>> {
+    let held = std::cell::Cell::new(builder.held_bytes());
+    let check_workspace = |scratch: usize| {
+        if held.get().saturating_add(scratch) > budget { Err(too_large()) } else { Ok(()) }
+    };
+    let result = src.visit_whole_rows(&check_workspace, &mut |row, decoder| {
+        builder.push(row.id, row.geometry, row.attrs, budget.saturating_sub(decoder), &too_large)?;
+        held.set(builder.held_bytes());
+        Ok(())
+    })?;
+    Some(result.and_then(|batch| {
+        use crate::memory::allocation_block as block;
+
+        let info = src.info();
+        let schema =
+            info.fields.iter().fold(
+                block(info.fields.len().saturating_mul(size_of::<crate::Field>())).saturating_add(block(info.name.len())),
+                |n, field| n.saturating_add(block(field.name.len())).saturating_add(block(field.alias.as_ref().map_or(0, String::len))),
+            );
+        // The provider has released its scan buffers. The dataset's copy of the schema is
+        // built beside the finished columns, with the returned notice counters still live.
+        let counts = [&batch.unread_dates, &batch.rounded_dates, &batch.null_text, &batch.not_utf8]
+            .into_iter()
+            .fold(0usize, |n, count| n.saturating_add(block(count.capacity().saturating_mul(size_of::<usize>()))));
+        check_workspace(schema.saturating_add(counts))?;
+        Ok((batch, builder.finish()))
+    }))
 }
 
 /// The geometry type of a source that doesn't declare one, from its first feature.

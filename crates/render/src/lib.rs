@@ -331,8 +331,7 @@ pub mod sample_data {
         let names = |d: &rustgis_data::Dataset| d.fields.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
         // The built-in countries' fields, read once.
         static BUILT_IN: OnceLock<Vec<String>> = OnceLock::new();
-        let built_in =
-            BUILT_IN.get_or_init(|| rustgis_data::io::read_geojson(COUNTRIES, "Countries").map(|(d, _)| names(&d)).unwrap_or_default());
+        let built_in = BUILT_IN.get_or_init(|| built_in_countries().as_ref().map(names).unwrap_or_default());
         let (ds, report) = rustgis_data::io::read_geojson(text, "Countries").map_err(|e| e.to_string())?;
         if report.skipped > 0 {
             return Err(format!("{} of its features can't be read", report.skipped));
@@ -355,10 +354,17 @@ pub mod sample_data {
     pub fn dataset(v: View) -> Option<&'static rustgis_data::Dataset> {
         let slot = SETS.get(v.index())?;
         if v.built_in() {
-            return slot.get_or_init(|| rustgis_data::io::read_geojson(COUNTRIES, "Countries").ok().map(|(d, _)| d)).as_ref();
+            return slot.get_or_init(built_in_countries).as_ref();
         }
         // A downloaded view's dataset is kept by `install`, which read it.
         slot.get()?.as_ref()
+    }
+
+    /// The fixed bundled outline initializes shared state. An export's Cancel probe must not
+    /// leave that state empty for later draws or worldview checks.
+    fn built_in_countries() -> Option<rustgis_data::Dataset> {
+        let _probe = rustgis_data::progress::install(None);
+        rustgis_data::io::read_geojson(COUNTRIES, "Countries").ok().map(|(d, _)| d)
     }
 
     /// A view's countries GeoJSON, if it is built in or has been downloaded.

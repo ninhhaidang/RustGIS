@@ -477,80 +477,142 @@ impl FeatureSource for GpkgMemSource {
     /// A scan in table order, keeping and skipping the rows a whole read does, with progress
     /// and a Cancel check between records.
     fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
-        let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
-        let req = Request { extent, limit: usize::MAX, own: None };
-        let native = extent.and_then(|e| self.reproject.extent_from_lonlat(&e));
-        let mut out = Batch { complete: true, ..Batch::default() };
-        // The visitor's error, which stops the scan.
-        let mut failed = None;
-        crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
-        self.db
-            .rows(&self.table, |rowid, r| {
-                if let Err(e) = crate::progress::step(1) {
-                    failed = Some(e);
-                    return ControlFlow::Break(());
-                }
-                let geometry = match r.get(self.geom_col) {
-                    Some(Val::Blob(b)) if !super::gpkg_blob::is_whole_empty_blob(b) => {
-                        let Some((envelope, body)) = super::gpkg_blob::split_blob(b) else {
-                            out.skipped += 1;
-                            return ControlFlow::Continue(());
-                        };
-                        if let (Some(q), Some(e)) = (&native, envelope)
-                            && !e.intersects(q)
-                        {
-                            return ControlFlow::Continue(());
-                        }
-                        let Some(placed) = wkb::decode(body).and_then(|g| self.reproject.place(g, &req)) else {
-                            out.skipped += 1;
-                            return ControlFlow::Continue(());
-                        };
-                        if !placed.inside {
-                            return ControlFlow::Continue(());
-                        }
-                        Some(placed.geometry)
-                    }
-                    // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
-                    Some(Val::Null | Val::Blob(_)) | None if req.extent.is_none() => None,
-                    Some(Val::Null | Val::Blob(_)) | None => return ControlFlow::Continue(()),
-                    Some(_) => {
-                        out.skipped += 1;
-                        return ControlFlow::Continue(());
-                    }
-                };
-                out.matched += 1;
-                match chunks.push(Feature {
-                    id: rowid as u64,
-                    geometry,
-                    attrs: self.attrs(r, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8),
-                }) {
-                    Ok(()) => ControlFlow::Continue(()),
-                    Err(e) => {
-                        failed = Some(e);
-                        ControlFlow::Break(())
-                    }
-                }
-            })
-            .map_err(err)?;
-        if let Some(e) = failed {
-            return Err(e);
-        }
-        chunks.flush()?;
-        Ok(out)
+        let chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        self.visit_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks))
+    }
+
+    fn visit_whole_rows(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit }))
     }
 }
 
 impl GpkgMemSource {
+    fn visit_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>) -> Result<Batch> {
+        let req = Request { extent, limit: usize::MAX, own: None };
+        let native = extent.and_then(|e| self.reproject.extent_from_lonlat(&e));
+        use crate::columns::CellBytes;
+        use crate::memory::allocation_block as block;
+
+        let width = self.info.fields.len();
+        let mut out = Batch { complete: true, ..Batch::default() };
+        let counts = sink.reserve_counts(width, [&mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8], 0)?;
+        // Keep a refusal from the scan in its original form, including the caller's message.
+        let workspace = sink.workspace_check();
+        let refused = std::cell::RefCell::new(None);
+        let check_scan = |bytes: usize| {
+            workspace.map_or(Ok(()), |check| check(counts.saturating_add(bytes))).map_err(|error| {
+                refused.replace(Some(error));
+                "SQLite scan passed its memory budget".to_string()
+            })
+        };
+        let check_scan = workspace.map(|_| &check_scan as &dyn Fn(usize) -> std::result::Result<(), String>);
+        let mut failed = None;
+        crate::progress::begin(self.info.count.and_then(|n| usize::try_from(n).ok()).unwrap_or(0));
+        let scanned = self.db.rows_storage(&self.table, check_scan, |rowid, r, decoder| {
+            if let Err(e) = crate::progress::step(1) {
+                failed = Some(e);
+                return ControlFlow::Break(());
+            }
+            let geometry = match r.get(self.geom_col) {
+                Some(Val::Blob(b)) if !super::gpkg_blob::is_whole_empty_blob(b) => {
+                    let Some((envelope, body)) = super::gpkg_blob::split_blob(b) else {
+                        out.skipped += 1;
+                        return ControlFlow::Continue(());
+                    };
+                    if let (Some(q), Some(e)) = (&native, envelope)
+                        && !e.intersects(q)
+                    {
+                        return ControlFlow::Continue(());
+                    }
+                    if let Some(check) = workspace
+                        && let Err(error) = check(counts.saturating_add(decoder).saturating_add(wkb::decode_workspace(body)))
+                    {
+                        failed = Some(error);
+                        return ControlFlow::Break(());
+                    }
+                    let Some(placed) = wkb::decode(body).and_then(|g| self.reproject.place(g, &req)) else {
+                        out.skipped += 1;
+                        return ControlFlow::Continue(());
+                    };
+                    if !placed.inside {
+                        return ControlFlow::Continue(());
+                    }
+                    Some(placed.geometry)
+                }
+                // Without geometry (NULL, or an empty one): kept unless an extent is asked for.
+                Some(Val::Null | Val::Blob(_)) | None if req.extent.is_none() => None,
+                Some(Val::Null | Val::Blob(_)) | None => return ControlFlow::Continue(()),
+                Some(_) => {
+                    out.skipped += 1;
+                    return ControlFlow::Continue(());
+                }
+            };
+            let live = counts.saturating_add(decoder);
+            if let Some(check) = workspace {
+                let text = self.info.fields.iter().zip(&self.field_cols).filter_map(|(field, &i)| match r.get(i) {
+                    Some(Val::Text(s)) => Some((s.as_bytes(), field.ty == FieldType::Text)),
+                    Some(Val::BadText(bytes)) => Some((bytes.as_slice(), field.ty == FieldType::Text)),
+                    Some(Val::Blob(bytes)) if field.ty == FieldType::Text => Some((bytes.as_slice(), true)),
+                    _ => None,
+                });
+                let attrs = super::gpkg_blob::attrs_workspace(width, text);
+                if let Err(error) = check(live.saturating_add(geometry.heap_bytes(&block)).saturating_add(attrs)) {
+                    failed = Some(error);
+                    return ControlFlow::Break(());
+                }
+            }
+            let mut attrs = Vec::new();
+            if attrs.try_reserve_exact(width).is_err() {
+                failed = Some(DataError::Format("not enough memory for the GeoPackage fields".into()));
+                return ControlFlow::Break(());
+            }
+            self.fill_attrs(r, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8, &mut attrs);
+            out.matched += 1;
+            let feature = Feature { id: rowid as u64, geometry, attrs };
+            match sink.push(feature, || live) {
+                Ok(()) => ControlFlow::Continue(()),
+                Err(e) => {
+                    failed = Some(e);
+                    ControlFlow::Break(())
+                }
+            }
+        });
+        if let Some(error) = refused.into_inner() {
+            return Err(error);
+        }
+        scanned.map_err(err)?;
+        if let Some(e) = failed {
+            return Err(e);
+        }
+        sink.finish()?;
+        Ok(out)
+    }
+
     /// A row's field values, in `info.fields` order, counting in `unread_dates` the dates that
     /// aren't ones.
     fn attrs(&self, r: &[Val], unread_dates: &mut Vec<usize>, rounded_dates: &mut Vec<usize>, not_utf8: &mut Vec<usize>) -> Vec<Value> {
         let mut out = Vec::with_capacity(self.info.fields.len());
+        self.fill_attrs(r, unread_dates, rounded_dates, not_utf8, &mut out);
+        out
+    }
+
+    fn fill_attrs(
+        &self,
+        r: &[Val],
+        unread_dates: &mut Vec<usize>,
+        rounded_dates: &mut Vec<usize>,
+        not_utf8: &mut Vec<usize>,
+        out: &mut Vec<Value>,
+    ) {
         for (k, (f, &c)) in self.info.fields.iter().zip(&self.field_cols).enumerate() {
             out.push(match r.get(c) {
                 Some(v) => value(v, f.ty, unread_dates, rounded_dates, not_utf8, k),
                 None => Value::Null,
             });
         }
-        out
     }
 }

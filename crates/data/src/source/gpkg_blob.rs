@@ -100,13 +100,41 @@ pub(crate) fn temporal(
         None => (crate::Value::parse_stored(text, ty), false),
     };
     if v.is_null() {
-        if !crate::Value::Text(text.to_string()).asks_null() {
+        if !text.trim().is_empty() && !crate::Value::is_null_marker(text) {
             super::unread_date(unread, k);
         }
     } else if cut && let Some(rounded) = rounded {
         super::unread_date(rounded, k);
     }
     v
+}
+
+/// Memory while typing a decoded row. Retained strings accumulate, while any temporary
+/// replacement of invalid UTF-8 is needed for only one cell at a time.
+pub(crate) fn attrs_workspace<'a>(width: usize, text: impl Iterator<Item = (&'a [u8], bool)>) -> usize {
+    use crate::memory::allocation_block as block;
+
+    let mut held = block(width.saturating_mul(size_of::<crate::Value>()));
+    let mut peak = held;
+    for (raw, kept_as_text) in text {
+        if std::str::from_utf8(raw).is_ok() {
+            if kept_as_text {
+                held = held.saturating_add(block(raw.len()));
+                peak = peak.max(held);
+            }
+        } else {
+            let len = raw
+                .utf8_chunks()
+                .fold(0usize, |n, c| n.saturating_add(c.valid().len()).saturating_add(if c.invalid().is_empty() { 0 } else { 3 }));
+            // The replacement string may grow and briefly hold both buffers.
+            let converted = block(len.saturating_mul(2));
+            peak = peak.max(held.saturating_add(converted).saturating_add(block(len)));
+            if kept_as_text {
+                held = held.saturating_add(converted);
+            }
+        }
+    }
+    peak
 }
 
 #[cfg(test)]

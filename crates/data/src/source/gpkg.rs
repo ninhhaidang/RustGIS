@@ -142,6 +142,8 @@ impl GpkgUpload {
     }
 }
 
+const PAGE_CACHE_KIB: usize = 65_536;
+
 fn open_db(path: &Path) -> Result<Connection> {
     let conn = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(err)?;
     crate::provenance::sqlite(path);
@@ -150,7 +152,7 @@ fn open_db(path: &Path) -> Result<Connection> {
     // nothing writes.
     let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false);
     let _ = conn.set_db_config(rusqlite::config::DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true);
-    let _ = conn.execute_batch("PRAGMA cache_size = -65536; PRAGMA query_only = ON;");
+    let _ = conn.execute_batch(&format!("PRAGMA cache_size = -{PAGE_CACHE_KIB}; PRAGMA query_only = ON;"));
     Ok(conn)
 }
 
@@ -482,11 +484,13 @@ impl GpkgSource {
         unread_dates: &mut Vec<usize>,
         rounded_dates: &mut Vec<usize>,
         not_utf8: &mut Vec<usize>,
-    ) -> rusqlite::Result<Row> {
+    ) -> Result<Row> {
         // Integer keys, negative ones too, map to distinct ids.
-        let Some(id) = r.get::<_, Option<i64>>(0)?.map(|i| i as u64) else { return Ok(Row::Bad) };
-        let mut attrs = || {
-            let mut out = Vec::with_capacity(self.info.fields.len());
+        let Some(id) = r.get::<_, Option<i64>>(0).map_err(err)?.map(|i| i as u64) else { return Ok(Row::Bad) };
+        let mut attrs = || -> Result<Vec<Value>> {
+            let mut out = Vec::new();
+            out.try_reserve_exact(self.info.fields.len())
+                .map_err(|_| DataError::Format("not enough memory for the GeoPackage fields".into()))?;
             for (k, f) in self.info.fields.iter().enumerate() {
                 out.push(match r.get_ref(k + 2).map(|v| value(v, f.ty, unread_dates, Some(&mut *rounded_dates), &mut *not_utf8, k)) {
                     Ok(v) => v,
@@ -494,14 +498,14 @@ impl GpkgSource {
                     Err(_) => Value::Null,
                 });
             }
-            out
+            Ok(out)
         };
-        let blob = match r.get_ref(1)? {
+        let blob = match r.get_ref(1).map_err(err)? {
             ValueRef::Blob(b) if !is_whole_empty_blob(b) => b,
             // A row without geometry (NULL, or an empty one) is kept in a whole read; it has no
             // place to match an extent.
             ValueRef::Null | ValueRef::Blob(_) if req.extent.is_none() => {
-                return Ok(Row::Feature(Feature { id, geometry: None, attrs: attrs() }));
+                return Ok(Row::Feature(Feature { id, geometry: None, attrs: attrs()? }));
             }
             ValueRef::Null | ValueRef::Blob(_) => return Ok(Row::Skip),
             _ => return Ok(Row::Bad),
@@ -516,7 +520,7 @@ impl GpkgSource {
         if !placed.inside {
             return Ok(Row::Skip);
         }
-        Ok(Row::Feature(Feature { id, geometry: Some(placed.geometry), attrs: attrs() }))
+        Ok(Row::Feature(Feature { id, geometry: Some(placed.geometry), attrs: attrs()? }))
     }
 }
 
@@ -627,9 +631,8 @@ impl FeatureSource for GpkgSource {
                     let mut st = conn.prepare(&sql).map_err(err)?;
                     let mut rows = st.query(params_from_iter(chunk.iter())).map_err(err)?;
                     while let Some(r) = rows.next().map_err(err)? {
-                        let row = self
-                            .feature(r, native.as_ref(), req, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8)
-                            .map_err(err)?;
+                        let row =
+                            self.feature(r, native.as_ref(), req, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8)?;
                         push(row, &mut out);
                     }
                     if out.features.len() >= limit {
@@ -670,10 +673,7 @@ impl FeatureSource for GpkgSource {
                     if known && !sample.wants() {
                         continue;
                     }
-                    match self
-                        .feature(r, native.as_ref(), req, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8)
-                        .map_err(err)?
-                    {
+                    match self.feature(r, native.as_ref(), req, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8)? {
                         Row::Feature(f) if known || sample.wants() => sample.keep(f),
                         Row::Feature(_) | Row::Skip => {}
                         Row::Bad => out.skipped += 1,
@@ -701,7 +701,21 @@ impl FeatureSource for GpkgSource {
     /// says files' identities); a file removed fails as missing. Counts scanned records and checks
     /// Cancel between them.
     fn visit_chunks(&self, extent: Option<Extent>, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
-        let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        let chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
+        self.visit_rows(extent, super::chunk_memory::ReadRows::Chunks(chunks))
+    }
+
+    fn visit_whole_rows(
+        &self,
+        check_workspace: &dyn Fn(usize) -> Result<()>,
+        visit: &mut dyn FnMut(Feature, usize) -> Result<()>,
+    ) -> Option<Result<Batch>> {
+        Some(self.visit_rows(None, super::chunk_memory::ReadRows::Whole { check_workspace, visit }))
+    }
+}
+
+impl GpkgSource {
+    fn visit_rows(&self, extent: Option<Extent>, mut sink: super::chunk_memory::ReadRows<'_>) -> Result<Batch> {
         let Some((path, id)) = &self.file else { return Err(DataError::Format("GeoPackage: no file to read".into())) };
         let same_file = || {
             // A missing file is an error of its own, not a replacement.
@@ -715,25 +729,108 @@ impl FeatureSource for GpkgSource {
         // An upload's SQLite copy is generated; its bytes were supplied by the caller.
         let conn = if self.temp.is_some() { crate::provenance::without(|| open_db(path)) } else { open_db(path) }?;
         same_file()?;
+        let workspace = sink.workspace_check();
+        // Keep the logical page count, including committed WAL pages, and the feature scan
+        // on one snapshot even while another connection writes.
+        let _snapshot = workspace.map(|_| conn.unchecked_transaction().map_err(err)).transpose()?;
+        let cache_bytes = if let Some(check) = workspace {
+            let pragma = |name| {
+                conn.pragma_query_value(None, name, |row| row.get::<_, i64>(0))
+                    .map(|n| usize::try_from(n).unwrap_or(usize::MAX))
+                    .map_err(err)
+            };
+            let page_size = pragma("page_size")?;
+            let page_bytes = pragma("page_count")?.saturating_mul(page_size);
+            let overhead = (64usize << 10).max(page_size.saturating_mul(4));
+            let cache_bytes = |kib| {
+                let cap = kib * 1024;
+                page_bytes.min(cap).saturating_mul(2).saturating_add(overhead)
+            };
+            let page_kib = (page_size >> 10).max(1);
+            let mut cache_kib = PAGE_CACHE_KIB;
+            // A caller with a small budget can scan a layer in a large file with a smaller
+            // page cache. Leave at least half the allowance for row decoding and columns
+            // when that is possible with at least one cached page.
+            while cache_kib > page_kib && check(cache_bytes(cache_kib).saturating_mul(2)).is_err() {
+                cache_kib = (cache_kib / 2).max(page_kib);
+            }
+            let bytes = cache_bytes(cache_kib);
+            check(bytes)?;
+            if cache_kib < PAGE_CACHE_KIB {
+                conn.pragma_update(None, "cache_size", -(cache_kib as i64)).map_err(err)?;
+            }
+            bytes
+        } else {
+            0
+        };
+        use crate::memory::allocation_block as block;
+
         let req = Request { extent, limit: usize::MAX, own: None };
         let native = extent.and_then(|e| self.reproject.extent_from_lonlat(&e));
+        let width = self.info.fields.len();
+        let mut out = Batch { complete: true, ..Batch::default() };
+        let counts = sink.reserve_counts(width, [&mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8], cache_bytes)?;
+        if let Some(check) = workspace {
+            let names = self
+                .info
+                .fields
+                .iter()
+                .map(|f| f.name.as_str())
+                .chain([self.table.as_str(), self.geom.as_str()])
+                .chain(self.pk.as_deref())
+                .fold(32usize, |n, name| n.saturating_add(name.len().saturating_mul(2)).saturating_add(4));
+            // Quoted identifiers, the joined select list and the completed SQL overlap
+            // during formatting. The list's slots may also be reallocated.
+            let sql_bytes = 3usize
+                .saturating_mul(block(names.saturating_mul(2)))
+                .saturating_add(3usize.saturating_mul(block(width.saturating_add(2).saturating_mul(size_of::<String>()))));
+            check(cache_bytes.saturating_add(counts).saturating_add(sql_bytes))?;
+        }
         let sql = format!("SELECT {} FROM {}{}", self.select_list(), quote(&self.table), self.order_by());
         let mut st = conn.prepare(&sql).map_err(err)?;
+        drop(sql);
         let mut rows = st.query([]).map_err(err)?;
-        let mut out = Batch { complete: true, ..Batch::default() };
         crate::progress::begin(self.progress_total());
         while let Some(r) = rows.next().map_err(err)? {
             crate::progress::step(1)?;
-            match self.feature(r, native.as_ref(), &req, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8).map_err(err)? {
+            let decoder = if let Some(check) = workspace {
+                let statement = r.as_ref();
+                let statement_bytes = usize::try_from(statement.get_status(rusqlite::StatementStatus::MemUsed)).unwrap_or(0);
+                let cells = (0..statement.column_count()).fold(0usize, |bytes, col| {
+                    let held = match r.get_ref(col) {
+                        Ok(ValueRef::Text(s) | ValueRef::Blob(s)) => block(s.len()),
+                        _ => 0,
+                    };
+                    bytes.saturating_add(held)
+                });
+                let decoder = cache_bytes.saturating_add(statement_bytes).saturating_add(cells).saturating_add(counts);
+                let geometry = match r.get_ref(1) {
+                    Ok(ValueRef::Blob(blob)) if !is_whole_empty_blob(blob) => {
+                        split_blob(blob).map_or(0, |(_, body)| wkb::decode_workspace(body))
+                    }
+                    _ => 0,
+                };
+                let text = self.info.fields.iter().enumerate().filter_map(|(k, f)| match r.get_ref(k + 2) {
+                    Ok(ValueRef::Text(bytes)) => Some((bytes, f.ty == FieldType::Text)),
+                    Ok(ValueRef::Blob(bytes)) if f.ty == FieldType::Text => Some((bytes, true)),
+                    _ => None,
+                });
+                let attrs = super::gpkg_blob::attrs_workspace(width, text);
+                check(decoder.saturating_add(geometry).saturating_add(attrs))?;
+                decoder
+            } else {
+                0
+            };
+            match self.feature(r, native.as_ref(), &req, &mut out.unread_dates, &mut out.rounded_dates, &mut out.not_utf8)? {
                 Row::Feature(f) => {
                     out.matched += 1;
-                    chunks.push(f)?;
+                    sink.push(f, || decoder)?;
                 }
                 Row::Skip => {}
                 Row::Bad => out.skipped += 1,
             }
         }
-        chunks.flush()?;
+        sink.finish()?;
         Ok(out)
     }
 }
@@ -1694,6 +1791,22 @@ fn not_gpkg(e: rusqlite::Error) -> DataError {
 mod tests {
     use super::source_date_epoch;
     use std::ffi::OsStr;
+
+    #[test]
+    fn a_small_layer_fits_beside_an_unrelated_large_table() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("points.gpkg");
+        let mut points = crate::Dataset::new("points", crate::GeometryType::Point, Vec::new());
+        points.push_next(Some(crate::Geometry::Point(rustgis_geom::Coord::new(1.0, 2.0))), Vec::new());
+        super::write(&points, &path).unwrap();
+        let writer = rusqlite::Connection::open(&path).unwrap();
+        writer.execute_batch("CREATE TABLE attachment(data BLOB); INSERT INTO attachment VALUES (zeroblob(2097152));").unwrap();
+        drop(writer);
+
+        let source = super::GpkgSource::open(&path, Some("points")).unwrap();
+        let (loaded, _) = super::super::materialize_up_to(&source, 1 << 20, "small read budget").unwrap();
+        assert_eq!(loaded.features.len(), 1);
+    }
 
     /// Inspection, opening and later traversal all retain the one uploaded database.
     #[test]

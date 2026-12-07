@@ -6,7 +6,45 @@
 //! offset and length is checked against the bytes there, a page is visited at most once per scan
 //! (so a cycle of pages ends), and a malformed page is an error, never a panic.
 
+use crate::memory::allocation_block as block;
 use std::ops::ControlFlow;
+
+type CheckScan<'a> = &'a dyn Fn(usize) -> Result<(), String>;
+
+#[derive(Clone, Copy, Default)]
+struct ScanBudget<'a> {
+    check: Option<CheckScan<'a>>,
+    beside: usize,
+}
+
+impl ScanBudget<'_> {
+    fn with(self, beside: usize) -> Self {
+        Self { beside: self.beside.saturating_add(beside), ..self }
+    }
+
+    fn check(self, bytes: usize) -> Result<(), String> {
+        self.check.map_or(Ok(()), |check| check(self.beside.saturating_add(bytes)))
+    }
+
+    /// Reserve a buffer while its old allocation and the rest of the scan are live.
+    fn reserve<T>(self, values: &mut Vec<T>, additional: usize) -> Result<(), String> {
+        let wanted = values.len().saturating_add(additional);
+        if wanted > values.capacity() {
+            self.check(slots::<T>(values.capacity()).saturating_add(slots::<T>(wanted)))?;
+            values.try_reserve_exact(additional).map_err(|_| bad("not enough memory to read a page"))?;
+        }
+        Ok(())
+    }
+}
+
+fn slots<T>(count: usize) -> usize {
+    block(count.saturating_mul(size_of::<T>()))
+}
+
+/// The checked spans, their sorted copy and the returned offsets.
+fn offsets_peak(cells: usize) -> usize {
+    slots::<(usize, usize)>(cells).saturating_mul(2).saturating_add(slots::<usize>(cells))
+}
 
 /// A value in a row, as stored: SQLite stores a whole-number REAL as an integer, so readers
 /// convert by the column's declared type.
@@ -109,10 +147,23 @@ impl<B: AsRef<[u8]>> Db<B> {
     /// Calls `f` with the rowid and values of every row of the table b-tree rooted at `root`, in
     /// rowid order, until it returns `Break`.
     pub fn scan(&self, root: u32, mut f: impl FnMut(i64, Vec<Val>) -> ControlFlow<()>) -> Result<(), String> {
-        let mut seen = vec![false; self.pages as usize + 1];
+        self.scan_storage(root, ScanBudget::default(), |id, row, _| f(id, row))
+    }
+
+    fn scan_storage(
+        &self,
+        root: u32,
+        budget: ScanBudget<'_>,
+        mut f: impl FnMut(i64, Vec<Val>, usize) -> ControlFlow<()>,
+    ) -> Result<(), String> {
+        let mut seen = Vec::new();
+        budget.reserve(&mut seen, self.pages as usize + 1)?;
+        seen.resize(self.pages as usize + 1, false);
         // A page (b-tree or overflow) is read once per scan, so payloads that share an overflow
         // chain — which only a forged file has — are refused rather than read again and again.
-        let mut stack = vec![root];
+        let mut stack = Vec::new();
+        budget.with(block(seen.capacity())).reserve(&mut stack, 1)?;
+        stack.push(root);
         // Depth-first, children pushed right to left so rows come out in rowid order.
         while let Some(n) = stack.pop() {
             let slot = seen.get_mut(n as usize).ok_or_else(|| bad("a page number past the end of the file"))?;
@@ -123,15 +174,21 @@ impl<B: AsRef<[u8]>> Db<B> {
             let hdr = if n == 1 { 100 } else { 0 };
             let kind = *page.get(hdr).ok_or_else(|| bad("page header"))?;
             let cells = be16(page, hdr + 3).ok_or_else(|| bad("page header"))?;
+            let traversal = block(seen.capacity()).saturating_add(slots::<u32>(stack.capacity()));
+            budget.with(traversal).check(offsets_peak(cells))?;
             match kind {
                 // An interior table page: child pointers, then the right-most child.
                 0x05 => {
                     let offsets = self.cell_offsets(page, hdr + 12, cells, interior_table_span)?;
-                    let mut children = Vec::with_capacity(cells + 1);
+                    let mut children = Vec::new();
+                    budget.with(traversal.saturating_add(slots::<usize>(offsets.capacity()))).reserve(&mut children, cells + 1)?;
                     for at in offsets {
                         children.push(be32(page, at).ok_or_else(|| bad("interior cell"))?);
                     }
                     children.push(be32(page, hdr + 8).ok_or_else(|| bad("page header"))?);
+                    budget
+                        .with(block(seen.capacity()).saturating_add(slots::<u32>(children.capacity())))
+                        .reserve(&mut stack, children.len())?;
                     stack.extend(children.into_iter().rev());
                 }
                 // A leaf table page: (payload size, rowid, payload) cells.
@@ -141,11 +198,15 @@ impl<B: AsRef<[u8]>> Db<B> {
                         let (_, a) = varint(page, a).ok_or_else(|| bad("leaf cell"))?;
                         self.cell_local_span(a - at, size, self.usable - 35)
                     })?;
+                    let offsets_bytes = block(offsets.capacity().saturating_mul(size_of::<usize>()));
                     for at in offsets {
                         let (size, a) = varint(page, at).ok_or_else(|| bad("leaf cell"))?;
                         let (rowid, a) = varint(page, a).ok_or_else(|| bad("leaf cell"))?;
-                        let payload = self.payload_seen(page, a, size, &mut seen)?;
-                        if f(rowid as i64, record(&payload)?).is_break() {
+                        let live = traversal.saturating_add(offsets_bytes);
+                        let payload = self.payload_seen(page, a, size, &mut seen, budget.with(live))?;
+                        let row = record_storage(&payload, budget.with(live.saturating_add(block(payload.capacity()))))?;
+                        drop(payload);
+                        if f(rowid as i64, row, live).is_break() {
                             return Ok(());
                         }
                     }
@@ -159,19 +220,37 @@ impl<B: AsRef<[u8]>> Db<B> {
     /// Calls `f` with the values of every entry of the index b-tree rooted at `root` (a
     /// `WITHOUT ROWID` table's rows), in key order, until it returns `Break`.
     pub fn scan_index(&self, root: u32, mut f: impl FnMut(Vec<Val>) -> ControlFlow<()>) -> Result<(), String> {
+        self.scan_index_storage(root, ScanBudget::default(), |row, _| f(row))
+    }
+
+    fn scan_index_storage(
+        &self,
+        root: u32,
+        budget: ScanBudget<'_>,
+        mut f: impl FnMut(Vec<Val>, usize) -> ControlFlow<()>,
+    ) -> Result<(), String> {
         enum Step {
             Page(u32),
             /// An interior cell's own entry, which sits between two children.
             Entry(Vec<u8>),
         }
-        let mut seen = vec![false; self.pages as usize + 1];
+        let mut seen = Vec::new();
+        budget.reserve(&mut seen, self.pages as usize + 1)?;
+        seen.resize(self.pages as usize + 1, false);
         let max_local = (self.usable - 12) * 64 / 255 - 23;
-        let mut stack = vec![Step::Page(root)];
+        let mut stack = Vec::new();
+        budget.with(block(seen.capacity())).reserve(&mut stack, 1)?;
+        stack.push(Step::Page(root));
+        let mut pending_bytes = 0usize;
         while let Some(step) = stack.pop() {
             let n = match step {
                 Step::Page(n) => n,
                 Step::Entry(payload) => {
-                    if f(record(&payload)?).is_break() {
+                    let traversal = block(seen.capacity()).saturating_add(slots::<Step>(stack.capacity()));
+                    let row = record_storage(&payload, budget.with(traversal.saturating_add(pending_bytes)))?;
+                    pending_bytes = pending_bytes.saturating_sub(block(payload.capacity()));
+                    drop(payload);
+                    if f(row, traversal.saturating_add(pending_bytes)).is_break() {
                         return Ok(());
                     }
                     continue;
@@ -185,6 +264,8 @@ impl<B: AsRef<[u8]>> Db<B> {
             let hdr = if n == 1 { 100 } else { 0 };
             let kind = *page.get(hdr).ok_or_else(|| bad("page header"))?;
             let cells = be16(page, hdr + 3).ok_or_else(|| bad("page header"))?;
+            let traversal = block(seen.capacity()).saturating_add(slots::<Step>(stack.capacity()));
+            budget.with(traversal.saturating_add(pending_bytes)).check(offsets_peak(cells))?;
             match kind {
                 // An interior index page: (left child, payload size, payload) cells, then the
                 // right-most child. Each cell's entry comes after its left child's.
@@ -194,14 +275,31 @@ impl<B: AsRef<[u8]>> Db<B> {
                         let (size, a) = varint(page, at + 4).ok_or_else(|| bad("interior cell"))?;
                         self.cell_local_span(a - at, size, max_local)
                     })?;
-                    let mut steps = Vec::with_capacity(2 * cells + 1);
+                    let offsets_bytes = slots::<usize>(offsets.capacity());
+                    let mut steps = Vec::new();
+                    budget
+                        .with(traversal.saturating_add(pending_bytes).saturating_add(offsets_bytes))
+                        .reserve(&mut steps, 2 * cells + 1)?;
+                    let interior = traversal.saturating_add(offsets_bytes).saturating_add(slots::<Step>(steps.capacity()));
                     for at in offsets {
                         let child = be32(page, at).ok_or_else(|| bad("interior cell"))?;
                         let (size, a) = varint(page, at + 4).ok_or_else(|| bad("interior cell"))?;
                         steps.push(Step::Page(child));
-                        steps.push(Step::Entry(self.payload_with(page, a, size, max_local, Some(&mut seen))?));
+                        let payload = self.payload_with(
+                            page,
+                            a,
+                            size,
+                            max_local,
+                            Some(&mut seen),
+                            budget.with(interior.saturating_add(pending_bytes)),
+                        )?;
+                        pending_bytes = pending_bytes.saturating_add(block(payload.capacity()));
+                        steps.push(Step::Entry(payload));
                     }
                     steps.push(Step::Page(be32(page, hdr + 8).ok_or_else(|| bad("page header"))?));
+                    budget
+                        .with(block(seen.capacity()).saturating_add(pending_bytes).saturating_add(slots::<Step>(steps.capacity())))
+                        .reserve(&mut stack, steps.len())?;
                     stack.extend(steps.into_iter().rev());
                 }
                 // A leaf index page: (payload size, payload) cells.
@@ -210,10 +308,14 @@ impl<B: AsRef<[u8]>> Db<B> {
                         let (size, a) = varint(page, at).ok_or_else(|| bad("leaf cell"))?;
                         self.cell_local_span(a - at, size, max_local)
                     })?;
+                    let offsets_bytes = block(offsets.capacity().saturating_mul(size_of::<usize>()));
                     for at in offsets {
                         let (size, a) = varint(page, at).ok_or_else(|| bad("leaf cell"))?;
-                        let payload = self.payload_with(page, a, size, max_local, Some(&mut seen))?;
-                        if f(record(&payload)?).is_break() {
+                        let live = pending_bytes.saturating_add(traversal).saturating_add(offsets_bytes);
+                        let payload = self.payload_with(page, a, size, max_local, Some(&mut seen), budget.with(live))?;
+                        let row = record_storage(&payload, budget.with(live.saturating_add(block(payload.capacity()))))?;
+                        drop(payload);
+                        if f(row, live).is_break() {
                             return Ok(());
                         }
                     }
@@ -313,11 +415,19 @@ impl<B: AsRef<[u8]>> Db<B> {
 
     /// A cell's payload of `size` bytes starting at `at` on `page`, following its overflow pages.
     /// [`Db::payload`] during a scan: each overflow page may be read only once.
-    fn payload_seen(&self, page: &[u8], at: usize, size: u64, seen: &mut [bool]) -> Result<Vec<u8>, String> {
-        self.payload_with(page, at, size, self.usable - 35, Some(seen))
+    fn payload_seen(&self, page: &[u8], at: usize, size: u64, seen: &mut [bool], budget: ScanBudget<'_>) -> Result<Vec<u8>, String> {
+        self.payload_with(page, at, size, self.usable - 35, Some(seen), budget)
     }
 
-    fn payload_with(&self, page: &[u8], at: usize, size: u64, max_local: usize, mut seen: Option<&mut [bool]>) -> Result<Vec<u8>, String> {
+    fn payload_with(
+        &self,
+        page: &[u8],
+        at: usize,
+        size: u64,
+        max_local: usize,
+        mut seen: Option<&mut [bool]>,
+        budget: ScanBudget<'_>,
+    ) -> Result<Vec<u8>, String> {
         let total = self.bytes.as_ref().len() as u64;
         if size > total {
             return Err(bad("a payload larger than the file"));
@@ -327,7 +437,8 @@ impl<B: AsRef<[u8]>> Db<B> {
         // How much of the payload is on the page itself (the SQLite file format's rule).
         let local = self.local_len(size, max_local);
         // Grown as pages are read: a forged size can't make a large allocation up front.
-        let mut out = Vec::with_capacity(size.min(local + 4096));
+        let mut out = Vec::new();
+        budget.reserve(&mut out, size.min(local + 4096))?;
         out.extend_from_slice(page.get(at..at + local).ok_or_else(|| bad("a cell past its page"))?);
         if local < size {
             let mut next = be32(page, at + local).ok_or_else(|| bad("overflow pointer"))?;
@@ -345,7 +456,13 @@ impl<B: AsRef<[u8]>> Db<B> {
                 }
                 let p = self.page(next)?;
                 let take = (size - out.len()).min(u - 4);
-                out.extend_from_slice(p.get(4..4 + take).ok_or_else(|| bad("overflow page"))?);
+                let data = p.get(4..4 + take).ok_or_else(|| bad("overflow page"))?;
+                if out.len() + take > out.capacity() {
+                    let target = out.capacity().saturating_mul(2).min(size).max(out.len() + take);
+                    let additional = target - out.len();
+                    budget.reserve(&mut out, additional)?;
+                }
+                out.extend_from_slice(data);
                 next = be32(p, 0).ok_or_else(|| bad("overflow page"))?;
             }
         }
@@ -396,10 +513,36 @@ impl<B: AsRef<[u8]>> Db<B> {
     /// returns `Break`. A `WITHOUT ROWID` table's rows come in primary-key order, numbered from 1
     /// in place of a rowid.
     pub fn rows(&self, table: &Table, mut f: impl FnMut(i64, &[Val]) -> ControlFlow<()>) -> Result<(), String> {
-        let mut row = Vec::with_capacity(table.columns.len());
+        self.rows_storage(table, None, |id, row, _| f(id, row))
+    }
+
+    /// A table row and the live storage allocated by the scan, when requested. This includes
+    /// the row's decoded values and the scan's current record payload and traversal state.
+    pub(crate) fn rows_storage(
+        &self,
+        table: &Table,
+        check: Option<CheckScan<'_>>,
+        mut f: impl FnMut(i64, &[Val], usize) -> ControlFlow<()>,
+    ) -> Result<(), String> {
+        let bytes = |row: &Vec<Val>, scratch: usize| {
+            if check.is_none() {
+                return 0;
+            }
+            row.iter().fold(scratch.saturating_add(block(row.capacity().saturating_mul(size_of::<Val>()))), |n, value| {
+                n.saturating_add(block(match value {
+                    Val::Text(text) => text.capacity(),
+                    Val::BadText(data) | Val::Blob(data) => data.capacity(),
+                    _ => 0,
+                }))
+            })
+        };
+        let budget = ScanBudget { check, beside: 0 };
+        let mut row = Vec::new();
+        budget.reserve(&mut row, table.columns.len())?;
+        let budget = budget.with(slots::<Val>(row.capacity()));
         if let Some(order) = &table.stored_order {
             let mut n = 0i64;
-            return self.scan_index(table.root, |stored| {
+            return self.scan_index_storage(table.root, budget, |stored, scratch| {
                 n += 1;
                 row.clear();
                 row.resize(table.columns.len(), Val::Null);
@@ -408,17 +551,22 @@ impl<B: AsRef<[u8]>> Db<B> {
                         *slot = v;
                     }
                 }
-                f(n, &row)
+                let visited = f(n, &row, bytes(&row, scratch));
+                row.clear();
+                visited
             });
         }
-        self.scan(table.root, |rowid, stored| {
+        self.scan_storage(table.root, budget, |rowid, stored, scratch| {
             row.clear();
             let mut stored = stored.into_iter();
             for (i, c) in table.columns.iter().enumerate() {
                 let v = if c.generated { Val::Null } else { stored.next().unwrap_or(Val::Null) };
                 row.push(if Some(i) == table.rowid_column { Val::Int(rowid) } else { v });
             }
-            f(rowid, &row)
+            drop(stored);
+            let visited = f(rowid, &row, bytes(&row, scratch));
+            row.clear();
+            visited
         })
     }
 }
@@ -457,11 +605,32 @@ fn varint(b: &[u8], at: usize) -> Option<(u64, usize)> {
 }
 
 /// The values of a record: a header of serial types, then the values.
+#[cfg(test)]
 fn record(p: &[u8]) -> Result<Vec<Val>, String> {
+    record_storage(p, ScanBudget::default())
+}
+
+fn record_storage(p: &[u8], budget: ScanBudget<'_>) -> Result<Vec<Val>, String> {
     let (header_len, mut h) = varint(p, 0).ok_or_else(|| bad("record header"))?;
     let header_len = usize::try_from(header_len).ok().filter(|&n| n <= p.len()).ok_or_else(|| bad("record header"))?;
     let mut body = header_len;
     let mut out = Vec::new();
+    if budget.check.is_some() {
+        let mut at = h;
+        let mut count = 0usize;
+        let mut bytes = 0usize;
+        while at < header_len {
+            let (serial, next) = varint(p, at).ok_or_else(|| bad("record header"))?;
+            at = next;
+            count += 1;
+            if serial >= 12 {
+                let len = usize::try_from((serial - 12) / 2).map_err(|_| bad("record"))?;
+                bytes = bytes.saturating_add(block(len.min(p.len())));
+            }
+        }
+        budget.with(bytes).reserve(&mut out, count)?;
+    }
+
     while h < header_len {
         let (t, next) = varint(p, h).ok_or_else(|| bad("record header"))?;
         h = next;
@@ -991,6 +1160,20 @@ mod tests {
         assert_eq!(record(&rec).unwrap(), vec![Val::Null, Val::Int(-2), Val::Int(256), Val::Real(1.5), Val::Text("hi".into())]);
         assert!(record(&rec[..rec.len() - 1]).is_err());
         assert!(record(&[2, 10]).is_err());
+    }
+
+    #[test]
+    fn record_preflights_slots_for_a_wide_null_row() {
+        let width = 512;
+        // 514 bytes in the header, including its two-byte length.
+        let mut record = vec![0x84, 0x02];
+        record.resize(width + 2, 0);
+        let read = |limit| {
+            let check = |bytes| if bytes <= limit { Ok(()) } else { Err("above the scan budget".to_string()) };
+            record_storage(&record, ScanBudget { check: Some(&check), beside: 0 })
+        };
+        assert_eq!(read(width).unwrap_err(), "above the scan budget");
+        assert_eq!(read(slots::<Val>(width)).unwrap().len(), width);
     }
 
     /// Databases written by SQLite itself: a table spanning interior pages, rows with overflow

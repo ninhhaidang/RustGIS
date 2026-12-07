@@ -16,6 +16,16 @@ pub fn decode(bytes: &[u8]) -> Option<Geometry> {
     r.geometry(0).flatten()
 }
 
+/// Upper bound on a decode's buffers, obtained from the same counts as the decoder without
+/// allocating coordinates. Includes the compound geometry's members and their merge workspace.
+/// A malformed record may allocate the containers it reached before being rejected.
+pub(crate) fn decode_workspace(bytes: &[u8]) -> usize {
+    let mut reader = Reader { b: bytes, pos: 0 };
+    let mut allocated = 0;
+    let _ = reader.measure(0, &mut allocated);
+    allocated
+}
+
 /// Encodes a geometry as ISO WKB (2D, little-endian).
 pub fn encode(g: &Geometry) -> Vec<u8> {
     let mut out = Vec::with_capacity(wkb_size(g));
@@ -191,6 +201,60 @@ impl Reader<'_> {
     fn count(&mut self, h: Head, min_bytes: usize) -> Option<usize> {
         let n = usize::try_from(self.u32(h.little)?).ok()?;
         (n.checked_mul(min_bytes)? <= self.left()).then_some(n)
+    }
+
+    fn measure(&mut self, depth: usize, allocated: &mut usize) -> Option<usize> {
+        use crate::memory::allocation_block as block;
+
+        if depth > MAX_DEPTH {
+            return None;
+        }
+        let h = self.head()?;
+        let mut add = |bytes| *allocated = allocated.saturating_add(block(bytes));
+        match h.ty {
+            1 => {
+                self.pos = self.pos.checked_add(h.dims * 8)?;
+                (self.pos <= self.b.len()).then_some(1)
+            }
+            2 => {
+                self.measure_coords(h, &mut add)?;
+                add(size_of::<Vec<Coord>>());
+                Some(1)
+            }
+            3 => {
+                let rings = self.count(h, 4)?;
+                add(rings.saturating_mul(size_of::<Vec<Coord>>()));
+                for _ in 0..rings {
+                    self.measure_coords(h, &mut add)?;
+                }
+                add(size_of::<Vec<Vec<Coord>>>());
+                Some(1)
+            }
+            4..=7 => {
+                let n = self.count(h, 5)?;
+                // Geometries that happen to be empty need no merge slots. Plan for all members
+                // being usable and include both allocations if the parts array has to grow.
+                let capacity = if n > 1 << 16 { n.next_power_of_two().saturating_mul(2) } else { n };
+                add(capacity.saturating_mul(size_of::<Geometry>()));
+                let mut slots = 0usize;
+                for _ in 0..n {
+                    slots = slots.saturating_add(self.measure(depth + 1, allocated)?);
+                }
+                // The largest possible slot is a polygon or line's Vec. A geometric resize
+                // may hold the old and new vector at once while the parts are still live.
+                *allocated = allocated.saturating_add(block(slots.saturating_mul(size_of::<Vec<Coord>>()).saturating_mul(3)));
+                Some(slots)
+            }
+            _ => None,
+        }
+    }
+
+    fn measure_coords(&mut self, h: Head, add: &mut impl FnMut(usize)) -> Option<()> {
+        let stride = h.dims * 8;
+        let n = self.count(h, stride)?;
+        self.pos += n * stride;
+        add(n.saturating_mul(size_of::<Coord>()));
+        Some(())
     }
 
     fn coord(&mut self, h: Head) -> Option<Coord> {

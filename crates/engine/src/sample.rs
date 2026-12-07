@@ -241,7 +241,13 @@ pub fn world_project() -> Project {
     let text = countries();
     if view() == View::DEFAULT && std::ptr::eq(text, COUNTRIES) {
         static DEFAULT_WORLD: std::sync::OnceLock<Project> = std::sync::OnceLock::new();
-        let mut p = DEFAULT_WORLD.get_or_init(|| build_world_project(COUNTRIES)).clone();
+        let mut p = DEFAULT_WORLD
+            .get_or_init(|| {
+                // This bundled project is shared by later sessions, even if its first caller cancels.
+                let _probe = rustgis_data::progress::install(None);
+                build_world_project(COUNTRIES)
+            })
+            .clone();
         for map in &mut p.maps {
             map.renew_instance_id();
             for layer in &mut map.layers {

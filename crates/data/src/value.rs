@@ -316,10 +316,13 @@ impl Value {
     /// The yes/no value text says, ignoring case and spaces around it: `true`, `t`, `yes`, `y` and
     /// `1` are true; `false`, `f`, `no`, `n` and `0` are false; other text is neither.
     pub fn yes_no(text: &str) -> Option<bool> {
-        match text.trim().to_ascii_lowercase().as_str() {
-            "true" | "t" | "yes" | "y" | "1" => Some(true),
-            "false" | "f" | "no" | "n" | "0" => Some(false),
-            _ => None,
+        let text = text.trim();
+        if ["true", "t", "yes", "y", "1"].iter().any(|word| text.eq_ignore_ascii_case(word)) {
+            Some(true)
+        } else if ["false", "f", "no", "n", "0"].iter().any(|word| text.eq_ignore_ascii_case(word)) {
+            Some(false)
+        } else {
+            None
         }
     }
 

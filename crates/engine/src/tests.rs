@@ -408,6 +408,28 @@ fn cached_sample_projects_have_distinct_instance_ids() {
     }
 }
 
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn cancelling_the_first_world_sample_keeps_the_cached_layers() {
+    if isolate_process_test("tests::cancelling_the_first_world_sample_keeps_the_cached_layers") {
+        return;
+    }
+    {
+        let control = rustgis_analysis::control::Control::cancelled_at_look(2);
+        let _probe = rustgis_data::progress::install(Some(control));
+        rustgis_data::progress::check().unwrap();
+        // The next look would cancel the first bundled read if it inherited this probe.
+        let _ = sample::world_project();
+        assert!(matches!(rustgis_data::progress::check(), Err(rustgis_data::DataError::Cancelled)));
+    }
+    let sample = sample::world_project();
+    let map = sample.maps.first().unwrap();
+    for name in ["Countries", "Lakes", "Rivers", "Cities"] {
+        let layer = map.layer_by_name(name).unwrap_or_else(|| panic!("missing sample layer {name}"));
+        assert!(!layer.dataset.features.is_empty(), "sample layer {name} is empty");
+    }
+}
+
 #[test]
 fn worldview_swaps_only_untouched_sample_countries() {
     use sample::{Detail, View, Worldview, swap_countries};

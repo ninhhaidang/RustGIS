@@ -1,4 +1,5 @@
 //! Allocation accounting for the chunks of a complete traversal (drawing, exports).
+use crate::memory::allocation_block;
 use crate::{DataError, Extent, Feature, Geometry, Value};
 use std::mem::size_of;
 
@@ -117,4 +118,54 @@ pub fn clip_row(
     row.attrs.resize(width, Value::Null);
     let bytes = feature_bytes(&row);
     Ok(Some((row, bytes)))
+}
+
+/// A traversal either batches rows for a window or export, or gives them to a whole-layer
+/// reader as they are decoded. Only the whole reader needs to measure its decoder's memory.
+pub(crate) enum ReadRows<'a> {
+    Chunks(Chunker<'a>),
+    Whole { check_workspace: &'a dyn Fn(usize) -> crate::Result<()>, visit: &'a mut dyn FnMut(Feature, usize) -> crate::Result<()> },
+}
+
+impl<'a> ReadRows<'a> {
+    pub(crate) fn is_whole(&self) -> bool {
+        matches!(self, ReadRows::Whole { .. })
+    }
+
+    pub(crate) fn check_workspace(&self, bytes: usize) -> crate::Result<()> {
+        if let ReadRows::Whole { check_workspace, .. } = self { check_workspace(bytes) } else { Ok(()) }
+    }
+
+    pub(crate) fn workspace_check(&self) -> Option<&'a dyn Fn(usize) -> crate::Result<()>> {
+        if let ReadRows::Whole { check_workspace, .. } = self { Some(*check_workspace) } else { None }
+    }
+
+    /// A whole reader budgets every per-field loss count before allocating any of them.
+    pub(crate) fn reserve_counts<const N: usize>(&self, width: usize, counts: [&mut Vec<usize>; N], beside: usize) -> crate::Result<usize> {
+        if !self.is_whole() {
+            return Ok(0);
+        }
+        let bytes = allocation_block(width.saturating_mul(size_of::<usize>())).saturating_mul(N);
+        self.check_workspace(beside.saturating_add(bytes))?;
+        for count in counts {
+            count
+                .try_reserve_exact(width)
+                .map_err(|_| crate::DataError::Format("not enough memory for the reader's field counts".into()))?;
+        }
+        Ok(bytes)
+    }
+
+    pub(crate) fn push(&mut self, row: Feature, decoder: impl FnOnce() -> usize) -> crate::Result<()> {
+        match self {
+            ReadRows::Chunks(chunks) => chunks.push(row),
+            ReadRows::Whole { visit, .. } => visit(row, decoder()),
+        }
+    }
+
+    pub(crate) fn finish(&mut self) -> crate::Result<()> {
+        match self {
+            ReadRows::Chunks(chunks) => chunks.flush(),
+            ReadRows::Whole { .. } => Ok(()),
+        }
+    }
 }
