@@ -1,0 +1,85 @@
+//! Zoom To Tile Layer for a raster layer added by a TileJSON address (#3760).
+use super::*;
+
+/// A raster TileJSON address's layer zooms to its document's `bounds` once the document arrives;
+/// one without bounds, or that can't be read, says so, and no secret in the address reaches the
+/// error. The tiles' cache is process-wide, so this runs in an instance of its own.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_raster_tilejson_layer_zooms_to_its_documents_bounds() {
+    if isolate_process_test("tests::tile_json_zoom::a_raster_tilejson_layer_zooms_to_its_documents_bounds") {
+        return;
+    }
+    crate::render::rustgis_tiles::cache::set_fetcher(|url, done| {
+        done(if url.contains("/bounded.json") {
+            Ok(br#"{"tiles": ["https://tj.example/{z}/{x}/{y}.png"], "bounds": [-10, 40, 20, 60]}"#.to_vec())
+        } else if url.contains("/plain.json") {
+            Ok(br#"{"tiles": ["https://tj.example/{z}/{x}/{y}.png"]}"#.to_vec())
+        } else {
+            Err(format!("HTTP 500 from {url}"))
+        });
+    });
+    let mut s = world();
+    let zoom = |s: &mut Session, name: &str| {
+        let mut last = Err(String::new());
+        for _ in 0..5 {
+            last = s.run("map.zoomToTiles", &json!({"name": name}));
+            if !last.as_ref().err().is_some_and(|e| e.contains("still being read")) {
+                break;
+            }
+            crate::render::rustgis_tiles::cache::wait(std::time::Duration::from_secs(2));
+        }
+        last
+    };
+    for (name, file) in [("Bounded", "bounded"), ("Plain", "plain"), ("Broken", "broken")] {
+        let url = format!("https://tj.example/{file}.json?token=SECRETKEY");
+        s.run("map.addTiles", &json!({"url": url, "kind": "raster", "name": name})).unwrap();
+    }
+    s.run("map.zoomToExtent", &json!({"extent": [100.0, -10.0, 110.0, 0.0]})).unwrap();
+    let before = s.map().camera.center;
+    let r = zoom(&mut s, "Bounded").unwrap();
+    assert_eq!(r["bounds"], json!([-10.0, 40.0, 20.0, 60.0]), "{r}");
+    assert_ne!(s.map().camera.center, before, "the map moved to the document's bounds");
+    for (name, says) in [("Plain", "Plain: the TileJSON gives no bounds"), ("Broken", "Broken: ")] {
+        let e = zoom(&mut s, name).unwrap_err();
+        assert!(e.contains(says), "{e}");
+        assert!(!e.contains("SECRETKEY"), "the secret reached the error: {e}");
+    }
+}
+
+/// Zoom To Tile Layer reads an anonymous raster TileJSON layer's document unsigned, as its own
+/// address says (the address wrapped for an anonymous read: no saved S3 connection can sign it,
+/// whatever endpoint it matches), and one that isn't anonymous as its address is.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn zooming_to_an_anonymous_raster_tilejson_layer_reads_its_document_unsigned() {
+    if isolate_process_test("tests::tile_json_zoom::zooming_to_an_anonymous_raster_tilejson_layer_reads_its_document_unsigned") {
+        return;
+    }
+    use crate::render::rustgis_tiles::{cache, s3};
+    let asked = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let seen = asked.clone();
+    cache::set_fetcher(move |url, done| {
+        seen.lock().unwrap().push(url);
+        done(Ok(br#"{"tiles": ["https://tj-anon.example/{z}/{x}/{y}.png"], "bounds": [-10, 40, 20, 60]}"#.to_vec()));
+    });
+    let mut s = world();
+    for (name, anonymous) in [("Open", true), ("Ordinary", false)] {
+        let url = format!("https://tj-anon.example/{name}.json?token=SECRETKEY");
+        s.run("map.addTiles", &json!({"url": url, "kind": "raster", "name": name, "anonymous": anonymous})).unwrap();
+        assert_eq!(s.map().tiles.iter().find(|t| t.name == name).map(|t| t.anonymous), Some(anonymous));
+        let mut zoomed = Err(String::new());
+        for _ in 0..5 {
+            zoomed = s.run("map.zoomToTiles", &json!({"name": name}));
+            if !zoomed.as_ref().err().is_some_and(|e| e.contains("still being read")) {
+                break;
+            }
+            cache::wait(std::time::Duration::from_secs(2));
+        }
+        assert_eq!(zoomed.unwrap()["bounds"], json!([-10.0, 40.0, 20.0, 60.0]), "{name}");
+        let asked = asked.lock().unwrap();
+        let read =
+            asked.iter().find(|u| s3::split_anonymous(u).0.contains(&format!("/{name}.json"))).unwrap_or_else(|| panic!("{asked:?}"));
+        assert_eq!(s3::split_anonymous(read).1, anonymous, "{name}: {read}");
+    }
+}

@@ -484,6 +484,10 @@ fn resolve_sources(style: &mut Style, spec: &Spec, base: &address::Origin) -> Re
                     Ok(false)
                 }
             }
+            // A raster layer's TileJSON that names no tiles would draw nothing.
+            Source::Raster { tiles, .. } if !pending && spec.kind == Kind::Raster && tiles.is_empty() => {
+                Err("the TileJSON gives no tile addresses".to_owned())
+            }
             _ => Ok(pending),
         });
         // Only a source a layer draws from is waited for, or missed.
@@ -580,7 +584,16 @@ fn resolve_source(src: &mut Source, spec: &Spec, base: &address::Origin) -> Resu
         } else {
             address::check(&u, None)?;
         }
-        match fetch_json(&u, (spec.kind == Kind::Style).then_some(base))? {
+        let fetched = fetch_json(&u, (spec.kind == Kind::Style).then_some(base)).map_err(|e| {
+            // A raster address that answered with no JSON document was meant as a template: say
+            // how it reads (not for a refusal, a timeout or a missing page: those say their own).
+            if spec.kind == Kind::Raster && (e.contains("not JSON") || e.contains("not a JSON document")) {
+                format!("{e} (a raster tile address has {{z}}, {{x}} and {{y}} in it, unless it answers with a TileJSON document)")
+            } else {
+                e
+            }
+        })?;
+        match fetched {
             Some((tj, reached)) => {
                 src.apply_tilejson(&tj);
                 // Tile addresses relative to the TileJSON document, which chose them.
@@ -711,6 +724,21 @@ fn fetch_json(url: &str, from: Option<&address::Origin>) -> Result<Option<(Value
     }
 }
 
+/// The longitude/latitude `bounds` (west, south, east, north) of the TileJSON document at `url`:
+/// `Ok(None)` while it is on its way, an error when it can't be read or gives no four numbers.
+/// The address is checked as drawing the layer checks it.
+pub fn tilejson_bounds(url: &str) -> Result<Option<[f64; 4]>, String> {
+    crate::logins::check(url).map_err(|e| e.to_string())?;
+    address::check(url, None)?;
+    let Some((document, _)) = fetch_json(url, None)? else { return Ok(None) };
+    // Whether the box is ordered and in range is for the caller (`extent_of`) to judge.
+    let bounds = document.get("bounds").and_then(Value::as_array).map(|a| a.iter().map(Value::as_f64).collect::<Option<Vec<f64>>>());
+    match bounds.flatten().as_deref() {
+        Some(&[w, s, e, n]) => Ok(Some([w, s, e, n])),
+        _ => Err("the TileJSON gives no bounds".into()),
+    }
+}
+
 /// The tile addresses for a template with `{s}` expanded over its subdomains, and TMS rows
 /// written as `{-y}`.
 fn templates(spec: &Spec) -> Vec<String> {
@@ -729,6 +757,18 @@ fn templates(spec: &Spec) -> Vec<String> {
 }
 
 fn raster_style(spec: &Spec) -> Value {
+    // An address with no placeholder names a TileJSON document (a dynamic tile service's answer):
+    // its tiles, zooms and credit are read from it, as a vector TileJSON's are (#3760).
+    if template::is_tilejson(&spec.url) {
+        return json!({
+            "version": 8,
+            "sources": {"raster": {
+                "type": "raster", "url": spec.url, "tileSize": spec.tile_size,
+                "minzoom": spec.min_zoom, "maxzoom": spec.max_zoom,
+            }},
+            "layers": [raster_layer(spec)],
+        });
+    }
     json!({
         "version": 8,
         "sources": {"raster": {
@@ -1189,6 +1229,177 @@ mod tests {
         assert_eq!(credits(Kind::Vector, tilejson, "A"), ["A"]);
         assert_eq!(credits(Kind::Vector, tilejson, ""), ["B Data"]);
         assert_eq!(credits(Kind::Style, style, "A"), ["A", "B Data"]);
+    }
+
+    /// Resolves `s`, waiting for the documents on their way.
+    fn resolved_after_waiting(s: &Spec) -> Resolve {
+        for _ in 0..3 {
+            match resolve(s) {
+                Resolve::Pending => cache::wait(std::time::Duration::from_secs(2)),
+                done => return done,
+            }
+        }
+        resolve(s)
+    }
+
+    /// A raster address that answers with a TileJSON document (a dynamic tile service's answer
+    /// for an item) gives the layer its tile template, query parameters and all, its zooms and
+    /// its credit (#3760), as a vector TileJSON does; the layer's own credit still stands alone.
+    #[test]
+    fn a_raster_tilejson_address_gives_the_layer_its_tiles_zooms_and_credit() {
+        let _turn = cache::turn();
+        let document = "https://tj.example/tilejson.json?assets=visual&bidx=visual%7C1%2C2%2C3";
+        let template = "https://tj.example/tiles/{z}/{x}/{y}.png?assets=visual";
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        cache::set_fetcher(move |url, done| {
+            seen.lock().unwrap().push(url);
+            done(Ok(json!({"tilejson": "2.2.0", "tiles": [template], "minzoom": 3, "maxzoom": 12,
+                "attribution": "<b>PC</b>", "bounds": [-10, 40, 20, 60]})
+            .to_string()
+            .into_bytes()));
+        });
+        let mut layer = spec(Kind::Raster, document);
+        layer.attribution = String::new();
+        let Resolve::Ready(r) = resolved_after_waiting(&layer) else { panic!("the TileJSON must resolve") };
+        let Some((_, Source::Raster { tiles, min_zoom, max_zoom, .. })) = r.style.sources.first() else { panic!("a raster source") };
+        assert_eq!((tiles.as_slice(), *min_zoom, *max_zoom), (&[template.to_string()][..], 3, 12));
+        assert_eq!(r.attribution, ["PC"]);
+        assert_eq!(*asked.lock().unwrap(), [document], "only the document was fetched");
+        // The layer's own credit stands in place of the document's.
+        let Resolve::Ready(own) = resolved_after_waiting(&spec(Kind::Raster, document)) else { panic!("the TileJSON must resolve") };
+        assert_eq!(own.attribution, ["© OSM"]);
+    }
+
+    /// A raster address that doesn't answer with a usable TileJSON says so, without the address's
+    /// secrets, instead of drawing nothing or the document as a tile.
+    #[test]
+    fn a_raster_address_that_is_no_usable_tilejson_says_so() {
+        let _turn = cache::turn();
+        let png: &[u8] = b"\x89PNG\r\n\x1a\n";
+        for (case, (answer, expected)) in [
+            (br#"{"minzoom": 0}"#.as_slice(), "the TileJSON gives no tile addresses"),
+            (br#"{"tiles": []}"#.as_slice(), "the TileJSON gives no tile addresses"),
+            (br#"{"tiles": [7, null]}"#.as_slice(), "the TileJSON gives no tile addresses"),
+            (br#"{"tiles": 3}"#.as_slice(), "the TileJSON gives no tile addresses"),
+            (png, "unless it answers with a TileJSON document"),
+            (br#"{"tiles": ["https://x/{z}/{x}/{y}.png"], "minzoom": 1e400}"#.as_slice(), "unless it answers with a TileJSON document"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let document = format!("https://nojson.example/{case}.json?token=SECRETKEY");
+            cache::set_fetcher(move |_, done| done(Ok(answer.to_vec())));
+            let state = resolved_after_waiting(&spec(Kind::Raster, &document));
+            let Resolve::Failed(e) = state else {
+                panic!(
+                    "{}: must fail, was {}",
+                    String::from_utf8_lossy(answer),
+                    if matches!(state, Resolve::Pending) { "pending" } else { "ready" }
+                )
+            };
+            assert!(e.contains(expected), "{e}");
+            assert!(!e.contains("SECRETKEY"), "the secret reached the error: {e}");
+        }
+        // Zoom values out of range are brought in, not refused.
+        cache::set_fetcher(|_, done| done(Ok(br#"{"tiles": ["https://x/{z}/{x}/{y}.png"], "minzoom": -5, "maxzoom": 9999}"#.to_vec())));
+        let Resolve::Ready(r) = resolved_after_waiting(&spec(Kind::Raster, "https://clamped.example/tilejson.json")) else {
+            panic!("an out of range zoom is clamped")
+        };
+        let Some((_, Source::Raster { min_zoom, max_zoom, .. })) = r.style.sources.first() else { panic!("a raster source") };
+        assert_eq!((*min_zoom, *max_zoom), (0, 30));
+    }
+
+    /// The hint about template placeholders is for an answer that isn't a JSON document (the
+    /// address was meant as a template), not for a server that refused, timed out or has nothing.
+    #[test]
+    fn the_template_hint_is_for_answers_that_are_no_json_document() {
+        let _turn = cache::turn();
+        const HINT: &str = "unless it answers with a TileJSON document";
+        for (case, error) in
+            ["HTTP 401 from the server", "timed out reading the answer", "HTTP 404 from the server"].into_iter().enumerate()
+        {
+            let document = format!("https://refused.example/{case}.json?token=SECRETKEY");
+            cache::set_fetcher(move |_, done| done(Err(error.into())));
+            let Resolve::Failed(e) = resolved_after_waiting(&spec(Kind::Raster, &document)) else { panic!("{error}: must fail") };
+            assert!(!e.contains(HINT), "{error}: {e}");
+            assert!(!e.contains("SECRETKEY"), "{e}");
+        }
+        cache::set_fetcher(|_, done| done(Ok(b"<html>not a tile</html>".to_vec())));
+        let Resolve::Failed(e) = resolved_after_waiting(&spec(Kind::Raster, "https://refused.example/html.json")) else {
+            panic!("an HTML page must fail")
+        };
+        assert!(e.contains(HINT), "{e}");
+    }
+
+    /// A TileJSON address of a raster layer keeps the login its address is wrapped in: the
+    /// tiles it names are asked for with it, and no wrapper is nested.
+    #[test]
+    fn a_raster_tilejson_keeps_its_logins_binding() {
+        let _turn = cache::turn();
+        let endpoint = "https://raster-tilejson-login.example";
+        let login = crate::logins::activate(
+            endpoint,
+            "raster-tilejson-fixture",
+            crate::logins::Method::Header("X-Fixture".into()),
+            "fixture",
+            false,
+        )
+        .unwrap();
+        let document = crate::logins::bind(&login, &format!("{endpoint}/tilejson.json?a=1")).unwrap();
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let seen = asked.clone();
+        cache::set_fetcher_with_origin(move |url, _, done, _| {
+            seen.lock().unwrap().push(url.clone());
+            let plain = rustgis_data::login_address::inner(&url).to_string();
+            let origin = address::Origin::named(&plain).retain_binding(&url).unwrap();
+            done(Ok(cache::Fetched {
+                validators: Default::default(),
+                bytes: br#"{"tiles": ["tiles/{z}/{x}/{y}.png?b=2"]}"#.to_vec(),
+                origin,
+            }));
+        });
+        let layer = spec(Kind::Raster, &document);
+        let Resolve::Ready(r) = resolved_after_waiting(&layer) else { panic!("the wrapped TileJSON must resolve") };
+        let Some((_, Source::Raster { tiles, .. })) = r.style.sources.first() else { panic!("a raster source") };
+        let tile = tiles.first().expect("a tile address");
+        assert_eq!(rustgis_data::login_address::inner(tile), format!("{endpoint}/tiles/{{z}}/{{x}}/{{y}}.png?b=2"));
+        assert!(tile.starts_with(rustgis_data::login_address::PREFIX), "the tile keeps the login: {tile}");
+        assert_eq!(*asked.lock().unwrap(), std::slice::from_ref(&document), "the document was asked for once, wrapped once");
+        crate::logins::deactivate(&login);
+    }
+
+    /// A raster TileJSON can't choose tiles the user's own address couldn't reach.
+    #[test]
+    fn a_raster_tilejson_keeps_its_documents_reach() {
+        let _turn = cache::turn();
+        cache::set_fetcher(|_, done| {
+            done(Ok(br#"{"tiles": ["http://{switch:127.0.0.1}/raster-tilejson-reach/{z}/{x}/{y}.png"]}"#.to_vec()))
+        });
+        let layer = spec(Kind::Raster, "https://raster-tilejson-reach.example/tilejson.json");
+        let Resolve::Ready(r) = resolved_after_waiting(&layer) else { panic!("the TileJSON must resolve") };
+        let mut pm = tiny_skia::Pixmap::new(64, 64).unwrap();
+        let drawn = crate::draw::draw(&mut pm, &layer, 1.0, &crate::draw::tests::world_frame(), false);
+        cache::wait(std::time::Duration::from_secs(2));
+        assert!(!r.style.sources.is_empty());
+        assert!(drawn.error.as_deref().is_some_and(|e| e.contains("local network")), "{:?}", drawn.error);
+    }
+
+    /// A raster TileJSON's bounds are read once it arrives; a document without usable ones says so.
+    #[test]
+    fn tilejson_bounds_are_read_once_the_document_arrives() {
+        let _turn = cache::turn();
+        for (document, answer, expected) in [
+            ("https://bounds.example/a.json", r#"{"bounds": [-10, 40, 20, 60]}"#, Ok([-10.0, 40.0, 20.0, 60.0])),
+            ("https://bounds.example/b.json", r#"{"tiles": []}"#, Err("the TileJSON gives no bounds")),
+            ("https://bounds.example/c.json", r#"{"bounds": [1, 2, 3]}"#, Err("the TileJSON gives no bounds")),
+            ("https://bounds.example/d.json", r#"{"bounds": [1, "2", 3, 4]}"#, Err("the TileJSON gives no bounds")),
+        ] {
+            cache::set_fetcher(move |_, done| done(Ok(answer.as_bytes().to_vec())));
+            assert_eq!(tilejson_bounds(document), Ok(None), "{document} is on its way");
+            cache::wait(std::time::Duration::from_secs(2));
+            assert_eq!(tilejson_bounds(document).map(|b| b.expect("arrived")), expected.map_err(str::to_string), "{document}");
+        }
     }
 
     #[test]

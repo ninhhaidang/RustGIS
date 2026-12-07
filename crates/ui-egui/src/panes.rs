@@ -1859,8 +1859,11 @@ fn tile_row(app: &mut RustGisApp, ui: &mut Ui, i: usize, moves: [bool; 2], reord
     let resp = resp.on_hover_text(hover);
     resp.context_menu(|ui| {
         service_login_menu(app, ui, &tile.connection);
-        // Stored bounds, an archive or GeoTIFF say what the layer covers.
-        if tile.bounds.is_some() || matches!(tile.kind, TileKind::PmTiles | TileKind::Cog) {
+        // Stored bounds, an archive, a GeoTIFF or a TileJSON document say what the layer covers.
+        if tile.bounds.is_some()
+            || matches!(tile.kind, TileKind::PmTiles | TileKind::Cog)
+            || rustgis_engine::cmd::tiles::coverage_in_tilejson(tile)
+        {
             if ui.button(tl!("Zoom To Layer")).clicked() {
                 action = Some(("map.zoomToTiles", json!({"index": i})));
                 ui.close();

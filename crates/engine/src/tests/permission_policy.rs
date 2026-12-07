@@ -1932,6 +1932,8 @@ fn permission_policy_zoom_to_tiles_reads_only_unknown_metadata() {
         (TileKind::PmTiles, "https://metadata-r16.invalid/map.pmtiles?token=RGSYNTH_metadata"),
         (TileKind::Cog, "https://metadata-r16.invalid/map.tif?token=RGSYNTH_metadata"),
         (TileKind::MbTiles, local.as_str()),
+        // A raster TileJSON address (#3760): its document says what it covers.
+        (TileKind::Raster, "https://metadata-r16.invalid/tilejson.json?token=RGSYNTH_metadata"),
     ] {
         let mut s = Session::new(Project::default());
         s.map_mut().tiles.push(TileLayer::new("Coverage", kind, url));

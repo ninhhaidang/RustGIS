@@ -211,6 +211,12 @@ pub fn style_zoom(m_per_px: f64) -> f32 {
     if z.is_finite() { z.clamp(0.0, 24.0) as f32 } else { 0.0 }
 }
 
+/// Whether a raster address has no placeholder in it (before any `#`): it names a TileJSON
+/// document, not a tile template (that has `{z}`, a WMS its `{bbox-epsg-3857}`).
+pub fn is_tilejson(url: &str) -> bool {
+    !url.split('#').next().unwrap_or_default().contains('{')
+}
+
 /// Recognises XYZ coordinates or a quadkey in the path or query, not in the fragment.
 /// The root tile has an empty quadkey, so sample the first child for those templates.
 pub fn xyz_sample_zoom(template: &str) -> Option<u8> {
@@ -399,6 +405,23 @@ fn remove_dots(path: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A raster address with no placeholder names a TileJSON document; a template, a WMS and
+    /// a box address don't, and a `{` only in the fragment doesn't make one a template.
+    #[test]
+    fn an_address_without_placeholders_is_a_tilejson() {
+        for tilejson in ["https://x/tilejson.json?assets=a%7Cb&n=1", "https://x/t.json#{z}", "https://x/mosaic"] {
+            assert!(is_tilejson(tilejson), "{tilejson}");
+        }
+        for template in [
+            "https://x/{z}/{x}/{y}.png",
+            "https://x/wms?BBOX={bbox-epsg-3857}&WIDTH=256&HEIGHT=256",
+            "https://x/{q}.jpg#crs=3857",
+            "https://{s}.x/a.png",
+        ] {
+            assert!(!is_tilejson(template), "{template}");
+        }
+    }
 
     /// Empty-path references keep the document path and inherit only an absent query.
     #[test]

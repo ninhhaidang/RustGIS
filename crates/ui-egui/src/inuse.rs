@@ -737,6 +737,35 @@ mod tests {
         assert_eq!(copied, ["Lakes"]);
     }
 
+    /// A tile layer added by a raster TileJSON address has Zoom To Layer in its menu (its document
+    /// says what it covers, #3760), as an archive does; a plain template, which says nothing, has not.
+    #[test]
+    fn a_raster_tilejson_layer_menu_offers_zoom_to_layer() {
+        // The layers' requests are answered here, not by the network or another test's fetcher.
+        let _turn = crate::fetching::turn();
+        rustgis_engine::render::rustgis_tiles::cache::set_fetcher(|url, done| {
+            done(if url.ends_with("/tilejson.json") {
+                Ok(br#"{"tiles": ["https://tilejson-menu.invalid/{z}/{x}/{y}.png"], "bounds": [-10, 40, 20, 60]}"#.to_vec())
+            } else {
+                Err("no tile".into())
+            });
+        });
+        let mut h = window(RustGisApp::with_sample());
+        for (name, url) in
+            [("Dynamic", "https://tilejson-menu.invalid/tilejson.json"), ("Plain", "https://tilejson-menu.invalid/{z}/{x}/{y}.png")]
+        {
+            h.state_mut().run("map.addTiles", json!({"url": url, "kind": "raster", "name": name, "overlay": true})).unwrap();
+        }
+        h.run_steps(3);
+        for (name, offered) in [("Dynamic", true), ("Plain", false)] {
+            h.get_by_label(name).click_secondary();
+            h.run_steps(3);
+            assert_eq!(h.query_by_label("Zoom To Layer").is_some(), offered, "{name}");
+            h.key_press(Key::Escape);
+            h.run_steps(3);
+        }
+    }
+
     /// What ends the layer list's turn without a press in another pane, and what doesn't: its
     /// own menu keeps it; a dialog, another project and the pane closing end it.
     #[test]

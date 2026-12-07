@@ -201,6 +201,9 @@ mod layout_preview;
 #[path = "tests/layout_typed_values.rs"]
 mod layout_typed_values;
 
+#[path = "tests/tile_json_zoom.rs"]
+mod tile_json_zoom;
+
 #[path = "tests/layout_legend_class_labels.rs"]
 mod layout_legend_class_labels;
 

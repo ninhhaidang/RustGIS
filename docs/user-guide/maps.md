@@ -59,12 +59,14 @@ to commands. Editing tools, geoprocessing tools, directions and layout scale bar
 their own explicit unit controls.
 
 **Zoom To Layer** in a layer's right-click menu shows that layer's extent instead of the whole
-map. It works for feature and raster data, PMTiles archives, cloud-optimised GeoTIFFs, and service
-tile layers whose capabilities advertise geographic bounds, including WMS. WMS 1.3 geographic
+map. It works for feature and raster data, PMTiles archives, cloud-optimised GeoTIFFs, raster
+tile layers added by a TileJSON address (they use the document's `bounds`, unless the layer has
+its own), and service tile layers
+whose capabilities advertise geographic bounds, including WMS. WMS 1.3 geographic
 bounds and WMS 1.1 latitude/longitude bounds are inherited from parent layers when needed and
 saved with the project. Re-add a service layer saved by an older version to retain its bounds.
-Tile layers without known bounds (such as plain XYZ/TMS or MVT templates, styles and MBTiles
-archives) have no **Zoom To Layer** action unless bounds were supplied when adding them. A zoom to a
+Tile layers without known bounds (such as plain XYZ/TMS or MVT templates, vector TileJSON
+addresses, styles and MBTiles archives) have no **Zoom To Layer** action unless bounds were supplied when adding them. A zoom to a
 place the map's projection doesn't reach (wholly past Web Mercator's 85°, say) doesn't move the
 view to it, and says so.
 
@@ -547,7 +549,12 @@ The gallery also offers these tile layers.
 
 - **Raster tiles** from an XYZ or TMS template (`https://…/{z}/{x}/{y}.png`; `{-y}` for rows
   from the south, `{s}` for subdomains, `{q}` for Bing-style quadkeys) or a WMS through
-  `{bbox-epsg-3857}`. PNG, JPEG and WebP.
+  `{bbox-epsg-3857}`. PNG, JPEG and WebP. An address with no placeholder is read as a TileJSON
+  document, as a dynamic tile service answers for an item or a mosaic: the layer takes its tile
+  template (query parameters included), its zoom range and its credit, and Zoom To Layer its
+  `bounds` (a layer's own `bounds`, when it has them, take precedence). The document's `minzoom` and `maxzoom` replace the layer's zoom range
+  (`minZoom`, `maxZoom`); the layer's own stay only where the document names none. A layer's
+  `tms` and `subdomains` don't apply: the document's templates are used as they are.
 - **Vector tiles** (Mapbox Vector Tiles, `.pbf`) from a template or a TileJSON address, drawn in
   a built-in style that knows the OpenMapTiles, Protomaps and Shortbread schemas.
 - **PMTiles archives** (`.pmtiles`) of raster or vector tiles: a web address, read a tile at a
