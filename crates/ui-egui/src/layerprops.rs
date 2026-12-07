@@ -975,11 +975,23 @@ mod tests {
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").value().unwrap_or_default()
     }
 
+    /// Handle the input, start its count on the next frame, then wait for the answer to land.
+    fn finish_query_count(h: &mut egui_kittest::Harness<'static, RustGisApp>) {
+        h.run_steps(2);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while h.state().definition_query_count.as_ref().is_some_and(|(_, count)| count.counting()) {
+            assert!(std::time::Instant::now() < deadline, "query count did not finish");
+            std::thread::sleep(std::time::Duration::from_millis(5)); // test-wait: wait for the background query count to land
+            h.step();
+        }
+        h.run();
+    }
+
     fn type_query(h: &mut egui_kittest::Harness<'static, RustGisApp>, text: &str) {
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").click();
-        h.run();
+        finish_query_count(h);
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").type_text(text);
-        h.run();
+        finish_query_count(h);
     }
 
     /// `{"tab"}` shows that tab, and shows the pane even when it is already in view; the Query tab
@@ -1169,28 +1181,28 @@ mod tests {
         let id = app.session.active_layer.unwrap();
         let steps = app.session.undo_depth();
         let mut h = harness(app);
-        h.run();
+        finish_query_count(&mut h);
         open_tab(&mut h, "Query");
         type_query(&mut h, "no_such_field > 1");
         assert!(h.query_by_label_contains("Invalid:").is_some(), "the error is shown");
         h.get_by_role_and_label(Role::Button, "Apply").click();
-        h.run();
+        finish_query_count(&mut h);
         assert_eq!(h.state().session.map().layer(id).unwrap().definition_query, None, "not applied");
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").click();
-        h.run();
+        finish_query_count(&mut h);
         h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
         h.key_press(egui::Key::Backspace);
-        h.run();
+        finish_query_count(&mut h);
         h.get_by_role_and_label(Role::MultilineTextInput, "Where").type_text("pop_max > 1000000");
-        h.run();
+        finish_query_count(&mut h);
         assert!(h.query_by_label_contains("Invalid:").is_none());
         h.get_by_role_and_label(Role::Button, "Apply").click();
-        h.run();
+        finish_query_count(&mut h);
         assert_eq!(h.state().session.map().layer(id).unwrap().definition_query.as_deref(), Some("pop_max > 1000000"));
         assert_eq!(h.state().session.undo_depth(), steps + 1, "one step");
         assert_eq!(query_box(&h), "pop_max > 1000000", "the box shows the layer's query");
         h.get_by_role_and_label(Role::Button, "Clear").click();
-        h.run();
+        finish_query_count(&mut h);
         assert_eq!(h.state().session.map().layer(id).unwrap().definition_query, None);
         assert_eq!(h.state().session.undo_depth(), steps + 2);
         assert_eq!(query_box(&h), "");

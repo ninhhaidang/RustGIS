@@ -108,8 +108,8 @@ fn a_selected_point_rings_its_cluster() {
 fn a_clusters_number_stays_upright_when_the_map_turns() {
     let green = Rgba::rgb(0, 255, 0);
     let c = Cluster { distance: 40.0, size: 60.0, fill: Some(Rgba::rgb(255, 255, 255)), count: Some(green), ..Cluster::default() };
-    // Eleven points together: "11", wider than tall.
-    let px: Vec<f64> = (0..11).map(|i| i as f64 - 5.0).collect();
+    // Twenty-two points together: "22", wider than tall across system fonts.
+    let px: Vec<f64> = (0..22).map(|i| i as f64 * 0.5 - 5.25).collect();
     for bearing in [0.0, 90.0, 180.0] {
         let mut m = points(&px, c.clone());
         let mut v = view(10.0);

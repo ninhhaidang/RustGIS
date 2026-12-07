@@ -435,7 +435,7 @@ impl Snapshot {
     }
 
     /// A test can isolate an I/O failure from the ctime change caused by changing permissions.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     pub(super) fn refresh_test_revision(&mut self, image: &Path) {
         self.revision = Revision::of(image).map_err(|error| error.to_string());
     }
