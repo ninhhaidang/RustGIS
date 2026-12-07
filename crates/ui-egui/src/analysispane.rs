@@ -71,7 +71,7 @@ pub struct Workflow {
     /// Long lines of the Script editor show as one row.
     pub(crate) script_collapse: bool,
     /// The Script editor in a window of its own.
-    pub(crate) script_window: crate::scriptwindow::Detached,
+    pub(crate) script_window: crate::detach::Detached,
     /// The project the Script pane's script, results and count are for
     /// ([`rustgis_engine::Session::opened`]); `None` until the pane first shows.
     script_project: Option<u64>,

@@ -36,6 +36,7 @@ mod copernicusui;
 mod crspicker;
 mod cswui;
 mod cubesui;
+mod detach;
 mod diagnosticlog;
 mod dialogs;
 #[cfg(not(target_arch = "wasm32"))]
@@ -1435,6 +1436,8 @@ pub struct UiState {
     pub tile_legends: tilelegend::Legends,
     /// A text field's right-click menu: the field it's open on, and the row picked.
     pub field_menu: fieldmenu::FieldMenu,
+    /// The parts of the main window in windows of their own, as saved, and the monitors.
+    pub(crate) detached: detach::Saved,
     /// S3…: the connection form, the bucket browsed and the listing under way.
     pub s3: s3ui::State,
     /// New/Edit Connection: the form and the Test under way.
@@ -1651,6 +1654,7 @@ impl Default for UiState {
             stac: Default::default(),
             tile_legends: Default::default(),
             field_menu: Default::default(),
+            detached: Default::default(),
             s3: Default::default(),
             connection: Default::default(),
             s3_chooser: Default::default(),
@@ -2388,6 +2392,9 @@ impl RustGisApp {
             .and_then(|load| load(crspicker::RECENT_PREF))
             .map(|v| crspicker::from_pref(&v))
             .unwrap_or_default();
+        // The parts of the main window that were in windows of their own, and where.
+        let detached = self.services.load_pref.as_ref().and_then(|load| load(detach::PREF));
+        detach::restore(&mut self, detached.as_deref());
         // How new single-band rasters are drawn (Save as Default in the raster Symbology pane).
         if let Some(d) = self.services.load_pref.as_ref().and_then(|load| load(RASTER_DEFAULTS_PREF))
             && let Ok(d) = serde_json::from_str::<rustgis_engine::map::RasterDefaults>(&d)
@@ -4233,6 +4240,10 @@ impl RustGisApp {
     pub fn run(&mut self, id: &str, mut params: Value) -> Result<Value, String> {
         // Names and values made from interface text are data from here on.
         i18n::unmark_params(&mut params);
+        // Opened again while it is in a window of its own, the table's window comes forward.
+        if id == "table.open" {
+            self.table.window.forward = true;
+        }
         #[cfg(not(target_arch = "wasm32"))]
         self.session.statistics_need_read_ahead(self.reads_off_frame);
         if rustgis_engine::cmd::surface::reads_in_place(&self.session, id, &params)
@@ -5069,6 +5080,11 @@ impl RustGisApp {
                 self.workflow.script_window.forward = self.ui.right == Some(RightPane::Script);
             }
             "ui.script.window" => scriptwindow::command(self, p)?,
+            // The touch interface draws no attribute table, nor a window for it.
+            "ui.table.window" if self.chrome.is_some() => {
+                return Err(tl!("The attribute table goes to a window of its own only in the desktop interface.").to_string());
+            }
+            "ui.table.window" => detach::command::<table::Window>(self, p)?,
             // The Directions pane; with "from"/"to" (and "via", "mode"), opened on that route.
             "ui.pane.directions" if p.get("from").is_some() || p.get("to").is_some() => navui::open_with(self, p),
             "ui.pane.directions" => toggle_right(&mut self.ui, RightPane::Directions),
@@ -8847,6 +8863,8 @@ impl RustGisApp {
             analysispane::script_details(self, &ctx);
         }
         scriptwindow::show(self, &ctx);
+        table::show_window(self, &ctx);
+        detach::end_frame(self, &ctx);
         mapview::confirm_delete(self, &ctx);
         autosave::offer(self, &ctx);
         saveprompt::show(self, &ctx);

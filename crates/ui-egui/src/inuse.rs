@@ -119,7 +119,11 @@ pub fn follow(app: &mut RustGisApp, ctx: &egui::Context) {
         !app.ui.backstage
             && match pane {
                 Pane::Layers => app.ui.left == Some(LeftPane::Contents),
-                Pane::Table => app.session.table_layer.is_some() || app.session.table_standalone.is_some(),
+                // In a system window of its own, the table's keys are that window's.
+                Pane::Table => {
+                    (app.session.table_layer.is_some() || app.session.table_standalone.is_some())
+                        && !(app.table.window.out && !ctx.embed_viewports())
+                }
                 _ => true,
             }
     };

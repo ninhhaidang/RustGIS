@@ -70,6 +70,7 @@ pub(crate) const UI_COMMANDS: &[UiCommand] = &[
     UiCommand::listed("ui.pane.sql", "SQL Pane", "Analyze › Workflows"),
     UiCommand::listed("ui.pane.script", "Script", "Analyze › Geoprocessing"),
     UiCommand::listed("ui.script.window", "Script in Its Own Window", "Analyze › Geoprocessing"),
+    UiCommand::listed("ui.table.window", "Attribute Table in Its Own Window", "Data › Table"),
     UiCommand::listed("ui.pane.directions", "Directions", "Home › Navigate"),
     UiCommand::listed("ui.pane.bookmarks", "Bookmarks Pane", "Home › Navigate › Bookmarks"),
     UiCommand::listed("ui.theme", "Toggle Dark Mode", "Settings › Theme"),

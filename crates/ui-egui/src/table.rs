@@ -53,6 +53,11 @@ pub struct TableState {
     /// Each standalone table's selected rows, by table id: the attribute table's own (a layer's
     /// selection is the layer's), kept for the session and not an Undo step.
     table_selection: HashMap<u32, TableSelection>,
+    /// The table in a window of its own (#3930).
+    pub(crate) window: crate::detach::Detached,
+    /// The layer and standalone table shown as the last frame ended: another shown while the
+    /// table is in its window brings the window forward.
+    window_showing: (Option<u32>, Option<u32>),
 }
 
 /// The rows selected in a standalone table: dataset rows, sorted and once each, for the table
@@ -547,9 +552,51 @@ impl CellEdit {
 }
 
 /// The attribute table of the layer (`table_layer`) or standalone table (`table_standalone`)
-/// shown, docked under the map: its rows, toolbar and cell editor. Edits run as commands.
+/// shown, docked under the map: its rows, toolbar and cell editor. Edits run as commands. While
+/// the table is in a window of its own, [`Window`] draws it there instead.
 pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
-    dates::show(app, ui.ctx());
+    if app.table.window.out {
+        // Its window isn't drawn with no table to show: what is left of the last one goes.
+        if !shown(app) {
+            let _ = begin(app, ui.ctx());
+        }
+        return;
+    }
+    let Some((keys, layer_id)) = begin(app, ui.ctx()) else { return };
+    let t = Tokens::get(ui.ctx());
+    let pass = ui.ctx().cumulative_pass_nr();
+    let layer = ui.layer_id();
+    let panel = egui::Panel::bottom("attribute_table")
+        .resizable(true)
+        .default_size(250.0)
+        .size_range(120.0..=600.0)
+        .frame(egui::Frame::NONE.fill(t.pane))
+        .show(ui, |ui| contents(app, ui, keys, layer_id, &t, pass, false));
+    app.ui.in_use.drawn(crate::inuse::Pane::Table, layer, panel.response.rect);
+    statistics_window(app, ui.ctx());
+}
+
+/// The table's window, while it is out, and then a move asked for. A table opened while it is
+/// out comes forward in it: another one shown, or the same one opened again (`table.open`, which
+/// [`RustGisApp::run`] notes).
+pub(crate) fn show_window(app: &mut RustGisApp, ctx: &egui::Context) {
+    let showing = (app.session.table_layer, app.session.table_standalone);
+    if app.table.window.out && showing != app.table.window_showing && shown(app) {
+        app.table.window.forward = true;
+    }
+    app.table.window_showing = showing;
+    crate::detach::show::<Window>(app, ctx);
+}
+
+/// Whether a layer's or a standalone table's attributes are to be shown.
+fn shown(app: &RustGisApp) -> bool {
+    app.session.table_layer.is_some() || app.session.table_standalone.is_some()
+}
+
+/// What each frame of the table does before it is drawn: the cell keys it took, and the layer
+/// shown, or `None` with no table to show.
+fn begin(app: &mut RustGisApp, ctx: &egui::Context) -> Option<(Vec<egui::Key>, Option<u32>)> {
+    dates::show(app, ctx);
     let keys = std::mem::take(&mut app.table.keys);
     let layer_id = app.session.table_layer;
     // An edit is the layer's or table's it was opened on: the view closed (however) or showing
@@ -568,687 +615,759 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         app.table.stats = None;
         app.table.row_order = None;
         app.table.current = None;
-        return;
+        return None;
     }
     if app.table.stats.as_ref().is_some_and(|s| !s.of(app, layer_id)) {
         app.table.stats = None;
     }
-    let t = Tokens::get(ui.ctx());
-    let pass = ui.ctx().cumulative_pass_nr();
-    let layer = ui.layer_id();
-    let panel = egui::Panel::bottom("attribute_table")
-        .resizable(true)
-        .default_size(250.0)
-        .size_range(120.0..=600.0)
-        .frame(egui::Frame::NONE.fill(t.pane))
-        .show(ui, |ui| {
-            prune_views(app);
-            // Data source: a layer or a standalone table. The header reads it through a short
-            // borrow, never a clone, so the toolbar's commands run with no extra reference
-            // pinning the rows (an edit would otherwise copy them).
-            let (title, key, table_instance, selected_n, total_n, shown, hidden_n) = {
-                let (ds, selected_n, title, key, table_instance) = match layer_id.and_then(|id| app.session.map().layer(id)) {
-                    Some(l) => (&l.dataset, l.selection.len(), l.name.clone(), ViewKey::Layer(l.instance_id()), None),
-                    None => match app.session.table_standalone.and_then(|id| app.session.project.table(id)) {
-                        Some(tb) => (
-                            &tb.dataset,
-                            table_rows(&app.table.table_selection, tb).len(),
-                            tb.name.clone(),
-                            ViewKey::Table(tb.id),
-                            Some(tb.instance_id()),
-                        ),
-                        None => {
-                            app.session.table_standalone = None;
+    Some((keys, layer_id))
+}
+
+/// The attribute table, as a part of the main window that goes to a window of its own: there it
+/// fills the window, with its layer, sorting, filter and selected rows as they were.
+pub(crate) struct Window;
+
+impl crate::detach::Part for Window {
+    const KEY: &'static str = "table";
+    const SIZE: [f32; 2] = [900.0, 520.0];
+    const MIN_SIZE: [f32; 2] = [420.0, 240.0];
+    const PANE: crate::inuse::Pane = crate::inuse::Pane::Table;
+
+    fn title() -> &'static str {
+        tl!("Attribute Table")
+    }
+
+    fn state(app: &mut RustGisApp) -> &mut crate::detach::Detached {
+        &mut app.table.window
+    }
+
+    fn state_ref(app: &RustGisApp) -> &crate::detach::Detached {
+        &app.table.window
+    }
+
+    /// Only in the desktop interface, which draws the table: the touch one has none.
+    fn shown(app: &RustGisApp) -> bool {
+        app.chrome.is_none() && !app.ui.backstage && shown(app)
+    }
+
+    fn project(app: &RustGisApp) -> Option<u64> {
+        Some(app.session.opened)
+    }
+
+    /// The arrows and Enter move and open the current cell, as in the main window.
+    fn own_keys(app: &mut RustGisApp, ctx: &egui::Context) {
+        if !ctx.egui_wants_keyboard_input() {
+            cursor::take_keys_here(app, ctx);
+        }
+    }
+
+    fn body(app: &mut RustGisApp, ui: &mut Ui) {
+        let Some((keys, layer_id)) = begin(app, ui.ctx()) else { return };
+        let t = Tokens::get(ui.ctx());
+        let pass = ui.ctx().cumulative_pass_nr();
+        let layer = ui.layer_id();
+        let rect = egui::Frame::NONE
+            .fill(t.pane)
+            .show(ui, |ui| {
+                ui.set_min_size(ui.available_size());
+                contents(app, ui, keys, layer_id, &t, pass, true);
+            })
+            .response
+            .rect;
+        // In the browser the window is the main window's: a press in it puts the table in use,
+        // for the keys that follow.
+        if ui.ctx().embed_viewports() {
+            app.ui.in_use.drawn(crate::inuse::Pane::Table, layer, rect);
+        }
+        statistics_window(app, ui.ctx());
+    }
+
+    fn moved(app: &mut RustGisApp, _out: bool) {
+        // The current cell in view where the table now is.
+        app.table.reveal = app.table.current.is_some();
+    }
+}
+
+/// Detach, or Attach in the table's window: a window of its own, for a second monitor. Not in
+/// the touch interface.
+fn detach_button(app: &mut RustGisApp, ui: &mut Ui, in_window: bool) {
+    let (label, hover) = if in_window {
+        (tl!("Attach"), tl!("Put the table back under the map"))
+    } else {
+        (tl!("Detach"), tl!("Show the table in a window of its own"))
+    };
+    if app.chrome.is_none() && ui.add(egui::Button::new(egui::RichText::new(label).size(11.5))).on_hover_text(hover).clicked() {
+        let _ = app.run("ui.table.window", json!({"detached": !in_window}));
+    }
+}
+
+/// The table's header, toolbar and rows: in the panel under the map, or in its own window
+/// (`in_window`).
+fn contents(app: &mut RustGisApp, ui: &mut Ui, keys: Vec<egui::Key>, layer_id: Option<u32>, t: &Tokens, pass: u64, in_window: bool) {
+    prune_views(app);
+    // Data source: a layer or a standalone table. The header reads it through a short
+    // borrow, never a clone, so the toolbar's commands run with no extra reference
+    // pinning the rows (an edit would otherwise copy them).
+    let (title, key, table_instance, selected_n, total_n, shown, hidden_n) = {
+        let (ds, selected_n, title, key, table_instance) = match layer_id.and_then(|id| app.session.map().layer(id)) {
+            Some(l) => (&l.dataset, l.selection.len(), l.name.clone(), ViewKey::Layer(l.instance_id()), None),
+            None => match app.session.table_standalone.and_then(|id| app.session.project.table(id)) {
+                Some(tb) => (
+                    &tb.dataset,
+                    table_rows(&app.table.table_selection, tb).len(),
+                    tb.name.clone(),
+                    ViewKey::Table(tb.id),
+                    Some(tb.instance_id()),
+                ),
+                None => {
+                    app.session.table_standalone = None;
+                    return;
+                }
+            },
+        };
+        if app.table.sort_schema.as_ref().is_none_or(|(view, fields)| *view != key || !same_columns(fields, &ds.fields)) {
+            app.table.sort = None;
+            app.table.sort_schema = Some((key, ds.fields.clone()));
+        }
+        let view = app.table.views.entry(key).or_default();
+        view.repair(&ds.fields);
+        let shown = view.shown(&ds.fields);
+        let hidden_n = view.hidden_count(&ds.fields);
+        (title, key, table_instance, selected_n, ds.features.len(), shown, hidden_n)
+    };
+    // By what is shown: a stale layer id with a table shown aims nothing at the layer.
+    let is_layer = matches!(key, ViewKey::Layer(_));
+    let mut show_all = false;
+    // Header.
+    let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
+    ui.painter().rect_filled(hr, 0.0, t.pane_header);
+    ui.painter().line_segment([egui::pos2(hr.min.x, hr.min.y), egui::pos2(hr.max.x, hr.min.y)], Stroke::new(1.0, t.border_strong));
+    let mut header_ui =
+        ui.new_child(egui::UiBuilder::new().max_rect(hr.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)));
+    {
+        let ui = &mut header_ui;
+        // Close stays at the end in sight; the rest scrolls sideways where the view is
+        // narrower than the toolbar.
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.add(egui::Button::new(tl!("×")).frame(false)).on_hover_text(tl!("Close table")).clicked() {
+                app.session.table_layer = None;
+                app.session.table_standalone = None;
+                app.table.editing = None;
+            }
+            // In its window, Attach is the way back and stays in sight by Close: the window is
+            // never so narrow that the row can't show its widest button beside them.
+            if in_window {
+                detach_button(app, ui, true);
+            }
+            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                crate::widgets::scrolling_row(ui, "table_toolbar", |ui| {
+                    let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
+                    icons::paint(ui.painter(), r, "table", t.icon, t.accent);
+                    ui.label(egui::RichText::new(&title).font(semibold(13.0)));
+                    ui.label(
+                        egui::RichText::new(crate::i18n::fmt(
+                            "{n} of {total} selected",
+                            &[("n", &selected_n.to_string()), ("total", &total_n.to_string())],
+                        ))
+                        .size(11.5)
+                        .color(t.text_dim),
+                    );
+                    if hidden_n > 0
+                        && ui
+                            .add(egui::Button::new(
+                                egui::RichText::new(crate::i18n::fmt("Hidden columns: {n}", &[("n", &hidden_n.to_string())]))
+                                    .size(11.5)
+                                    .color(t.accent),
+                            ))
+                            .on_hover_text(tl!("Show All Columns"))
+                            .clicked()
+                    {
+                        show_all = true;
+                    }
+                    ui.add_space(10.0);
+                    if is_layer {
+                        small(
+                            ui,
+                            app,
+                            "select_attr",
+                            "Select By Attributes",
+                            "Select rows with a SQL expression.",
+                            "ui.dialog",
+                            json!({"name": "selectByAttributes"}),
+                            false,
+                        );
+                        small(ui, app, "zoom_sel", "", "Zoom to selection", "select.zoomTo", Value::Null, false);
+                        small(ui, app, "select", "", "Switch selection", "select.switch", Value::Null, false);
+                        small(ui, app, "clear_sel", "", "Clear selection", "select.clear", Value::Null, false);
+                        small(ui, app, "delete", "", "Delete selected rows", "edit.delete", Value::Null, false);
+                        small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField"}), false);
+                        small(ui, app, "calculate", "", "Calculate field", "ui.dialog", json!({"name": "calculateField"}), false);
+                        // The table's layer, even when another layer is active in Layers.
+                        small(
+                            ui,
+                            app,
+                            "calc_geom",
+                            "",
+                            "Calculate Geometry",
+                            "ui.dialog",
+                            json!({"name": "calculateGeometry", "layer": layer_id}),
+                            false,
+                        );
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
+                    } else if let ViewKey::Table(id) = key {
+                        // A standalone table: rows and fields, judged as the commands judge them.
+                        let add_row = json!({"table": id});
+                        let why = app.session.why_blocked("edit.addFeature", &add_row);
+                        small_for(ui, app, "new", "", "Add row", "edit.addFeature", add_row, why);
+                        // Its selection is the table view's own: cleared here, deleted by number.
+                        let selected =
+                            app.session.project.table(id).is_some_and(|tb| !table_rows(&app.table.table_selection, tb).is_empty());
+                        let none = (!selected).then_some("nothing is selected");
+                        if small_local(ui, app, "clear_sel", "Clear selection", none.is_none(), none) {
+                            app.table.table_selection.remove(&id);
+                        }
+                        // Judged by the table alone, which is all its conditions read; the
+                        // rows, as many as the table has, go into the command only when
+                        // clicked, not on every frame the button is drawn.
+                        let delete = json!({"table": id});
+                        let why = none.or_else(|| rows_moving(app, id)).or_else(|| app.session.why_blocked("edit.delete", &delete));
+                        if small_for_clicked(ui, app, "delete", "", "Delete selected rows", "edit.delete", &delete, why) {
+                            delete_picked_rows(app, id);
+                        }
+                        small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField", "table": id}), false);
+                        small(
+                            ui,
+                            app,
+                            "calculate",
+                            "",
+                            "Calculate field",
+                            "ui.dialog",
+                            json!({"name": "calculateField", "table": id}),
+                            false,
+                        );
+                        ui.add_space(6.0);
+                        ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
+                        ui.add_space(6.0);
+                    }
+                    ui.add(egui::TextEdit::singleline(&mut app.table.filter).hint_text(tl!("Filter rows…")).desired_width(160.0));
+                    // Under the map, Detach ends the row rather than standing by Close: a table
+                    // narrowed by both panes still scrolls its widest button into view.
+                    if !in_window {
+                        detach_button(app, ui, false);
+                    }
+                });
+            });
+        });
+    }
+    // The grid borrows the data source (the toolbar's commands may have changed it) until
+    // the frame's commands are resolved to what they need, below.
+    let streamed = is_layer && layer_id.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.is_streamed());
+    let source = match key {
+        ViewKey::Layer(_) => layer_id.and_then(|id| app.session.map().layer(id)).map(|l| (&l.dataset, l.selection.as_slice())),
+        ViewKey::Table(id) => app.session.project.table(id).map(|tb| (&tb.dataset, table_rows(&app.table.table_selection, tb))),
+    };
+    let Some((ds, selection)) = source else { return };
+    let rows =
+        RowOrder::displayed(&mut app.table.row_order, ds, app.table.sort, &app.table.filter, app.table.selected_only.then_some(selection));
+    let row_count = rows.map_or(ds.features.len(), <[usize]>::len);
+    let table = cursor::Shown { view: key, table_instance, ds, rows, columns: &shown };
+    if app.table.current.as_mut().is_some_and(|c| !c.follow(&table)) {
+        app.table.current = None;
+    }
+    let mark = app.table.current.as_ref().and_then(|c| c.mark(ds));
+    // The place and field of the current cell, when this frame is to scroll to it.
+    let reveal = std::mem::take(&mut app.table.reveal)
+        .then(|| app.table.current.as_mut().and_then(|c| c.place(&table).zip(c.mark(ds)).map(|(at, (_, field))| (at, field))))
+        .flatten();
+    // Sideways, the column's header is scrolled to: it is drawn wherever the rows are, and
+    // the rows' own scroll area keeps what is asked inside it.
+    let reveal_column = |ui: &Ui, field: Option<usize>| {
+        if reveal.is_some_and(|(_, f)| f == field) {
+            ui.scroll_to_rect_animation(ui.max_rect(), None, egui::style::ScrollAnimation::none());
+        }
+    };
+    // The place and field of the cell clicked.
+    let mut pressed: Option<(usize, Option<usize>)> = None;
+    let mut clicked: Option<(usize, bool)> = None;
+    let mut commits: Vec<(u64, usize, String, String)> = Vec::new();
+    // Whether the cell being typed in was laid out (its row scrolled into view).
+    let mut drawn = false;
+    let mut cancel: Option<(u64, usize)> = None;
+    let mut sort_click: Option<usize> = None;
+    let mut column_action: Option<(usize, ColumnAction)> = None;
+    // A text field to convert to dates ("date") or date-times ("datetime").
+    let mut convert: Option<(usize, &str)> = None;
+    // A field to show the statistics of.
+    let mut statistics: Option<usize> = None;
+    // A field to delete.
+    let mut delete_field: Option<usize> = None;
+    // A column to start renaming; and the rename box closed: with the field and the name
+    // typed, or `None` when Escape left it as it was.
+    let mut rename_column: Option<usize> = None;
+    let mut renamed: Option<Option<(String, String)>> = None;
+    // A cell double-clicked in a column whose name finds another field.
+    let mut by_other_name = false;
+    // The row right-clicked, or whose menu is open.
+    let mut menu_row: Option<rowmenu::RowAt> = None;
+    egui::ScrollArea::horizontal().show(ui, |ui| {
+        // The table's width on screen.
+        let view = ui.clip_rect().x_range();
+        let mut tb = TableBuilder::new(ui)
+            .striped(true)
+            .resizable(true)
+            .sense(Sense::click())
+            .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
+            .column(Column::initial(90.0).at_least(54.0));
+        for _ in &shown {
+            tb = tb.column(Column::initial(120.0).at_least(50.0).clip(true));
+        }
+        if let Some((at, _)) = reveal {
+            tb = tb.scroll_to_row(at, None).animate_scrolling(false);
+        }
+        tb.min_scrolled_height(0.0)
+            .header(24.0, |mut h| {
+                h.col(|ui| {
+                    reveal_column(ui, None);
+                    ui.label(egui::RichText::new(tl!("Feature ID")).font(semibold(11.5)).color(t.text_dim))
+                        .on_hover_text(tl!("Feature identifier, not a dataset field or a row position."));
+                });
+                for &i in &shown {
+                    h.col(|ui| {
+                        reveal_column(ui, Some(i));
+                        let Some(fd) = ds.fields.get(i) else { return };
+                        if let Some(r) = app.table.renaming.as_mut().filter(|r| r.view == key && r.col == i) {
+                            // Hinted with the field's name (a screen reader says what it renames).
+                            let mut edit = egui::TextEdit::singleline(&mut r.text)
+                                .hint_text(fd.name.as_str())
+                                .font(semibold(11.5))
+                                .desired_width(f32::INFINITY)
+                                .show(ui);
+                            // Opened with the name selected, so typing replaces it.
+                            if std::mem::take(&mut r.focus) {
+                                edit.response.response.request_focus();
+                                let end = edit.galley.text().chars().count();
+                                let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end));
+                                edit.state.cursor.set_char_range(Some(all));
+                                edit.state.store(ui.ctx(), edit.response.id);
+                            }
+                            let te = edit.response.response;
+                            if te.has_focus() {
+                                app.table.focus_pass = Some(pass);
+                            }
+                            if te.lost_focus() {
+                                let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
+                                renamed = Some((!escaped).then(|| (r.name.clone(), r.text.clone())));
+                            }
                             return;
                         }
-                    },
-                };
-                if app.table.sort_schema.as_ref().is_none_or(|(view, fields)| *view != key || !same_columns(fields, &ds.fields)) {
-                    app.table.sort = None;
-                    app.table.sort_schema = Some((key, ds.fields.clone()));
-                }
-                let view = app.table.views.entry(key).or_default();
-                view.repair(&ds.fields);
-                let shown = view.shown(&ds.fields);
-                let hidden_n = view.hidden_count(&ds.fields);
-                (title, key, table_instance, selected_n, ds.features.len(), shown, hidden_n)
-            };
-            // By what is shown: a stale layer id with a table shown aims nothing at the layer.
-            let is_layer = matches!(key, ViewKey::Layer(_));
-            let mut show_all = false;
-            // Header.
-            let (hr, _) = ui.allocate_exact_size(vec2(ui.available_width(), 34.0), Sense::hover());
-            ui.painter().rect_filled(hr, 0.0, t.pane_header);
-            ui.painter().line_segment([egui::pos2(hr.min.x, hr.min.y), egui::pos2(hr.max.x, hr.min.y)], Stroke::new(1.0, t.border_strong));
-            let mut header_ui = ui.new_child(
-                egui::UiBuilder::new().max_rect(hr.shrink2(vec2(10.0, 4.0))).layout(egui::Layout::left_to_right(egui::Align::Center)),
-            );
-            {
-                let ui = &mut header_ui;
-                // Close stays at the end in sight; the rest scrolls sideways where the view is
-                // narrower than the toolbar.
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if ui.add(egui::Button::new(tl!("×")).frame(false)).on_hover_text(tl!("Close table")).clicked() {
-                        app.session.table_layer = None;
-                        app.session.table_standalone = None;
-                        app.table.editing = None;
-                    }
-                    ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                        crate::widgets::scrolling_row(ui, "table_toolbar", |ui| {
-                            let (r, _) = ui.allocate_exact_size(vec2(18.0, 18.0), Sense::hover());
-                            icons::paint(ui.painter(), r, "table", t.icon, t.accent);
-                            ui.label(egui::RichText::new(&title).font(semibold(13.0)));
-                            ui.label(
-                                egui::RichText::new(crate::i18n::fmt(
-                                    "{n} of {total} selected",
-                                    &[("n", &selected_n.to_string()), ("total", &total_n.to_string())],
-                                ))
-                                .size(11.5)
-                                .color(t.text_dim),
-                            );
-                            if hidden_n > 0
-                                && ui
-                                    .add(egui::Button::new(
-                                        egui::RichText::new(crate::i18n::fmt("Hidden columns: {n}", &[("n", &hidden_n.to_string())]))
-                                            .size(11.5)
-                                            .color(t.accent),
-                                    ))
-                                    .on_hover_text(tl!("Show All Columns"))
-                                    .clicked()
+                        let arrow = match app.table.sort {
+                            Some((c, true)) if c == i => " ↑",
+                            Some((c, false)) if c == i => " ↓",
+                            _ => "",
+                        };
+                        let r = ui.add(
+                            egui::Label::new(egui::RichText::new(format!("{}{arrow}", fd.display())).font(semibold(11.5)))
+                                .sense(Sense::click()),
+                        );
+                        let r = r.on_hover_text(match &fd.alias {
+                            // The field's own name, which expressions read it by.
+                            Some(alias) => crate::i18n::fmt(
+                                "{alias}: field {field} ({type}) · click to sort, right-click for columns",
+                                &[("alias", alias), ("field", &fd.name), ("type", tl_raw!(fd.ty.label()))],
+                            ),
+                            None => crate::i18n::fmt(
+                                "{field} ({type}) · click to sort, right-click for columns",
+                                &[("field", &fd.name), ("type", tl_raw!(fd.ty.label()))],
+                            ),
+                        });
+                        if r.clicked() {
+                            sort_click = Some(i);
+                        }
+                        r.context_menu(|ui| {
+                            if ui.button(tl!("Hide Column")).clicked() {
+                                column_action = Some((i, ColumnAction::Hide));
+                                ui.close();
+                            }
+                            let can = |left| app.table.views.get(&key).is_some_and(|v| v.neighbour(&ds.fields, i, left).is_some());
+                            if ui.add_enabled(can(true), egui::Button::new(tl!("Move Left"))).clicked() {
+                                column_action = Some((i, ColumnAction::Left));
+                                ui.close();
+                            }
+                            if ui.add_enabled(can(false), egui::Button::new(tl!("Move Right"))).clicked() {
+                                column_action = Some((i, ColumnAction::Right));
+                                ui.close();
+                            }
+                            // Found by the field's name, as Convert and Delete are.
+                            if ui
+                                .add_enabled(!streamed && ds.field_index(&fd.name) == Some(i), egui::Button::new(tl!("Rename Column…")))
+                                .on_hover_text(tl!("Show the column by another name; the field keeps its own."))
+                                .on_disabled_hover_text(if streamed {
+                                    tl!("Load All Features before renaming a column.")
+                                } else {
+                                    shadowed()
+                                })
+                                .clicked()
                             {
+                                rename_column = Some(i);
+                                ui.close();
+                            }
+                            ui.separator();
+                            if ui.add_enabled(hidden_n > 0, egui::Button::new(tl!("Show All Columns"))).clicked() {
                                 show_all = true;
+                                ui.close();
                             }
-                            ui.add_space(10.0);
                             if is_layer {
-                                small(
-                                    ui,
-                                    app,
-                                    "select_attr",
-                                    "Select By Attributes",
-                                    "Select rows with a SQL expression.",
-                                    "ui.dialog",
-                                    json!({"name": "selectByAttributes"}),
-                                    false,
-                                );
-                                small(ui, app, "zoom_sel", "", "Zoom to selection", "select.zoomTo", Value::Null, false);
-                                small(ui, app, "select", "", "Switch selection", "select.switch", Value::Null, false);
-                                small(ui, app, "clear_sel", "", "Clear selection", "select.clear", Value::Null, false);
-                                small(ui, app, "delete", "", "Delete selected rows", "edit.delete", Value::Null, false);
-                                small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField"}), false);
-                                small(ui, app, "calculate", "", "Calculate field", "ui.dialog", json!({"name": "calculateField"}), false);
-                                // The table's layer, even when another layer is active in Layers.
-                                small(
-                                    ui,
-                                    app,
-                                    "calc_geom",
-                                    "",
-                                    "Calculate Geometry",
-                                    "ui.dialog",
-                                    json!({"name": "calculateGeometry", "layer": layer_id}),
-                                    false,
-                                );
-                                ui.add_space(6.0);
-                                ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
-                            } else if let ViewKey::Table(id) = key {
-                                // A standalone table: rows and fields, judged as the commands judge them.
-                                let add_row = json!({"table": id});
-                                let why = app.session.why_blocked("edit.addFeature", &add_row);
-                                small_for(ui, app, "new", "", "Add row", "edit.addFeature", add_row, why);
-                                // Its selection is the table view's own: cleared here, deleted by number.
-                                let selected =
-                                    app.session.project.table(id).is_some_and(|tb| !table_rows(&app.table.table_selection, tb).is_empty());
-                                let none = (!selected).then_some("nothing is selected");
-                                if small_local(ui, app, "clear_sel", "Clear selection", none.is_none(), none) {
-                                    app.table.table_selection.remove(&id);
+                                ui.separator();
+                                if ui.button(tl!("Statistics…")).clicked() {
+                                    statistics = Some(i);
+                                    ui.close();
                                 }
-                                // Judged by the table alone, which is all its conditions read; the
-                                // rows, as many as the table has, go into the command only when
-                                // clicked, not on every frame the button is drawn.
-                                let delete = json!({"table": id});
-                                let why = none.or_else(|| rows_moving(app, id)).or_else(|| app.session.why_blocked("edit.delete", &delete));
-                                if small_for_clicked(ui, app, "delete", "", "Delete selected rows", "edit.delete", &delete, why) {
-                                    delete_picked_rows(app, id);
-                                }
-                                small(ui, app, "field", "", "Add field", "ui.dialog", json!({"name": "addField", "table": id}), false);
-                                small(
-                                    ui,
-                                    app,
-                                    "calculate",
-                                    "",
-                                    "Calculate field",
-                                    "ui.dialog",
-                                    json!({"name": "calculateField", "table": id}),
-                                    false,
-                                );
-                                ui.add_space(6.0);
-                                ui.checkbox(&mut app.table.selected_only, egui::RichText::new(tl!("Selected only")).size(11.5));
-                                ui.add_space(6.0);
                             }
-                            ui.add(egui::TextEdit::singleline(&mut app.table.filter).hint_text(tl!("Filter rows…")).desired_width(160.0));
+                            // The edit commands find a field by name, ignoring case: a
+                            // column whose name finds another one isn't changed by name.
+                            let named = ds.field_index(&fd.name) == Some(i);
+                            if fd.ty == rustgis_engine::data::FieldType::Text {
+                                ui.separator();
+                                if ui
+                                    .add_enabled(named, egui::Button::new(tl!("Convert to Date")))
+                                    .on_disabled_hover_text(shadowed())
+                                    .clicked()
+                                {
+                                    convert = Some((i, "date"));
+                                    ui.close();
+                                }
+                                if ui
+                                    .add_enabled(named, egui::Button::new(tl!("Convert to Date and Time")))
+                                    .on_disabled_hover_text(shadowed())
+                                    .clicked()
+                                {
+                                    convert = Some((i, "datetime"));
+                                    ui.close();
+                                }
+                            }
+                            // A layer's fields are deleted from Data › Data Design; a
+                            // table has no other place to delete them.
+                            if !is_layer {
+                                ui.separator();
+                                if ui
+                                    .add_enabled(named, egui::Button::new(tl!("Delete Field")))
+                                    .on_disabled_hover_text(shadowed())
+                                    .clicked()
+                                {
+                                    delete_field = Some(i);
+                                    ui.close();
+                                }
+                            }
                         });
                     });
-                });
-            }
-            // The grid borrows the data source (the toolbar's commands may have changed it) until
-            // the frame's commands are resolved to what they need, below.
-            let streamed = is_layer && layer_id.and_then(|id| app.session.map().layer(id)).is_some_and(|l| l.is_streamed());
-            let source = match key {
-                ViewKey::Layer(_) => layer_id.and_then(|id| app.session.map().layer(id)).map(|l| (&l.dataset, l.selection.as_slice())),
-                ViewKey::Table(id) => app.session.project.table(id).map(|tb| (&tb.dataset, table_rows(&app.table.table_selection, tb))),
-            };
-            let Some((ds, selection)) = source else { return };
-            let rows = RowOrder::displayed(
-                &mut app.table.row_order,
-                ds,
-                app.table.sort,
-                &app.table.filter,
-                app.table.selected_only.then_some(selection),
-            );
-            let row_count = rows.map_or(ds.features.len(), <[usize]>::len);
-            let table = cursor::Shown { view: key, table_instance, ds, rows, columns: &shown };
-            if app.table.current.as_mut().is_some_and(|c| !c.follow(&table)) {
-                app.table.current = None;
-            }
-            let mark = app.table.current.as_ref().and_then(|c| c.mark(ds));
-            // The place and field of the current cell, when this frame is to scroll to it.
-            let reveal = std::mem::take(&mut app.table.reveal)
-                .then(|| app.table.current.as_mut().and_then(|c| c.place(&table).zip(c.mark(ds)).map(|(at, (_, field))| (at, field))))
-                .flatten();
-            // Sideways, the column's header is scrolled to: it is drawn wherever the rows are, and
-            // the rows' own scroll area keeps what is asked inside it.
-            let reveal_column = |ui: &Ui, field: Option<usize>| {
-                if reveal.is_some_and(|(_, f)| f == field) {
-                    ui.scroll_to_rect_animation(ui.max_rect(), None, egui::style::ScrollAnimation::none());
                 }
-            };
-            // The place and field of the cell clicked.
-            let mut pressed: Option<(usize, Option<usize>)> = None;
-            let mut clicked: Option<(usize, bool)> = None;
-            let mut commits: Vec<(u64, usize, String, String)> = Vec::new();
-            // Whether the cell being typed in was laid out (its row scrolled into view).
-            let mut drawn = false;
-            let mut cancel: Option<(u64, usize)> = None;
-            let mut sort_click: Option<usize> = None;
-            let mut column_action: Option<(usize, ColumnAction)> = None;
-            // A text field to convert to dates ("date") or date-times ("datetime").
-            let mut convert: Option<(usize, &str)> = None;
-            // A field to show the statistics of.
-            let mut statistics: Option<usize> = None;
-            // A field to delete.
-            let mut delete_field: Option<usize> = None;
-            // A column to start renaming; and the rename box closed: with the field and the name
-            // typed, or `None` when Escape left it as it was.
-            let mut rename_column: Option<usize> = None;
-            let mut renamed: Option<Option<(String, String)>> = None;
-            // A cell double-clicked in a column whose name finds another field.
-            let mut by_other_name = false;
-            // The row right-clicked, or whose menu is open.
-            let mut menu_row: Option<rowmenu::RowAt> = None;
-            egui::ScrollArea::horizontal().show(ui, |ui| {
-                // The table's width on screen.
-                let view = ui.clip_rect().x_range();
-                let mut tb = TableBuilder::new(ui)
-                    .striped(true)
-                    .resizable(true)
-                    .sense(Sense::click())
-                    .cell_layout(egui::Layout::left_to_right(egui::Align::Center))
-                    .column(Column::initial(90.0).at_least(54.0));
-                for _ in &shown {
-                    tb = tb.column(Column::initial(120.0).at_least(50.0).clip(true));
-                }
-                if let Some((at, _)) = reveal {
-                    tb = tb.scroll_to_row(at, None).animate_scrolling(false);
-                }
-                tb.min_scrolled_height(0.0)
-                    .header(24.0, |mut h| {
-                        h.col(|ui| {
-                            reveal_column(ui, None);
-                            ui.label(egui::RichText::new(tl!("Feature ID")).font(semibold(11.5)).color(t.text_dim))
-                                .on_hover_text(tl!("Feature identifier, not a dataset field or a row position."));
-                        });
-                        for &i in &shown {
-                            h.col(|ui| {
-                                reveal_column(ui, Some(i));
-                                let Some(fd) = ds.fields.get(i) else { return };
-                                if let Some(r) = app.table.renaming.as_mut().filter(|r| r.view == key && r.col == i) {
-                                    // Hinted with the field's name (a screen reader says what it renames).
-                                    let mut edit = egui::TextEdit::singleline(&mut r.text)
-                                        .hint_text(fd.name.as_str())
-                                        .font(semibold(11.5))
-                                        .desired_width(f32::INFINITY)
-                                        .show(ui);
-                                    // Opened with the name selected, so typing replaces it.
-                                    if std::mem::take(&mut r.focus) {
-                                        edit.response.response.request_focus();
-                                        let end = edit.galley.text().chars().count();
-                                        let all = egui::text::CCursorRange::two(egui::text::CCursor::new(0), egui::text::CCursor::new(end));
-                                        edit.state.cursor.set_char_range(Some(all));
-                                        edit.state.store(ui.ctx(), edit.response.id);
+            })
+            .body(|body| {
+                body.rows(22.0, row_count, |mut row| {
+                    let r = match rows {
+                        Some(rows) => {
+                            let Some(&index) = rows.get(row.index()) else { return };
+                            index
+                        }
+                        None => row.index(),
+                    };
+                    // A table's selection is sorted and once each (`select_table_rows`, Select All): found by
+                    // halving, not by a scan per row and frame. A layer's isn't kept sorted.
+                    let sel = if is_layer { selection.contains(&r) } else { selection.binary_search(&r).is_ok() };
+                    row.set_selected(sel);
+                    let oid = ds.features.row(r).map(|f| f.id()).unwrap_or(0);
+                    // The row's cells and the text in them, one response for its menu,
+                    // and the cell right-clicked.
+                    let mut over: Option<egui::Response> = None;
+                    let mut right: Option<usize> = None;
+                    let at = row.index();
+                    let mut take = |cell: egui::Response, text: Option<egui::Response>, col: Option<usize>| {
+                        let cell = match text {
+                            Some(text) => cell | text,
+                            None => cell,
+                        };
+                        if cell.secondary_clicked() {
+                            right = col;
+                        }
+                        if cell.clicked() || cell.secondary_clicked() {
+                            pressed = Some((at, col));
+                        }
+                        match over.as_mut() {
+                            Some(o) => *o |= cell,
+                            None => over = Some(cell),
+                        }
+                    };
+                    let mut text = None;
+                    let (_, cell) = row.col(|ui| {
+                        text = Some(ui.label(egui::RichText::new(oid.to_string()).size(11.5).color(t.text_dim)));
+                        if mark == Some((r, None)) {
+                            cursor::outline(ui, t, view);
+                        }
+                    });
+                    take(cell, text, None);
+                    for &c in &shown {
+                        let mut text = None;
+                        let (_, cell) = row.col(|ui| {
+                            let editing = app.table.editing.as_ref().is_some_and(|e| e.fid == oid && e.col == c);
+                            if editing {
+                                if let Some(e) = app.table.editing.as_mut() {
+                                    drawn = true;
+                                    // Named for its field (a screen reader says what it edits; an empty cell shows it).
+                                    let name = ds.fields.get(c).map(|f| f.name.as_str()).unwrap_or_default();
+                                    let te = ui.add(egui::TextEdit::singleline(&mut e.text).hint_text(name).desired_width(f32::INFINITY));
+                                    if std::mem::take(&mut e.focus) {
+                                        te.request_focus();
                                     }
-                                    let te = edit.response.response;
                                     if te.has_focus() {
                                         app.table.focus_pass = Some(pass);
                                     }
+                                    // Enter, Tab or a click elsewhere keeps the value; Escape
+                                    // leaves the cell as it was (the shortcuts leave it to the
+                                    // cell, see `had_focus`).
                                     if te.lost_focus() {
-                                        let escaped = ui.input(|i| i.key_pressed(egui::Key::Escape));
-                                        renamed = Some((!escaped).then(|| (r.name.clone(), r.text.clone())));
-                                    }
-                                    return;
-                                }
-                                let arrow = match app.table.sort {
-                                    Some((c, true)) if c == i => " ↑",
-                                    Some((c, false)) if c == i => " ↓",
-                                    _ => "",
-                                };
-                                let r = ui.add(
-                                    egui::Label::new(egui::RichText::new(format!("{}{arrow}", fd.display())).font(semibold(11.5)))
-                                        .sense(Sense::click()),
-                                );
-                                let r = r.on_hover_text(match &fd.alias {
-                                    // The field's own name, which expressions read it by.
-                                    Some(alias) => crate::i18n::fmt(
-                                        "{alias}: field {field} ({type}) · click to sort, right-click for columns",
-                                        &[("alias", alias), ("field", &fd.name), ("type", tl_raw!(fd.ty.label()))],
-                                    ),
-                                    None => crate::i18n::fmt(
-                                        "{field} ({type}) · click to sort, right-click for columns",
-                                        &[("field", &fd.name), ("type", tl_raw!(fd.ty.label()))],
-                                    ),
-                                });
-                                if r.clicked() {
-                                    sort_click = Some(i);
-                                }
-                                r.context_menu(|ui| {
-                                    if ui.button(tl!("Hide Column")).clicked() {
-                                        column_action = Some((i, ColumnAction::Hide));
-                                        ui.close();
-                                    }
-                                    let can = |left| app.table.views.get(&key).is_some_and(|v| v.neighbour(&ds.fields, i, left).is_some());
-                                    if ui.add_enabled(can(true), egui::Button::new(tl!("Move Left"))).clicked() {
-                                        column_action = Some((i, ColumnAction::Left));
-                                        ui.close();
-                                    }
-                                    if ui.add_enabled(can(false), egui::Button::new(tl!("Move Right"))).clicked() {
-                                        column_action = Some((i, ColumnAction::Right));
-                                        ui.close();
-                                    }
-                                    // Found by the field's name, as Convert and Delete are.
-                                    if ui
-                                        .add_enabled(
-                                            !streamed && ds.field_index(&fd.name) == Some(i),
-                                            egui::Button::new(tl!("Rename Column…")),
-                                        )
-                                        .on_hover_text(tl!("Show the column by another name; the field keeps its own."))
-                                        .on_disabled_hover_text(if streamed {
-                                            tl!("Load All Features before renaming a column.")
+                                        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+                                            cancel = Some((oid, c));
                                         } else {
-                                            shadowed()
-                                        })
-                                        .clicked()
-                                    {
-                                        rename_column = Some(i);
-                                        ui.close();
-                                    }
-                                    ui.separator();
-                                    if ui.add_enabled(hidden_n > 0, egui::Button::new(tl!("Show All Columns"))).clicked() {
-                                        show_all = true;
-                                        ui.close();
-                                    }
-                                    if is_layer {
-                                        ui.separator();
-                                        if ui.button(tl!("Statistics…")).clicked() {
-                                            statistics = Some(i);
-                                            ui.close();
+                                            commits.push((oid, c, e.text.clone(), e.was.clone()));
                                         }
                                     }
-                                    // The edit commands find a field by name, ignoring case: a
-                                    // column whose name finds another one isn't changed by name.
-                                    let named = ds.field_index(&fd.name) == Some(i);
-                                    if fd.ty == rustgis_engine::data::FieldType::Text {
-                                        ui.separator();
-                                        if ui
-                                            .add_enabled(named, egui::Button::new(tl!("Convert to Date")))
-                                            .on_disabled_hover_text(shadowed())
-                                            .clicked()
-                                        {
-                                            convert = Some((i, "date"));
-                                            ui.close();
-                                        }
-                                        if ui
-                                            .add_enabled(named, egui::Button::new(tl!("Convert to Date and Time")))
-                                            .on_disabled_hover_text(shadowed())
-                                            .clicked()
-                                        {
-                                            convert = Some((i, "datetime"));
-                                            ui.close();
-                                        }
-                                    }
-                                    // A layer's fields are deleted from Data › Data Design; a
-                                    // table has no other place to delete them.
-                                    if !is_layer {
-                                        ui.separator();
-                                        if ui
-                                            .add_enabled(named, egui::Button::new(tl!("Delete Field")))
-                                            .on_disabled_hover_text(shadowed())
-                                            .clicked()
-                                        {
-                                            delete_field = Some(i);
-                                            ui.close();
-                                        }
-                                    }
-                                });
-                            });
-                        }
-                    })
-                    .body(|body| {
-                        body.rows(22.0, row_count, |mut row| {
-                            let r = match rows {
-                                Some(rows) => {
-                                    let Some(&index) = rows.get(row.index()) else { return };
-                                    index
                                 }
-                                None => row.index(),
-                            };
-                            // A table's selection is sorted and once each (`select_table_rows`, Select All): found by
-                            // halving, not by a scan per row and frame. A layer's isn't kept sorted.
-                            let sel = if is_layer { selection.contains(&r) } else { selection.binary_search(&r).is_ok() };
-                            row.set_selected(sel);
-                            let oid = ds.features.row(r).map(|f| f.id()).unwrap_or(0);
-                            // The row's cells and the text in them, one response for its menu,
-                            // and the cell right-clicked.
-                            let mut over: Option<egui::Response> = None;
-                            let mut right: Option<usize> = None;
-                            let at = row.index();
-                            let mut take = |cell: egui::Response, text: Option<egui::Response>, col: Option<usize>| {
-                                let cell = match text {
-                                    Some(text) => cell | text,
-                                    None => cell,
-                                };
-                                if cell.secondary_clicked() {
-                                    right = col;
+                            } else {
+                                let v = ds.value(r, c);
+                                // A picture (a photo's thumbnail) is named, not spelled out.
+                                let picture = matches!(v, V::Text(s) if crate::mapview::is_picture(s));
+                                let shown = if picture { tl!("picture").to_string() } else { v.to_string() };
+                                let txt = egui::RichText::new(shown).size(11.5);
+                                let txt = if matches!(v, V::Null) || picture { txt.color(t.text_disabled).italics() } else { txt };
+                                let resp = ui.add(egui::Label::new(txt).sense(Sense::click()).truncate());
+                                if resp.double_clicked() {
+                                    by_other_name |= !table.open_editor((r, oid, c), &mut app.table.editing, &mut commits, cancel);
+                                } else if resp.clicked() {
+                                    clicked = Some((r, ui.input(|i| i.modifiers.command || i.modifiers.shift)));
                                 }
-                                if cell.clicked() || cell.secondary_clicked() {
-                                    pressed = Some((at, col));
+                                text = Some(resp);
+                                if mark == Some((r, Some(c))) {
+                                    cursor::outline(ui, t, view);
                                 }
-                                match over.as_mut() {
-                                    Some(o) => *o |= cell,
-                                    None => over = Some(cell),
-                                }
-                            };
-                            let mut text = None;
-                            let (_, cell) = row.col(|ui| {
-                                text = Some(ui.label(egui::RichText::new(oid.to_string()).size(11.5).color(t.text_dim)));
-                                if mark == Some((r, None)) {
-                                    cursor::outline(ui, &t, view);
-                                }
-                            });
-                            take(cell, text, None);
-                            for &c in &shown {
-                                let mut text = None;
-                                let (_, cell) = row.col(|ui| {
-                                    let editing = app.table.editing.as_ref().is_some_and(|e| e.fid == oid && e.col == c);
-                                    if editing {
-                                        if let Some(e) = app.table.editing.as_mut() {
-                                            drawn = true;
-                                            // Named for its field (a screen reader says what it edits; an empty cell shows it).
-                                            let name = ds.fields.get(c).map(|f| f.name.as_str()).unwrap_or_default();
-                                            let te = ui
-                                                .add(egui::TextEdit::singleline(&mut e.text).hint_text(name).desired_width(f32::INFINITY));
-                                            if std::mem::take(&mut e.focus) {
-                                                te.request_focus();
-                                            }
-                                            if te.has_focus() {
-                                                app.table.focus_pass = Some(pass);
-                                            }
-                                            // Enter, Tab or a click elsewhere keeps the value; Escape
-                                            // leaves the cell as it was (the shortcuts leave it to the
-                                            // cell, see `had_focus`).
-                                            if te.lost_focus() {
-                                                if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-                                                    cancel = Some((oid, c));
-                                                } else {
-                                                    commits.push((oid, c, e.text.clone(), e.was.clone()));
-                                                }
-                                            }
-                                        }
-                                    } else {
-                                        let v = ds.value(r, c);
-                                        // A picture (a photo's thumbnail) is named, not spelled out.
-                                        let picture = matches!(v, V::Text(s) if crate::mapview::is_picture(s));
-                                        let shown = if picture { tl!("picture").to_string() } else { v.to_string() };
-                                        let txt = egui::RichText::new(shown).size(11.5);
-                                        let txt = if matches!(v, V::Null) || picture { txt.color(t.text_disabled).italics() } else { txt };
-                                        let resp = ui.add(egui::Label::new(txt).sense(Sense::click()).truncate());
-                                        if resp.double_clicked() {
-                                            by_other_name |= !table.open_editor((r, oid, c), &mut app.table.editing, &mut commits, cancel);
-                                        } else if resp.clicked() {
-                                            clicked = Some((r, ui.input(|i| i.modifiers.command || i.modifiers.shift)));
-                                        }
-                                        text = Some(resp);
-                                        if mark == Some((r, Some(c))) {
-                                            cursor::outline(ui, &t, view);
-                                        }
-                                    }
-                                });
-                                take(cell, text, Some(c));
-                            }
-                            if row.response().clicked() {
-                                clicked = Some((r, row.response().ctx.input(|i| i.modifiers.command || i.modifiers.shift)));
-                            }
-                            // A right-click wins over another row's menu, still open this frame.
-                            if let Some(resp) = over
-                                && (resp.secondary_clicked() || (menu_row.is_none() && resp.context_menu_opened()))
-                            {
-                                menu_row = Some(rowmenu::RowAt { resp, row: r, fid: oid, col: right });
                             }
                         });
-                    });
-            });
-            // The frame's click, then its keys: a cell clicked and a key pressed in one frame act
-            // in that order. What they change shows on the next frame.
-            if let Some((at, field)) = pressed {
-                app.table.current = table.cell(at, field);
-                ui.ctx().request_repaint();
-            }
-            for pressed_key in keys {
-                if pressed_key == egui::Key::Enter {
-                    let Some(at) = app.table.current.as_mut().and_then(|c| c.editable(&table)) else { continue };
-                    // Pressed again before the editor was drawn (its row is being scrolled to):
-                    // it stays as it is.
-                    if !app.table.editing.as_ref().is_some_and(|e| e.fid == at.1 && e.col == at.2) {
-                        by_other_name |= !table.open_editor(at, &mut app.table.editing, &mut commits, cancel);
+                        take(cell, text, Some(c));
                     }
-                } else if let Some(next) = table.step(app.table.current.as_mut(), pressed_key) {
-                    app.table.current = Some(next);
-                } else {
-                    continue;
-                }
-                app.table.reveal = true;
-                ui.ctx().request_repaint();
-                // What was pressed after the Enter that opened a cell is not the table's.
-                if pressed_key == egui::Key::Enter {
-                    break;
-                }
-            }
-            if let Some(i) = sort_click {
-                app.table.sort = match app.table.sort {
-                    Some((c, true)) if c == i => Some((i, false)),
-                    Some((c, false)) if c == i => None,
-                    _ => Some((i, true)),
-                };
-            }
-            if let Some(view) = app.table.views.get_mut(&key) {
-                match column_action {
-                    Some((i, ColumnAction::Hide)) => {
-                        view.hide(&ds.fields, i);
-                        // Rows aren't left ordered by a column that can't be seen.
-                        if app.table.sort.is_some_and(|(c, _)| c == i) {
-                            app.table.sort = None;
-                        }
+                    if row.response().clicked() {
+                        clicked = Some((r, row.response().ctx.input(|i| i.modifiers.command || i.modifiers.shift)));
                     }
-                    Some((i, ColumnAction::Left)) => view.shift(&ds.fields, i, true),
-                    Some((i, ColumnAction::Right)) => view.shift(&ds.fields, i, false),
-                    None => {}
-                }
-                if show_all {
-                    view.show_all();
-                }
-            }
-            // A cell scrolled out of view loses the focus unseen: kept, as a click elsewhere (left
-            // as it was on Escape).
-            if !drawn
-                && let Some(e) = app.table.editing.take_if(|e| !e.focus)
-                && !(had_focus(&app.table, pass) && ui.input(|i| i.key_pressed(egui::Key::Escape)))
-            {
-                commits.push((e.fid, e.col, e.text, e.was));
-            }
-            // What the frame's commands need from the data source, read now so that none of them
-            // runs while the grid's borrow (or a copy) holds the rows.
-            let field_name = |i: usize| ds.fields.get(i).map(|fd| fd.name.clone());
-            let statistics = statistics.and_then(|i| field_name(i).map(|name| (i, name)));
-            // Only the dialog's background scan takes a copy, and only when it opens.
-            let convert = convert.and_then(|(i, ty)| field_name(i).map(|name| (i, ty, name, (!streamed).then(|| ds.clone()))));
-            let delete_field = delete_field.and_then(field_name);
-            let rename_column =
-                rename_column.and_then(|i| ds.fields.get(i).map(|fd| (i, fd.name.clone(), fd.display().to_string(), ds.fields.clone())));
-            // A rename kept with the column shown as it was runs nothing: no Undo step for it.
-            let rename = renamed.map(|kept| {
-                kept.filter(|(name, text)| {
-                    // Left empty, the column is shown by the field's name.
-                    let wanted = Some(text.trim()).filter(|t| !t.is_empty()).unwrap_or(name.as_str());
-                    ds.fields.iter().find(|f| f.name == *name).is_some_and(|f| f.display() != wanted)
-                })
-            });
-            let clicked = clicked.map(|(r, add)| {
-                let mode = if add { if selection.contains(&r) { "remove" } else { "add" } } else { "new" };
-                (r, mode)
-            });
-            let commits: Vec<_> = commits.into_iter().map(|(fid, c, text, was)| (fid, c, text, was, ds.fields.get(c).cloned())).collect();
-            if let Some((i, name)) = statistics
-                && let Some(layer) = layer_id
-            {
-                // By the column's place, so a second column of the same name is its own.
-                let asked = json!({"layer": layer, "field": name, "index": i, "selected": app.table.selected_only});
-                ask_statistics(app, asked);
-            }
-            // The layer or table the view shows, as the edit commands name it.
-            let target = |mut p: Value| {
-                match key {
-                    ViewKey::Layer(_) => p["layer"] = json!(layer_id),
-                    ViewKey::Table(id) => p["table"] = json!(id),
-                }
-                p
-            };
-            if let Some((i, ty, name, copy)) = convert {
-                let params = target(json!({"field": name, "type": ty}));
-                match copy {
-                    Some(copy) => app.table.dates = Some(dates::Dialog::new(key, table_instance, copy, i, ty, params)),
-                    // Use the ordinary command admission refusal before scanning a view sample.
-                    None => {
-                        let _ = app.run("edit.convertField", params);
-                    }
-                }
-            }
-            if by_other_name {
-                app.session.notify(shadowed().to_string(), true);
-            }
-            if let Some(rename) = rename {
-                app.table.renaming = None;
-                if let Some((name, text)) = rename {
-                    // Refused (an alias too long): said, unless the command said so.
-                    let mark = app.session.notice_mark();
-                    if let Err(e) = app.run("edit.fieldAlias", target(json!({"field": name, "alias": text})))
-                        && app.session.notices_since(mark).is_empty()
+                    // A right-click wins over another row's menu, still open this frame.
+                    if let Some(resp) = over
+                        && (resp.secondary_clicked() || (menu_row.is_none() && resp.context_menu_opened()))
                     {
-                        app.session.notify(e, true);
+                        menu_row = Some(rowmenu::RowAt { resp, row: r, fid: oid, col: right });
                     }
+                });
+            });
+    });
+    // The frame's click, then its keys: a cell clicked and a key pressed in one frame act
+    // in that order. What they change shows on the next frame.
+    if let Some((at, field)) = pressed {
+        app.table.current = table.cell(at, field);
+        ui.ctx().request_repaint();
+    }
+    for pressed_key in keys {
+        if pressed_key == egui::Key::Enter {
+            let Some(at) = app.table.current.as_mut().and_then(|c| c.editable(&table)) else { continue };
+            // Pressed again before the editor was drawn (its row is being scrolled to):
+            // it stays as it is.
+            if !app.table.editing.as_ref().is_some_and(|e| e.fid == at.1 && e.col == at.2) {
+                by_other_name |= !table.open_editor(at, &mut app.table.editing, &mut commits, cancel);
+            }
+        } else if let Some(next) = table.step(app.table.current.as_mut(), pressed_key) {
+            app.table.current = Some(next);
+        } else {
+            continue;
+        }
+        app.table.reveal = true;
+        ui.ctx().request_repaint();
+        // What was pressed after the Enter that opened a cell is not the table's.
+        if pressed_key == egui::Key::Enter {
+            break;
+        }
+    }
+    if let Some(i) = sort_click {
+        app.table.sort = match app.table.sort {
+            Some((c, true)) if c == i => Some((i, false)),
+            Some((c, false)) if c == i => None,
+            _ => Some((i, true)),
+        };
+    }
+    if let Some(view) = app.table.views.get_mut(&key) {
+        match column_action {
+            Some((i, ColumnAction::Hide)) => {
+                view.hide(&ds.fields, i);
+                // Rows aren't left ordered by a column that can't be seen.
+                if app.table.sort.is_some_and(|(c, _)| c == i) {
+                    app.table.sort = None;
                 }
             }
-            if let Some((col, name, text, schema)) = rename_column {
-                app.table.editing = None;
-                app.table.renaming = Some(ColumnRename { view: key, table_instance, schema, col, name, text, focus: true });
+            Some((i, ColumnAction::Left)) => view.shift(&ds.fields, i, true),
+            Some((i, ColumnAction::Right)) => view.shift(&ds.fields, i, false),
+            None => {}
+        }
+        if show_all {
+            view.show_all();
+        }
+    }
+    // A cell scrolled out of view loses the focus unseen: kept, as a click elsewhere (left
+    // as it was on Escape).
+    if !drawn
+        && let Some(e) = app.table.editing.take_if(|e| !e.focus)
+        && !(had_focus(&app.table, pass) && ui.input(|i| i.key_pressed(egui::Key::Escape)))
+    {
+        commits.push((e.fid, e.col, e.text, e.was));
+    }
+    // What the frame's commands need from the data source, read now so that none of them
+    // runs while the grid's borrow (or a copy) holds the rows.
+    let field_name = |i: usize| ds.fields.get(i).map(|fd| fd.name.clone());
+    let statistics = statistics.and_then(|i| field_name(i).map(|name| (i, name)));
+    // Only the dialog's background scan takes a copy, and only when it opens.
+    let convert = convert.and_then(|(i, ty)| field_name(i).map(|name| (i, ty, name, (!streamed).then(|| ds.clone()))));
+    let delete_field = delete_field.and_then(field_name);
+    let rename_column =
+        rename_column.and_then(|i| ds.fields.get(i).map(|fd| (i, fd.name.clone(), fd.display().to_string(), ds.fields.clone())));
+    // A rename kept with the column shown as it was runs nothing: no Undo step for it.
+    let rename = renamed.map(|kept| {
+        kept.filter(|(name, text)| {
+            // Left empty, the column is shown by the field's name.
+            let wanted = Some(text.trim()).filter(|t| !t.is_empty()).unwrap_or(name.as_str());
+            ds.fields.iter().find(|f| f.name == *name).is_some_and(|f| f.display() != wanted)
+        })
+    });
+    let clicked = clicked.map(|(r, add)| {
+        let mode = if add { if selection.contains(&r) { "remove" } else { "add" } } else { "new" };
+        (r, mode)
+    });
+    let commits: Vec<_> = commits.into_iter().map(|(fid, c, text, was)| (fid, c, text, was, ds.fields.get(c).cloned())).collect();
+    if let Some((i, name)) = statistics
+        && let Some(layer) = layer_id
+    {
+        // By the column's place, so a second column of the same name is its own.
+        let asked = json!({"layer": layer, "field": name, "index": i, "selected": app.table.selected_only});
+        ask_statistics(app, asked);
+    }
+    // The layer or table the view shows, as the edit commands name it.
+    let target = |mut p: Value| {
+        match key {
+            ViewKey::Layer(_) => p["layer"] = json!(layer_id),
+            ViewKey::Table(id) => p["table"] = json!(id),
+        }
+        p
+    };
+    if let Some((i, ty, name, copy)) = convert {
+        let params = target(json!({"field": name, "type": ty}));
+        match copy {
+            Some(copy) => app.table.dates = Some(dates::Dialog::new(key, table_instance, copy, i, ty, params)),
+            // Use the ordinary command admission refusal before scanning a view sample.
+            None => {
+                let _ = app.run("edit.convertField", params);
             }
-            if let Some(name) = delete_field {
-                // Refused (a definition query reading it): said, unless the command said so.
-                let mark = app.session.notice_mark();
-                if let Err(e) = app.run("edit.deleteField", target(json!({"field": name})))
-                    && app.session.notices_since(mark).is_empty()
-                {
-                    app.session.notify(e, true);
-                }
-            }
-            if let Some((r, mode)) = clicked {
-                match key {
-                    ViewKey::Layer(_) => {
-                        let _ = app.run("select.rows", json!({"layer": layer_id, "rows": [r], "mode": mode}));
-                    }
-                    // A standalone table's selection is the view's own: no command, no Undo step.
-                    ViewKey::Table(id) => {
-                        if let Some(tb) = app.session.project.table(id) {
-                            app.table.select_table_rows(tb, &[r], mode);
-                        }
-                    }
-                }
-            }
-            let ends = |editing: &Option<CellEdit>, fid: u64, c: usize| editing.as_ref().is_some_and(|e| e.fid == fid && e.col == c);
-            if let Some((fid, c)) = cancel
-                && ends(&app.table.editing, fid, c)
+        }
+    }
+    if by_other_name {
+        app.session.notify(shadowed().to_string(), true);
+    }
+    if let Some(rename) = rename {
+        app.table.renaming = None;
+        if let Some((name, text)) = rename {
+            // Refused (an alias too long): said, unless the command said so.
+            let mark = app.session.notice_mark();
+            if let Err(e) = app.run("edit.fieldAlias", target(json!({"field": name, "alias": text})))
+                && app.session.notices_since(mark).is_empty()
             {
-                app.table.editing = None;
+                app.session.notify(e, true);
             }
-            for (fid, c, text, was, field) in commits {
-                if ends(&app.table.editing, fid, c) {
-                    app.table.editing = None;
-                }
-                // Its feature where it is now, in the layer or table as it is (the table's own Delete
-                // runs after `ds` was read); gone, nothing is written.
-                let rows = match key {
-                    ViewKey::Layer(_) => layer_id.and_then(|id| app.session.map().layer(id)).map(|l| &l.dataset.features),
-                    ViewKey::Table(id) => app.session.project.table(id).map(|t| &t.dataset.features),
-                };
-                let live = rows.and_then(|rows| rows.rows().position(|f| f.id() == fid));
-                let (Some(fd), Some(r)) = (field, live) else { continue };
-                if text == was {
-                    continue;
-                }
-                // Text that isn't a value of the field (a number mistyped) is refused, not
-                // written as null or false.
-                if !fits(&text, fd.ty) {
-                    let msg = crate::i18n::fmt(
-                        "“{text}” isn't a {type} value: {field} is left as it was.",
-                        &[("text", text.trim()), ("type", tl_raw!(fd.ty.label())), ("field", &fd.name)],
-                    );
-                    app.session.notify(msg, true);
-                    continue;
-                }
-                // A standalone table's value goes by row number: while an edit of the table is still
-                // to land (a Delete), the number would name another record once it has. Said, and
-                // nothing is written.
-                if let ViewKey::Table(id) = key
-                    && rows_moving(app, id).is_some()
-                {
-                    let msg = crate::i18n::fmt(
-                        "“{text}” wasn't written to {field}: the table's last edit is still being made. Type it again once it has finished.",
-                        &[("text", text.trim()), ("field", &fd.name)],
-                    );
-                    app.session.notify(msg, true);
-                    continue;
-                }
-                // Refused (editing turned off, a domain or rule): said, unless the command said so.
-                let mark = app.session.notice_mark();
-                if let Err(e) = app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text})))
-                    && app.session.notices_since(mark).is_empty()
-                {
-                    app.session.notify(e, true);
+        }
+    }
+    if let Some((col, name, text, schema)) = rename_column {
+        app.table.editing = None;
+        app.table.renaming = Some(ColumnRename { view: key, table_instance, schema, col, name, text, focus: true });
+    }
+    if let Some(name) = delete_field {
+        // Refused (a definition query reading it): said, unless the command said so.
+        let mark = app.session.notice_mark();
+        if let Err(e) = app.run("edit.deleteField", target(json!({"field": name})))
+            && app.session.notices_since(mark).is_empty()
+        {
+            app.session.notify(e, true);
+        }
+    }
+    if let Some((r, mode)) = clicked {
+        match key {
+            ViewKey::Layer(_) => {
+                let _ = app.run("select.rows", json!({"layer": layer_id, "rows": [r], "mode": mode}));
+            }
+            // A standalone table's selection is the view's own: no command, no Undo step.
+            ViewKey::Table(id) => {
+                if let Some(tb) = app.session.project.table(id) {
+                    app.table.select_table_rows(tb, &[r], mode);
                 }
             }
-            // Last, so a cell being typed in is kept before the menu's rows act.
-            if let Some(at) = menu_row {
-                rowmenu::show(app, key, at);
-            }
-        });
-    app.ui.in_use.drawn(crate::inuse::Pane::Table, layer, panel.response.rect);
-    statistics_window(app, ui.ctx());
+        }
+    }
+    let ends = |editing: &Option<CellEdit>, fid: u64, c: usize| editing.as_ref().is_some_and(|e| e.fid == fid && e.col == c);
+    if let Some((fid, c)) = cancel
+        && ends(&app.table.editing, fid, c)
+    {
+        app.table.editing = None;
+    }
+    for (fid, c, text, was, field) in commits {
+        if ends(&app.table.editing, fid, c) {
+            app.table.editing = None;
+        }
+        // Its feature where it is now, in the layer or table as it is (the table's own Delete
+        // runs after `ds` was read); gone, nothing is written.
+        let rows = match key {
+            ViewKey::Layer(_) => layer_id.and_then(|id| app.session.map().layer(id)).map(|l| &l.dataset.features),
+            ViewKey::Table(id) => app.session.project.table(id).map(|t| &t.dataset.features),
+        };
+        let live = rows.and_then(|rows| rows.rows().position(|f| f.id() == fid));
+        let (Some(fd), Some(r)) = (field, live) else { continue };
+        if text == was {
+            continue;
+        }
+        // Text that isn't a value of the field (a number mistyped) is refused, not
+        // written as null or false.
+        if !fits(&text, fd.ty) {
+            let msg = crate::i18n::fmt(
+                "“{text}” isn't a {type} value: {field} is left as it was.",
+                &[("text", text.trim()), ("type", tl_raw!(fd.ty.label())), ("field", &fd.name)],
+            );
+            app.session.notify(msg, true);
+            continue;
+        }
+        // A standalone table's value goes by row number: while an edit of the table is still
+        // to land (a Delete), the number would name another record once it has. Said, and
+        // nothing is written.
+        if let ViewKey::Table(id) = key
+            && rows_moving(app, id).is_some()
+        {
+            let msg = crate::i18n::fmt(
+                "“{text}” wasn't written to {field}: the table's last edit is still being made. Type it again once it has finished.",
+                &[("text", text.trim()), ("field", &fd.name)],
+            );
+            app.session.notify(msg, true);
+            continue;
+        }
+        // Refused (editing turned off, a domain or rule): said, unless the command said so.
+        let mark = app.session.notice_mark();
+        if let Err(e) = app.run("edit.setValue", target(json!({"row": r, "field": fd.name, "value": text})))
+            && app.session.notices_since(mark).is_empty()
+        {
+            app.session.notify(e, true);
+        }
+    }
+    // Last, so a cell being typed in is kept before the menu's rows act.
+    if let Some(at) = menu_row {
+        rowmenu::show(app, key, at);
+    }
 }
 
 /// The window with a column's statistics, until it is closed.
@@ -1430,6 +1549,9 @@ fn fits(text: &str, ty: rustgis_engine::data::FieldType) -> bool {
             T::DateTime => rustgis_engine::data::DateTime::parse(t).is_some(),
         }
 }
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod window_tests;
 
 #[cfg(test)]
 mod tests {

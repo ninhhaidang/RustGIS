@@ -624,10 +624,32 @@ fn append_documents(app: &mut RustGisApp, inbox: &open_documents::Inbox, raw_inp
     }
 }
 
+/// A monitor at `at`, `size` large, both in pixels, in points at `pixels_per_point`, as egui gives
+/// a window's position.
+fn in_points(at: (i32, i32), size: (u32, u32), pixels_per_point: f32) -> egui::Rect {
+    let ppp = if pixels_per_point.is_finite() && pixels_per_point > 0.0 { pixels_per_point } else { 1.0 };
+    egui::Rect::from_min_size(egui::pos2(at.0 as f32 / ppp, at.1 as f32 / ppp), egui::vec2(size.0 as f32 / ppp, size.1 as f32 / ppp))
+}
+
 impl eframe::App for App {
     fn logic(&mut self, ctx: &egui::Context, frame: &mut eframe::Frame) {
         // The GPU map backend draws inside egui's wgpu pass; hand over the render state.
         self.0.set_render_state(frame.wgpu_render_state().cloned());
+        // A window of its own about to open where it was last: on a monitor still there?
+        if self.0.wants_monitors()
+            && let Some(window) = frame.winit_window()
+        {
+            // Each in its own scale, as a window on it gives its position: a mixed-DPI desktop.
+            let zoom = ctx.zoom_factor();
+            let monitors = window
+                .available_monitors()
+                .map(|m| {
+                    let (at, size) = (m.position(), m.size());
+                    in_points((at.x, at.y), (size.width, size.height), zoom * m.scale_factor() as f32)
+                })
+                .collect();
+            self.0.set_monitors(monitors);
+        }
         #[cfg(target_os = "macos")]
         {
             let titlebar = macos::titlebar();
