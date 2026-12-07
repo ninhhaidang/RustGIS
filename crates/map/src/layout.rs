@@ -345,8 +345,10 @@ impl Element {
         }
     }
 
-    /// Gives its box a new size (mm), its top left corner staying where it is drawn, turned or not.
+    /// Gives its box a new size (mm), within what an element's side can be, its top left corner
+    /// staying where it is drawn, turned or not.
     pub fn resize_from_corner(&mut self, w: f64, h: f64) {
+        let (w, h) = (element_side(w), element_side(h));
         let (sin, cos) = self.rotation().to_radians().sin_cos();
         let (dw, dh) = ((w - self.w) / 2.0, (h - self.h) / 2.0);
         self.x += dw * cos - dh * sin - dw;
@@ -392,6 +394,11 @@ impl Element {
         let (w, h) = (self.w * cos.abs() + self.h * sin.abs(), self.w * sin.abs() + self.h * cos.abs());
         (self.x + (self.w - w) / 2.0, self.y + (self.h - h) / 2.0, w, h)
     }
+}
+
+/// A side of an element's box (mm) held within what one can be.
+fn element_side(mm: f64) -> f64 {
+    finite_or(mm, 1.0).clamp(MIN_ELEMENT_MM, 5000.0)
 }
 
 /// An angle in degrees as a text's `rotation` keeps it: within -180..=180 (450 is 90, 270 is -90),
@@ -589,7 +596,7 @@ impl Layout {
         let id = self.next_id.max(self.elements.iter().map(|e| e.id).max().unwrap_or(0).saturating_add(1));
         self.next_id = id.saturating_add(1);
         // Templates on tiny pages can compute sizes near zero.
-        let (w, h) = (finite_or(w, 1.0).clamp(MIN_ELEMENT_MM, 5000.0), finite_or(h, 1.0).clamp(MIN_ELEMENT_MM, 5000.0));
+        let (w, h) = (element_side(w), element_side(h));
         self.elements.push(Element {
             id,
             name: name.into(),

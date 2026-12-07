@@ -596,4 +596,13 @@ fn a_turned_legend_without_a_size_keeps_its_corner() {
     // Turned 90, its top left corner is its bounds' top right.
     let (x, y, w, _) = e.bounds();
     assert!((x + w - 170.0).abs() < 1e-6 && (y - 10.0).abs() < 1e-6, "{} {y}", x + w);
+    // One saved wider than an element can be is cut to 5 m, its corner kept.
+    let wide = turned.replace(r#"size="0,0,mm""#, r#"size="6000,0,mm""#);
+    let mut report = Report::default();
+    let p = read(&project(false, &wide), &mut report);
+    let (e, _) = legend_of(&p).unwrap();
+    assert!((e.w - 5000.0).abs() < 1e-9, "{}", e.w);
+    assert!(said(&report, "items larger than 5 m a side, cut to it (1)"), "{:?}", report.notes);
+    let (x, y, w, _) = e.bounds();
+    assert!((x + w - 170.0).abs() < 1e-6 && (y - 10.0).abs() < 1e-6, "{} {y}", x + w);
 }
