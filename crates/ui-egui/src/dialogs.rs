@@ -406,11 +406,18 @@ fn is_source_target_error(error: &str) -> bool {
     .contains(&error)
 }
 
+/// The map's center in longitude and latitude, for the coordinate systems window's filter on what
+/// covers it: none where the view has no such point (the inverse fails) or the map is on another
+/// body, whose places no Earth system's area holds.
+fn explorer_center(map: &rustgis_engine::map::Map) -> Option<(f64, f64)> {
+    map.body().is_earth().then(|| map.to_lonlat(map.camera.center)).flatten().map(|c| (c.x, c.y))
+}
+
 /// Draws the active dialog and leaves it open on validation failure or a newly opened dialog.
 pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // From the app's first frame, so a dialog's first frame has the focus it began with.
     record_focus_at_pass_start(ctx);
-    crate::crsexplorer::show(ctx, app.dialogs.opened);
+    crate::crsexplorer::show(ctx, app.dialogs.opened, explorer_center(app.session.map()));
     let Some(which) = app.dialogs.open else { return };
     if which == "calculateGeometry" {
         crate::geometrycalc::show(app, ctx);
@@ -4291,6 +4298,21 @@ mod tests {
         h.run();
         assert_eq!(h.state().dialogs.open, None, "its own box's Enter ran it");
         assert_eq!(h.state().session.map().layer(id).unwrap().name, "Renamed");
+    }
+
+    /// The coordinate systems window takes the map's center only where the map has one.
+    #[test]
+    fn the_coordinate_systems_window_gets_the_map_center_only_where_it_has_one() {
+        let mut app = crate::RustGisApp::with_sample();
+        let here = app.session.map().center_lonlat();
+        assert_eq!(explorer_center(app.session.map()), Some((here.x, here.y)), "the view's own center");
+        // A map of another body: no Earth system's area holds its places.
+        app.session.map_mut().body = "mars".to_string();
+        assert_eq!(explorer_center(app.session.map()), None);
+        // A view the inverse can't place: not the (0, 0) `center_lonlat` falls back on.
+        app.session.map_mut().body = "earth".to_string();
+        app.session.map_mut().camera.center = rustgis_engine::geom::Coord::new(f64::NAN, f64::NAN);
+        assert_eq!(explorer_center(app.session.map()), None);
     }
 
     /// A dialog opened from the keyboard (Enter on a focused ribbon button) starts with nothing
