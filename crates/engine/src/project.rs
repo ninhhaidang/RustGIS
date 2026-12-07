@@ -163,6 +163,7 @@ pub const CAPABILITIES: &[&str] = &[
     "layout-legend-one-row",
     "layout-picture-source",
     DBF_ENCODING,
+    LIDAR_CRS_OVERRIDE,
     "layout-scale-bar-details",
     "label-guide",
     "label-weight",
@@ -225,6 +226,8 @@ pub(crate) const HEAT_MAP: &str = "heat-map";
 pub(crate) const POINT_CLUSTERS: &str = "point-clusters";
 /// A layer or table keeping the explicit encoding used to read its dBASE text.
 pub(crate) const DBF_ENCODING: &str = "dbf-encoding";
+/// A source using an explicit CRS for LAS/LAZ coordinates.
+pub(crate) const LIDAR_CRS_OVERRIDE: &str = "lidar-crs-override";
 /// Independent marker sizes alongside classified point colours (`Layer::size_by`).
 pub(crate) const SIZE_BY_CAPABILITY: &str = "classified-point-size";
 /// Line widths from a numeric field (`Layer::size_by` on a line layer, #3684): an older reader
@@ -1642,7 +1645,7 @@ impl Project {
     /// [`Project::normalize_text`] after something was added to the project, its notices saying
     /// `when` the repairs were made ("while importing the map").
     pub(crate) fn normalize_after(&mut self, when: &'static str) -> Vec<ReadNotice> {
-        self.repair(false, when).into_iter().map(|(_, n)| n).collect()
+        self.repair(false, when, false).into_iter().map(|(_, n)| n).collect()
     }
 
     /// [`Project::normalize`] for a project read from its file, which also opens its plain COG
@@ -1652,8 +1655,8 @@ impl Project {
     /// as it is. Returns a notice for each kind of change that removed, cut or renamed
     /// something, and one for the presentation pages whose map the project doesn't have, each
     /// with the part of the project it is about.
-    pub(crate) fn normalize_opened(&mut self) -> Vec<(ReadPart, ReadNotice)> {
-        let mut notices = self.repair(true, "while opening the project");
+    pub(crate) fn normalize_opened(&mut self, defer_point_clouds: bool) -> Vec<(ReadPart, ReadNotice)> {
+        let mut notices = self.repair(true, "while opening the project", defer_point_clouds);
         // Frames centred where their map's projection can't show the centre (a pole on Web
         // Mercator) are drawn centred elsewhere: one counted notice for them all, as
         // `layout.import` says it (#2684). Said as the project opens only, not on each later
@@ -1670,7 +1673,7 @@ impl Project {
     /// Reports removed or shortened content, renamed items and repaired group display settings
     /// with their affected part, each saying `when` it was made. Table ids absent from older
     /// formats are filled in for compatibility.
-    fn repair(&mut self, opened: bool, when: &'static str) -> Vec<(ReadPart, ReadNotice)> {
+    fn repair(&mut self, opened: bool, when: &'static str, defer_point_clouds: bool) -> Vec<(ReadPart, ReadNotice)> {
         if self.maps.is_empty() {
             self.maps.push(Map::new("Map"));
         }
@@ -1939,7 +1942,11 @@ impl Project {
                 // before): reading a project fetches nothing with another session's keys.
                 if let Some(src) = &mut l.source {
                     l.dataset.windowed = true;
-                    if !src.is_open() && src.error.is_none() && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed) {
+                    if !src.is_open()
+                        && src.error.is_none()
+                        && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
+                        && !(defer_point_clouds && src.reopens_assigned_point_cloud())
+                    {
                         match l.open_saved_source() {
                             Ok(Some(note)) => added_fields.push(note.prefixed(&l.name).text.to_string()),
                             Ok(None) => {}
@@ -2084,37 +2091,42 @@ impl Project {
 
     /// Reads a project from its JSON text (a browser upload).
     pub fn from_json(text: &str) -> Result<Project, String> {
-        Self::read_json(text, true, None, true, None, None).map(|(p, _)| p)
+        Self::read_json(text, true, None, true, None, None, false).map(|(p, _)| p)
     }
 
     /// [`Project::from_json`] for a file whose addresses reach no wider than `reach`
     /// ([`crate::Session::file_reach`]), held so before anything it names is read.
-    pub(crate) fn from_json_within(text: &str, reach: Reach) -> Result<(Project, Named), String> {
-        Self::read_json(text, true, None, true, None, Some(reach))
+    pub(crate) fn from_json_within(text: &str, reach: Reach, defer_point_clouds: bool) -> Result<(Project, Named), String> {
+        Self::read_json(text, true, None, true, None, Some(reach), defer_point_clouds)
     }
 
     /// Reads imported JSON (including package contents) without restoring a saved file's secrets.
     /// A command reads through [`Project::from_import_json_within`], which holds what it names.
     #[cfg(test)]
     pub(crate) fn from_import_json(text: &str, dir: Option<&Path>) -> Result<Project, String> {
-        Self::read_json(text, false, dir, true, None, None).map(|(p, _)| p)
+        Self::read_json(text, false, dir, true, None, None, false).map(|(p, _)| p)
     }
 
     /// Whether imported JSON reads as a project, refused as [`Project::from_import_json`] refuses
     /// it, without its repair: nothing it names is read.
     pub(crate) fn check_import_json(text: &str, dir: Option<&Path>) -> Result<(), String> {
-        Self::read_json(text, false, dir, false, None, None).map(|_| ())
+        Self::read_json(text, false, dir, false, None, None, false).map(|_| ())
     }
 
     /// [`Project::from_import_json`] within `reach`, as [`Project::from_json_within`].
-    pub(crate) fn from_import_json_within(text: &str, dir: Option<&Path>, reach: Reach) -> Result<(Project, Named), String> {
-        Self::read_json(text, false, dir, true, None, Some(reach))
+    pub(crate) fn from_import_json_within(
+        text: &str,
+        dir: Option<&Path>,
+        reach: Reach,
+        defer_point_clouds: bool,
+    ) -> Result<(Project, Named), String> {
+        Self::read_json(text, false, dir, true, None, Some(reach), defer_point_clouds)
     }
 
     /// Repairs only the maps the import will retain, so excluded maps produce no notices.
     #[cfg(test)]
     pub(crate) fn from_import_maps_json(text: &str, dir: Option<&Path>, limit: usize) -> Result<Project, String> {
-        Self::read_json(text, false, dir, true, Some(limit), None).map(|(p, _)| p)
+        Self::read_json(text, false, dir, true, Some(limit), None, false).map(|(p, _)| p)
     }
 
     /// Repairs only the maps the import will retain, so excluded maps produce no notices, holding
@@ -2125,13 +2137,13 @@ impl Project {
         limit: usize,
         reach: Reach,
     ) -> Result<(Project, Named), String> {
-        Self::read_json(text, false, dir, true, Some(limit), Some(reach))
+        Self::read_json(text, false, dir, true, Some(limit), Some(reach), false)
     }
 
     /// Peer census must precede normalization: duplicate ids cannot become proof of a unique
     /// matching slot after the normalizer renumbers or drops them. Saved-text restore is absent.
     pub(crate) fn from_peer_raw(text: &str) -> Result<Project, String> {
-        Self::read_json(text, false, None, false, None, None).map(|(p, _)| p)
+        Self::read_json(text, false, None, false, None, None, false).map(|(p, _)| p)
     }
 
     /// Validates compatibility before typed decoding. Saved files may restore exact fields;
@@ -2146,6 +2158,7 @@ impl Project {
         normalize: bool,
         map_limit: Option<usize>,
         held: Option<Reach>,
+        defer_point_clouds: bool,
     ) -> Result<(Project, Named), String> {
         check_format(text, "project")?;
         let refused = |e: serde_json::Error| {
@@ -2206,8 +2219,8 @@ impl Project {
         // Maps imported from a project are read as it opens, and said as imported.
         let repair_notices = match (normalize, map_limit) {
             (false, _) => Vec::new(),
-            (true, None) => p.normalize_opened(),
-            (true, Some(_)) => p.repair(true, "while importing the maps"),
+            (true, None) => p.normalize_opened(defer_point_clouds),
+            (true, Some(_)) => p.repair(true, "while importing the maps", false),
         };
         p.read_notices =
             label_losses::notices_for_maps(text, &p, map_limit.is_some())?.into_iter().map(|(part, text)| (part, text.into())).collect();
@@ -2289,12 +2302,12 @@ impl Project {
     /// Opens a project file (a regular file within [`max_bytes`]; see `read_file`), resolving
     /// its relative paths against its folder.
     pub fn load(path: &Path) -> Result<Project, String> {
-        Self::load_within(path, None).map(|(p, _)| p)
+        Self::load_within(path, None, false).map(|(p, _)| p)
     }
 
     /// [`Project::load`], holding what the file names within `held`, as
     /// [`Project::from_json_within`].
-    pub(crate) fn load_within(path: &Path, held: Option<Reach>) -> Result<(Project, Named), String> {
+    pub(crate) fn load_within(path: &Path, held: Option<Reach>, defer_point_clouds: bool) -> Result<(Project, Named), String> {
         let max = max_bytes();
         // Past the limit: said with its size and the limit here, before anything is read.
         if let Ok(meta) = std::fs::metadata(path)
@@ -2325,7 +2338,7 @@ impl Project {
         let bytes = read_file(path, max)?;
         let text = String::from_utf8(bytes).map_err(|_| format!("{} isn't a RustGIS project", path.display()))?;
         let dir = std::path::absolute(path).ok().and_then(|p| p.parent().map(Path::to_path_buf));
-        Self::read_json(&text, true, dir.as_deref(), true, None, held)
+        Self::read_json(&text, true, dir.as_deref(), true, None, held, defer_point_clouds)
     }
 }
 

@@ -481,7 +481,7 @@ mod tests {
         downloaded.receiving(Some(Reach::Public));
         downloaded.run("project.openText", &json!({"text": text})).unwrap();
         downloaded.receiving(None);
-        downloaded.wait_in_place_reads();
+        downloaded.wait_in_place_reads().unwrap();
         assert_eq!(cache::ceiling_for(&scene), Reach::Public);
         assert_eq!(
             listener.accept().map(|_| ()).unwrap_err().kind(),

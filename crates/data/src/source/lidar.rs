@@ -25,13 +25,23 @@ pub struct LidarSource {
 impl LidarSource {
     /// Opens a local cloud for display without presenting its sample as the whole file.
     pub fn open_path(path: &Path, name: &str) -> Result<LidarSource> {
+        Self::open_path_with_crs(path, name, None)
+    }
+
+    /// Opens a local cloud with an optional override for its stored coordinates.
+    pub fn open_path_with_crs(path: &Path, name: &str, crs: Option<Crs>) -> Result<LidarSource> {
         let f = std::io::BufReader::new(crate::provenance::open(path)?);
-        Self::from_read(crate::lidar::read_sample(f, name)?)
+        Self::from_read(crate::lidar::read_sample(f, name, crs)?)
     }
 
     /// Opens an uploaded cloud for display, retaining the original point count.
     pub fn open_bytes(bytes: &[u8], name: &str) -> Result<LidarSource> {
-        Self::from_read(crate::lidar::read_sample(std::io::Cursor::new(bytes), name)?)
+        Self::open_bytes_with_crs(bytes, name, None)
+    }
+
+    /// Opens an uploaded cloud with an optional override for its stored coordinates.
+    pub fn open_bytes_with_crs(bytes: &[u8], name: &str, crs: Option<Crs>) -> Result<LidarSource> {
+        Self::from_read(crate::lidar::read_sample(std::io::Cursor::new(bytes), name, crs)?)
     }
 
     /// Keeps the file count separate from its retained display sample.
@@ -71,7 +81,7 @@ impl FeatureSource for LidarSource {
         &self.info
     }
 
-    /// The file's own system, which its points are held in.
+    /// The system of the stored points, including any override.
     fn coord_crs(&self) -> Crs {
         self.crs
     }

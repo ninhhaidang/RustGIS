@@ -980,7 +980,7 @@ fn bridge_round_trip_reopens_its_protected_reader() {
     assert_eq!(report.lost, 0, "the unchanged streamed source retains its address");
     let source = s.map_mut().layer_mut(id).unwrap().source.as_mut().unwrap();
     assert_eq!(source.path.as_deref(), Some(full), "the exact source keeps its protected address");
-    source.wait_open(std::time::Duration::from_secs(5));
+    source.wait_open(std::time::Duration::from_secs(5)).unwrap();
     assert!(source.is_open(), "retained reader failed to open: {:?}", source.error);
     let (read, _) = source.read_all().unwrap();
     assert_eq!(read.features.len(), 1);

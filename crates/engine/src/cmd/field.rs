@@ -1498,7 +1498,7 @@ pub(crate) fn bring_back(s: &mut Session, p: &Value) -> Result<Value, String> {
     }
     // Held within where the package came from ([`Session::file_reach`]) before its read reads
     // anything it names.
-    let (project, named) = Project::from_import_json_within(&text, None, s.file_reach(p))?;
+    let (project, named) = Project::from_import_json_within(&text, None, s.file_reach(p), false)?;
     named.say(s, "the field package");
     let ai = if let Some(area) = legacy_area {
         let raw: Value = serde_json::from_str(&text).map_err(|e| e.to_string())?;
@@ -1959,8 +1959,9 @@ pub(crate) fn project_in_within(
     text: &str,
     dir: &Path,
     reach: crate::render::rustgis_tiles::address::Reach,
+    defer_point_clouds: bool,
 ) -> Result<(Project, crate::received::Named), String> {
-    let (mut project, named) = Project::from_import_json_within(text, Some(dir), reach)?;
+    let (mut project, named) = Project::from_import_json_within(text, Some(dir), reach, defer_point_clouds)?;
     let photos = std::path::absolute(dir.join(PHOTOS)).map_err(|e| e.to_string())?;
     let mut relative = 0_usize;
     // Photos from home that keep their names there, the unpack folder's name not being text.
@@ -2056,7 +2057,7 @@ pub(crate) fn project_in_within(
 /// [`project_in_within`] for a package of the user's own.
 #[cfg(test)]
 pub(crate) fn project_in(text: &str, dir: &Path) -> Result<Project, String> {
-    project_in_within(text, dir, crate::render::rustgis_tiles::address::Reach::Local).map(|(p, _)| p)
+    project_in_within(text, dir, crate::render::rustgis_tiles::address::Reach::Local, false).map(|(p, _)| p)
 }
 
 /// Removes the offline areas past the first `had` of this project: those a field package just made,

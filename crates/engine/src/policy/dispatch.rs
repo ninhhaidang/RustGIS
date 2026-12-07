@@ -1196,6 +1196,29 @@ impl Session {
     pub(crate) fn sync_policy_generation(&self) {
         self.policy.epoch.store(self.opened, std::sync::atomic::Ordering::SeqCst);
     }
+    /// Carries the complete admitted predicate, including enclosing scopes and reach marks,
+    /// into the assigned point cloud opens of the project this command is about to install.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn replacement_point_cloud_still(&self) -> rustgis_data::source::remote::Still {
+        use rustgis_data::source::remote;
+
+        let mut still = super::scope::replacement_still(
+            super::scope::ReplacementEpoch {
+                epoch: self.policy.epoch.clone(),
+                previous: self.opened,
+                replacement: self.opened.wrapping_add(1),
+                nodes: self.policy.nodes.clone(),
+            },
+            remote::current_still().unwrap_or_else(|| Arc::new(|| true)),
+        );
+        if remote::requests_held() {
+            still = remote::held_still(still);
+        }
+        if remote::requests_unsigned() {
+            still = remote::unsigned_still(still);
+        }
+        still
+    }
     /// Copies the admitted tool authority without consulting its public name again.
     pub(crate) fn tool_continuation(&self, op: &Authorized<ToolOp>) -> Result<Continuation, String> {
         self.continuation_for(op.node.clone())

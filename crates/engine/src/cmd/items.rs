@@ -242,7 +242,7 @@ pub fn commands() -> Vec<C> {
             super::connections::clear_active();
             // What it names is held within this as it is read, before anything it names is read.
             let reach = s.file_reach(p);
-            let (mut proj, named) = match Project::from_import_json_within(&text, None, reach) {
+            let (mut proj, named) = match Project::from_import_json_within(&text, None, reach, super::project::defer_point_clouds(s)) {
                 Ok(proj) => proj,
                 Err(error) => {
                     super::connections::restore_active(s);
@@ -250,7 +250,7 @@ pub fn commands() -> Vec<C> {
                 }
             };
             proj.name = name;
-            super::project::reset_to(s, proj);
+            super::project::reset_to(s, proj)?;
             named.say(s, "the template");
             s.path = None;
             super::connections::resolve_project(s);
@@ -688,7 +688,7 @@ fn import_maps(s: &mut Session, p: &Value) -> CmdResult {
     super::connections::restore_active(s);
     super::connections::resolve_project(s);
     crate::s3_connections::resolve_project_s3(s);
-    s.wait_in_place_reads();
+    s.wait_in_place_reads()?;
     super::project::say_conversion_fallbacks(s);
     // What the imported maps' block diagrams can't draw their walls, top band or water bed
     // from, as when a project opens.
@@ -784,7 +784,7 @@ fn import_styles(s: &mut Session, p: &Value) -> CmdResult {
         // A project parse opens sources even though this import only takes their styles: held
         // within where the file came from first ([`Session::file_reach`]).
         super::connections::clear_active();
-        let project = Project::from_import_json_within(&text, None, s.file_reach(p));
+        let project = Project::from_import_json_within(&text, None, s.file_reach(p), false);
         super::connections::restore_active(s);
         let (mut project, named) = project.map_err(|e| not_a(e, "layer file, map file or project"))?;
         named.say(s, "the style file");

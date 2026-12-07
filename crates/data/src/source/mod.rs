@@ -796,11 +796,21 @@ pub fn open_path(path: &Path, layer: Option<&str>) -> Result<Box<dyn FeatureSour
 /// Opens a linked file. GeoJSON reads properties by name and presents the saved names first.
 /// Formats with a declared column order retain that order.
 pub fn open_path_for_fields(path: &Path, layer: Option<&str>, saved: &[crate::Field]) -> Result<Box<dyn FeatureSource>> {
+    open_path_with_lidar_crs(path, layer, saved, None)
+}
+
+/// Opens a linked file, interpreting LAS/LAZ coordinates in the supplied CRS when given.
+pub fn open_path_with_lidar_crs(
+    path: &Path,
+    layer: Option<&str>,
+    saved: &[crate::Field],
+    lidar_crs: Option<crate::raster::Crs>,
+) -> Result<Box<dyn FeatureSource>> {
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     match ext(path).as_str() {
         "parquet" | "geoparquet" => parquet::open_any_path(path, &name),
         "fgb" => Ok(Box::new(fgb::FgbSource::open_path(path, &name)?)),
-        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_path(path, &name)?)),
+        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_path_with_crs(path, &name, lidar_crs)?)),
         #[cfg(not(target_arch = "wasm32"))]
         "gpkg" => Ok(Box::new(gpkg::GpkgSource::open(path, layer)?)),
         // Only large GeoJSON files are read in place (see `geojson`); `is_source_name` leaves
@@ -834,13 +844,23 @@ impl AsRef<[u8]> for Shared {
 
 /// Opens a file held in memory, sharing its bytes rather than copying them.
 pub fn open_shared(file_name: &str, bytes: std::sync::Arc<Vec<u8>>, layer: Option<&str>) -> Result<Box<dyn FeatureSource>> {
+    open_shared_with_lidar_crs(file_name, bytes, layer, None)
+}
+
+/// Opens a shared upload, interpreting LAS/LAZ coordinates in the supplied CRS when given.
+pub fn open_shared_with_lidar_crs(
+    file_name: &str,
+    bytes: std::sync::Arc<Vec<u8>>,
+    layer: Option<&str>,
+    lidar_crs: Option<crate::raster::Crs>,
+) -> Result<Box<dyn FeatureSource>> {
     let path = Path::new(file_name);
     let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
     let bytes = Shared(bytes);
     match ext(path).as_str() {
         "parquet" | "geoparquet" => parquet::open_any_shared(bytes, &name),
         "fgb" => Ok(Box::new(fgb::FgbSource::open_shared(bytes, &name)?)),
-        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_bytes(bytes.as_ref(), &name)?)),
+        "las" | "laz" => Ok(Box::new(lidar::LidarSource::open_bytes_with_crs(bytes.as_ref(), &name, lidar_crs)?)),
         // The desktop reads GeoPackages with SQLite (and its R-tree); the browser, which has no
         // SQLite, with the pure-Rust reader.
         #[cfg(not(target_arch = "wasm32"))]

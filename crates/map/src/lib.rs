@@ -852,7 +852,7 @@ impl Layer {
     /// A refusal also closes the direct chunk paths until the schema is reconciled.
     pub fn open_saved_source(&mut self) -> Result<Option<rustgis_data::loss::Note>, String> {
         let Some(source) = &mut self.source else { return Ok(None) };
-        source.open_for_fields(&self.dataset.fields)?;
+        source.open_saved(&self.dataset.fields)?;
         let Some(info) = self.source.as_ref().and_then(source::SourceLayer::info).filter(|info| info.format == "GeoJSON") else {
             return Ok(None);
         };
@@ -896,8 +896,8 @@ impl Layer {
                 return false;
             }
             // A source by its web address opens off the frame: an export waits for it.
-            if block {
-                src.wait_open(std::time::Duration::from_secs(60));
+            if block && src.wait_open(std::time::Duration::from_secs(60)).is_err() {
+                return false;
             }
             if !src.is_open() {
                 return src.is_pending();
@@ -1317,12 +1317,9 @@ impl Layer {
             copy.open_for_fields(&self.dataset.fields)?;
             // A source by its web address may still be opening in the background (the view or the
             // project started it): wait for it, as an export does, rather than read nothing.
-            copy.wait_open(std::time::Duration::from_secs(30));
+            copy.wait_open(std::time::Duration::from_secs(30))?;
             if !copy.is_open() {
-                return Err(copy
-                    .error
-                    .clone()
-                    .unwrap_or_else(|| "the layer's source is still opening: try again once it has opened".into()));
+                return Err("the layer's source is still opening: try again once it has opened".into());
             }
         }
         Ok(Some(copy))

@@ -1205,6 +1205,105 @@ fn permission_policy_async_actor_and_streamed_preparation() {
     assert_eq!(s.actor, None);
 }
 
+/// Revoking a project open while its assigned point cloud is reopening ends the headless wait.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_revoked_point_cloud_reopen_returns_promptly() {
+    use base64::Engine;
+    use std::{
+        sync::{Mutex, mpsc},
+        time::Duration,
+    };
+
+    struct HeldOpen {
+        live: AtomicBool,
+        entered: mpsc::Sender<()>,
+        release: Mutex<mpsc::Receiver<()>>,
+    }
+    impl Revocation for HeldOpen {
+        fn allows(&self, _: Effects) -> bool {
+            if std::thread::current().name() == Some("rustgis-source-open") {
+                self.entered.send(()).unwrap();
+                let _ = self.release.lock().unwrap().recv();
+            }
+            self.live.load(Ordering::SeqCst)
+        }
+    }
+
+    let bytes = las_bytes(&[(10.0, 50.0, 300.0, 2)]);
+    let mut saved = Session::new(Project::new("Survey"));
+    saved
+        .run(
+            "layer.addDataBytes",
+            &json!({
+                "fileName": "survey.las",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "crs": "EPSG:4326",
+            }),
+        )
+        .unwrap();
+    let text = serde_json::to_string(&saved.project).unwrap();
+    let (entered, opening) = mpsc::channel();
+    let (release, held) = mpsc::channel();
+    let live = Arc::new(HeldOpen { live: AtomicBool::new(true), entered, release: Mutex::new(held) });
+    let scope = Scope::agent(AgentAccess::Full, false, "survey-open", None, live.clone());
+    let (done, returned) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut session = Session::new(Project::new("Current"));
+        let result = session.run_scoped(scope, &Call::command("project.openText", json!({"text": text})));
+        let _ = done.send((result, session.project.name));
+    });
+    opening.recv_timeout(Duration::from_secs(5)).expect("the assigned LAS must start reopening");
+    live.live.store(false, Ordering::SeqCst);
+    let result = returned.recv_timeout(Duration::from_secs(5));
+    drop(release);
+    let (result, project) = result.expect("the command must return while the source worker is still held");
+    worker.join().unwrap();
+    assert!(result.unwrap_err().contains("request cancelled before it was sent"));
+    assert_eq!(project, "Current");
+}
+
+/// A scoped project replacement starts point cloud opens the desktop can finish drawing.
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn permission_policy_scoped_point_cloud_project_draws_after_open() {
+    use base64::Engine;
+
+    let path = std::env::temp_dir().join(format!("rustgis-scoped-survey-{}.rgis", std::process::id()));
+    let bytes = las_bytes(&[(10.5, 50.5, 350.0, 2)]);
+    let mut saved = Session::new(Project::new("Survey"));
+    saved
+        .run(
+            "layer.addDataBytes",
+            &json!({
+                "fileName": "survey.las",
+                "data": base64::engine::general_purpose::STANDARD.encode(bytes),
+                "crs": "EPSG:4326",
+            }),
+        )
+        .unwrap();
+    saved.run("project.save", &json!({"path": path})).unwrap();
+
+    for revoke in [false, true] {
+        let live = Arc::new(Live(AtomicBool::new(true)));
+        let scope = Scope::agent(AgentAccess::Full, false, "desktop-survey-open", None, live.clone());
+        let mut session = Session::new(Project::default());
+        session.in_place_wait = false;
+        session.run_scoped(scope, &Call::command("project.open", json!({"path": path}))).unwrap();
+        let source = session.map_mut().layers[0].source.as_mut().unwrap();
+        assert!(source.is_pending(), "the window installs the source later");
+        live.0.store(!revoke, Ordering::SeqCst);
+        let view = rustgis_geom::Extent::new(10.0, 50.0, 11.0, 51.0);
+        session.map_mut().sync_sources(&view, 100_000.0, true);
+        let layer = &session.map().layers[0];
+        assert_eq!(layer.dataset.features.len(), usize::from(!revoke), "{:?}", layer.source.as_ref().unwrap().error);
+        if revoke {
+            assert!(!layer.source.as_ref().unwrap().is_open());
+        }
+    }
+    std::fs::remove_file(path).unwrap();
+}
+
 /// Hold the real streamed-input worker before its range send, then revoke its initiating scope.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]

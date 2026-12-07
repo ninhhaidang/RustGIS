@@ -1405,7 +1405,7 @@ fn a_project_saved_by_an_older_release_opens_as_it_did() {
 
     let mut s = Session::new(Project::default());
     s.run("project.open", &json!({"path": project.display().to_string()})).unwrap();
-    s.wait_in_place_reads();
+    s.wait_in_place_reads().unwrap();
     let kept = s.map().layer_by_name("Kept").unwrap().id;
     let streamed = s.map().layer_by_name("Streamed").unwrap().id;
     // Kept: as saved, in longitude/latitude, its system remembered for exports.

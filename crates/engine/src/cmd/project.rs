@@ -22,11 +22,11 @@ pub fn commands() -> Vec<C> {
         C::new("project.coordinateSystem", "Project Coordinate System", "Project", coordinate_system).roles(&[]).effects(crate::policy::Effects::NONE)
             .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .params(r#"{"crs"?: the system new maps are drawn in and new empty layers are held in: EPSG:<code>, ESRI:<code>, WKT or a PROJ string ("" or null: none, as a project starts; omitted: kept), "fromFirstLayer"?: bool (while the project has none, the first layer added with a coordinate system gives it; omitted: kept)}"#),
-        C::new("edit.undo", "Undo", "Quick Access Toolbar", |s, _| if s.undo() { Ok(Value::Null) } else { Err("nothing to undo".into()) }).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
+        C::new("edit.undo", "Undo", "Quick Access Toolbar", |s, _| s.move_history(false)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
             .key("Mod+Z")
             .view()
             .when(|s| if s.can_undo() { None } else { Some("nothing to undo") }),
-        C::new("edit.redo", "Redo", "Quick Access Toolbar", |s, _| if s.redo() { Ok(Value::Null) } else { Err("nothing to redo".into()) }).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
+        C::new("edit.redo", "Redo", "Quick Access Toolbar", |s, _| s.move_history(true)).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::History))
             .key("Mod+Y")
             .view()
             .when(|s| if s.can_redo() { None } else { Some("nothing to redo") }),
@@ -158,8 +158,8 @@ fn log_commands(s: &mut Session, p: &Value) -> CmdResult {
 }
 
 /// Replaces the project, clearing history and per-project state.
-pub(crate) fn reset_to(s: &mut Session, p: Project) {
-    reset(s, p);
+pub(crate) fn reset_to(s: &mut Session, p: Project) -> Result<(), String> {
+    reset(s, p)
 }
 
 /// One kind of loss on opening, gathered over the layers that said it.
@@ -397,7 +397,27 @@ pub(crate) fn say_block_layers(s: &mut Session, range: std::ops::Range<usize>) {
 }
 
 /// Replaces project authority, clearing the exchange record, item trust and active connections.
-fn reset(s: &mut Session, p: Project) {
+fn reset(s: &mut Session, mut p: Project) -> Result<(), String> {
+    // Complete the new project's point cloud opens under the authority that started them.
+    let warnings = match Session::wait_in_place_point_clouds(&mut p, s.in_place_wait) {
+        Ok(warnings) => warnings,
+        Err(error) => {
+            super::connections::restore_active(s);
+            return Err(error);
+        }
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    let deferred_point_clouds = if defer_point_clouds(s) && p.maps.iter().flat_map(|map| &map.layers).any(point_cloud_needs_open) {
+        use rustgis_data::source::remote::{check_still, current_still};
+
+        if let Err(error) = check_still(&current_still()) {
+            super::connections::restore_active(s);
+            return Err(error);
+        }
+        Some(s.replacement_point_cloud_still())
+    } else {
+        None
+    };
     s.exchange = None;
     super::connections::clear_active();
     s.database_logins.clear_activations();
@@ -405,6 +425,9 @@ fn reset(s: &mut Session, p: Project) {
     // Kept until the command ends: a failure gives the project back with its history.
     s.put_aside();
     s.project = p;
+    for warning in warnings {
+        s.warn(warning);
+    }
     // Reads begun for the previous project aren't joined by the new one's layers.
     #[cfg(not(target_arch = "wasm32"))]
     s.zarr_reads.forget_shared(None);
@@ -415,6 +438,25 @@ fn reset(s: &mut Session, p: Project) {
     s.opened_package = None;
     s.opened = s.opened.wrapping_add(1);
     s.sync_policy_generation();
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(still) = deferred_point_clouds {
+        rustgis_data::source::remote::with_captured_still(Some(still), || {
+            let mut warnings = Vec::new();
+            for layer in s.project.maps.iter_mut().flat_map(|m| &mut m.layers) {
+                if point_cloud_needs_open(layer)
+                    && let Err(error) = layer.open_saved_source()
+                {
+                    if let Some(source) = layer.source.as_mut() {
+                        source.error = Some(error.clone());
+                    }
+                    warnings.push(format!("{}: {error}", layer.name));
+                }
+            }
+            for warning in warnings {
+                s.warn(warning);
+            }
+        });
+    }
     s.active_layer = s.map().layers.first().map(|l| l.id);
     s.table_layer = None;
     s.table_standalone = None;
@@ -432,7 +474,7 @@ fn reset(s: &mut Session, p: Project) {
     crate::s3_connections::resolve_project_s3(s);
     // Its rasters read in place, begun together as it was read: waited for where the session
     // waits (the command line, Python), landing as the map draws on the desktop.
-    s.wait_in_place_reads();
+    s.wait_in_place_raster_reads();
     // What reading a raster left out (a colour table, names, a sidecar's scale) is said again as
     // the project opens, as when it was added. One still read in the background isn't here yet.
     let mut lost: Vec<(String, rustgis_data::loss::Note)> = Vec::new();
@@ -711,6 +753,23 @@ fn reset(s: &mut Session, p: Project) {
             );
         }
     }
+    Ok(())
+}
+
+/// Window sessions start assigned point cloud opens under the replacement generation.
+pub(crate) fn defer_point_clouds(s: &Session) -> bool {
+    cfg!(not(target_arch = "wasm32")) && !s.in_place_wait
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn point_cloud_needs_open(layer: &rustgis_map::Layer) -> bool {
+    layer.source.as_ref().is_some_and(|src| {
+        src.reopens_assigned_point_cloud()
+            && !src.is_open()
+            && !src.is_pending()
+            && src.error.is_none()
+            && !src.path.as_deref().is_some_and(crate::s3_connections::is_s3_backed)
+    })
 }
 
 fn new(s: &mut Session, p: &Value) -> CmdResult {
@@ -718,13 +777,13 @@ fn new(s: &mut Session, p: &Value) -> CmdResult {
     if let Some(basemap) = s.new_map_basemap {
         project.map_mut().basemap = basemap;
     }
-    reset(s, project);
+    reset(s, project)?;
     s.path = None;
     Ok(Value::Null)
 }
 
 fn sample(s: &mut Session, _: &Value) -> CmdResult {
-    reset(s, crate::sample::world_project());
+    reset(s, crate::sample::world_project())?;
     s.active_layer = s.map().layer_by_name("Countries").map(|l| l.id);
     s.path = None;
     Ok(Value::Null)
@@ -749,19 +808,20 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
     super::connections::clear_active();
     // What it names is held within this as it is read, before anything it names is read.
     let reach = s.file_reach(p);
+    let defer_point_clouds = defer_point_clouds(s);
     let proj = (|| -> Result<_, String> {
         if is_field {
             let bytes = crate::project::read_file(&path, MAX_PACKAGE)?;
             let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let (dir, text, notes) = super::field::unpack(&bytes, &stem)?;
-            let (proj, named) = super::field::project_in_within(&text, &dir, reach)?;
+            let (proj, named) = super::field::project_in_within(&text, &dir, reach, defer_point_clouds)?;
             Ok((proj, named, notes))
         } else if is_package {
             let bytes = crate::project::read_file(&path, MAX_PACKAGE)?;
-            let (proj, named) = Project::from_import_json_within(&super::items::package_text(&bytes)?, None, reach)?;
+            let (proj, named) = Project::from_import_json_within(&super::items::package_text(&bytes)?, None, reach, defer_point_clouds)?;
             Ok((proj, named, Vec::new()))
         } else {
-            let (proj, named) = Project::load_within(&path, Some(reach))?;
+            let (proj, named) = Project::load_within(&path, Some(reach), defer_point_clouds)?;
             Ok((proj, named, Vec::new()))
         }
     })();
@@ -772,7 +832,7 @@ fn open(s: &mut Session, p: &Value) -> CmdResult {
             return Err(error);
         }
     };
-    reset(s, proj);
+    reset(s, proj)?;
     // The rows a package from home gave are kept on this device. The app keeps them on a thread of
     // its own (it runs `offline.keepRows` next); a script or the command line keeps them here.
     #[cfg(not(target_arch = "wasm32"))]
@@ -839,10 +899,11 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
     super::connections::clear_active();
     // What it names is held within this as it is read, before anything it names is read.
     let reach = s.file_reach(p);
+    let defer_point_clouds = defer_point_clouds(s);
     let proj = if package || !s.policy_user() {
-        Project::from_import_json_within(text, None, reach)
+        Project::from_import_json_within(text, None, reach, defer_point_clouds)
     } else {
-        Project::from_json_within(text, reach)
+        Project::from_json_within(text, reach, defer_point_clouds)
     };
     let (proj, named) = match proj {
         Ok(proj) => proj,
@@ -851,7 +912,7 @@ fn open_text(s: &mut Session, p: &Value) -> CmdResult {
             return Err(error);
         }
     };
-    reset(s, proj);
+    reset(s, proj)?;
     let legacy_field = package && legacy_field_package(&s.project);
     unlink_partial_copies(s, legacy_field);
     // The browser opens files by name and contents: the name still names the project.

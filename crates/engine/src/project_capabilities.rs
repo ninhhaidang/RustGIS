@@ -532,6 +532,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layout-legend-one-row", command_uses_legend_one_row),
     ("layout-picture-source", command_uses_picture_source),
     (super::DBF_ENCODING, command_uses_dbf_encoding),
+    (super::LIDAR_CRS_OVERRIDE, command_uses_lidar_crs_override),
     ("layout-scale-bar-details", command_uses_scale_bar_details),
     ("dggs-system", command_uses_dggs_system),
     ("label-weight", command_weighs_labels),
@@ -2605,6 +2606,10 @@ fn clusters(layer: &Layer) -> bool {
     layer.aggregation.as_ref().is_some_and(|a| a.cluster.is_some())
 }
 
+fn has_lidar_crs_override(layer: &Layer) -> bool {
+    layer.source.as_ref().is_some_and(|source| source.lidar_crs.is_some())
+}
+
 /// The capabilities a layer needs, in [`map_capabilities`]'s order.
 fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
     [
@@ -2642,6 +2647,7 @@ fn layer_capabilities(layer: &Layer) -> Vec<&'static str> {
         (shrinks_labels(layer), "label-shrink"),
         (held_natively(&layer.dataset), super::NATIVE_COORDINATES),
         (has_dbf_encoding(layer), super::DBF_ENCODING),
+        (has_lidar_crs_override(layer), super::LIDAR_CRS_OVERRIDE),
     ]
     .into_iter()
     .filter_map(|(used, name)| used.then_some(name))
@@ -2674,6 +2680,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
     let mut obstructing = false;
     let mut shrunk = false;
     let mut dbf_encoding = false;
+    let mut lidar_crs = false;
     let (mut crisp, mut bed, mut walls_top, mut soft, mut aerial, mut terrain_type, mut flats, mut generalize) =
         (false, false, false, false, false, false, false, false);
     let mut style_file = false;
@@ -2697,6 +2704,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         stacked |= map.layers.iter().any(stacks_labels);
         shrunk |= map.layers.iter().any(shrinks_labels);
         dbf_encoding |= map.layers.iter().any(has_dbf_encoding);
+        lidar_crs |= map.layers.iter().any(has_lidar_crs_override);
         // A tile layer drawn nearest (#2804), which an older reader would draw and save blended.
         crisp |= map.tiles.iter().any(|t| t.resampling != rustgis_map::raster::Resampling::Bilinear);
         // An older reader doesn't know the MGRS graticule (#1042 piece 8): it refuses the
@@ -2799,6 +2807,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         (paper, "blank-paper"),
         (native, super::NATIVE_COORDINATES),
         (dbf_encoding, super::DBF_ENCODING),
+        (lidar_crs, super::LIDAR_CRS_OVERRIDE),
         (mgrs, "graticule-mgrs"),
         (on_top, "graticule-on-top"),
         (grid_color, "graticule-color"),
@@ -3043,11 +3052,27 @@ fn command_uses_dbf_encoding(id: &str, params: &Value) -> bool {
         "script.run" => return text("script").is_some_and(|s| script_uses(s, command_uses_dbf_encoding)),
         "layer.addData" if text("path").is_some_and(takes_dbf_encoding) => {}
         "layer.addDataBytes" if text("fileName").and_then(crate::cmd::raster::bytes_file_name).is_some_and(takes_dbf_encoding) => {}
-        "layer.addUrl" if text("url").is_some_and(url_may_take_dbf_encoding) => {}
+        "layer.addUrl" if text("url").map(str::trim).is_some_and(url_may_take_dbf_encoding) => {}
         "layer.addDownload" if url_may_take_dbf_encoding(text("url").unwrap_or("data")) => {}
         _ => return false,
     }
     dbf_encoding(params).is_ok_and(|encoding| encoding.is_some())
+}
+
+fn command_uses_lidar_crs_override(id: &str, params: &Value) -> bool {
+    use crate::cmd::layer::url_may_supply_lidar;
+    use rustgis_data::lidar::is_lidar_name;
+
+    let text = |key| params.get(key).and_then(Value::as_str);
+    let lidar = match id {
+        "script.run" => return text("script").is_some_and(|s| script_uses(s, command_uses_lidar_crs_override)),
+        "layer.addData" => text("path").is_some_and(is_lidar_name),
+        "layer.addDataBytes" => text("fileName").and_then(crate::cmd::raster::bytes_file_name).is_some_and(is_lidar_name),
+        "layer.addUrl" => text("url").map(str::trim).is_some_and(url_may_supply_lidar),
+        "layer.addDownload" => url_may_supply_lidar(text("url").unwrap_or("data")),
+        _ => false,
+    };
+    lidar && text("crs").is_some_and(|crs| !crs.trim().is_empty())
 }
 
 /// Only executable export options require the capability, not fields in unrelated data.
@@ -3393,7 +3418,7 @@ mod tests {
         s.run("layout.update", &json!({"element": legend, "oneRow": true})).unwrap();
         let (text, _) = s.project.saved_text(None).unwrap();
         crate::render::rustgis_tiles::cache::allow_named(&scene);
-        s.wait_in_place_reads();
+        s.wait_in_place_reads().unwrap();
         while listener.accept().is_ok() {}
         assert!(requires("layout-legend-one-row", "project.openText", json!({"text": text})));
         assert!(requires("layout-legend-one-row", "project.fromTemplate", json!({"text": text})));
@@ -3543,7 +3568,7 @@ mod tests {
                 outer["tasks"] =
                     json!([{"name": "Open", "steps": [{"title": "Open", "command": "project.openText", "params": {"text": saved}}]}]);
                 crate::render::rustgis_tiles::cache::allow_named(&scene);
-                crate::Session::new(project).wait_in_place_reads();
+                crate::Session::new(project).wait_in_place_reads().unwrap();
                 while listener.accept().is_ok() {}
                 for text in [saved.clone(), headerless.to_string(), outer.to_string()] {
                     assert_eq!(requires(capability, "project.openText", json!({"text": text})), wanted, "{capability}");
@@ -4109,6 +4134,30 @@ mod tests {
         }
     }
 
+    #[test]
+    fn lidar_crs_capability_follows_content_sniffed_downloads() {
+        let long_city = format!("https://example.org/{}.city.json", "x".repeat(120));
+        let detected = crate::cmd::layer::url_file_name(&long_city, b"LASF").unwrap();
+        assert!(rustgis_data::lidar::is_lidar_name(&detected), "{detected}");
+        for (url, crs, needs) in [
+            ("https://example.org/download?id=1", "EPSG:31980", [true, true]),
+            ("https://example.org/survey.LAZ?download=1", "EPSG:31980", [true, true]),
+            ("https://example.org/survey.geojson", "EPSG:31980", [false, false]),
+            ("https://example.org/survey.city.json", "EPSG:31980", [false, false]),
+            ("https://example.org/survey.city.json ", "EPSG:31980", [false, true]),
+            (long_city.as_str(), "EPSG:31980", [true, true]),
+            ("https://example.org/download?id=1", "", [false, false]),
+        ] {
+            let params = json!({"url": url, "crs": crs});
+            for (command, needs) in ["layer.addUrl", "layer.addDownload"].into_iter().zip(needs) {
+                let expected = needs.then(|| json!([crate::project::LIDAR_CRS_OVERRIDE]));
+                for saved in saved_requires_of_inline(command, &params) {
+                    assert_eq!(saved, expected, "{command} {params}");
+                }
+            }
+        }
+    }
+
     /// A node of an inline graph is checked as a step of a saved model is, by every capability: one
     /// sample for each entry of `COMMAND_CAPABILITIES`, each requiring exactly its own name, so an
     /// entry added later without a sample fails here. The walk takes a node's id and parameters as
@@ -4181,6 +4230,7 @@ mod tests {
             (&["layout-legend-column-breaks"], "layout.update", json!({"element": 1, "columnBreaks": ["a"]})),
             (&["layout-legend-one-row"], "layout.update", json!({"element": 1, "oneRow": true})),
             (&["layout-picture-source"], "layout.update", json!({"element": 1, "path": "logo.png"})),
+            (&[crate::project::LIDAR_CRS_OVERRIDE], "layer.addData", json!({"path": "survey.las", "crs": "EPSG:31980"})),
             (&[crate::project::DBF_ENCODING], "layer.addData", json!({"path": "places.shp", "encoding": 932})),
             (&["dggs-system"], "a5Grid", json!({"system": "H3"})),
             (&["dggs-system"], "a5Aggregate", json!({"system": "S2"})),

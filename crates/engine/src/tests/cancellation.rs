@@ -253,6 +253,15 @@ pub(super) fn long_commands(boundaries: bool) {
             limit.set(before);
         });
     }
+    {
+        use base64::Engine;
+        let cloud = super::las_bytes(&[(1000.0, 1500.0, 300.0, 2)]);
+        let path = out("survey.las");
+        std::fs::write(&path, &cloud).unwrap();
+        read(&s, "layer.addData", &json!({"path": path, "crs": "EPSG:3857"}));
+        let data = base64::engine::general_purpose::STANDARD.encode(cloud);
+        read(&s, "layer.addDataBytes", &json!({"fileName": "survey.las", "data": data, "crs": "EPSG:3857"}));
+    }
     // Past the first few thousand features, the GeoJSON scan looks at Cancel again.
     let many: Vec<Value> = (0..4097)
         .map(|i| json!({"type": "Feature", "properties": {}, "geometry": {"type": "Point", "coordinates": [10.0 + f64::from(i) * 1e-4, 45.0]}}))

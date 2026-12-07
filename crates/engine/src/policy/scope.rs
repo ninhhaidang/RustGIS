@@ -253,6 +253,45 @@ pub(crate) struct Continuation {
     pub(super) time_sources: Option<Vec<(u64, u32, String)>>,
     pub(super) s3: Option<Vec<crate::render::rustgis_tiles::s3::AccountIdentity>>,
 }
+
+/// A deferred local source open belongs to the project installed by its own command.
+/// While evaluating its captured predicate, recognize that command's generation only.
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) struct ReplacementEpoch {
+    pub(super) epoch: Arc<std::sync::atomic::AtomicU64>,
+    pub(super) previous: u64,
+    pub(super) replacement: u64,
+    pub(super) nodes: Vec<Arc<Node>>,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+thread_local! {
+    static REPLACEMENT_EPOCH: std::cell::RefCell<Option<Arc<ReplacementEpoch>>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub(super) fn replacement_still(
+    replacement: ReplacementEpoch,
+    still: rustgis_data::source::remote::Still,
+) -> rustgis_data::source::remote::Still {
+    use std::sync::atomic::Ordering;
+
+    let replacement = Arc::new(replacement);
+    Arc::new(move || {
+        if replacement.epoch.load(Ordering::SeqCst) != replacement.replacement {
+            return false;
+        }
+        struct Restore(Option<Arc<ReplacementEpoch>>);
+        impl Drop for Restore {
+            fn drop(&mut self) {
+                REPLACEMENT_EPOCH.with(|epoch| *epoch.borrow_mut() = self.0.take());
+            }
+        }
+        let _restore = Restore(REPLACEMENT_EPOCH.replace(Some(replacement.clone())));
+        still()
+    })
+}
+
 impl Continuation {
     /// Whether the operation this continues may exercise reserved connection/account authority.
     pub(super) fn allows_reserved(&self) -> bool {
@@ -282,7 +321,8 @@ impl Continuation {
     }
     /// Checks adapter revocation and every plugin load in the narrowing chain.
     pub(crate) fn check(&self) -> Result<(), String> {
-        if self.epoch.load(std::sync::atomic::Ordering::SeqCst) != self.opened {
+        let current = self.epoch.load(std::sync::atomic::Ordering::SeqCst);
+        if current != self.opened && !self.in_replacement(current) {
             return Err("this run belongs to a replaced project".into());
         }
         if self.s3.as_ref().is_some_and(|identities| identities.iter().any(|identity| !identity.is_current())) {
@@ -290,6 +330,25 @@ impl Continuation {
         }
         self.scope.check(self.node.effects)?;
         self.node.current()
+    }
+
+    fn in_replacement(&self, current: u64) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            REPLACEMENT_EPOCH.with(|epoch| {
+                epoch.borrow().as_ref().is_some_and(|replacement| {
+                    Arc::ptr_eq(&self.epoch, &replacement.epoch)
+                        && self.opened == replacement.previous
+                        && current == replacement.replacement
+                        && replacement.nodes.iter().any(|node| Arc::ptr_eq(node, &self.node))
+                })
+            })
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = current;
+            false
+        }
     }
 }
 /// One-use completion for a native adapter's admitted asynchronous operation.

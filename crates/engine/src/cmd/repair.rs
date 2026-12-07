@@ -382,6 +382,7 @@ fn install(s: &mut Session, prepared: Prepared) -> Result<(), String> {
                 || current.path != prior.path
                 || current.table != prior.table
                 || current.shapefile_crs != prior.shapefile_crs
+                || current.lidar_crs != prior.lidar_crs
                 || current.dbf_encoding != prior.dbf_encoding
                 || current.embedded != prior.embedded
                 || current.file_name != prior.file_name

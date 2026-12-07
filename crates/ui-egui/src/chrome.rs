@@ -740,8 +740,7 @@ pub(crate) const FINGER: f32 = 48.0;
 /// The width of a finger's strip's Cancel.
 const FINGER_CANCEL: f32 = 88.0;
 
-/// Restored local FlatGeobuf layers classify dates off the frame, including hidden maps.
-/// This status keeps progress and Cancel available until those scans finish.
+/// Shows progress and Cancel while local layers reopen off the frame, including hidden maps.
 #[cfg(not(target_arch = "wasm32"))]
 fn source_open_status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     let sources: Vec<_> = app
@@ -761,7 +760,9 @@ fn source_open_status(app: &RustGisApp, ui: &mut Ui, t: &Tokens) {
     sep(ui, t);
     ui.spinner();
     let mut cancel = size.cancel_first(ui, cancellable);
-    ui.label(egui::RichText::new(tl!("Reading dates…")).size(size.text).color(t.text_dim));
+    let label =
+        if sources.iter().any(|(source, _)| source.lidar_crs.is_some()) { tl!("Opening layers…") } else { tl!("Reading dates…") };
+    ui.label(egui::RichText::new(label).size(size.text).color(t.text_dim));
     let (done, total) =
         sources.iter().fold((0u64, 0u64), |(done, total), (_, (d, n, _))| (done.saturating_add(*d), total.saturating_add(*n)));
     if total > 0 && sources.iter().all(|(_, (_, n, _))| *n > 0) {
@@ -848,7 +849,7 @@ pub(crate) fn background_status(app: &mut RustGisApp, ui: &mut Ui) {
     }
 }
 
-/// Whether a restored layer's dates are still being read ([`source_open_status`] shows them).
+/// Whether a restored local layer is still opening ([`source_open_status`] shows its progress).
 #[cfg(not(target_arch = "wasm32"))]
 fn sources_opening(app: &RustGisApp) -> bool {
     app.session.project.maps.iter().flat_map(|m| &m.layers).filter_map(|l| l.source.as_ref()).any(|s| s.opening_progress().is_some())

@@ -1,0 +1,39 @@
+{
+  "format": 2,
+  "requires": ["lidar-crs-override"],
+  "name": "Uploaded LAS with a CRS override",
+  "active_map": 0,
+  "maps": [
+    {
+      "name": "Map",
+      "basemap": "Paper",
+      "camera": {"center": {"x": 0, "y": 0}, "res": 30000, "bearing": 0, "pitch": 0},
+      "layers": [
+        {
+          "id": 1,
+          "name": "Survey",
+          "visible": true,
+          "dataset": {
+            "name": "Survey",
+            "geometry_type": "Point",
+            "fields": [
+              {"name": "z", "ty": "Double"},
+              {"name": "intensity", "ty": "Integer"},
+              {"name": "classification", "ty": "Integer"},
+              {"name": "return", "ty": "Integer"}
+            ],
+            "features": []
+          },
+          "renderer": {"Single": {"fill": [100, 100, 100, 255], "stroke": [0, 0, 0, 255], "stroke_width": 1.0, "size": 5.0, "marker": "Circle"}},
+          "transparency": 0,
+          "labels": {"enabled": false, "field": "", "size": 10, "color": [0, 0, 0, 255], "halo": true, "bold": false, "placement": "Auto"},
+          "source": {
+            "file_name": "survey.las",
+            "lidar_crs": "WebMercator",
+            "embedded": "TEFTRgAAAAAAAAAAAAAAAAAAAAAAAAAAAQIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAOMA4wAAAAAAAAAAFAABAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAB7FK5H4XqEP3sUrkfheoQ/exSuR+F6hD8AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAECPQAAAAAAAQI9AAAAAAABwl0AAAAAAAHCXQAAAAAAAwHJAAAAAAADAckCghgEA8EkCADB1AAAAAAkCAAAAAA=="
+          }
+        }
+      ]
+    }
+  ]
+}
