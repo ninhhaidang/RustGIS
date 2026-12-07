@@ -45,6 +45,6 @@ fn a_missing_unicode_input_fails_and_writes_nothing() {
     let dir = TempDir::new("unicode-missing");
     let (input, out) = (dir.0.join("нет файла 地图.geojson"), dir.0.join("вывод \u{1F30D}.png"));
     let run = command(&dir, &["render", input.to_str().unwrap(), out.to_str().unwrap(), "--worldview", "default"]).output().unwrap();
-    assert!(!run.status.success());
+    assert_eq!(run.status.code(), Some(1), "a missing input should exit 1, not crash: {}", String::from_utf8_lossy(&run.stderr));
     assert!(!out.exists(), "{out:?} was written for a missing input");
 }
