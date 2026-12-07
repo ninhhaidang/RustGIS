@@ -88,7 +88,9 @@ pub fn commands() -> Vec<C> {
             Ok(json!({"layer": nid}))
         }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?: name|id (default: the active layer, which need not be the layer last selected in)}"#)
         .when(need_selection),
-        C::new("identify", "Identify", "Home › Inspect", identify).inputs(identify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
+        C::new("identify", "Identify", "Home › Inspect", identify).inputs(identify_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
+            .read_ahead("Read Full-resolution Pixels", true, prepare_identify)
+            .params(
             r#"{"lon", "lat", "tolerancePx"?, "defer"?: bool (default false: wait for level-zero values of all bands of in-place rasters; pixelState is value, no-data or failed, rounded counts bands rounded to f32; true returns pending candidates without numbers or file reads, for an admitted asynchronous identify read), "mode"?: "topmost"|"visible"|"selectable"|"selectedInContents"|"none" (the map's pop-up mode when omitted; the mode picks the layers, and every feature under the point in them, up to 100, is in "results"; topmost and visible take each raster's pixel there too (with "raster": true), ranked with the features by the drawing order, so a raster drawn over a polygon answers for it (a pixel found alone answers without "results"), while selectable and selectedInContents give the topmost raster's pixel only when no feature is found; topmost and visible take vector tile layers' features too, with "tileLayer" and "sourceLayer", from the tiles drawn there: one not loaded yet is asked for, and its features come on a later identify; and they list in "featureInfo" the WMS layers drawn there to ask, each {tileLayer, url} (its GetFeatureInfo request) or {tileLayer, capabilities} (its service's, when the layer doesn't know its request): identify.featureInfo reads what they answer; selectedInContents does both for the tile layer picked in the Layers pane (map.selectTiles) alone, whichever it is, a basemap or MapLibre style too)}"#,
         ),
         C::new("map.popupMode", "Pop-up Mode", "Home › Navigate", popup_mode).roles(&[]).effects(crate::policy::Effects::NONE)
@@ -401,33 +403,32 @@ fn identify(s: &mut Session, p: &Value) -> CmdResult {
     prepared.land(s)
 }
 
-pub(super) struct IdentifyAhead {
-    pub(super) work: Option<super::reads::ReadWork>,
-    pub(super) info: Option<Value>,
-    pub(super) ready: Option<super::reads::Ready>,
-}
-
-pub(super) fn identify_ahead(s: &mut Session, p: &Value) -> Result<IdentifyAhead, String> {
+fn prepare_identify(s: &mut Session, p: &Value, _: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    use super::reads::Preparation;
     if super::b(p, "defer") == Some(true) {
-        return Ok(IdentifyAhead { work: None, info: None, ready: None });
+        return Ok(Preparation::default());
     }
     let plan = point::prepare(s, p)?;
     let info = Some(plan.prepared.info.clone());
     if !plan.needs_read() {
         let ready = super::reads::Ready { key: point::key(p), value: Box::new(Ok::<_, String>(plan.prepared)) };
-        return Ok(IdentifyAhead { work: None, info, ready: Some(ready) });
+        return Ok(Preparation { identify: info, ready: Some(ready), ..Preparation::default() });
     }
     let key = point::key(p);
     #[cfg(not(target_arch = "wasm32"))]
     {
-        Ok(IdentifyAhead { work: Some(super::reads::ahead("Read Full-resolution Pixels", key, move || plan.read())), info, ready: None })
+        Ok(Preparation {
+            work: Some(super::reads::ahead("Read Full-resolution Pixels", key, move || plan.read())),
+            identify: info,
+            ..Preparation::default()
+        })
     }
     #[cfg(target_arch = "wasm32")]
     {
-        Ok(IdentifyAhead {
+        Ok(Preparation {
             work: Some(super::reads::ahead_async("Read Full-resolution Pixels", key, move |done| plan.read_async(done))),
-            info,
-            ready: None,
+            identify: info,
+            ..Preparation::default()
         })
     }
 }

@@ -601,25 +601,7 @@ fn start(app: &mut RustGisApp, mut asked: Asked, p: Value) -> Result<Value, Stri
     let spawn = || if app.reads.fail_spawn { Err(std::io::Error::other("worker start refused for test")) } else { spawn() };
     let spawned = spawn();
     if let Err(e) = spawned {
-        if matches!(
-            asked.command,
-            "identify"
-                | "raster.spectral"
-                | "map.reloadTiles"
-                | "map.repairTiles"
-                | "project.importQgis"
-                | "service.add"
-                | "service.layers"
-                | "script.run"
-                | "edit.previewShapeConversion"
-                | "raster.imageGrid"
-                | "layer.sizeBy"
-                | "data.similar"
-                | "topology.validate"
-                | "layer.addDataBytes"
-        ) || rustgis_engine::cmd::surface::COMMANDS.contains(&asked.command)
-            || rustgis_engine::cmd::edit::table_edit_in_background(asked.command).is_some()
-        {
+        if rustgis_engine::cmd::reads::refuses_without_thread(asked.command) {
             let why = crate::i18n::fmt("The background worker could not start ({error}). Retry the command.", &[("error", &e.to_string())]);
             app.session.notify(why.clone(), true);
             not_run_asked(app, &asked, why.clone());

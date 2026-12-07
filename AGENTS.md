@@ -46,8 +46,8 @@ is out of scope.
 - A command that must run on the UI thread says why in its doc comment.
 - A new background raster command or export, or a tool whose work grows with its input, goes in
   the lists in `long_commands` (`crates/engine/src/tests/cancellation.rs`), which both cancel tests
-  run; the raster and export lists must match the background registries. A read-ahead command
-  goes in `reads::IN_BACKGROUND`. Declare a background table edit with `.table_edit(...)` on its
+  run; the raster and export lists must match the background registries. Declare a read-ahead
+  command with `.read_ahead(...)` and a background table edit with `.table_edit(...)` on its
   command spec. `long_commands` fails until it runs each one or gives a reason in its exemptions.
   `long_commands_stop_when_cancelled_while_they_run` fails one that never looks at Cancel;
   `cancelling_at_each_check_leaves_nothing_behind` cancels at every check in turn until the command

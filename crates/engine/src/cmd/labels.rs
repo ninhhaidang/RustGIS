@@ -89,6 +89,13 @@ pub(super) fn background_change(v: &Value) -> Result<BackgroundChange, String> {
     }))
 }
 
+fn prepare_convert(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) -> Result<super::reads::Preparation, String> {
+    let layer = s.map().layer(s.layer_id(p)?).ok_or("no such layer")?;
+    // With no labels the command can report that immediately.
+    let work = has_label_text(layer, s.map().scale()).then(|| super::whole::ahead(s, p, ctx.name)).flatten();
+    Ok(super::reads::Preparation { work, source: layer.source.clone(), ..Default::default() })
+}
+
 /// Registers undoable label styling, placement and manual moves, plus map display controls.
 pub fn commands() -> Vec<C> {
     vec![
@@ -126,6 +133,7 @@ pub fn commands() -> Vec<C> {
         .view()
         .params(r#"{"search"?: text in the family name} → {"fonts": [the installed font families, by name], "indexing"?: true (still being indexed: none listed yet)}"#),
         C::new("labels.convert", "Convert To Annotation", "Labeling › Map Labeling", convert).roles(&[]).effects(crate::policy::Effects::NONE)
+            .read_ahead("Convert To Annotation", false, prepare_convert)
             .inputs(super::Inputs::single_layer)
         .when(need_feature_layer)
             .params(r#"{"layer"?, "name"?: string}"#),

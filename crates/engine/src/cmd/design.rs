@@ -890,7 +890,9 @@ pub fn commands() -> Vec<C> {
         C::new("edit.trace", "Trace Edge Path", "Edit › Features", sketch::trace).roles(&[]).effects(crate::policy::Effects::NONE).view().params(
             r#"{"from": [lon, lat], "to": [lon, lat], "layer"?, "row"?: number (else the nearest edge within the tolerance), "tolerancePx"?: number (default: the snapping tolerance); returns fromOffM and toOffM: Web Mercator metres, or metres of the grid of a layer held in a projected system}"#,
         ),
-        C::new("edit.traverse", "Traverse", "Edit › Features › Modify", traverse).inputs(new_feature_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_editable).params(
+        C::new("edit.traverse", "Traverse", "Edit › Features › Modify", traverse).inputs(new_feature_inputs).roles(&[]).effects(crate::policy::Effects::NONE).when(need_editable)
+            .read_ahead("Read Surface Elevation", true, super::reads::surface_ahead)
+            .params(
             r#"{"layer"?, "start": [lon, lat], "units"?: "Meters" (default)|"Feet"|"Kilometers"|"Miles", "legs": [{"distance": number, "bearing": degrees from north}]} (closed in a polygon layer, open in a line layer)"#,
         ),
         C::new("edit.tools", "Editor Tools", "Edit › Tools", |s, _| {
@@ -936,7 +938,9 @@ pub fn commands() -> Vec<C> {
         C::new("topology.rules", "Topology Options", "Edit › Manage Edits", topology_rules).inputs(topology_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"add"?: {"rule": "mustNotOverlap"|"mustNotHaveGaps"|"mustNotSelfIntersect"|"mustNotHaveDangles"|"mustBeCoveredBy", "layer": layer, "by"?: polygon layer}, "remove"?: index, "clear"?: bool}"#,
         ),
-        C::new("topology.validate", "Error Inspector", "Edit › Manage Edits", topology_validate).inputs(validation_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view().params(r#"{"toleranceM"?: metres (dangles)}"#),
+        C::new("topology.validate", "Error Inspector", "Edit › Manage Edits", topology_validate).inputs(validation_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view()
+            .read_ahead("Error Inspector", true, |s, p, _| Ok(topology_ahead(s, p).into()))
+            .params(r#"{"toleranceM"?: metres (dangles)}"#),
     ]
 }
 

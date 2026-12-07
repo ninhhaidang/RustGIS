@@ -16,7 +16,7 @@ pub(super) fn long_commands(boundaries: bool) {
     std::fs::create_dir_all(&dir.0).unwrap();
     let out = |f: &str| dir.0.join(f).display().to_string();
     // The reads made ahead that run here, checked at the end against every one there is
-    // (`reads::IN_BACKGROUND` and the table edits).
+    // (declared reads and table edits).
     let covered = std::cell::RefCell::new(std::collections::BTreeSet::new());
     let read = |fixture: &Session, command: &'static str, p: &Value| {
         covered.borrow_mut().insert(command);
@@ -532,12 +532,16 @@ pub(super) fn long_commands(boundaries: bool) {
     for (command, why) in exempt {
         assert!(!covered.contains(command), "{command} is run here: take it out of the exemptions ({why})");
     }
-    let registered = crate::cmd::reads::IN_BACKGROUND.iter().map(|(c, _)| *c).chain(table_edits).collect::<std::collections::BTreeSet<_>>();
+    let registered = crate::cmd::all()
+        .into_iter()
+        .filter_map(|spec| spec.off_the_window.read().is_some().then_some(spec.id))
+        .chain(table_edits)
+        .collect::<std::collections::BTreeSet<_>>();
     let known = covered.iter().copied().chain(exempt.iter().map(|(c, _)| *c)).collect::<std::collections::BTreeSet<_>>();
     // The boundary sweep leaves out the reads that keep first-check coverage only, so the first-check
     // run is the one that must reach every read.
     if !boundaries {
-        assert_eq!(known, registered, "a command read ahead (reads::IN_BACKGROUND) is run here, or exempted with the reason it isn't");
+        assert_eq!(known, registered, "a declared read-ahead command is run here, or exempted with the reason it isn't");
     }
 }
 

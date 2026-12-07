@@ -99,9 +99,20 @@ pub(crate) type LandedRead = Box<(rustgis_data::Dataset, rustgis_data::ReadRepor
 #[derive(Clone, Copy)]
 pub(crate) enum OffTheWindow {
     None,
-    TableEdit { name: &'static str, handler: cmd::edit::TableHandler },
+    TableEdit { name: &'static str, handler: cmd::edit::TableHandler, read: Option<cmd::reads::ReadSpec> },
+    Read(cmd::reads::ReadSpec),
     Export { name: &'static str, start: cmd::exports::Start },
     Raster { name: &'static str, start: cmd::workflows::Start },
+}
+
+impl OffTheWindow {
+    pub(crate) const fn read(self) -> Option<cmd::reads::ReadSpec> {
+        match self {
+            Self::Read(read) => Some(read),
+            Self::TableEdit { read, .. } => read,
+            _ => None,
+        }
+    }
 }
 
 /// A command.
@@ -178,7 +189,24 @@ impl CommandSpec {
     /// A table write prepared on a worker, with its progress label and a handler that runs
     /// on a session containing only the input table.
     pub(crate) const fn table_edit(mut self, name: &'static str, handler: cmd::edit::TableHandler) -> Self {
-        self.off_the_window = OffTheWindow::TableEdit { name, handler };
+        self.off_the_window = OffTheWindow::TableEdit { name, handler, read: self.off_the_window.read() };
+        self
+    }
+    /// Declares the preparation, label and worker-start fallback for a read before the command.
+    pub(crate) const fn read_ahead(mut self, name: &'static str, refuses_without_thread: bool, ahead: cmd::reads::Ahead) -> Self {
+        #[cfg(target_arch = "wasm32")]
+        let _ = refuses_without_thread;
+        let read = cmd::reads::ReadSpec {
+            name,
+            #[cfg(not(target_arch = "wasm32"))]
+            refuses_without_thread,
+            ahead,
+        };
+        self.off_the_window = match self.off_the_window {
+            // Adding a feature can prepare an elevation read or a standalone table write.
+            OffTheWindow::TableEdit { name, handler, .. } => OffTheWindow::TableEdit { name, handler, read: Some(read) },
+            _ => OffTheWindow::Read(read),
+        };
         self
     }
     /// An export's progress label and the preparation function that captures its inputs.

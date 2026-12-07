@@ -15,7 +15,52 @@ use std::any::Any;
 use serde_json::Value;
 
 use crate::policy::{Authorized, CommandOp, Continuation};
-use crate::{CmdResult, Session};
+use crate::{CmdResult, OffTheWindow, Session};
+
+/// The admitted arguments available while an adapter prepares a read.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadContext {
+    pub(super) command: &'static str,
+    pub(super) name: &'static str,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) native: bool,
+}
+
+/// A read's work, retained source and any result already available before the worker starts.
+#[derive(Default)]
+pub(crate) struct Preparation {
+    pub(super) work: Option<ReadWork>,
+    pub(super) source: Option<rustgis_map::source::SourceLayer>,
+    pub(super) ready: Option<Ready>,
+    pub(super) identify: Option<Value>,
+}
+
+impl From<Option<ReadWork>> for Preparation {
+    fn from(work: Option<ReadWork>) -> Self {
+        Self { work, ..Self::default() }
+    }
+}
+
+/// Captures the inputs after admission, before the worker runs.
+pub(crate) type Ahead = fn(&mut Session, &Value, ReadContext) -> Result<Preparation, String>;
+
+/// The preparation and progress details declared for a command that reads ahead.
+#[derive(Clone, Copy)]
+pub(crate) struct ReadSpec {
+    pub(crate) name: &'static str,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) refuses_without_thread: bool,
+    pub(crate) ahead: Ahead,
+}
+
+#[cfg(target_arch = "wasm32")]
+pub(super) fn no_read(_: &mut Session, _: &Value, _: ReadContext) -> Result<Preparation, String> {
+    Ok(Preparation::default())
+}
+
+pub(super) fn surface_ahead(s: &mut Session, p: &Value, ctx: ReadContext) -> Result<Preparation, String> {
+    super::surface::ahead(s, ctx.command, p).map(Into::into)
+}
 
 /// A prepared value accessible only while its original admitted command runs.
 pub(crate) struct Ready {
@@ -363,157 +408,47 @@ pub fn read_ahead_scanned(s: &mut Session, p: &Value, scan: super::qgis::ImportS
     read
 }
 
-/// The commands whose read the desktop app makes on a thread of its own before they land
-/// ([`read_ahead`]), each with what its read is called. Table edits are declared on their
-/// command specs. The cancel tests (`tests/cancellation.rs`) exercise every one, or name why not.
-pub(crate) const IN_BACKGROUND: &[(&str, &str)] = &[
-    ("identify", "Read Full-resolution Pixels"),
-    ("raster.spectral", "Read Spectral Points"),
-    ("edit.addFeature", "Read Surface Elevation"),
-    ("edit.addPoint", "Read Surface Elevation"),
-    ("edit.traverse", "Read Surface Elevation"),
-    ("edit.paste", "Read Surface Elevation"),
-    ("edit.addBox", "Read Surface Elevation"),
-    ("edit.addCircle", "Read Surface Elevation"),
-    ("service.layers", "List Service Layers"),
-    ("service.add", "Add Service Layer"),
-    ("layer.addData", "Add Data"),
-    ("layer.addDataBytes", "Add Data"),
-    ("layer.loadAll", "Load All Features"),
-    ("labels.convert", "Convert To Annotation"),
-    ("layer.repairSource", "Repair Data Source"),
-    ("layer.reloadData", "Reload Data"),
-    ("model.run", "Run Model"),
-    ("script.run", "Run Script"),
-    ("map.reloadTiles", "Reload Data"),
-    ("map.repairTiles", "Repair Data Source"),
-    ("topology.validate", "Error Inspector"),
-    ("source.syncState", "Source File State"),
-    ("raster.imageGrid", "Read Original Image Grid"),
-    ("edit.previewShapeConversion", "Preview Shape Conversion"),
-    ("table.statistics", "Column Statistics"),
-    ("data.similar", "Find Similar"),
-    ("layer.sizeBy", "Size by Field"),
-    ("offline.keepRows", "Keep Field Package Rows"),
-    ("style.importQgis", "Import QGIS Style"),
-    ("project.importQgis", "Import QGIS Project"),
-];
+fn background(command: &str) -> Option<(OffTheWindow, &'static str)> {
+    let mode = super::spec(command)?.off_the_window;
+    let name = mode.read().map(|read| read.name).or(matches!(mode, OffTheWindow::TableEdit { .. }).then_some("Edit Table"))?;
+    Some((mode, name))
+}
 
-/// What `command`'s read is called, when it is one the app makes before the command lands
-/// ([`IN_BACKGROUND`] or a table edit).
+/// The progress label of a background read or table edit.
 pub(crate) fn in_background(command: &str) -> Option<&'static str> {
-    IN_BACKGROUND
-        .iter()
-        .find(|(c, _)| *c == command)
-        .map(|(_, name)| *name)
-        .or_else(|| super::edit::table_edit_in_background(command).map(|_| "Edit Table"))
+    background(command).map(|(_, name)| name)
+}
+
+/// Whether a read must be refused when its worker cannot start.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn refuses_without_thread(command: &str) -> bool {
+    background(command).is_some_and(|(mode, _)| {
+        matches!(mode, OffTheWindow::TableEdit { .. }) || mode.read().is_some_and(|read| read.refuses_without_thread)
+    })
 }
 
 /// Why `command` can't be read ahead.
 pub(crate) fn not_in_background(command: &str) -> String {
-    let those: Vec<&str> = IN_BACKGROUND.iter().map(|(c, _)| *c).collect();
+    let those: Vec<_> = super::all().into_iter().filter(|spec| spec.off_the_window.read().is_some()).map(|spec| spec.id).collect();
     format!("{command} doesn't prepare background work; those that do: {}, and table edits", those.join(", "))
 }
 
 /// Picks work only for an already admitted command, retaining its exact streamed-source opening.
 pub(crate) fn prepare(s: &mut Session, op: Authorized<CommandOp>, owner: Continuation) -> Result<ReadAhead, String> {
     let CommandOp::Registered { spec, params } = op.op() else { return Err("not a registered read command".into()) };
-    let name = in_background(spec.id).ok_or_else(|| not_in_background(spec.id))?;
-    let mut identify = None;
-    let mut ready = None;
-    let (work, source) = match spec.id {
-        "identify" => {
-            let plan = super::select::identify_ahead(s, params)?;
-            identify = plan.info;
-            ready = plan.ready;
-            (plan.work, None)
-        }
-        "raster.spectral" => (super::imagery::spectral_ahead(s, params)?, None),
-        command if super::surface::reads_in_place(s, command, params) => (super::surface::ahead(s, command, params)?, None),
-        "service.layers" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = super::service::listing_ahead(s, params)?;
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        "service.add" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = super::service::adding_ahead(s, params)?;
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        "layer.addData" => (super::layer::with_style_beside_ahead(params, super::layer::add_data_ahead(params)), None),
-        "layer.addDataBytes" => (super::raster::add_bytes_ahead(params), None),
-        "layer.loadAll" => {
-            let layer = s.map().layer(s.layer_id(params)?).ok_or("no such layer")?;
-            (super::layer::load_all_ahead(s, params), layer.source.clone())
-        }
-        "labels.convert" => {
-            let layer = s.map().layer(s.layer_id(params)?).ok_or("no such layer")?;
-            // Nothing to convert: the command says so at once, with no read.
-            let work = super::labels::has_label_text(layer, s.map().scale()).then(|| super::whole::ahead(s, params, name)).flatten();
-            (work, layer.source.clone())
-        }
-        "layer.repairSource" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = super::repair::repair_ahead(s, params);
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        "layer.reloadData" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = super::repair::reload_ahead(s, params);
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        "model.run" => {
-            // A copied session has native authority. Scoped callers keep their admitted
-            // command and execute on the original session instead of widening into that copy.
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = owner.native_tool_owner().then(|| super::workflows::ahead_on_copy(s, "model.run", params));
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        "script.run" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = super::workflows::script_ahead(s, params, owner.native_tool_owner())?;
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        "map.reloadTiles" | "map.repairTiles" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = Some(super::repair::archive_ahead(s, spec.id, params));
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        id if super::edit::table_edit_in_background(id).is_some() => (super::edit::table_ahead(s, spec.id, params)?, None),
-        "topology.validate" => (super::design::topology_ahead(s, params), None),
-        "source.syncState" => (super::publish::sync_ahead(s, params), None),
-        "raster.imageGrid" => (crate::image_grid::ahead(s, params), None),
-        "edit.previewShapeConversion" => (crate::shape_conversion::ahead(s, params), None),
-        "table.statistics" => (super::table_stats::stats_ahead(s, params), None),
-        "data.similar" => (super::similar::ahead(s, params), None),
-        "layer.sizeBy" => (super::layer::size_by_ahead(s, params), None),
-        "offline.keepRows" => (super::field_changes::keep_ahead(s), None),
-        "style.importQgis" => (super::qgis::style_ahead(s, params), None),
-        "project.importQgis" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            let work = super::qgis::import_ahead(s, params, owner.native_tool_owner());
-            #[cfg(target_arch = "wasm32")]
-            let work = None;
-            (work, None)
-        }
-        command if super::surface::COMMANDS.contains(&command) => (None, None),
-        // Listed in IN_BACKGROUND without a read here.
-        id => return Err(not_in_background(id)),
+    let (mode, name) = background(spec.id).ok_or_else(|| not_in_background(spec.id))?;
+    let context = ReadContext {
+        command: spec.id,
+        name,
+        #[cfg(not(target_arch = "wasm32"))]
+        native: owner.native_tool_owner(),
     };
+    let mut plan = if let Some(read) = mode.read() { (read.ahead)(s, params, context)? } else { Preparation::default() };
+    // Add Feature prepares a surface read for a layer and a table write for a standalone table.
+    if plan.work.is_none() && matches!(mode, OffTheWindow::TableEdit { .. }) {
+        plan.work = super::edit::prepare_table_edit(s, params, context)?.work;
+    }
+    let Preparation { work, source, ready, identify } = plan;
     let name = work.as_ref().map_or(name, |work| work.name);
     let table = super::edit::table_edit_in_background(spec.id)
         .and_then(|_| s.named_table(spec, params))

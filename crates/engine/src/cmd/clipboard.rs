@@ -33,6 +33,7 @@ pub fn commands() -> Vec<C> {
             .key("Mod+X")
             .when(super::design::need_editable_selection),
         C::new("edit.paste", "Paste", "Edit › Clipboard", paste)
+            .read_ahead("Read Surface Elevation", true, super::reads::surface_ahead)
             .inputs(paste_inputs)
             .roles(&[])
             .effects(crate::policy::Effects::NONE)
