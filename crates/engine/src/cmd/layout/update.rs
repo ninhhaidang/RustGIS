@@ -1241,15 +1241,15 @@ fn update_element(s: &mut Session, p: &Value) -> CmdResult {
         let before = profiles_before.iter().find(|(p, _)| *p == pid).and_then(|(_, o)| o.as_ref());
         say_off_page_changed(s, li, pid, before);
     }
-    for ((eid, before), (_, now)) in anchored_before.iter().zip(anchored_off_pages(s, li, &anchored_ids)) {
+    for ((_, before), (_, now)) in anchored_before.iter().zip(anchored_off_pages(s, li, &anchored_ids)) {
         let same = |o: &rustgis_render::layout::OffPage, b: &rustgis_render::layout::OffPage| {
             (o.past, o.whole, o.frame) == (b.past, b.whole, b.frame)
         };
         if let Some(off) = now.filter(|o| !before.as_ref().is_some_and(|b| same(o, b))) {
             s.warn(rustgis_render::layout::element_off_page_notice(&off));
         }
-        say_text_fit(s, li, *eid, false);
     }
+    say_text_fits(s, li, &anchored_ids, false);
     say_held(s, "Element Properties", held);
     if let Some(w) = font_told {
         return Ok(json!({"warning": w}));

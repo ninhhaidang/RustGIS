@@ -1056,6 +1056,20 @@ Layouts open as tabs next to the maps; while one is open, its groups lead the Pu
   series still turns its pages. **Duplicate** makes an unlocked copy, and a map frame isn't
   deleted while one of its surrounds is locked. Scripts lock and unlock with `layout.update`
   `{"locked": true}` or `{"locked": false}`.
+- **Anchor to map**: an element other than a map frame, a line or a profile can follow a place on
+  a map frame's map, a mark or a label that stays on its city when the frame is panned or zoomed.
+  Tick **Anchor to map**, under **Visible** in the Format pane, with the element over the frame:
+  it stays where it is drawn and is anchored to the place its centre shows. **Frame**,
+  **Longitude** and **Latitude** then say where, and **X** and **Y** only show where the page draws
+  it. Drag an anchored element to move its anchor within its frame (dropped where the frame shows no
+  place, it stays where it was), drag a handle to size it about the anchor (the pointer's change counts on both
+  sides), or use the arrow keys to nudge the anchor by the same distance on the page. Untick **Anchor to map**
+  to leave the element where it is drawn. An element whose place the frame doesn't show (outside
+  it, or off the Earth) isn't drawn, and the frame's **Anchored elements** section lists each of
+  them as *not shown*, with a **Select** button for every anchored element. From a command:
+  `layout.update={"element":7,"anchor":{"frame":2,"lon":-74.08,"lat":4.6}}`, or `"anchor":null`,
+  which only clears the anchor: the box stays where it is stored, so send `"x"` and `"y"` with it
+  to keep the element where it is drawn.
 - **Rotation**: every element but a map frame, a line or an arrow turns with **Rotation**, under
   **Visible** in the Format pane, in degrees clockwise about the centre of its box, as a map frame's
   bearing turns: 90 reads a text top to bottom and -90 bottom to top, for a source line up the

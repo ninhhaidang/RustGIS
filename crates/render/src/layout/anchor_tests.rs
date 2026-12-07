@@ -278,3 +278,99 @@ fn an_anchor_a_thousandth_of_a_degree_from_the_pole_stays_on_a_projection_that_s
     let at = anchored_at(&l, &[eckert], marker(&l));
     assert!(matches!(at, Some(Anchored::At(..))), "{at:?}");
 }
+
+#[test]
+fn the_ink_of_several_elements_is_measured_from_one_placement() {
+    let text = json!({"Text": {"text": "A long line of text that cannot fit its box", "size": 12.0, "color": [0, 0, 0, 255]}});
+    let mut l = page(Some((0.0, 0.0)));
+    let frame = 1;
+    let ids: Vec<u32> = (0..3)
+        .map(|i| {
+            let id = l.add("Label", (150.0, 20.0 + 10.0 * f64::from(i), 10.0, 5.0), serde_json::from_value(text.clone()).unwrap());
+            l.element_mut(id).unwrap().anchor = Some(Anchor { frame, lon: 0.0, lat: 0.0 });
+            id
+        })
+        .collect();
+    let info = PageInfo::default();
+    let before = anchor::PLACEMENTS.with(std::cell::Cell::get);
+    let together = text_losses_of(&l, &maps(), 96.0, &info, &ids);
+    let once = anchor::PLACEMENTS.with(std::cell::Cell::get) - before;
+    assert_eq!(once, 1, "one placement for all of them");
+    let apart: Vec<_> = ids.iter().filter_map(|&id| text_loss(&l, &maps(), 96.0, &info, id)).collect();
+    assert_eq!(anchor::PLACEMENTS.with(std::cell::Cell::get) - before, 1 + ids.len(), "one each when asked one by one");
+    assert_eq!(together.iter().map(|t| t.id).collect::<Vec<_>>(), apart.iter().map(|t| t.id).collect::<Vec<_>>(), "the same answer");
+}
+
+#[test]
+fn a_place_on_the_page_comes_back_as_the_anchor_that_puts_it_there() {
+    // The inverse of `anchored_at`: the page point of the box's centre gives the place.
+    for (lon, lat) in [(0.0, 0.0), (10.0, 10.0), (-20.5, -15.25), (30.0, 25.0)] {
+        let l = page(Some((lon, lat)));
+        let Some(Anchored::At(x, y)) = anchored_at(&l, &maps(), marker(&l)) else { panic!("hidden") };
+        let back = anchor_at_page(&l, &maps(), 1, (x + 5.0, y + 5.0)).expect("on the frame");
+        assert!((back.x - lon).abs() < 1e-4 && (back.y - lat).abs() < 1e-4, "{lon},{lat} -> {back:?}");
+    }
+    let l = page(None);
+    assert!(anchor_at_page(&l, &maps(), 1, (200.0, 50.0)).is_none(), "off the frame's box shows no place");
+    assert!(anchor_at_page(&l, &maps(), 99, (50.0, 50.0)).is_none(), "no such frame");
+    assert!(anchor_at_page(&l, &[], 1, (50.0, 50.0)).is_none(), "its map isn't there");
+    // A place across the antimeridian is reported within a turn.
+    let mut l = page(None);
+    if let ElementKind::MapFrame { center, .. } = &mut l.element_mut(1).unwrap().kind {
+        *center = Coord::new(179.0, 0.0);
+    }
+    let back = anchor_at_page(&l, &maps(), 1, (10.0 + 70.0 + 5.0, 50.0)).unwrap();
+    assert!((-180.0..=180.0).contains(&back.x), "{back:?}");
+}
+
+/// A tilted frame's sky shows no place: a point there is none, not the far point the camera falls
+/// back to.
+#[test]
+fn a_point_in_a_tilted_frames_sky_has_no_place() {
+    let mut l = page(None);
+    let kind = json!({"MapFrame": {"map": "m", "center": {"x": 0, "y": 0}, "scale": 100_000_000.0, "pitch": 85.0}});
+    l.element_mut(1).unwrap().kind = serde_json::from_value(kind).unwrap();
+    assert!(anchor_at_page(&l, &maps(), 1, (70.0, 10.5)).is_none(), "the top of the frame is sky");
+    assert!(anchor_at_page(&l, &maps(), 1, (70.0, 85.0)).is_some(), "the bottom shows ground");
+}
+
+/// A point whose place the projection can't hold (past Web Mercator's 85 degrees) is no place to
+/// anchor to: the page would hide the element at once.
+#[test]
+fn a_point_past_what_the_projection_holds_has_no_place() {
+    let mut l = page(None);
+    let kind = json!({"MapFrame": {"map": "m", "center": {"x": 0, "y": 80}, "scale": 100_000_000.0}});
+    l.element_mut(1).unwrap().kind = serde_json::from_value(kind).unwrap();
+    let top = anchor_at_page(&l, &maps(), 1, (70.0, 10.5));
+    assert!(top.is_none(), "{top:?}: past 85 degrees north");
+    let middle = anchor_at_page(&l, &maps(), 1, (70.0, 50.0)).expect("the middle is held");
+    assert!((middle.y - 80.0).abs() < 1.0, "{middle:?}");
+}
+
+/// Web Mercator holds no latitude past its own edge, whatever the tolerance a projection's inverse
+/// is given: the page clamps such an anchor to the edge, away from where it was dropped.
+#[test]
+fn web_mercators_own_edge_is_the_end_of_its_latitudes() {
+    let m = Map::new("m");
+    assert!(super::anchor::place_held(&m, Coord::new(0.0, 85.0)));
+    assert!(!super::anchor::place_held(&m, Coord::new(0.0, 85.055)), "past 85.0511 there is no Mercator");
+    assert!(!super::anchor::place_held(&m, Coord::new(0.0, -85.055)));
+}
+
+/// A frame that shows more than one world draws a place once, on the copy nearest its middle: a
+/// point on an outer copy would anchor the element to a place the page then shows elsewhere.
+#[test]
+fn a_point_on_an_outer_world_copy_has_no_place() {
+    let mut l = page(None);
+    let kind = json!({"MapFrame": {"map": "m", "center": {"x": 0, "y": 0}, "scale": 400_000_000.0}});
+    l.element_mut(1).unwrap().kind = serde_json::from_value(kind).unwrap();
+    let at = anchor_at_page(&l, &maps(), 1, (70.0, 50.0)).expect("the middle is the nearest copy");
+    assert!(at.x.abs() < 1.0, "{at:?}");
+    assert!(anchor_at_page(&l, &maps(), 1, (10.5, 50.0)).is_none(), "the left edge shows the world's other copy");
+    // And what is held comes back where it was dropped.
+    let near = anchor_at_page(&l, &maps(), 1, (50.0, 50.0)).expect("a place near the middle");
+    let mut marker = page(Some((near.x, near.y)));
+    marker.element_mut(1).unwrap().kind = l.element(1).unwrap().kind.clone();
+    let Some(Anchored::At(x, y)) = anchored_at(&marker, &maps(), marker.element(2).unwrap()) else { panic!("not placed") };
+    assert!((x + 5.0 - 50.0).abs() < 0.2 && (y + 5.0 - 50.0).abs() < 0.2, "{x}, {y}");
+}

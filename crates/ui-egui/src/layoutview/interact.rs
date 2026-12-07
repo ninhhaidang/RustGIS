@@ -294,14 +294,32 @@ pub(super) fn interact(app: &mut RustGisApp, ui: &mut Ui, resp: &egui::Response,
             (Some(Drag::Move(_, start)), Some(end)) => {
                 // A press that hardly moved is a click, not a move.
                 if ((end.0 - start.0).abs() > 0.2 || (end.1 - start.1).abs() > 0.2)
-                    && let Some((id, (x, y, _, _), _, _)) = drag_landing(&app.layout, ui, layout, s, end)
+                    && let Some((id, (x, y, w, h), _, _)) = drag_landing(&app.layout, ui, layout, s, end)
                 {
-                    let _ = app.run("layout.update", json!({"layout": li, "element": id, "x": x, "y": y}));
+                    // An anchored element's drop is a place on its frame's map: its anchor moves,
+                    // not its box, and one dropped where the frame shows no place stays.
+                    let moved = match layout.element(id).filter(|e| e.anchor.is_some()) {
+                        Some(e) => anchor_at(layout, &app.session.project.maps, e, (x + w / 2.0, y + h / 2.0)),
+                        None => Some(json!({"x": x, "y": y})),
+                    };
+                    if let Some(mut p) = moved {
+                        p["layout"] = json!(li);
+                        p["element"] = json!(id);
+                        let _ = app.run("layout.update", p);
+                    } else {
+                        say_no_place(&mut app.session);
+                    }
                 }
             }
             (Some(Drag::Resize(..)), Some(end)) => {
                 if let Some((id, (x, y, w, hh), _, _)) = drag_landing(&app.layout, ui, layout, s, end) {
-                    let _ = app.run("layout.update", json!({"layout": li, "element": id, "x": x, "y": y, "w": w, "h": hh}));
+                    // An anchored element is sized about its anchor: its box isn't moved.
+                    let p = if layout.element(id).is_some_and(|e| e.anchor.is_some()) {
+                        json!({"layout": li, "element": id, "w": w, "h": hh})
+                    } else {
+                        json!({"layout": li, "element": id, "x": x, "y": y, "w": w, "h": hh})
+                    };
+                    let _ = app.run("layout.update", p);
                 }
             }
             (Some(Drag::NewGuide(v)), _) => {

@@ -41,6 +41,8 @@ mod frame;
 #[cfg(test)]
 pub(crate) use frame::scale_box_auto;
 use frame::*;
+#[cfg(test)]
+pub(crate) use text::text_fit_losses;
 mod inputs;
 pub(crate) use inputs::*;
 mod legend;

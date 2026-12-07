@@ -1,5 +1,6 @@
 //! The Format pane of the selected layout element; each element's own rows are in its file under `format/`.
 
+mod anchor;
 mod chart;
 mod checklist;
 mod colorbar;
@@ -17,6 +18,7 @@ use super::*;
 use crate::RustGisApp;
 use crate::theme::{Tokens, semibold};
 use crate::widgets::Dragged;
+use anchor::*;
 use chart::*;
 use colorbar::*;
 use egui::{Color32, Ui, vec2};
@@ -265,6 +267,10 @@ pub fn format(app: &mut RustGisApp, ui: &mut Ui, t: &Tokens) {
                 let _ = app.run("layout.update", json!({"layout": li, "element": e.id, "locked": lock}));
             }
             ui.add_enabled_ui(!e.locked, |ui| properties(app, ui, &layout, li));
+            // The list stays usable on a locked frame: selecting one of them changes nothing of it.
+            if let Some(placed) = placed_layout(app, li) {
+                anchored_list(app, ui, &layout, &placed, e);
+            }
             element_actions(app, ui, &layout, li, e.id);
         }
         _ => {
@@ -335,6 +341,9 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
         p["element"] = json!(id);
         let _ = app.run("layout.update", p);
     };
+    // Where the page draws it, for an element anchored to a place: its box stored isn't.
+    let Some(placed) = placed_layout(app, li) else { return };
+    let drawn = placed.element(id).unwrap_or(&e);
     crate::textform::section(ui, "Element", |ui| {
         egui::Grid::new(("layout_props", id)).num_columns(2).min_col_width(crate::textform::LABEL_W).spacing(vec2(8.0, 6.0)).show(
             ui,
@@ -346,6 +355,14 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                 ui.end_row();
                 for (label, key, v) in [("X (mm)", "x", e.x), ("Y (mm)", "y", e.y), ("Width (mm)", "w", e.w), ("Height (mm)", "h", e.h)] {
                     let input_label = ui.label(tl!(label));
+                    // An anchored element's box is where its anchor puts it: read, not set.
+                    if e.anchor.is_some() && matches!(key, "x" | "y") {
+                        let shown = if key == "x" { drawn.x } else { drawn.y };
+                        // One the frame doesn't show is drawn nowhere.
+                        ui.label(if e.visible && !drawn.visible { "–".to_string() } else { format!("{shown:.1}") });
+                        ui.end_row();
+                        continue;
+                    }
                     let mut val = v;
                     let drag = Dragged::lend(ui, drag_key(key), &mut val);
                     let r = ui
@@ -362,6 +379,9 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                     update(app, json!({"visible": vis}));
                 }
                 ui.end_row();
+                if e.kind.takes_anchor() {
+                    anchor_rows(app, ui, layout, li, &e, drawn, &update);
+                }
                 if e.kind.takes_rotation() {
                     rotation_row(app, ui, li, &e, &update);
                 }
@@ -390,7 +410,8 @@ pub(super) fn properties(app: &mut RustGisApp, ui: &mut Ui, layout: &Layout, li:
                         let mut on = ink.is_some();
                         let hint = tl!("Its own colour for its text and lines; off, the default dark grey");
                         if ui.checkbox(&mut on, "").labelled_by(input_label.id).on_hover_text(hint).changed() {
-                            update(app, json!({"color": on.then(|| first_ink(layout, &e).hex())}));
+                            let ink = on.then(|| ink_where_drawn(layout, &app.session.project.maps, &e).hex());
+                            update(app, json!({"color": ink}));
                         }
                         let Some(current) = ink else { return };
                         let mut c = crate::theme::c32(current);
@@ -516,6 +537,13 @@ pub(super) fn choice(ui: &mut Ui, salt: (&str, u32), label: egui::Id, current: &
         .response
         .labelled_by(label);
     picked
+}
+
+/// [`first_ink`] for `e` where the page draws it: an anchored element is read at the place its
+/// anchor gives it, over what is drawn there, the pictures' bytes still in the stored layout.
+pub(super) fn ink_where_drawn(layout: &Layout, maps: &[rustgis_engine::map::Map], e: &Element) -> rustgis_engine::map::Rgba {
+    let page = rustgis_engine::render::layout::anchored_page(layout, maps);
+    first_ink(&page, page.element(e.id).unwrap_or(e))
 }
 
 /// The ink an element starts with when Ink is turned on (#2257): white over what shows under its

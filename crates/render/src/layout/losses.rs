@@ -59,7 +59,13 @@ pub fn text_losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo) -> 
 
 /// [`text_losses`] for the element `id` alone, measuring no other: `None` when it isn't cut off.
 pub fn text_loss(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, id: u32) -> Option<TextLoss> {
-    losses(layout, maps, dpi, info, Some(id)).pop()
+    losses(layout, maps, dpi, info, Some(&[id])).pop()
+}
+
+/// [`text_loss`] for each of the elements `ids`, in the layout's order, from one placement of the
+/// anchored boxes (#3925): asked one by one, each would place the whole layout again.
+pub fn text_losses_of(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, ids: &[u32]) -> Vec<TextLoss> {
+    losses(layout, maps, dpi, info, Some(ids))
 }
 
 /// Whether ink bounded by `[left, top, right, bottom]` pixels, in element `e` drawn upright in `r`
@@ -109,7 +115,7 @@ pub(super) fn bar_labels_cut(
 /// box by its alignment and stepped by its spaced pitch. A block taller than its box starts at its
 /// top whatever its alignment, so the same trailing lines are left out and counted as for a text
 /// at the top.
-pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, only: Option<u32>) -> Vec<TextLoss> {
+pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, only: Option<&[u32]>) -> Vec<TextLoss> {
     // Measured where the page draws each element: an anchored one is where its frame shows its
     // place (#3925), and not drawn where it doesn't.
     let placed = super::with_anchors(layout, maps);
@@ -124,7 +130,7 @@ pub(super) fn losses(layout: &Layout, maps: &[Map], dpi: f64, info: &PageInfo, o
     layout
         .elements
         .iter()
-        .filter(|e| e.visible && only.is_none_or(|id| id == e.id))
+        .filter(|e| e.visible && only.is_none_or(|ids| ids.contains(&e.id)))
         .filter_map(|e| {
             // At least a pixel each way, as the page draws it.
             let r = Rect::from_xywh((e.x * k) as f32, (e.y * k) as f32, ((e.w * k) as f32).max(1.0), ((e.h * k) as f32).max(1.0))?;

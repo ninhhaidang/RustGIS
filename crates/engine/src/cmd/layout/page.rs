@@ -61,14 +61,11 @@ fn say_page_off_page(s: &mut Session, li: usize) {
         .filter(|e| e.visible && matches!(e.kind, ElementKind::Text { .. } | ElementKind::ScaleBar { .. }))
         .map(|e| e.id)
         .collect();
-    for id in inked {
-        // One whose background is past the edge is listed already.
-        if off.iter().any(|o| o.id == id) {
-            continue;
-        }
-        if let Some(loss) = text_fit_loss(s, li, id).filter(|loss| loss.off_page) {
-            off.push(rustgis_render::layout::OffPage { id, name: loss.name, past: [0.0; 4], whole: false, frame: false });
-        }
+    // One whose background is past the edge is listed already; the others are measured from one
+    // placement of the layout.
+    let inked: Vec<u32> = inked.into_iter().filter(|id| !off.iter().any(|o| o.id == *id)).collect();
+    for loss in text_fit_losses(s, li, &inked).into_iter().filter(|loss| loss.off_page) {
+        off.push(rustgis_render::layout::OffPage { id: loss.id, name: loss.name, past: [0.0; 4], whole: false, frame: false });
     }
     // In the layout's order, as its elements are listed.
     if let Some(l) = s.project.layouts.get(li) {

@@ -12,6 +12,9 @@ use serde_json::json;
 
 mod actions;
 #[cfg(test)]
+mod anchor_tests;
+mod anchored;
+#[cfg(test)]
 mod drawn_tests;
 mod format;
 mod handles;
@@ -29,6 +32,8 @@ mod tests;
 
 pub(crate) use actions::locked_delete;
 use actions::*;
+use anchored::*;
+pub(crate) use anchored::{nudged, say_no_place};
 pub use format::format;
 #[cfg(test)]
 use format::*;
@@ -219,6 +224,8 @@ pub struct LayoutView {
     /// The layout shown, shared between frames until the project changes (layouts can hold
     /// megabytes of pictures, too much to copy every frame), keyed by layout and revision.
     shown: Option<(usize, u64, std::sync::Arc<Layout>)>,
+    /// The same layout with its anchored elements where the page draws them (#3925), by the same key.
+    placed: Option<(usize, u64, std::sync::Arc<Layout>)>,
     /// The map series page count and the current page's name, by the same key.
     series: Option<(usize, u64, usize, String)>,
     /// Dragged elements don't snap (they do by default; Alt places freely for one drag).
@@ -548,7 +555,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     let painter = ui.painter_at(area);
     painter.rect_filled(area, 0.0, if t.dark { Color32::from_gray(38) } else { Color32::from_rgb(0xD9, 0xDD, 0xE3) });
     let (page, s) = page_rect(&app.layout, area, &layout);
-    interact(app, ui, &resp, &layout, li, page, s);
+    // Where the page draws an anchored element, not the box stored, is where it is hit and moved.
+    let Some(placed) = placed_layout(app, li) else { return };
+    interact(app, ui, &resp, &placed, li, page, s);
     // The right-click menu of the selected element: a right-click on empty page cleared the
     // selection, so none opens there, nor while a drawing tool is picked. Before the page is
     // drawn, as its rows change the layout.
@@ -560,6 +569,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     // The properties, a drag or the menu may have just changed the layout: draw the page as it is
     // now, or the texture would be keyed to the new revision but show the old layout (#325).
     let Some(layout) = shown_layout(app, li) else { return };
+    let Some(placed) = placed_layout(app, li) else { return };
     let (page, s) = page_rect(&app.layout, area, &layout);
     // The picture stays when a page can't be drawn, so it goes with its layout, whatever its name:
     // never another's, nor another project's. So does why it couldn't be, as last said.
@@ -695,7 +705,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
     }
     // The dragged element's outline where it will land, and the lines it snapped to.
     if let Some(p) = pointer
-        && let Some((dragged, r, sx, sy)) = drag_landing(&app.layout, ui, &layout, s, to_mm(page, s, p))
+        && let Some((dragged, r, sx, sy)) = drag_landing(&app.layout, ui, &placed, s, to_mm(page, s, p))
     {
         if let Some(x) = sx {
             vline(to_screen(page, s, (x, 0.0)).x, SNAP_COLOR);
@@ -704,10 +714,10 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
             hline(to_screen(page, s, (0.0, y)).y, SNAP_COLOR);
         }
         // Turned as the element being dragged is.
-        let rot = layout.element(dragged).map_or(0.0, |e| e.rotation());
+        let rot = placed.element(dragged).map_or(0.0, |e| e.rotation());
         painter.add(egui::Shape::closed_line(turned_corners(page, s, r, rot).to_vec(), Stroke::new(1.5, accent)));
     }
-    if let Some(e) = app.layout.selected.and_then(|id| layout.element(id)) {
+    if let Some(e) = app.layout.selected.and_then(|id| placed.element(id)) {
         let r = Rect::from_min_max(to_screen(page, s, (e.x, e.y)), to_screen(page, s, (e.x + e.w, e.y + e.h)));
         // A turned text's box turned with it.
         let [lt, rt, rb, lb] = turned_corners(page, s, (e.x, e.y, e.w, e.h), e.rotation());
@@ -715,7 +725,7 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
         // The handle under the pointer, or being dragged, is filled.
         let active = match app.layout.drag {
             Some(Drag::Resize(id, h, _)) if id == e.id => Some(h),
-            None => pointer.and_then(|p| handle_at(app, &layout, page, s, p)).map(|(_, h)| h),
+            None => pointer.and_then(|p| handle_at(app, &placed, page, s, p)).map(|(_, h)| h),
             _ => None,
         };
         if e.locked {
@@ -729,9 +739,9 @@ pub fn show(app: &mut RustGisApp, ui: &mut Ui) {
             }
             // A line's rotation handle: a round knob on a stem above it, filled while it's under
             // the pointer or turning.
-            if let Some((_, knob, _)) = rotate_handle(app, &layout, page, s) {
+            if let Some((_, knob, _)) = rotate_handle(app, &placed, page, s) {
                 let on = matches!(app.layout.drag, Some(Drag::Rotate(..)))
-                    || (app.layout.drag.is_none() && pointer.is_some_and(|p| rotate_at(app, &layout, page, s, p).is_some()));
+                    || (app.layout.drag.is_none() && pointer.is_some_and(|p| rotate_at(app, &placed, page, s, p).is_some()));
                 painter.line_segment([pos2(r.center().x, r.top()), knob], Stroke::new(1.2, accent));
                 painter.circle(knob, HANDLE * 0.6, if on { accent } else { Color32::WHITE }, Stroke::new(1.5, accent));
             }

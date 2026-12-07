@@ -1344,10 +1344,19 @@ fn run_keys(app: &mut RustGisApp, ctx: &egui::Context, run: &[(String, Value, Pa
                 && let Some(layout) = app.session.project.layouts.get(li)
                 && let Some(element) = layout.element(el).filter(|e| !e.locked)
             {
-                let (x, y) = (element.x + dx, element.y + dy);
-                let key = app.layout.nudge_key(layout.instance_id(), el, ctx.input(|i| i.time));
-                app.session.merge_undo(key);
-                let _ = app.run("layout.update", json!({"layout": li, "element": el, "x": x, "y": y}));
+                // An anchored element's anchor moves by the same distance on the page, not its box.
+                let instance = layout.instance_id();
+                let nudge = crate::layoutview::nudged(layout, &app.session.project.maps, element, (dx, dy));
+                if nudge.is_none() {
+                    crate::layoutview::say_no_place(&mut app.session);
+                }
+                if let Some(mut p) = nudge {
+                    p["layout"] = json!(li);
+                    p["element"] = json!(el);
+                    let key = app.layout.nudge_key(instance, el, ctx.input(|i| i.time));
+                    app.session.merge_undo(key);
+                    let _ = app.run("layout.update", p);
+                }
             }
             continue;
         }
