@@ -84,7 +84,7 @@ A value could not be kept and was read or written as empty (null). Examples are 
 
 A raster band's scale or offset was not applied, so its values are as stored rather than in the units the file says they mean. Examples are a band read with its stored values, a band whose values are indexes or classes, and a scale or offset that is not a usable number.
 
-**Where you see it:** reading a GeoTIFF whose GDAL metadata or `.aux.xml` sidecar gives a band a scale or offset that isn't applied: added with `"scaled": false`, read in place (a cloud-optimised GeoTIFF), in a project saved before RustGIS applied scales, or a band whose values are classes or indexes, a raster with an alpha band, and a scale that isn't usable.
+**Where you see it:** reading a GeoTIFF whose GDAL metadata or `.aux.xml` sidecar gives a band a scale or offset that isn't applied: added with `"scaled": false`, drawn as a tile layer (a dated series, a data cube's file, embeddings), in a project saved before RustGIS applied scales, or a band whose values are classes or indexes, a raster with an alpha band, and a scale that isn't usable.
 
 **What to do:** Multiply the values by the band's scale and add its offset (Raster Calculator), or fix the scale in the file's metadata or its .aux.xml sidecar.
 

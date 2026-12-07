@@ -30747,6 +30747,39 @@ fn gdal_rasters_reopen_with_their_choices() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A raster read through GDAL (ERDAS Imagine) whose band GDAL gives a scale is added in physical
+/// units, as a GeoTIFF is, and with its values as stored given `"scaled": false` (#3882). (Runs
+/// where GDAL is.)
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
+fn a_raster_read_through_gdal_is_in_physical_units() {
+    if !rustgis_data::raster::gdal::test_runs().unwrap() {
+        return;
+    }
+    let translate = rustgis_data::source::gdal::program("gdal_translate").unwrap();
+    let guard = scaled_dir("scaled-gdal");
+    let asc = guard.0.join("aeti.asc");
+    std::fs::write(&asc, "ncols 2\nnrows 2\nxllcorner 10\nyllcorner 45\ncellsize 0.1\n28 30\n46 3\n").unwrap();
+    let img = guard.0.join("aeti.img");
+    let made =
+        std::process::Command::new(&translate).args(["-q", "-of", "HFA", "-ot", "Int16", "-a_scale", "0.1"]).arg(&asc).arg(&img).status();
+    assert!(made.is_ok_and(|s| s.success()), "gdal_translate made the .img");
+    let path = img.display().to_string();
+    let values = |s: &Session, name: &str| {
+        let r = s.map().layer_by_name(name).and_then(|l| l.raster.clone()).unwrap();
+        let d = r.data.unwrap();
+        (r.scaled, d.data_type.clone(), d.bands[0].data.clone())
+    };
+    let mut s = Session::new(Project::default());
+    s.run("layer.addData", &json!({"path": path, "crs": "EPSG:4326"})).unwrap();
+    let (scaled, kind, v) = values(&s, "aeti");
+    assert!(scaled && kind == "Float32", "{kind}");
+    assert!(v.iter().zip([2.8, 3.0, 4.6, 0.3]).all(|(a, b)| (a - b).abs() < 1e-5), "{v:?}");
+    s.run("layer.addData", &json!({"path": path, "crs": "EPSG:4326", "name": "stored", "scaled": false})).unwrap();
+    let (scaled, _, v) = values(&s, "stored");
+    assert!(!scaled && v == vec![28.0, 30.0, 46.0, 3.0], "{v:?}");
+}
+
 /// Two CityJSON types that read the same once cut to a layer name are listed under distinct names,
 /// and picking either adds only its own layer (#1375).
 #[test]
@@ -33130,6 +33163,34 @@ fn service_downloads_require_a_url_before_consuming_bytes() {
         let layer = s.map().layer(result["layer"].as_u64().unwrap() as u32).unwrap();
         assert_eq!(layer.dataset.source.as_deref(), Some("https://example.org/service"));
     }
+}
+
+/// A WCS coverage whose GeoTIFF gives its band a scale is added in physical units by default, as a
+/// file is, and with its values as stored given `"scaled": false` (#3882).
+#[test]
+fn a_wcs_coverage_is_in_physical_units_unless_asked_not_to_be() {
+    use rustgis_data::raster::cog::{Example, example_with};
+    let bytes = example_with(&Example { size: 16, tile: 16, no_overviews: true, scaled: true, ..Example::default() });
+    let (base, _) = serve_file(bytes, false);
+    let caps = r#"<wcs:Capabilities version="2.0.1" xmlns:wcs="http://www.opengis.net/wcs/2.0" xmlns:ows="http://www.opengis.net/ows/2.0">
+        <ows:ServiceIdentification><ows:Title>Water</ows:Title></ows:ServiceIdentification>
+        <wcs:Contents><wcs:CoverageSummary><wcs:CoverageId>aeti</wcs:CoverageId><ows:Title>AETI</ows:Title>
+          <ows:WGS84BoundingBox><ows:LowerCorner>10 45</ows:LowerCorner><ows:UpperCorner>11 46</ows:UpperCorner></ows:WGS84BoundingBox>
+        </wcs:CoverageSummary></wcs:Contents></wcs:Capabilities>"#;
+    let describe = r#"<CoverageDescriptions><CoverageDescription><Envelope srsName="http://www.opengis.net/def/crs/EPSG/0/4326" axisLabels="Lat Long">
+        <lowerCorner>45 10</lowerCorner><upperCorner>46 11</upperCorner></Envelope></CoverageDescription></CoverageDescriptions>"#;
+    let mut s = Session::new(Project::default());
+    let added = |s: &mut Session, extra: Value| {
+        let mut p = json!({"url": format!("{base}/wcs"), "layer": "aeti", "text": caps, "describe": describe, "bbox": "full"});
+        if let (Some(p), Some(extra)) = (p.as_object_mut(), extra.as_object()) {
+            p.extend(extra.clone());
+        }
+        let r = s.run("service.add", &p).unwrap();
+        let l = s.map().layer(r["layer"].as_u64().unwrap() as u32).unwrap().raster.clone().unwrap();
+        (l.scaled, l.data.unwrap().data_type.clone())
+    };
+    assert_eq!(added(&mut s, json!({})), (true, "Float32".to_string()));
+    assert_eq!(added(&mut s, json!({"scaled": false})), (false, "UInt8".to_string()));
 }
 
 /// A WCS coverage (from a local server) becomes a raster of the view, asked for in EPSG:4326 within
@@ -39808,14 +39869,30 @@ fn scaled_tiff(dir: &std::path::Path, name: &str, values: [f32; 4]) -> std::path
     path
 }
 
+/// A folder of its own for one #3882 test's files, removed when it goes, whether the test passed.
+struct ScaledDir(std::path::PathBuf);
+
+impl Drop for ScaledDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn scaled_dir(name: &str) -> ScaledDir {
+    let d = std::env::temp_dir().join(format!("rustgis-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&d);
+    std::fs::create_dir_all(&d).unwrap();
+    ScaledDir(d)
+}
+
 /// A raster added by path has its band's scale applied by default (28 is 2.8, Float32, said as a
 /// plain notice), keeps it when the project opens again, and keeps its stored values with
 /// `"scaled": false` (said as not applied, with `dropped.scale`); a project saved before RustGIS
 /// applied scales (no `scaled` key) opens with the values as stored. Undo takes the layer away.
 #[test]
 fn a_raster_added_by_path_is_in_physical_units() {
-    let dir = std::env::temp_dir().join(format!("rustgis-scaled-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let guard = scaled_dir("scaled");
+    let dir = guard.0.clone();
     let path = scaled_tiff(&dir, "aeti", [28.0, -9999.0, 46.0, 3.0]);
     let mut s = Session::new(Project::default());
     let pixels = |s: &Session, name: &str| {
@@ -39838,11 +39915,15 @@ fn a_raster_added_by_path_is_in_physical_units() {
     let mut again = Session::new(Project::default());
     again.run("project.openText", &json!({"text": text})).unwrap();
     assert_eq!(pixels(&again, "aeti").2, vec![2.8, -9999.0, 4.6, 0.3]);
-    // Reloaded and repaired, it keeps its units.
+    // Reloaded and repaired, it keeps its units: each reads the file as it is then (rewritten in
+    // between, so neither can pass on what an earlier read held).
+    scaled_tiff(&dir, "aeti", [30.0, -9999.0, 46.0, 3.0]);
     again.run("layer.reloadData", &json!({"layer": "aeti"})).unwrap();
-    assert_eq!(pixels(&again, "aeti"), (true, "Float32".to_string(), vec![2.8, -9999.0, 4.6, 0.3]));
+    assert_eq!(pixels(&again, "aeti"), (true, "Float32".to_string(), vec![3.0, -9999.0, 4.6, 0.3]));
+    scaled_tiff(&dir, "aeti", [32.0, -9999.0, 46.0, 3.0]);
     again.run("layer.repairSource", &json!({"layer": "aeti", "path": path.display().to_string()})).unwrap();
-    assert_eq!(pixels(&again, "aeti"), (true, "Float32".to_string(), vec![2.8, -9999.0, 4.6, 0.3]));
+    assert_eq!(pixels(&again, "aeti"), (true, "Float32".to_string(), vec![3.2, -9999.0, 4.6, 0.3]));
+    scaled_tiff(&dir, "aeti", [28.0, -9999.0, 46.0, 3.0]);
     // One saved without the key opens as stored, and says so.
     let old = text.replace("\"scaled\":true,", "").replace(",\"scaled\":true", "");
     assert!(!old.contains("\"scaled\""));
@@ -39865,7 +39946,6 @@ fn a_raster_added_by_path_is_in_physical_units() {
     // Undo takes the added layer away.
     assert!(s.undo());
     assert!(s.map().layer_by_name("stored").is_none());
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A project saved before RustGIS applied band scales (its raster layer has no `scaled` key, its
@@ -39885,11 +39965,12 @@ fn a_project_saved_before_scales_opens_with_stored_values() {
 }
 
 /// `"scaled"` given for data with no raster bands (a table) is said to be ignored, as a plain
-/// notice; not given, or given for a raster, nothing is said of it (#3882).
+/// notice the interface translates; for a layer file, that it keeps the settings it was saved
+/// with; not given, or given for a raster, nothing is said of it (#3882).
 #[test]
 fn scaled_given_for_a_table_is_said_ignored() {
-    let dir = std::env::temp_dir().join(format!("rustgis-scaled-ignored-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    let guard = scaled_dir("scaled-ignored");
+    let dir = guard.0.clone();
     let csv = dir.join("towns.csv");
     std::fs::write(&csv, "name,x,y\nA,10,45\n").unwrap();
     let tif = scaled_tiff(&dir, "aeti", [28.0, -9999.0, 46.0, 3.0]);
@@ -39898,14 +39979,21 @@ fn scaled_given_for_a_table_is_said_ignored() {
     let mark = s.notice_mark();
     s.run("layer.addData", &json!({"path": csv.display().to_string(), "scaled": false})).unwrap();
     let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("scaled was ignored")).cloned().collect();
-    assert!(said.len() == 1 && said[0].loss().is_none(), "{said:?}");
+    assert!(said.len() == 1 && said[0].loss().is_none() && said[0].localized.is_some(), "{said:?}");
+    assert!(said[0].text.contains("no raster bands"), "{said:?}");
+    // A layer file keeps the settings it was saved with.
+    let layer_file = dir.join("towns.rgislyr");
+    s.run("layer.save", &json!({"layer": "towns", "path": layer_file.display().to_string()})).unwrap();
+    let mark = s.notice_mark();
+    s.run("layer.addData", &json!({"path": layer_file.display().to_string(), "scaled": true})).unwrap();
+    let said: Vec<_> = s.notices_since(mark).iter().filter(|n| n.text.contains("scaled was ignored")).cloned().collect();
+    assert!(said.len() == 1 && said[0].text.contains("layer file keeps the settings it was saved with"), "{said:?}");
     let mark = s.notice_mark();
     s.run("layer.addData", &json!({"path": csv.display().to_string(), "name": "again"})).unwrap();
     assert_eq!(ignored(&s, mark), 0);
     let mark = s.notice_mark();
     s.run("layer.addData", &json!({"path": tif.display().to_string(), "scaled": false})).unwrap();
     assert_eq!(ignored(&s, mark), 0);
-    std::fs::remove_dir_all(&dir).ok();
 }
 
 /// A project with a raster in physical units requires `raster-scaled`, so an older RustGIS, which

@@ -1328,6 +1328,28 @@ pub fn gdal_metadata(descriptions: &[Option<&str>], classes: &[String], waveleng
 mod tests {
     use super::*;
 
+    /// What says a document's scales aren't applied counts those of the bands a raster has (1 to
+    /// `bands`) alone: a scale and an offset that change the values count one each, a band past
+    /// the raster's none, and a document giving only those says nothing.
+    #[test]
+    fn scales_not_applied_are_counted_for_the_bands_a_raster_has() {
+        let pam = parse(
+            r#"<PAMDataset>
+                <PAMRasterBand band="1"><Scale>0.1</Scale></PAMRasterBand>
+                <PAMRasterBand band="2"><Scale>2</Scale><Offset>-5</Offset></PAMRasterBand>
+                <PAMRasterBand band="3"><Scale>0.5</Scale><Offset>1</Offset></PAMRasterBand>
+            </PAMDataset>"#,
+        )
+        .unwrap();
+        let note = pam.not_applied(2, SIDECAR).unwrap();
+        assert_eq!(note.loss, Some(crate::loss::LossCode::DroppedScale));
+        assert!(note.text.contains(": 3 scale or offset(s) not applied"), "{}", note.text);
+        let note = pam.not_applied(3, SIDECAR).unwrap();
+        assert!(note.text.contains(": 5 scale or offset(s) not applied"), "{}", note.text);
+        let past = parse(r#"<PAMDataset><PAMRasterBand band="4"><Scale>0.1</Scale></PAMRasterBand></PAMDataset>"#).unwrap();
+        assert!(past.not_applied(3, SIDECAR).is_none());
+    }
+
     #[test]
     fn band_and_class_names_written_are_read_back() {
         let classes = vec![String::new(), "Floresta & savana".into(), String::new(), "Formação <campestre>".into()];

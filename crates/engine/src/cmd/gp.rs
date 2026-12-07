@@ -4508,10 +4508,19 @@ fn apply_with(
                 match o {
                     OutputLayer::Vector(ds) => layers.push(super::layer::add_dataset(s, ds)),
                     OutputLayer::Raster { name, file_name, bytes } => {
-                        // One unreadable output doesn't undo the others: it's reported instead.
-                        let added = rustgis_data::raster::read_bytes(&file_name, &bytes)
-                            .map_err(|e| format!("{name}: {e}"))
-                            .and_then(|r| super::raster::add_raster(s, &name, rustgis_map::RasterLayer::from_bytes(r, file_name, bytes)));
+                        // One unreadable output doesn't undo the others: it's reported instead. In
+                        // physical units, as a file added is: a GeoTIFF a program or a plugin wrote
+                        // may give its bands a scale (built-in tools write theirs in physical units).
+                        // Scaled where it is decoded, as it lands, in place on its bands.
+                        let added =
+                            rustgis_data::raster::read_bytes(&file_name, &bytes).map_err(|e| format!("{name}: {e}")).and_then(|mut r| {
+                                rustgis_map::raster::physical_units(&mut r, true);
+                                super::raster::add_raster(
+                                    s,
+                                    &name,
+                                    rustgis_map::RasterLayer::from_bytes(r, file_name, bytes).with_scaled(true),
+                                )
+                            });
                         match added {
                             Ok(v) => {
                                 if let Some(id) = v.get("layer").and_then(Value::as_u64).and_then(|id| u32::try_from(id).ok()) {
@@ -5468,6 +5477,51 @@ mod file_tests {
         std::fs::write(&other, b"part").unwrap();
         assert!(!names_file(&root.join("roads.shp").to_string_lossy(), &other.canonicalize().unwrap()));
         std::fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A tool's raster output whose GeoTIFF gives its band a scale (a GeoLibre program's, a
+    /// plugin's) is added in physical units, as a file is, and its project then requires
+    /// `raster-scaled` and opens again in them; one without a scale is added as it is and requires
+    /// nothing more (#3882).
+    #[test]
+    fn a_tool_raster_output_is_in_physical_units() {
+        use rustgis_data::raster::cog::{Example, example_with};
+        let land = |scaled: bool| {
+            let mut s = Session::new(crate::Project::default());
+            s.registry.commands.push(C::new("test.applyRaster", "Raster tool", "Test", |s, p| {
+                let scaled = p["scaled"].as_bool().unwrap_or(false);
+                let bytes = example_with(&Example { size: 16, tile: 16, no_overviews: true, scaled, ..Example::default() });
+                apply(
+                    s,
+                    Ran { name: "Raster tool".into(), id: "rasterTool".into(), command: None, started: 1000 },
+                    p.clone(),
+                    Ok(rustgis_analysis::ToolResult {
+                        losses: Vec::new(),
+                        output: Output::Layers(vec![rustgis_analysis::OutputLayer::Raster {
+                            name: "aeti".into(),
+                            file_name: "aeti.tif".into(),
+                            bytes,
+                        }]),
+                        messages: Vec::new(),
+                    }),
+                    3,
+                )
+            }));
+            let mark = s.notice_mark();
+            s.run("test.applyRaster", &json!({"scaled": scaled})).unwrap();
+            let r = s.map().layer_by_name("aeti").and_then(|l| l.raster.clone()).unwrap();
+            let not_applied = s.notices_since(mark).iter().any(|n| n.loss() == Some(rustgis_data::loss::LossCode::DroppedScale));
+            let requires =
+                serde_json::to_value(&s.project).unwrap()["requires"].as_array().is_some_and(|r| r.contains(&json!("raster-scaled")));
+            // Opened again, it reads its copy in the same units.
+            let mut again = Session::new(crate::Project::default());
+            again.run("project.openText", &json!({"text": serde_json::to_string(&s.project).unwrap()})).unwrap();
+            let reopened = again.map().layer_by_name("aeti").and_then(|l| l.raster.clone()).and_then(|r| r.data).unwrap();
+            assert_eq!(reopened.data_type, r.data.as_ref().unwrap().data_type);
+            (r.data.unwrap().data_type.clone(), not_applied, requires)
+        };
+        assert_eq!(land(true), ("Float32".to_string(), false, true));
+        assert_eq!(land(false), ("UInt8".to_string(), false, false));
     }
 
     #[cfg(not(target_arch = "wasm32"))]

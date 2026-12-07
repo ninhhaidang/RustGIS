@@ -534,7 +534,7 @@ select.layerFromSelection layer?
 select.rows layer? rows mode?
 select.switch layer?
 select.zoomTo
-service.add url type? layer name? time? text? documents? source_url? describe? tiles? bbox? full where? connection? anonymous?
+service.add url type? layer name? time? text? documents? source_url? describe? tiles? bbox? full where? connection? anonymous? scaled?
 service.coverage url type? layer text? documents? source_url? describe? bbox? connection? anonymous?
 service.group group? layer? name? expanded? visible? remove?
 service.groupPlan url? type? name? group? layer? sourceOnly? text? documents? connection? anonymous?

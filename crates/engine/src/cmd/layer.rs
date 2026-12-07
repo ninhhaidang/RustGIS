@@ -2253,9 +2253,10 @@ pub(crate) fn dbf_encoding(p: &Value) -> Result<Option<std::borrow::Cow<'_, str>
     }
 }
 
+/// Says `"encoding"` was ignored, when it is given, in text the interface translates.
 pub(crate) fn dbf_encoding_ignored(s: &mut Session, encoding: Option<&str>) {
     if encoding.is_some() {
-        s.notify("encoding was ignored because the data has no Shapefile or dBASE text", false);
+        s.notify_text(crate::notice_text::NoticeText::term("encoding was ignored because the data has no Shapefile or dBASE text"), false);
     }
 }
 
@@ -2263,10 +2264,21 @@ pub(crate) fn dbf_encoding_ignored(s: &mut Session, encoding: Option<&str>) {
 /// tile archive).
 pub(crate) const SCALED_NO_BANDS: &str = "scaled was ignored because the data has no raster bands to scale";
 
-/// Says `"scaled"` was ignored, when it is given, and why ([`SCALED_NO_BANDS`]).
-pub(crate) fn scaled_ignored(s: &mut Session, p: &Value, why: &str) {
+/// Why `"scaled"` does nothing for a layer file (`.rgislyr`): its layers keep their own setting.
+pub(crate) const SCALED_LAYER_FILE: &str = "scaled was ignored because a layer file keeps the settings it was saved with";
+
+/// Why `"scaled"` does nothing for the file or upload `name` that has no raster bands to scale:
+/// a layer file's layers keep their own ([`SCALED_LAYER_FILE`]), anything else has none
+/// ([`SCALED_NO_BANDS`]).
+pub(crate) fn scaled_ignored_because(name: &str) -> &'static str {
+    if name.to_ascii_lowercase().ends_with(".rgislyr") { SCALED_LAYER_FILE } else { SCALED_NO_BANDS }
+}
+
+/// Says `"scaled"` was ignored, when it is given, and why ([`SCALED_NO_BANDS`]), in text the
+/// interface translates.
+pub(crate) fn scaled_ignored(s: &mut Session, p: &Value, why: &'static str) {
     if p.get("scaled").is_some_and(|v| !v.is_null()) {
-        s.notify(why, false);
+        s.notify_text(crate::notice_text::NoticeText::term(why), false);
     }
 }
 
@@ -2396,7 +2408,7 @@ fn add_data_file(s: &mut Session, p: &Value) -> CmdResult {
     if zarr {
         scaled_ignored(s, p, "scaled was ignored because a Zarr store's scale and offset are always applied");
     } else if photo || !(rustgis_data::raster::is_raster_name(path) || gdal) {
-        scaled_ignored(s, p, SCALED_NO_BANDS);
+        scaled_ignored(s, p, scaled_ignored_because(path));
     }
     if photo {
         let name = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(PHOTOS).to_string();
@@ -7006,8 +7018,8 @@ pub(crate) fn cog_tile_losses(info: &crate::render::rustgis_tiles::cog::Info) ->
         .is_some_and(|d| d.bands.iter().any(|b| b.description.is_some() || !b.categories.is_empty() || b.wavelength.is_some()));
     let mut said: Vec<rustgis_data::loss::Note> = l.lost.to_vec();
     said.extend(l.described.iter().flat_map(|d| d.lost.iter().map(|x| x.clone().prefixed(rustgis_data::raster::pam::GDAL_METADATA))));
-    // Its tiles are drawn as stored: a band scale its header gives isn't applied.
-    said.extend(l.described.as_ref().and_then(|d| d.not_applied(l.bands, rustgis_data::raster::pam::GDAL_METADATA)));
+    // Its tiles are drawn as stored: a band scale its header or its sidecar gives isn't applied.
+    said.extend(rustgis_data::raster::cog::scales_not_applied(l));
     if named {
         said.push(rustgis_data::loss::Note::plain(
             "drawn in place without its band names, class names or wavelengths: a window (\"bbox\") reads them",

@@ -1716,8 +1716,11 @@ number keep their stored values, and that is said. `"scaled": false` on Add Data
 `layer.addUrl` keeps the stored values. A raster read in place (a cloud-optimised GeoTIFF by its
 address, a large tiled GeoTIFF on this computer) is scaled too: its overview, the map, identify,
 spectral profiles and the tools that read its file all give the values in physical units, and a
-window of one (`"bbox"`) is scaled as well. A dated series, a data cube's file and embeddings, drawn
-as tile layers, keep their stored values, and say so. A raster in a project saved before RustGIS
+window of one (`"bbox"`) is scaled as well. A raster from a web service (Add Service Layer: a
+GeoTIFF answer or a WCS coverage) and a raster a geoprocessing tool, a GeoLibre tool or a plugin
+makes are scaled in the same way; `"scaled": false` on `service.add` keeps a service's stored values.
+A dated series, a data cube's file and embeddings, drawn as tile layers, keep their stored values,
+and say so. A raster in a project saved before RustGIS
 applied scales (to a raster read in place, before it applied them to those) opens as it was, with
 its stored values. A Zarr store's CF
 `scale_factor` and `add_offset` are applied as it is read, as before, whatever `"scaled"` says.

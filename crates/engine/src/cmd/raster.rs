@@ -1571,7 +1571,7 @@ pub(crate) fn add_named_bytes_read(
     // `"scaled"` is for a raster's bands: said ignored for anything else.
     let photo = !scan && rustgis_data::photo::is_photo_name(&name);
     if photo || !(raster::is_jpeg2000_name(&name) || raster::is_raster_name(&name)) {
-        super::layer::scaled_ignored(s, p, super::layer::SCALED_NO_BANDS);
+        super::layer::scaled_ignored(s, p, super::layer::scaled_ignored_because(&name));
     }
     if photo {
         let layer = ps(p, "name").map(str::trim).filter(|n| !n.is_empty()).unwrap_or(super::layer::PHOTOS).to_string();

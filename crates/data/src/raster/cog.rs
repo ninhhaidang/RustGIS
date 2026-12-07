@@ -884,6 +884,21 @@ pub fn tile_scalings(layout: &Layout, sidecar: Option<&super::pam::Pam>) -> Vec<
         .collect()
 }
 
+/// What says the scales and offsets a file read in place gives its bands aren't applied, for a
+/// raster whose tiles are drawn as stored (a tile layer): its own GDAL metadata's
+/// ([`super::pam::GDAL_METADATA`]) and its `.aux.xml` sidecar's ([`super::pam::SIDECAR`]), a band
+/// the sidecar gives a scale counted once, as the sidecar's, since it replaces the file's.
+pub fn scales_not_applied(layout: &Layout) -> Vec<crate::loss::Note> {
+    let sidecar = layout.sidecar.as_deref();
+    // The file's own, but for the bands the sidecar gives a scale or offset of its own.
+    let own = layout.described.as_ref().map(|d| super::pam::Pam {
+        bands: d.bands.iter().filter(|b| sidecar.and_then(|p| p.band(b.band)).is_none_or(|s| !s.gives_scale())).cloned().collect(),
+        ..super::pam::Pam::default()
+    });
+    let own = own.and_then(|d| d.not_applied(layout.bands, super::pam::GDAL_METADATA));
+    own.into_iter().chain(sidecar.and_then(|p| p.not_applied(layout.bands, super::pam::SIDECAR))).collect()
+}
+
 /// [`tile_scalings`] of a file read in place, with the `.aux.xml` sidecar its layout was read
 /// with (if any): the scale and offset each band's values are put in physical units with, as a
 /// raster read whole from the file is.
@@ -1402,6 +1417,36 @@ pub fn example_with(e: &Example) -> Vec<u8> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+
+    /// A file drawn as stored says its scales aren't applied whether its GDAL metadata or its
+    /// `.aux.xml` sidecar gives them, a band both give counted once, as the sidecar's; one with
+    /// none says nothing.
+    #[test]
+    fn scales_not_applied_include_a_sidecars() {
+        let bytes = example_with(&Example { size: 16, tile: 16, no_overviews: true, bands: 2, scaled: true, ..Example::default() });
+        let header = Sparse::default().with(0, bytes);
+        let layout = |pam: Option<&str>| {
+            let pam = pam.and_then(super::super::pam::parse);
+            let Parse::Done(l) = layout_with_pam(&header, pam.as_ref()).unwrap() else { panic!("a layout") };
+            l
+        };
+        let texts = |l: &Layout| scales_not_applied(l).into_iter().map(|n| (n.loss, n.text)).collect::<Vec<_>>();
+        let drop = Some(crate::loss::LossCode::DroppedScale);
+        // Its own metadata alone (band 1's 0.1).
+        let own = texts(&layout(None));
+        assert!(own.len() == 1 && own[0].0 == drop && own[0].1.starts_with(super::super::pam::GDAL_METADATA), "{own:?}");
+        // A sidecar scaling band 2 too: band 1's said as its own, band 2's as the sidecar's.
+        let both = texts(&layout(Some(r#"<PAMDataset><PAMRasterBand band="2"><Scale>2</Scale></PAMRasterBand></PAMDataset>"#)));
+        assert_eq!(both.len(), 2, "{both:?}");
+        assert!(both.iter().any(|(c, t)| *c == drop && t.starts_with(super::super::pam::SIDECAR) && t.contains(": 1 scale")), "{both:?}");
+        // A sidecar scaling band 1 replaces the file's: counted once, as the sidecar's.
+        let over = texts(&layout(Some(r#"<PAMDataset><PAMRasterBand band="1"><Scale>0.5</Scale></PAMRasterBand></PAMDataset>"#)));
+        assert!(over.len() == 1 && over[0].1.starts_with(super::super::pam::SIDECAR), "{over:?}");
+        // None anywhere: nothing said.
+        let plain = Sparse::default().with(0, example_with(&Example { size: 16, tile: 16, no_overviews: true, ..Example::default() }));
+        let Parse::Done(l) = layout_with_pam(&plain, None).unwrap() else { panic!("a layout") };
+        assert!(scales_not_applied(&l).is_empty());
+    }
 
     #[test]
     fn cog_scan_retains_a_usable_layout_when_an_optional_tag_is_malformed() {
