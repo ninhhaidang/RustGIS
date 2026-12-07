@@ -236,7 +236,10 @@ mod tests {
         use rustgis_data::formats::by_extension;
 
         for ext in READ {
-            assert!(by_extension(ext).is_some(), "the read policy names unknown format .{ext}");
+            assert!(
+                by_extension(ext).is_some_and(|format| format.reads_natively()),
+                "the read policy names a format without a native reader .{ext}"
+            );
         }
         for ext in DATA {
             assert!(by_extension(ext).and_then(|format| format.write).is_some(), "the write policy names unwritable format .{ext}");

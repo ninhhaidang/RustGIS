@@ -1,7 +1,7 @@
 //! Vector format capabilities shared by the readers, exporters and file pickers.
 //! Read adapters distinguish the contents of container formats.
 
-use crate::io::vector_read::{self, FirstLayer, LayerReader};
+use crate::io::vector_read::{self, FirstLayer, Reader};
 
 /// How a writer records an output coordinate system.
 #[derive(Clone, Copy)]
@@ -51,6 +51,13 @@ const TEXT: Write = Write { dialog_order: None, web: true, streamed: true, featu
 
 const BINARY: Write = Write { dialog_order: None, web: true, streamed: true, feature_at_a_time: false, crs: CrsSupport::Definition };
 
+#[derive(Clone, Copy)]
+pub(crate) enum ReadBackend {
+    Native(Reader),
+    Gdal,
+    DuckDb,
+}
+
 /// A vector format RustGIS reads.
 pub struct Format {
     pub name: &'static str,
@@ -59,7 +66,7 @@ pub struct Format {
     pub companions: &'static [&'static str],
     /// A name alone selects the multi-layer reader (some others need a content check).
     pub multi_layer_name: bool,
-    pub(crate) layer_reader: Option<LayerReader>,
+    pub(crate) read: Option<ReadBackend>,
     pub write: Option<Write>,
     /// The extension normally opens through a windowed provider.
     pub source: bool,
@@ -70,12 +77,19 @@ pub struct Format {
     pub batch: bool,
 }
 
+impl Format {
+    /// Whether RustGIS reads the format without an external program.
+    pub const fn reads_natively(&self) -> bool {
+        matches!(self.read, Some(ReadBackend::Native(_)))
+    }
+}
+
 const READ: Format = Format {
     name: "",
     extensions: &[],
     companions: &[],
     multi_layer_name: false,
-    layer_reader: None,
+    read: None,
     write: None,
     source: false,
     ask_link: false,
@@ -90,6 +104,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "GeoJSON",
         extensions: &["geojson"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::geojson, FirstLayer::Bytes).with_path(vector_read::geojson_path))),
         write: Some(Write { dialog_order: Some(0), ..TEXT }),
         ask_link: true,
         linked_files: LinkedFiles::Single,
@@ -99,7 +114,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "JSON",
         extensions: &["json"],
-        layer_reader: Some(LayerReader::new(vector_read::json, FirstLayer::JsonText)),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::json, FirstLayer::Bytes).with_path(vector_read::json_path))),
         write: Some(TEXT),
         linked_files: LinkedFiles::Single,
         batch: true,
@@ -108,33 +123,54 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "CSV",
         extensions: &["csv"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::delimited, FirstLayer::Bytes).with_path(vector_read::delimited_path))),
         write: Some(Write { dialog_order: Some(5), crs: CrsSupport::Coordinates, ..TEXT }),
         batch: true,
         ..READ
     },
-    Format { name: "Delimited text", extensions: &["tsv", "txt", "dat"], ..READ },
-    Format { name: "Gzip", extensions: &["gz"], ..READ },
+    Format {
+        name: "Delimited text",
+        extensions: &["tsv", "txt", "dat"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::delimited, FirstLayer::Bytes).with_path(vector_read::delimited_path))),
+        ..READ
+    },
+    Format {
+        name: "Gzip",
+        extensions: &["gz"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::gzip, FirstLayer::Bytes).with_path(vector_read::gzip_path))),
+        ..READ
+    },
     Format {
         name: "Shapefile",
         extensions: &["shp"],
+        read: Some(ReadBackend::Native(Reader::path_only(
+            vector_read::shp_path,
+            "shp on its own: add it together with its .dbf, which it needs, and its .shx and .prj if it has them (pick or drop them at once), or add them zipped",
+        ))),
         companions: &["dbf", "shx", "prj", "cpg", "cst"],
         write: Some(Write { dialog_order: Some(3), ..BINARY }),
         ask_link: true,
         batch: true,
         ..READ
     },
-    Format { name: "dBASE", extensions: &["dbf"], companions: &["cst"], ..READ },
+    Format {
+        name: "dBASE",
+        extensions: &["dbf"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::dbf, FirstLayer::Bytes).with_path(vector_read::dbf_path))),
+        companions: &["cst"],
+        ..READ
+    },
     Format {
         name: "ZIP",
         extensions: &["zip"],
-        layer_reader: Some(LayerReader::new(vector_read::zip, FirstLayer::Bytes)),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::zip, FirstLayer::Bytes))),
         write: Some(Write { streamed: false, ..BINARY }),
         ..LAYERS
     },
     Format {
         name: "KML",
         extensions: &["kml"],
-        layer_reader: Some(LayerReader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame()),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame())),
         write: Some(Write { dialog_order: Some(6), ..TEXT }),
         batch: true,
         ..LAYERS
@@ -142,7 +178,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "KMZ",
         extensions: &["kmz"],
-        layer_reader: Some(LayerReader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame()),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::kml, FirstLayer::Bytes).added_on_frame())),
         write: Some(Write { dialog_order: Some(7), ..TEXT }),
         batch: true,
         ..LAYERS
@@ -150,7 +186,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "GPX",
         extensions: &["gpx"],
-        layer_reader: Some(LayerReader::new(vector_read::gpx, FirstLayer::Bytes)),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::gpx, FirstLayer::Bytes))),
         write: Some(Write { dialog_order: Some(8), ..TEXT }),
         batch: true,
         ..LAYERS
@@ -158,6 +194,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "GeoPackage",
         extensions: &["gpkg"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::provider, FirstLayer::Bytes).with_path(vector_read::provider_path))),
         write: Some(Write { dialog_order: Some(1), web: false, ..BINARY }),
         linked_files: LinkedFiles::GeoPackage,
         source: true,
@@ -168,6 +205,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "GeoParquet",
         extensions: &["parquet", "geoparquet"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::provider, FirstLayer::Bytes).with_path(vector_read::provider_path))),
         write: Some(Write { dialog_order: Some(2), crs: CrsSupport::Epsg, ..BINARY }),
         source: true,
         ask_link: true,
@@ -178,6 +216,7 @@ pub const FORMATS: &[Format] = &[
     Format {
         name: "FlatGeobuf",
         extensions: &["fgb"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::provider, FirstLayer::Bytes).with_path(vector_read::provider_path))),
         write: Some(Write { dialog_order: Some(4), ..BINARY }),
         source: true,
         ask_link: true,
@@ -185,37 +224,100 @@ pub const FORMATS: &[Format] = &[
         batch: true,
         ..READ
     },
-    Format { name: "Excel", extensions: &["xlsx", "xlsm", "xlsb", "xls"], ..READ },
-    Format { name: "OpenDocument Spreadsheet", extensions: &["ods"], ..READ },
+    Format {
+        name: "Excel",
+        extensions: &["xlsx", "xlsm", "xlsb", "xls"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::workbook, FirstLayer::GeneralOnly))),
+        ..READ
+    },
+    Format {
+        name: "OpenDocument Spreadsheet",
+        extensions: &["ods"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::workbook, FirstLayer::GeneralOnly))),
+        ..READ
+    },
     Format {
         name: "GeoRSS",
         extensions: &["rss", "atom", "georss"],
-        layer_reader: Some(LayerReader::new(vector_read::georss, FirstLayer::LayersOnly).added_on_frame()),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::georss, FirstLayer::LayersOnly).added_on_frame())),
         ..LAYERS
     },
     Format {
         name: "LandXML",
         extensions: &["landxml"],
-        layer_reader: Some(LayerReader::new(vector_read::landxml, FirstLayer::LayersOnly).added_on_frame()),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::landxml, FirstLayer::LayersOnly).added_on_frame())),
         ..LAYERS
     },
-    Format { name: "XML", extensions: &["xml"], layer_reader: Some(LayerReader::new(vector_read::xml, FirstLayer::CityGmlXml)), ..LAYERS },
-    Format { name: "GML", extensions: &["gml"], layer_reader: Some(LayerReader::new(vector_read::gml, FirstLayer::Bytes)), ..LAYERS },
-    Format { name: "DXF", extensions: &["dxf"], layer_reader: Some(LayerReader::new(vector_read::dxf, FirstLayer::Bytes)), ..LAYERS },
-    Format { name: "MapInfo", extensions: &["mif"], companions: &["mid"], ..READ },
-    Format { name: "PBF", extensions: &["pbf"], layer_reader: Some(LayerReader::new(vector_read::pbf, FirstLayer::Bytes)), ..LAYERS },
+    Format {
+        name: "XML",
+        extensions: &["xml"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::xml, FirstLayer::CityGmlXml))),
+        ..LAYERS
+    },
+    Format {
+        name: "GML",
+        extensions: &["gml"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::gml, FirstLayer::Bytes))),
+        ..LAYERS
+    },
+    Format {
+        name: "DXF",
+        extensions: &["dxf"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::dxf, FirstLayer::Bytes))),
+        ..LAYERS
+    },
+    Format {
+        name: "MapInfo",
+        extensions: &["mif"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::mif, FirstLayer::Bytes).with_path(vector_read::mif_path))),
+        companions: &["mid"],
+        ..READ
+    },
+    Format {
+        name: "PBF",
+        extensions: &["pbf"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::pbf, FirstLayer::Bytes))),
+        ..LAYERS
+    },
     Format {
         name: "TopoJSON",
         extensions: &["topojson"],
-        layer_reader: Some(LayerReader::new(vector_read::topojson, FirstLayer::Bytes)),
+        read: Some(ReadBackend::Native(Reader::new(vector_read::topojson, FirstLayer::Bytes))),
         ..LAYERS
     },
-    Format { name: "LiDAR", extensions: &["las", "laz"], source: true, linked_files: LinkedFiles::Single, ..READ },
+    Format {
+        name: "LiDAR",
+        extensions: &["las", "laz"],
+        read: Some(ReadBackend::Native(Reader::new(vector_read::lidar, FirstLayer::Bytes).with_path(vector_read::lidar_path))),
+        source: true,
+        linked_files: LinkedFiles::Single,
+        ..READ
+    },
+    Format { name: "DWG", extensions: &["dwg"], read: Some(ReadBackend::Gdal), ..READ },
+    Format { name: "File Geodatabase", extensions: &["gdb"], read: Some(ReadBackend::Gdal), ..READ },
+    Format { name: "MapInfo TAB", extensions: &["tab"], read: Some(ReadBackend::Gdal), ..READ },
+    Format { name: "OpenStreetMap XML", extensions: &["osm"], read: Some(ReadBackend::Gdal), ..READ },
+    Format { name: "GeoJSON Sequence", extensions: &["geojsonl", "geojsons"], read: Some(ReadBackend::Gdal), ..READ },
+    Format { name: "GMT", extensions: &["gmt"], read: Some(ReadBackend::Gdal), ..READ },
+    Format { name: "DuckDB", extensions: &["duckdb", "ddb"], read: Some(ReadBackend::DuckDb), ..READ },
 ];
 
 /// Looks up a lowercase extension without the leading dot.
 pub fn by_extension(ext: &str) -> Option<&'static Format> {
     FORMATS.iter().find(|format| format.extensions.contains(&ext))
+}
+
+/// Companion files keep belonging to their primary format when named on their own.
+pub(crate) fn is_companion(ext: &str) -> bool {
+    FORMATS.iter().any(|format| format.companions.contains(&ext))
+}
+
+/// Guesses a native vector extension from the supplied bytes.
+pub(crate) fn sniff_native_vector(bytes: &[u8]) -> Option<&'static str> {
+    let ext = crate::io::sniff_extension(bytes)?;
+    // An unnamed JSON document might be GeoJSON, TopoJSON or CityJSON.
+    let ext = if ext == "geojson" { "json" } else { ext };
+    by_extension(ext).filter(|format| format.reads_natively()).map(|_| ext)
 }
 
 #[derive(Clone, Copy)]
@@ -224,12 +326,20 @@ pub(crate) enum ExtensionList {
     Projected,
     Source,
     Streamed,
+    #[cfg(not(target_arch = "wasm32"))]
+    Gdal,
+    #[cfg(not(target_arch = "wasm32"))]
+    DuckDb,
 }
 
 impl ExtensionList {
     const fn includes(self, format: &Format) -> bool {
         match self {
-            Self::Readable => true,
+            Self::Readable => format.reads_natively(),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::Gdal => matches!(format.read, Some(ReadBackend::Gdal)),
+            #[cfg(not(target_arch = "wasm32"))]
+            Self::DuckDb => matches!(format.read, Some(ReadBackend::DuckDb)),
             Self::Projected => match format.write {
                 Some(write) => write.crs.records_system(),
                 None => false,

@@ -16,7 +16,8 @@ use crate::{Coord, DataError, Dataset, Field, FieldType, Geometry, GeometryType,
 pub use crate::dbf::{CPG_SPELLINGS, DBF_SPELLINGS};
 
 pub(crate) mod vector_read;
-use vector_read::{FirstLayer, ReadInput, layer_reader};
+use vector_read::Mode;
+pub use vector_read::{ReadInput, ReadOptions, ReadSource, read};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod shapefile_export;
@@ -258,13 +259,7 @@ fn read_city_member(file_name: &str, bytes: &[u8], crs: Option<Crs>) -> Result<V
 /// LandXML, RSS, Atom, GeoRSS, XML that isn't a city model) stays within [`BYTES_FLOOR`], as
 /// before #2408; the others take [`max_bytes`].
 pub fn read_layers(file_name: &str, bytes: &[u8]) -> Result<Vec<LayerRead>> {
-    read_layers_inner(file_name, bytes, true, None)
-}
-
-/// Keeps the loose-file GML fallback off when reading archive members.
-fn read_layers_inner(file_name: &str, bytes: &[u8], gml_application_members: bool, encoding: Option<&str>) -> Result<Vec<LayerRead>> {
-    let input = ReadInput { gml_application_members, ..ReadInput::new(file_name, bytes, encoding) };
-    vector_read::read(&input)
+    vector_read::read_named(ReadInput::bytes(file_name, bytes), Mode::Layers)
 }
 
 /// The extension of a file from its first bytes, for a download whose address doesn't say:
@@ -319,19 +314,6 @@ pub fn sniff_extension(bytes: &[u8]) -> Option<&'static str> {
     })
 }
 
-/// The first layer of a file holding several ([`read_layers`]), saying what else it holds.
-fn first_layer(file_name: &str, bytes: &[u8], encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
-    let layers = read_layers_inner(file_name, bytes, true, encoding)?;
-    let rest: Vec<String> = layers.iter().skip(1).map(|l| l.dataset.name.clone()).collect();
-    let first = layers.into_iter().next().ok_or_else(|| DataError::Format(format!("{file_name}: empty")))?;
-    let mut first = (first.dataset, first.report);
-    if !rest.is_empty() {
-        let leaf = Path::new(file_name).file_name().and_then(|n| n.to_str()).unwrap_or(file_name);
-        first.1.messages.push(format!("{leaf}: read its first layer; it also holds {}", rest.join(", ")));
-    }
-    Ok(first)
-}
-
 /// Reads vector data held in memory (a browser upload or a drop), choosing the reader by the
 /// file name's extension. A Shapefile needs its sidecar files, so it comes zipped (`.zip`, whose
 /// first layer is read).
@@ -341,64 +323,12 @@ pub fn read_bytes(file_name: &str, bytes: &[u8]) -> Result<(Dataset, ReadReport)
 
 /// Reads an upload, optionally choosing the encoding for dBASE text in a table or ZIP.
 pub fn read_bytes_with_encoding(file_name: &str, bytes: &[u8], encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
-    let path = Path::new(file_name);
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let max = max_bytes();
-    if bytes.len() as u64 > max {
-        return Err(DataError::Format(file_size_error(file_name, max)));
-    }
-    if layer_reader(&ext).is_some_and(|reader| reader.first.accepts(file_name, bytes)) {
-        return first_layer(file_name, bytes, encoding);
-    }
-    read_single_bytes(file_name, bytes, encoding, &ext)
+    vector_read::first(ReadInput::bytes(file_name, bytes).with_encoding(encoding))
 }
 
-fn read_single_bytes(file_name: &str, bytes: &[u8], encoding: Option<&str>, ext: &str) -> Result<(Dataset, ReadReport)> {
-    let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
-    let text = || std::str::from_utf8(bytes).map_err(|_| DataError::Format(format!("{file_name} is not UTF-8 text")));
-    let mut out = match ext {
-        "geojson" => read_geojson(text()?, name)?,
-        "csv" | "tsv" | "txt" | "dat" => read_delimited_bytes(file_name, bytes, &CsvOptions::default())?,
-        "gz" => read_gzip_text(bytes, file_name, &CsvOptions::default())?,
-        // A MIF without its .mid (an upload of the one file): no attributes.
-        "mif" => crate::mapinfo::read_bytes(bytes, None, name)?,
-        // Picked or dropped with its .dbf, a Shapefile comes zipped (`gather_shapefiles`).
-        "shp" => {
-            return Err(DataError::Unsupported(
-                "shp on its own: add it together with its .dbf, which it needs, and its .shx and .prj if it has them (pick or drop them at once), or add them zipped".into(),
-            ));
-        }
-        "dbf" => read_dbf(bytes.to_vec(), None, name, &mut csv_memory_budget(), encoding)?,
-        "shx" | "prj" | "cpg" => {
-            return Err(DataError::Unsupported(format!("{ext} on its own: it is part of a Shapefile; add it together with its .shp")));
-        }
-        "las" | "laz" => crate::lidar::read_bytes(bytes, name, None)?,
-        // A copy, since only borrowed bytes are given; `read_owned` takes them without one.
-        e if crate::source::EXTENSIONS.contains(&e) => return read_owned(file_name, bytes.to_vec()),
-        other => return Err(DataError::Unsupported(other.to_string())),
-    };
-    out.0.source = Some(file_name.to_string());
-    Ok(out)
-}
-
-/// Reads a GeoPackage, GeoParquet, FlatGeobuf or LAS/LAZ held in memory without copying it
-/// (other types go to [`read_bytes`]).
+/// Reads owned vector bytes, letting a provider take the allocation if it needs to retain them.
 pub fn read_owned(file_name: &str, bytes: Vec<u8>) -> Result<(Dataset, ReadReport)> {
-    if !crate::source::is_source_name(file_name) {
-        return read_bytes(file_name, &bytes);
-    }
-    let max = max_bytes();
-    if bytes.len() as u64 > max {
-        return Err(DataError::Format(file_size_error(file_name, max)));
-    }
-    let mut out = if crate::lidar::is_lidar_name(file_name) {
-        let name = Path::new(file_name).file_stem().and_then(|s| s.to_str()).unwrap_or("layer");
-        crate::lidar::read_bytes(&bytes, name, None)?
-    } else {
-        crate::source::materialize(crate::source::open_bytes(file_name, bytes, None)?.as_ref())?
-    };
-    out.0.source = Some(file_name.to_string());
-    Ok(out)
+    vector_read::first(ReadInput::owned(file_name, bytes))
 }
 
 /// Reads a vector file by extension.
@@ -408,76 +338,7 @@ pub fn read_path(path: &Path) -> Result<(Dataset, ReadReport)> {
 
 /// Reads a vector file, optionally overriding the dBASE encoding of a loose or zipped Shapefile or table.
 pub fn read_path_with_encoding(path: &Path, encoding: Option<&str>) -> Result<(Dataset, ReadReport)> {
-    if let Some(shp) = shapefile_for_dbf(path) {
-        return read_path_with_encoding(&shp, encoding);
-    }
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let name = path.file_stem().and_then(|s| s.to_str()).unwrap_or("layer").to_string();
-    let first = layer_reader(&ext).map(|reader| reader.first);
-    let mut out = match ext.as_str() {
-        "geojson" => {
-            check_size(path)?;
-            read_geojson(&crate::provenance::read_to_string(path)?, &name)?
-        }
-        _ if matches!(first, Some(FirstLayer::JsonText)) => {
-            check_size(path)?;
-            let text = crate::provenance::read_to_string(path)?;
-            let leaf = path.file_name().and_then(|n| n.to_str()).unwrap_or("layer.json");
-            if is_cityjson(leaf, text.as_bytes()) || crate::topojson::looks_like_topojson(&text) {
-                first_layer(leaf, text.as_bytes(), None)?
-            } else {
-                read_geojson(&text, &name)?
-            }
-        }
-        "csv" | "tsv" | "txt" | "dat" => {
-            check_size(path)?;
-            let leaf = path.file_name().and_then(|n| n.to_str()).unwrap_or("layer.csv");
-            read_delimited_bytes(leaf, &crate::provenance::read(path)?, &CsvOptions::default())?
-        }
-        "gz" => {
-            check_size(path)?;
-            read_gzip_text(std::io::BufReader::new(crate::provenance::open(path)?), &path.display().to_string(), &CsvOptions::default())?
-        }
-        "dbf" => {
-            check_size(path)?;
-            let mut notes = crate::loss::Notes::new();
-            let bytes = std::fs::read(path)?;
-            let ldid = bytes.get(29).copied().unwrap_or(0);
-            let cpg = crate::dbf::cpg_for_read(path, ldid, encoding, &mut notes)?;
-            let (ds, mut report) = read_dbf(bytes, cpg.as_deref(), &name, &mut csv_memory_budget(), encoding)?;
-            report.messages.extend(notes.prefixed(&name));
-            (ds, report)
-        }
-        "shp" => read_shapefile_with_encoding(path, &name, None, encoding)?,
-        _ if let Some(first @ (FirstLayer::Bytes | FirstLayer::CityGmlXml)) = first => {
-            check_size(path)?;
-            let file_name = path.display().to_string();
-            let bytes = crate::provenance::read(path)?;
-            if !first.accepts(&file_name, &bytes) {
-                return Err(DataError::Unsupported(ext));
-            }
-            read_bytes_with_encoding(&file_name, &bytes, encoding)?
-        }
-        // With its .mid beside it (spelt mid, MID or Mid).
-        "mif" => {
-            check_size(path)?;
-            let mid = ["mid", "MID", "Mid"].iter().map(|e| path.with_extension(e)).find(|p| p.is_file());
-            let mid = match mid {
-                Some(m) => {
-                    check_size(&m)?;
-                    Some(crate::provenance::read(m)?)
-                }
-                None => None,
-            };
-            crate::mapinfo::read_bytes(&crate::provenance::read(path)?, mid.as_deref(), &name)?
-        }
-        "las" | "laz" => crate::lidar::read(std::io::BufReader::new(crate::provenance::open(path)?), &name, None)?,
-        // Read in place by a provider, so there's no size cap on the file, only on the features.
-        e if crate::source::EXTENSIONS.contains(&e) => crate::source::materialize(crate::source::open_path(path, None)?.as_ref())?,
-        other => return Err(DataError::Unsupported(other.to_string())),
-    };
-    out.0.source = Some(path.display().to_string());
-    Ok(out)
+    vector_read::first(ReadInput::path(path).with_encoding(encoding))
 }
 
 /// Refuses an oversized file before any attempt to read it into memory.
@@ -5177,7 +5038,7 @@ fn read_zip_layers_budget(
                     Err(e) => skipped.push(format!("{n}'s ground overlays, which couldn't be counted ({e})")),
                 }
             }
-            read_layers_inner(leaf, &b, false, None).and_then(|layers| {
+            vector_read::read_named(ReadInput::bytes(leaf, &b), Mode::ArchiveMember).and_then(|layers| {
                 // A KML's styles stay with its layers.
                 let styles = layers.iter().flat_map(|l| &l.styles).fold(0usize, |sum, (id, _)| {
                     sum.saturating_add(std::mem::size_of::<(String, crate::kml::Style)>()).saturating_add(id.capacity())

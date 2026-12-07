@@ -22,7 +22,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// DuckDB database files.
-pub const EXTENSIONS: &[&str] = &["duckdb", "ddb"];
+pub const EXTENSIONS: &[&str] = &crate::formats::ExtensionList::DuckDb.extensions::<{ crate::formats::ExtensionList::DuckDb.count() }>();
 
 /// Longest SQL accepted (the command line it travels on is limited, on Windows to 32K characters).
 pub const MAX_SQL: usize = 12_000;
