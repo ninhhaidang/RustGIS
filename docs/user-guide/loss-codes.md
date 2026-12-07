@@ -443,3 +443,11 @@ The file does not name its text encoding, or names one RustGIS does not read, so
 **Where you see it:** reading a Shapefile or dBASE file without a usable .cpg file, or a DXF drawing without a known code page.
 
 **What to do:** For a Shapefile or dBASE table, set the encoding Add Data parameter or provide a matching .cpg file. Save a DXF as UTF-8.
+
+### `assumed.extrusion-direction` { #assumed.extrusion-direction }
+
+A DXF entity was placed using a fallback extrusion direction because the supplied Z component (group 230) could not be read.
+
+**Where you see it:** importing DXF circles or arcs with an unreadable extrusion Z. The extrusion direction determines how the circle or arc is placed; it is not the entity's elevation.
+
+**What to do:** Correct the extrusion direction in the source drawing and import it again.

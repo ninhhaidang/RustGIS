@@ -359,6 +359,12 @@ loss_codes! {
         "The file does not name its text encoding, or names one RustGIS does not read, so RustGIS assumed one (UTF-8, or Latin-1 for a DXF).",
         "For a Shapefile or dBASE table, set the encoding Add Data parameter or provide a matching .cpg file. Save a DXF as UTF-8."
     ),
+    AssumedExtrusionDirection => (
+        "assumed.extrusion-direction",
+        Assumed,
+        "A DXF entity was placed using a fallback extrusion direction because the supplied Z component (group 230) could not be read.",
+        "Correct the extrusion direction in the source drawing and import it again."
+    ),
 }
 
 /// The guide's page of loss codes, which has an entry for each, anchored by its identifier.

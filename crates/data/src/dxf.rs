@@ -422,7 +422,7 @@ struct Ent {
     loss: PathLoss,
 }
 
-/// Items omitted while recovering an entity; charged only to surviving placements.
+/// Losses and fallbacks while recovering an entity; charged only to surviving placements.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 struct PathLoss {
     unreadable_vertices: u64,
@@ -432,6 +432,7 @@ struct PathLoss {
     short_rings: u64,
     unreadable_faces: u64,
     unreadable_z: u64,
+    assumed_extrusion: u64,
 }
 
 impl PathLoss {
@@ -443,6 +444,7 @@ impl PathLoss {
         self.short_rings = self.short_rings.saturating_add(other.short_rings);
         self.unreadable_faces = self.unreadable_faces.saturating_add(other.unreadable_faces);
         self.unreadable_z = self.unreadable_z.saturating_add(other.unreadable_z);
+        self.assumed_extrusion = self.assumed_extrusion.saturating_add(other.assumed_extrusion);
     }
 }
 
@@ -709,6 +711,11 @@ fn placement_point(g: &G, loss: &mut PathLoss) -> Option<P3> {
 /// Cancellation also stops the Option-based builders; the caller checks and propagates it.
 fn entity(kind: &'static str, g: &G, vertices: &[Record], loss: &mut PathLoss) -> Option<Shape> {
     let ocs = Xf::ocs(g.extrusion());
+    // These curves use the extrusion direction. An omitted direction is a DXF default, not loss.
+    // Keep this separate from unreadable heights, which can invalidate a block's placement.
+    if matches!(kind, "CIRCLE" | "ARC") && g.s(230).is_some_and(|z| num(z).is_none()) {
+        loss.assumed_extrusion += 1;
+    }
     Some(match kind {
         "POINT" => Shape::Point(used_point(g, 10, loss)?),
         "LINE" => Shape::line(vec![used_point(g, 10, loss)?, used_point(g, 11, loss)?]),
@@ -2031,6 +2038,15 @@ pub fn read(file_name: &str, bytes: &[u8], opts: &Options) -> Result<Vec<(Datase
             format!("{} unreadable supplied Z {what} could not be kept", recovered.unreadable_z),
         ));
     }
+    if recovered.assumed_extrusion > 0
+        && let Some((_, report)) = layers.first_mut()
+    {
+        let subject = if recovered.assumed_extrusion == 1 { "DXF entity" } else { "DXF entities" };
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::AssumedExtrusionDirection,
+            format!("{} {subject} used a fallback direction because extrusion Z (group 230) was unreadable", recovered.assumed_extrusion),
+        ));
+    }
     if recovered.unreadable_vertices > 0
         && let Some((_, report)) = layers.first_mut()
     {
@@ -2584,6 +2600,61 @@ mod tests {
             if z == Some("bad") {
                 assert_eq!(notes[0].text, "1 unreadable supplied Z value could not be kept");
             }
+        }
+    }
+
+    /// An unreadable extrusion direction is not the same as defaulting an omitted direction.
+    #[test]
+    fn circles_and_arcs_say_when_extrusion_z_is_unreadable() {
+        for z in [None, Some("-1"), Some("bad"), Some("NaN")] {
+            let mut pairs = vec![(0, "SECTION"), (2, "ENTITIES")];
+            for kind in ["CIRCLE", "ARC"] {
+                pairs.extend([(0, kind), (8, "curves"), (10, "5"), (20, "0"), (40, "1")]);
+                if kind == "ARC" {
+                    pairs.extend([(50, "0"), (51, "90")]);
+                }
+                if let Some(z) = z {
+                    pairs.extend([(210, "0"), (220, "0"), (230, z)]);
+                }
+            }
+            pairs.extend([
+                (0, "LINE"),
+                (8, "straight"),
+                (10, "0"),
+                (20, "0"),
+                (11, "1"),
+                (21, "1"),
+                (210, "0"),
+                (220, "0"),
+                (230, "bad"),
+                (0, "ENDSEC"),
+                (0, "EOF"),
+            ]);
+            let bytes = dxf(&pairs);
+            let opts = Options { crs: Some(Crs::LonLat), layer: Some("curves"), ..Options::default() };
+            let layers = read("a.dxf", &bytes, &opts).unwrap();
+            let (curves, report) = &layers[0];
+            assert_eq!(curves.features.len(), 2);
+            let mirrored = if z == Some("-1") { -1.0 } else { 1.0 };
+            for (i, feature) in curves.features.iter().enumerate() {
+                let Some(Geometry::Line(parts)) = &feature.geometry else { panic!("curve {i} did not produce a line") };
+                let path = &parts[0];
+                assert_eq!(path.first(), Some(&Coord::new(mirrored * 6.0, 0.0)));
+                let end = if i == 0 { Coord::new(mirrored * 6.0, 0.0) } else { Coord::new(mirrored * 5.0, 1.0) };
+                let last = path.last().unwrap();
+                assert!((last.x - end.x).abs() < 1e-9 && (last.y - end.y).abs() < 1e-9);
+            }
+            let code = Some(crate::loss::LossCode::AssumedExtrusionDirection);
+            let notes: Vec<_> = report.messages.iter().filter(|n| n.loss == code).collect();
+            if matches!(z, Some("bad" | "NaN")) {
+                assert_eq!(notes.len(), 1, "{z:?}: {report:?}");
+                assert_eq!(notes[0].text, "2 DXF entities used a fallback direction because extrusion Z (group 230) was unreadable");
+            } else {
+                assert!(notes.is_empty(), "{z:?}: {report:?}");
+            }
+            let straight = read("a.dxf", &bytes, &Options { layer: Some("straight"), ..opts }).unwrap();
+            assert_eq!(straight[0].0.features[0].geometry, Some(Geometry::Line(vec![vec![Coord::new(0., 0.), Coord::new(1., 1.)]])));
+            assert!(straight[0].1.messages.iter().all(|n| n.loss != code));
         }
     }
 
