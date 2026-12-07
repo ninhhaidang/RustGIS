@@ -133,9 +133,12 @@ fn host_of(u: &str) -> Option<String> {
 /// items: at most `max_items` (more is an error), in at most `max_pages` pages (more is an error).
 /// An empty page, a next link back to a page already read, or one on another host than `first`'s
 /// (an address with no host takes no next link) ends it.
+/// Every page is asked for within the request context the search was asked in, whichever thread
+/// or turn the page before it answered on (#3883).
 pub fn pages_async<'a>(first: String, max_items: usize, max_pages: usize, fetch: AsyncFetch<'a>, done: PagesDone<'a>) {
     let host = host_of(&first);
-    next_page(Arc::new(Pages { host, max_items, max_pages, fetch }), Some(first), Vec::new(), Vec::new(), done);
+    let still = crate::cache::current_still();
+    next_page(Arc::new(Pages { host, max_items, max_pages, fetch, still }), Some(first), Vec::new(), Vec::new(), done);
 }
 
 /// A search's pages being read by [`pages_async`]: what doesn't change while they are.
@@ -144,6 +147,8 @@ struct Pages<'a> {
     max_items: usize,
     max_pages: usize,
     fetch: AsyncFetch<'a>,
+    /// The request context the search was asked in.
+    still: Option<crate::cache::Still>,
 }
 
 /// Reads page `next` (when it is one to read), then the one after it.
@@ -155,28 +160,29 @@ fn next_page<'a>(pages: Arc<Pages<'a>>, next: Option<String>, read: Vec<String>,
     if read.len() >= pages.max_pages {
         return done(Err(format!("more than {} pages of results: take a shorter period or a smaller area", pages.max_pages)));
     }
-    let fetch = pages.fetch.clone();
-    let asked = url.clone();
-    fetch(
-        &asked,
-        Box::new(move |bytes| {
-            let page = bytes.and_then(|bytes| super::parse_items(&bytes, &url));
-            let (page, more) = match page {
-                Ok(page) => page,
-                Err(e) => return done(Err(e)),
-            };
-            let (mut read, mut items) = (read, items);
-            read.push(url);
-            if page.is_empty() {
-                return done(Ok(items));
-            }
-            items.extend(page);
-            if items.len() > pages.max_items {
-                return done(Err(format!("more than {} items: take a shorter period or a smaller area", pages.max_items)));
-            }
-            next_page(pages, more, read, items, done);
-        }),
-    );
+    let (fetch, asked, still) = (pages.fetch.clone(), url.clone(), pages.still.clone());
+    crate::cache::with_optional_still(still, || {
+        fetch(
+            &asked,
+            Box::new(move |bytes| {
+                let page = bytes.and_then(|bytes| super::parse_items(&bytes, &url));
+                let (page, more) = match page {
+                    Ok(page) => page,
+                    Err(e) => return done(Err(e)),
+                };
+                let (mut read, mut items) = (read, items);
+                read.push(url);
+                if page.is_empty() {
+                    return done(Ok(items));
+                }
+                items.extend(page);
+                if items.len() > pages.max_items {
+                    return done(Err(format!("more than {} items: take a shorter period or a smaller area", pages.max_items)));
+                }
+                next_page(pages, more, read, items, done);
+            }),
+        )
+    });
 }
 
 /// A fetch that reads each document with `read` (waiting for it) on a thread of its own, so a
@@ -321,6 +327,31 @@ mod tests {
         let served = docs.clone();
         let e = pages_blocking(first, 100, 2, move |u| served.get(u).cloned().ok_or_else(|| format!("{u}: 404"))).unwrap_err();
         assert!(e.contains("more than 2 pages"), "{e}");
+    }
+
+    /// Pages answered on other threads, as the browser's are, are each asked for within the request
+    /// context the search was asked in (#3883).
+    #[test]
+    fn every_page_is_asked_for_in_the_searchs_context() {
+        let docs = Arc::new(api());
+        let without = Arc::new(Mutex::new(Vec::new()));
+        let (served, outside) = (docs.clone(), without.clone());
+        let fetch: AsyncFetch<'static> = Arc::new(move |u: &str, answer: Answer<'static>| {
+            if crate::cache::current_still().is_none() {
+                outside.lock().unwrap().push(u.to_string());
+            }
+            let r = served.get(u).cloned().ok_or_else(|| format!("{u}: 404"));
+            std::thread::Builder::new().spawn(move || answer(r)).unwrap();
+        });
+        let (tx, rx) = std::sync::mpsc::channel();
+        let still: crate::cache::Still = Arc::new(|| true);
+        crate::cache::with_still(still, || {
+            pages_async("https://api.example/search?collections=S2-16D-2".into(), 100, 10, fetch, Box::new(move |r| tx.send(r).unwrap()));
+        });
+        // test-wait: the pages are answered on threads of their own
+        let found = rx.recv_timeout(std::time::Duration::from_secs(10)).unwrap().unwrap();
+        assert_eq!(found.len(), 4);
+        assert!(without.lock().unwrap().is_empty(), "asked for outside the search's context: {:?}", without.lock().unwrap());
     }
 
     /// A next link to another host isn't followed: the search ends with the pages read.

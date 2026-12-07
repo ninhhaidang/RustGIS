@@ -37324,6 +37324,71 @@ fn fixture_server_reads_a_request_head_that_arrives_in_pieces() {
     assert!(head.ends_with("Range: bytes=10-19\r\n\r\n"), "{head}");
 }
 
+/// A static collection laid out by date (JAXA Earth's) built as a cube with callbacks, as the
+/// browser will build it (#3883), is the one waited for: the same dates and slices, its documents
+/// read with callbacks, and the same notices (a month's item missing, a warning).
+#[test]
+fn a_static_cube_built_with_callbacks_is_the_one_waited_for() {
+    use crate::cmd::cube::TimeCube;
+    use std::sync::Arc;
+    let (cog, _) = serve_ranges(rustgis_data::raster::cog::example(512, 256));
+    let months = ["2024-01", "2024-02", "2024-03"];
+    let item = |m: &str| {
+        format!(
+            r#"{{"type": "Feature", "id": "N00.00-N90.00", "collection": "jaxa.cube", "bbox": [0, 0, 90, 90], "geometry": null,
+               "properties": {{"datetime": null, "start_datetime": "{m}-01T00:00:00.000000Z"}},
+               "assets": {{"V": {{"href": "{cog}/{m}.tiff", "type": "image/tiff; application=geotiff",
+                  "je:rasters": {{"dn2value": {{"slope": 0.5, "offset": 0.0}}, "dn": {{"nodata": 255.0}}}}}}}}}}"#
+        )
+    };
+    let catalog = |rel: &str, href: &str| format!(r#"{{"type": "Catalog", "links": [{{"rel": "{rel}", "href": "{href}"}}]}}"#);
+    let children: Vec<String> = months.iter().map(|m| format!(r#"{{"rel": "child", "href": "./{m}/catalog.json"}}"#)).collect();
+    let leak = |t: String| -> &'static str { Box::leak(t.into_boxed_str()) };
+    let mut routes: Vec<(&'static str, String)> = vec![(
+        "/c/collection.json",
+        format!(
+            r#"{{"type": "Collection", "id": "collection", "links": [{}], "summaries": {{"je:stac_date_format": ["YYYY-MM"], "je:cog_level_max": [1]}}}}"#,
+            children.join(",")
+        ),
+    )];
+    for m in months {
+        routes.push((leak(format!("/c/{m}/catalog.json")), catalog("child", "./1/catalog.json")));
+        routes.push((leak(format!("/c/{m}/1/catalog.json")), catalog("child", "./E000.00-E090.00/catalog.json")));
+        routes.push((leak(format!("/c/{m}/1/E000.00-E090.00/catalog.json")), catalog("item", "./N00.00-N90.00.json")));
+        if m != "2024-02" {
+            routes.push((leak(format!("/c/{m}/1/E000.00-E090.00/N00.00-N90.00.json")), item(m)));
+        }
+    }
+    let url = format!("{}/c/collection.json", serve_routes(routes, 200));
+    let p =
+        json!({"url": url, "collection": "jaxa.cube", "asset": "V", "bbox": [10, 45, 11, 46], "start": "2024-01-01", "end": "2024-03-31"});
+    let mut s = Session::new(Project::default());
+    let mark = s.notice_mark();
+    let waited = Arc::new(crate::cmd::stac::stac_cube(&mut s, &p).unwrap());
+    let said = cube_mask::said_since(&s, mark);
+    let mark = s.notice_mark();
+    let (called, notices) =
+        cube_mask::with_callbacks(|done| crate::cmd::stac::stac_cube_with_callbacks(&mut s, &p, Arc::default(), done)).unwrap();
+    assert!(s.notices_since(mark).is_empty(), "the build with callbacks says nothing itself");
+    assert_eq!(notices, said);
+    assert!(
+        notices.iter().any(|(t, warn)| *warn && t.contains("1 document(s) couldn't be read") && t.contains("jaxa.cube")),
+        "{notices:?}"
+    );
+    assert_eq!(called.dates(), waited.dates());
+    assert_eq!(called.dates().len(), 2);
+    for i in 0..waited.dates().len() {
+        cube_mask::same_slice(&waited.slice_of(i, 0).unwrap(), &called.slice_of(i, 0).unwrap());
+    }
+    // Another collection's name is refused both ways, from its items.
+    let mut wrong = p.clone();
+    wrong["collection"] = json!("other");
+    let waited = crate::cmd::stac::stac_cube(&mut s, &wrong).err();
+    let called = cube_mask::with_callbacks(|done| crate::cmd::stac::stac_cube_with_callbacks(&mut s, &wrong, Arc::default(), done)).err();
+    assert!(waited.as_deref().is_some_and(|e| e.contains("holds jaxa.cube, not other")), "{waited:?}");
+    assert_eq!(called, waited);
+}
+
 /// A static collection laid out by date (JAXA Earth's) as a data cube: no search, the period's
 /// date folders read and each item's own file taken, with the scale and no-data in `je:rasters`,
 /// on the time slider and in a trend; a document missing is told, and clean input tells nothing.
