@@ -11,7 +11,7 @@ use rustgis_map::{
 use serde_json::{Value, json};
 
 use super::{b, f, need_feature_layer, need_layer, ps, uint};
-use crate::{CmdResult, CommandSpec as C, Session};
+use crate::{CmdResult, CommandSpec as C, OnACopy, Session};
 
 /// The most characters a layer's name has (`layer.rename`, once trimmed): a longer one is refused,
 /// not cut. The Layer Properties pane's name box takes no more.
@@ -69,10 +69,12 @@ pub fn commands() -> Vec<C> {
         C::new("layer.addDataText", "Add Data (from text)", "Home › Add", |s, p| super::qgis::with_style_text(s, p, add_data_text)).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"fileName": "name.geojson|.csv|.tsv|.city.json|.gml|.topojson|.dxf|.kml|.gpx|.rss|.atom|.georss|.landxml|.xml (LandXML or GeoRSS); a file of several layers (a city model, KML, GPX and the like) gives all its layers", "text": string, "name"?: text, "x"?, "y"?, "wkt"?, "crs"?, "delimiter"? (as layer.addData, for delimited text; crs also for a CityJSON or CityGML model, and for a DXF), "layer"?, "paperSpace"?, "blocks"? (as layer.addData, for a DXF), "qgisStyleText"?, "qgisStyleFile"? (as layer.addDataBytes)}"#),
         C::new("layer.addSample", "Add Sample Data", "Home › Add › Add Data", add_sample).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"name": "countries"|"cities"|"rivers"|"lakes"}"#),
         C::new("layer.remove", "Remove", "Layers", remove).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .key("Delete")
             .when(need_layer)
             .params(r#"{"layer"?: name|id | [name|id] (default: the layer selection)}"#),
         C::new("layer.select", "Select Layer", "Layers", select).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .params(r#"{"layer"?: name|id | [name|id] (default: the active layer; the last of a list becomes the active layer), "mode"?: "replace" (only these; the default) | "toggle" (each in or out of the layer selection; the last one out leaves no active layer) | "extend" (added to it)}"#)
             .view(),
         C::new("layer.rename", "Rename", "Layers", |s, p| {
@@ -122,7 +124,7 @@ pub fn commands() -> Vec<C> {
             legends_follow_layer(s, &old, Some(&n));
             references_follow_layer(s, &old, &n);
             Ok(r)
-        }).roles(&[]).effects(crate::policy::Effects::NONE).params(r#"{"layer"?, "name": string (at most 200 characters once trimmed; a longer one is refused)}"#)
+        }).roles(&[]).effects(crate::policy::Effects::NONE).on_a_copy(OnACopy::UnlessItTouchesFiles).params(r#"{"layer"?, "name": string (at most 200 characters once trimmed; a longer one is refused)}"#)
         .when(need_layer),
         C::new("layer.visibility", "Visibility", "Layers", |s, p| {
             let ids = layer_ids(s, p)?;
@@ -728,6 +730,7 @@ pub fn commands() -> Vec<C> {
             }
             with(s, p, |l| l.definition_query = if q.is_empty() { None } else { Some(q.clone()) })
         }).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
         .when(need_feature_layer)
         .params(r#"{"layer"?, "where": sql (empty to clear)}"#),
         C::new("table.open", "Attribute Table", "Data › Table", |s, p| {

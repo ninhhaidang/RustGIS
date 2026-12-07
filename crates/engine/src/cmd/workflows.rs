@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 
 use super::{b, f, ps};
 use crate::project::{Model, ModelStep};
-use crate::{CmdResult, CommandSpec as C, OffTheWindow, Session};
+use crate::{CmdResult, CommandSpec as C, OffTheWindow, OnACopy, Session};
 
 #[cfg(target_arch = "wasm32")]
 use super::reads::{no_read as prepare_model, no_read as prepare_script};
@@ -33,7 +33,9 @@ fn prepare_script(s: &mut Session, p: &Value, ctx: super::reads::ReadContext) ->
 /// Registers workflow and raster commands with the parameter help used by command clients.
 pub fn commands() -> Vec<C> {
     vec![
-        C::new("gp.env", "Environments", "Analyze › Geoprocessing", environments).inputs(environment_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
+        C::new("gp.env", "Environments", "Analyze › Geoprocessing", environments).inputs(environment_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
+            .params(
             r#"{"extent"?: "view"|"full"|layer name|[minLon, minLat, maxLon, maxLat]|null, "crs"?: projected coordinate system ("EPSG:32616") rasters are made in|null (none: the layer's projected system, else degrees), "cellSize"?: in degrees, or in the units of the crs when one is set|null}"#,
         ),
         // A setting of the whole process, not of the project: no undo step, and `Reserved`, so the
@@ -51,6 +53,7 @@ pub fn commands() -> Vec<C> {
         C::new("model.save", "Save Model", "Analyze › Geoprocessing", save_model).roles(&[crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Reserved))
             .params(r#"{"name": model (made if new), "graph": graph (as model.new), "rename"?: new name, "imported"?: bool (from a file: its tools may not touch files; a model from a file stays one)}"#),
         C::new("model.run", "Run Model", "Analyze › Geoprocessing", run_model).roles(&[crate::ParamRole { key: "graph", role: crate::Role::ModelGraph }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Automation))
+            .on_a_copy(OnACopy::Yes)
             .read_ahead("Run Model", false, prepare_model)
             .params(r#"{"name"?: model (default: the last), "graph"?: run this graph instead (as model.new)}"#),
         C::new("model.validate", "Validate Model", "Analyze › Geoprocessing", |s, p| {
@@ -125,6 +128,7 @@ pub fn commands() -> Vec<C> {
             .view()
             .params(r#"{"layer"?, "fields"?: [numeric fields], "bins"?: number}"#),
         C::new("data.similar", "Embeddings", "Analyze › Workflows", super::similar::run).roles(&[]).effects(crate::policy::Effects::NONE)
+            .on_a_copy(OnACopy::UnlessItTouchesFiles)
             .read_ahead("Find Similar", true, |s, p, _| Ok(super::similar::ahead(s, p).into()))
             .params(r#"{"layer"?, "row"?: number (zero-based whole number; selected feature when omitted or null), "fields"?: [numeric fields], "count"?: number (whole number 1 to 1000; default 10), "select"?: bool}"#),
         C::new("data.convert", "Data Interop", "Analyze › Workflows", convert).roles(&[]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Files))
@@ -1358,62 +1362,19 @@ fn check_prepared_prefix(s: &Session, lines: &[(usize, String, Value)]) -> Resul
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// The commands a script's line may run on a copy of the session ([`runs_on_a_copy`]): those
-/// whose results are taken (a tool, a model, a batch) and those that change only what the taking compares
-/// by value (a selection, a layer's name or query, topology rules, the environment, the projection).
-/// A line that makes rows of its own (a layer edit, a layer from a selection) isn't one. Table edits are the
-/// exception: their rows are recorded and taken, so later tools retain their shared input.
-pub(crate) const ON_A_COPY: &[&str] = &[
-    "project.coordinateSystem",
-    "edit.enable",
-    "edit.setValue",
-    "edit.addFeature",
-    "edit.addField",
-    "edit.deleteField",
-    "edit.convertField",
-    "edit.calculateField",
-    "model.run",
-    "gp.batch",
-    "gp.run",
-    "gp.spatialJoin",
-    "gp.zonalStats",
-    "gp.env",
-    "data.similar",
-    "topology.rules",
-    "topology.validate",
-    "select.all",
-    "select.atPoint",
-    "select.byAttributes",
-    "select.byPolygon",
-    "select.byRadius",
-    "select.byRect",
-    "select.clear",
-    "select.rows",
-    "select.switch",
-    "layer.remove",
-    "layer.rename",
-    "layer.definitionQuery",
-    "layer.select",
-    "map.projection",
-    "raster.spectral",
-];
-
-#[cfg(not(target_arch = "wasm32"))]
-/// Whether a script's line runs on a copy of the session ([`ahead_on_copy`]): one of
-/// [`ON_A_COPY`], naming no file: run twice, none changes anything outside the session. Any
-/// other line stops the copy there, Add Data and Load All among them (they would read their
-/// files and servers twice).
+/// Whether a script line can run on a copy of the session ([`ahead_on_copy`]).
+/// The first line ineligible for the copy runs on the live session.
 fn runs_on_a_copy(s: &Session, id: &str, params: &Value) -> bool {
-    if id == "raster.imageGrid" {
-        return true; // Header results are recorded on the worker and consumed once at landing.
-    }
     if super::edit::table_edit_in_background(id).is_some() {
         return params.get("table").is_some_and(|t| !t.is_null()) && params.get("layer").is_none_or(Value::is_null);
     }
-    // A model's own tools are checked as they run, and so are a batch's: a batch writes no file
-    // (it runs tools that add layers), and the files it reads are read once, on the copy, for the
-    // run here to take ([`super::gp::FilesAhead`]). Any other line by what its parameters name.
-    ON_A_COPY.contains(&id) && (matches!(id, "model.run" | "gp.batch") || !super::items::touches_files(s, id, params))
+    match super::spec(id).map(|spec| spec.on_a_copy).unwrap_or(OnACopy::No) {
+        OnACopy::No => false,
+        // The nested tools of a model or batch are checked as they run. Grid headers and
+        // batch input files are read on the copy and taken during replay.
+        OnACopy::Yes => true,
+        OnACopy::UnlessItTouchesFiles => !super::items::touches_files(s, id, params),
+    }
 }
 
 fn run_model_here(s: &mut Session, p: &Value) -> CmdResult {

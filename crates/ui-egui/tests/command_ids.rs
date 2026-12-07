@@ -1,6 +1,6 @@
 //! Hand-kept lists of command ids name real commands. Dozens of places outside the registry hold
-//! command ids as string literals (the routing of Command Search, `ON_A_COPY`, the policy tables,
-//! the background registries, the MCP read-ahead set, the ribbon): a command renamed or removed
+//! command ids as string literals (the routing of Command Search, the policy tables,
+//! the MCP read-ahead set, the ribbon). A command renamed or removed
 //! leaves them naming nothing, and nothing fails to compile. This reads the non-test source of
 //! every crate and app and fails on an id-shaped literal that is not a command.
 //!

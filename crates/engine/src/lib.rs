@@ -115,6 +115,21 @@ impl OffTheWindow {
     }
 }
 
+/// Whether a script can run a command on a copy and replay the line on the live session.
+/// The copy can run a line whose results replay takes, or one that changes only state compared by
+/// value, such as a selection or definition query. Layer edits make their own rows on each run.
+/// Standalone table edits record their result and have a separate selector check.
+#[derive(Clone, Copy)]
+pub(crate) enum OnACopy {
+    #[cfg(not(target_arch = "wasm32"))]
+    /// Run on the live session, subject to the standalone table rule.
+    No,
+    /// Replay takes the recorded work. Models and batches still check the tools they run.
+    Yes,
+    /// Check the invocation with the file and authority classifier before running on the copy.
+    UnlessItTouchesFiles,
+}
+
 /// A command.
 #[derive(Clone, Copy)]
 pub struct CommandSpec {
@@ -144,6 +159,8 @@ pub struct CommandSpec {
     /// whole when it fails, since a plugin may handle the error and go on.
     pub(crate) atomic: bool,
     pub(crate) off_the_window: OffTheWindow,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) on_a_copy: OnACopy,
 }
 
 fn always(_: &Session) -> Option<&'static str> {
@@ -184,6 +201,8 @@ impl CommandSpec {
             transition: None,
             atomic: false,
             off_the_window: OffTheWindow::None,
+            #[cfg(not(target_arch = "wasm32"))]
+            on_a_copy: OnACopy::No,
         }
     }
     /// A table write prepared on a worker, with its progress label and a handler that runs
@@ -218,6 +237,18 @@ impl CommandSpec {
     pub(crate) const fn raster(mut self, name: &'static str, start: cmd::workflows::Start) -> Self {
         self.off_the_window = OffTheWindow::Raster { name, start };
         self
+    }
+    /// Declares whether the script worker can run this command on a session copy.
+    pub(crate) const fn on_a_copy(self, mode: OnACopy) -> Self {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            Self { on_a_copy: mode, ..self }
+        }
+        #[cfg(target_arch = "wasm32")]
+        {
+            let _ = mode;
+            self
+        }
     }
     /// See [`CommandSpec::atomic`].
     pub(crate) const fn atomic(mut self) -> Self {
