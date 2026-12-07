@@ -4213,13 +4213,14 @@ mod native {
             }
             // ureq limits the wire bytes; `take` also caps the decoded bytes when gzip expands them.
             // A range from the start answered whole is read one byte past the range, no further
-            // (#3936): a longer file is a server without ranges, however large.
+            // (#3936): a longer file is a server without ranges, however large. Only the decoded
+            // bytes follow the range: a gzipped answer can take more wire bytes than it decodes to.
             let cap = match range.filter(|_| whole) {
                 Some((a, b)) => super::range_len(a, b).map_or(max as u64, |len| len.min(max as u64)),
                 None => max as u64,
             };
             let total = body_length(&resp);
-            Wanted::new(resp.body_mut().with_config().limit(cap.saturating_add(2)).reader(), total)
+            Wanted::new(resp.body_mut().with_config().limit(max as u64 + 2).reader(), total)
                 .take(cap.saturating_add(1))
                 .read_to_end(&mut buf)
                 .map_err(cut)?;
@@ -7022,6 +7023,19 @@ Connection: close
         }
         let base = serve(vec!["HTTP/1.1 200 OK\r\nContent-Length: 5\r\nConnection: close\r\n\r\nrusty".into()]);
         assert!(native::get(&agent, &format!("{base}/a.tif{RANGE}0-3"), &[]).unwrap_err().contains(super::NO_RANGES));
+        // Gzipped and stored (level 0), the file takes more wire bytes than the range: still the answer.
+        let data: Vec<u8> = (0..95u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 24) as u8).collect();
+        let zip = rustgis_data::zip::write(&[("body".into(), data.clone())]).unwrap();
+        let mut gzip = vec![0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 255];
+        gzip.extend(miniz_oxide::deflate::compress_to_vec(&data, 0));
+        gzip.extend_from_slice(&zip[14..18]);
+        gzip.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        assert!(gzip.len() > 102, "{} wire bytes", gzip.len());
+        let mut response =
+            format!("HTTP/1.1 200 OK\r\nContent-Encoding: gzip\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", gzip.len())
+                .into_bytes();
+        response.extend_from_slice(&gzip);
+        assert_eq!(native::get(&agent, &format!("{}/a.tif{RANGE}0-99", serve_bytes(vec![response])), &[]).unwrap(), data);
     }
 
     /// A refused request keeps who refused it (#509); the plain error reads as it always has.
