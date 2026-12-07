@@ -3575,6 +3575,11 @@ pub const LABEL_DUPLICATES: std::ops::RangeInclusive<f64> = 1.0..=2000.0;
 /// The distance a class removes duplicates within when it is turned on in the Labeling pane.
 pub const DEFAULT_LABEL_DUPLICATES: f32 = 200.0;
 
+/// The smallest size a class's labels shrink to when it is turned on in the Labeling pane (#3898):
+/// a 12 pt label tries 10, 8 and 6. Fixed, not relative to the class's size, which an expression
+/// may set.
+pub const DEFAULT_LABEL_MIN_SIZE: f32 = 6.0;
+
 /// A distance to remove duplicates within: held to [`LABEL_DUPLICATES`]; NaN or infinity (which no
 /// JSON number holds) is [`DEFAULT_LABEL_DUPLICATES`]. A file's value that isn't a number at all
 /// turns it off before it gets here ([`de_label_duplicates`]).
