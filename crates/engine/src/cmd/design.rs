@@ -170,6 +170,25 @@ pub(crate) fn need_editable_selection_or_table(s: &Session) -> Option<&'static s
     need_editable_selection(s)
 }
 
+/// [`need_editable_selection_or_table`], or only graphics are selected: graphics are annotations,
+/// which `graphics.style` and `graphics.edit` change with editing off, so Delete removes them too.
+/// A selection that holds any other layer's features, or a graphics layer with a data design (an
+/// archive, say), still needs editing.
+pub(crate) fn need_editable_selection_or_graphics(s: &Session) -> Option<&'static str> {
+    // Not for a standalone table's rows, which are no graphics: they keep asking for editing.
+    let only_graphics = s.condition_table.is_none()
+        && s.map().selection_count() > 0
+        && s.map().layers.iter().all(|l| l.selection.is_empty() || deletes_without_editing(l));
+    if only_graphics { None } else { need_editable_selection_or_table(s) }
+}
+
+/// Whether a layer's features are deleted with editing off: a graphics layer with no data design.
+/// [`apply`] keeps a deleted row in the layer's archive and checks its constraints, which a layer
+/// with a design needs editing for.
+pub(crate) fn deletes_without_editing(l: &rustgis_map::Layer) -> bool {
+    l.graphics && l.design.is_empty()
+}
+
 /// Most edits an archive keeps.
 const MAX_ARCHIVE: usize = 100_000;
 

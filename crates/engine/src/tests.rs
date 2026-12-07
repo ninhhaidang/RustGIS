@@ -11,6 +11,8 @@ mod raster_palette;
 mod export_own_source;
 #[path = "tests/formats_out.rs"]
 mod formats_out;
+#[path = "tests/graphics_delete.rs"]
+mod graphics_delete;
 #[path = "tests/graphics_frames.rs"]
 mod graphics_frames;
 #[cfg(not(target_arch = "wasm32"))]

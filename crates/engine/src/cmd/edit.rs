@@ -31,7 +31,7 @@ pub fn commands() -> Vec<C> {
             .read_ahead("Read Surface Elevation", true, super::reads::surface_ahead)
             .when(super::design::need_editable_or_table)
             .params(r#"{"layer"?, "table"?: name|id (a standalone table: adds a row, without geometry or template), "geometry": GeoJSON geometry (lon/lat; left out for a table), "attributes"?: {field: value}, "template"?: feature template}"#),
-        C::new("edit.delete", "Delete", "Edit › Features", delete).roles(&[]).effects(crate::policy::Effects::NONE).key("Delete").when(super::design::need_editable_selection_or_table)
+        C::new("edit.delete", "Delete", "Edit › Features", delete).roles(&[]).effects(crate::policy::Effects::NONE).key("Delete").when(super::design::need_editable_selection_or_graphics)
             .table_edit("Delete Rows", delete)
             .params(r#"{"table"?: name|id (a standalone table: deletes its "rows"; left out, every layer's selected features are deleted), "rows"?: [number|[first, last]] (with "table": the rows to delete, numbered from 0 as the read_features tool's _row; [first, last] is a run of rows, both deleted)}"#),
         C::new("edit.setValue", "Edit Attribute", "Attribute Table", set_value).roles(&[]).effects(crate::policy::Effects::NONE).atomic()
@@ -1028,6 +1028,14 @@ fn delete(s: &mut Session, p: &Json) -> CmdResult {
     if p.get("rows").is_some_and(|r| !r.is_null()) {
         return Err("rows are deleted from a standalone table (\"table\"); a layer's selected features are deleted without rows".into());
     }
+    // Graphics are annotations: with editing off only they are deleted, and only where they have no
+    // design for [`super::design::apply`] to enforce. Anything else selected still needs editing:
+    // the command's conditions say so first, and this refuses the same way for a caller that
+    // reaches `delete` without them.
+    let editing = s.map().editing.settings.enabled;
+    if !editing && s.map().layers.iter().any(|l| !l.selection.is_empty() && !super::design::deletes_without_editing(l)) {
+        return Err("editing is turned off (Edit › Edit)".into());
+    }
     let mut n = 0;
     let mut removed: Vec<(u32, Vec<super::design::Change>)> = Vec::new();
     for l in &mut s.map_mut().layers {
@@ -1048,7 +1056,9 @@ fn delete(s: &mut Session, p: &Json) -> CmdResult {
         removed.push((l.id, changes));
     }
     for (id, changes) in removed {
-        super::design::apply(s, id, changes)?;
+        if editing {
+            super::design::apply(s, id, changes)?;
+        }
     }
     s.notify(format!("Deleted {n} features"), false);
     Ok(json!({"deleted": n}))
