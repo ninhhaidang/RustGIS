@@ -171,6 +171,99 @@ fn the_clipboard_and_the_window_title_get_logical_order() {
     assert!(!titles.is_empty() && titles.iter().all(|t| t.starts_with(&text) && !marked(t)), "{titles:?}");
 }
 
+/// Every node egui hands a screen reader for `add_widgets`, after the plugins ran.
+fn accessibility_nodes(mut add_widgets: impl FnMut(&mut egui::Ui) + 'static) -> Vec<egui::accesskit::Node> {
+    // The accessibility check is off: the widgets here are bare, built to be read for names only.
+    let mut h = egui_kittest::Harness::builder().allow_missing_glyphs().with_accessibility_check(false).build_ui(move |ui| {
+        if ui.ctx().plugin_opt::<LogicalOutput>().is_none() {
+            ui.ctx().add_plugin(LogicalOutput);
+        }
+        add_widgets(ui);
+    });
+    // The harness keeps the tree it was handed, which is the one the plugins already rewrote.
+    h.step();
+    let mut nodes = Vec::new();
+    let mut pending = vec![h.kittest_state().root()];
+    while let Some(node) = pending.pop() {
+        nodes.push(node.data().clone());
+        pending.extend(node.children());
+    }
+    nodes
+}
+
+fn spoken_names(nodes: &[egui::accesskit::Node]) -> Vec<&str> {
+    // A text run is the painted galley, which the screen reader does not take as a name (the
+    // runs of a selectable label stay as painted: a known gap, see `logical_names`).
+    nodes.iter().filter(|n| n.role() != egui::accesskit::Role::TextRun).flat_map(|n| [n.label(), n.value()]).flatten().collect()
+}
+
+#[test]
+fn a_screen_reader_gets_names_in_logical_order() {
+    set_current(fa());
+    let (shown, text) = message();
+    let (composed, composed_text) = (format!("Icechunk \u{b7} {shown}"), format!("Icechunk \u{b7} {text}"));
+    let widgets = (shown.clone(), composed.clone());
+    let nodes = accessibility_nodes(move |ui| {
+        let _ = ui.button(&widgets.0);
+        let _ = ui.radio(false, &widgets.1);
+        ui.label(&widgets.0);
+    });
+    set_current(Lang::EN);
+    let names = spoken_names(&nodes);
+    for want in [&text, &composed_text] {
+        assert!(names.iter().any(|n| n == want), "{want:?} not in {names:?}");
+    }
+    assert!(!names.iter().any(|n| n == &shown || n == &composed || marked(n)), "{names:?}");
+}
+
+/// Every surface (desktop, browser, phone) runs `RustGisApp::logic` each frame; it is what
+/// installs the hook the tests above exercise.
+#[test]
+fn the_app_installs_the_logical_output_hook() {
+    let ctx = egui::Context::default();
+    assert!(ctx.plugin_opt::<LogicalOutput>().is_none());
+    let mut app = RustGisApp::with_sample();
+    app.logic(&ctx);
+    assert!(ctx.plugin_opt::<LogicalOutput>().is_some());
+}
+
+/// The description (hover text) and the placeholder (hint) are names too.
+#[test]
+fn a_description_and_a_placeholder_get_logical_order() {
+    set_current(fa());
+    let (shown, text) = message();
+    let hint = shown.clone();
+    let nodes = accessibility_nodes(move |ui| {
+        let mut content = String::new();
+        let _ = ui.button("Open").on_hover_text(&shown);
+        let _ = ui.add(egui::TextEdit::singleline(&mut content).hint_text(&hint));
+    });
+    set_current(Lang::EN);
+    let descriptions: Vec<_> = nodes.iter().filter_map(|n| n.description()).collect();
+    let placeholders: Vec<_> = nodes.iter().filter_map(|n| n.placeholder()).collect();
+    assert_eq!(descriptions, [text.as_str()]);
+    assert_eq!(placeholders, [text.as_str()]);
+}
+
+/// What a text field holds is measured on the painted galley (character lengths, selection), so
+/// it is left as painted: a known gap for a field that holds a display form.
+#[test]
+fn a_text_field_keeps_what_is_painted() {
+    set_current(fa());
+    let (shown, _) = message();
+    let mut content = shown.clone();
+    let nodes = accessibility_nodes(move |ui| {
+        ui.text_edit_singleline(&mut content);
+    });
+    set_current(Lang::EN);
+    let field = nodes.iter().find(|n| n.role() == egui::accesskit::Role::TextInput).expect("a text field");
+    assert_eq!(field.value(), Some(shown.as_str()));
+    let run = nodes.iter().find(|n| n.role() == egui::accesskit::Role::TextRun).expect("a text run");
+    // A marker for the known gap: when the runs of a field are put in logical order too, this
+    // changes with it.
+    assert!(run.value().is_some_and(marked), "the run keeps the painted form: {:?}", run.value());
+}
+
 #[test]
 fn the_marks_do_not_change_what_is_painted() {
     set_current(fa());
