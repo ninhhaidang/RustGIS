@@ -76,6 +76,18 @@ fn real(v: Option<&Val>) -> Option<f64> {
     }
 }
 
+/// A coordinate epoch cell as it is written: a number, or text that may not be one; `None` for null.
+/// As the desktop reader reads it.
+fn epoch(v: Option<&Val>) -> Option<String> {
+    match v? {
+        Val::Real(x) => Some(x.to_string()),
+        Val::Int(i) => Some(i.to_string()),
+        Val::Text(t) => Some(t.clone()),
+        Val::BadText(b) | Val::Blob(b) => Some(String::from_utf8_lossy(b).into_owned()),
+        Val::Null => None,
+    }
+}
+
 /// The feature tables of a GeoPackage held in memory (sorted, as the desktop lists them).
 pub fn layers(bytes: Shared) -> Result<Vec<String>> {
     let db = Db::open(bytes).map_err(err)?;
@@ -173,6 +185,7 @@ impl GpkgMemSource {
             code: int(get(r, "organization_coordsys_id")),
             definition: text(get(r, "definition")),
             definition_12_063: text(get(r, "definition_12_063")),
+            epoch: epoch(get(r, "epoch")),
         });
         let reproject = super::gpkg_reproject(srs_id, row, &mut notes)?;
 

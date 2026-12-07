@@ -132,7 +132,7 @@ A coordinate system's name or definition could not be written with the data, so 
 
 The date the coordinates are valid at (the coordinate epoch) was not kept, so positions are read as if the coordinate system did not change over time.
 
-**Where you see it:** adding a GeoParquet file that gives an epoch. Reading one for a catalog search or as embeddings is refused instead.
+**Where you see it:** adding a GeoParquet file that gives an epoch (reading one for a catalog search or as embeddings is refused instead), or a GeoPackage whose coordinate system row gives one (the `epoch` column).
 
 **What to do:** Keep the source file where the epoch matters, or convert the coordinates to a system that does not move with the ground before adding them.
 
