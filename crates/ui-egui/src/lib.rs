@@ -33,6 +33,7 @@ mod connectionui;
 mod connectui;
 mod coordreadout;
 mod copernicusui;
+mod crsexplorer;
 mod crspicker;
 mod cswui;
 mod cubesui;

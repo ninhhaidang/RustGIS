@@ -940,6 +940,16 @@ full, such as `2263` or `EPSG:2263`, takes it and confirms the dialog at once. I
 start-up menus a system taken applies at once; in the analysis environment, **Set Coordinate
 System** applies it.
 
+The globe button beside a box in a dialog or in the analysis environment opens the **Coordinate
+Systems** window, titled with what it sets (such as *Coordinate system of the project*). It searches
+the catalog by name, code, method or place, and lists every system when the search is empty.
+Choosing a system shows its name, code and type, and **Use** puts it in the box (it does not apply
+the dialog; press Apply or OK as usual). A box that takes only projected systems lists no geographic
+ones, and **Use** is off for a system it can't take. The window lists the catalog only: the map's
+own projections (such as Robinson or Equal Earth) stay in the Coordinate System dialog's box. The
+window closes with the dialog it serves. The boxes inside the graticule and start-up menus have no
+globe button yet.
+
 Enter in an empty box leaves it empty (no system, or the map's own for the measured grid) unless ↑
 or ↓ chose a row. A box for the map, the measured grid or the analysis environment lists projected
 systems only. Text the list doesn't hold, such as WKT or a PROJ string, is used as typed. A system

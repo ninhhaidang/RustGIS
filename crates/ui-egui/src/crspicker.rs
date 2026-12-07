@@ -199,7 +199,43 @@ pub(crate) fn crs_box(
         state.open = false;
     }
     state.pass = pass;
-    let r = ui.add(egui::TextEdit::singleline(text).id(id.with("edit")).hint_text(hint).desired_width(width));
+    // A box inside a menu has no globe: the window would outlive the menu, and the system it takes
+    // would have no box to go to.
+    let in_menu = egui::containers::menu::is_in_menu(ui);
+    let r = if in_menu {
+        ui.add(egui::TextEdit::singleline(text).id(id.with("edit")).hint_text(hint).desired_width(width))
+    } else {
+        // The edit and, beside it, the globe that opens the explorer of coordinate systems.
+        let globe_width = 24.0;
+        let (r, globe) = ui
+            .horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 3.0;
+                let r = ui.add(
+                    egui::TextEdit::singleline(text)
+                        .id(id.with("edit"))
+                        .hint_text(hint)
+                        .desired_width((width - globe_width - 3.0).max(60.0)),
+                );
+                let (rect, globe) = ui.allocate_exact_size(egui::vec2(globe_width, r.rect.height().max(22.0)), egui::Sense::click());
+                if globe.hovered() {
+                    ui.painter().rect_filled(rect, 4.0, t.hover);
+                }
+                crate::icons::paint(
+                    ui.painter(),
+                    egui::Rect::from_center_size(rect.center(), egui::vec2(16.0, 16.0)),
+                    "zoom_world",
+                    t.icon,
+                    t.accent,
+                );
+                globe.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, tl!("Browse coordinate systems")));
+                (r, globe.on_hover_text(tl!("Browse coordinate systems")))
+            })
+            .inner;
+        if globe.clicked() {
+            crate::crsexplorer::open_for(ui.ctx(), salt, offer, text);
+        }
+        r
+    };
     if r.gained_focus() || r.clicked() || r.changed() {
         state.open = true;
     }
@@ -233,6 +269,10 @@ pub(crate) fn crs_box(
         ui.data_mut(|d| d.insert_temp(shown_id(), pass));
     }
     let mut taken = None;
+    // A system taken in the explorer window for this box goes in as if its row had been clicked.
+    if let Some(code) = crate::crsexplorer::take_pick(ui.ctx(), salt) {
+        taken = Some(code);
+    }
     // Enter ends a single-line edit, so the box has just lost its focus when Enter takes a row.
     if state.open && (r.has_focus() || r.lost_focus()) {
         let (up, down, enter, escape) = ui
@@ -424,6 +464,56 @@ pub(crate) fn from_pref(value: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The globe beside a box opens the window for that box, and the system taken there goes into it.
+    #[test]
+    fn the_globe_opens_the_window_and_the_system_taken_goes_into_the_box() {
+        use egui::accesskit::Role;
+        use egui_kittest::kittest::Queryable;
+        let mut app = crate::RustGisApp::with_sample();
+        app.run("ui.dialog", serde_json::json!({"name": "projectProperties"})).unwrap();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut crate::RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        assert!(h.query_by_label("Coordinate system of the project").is_none(), "closed until the globe");
+        h.get_by_label("Browse coordinate systems").click();
+        h.run_steps(4);
+        assert!(h.query_by_label("Coordinate system of the project").is_some(), "its title says what it sets");
+        h.get_by_role_and_label(Role::TextInput, "Search").type_text("lv95");
+        h.run_steps(3);
+        h.get_by_label_contains("CH1903+ / LV95").click();
+        h.run_steps(3);
+        h.get_by_label("Use EPSG:2056").click();
+        h.run_steps(4);
+        assert_eq!(h.state().dialogs.text, "EPSG:2056", "as if it had been typed");
+        assert!(h.query_by_label("Coordinate system of the project").is_none(), "the window closed");
+        // Typing in the box still works as before.
+        assert_eq!(h.state().dialogs.open, Some("projectProperties"));
+    }
+
+    /// A box inside a menu has no globe: the window would outlive the menu.
+    #[test]
+    fn a_box_in_a_menu_has_no_globe() {
+        use egui_kittest::kittest::Queryable;
+        let mut text = String::new();
+        let mut h = egui_kittest::Harness::builder().with_size(egui::vec2(600.0, 400.0)).build_ui(move |ui| {
+            let t = Tokens::get(ui.ctx());
+            crs_box(ui, "outside", &mut String::new(), &[], Offer::All, 200.0, "hint", &t);
+            egui::containers::menu::MenuButton::new("Open menu").ui(ui, |ui| {
+                crs_box(ui, "inside", &mut text, &[], Offer::All, 200.0, "hint", &t);
+            });
+        });
+        h.run_steps(3);
+        h.get_by_label("Open menu").click();
+        h.run_steps(4);
+        assert_eq!(h.query_all_by_label("Browse coordinate systems").count(), 1, "only the box outside the menu has one");
+    }
 
     #[test]
     fn recently_used_systems_come_first_and_only_once() {

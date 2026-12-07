@@ -51,6 +51,9 @@ impl MapOwner {
 
 #[derive(Default)]
 pub struct Dialogs {
+    /// How many times a dialog has been opened through [`Dialogs::open`], so a window serving one dialog can tell it from the
+    /// next one that opens under the same name (the drawings of a drop, one after the other).
+    pub(crate) opened: u64,
     pub(crate) point_read: Option<PointRead>,
     pub(crate) point_focus: bool,
     /// Project Properties: the system text last read, and what was said of it (and whether that is
@@ -171,7 +174,8 @@ impl Dialogs {
             other => return Err(format!("dialog '{other}' doesn't open on a table")),
         };
         let table = s.project.table(id).ok_or("no such table")?;
-        *self = Dialogs { open: Some(name), mode: "new", reset_collapse: true, table: Some((s.opened, id)), ..Dialogs::default() };
+        let opened = self.opened + 1;
+        *self = Dialogs { open: Some(name), mode: "new", reset_collapse: true, table: Some((s.opened, id)), opened, ..Dialogs::default() };
         match name {
             "addField" => self.b = "Double".into(),
             "exportTable" => {
@@ -272,7 +276,9 @@ impl Dialogs {
         if name == "selectByAttributes" && s.map().layers.is_empty() {
             return Err(tl!("the map has no layers").into());
         }
-        *self = Dialogs { open: Some(name), mode: "new", edit: which == "pgAddLayer", reset_collapse: true, ..Dialogs::default() };
+        // Each opening is counted, kept across the reset a new dialog starts from.
+        let opened = self.opened + 1;
+        *self = Dialogs { open: Some(name), mode: "new", edit: which == "pgAddLayer", reset_collapse: true, opened, ..Dialogs::default() };
         self.layer = active.or_else(|| s.map().layers.first()).map(|l| l.name.clone()).unwrap_or_default();
         match name {
             "defineProjection" => {
@@ -404,6 +410,7 @@ fn is_source_target_error(error: &str) -> bool {
 pub fn show(app: &mut RustGisApp, ctx: &egui::Context) {
     // From the app's first frame, so a dialog's first frame has the focus it began with.
     record_focus_at_pass_start(ctx);
+    crate::crsexplorer::show(ctx, app.dialogs.opened);
     let Some(which) = app.dialogs.open else { return };
     if which == "calculateGeometry" {
         crate::geometrycalc::show(app, ctx);
@@ -3341,7 +3348,7 @@ fn coordinate_system(app: &mut RustGisApp, ui: &mut egui::Ui, t: &Tokens) -> boo
             );
             let r = r.labelled_by(input_label.id);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, tl!("Search by name or code")));
-            enter_applies = taken && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            enter_applies = taken && ui.input(|i| i.key_pressed(egui::Key::Enter)) && enter_is_the_dialogs(ui);
             // Words being typed to search are no system yet: the selection stays until they are one.
             // A code or a definition (`3035`, `EPSG:3035`, `albers +lat_1=…`) is what was asked for,
             // its error shown and Apply off when it can't be drawn.
@@ -4615,6 +4622,56 @@ mod tests {
         h.run_steps(3);
         assert_eq!(h.state().session.map().projection.code(), "EPSG:3035");
         assert_eq!(h.state().dialogs.open, None);
+    }
+
+    /// Every opening of a dialog has its own number, the same dialog again included: the coordinate
+    /// systems window tells the drawings of a drop apart by it.
+    #[test]
+    fn each_opening_of_a_dialog_is_counted() {
+        let app = RustGisApp::with_sample();
+        let mut dialogs = Dialogs::default();
+        dialogs.open("addDxf", &app.session).unwrap();
+        let first = dialogs.opened;
+        dialogs.open("addDxf", &app.session).unwrap();
+        let second = dialogs.opened;
+        dialogs.open("projectProperties", &app.session).unwrap();
+        assert!(first < second && second < dialogs.opened, "{first} {second} {}", dialogs.opened);
+        assert!(dialogs.open("noSuchDialog", &app.session).is_err());
+        assert_eq!(dialogs.opened, second + 1, "a refused opening is not counted");
+        assert!(dialogs.open_on_table("addField", &app.session, 9999).is_err());
+        assert_eq!(dialogs.opened, second + 1, "nor one on a table that is not there");
+    }
+
+    /// **Use** in the coordinate systems window only fills the map dialog's box: Enter on the
+    /// focused button is its click, not the dialog's Apply.
+    #[test]
+    fn use_by_the_keyboard_in_the_window_does_not_apply_the_map_dialog() {
+        use egui_kittest::kittest::Queryable;
+        let mut app = RustGisApp::with_sample();
+        app.run("ui.dialog", json!({"name": "coordinateSystem"})).unwrap();
+        let before = app.session.map().projection.code().to_string();
+        let mut h = egui_kittest::Harness::builder().with_size(vec2(1400.0, 1000.0)).with_max_steps(64).build_ui_state(
+            |ui, app: &mut RustGisApp| {
+                let ctx = ui.ctx().clone();
+                app.logic(&ctx);
+                app.ui(ui);
+            },
+            app,
+        );
+        h.run_steps(4);
+        h.get_by_label("Browse coordinate systems").click();
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Search").type_text("3035");
+        h.run_steps(3);
+        h.get_by_label_contains("LAEA Europe").click();
+        h.run_steps(3);
+        h.get_by_label("Use EPSG:3035").focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().session.map().projection.code(), before, "the map is not reprojected by Use");
+        assert_eq!(h.state().dialogs.open, Some("coordinateSystem"), "the dialog stays open");
+        assert!(h.state().dialogs.text.contains("3035"), "the box holds what was used: {}", h.state().dialogs.text);
     }
 
     /// A bare number in a box is read as `Crs::parse` reads it: EPSG's, or ESRI's for one EPSG lacks.
