@@ -4595,44 +4595,27 @@ mod tests {
                 imported.extend(required);
             }
         }
-        // The fixtures reach each capability an imported layout asks for.
-        for capability in [
-            "layout-element-background",
-            "layout-element-ink",
-            "layout-element-wrap",
-            "layout-text-block",
-            "layout-chart-data",
-            "layout-chart-look",
-            "layout-chart-classes",
-            "layout-chart-stack",
-            "layout-chart-facing",
-            "layout-chart-outline",
-            "layout-chart-treemap",
-            "layout-chart-percent",
-            "layout-table-look",
-            "layout-table-rows",
-            "layout-colorbar-labels",
-            "layout-north-arrow-font",
-            "layout-scale-bar-font",
-            "layout-scale-bar-halo",
-            "layout-legend-font",
-            "layout-legend-level-style",
-            "layout-legend-level-size",
-            "layout-north-arrow-halo",
-            "layout-text-halo",
-            "layout-element-rotation",
-            "layout-legend-halo",
-            "layout-scale-bar-division-value",
-            "layout-grid-halo",
-            "layout-grid-labels-outside",
-            "layout-frame-border",
-            "layout-text-size",
-            "layout-scale-bar-details",
-            "layout-page-color",
-            "layout-day-first-date",
-        ] {
-            assert!(imported.contains(capability), "no layout fixture asks for {capability}");
+        // The fixtures reach each layout capability this RustGIS reads (#3253 follow-up), not
+        // a list kept by hand: one added to `CAPABILITIES` with no fixture fails here. A capability
+        // only a command asks for, never a saved layout, is named in `ONLY_FOR_COMMANDS`.
+        const ONLY_FOR_COMMANDS: [&str; 6] = [
+            "layout-publication-language",
+            "layout-publication-scale",
+            "layout-publication-locator-map",
+            "layout-publication-parts",
+            "layout-publication-legend",
+            "layout-publication-crs",
+        ];
+        for name in ONLY_FOR_COMMANDS {
+            assert!(crate::project::CAPABILITIES.contains(&name), "{name} is exempt but is not a capability");
         }
+        assert!(crate::project::CAPABILITIES.iter().any(|c| c.starts_with("layout-")), "no layout capability is read");
+        let wrong: Vec<_> = crate::project::CAPABILITIES
+            .iter()
+            .filter(|c| c.starts_with("layout-"))
+            .filter(|c| imported.contains(*c) == ONLY_FOR_COMMANDS.contains(c))
+            .collect();
+        assert!(wrong.is_empty(), "no layout fixture asks for these, or an exempt one is asked for: {wrong:?}");
         // A layout named, or read from a file with its own header (#2277), needs nothing.
         assert!(needs("report.existingTemplate", json!({"layout": "Layout"})).is_empty());
         assert!(needs("report.existingTemplate", json!({"path": "regions.rgislayout"})).is_empty());
