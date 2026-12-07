@@ -122,12 +122,13 @@ fn decoded(grid: &Info, index: u32, picked: Vec<Picked>) -> Result<Tile, String>
     for (chunk, band) in picked.first().ok_or("the area tile was not read")? {
         let mut out = Vec::new();
         let mut flags = Vec::new();
+        let may_round = chunk.may_round(*band);
         out.try_reserve_exact(width as usize * height as usize).map_err(|_| "not enough memory for an area tile; clip the image first")?;
         for y in 0..height {
             for x in 0..width {
                 let at = y as usize * tw as usize + x as usize;
-                let v = *chunk.get(*band).and_then(|v| v.get(at)).ok_or("the area sample was not read")?;
-                if chunk.rounded_at(*band, at) {
+                let v = chunk.value(*band, at).ok_or("the area sample was not read")?;
+                if may_round && chunk.rounded_at(*band, at) {
                     let samples = width as usize * height as usize;
                     if flags.is_empty() {
                         flags

@@ -515,7 +515,7 @@ pub(super) fn hosted_within(s: &mut Session, p: &Value, out: super::exports::Out
             pitch: 0.0,
         };
         let view = rustgis_render::View { width: f64::from(TILE), height: f64::from(TILE), pixels_per_point: 1.0, camera, sky: false };
-        let Some(mut img) = rustgis_render::render(&mut map, &view).map(|r| r.pixmap) else { continue };
+        let Some(mut img) = rustgis_render::render_offscreen(&mut map, &view).map(|r| r.pixmap) else { continue };
         // Transparent where the raster has no data.
         let mut any = false;
         for (k, px) in img.pixels_mut().iter_mut().enumerate() {

@@ -256,7 +256,7 @@ fn read_overview(info: Arc<Info>, url: String, done: Box<dyn FnOnce(Result<Raste
                         let mut n = 0u64;
                         for tile in 0..l.tiles() {
                             let Some((c, at)) = i.layout.chunk(l, tile, b) else { continue };
-                            let Some(t) = got.get(c as usize).filter(|t| t.rounded.get(at).is_some()) else { continue };
+                            let Some(t) = got.get(c as usize).filter(|t| t.may_round(at)) else { continue };
                             let (x0, y0) = ((tile % across).saturating_mul(tw), (tile / across).saturating_mul(th));
                             let (cols, rows) = (tw.min(w.saturating_sub(x0)), th.min(h.saturating_sub(y0)));
                             for y in 0..rows {
@@ -305,17 +305,49 @@ fn chunks_of(info: &Info, level: usize, cols: (u32, u32), rows: (u32, u32), band
 /// tiles of the level before stay while its own arrive. One that doesn't is read from a coarser
 /// level.
 pub fn fits(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands: &[usize]) -> bool {
-    let Ok(Some(info)) = super::info(split(url).0) else { return true };
-    fits_with_info(&info, level, cols, rows, bands)
+    let Ok(Some(info)) = super::info(split(url).0) else {
+        return true;
+    };
+    fits_with_info(&info, url, level, cols, rows, bands)
 }
 
 /// Tests the view against the same header used to choose its level and read its tiles.
-pub fn fits_with_info(info: &Info, level: usize, cols: (u32, u32), rows: (u32, u32), bands: &[usize]) -> bool {
-    let Some(l) = info.layout.levels.get(level) else { return false };
-    let per_chunk = (l.tile_width as usize) * (l.tile_height as usize) * info.layout.chunk_bands();
-    let n = chunks_of(info, level, cols, rows, bands).len();
-    ((cols.1.saturating_sub(cols.0)) as usize).saturating_mul(rows.1.saturating_sub(rows.0) as usize) <= WINDOW_SAMPLES
-        && n.saturating_mul(per_chunk) <= BUDGET / 2
+pub fn fits_with_info(info: &Info, url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands: &[usize]) -> bool {
+    fits_ranges_with_info(info, url, level, &[cols], rows, bands)
+}
+
+/// Tests all the pieces of one view against one cache budget. A view that wraps at the seam
+/// supplies two column ranges; a tile column touched by both is charged once.
+pub fn fits_ranges_with_info(info: &Info, url: &str, level: usize, cols: &[(u32, u32)], rows: (u32, u32), bands: &[usize]) -> bool {
+    let Some(l) = info.layout.levels.get(level) else {
+        return false;
+    };
+    let (first, second) = match cols {
+        [first] => (*first, (0, 0)),
+        [first, second] => (*first, *second),
+        _ => return false,
+    };
+    let len = |(lo, hi): (u32, u32)| hi.saturating_sub(lo) as usize;
+    let width = len(first).max(len(second));
+    if width.saturating_mul(len(rows)) > WINDOW_SAMPLES {
+        return false;
+    }
+    // Count the in-bounds columns and rows before allocating any keys.
+    let axis = |(lo, hi): (u32, u32), size: u32, step: u32| {
+        let hi = hi.min(size);
+        let step = step.max(1);
+        if lo < hi { (lo / step, hi.div_ceil(step)) } else { (0, 0) }
+    };
+    let first = axis(first, l.width, l.tile_width);
+    let second = axis(second, l.width, l.tile_width);
+    let shared = len((first.0.max(second.0), first.1.min(second.1)));
+    let columns = (len(first) - shared).saturating_add(len(second));
+    let rows = len(axis(rows, l.height, l.tile_height));
+    // A chunky tile supplies all bands; a planar tile supplies one distinct band.
+    let planes = if info.layout.planar { bands.iter().collect::<HashSet<_>>().len() } else { usize::from(!bands.is_empty()) };
+    let n = columns.saturating_mul(rows).saturating_mul(planes);
+    let decoded = info.estimated_decoded_tile_bytes(l);
+    n.saturating_mul(super::cache_entry_bytes(split(url).0, decoded)) <= super::tile_budget() / 2
 }
 
 /// The part of a level in view, as [`window`] has it now.
@@ -380,6 +412,20 @@ pub fn asked(file: &str, level: usize) -> usize {
     t.map.iter().filter(|((u, l, _), s)| u == file && *l == level && matches!(s, TileState::Ready(..) | TileState::Loading(..))).count()
 }
 
+/// The ready chunks protected for this file, for renderer tests.
+#[cfg(feature = "testing")]
+#[doc(hidden)]
+pub fn protected(file: &str, level: usize) -> HashSet<u32> {
+    let t = tiles().lock().unwrap_or_else(|e| e.into_inner());
+    t.map
+        .iter()
+        .filter_map(|(key, state)| match state {
+            TileState::Ready(_, _, _, _, header) if key.0 == file && key.1 == level && t.is_visible(key, *header) => Some(key.2),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Forgets the failed tiles of `file` (`None`: of every file), so they are asked for at once: a
 /// login or a connection changed (see [`crate::cache::forget`] and [`crate::cache::clear`]).
 pub(super) fn forget_failed(file: Option<&str>) {
@@ -426,6 +472,35 @@ pub fn window(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands
     window_with_info(&info, file, level, cols, rows, bands, color)
 }
 
+/// Gives the screen's local tiles priority over unrelated reads. A view that wraps at
+/// the longitude seam supplies both column ranges together.
+/// Retiring a remote header invalidates its rendered tiles, but its decoded tiles age
+/// out of this cache. Keep remote tiles evictable so a retired version cannot retain priority.
+pub fn protect_window(info: &Info, url: &str, level: usize, cols: &[(u32, u32)], rows: (u32, u32), bands: &[usize]) {
+    let file = split(url).0;
+    if !info.uses_stored_tiles()
+        || crate::cache::check_still(&crate::cache::current_still()).is_err()
+        || info.reach > crate::cache::ceiling_for(file)
+        || crate::logins::check(file).is_err()
+        || !fits_ranges_with_info(info, file, level, cols, rows, bands)
+    {
+        return;
+    }
+    let chunks = cols
+        .iter()
+        .map(|&cols| chunks_of(info, level, cols, rows, bands))
+        .reduce(|mut first, second| {
+            first.extend(second);
+            first
+        })
+        .unwrap_or_default();
+    let mut t = tiles().lock().unwrap_or_else(|e| e.into_inner());
+    // Retirement invalidates the header before taking this lock to drop its tiles.
+    if info.remote.check().is_ok() {
+        t.show(file, super::Visible { header: info.id, level, chunks });
+    }
+}
+
 /// Assembles a window from the verified header that supplied the view's geometry.
 pub fn window_with_info(
     info: &Arc<Info>,
@@ -450,11 +525,11 @@ pub fn window_with_info(
     if c0 >= c1 || r0 >= r1 || bands.is_empty() {
         return Ok(Window::default());
     }
-    if ((c1 - c0) as usize).saturating_mul((r1 - r0) as usize) > WINDOW_SAMPLES {
-        return Err("the view is too large a part of the GeoTIFF to read at once".into());
-    }
     if let Some(b) = bands.iter().find(|b| **b >= info.layout.bands.max(1)) {
         return Err(format!("the GeoTIFF has {} bands, not {}", info.layout.bands, b.saturating_add(1)));
+    }
+    if !fits_with_info(info, file, level, (c0, c1), (r0, r1), bands) {
+        return Err("the view is too large a part of the GeoTIFF to read at once".into());
     }
     // The chunks the window needs: those kept (marked as used, so they stay), and the others
     // asked for.
@@ -463,6 +538,8 @@ pub fn window_with_info(
     let mut ask = Vec::new();
     {
         let mut t = tiles().lock().unwrap_or_else(|e| e.into_inner());
+        // Recheck retirement under the cache lock before using the header's tiles.
+        info.remote.check()?;
         for &c in &chunks {
             let key = (file.to_string(), level, c);
             match t.used(&key, info.reach, info.id) {
@@ -615,15 +692,14 @@ fn stand_in(
                         continue;
                     };
                     let chunk = found.entry(c).or_insert_with(|| kept(o, c));
-                    let plane = chunk.as_ref().and_then(|ch| ch.get(at));
-                    let Some(line) = plane.and_then(|p| p.get(((oy % th) * tw) as usize..)) else {
+                    let Some(chunk) = chunk else {
                         short = true;
                         continue;
                     };
                     for (v, ox) in out.iter_mut().zip(*run).filter(|(v, _)| v.is_nan()) {
-                        match line.get((ox % tw) as usize) {
+                        match chunk.value(at, ((oy % th) * tw + ox % tw) as usize) {
                             // That level's value, no data included: it is what the image has there.
-                            Some(s) => *v = *s,
+                            Some(s) => *v = s,
                             None => short = true,
                         }
                     }
@@ -669,13 +745,13 @@ fn assemble(
                     gaps.push(Gap { k, cols: (x0, x1), rows: (y0, y1) });
                     continue;
                 };
-                let (Some(plane), Some(dst)) = (data.get(at), out.get_mut(k)) else { continue };
+                let Some(dst) = out.get_mut(k) else { continue };
                 for y in y0..y1 {
                     let src = ((y - ty * th) * tw + (x0 - tx * tw)) as usize;
                     let to = (y - rows.0) as usize * ww + (x0 - cols.0) as usize;
                     let n = (x1 - x0) as usize;
-                    if let (Some(s), Some(d)) = (plane.get(src..src + n), dst.get_mut(to..to + n)) {
-                        d.copy_from_slice(s);
+                    if let Some(d) = dst.get_mut(to..to + n) {
+                        data.copy_values(at, src, d);
                     }
                 }
             }
@@ -690,6 +766,78 @@ mod tests {
 
     use super::super::Tiles;
     use rustgis_data::raster::cog::{Example, Level, Parse, Sparse, example_with, layout};
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn remote_window_accounts_for_long_signed_tile_keys() {
+        const CHILD: &str = "RUSTGIS_TEST_REMOTE_CACHE_BUDGET";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "cog::raster::tests::remote_window_accounts_for_long_signed_tile_keys"])
+                .env(CHILD, "1")
+                .env(rustgis_data::memory::OVERRIDE, (384 << 20).to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        assert_eq!(super::super::tile_budget(), 96 << 20);
+        // The budget uses the 36,864 entries of this grid. Rejected windows need no TIFF pixels.
+        let mut info = info_of(rustgis_data::raster::cog::example(32, 16));
+        info.layout.levels[0].width = 3072;
+        info.layout.levels[0].height = 3072;
+        let info = Arc::new(info);
+        let prefix = "https://signed.example/data.tif?token=";
+        let file = format!("{prefix}{}", "x".repeat(1600 - prefix.len()));
+        assert!(fits_with_info(&info, &file, 0, (0, 1024), (0, 1024), &[0]));
+        assert!(!fits_with_info(&info, &file, 0, (0, 3072), (0, 3072), &[0]), "the URL keys alone exceed the cache");
+        let rejected = window_with_info(&info, &file, 0, (0, 3072), (0, 3072), &[0], ColorHint::Gray);
+        assert!(rejected.is_err_and(|e| e.contains("too large")));
+        assert_eq!(asked(&file, 0), 0, "an oversized window must be refused before requesting any tiles");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_seam_window_protects_only_a_fitting_union_of_chunks() {
+        const CHILD: &str = "RUSTGIS_TEST_SEAM_CACHE_BUDGET";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "cog::raster::tests::a_seam_window_protects_only_a_fitting_union_of_chunks"])
+                .env(CHILD, "1")
+                .env(rustgis_data::memory::OVERRIDE, (384 << 20).to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("rustgis-cog-visible-seam-{}.tif", std::process::id()));
+        let file = example_with(&Example { size: 64, tile: 32, bands: 16, wide: true, global: Some(0.), ..Example::default() });
+        std::fs::write(&path, &file).unwrap();
+        let mut info = info_of(file);
+        info.revision
+            .set(super::super::LocalRevision {
+                file: rustgis_data::raster::FileRevision::of(&path).unwrap(),
+                pam: rustgis_data::raster::pam::Snapshot::capture(&path).unwrap(),
+            })
+            .unwrap();
+        let level = &mut info.layout.levels[0];
+        (level.width, level.height, level.tile_width, level.tile_height) = (1024, 1024, 512, 512);
+        let url = path.to_str().unwrap();
+        let rows = (480, 544);
+        assert!(fits_with_info(&info, url, 0, (0, 32), rows, &[0]));
+        assert!(fits_with_info(&info, url, 0, (992, 1024), rows, &[0]));
+        protect_window(&info, url, 0, &[(0, 32), (992, 1024)], rows, &[0]);
+        assert!(!tiles().lock().unwrap().visible.contains_key(url), "the combined seam window is too large to protect");
+        // Two ranges touching the same tile column must count that column only once.
+        protect_window(&info, url, 0, &[(0, 32), (480, 512)], rows, &[0]);
+        let shown = &tiles().lock().unwrap().visible[url].0.chunks;
+        assert_eq!(shown, &[0, 2].into_iter().collect());
+        std::fs::remove_file(path).unwrap();
+    }
 
     /// A file's info, as reading its header gives it.
     fn info_of(file: Vec<u8>) -> Info {
@@ -827,10 +975,10 @@ mod tests {
         let level = |w: u32, h: u32, t: u32| Level { width: w, height: h, tile_width: t, tile_height: t, ..first.clone() };
         info.layout.levels = vec![level(157, 121, 16), level(79, 61, 16), level(40, 31, 8), level(20, 16, 8)];
         // A tile's value says its level, its number and its pixel.
+        let value = |o: usize, c: u32, i: u32| (o as u32 * 1_000_000 + c * 1_000 + i) as f32;
         let tile = |o: usize, c: u32| {
             let n = info.layout.levels[o].tile_width.pow(2);
-            let v = move |i: u32| (o as u32 * 1_000_000 + c * 1_000 + i) as f32;
-            Bands::new(vec![(0..n).map(v).collect::<Vec<f32>>()].into())
+            Bands::new(vec![(0..n).map(|i| value(o, c, i)).collect::<Vec<f32>>()].into())
         };
         for (level, cols, rows) in [(1, (3, 71), (5, 58)), (0, (40, 157), (33, 121)), (2, (0, 40), (1, 31))] {
             for seed in 0..40u32 {
@@ -848,7 +996,7 @@ mod tests {
                         let (ox, oy, t) = (at(x, l[level].width, l[o].width), at(y, l[level].height, l[o].height), l[o].tile_width);
                         let c = oy / t * l[o].across() + ox / t;
                         if want.is_nan() && has(o, c) {
-                            want = tile(o, c)[0][(oy % t * t + ox % t) as usize];
+                            want = value(o, c, oy % t * t + ox % t);
                         }
                     }
                     assert_eq!(got.to_bits(), want.to_bits(), "level {level}, seed {seed}, pixel {x}, {y}");
@@ -865,7 +1013,7 @@ mod tests {
         let file = "test://stand-in.tif";
         // Level 1 (32 a side) kept: its tile 0 is level 0's pixels 0 to 32, all 7.
         let mut t = Tiles::default();
-        let _ = t.keep((file.to_string(), 1, 0), Arc::new(vec![vec![7.0; 16 * 16]].into()), 256, crate::address::Reach::Local, info.id);
+        let _ = t.keep((file.to_string(), 1, 0), Arc::new(vec![vec![7.0; 16 * 16]].into()), crate::address::Reach::Local, info.id);
         // Level 0's tile 0 here, one pixel of it no data; tile 1, right of it, not yet.
         let mut own = vec![3.0; 16 * 16];
         own[16 + 1] = f32::NAN;
@@ -1017,7 +1165,7 @@ mod tests {
         info.reach = crate::address::Reach::Public;
         let url = "https://cog-window-reload.example/a.tif";
         let key = (url.to_string(), 0, 0);
-        super::super::tiles().lock().unwrap().keep(key, Arc::new(vec![vec![99.0; 256]].into()), 256, crate::address::Reach::Local, info.id);
+        super::super::tiles().lock().unwrap().keep(key, Arc::new(vec![vec![99.0; 256]].into()), crate::address::Reach::Local, info.id);
         crate::cache::restrict_to_public("https://cog-window-reload.example/{s}.tif");
         super::super::infos()
             .lock()

@@ -19,6 +19,9 @@ use tiff::tags::Tag;
 use super::{ColorHint, Crs, GeoTransform};
 use crate::{DataError, Result};
 
+mod cached;
+pub use cached::CachedTile;
+
 #[cfg(not(target_arch = "wasm32"))]
 mod hold;
 #[cfg(not(target_arch = "wasm32"))]
@@ -207,6 +210,8 @@ pub struct Level {
     pub height: u32,
     pub tile_width: u32,
     pub tile_height: u32,
+    /// Bytes per decoded stored sample, including a possible validity flag.
+    pub native_sample_bytes: usize,
     /// Where each tile is, and how many bytes it has (row by row).
     pub offsets: Vec<u64>,
     pub counts: Vec<u64>,
@@ -670,7 +675,7 @@ fn read_layout(r: Sparse, sidecar: Option<&Arc<super::pam::Pam>>) -> Result<Pars
                 return Err(err(format!("tiles of {tw} × {th} pixels")));
             }
             let level_bits =
-                dec.find_tag_unsigned_vec::<u16>(Tag::BitsPerSample).ok().flatten().and_then(|v| v.first().copied()).unwrap_or(bits);
+                dec.find_tag_unsigned_vec::<u16>(Tag::BitsPerSample).ok().flatten().and_then(|v| v.into_iter().max()).unwrap_or(bits);
             let bytes = tile_bytes(tw, th, per_chunk, level_bits);
             if bytes > MAX_TILE_BYTES as u64 {
                 let (mib, max) = (bytes.div_ceil(1 << 20), MAX_TILE_BYTES >> 20);
@@ -703,7 +708,10 @@ fn read_layout(r: Sparse, sidecar: Option<&Arc<super::pam::Pam>>) -> Result<Pars
             // Entries past the image's tiles aren't kept.
             offsets.truncate(n);
             counts.truncate(n);
-            levels.push(Level { ifd: index, width: w, height: h, tile_width: tw, tile_height: th, offsets, counts });
+            // LERC can retain a Boolean gap flag for each decoded sample.
+            let mask_bytes = usize::from(super::lerc::is_lerc(&mut dec));
+            let native_sample_bytes = usize::from(level_bits).div_ceil(8).next_power_of_two().clamp(1, 8) + mask_bytes;
+            levels.push(Level { ifd: index, width: w, height: h, tile_width: tw, tile_height: th, native_sample_bytes, offsets, counts });
         }
         if !dec.more_images() {
             break true;
@@ -920,11 +928,16 @@ pub fn decode_tile_as(
     scalings: &[Option<super::pam::Scaling>],
 ) -> Result<Tile> {
     let l = layout.levels.get(level).ok_or_else(|| err("no such level"))?;
+    let mut dec = chunk_decoder(header, l, index, bytes)?;
+    decode_chunk(&mut dec, layout, l, index, &mut super::lerc::Table::default(), scalings)
+}
+
+fn chunk_decoder(header: &Sparse, l: &Level, index: u32, bytes: Vec<u8>) -> Result<Decoder<impl Read + Seek>> {
     let at = *l.offsets.get(index as usize).ok_or_else(|| err("no such tile"))?;
     let r = header.clone().with(at, bytes).reader();
     let mut dec = Decoder::new(super::geotiff::reader(r).map_err(err)?).map_err(err)?.with_limits(limits());
     dec.seek_to_image(l.ifd).map_err(err)?;
-    decode_chunk(&mut dec, layout, l, index, &mut super::lerc::Table::default(), scalings)
+    Ok(dec)
 }
 
 /// Decodes chunk `index` of level `l`, scaled by `scalings` ([`decode_tile_as`]; empty for the

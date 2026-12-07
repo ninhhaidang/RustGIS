@@ -2447,9 +2447,9 @@ fn shapefile_draw_fields_match_resident_pixels() {
     layer.labels.default.field = "name".into();
     assert_eq!(draw_fields(layer), Some(vec![1, 2]));
     let view = View { width: 360.0, height: 120.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 1500.0), sky: false };
-    let expected = render_with(&mut resident.clone(), &view, true).unwrap();
+    let expected = render_cpu(&mut resident.clone(), &view, true, false, &mut None, &Env::default()).unwrap();
     resident.layers[0].source = Some(SourceLayer::from_path(path.to_string_lossy(), None, Box::new(source)));
-    let rendered = render_with(&mut resident, &view, true).unwrap();
+    let rendered = render_cpu(&mut resident, &view, true, false, &mut None, &Env::default()).unwrap();
     assert_eq!(rendered.pixmap.data(), expected.pixmap.data());
 }
 

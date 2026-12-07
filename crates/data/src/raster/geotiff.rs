@@ -738,7 +738,7 @@ fn to_f32(buf: DecodingResult, (w, h): (usize, usize)) -> Result<(Vec<f32>, &'st
 }
 
 /// How many samples were decoded.
-fn sample_count(buf: &DecodingResult) -> usize {
+pub(super) fn sample_count(buf: &DecodingResult) -> usize {
     match buf {
         DecodingResult::U8(v) => v.len(),
         DecodingResult::I8(v) => v.len(),
@@ -756,7 +756,7 @@ fn sample_count(buf: &DecodingResult) -> usize {
 
 /// Whether some values of this pixel type can't be held exactly as `f32`: 32- and 64-bit whole
 /// numbers and 64-bit floats.
-fn can_round(buf: &DecodingResult) -> bool {
+pub(super) fn can_round(buf: &DecodingResult) -> bool {
     matches!(
         buf,
         DecodingResult::U32(_) | DecodingResult::I32(_) | DecodingResult::U64(_) | DecodingResult::I64(_) | DecodingResult::F64(_)
@@ -784,7 +784,7 @@ pub(crate) fn rounded_bits(buf: &DecodingResult, nodata: Uncounted) -> Option<Ve
 /// Whether `f32` holds sample `j` of `buf` exactly, as [`to_f32`] converts it: whole numbers past
 /// ±16,777,216 and 64-bit floats with more precision than `f32` are rounded. NaN, a missing sample
 /// and no-data samples (by [`Uncounted`]'s rule) count as held.
-fn held_exactly(buf: &DecodingResult, j: usize, nodata: Uncounted) -> bool {
+pub(super) fn held_exactly(buf: &DecodingResult, j: usize, nodata: Uncounted) -> bool {
     let held = |nan: bool, f: f32, exact: bool, value: Exact| nan || nodata.decides(f, || Some(value)).unwrap_or(exact);
     // Whole numbers are compared in i128, which holds every u64 and i64 and the f32 just past them.
     let whole = |f: f32, i: i128| held(false, f, f as i128 == i, Exact::Whole(i));
@@ -932,15 +932,20 @@ fn fill_order_2<R: Read + Seek>(dec: &mut Decoder<R>) -> bool {
 pub(super) fn ycbcr_to_rgb(bands: &mut [Vec<f32>]) {
     let [y, cb, cr] = bands else { return };
     for ((y, cb), cr) in y.iter_mut().zip(cb.iter_mut()).zip(cr.iter_mut()) {
-        let (luma, blue, red) = (*y, *cb - 128.0, *cr - 128.0);
-        if blue == 0.0 && red == 0.0 {
-            (*cb, *cr) = (luma, luma);
-            continue;
-        }
-        *y = (luma + 1.402 * red).round().clamp(0.0, 255.0);
-        *cb = (luma - 0.344_136 * blue - 0.714_136 * red).round().clamp(0.0, 255.0);
-        *cr = (luma + 1.772 * blue).round().clamp(0.0, 255.0);
+        [*y, *cb, *cr] = rgb_from_ycbcr(*y, *cb, *cr);
     }
+}
+
+pub(super) fn rgb_from_ycbcr(luma: f32, cb: f32, cr: f32) -> [f32; 3] {
+    let (blue, red) = (cb - 128.0, cr - 128.0);
+    if blue == 0.0 && red == 0.0 {
+        return [luma; 3];
+    }
+    [
+        (luma + 1.402 * red).round().clamp(0.0, 255.0),
+        (luma - 0.344_136 * blue - 0.714_136 * red).round().clamp(0.0, 255.0),
+        (luma + 1.772 * blue).round().clamp(0.0, 255.0),
+    ]
 }
 
 /// Whether the current image is JPEG-compressed YCbCr, which the decoder leaves as it is: its bands

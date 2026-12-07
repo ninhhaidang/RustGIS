@@ -39,4 +39,5 @@ rustgis-tiles = { workspace = true }
 [dev-dependencies]
 # A layer's rows as a slice, for tests written before they became columns (#2431).
 rustgis-data = { workspace = true, features = ["row-slice"] }
+rustgis-tiles = { workspace = true, features = ["testing"] }
 tempfile = "3"

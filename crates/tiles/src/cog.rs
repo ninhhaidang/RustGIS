@@ -48,7 +48,7 @@ const MAX_PER_TILE: usize = 16;
 const MAX_STRIPS_PER_TILE: usize = 2 * SIZE as usize;
 /// The most tiles of the coarsest overview read for the stretch.
 const MAX_STATS_TILES: usize = 16;
-/// Decoded tiles kept, in samples.
+/// Legacy sample ceiling used to limit remote overviews, strips and browser windows.
 const BUDGET: usize = if cfg!(target_arch = "wasm32") { 24 << 20 } else { 64 << 20 };
 /// A failed file is tried again after this long.
 const RETRY: Duration = Duration::from_secs(60);
@@ -388,6 +388,35 @@ pub struct Info {
 }
 
 impl Info {
+    fn uses_stored_tiles(&self) -> bool {
+        #[cfg(not(target_arch = "wasm32"))]
+        return self.revision.get().is_some();
+        #[cfg(target_arch = "wasm32")]
+        false
+    }
+
+    /// Local tiles and strips keep the decoder's stored samples until they are copied.
+    fn decode_chunk(&self, level: usize, index: u32, bytes: Vec<u8>) -> Result<cog::CachedTile, String> {
+        if self.uses_stored_tiles() {
+            cog::CachedTile::stored(&self.header, &self.layout, level, index, bytes)
+        } else {
+            cog::decode_tile_counted(&self.header, &self.layout, level, index, bytes).map(cog::CachedTile::from)
+        }
+        .map_err(|e| e.to_string())
+    }
+
+    /// Bytes of one decoded chunk retained by a cache entry or a joint read.
+    fn estimated_decoded_tile_bytes(&self, level: &Level) -> usize {
+        let cells = (level.tile_width as usize).saturating_mul(level.tile_height as usize);
+        let bands = self.layout.chunk_bands();
+        if self.uses_stored_tiles() {
+            cog::CachedTile::estimated_bytes(cells.saturating_mul(bands).saturating_mul(level.native_sample_bytes))
+        } else {
+            // Float tiles can carry one bit per sample when a wide stored value rounded.
+            cog::CachedTile::estimated_float_bytes(cells, bands, level.native_sample_bytes >= size_of::<f32>())
+        }
+    }
+
     /// Whether a refreshed header can retain the previous header's cached tiles.
     fn same_local_source(&self, #[cfg(not(target_arch = "wasm32"))] other: &Self, #[cfg(target_arch = "wasm32")] _: &Self) -> bool {
         #[cfg(not(target_arch = "wasm32"))]
@@ -479,10 +508,28 @@ fn infos() -> &'static Mutex<HashMap<String, State>> {
     I.get_or_init(Mutex::default)
 }
 
-type Bands = Arc<cog::Tile>;
+type Bands = Arc<cog::CachedTile>;
+
+/// Total decoded tile storage, independent of the number of samples or tiles.
+fn tile_budget() -> usize {
+    use rustgis_data::memory::{on_phone, planned};
+    const FLOOR: usize = 96 << 20;
+    if cfg!(target_arch = "wasm32") || on_phone() {
+        return FLOOR;
+    }
+    // One plan so picking a level and keeping its tiles share the same limit,
+    // with no free-memory probe per frame or tile.
+    static LIMIT: OnceLock<usize> = OnceLock::new();
+    *LIMIT.get_or_init(|| planned(FLOOR, 256 << 20, 1))
+}
+
+fn cache_entry_bytes(file: &str, decoded: usize) -> usize {
+    // Two keys (the ready map and age index), their storage and the ready entry.
+    decoded.saturating_add(256).saturating_add(file.len().saturating_mul(2))
+}
 
 enum TileState {
-    /// Decoded: its bands, sample count, last use, reach and version identity.
+    /// Decoded: its bands, charged bytes, last use, reach and version identity.
     Ready(Bands, usize, u64, crate::address::Reach, u64),
     /// Being read: waiters, starting reach and the version identity it decodes with.
     Loading(Vec<Box<dyn FnOnce(Result<Bands, String>) + Send>>, crate::address::Reach, u64),
@@ -491,14 +538,31 @@ enum TileState {
 #[derive(Default)]
 struct Tiles {
     map: HashMap<(String, usize, u32), TileState>,
-    samples: usize,
-    /// Goes up with each use: past [`BUDGET`], the tile used longest ago makes room, never one
-    /// the map in view has just used (which would be read again, and make room for itself by
-    /// throwing out another in view: the view flickering between levels).
+    bytes: usize,
+    /// Each local file's latest screen window, with the time it was last drawn.
+    visible: HashMap<String, (Visible, u64)>,
+    visible_bytes: usize,
     clock: u64,
-    /// The tiles ready, by when each was last used (the clock then, unique): the first is the
-    /// one to make room, found without a scan of them all.
-    order: BTreeMap<u64, (String, usize, u32)>,
+    /// Ready tiles ordered by visibility first, then last use. Offscreen tiles come first.
+    order: BTreeMap<(bool, u64), (String, usize, u32)>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Visible {
+    header: u64,
+    level: usize,
+    chunks: std::collections::HashSet<u32>,
+}
+
+impl Visible {
+    fn contains(&self, key: &(String, usize, u32), header: u64) -> bool {
+        self.header == header && self.level == key.1 && self.chunks.contains(&key.2)
+    }
+
+    /// Bounds the window index even when a file stops drawing or its reads never land.
+    fn index_bytes(&self, file: &str) -> usize {
+        cache_entry_bytes(file, self.chunks.capacity().saturating_mul(2 * size_of::<u32>()))
+    }
 }
 
 impl Tiles {
@@ -506,45 +570,135 @@ impl Tiles {
     fn used(&mut self, key: &(String, usize, u32), ceiling: crate::address::Reach, header: u64) -> Option<Bands> {
         self.clock += 1;
         let now = self.clock;
+        let visible = self.is_visible(key, header);
         match self.map.get_mut(key) {
             Some(TileState::Ready(b, _, used, reach, from))
                 if *from == header && *reach <= ceiling.min(crate::cache::ceiling_for(&key.0)) =>
             {
-                self.order.remove(used);
+                self.order.remove(&(visible, *used));
                 *used = now;
-                self.order.insert(now, key.clone());
+                self.order.insert((visible, now), key.clone());
                 Some(b.clone())
             }
             _ => None,
         }
     }
 
-    /// Keeps a tile ready, making room for it past [`BUDGET`] (the tiles used longest ago go);
-    /// returns what was kept under its key before.
-    fn keep(
+    fn remove_ready(&mut self, key: &(String, usize, u32)) -> Option<TileState> {
+        let old = self.map.remove(key);
+        if let Some(TileState::Ready(_, bytes, used, _, header)) = &old {
+            self.bytes = self.bytes.saturating_sub(*bytes);
+            let visible = self.is_visible(key, *header);
+            self.order.remove(&(visible, *used));
+            if visible {
+                self.visible_bytes = self.visible_bytes.saturating_sub(*bytes);
+            }
+        }
+        old
+    }
+
+    fn is_visible(&self, key: &(String, usize, u32), header: u64) -> bool {
+        self.visible.get(&key.0).is_some_and(|(view, _)| view.contains(key, header))
+    }
+
+    /// Moves only the ready tiles that entered or left this file's view. Their ages stay unchanged.
+    fn show(&mut self, file: &str, next: Visible) {
+        self.clock += 1;
+        if let Some((current, drawn)) = self.visible.get_mut(file)
+            && *current == next
+        {
+            *drawn = self.clock;
+            return;
+        }
+        let previous = self.visible.remove(file).map(|(view, _)| view);
+        if let Some(previous) = &previous {
+            self.reorder(file, previous, Some(&next), false);
+        }
+        self.reorder(file, &next, previous.as_ref(), true);
+        self.visible.insert(file.to_string(), (next, self.clock));
+
+        // Metadata remains bounded by a fraction of the cache, independent of finished reads.
+        // Use the same age order as the draws when dropping windows no longer needed.
+        let mut bytes = self.visible.iter().map(|(file, (view, _))| view.index_bytes(file)).fold(0usize, usize::saturating_add);
+        while bytes > tile_budget() / 16 {
+            let Some(oldest) = self.visible.iter().min_by_key(|(_, (_, drawn))| *drawn).map(|(file, _)| file.clone()) else { break };
+            if let Some((view, _)) = self.visible.remove(&oldest) {
+                bytes = bytes.saturating_sub(view.index_bytes(&oldest));
+                self.reorder(&oldest, &view, None, false);
+            }
+        }
+    }
+
+    fn reorder(&mut self, file: &str, view: &Visible, other: Option<&Visible>, visible: bool) {
+        let overlap = other.filter(|o| o.header == view.header && o.level == view.level);
+        let mut key = (file.to_string(), view.level, 0);
+        for &chunk in &view.chunks {
+            if overlap.is_some_and(|o| o.chunks.contains(&chunk)) {
+                continue;
+            }
+            key.2 = chunk;
+            if let Some(TileState::Ready(_, bytes, used, _, header)) = self.map.get(&key)
+                && *header == view.header
+                && let Some(key) = self.order.remove(&(!visible, *used))
+            {
+                self.order.insert((visible, *used), key);
+                if visible {
+                    self.visible_bytes += *bytes;
+                } else {
+                    self.visible_bytes = self.visible_bytes.saturating_sub(*bytes);
+                }
+            }
+        }
+    }
+
+    /// Makes room for the tile by age, with the active window last to go.
+    fn keep(&mut self, key: (String, usize, u32), bands: Bands, reach: crate::address::Reach, header: u64) -> Option<TileState> {
+        self.keep_with_limit(key, bands, reach, header, tile_budget())
+    }
+
+    fn keep_with_limit(
         &mut self,
         key: (String, usize, u32),
         bands: Bands,
-        samples: usize,
         reach: crate::address::Reach,
         header: u64,
+        limit: usize,
     ) -> Option<TileState> {
-        // Kept under this key already: counted once.
-        let before = self.map.remove(&key);
-        if let Some(TileState::Ready(_, n, used, _, _)) = &before {
-            self.samples = self.samples.saturating_sub(*n);
-            self.order.remove(used);
+        let before = self.remove_ready(&key);
+        let bytes = cache_entry_bytes(&key.0, bands.bytes());
+        if bytes > limit {
+            return before;
         }
-        while self.samples + samples > BUDGET {
-            let Some((_, k)) = self.order.pop_first() else { break };
-            if let Some(TileState::Ready(_, n, _, _, _)) = self.map.remove(&k) {
-                self.samples = self.samples.saturating_sub(n);
+        let incoming_visible = self.is_visible(&key, header);
+        while self.bytes > limit - bytes {
+            // Each export window may use half the cache. When several screen windows
+            // together exceed that half, release their oldest tiles under off-screen pressure.
+            let reclaim_screen = !incoming_visible && self.visible_bytes > limit / 2;
+            let oldest = if reclaim_screen {
+                self.order.range((true, 0)..).next()
+            } else {
+                self.order.first_key_value().filter(|((visible, _), _)| incoming_visible || !visible)
+            };
+            let Some((&age, oldest)) = oldest else {
+                return before;
+            };
+            let evict = oldest.clone();
+            // Always consume the index entry. A stale age must neither stall eviction
+            // nor evict a newer tile that now uses the same key.
+            self.order.remove(&age);
+            if matches!(self.map.get(&evict), Some(TileState::Ready(_, _, used, _, header))
+                if *used == age.1 && self.is_visible(&evict, *header) == age.0)
+            {
+                self.remove_ready(&evict);
             }
         }
         self.clock += 1;
-        self.samples += samples;
-        self.order.insert(self.clock, key.clone());
-        self.map.insert(key, TileState::Ready(bands, samples, self.clock, reach, header));
+        self.bytes += bytes;
+        if incoming_visible {
+            self.visible_bytes += bytes;
+        }
+        self.order.insert((incoming_visible, self.clock), key.clone());
+        self.map.insert(key, TileState::Ready(bands, bytes, self.clock, reach, header));
         before
     }
 }
@@ -562,7 +716,9 @@ pub(crate) fn forget() {
     let mut t = tiles().lock().unwrap_or_else(|e| e.into_inner());
     t.map.retain(|_, s| matches!(s, TileState::Loading(..)));
     t.order.clear();
-    t.samples = 0;
+    t.bytes = 0;
+    t.visible.clear();
+    t.visible_bytes = 0;
 }
 
 /// Forgets what was read of one file (its info and its tiles, those that failed too), but not a
@@ -639,22 +795,30 @@ fn forget_file_in(t: &mut Tiles, url: &str) {
 /// Forgets the tiles kept (not those loading) from `t` of every file `of` picks.
 fn forget_files_in(t: &mut Tiles, of: impl Fn(&str) -> bool) {
     remove_ready_tiles(t, |(url, _, _), _| of(url));
+    t.visible.retain(|file, _| !of(file));
 }
 
 fn remove_ready_tiles(t: &mut Tiles, of: impl Fn(&(String, usize, u32), u64) -> bool) {
     let mut freed = 0;
+    let mut visible_freed = 0;
+    let views = &t.visible;
     t.map.retain(|key, state| {
-        if let TileState::Ready(_, samples, at, _, header) = state
+        if let TileState::Ready(_, bytes, at, _, header) = state
             && of(key, *header)
         {
-            freed += *samples;
-            t.order.remove(at);
+            freed += *bytes;
+            let visible = views.get(&key.0).is_some_and(|(view, _)| view.contains(key, *header));
+            t.order.remove(&(visible, *at));
+            if visible {
+                visible_freed += *bytes;
+            }
             false
         } else {
             true
         }
     });
-    t.samples = t.samples.saturating_sub(freed);
+    t.bytes = t.bytes.saturating_sub(freed);
+    t.visible_bytes = t.visible_bytes.saturating_sub(visible_freed);
 }
 
 /// A file's info: `Ok(None)` while it is being read (asking for it starts the read).
@@ -786,6 +950,9 @@ fn retire_local(url: &str, info: &Info) {
     // Keep loading slots until they notify their waiters, and keep any replacement tiles.
     let mut tiles = tiles().lock().unwrap_or_else(|e| e.into_inner());
     remove_ready_tiles(&mut tiles, |(file, _, _), header| file == url && header == info.id);
+    if tiles.visible.get(url).is_some_and(|(view, _)| view.header == info.id) {
+        tiles.visible.remove(url);
+    }
 }
 
 /// Shares parsed headers and loading waiters, retaining retry delays only for resource failures.
@@ -1580,6 +1747,7 @@ fn with_stretch(info: Arc<Info>, file: String, look: Look, then: StretchThen) {
     let read = info.shown_from(colour.clone());
     let alpha = info.alpha.and_then(|a| read.iter().rposition(|b| *b == a));
     let opaque = rustgis_data::raster::alpha_max(info.layout.data_type);
+    let width = info.layout.levels.get(coarsest).map_or(1, |l| l.tile_width.max(1) as usize);
     fetch_bands(
         info,
         file,
@@ -1593,22 +1761,36 @@ fn with_stretch(info: Arc<Info>, file: String, look: Look, then: StretchThen) {
                     .map(|j| {
                         // The alpha band shown as a colour isn't hidden by itself.
                         let alpha = alpha.filter(|a| *a != j);
+                        if alpha.is_none() && !look.aef {
+                            // Use the cache's contiguous row copy so the type is dispatched
+                            // once per row and only the requested band is converted.
+                            let mut values = Vec::new();
+                            for tile in &picked {
+                                let Some((tile, band)) = tile.get(j) else { continue };
+                                let Some(cells) = tile.cells(*band) else { continue };
+                                let start = values.len();
+                                values.resize(start + cells, f32::NAN);
+                                for (row, out) in values[start..].chunks_mut(width).enumerate() {
+                                    tile.copy_values(*band, row * width, out);
+                                }
+                            }
+                            return percentiles(values);
+                        }
                         percentiles(
                             picked
                                 .iter()
                                 .filter_map(|t| {
-                                    let band = t.get(j).and_then(|(chunk, b)| chunk.get(*b))?;
-                                    Some((band, alpha.and_then(|a| t.get(a)).and_then(|(chunk, b)| chunk.get(*b))))
+                                    let (tile, band) = t.get(j)?;
+                                    Some((tile, *band, tile.cells(*band)?, alpha.and_then(|a| t.get(a))))
                                 })
-                                .flat_map(|(band, hides)| {
-                                    band.iter()
-                                        .enumerate()
-                                        .filter(move |(i, _)| {
-                                            hides.is_none_or(|al| {
-                                                al.get(*i).is_some_and(|&a| !rustgis_data::raster::see_through(a, !a.is_nan(), opaque))
+                                .flat_map(|(tile, band, cells, hides)| {
+                                    (0..cells)
+                                        .filter(move |&i| {
+                                            hides.is_none_or(|(al, b)| {
+                                                al.value(*b, i).is_some_and(|a| !rustgis_data::raster::see_through(a, !a.is_nan(), opaque))
                                             })
                                         })
-                                        .map(|(_, x)| shown_value(*x, look.aef))
+                                        .filter_map(move |i| tile.value(band, i).map(|x| shown_value(x, look.aef)))
                                 })
                                 .collect(),
                         )
@@ -1752,7 +1934,7 @@ fn read_world_bands(
                 let mut values = Vec::with_capacity(picked.len());
                 let mut rounded = Vec::with_capacity(picked.len());
                 for (chunk, band) in picked {
-                    let value = *chunk.get(*band).and_then(|v| v.get(index)).ok_or("the point's sample was not read")?;
+                    let value = chunk.value(*band, index).ok_or("the point's sample was not read")?;
                     if !value.is_finite() && chunk.rounded_at(*band, index) {
                         return Err(
                             "the point has a sample outside f32 range or masked by rounding onto no-data; its value cannot be shown".into(),
@@ -2078,8 +2260,7 @@ fn get_tile_at(
         return;
     };
     let nb = info.layout.chunk_bands();
-    let per_band = (l.tile_width as usize) * (l.tile_height as usize);
-    let samples = per_band * nb;
+    let per_band = (l.tile_width as usize).saturating_mul(l.tile_height as usize);
     let started_reach = ceiling.min(info.reach).min(crate::cache::ceiling_for(&url));
     // Join only the same version, for remote replacements as for local ones (#2814).
     // A changed version waits for older I/O to finish, then requests its own tile.
@@ -2102,13 +2283,13 @@ fn get_tile_at(
         let empty = match t.used(&key, started_reach, header) {
             Some(b) => b,
             None => {
-                let b: Bands = Arc::new(vec![vec![info.layout.absent_value(); per_band]; nb].into());
+                let b: Bands = Arc::new(cog::CachedTile::absent(nb, per_band, info.layout.absent_value()));
                 // Kept only under the file's current header, as a decoded tile is (a local file
                 // written again since is read again).
                 let current = !is_local_file(&url)
                     || matches!(infos().lock().unwrap_or_else(|e| e.into_inner()).get(&url), Some(State::Ready(i, _)) if Arc::ptr_eq(i, &info));
                 if current {
-                    t.keep(key, b.clone(), samples, started_reach, header);
+                    t.keep(key, b.clone(), started_reach, header);
                 }
                 b
             }
@@ -2132,10 +2313,7 @@ fn get_tile_at(
         }
         match t.map.get_mut(&key) {
             Some(TileState::Ready(..)) => {
-                if let Some(TileState::Ready(_, n, used, _, _)) = t.map.remove(&key) {
-                    t.samples = t.samples.saturating_sub(n);
-                    t.order.remove(&used);
-                }
+                t.remove_ready(&key);
                 t.map.insert(key.clone(), TileState::Loading(vec![then], started_reach, header));
             }
             Some(TileState::Loading(w, reach, from)) => {
@@ -2158,9 +2336,7 @@ fn get_tile_at(
         started_reach,
         info.remote.clone(),
         Box::new(move |r| {
-            let r = r
-                .and_then(|b| cog::decode_tile_counted(&info.header, &info.layout, level, idx, b).map_err(|e| e.to_string()))
-                .map(Arc::new);
+            let r = r.and_then(|b| info.decode_chunk(level, idx, b).map(Arc::new));
             // Tiles enter the shared cache independently, including draws with no enclosing
             // scan. A revision check when opening the header cannot cover later chunk reads.
             #[cfg(not(target_arch = "wasm32"))]
@@ -2186,7 +2362,7 @@ fn get_tile_at(
                 let old = match &r {
                     Ok(_) if superseded => t.map.remove(&key),
                     // Over the budget: the tiles used longest ago make room.
-                    Ok(b) => t.keep(key, b.clone(), samples, started_reach, header),
+                    Ok(b) => t.keep(key, b.clone(), started_reach, header),
                     // A failed tile is read again by the next map tile that needs it.
                     Err(_) => t.map.remove(&key),
                 };
@@ -2415,7 +2591,7 @@ fn paint(pen: &Pen, spots: &[Option<(u32, usize)>], wanted: &[u32], tiles: &[Pic
     for (k, spot) in spots.iter().enumerate() {
         let Some((t, at)) = spot else { continue };
         let Some(bands) = wanted.binary_search(t).ok().and_then(|i| tiles.get(i)) else { continue };
-        let v = |b: usize| bands.get(b).and_then(|(chunk, i)| chunk.get(*i)).and_then(|band| band.get(*at)).copied().unwrap_or(f32::NAN);
+        let v = |b: usize| bands.get(b).and_then(|(chunk, i)| chunk.value(*i, *at)).unwrap_or(f32::NAN);
         // The alpha band's value, 0 to 255 (opaque without one); none where it hides the pixel.
         let a = match pen.alpha {
             Some(i) => {
@@ -2876,11 +3052,7 @@ fn plan_bands(info: &Arc<Info>, level: usize, bands: &[usize], cols: (u32, u32),
     } else {
         count
     };
-    let decoded = chunks
-        .saturating_mul(u64::from(tw))
-        .saturating_mul(u64::from(th))
-        .saturating_mul(info.layout.chunk_bands() as u64)
-        .saturating_mul(std::mem::size_of::<f32>() as u64);
+    let decoded = chunks.saturating_mul(info.estimated_decoded_tile_bytes(l) as u64);
     let budget = decoded_budget();
     if decoded > budget {
         return Err(format!(
@@ -2897,7 +3069,7 @@ fn plan_bands(info: &Arc<Info>, level: usize, bands: &[usize], cols: (u32, u32),
 /// The most bytes the decoded tiles of one read of values may take at once (#3928): what the
 /// computer can spare now ([`rustgis_data::memory::planned`]), from 1 GiB up to 16 GiB, on the
 /// desktop; 256 MiB in the browser, whose 4 GiB a page shares with the whole app and the window's
-/// own values, raster and GeoTIFF (64 tiles of 1024 × 1024 one-band values fit).
+/// own values, raster and GeoTIFF (about 64 tiles of 1024 × 1024 one-band values fit).
 fn decoded_budget() -> u64 {
     #[cfg(target_arch = "wasm32")]
     return 256 << 20;
@@ -2935,19 +3107,19 @@ impl Window {
 
     /// Copies band `b` of a decoded chunk into `out` (values, rounded, overflowed): the chunk is a
     /// tile `tw × th` whose first cell is (`tx0`, `ty0`), and only its cells the window takes go.
-    fn copy(&self, chunk: &cog::Tile, b: usize, (tx0, ty0, tw, th): (u32, u32, u32, u32), out: &mut (Vec<f32>, u64, u64)) {
-        let Some(values) = chunk.get(b) else { return };
+    fn copy(&self, chunk: &cog::CachedTile, b: usize, (tx0, ty0, tw, th): (u32, u32, u32, u32), out: &mut (Vec<f32>, u64, u64)) {
         let (out, rounded, overflowed) = out;
+        let may_round = chunk.may_round(b);
         let columns = self.picks(self.from.0, self.x.1, tx0.max(self.x.0), tx0.saturating_add(tw).min(self.x.1));
         for j in self.picks(self.from.1, self.y.1, ty0.max(self.y.0), ty0.saturating_add(th).min(self.y.1)) {
             let py = self.cell(self.from.1, self.y.1, j);
             for k in columns.clone() {
                 let px = self.cell(self.from.0, self.x.1, k);
                 let i = (py - ty0) as usize * tw as usize + (px - tx0) as usize;
-                let Some(&v) = values.get(i) else { continue };
+                let Some(v) = chunk.value(b, i) else { continue };
                 // A marked value past `f32`'s range is infinite: left out as no value, and
                 // counted apart from those rounded. No-data isn't marked.
-                if chunk.rounded_at(b, i) {
+                if may_round && chunk.rounded_at(b, i) {
                     if v.is_infinite() { *overflowed += 1 } else { *rounded += 1 }
                 }
                 if v.is_finite()
@@ -3065,8 +3237,9 @@ impl StripRead {
 /// [`read_bands_stepped`] for a file in strips (#2592): the strips of the rows the window takes,
 /// those that follow one another in the file (or lie within [`STRIP_GAP_BYTES`]) read in requests
 /// of up to [`STRIP_RUN_BYTES`], [`STRIP_RUNS_AT_ONCE`] under way at once, and each strip, decoded,
-/// copied out to the window's columns as its request answers. The strips aren't kept in the tile
-/// cache: no map tile draws them. The [`MAX_VALUE_TILES`] bound counts the requests, not the strips.
+/// copied out to the window's columns as its request answers. One strip is decoded at a time and
+/// discarded after copying, so the budget for gathering a tiled window does not apply here. The
+/// [`MAX_VALUE_TILES`] bound counts the requests, not the strips.
 fn read_strips(
     info: &Arc<Info>,
     url: &str,
@@ -3096,7 +3269,7 @@ fn read_strips(
         let left_out = |c: u32| l.counts.get(c as usize) == Some(&0);
         let fill = info.layout.absent_value();
         if !fill.is_nan() && wanted.keys().any(|&c| left_out(c)) {
-            let blank: cog::Tile = vec![vec![fill; l.tile_width.max(1) as usize * th as usize]; info.layout.chunk_bands()].into();
+            let blank = cog::CachedTile::absent(info.layout.chunk_bands(), l.tile_width.max(1) as usize * th as usize, fill);
             for (&c, places) in wanted.iter().filter(|(c, _)| left_out(**c)) {
                 let strip = c % l.tiles().max(1);
                 for &(i, b) in places {
@@ -3284,8 +3457,7 @@ fn strip_request_answered(read: &Arc<StripRead>, k: usize, r: Result<Vec<u8>, St
             let at = (at - start) as usize;
             let own =
                 bytes.get(at..at.saturating_add(len as usize)).ok_or_else(|| format!("strip {c} of level {} cut short", read.level))?;
-            let tile =
-                cog::decode_tile_counted(&read.info.header, &read.info.layout, read.level, c, own.to_vec()).map_err(|e| e.to_string())?;
+            let tile = read.info.decode_chunk(read.level, c, own.to_vec())?;
             let strip = c % l.tiles().max(1);
             for &(i, b) in read.wanted.get(&c).into_iter().flatten() {
                 if let Some(out) = state.outs.get_mut(i) {
@@ -3894,6 +4066,23 @@ mod tests {
         forget_file(&url);
         std::fs::remove_file(path).unwrap();
         assert_eq!(actual.unwrap().unwrap(), expected);
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn local_strip_windows_keep_their_precision_counts() {
+        let _turn = crate::cache::turn();
+        let path = std::env::temp_dir().join(format!("rustgis-native-strips-{}.tif", std::process::id()));
+        let bytes = cog::example_with(&cog::Example { size: 32, tile: 16, strips: true, wide: true, ..cog::Example::default() });
+        std::fs::write(&path, bytes).unwrap();
+        let url = path.to_str().unwrap();
+        let info = area::info_blocking(url).unwrap();
+        assert!(info.layout.strips && info.uses_stored_tiles());
+        let read = read_bands_stepped_blocking(&info, url, 0, &[0], (0, 4), (0, 1), 1, Duration::from_secs(5), &Default::default());
+        assert_eq!(raster::asked(url, 0), 0);
+        forget_file(url);
+        std::fs::remove_file(path).unwrap();
+        assert_eq!(read.unwrap(), [(vec![16_777_216., 16_777_216., 16_777_218., 16_777_220.], 2, 0)]);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -4624,6 +4813,7 @@ mod tests {
                     height: 2 * side,
                     tile_width: side,
                     tile_height: side,
+                    native_sample_bytes: level.native_sample_bytes,
                     offsets: vec![8; 6],
                     counts: vec![1; 6],
                 };
@@ -4646,6 +4836,64 @@ mod tests {
         );
         let e = r.lock().unwrap().take().expect("refused at once, before any tile is asked for").unwrap_err();
         assert!(e.contains("6 tiles of 32768 × 32768") && e.contains("take a smaller box or a larger cellSize"), "{e}");
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn bulk_read_budgets_native_float64_tiles() {
+        // Set the memory budget in a child so concurrent tests keep their own settings.
+        const CHILD: &str = "RUSTGIS_TEST_NATIVE_BULK_READ_BUDGET";
+        if std::env::var_os(CHILD).is_none() {
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args(["--exact", "cog::tests::bulk_read_budgets_native_float64_tiles"])
+                .env(CHILD, "1")
+                .env(rustgis_data::memory::OVERRIDE, (4_u64 << 30).to_string())
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{stdout}{}", String::from_utf8_lossy(&output.stderr));
+            assert!(stdout.contains("1 passed"), "{stdout}");
+            return;
+        }
+        assert_eq!(decoded_budget(), 1 << 30);
+        let path = std::env::temp_dir().join(format!("rustgis-cog-bulk-float64-{}.tif", std::process::id()));
+        let bytes = cog::example_with(&cog::Example { size: 64, tile: 16, bands: 4, huge: true, ..cog::Example::default() });
+        std::fs::write(&path, &bytes).unwrap();
+        let url = path.to_str().unwrap();
+        let info = area::info_blocking(url).unwrap();
+        let bands = [0, 1, 2, 3];
+        let read =
+            read_bands_stepped_blocking(&info, url, 1, &bands, (0, 1), (0, 2), 1, Duration::from_secs(5), &Default::default()).unwrap();
+        assert_eq!(read[0].0, vec![0., 2.], "the small Float64 overview reads successfully");
+
+        let wide = info_from(bytes, |layout| {
+            // Model 64 full tiles along a one-column read without allocating gigabytes of data.
+            let level = &mut layout.levels[1];
+            assert_eq!(level.native_sample_bytes, 8);
+            (level.width, level.height, level.tile_width, level.tile_height) = (1024, 64 * 1024, 1024, 1024);
+            level.offsets.resize(64, level.offsets[0]);
+            level.counts.resize(64, level.counts[0]);
+        });
+        wide.revision.set(info.revision.get().unwrap().clone()).unwrap();
+        forget_file(url);
+        std::fs::remove_file(&path).unwrap();
+
+        assert!(plan_bands(&wide, 1, &bands, (0, 1), (0, 31 * 1024), 1).is_ok(), "31 Float64 tiles fit");
+        assert!(plan_bands(&wide, 1, &bands, (0, 1), (0, 64 * 1024), 1).is_err(), "64 Float64 tiles exceed the bulk-read budget");
+        let (tx, rx) = std::sync::mpsc::channel();
+        read_bands_stepped(
+            &wide,
+            url,
+            1,
+            &bands,
+            (0, 1),
+            (0, 64 * 1024),
+            1,
+            Arc::default(),
+            Box::new(move |r| tx.send(r).unwrap_or_default()),
+        );
+        let error = rx.try_recv().expect("refused before requesting any tiles").unwrap_err();
+        assert!(error.contains("64 tiles of 1024 × 1024") && error.contains("take a smaller box or a larger cellSize"), "{error}");
     }
 
     /// A read of strips stopped (or failed) while several of its requests are under way ends once
@@ -4804,6 +5052,7 @@ mod tests {
             height,
             tile_width: 256,
             tile_height: 256,
+            native_sample_bytes: 1,
             offsets: Vec::new(),
             counts: Vec::new(),
         };
@@ -5081,22 +5330,80 @@ mod tests {
         let _turn = crate::cache::turn();
         let mut t = Tiles::default();
         let key = |i: u32| ("https://x.org/a.tif".to_string(), 0usize, i);
-        let bands: Bands = Arc::new(cog::Tile::default());
-        let half = BUDGET / 2;
-        t.keep(key(1), bands.clone(), half, crate::address::Reach::Local, 0);
-        t.keep(key(2), bands.clone(), half, crate::address::Reach::Local, 0);
+        let bands: Bands = Arc::new(vec![vec![0.0; 16]].into());
+        let bytes = cache_entry_bytes(&key(1).0, bands.bytes());
+        t.keep_with_limit(key(1), bands.clone(), crate::address::Reach::Local, 0, 2 * bytes);
+        t.keep_with_limit(key(2), bands.clone(), crate::address::Reach::Local, 0, 2 * bytes);
         // Tile 1 is used again (the view still shows it): tile 2 makes room for tile 3.
         assert!(t.used(&key(1), crate::address::Reach::Local, 0).is_some());
-        t.keep(key(3), bands.clone(), half, crate::address::Reach::Local, 0);
+        t.keep_with_limit(key(3), bands.clone(), crate::address::Reach::Local, 0, 2 * bytes);
         assert!(t.used(&key(1), crate::address::Reach::Local, 0).is_some() && t.used(&key(3), crate::address::Reach::Local, 0).is_some());
         assert!(t.used(&key(2), crate::address::Reach::Local, 0).is_none());
-        assert_eq!(t.samples, 2 * half);
+        assert_eq!(t.bytes, 2 * bytes);
         // Kept again under its key: counted once, nothing else making room for it.
-        t.keep(key(3), bands.clone(), half, crate::address::Reach::Local, 0);
+        t.keep_with_limit(key(3), bands.clone(), crate::address::Reach::Local, 0, 2 * bytes);
         assert!(t.used(&key(1), crate::address::Reach::Local, 0).is_some() && t.used(&key(3), crate::address::Reach::Local, 0).is_some());
-        assert_eq!((t.samples, t.order.len()), (2 * half, 2));
+        assert_eq!((t.bytes, t.order.len()), (2 * bytes, 2));
+        t.show(&key(1).0, Visible { header: 0, level: 0, chunks: [1, 4].into_iter().collect() });
+        assert!(t.used(&key(3), crate::address::Reach::Local, 0).is_some());
+        for i in [4, 5, 6, 7] {
+            t.keep_with_limit(key(i), bands.clone(), crate::address::Reach::Local, 0, 4 * bytes);
+        }
+        // Ordinary reads make room by age, leaving the two screen tiles in place.
+        assert!(t.used(&key(1), crate::address::Reach::Local, 0).is_some());
+        assert!(t.used(&key(4), crate::address::Reach::Local, 0).is_some());
+        assert!(t.used(&key(3), crate::address::Reach::Local, 0).is_none());
+        assert!(t.used(&key(5), crate::address::Reach::Local, 0).is_none());
+        // Pan: tile 4 stays visible, tile 1 becomes evictable.
+        t.show(&key(1).0, Visible { header: 0, level: 0, chunks: [4, 5].into_iter().collect() });
+        assert!(!t.is_visible(&key(1), 0));
+        assert!(t.is_visible(&key(4), 0));
+        assert_eq!(t.visible_bytes, bytes);
         forget_file_in(&mut t, "https://x.org/a.tif");
-        assert_eq!((t.samples, t.order.len(), t.map.len()), (0, 0, 0));
+        assert_eq!((t.bytes, t.visible_bytes, t.order.len(), t.map.len()), (0, 0, 0, 0));
+    }
+
+    #[test]
+    fn eviction_discards_stale_ages_before_evicting_a_ready_tile() {
+        let mut t = Tiles::default();
+        let reach = crate::address::Reach::Local;
+        let key = |i| ("a.tif".to_string(), 0, i);
+        let bands: Bands = Arc::new(vec![vec![0.0; 16]].into());
+        let bytes = cache_entry_bytes("a.tif", bands.bytes());
+        t.keep_with_limit(key(1), bands.clone(), reach, 0, 2 * bytes);
+        t.keep_with_limit(key(2), bands.clone(), reach, 0, 2 * bytes);
+        assert!(t.used(&key(1), reach, 0).is_some());
+        t.order.insert((false, 0), key(0));
+        t.order.insert((false, 1), key(1));
+        t.keep_with_limit(key(3), bands, reach, 0, 2 * bytes);
+        assert!(t.used(&key(1), reach, 0).is_some());
+        assert!(t.used(&key(2), reach, 0).is_none());
+        assert!(t.used(&key(3), reach, 0).is_some());
+        assert_eq!((t.bytes, t.order.len()), (2 * bytes, 2));
+    }
+
+    #[test]
+    fn screen_windows_cannot_exhaust_the_export_share_of_the_cache() {
+        let mut t = Tiles::default();
+        let reach = crate::address::Reach::Local;
+        let key = |file: &str, i| (file.to_string(), 0, i);
+        let bands: Bands = Arc::new(vec![vec![0.0; 16]].into());
+        let bytes = cache_entry_bytes("a.tif", bands.bytes());
+        for file in ["a.tif", "b.tif"] {
+            t.show(file, Visible { header: 0, level: 0, chunks: [0, 1].into_iter().collect() });
+            for i in 0..2 {
+                t.keep_with_limit(key(file, i), bands.clone(), reach, 0, 4 * bytes);
+            }
+        }
+        assert_eq!(t.visible_bytes, 4 * bytes);
+        for i in 0..2 {
+            t.keep_with_limit(key("c.tif", i), bands.clone(), reach, 0, 4 * bytes);
+        }
+        assert_eq!(t.visible_bytes, 2 * bytes);
+        for i in 0..2 {
+            assert!(t.used(&key("b.tif", i), reach, 0).is_some());
+            assert!(t.used(&key("c.tif", i), reach, 0).is_some());
+        }
     }
 
     /// A file's header refused with a `Retry-After` (429 or 503) isn't asked for again before
@@ -5291,7 +5598,7 @@ mod tests {
         crate::cache::restrict_to_public("https://cog-ready-ceiling.example/{s}.tif");
         let mut t = Tiles::default();
         let key = (url.to_string(), 0, 0);
-        t.keep(key.clone(), Arc::new(cog::Tile::default()), 0, crate::address::Reach::Local, 0);
+        t.keep(key.clone(), Arc::new(cog::Tile::default().into()), crate::address::Reach::Local, 0);
         assert!(t.used(&key, crate::address::Reach::Local, 0).is_none(), "a late Local completion cannot be relabelled Public");
         crate::cache::allow_named(url);
         assert!(t.used(&key, crate::address::Reach::Public, 0).is_none(), "a Public reader never reuses a Local tile");
@@ -5348,7 +5655,9 @@ mod tests {
             let new = new_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
             if reader == Reach::Public {
                 // No no-data value: 0, as GDAL reads it.
-                assert!(new.unwrap().iter().flatten().all(|v| *v == 0.0));
+                let new = new.unwrap();
+                assert_eq!(new.cells(0), Some(256));
+                assert!((0..256).all(|i| new.value(0, i) == Some(0.0)));
             } else {
                 assert!(new.is_err());
             }
@@ -5650,9 +5959,9 @@ mod tests {
         for then in waiting {
             then(Ok(stale.clone()));
         }
-        assert_eq!(old_rx.recv().unwrap().unwrap().bands[0][0], 999.0);
+        assert_eq!(old_rx.recv().unwrap().unwrap().value(0, 0), Some(999.0));
         let fresh = new_rx.recv_timeout(Duration::from_secs(5)).unwrap().unwrap();
-        assert_eq!(fresh.bands[0][1], 1.0, "pixel (1, 0) of the file, not the stale tile");
+        assert_eq!(fresh.value(0, 1), Some(1.0), "pixel (1, 0) of the file, not the stale tile");
         forget_file(&url);
     }
 
