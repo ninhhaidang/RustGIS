@@ -27,6 +27,27 @@ impl DbfEncoding {
         }
     }
 
+    /// Decode a streamed character field and detect replacements in the same pass.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn decode_reported<'a>(
+        &self,
+        bytes: &'a [u8],
+        decoder: &dyn shapefile::dbase::Encoding,
+    ) -> (std::borrow::Cow<'a, str>, bool) {
+        match self {
+            Self::Standard(encoding) if *encoding != rs::UTF_8 => {
+                let (text, _, malformed) = encoding.decode(bytes);
+                (text, malformed && !bytes.is_ascii())
+            }
+            // Preserve a leading U+FEFF, and distinguish invalid bytes from a literal U+FFFD.
+            Self::Standard(_) | Self::Utf8 => match std::str::from_utf8(bytes) {
+                Ok(text) => (text.into(), false),
+                Err(_) => (String::from_utf8_lossy(bytes), true),
+            },
+            Self::Oem(_) => (decoder.decode(bytes).unwrap_or_else(|_| String::from_utf8_lossy(bytes)), false),
+        }
+    }
+
     /// Whether `text` holds bytes this encoding can't read. Its decoder puts U+FFFD in place of
     /// them without a word, so the read counts them itself ([`not_utf8`]). It asks the decoder
     /// `dbase` calls, so a count is of the values that were replaced. A DOS page gives every

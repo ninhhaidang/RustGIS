@@ -2691,6 +2691,41 @@ fn shapefile_text_keeps_its_leading_spaces_and_counts_null_markers() {
     assert!(whole_report.messages.iter().chain(&report.messages).all(|m| !m.contains("written as Null")), "{:?}", report.messages);
 }
 
+#[test]
+fn shapefile_in_place_counts_invalid_encoding_without_counting_literal_replacement() {
+    let mut ds = Dataset::new("codes", GeometryType::Point, vec![Field::new("code", FieldType::Text)]);
+    let bom = "\u{feff}city";
+    let replacement = "\u{fffd}";
+    for (i, text) in [bom, replacement, "broken"].into_iter().enumerate() {
+        ds.push(Some(Geometry::Point(Coord::new(i as f64, 0.0))), vec![Value::Text(text.into())]);
+    }
+    let p = dir().join("shp-character-encoding.shp");
+    write_shapefile(&ds, &p);
+    let (_, clean) = materialize(open_path(&p, None).unwrap().as_ref()).unwrap();
+    let changed = crate::loss::LossCode::ChangedEncoding;
+    assert!(clean.messages.iter().all(|m| m.loss != Some(changed)), "{:?}", clean.messages);
+
+    let dbf = p.with_extension("dbf");
+    let mut bytes = std::fs::read(&dbf).unwrap();
+    let at = bytes.windows(6).position(|field| field == b"broken").unwrap();
+    // The second invalid byte follows the NUL terminator and isn't part of the value.
+    bytes[at..at + 6].copy_from_slice(b"\xff\0\xff   ");
+    std::fs::write(dbf, bytes).unwrap();
+
+    let source = open_path(&p, None).unwrap();
+    let batch = source.read(&Request::all()).unwrap();
+    assert_eq!(batch.not_utf8, [1]);
+    assert_eq!(batch.features[0].attrs, [Value::Text(bom.into())]);
+    assert_eq!(batch.features[1].attrs, [Value::Text(replacement.into())]);
+    assert_eq!(batch.features[2].attrs, [Value::Text(replacement.into())]);
+
+    let (chunked, report) = materialize(source.as_ref()).unwrap();
+    assert_eq!(chunked.features, batch.features.into());
+    let notes: Vec<_> = report.messages.iter().filter(|m| m.loss == Some(changed)).collect();
+    assert_eq!(notes.len(), 1, "{:?}", report.messages);
+    assert!(notes[0].contains("1 text"), "{notes:?}");
+}
+
 /// A `.dbf` number that isn't finite (nan or inf) is read as empty in place as it is whole, and
 /// said as `dropped.value` both ways; a blank one isn't counted.
 #[test]
