@@ -18,11 +18,14 @@ use super::{b, f, ps};
 use crate::notice_text::NoticeText;
 use crate::{CmdResult, CommandSpec as C, Session};
 
+/// Largest file opened from its contents in the browser, in bytes.
+pub const MAX_BROWSER_UPLOAD_BYTES: usize = 256 << 20;
+
 /// Largest file opened from its contents (a browser upload): 512 MiB, or 256 MiB in the browser.
 #[cfg(not(target_arch = "wasm32"))]
 pub const MAX_UPLOAD_BYTES: usize = 512 << 20;
 #[cfg(target_arch = "wasm32")]
-pub const MAX_UPLOAD_BYTES: usize = 256 << 20;
+pub const MAX_UPLOAD_BYTES: usize = MAX_BROWSER_UPLOAD_BYTES;
 
 pub(crate) const JPEG2000_WEB_LIMITATION: &str = "JPEG 2000 opens in the desktop app, through GDAL; the web app reads GeoTIFFs";
 

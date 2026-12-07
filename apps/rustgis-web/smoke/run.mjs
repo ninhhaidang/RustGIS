@@ -20,7 +20,7 @@
 
 import { spawn } from "node:child_process";
 import { createServer } from "node:http";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, rmSync, statSync } from "node:fs";
+import { copyFileSync, mkdtempSync, mkdirSync, readFileSync, truncateSync, writeFileSync, existsSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve, normalize, extname, dirname, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -72,6 +72,15 @@ const inputs = {
   "assessments.csv": "parcel_id,value_usd\n" + [0, 1, 3].map((k) => `${id(k)},${100000 + k * 1000}\n`).join(""),
 };
 for (const [name, text] of Object.entries(inputs)) writeFileSync(join(work, name), text);
+// The sparse SHP should be rejected on its metadata alone. The tiny DBF can open as a
+// standalone table, so it detects a refusal that accidentally orphans a companion.
+const oversizedShapefile = join(work, "roads.shp");
+const shapeTable = join(work, "ROADS.dbf");
+const independentTable = join(work, "independent.csv");
+writeFileSync(oversizedShapefile, "");
+truncateSync(oversizedShapefile, (256 << 20) + 1);
+copyFileSync(join(here, "../../../crates/engine/testdata/reading-losses/shp-row.dbf"), shapeTable);
+writeFileSync(independentTable, "id,value\n1,2\n");
 
 // The build, served as a web server would: on the loopback, so the page is a secure context and
 // its service worker installs.
@@ -443,6 +452,18 @@ try {
   };
   await search("Move Down");
   await after("Move Down", want);
+
+  step("Refuse an oversized Shapefile with its DBF and keep the unrelated table");
+  await pick("Add Data", () => search("Add Data"), [shapeTable, oversizedShapefile, independentTable]);
+  const mixed = await saveUntil("the unrelated table opened", (p) => p.tables?.some((t) => t.name === "independent"));
+  const tableNames = (p) => (p.tables ?? []).map((t) => t.name).sort().join(",");
+  if (tableNames(mixed.project) !== "assessments,independent") {
+    throw new Error(`the refused Shapefile left an unexpected table: ${tableNames(mixed.project)}`);
+  }
+  await shortcut("z", "Ctrl+Z");
+  const undoneTable = await after("Undo the unrelated table", want);
+  if (tableNames(undoneTable.project) !== "assessments") throw new Error("Undo did not remove the unrelated table");
+  // The next Undo must reach the Move Down that preceded the pick.
   await shortcut("z", "Ctrl+Z");
   await after("Undo", layers);
   await shortcut("y", "Ctrl+Y");

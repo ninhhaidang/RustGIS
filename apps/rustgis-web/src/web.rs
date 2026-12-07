@@ -463,7 +463,7 @@ impl eframe::App for WebShell {
         if !files.is_empty() {
             let (inbox, notes, ctx) = (self.inbox.clone(), self.notes.clone(), ctx.clone());
             wasm_bindgen_futures::spawn_local(async move {
-                read_together(files, "", &inbox, notes).await;
+                read_together(files, "", true, &inbox, notes).await;
                 ctx.request_repaint();
             });
         }
@@ -489,7 +489,7 @@ impl eframe::App for WebShell {
 
 /// Reads files picked or dropped together into the inbox, all at once, each Shapefile's loose
 /// parts zipped into one (`gather_shapefiles`) so it opens as a layer; `mark` starts each name.
-async fn read_together(mut files: Vec<web_sys::File>, mark: &str, inbox: &Inbox, notes: Notes) {
+async fn read_together(mut files: Vec<web_sys::File>, mark: &str, data_upload: bool, inbox: &Inbox, notes: Notes) {
     let mut read = Vec::new();
     // The assistant's pictures: no more are read than a message takes, and those left out, or
     // too large, are said once each kind.
@@ -503,37 +503,43 @@ async fn read_together(mut files: Vec<web_sys::File>, mark: &str, inbox: &Inbox,
         );
         notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
     }
+    let metadata: Vec<_> = files.iter().map(|file| (file.name(), file.size())).collect();
     let markers = if mark.is_empty() || mark == rustgis_ui_egui::SHAPEFILE_PICK {
-        crate::picker::cst_markers(files.iter().map(|file| file.name()))
+        crate::picker::cst_markers(metadata.iter().map(|(name, _)| name.clone()))
     } else {
         Default::default()
     };
+    let (refused, errors) =
+        if data_upload { crate::picker::refused_uploads(mark, &metadata, &markers) } else { (vec![false; files.len()], Vec::new()) };
+    notes.lock().unwrap_or_else(|e| e.into_inner()).extend(errors.into_iter().map(|error| (error, true)));
     let mut too_large = Vec::new();
-    for file in files {
-        let name = file.name();
+    for ((file, (name, size)), refused) in files.into_iter().zip(metadata).zip(refused) {
+        if refused {
+            continue;
+        }
         // Data sidecars travel as presence markers; script and tool pickers keep their own reads.
         if markers.contains(&name.to_ascii_lowercase()) {
             read.push((name, Vec::new()));
             continue;
         }
         let shortcut = mark == rustgis_ui_egui::SHORTCUT_PICK || (mark.is_empty() && name.to_ascii_lowercase().ends_with(".rgisshortcuts"));
-        if shortcut && file.size() > rustgis_ui_egui::SHORTCUT_FILE_MAX_BYTES as f64 {
+        if shortcut && size > rustgis_ui_egui::SHORTCUT_FILE_MAX_BYTES as f64 {
             notes
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .push((rustgis_ui_egui::tl!("Shortcut file exceeds the size limit.").into(), true));
             continue;
         }
-        if mark == rustgis_ui_egui::SCRIPT_PICK && file.size() > rustgis_ui_egui::SCRIPT_FILE_MAX_BYTES as f64 {
+        if mark == rustgis_ui_egui::SCRIPT_PICK && size > rustgis_ui_egui::SCRIPT_FILE_MAX_BYTES as f64 {
             let text = rustgis_ui_egui::i18n::fmt("{file} is larger than 1 MB", &[("file", &name)]);
             notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
             continue;
         }
-        if pictures && file.size() > rustgis_ui_egui::ASSISTANT_FILE_MAX_BYTES as f64 {
+        if pictures && size > rustgis_ui_egui::ASSISTANT_FILE_MAX_BYTES as f64 {
             too_large.push(name);
             continue;
         }
-        if mark.starts_with(rustgis_ui_egui::MARKER_PICK) && file.size() > rustgis_ui_egui::MARKER_FILE_MAX_BYTES as f64 {
+        if mark.starts_with(rustgis_ui_egui::MARKER_PICK) && size > rustgis_ui_egui::MARKER_FILE_MAX_BYTES as f64 {
             notes.lock().unwrap_or_else(|e| e.into_inner()).push((rustgis_ui_egui::marker_file_too_large().into(), true));
             continue;
         }
@@ -556,9 +562,12 @@ async fn read_together(mut files: Vec<web_sys::File>, mark: &str, inbox: &Inbox,
         };
         notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, true));
     }
-    // A request something waits on (Import DXF, a marker's «Image…») with nothing read, its
-    // picker cancelled or its file refused or unread, is answered empty: it stops waiting.
-    if (mark.starts_with(rustgis_ui_egui::DXF_PICK) || mark.starts_with(rustgis_ui_egui::MARKER_PICK)) && read.is_empty() {
+    // Requests with IDs expect an empty answer when cancelled or when their file cannot be read.
+    if read.is_empty()
+        && (mark.starts_with(rustgis_ui_egui::DXF_PICK)
+            || mark.starts_with(rustgis_ui_egui::MARKER_PICK)
+            || mark.starts_with(rustgis_ui_egui::DELIMITED_REQUEST_PICK))
+    {
         inbox.lock().unwrap_or_else(|e| e.into_inner()).push((mark.to_string(), Vec::new()));
     }
     let (read, problems) = rustgis_ui_egui::rustgis_engine::data::io::gather_shapefiles(read);
@@ -1474,16 +1483,18 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
             // So does a file picked for a tool's file parameter, which goes to the Tools pane.
             let tool_exts = purpose.strip_prefix(rustgis_ui_egui::TOOL_FILE_PURPOSE);
             let dxf = purpose.strip_prefix("dxf:");
+            let delimited = purpose.strip_prefix("text:");
             let marker = purpose.strip_prefix("marker:");
             let mark = if let Some(id) = dxf {
                 format!("{}{id}:", rustgis_ui_egui::DXF_PICK)
+            } else if let Some(id) = delimited {
+                format!("{}{id}:", rustgis_ui_egui::DELIMITED_REQUEST_PICK)
             } else if let Some(id) = marker {
                 format!("{}{id}:", rustgis_ui_egui::MARKER_PICK)
             } else {
                 match (purpose, tool_exts) {
                     ("shortcuts", _) => rustgis_ui_egui::SHORTCUT_PICK,
                     ("script", _) => rustgis_ui_egui::SCRIPT_PICK,
-                    ("text", _) => rustgis_ui_egui::DELIMITED_PICK,
                     ("shapefile", _) => rustgis_ui_egui::SHAPEFILE_PICK,
                     ("assistantPicture", _) => rustgis_ui_egui::ASSISTANT_PICK,
                     (_, Some(_)) => rustgis_ui_egui::TOOL_FILE_PICK,
@@ -1517,7 +1528,7 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
                 rfd::AsyncFileDialog::new().add_filter("RustGIS layout", &["rgislayout"])
             } else if purpose == "plugin" {
                 rfd::AsyncFileDialog::new().add_filter("RustGIS plugin", &["rgplugin"])
-            } else if purpose == "text" {
+            } else if delimited.is_some() {
                 rfd::AsyncFileDialog::new().add_filter(
                     "Delimited text and spreadsheets",
                     &["csv", "tsv", "txt", "dat", "gz", "xlsx", "xlsm", "xlsb", "xls", "ods"],
@@ -1537,10 +1548,11 @@ fn services(inbox: Inbox, font_inbox: Inbox, notes: Notes, ctx: egui::Context, e
             // Data may come several files at once (photos gather in one layer), as may the
             // assistant's pictures.
             let many = matches!(purpose, "data" | "shapefile" | "assistantPicture");
+            let data_upload = matches!(purpose, "data" | "shapefile" | "project") || dxf.is_some() || delimited.is_some();
             wasm_bindgen_futures::spawn_local(async move {
                 let files: Vec<rfd::FileHandle> =
                     if many { dialog.pick_files().await.unwrap_or_default() } else { dialog.pick_file().await.into_iter().collect() };
-                read_together(files.iter().map(|f| f.inner().clone()).collect(), &mark, &inbox, notes).await;
+                read_together(files.iter().map(|f| f.inner().clone()).collect(), &mark, data_upload, &inbox, notes).await;
                 ctx.request_repaint();
             });
         })),

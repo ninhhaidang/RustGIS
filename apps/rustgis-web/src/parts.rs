@@ -23,18 +23,12 @@ const CHUNK: u64 = 4 << 20;
 /// The most reads before giving up.
 const MAX_ROUNDS: usize = 256;
 
-/// Whether a picked or dropped file is read a part at a time: a GeoTIFF over the upload limit.
-pub fn wanted(name: &str, size: f64) -> bool {
-    let lower = name.to_ascii_lowercase();
-    (lower.ends_with(".tif") || lower.ends_with(".tiff")) && size > MAX_UPLOAD_BYTES as f64
-}
-
 /// Reads a picked or dropped file: a large GeoTIFF a part at a time, anything else whole. Says
 /// what is happening, or what went wrong, in `notes`; `None` when the file couldn't be read.
 pub async fn read_file(file: web_sys::File, notes: Notes) -> Option<Vec<u8>> {
     let name = file.name();
     let note = |text: String, error: bool| notes.lock().unwrap_or_else(|e| e.into_inner()).push((text, error));
-    if wanted(&name, file.size()) {
+    if crate::picker::slices_geotiff(&name, file.size()) {
         let mb = (MAX_UPLOAD_BYTES >> 20).to_string();
         note(i18n::fmt("Reading {name} a part at a time (it is larger than {mb} MB)…", &[("name", &name), ("mb", &mb)]), false);
         return match read_parts(&file, &name).await {
