@@ -8,6 +8,7 @@ mod reproducible_exports;
 mod saved_secrets;
 mod strict;
 mod threads;
+mod unicode_paths;
 
 use std::path::PathBuf;
 use std::process::Command;

@@ -5284,6 +5284,7 @@ dependencies = [
 name = "rustgis-cli"
 version = "0.10.0"
 dependencies = [
+ "image",
  "rustgis-assistant",
  "rustgis-data",
  "rustgis-engine",
