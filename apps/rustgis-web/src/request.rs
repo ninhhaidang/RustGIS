@@ -61,6 +61,49 @@ pub(crate) fn copernicus_authorization(bare: bool, has_login: bool, url: &str) -
     if bare || has_login { None } else { rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::copernicus::authorization(url) }
 }
 
+/// Returns the Earthdata Login token's header for an Earthdata data host, under the same rules
+/// as Copernicus's: none for a bare request (signed S3, explicitly anonymous, a plugin's
+/// `host.fetch`) or one already carrying a service login (#3884).
+pub(crate) fn earthdata_authorization(bare: bool, has_login: bool, url: &str) -> Option<String> {
+    if bare || has_login { None } else { rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::earthdata::authorization(url) }
+}
+
+/// What a browser's refusal of `url` says when it is a NASA file server that refuses every web
+/// page, in the interface's language: where to read the file instead (#3884).
+pub(crate) fn page_refused(url: &str) -> Option<String> {
+    let host = rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::earthdata::refusing_pages(url)?;
+    Some(rustgis_ui_egui::i18n::fmt(
+        "NASA's data server {host} doesn't accept requests from web pages: read these files in the desktop app or the command line",
+        &[("host", &host)],
+    ))
+}
+
+/// How a request treats a redirect, given whether it carries credentials and whether the Earthdata
+/// token is the only one it carries.
+/// - Anonymous: `manual`. Fetch hides the redirect's `Location`, so the opaque answer is refused
+///   rather than followed unchecked.
+/// - The Earthdata token alone: `follow` (#3884). Harmony answers a synchronous request with a
+///   `303` to its result, a presigned address on another host. Fetch drops `Authorization` on a
+///   hop to another origin, the request sends no cookies or referrer, and the final address is
+///   checked against the request's reach before its bytes are used.
+/// - Any other credential (a login, a signature, an ArcGIS or Copernicus token): `error`, so it
+///   never leaves its server.
+pub(crate) fn redirects(authenticated: bool, earthdata_only: bool) -> Redirects {
+    match (authenticated, earthdata_only) {
+        (_, true) => Redirects::Follow,
+        (true, false) => Redirects::Refuse,
+        (false, false) => Redirects::Manual,
+    }
+}
+
+/// A request's redirect mode ([`redirects`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Redirects {
+    Manual,
+    Follow,
+    Refuse,
+}
+
 /// Formats a disallowed AI provider URL error with any address credentials redacted.
 pub(crate) fn disallowed_assistant_url_error(url: &str) -> String {
     rustgis_ui_egui::rustgis_engine::data::diagnostics::message_with_address(
@@ -128,6 +171,48 @@ mod tests {
         assert_eq!(copernicus_authorization(true, false, data), None);
         assert_eq!(copernicus_authorization(false, true, data), None);
         copernicus::logout();
+    }
+
+    /// The Earthdata token goes to its data hosts, not with another login, nor on a bare request,
+    /// and only a request whose one credential it is follows a redirect (#3884).
+    #[test]
+    fn earthdata_authorization_goes_to_data_hosts_and_follows_redirects_alone() {
+        use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::earthdata;
+        let _ = earthdata::logout();
+        earthdata::set_token(Some("synthetic-earthdata-web")).unwrap();
+        let harmony = "https://harmony.earthdata.nasa.gov/C1-ASF/ogc-api-coverages/1.0.0/collections/v/coverage/rangeset";
+        let daac = "https://data.lpdaac.earthdatacloud.nasa.gov/lp-prod-protected/a.tif";
+        for url in [harmony, daac] {
+            assert_eq!(earthdata_authorization(false, false, url).as_deref(), Some("Bearer synthetic-earthdata-web"), "{url}");
+            assert_eq!(earthdata_authorization(true, false, url), None, "a bare request: {url}");
+            assert_eq!(earthdata_authorization(false, true, url), None, "with a login: {url}");
+        }
+        for url in [
+            "https://urs.earthdata.nasa.gov/oauth/authorize",
+            "https://cmr.earthdata.nasa.gov/search/granules.json",
+            "https://example.org/a.tif",
+            "http://harmony.earthdata.nasa.gov/x",
+        ] {
+            assert_eq!(earthdata_authorization(false, false, url), None, "{url}");
+        }
+        let _ = earthdata::logout();
+        assert_eq!(earthdata_authorization(false, false, harmony), None, "no token kept");
+        assert_eq!(redirects(true, true), Redirects::Follow);
+        assert_eq!(redirects(true, false), Redirects::Refuse);
+        assert_eq!(redirects(false, false), Redirects::Manual);
+    }
+
+    /// A DAAC file server's refusal says which server, and where to read the file (#3884).
+    #[test]
+    fn a_daac_refusal_names_its_server_and_harmony_gives_none() {
+        assert_eq!(
+            page_refused("https://data.ornldaac.earthdata.nasa.gov/protected/gedi/a.h5").as_deref(),
+            Some(
+                "NASA's data server data.ornldaac.earthdata.nasa.gov doesn't accept requests from web pages: read these files in the desktop app or the command line"
+            )
+        );
+        assert_eq!(page_refused("https://harmony.earthdata.nasa.gov/C1-ASF/ogc-api-coverages/1.0.0/x"), None);
+        assert_eq!(page_refused("https://example.org/a.tif"), None);
     }
 
     #[test]

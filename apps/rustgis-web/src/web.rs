@@ -674,11 +674,19 @@ fn read_bitmap(bitmap: &web_sys::ImageBitmap, w: u32, h: u32) -> Result<Vec<u8>,
 /// the user asked for have none (`cache::gives_up_when_stalled`).
 const STALL_MS: i32 = 30_000;
 
-/// What a step of a fetch waits for, or `None` once it has gone [`STALL_MS`] with nothing (the
-/// fetch is then aborted through `abort`).
+/// How long NASA's Harmony may take to answer at all, where a fetch gives up when it stalls (a
+/// tile, a part of a file read in place, the probe of an address): it makes the file it is asked
+/// for (a NISAR subset took 45 to 80 seconds) before it sends a byte, then the answer's parts come
+/// as any other's (#3884). A whole download the user named has no limit at all, Harmony's
+/// included (`cache::gives_up_when_stalled`): it waits as long as the browser does.
+const HARMONY_ANSWER_MS: i32 = 180_000;
+
+/// What a step of a fetch waits for, or `None` once it has gone `ms` with nothing (the fetch is
+/// then aborted through `abort`).
 async fn unless_stalled(
     step: js_sys::Promise,
     abort: Option<&web_sys::AbortController>,
+    ms: i32,
 ) -> Option<Result<wasm_bindgen::JsValue, wasm_bindgen::JsValue>> {
     let Some(abort) = abort else { return Some(wasm_bindgen_futures::JsFuture::from(step).await) };
     let stalled = wasm_bindgen::JsValue::from_str("rustgis-stalled");
@@ -686,7 +694,7 @@ async fn unless_stalled(
     let handle = std::cell::Cell::new(None);
     let timer = js_sys::Promise::new(&mut |resolve, _| {
         if let Some(w) = web_sys::window() {
-            handle.set(w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, STALL_MS, &marker).ok());
+            handle.set(w.set_timeout_with_callback_and_timeout_and_arguments_1(&resolve, ms, &marker).ok());
         }
     });
     let raced = wasm_bindgen_futures::JsFuture::from(js_sys::Promise::race(&js_sys::Array::of2(&step, &timer))).await;
@@ -740,8 +748,8 @@ async fn fetch_reached(
     let mut diagnostics = RequestDiagnostics::with_capture(url, "GET", capture);
     diagnostics.omit_statuses(omit);
     let answer = async {
-        use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{address, cache, copernicus, logins};
-        let (promise, abort, range, tail, max, url, bound, authenticated) = crate::request::prepare_and_send(
+        use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{address, cache, copernicus, earthdata, logins};
+        let (promise, abort, range, tail, max, url, bound, authenticated, follows) = crate::request::prepare_and_send(
             &still,
             || async {
                 let window = web_sys::window().ok_or("no window")?;
@@ -788,13 +796,19 @@ async fn fetch_reached(
                 // A Copernicus Data Space sign-in's token goes to its data hosts only, as on the
                 // desktop; the request then refuses any redirect, so it never leaves them.
                 let copernicus = crate::request::copernicus_authorization(bare, login.is_some(), url);
+                // An Earthdata Login token goes to its data hosts only, as on the desktop (#3884).
+                // Harmony answers web pages; the DAACs' file servers refuse them, which the error
+                // then says.
+                let earthdata = crate::request::earthdata_authorization(bare, login.is_some(), url);
                 // Only the request carries credentials: messages and cache keys keep the original address.
                 let request = arcgis.as_deref().unwrap_or(login_url);
                 // URL parsing in a browser can normalize a numeric or escaped hostname. Judge
                 // that actual destination against the already checked, prepared address.
                 let normalized = web_sys::Url::new(request).map_err(|_| "not a valid request address")?;
                 address::check_reach(&normalized.href(), ceiling)?;
-                let authenticated = prepared.signed || arcgis.is_some() || login.is_some() || copernicus.is_some();
+                let others = prepared.signed || arcgis.is_some() || login.is_some() || copernicus.is_some();
+                let authenticated = others || earthdata.is_some();
+                let redirects = crate::request::redirects(authenticated, earthdata.is_some() && !others);
                 let err = |e: wasm_bindgen::JsValue| {
                     if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
                 };
@@ -810,7 +824,8 @@ async fn fetch_reached(
                 if let Some(a) = &abort {
                     init.set_signal(Some(&a.signal()));
                 }
-                if asked.is_some() || !prepared.headers.is_empty() || login_header.is_some() || copernicus.is_some() {
+                let token = copernicus.as_ref().or(earthdata.as_ref());
+                if asked.is_some() || !prepared.headers.is_empty() || login_header.is_some() || token.is_some() {
                     let headers = web_sys::Headers::new().map_err(err)?;
                     if let Some(r) = &asked {
                         headers.set("Range", r).map_err(err)?;
@@ -823,41 +838,49 @@ async fn fetch_reached(
                     if let Some((name, value)) = login_header {
                         headers.set(name, value).map_err(err)?;
                     }
-                    if let Some(auth) = &copernicus {
+                    if let Some(auth) = token {
                         headers.set("Authorization", auth).map_err(err)?;
                     }
                     init.set_headers(&headers);
                 }
                 // Fetch hides a manual redirect's Location, so the app cannot check its next
-                // destination. Refuse it instead of letting the browser follow it unchecked.
-                init.set_redirect(if authenticated { web_sys::RequestRedirect::Error } else { web_sys::RequestRedirect::Manual });
+                // destination: refused unless the Earthdata token is the request's one credential,
+                // whose redirect is followed and its destination checked below (`redirects`).
+                init.set_redirect(redirect_mode(redirects));
                 // A credential-bearing address goes nowhere else: no referrer from it, no cookies with it.
                 // An anonymous request sends no cookies either.
-                if arcgis.is_some() || login.is_some() || copernicus.is_some() || prepared.anonymous {
+                if arcgis.is_some() || login.is_some() || token.is_some() || prepared.anonymous {
                     init.set_referrer_policy(web_sys::ReferrerPolicy::NoReferrer);
                     init.set_credentials(web_sys::RequestCredentials::Omit);
                 }
-                Ok((window, normalized.href(), init, abort, range, tail, max, destination, bound.to_string(), authenticated))
+                let follows = redirects == crate::request::Redirects::Follow;
+                Ok((window, normalized.href(), init, abort, range, tail, max, destination, bound.to_string(), authenticated, follows))
             },
-            |(window, request, init, abort, range, tail, max, url, bound, authenticated)| {
-                (window.fetch_with_str_and_init(&request, &init), abort, range, tail, max, url, bound, authenticated)
+            |(window, request, init, abort, range, tail, max, url, bound, authenticated, follows)| {
+                (window.fetch_with_str_and_init(&request, &init), abort, range, tail, max, url, bound, authenticated, follows)
             },
         )
         .await?;
         let err = |e: wasm_bindgen::JsValue| {
             if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
         };
-        let stalled = || format!("{STALLED} {} seconds", STALL_MS / 1000);
+        // Harmony makes its file before it answers: its answer is waited for longer.
+        let answer_ms = if earthdata::answers_pages(&url) { HARMONY_ANSWER_MS } else { STALL_MS };
+        let stalled = |ms: i32| format!("{STALLED} {} seconds", ms / 1000);
         let result = async {
             // A refused fetch is an opaque TypeError ("Failed to fetch") by design. Keep its message
             // only on requests without a login: even a browser's error may repeat credentials.
-            let resp: web_sys::Response = unless_stalled(promise, abort.as_ref())
+            let resp: web_sys::Response = unless_stalled(promise, abort.as_ref(), answer_ms)
                 .await
                 .ok_or_else(|| {
                     diagnostics.timed_out();
-                    stalled()
+                    stalled(answer_ms)
                 })?
                 .map_err(|e| {
+                    // A NASA file server that refuses every web page: where to read it instead.
+                    if let Some(said) = crate::request::page_refused(&url) {
+                        return said;
+                    }
                     let why = if authenticated {
                         "the authenticated request failed".to_string()
                     } else {
@@ -870,10 +893,31 @@ async fn fetch_reached(
                 .dyn_into()
                 .map_err(err)?;
             diagnostics.answered(resp.status());
+            if resp.status() == 0
+                && let Some(said) = crate::request::page_refused(&url)
+            {
+                return Err(said);
+            }
             check_redirect(&resp)?;
+            // A redirect followed (the Earthdata token's, #3884): one to Earthdata Login is the
+            // token refused, as on the desktop; the final address is held to the request's reach
+            // before any of its bytes are used.
+            let reached = if follows && resp.redirected() {
+                let at = resp.url();
+                if earthdata::is_login(&at) {
+                    return Err(earthdata::refused_message(&url));
+                }
+                Some(check_destination(&at, ceiling)?)
+            } else {
+                None
+            };
             // A data host refusing the request (or the token): say what to do.
             if resp.status() == 401 && copernicus::is_data_host(&url) {
                 return Err(copernicus::refused_message(&url));
+            }
+            // As on the desktop, by the address that answered: a presigned hop isn't NASA's.
+            if resp.status() == 401 && earthdata::is_data_host(reached.as_deref().unwrap_or(&url)) {
+                return Err(earthdata::refused_message(&url));
             }
             if !resp.ok() {
                 return Err(refused(&resp));
@@ -912,9 +956,9 @@ async fn fetch_reached(
                 loop {
                     // Headers came and then the body stalled: given up as a fetch that doesn't answer.
                     // (Aborting the fetch has cancelled its body too.)
-                    let Some(chunk) = unless_stalled(reader.read(), abort.as_ref()).await else {
+                    let Some(chunk) = unless_stalled(reader.read(), abort.as_ref(), STALL_MS).await else {
                         diagnostics.timed_out();
-                        return Err(stalled());
+                        return Err(stalled(STALL_MS));
                     };
                     let chunk = chunk.map_err(err)?;
                     if js_sys::Reflect::get(&chunk, &"done".into()).ok().and_then(|d| d.as_bool()).unwrap_or(true) {
@@ -946,7 +990,12 @@ async fn fetch_reached(
                 resp.headers().get("etag").ok().flatten().as_deref(),
                 resp.headers().get("last-modified").ok().flatten().as_deref(),
             );
-            Ok(cache::Fetched { validators, bytes, origin: address::Origin::named(&url).retain_binding(&bound)? })
+            // A followed redirect's file comes from where it was read (no login rode it there).
+            let origin = match &reached {
+                Some(at) => address::Origin::named(at).narrow_reach(ceiling),
+                None => address::Origin::named(&url).retain_binding(&bound)?,
+            };
+            Ok(cache::Fetched { validators, bytes, origin })
         }
         .await;
         cache::check_still(&still)?;
@@ -1066,7 +1115,7 @@ async fn head(
     use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{cache::RequestDiagnostics, failure::Failure};
     let mut diagnostics = RequestDiagnostics::with_capture(url, "HEAD", capture);
     let answer = async {
-        use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{cache, logins, s3};
+        use rustgis_ui_egui::rustgis_engine::render::rustgis_tiles::{cache, earthdata, logins, s3};
         let sent = crate::request::prepare_and_send(
             &still,
             || async {
@@ -1087,14 +1136,18 @@ async fn head(
                     Some(applied) => check_destination(&applied.url, ceiling)?,
                     None => destination.clone(),
                 };
+                // The Earthdata Login token, as `fetch_reached` sends it (#3884).
+                let earthdata = crate::request::earthdata_authorization(prepared.anonymous, login.is_some(), &destination);
+                let authenticated = login.is_some() || earthdata.is_some();
+                let redirects = crate::request::redirects(authenticated, earthdata.is_some() && login.is_none());
                 let err = |e: wasm_bindgen::JsValue| {
-                    if login.is_some() { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
+                    if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
                 };
                 let init = web_sys::RequestInit::new();
                 init.set_method("HEAD");
-                init.set_redirect(if login.is_some() { web_sys::RequestRedirect::Error } else { web_sys::RequestRedirect::Manual });
+                init.set_redirect(redirect_mode(redirects));
                 let login_header = login.as_ref().and_then(|applied| applied.header.as_ref());
-                if !prepared.headers.is_empty() || login_header.is_some() {
+                if !prepared.headers.is_empty() || login_header.is_some() || earthdata.is_some() {
                     let headers = web_sys::Headers::new().map_err(err)?;
                     for (k, v) in &prepared.headers {
                         if !login_header.is_some_and(|(name, _)| name.eq_ignore_ascii_case(k)) {
@@ -1104,34 +1157,62 @@ async fn head(
                     if let Some((name, value)) = login_header {
                         headers.set(name, value).map_err(err)?;
                     }
+                    if let Some(auth) = &earthdata {
+                        headers.set("Authorization", auth).map_err(err)?;
+                    }
                     init.set_headers(&headers);
                 }
                 // No referrer from a credential-bearing address; an anonymous request sends no cookies.
-                if login.is_some() || prepared.anonymous {
+                if authenticated || prepared.anonymous {
                     init.set_referrer_policy(web_sys::ReferrerPolicy::NoReferrer);
                     init.set_credentials(web_sys::RequestCredentials::Omit);
                 }
-                Ok(Some((window, request, init, destination, login.is_some())))
+                let follows = redirects == crate::request::Redirects::Follow;
+                Ok(Some((window, request, init, destination, authenticated, follows)))
             },
             |request| {
-                request.map(|(window, request, init, url, authenticated)| {
-                    (window.fetch_with_str_and_init(&request, &init), url, authenticated)
+                request.map(|(window, request, init, url, authenticated, follows)| {
+                    (window.fetch_with_str_and_init(&request, &init), url, authenticated, follows)
                 })
             },
         )
         .await?;
-        let Some((promise, reached, authenticated)) = sent else { return Ok(cache::Head::default()) };
+        let Some((promise, reached, authenticated, follows)) = sent else { return Ok(cache::Head::default()) };
         let err = |e: wasm_bindgen::JsValue| {
             if authenticated { "the browser couldn't process the authenticated request".to_string() } else { format!("{e:?}") }
         };
         let result = async {
             let resp: web_sys::Response = wasm_bindgen_futures::JsFuture::from(promise)
                 .await
-                .map_err(|_| format!("{BROWSER_UNREACHABLE} (offline, or the server doesn't accept requests from web pages)"))?
+                .map_err(|_| {
+                    // A NASA file server that refuses every web page: where to read it instead.
+                    crate::request::page_refused(&reached)
+                        .unwrap_or_else(|| format!("{BROWSER_UNREACHABLE} (offline, or the server doesn't accept requests from web pages)"))
+                })?
                 .dyn_into()
                 .map_err(err)?;
             diagnostics.answered(resp.status());
+            if resp.status() == 0
+                && let Some(said) = crate::request::page_refused(&reached)
+            {
+                return Err(said);
+            }
             check_redirect(&resp)?;
+            // A redirect followed (the Earthdata token's): to Earthdata Login, the token refused;
+            // elsewhere, held to the request's reach before its headers are used.
+            let answered = if follows && resp.redirected() {
+                let at = resp.url();
+                if earthdata::is_login(&at) {
+                    return Err(earthdata::refused_message(&reached));
+                }
+                Some(check_destination(&at, ceiling)?)
+            } else {
+                None
+            };
+            // As the GET does, by the address that answered: a presigned hop isn't NASA's.
+            if resp.status() == 401 && earthdata::is_data_host(answered.as_deref().unwrap_or(&reached)) {
+                return Err(earthdata::refused_message(&reached));
+            }
             if !resp.ok() {
                 return Err(refused(&resp));
             }
@@ -1157,6 +1238,15 @@ fn check_destination(url: &str, ceiling: rustgis_ui_egui::rustgis_engine::render
     crate::request::destination(url, ceiling, |url| {
         web_sys::Url::new(url).map(|normalized| normalized.href()).map_err(|_| "not a valid request address".into())
     })
+}
+
+/// The Fetch redirect mode of a request's [`crate::request::Redirects`].
+fn redirect_mode(redirects: crate::request::Redirects) -> web_sys::RequestRedirect {
+    match redirects {
+        crate::request::Redirects::Manual => web_sys::RequestRedirect::Manual,
+        crate::request::Redirects::Follow => web_sys::RequestRedirect::Follow,
+        crate::request::Redirects::Refuse => web_sys::RequestRedirect::Error,
+    }
 }
 
 /// A manual redirect is an opaque, zero-status response: Fetch exposes no Location to check.

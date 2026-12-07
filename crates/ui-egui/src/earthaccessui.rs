@@ -436,9 +436,10 @@ fn auth(app: &mut RustGisApp, ui: &mut egui::Ui, w: f32) {
         (false, _) => tl!("Earthdata Login: no token"),
     };
     egui::CollapsingHeader::new(title).id_salt("ea_auth").show(ui, |ui| {
+        // In the browser, the token is sent where NASA accepts it from web pages: Harmony, not the
+        // DAACs' file servers (#3884). There is no credential store, so it lasts until the page closes.
         if cfg!(target_arch = "wasm32") {
-            ui.label(egui::RichText::new(tl!("Searching works here, but NASA's data servers don't let web pages read their files (no CORS), so GeoTIFFs and downloads of protected data need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.")).weak());
-            return;
+            ui.label(egui::RichText::new(tl!("Here the token reaches NASA's Harmony service (subsets such as a NISAR GeoTIFF of an area). The DAACs' file servers (LP DAAC, ASF, ORNL and others) don't let web pages read their files, so those GeoTIFFs and downloads need the desktop app. Download opens a file in a new tab, where Earthdata Login asks you to sign in.")).weak());
         }
         let remembered = earthdata::is_remembered();
         // The box follows whether a token is remembered (read back, saved or forgotten); a token
@@ -463,7 +464,11 @@ fn auth(app: &mut RustGisApp, ui: &mut egui::Ui, w: f32) {
         } else if earthdata::expired_forgotten() {
             ui.label(egui::RichText::new(tl!("The token expired and was forgotten. Paste a new one.")).small());
         }
-        ui.label(egui::RichText::new(tl!("Reading a granule's files needs an Earthdata Login token, which works for every NASA DAAC. It is kept until RustGIS closes unless you tick Remember, never in the project, and sent only to NASA's Earthdata data servers.")).small().weak());
+        if cfg!(target_arch = "wasm32") {
+            ui.label(egui::RichText::new(tl!("The token is kept until this page closes, not in the page's storage nor in the project, and sent only to NASA's Earthdata data servers.")).small().weak());
+        } else {
+            ui.label(egui::RichText::new(tl!("Reading a granule's files needs an Earthdata Login token, which works for every NASA DAAC. It is kept until RustGIS closes unless you tick Remember, never in the project, and sent only to NASA's Earthdata data servers.")).small().weak());
+        }
         ui.horizontal(|ui| {
             ui.add(egui::TextEdit::singleline(&mut app.ui.earthaccess.token).password(true).hint_text(tl!("Paste a token")).desired_width(w - 80.0));
             if ui.button(tl!("Save")).clicked() && !app.ui.earthaccess.token.trim().is_empty() {
@@ -596,7 +601,12 @@ fn granules(app: &mut RustGisApp, ui: &mut egui::Ui, t: &crate::theme::Tokens, w
                                 }
                             }
                             if let Some(first) = g.data.first() {
-                                ui.hyperlink_to(egui::RichText::new(tl!("Download")).small(), first).on_hover_text(first);
+                                // In a new tab, as the Earthdata Login note says: the app's page stays open.
+                                ui.add(
+                                    egui::Hyperlink::from_label_and_url(egui::RichText::new(tl!("Download")).small(), first)
+                                        .open_in_new_tab(true),
+                                )
+                                .on_hover_text(first);
                             }
                             if g.geometry.is_some() && ui.add(egui::Button::new(tl!("Zoom")).small()).clicked() {
                                 zoom = g.geometry.as_ref().and_then(bounds);
@@ -622,7 +632,10 @@ fn granules(app: &mut RustGisApp, ui: &mut egui::Ui, t: &crate::theme::Tokens, w
                                                 add = Some((url.clone(), format!("{} {name}", g.title)));
                                             }
                                         }
-                                        ui.hyperlink_to(egui::RichText::new(tl!("Download")).small(), url);
+                                        ui.add(
+                                            egui::Hyperlink::from_label_and_url(egui::RichText::new(tl!("Download")).small(), url)
+                                                .open_in_new_tab(true),
+                                        );
                                     });
                                 });
                             }
