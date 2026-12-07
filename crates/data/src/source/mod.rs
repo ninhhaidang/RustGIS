@@ -548,6 +548,14 @@ fn dense_one_based_prefix(rows: &[Feature]) -> Option<WindowRowOrder> {
     rows.iter().enumerate().all(|(i, row)| row.id == i as u64 + 1).then_some(WindowRowOrder::IdsStartingAt(1))
 }
 
+/// Which rows a streamed drawing needs, in source order.
+pub enum DrawRows<'a> {
+    Whole,
+    Request(&'a Request),
+    Sample(&'a Request),
+    Ids(&'a [u64]),
+}
+
 /// A vector data source read in place.
 pub trait FeatureSource: Send + Sync {
     /// Whether the map draws the source by complete traversal ([`FeatureSource::visit_chunks`])
@@ -593,6 +601,29 @@ pub trait FeatureSource: Send + Sync {
     /// may include rows skipped or deleted).
     fn visit_chunks(&self, _extent: Option<Extent>, _bytes: usize, _visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
         Err(DataError::Unsupported("a source that can't be read a chunk at a time".into()))
+    }
+    /// Count the index candidates for a draw request when the source can count and then
+    /// sample the same candidates by its boxes, without decoding feature rows.
+    fn count_draw_candidates(&self, _req: &Request) -> Result<Option<u64>> {
+        Ok(None)
+    }
+
+    /// Reads a disposable render pass. `fields` lists the needed attribute positions in
+    /// ascending order. A provider that skips attributes leaves their positions null or
+    /// absent at the end of the row. A provider that implements `count_draw_candidates`
+    /// also honours a finite request limit. Ordinary reads still decode every attribute.
+    fn visit_draw_chunks(
+        &self,
+        rows: DrawRows<'_>,
+        _fields: Option<&[usize]>,
+        bytes: usize,
+        visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>,
+    ) -> Result<Batch> {
+        match rows {
+            DrawRows::Whole => self.visit_chunks(None, bytes, visit),
+            DrawRows::Request(req) | DrawRows::Sample(req) => self.visit_request_chunks(req, bytes, visit),
+            DrawRows::Ids(ids) => self.visit_ids_chunks(ids, bytes, visit),
+        }
     }
     /// Whether [`FeatureSource::visit_ids_chunks`] is available.
     fn visits_ids(&self) -> bool {

@@ -2725,16 +2725,104 @@ fn visit_complete(
     source: &dyn rustgis_data::source::FeatureSource,
     visit: &mut dyn FnMut(Vec<rustgis_data::Feature>) -> rustgis_data::Result<()>,
 ) -> rustgis_data::Result<rustgis_data::source::Batch> {
-    visit_within(source, None, visit)
+    let result = source.visit_chunks(None, COMPLETE_CHUNK_BYTES, visit)?;
+    complete_batch(result)
 }
 
-/// What a streamed layer's frame reads to draw its view ([`visit_within`]).
+/// What a streamed layer's frame reads to draw its view ([`visit_draw`]).
 enum ViewRead {
     /// The features a request gives: those whose boxes meet its extent, or its box in the
     /// source's own system.
     Request(rustgis_data::source::Request),
+    /// A view with more index candidates than its draw budget.
+    Sample(rustgis_data::source::Request),
     /// The features with these ids, in order, found by their boxes as drawn (#2788).
     Ids(Vec<u64>),
+}
+
+/// How a streamed source can be narrowed for this frame. Established before the
+/// whole-source thinning probe so a capped drawing only processes its sample.
+struct StreamView {
+    crs: rustgis_data::raster::Crs,
+    own_map: bool,
+    own: bool,
+    lonlat: bool,
+    drawn: bool,
+    unchanged: bool,
+    grids: u64,
+    path_key: String,
+    index: Option<std::sync::Arc<rustgis_map::source::DrawnBoxes>>,
+    sample: Option<(ViewRead, u64)>,
+}
+
+/// Attribute positions used by a draw chunk. The schema stays intact so alias resolution,
+/// expression parsing and field indices are the same as in the layer's full rows.
+fn draw_fields(layer: &rustgis_map::Layer) -> Option<Vec<usize>> {
+    // Graphics features store their style in the row itself.
+    if layer.graphics {
+        return None;
+    }
+    let ds = &layer.dataset;
+    let mut used = vec![false; ds.fields.len()];
+    let mut names = vec![layer.renderer.field()];
+    let mut expressions = vec![layer.renderer.expression(), layer.definition_query.as_deref()];
+    if let Some(r) = &layer.marker_rotation {
+        names.push(Some(&r.field));
+    }
+    if let Some(size) = &layer.size_by {
+        names.push(Some(&size.field));
+    }
+    if let Some(time) = &layer.time {
+        names.push(Some(&time.field));
+    }
+    if let Some(extrusion) = &layer.extrusion {
+        names.extend([extrusion.field.as_deref(), extrusion.base_field.as_deref()]);
+    }
+    if let Some(weight) = layer.aggregation.as_ref().and_then(|a| a.heat.as_ref()).and_then(|h| h.weight.as_deref()) {
+        names.push(Some(weight));
+        expressions.push(Some(weight));
+    }
+    expressions.extend(layer.display_filters.iter().map(|f| Some(f.where_.as_str())));
+    let by = &layer.symbol_by;
+    expressions.extend([by.size.as_deref(), by.fill.as_deref(), by.stroke.as_deref(), by.stroke_width.as_deref(), by.angle.as_deref()]);
+    for class in layer.labels.in_order().filter(|_| layer.labels.enabled) {
+        names.extend([Some(class.field.as_str()), class.guide.as_ref().and_then(|guide| guide.field.as_deref())]);
+        expressions.extend([
+            class.where_.as_deref(),
+            class.by.text.as_deref(),
+            class.by.size.as_deref(),
+            class.by.color.as_deref(),
+            class.by.angle.as_deref(),
+        ]);
+    }
+    for name in names.into_iter().flatten() {
+        if let Some(slot) = ds.field_index(name).and_then(|i| used.get_mut(i)) {
+            *slot = true;
+        }
+    }
+    for expr in expressions.into_iter().flatten().filter_map(|text| rustgis_data::query::parse_fields(text, ds).ok()) {
+        for (i, slot) in used.iter_mut().enumerate() {
+            *slot |= rustgis_data::query::reads_field(&expr, i);
+        }
+    }
+    Some(used.into_iter().enumerate().filter_map(|(i, yes)| yes.then_some(i)).collect())
+}
+
+fn visit_draw(
+    source: &dyn rustgis_data::source::FeatureSource,
+    read: Option<&ViewRead>,
+    fields: Option<&[usize]>,
+    visit: &mut dyn FnMut(Vec<rustgis_data::Feature>) -> rustgis_data::Result<()>,
+) -> rustgis_data::Result<rustgis_data::source::Batch> {
+    use rustgis_data::source::DrawRows;
+    let rows = match read {
+        Some(ViewRead::Request(req)) => DrawRows::Request(req),
+        Some(ViewRead::Sample(req)) => DrawRows::Sample(req),
+        Some(ViewRead::Ids(ids)) => DrawRows::Ids(ids),
+        None => DrawRows::Whole,
+    };
+    let result = source.visit_draw_chunks(rows, fields, COMPLETE_CHUNK_BYTES, visit)?;
+    if matches!(read, Some(ViewRead::Sample(_))) { Ok(result) } else { complete_batch(result) }
 }
 
 /// `e` rounded outward to f32, as an index of boxes keeps them.
@@ -2750,17 +2838,7 @@ fn f32_box(e: &Extent) -> [f32; 4] {
     [down(e.min_x), down(e.min_y), up(e.max_x), up(e.max_y)]
 }
 
-/// As [`visit_complete`], for the features a read gives, or every feature for `None`.
-fn visit_within(
-    source: &dyn rustgis_data::source::FeatureSource,
-    read: Option<&ViewRead>,
-    visit: &mut dyn FnMut(Vec<rustgis_data::Feature>) -> rustgis_data::Result<()>,
-) -> rustgis_data::Result<rustgis_data::source::Batch> {
-    let result = match read {
-        Some(ViewRead::Request(req)) => source.visit_request_chunks(req, COMPLETE_CHUNK_BYTES, visit)?,
-        Some(ViewRead::Ids(ids)) => source.visit_ids_chunks(ids, COMPLETE_CHUNK_BYTES, visit)?,
-        None => source.visit_chunks(None, COMPLETE_CHUNK_BYTES, visit)?,
-    };
+fn complete_batch(result: rustgis_data::source::Batch) -> rustgis_data::Result<rustgis_data::source::Batch> {
     if !result.complete {
         return Err(rustgis_data::DataError::Format("source traversal was incomplete".into()));
     }
@@ -6171,12 +6249,134 @@ fn render_frame(
             *failed_source = Some(layer.instance_id());
             return None;
         }
+        let stream = if let (Some(source), Some(owner)) = (&source, &layer.source) {
+            // Only the features near the view are read when nothing the layer draws comes from
+            // beyond them (#1065): those whose boxes meet the cull extent. Otherwise every
+            // feature: labels, shadows and other effects reach in from beyond the view. The box
+            // must hold every feature drawn in the cull extent, straight edges and all:
+            // - on a map drawn in the source's own system (a UTM file on a UTM map, a Web Mercator
+            //   file on Web Mercator), the cull extent itself, in the file's units (#2788): the
+            //   map draws its geometry as it is;
+            // - on Web Mercator, for a source in longitude/latitude, the cull extent's box in
+            //   longitude/latitude, short of the latitudes Web Mercator clamps (a view reaching
+            //   them reads everything): Web Mercator maps longitude and latitude each on its own,
+            //   so a feature whose box misses that box is drawn wholly outside the cull extent.
+            // In another projection, or from another system, an edge drawn straight between two
+            // places can cross the view while the feature's box misses it, so those read
+            // everything. So does a source whose reads by area leave some features out (a
+            // Shapefile's records without a usable box), and a GPU frame, whose meshes are made a
+            // batch at a time: which features share a batch decides which fall back to the CPU.
+            // And a box over most of the layer reads it all, in file order: asking the index which
+            // records nearly all of them are costs more than reading the few left over.
+            let crs = source.coord_crs();
+            let view_only = globe.is_none()
+                && !gpu
+                && matches!(labels_to, Labels::Own | Labels::Turned(_))
+                && draws_in_view_only(layer, !display.paused, shore.is_some());
+            // On a map drawn in the file's own system.
+            let own_map = globe.is_none()
+                && crs != rustgis_data::raster::Crs::LonLat
+                && source.reads_own_box()
+                && flat.held(crs).is_ok_and(|held| held.is_identity());
+            let own_units = view_only && own_map;
+            let lonlat_box_holds = view_only
+                && !own_units
+                && crs == rustgis_data::raster::Crs::LonLat
+                && matches!(flat, rustgis_map::projection::Flat::Mercator)
+                && within_mercator_lats(&ctx.cull);
+            // Both read by the file's own boxes, once a whole read has found them holding their
+            // shapes.
+            let own = own_units && source.finds_all_by_area();
+            let lonlat = lonlat_box_holds && source.finds_all_by_area();
+            // Every other pairing reads by the features' boxes as drawn, once a frame that read
+            // them all has indexed them (#2788); not one the file's own boxes serve, even before
+            // they are found holding, which an index would only duplicate, nor a file in
+            // longitude/latitude on Web Mercator, which draws from its display copy, whose boxes
+            // aren't gathered (at the latitudes Web Mercator clamps it reads every feature).
+            let mercator_lonlat = crs == rustgis_data::raster::Crs::LonLat && matches!(flat, rustgis_map::projection::Flat::Mercator);
+            let drawn = view_only && !own_units && !lonlat_box_holds && !mercator_lonlat && source.visits_ids();
+            // Only while the source is as it was opened: a file changed since reads again, and
+            // one gone fails as a read of it would.
+            let unchanged = match (own || lonlat || drawn).then(|| source.same_as_opened()) {
+                Some(Err(e)) => {
+                    if let Some(s) = &mut layer.source {
+                        s.error = Some(e.to_string());
+                    }
+                    *failed_source = Some(layer.instance_id());
+                    return None;
+                }
+                Some(Ok(same)) => same,
+                None => false,
+            };
+            let grids = rustgis_data::raster::crs::grid_generation();
+            let path_key = format!(
+                "{key} {grids} {}",
+                if own {
+                    "own"
+                } else if lonlat {
+                    "lonlat"
+                } else {
+                    "drawn"
+                }
+            );
+            // Looked up for every frame that may read only its view, so that a packing for another
+            // key (a projection, datum grids or way of reading since left) no longer counts.
+            let index = view_only.then(|| owner.drawn_index(&path_key)).flatten().filter(|_| drawn && unchanged);
+            // Sample only with a proven drawn extent and when the frame can use a subset of
+            // its painter-order rows. Definition queries, filters and time retain their full
+            // traversal so a rare match is not lost before they are evaluated.
+            let sampling = !full_res_rasters
+                && !record
+                && matches!(labels_to, Labels::Own)
+                && layer.selection.is_empty()
+                && layer.definition_query.is_none()
+                && layer.display_filters.is_empty()
+                && layer.time.is_none()
+                && !layer.stroke_levels;
+            let sample = (|| {
+                let _stop = cancel::current().map(rustgis_data::progress::also_stop_when);
+                let most = owner.draw_limit();
+                sampling.then_some(())?;
+                // The exact-read cull margin may contain features wholly outside the viewport.
+                // Count only the viewport before deciding that a sample is needed.
+                let viewport = cull_extent(view, 0.0);
+                if let Some(index) = &index {
+                    return index.sample(f32_box(&viewport), most, cancel::requested).map(|(ids, n)| (ViewRead::Ids(ids), n as u64));
+                }
+                let mut req = rustgis_data::source::Request {
+                    extent: lonlat.then(|| lonlat_box(&flat, &viewport)).flatten(),
+                    limit: most,
+                    own: own.then_some((crs, viewport)),
+                };
+                // Without boxes known to cover the drawing, continue the complete traversal
+                // and gather an index as before. A read error gets the normal source error path.
+                if !unchanged || (req.extent.is_none() && req.own.is_none()) || source.info().count.is_some_and(|n| n <= most as u64) {
+                    return None;
+                }
+                let matched = source.count_draw_candidates(&req).ok()??;
+                if matched <= most as u64 {
+                    return None;
+                }
+                // In its own system the request is narrowed by that box alone.
+                if req.own.is_some() {
+                    req.extent = None;
+                }
+                Some((ViewRead::Sample(req), matched))
+            })();
+            Some(StreamView { crs, own_map, own, lonlat, drawn, unchanged, grids, path_key, index, sample })
+        } else {
+            None
+        };
+        if cancel::requested() {
+            return None;
+        }
         // LOD is chosen for the entire layer, not separately for each chunk. Both the
         // activation threshold and the required saving must match an ordinary whole read.
         let thin_tol = view.lod_tolerance();
         let mut thin_complete = false;
         if globe.is_none()
             && layer.geometry_type() != GeometryType::Point
+            && stream.as_ref().is_none_or(|stream| stream.sample.is_none())
             && let (Some(owner), Some(source), Some(level)) = (&layer.source, &source, rustgis_map::lod::level(thin_tol))
         {
             let result = owner.cached_thinning(&key, level, || {
@@ -6185,7 +6385,7 @@ fn render_frame(
                 // held there.
                 let crs = source.coord_crs();
                 let held = (crs != rustgis_data::raster::Crs::LonLat).then(|| flat.held(crs).ok()).flatten();
-                visit_complete(source.as_ref(), &mut |features| {
+                visit_draw(source.as_ref(), None, Some(&[]), &mut |features| {
                     for feature in features {
                         let (_, geometry, _) = feature.into_parts();
                         if let Some(g) = geometry {
@@ -8272,86 +8472,15 @@ fn render_frame(
             }
             Ok(())
         };
-        if let Some(source) = source {
+        if let (Some(source), Some(stream)) = (source, stream) {
             let mut chunk = layer.clone();
             chunk.source = None;
             // Its chunks come in the source's own system.
             chunk.dataset.held_in = source.coord_crs();
             chunk.clear_cache();
             chunk.dataset.features = Vec::new().into();
-            // Only the features near the view are read when nothing the layer draws comes from
-            // beyond them (#1065): those whose boxes meet the cull extent. Otherwise every
-            // feature: labels, shadows and other effects reach in from beyond the view. The box
-            // must hold every feature drawn in the cull extent, straight edges and all:
-            // - on a map drawn in the source's own system (a UTM file on a UTM map, a Web Mercator
-            //   file on Web Mercator), the cull extent itself, in the file's units (#2788): the
-            //   map draws its geometry as it is;
-            // - on Web Mercator, for a source in longitude/latitude, the cull extent's box in
-            //   longitude/latitude, short of the latitudes Web Mercator clamps (a view reaching
-            //   them reads everything): Web Mercator maps longitude and latitude each on its own,
-            //   so a feature whose box misses that box is drawn wholly outside the cull extent.
-            // In another projection, or from another system, an edge drawn straight between two
-            // places can cross the view while the feature's box misses it, so those read
-            // everything. So does a source whose reads by area leave some features out (a
-            // Shapefile's records without a usable box), and a GPU frame, whose meshes are made a
-            // batch at a time: which features share a batch decides which fall back to the CPU.
-            // And a box over most of the layer reads it all, in file order: asking the index which
-            // records nearly all of them are costs more than reading the few left over.
-            let crs = source.coord_crs();
-            let view_only = globe.is_none()
-                && !gpu
-                && matches!(labels_to, Labels::Own | Labels::Turned(_))
-                && draws_in_view_only(&chunk, !display.paused, shore.is_some());
-            // On a map drawn in the file's own system.
-            let own_map = globe.is_none()
-                && crs != rustgis_data::raster::Crs::LonLat
-                && source.reads_own_box()
-                && flat.held(crs).is_ok_and(|held| held.is_identity());
-            let own_units = view_only && own_map;
-            let lonlat_box_holds = view_only
-                && !own_units
-                && crs == rustgis_data::raster::Crs::LonLat
-                && matches!(flat, rustgis_map::projection::Flat::Mercator)
-                && within_mercator_lats(&ctx.cull);
-            // Both read by the file's own boxes, once a whole read has found them holding their
-            // shapes.
-            let own = own_units && source.finds_all_by_area();
-            let lonlat = lonlat_box_holds && source.finds_all_by_area();
-            // Every other pairing reads by the features' boxes as drawn, once a frame that read
-            // them all has indexed them (#2788); not one the file's own boxes serve, even before
-            // they are found holding, which an index would only duplicate, nor a file in
-            // longitude/latitude on Web Mercator, which draws from its display copy, whose boxes
-            // aren't gathered (at the latitudes Web Mercator clamps it reads every feature).
-            let mercator_lonlat = crs == rustgis_data::raster::Crs::LonLat && matches!(flat, rustgis_map::projection::Flat::Mercator);
-            let drawn = view_only && !own_units && !lonlat_box_holds && !mercator_lonlat && source.visits_ids();
-            // Only while the source is as it was opened: a file changed since reads again, and
-            // one gone fails as a read of it would.
-            let unchanged = match (own || lonlat || drawn).then(|| source.same_as_opened()) {
-                Some(Err(e)) => {
-                    if let Some(s) = &mut layer.source {
-                        s.error = Some(e.to_string());
-                    }
-                    *failed_source = Some(layer.instance_id());
-                    return None;
-                }
-                Some(Ok(same)) => same,
-                None => false,
-            };
+            let StreamView { crs, own_map, own, lonlat, drawn, unchanged, grids, path_key, index, sample } = stream;
             let owner = layer.source.as_ref();
-            let grids = rustgis_data::raster::crs::grid_generation();
-            let path_key = format!(
-                "{key} {grids} {}",
-                if own {
-                    "own"
-                } else if lonlat {
-                    "lonlat"
-                } else {
-                    "drawn"
-                }
-            );
-            // Looked up for every frame that may read only its view, so that a packing for another
-            // key (a projection, datum grids or way of reading since left) no longer counts.
-            let index = view_only.then(|| owner?.drawn_index(&path_key)).flatten().filter(|_| drawn && unchanged);
             // What a frame asks the source for to draw the map extent `e` (the cull extent, or a
             // wider one to keep): `None` reads every feature. The box must hold every feature
             // drawn in `e`, straight edges and all:
@@ -8387,7 +8516,8 @@ fn render_frame(
             };
             // The source's long loops that only look at Cancel see the frame's stop too.
             let _stop = cancel::current().map(rustgis_data::progress::also_stop_when);
-            let near_read = read_of(&ctx.cull);
+            let (sample, sample_matches) = sample.map_or((None, 0), |(read, matched)| (Some(read), matched));
+            let near_read = sample.is_none().then(|| read_of(&ctx.cull)).flatten();
             let near = near_read.is_some().then_some(ctx.cull);
             // A view read this way is kept with the geometry drawn from it, for the frames of the
             // views inside it: the same view again, a short pan, a zoom in, a restyle, an export.
@@ -8395,12 +8525,20 @@ fn render_frame(
             // this coarse was too large to keep. It is kept for the projection, the datum grids and
             // the way the frame read, within what the source's share of the map's view memory
             // leaves beside its interaction rows and its index; its boxes are in map units.
+            // These paths make drawing decisions per chunk. Pruning changes row sizes and
+            // thus chunk boundaries, which can change layering, tessellation or thinning.
+            let fields = if gpu || chunk.stroke_levels || chunk.diagram.is_some() || !selected_order.is_empty() {
+                None
+            } else {
+                draw_fields(&chunk)
+            };
+            let view_key = format!("{path_key} {fields:?}");
             let res = view.camera.res;
             let share = owner.map_or(0, |o| o.budget().saturating_sub(layer.view_cache_bytes()));
             let room = share.saturating_sub(owner.map_or(0, |o| o.drawn_index_bytes())).min(rustgis_map::source::KEPT_VIEW_BYTES);
-            let kept = near.filter(|_| unchanged).and_then(|n| owner?.kept_view(&path_key, &n, room));
+            let kept = near.filter(|_| unchanged).and_then(|n| owner?.kept_view(&view_key, &n, room));
             let wide = cull_extent(view, KEEP_MARGIN);
-            let keep = (near.is_some() && unchanged && kept.is_none() && owner.is_some_and(|o| o.view_worth_keeping(&path_key, res)))
+            let keep = (near.is_some() && unchanged && kept.is_none() && owner.is_some_and(|o| o.view_worth_keeping(&view_key, res)))
                 .then(|| read_of(&wide).map(|r| (wide, r)))
                 .flatten();
             let mut keeping: Option<(Vec<rustgis_map::Layer>, usize)> = (keep.is_some() || kept.is_some()).then(|| (Vec::new(), 0));
@@ -8412,6 +8550,7 @@ fn render_frame(
                 && unchanged
                 && index.is_none()
                 && near_read.is_none()
+                && sample.is_none()
                 && owner.is_some_and(|o| o.drawn_index_wanted(&path_key, share));
             let count = source.info().count.and_then(|n| usize::try_from(n).ok());
             let gathered_too_much = wanted && count.is_some_and(|n| n.saturating_mul(rustgis_map::source::PACKING_BYTES) > share);
@@ -8488,9 +8627,9 @@ fn render_frame(
                             own: Some((crs, rustgis_data::source::whole_plane())),
                         })
                     });
-                    let read = keep.as_ref().map(|(_, r)| r).or(near_read.as_ref()).or(whole.as_ref());
+                    let read = sample.as_ref().or_else(|| keep.as_ref().map(|(_, r)| r)).or(near_read.as_ref()).or(whole.as_ref());
                     let mut row_offset = 0usize;
-                    visit_within(source.as_ref(), read, &mut |features| {
+                    visit_draw(source.as_ref(), read, fields.as_deref(), &mut |features| {
                         // A frame no longer wanted reads no further (see `cancel`).
                         if cancel::requested() {
                             return Err(rustgis_data::DataError::Cancelled);
@@ -8502,7 +8641,24 @@ fn render_frame(
                         chunk.touch_geometry();
                         draw_rows(&mut chunk, offset)
                     })
-                    .map(|batch| skipped = batch.skipped)
+                    .map(|batch| {
+                        skipped = batch.skipped;
+                        let matched = match &sample {
+                            Some(ViewRead::Sample(_)) if !batch.complete => batch.matched,
+                            Some(ViewRead::Ids(_)) => sample_matches,
+                            _ => 0,
+                        };
+                        if matched > row_offset as u64 {
+                            let name = &layer.name;
+                            approximations::note_loss(
+                                format!("feature sample: {name}"),
+                                rustgis_data::loss::LossCode::ApproximatedFeatureSample,
+                                format!(
+                                    "{name}: drew a sample of {row_offset} of the {matched} features in view (zoom in to see them all)"
+                                ),
+                            );
+                        }
+                    })
                 }
             };
             // Kept only when drawn whole, for the datum grids there still are.
@@ -8514,8 +8670,8 @@ fn render_frame(
                 if let Some((chunks, bytes)) = keeping.filter(|_| skipped == 0) {
                     let fits = bytes <= room;
                     match (keep, &kept) {
-                        (Some((read, _)), _) => owner.keep_view(&path_key, read, res, fits.then_some((chunks, bytes))),
-                        (None, Some(drawn)) if fits => owner.refresh_kept_view(&path_key, drawn, chunks, bytes),
+                        (Some((read, _)), _) => owner.keep_view(&view_key, read, res, fits.then_some((chunks, bytes))),
+                        (None, Some(drawn)) if fits => owner.refresh_kept_view(&view_key, drawn, chunks, bytes),
                         _ => {}
                     }
                 }
@@ -8986,7 +9142,7 @@ fn layer_masks(
                                 own: Some((crs, rustgis_data::source::whole_plane())),
                             })
                         });
-                        let result = visit_within(source.as_ref(), whole.as_ref(), &mut |features| {
+                        let result = visit_draw(source.as_ref(), whole.as_ref(), Some(&[]), &mut |features| {
                             for feature in features {
                                 let (_, geometry, _) = feature.into_parts();
                                 if let Some(g) = geometry {

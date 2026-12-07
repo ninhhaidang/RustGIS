@@ -2417,6 +2417,94 @@ fn streamed_row_number_keeps_layer_position_across_chunks() {
     }
 }
 
+/// The production streamed painter still sees fields used by expressions and labels.
+#[test]
+fn shapefile_draw_fields_match_resident_pixels() {
+    rustgis_data::source::shp::use_temporary_index_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("styled.shp");
+    let mut ds = Dataset::new(
+        "styled",
+        GeometryType::Point,
+        vec![Field::new("spare", FieldType::Text), Field::new("score", FieldType::Integer), Field::new("name", FieldType::Text)],
+    );
+    for i in 0..4 {
+        ds.push(
+            Some(Geometry::Point(Coord::new(i as f64 - 1.5, 0.0))),
+            vec![Value::Text("unused".into()), Value::Int(i), Value::Text(format!("Site {i}"))],
+        );
+    }
+    rustgis_data::io::write_path_in(&ds, &path, rustgis_data::raster::Crs::LonLat).unwrap();
+    let source = rustgis_data::source::shp::ShpSource::open_path(&path, "styled").unwrap();
+    ds.fields = source.info().fields.clone();
+    let mut resident = Map::new("styles");
+    resident.basemap = rustgis_map::Basemap::Blank;
+    resident.add_dataset(ds);
+    let layer = &mut resident.layers[0];
+    layer.definition_query = Some("score > 0".into());
+    layer.symbol_by.size = Some("5 + score".into());
+    layer.labels.enabled = true;
+    layer.labels.default.field = "name".into();
+    assert_eq!(draw_fields(layer), Some(vec![1, 2]));
+    let view = View { width: 360.0, height: 120.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 1500.0), sky: false };
+    let expected = render_with(&mut resident.clone(), &view, true).unwrap();
+    resident.layers[0].source = Some(SourceLayer::from_path(path.to_string_lossy(), None, Box::new(source)));
+    let rendered = render_with(&mut resident, &view, true).unwrap();
+    assert_eq!(rendered.pixmap.data(), expected.pixmap.data());
+}
+
+/// A broad interactive draw says when it samples, and a zoomed view within the same
+/// layer renders every match once the independent index count is below the cap.
+#[test]
+fn shapefile_broad_draw_samples_only_above_the_view_limit() {
+    use rustgis_data::loss::LossCode;
+    rustgis_data::source::shp::use_temporary_index_dir();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("overview.shp");
+    let mut ds = Dataset::new("overview", GeometryType::Point, vec![]);
+    for i in 0..24 {
+        ds.push(Some(Geometry::Point(Coord::new(i as f64 * 0.1 - 1.15, 0.0))), vec![]);
+    }
+    rustgis_data::io::write_path_in(&ds, &path, rustgis_data::raster::Crs::LonLat).unwrap();
+    let opened = rustgis_data::source::shp::ShpSource::open_path(&path, "overview").unwrap();
+    ds.fields = opened.info().fields.clone();
+    let mut resident = Map::new("overview");
+    resident.basemap = rustgis_map::Basemap::Blank;
+    resident.add_dataset(ds);
+    let mut linked = resident.clone();
+    let mut source = SourceLayer::from_path(path.to_string_lossy(), None, Box::new(opened));
+    source.limit = 4;
+    linked.layers[0].source = Some(source);
+    let mut view =
+        View { width: 360.0, height: 120.0, pixels_per_point: 1.0, camera: Camera::new(Coord::new(0.0, 0.0), 1000.0), sky: false };
+    // Validate the file's boxes before a view can use its spatial index.
+    render(&mut linked, &view).unwrap();
+    approximations::take();
+    let sampled = render(&mut linked, &view).unwrap();
+    let complete = render(&mut resident, &view).unwrap();
+    assert_ne!(sampled.pixmap.data(), complete.pixmap.data());
+    assert!(
+        approximations::take()
+            .iter()
+            .any(|note| { note.loss == Some(LossCode::ApproximatedFeatureSample) && note.contains("4 of the 24 features") })
+    );
+
+    // Four points fit the viewport. Its draw margin also includes the next point on
+    // either side, which must not turn an under-cap view into a sample.
+    view.camera.res = 145.0;
+    let zoomed = render(&mut linked, &view).unwrap();
+    let complete = render(&mut resident, &view).unwrap();
+    assert_eq!(zoomed.pixmap.data(), complete.pixmap.data());
+    assert!(approximations::take().iter().all(|note| note.loss != Some(LossCode::ApproximatedFeatureSample)));
+
+    view.camera.res = 25.0;
+    view.camera.center = rustgis_geom::lonlat_to_merc(Coord::new(-0.05, 0.0));
+    let zoomed = render(&mut linked, &view).unwrap();
+    let complete = render(&mut resident, &view).unwrap();
+    assert_eq!(zoomed.pixmap.data(), complete.pixmap.data());
+    assert!(approximations::take().iter().all(|note| note.loss != Some(LossCode::ApproximatedFeatureSample)));
+}
+
 /// Complete Shapefile drawings must not clear the interaction window's numbering refusal.
 #[test]
 fn streamed_row_number_refusal_survives_whole_draw() {

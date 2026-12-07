@@ -327,12 +327,14 @@ impl ShpSource {
         &self,
         req: &Request,
         numbered: Option<&[u32]>,
+        fields: Option<&[usize]>,
         bytes: usize,
         visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>,
     ) -> Result<Batch> {
         let encoding = self.encoding.decoder();
         let mut chunks = super::chunk_memory::Chunker::new(bytes, visit)?;
-        let req = Request { limit: usize::MAX, ..*req };
+        let req = *req;
+        let capped = req.limit != usize::MAX;
         let Narrowing { own, everywhere, by_area } = self.narrowing(&req);
         let extent = self.reproject.request_box(&req).filter(|_| !everywhere);
         if extent.is_some_and(|e| e.is_empty()) {
@@ -427,9 +429,9 @@ impl ShpSource {
                     deleted += 1;
                     return Ok(());
                 }
-                self.table.values(&row, &encoding, &self.encoding, &mut unread_dates, &mut null_text, &mut not_utf8, &mut nonfinite)
+                self.table.values(&row, fields, &encoding, &self.encoding, &mut unread_dates, &mut null_text, &mut not_utf8, &mut nonfinite)
             } else {
-                vec![Value::Null; self.table.columns.len()]
+                vec![Value::Null; self.table.values_width(fields)]
             };
             kept_no_number += usize::from(no_number.is_some());
             kept_boxed += usize::from(no_number == Some(true));
@@ -437,6 +439,7 @@ impl ShpSource {
         };
         let (matched, complete) = match numbered {
             Some(numbers) => self.index.visit_numbered(numbers, &mut each)?,
+            None if capped && !late => self.index.visit_sampled(bounds, req.limit, &mut each)?,
             None => self.index.visit_complete(bounds, &mut each)?,
         };
         chunks.flush()?;
@@ -451,11 +454,11 @@ impl ShpSource {
             unread_dates,
             rounded_dates: Vec::new(),
             null_text,
-            notes: boxed_off_note(boxed_off, false, late)
+            notes: boxed_off_note(boxed_off, !complete, late)
                 .into_iter()
-                .chain(kept_no_number_note(kept_no_number, kept_boxed, false))
-                .chain(deleted_note(deleted, false).map(crate::loss::Note::from))
-                .chain(nonfinite_note(&self.info.fields, &nonfinite, false))
+                .chain(kept_no_number_note(kept_no_number, kept_boxed, !complete))
+                .chain(deleted_note(deleted, !complete).map(crate::loss::Note::from))
+                .chain(nonfinite_note(&self.info.fields, &nonfinite, !complete))
                 .collect(),
             not_utf8,
         })
@@ -578,7 +581,7 @@ impl FeatureSource for ShpSource {
                 if late && !sample.wants() {
                     return Ok(());
                 }
-                self.table.values(&row, &encoding, &self.encoding, &mut unread_dates, &mut null_text, &mut not_utf8, &mut nonfinite)
+                self.table.values(&row, None, &encoding, &self.encoding, &mut unread_dates, &mut null_text, &mut not_utf8, &mut nonfinite)
             } else {
                 if late && !sample.wants() {
                     return Ok(());
@@ -652,7 +655,7 @@ impl FeatureSource for ShpSource {
     /// As [`FeatureSource::visit_chunks`], narrowed by the request's box in the file's own system
     /// when it gives one ([`Request::own`]), and each shape's own box tested against it.
     fn visit_request_chunks(&self, req: &Request, bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
-        self.visit_with(req, None, bytes, visit)
+        self.visit_with(&Request { limit: usize::MAX, ..*req }, None, None, bytes, visit)
     }
     fn walks_own_box(&self) -> bool {
         true
@@ -662,8 +665,33 @@ impl FeatureSource for ShpSource {
     }
     /// The records whose features have these ids (record numbers from 1), in file order.
     fn visit_ids_chunks(&self, ids: &[u64], bytes: usize, visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>) -> Result<Batch> {
-        let numbers: Vec<u32> = ids.iter().filter_map(|id| id.checked_sub(1).and_then(|n| u32::try_from(n).ok())).collect();
-        self.visit_with(&Request { extent: None, limit: usize::MAX, own: None }, Some(&numbers), bytes, visit)
+        self.visit_draw_chunks(super::DrawRows::Ids(ids), None, bytes, visit)
+    }
+
+    fn count_draw_candidates(&self, req: &Request) -> Result<Option<u64>> {
+        // Preserve the complete traversal's outward rounding, including a shape that
+        // reaches the view by less than an f32 step.
+        let Some(e) = self.reproject.request_box(req).filter(|_| self.index.indexed()) else { return Ok(None) };
+        let bounds = [f32_down(e.min_x), f32_down(e.min_y), f32_up(e.max_x), f32_up(e.max_y)];
+        self.index.visit_sampled(Some(bounds), 0, |_, _| Ok(())).map(|(matched, _)| Some(matched))
+    }
+
+    fn visit_draw_chunks(
+        &self,
+        rows: super::DrawRows<'_>,
+        fields: Option<&[usize]>,
+        bytes: usize,
+        visit: &mut dyn FnMut(Vec<Feature>) -> Result<()>,
+    ) -> Result<Batch> {
+        match rows {
+            super::DrawRows::Whole => self.visit_with(&Request { extent: None, limit: usize::MAX, own: None }, None, fields, bytes, visit),
+            super::DrawRows::Request(req) => self.visit_with(&Request { limit: usize::MAX, ..*req }, None, fields, bytes, visit),
+            super::DrawRows::Sample(req) => self.visit_with(req, None, fields, bytes, visit),
+            super::DrawRows::Ids(ids) => {
+                let numbers: Vec<u32> = ids.iter().filter_map(|id| id.checked_sub(1).and_then(|n| u32::try_from(n).ok())).collect();
+                self.visit_with(&Request { extent: None, limit: usize::MAX, own: None }, Some(&numbers), fields, bytes, visit)
+            }
+        }
     }
 }
 
@@ -964,6 +992,10 @@ fn read_table(path: &Path) -> Result<Table> {
 }
 
 impl Table {
+    fn values_width(&self, fields: Option<&[usize]>) -> usize {
+        fields.map_or(self.columns.len(), |fields| fields.last().map_or(0, |last| last.saturating_add(1)).min(self.columns.len()))
+    }
+
     /// A row's values (after its deletion flag), counting in `unread_dates` the dates that
     /// aren't ones ([`Batch::unread_dates`]), in `null_text` the text `<Null>` read as null
     /// ([`Batch::null_text`]) and in `not_utf8` the text that isn't valid in `declared`, the
@@ -971,6 +1003,7 @@ impl Table {
     fn values(
         &self,
         row: &[u8],
+        fields: Option<&[usize]>,
         decoder: &dyn shapefile::dbase::Encoding,
         declared: &crate::dbf::DbfEncoding,
         unread_dates: &mut Vec<usize>,
@@ -978,8 +1011,14 @@ impl Table {
         not_utf8: &mut Vec<usize>,
         nonfinite: &mut Vec<usize>,
     ) -> Vec<Value> {
-        let mut out = Vec::with_capacity(self.columns.len());
-        for (k, c) in self.columns.iter().enumerate() {
+        let width = self.values_width(fields);
+        let mut out = Vec::with_capacity(width);
+        let mut selected = fields.into_iter().flatten().copied().peekable();
+        for (k, c) in self.columns.iter().take(width).enumerate() {
+            if fields.is_some() && selected.next_if_eq(&k).is_none() {
+                out.push(Value::Null);
+                continue;
+            }
             let b = row.get(1 + c.offset..1 + c.offset + c.len).unwrap_or(&[]);
             out.push(match c.ty {
                 b'C' => {

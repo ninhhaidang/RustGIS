@@ -3843,6 +3843,40 @@ fn vectors_and_index_rows_by_address_keep_to_the_files_system() {
 }
 
 #[test]
+fn shapefile_draw_chunks_preserve_positions_and_exact_reads() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("draw.shp");
+    let mut ds = Dataset::new(
+        "draw",
+        GeometryType::Point,
+        vec![Field::new("unused", FieldType::Text), Field::new("label", FieldType::Text), Field::new("tail", FieldType::Text)],
+    );
+    let values = vec![Value::Text("first".into()), Value::Text("label".into()), Value::Text("last".into())];
+    ds.push(Some(Geometry::Point(Coord::new(1.0, 2.0))), values.clone());
+    write_shapefile(&ds, &path);
+    let source = shp::ShpSource::open_path(&path, "draw").unwrap();
+    let request = Request::all();
+    let read = |which, fields: &[usize]| {
+        let mut rows = Vec::new();
+        let summary = source
+            .visit_draw_chunks(which, Some(fields), 1024, &mut |chunk| {
+                rows.extend(chunk);
+                Ok(())
+            })
+            .unwrap();
+        assert!(summary.complete);
+        assert_eq!(summary.matched, 1);
+        rows.pop().unwrap().into_parts()
+    };
+    let (id, geometry, attrs) = read(DrawRows::Request(&request), &[1]);
+    assert_eq!(id, 1);
+    assert_eq!(geometry, Some(Geometry::Point(Coord::new(1.0, 2.0))));
+    assert_eq!(attrs, [Value::Null, Value::Text("label".into())]);
+    assert!(read(DrawRows::Ids(&[id]), &[]).2.is_empty());
+    assert_eq!(source.read(&request).unwrap().features.remove(0).into_parts().2, values);
+}
+
+#[test]
 fn shapefile_complete_chunks_keep_all_rows_order_attributes_and_budget() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("chunks.shp");

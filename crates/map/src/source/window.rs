@@ -295,6 +295,13 @@ fn read(
     read_with_fields(source, req, bytes, projection, estimate, None)
 }
 
+/// The same row count bound sizes a view read and a render sample. Leave room for
+/// projection and display levels beside the estimated bytes of the decoded rows.
+pub(super) fn count_for(limit: usize, bytes: usize, mean_bytes: usize) -> usize {
+    let base_budget = bytes.saturating_mul(3) / 4;
+    limit.min(base_budget.saturating_mul(9) / 10 / mean_bytes.max(1)).max(usize::from(limit > 0))
+}
+
 /// Reads a view within `bytes`: a small probe sizes the rows (unless `estimate` already has),
 /// then as many as fit, padded to the layer's `fields`.
 fn read_with_fields(
@@ -307,8 +314,7 @@ fn read_with_fields(
 ) -> Result<(Batch, Cache)> {
     let flat = crate::projection::Flat::of(projection);
     let crs = source.coord_crs();
-    let base_budget = bytes.saturating_mul(3) / 4;
-    let count_for = |cost: usize| req.limit.min(base_budget.saturating_mul(9) / 10 / cost.max(1)).max(usize::from(req.limit > 0));
+    let count_for = |cost| count_for(req.limit, bytes, cost);
     let mut request = Request { limit: if estimate == 0 { req.limit.min(64) } else { count_for(estimate) }, ..*req };
     let mut batch = if estimate == 0 || req.limit == 0 { source.read_budgeted(&request, bytes)? } else { source.read(&request)? };
     // Trusted row sizes avoid a second probe, but never exempt a newly oversized row.

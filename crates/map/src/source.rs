@@ -2007,11 +2007,7 @@ impl SourceLayer {
     /// holds). `None` until open.
     pub fn query_sample(&self, query: &str, fields: &[rustgis_data::Field]) -> Option<(Option<u64>, usize)> {
         let h = self.handle.as_ref()?;
-        let most = match self.limit {
-            0 if h.remote().is_some() => REMOTE_VIEW_LIMIT,
-            0 => VIEW_LIMIT,
-            n => n,
-        };
+        let most = self.view_limit();
         let count = h.info().count;
         let query = Query { text: query.to_string(), fields: fields.to_vec(), env: Default::default() };
         let crowded = count.is_none_or(|c| c > most as u64) || self.sampled().is_some();
@@ -2380,9 +2376,8 @@ impl SourceLayer {
         let Wanted { extent, own } = wanted;
         self.ready_cache = None;
         let Some(h) = self.handle.clone() else { return };
-        let most = if h.remote().is_some() { REMOTE_VIEW_LIMIT } else { VIEW_LIMIT };
         let own_box = own.map(|o| (h.coord_crs(), o));
-        let req = Request { extent: Some(extent), limit: if self.limit == 0 { most } else { self.limit }, own: own_box };
+        let req = Request { extent: Some(extent), limit: self.view_limit(), own: own_box };
         let budget = self.budget();
         let projection = self.projection.clone().unwrap_or(crate::Projection::WebMercator);
         let estimate = self.estimated_row_bytes;
@@ -2519,6 +2514,20 @@ impl SourceLayer {
                 None => return Polled::Waiting,
             }
         }
+    }
+
+    fn view_limit(&self) -> usize {
+        match self.limit {
+            0 if self.handle.as_ref().is_some_and(|h| h.remote().is_some()) => REMOTE_VIEW_LIMIT,
+            0 => VIEW_LIMIT,
+            n => n,
+        }
+    }
+
+    /// Current interactive draw limit, using the same row size and budget as the in-place
+    /// window. Before its first read lands there is no byte estimate, only the row cap.
+    pub fn draw_limit(&self) -> usize {
+        window::count_for(self.view_limit(), self.budget(), self.estimated_row_bytes)
     }
 
     /// (features read, features matching) when the window is a sample of the view.

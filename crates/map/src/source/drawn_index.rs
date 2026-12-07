@@ -93,10 +93,53 @@ impl DrawnBoxes {
     /// The ids of the features whose boxes meet `q`, in order; `None` when more than `most` do,
     /// or `stop` says to give up (it is asked as the search goes).
     pub fn query(&self, q: [f32; 4], most: usize, stop: impl Fn() -> bool) -> Option<Vec<u64>> {
-        if stop() {
+        let mut out = Vec::new();
+        self.walk(q, &stop, |id| {
+            out.push(u64::from(id));
+            out.len() <= most
+        })
+        .then(|| {
+            out.sort_unstable();
+            out
+        })
+    }
+
+    /// A bounded, spatially spread sample in painter order. A first walk counts the matches;
+    /// a second keeps every `ceil(matched / most)`-th one in the tree's spatial order.
+    /// Returns no sample when all matches fit, or the frame was cancelled.
+    pub fn sample(&self, q: [f32; 4], most: usize, stop: impl Fn() -> bool) -> Option<(Vec<u64>, usize)> {
+        let mut matched = 0usize;
+        if self.len() <= most
+            || most == 0
+            || !self.walk(q, &stop, |_| {
+                matched += 1;
+                true
+            })
+            || matched <= most
+        {
             return None;
         }
-        let mut out = Vec::new();
+        let stride = matched.div_ceil(most);
+        let mut ids = Vec::new();
+        ids.try_reserve_exact(matched.div_ceil(stride)).ok()?;
+        let mut seen = 0usize;
+        self.walk(q, &stop, |id| {
+            if seen.is_multiple_of(stride) {
+                ids.push(u64::from(id));
+            }
+            seen += 1;
+            true
+        })
+        .then(|| {
+            ids.sort_unstable();
+            (ids, matched)
+        })
+    }
+
+    fn walk(&self, q: [f32; 4], stop: &impl Fn() -> bool, mut hit: impl FnMut(u32) -> bool) -> bool {
+        if stop() {
+            return false;
+        }
         // The levels from the top down, the leaves (level 0) last.
         let top = self.nodes.len();
         let mut stack = vec![(top, 0usize)];
@@ -104,16 +147,14 @@ impl DrawnBoxes {
         while let Some((level, i)) = stack.pop() {
             looked += 1;
             if looked.is_multiple_of(4096) && stop() {
-                return None;
+                return false;
             }
             if level == 0 {
                 if let Some((id, b)) = self.leaves.get(i)
                     && meets(b, &q)
+                    && !hit(*id)
                 {
-                    out.push(u64::from(*id));
-                    if out.len() > most {
-                        return None;
-                    }
+                    return false;
                 }
                 continue;
             }
@@ -124,9 +165,21 @@ impl DrawnBoxes {
             let below = if level == 1 { self.leaves.len() } else { self.nodes.get(level - 2).map_or(0, Vec::len) };
             stack.extend((i * NODE..((i + 1) * NODE).min(below)).map(|c| (level - 1, c)));
         }
-        out.sort_unstable();
-        Some(out)
+        true
     }
+}
+
+#[cfg(test)]
+#[test]
+fn projected_index_samples_in_painter_order_only_over_the_cap() {
+    let boxes = (1..=13).rev().map(|id| (id, [id as f32, 0.0, id as f32, 0.0])).collect();
+    let index = DrawnBoxes::new(boxes, || false).unwrap();
+    let (ids, matched) = index.sample([0.0, -1.0, 14.0, 1.0], 4, || false).unwrap();
+    assert_eq!(matched, 13);
+    assert_eq!(ids.len(), 4);
+    assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));
+    assert!(index.sample([1.0, -1.0, 4.0, 1.0], 4, || false).is_none());
+    assert!(index.sample([0.0, -1.0, 14.0, 1.0], 4, || true).is_none());
 }
 
 /// The index kept for a source: for one projection and set of datum grids (its key), or none,
