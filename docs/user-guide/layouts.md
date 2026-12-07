@@ -1367,7 +1367,10 @@ The locator outlines the main frame's changing extent as the series turns its pa
 more, with a warning. Split longer books' index data into layers of at most 500 features.
 `layout.export` with `"allPages":false` writes only the current PDF page; PNG and SVG always
 write the current page. When the index layer is no longer in the series frame's map (it was
-removed, say), the PDF holds only the current page, and the export says so.
+removed, say), the PDF holds only the current page, and the export says so. If the index layer
+is still present but has no features, an all-pages PDF export is refused without writing a file
+or offering a download. Add or restore index features, turn the series off, or use
+`"allPages":false` to export the current page.
 
 ### Mark the page's own feature
 

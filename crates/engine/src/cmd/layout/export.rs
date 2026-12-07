@@ -263,6 +263,12 @@ pub(in crate::cmd::layout) fn layout_bytes_inner(
     // Every page of a map series (PDF), or just the layout as it is now.
     let pages: Vec<usize> = match (&names, all && pdf) {
         (Some(n), true) => {
+            if n.is_empty() {
+                return Err(
+                    "the map series index layer has no features; add or restore features, or export the current page with allPages: false"
+                        .into(),
+                );
+            }
             if n.len() > 500 {
                 s.warn(format!("The map series has {} pages; the PDF holds the first 500", n.len()));
             }

@@ -159,6 +159,9 @@ mod layout_rotation;
 #[path = "tests/layout_title.rs"]
 mod layout_title;
 
+#[path = "tests/layout_empty_series.rs"]
+mod layout_empty_series;
+
 #[path = "tests/layout_removed_layer.rs"]
 mod layout_removed_layer;
 
