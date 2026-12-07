@@ -955,8 +955,9 @@ async fn fetch_reached(
             if let Ok(Some(len)) = resp.headers().get("content-length").map(|v| v.and_then(|s| s.parse::<u64>().ok()))
                 && len > max
             {
-                // The last bytes asked for and a longer file answered: no ranges, so it is downloaded whole.
-                if whole_tail.is_some() {
+                // The last bytes or a range asked for and a longer file answered: no ranges, as on
+                // the desktop, so it is downloaded whole.
+                if no_ranges {
                     return Err(message_with_address(&url, cache::NO_RANGES));
                 }
                 return Err(format!("{len} bytes is too large"));
@@ -982,7 +983,10 @@ async fn fetch_reached(
                     }
                     let value = js_sys::Uint8Array::new(&js_sys::Reflect::get(&chunk, &"value".into()).map_err(err)?);
                     let n = value.length() as usize;
-                    if (bytes.len() + n) as u64 > read_max {
+                    // The byte past a range already shows a longer file: refused now, not after
+                    // waiting for a chunk that may never come.
+                    let limit = range_cap.map_or(read_max, |c| c.saturating_sub(1));
+                    if (bytes.len() + n) as u64 > limit {
                         let _ = reader.cancel();
                         if no_ranges {
                             return Err(message_with_address(&url, cache::NO_RANGES));
