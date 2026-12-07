@@ -943,13 +943,19 @@ async fn fetch_reached(
             if range.is_some_and(|(a, _)| whole && a > 0) {
                 return Err(message_with_address(&url, cache::NO_RANGES));
             }
+            // One byte past such a range is read, no further (#3936): a longer file is a server
+            // without ranges, however large.
+            let range_cap =
+                range.filter(|_| whole).and_then(|(a, b)| cache::range_len(a, b)).map(|n| n.saturating_add(1)).filter(|&n| n <= max);
+            let max = range_cap.unwrap_or(max);
+            let no_ranges = whole_tail.is_some() || range_cap.is_some();
             // Fonts are at most about 10 MB and plugins 64 MB; refuse anything larger than allowed, by
             // header when there is one and by the downloaded size otherwise.
             if let Ok(Some(len)) = resp.headers().get("content-length").map(|v| v.and_then(|s| s.parse::<u64>().ok()))
                 && len > max
             {
-                // The last bytes asked for and a longer file answered: no ranges, so it is downloaded whole.
-                if whole_tail.is_some() {
+                // The last bytes or a range asked for and a longer file answered: no ranges.
+                if no_ranges {
                     return Err(message_with_address(&url, cache::NO_RANGES));
                 }
                 return Err(format!("{len} bytes is too large"));
@@ -977,7 +983,7 @@ async fn fetch_reached(
                     let n = value.length() as usize;
                     if (bytes.len() + n) as u64 > max {
                         let _ = reader.cancel();
-                        if whole_tail.is_some() {
+                        if no_ranges {
                             return Err(message_with_address(&url, cache::NO_RANGES));
                         }
                         return Err(format!("{LARGER_THAN} {max} bytes"));
@@ -988,7 +994,7 @@ async fn fetch_reached(
                 }
             }
             if let Some((a, b)) = range.filter(|_| whole)
-                && bytes.len() as u64 > b - a + 1
+                && cache::range_len(a, b).is_some_and(|len| bytes.len() as u64 > len)
             {
                 return Err(message_with_address(&url, cache::NO_RANGES));
             }
