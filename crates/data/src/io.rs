@@ -10,6 +10,7 @@ use serde::ser::{Serialize, SerializeMap, Serializer};
 use serde_json::{Map, Value as Json, json};
 
 use crate::capped::Limit;
+use crate::formats::{CrsSupport, by_extension};
 use crate::raster::{Crs, planetary};
 use crate::{Coord, DataError, Dataset, Field, FieldType, Geometry, GeometryType, ReadReport, Result, Value};
 
@@ -18,6 +19,9 @@ pub use crate::dbf::{CPG_SPELLINGS, DBF_SPELLINGS};
 pub(crate) mod vector_read;
 use vector_read::Mode;
 pub use vector_read::{ReadInput, ReadOptions, ReadSource, read};
+
+pub(crate) mod vector_write;
+use vector_write::{ByteWriter, Losses, PathInput, PathWriter, TextInput, TextWriter};
 
 #[cfg(not(target_arch = "wasm32"))]
 mod shapefile_export;
@@ -385,16 +389,22 @@ pub const PROJECTED_FORMATS: [&str; crate::formats::ExtensionList::Projected.cou
 /// ([`csv_system_note`]); CSV is never written in another by default.
 pub fn holds_a_system(ext: &str) -> bool {
     let ext = ext.to_ascii_lowercase();
-    crate::formats::by_extension(&ext)
-        .and_then(|format| format.write)
-        .is_some_and(|write| !matches!(write.crs, crate::formats::CrsSupport::Wgs84))
+    write_spec(&ext).is_some_and(|write| !matches!(write.crs, CrsSupport::Wgs84))
+}
+
+fn write_spec(ext: &str) -> Option<crate::formats::Write> {
+    by_extension(ext).and_then(|format| format.write)
+}
+
+fn export_loss_kind(ext: &str) -> Losses {
+    if ext == "wkt" { Losses::Wkt } else { write_spec(ext).map_or(Losses::None, |write| write.losses) }
 }
 
 /// What is said of a CSV export of a point layer written in `crs` other than longitude/latitude:
 /// the file can't say its system, so adding it back needs it given. `None` otherwise.
 pub fn csv_system_note(path: &str, geometry_type: GeometryType, crs: Crs) -> Option<crate::loss::Note> {
     let ext = Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    (ext == "csv" && geometry_type == GeometryType::Point && crs != Crs::LonLat)
+    (export_loss_kind(&ext) == Losses::Csv && geometry_type == GeometryType::Point && crs != Crs::LonLat)
         .then(|| {
             format!("{path}: its coordinates are in {}, which a CSV file can't say; give that system when adding it back", crs.label())
         })
@@ -429,7 +439,7 @@ pub fn default_export_note(ds: &Dataset, path: &str) -> Option<String> {
 
 /// Why a system can't be written to a file with extension `ext` ([`check_projected`]).
 fn unwritable(ext: &str, crs: Crs) -> &'static str {
-    if !matches!(ext, "parquet" | "geoparquet") {
+    if !write_spec(ext).is_some_and(|write| matches!(write.crs, CrsSupport::Epsg)) {
         "has no EPSG code and no WKT definition RustGIS can write"
     } else if crs.epsg() == 0 {
         "has no EPSG code"
@@ -792,15 +802,18 @@ pub fn define_projection(ds: &Dataset, crs: Crs) -> Result<Dataset> {
 /// EPSG code is declared by its WKT definition, and without one (a projection WKT1 has no name
 /// for) the file would read as longitude/latitude.
 pub(crate) fn check_projected(ext: &str, crs: Crs) -> Result<()> {
-    // GeoParquet says a system by PROJJSON with its EPSG code, which every release reads.
-    if matches!(ext, "parquet" | "geoparquet") && crs != Crs::LonLat && crate::source::parquet::projjson(crs).is_none() {
-        return Err(DataError::Unsupported(format!(".{ext} in {}: {}", crs.label(), crate::source::parquet::projjson_refusal(crs))));
-    }
-    if crs.epsg() == 0 && matches!(ext, "gpkg" | "fgb") && crate::raster::wkt::to_wkt(crs).is_none() {
-        return Err(DataError::Unsupported(format!(
-            ".{ext} in {}: it has no EPSG code or WKT definition; give the system as an EPSG code",
-            crs.label()
-        )));
+    let Some(write) = write_spec(ext) else { return Ok(()) };
+    match write.crs {
+        CrsSupport::Epsg if crs != Crs::LonLat && crate::source::parquet::projjson(crs).is_none() => {
+            return Err(DataError::Unsupported(format!(".{ext} in {}: {}", crs.label(), crate::source::parquet::projjson_refusal(crs))));
+        }
+        CrsSupport::Definition if write.requires_wkt && crs.epsg() == 0 && crate::raster::wkt::to_wkt(crs).is_none() => {
+            return Err(DataError::Unsupported(format!(
+                ".{ext} in {}: it has no EPSG code or WKT definition; give the system as an EPSG code",
+                crs.label()
+            )));
+        }
+        _ => {}
     }
     Ok(())
 }
@@ -863,12 +876,12 @@ pub fn write_bytes_noted_within(
         return Ok((bytes, left_out, notes, ds.lonlat_extent()));
     }
     if limit.bounded() {
-        if goes_a_feature_at_a_time(&ext) {
+        if let Some(ByteWriter::Text(writer)) = write_spec(&ext).map(|write| write.bytes) {
             let to = ds.coord_crs().to(crs).map_err(DataError::Format)?;
             // A layer of no features never looks at Cancel as it is written.
             crate::progress::check()?;
             let tally = Cell::default();
-            let (bytes, left_out) = walked_bytes_within(ds, &ext, crs, Walk::for_export(ds, &to), &tally, limit)?;
+            let (bytes, left_out) = walked_bytes_within(ds, writer, crs, Walk::for_export(ds, &to), &tally, limit)?;
             let Tally { unplaced, placed, .. } = tally.get();
             let notes = unplaced_export_note(name, &ds.name, unplaced, crs).into_iter().collect();
             return Ok((bytes, left_out, notes, lonlat_extent_placed(ds, crs, (!to.is_identity()).then_some(placed))));
@@ -900,38 +913,17 @@ fn projected_bytes(ds: &Dataset, ext: &str, crs: Crs) -> Result<(Vec<u8>, usize)
 
 /// [`projected_bytes`] within `limit` ([`write_bytes_noted_within`]).
 fn projected_bytes_within(ds: &Dataset, ext: &str, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
-    if goes_a_feature_at_a_time(ext) {
-        return walked_bytes_within(ds, ext, crs, Walk::held(ds), &Cell::default(), limit);
+    match write_spec(ext).map(|write| write.bytes) {
+        Some(ByteWriter::Text(writer)) => walked_bytes_within(ds, writer, crs, Walk::held(ds), &Cell::default(), limit),
+        writer => {
+            crate::progress::begin(ds.features.len());
+            let made = match writer {
+                Some(ByteWriter::Binary(write)) => write(ds, crs, limit),
+                _ => Err(DataError::Unsupported(ext.to_string())),
+            };
+            limit.whole(made)
+        }
     }
-    crate::progress::begin(ds.features.len());
-    let mut out = limit.buffer();
-    let made = (|| {
-        Ok(match ext {
-            "fgb" => {
-                let left_out = without_geometry(ds);
-                crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| {
-                    ds.features.visit_row_chunks(add)
-                })?;
-                (out.into_inner(), left_out)
-            }
-            "parquet" | "geoparquet" => {
-                crate::source::parquet::write_features(ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| {
-                    ds.features.visit_rows_by(crate::source::parquet::WRITE_GROUP_ROWS, add)
-                })?;
-                (out.into_inner(), 0)
-            }
-            "shp" | "zip" => {
-                let (parts, left_out, _) = shapefile_parts_within(ds, crs, None, limit)?;
-                let base: String =
-                    ds.name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') { c } else { '_' }).collect();
-                let base = if base.trim().is_empty() { "layer".to_string() } else { base };
-                let entries: Vec<(String, Vec<u8>)> = parts.into_iter().map(|(e, b)| (format!("{base}.{e}"), b)).collect();
-                (crate::zip::write_within(&entries, limit)?, left_out)
-            }
-            other => return Err(DataError::Unsupported(other.to_string())),
-        })
-    })();
-    limit.whole(made)
 }
 
 /// Refuses, before it is made, the copy of `ds`'s features in `crs` that a writer needing the
@@ -960,55 +952,24 @@ pub fn sizes_apart(more: usize, less: usize) -> (String, String) {
     (format!("{more} bytes"), format!("{less} bytes"))
 }
 
-/// Whether a file of extension `ext` is written from one feature after another, so each can be
-/// converted as it is reached.
-fn goes_a_feature_at_a_time(ext: &str) -> bool {
-    crate::formats::by_extension(ext).and_then(|format| format.write).is_some_and(|write| write.feature_at_a_time)
-}
-
-/// [`projected_bytes_within`] for those formats, its features as `walk` gives them, in `crs`'s
-/// coordinates; `tally` counts what the walk met.
-fn walked_bytes_within(ds: &Dataset, ext: &str, crs: Crs, walk: Walk<'_>, tally: &Cell<Tally>, limit: &Limit) -> Result<(Vec<u8>, usize)> {
-    crate::progress::begin(ds.features.len());
-    let mut out = limit.buffer();
-    let made = write_text(ds, ext, walk, tally, name_field(ds), crs, &mut out).and_then(|()| {
-        let file = out.into_inner();
-        Ok(match ext {
-            "kmz" => crate::zip::write_within(&[("doc.kml".to_string(), file)], limit)?,
-            _ => file,
-        })
-    });
-    let left_out = match ext {
-        "kml" | "kmz" => tally.get().without_geometry,
-        "gpx" => tally.get().gpx_left_out,
-        _ => 0,
-    };
-    limit.whole(made.map(|file| (file, left_out)))
-}
-
-/// The text of a file of extension (or `data.convert` format) `format`: GeoJSON, CSV, KML (a
-/// KMZ's document), GPX, else WKT in a CSV. `ds` gives its name, fields and kind, `walk` its
-/// features, in `crs`'s coordinates.
-fn write_text(
+/// [`projected_bytes_within`] for text, with features given by `walk` in `crs`'s coordinates.
+fn walked_bytes_within(
     ds: &Dataset,
-    format: &str,
+    writer: TextWriter,
+    crs: Crs,
     walk: Walk<'_>,
     tally: &Cell<Tally>,
-    name_field: Option<usize>,
-    crs: Crs,
-    out: &mut impl std::io::Write,
-) -> Result<()> {
-    match format {
-        "geojson" | "json" => write_geojson_of(ds, walk.rows(Some(tally)), false, out),
-        "csv" => write_csv_of(ds, walk.rows(Some(tally)), crs, out),
-        "kml" | "kmz" => crate::interop::write_kml_of(ds, walk.rows(Some(tally)), name_field, out),
-        "gpx" => {
-            // GPX goes through the features twice: they are counted the first time.
-            let mut counted = Some(tally);
-            crate::interop::write_gpx_of(ds, || walk.rows(counted.take()), name_field, out)
-        }
-        _ => crate::interop::write_wkt_csv_of(ds, walk.rows(Some(tally)), out),
-    }
+    limit: &Limit,
+) -> Result<(Vec<u8>, usize)> {
+    crate::progress::begin(ds.features.len());
+    let mut out = limit.buffer();
+    let input = TextInput { ds, walk, tally, name_field: name_field(ds), crs };
+    let made = writer.write(input, &mut out).and_then(|left_out| {
+        let file = out.into_inner();
+        let file = if writer.zip_document { crate::zip::write_within(&[("doc.kml".to_string(), file)], limit)? } else { file };
+        Ok((file, left_out))
+    });
+    limit.whole(made)
 }
 
 /// A feature as a writer takes it: its attributes borrowed, and its geometry too unless it was
@@ -1114,10 +1075,15 @@ impl<'a> Walk<'a> {
     }
 }
 
-/// A `data.convert` format as [`write_text`] takes it: what isn't one of the four is WKT in a CSV,
-/// a file's other extensions for them included.
-fn text_format(format: &str) -> &str {
-    if matches!(format, "geojson" | "csv" | "kml" | "gpx") { format } else { "wkt" }
+/// The text formats of `data.convert`. Other spellings, including file aliases like
+/// `json` and `kmz`, fall back to WKT.
+fn text_format(format: &str) -> TextWriter {
+    if matches!(format, "geojson" | "csv" | "kml" | "gpx")
+        && let Some(ByteWriter::Text(writer)) = write_spec(format).map(|write| write.bytes)
+    {
+        return writer;
+    }
+    TextWriter::WKT
 }
 
 /// The text `data.convert` makes of a dataset in longitude/latitude, in `format` (`geojson`,
@@ -1125,8 +1091,9 @@ fn text_format(format: &str) -> &str {
 /// field `name_field`.
 pub fn text_bytes_within(ds: &Dataset, format: &str, name_field: Option<usize>, limit: &Limit) -> Result<Vec<u8>> {
     let mut out = limit.buffer();
-    let made = write_text(ds, text_format(format), Walk::held(ds), &Cell::default(), name_field, Crs::LonLat, &mut out);
-    limit.whole(made.map(|()| out.into_inner()))
+    let input = TextInput { ds, walk: Walk::held(ds), tally: &Cell::default(), name_field, crs: Crs::LonLat };
+    let made = text_format(format).write(input, &mut out);
+    limit.whole(made.map(|_| out.into_inner()))
 }
 
 /// What [`text_bytes_in_lonlat_within`] made, and what it counted as it went.
@@ -1149,9 +1116,10 @@ pub fn text_bytes_in_lonlat_within(ds: &Dataset, format: &str, name_field: Optio
     crate::progress::check()?;
     let tally = Cell::default();
     let mut out = limit.buffer();
-    let made = write_text(ds, text_format(format), Walk::in_lonlat(ds, &to), &tally, name_field, Crs::LonLat, &mut out);
+    let input = TextInput { ds, walk: Walk::in_lonlat(ds, &to), tally: &tally, name_field, crs: Crs::LonLat };
+    let made = text_format(format).write(input, &mut out);
     let Tally { unplaced, without_geometry, gpx_left_out, .. } = tally.get();
-    limit.whole(made.map(|()| LonLatText { bytes: out.into_inner(), unplaced, without_geometry, gpx_left_out }))
+    limit.whole(made.map(|_| LonLatText { bytes: out.into_inner(), unplaced, without_geometry, gpx_left_out }))
 }
 
 /// Writes a dataset by extension (`.geojson`/`.json`, `.csv`, `.fgb`, `.gpkg` on the desktop,
@@ -1341,54 +1309,25 @@ fn write_path_as(
         }
         notes
     };
-    match ext.as_str() {
-        "gpkg" => {
-            #[cfg(not(target_arch = "wasm32"))]
-            {
-                crate::progress::begin(ds.features.len());
-                // Every feature is written: a layer of several kinds of geometry gets a GEOMETRY
-                // column, and one that declares no type takes its geometry's.
-                let table = crate::source::gpkg::write_table_in(ds, path, crs, gpkg)?;
-                Ok((
-                    PathWritten { left_out: 0, table: Some(table), notes: notes(), declaration_changes: DeclarationChanges::Unchanged },
-                    placed,
-                ))
-            }
-            #[cfg(target_arch = "wasm32")]
-            {
-                let _ = gpkg;
-                Err(DataError::Unsupported("GeoPackage in the browser".into()))
-            }
-        }
-        "shp" => {
-            let mut written = save_shapefile(path, crs, &ds.fields, leaving_out, compare, |files| {
-                crate::progress::begin(ds.features.len());
-                let (parts, left_out) = shapefile_parts_in(ds, crs)?;
-                let staged = parts
-                    .into_iter()
-                    .map(|(ext, bytes)| {
-                        stage_at(files.path(ext), 8 << 10, |out| std::io::Write::write_all(out, &bytes)).map(|(stage, ())| (ext, stage))
-                    })
-                    .collect::<std::io::Result<Vec<_>>>()?;
-                Ok((staged, left_out))
-            })?;
-            written.notes.splice(..0, notes());
-            Ok((written, placed))
-        }
+    let writer = write_spec(&ext).map_or(PathWriter::Atomic, |write| write.path);
+    let mut written = match writer {
+        PathWriter::Special(write) => write(PathInput { ds, path, crs, gpkg, leaving_out, compare })?,
         _ if crs != Crs::LonLat && !holds_a_system(&ext) => {
-            Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())))
+            return Err(DataError::Unsupported(format!(".{ext} in {} (it holds longitude/latitude only)", crs.label())));
         }
         _ => {
             let (bytes, left_out) = projected_bytes(ds, &ext, crs)?;
-            let declaration_changes = if compare && ext == "zip" && path.try_exists().unwrap_or(true) {
+            let declaration_changes = if compare && matches!(writer, PathWriter::Archive) && path.try_exists().unwrap_or(true) {
                 DeclarationChanges::Unavailable
             } else {
                 DeclarationChanges::Unchanged
             };
             write_atomic(path, &bytes)?;
-            Ok((PathWritten { left_out, table: None, notes: notes(), declaration_changes }, placed))
+            PathWritten { left_out, table: None, notes: Vec::new(), declaration_changes }
         }
-    }
+    };
+    written.notes.splice(..0, notes());
+    Ok((written, placed))
 }
 
 /// Stages all parts before replacing any destination. Both writers use the same sidecar
@@ -5849,19 +5788,18 @@ fn names_note(fields: &[Field], names: Vec<String>, target: &str, what: &str) ->
 /// whose dates are text anyway or are written as dates, or without such fields.
 pub fn dates_as_text_note(fields: &[Field], target: &str) -> Option<String> {
     let ext = Path::new(target).extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
-    let as_text = |ty: FieldType| match ext.as_str() {
-        "shp" | "zip" => ty == FieldType::DateTime,
-        _ => false,
-    };
-    let dates: Vec<String> = fields.iter().filter(|f| as_text(f.ty)).map(|f| format!("'{}'", dbf_notice_name(&f.name))).collect();
+    if export_loss_kind(&ext) != Losses::Dbf {
+        return None;
+    }
+    let dates: Vec<String> =
+        fields.iter().filter(|f| f.ty == FieldType::DateTime).map(|f| format!("'{}'", dbf_notice_name(&f.name))).collect();
     if dates.is_empty() {
         return None;
     }
     let target: String = target.chars().map(dbf_notice_char).collect();
     let listed: Vec<&str> = dates.iter().take(5).map(String::as_str).collect();
     let more = if dates.len() > 5 { format!(" and {} more", dates.len() - 5) } else { String::new() };
-    let kind = if matches!(ext.as_str(), "shp" | "zip") { "date-time field" } else { "date field" };
-    let count = if dates.len() == 1 { format!("1 {kind} was") } else { format!("{} {kind}s were", dates.len()) };
+    let count = if dates.len() == 1 { "1 date-time field was".to_string() } else { format!("{} date-time fields were", dates.len()) };
     Some(format!("{target}: {count} written as text (ISO 8601), not as dates: {}{more}", listed.join(", ")))
 }
 
@@ -6099,7 +6037,7 @@ struct DbfLosses {
 
 /// Shapefile value losses are counted on the dataset the writer sees after any reprojection.
 fn shapefile_export_values_notes(ds: &Dataset, ext: &str, target: &str, check: fn() -> Result<()>) -> Result<Vec<crate::loss::Note>> {
-    if matches!(ext, "shp" | "zip") { shapefile_values_notes_checked(ds, target, check) } else { Ok(Vec::new()) }
+    if export_loss_kind(ext) == Losses::Dbf { shapefile_values_notes_checked(ds, target, check) } else { Ok(Vec::new()) }
 }
 
 /// Counts text cut to 254 bytes, non-null values left empty, and numbers rounded to the field's
@@ -6315,8 +6253,8 @@ fn dbf_boolean(value: &Value) -> Option<bool> {
 /// writes no null shapes, though the format has them); FlatGeobuf, KML and GPX exports write only
 /// features with geometry; the other formats leave nothing out.
 pub fn left_out_note(name: &str, ext: &str, left_out: usize) -> Option<crate::loss::Note> {
-    (left_out > 0).then(|| match ext {
-        "shp" | "zip" => format!(
+    (left_out > 0).then(|| match export_loss_kind(ext) {
+        Losses::Dbf => format!(
             "{name}: {left_out} features left out of the Shapefile: without drawable geometry, or with geometry of another kind than the layer's"
         ),
         _ => format!("{name}: {left_out} features without drawable geometry were left out"),
@@ -6600,7 +6538,9 @@ impl TextLosses {
 
     /// [`TextLosses::of`] for features given a row at a time.
     fn of_rows<'a>(rows: impl Iterator<Item = Row<'a>>, fields: &[Field], gt: GeometryType, ext: &str, name_field: Option<usize>) -> Self {
-        let (csv, shp, kml, gpx) = (matches!(ext, "csv" | "wkt"), matches!(ext, "shp" | "zip"), matches!(ext, "kml" | "kmz"), ext == "gpx");
+        let kind = export_loss_kind(ext);
+        let (csv, shp, kml, gpx) =
+            (matches!(kind, Losses::Csv | Losses::Wkt), kind == Losses::Dbf, kind == Losses::Kml, kind == Losses::Gpx);
         if !(csv || shp || kml || gpx) {
             return Self::default();
         }
@@ -6671,7 +6611,7 @@ impl TextLosses {
                 if let Some(column) = &mut loss.column
                     && !column.is_text()
                 {
-                    let (guard, cell) = if ext == "csv" || ext == "wkt" { csv_cell(v) } else { ("", v.file_text()) };
+                    let (guard, cell) = if csv { csv_cell(v) } else { ("", v.file_text()) };
                     // Guarded text types its column as text, as its apostrophe alone does.
                     let text = if guard.is_empty() { cell.as_ref() } else { guard };
                     // CSV's `<Null>` reads as null, so it types a column no more than an empty cell.
@@ -6891,8 +6831,8 @@ fn csv_guarded_cells_note(fields: &[Field], guarded: &[usize], target: &str) -> 
 
 /// As [`export_losses_notes`], for an export written in `crs`.
 pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>, target: &str, crs: Crs) -> Result<crate::loss::Notes> {
-    let mut notes = match ext {
-        "csv" => {
+    let mut notes = match export_loss_kind(ext) {
+        Losses::Csv => {
             // Of the coordinates the file is written in: longitude/latitude, or another
             // geographic system's, whose points alone are converted to be checked (no copy of the
             // layer). A projected system's, and the layer's own geographic one, are counted as
@@ -6915,20 +6855,20 @@ pub fn export_losses_notes_in(ds: &Dataset, ext: &str, name_field: Option<usize>
             };
             csv_notes(&losses, &ds.fields, target, crs)
         }
-        "wkt" => {
+        Losses::Wkt => {
             let mut notes = Vec::new();
             notes.extend(csv_guarded_headers_note(&ds.fields, target));
             let guarded_cells = CsvLosses::of(ds.features.rows(), GeometryType::None, &ds.fields)?;
             notes.extend(csv_guarded_cells_note(&ds.fields, &guarded_cells.guarded, target));
             notes
         }
-        "kml" | "kmz" => {
+        Losses::Kml => {
             let placed = written_with_geometry(ds)?;
             let mut losses = XmlLosses::new(&ds.fields);
             losses.count(ds.features.rows().zip(placed).filter_map(|(row, placed)| placed.then_some(row)))?;
             losses.kml_notes(&ds.fields, target)
         }
-        "gpx" => gpx_notes(ds, name_field, target)?,
+        Losses::Gpx => gpx_notes(ds, name_field, target)?,
         _ => Vec::new(),
     };
     notes.extend(text_losses_written(ds, ext, name_field)?.notes(&ds.fields, target));
@@ -6958,7 +6898,7 @@ fn csv_losses_in_lonlat(ds: &Dataset, to: &crate::raster::Reprojection) -> Resul
 /// ([`Dataset::in_lonlat_leaving_out`]), without that copy being held. (KML's and GPX's are
 /// worked out from `ds` as it is, which converts as they go.)
 pub fn export_losses_notes_in_lonlat(ds: &Dataset, ext: &str, name_field: Option<usize>, target: &str) -> Result<crate::loss::Notes> {
-    if ext != "csv" {
+    if export_loss_kind(ext) != Losses::Csv {
         return export_losses_notes(ds, ext, name_field, target);
     }
     let to = ds.lonlat_conversion().map_err(DataError::of_conversion)?;
@@ -6973,7 +6913,11 @@ pub fn export_losses_notes_in_lonlat(ds: &Dataset, ext: &str, name_field: Option
 /// puts them: a run of features' geometry converted at a time (no copy of the layer), one with a place
 /// that can't be given there without its geometry, as it is written.
 fn text_losses_written(ds: &Dataset, ext: &str, name_field: Option<usize>) -> Result<TextLosses> {
-    let to = if matches!(ext, "kml" | "kmz" | "gpx") { Some(ds.lonlat_conversion().map_err(DataError::of_conversion)?) } else { None };
+    let to = if matches!(export_loss_kind(ext), Losses::Kml | Losses::Gpx) {
+        Some(ds.lonlat_conversion().map_err(DataError::of_conversion)?)
+    } else {
+        None
+    };
     let Some(to) = to.filter(|to| !to.is_identity()) else {
         return Ok(TextLosses::of(ds.features.rows(), &ds.fields, ds.geometry_type, ext, name_field));
     };

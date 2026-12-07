@@ -1,0 +1,151 @@
+//! Adapters for the vector format table.
+
+use crate::capped::Buffer;
+
+use super::*;
+
+#[derive(Clone, Copy)]
+pub(crate) enum ByteWriter {
+    Text(TextWriter),
+    Binary(fn(&Dataset, Crs, &Limit) -> Result<(Vec<u8>, usize)>),
+    PathOnly,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum PathWriter {
+    Atomic,
+    /// A ZIP of Shapefile parts whose previous declarations cannot be compared.
+    Archive,
+    Special(fn(PathInput<'_>) -> Result<PathWritten>),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Losses {
+    None,
+    Csv,
+    Wkt,
+    Dbf,
+    Kml,
+    Gpx,
+}
+
+#[derive(Clone, Copy)]
+pub(crate) struct TextWriter {
+    write: fn(TextInput<'_>, &mut Buffer<'_>) -> Result<usize>,
+    pub(super) zip_document: bool,
+}
+
+pub(super) struct TextInput<'a> {
+    pub(super) ds: &'a Dataset,
+    pub(super) walk: Walk<'a>,
+    pub(super) tally: &'a Cell<Tally>,
+    pub(super) name_field: Option<usize>,
+    pub(super) crs: Crs,
+}
+
+impl TextWriter {
+    pub(crate) const GEOJSON: Self = Self::new(geojson);
+    pub(crate) const CSV: Self = Self::new(csv);
+    pub(crate) const KML: Self = Self::new(kml);
+    pub(crate) const KMZ: Self = Self { zip_document: true, ..Self::KML };
+    pub(crate) const GPX: Self = Self::new(gpx);
+    pub(super) const WKT: Self = Self::new(wkt);
+
+    const fn new(write: fn(TextInput<'_>, &mut Buffer<'_>) -> Result<usize>) -> Self {
+        Self { write, zip_document: false }
+    }
+
+    pub(super) fn write(self, input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+        (self.write)(input, out)
+    }
+}
+
+fn geojson(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+    write_geojson_of(input.ds, input.walk.rows(Some(input.tally)), false, out)?;
+    Ok(0)
+}
+
+fn csv(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+    write_csv_of(input.ds, input.walk.rows(Some(input.tally)), input.crs, out)?;
+    Ok(0)
+}
+
+fn kml(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+    crate::interop::write_kml_of(input.ds, input.walk.rows(Some(input.tally)), input.name_field, out)?;
+    Ok(input.tally.get().without_geometry)
+}
+
+fn gpx(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+    // GPX visits the features twice. Count them on the first pass.
+    let mut counted = Some(input.tally);
+    crate::interop::write_gpx_of(input.ds, || input.walk.rows(counted.take()), input.name_field, out)?;
+    Ok(input.tally.get().gpx_left_out)
+}
+
+fn wkt(input: TextInput<'_>, out: &mut Buffer<'_>) -> Result<usize> {
+    crate::interop::write_wkt_csv_of(input.ds, input.walk.rows(Some(input.tally)), out)?;
+    Ok(0)
+}
+
+pub(crate) fn flatgeobuf(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
+    let mut out = limit.buffer();
+    let left_out = without_geometry(ds);
+    crate::source::fgb::write_features(&ds.name, ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| {
+        ds.features.visit_row_chunks(add)
+    })?;
+    Ok((out.into_inner(), left_out))
+}
+
+pub(crate) fn parquet(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
+    let mut out = limit.buffer();
+    crate::source::parquet::write_features(ds.geometry_type, &ds.fields, crs, &mut out, &mut |add| {
+        ds.features.visit_rows_by(crate::source::parquet::WRITE_GROUP_ROWS, add)
+    })?;
+    Ok((out.into_inner(), 0))
+}
+
+pub(crate) fn zipped_shapefile(ds: &Dataset, crs: Crs, limit: &Limit) -> Result<(Vec<u8>, usize)> {
+    let (parts, left_out, _) = shapefile_parts_within(ds, crs, None, limit)?;
+    let base: String = ds.name.chars().map(|c| if c.is_alphanumeric() || matches!(c, '-' | '_' | ' ') { c } else { '_' }).collect();
+    let base = if base.trim().is_empty() { "layer".to_string() } else { base };
+    let entries: Vec<_> = parts.into_iter().map(|(ext, bytes)| (format!("{base}.{ext}"), bytes)).collect();
+    Ok((crate::zip::write_within(&entries, limit)?, left_out))
+}
+
+pub(crate) struct PathInput<'a> {
+    pub(super) ds: &'a Dataset,
+    pub(super) path: &'a Path,
+    pub(super) crs: Crs,
+    pub(super) gpkg: &'a GpkgTable,
+    pub(super) leaving_out: bool,
+    pub(super) compare: bool,
+}
+
+pub(crate) fn geopackage(input: PathInput<'_>) -> Result<PathWritten> {
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        crate::progress::begin(input.ds.features.len());
+        let table = crate::source::gpkg::write_table_in(input.ds, input.path, input.crs, input.gpkg)?;
+        Ok(PathWritten { left_out: 0, table: Some(table), notes: Vec::new(), declaration_changes: DeclarationChanges::Unchanged })
+    }
+    #[cfg(target_arch = "wasm32")]
+    {
+        let _ = input.gpkg;
+        Err(DataError::Unsupported("GeoPackage in the browser".into()))
+    }
+}
+
+pub(crate) fn shapefile(input: PathInput<'_>) -> Result<PathWritten> {
+    let PathInput { ds, path, crs, leaving_out, compare, .. } = input;
+    save_shapefile(path, crs, &ds.fields, leaving_out, compare, |files| {
+        crate::progress::begin(ds.features.len());
+        let (parts, left_out) = shapefile_parts_in(ds, crs)?;
+        let staged = parts
+            .into_iter()
+            .map(|(ext, bytes)| {
+                stage_at(files.path(ext), 8 << 10, |out| std::io::Write::write_all(out, &bytes)).map(|(stage, ())| (ext, stage))
+            })
+            .collect::<std::io::Result<Vec<_>>>()?;
+        Ok((staged, left_out))
+    })
+}
