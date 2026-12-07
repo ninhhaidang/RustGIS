@@ -417,7 +417,7 @@ fn draw_in_place_region(
         let zoomed_in = in_view(r, view, place, pm.width(), pm.height(), full_res).is_some_and(|w| !w.held_resolves_view());
         return if zoomed_in { Err(TURNED.into()) } else { Ok(false) };
     }
-    let info = match rustgis_tiles::cog::info(address) {
+    let info = match rustgis_tiles::cog::info_for_display(address, r) {
         Ok(Some(info)) => info,
         Ok(None) => {
             if band.is_none() {
@@ -535,7 +535,7 @@ fn draw_in_place_region(
                     *cols = (cols.0.max(whole_cols.0), cols.1.min(whole_cols.1));
                 }
             }
-            cols.iter().all(|cols| rustgis_tiles::cog::raster::fits(address, level, *cols, rows, &read)).then_some((cols, rows))
+            cols.iter().all(|cols| rustgis_tiles::cog::raster::fits_with_info(&info, level, *cols, rows, &read)).then_some((cols, rows))
         };
         let full = pad(l);
         if let Some((cols, rows)) = part(full) {
@@ -579,7 +579,7 @@ fn draw_in_place_region(
     // Each strip read from the tiles kept, the missing ones asked for.
     let (mut strips, mut pending, mut failed) = (Vec::new(), false, false);
     for cols in cols {
-        match rustgis_tiles::cog::raster::window(address, level, cols, rows, &read, color.clone()) {
+        match rustgis_tiles::cog::raster::window_with_info(&info, address, level, cols, rows, &read, color.clone()) {
             Ok(w) => {
                 pending |= w.pending;
                 failed |= w.failed;
@@ -2243,6 +2243,7 @@ mod tests {
             )
             .unwrap();
             raster.overview = Some((4097, 4097));
+            raster.set_embedded_source_revision(rustgis_data::raster::FileRevision::of(&path).unwrap());
             assert!(!rustgis_tiles::cog::raster::fits(address, 1, (0, 2049), (0, 2049), &[0]));
 
             let nw = lonlat_to_merc(Coord::new(10., 46.));
@@ -2314,6 +2315,7 @@ mod tests {
         let mut raster =
             Raster::new("held", 1, 4, vec![vec![23.0; 4]], transform, info.layout.crs, None, ColorHint::Gray, "UInt8").unwrap();
         raster.overview = Some((1, 64));
+        raster.set_embedded_source_revision(rustgis_data::raster::FileRevision::of(&path).unwrap());
         let style = RasterStyle::default_for(&raster);
         let place = Place::Flat(&Flat::Mercator, "EPSG:3857");
         let view = View { width: 33.0, height: 65.0, pixels_per_point: 1.0, camera: Camera::new(center, res), sky: false };

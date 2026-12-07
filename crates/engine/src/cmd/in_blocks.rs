@@ -17,7 +17,7 @@
 use std::path::{Path, PathBuf};
 
 use rustgis_analysis::rasterops::NODATA;
-use rustgis_data::raster::{ColorHint, Part, Raster, cogwrite};
+use rustgis_data::raster::{ColorHint, Part, Raster, cogwrite, pam};
 use serde_json::Value;
 
 use super::workflows::{Input, Made};
@@ -579,9 +579,10 @@ pub(crate) fn results_folder(s: &Session) -> Result<PathBuf, String> {
 }
 
 /// Writes a result called `out` to a new file in `folder` (made when it isn't there), under the
-/// first of its names not taken (`out.tif`, `out 2.tif`, …): the name is reserved before `write`
-/// writes it, so two runs never take the same one, and the file is staged beside its place,
-/// put there as the layer is added ([`file_layer`]). A run cancelled, failed or never added
+/// first of its names with neither a TIFF nor a PAM companion (`out.tif`, `out 2.tif`, …):
+/// the TIFF name is reserved before `write` writes it, so two runs never take the same one.
+/// The file is staged beside its destination and installed as the layer is added ([`file_layer`]).
+/// A run cancelled, failed or never added
 /// leaves no file behind, nor the folder when this made it (not the folders around it, the
 /// project's own when it is saved) while nothing else is in it (one another run wrote into too can
 /// stay, empty, once both their results are gone).
@@ -594,10 +595,16 @@ pub(crate) fn write_new<T>(
     // it; one already there stays, whatever is in it.
     let mut made_folder = make_folder(folder)?;
     let (mut i, mut remade) = (1u32, 0);
+    let stem = stem(out);
     while i < 10_000 {
-        let stem = stem(out);
         let dest = folder.join(if i == 1 { format!("{stem}.tif") } else { format!("{stem} {i}.tif") });
-        match rustgis_data::io::stage_streamed_new(&dest, made_folder.then_some(folder), &mut write) {
+        let staged = pam::Revision::of(&dest).map_err(rustgis_data::DataError::Io).and_then(|revision| {
+            if revision != pam::Revision::embedded_only() {
+                return Err(std::io::Error::from(std::io::ErrorKind::AlreadyExists).into());
+            }
+            rustgis_data::io::stage_streamed_new(&dest, made_folder.then_some(folder), &mut write)
+        });
+        match staged {
             Err(rustgis_data::DataError::Io(e)) if e.kind() == std::io::ErrorKind::AlreadyExists => i += 1,
             // Another run's result, never added, took the folder it made with it meanwhile:
             // made again (this run's now, if it makes it), the same name tried again.
@@ -617,7 +624,7 @@ pub(crate) fn write_new<T>(
             Ok((staged, value)) => return Ok((dest, staged, value)),
         }
     }
-    Err(format!("{}: every name for {out} is taken", folder.display()))
+    Err(format!("{}: every TIFF or .aux.xml name for {out} is taken. Choose a different output name", folder.display()))
 }
 
 /// The layer `out` reading its file `dest` in place, holding `overview` of it, the file staged

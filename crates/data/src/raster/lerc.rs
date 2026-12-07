@@ -662,7 +662,8 @@ mod tests {
         // Its offset kept, the count of 0 says it is left out of a LERC file: it takes a sidecar's
         // no-data value as one left out with no offset does.
         let r = geotiff::read_with_nodata(Cursor::new(b), "sidecar", Some(-9999.0)).unwrap();
-        assert_eq!((r.value(0, 0, 0), r.value(0, 16, 0)), (Some(-9999.0), Some(4.0)));
+        assert_eq!(r.bands[0].data[0], -9999.0);
+        assert_eq!((r.value(0, 0, 0), r.value(0, 16, 0)), (None, Some(4.0)));
     }
 }
 

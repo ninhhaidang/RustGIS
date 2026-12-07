@@ -1005,7 +1005,7 @@ mod tests {
             let mut held = full.clone();
             held.bands[0].data.fill(-9999.);
             held.overview = Some((2, 1));
-            held.set_source_revision(rustgis_engine::data::raster::FileRevision::of(file.path()).unwrap());
+            held.set_embedded_source_revision(rustgis_engine::data::raster::FileRevision::of(file.path()).unwrap());
             let mut s = rustgis_engine::Session::new(rustgis_engine::Project::default());
             let mut raster = rustgis_engine::map::raster::RasterLayer::from_path(held.clone(), file.path().display().to_string());
             raster.in_place = true;

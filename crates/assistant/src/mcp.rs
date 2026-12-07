@@ -730,6 +730,7 @@ mod identify_tests {
             let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
             std::fs::write(file.path(), cogwrite::write(&full, 0).unwrap()).unwrap();
             let mut held = full.clone();
+            held.set_embedded_source_revision(rustgis_engine::data::raster::FileRevision::of(file.path()).unwrap());
             for band in &mut held.bands {
                 band.data.fill(7.);
             }

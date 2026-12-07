@@ -1855,7 +1855,10 @@ mod tests {
             let mut full = raster.as_ref().clone();
             full.bands[0].data[0] = 19.25;
             std::fs::write(source.path(), rustgis_engine::data::raster::cogwrite::write(&full, 0).unwrap()).unwrap();
-            s.map_mut().layer_mut(layer).unwrap().raster.as_mut().unwrap().path = Some(source.path().display().to_string());
+            let layer = s.map_mut().layer_mut(layer).unwrap().raster.as_mut().unwrap();
+            layer.path = Some(source.path().display().to_string());
+            let revision = rustgis_engine::data::raster::FileRevision::of(source.path()).unwrap();
+            std::sync::Arc::make_mut(layer.data.as_mut().unwrap()).set_embedded_source_revision(revision);
             let mut polygon = rustgis_engine::data::Dataset::new("zone", rustgis_engine::data::GeometryType::Polygon, vec![]);
             let ring = [(10., 45.), (11., 45.), (11., 46.), (10., 46.), (10., 45.)]
                 .into_iter()

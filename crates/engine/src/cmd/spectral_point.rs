@@ -189,7 +189,7 @@ impl Plan {
         for i in 0..self.points.len() {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
             let at = *self.points.get(i).ok_or("no spectral point")?;
-            let point = cog::point_from_file_blocking(self.path.clone(), at)?;
+            let point = cog::point_from_displayed_blocking(self.path.clone(), at, &self.raster)?;
             self.answer(at, point)?;
             rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
         }

@@ -6318,7 +6318,7 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn successful_pixel_source(app: &mut RustGisApp) -> tempfile::NamedTempFile {
-        let raster = app.session.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().as_ref().clone();
+        let mut raster = app.session.map().layers[0].raster.as_ref().unwrap().data.as_ref().unwrap().as_ref().clone();
         let full = rustgis_engine::data::raster::Raster::new(
             "full",
             1,
@@ -6334,6 +6334,7 @@ mod tests {
         let bytes = rustgis_engine::data::raster::cogwrite::write(&full, 0).unwrap();
         let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
         std::fs::write(file.path(), bytes).unwrap();
+        raster.set_embedded_source_revision(rustgis_engine::data::raster::FileRevision::of(file.path()).unwrap());
         let mut layer = rustgis_engine::map::raster::RasterLayer::from_path(raster, file.path().to_str().unwrap());
         layer.in_place = true;
         app.session.map_mut().layers[0].raster = Some(layer);

@@ -632,13 +632,21 @@ mod tests {
             )
             .unwrap()
         }
-        fn setup(case: &str, kind: &str, queued: bool) -> (Dir, Session, u32, u32, Frame) {
+        fn setup(case: &str, kind: &str, queued: bool, pam: bool) -> (Dir, Session, u32, u32, Frame) {
             let dir = Dir(std::env::temp_dir().join(format!("rustgis-conversion-linked-{}-{case}-{kind}-{queued}", std::process::id())));
             std::fs::create_dir_all(&dir.0).unwrap();
             let path = dir.0.join("image.tif");
             let bytes = geotiff::write(&pixels(), 0).unwrap();
             std::fs::write(&path, &bytes).unwrap();
-            let frame = Frame::from_grid(&geotiff::read_image_grid(std::io::Cursor::new(&bytes)).unwrap()).unwrap();
+            let mut frame = Frame::from_grid(&geotiff::read_image_grid(std::io::Cursor::new(&bytes)).unwrap()).unwrap();
+            if pam {
+                std::fs::write(
+                    path.with_extension("tif.aux.xml"),
+                    "<PAMDataset><GeoTransform>110,2,0,1980,0,-3</GeoTransform></PAMDataset>",
+                )
+                .unwrap();
+                frame.affine = [110., 2., 0., 1980., 0., -3.];
+            }
             let geometry = if kind == "circle" {
                 CircleSpec { frame: frame.clone(), center: [32., 32.], radius: 5., tolerance: 0.01 }.geometry().unwrap()
             } else {
@@ -681,10 +689,18 @@ mod tests {
         }
 
         #[test]
+        fn pam_grid_guides_shape_conversion_in_both_read_paths() {
+            for queued in [false, true] {
+                let (_dir, mut s, layer, image, frame) = setup("pam", "circle", queued, true);
+                apply(&mut s, layer, &json!({"layer":layer,"row":0,"kind":"circle","image":image}), queued, &frame);
+            }
+        }
+
+        #[test]
         fn shape_conversion_verified_local_images_preview_and_apply_in_both_read_paths() {
             for queued in [false, true] {
                 for kind in ["circle", "rotatedBox"] {
-                    let (_dir, mut s, layer, image, frame) = setup("verified", kind, queued);
+                    let (_dir, mut s, layer, image, frame) = setup("verified", kind, queued, false);
                     apply(&mut s, layer, &json!({"layer":layer,"row":0,"kind":kind,"image":image}), queued, &frame);
                 }
             }
@@ -695,7 +711,7 @@ mod tests {
             for queued in [false, true] {
                 for kind in ["circle", "rotatedBox"] {
                     for case in ["missing", "unverified", "changed"] {
-                        let (dir, mut s, layer, image, frame) = setup(case, kind, queued);
+                        let (dir, mut s, layer, image, frame) = setup(case, kind, queued, false);
                         let raster = s.map_mut().layer_mut(image).unwrap().raster.as_mut().unwrap();
                         let expected = match case {
                             "missing" => {

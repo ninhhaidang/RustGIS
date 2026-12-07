@@ -1063,7 +1063,8 @@ pub(crate) fn read_shared_pdf(name: &str, bytes: std::sync::Arc<Vec<u8>>, page: 
 /// The raster at `path` (a PDF's `page`), read whole, or for a large tiled GeoTIFF on this
 /// computer its overview, read in place. A scan is read as the file holds it, without a
 /// world file (#2075). The fallback carries the admission reason if it holds an overview.
-/// When both reads fail, the error includes what stopped the in-place overview read.
+/// A changed source stops admission. When both reads fail, the error includes what stopped
+/// the in-place overview read.
 /// When `scaled`, a raster read whole has its bands' scales and offsets applied as it is read
 /// ([`rustgis_map::raster::physical_units`]), here, off the window where the read is; one read in
 /// place keeps its values as stored.
@@ -1079,12 +1080,15 @@ pub(crate) fn read_raster_as(path: &str, page: Option<&str>, scan: bool, scaled:
                     return Ok(ReadRaster { raster, admission: RasterAdmission::Tiled(info) });
                 }
                 Err(error) => {
-                    // An ordinary fallback is still possible, but a cancelled overview read is finished.
                     rustgis_data::progress::check().map_err(|error| error.to_string())?;
+                    if cog::local_revision_changed(&error) {
+                        return Err(error);
+                    }
                     Some(AdmissionRefusal::OverviewRead(error))
                 }
             },
             Err(AdmissionRefusal::NotLocalTiff) => None,
+            Err(AdmissionRefusal::Header(error)) if cog::local_revision_changed(&error) => return Err(error),
             Err(refusal) => Some(refusal),
         }
     } else {
@@ -1151,7 +1155,6 @@ enum AdmissionRefusal {
     NotLocalTiff,
     BelowThreshold,
     PathFragment,
-    Pam,
     WorldFile,
     Strips,
     Header(String),
@@ -1170,7 +1173,6 @@ impl AdmissionRefusal {
             Self::NotLocalTiff => NoticeText::term("the source is not a local GeoTIFF eligible for in-place reading"),
             Self::BelowThreshold => NoticeText::term("its sample count is below the threshold for trying the in-place reader"),
             Self::PathFragment => NoticeText::term("the file name contains #. Rename a copy without #"),
-            Self::Pam => NoticeText::term("the in-place reader cannot use the .aux.xml sidecar"),
             Self::WorldFile => {
                 NoticeText::term("the in-place reader cannot use the world file. Use a copy with the coordinates embedded in the TIFF")
             }
@@ -1210,7 +1212,7 @@ pub(crate) fn tiled_in_place(path: &str) -> bool {
 }
 
 /// A large tiled local GeoTIFF qualifies once the header scan reaches the end without
-/// losses or external metadata and one image fits the unchanged overview budget.
+/// losses, its sidecar metadata is supported, and one image fits the overview budget.
 /// The header wait runs off the UI thread and has the existing two-minute timeout.
 #[cfg(not(target_arch = "wasm32"))]
 fn tiled_admission(path: &str) -> Result<Arc<crate::render::rustgis_tiles::cog::Info>, AdmissionRefusal> {
@@ -1227,9 +1229,6 @@ fn tiled_admission(path: &str) -> Result<Arc<crate::render::rustgis_tiles::cog::
     let p = Path::new(path);
     if !p.is_file() {
         return Err(AdmissionRefusal::NotLocalTiff);
-    }
-    if raster::pam::read(p).is_some() {
-        return Err(AdmissionRefusal::Pam);
     }
     if raster::world::beside(p).is_some() {
         return Err(AdmissionRefusal::WorldFile);
@@ -1258,7 +1257,7 @@ fn local_layout_admission(info: &crate::render::rustgis_tiles::cog::Info) -> Res
     if let Some(detail) = layout.lost.texts().chain(layout.described.iter().flat_map(|d| d.lost.texts())).next() {
         return Err(AdmissionRefusal::HeaderNotice(detail.to_string()));
     }
-    cog::raster::overview_choice(info).map_err(AdmissionRefusal::OverviewLimit)?;
+    cog::raster::local_overview_choice(info).map_err(AdmissionRefusal::OverviewLimit)?;
     Ok(())
 }
 
@@ -2833,6 +2832,57 @@ mod tests {
 
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
+    fn adding_pam_geotiff_twice_shares_a_snapshot_until_the_sidecar_changes() {
+        use crate::render::rustgis_tiles::cog;
+
+        let path = std::env::temp_dir().join(format!("rustgis-admission-pam-{}.tif", std::process::id()));
+        let name = path.to_str().unwrap();
+        let sidecar = raster::pam::sidecar_paths(&path).remove(0);
+        std::fs::write(&path, raster::cog::example(32, 16)).unwrap();
+        let write_pam = |band| {
+            std::fs::write(&sidecar, format!(
+                r#"<PAMDataset><PAMRasterBand band="1"><Description>{band}</Description><NoDataValue>0</NoDataValue></PAMRasterBand></PAMDataset>"#,
+            )).unwrap();
+        };
+        write_pam("Height");
+        let mut session = Session::new(crate::Project::default());
+        HELD_WHOLE.with(|limit| {
+            let before = limit.replace(Some(1));
+            let params = json!({"path": name});
+            let mut add = || session.run("layer.addData", &params).unwrap()["layer"].as_u64().unwrap() as u32;
+            let (first, second) = (add(), add());
+            for id in [first, second] {
+                let layer = session.map().layer(id).unwrap().raster.as_ref().unwrap();
+                assert!(layer.reads_in_place());
+                assert_eq!(layer.data.as_ref().unwrap().bands[0].name, "Height");
+            }
+            let pending = read_raster_as(name, None, false, true).unwrap();
+            let RasterAdmission::Tiled(pending_header) = &pending.admission else { panic!("expected the in-place header") };
+            let kept = cog::info_landed(name).unwrap();
+            assert!(Arc::ptr_eq(pending_header, &kept), "adding a second layer must retain the shared header");
+            write_pam("Revised elevation");
+            let next = read_raster_as(name, None, false, true).unwrap();
+            assert_eq!(next.raster.bands[0].name, "Revised elevation");
+            assert!(kept.version().check().is_err());
+            assert!(add_path_read(&mut session, name, None, None, false, None, Ok(pending), true).is_err());
+            assert_eq!(session.map().layers.len(), 2, "a stale read-ahead result must not add a layer");
+            add_path_read(&mut session, name, None, None, false, None, Ok(next), true).unwrap();
+            assert_eq!(session.map().layers.len(), 3);
+            let reopened = session.map_mut().layer_mut(first).unwrap().raster.as_mut().unwrap();
+            reopened.reload().unwrap();
+            assert!(reopened.reads_in_place());
+            assert_eq!(reopened.data.as_ref().unwrap().bands[0].name, "Revised elevation");
+            let other = session.map().layer(second).unwrap().raster.as_ref().unwrap();
+            assert_eq!(other.data.as_ref().unwrap().bands[0].name, "Height");
+            limit.set(before);
+        });
+        cog::forget_local_file(name);
+        std::fs::remove_file(&sidecar).unwrap();
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
     fn a_failed_raster_fallback_keeps_the_in_place_overview_error() {
         use crate::render::rustgis_tiles::cog;
         let path = std::env::temp_dir().join(format!("rustgis-unreadable-tile-{}.tif", std::process::id()));
@@ -2877,7 +2927,7 @@ mod tests {
         )
         .unwrap();
         raster.overview = Some((8, 8));
-        for reason in [None, Some(AdmissionRefusal::Pam.message())] {
+        for reason in [None, Some(AdmissionRefusal::WorldFile.message())] {
             let mut session = Session::new(crate::Project::default());
             let mark = session.notice_mark();
             let has_reason = reason.is_some();
@@ -2891,7 +2941,7 @@ mod tests {
             assert_eq!(result.get("inPlaceReason").is_some(), has_reason);
             if has_reason {
                 let reason = result["inPlaceReason"].as_str().unwrap();
-                assert!(reason.contains(".aux.xml") && notice.text.contains(reason));
+                assert!(reason.contains("world file") && notice.text.contains(reason));
             }
         }
     }

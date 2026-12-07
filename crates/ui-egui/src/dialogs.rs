@@ -5951,7 +5951,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(file.path(), cogwrite::write(&raster, 0).unwrap()).unwrap();
-        raster.set_source_revision(FileRevision::of(file.path()).unwrap());
+        raster.set_embedded_source_revision(FileRevision::of(file.path()).unwrap());
         for outcome in ["success", "constraint", "cancel"] {
             let mut app = RustGisApp::new(rustgis_engine::Session::new(rustgis_engine::Project::default()));
             app.run("layer.template", json!({"template":"points","name":"Survey"})).unwrap();

@@ -71,6 +71,26 @@ pub fn overview_choice(info: &Info) -> Result<usize, OverviewRefusal> {
         })
 }
 
+/// Chooses a level for the native uncached hold. The existing small-level choices also
+/// work for a local read. Larger coarsest overviews use the loader's separate output budget,
+/// since their decoded tiles will never occupy the drawing cache.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn local_overview_choice(info: &Info) -> Result<usize, OverviewRefusal> {
+    if !info.layout.scan_complete {
+        return Err(OverviewRefusal::IncompleteScan);
+    }
+    overview_choice(info).or_else(|reason| {
+        let levels = &info.layout.levels;
+        let index = levels.len().saturating_sub(1);
+        let planes = if info.layout.planar { info.layout.bands.max(1) } else { 1 };
+        levels
+            .get(index)
+            .filter(|level| index > 0 && (level.tiles() as usize).saturating_mul(planes) <= FALLBACK_CHUNKS)
+            .map(|_| index)
+            .ok_or(reason)
+    })
+}
+
 /// Reads a file's overview (see [`overview_level`]) as a raster, every band, then calls `done`.
 /// The raster says it is an overview of the full image when it is one.
 pub fn overview(url: &str, done: Box<dyn FnOnce(Result<Raster, String>) + Send>) {
@@ -138,21 +158,31 @@ pub fn local_overview_blocking(path: &str, info: Arc<Info>) -> Result<Raster, St
     super::local_read_allowed(path, crate::cache::ceiling_for(path))?;
     crate::cache::check_still(&crate::cache::current_still())?;
     rustgis_data::progress::check().map_err(|error| error.to_string())?;
-    let before = info.revision.get();
-    let now = rustgis_data::raster::FileRevision::of(std::path::Path::new(path));
-    if before.is_none() || before != now.as_ref() {
-        return Err(format!("{path}: the file changed or couldn't be verified after reading its header"));
+    let revision = info.revision.get().ok_or("the local TIFF header has no verified file revision")?;
+    if !revision.current(path) {
+        super::retire_local(path, &info);
+        return Err(format!("{path}: {}", super::LOCAL_CHANGED));
     }
-    let revision = before.cloned().ok_or("the local TIFF header has no verified file revision")?;
-    let level = overview_choice(&info).map_err(|reason| format!("{path}: {}", overview_error(&info, reason)))?;
+    let level = local_overview_choice(&info).map_err(|reason| format!("{path}: {}", overview_error(&info, reason)))?;
     let path_on_disk = std::path::Path::new(path);
-    let hold = rustgis_data::raster::cog::hold_local_level(path_on_disk, &revision, &info.header, &info.layout, level)
-        .map_err(|error| format!("{path}: {error}"))?;
+    let hold = rustgis_data::raster::cog::hold_local_level(path_on_disk, &revision.file, &info.header, &info.layout, level);
     rustgis_data::progress::check().map_err(|error| error.to_string())?;
-    let raster = hold.into_raster(&file_name(path), path, &info.layout, level, revision).map_err(|error| format!("{path}: {error}"))?;
+    if hold.is_err() && !revision.current(path) {
+        super::retire_local(path, &info);
+        return Err(format!("{path}: {}", super::LOCAL_CHANGED));
+    }
+    let hold = hold.map_err(|error| format!("{path}: {error}"))?;
+    let mut raster =
+        hold.into_raster(&file_name(path), path, &info.layout, level, revision.file.clone()).map_err(|error| format!("{path}: {error}"))?;
     rustgis_data::progress::check().map_err(|error| error.to_string())?;
-    raster.check_original_file(path_on_disk).map_err(|error| format!("{path}: {error}"))?;
+    if !revision.current(path) {
+        super::retire_local(path, &info);
+        return Err(format!("{path}: {}", super::LOCAL_CHANGED));
+    }
+    revision.pam.record_inputs(path_on_disk);
+    raster.set_pam_snapshot(revision.pam.clone());
     crate::cache::check_still(&crate::cache::current_still())?;
+    info.remote.check().map_err(|error| format!("{path}: {error}"))?;
     Ok(raster)
 }
 
@@ -276,9 +306,14 @@ fn chunks_of(info: &Info, level: usize, cols: (u32, u32), rows: (u32, u32), band
 /// level.
 pub fn fits(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands: &[usize]) -> bool {
     let Ok(Some(info)) = super::info(split(url).0) else { return true };
+    fits_with_info(&info, level, cols, rows, bands)
+}
+
+/// Tests the view against the same header used to choose its level and read its tiles.
+pub fn fits_with_info(info: &Info, level: usize, cols: (u32, u32), rows: (u32, u32), bands: &[usize]) -> bool {
     let Some(l) = info.layout.levels.get(level) else { return false };
     let per_chunk = (l.tile_width as usize) * (l.tile_height as usize) * info.layout.chunk_bands();
-    let n = chunks_of(&info, level, cols, rows, bands).len();
+    let n = chunks_of(info, level, cols, rows, bands).len();
     ((cols.1.saturating_sub(cols.0)) as usize).saturating_mul(rows.1.saturating_sub(rows.0) as usize) <= WINDOW_SAMPLES
         && n.saturating_mul(per_chunk) <= BUDGET / 2
 }
@@ -383,6 +418,27 @@ fn remember_failed(f: &mut HashMap<FailedKey, Instant>, key: FailedKey, until: I
 pub fn window(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands: &[usize], color: ColorHint) -> Result<Window, String> {
     let file = split(url).0;
     let Some(info) = super::info(file)? else { return Ok(Window { raster: None, pending: true, failed: false }) };
+    window_with_info(&info, file, level, cols, rows, bands, color)
+}
+
+/// Assembles a window from the verified header that supplied the view's geometry.
+pub fn window_with_info(
+    info: &Arc<Info>,
+    url: &str,
+    level: usize,
+    cols: (u32, u32),
+    rows: (u32, u32),
+    bands: &[usize],
+    color: ColorHint,
+) -> Result<Window, String> {
+    let file = split(url).0;
+    let still = crate::cache::current_still();
+    crate::cache::check_still(&still)?;
+    crate::logins::check(file).map_err(str::to_string)?;
+    if info.reach > crate::cache::ceiling_for(file) {
+        return Err(super::REACH_CHANGED.into());
+    }
+    info.remote.check()?;
     let l = info.layout.levels.get(level).ok_or("no such overview")?;
     let (c0, c1) = (cols.0.min(l.width), cols.1.min(l.width));
     let (r0, r1) = (rows.0.min(l.height), rows.1.min(l.height));
@@ -397,7 +453,7 @@ pub fn window(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands
     }
     // The chunks the window needs: those kept (marked as used, so they stay), and the others
     // asked for.
-    let chunks = chunks_of(&info, level, (c0, c1), (r0, r1), bands);
+    let chunks = chunks_of(info, level, (c0, c1), (r0, r1), bands);
     let mut kept: HashMap<u32, Bands> = HashMap::new();
     let mut ask = Vec::new();
     {
@@ -453,13 +509,13 @@ pub fn window(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands
         let failed_now = |c: &u32| f.contains_key(&(file.to_string(), level, *c, info.id));
         (missing.iter().any(|c| !failed_now(c)), waiting || missing.iter().any(failed_now))
     };
-    let (mut data, gaps) = assemble(&info, level, (c0, c1), (r0, r1), bands, |c| kept.get(&c).cloned());
+    let (mut data, gaps) = assemble(info, level, (c0, c1), (r0, r1), bands, |c| kept.get(&c).cloned());
     // Until they arrive, its missing tiles show the levels kept (the one zoomed from), not holes.
     if !gaps.is_empty() {
         // The tiles kept, looked up one at a time: the cache isn't held while the gaps fill.
         let kept =
             |o: usize, c: u32| tiles().lock().unwrap_or_else(|e| e.into_inner()).used(&(file.to_string(), o, c), info.reach, info.id);
-        stand_in(&info, level, (c0, c1), (r0, r1), bands, &mut data, &gaps, kept);
+        stand_in(info, level, (c0, c1), (r0, r1), bands, &mut data, &gaps, kept);
     }
     let t = info.layout.transform_of(l);
     let transform = rustgis_data::raster::GeoTransform {
@@ -481,6 +537,8 @@ pub fn window(url: &str, level: usize, cols: (u32, u32), rows: (u32, u32), bands
     .map_err(|e| e.to_string())?;
     raster.white_is_zero = info.layout.white_is_zero;
     raster.sample_bits = info.layout.sample_bits;
+    info.remote.check()?;
+    crate::cache::check_still(&still)?;
     Ok(Window { raster: Some(raster), pending, failed: waiting })
 }
 
@@ -674,6 +732,26 @@ mod tests {
         info.layout.discarded_overviews = false;
         info.layout.levels = vec![level(40_000), level(20_000)];
         assert_eq!(overview_choice(&info), Err(OverviewRefusal::CoarsestTooLarge { width: 20_000, height: 20_000, bands: 1 }));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_pam_native_hold_can_choose_a_coarsest_level_larger_than_the_tile_cache_budget() {
+        let mut info = info_of(example_with(&Example { size: 32, tile: 16, ..Example::default() }));
+        let levels = &mut info.layout.levels;
+        levels[0].width = 125_274;
+        levels[0].height = 118_107;
+        levels[0].tile_width = 512;
+        levels[0].tile_height = 512;
+        levels[1].width = 3_915;
+        levels[1].height = 3_691;
+        levels[1].tile_width = 512;
+        levels[1].tile_height = 512;
+        info.layout.bands = 4;
+        assert!(matches!(overview_choice(&info), Err(OverviewRefusal::CoarsestTooLarge { .. })));
+        assert_eq!(local_overview_choice(&info), Ok(1));
+        info.layout.scan_complete = false;
+        assert_eq!(local_overview_choice(&info), Err(OverviewRefusal::IncompleteScan));
     }
 
     #[test]

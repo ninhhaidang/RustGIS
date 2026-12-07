@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 
 use rustgis_analysis::{network, rasterops};
+#[cfg(not(target_arch = "wasm32"))]
+use rustgis_data::raster::pam;
 use rustgis_data::raster::{Crs, Raster};
 use rustgis_data::{Dataset, Field, FieldType, Geometry, GeometryType, Value as Attr};
 use rustgis_geom::{Coord, Extent};
@@ -176,12 +178,20 @@ impl Input {
             && RUN_READS.with(|r| r.borrow().is_some())
         {
             let kept = RUN_READS.with(|r| {
-                r.borrow().as_ref().and_then(|read| read.iter().find(|k| k.path.as_deref() == Some(path)).and_then(|k| k.kept.clone()))
+                r.borrow().as_ref().and_then(|reads| {
+                    reads
+                        .iter()
+                        .filter(|read| read.path.as_deref() == Some(path))
+                        .find_map(|read| read.kept.as_ref().filter(|(raster, _)| self.held.matches_original_source(raster)).cloned())
+                })
             });
             let (raster, count) = match kept {
-                Some(k) => k,
+                Some(k) => {
+                    self.held.check_original_file(std::path::Path::new(path)).map_err(|e| format!("{name}: {e}"))?;
+                    k
+                }
                 None => {
-                    let (raster, count) = super::gp::read_tiled(name, path)?;
+                    let (raster, count) = super::gp::read_tiled(name, path, &self.held)?;
                     let note = super::gp::ReadNote::of(name, &raster);
                     RUN_READS.with(|r| {
                         if let Some(read) = r.borrow_mut().as_mut() {
@@ -481,6 +491,17 @@ pub(crate) fn add_made(s: &mut Session, m: Made) -> CmdResult {
         Some((file, said)) => {
             let dest = file.destination().to_path_buf();
             let path = dest.display().to_string();
+            // Check again at installation because a companion can appear after staging.
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let revision = pam::Revision::of(&dest)
+                    .map_err(|e| format!("{path}: could not check for an .aux.xml sidecar ({e}). Choose another output name and retry"))?;
+                if revision != pam::Revision::embedded_only() {
+                    return Err(format!(
+                        "{path}: an .aux.xml sidecar appeared during writing. Move it aside or choose another output name and retry"
+                    ));
+                }
+            }
             file.commit()
                 .map_err(|e| if said.is_empty() { format!("{path}: {e}") } else { format!("{path}: {e} ({})", said.join("; ")) })?;
             #[cfg(not(target_arch = "wasm32"))]
@@ -500,15 +521,14 @@ pub(crate) fn add_made(s: &mut Session, m: Made) -> CmdResult {
     Ok(v)
 }
 
-/// `layer`, made to read the file just installed at `dest`: one read in place pairs its reads of
-/// the file with the file as installed, as one added from it does, so a command can read it at
-/// once.
+/// Records the installed TIFF and the verified absence of companions for layers sourced from
+/// that file. A layer with embedded bytes reads those bytes for its original grid.
 #[cfg(not(target_arch = "wasm32"))]
 fn installed(mut layer: rustgis_map::RasterLayer, dest: &std::path::Path) -> rustgis_map::RasterLayer {
-    if layer.tiled
-        && let (Some(revision), Some(held)) = (rustgis_data::raster::FileRevision::of(dest), layer.data.as_mut())
+    if layer.path.as_deref().map(std::path::Path::new) == Some(dest)
+        && let (Some(revision), Some(data)) = (rustgis_data::raster::FileRevision::of(dest), layer.data.as_mut())
     {
-        std::sync::Arc::make_mut(held).set_source_revision(revision);
+        std::sync::Arc::make_mut(data).set_embedded_source_revision(revision);
     }
     layer
 }

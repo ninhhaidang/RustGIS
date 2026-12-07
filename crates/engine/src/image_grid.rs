@@ -70,7 +70,7 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
     progress::step(1).map_err(|e| e.to_string())?;
     let grid = if let Some(bytes) = &r.embedded {
         placed()?;
-        rustgis_data::raster::geotiff::read_image_grid(std::io::Cursor::new(bytes.as_slice()))
+        rustgis_data::raster::geotiff::read_image_grid(std::io::Cursor::new(bytes.as_slice())).map_err(|e| e.to_string())
     } else {
         let path = r
             .path
@@ -87,27 +87,16 @@ pub(crate) fn read(r: &RasterLayer) -> Result<Frame, String> {
                 return Err("Original image grids require a GeoTIFF source. Export this image as a GeoTIFF and add that file.".into());
             }
             placed()?;
-            if r.in_place {
-                return Err("Original image grids need the image's pixels loaded whole, and this image is read in place a view at a time. Choose map metres, or add a clipped copy that opens whole.".into());
-            }
             let input = rustgis_data::provenance::open(path).map_err(|e| e.to_string())?;
             let displayed = r.data.as_ref().ok_or("The image pixels are not loaded. Use Reload Data, then retry the operation.")?;
-            let path = std::path::Path::new(path);
-            displayed.check_original_handle(&input)?;
-            let grid = rustgis_data::raster::geotiff::read_image_grid(&input);
-            // Both the handle and path must still name the revision that supplied the display.
-            // A replacement during parsing must not pair new coordinates with old pixels.
-            displayed.check_original_handle(&input)?;
-            displayed.check_original_file(path)?;
-            grid
+            displayed.read_original_image_grid(&input, std::path::Path::new(path))
         }
         #[cfg(target_arch = "wasm32")]
         {
             let _ = path;
             return Err("upload the original GeoTIFF to use its grid in the browser".into());
         }
-    }
-    .map_err(|e| e.to_string())?;
+    }?;
     progress::step(1).map_err(|e| e.to_string())?;
     Frame::from_grid(&grid)
 }
@@ -237,6 +226,16 @@ mod tests {
     use super::*;
     use rustgis_data::raster::{ColorHint, Crs, GeoTransform, Raster, geotiff};
     use serde_json::json;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    struct Dir(std::path::PathBuf);
+    #[cfg(not(target_arch = "wasm32"))]
+    impl Drop for Dir {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
     fn session() -> (Session, u32, Frame) {
         let raster = Raster::new(
             "original",
@@ -290,6 +289,31 @@ mod tests {
         raster.placement = Some([0., 0., 1., 1.]);
         assert!(s.run("raster.imageGrid", &json!({"layer":id})).unwrap_err().contains("not on its file's own grid"));
     }
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pam_applies_to_original_image_grid() {
+        let (mut s, source, original) = session();
+        let folder = Dir(std::env::temp_dir().join(format!("rustgis-grid-pam-{}", std::process::id())));
+        std::fs::create_dir_all(&folder.0).unwrap();
+        let path = folder.0.join("image.tif");
+        let bytes = s.map().layer(source).unwrap().raster.as_ref().unwrap().embedded.clone().unwrap();
+        std::fs::write(&path, bytes.as_slice()).unwrap();
+        let pam = path.with_extension("tif.aux.xml");
+        std::fs::write(&pam, "<PAMDataset><SRS>EPSG:4326</SRS><GeoTransform>10,0.5,0,45,0,-0.5</GeoTransform></PAMDataset>").unwrap();
+        let mark = s.notice_mark();
+        let loaded = s.run("layer.addData", &json!({"path":path})).unwrap();
+        let id = u32::try_from(loaded["layer"].as_u64().unwrap()).unwrap();
+        let pixels = s.map().layer(id).unwrap().raster.as_ref().unwrap().data.as_ref().unwrap();
+        assert_eq!(pixels.crs, Crs::LonLat);
+        let code = rustgis_data::loss::LossCode::DroppedGeoreference;
+        assert_eq!(s.notices_since(mark).iter().filter(|n| n.loss() == Some(code)).count(), 1);
+        let expected = Frame { epsg: 4326, affine: [10., 0.5, 0., 45., 0., -0.5], ..original };
+        let params = json!({"layer":id});
+        assert_eq!(serde_json::from_value::<Frame>(s.run("raster.imageGrid", &params).unwrap()).unwrap(), expected);
+        std::fs::remove_file(pam).unwrap();
+        assert!(s.run("raster.imageGrid", &params).unwrap_err().contains(".aux.xml"));
+    }
+
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn annotation_grid_file_changes_before_selection_or_queued_read_require_a_pixel_reload() {
@@ -349,12 +373,6 @@ mod tests {
     #[test]
     #[cfg(not(target_arch = "wasm32"))]
     fn annotation_grid_converted_sources_offer_geotiff_recovery_without_a_reload_loop() {
-        struct Dir(std::path::PathBuf);
-        impl Drop for Dir {
-            fn drop(&mut self) {
-                let _ = std::fs::remove_dir_all(&self.0);
-            }
-        }
         let dir = Dir(std::env::temp_dir().join(format!("rustgis-grid-converted-{}", std::process::id())));
         std::fs::create_dir_all(&dir.0).unwrap();
         let (mut s, id, expected) = session();

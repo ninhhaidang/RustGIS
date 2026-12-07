@@ -167,7 +167,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(file.path(), cogwrite::write(&full, 0).unwrap()).unwrap();
-        full.set_source_revision(rustgis_engine::data::raster::FileRevision::of(file.path()).unwrap());
+        full.set_embedded_source_revision(rustgis_engine::data::raster::FileRevision::of(file.path()).unwrap());
         let mut s = rustgis_engine::Session::new(rustgis_engine::Project::default());
         let mut raster = rustgis_engine::map::raster::RasterLayer::from_path(full, file.path().display().to_string());
         raster.in_place = true;

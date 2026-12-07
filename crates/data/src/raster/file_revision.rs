@@ -62,6 +62,12 @@ impl super::Raster {
         self.source_file = Some(Ok(revision));
     }
 
+    /// Records the revision of pixels made with the GeoTIFF's embedded metadata alone.
+    pub fn set_embedded_source_revision(&mut self, revision: FileRevision) {
+        self.set_source_revision(revision);
+        self.set_pam_snapshot(super::pam::Snapshot::embedded_only());
+    }
+
     /// Verified metadata of the original file that supplied these pixels, without reading it.
     pub fn original_file_revision(&self) -> std::result::Result<&FileRevision, String> {
         match &self.source_file {
@@ -75,7 +81,36 @@ impl super::Raster {
 
     /// Checks fresh metadata at the live path when a read starts or its prepared result lands.
     pub fn check_original_file(&self, path: &Path) -> std::result::Result<(), String> {
-        self.original_file_revision()?.check_file(path)
+        self.original_file_revision()?.check_file(path)?;
+        self.original_pam_snapshot()?.check(path)
+    }
+
+    /// Records the adjacent metadata used by the in-place decoder.
+    pub fn set_pam_snapshot(&mut self, snapshot: super::pam::Snapshot) {
+        self.source_pam = Some(snapshot);
+    }
+
+    /// Metadata selected when the original TIFF was admitted, without reopening either sidecar.
+    pub fn original_pam_snapshot(&self) -> Result<&super::pam::Snapshot, String> {
+        self.source_pam
+            .as_ref()
+            .ok_or_else(|| "The displayed image has no verified .aux.xml snapshot. Use Reload Data, then retry the operation.".into())
+    }
+
+    /// The verified adjacent metadata paired with the raster, if it was captured.
+    pub fn original_pam_revision(&self) -> Option<&super::pam::Revision> {
+        self.source_pam.as_ref()?.revision().ok()
+    }
+
+    /// Compares the stored revisions without I/O. A missing snapshot cannot verify a match.
+    pub fn matches_pam_snapshot(&self, snapshot: &super::pam::Snapshot) -> bool {
+        self.source_pam.as_ref().is_some_and(|original| original.matches(snapshot))
+    }
+
+    /// Whether two rasters came from the same local TIFF and sidecar selection.
+    pub fn matches_original_source(&self, other: &Self) -> bool {
+        self.original_file_revision().ok().zip(other.original_file_revision().ok()).is_some_and(|(a, b)| a == b)
+            && other.source_pam.as_ref().is_some_and(|snapshot| self.matches_pam_snapshot(snapshot))
     }
 
     /// Whether this raster's pixels came from the file at `revision`, as it was then.
@@ -90,10 +125,120 @@ impl super::Raster {
         let metadata = file.metadata().map_err(|e| format!("Could not read the open image file metadata: {e}"))?;
         original.check_metadata(&metadata)
     }
+
+    /// Reads the exact TIFF grid with the metadata that supplied these displayed pixels.
+    /// The caller opens the original file through provenance and runs on the read worker.
+    pub fn read_original_image_grid(&self, file: &std::fs::File, path: &Path) -> std::result::Result<super::ImageGrid, String> {
+        self.check_original_file(path)?;
+        self.check_original_handle(file)?;
+        let snapshot = self.original_pam_snapshot()?;
+        snapshot.record_inputs(path);
+        let pam = snapshot.parsed();
+        let grid = super::geotiff::read_image_grid_with_pam(file, pam.as_deref());
+        if !matches!(grid, Err(crate::DataError::Cancelled)) {
+            self.check_original_handle(file)?;
+            self.check_original_file(path)?;
+        }
+        grid.map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    #[test]
+    fn pam_partial_read_uses_the_admitted_sidecar_when_access_changes() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("image.tif");
+        let primary = path.with_extension("tif.aux.xml");
+        let secondary = path.with_extension("aux.xml");
+        std::fs::write(&path, super::super::cog::example(32, 16)).unwrap();
+        std::fs::write(&primary, "<PAMDataset><GeoTransform>500,10,0,800,0,-10</GeoTransform></PAMDataset>").unwrap();
+        std::fs::write(&secondary, "<PAMDataset><GeoTransform>300,2,0,600,0,-2</GeoTransform></PAMDataset>").unwrap();
+        let mut raster = super::super::read_path(&path).unwrap();
+        assert_eq!(raster.transform.origin_x, 500.);
+        std::fs::set_permissions(&primary, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&primary).is_ok() {
+            return;
+        }
+        // Isolate sidecar selection from the filesystem revision change of chmod.
+        raster.source_pam.as_mut().unwrap().refresh_test_revision(&path);
+        let part = super::super::Part::pixels((0, 8), (0, 8), (32, 32)).unwrap();
+        let read = super::super::read_path_part(&path, part, 1024, Some(&raster)).unwrap().unwrap();
+        assert_eq!(read.grid.0, raster.transform);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pam_grid_keeps_the_fallback_sidecar_the_display_selected() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("image.tif");
+        let primary = path.with_extension("tif.aux.xml");
+        let secondary = path.with_extension("aux.xml");
+        let bytes = super::super::geotiff::write(&super::super::tests::small(), 0).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(&primary, "<PAMDataset><GeoTransform>500,10,0,800,0,-10</GeoTransform></PAMDataset>").unwrap();
+        std::fs::write(&secondary, "<PAMDataset><GeoTransform>300,2,0,600,0,-2</GeoTransform></PAMDataset>").unwrap();
+        std::fs::set_permissions(&primary, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&primary).is_ok() {
+            return; // A privileged test user can read the file anyway.
+        }
+        let mut raster = super::super::read_path(&path).unwrap();
+        assert_eq!(raster.transform.origin_x, 300.);
+        assert!(raster.original_pam_revision().is_some());
+        let image = std::fs::File::open(&path).unwrap();
+        assert_eq!(raster.read_original_image_grid(&image, &path).unwrap().affine(), [300., 2., 0., 600., 0., -2.]);
+        std::fs::set_permissions(&primary, std::fs::Permissions::from_mode(0o600)).unwrap();
+        std::fs::set_permissions(&secondary, std::fs::Permissions::from_mode(0o000)).unwrap();
+        // Isolate the sidecar read from any revision change caused by chmod.
+        raster.source_pam.as_mut().unwrap().refresh_test_revision(&path);
+        let image = std::fs::File::open(&path).unwrap();
+        assert_eq!(raster.read_original_image_grid(&image, &path).unwrap().affine(), [300., 2., 0., 600., 0., -2.]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pam_grid_keeps_admitted_metadata_if_a_sidecar_cannot_be_reopened() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("image.tif");
+        let sidecar = path.with_extension("tif.aux.xml");
+        let bytes = super::super::geotiff::write(&super::super::tests::small(), 0).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        std::fs::write(&sidecar, "<PAMDataset><GeoTransform>500,10,0,800,0,-10</GeoTransform></PAMDataset>").unwrap();
+        let mut raster = super::super::read_path(&path).unwrap();
+        let original = std::fs::File::open(&path).unwrap();
+        assert_eq!(raster.read_original_image_grid(&original, &path).unwrap().affine(), [500., 10., 0., 800., 0., -10.]);
+        std::fs::set_permissions(&sidecar, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::File::open(&sidecar).is_ok() {
+            return; // A privileged test user can read the file anyway.
+        }
+        // Isolate the sidecar read from any revision change caused by chmod.
+        raster.source_pam.as_mut().unwrap().refresh_test_revision(&path);
+        raster.check_original_file(&path).unwrap();
+        let original = std::fs::File::open(&path).unwrap();
+        assert_eq!(raster.read_original_image_grid(&original, &path).unwrap().affine(), [500., 10., 0., 800., 0., -10.]);
+    }
+
+    #[test]
+    fn pam_snapshot_is_required_for_a_live_path_check() {
+        let folder = tempfile::tempdir().unwrap();
+        let path = folder.path().join("image.tif");
+        let mut raster = super::super::tests::small();
+        let bytes = super::super::geotiff::write(&raster, 0).unwrap();
+        std::fs::write(&path, &bytes).unwrap();
+        raster.set_source_revision(super::FileRevision::of(&path).unwrap());
+        let error = raster.check_original_file(&path).unwrap_err();
+        assert!(error.contains(".aux.xml") && error.contains("Reload Data"), "{error}");
+        raster.set_pam_snapshot(super::super::pam::Snapshot::embedded_only());
+        raster.check_original_file(&path).unwrap();
+    }
+
     #[test]
     fn annotation_grid_revision_detects_replacement_with_the_same_length_and_modification_time() {
         let folder = tempfile::tempdir().unwrap();

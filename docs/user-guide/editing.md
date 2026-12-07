@@ -397,10 +397,8 @@ local location: for a new layer, add the copy with **Add Data**; for an existing
 the copy with **Repair Data Source** (**Reload Data** reads only the layer's current source, so it
 does not pick up the copy). This load-time check also applies outside annotation workflows.
 
-Original image grids are not offered for an image opened as a scan or laid over the view, which is
-drawn where it was placed rather than where its file puts it, nor for an image read in place a view
-at a time; choose map metres, or add the georeferenced GeoTIFF (clipped, if it is too large to open
-whole).
+Original image grids work for local georeferenced GeoTIFFs, including those read in place. For an
+image opened as a scan or laid over the view, choose map metres or add the georeferenced image.
 
 Grid reads require loaded pixels and a matching verified revision. After known external edits,
 reload the image layer and retry the operation. Detection compares metadata, not content hashes:

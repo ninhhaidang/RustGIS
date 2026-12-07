@@ -3550,7 +3550,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&file.0, cogwrite::write(&raster, 0).unwrap()).unwrap();
-        raster.set_source_revision(FileRevision::of(&file.0).unwrap());
+        raster.set_embedded_source_revision(FileRevision::of(&file.0).unwrap());
         for outcome in ["success", "constraint", "cancel"] {
             let mut app = RustGisApp::with_sample();
             app.chrome = Some(chrome);
@@ -3655,7 +3655,7 @@ mod tests {
         )
         .unwrap();
         std::fs::write(&file.0, cogwrite::write(&raster, 0).unwrap()).unwrap();
-        raster.set_source_revision(FileRevision::of(&file.0).unwrap());
+        raster.set_embedded_source_revision(FileRevision::of(&file.0).unwrap());
         for outcome in ["success", "constraint", "cancel"] {
             let mut app = RustGisApp::with_sample();
             app.chrome = Some(chrome);

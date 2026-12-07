@@ -1659,7 +1659,9 @@ pub(crate) fn tiled_inputs(
                 }
                 continue;
             }
-            let (r, count) = read_tiled(&l.name, path)?;
+            let displayed =
+                l.raster.as_ref().and_then(|r| r.data.as_deref()).ok_or("the raster pixels are unavailable. Use Reload Data")?;
+            let (r, count) = read_tiled(&l.name, path, displayed)?;
             held.push(count);
             said.push(ReadNote::of(&l.name, &r));
             read.insert(key, r);
@@ -1678,9 +1680,9 @@ pub(crate) fn tiled_inputs(
 
 /// `part` of the raster file read in place at `path` (layer `name`'s, which holds `held`), read
 /// from the file at the finest level whose part fits `1 / share` of what a run can hold, in its
-/// turn ([`tiled_turn`]), with its count in [`rustgis_data::memory::held`]; `None` when the file
-/// can't be read by part, or is no longer the revision `held` was read from (read it whole with
-/// [`read_tiled`]). Never kept for a batch: another item's part is another part.
+/// turn ([`tiled_turn`]), with its count in [`rustgis_data::memory::held`]. On `None`, a
+/// [`read_tiled`] fallback verifies the displayed revision again before reading pixels.
+/// Each batch item reads its own part.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn read_tiled_part(
     name: &str,
@@ -1780,11 +1782,13 @@ pub(crate) fn tiled_read_notes(read: &[ReadNote], whose: &str) -> Vec<String> {
 pub(crate) fn read_tiled(
     name: &str,
     path: &str,
+    displayed: &rustgis_data::raster::Raster,
 ) -> Result<(std::sync::Arc<rustgis_data::raster::Raster>, std::sync::Arc<rustgis_data::memory::Holding>), String> {
-    // A batch's read is used again only while the file is the revision it was read at.
-    let revision = file_revisions(std::path::Path::new(path));
+    let on_disk = std::path::Path::new(path);
+    displayed.check_original_file(on_disk).map_err(|e| format!("{name}: {e}"))?;
+    let world = rustgis_data::raster::world::beside(on_disk).and_then(|(p, _)| rustgis_data::raster::FileRevision::of(&p));
     let kept = BATCH_READS.with(|b| b.borrow().as_ref().and_then(|reads| reads.get(path).cloned()));
-    let (r, count) = match kept.filter(|(.., at)| revision.is_some() && *at == revision) {
+    let (r, count) = match kept.filter(|(raster, _, at)| displayed.matches_original_source(raster) && *at == world) {
         Some((r, count, _)) => (r, count),
         None => {
             #[cfg(test)]
@@ -1797,16 +1801,14 @@ pub(crate) fn read_tiled(
                 }
             });
             let _turn = tiled_turn().map_err(|e| format!("{name}: {e}"))?;
-            let r = std::sync::Arc::new(
-                rustgis_data::raster::read_path_with(std::path::Path::new(path), None, None).map_err(|e| format!("{name}: {e}"))?,
-            );
+            let r = std::sync::Arc::new(rustgis_data::raster::read_displayed_tiff(on_disk, displayed).map_err(|e| format!("{name}: {e}"))?);
             // Counted as held from before the next run's turn, for as long as anything (this
             // run, the batch) holds it.
             let bytes: usize = r.bands.iter().map(|b| b.data.len().saturating_mul(4)).sum();
             let count = std::sync::Arc::new(rustgis_data::memory::Holding::of(bytes as u64));
             BATCH_READS.with(|b| {
                 if let Some(reads) = b.borrow_mut().as_mut() {
-                    reads.insert(path.to_string(), (r.clone(), count.clone(), revision.clone()));
+                    reads.insert(path.to_string(), (r.clone(), count.clone(), world));
                 }
             });
             (r, count)
@@ -1816,27 +1818,14 @@ pub(crate) fn read_tiled(
 }
 
 /// A raster file read in place for a run, its count in [`rustgis_data::memory::held`], which lasts
-/// as long as anything holds it, and the revision of the file taken before it was read (a batch
-/// uses it again only while the file is still that revision).
+/// as long as anything holds it, and the revision of its world file. The raster records the
+/// revisions of the original TIFF and its PAM sidecars.
 #[cfg(not(target_arch = "wasm32"))]
 type CountedRead = (
     std::sync::Arc<rustgis_data::raster::Raster>,
     std::sync::Arc<rustgis_data::memory::Holding>,
-    Option<[Option<rustgis_data::raster::FileRevision>; 3]>,
+    Option<rustgis_data::raster::FileRevision>,
 );
-
-/// The revisions of a raster file and of the sidecars its whole-file read applies (its
-/// `.aux.xml`, a world file): a batch's read of it is used again only while none has changed, or
-/// been added or removed. `None` when the file's own can't be read.
-#[cfg(not(target_arch = "wasm32"))]
-fn file_revisions(path: &std::path::Path) -> Option<[Option<rustgis_data::raster::FileRevision>; 3]> {
-    use rustgis_data::raster::{FileRevision, world};
-    let own = FileRevision::of(path)?;
-    let mut aux = path.as_os_str().to_owned();
-    aux.push(".aux.xml");
-    let world = world::beside(path).and_then(|(p, _)| FileRevision::of(&p));
-    Some([Some(own), FileRevision::of(std::path::Path::new(&aux)), world])
-}
 
 /// Taken by each read of a raster file read in place for a run ([`tiled_inputs`]): such reads
 /// run one at a time across runs, so each plans its size with the ones before it held.

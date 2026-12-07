@@ -95,6 +95,12 @@ loss_codes! {
         "Copyright text could not be read or written in a raster's tag, or differs from the first input's and was not kept in the mosaic, or a credit was left out of a map's credit line.",
         "Keep the source credits and include the required attribution when sharing the raster or map; shorten long layer credits (`layer.credit`) so the credit line holds them all."
     ),
+    DroppedGeoreference => (
+        "dropped.georeference",
+        Dropped,
+        "A GeoTIFF's embedded transform or coordinate system was set aside in favor of the corresponding value in its .aux.xml sidecar.",
+        "Check which georeference is correct. To use the embedded values, add a copy without the sidecar or correct the conflicting fields in the sidecar.",
+    ),
     DroppedValue => (
         "dropped.value",
         Dropped,

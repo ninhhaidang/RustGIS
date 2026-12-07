@@ -1,4 +1,7 @@
 //! Full-resolution identify reads retain their source identity across background completion.
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::Arc;
+
 use super::*;
 use crate::image_grid::Source;
 use crate::render::rustgis_tiles::cog;
@@ -15,6 +18,8 @@ struct Pick {
     id: u32,
     path: String,
     names: Vec<String>,
+    #[cfg(not(target_arch = "wasm32"))]
+    raster: Option<Arc<rustgis_data::raster::Raster>>,
 }
 pub(super) struct Plan {
     pub(super) prepared: Prepared,
@@ -40,6 +45,8 @@ pub(super) fn prepare(s: &mut Session, p: &Value) -> Result<Plan, String> {
                 s.web_logins.is_anonymous() || layer.anonymous || raster.anonymous,
                 raster.path.as_deref().ok_or("the in-place raster has no source file")?,
             ),
+            #[cfg(not(target_arch = "wasm32"))]
+            raster: raster.data.clone(),
             names: raster.data.as_ref().map(|r| r.bands.iter().map(|b| b.name.clone()).collect()).unwrap_or_default(),
         });
         sources.push(Source::capture(s, id)?);
@@ -115,7 +122,12 @@ impl Plan {
         rustgis_data::progress::begin(self.picks.len());
         for pick in &self.picks {
             rustgis_data::progress::check().map_err(|e| e.to_string())?;
-            let answer = cog::point_from_file_blocking(pick.path.clone(), self.at);
+            let path = pick.path.clone();
+            let answer = match &pick.raster {
+                Some(raster) => cog::point_from_displayed_blocking(path, self.at, raster),
+                None if cog::is_local_file(&path) => Err("The raster pixels are unavailable. Use Reload Data, then identify again.".into()),
+                None => cog::point_from_file_blocking(path, self.at),
+            };
             rustgis_data::progress::step(1).map_err(|e| e.to_string())?;
             self.prepared.answer(pick, answer);
         }
@@ -192,7 +204,7 @@ pub(crate) mod tests {
         )
         .map_err(|e| e.to_string())?;
         overview.overview = Some((full.width, full.height));
-        overview.set_source_revision(rustgis_data::raster::FileRevision::of(&file.0).ok_or("no source revision")?);
+        overview.set_embedded_source_revision(rustgis_data::raster::FileRevision::of(&file.0).ok_or("no source revision")?);
         let mut layer = RasterLayer::from_path(overview, file.0.display().to_string());
         layer.in_place = true;
         let mut s = Session::new(crate::Project::default());
@@ -234,6 +246,9 @@ pub(crate) mod tests {
         .unwrap();
         // The COG writer masks infinities; this writer keeps the stored float samples.
         std::fs::write(&file.0, rustgis_data::raster::geotiff::write_all(&full).unwrap()).unwrap();
+        let revision = rustgis_data::raster::FileRevision::of(&file.0).unwrap();
+        let raster = s.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
+        std::sync::Arc::make_mut(raster.data.as_mut().unwrap()).set_source_revision(revision);
         for (lon, lat, text) in [(10.005, 45.995, "inf"), (10.015, 45.995, "-inf")] {
             let mark = s.notice_mark();
             let answer = s.run("identify", &json!({"lon":lon,"lat":lat})).unwrap();

@@ -45,11 +45,13 @@ impl HeldLevel {
             layout.color.clone(),
             layout.data_type,
         )?;
+        if (raster.width, raster.height) != (l.width, l.height)
+            && let Some(full) = layout.levels.first()
+        {
+            raster.overview = Some((full.width, full.height));
+        }
         super::describe_overview(&mut raster, source, layout, level, self.rounded);
         if (raster.width, raster.height) != (l.width, l.height) {
-            if let Some(full) = layout.levels.first() {
-                raster.overview = Some((full.width, full.height));
-            }
             raster.lost.push(Note::loss(
                 LossCode::ApproximatedOverview,
                 format!(

@@ -931,6 +931,16 @@ mod tests {
         app
     }
 
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pair_scene_with_file(layer: &mut rustgis_engine::map::raster::RasterLayer, path: &std::path::Path) -> Result<(), String> {
+        let revision = rustgis_engine::data::raster::FileRevision::of(path).ok_or("no fixture revision")?;
+        let held = layer.data.as_mut().ok_or("no held scene")?;
+        std::sync::Arc::make_mut(held).set_embedded_source_revision(revision);
+        layer.path = Some(path.display().to_string());
+        layer.in_place = true;
+        Ok(())
+    }
+
     #[test]
     fn completed_zone_results_discard_changed_polygon_or_selection() {
         use rustgis_engine::data::{Dataset, Geometry, GeometryType};
@@ -1050,8 +1060,7 @@ mod tests {
             std::fs::write(file.path(), base64::engine::general_purpose::STANDARD.decode(rgb_tiff_b64(false)).unwrap()).unwrap();
             let id = app.session.map().layer_by_name("scene").unwrap().id;
             let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-            raster.path = Some(file.path().display().to_string());
-            raster.in_place = true;
+            pair_scene_with_file(raster, file.path()).unwrap();
             let mut polygon = Dataset::new("zone", GeometryType::Polygon, vec![]);
             polygon.push(
                 Some(Geometry::Polygon(vec![vec![vec![
@@ -1101,8 +1110,7 @@ mod tests {
         std::fs::write(file.path(), base64::engine::general_purpose::STANDARD.decode(rgb_tiff_b64(false)).unwrap()).unwrap();
         let id = app.session.map().layer_by_name("scene").unwrap().id;
         let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-        raster.path = Some(file.path().display().to_string());
-        raster.in_place = true;
+        pair_scene_with_file(raster, file.path()).unwrap();
         for band in &mut std::sync::Arc::make_mut(raster.data.as_mut().unwrap()).bands {
             band.data.fill(7.);
         }
@@ -1162,8 +1170,7 @@ mod tests {
             std::fs::write(file.path(), base64::engine::general_purpose::STANDARD.decode(rgb_tiff_b64(true)).unwrap()).unwrap();
             let id = app.session.map().layer_by_name("scene").unwrap().id;
             let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-            raster.path = Some(file.path().display().to_string());
-            raster.in_place = true;
+            pair_scene_with_file(raster, file.path()).unwrap();
             app.workflow.layer = if case == "other pane" { "other" } else { "scene" }.into();
             let params = json!({"layer":"scene","lon":10.005,"lat":44.995});
             start(&mut app, params, Some(rustgis_engine::geom::Coord::new(10.005, 44.995))).unwrap();
@@ -1212,8 +1219,7 @@ mod tests {
             let file = tempfile::Builder::new().suffix(".tif").tempfile().unwrap();
             std::fs::write(file.path(), base64::engine::general_purpose::STANDARD.decode(rgb_tiff_b64(true)).unwrap()).unwrap();
             let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-            raster.path = Some(file.path().display().to_string());
-            raster.in_place = true;
+            pair_scene_with_file(raster, file.path()).unwrap();
             let params = json!({"layer":id,"lon":10.005,"lat":44.995});
             let control = rustgis_engine::analysis::control::Control::new();
             let read = rustgis_engine::cmd::reads::read_ahead(&mut app.session, "raster.spectral", &params).unwrap().run(&control).unwrap();
@@ -1327,8 +1333,7 @@ mod tests {
             std::fs::write(file.path(), base64::engine::general_purpose::STANDARD.decode(rgb_tiff_b64(true)).unwrap()).unwrap();
             let id = app.session.map().layer_by_name("scene").unwrap().id;
             let raster = app.session.map_mut().layer_mut(id).unwrap().raster.as_mut().unwrap();
-            raster.path = Some(file.path().display().to_string());
-            raster.in_place = true;
+            pair_scene_with_file(raster, file.path()).unwrap();
             let held = std::sync::Arc::make_mut(raster.data.as_mut().unwrap());
             for band in &mut held.bands {
                 band.data.fill(7.);

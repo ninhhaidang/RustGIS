@@ -651,7 +651,7 @@ fn session(fixture: &Session) -> Session {
             && let (Some(path), Some(data)) = (&raster.path, &mut raster.data)
             && let Some(revision) = rustgis_data::raster::FileRevision::of(std::path::Path::new(path))
         {
-            std::sync::Arc::make_mut(data).set_source_revision(revision);
+            std::sync::Arc::make_mut(data).set_embedded_source_revision(revision);
         }
     }
     s.active_layout = fixture.active_layout;
