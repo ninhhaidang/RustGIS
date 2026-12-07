@@ -132,7 +132,10 @@ pub(super) fn long_commands(boundaries: bool) {
     fn listed<'a>(l: &[(&'a str, Value)]) -> std::collections::BTreeSet<&'a str> {
         l.iter().map(|(c, _)| *c).collect()
     }
-    let registered = crate::cmd::workflows::IN_BACKGROUND.iter().map(|(c, ..)| *c).collect::<std::collections::BTreeSet<_>>();
+    let registered = crate::cmd::all()
+        .into_iter()
+        .filter_map(|spec| matches!(spec.off_the_window, crate::OffTheWindow::Raster { .. }).then_some(spec.id))
+        .collect::<std::collections::BTreeSet<_>>();
     assert_eq!(listed(&rasters), registered, "add a new background raster command here");
     for (command, p) in &rasters {
         // Embeddings and STAC bands read from the network beyond their first check. Keep the

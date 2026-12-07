@@ -67164,7 +67164,7 @@ fn output_names_over_their_limit_are_refused() {
         assert_eq!(s.map().layer(made).unwrap().name, name(i, 200), "{command}");
         // Started in the background, as the app starts it: refused before any run is kept.
         #[cfg(not(target_arch = "wasm32"))]
-        if crate::cmd::workflows::IN_BACKGROUND.iter().any(|(c, ..)| c == command) {
+        if crate::cmd::workflows::runs_in_background(command).is_some() {
             let runs = s.raster_runs.len();
             refused(crate::cmd::workflows::raster_start(&mut s, command, &named(201)).map(|_| Value::Null), command);
             assert_eq!(s.raster_runs.len(), runs, "{command}: no run kept");

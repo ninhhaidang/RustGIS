@@ -37,8 +37,8 @@ On the desktop, a command whose work grows with its input (features, cells, tile
 requests) runs off the UI thread, with progress and Cancel (#1562). The browser has one thread and
 is out of scope.
 - Use an existing background path: tools go through `gp::tool_start`. Declare a background export
-  with `.export(...)` on its command spec. Commands that make a raster go through
-  `workflows::runs_in_background`; models and scripts through the copy (`workflows::ahead_on_copy`),
+  with `.export(...)` on its command spec and a background raster command with `.raster(...)`.
+  Models and scripts go through the copy (`workflows::ahead_on_copy`),
   with the command on `ON_A_COPY` when running it twice changes nothing outside the session.
 - The work looks at Cancel between items of its long loops (`control::check`, `Pace`,
   `progress::check`) and counts its progress. Where progress can't be measured, a busy indicator

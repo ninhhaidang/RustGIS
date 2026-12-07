@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 
 use super::{b, f, ps};
 use crate::project::{Model, ModelStep};
-use crate::{CmdResult, CommandSpec as C, Session};
+use crate::{CmdResult, CommandSpec as C, OffTheWindow, Session};
 
 /// Registers workflow and raster commands with the parameter help used by command clients.
 pub fn commands() -> Vec<C> {
@@ -59,20 +59,28 @@ pub fn commands() -> Vec<C> {
         .params(r#"{"name": model}"#),
         C::new("script.run", "Run Script", "Analyze › Geoprocessing", run_script).roles(&[crate::ParamRole { key: "script", role: crate::Role::Script }]).effects(crate::policy::Effects::NONE.with(crate::policy::Effect::Automation))
             .params(r#"{"script": "one command per line: id {json}; # comments"}"#),
-        C::new("raster.function", "Raster Functions", "Analyze › Raster", raster_function).inputs(function_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
+        C::new("raster.function", "Raster Functions", "Analyze › Raster", raster_function).inputs(function_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+            .raster("Raster Functions", function_work)
+            .params(
             r#"{"layer": raster name|id, "function": "slope"|"aspect"|"hillshade"|"ndvi"|"bandMath"|"remap"|"threshold"|"resample", "units"?: "degrees"|"percent" (slope only; default degrees; percent is 100 × tan(angle in radians)), "band"?: 1-based, "expression"?: "(b4-b3)/(b4+b3)", "ranges"?: [[lo, hi, value]] (lo inclusive, hi exclusive; [21, 22, 1] maps integer class 21 to 1), "value"?: number, "keep"?: bool (remap: keep unmatched cells), "nir"?, "red"?: band numbers (ndvi; default 4 and 3), "azimuth"?, "altitude"?, "zFactor"?, "target"?: raster (resample onto its grid), "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#,
         ),
         C::new("raster.functionChain", "Function Editor", "Analyze › Raster", function_chain).inputs(chain_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+            .raster("Function Editor", function_chain_work)
             .params(r#"{"layer": raster name|id, "steps": [{"function", … (as raster.function; slope units: "degrees" (default) or "percent")}], "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#),
-        C::new("analysis.suitability", "Suitability Modeler", "Analyze › Workflows", suitability).inputs(suitability_inputs).roles(&[]).effects(crate::policy::Effects::NONE).params(
+        C::new("analysis.suitability", "Suitability Modeler", "Analyze › Workflows", suitability).inputs(suitability_inputs).roles(&[]).effects(crate::policy::Effects::NONE)
+            .raster("Suitability Modeler", suitability_work)
+            .params(
             r#"{"criteria": [{"layer": raster name|id, "band"?: 1-based, "ranges": [[lo, hi, score]] (lo inclusive, hi exclusive; [21, 22, 1] scores integer class 21 as 1), "weight": number}], "name"?: output, "ran"?: (internal: a raster the app has worked out)}"#,
         ),
         C::new("analysis.viewshed", "Visibility Analysis", "Analyze › Workflows", viewshed).roles(&[]).effects(crate::policy::Effects::NONE)
+            .raster("Viewshed", viewshed_work)
             .params(r#"{"layer": elevation raster name|id, "lon", "lat", "band"?: 1-based, "height"?: observer metres, 0 to 10,000 (default 1.7), "radius"?: metres (default: the whole raster), "heights"?: "nearest" (default) | "bilinear" (the ground along each ray), "name"?: output, "ran"?: (internal: a viewshed the app has worked out)}"#),
         C::new("analysis.lineOfSight", "Line Of Sight", "Analyze › Workflows", line_of_sight).roles(&[]).effects(crate::policy::Effects::NONE).params(
             r#"{"layer": elevation raster name|id, "from": [lon, lat], "to": [lon, lat], "band"?: 1-based, "observerHeight"?: m, "targetHeight"?: m, "name"?: output}"#,
         ),
-        C::new("analysis.interpolate", "Geostatistical Wizard", "Analyze › Workflows", interpolate).roles(&[]).effects(crate::policy::Effects::NONE).params(
+        C::new("analysis.interpolate", "Geostatistical Wizard", "Analyze › Workflows", interpolate).roles(&[]).effects(crate::policy::Effects::NONE)
+            .raster("Interpolate (IDW)", interpolate_work)
+            .params(
             r#"{"layer": points, "field": numeric field, "crs"?: projected coordinate system ("EPSG:32616") to make it in (default the environment's, else the layer's projected system, else degrees; "EPSG:4326" for degrees), "cellSize"?: in degrees, or in the units of the crs, "power"?: 2, "neighbors"?: 12, "name"?: output, "ran"?: (internal: a surface the app has worked out)}"#,
         ),
         C::new("analysis.route", "Network Analysis", "Analyze › Workflows", route).roles(&[]).effects(crate::policy::Effects::NONE).params(
@@ -121,7 +129,7 @@ fn raster_of(s: &Session, name: &str) -> Result<Input, String> {
     Input::of(s, name)
 }
 
-/// A raster layer a command that makes a raster reads ([`IN_BACKGROUND`]): the raster the layer
+/// A raster layer read by a command that makes a raster: the raster the layer
 /// holds, which the command's start checks its parameters against, and for a layer read in place
 /// from a file on this computer ([`rustgis_map::raster::RasterLayer::tiled`]), that file, read
 /// again as the work runs ([`Input::read`]). Such a layer holds only the small overview the map
@@ -563,43 +571,24 @@ pub(crate) fn notices(notes: Vec<String>) -> Then {
 
 /// What a command that makes its raster on another thread reads of the session, and the work
 /// that makes it.
-type Start = fn(&Session, &Value) -> Result<Work, String>;
+pub(crate) type Start = fn(&Session, &Value) -> Result<Work, String>;
 
-/// The commands that make a raster on another thread from the app ([`raster_start`]), each with
-/// what it is called (in its progress, and a cancelled run's error) and what it reads of the
-/// session: their work grows with the raster, and most of their passes spread it over the cores
-/// from that thread. Run again with `{"ran": id}`, each adds the raster made (#1291 step 3).
-pub(crate) const IN_BACKGROUND: &[(&str, &str, Start)] = &[
-    ("analysis.viewshed", "Viewshed", viewshed_work),
-    ("analysis.interpolate", "Interpolate (IDW)", interpolate_work),
-    ("analysis.suitability", "Suitability Modeler", suitability_work),
-    ("raster.function", "Raster Functions", function_work),
-    ("raster.functionChain", "Function Editor", function_chain_work),
-    ("raster.classify", "Classification Wizard", super::imagery::classify_work),
-    ("raster.classifySupervised", "Classification Tools", super::imagery::supervised_work),
-    ("raster.change", "Change Detection", super::imagery::change_work),
-    ("raster.index", "Indices", super::imagery::index_work),
-    ("stac.addBands", "Add STAC Bands", super::stac_bands::bands_work),
-    ("stac.addIndex", "Add STAC Index", super::stac_bands::index_work),
-    ("raster.process", "Process", super::imagery::process_work),
-    ("raster.rasterize", "Polygons to Raster", super::imagery::rasterize_work),
-    ("raster.mosaic", "Mosaic Rasters", super::imagery::mosaic_rasters_work),
-    ("imagery.mosaic", "Build Mosaic", super::imagery::mosaic_work),
-    ("dl.classify", "Deep Learning", super::deeplearning::classify_work),
-    ("embeddings.similarity", "Satellite Embedding Similarity", super::embeddings::similarity_work),
-    ("embeddings.change", "Satellite Embedding Change", super::embeddings::change_work),
-];
+fn background_raster(command: &str) -> Option<(&'static str, &'static str, Start)> {
+    let spec = super::spec(command)?;
+    let OffTheWindow::Raster { name, start } = spec.off_the_window else { return None };
+    Some((spec.id, name, start))
+}
 
 /// `command` and what it is called, when it makes its raster on another thread from the app (see
 /// [`raster_start`]).
 pub fn runs_in_background(command: &str) -> Option<(&'static str, &'static str)> {
-    IN_BACKGROUND.iter().find(|(c, ..)| *c == command).map(|(c, name, _)| (*c, *name))
+    background_raster(command).map(|(id, name, _)| (id, name))
 }
 
-/// `command`'s raster ([`IN_BACKGROUND`]) made here, or the one the app made on a thread
+/// `command`'s raster made here, or the one the app made on a thread
 /// ([`raster_start`]) and handed over as `ran`: a raster another command made isn't taken.
 pub(crate) fn made_or_ran(s: &mut Session, p: &Value, command: &str) -> CmdResult {
-    let &(_, name, work) = IN_BACKGROUND.iter().find(|(c, ..)| *c == command).ok_or_else(|| format!("{command} makes no raster"))?;
+    let (_, name, work) = background_raster(command).ok_or_else(|| format!("{command} makes no raster"))?;
     if let Some(ran) = p.get("ran").filter(|v| !v.is_null()) {
         let id = ran.as_u64().ok_or("ran is the number of a run the app worked out")?;
         let at = s.raster_results.iter().position(|(k, _)| *k == id).ok_or("that run is no longer kept: run it again")?;
@@ -622,7 +611,7 @@ pub(crate) fn made_or_ran(s: &mut Session, p: &Value, command: &str) -> CmdResul
 }
 
 #[cfg(not(target_arch = "wasm32"))]
-/// A command that makes a raster ([`IN_BACKGROUND`]), started to make it on another thread
+/// A command started to make its raster on another thread
 /// ([`RasterRun::run`]) while the session goes on: its inputs are taken now (cheaply: the pixels
 /// are shared), and a layer read in place from a file is read on the run's thread as the work
 /// runs ([`reading_files`]); [`raster_land`] hands the raster to the command, which adds it with undo and
@@ -685,8 +674,7 @@ pub(crate) fn raster_start_raw(s: &mut Session, op: crate::policy::Authorized<cr
     let crate::policy::RasterOp { spec, params } = op.op();
     let (command, p) = (spec.id, params);
     let continuation = s.continuation()?;
-    let &(_, name, start) =
-        IN_BACKGROUND.iter().find(|(c, ..)| *c == command).ok_or_else(|| format!("{command} doesn't run in the background"))?;
+    let (_, name, start) = background_raster(command).ok_or_else(|| format!("{command} doesn't run in the background"))?;
     continuation.check()?;
     // One runs at a time from the app; a few are kept, apart from the downloads' list, so no
     // number of downloads meanwhile pushes a run out. Past them a new run is refused before any
