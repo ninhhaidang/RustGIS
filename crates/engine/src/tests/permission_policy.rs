@@ -2889,17 +2889,22 @@ fn permission_policy_full_access_save_over_another_file_asks() {
     let error = s.run_scoped(standalone.clone(), &bare).unwrap_err();
     assert!(error.contains("someone-else.rgis already exists and isn't the open project's file; save to a new file"), "{error}");
     assert!(!error.contains("--access full"), "{error}");
-    // A name a project can't be saved under is refused as such, not as a file that exists; below
-    // Full access what asks is the caller's level, and that is the reason given.
+    // A name a project can't be saved under is refused as such, at every level, whether or not a
+    // file is there: no higher level runs it (#4044).
     let below_full = "it reads or writes files on this computer, and this caller's access level asks you first; run it in the RustGIS app or with rustgis-cli run, or see whether --access full runs it";
     let shp = dir.join("atlas.shp");
     std::fs::write(&shp, "").unwrap();
-    let save_shp = Call::command("project.saveAs", json!({"path": shp}));
-    let error = s.run_scoped(standalone.clone(), &save_shp).unwrap_err();
-    assert!(error.contains("was not run: a project saves to a .rgis file, not a .shp one.") && !error.contains("exists"), "{error}");
-    let error = s.run_scoped(standalone_ask.clone(), &save_shp).unwrap_err();
-    assert!(error.contains(below_full), "{error}");
+    let (save_shp, missing_shp) =
+        (Call::command("project.saveAs", json!({"path": shp})), Call::command("project.saveAs", json!({"path": dir.join("missing.shp")})));
+    assert!(matches!(s.review(&standalone, &missing_shp), Outcome::NeedsApproval(_)));
+    for scope in [&standalone, &standalone_ask] {
+        let there = s.run_scoped(scope.clone(), &save_shp).unwrap_err();
+        assert_eq!(there, s.run_scoped(scope.clone(), &missing_shp).unwrap_err());
+        assert!(there.contains("was not run: a project saves to a .rgis file, not a .shp one.") && !there.contains("exists"), "{there}");
+        assert!(!there.contains("asks you first"), "{there}");
+    }
     assert_eq!(std::fs::read_to_string(&shp).unwrap(), "");
+    assert!(!dir.join("missing.shp").exists());
     // Below Full access every save asks, and the refusal doesn't say whether the file exists: a
     // caller that can't read files learns nothing about them from it.
     let absent = Call::command("project.saveAs", json!({"path": dir.join("nobody")}));
@@ -2915,16 +2920,18 @@ fn permission_policy_full_access_save_over_another_file_asks() {
         assert_eq!(there.replace("someone-else", "nobody"), not_there);
         assert!(!there.contains("exists") && !there.contains("asks you first") && !there.contains("Full access runs it"), "{there}");
     }
-    // A save with nowhere to go gives the save's own reason, and claims no file exists; below Full
-    // access the caller's level is the reason.
+    // A save with nowhere to go gives the save's own reason, naming the command that has one, and
+    // claims no file exists; below Full access too, since no level runs it (#4044).
     let unsaved = Call::command("project.save", json!({}));
-    let error = s.run_scoped(standalone.clone(), &unsaved).unwrap_err();
-    assert!(
-        error.contains("was not run: this project hasn't been saved yet; use Save As.") && !error.contains("already exists"),
-        "{error}"
-    );
-    let error = s.run_scoped(standalone_ask.clone(), &unsaved).unwrap_err();
-    assert!(error.contains(below_full), "{error}");
+    for scope in [&standalone, &standalone_ask] {
+        let error = s.run_scoped(scope.clone(), &unsaved).unwrap_err();
+        assert!(
+            error.contains("was not run: this project hasn't been saved yet; use Save As (project.saveAs with a path).")
+                && !error.contains("already exists")
+                && !error.contains("--access full"),
+            "{error}"
+        );
+    }
     // Below Full access a step Full access may still ask for isn't promised to run there.
     let shp = dir.join("roads.shp");
     std::fs::write(&shp, "").unwrap();
@@ -2948,6 +2955,11 @@ fn permission_policy_full_access_save_over_another_file_asks() {
     {
         let link = dir.join("gone.rgis");
         std::os::unix::fs::symlink(dir.join("nowhere.rgis"), &link).unwrap();
+        // A name a project can't take is refused as such, a broken link there or not (#4044).
+        let shp_link = dir.join("broken.shp");
+        std::os::unix::fs::symlink(dir.join("nowhere.shp"), &shp_link).unwrap();
+        let error = s.run_scoped(standalone.clone(), &Call::command("project.saveAs", json!({"path": shp_link}))).unwrap_err();
+        assert!(error.contains("a project saves to a .rgis file, not a .shp one.") && !error.contains("couldn't resolve"), "{error}");
         let mut stored = world();
         stored.path = Some(link);
         let error = stored.run_scoped(standalone.clone(), &Call::command("project.save", json!({}))).unwrap_err();
@@ -3016,6 +3028,11 @@ fn permission_policy_full_access_refusal_names_a_protected_file() {
     std::fs::write(&there, "{}").unwrap();
     let error = s.run_scoped(outside_agent(AssistantAccess::Full), &Call::command("project.saveAs", json!({"path": there}))).unwrap_err();
     assert!(error.contains("there.rgis is in, or links into, RustGIS's own settings") && !error.contains("exists"), "{error}");
+    // A name a project can't take is refused as such there too, as anywhere else (#4044).
+    let error = s
+        .run_scoped(outside_agent(AssistantAccess::Full), &Call::command("project.saveAs", json!({"path": protected.join("atlas.shp")})))
+        .unwrap_err();
+    assert!(error.contains("was not run: a project saves to a .rgis file, not a .shp one.") && !error.contains("links into"), "{error}");
     // A raster there isn't offered "qgisStyle": false, which would still be refused.
     let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../map/testdata/qgis/generated/data");
     let dem = protected.join("dem.tif");

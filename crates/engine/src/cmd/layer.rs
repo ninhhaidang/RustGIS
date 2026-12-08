@@ -2200,20 +2200,23 @@ fn file_inputs(_: &super::InputContext<'_>, p: &Value) -> Result<super::Inputs, 
     if !cfg!(target_arch = "wasm32") {
         inputs.file_given = Some(path.to_path_buf());
         if path.is_file() {
-            inputs.file_places = read_file_places(path);
+            match read_file_places(path) {
+                Ok(places) => inputs.file_places = Some(places),
+                Err(unlisted) => inputs.unlisted = unlisted,
+            }
         }
     }
     Ok(inputs)
 }
 
-/// The files a read of the file at `path` opens, when RustGIS can list them before it runs.
-fn read_file_places(path: &Path) -> Option<Vec<std::path::PathBuf>> {
+/// The files a read of the file at `path` opens, when RustGIS can list them before it runs, or why not.
+fn read_file_places(path: &Path) -> Result<Vec<std::path::PathBuf>, super::Unlisted> {
     if delimited_or_workbook(path) || path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("gpx")) {
-        Some(vec![path.to_path_buf()])
+        Ok(vec![path.to_path_buf()])
     } else if native_raster(path) {
         raster_file_places(path, RASTER_FOLDER_LISTED)
     } else {
-        super::whole::direct_file_places(path)
+        super::whole::direct_file_places(path).ok_or(super::Unlisted::Unknown)
     }
 }
 
@@ -2231,26 +2234,28 @@ const RASTER_FOLDER_LISTED: usize = 10_000;
 /// The files a native raster read opens: the raster and the files of its base name beside it, in
 /// whichever case the folder spells them (its `.aux.xml`, world file and `.prj`) (#3985). Only
 /// these are checked: a sidecar made after the last listing is opened by the reader unchecked,
-/// the window between admission and opening that #4005 tracks for every bound file. `None`, so
-/// the call asks, for a folder of more than `max` entries or one that can't be listed.
+/// the window between admission and opening that #4005 tracks for every bound file. Sorted, so
+/// two listings of an unchanged folder are equal. The call asks for a folder of more than `max`
+/// entries ([`super::Unlisted::LargeFolder`]) or one that can't be listed.
 ///
 /// It runs on the thread that resolves the command's inputs, once for each resolution of a call
 /// (its review, plan and admission), and is not kept between them: a folder's modification time
 /// can't tell whether an entry was added (FAT doesn't change it). The work is bounded by `max`: it
 /// reads at most that many names from one folder, never a file's contents, as the reader's own
 /// world-file lookup does.
-fn raster_file_places(path: &Path, max: usize) -> Option<Vec<std::path::PathBuf>> {
+fn raster_file_places(path: &Path, max: usize) -> Result<Vec<std::path::PathBuf>, super::Unlisted> {
+    use super::Unlisted::{LargeFolder, Unknown};
     let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
     // Each letter in lower case on its own, not by its neighbours (Rust's `to_lowercase` writes a
     // final sigma differently), so a name differing only in case is always matched.
     let folded = |name: &str| name.chars().flat_map(char::to_lowercase).collect::<String>();
-    let stem = folded(&format!("{}.", path.file_stem()?.to_string_lossy()));
+    let stem = folded(&format!("{}.", path.file_stem().ok_or(Unknown)?.to_string_lossy()));
     let mut places = Vec::new();
-    for (listed, entry) in std::fs::read_dir(dir).ok()?.enumerate() {
+    for (listed, entry) in std::fs::read_dir(dir).map_err(|_| Unknown)?.enumerate() {
         if listed >= max {
-            return None;
+            return Err(LargeFolder(std::path::absolute(dir).unwrap_or_else(|_| dir.to_path_buf())));
         }
-        let name = entry.ok()?.file_name();
+        let name = entry.map_err(|_| Unknown)?.file_name();
         if folded(&name.to_string_lossy()).starts_with(&stem) {
             places.push(dir.join(name));
         }
@@ -2258,9 +2263,11 @@ fn raster_file_places(path: &Path, max: usize) -> Option<Vec<std::path::PathBuf>
     // A raster listed under another spelling than the one given is still checked as given; one
     // listed under its own name (`./dem.tif` for `dem.tif`) is there once.
     if !places.iter().any(|p| p.file_name() == path.file_name()) {
-        places.insert(0, path.to_path_buf());
+        places.push(path.to_path_buf());
     }
-    Some(places)
+    // `read_dir`'s order isn't promised between calls, and the plan compares the lists.
+    places.sort();
+    Ok(places)
 }
 
 /// Add Data's files: its reader's ([`file_inputs`]), unlisted when it may read a QGIS style beside
@@ -2274,7 +2281,9 @@ fn add_data_inputs(context: &super::InputContext<'_>, p: &Value) -> Result<super
         // since one written after this answer and before the read would be read unlisted.
         // The files it reads without a style are kept with the reason: the refusal suggests
         // `"qgisStyle": false` only when they could all be listed.
-        if b(p, "qgisStyle") != Some(false) && super::qgis::takes_style_beside(path) {
+        // A folder too large to list keeps its own reason: leaving the style unread wouldn't help.
+        let large = matches!(inputs.unlisted, super::Unlisted::LargeFolder(_));
+        if !large && b(p, "qgisStyle") != Some(false) && super::qgis::takes_style_beside(path) {
             inputs.unlisted = super::Unlisted::Style { path: path.to_path_buf(), files: inputs.file_places.take() };
         }
     }
@@ -9954,16 +9963,16 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let tif = dir.join("dem.tif");
-        for name in ["dem.tif", "DEM.TFW", "dem.tif.aux.xml", "dem2.tif", "other.prj"] {
+        for name in ["dem.tif", "DEM.TFW", "Dem.tif.aux.xml", "dem2.tif", "other.prj"] {
             std::fs::write(dir.join(name), "x").unwrap();
         }
-        let mut places = super::raster_file_places(&tif, 10).unwrap();
-        places.sort();
-        let mut expected = [dir.join("DEM.TFW"), dir.join("dem.tif"), dir.join("dem.tif.aux.xml")];
-        expected.sort();
-        assert_eq!(places, expected);
-        // Five entries: past a limit of four, nothing is listed.
-        assert_eq!(super::raster_file_places(&tif, 4), None);
+        // Sorted by name, not in the folder's order (NTFS lists `dem.tif` before `Dem.tif.aux.xml`).
+        let expected = [dir.join("DEM.TFW"), dir.join("Dem.tif.aux.xml"), dir.join("dem.tif")];
+        assert_eq!(super::raster_file_places(&tif, 10).unwrap(), expected);
+        // Five entries: past a limit of four, nothing is listed, and the folder is the reason.
+        assert_eq!(super::raster_file_places(&tif, 4), Err(crate::cmd::Unlisted::LargeFolder(dir.clone())));
+        // A folder that can't be read keeps the generic reason.
+        assert_eq!(super::raster_file_places(&dir.join("absent").join("dem.tif"), 10), Err(crate::cmd::Unlisted::Unknown));
         assert!(super::native_raster(&tif) && !super::native_raster(&dir.join("map.pdf")));
         // A final capital sigma lowers the same in the raster's name and its sidecar's.
         let greek = dir.join("ΟΣ.png");
@@ -10019,6 +10028,28 @@ mod tests {
         assert_eq!(places(json!({"path": path, "qgisStyle": false})), Some(vec![file.clone()]));
         std::fs::remove_file(dir.join("sites.qml")).unwrap();
         assert_eq!(places(json!({"path": path, "qgisStyle": false})), Some(vec![file.clone()]));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A raster in a folder too large to list keeps that reason over the QGIS style's: leaving the
+    /// style unread wouldn't let its files be listed.
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_large_folder_is_add_datas_reason_over_a_style() {
+        use crate::cmd::InputSource;
+        let dir = std::env::temp_dir().join(format!("rustgis-large-folder-style-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tif = dir.join("dem.tif");
+        std::fs::write(&tif, "x").unwrap();
+        std::fs::write(dir.join("dem.qml"), "<qgis/>").unwrap();
+        // Folders, not files: the entries count, and folders are quicker to make.
+        for i in 0..super::RASTER_FOLDER_LISTED {
+            std::fs::create_dir(dir.join(format!("d{i}"))).unwrap();
+        }
+        let s = Session::new(crate::Project::default());
+        let inputs = super::add_data_inputs(&s.input_context(), &json!({"path": tif})).unwrap();
+        assert_eq!(inputs.unlisted, crate::cmd::Unlisted::LargeFolder(dir.clone()));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

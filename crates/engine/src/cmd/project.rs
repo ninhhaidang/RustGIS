@@ -1434,13 +1434,14 @@ fn label_classes_set(labels: &rustgis_map::Labeling) -> bool {
         || d.where_.as_deref().is_some_and(|w| !w.trim().is_empty())
 }
 
-/// Save uses the explicit string path, otherwise the current native project path.
+/// Save uses the explicit string path, otherwise the current native project path. Its errors
+/// mustn't depend on the disk: the policy gives them below Full access too ([`saved_place`]).
 fn save_path(input: &impl super::InputSource, p: &Value) -> Result<PathBuf, String> {
     let context = input.input_context();
     let s = &context;
     match super::ps(p, "path") {
         Some(x) => Ok(PathBuf::from(x)),
-        None => s.path.clone().ok_or_else(|| "this project hasn't been saved yet; use Save As".into()),
+        None => s.path.clone().ok_or_else(|| "this project hasn't been saved yet; use Save As (project.saveAs with a path)".into()),
     }
 }
 /// Binds the full exported project and the same implicit destination used by Save.
@@ -1473,7 +1474,19 @@ pub(crate) fn saved_file(path: PathBuf) -> PathBuf {
 fn saved_place(input: &super::InputContext<'_>, inputs: &mut super::Inputs, named: PathBuf) {
     use super::Unlisted;
     let path = saved_file(named.clone());
+    // A name a project can't take is refused as such, whatever is on disk: the save refuses it too.
+    // Every refusal here is decided without the disk: the policy gives it below Full access too.
+    // No file is given for it, so its place (protected, a broken link) doesn't replace the reason.
+    if let Err(refused) = project_path(named) {
+        inputs.unlisted = Unlisted::Refused(refused);
+        return;
+    }
     inputs.file_given = Some(path.clone());
+    // The browser binds no files (the policy holds none back there): its disk isn't probed.
+    if cfg!(target_arch = "wasm32") {
+        inputs.file_places = Some(vec![path]);
+        return;
+    }
     let mine = input.path.as_deref().map(|p| p.canonicalize().ok());
     // Only a file that is certainly not there is new: an error that can't tell counts as one there.
     let unlisted = match std::fs::symlink_metadata(&path) {
@@ -1487,8 +1500,7 @@ fn saved_place(input: &super::InputContext<'_>, inputs: &mut super::Inputs, name
     };
     match unlisted {
         None => inputs.file_places = Some(vec![path]),
-        // A name a project can't take is refused as such, whatever the file there.
-        Some(unlisted) => inputs.unlisted = project_path(named).err().map_or(unlisted, Unlisted::Refused),
+        Some(unlisted) => inputs.unlisted = unlisted,
     }
 }
 

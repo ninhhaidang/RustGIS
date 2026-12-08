@@ -274,6 +274,14 @@ pub(super) fn unasked(s: &Session, scope: &Scope, root: &Node, context: &Decisio
         Ok((_, why)) => why,
         Err(refused) => return refused,
     };
+    // A save refused as named fails at every level: its reason, not a higher level, is the way out.
+    // Only a save's: its own input errors (no destination, no path, a name a project can't take)
+    // don't depend on the disk, where another resolver's error might tell this caller about a file.
+    let save = matches!(node.id(), "project.save" | "project.saveAs");
+    let why = match (why, &node.unlisted) {
+        (Why::Level(_), refused @ crate::cmd::Unlisted::Refused(_)) if save => Why::Files(Held::Unlisted(refused)),
+        (why, _) => why,
+    };
     // The way out names what this caller has: a standalone server's options, or the app's settings.
     let way_out = match principal(&scope.kind) {
         Kind::Agent { users_project: false, .. } => ("run it in the RustGIS app or with rustgis-cli run", "--access full"),
@@ -310,6 +318,10 @@ fn why_text(why: Why<'_>, (yourself, full_level): (&str, &str)) -> String {
             format!("RustGIS couldn't check {} against the open project's file; save to another file, or {yourself}", path.display())
         }
         Why::Files(Held::Unlisted(Unlisted::Refused(refused))) => refused.clone(),
+        Why::Files(Held::Unlisted(Unlisted::LargeFolder(dir))) => format!(
+            "{} has too many entries for RustGIS to list a raster's companion files (world file, .aux.xml, .prj) before it runs; move the raster and its companion files to a smaller folder, or {yourself}",
+            dir.display()
+        ),
         Why::Files(Held::No | Held::Unlisted(Unlisted::Unknown | Unlisted::Style { .. })) => {
             format!("RustGIS can't list every file it would read or write before it runs; {yourself}")
         }
@@ -440,7 +452,8 @@ mod tests {
         let unlistable_style = Unlisted::Style { path: path.into(), files: None };
         let replaces = Unlisted::Replaces(path.into());
         let unchecked = Unlisted::Unchecked(path.into());
-        let refused = Unlisted::Refused("this project hasn't been saved yet; use Save As".into());
+        let large = Unlisted::LargeFolder("C:/data".into());
+        let refused = Unlisted::Refused("this project hasn't been saved yet; use Save As (project.saveAs with a path)".into());
         let way_out = ("run it yourself", "Full access");
         let cases: Vec<(Why<'_>, &str)> = vec![
             (
@@ -458,7 +471,8 @@ mod tests {
             (Why::Files(Held::Unlisted(&unlistable_style)), "can't list every file it would read or write"),
             (Why::Files(Held::Unlisted(&replaces)), "dem.tif already exists and isn't the open project's file"),
             (Why::Files(Held::Unlisted(&unchecked)), "couldn't check C:/data/dem.tif against the open project's file"),
-            (Why::Files(Held::Unlisted(&refused)), "this project hasn't been saved yet; use Save As"),
+            (Why::Files(Held::Unlisted(&refused)), "this project hasn't been saved yet; use Save As (project.saveAs with a path)"),
+            (Why::Files(Held::Unlisted(&large)), "C:/data has too many entries for RustGIS to list a raster's companion files"),
             (Why::Files(Held::UnknownRoots), "couldn't list its own settings and plugin folders"),
             (Why::Files(Held::Protected { path, with: false }), "C:/data/dem.tif is in, or links into, RustGIS's own settings"),
             (Why::Files(Held::Protected { path, with: true }), "a file it reads or writes with C:/data/dem.tif is in, or links into"),
@@ -473,6 +487,7 @@ mod tests {
             "is in, or links into",
             "couldn't resolve",
             "can't list every file",
+            "too many entries",
         ];
         for (why, expected) in cases {
             let text = why_text(why, way_out);
