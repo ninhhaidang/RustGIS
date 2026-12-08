@@ -1720,8 +1720,16 @@ spectral profiles and the tools that read its file all give the values in physic
 window of one (`"bbox"`) is scaled as well. A raster from a web service (Add Service Layer: a
 GeoTIFF answer or a WCS coverage) and a raster a geoprocessing tool, a GeoLibre tool or a plugin
 makes are scaled in the same way; `"scaled": false` on `service.add` keeps a service's stored values.
-A dated series, a data cube's file and embeddings, drawn as tile layers, keep their stored values,
-and say so. A raster in a project saved before RustGIS
+A dated series and a data cube's file, drawn as tile layers, keep their stored values and say so,
+unless `"scaled": true` on Add Data or `layer.addUrl` asks for physical units: the map then draws
+their values scaled, and their stretch and a `range` given with it are in those units. Tile layers
+have no identify. The `map.setTiles` command switches one with `"scaled"`, putting its
+fixed range in the new units. Without a `range` given, that is refused, saying why, when its bands
+shown are scaled differently, its scale is negative, its dates are files of their own (each may
+have its own scale) or its file's header isn't read yet; a `range` given with `"scaled"` is taken
+as is. A layer on the stretch read from its file switches always. A project saved with one drawn
+in physical units requires `raster-scaled`. Embeddings keep their stored values, since they are
+dequantised from them. A raster in a project saved before RustGIS
 applied scales (to a raster read in place, before it applied them to those) opens as it was, with
 its stored values. A Zarr store's CF
 `scale_factor` and `add_offset` are applied as it is read, as before, whatever `"scaled"` says.

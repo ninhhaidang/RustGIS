@@ -690,6 +690,34 @@ pub fn scale_part(data: &mut [f32], s: pam::Scaling, whole: bool, nd: Option<f32
     scale_values(data, s, whole, nd)
 }
 
+/// Why a band's scale and offset aren't applied, if they aren't: its values are indexes (of a
+/// colour table, or classes that are named), the raster has an alpha band (whose range follows the
+/// stored type), or the scale can't be ([`pam::Scaling::refused`]).
+pub(crate) fn unscaled_because(palette: bool, classes: bool, alpha: bool, s: &pam::Scaling) -> Option<&'static str> {
+    if palette {
+        Some("its values are indexes of a colour table")
+    } else if classes {
+        Some("its values are classes, which are named")
+    } else if alpha {
+        Some("the raster has an alpha band, whose range follows the stored type")
+    } else {
+        s.refused()
+    }
+}
+
+/// What says band `i` (from 0) is left as stored, `from` giving it scale `s`, and why.
+pub(crate) fn scale_refused(from: &str, i: usize, s: pam::Scaling, why: &str) -> crate::loss::Note {
+    crate::loss::Note::loss(
+        crate::loss::LossCode::DroppedScale,
+        format!("{from}: band {} isn't scaled ({}), as {why}: its values are as stored", i + 1, s.describe()),
+    )
+}
+
+/// The part of the applied note that says band `i` (from 0) is scaled by `s`, as `from` gives it.
+pub(crate) fn scale_applied(from: &str, i: usize, s: pam::Scaling) -> String {
+    format!("band {} {} ({})", i + 1, s.describe(), from.trim_start_matches("its "))
+}
+
 /// `stats` of a band scaled by `s`, as whole-band statistics for [`BandStats::of_band`] (a
 /// reduced overview's stand-ins): `None` when it counted no value, or when scaling can take a
 /// value in its range off the band (past `f32`'s range, or onto the no-data value `nd`), as the
@@ -1589,20 +1617,8 @@ impl Raster {
         for (i, given) in pending.into_iter().enumerate().take(n) {
             let Some((scaling, from)) = given else { continue };
             let Some(band) = self.bands.get_mut(i) else { continue };
-            let why = if palette {
-                Some("its values are indexes of a colour table")
-            } else if !band.classes.is_empty() {
-                Some("its values are classes, which are named")
-            } else if alpha.is_some() {
-                Some("the raster has an alpha band, whose range follows the stored type")
-            } else {
-                scaling.refused()
-            };
-            if let Some(why) = why {
-                refused.push(crate::loss::Note::loss(
-                    crate::loss::LossCode::DroppedScale,
-                    format!("{from}: band {} isn't scaled ({}), as {why}: its values are as stored", i + 1, scaling.describe()),
-                ));
+            if let Some(why) = unscaled_because(palette, !band.classes.is_empty(), alpha.is_some(), &scaling) {
+                refused.push(scale_refused(&from, i, scaling, why));
                 continue;
             }
             let counts = scale_values(&mut band.data, scaling, whole, nd);
@@ -1630,7 +1646,7 @@ impl Raster {
             landed += counts.landed;
             overflowed += counts.overflowed;
             underflowed += counts.underflowed;
-            applied.push(format!("band {} {} ({})", i + 1, scaling.describe(), from.trim_start_matches("its ")));
+            applied.push(scale_applied(&from, i, scaling));
             // Its statistics, again: an overview's range, mean and spread from its whole band's,
             // unless scaling took some of its values away.
             let stored = (self.overview.is_some() && counts.removed() == 0).then(|| scaled_stats(&band.stats, scaling, nd)).flatten();

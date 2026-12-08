@@ -548,6 +548,7 @@ const COMMAND_CAPABILITIES: &[(&str, CommandCheck)] = &[
     ("layer-raster-mask", command_masks_by_raster),
     ("layer-shadow", command_casts_shadow),
     ("tile-resampling", command_resamples_tiles),
+    ("raster-scaled", command_scales_tiles),
     ("tile-style-file", command_adds_style_file),
     ("layout-page-color", command_colours_the_page),
     ("layout-day-first-date", command_dates_day_first),
@@ -850,6 +851,28 @@ fn command_resamples_tiles(id: &str, params: &Value) -> bool {
             crate::cmd::tiles::resampling(params).ok().flatten() == Some(rustgis_map::raster::Resampling::Nearest)
         }
         "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_resamples_tiles)),
+        _ => false,
+    }
+}
+
+/// A tile layer switched to physical units, or added so (#3955): an older reader would refuse the
+/// key or the address, or draw the values as stored under a range in physical units.
+fn command_scales_tiles(id: &str, params: &Value) -> bool {
+    match id {
+        "map.setTiles" => params.get("scaled").and_then(crate::cmd::bool_value) == Some(true),
+        "map.addTiles" => params.get("url").and_then(Value::as_str).is_some_and(address_scaled),
+        // A dated series or a data cube's file added in physical units, by the key or its address.
+        "layer.addUrl" => {
+            let url = params.get("url").and_then(Value::as_str);
+            let tiled = params.get("cube").and_then(crate::cmd::bool_value) == Some(true)
+                || url.is_some_and(|u| crate::render::rustgis_tiles::cog::split(u).1.cube)
+                || ["start", "end", "unit", "interval", "dates"].iter().any(|k| params.get(*k).is_some_and(|v| !v.is_null()))
+                || url.is_some_and(rustgis_data::time::is_template);
+            // Embeddings are added stored whatever `scaled` says.
+            let aef = url.is_some_and(|u| crate::render::rustgis_tiles::cog::split(u).1.aef);
+            url.is_some_and(address_scaled) || (tiled && !aef && params.get("scaled").and_then(crate::cmd::bool_value) == Some(true))
+        }
+        "script.run" => params.get("script").and_then(Value::as_str).is_some_and(|s| script_uses(s, command_scales_tiles)),
         _ => false,
     }
 }
@@ -2537,6 +2560,21 @@ fn raster_scaled(layer: &Layer) -> bool {
     layer.raster.as_ref().is_some_and(|r| r.scaled && r.data.as_ref().is_none_or(|d| d.in_physical_units))
 }
 
+/// Whether a cloud-optimised GeoTIFF's tile layer draws its values in physical units (#3955), at
+/// any of its dates: an older reader would take its address's look for part of the address, and
+/// draw the file with its own look.
+fn tile_scaled(t: &rustgis_map::TileLayer) -> bool {
+    let mut addresses = std::iter::once(&t.url).chain(&t.time_url).chain(t.time_urls.iter().map(|(_, u)| u));
+    t.kind == rustgis_map::tiles::TileKind::Cog && addresses.any(|u| address_scaled(u))
+}
+
+/// A COG address whose look draws in physical units: embeddings, dequantised from their stored
+/// values, never are.
+fn address_scaled(url: &str) -> bool {
+    let look = crate::render::rustgis_tiles::cog::split(url).1;
+    look.scaled && !look.aef
+}
+
 /// Whether a raster keeps where its rows were read from (#3055): an older reader would save it
 /// again without the address, range and box.
 fn grib_rows(layer: &Layer) -> bool {
@@ -2810,7 +2848,7 @@ fn map_capabilities<'a>(maps: impl IntoIterator<Item = &'a Map>) -> Vec<&'static
         raster_mask |= map.layers.iter().any(|layer| layer.raster_mask.is_some());
         shadow |= map.layers.iter().any(|layer| layer.shadow.is_some());
         credit |= map.layers.iter().any(|layer| layer.credit.is_some());
-        scaled |= map.layers.iter().any(raster_scaled);
+        scaled |= map.layers.iter().any(raster_scaled) || map.tiles.iter().any(tile_scaled);
         class_order |= map.layers.iter().any(|layer| keeps_class_order(&layer.renderer));
         shared |= shares_embedded_files(map);
         legends |= map.tiles.iter().any(|tile| {
@@ -3778,6 +3816,44 @@ mod tests {
         assert!(!command_resamples_tiles("map.setTiles", &json!({"index": 0, "resampling": "bilinear"})));
     }
 
+    /// A data cube drawn in physical units (#3955) reads back with its look and saving names
+    /// `raster-scaled`, as a map file's header does; one drawn as stored names nothing, as a
+    /// project saved before opens. So does a saved step switching a tile layer to physical units.
+    #[test]
+    fn cog_tiles_scaled_fixture_reads_its_units() {
+        use crate::render::rustgis_tiles::cog;
+        let fixture = Project::from_json(include_str!("../../../schema/fixtures/cog_tiles_scaled.rgis")).unwrap();
+        let saved = serde_json::to_value(&fixture).unwrap();
+        assert_eq!(saved["requires"], json!(["raster-scaled"]));
+        let tile = &fixture.maps[0].tiles[0];
+        assert!(cog::split(&tile.url).1.scaled && tile.time_urls.len() == 2 && tile.time_urls.iter().all(|(_, u)| cog::split(u).1.scaled));
+        assert_eq!(map_file_requires(&fixture.maps[0]), ["raster-scaled"]);
+        let reopened = Project::from_json(&saved.to_string()).unwrap();
+        assert_eq!(serde_json::to_value(&reopened).unwrap(), saved);
+        let mut stored = fixture.clone();
+        stored.maps[0].tiles[0].url = stored.maps[0].tiles[0].url.replace("&scaled=1", "");
+        assert_eq!(serde_json::to_value(&stored).unwrap()["requires"], json!(["raster-scaled"]), "a date in physical units");
+        stored.maps[0].tiles[0].time_urls.iter_mut().for_each(|(_, u)| *u = u.replace("&scaled=1", ""));
+        assert!(serde_json::to_value(&stored).unwrap().get("requires").is_none());
+        assert!(command_scales_tiles("map.addTiles", &json!({"url": fixture.maps[0].tiles[0].url, "kind": "cog"})));
+        assert!(!command_scales_tiles("map.addTiles", &json!({"url": "https://x.org/e.tif#dequantize=aef&scaled=1", "kind": "cog"})));
+        assert!(command_scales_tiles("layer.addUrl", &json!({"url": "https://x.org/b.tif", "cube": true, "scaled": true})));
+        assert!(command_scales_tiles("layer.addUrl", &json!({"url": "https://x.org/b_{date:YYYY}.tif", "scaled": "yes"})));
+        assert!(command_scales_tiles("layer.addUrl", &json!({"url": "https://x.org/b.tif#cube=1&scaled=1"})));
+        assert!(
+            command_scales_tiles("layer.addUrl", &json!({"url": "https://x.org/b.tif#cube=1", "scaled": true})),
+            "a cube by its address"
+        );
+        let aef = json!({"url": "https://x.org/e.tif#dequantize=aef&cube=1", "scaled": true});
+        assert!(!command_scales_tiles("layer.addUrl", &aef), "embeddings stay stored");
+        assert!(!command_scales_tiles("layer.addUrl", &json!({"url": "https://x.org/b.tif", "scaled": true})), "a raster");
+        assert!(!command_scales_tiles("layer.addUrl", &json!({"url": "https://x.org/b.tif", "cube": true, "scaled": false})));
+        assert!(command_scales_tiles("map.setTiles", &json!({"index": 0, "scaled": true})));
+        assert!(command_scales_tiles("map.setTiles", &json!({"index": 0, "scaled": "true"})));
+        assert!(!command_scales_tiles("map.setTiles", &json!({"index": 0, "scaled": false})));
+        assert!(!command_scales_tiles("map.setTiles", &json!({"index": 0, "scaled": null})));
+    }
+
     /// A saved MGRS graticule drawn on top in a color of its own (#1042 piece 8) reads back as it
     /// was, and saving names all three again; a map without them names none.
     #[test]
@@ -4309,6 +4385,9 @@ mod tests {
             (&["label-stack"], "labels.placement", json!({"stack": true})),
             (&["label-shrink"], "labels.placement", json!({"minSize": 6})),
             (&["tile-resampling"], "map.addTiles", json!({"resampling": "nearest"})),
+            (&["raster-scaled"], "map.setTiles", json!({"index": 0, "scaled": true})),
+            (&["raster-scaled"], "layer.addUrl", json!({"url": "https://x.org/b.tif", "cube": true, "scaled": true})),
+            (&[], "map.setTiles", json!({"index": 0, "scaled": false})),
             (&["tile-style-file"], "map.addTiles", json!({"url": "/data/maps/style.json"})),
             (&["layout-page-color"], "layout.page", json!({"color": "#0B1B2B"})),
             (&["layout-day-first-date"], "layout.page", json!({"date": "dd/mm/yyyy"})),

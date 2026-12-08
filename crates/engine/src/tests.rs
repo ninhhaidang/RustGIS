@@ -144,6 +144,7 @@ mod scopes_and_redaction;
 #[path = "tests/engine_guards.rs"]
 mod engine_guards;
 mod scaled_in_place;
+mod scaled_tiles;
 #[path = "tests/tiled_files.rs"]
 mod tiled_files;
 
@@ -43357,6 +43358,8 @@ fn layer_address_redaction_keeps_a_cogs_look() {
         ("cog:{z}/{x}/{y}@https://h.example/a.tif#dequantize=aef".into(), "cog:{z}/{x}/{y}@https://h.example/a.tif#dequantize=aef".into()),
         ("https://h.example/a.tif#range=0,1000&cube=1".into(), "https://h.example/a.tif#range=0,1000&cube=1".into()),
         ("https://h.example/a.tif#cube=s3cret".into(), "https://h.example/a.tif".into()),
+        ("https://h.example/a.tif#range=0,10&cube=1&scaled=1".into(), "https://h.example/a.tif#range=0,10&cube=1&scaled=1".into()),
+        ("https://h.example/a.tif#scaled=s3cret".into(), "https://h.example/a.tif".into()),
         // A look after another fragment: only the look stays.
         ("https://h.example/a.tif#sig=s3cret#range=0,1000".into(), "https://h.example/a.tif#range=0,1000".into()),
     ];

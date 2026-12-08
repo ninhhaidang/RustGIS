@@ -22,7 +22,7 @@ pub fn commands() -> Vec<C> {
         C::new("map.removeTiles", "Remove Tile Layer", "Home › Add", remove).roles(&[]).effects(crate::policy::Effects::NONE)
             .params(r#"{"name"?: text, "index"?: number, "id"?: catalog id} (removes every tile layer when none is given)"#),
         C::new("map.setTiles", "Tile Layer Properties", "Home › Add", set).inputs(set_inputs).roles(TILE_ROLES).effects(crate::policy::Effects::NONE).params(
-            r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id, "visible"?: bool, "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference", "resampling"?: "nearest"|"bilinear" (how picture tiles are drawn at a size other than their own: each pixel a block, or blended, the default), "move"?: "up"|"down"|"top"|"bottom" (past the next layer in the drawing order of all the map's layers, a feature or raster layer too), "to"?: number (its place in that order among the other layers, 0 = top; the Layers pane lists it), "rename"?: text, "bands"?: [red, green, blue] | [band] (a cloud-optimised GeoTIFF's bands shown, from 1; [] for its own), "range"?: [low, high] (the values shown from black to full colour; null: each band's 2nd–98th percentile), "dequantize"?: "aef" (AlphaEarth's quantised embeddings) | "none", "legend"?: as map.addTiles's, or null for none, "hiddenLayers"?: [source layer name] (vector tiles' source layers not drawn or identified, as map.tiles's sourceLayers names them; replaces the list, [] or null for none), "singleImage"?: bool (as map.addTiles's), "tileSize"?: 256|512|1024 (a WMS or map service asked for in Web Mercator: its tiles' size)}"#,
+            r#"{"name"?: text | "index"?: number (0 = top) | "id"?: catalog id, "visible"?: bool, "opacity"?: 0–1, "blend"?: "normal"|"multiply"|"screen"|"overlay"|"darken"|"lighten"|"difference", "resampling"?: "nearest"|"bilinear" (how picture tiles are drawn at a size other than their own: each pixel a block, or blended, the default), "move"?: "up"|"down"|"top"|"bottom" (past the next layer in the drawing order of all the map's layers, a feature or raster layer too), "to"?: number (its place in that order among the other layers, 0 = top; the Layers pane lists it), "rename"?: text, "bands"?: [red, green, blue] | [band] (a cloud-optimised GeoTIFF's bands shown, from 1; [] for its own), "range"?: [low, high] (the values shown from black to full colour; null: each band's 2nd–98th percentile), "dequantize"?: "aef" (AlphaEarth's quantised embeddings) | "none", "scaled"?: bool (a dated series' or data cube's values drawn in physical units, each band's scale and offset applied, or as stored; a fixed range is put in the new units, or refused when its bands' scales differ, its scale is negative, its dates are files of their own or its header isn't read yet; a range given with it is taken as is; not embeddings), "legend"?: as map.addTiles's, or null for none, "hiddenLayers"?: [source layer name] (vector tiles' source layers not drawn or identified, as map.tiles's sourceLayers names them; replaces the list, [] or null for none), "singleImage"?: bool (as map.addTiles's), "tileSize"?: 256|512|1024 (a WMS or map service asked for in Web Mercator: its tiles' size)}"#,
         ),
         C::new("map.tiles", "Tile Layers", "Home › Add", |s, _| Ok(list(s, !s.policy_user()))).inputs(listing_inputs).roles(&[]).effects(crate::policy::Effects::NONE).view(),
         // As `layer.expand` for a layer's classes: what the pane shows, not an edit to undo.
@@ -781,7 +781,12 @@ pub(crate) fn cog_tiles_to_rasters(m: &mut rustgis_map::Map) {
         }
         // Read with the project's other rasters read in place (see `project::read_in_place`), in
         // its look once it lands.
-        let rl = RasterLayer::unread_in_place(file).with_anonymous(t.anonymous).with_look(address_look(&look)).from_tiles_dropping(dropped);
+        // In the units it was drawn in (#3955): its range is in them.
+        let rl = RasterLayer::unread_in_place(file)
+            .with_anonymous(t.anonymous)
+            .with_look(address_look(&look))
+            .with_scaled(look.scaled)
+            .from_tiles_dropping(dropped);
         // A name another layer has: numbered, as a layer added is.
         let mut name = t.name.clone();
         let mut nth = 1;
@@ -821,10 +826,11 @@ pub(crate) fn address_look(look: &Look) -> rustgis_map::raster::AddressLook {
     rustgis_map::raster::AddressLook { bands: look.bands.clone(), range: look.range.map(|(lo, hi)| (f64::from(lo), f64::from(hi))) }
 }
 
-/// A change of a COG layer's look a command asks for (`bands`, `range`, `dequantize`), applied to
-/// the look it has; `None` when it asks for none.
+/// A change of a COG layer's look a command asks for (`bands`, `range`, `dequantize`, `scaled`),
+/// applied to the look it has; `None` when it asks for none.
 fn cog_look(p: &Value) -> Result<Option<Box<dyn Fn(Look) -> Look>>, String> {
-    if p.get("bands").is_none() && p.get("range").is_none() && p.get("dequantize").is_none() {
+    // `scaled` null asks for nothing (a script's unused key), as `b` reads it.
+    if ["bands", "range", "dequantize"].iter().all(|k| p.get(*k).is_none()) && p.get("scaled").is_none_or(Value::is_null) {
         return Ok(None);
     }
     let bands: Option<Vec<usize>> = match p.get("bands") {
@@ -856,12 +862,59 @@ fn cog_look(p: &Value) -> Result<Option<Box<dyn Fn(Look) -> Look>>, String> {
         Some("none") => Some(false),
         Some(other) => return Err(format!("unknown dequantize '{other}' (aef or none)")),
     };
+    let scaled = b(p, "scaled");
     Ok(Some(Box::new(move |old: Look| Look {
         bands: bands.clone().unwrap_or(old.bands),
         range: range.unwrap_or(old.range),
         aef: aef.unwrap_or(old.aef),
         cube: old.cube,
+        scaled: scaled.unwrap_or(old.scaled),
     })))
+}
+
+/// `new`, a COG layer's look changed from `old`, with the range `old` had put in `new`'s units
+/// when it changes between stored values and physical units ([`Look::scaled`], #3955) and the
+/// command gives no range of its own: through the scale and offset of the bands shown, which
+/// must be one for them all, as one range is (none: the range is the same). Refused when that
+/// can't be: embeddings in physical units (they are dequantised from their stored values), a
+/// header not read yet, bands scaled apart, a range that doesn't hold once put through.
+fn in_new_units(url: &str, dated: bool, p: &Value, old: &Look, mut new: Look) -> Result<Look, String> {
+    if new.aef && new.scaled && !(old.aef && old.scaled) {
+        return Err(
+            "embeddings are dequantised from their stored values, so they can't be drawn in physical units: give scaled false".into()
+        );
+    }
+    let Some((lo, hi)) = new.range.filter(|_| new.scaled != old.scaled && p.get("range").is_none()) else { return Ok(new) };
+    let to = new.scaled;
+    let refused = |why: &str| format!("its range {lo} to {hi} can't be put in the new units, as {why}: give a range with scaled {to}");
+    // Each date's file has its own header, only the one shown read: one range can't be put for all.
+    if dated {
+        return Err(refused("its dates are files of their own, whose scales may differ"));
+    }
+    let info = match cog::info(url) {
+        Ok(Some(info)) => info,
+        Ok(None) => return Err(refused("its GeoTIFF's header isn't read yet")),
+        Err(e) => return Err(refused(&format!("its GeoTIFF's header couldn't be read ({e})"))),
+    };
+    let scaled = Look { scaled: true, ..new.clone() };
+    let mut scalings = info.scalings(&scaled, &info.colour(&scaled)).into_iter();
+    let first = scalings.next().flatten();
+    if scalings.any(|s| s != first) {
+        return Err(refused("the bands shown have different scales and offsets"));
+    }
+    let Some(s) = first else { return Ok(new) };
+    // Its low end would be the high one: the same range turned round draws the greys reversed.
+    if s.scale < 0.0 {
+        return Err(refused("its scale is negative, which would turn its greys round"));
+    }
+    let put = |v: f32| if new.scaled { s.apply(v, false).0 } else { ((f64::from(v) - s.offset) / s.scale) as f32 };
+    let (a, b) = (put(lo), put(hi));
+    let (a, b) = (a.min(b), a.max(b));
+    if !(a.is_finite() && b.is_finite() && b > a) {
+        return Err(refused("it doesn't hold as 32-bit numbers once put through the scale"));
+    }
+    new.range = Some((a, b));
+    Ok(new)
 }
 
 /// A legend given to `map.addTiles` or `map.setTiles`: an address, or a list of addresses and
@@ -1006,7 +1059,7 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     let Some(t) = m.tiles.get_mut(i) else { return Err("no tile layer at that index".into()) };
     // Refused before anything changes.
     if look.is_some() && t.kind != TileKind::Cog {
-        return Err("bands, range and dequantize are for a cloud-optimised GeoTIFF's layer".into());
+        return Err("bands, range, dequantize and scaled are for a cloud-optimised GeoTIFF's layer".into());
     }
     if hidden.as_ref().is_some_and(|h| !h.is_empty()) && matches!(t.kind, TileKind::Raster | TileKind::Cog) {
         return Err("hiddenLayers is for vector tiles' source layers".into());
@@ -1028,7 +1081,9 @@ fn set(s: &mut Session, p: &Value) -> CmdResult {
     };
     let new_url = match look {
         Some(look) => {
-            let new = look(cog::split(&t.url).1);
+            let old = cog::split(&t.url).1;
+            let dated = t.time_url.is_some() || t.time_urls.iter().any(|(_, u)| cog::split(u).0 != cog::split(&t.url).0);
+            let new = in_new_units(&t.url, dated, p, &old, look(old.clone()))?;
             // Bands the file hasn't (when its header is in): said, not shown as its own look.
             if let Ok(Some(info)) = cog::info(&t.url)
                 && let Some(b) = new.bands.iter().find(|b| **b >= info.layout.bands)

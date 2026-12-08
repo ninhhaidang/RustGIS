@@ -3445,15 +3445,15 @@ impl Session {
                 let mut hits = Vec::new();
                 for address in std::iter::once(&t.url).chain(back) {
                     let file = cog::split(address).0;
-                    if t.headers_said.iter().any(|f| f == file) || hits.iter().any(|(f, _, _): &(String, _, _)| f == file) {
+                    if t.headers_said.iter().any(|f| f == file) || hits.iter().any(|(f, _, _, _): &(String, _, _, _)| f == file) {
                         continue;
                     }
                     let Some(info) = cog::info_landed(address) else { continue };
-                    hits.push((file.to_string(), cmd::layer::cog_tile_where(t, address), info));
+                    hits.push((file.to_string(), cmd::layer::cog_tile_where(t, address), info, cog::split(address).1));
                 }
-                for (file, shown, info) in hits {
+                for (file, shown, info, look) in hits {
                     t.headers_said.push(file);
-                    lost.extend(cmd::layer::cog_tile_losses(&info).into_iter().map(|line| (shown.clone(), line)));
+                    lost.extend(cmd::layer::cog_tile_losses(&info, &look).into_iter().map(|line| (shown.clone(), line)));
                 }
                 if look_back {
                     // Kept while unsaid and shown now (its read may start as it is drawn), being
