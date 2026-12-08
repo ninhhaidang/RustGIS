@@ -87,7 +87,18 @@ fn document(app: &RustGisApp) -> Option<(String, bool)> {
 /// Whether running command `id` from the interface asks first: it replaces the project, which
 /// has unsaved changes, in the desktop app or in a shell that can confirm a save.
 pub(crate) fn asks(app: &RustGisApp, id: &str) -> bool {
-    REPLACES.contains(&id) && app.session.dirty() && (app.opens_files() || app.services.save_project.is_some())
+    replaces(id) && app.session.dirty() && can_ask(app)
+}
+
+/// Whether this shell asks before unsaved changes are discarded: the desktop app, or a phone
+/// that can confirm a save. The browser warns before its page is left instead.
+pub(crate) fn can_ask(app: &RustGisApp) -> bool {
+    app.opens_files() || app.services.save_project.is_some()
+}
+
+/// Whether command `id` replaces the open project.
+pub(crate) fn replaces(id: &str) -> bool {
+    REPLACES.contains(&id)
 }
 
 /// Sends the same portable project text as the download path: written back to the project's
@@ -251,6 +262,8 @@ pub(crate) fn close_requested(app: &mut RustGisApp, ctx: &egui::Context) {
     if !ctx.input(|i| i.viewport().close_requested()) || app.save_prompt.closing {
         return;
     }
+    // Text still being typed in the Format pane is an unsaved change too (#4062).
+    crate::graphicformat::commit_drafts(app);
     if !unsaved_here(app) {
         return;
     }
