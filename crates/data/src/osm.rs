@@ -25,11 +25,14 @@ const MAX_WAYS: usize = MAX_NODES / 4;
 const MAX_REFS: usize = MAX_NODES * 2;
 const MAX_RELATIONS: usize = MAX_NODES / 40;
 /// The node references multipolygon assembly copies from member ways, as a multiple of those the
-/// ways hold: a border way is listed by the areas on both sides at each admin level (well under 16
-/// times in a boundaries-only extract), while one relation could list one long way up to
-/// [`MAX_MEMBERS`] times.
+/// ways hold: a border way is listed by the areas on both sides at each admin level, while one
+/// relation could list one long way up to [`MAX_MEMBERS`] times. Geofabrik's extracts of December
+/// 2026 copy 0.11 to 0.38 times the refs all ways hold, and 1.5 to 2.3 times those of the member
+/// ways alone, as a boundaries-only extract would hold (Luxembourg 0.17 and 2.26, Liechtenstein
+/// 0.22 and 1.51, Andorra 0.38 and 1.76, Belgium up to the reader's limit 0.11 and 2.24): 16 leaves
+/// about 7 times headroom over the worst.
 const REF_COPIES_PER_WAY_REF: usize = 16;
-/// The copy limit's floor, so a small file reads whole (10 million references, 240 MB, on the
+/// The copy limit's floor, so a small file reads whole (10 million references, about 320 MB, on the
 /// desktop; 1 million in the browser).
 const MIN_REF_COPIES: usize = MAX_REFS / 8;
 /// The decoded tag and role text bytes kept across an OSM PBF file, as a multiple of the file's
@@ -59,9 +62,10 @@ fn text_limit_for(len: usize) -> usize {
 
 /// The node references multipolygons may copy for a file whose ways hold `refs`:
 /// [`REF_COPIES_PER_WAY_REF`] times them and at least `floor`, within what this computer plans for
-/// one job at 24 bytes a copy (its id and its coordinate), which is never below [`MAX_REFS`].
+/// one job at about 32 bytes a copy (its id, its coordinate and its share of the ring-joining index;
+/// approximate), which is never below [`MAX_REFS`].
 fn ref_copy_limit(refs: usize, floor: usize) -> usize {
-    let ceiling = crate::memory::planned(MAX_REFS, MAX_REFS.saturating_mul(REF_COPIES_PER_WAY_REF), 24);
+    let ceiling = crate::memory::planned(MAX_REFS, MAX_REFS.saturating_mul(REF_COPIES_PER_WAY_REF), 32);
     refs.saturating_mul(REF_COPIES_PER_WAY_REF).max(floor).min(ceiling)
 }
 
@@ -1046,7 +1050,7 @@ fn read_with_limits(file_name: &str, bytes: &[u8], text_limit: usize, min_ref_co
             .messages
             .push(crate::loss::Note::loss(crate::loss::LossCode::DroppedOverLimit, "the extract is larger than RustGIS reads at once: the rest is left out (use a smaller extract; on the desktop, files over 256 MB open through GDAL when it is installed)"));
     }
-    let text_capped_note = (osm.text_capped_nodes > 0 || osm.text_capped_ways > 0 || osm.text_capped_relations > 0).then(|| {
+    if osm.text_capped_nodes > 0 || osm.text_capped_ways > 0 || osm.text_capped_relations > 0 {
         let mut parts = Vec::new();
         if osm.text_capped_nodes > 0 {
             let n = osm.text_capped_nodes;
@@ -1060,15 +1064,15 @@ fn read_with_limits(file_name: &str, bytes: &[u8], text_limit: usize, min_ref_co
             let n = osm.text_capped_relations;
             parts.push(format!("{n} {} (omitted from multipolygons)", if n == 1 { "relation" } else { "relations" }));
         }
-        format!(
-            "OSM tag/role text reached its per-kind share (a third each for nodes, ways and relations) of the {}-byte limit: {} ({} bytes of text and per-entry overhead left out)",
-            osm.text_limit,
-            parts.join(", "),
-            osm.text_capped_bytes,
-        )
-    });
-    if let Some(note) = &text_capped_note {
-        report.messages.push(crate::loss::Note::loss(crate::loss::LossCode::DroppedOverLimit, note.clone()));
+        report.messages.push(crate::loss::Note::loss(
+            crate::loss::LossCode::DroppedOverLimit,
+            format!(
+                "OSM tag/role text reached its per-kind share (a third each for nodes, ways and relations) of the {}-byte limit: {} ({} bytes of text and per-entry overhead left out)",
+                osm.text_limit,
+                parts.join(", "),
+                osm.text_capped_bytes,
+            ),
+        ));
     }
     if missing > 0 {
         report.messages.push(crate::loss::Note::loss(
@@ -1118,15 +1122,13 @@ fn read_with_limits(file_name: &str, bytes: &[u8], text_limit: usize, min_ref_co
     // The notices are the file's: said once, with the first layer.
     let mut out: Vec<(Dataset, ReadReport)> =
         [points, lines, polys].into_iter().filter(|d| !d.features.is_empty()).map(|d| (d, ReadReport::default())).collect();
-    if let Some((_, first)) = out.first_mut() {
-        *first = report;
-    }
-    if out.is_empty() {
-        if let Some(note) = text_capped_note {
-            return Err(DataError::Format(format!("{file_name}: {note}")));
-        }
-        return Err(DataError::Format(format!("{file_name}: nothing tagged to draw")));
-    }
+    let Some((_, first)) = out.first_mut() else {
+        // With no layer to carry them, the notices say why nothing is drawn.
+        let notes = report.messages.texts().collect::<Vec<_>>().join("; ");
+        let why = if notes.is_empty() { "nothing tagged to draw" } else { &notes };
+        return Err(DataError::Format(format!("{file_name}: {why}")));
+    };
+    *first = report;
     Ok(out)
 }
 
@@ -1588,6 +1590,20 @@ pub(crate) mod tests {
         let layers = read_with_limits("repeats.pbf", &finite_member_arrays_file(ways, &[(200, &roles, &ids, &types)]), 1 << 20, 0).unwrap();
         assert_eq!(layers[1].0.features.len(), 1);
         assert!(layers[0].1.messages.is_empty(), "{:?}", layers[0].1.messages);
+        // With nothing else to draw, the error says why instead of "nothing tagged to draw": the
+        // marker node's `name` key becomes `note`, which no point is made for.
+        let (roles, ids, types) = (vec![7; repeats], vec![100; repeats], vec![1; repeats]);
+        let mut file = finite_member_arrays_file(ways, &[(200, &roles, &ids, &types)]);
+        let at = file.windows(4).position(|w| w == b"name").unwrap();
+        file[at..at + 4].copy_from_slice(b"note");
+        let e = read_with_limits("repeats.pbf", &file, 1 << 20, 0).unwrap_err();
+        assert_eq!(
+            e.to_string(),
+            DataError::Format(format!(
+                "repeats.pbf: 1 OSM relation left out because its member ways would pass the limit of {limit} node references copied into multipolygons (use a smaller extract)"
+            ))
+            .to_string()
+        );
     }
 
     #[test]
