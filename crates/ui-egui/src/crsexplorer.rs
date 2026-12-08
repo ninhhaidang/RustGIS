@@ -8,6 +8,8 @@
 //! The window's state lives in the interface (like the list of a box), not in a command: it holds
 //! which box asked, a notion that means nothing without a screen.
 
+mod globe;
+
 use crate::crspicker::{Offer, map_usable};
 use crate::theme::Tokens;
 use egui::{Color32, Id, Pos2, Sense, Shape, Stroke, Ui, pos2, vec2};
@@ -88,6 +90,11 @@ struct Explorer {
     /// The list starts again from its top: what it lists changed under a view scrolled down it.
     scroll_top: bool,
     selected: Option<String>,
+    /// Where the picture of the area looks, whether it is the flat map, and the system it was last
+    /// fitted to: a system chosen turns the globe to its area, and the pointer moves it from there.
+    globe: globe::Globe,
+    flat: bool,
+    globe_for: Option<String>,
     /// A system taken for a box: its salt and the code, until the box collects it.
     picked: Option<(String, String)>,
     /// The pass the system was taken in: a box that no longer draws never collects it, so it expires.
@@ -130,6 +137,9 @@ pub(crate) fn open_for(ctx: &egui::Context, salt: &str, offer: Offer, current: &
     state.authority = Authority::default();
     state.covers_center = false;
     state.favorites_only = false;
+    state.globe = globe::Globe::default();
+    state.flat = false;
+    state.globe_for = None;
     // Made again, ranked by the lists as they are now.
     state.found = None;
     state.toggled = None;
@@ -719,6 +729,44 @@ fn right(ui: &mut Ui, st: &mut Explorer, t: &Tokens, taken: &mut Option<String>)
             *taken = Some(found.code.clone());
         }
     }
+    picture(ui, st, found.bounds, t);
+}
+
+/// The area of use on a globe or a flat map, under the card.
+fn picture(ui: &mut Ui, st: &mut Explorer, bounds: Option<[f64; 4]>, t: &Tokens) {
+    // A system chosen turns the globe to its area; the same one drawn again keeps where it was turned.
+    if st.globe_for != st.selected {
+        st.globe = globe::fitted(bounds);
+        st.globe_for = st.selected.clone();
+    }
+    ui.horizontal_wrapped(|ui| {
+        ui.selectable_value(&mut st.flat, false, tl!("Globe"));
+        ui.selectable_value(&mut st.flat, true, tl!("Flat"));
+        if ui.add_enabled(!st.flat, egui::Button::new(tl!("Center on the area"))).clicked() {
+            st.globe = globe::fitted(bounds);
+        }
+    });
+    let size = vec2(ui.available_width(), (ui.available_width() * 0.6).clamp(160.0, 420.0));
+    // Only the globe is dragged; the flat map is a picture, and a drag over it scrolls the pane.
+    let (rect, response) = ui.allocate_exact_size(size, if st.flat { Sense::hover() } else { Sense::drag() });
+    let name = if st.flat { tl!("Area of use on a flat map") } else { tl!("Area of use on a globe") };
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, name));
+    if st.flat {
+        globe::paint_flat(ui.painter(), rect, bounds, t);
+        return;
+    }
+    if response.dragged() {
+        st.globe = globe::dragged(st.globe, response.drag_delta(), globe::radius_in(rect, st.globe.zoom));
+    }
+    if response.hovered() {
+        // Ctrl with the wheel, or a pinch, zooms the globe; the wheel alone is left to scroll the pane,
+        // which a short window would otherwise lose under the globe.
+        let factor = ui.input(|i| i.zoom_delta());
+        if factor != 1.0 {
+            st.globe = globe::zoomed(st.globe, factor);
+        }
+    }
+    globe::paint_globe(ui.painter(), rect, &st.globe, bounds, t);
 }
 
 fn card(ui: &mut Ui, found: &'static Found, t: &Tokens) {
@@ -899,6 +947,78 @@ mod tests {
         assert!(h.query_by_label(lv95.method.as_deref().unwrap()).is_some(), "its method");
         assert!(h.query_by_label_contains("Switzerland").is_some(), "its area");
         assert!(h.query_by_label_contains("° E").is_some() && h.query_by_label_contains("° N").is_some(), "its box in degrees");
+    }
+
+    #[test]
+    fn the_globe_turns_to_the_area_of_a_system_chosen_and_keeps_where_it_was_turned_for_the_same_one() {
+        let mut h = window_on("projectProperties", Offer::All, "EPSG:2056", vec2(1400.0, 900.0));
+        h.run_steps(4);
+        let area = |code: &str| crs_search::lookup(code).and_then(|f| f.bounds);
+        assert_eq!(load(&h.ctx).globe, globe::fitted(area("EPSG:2056")));
+        // Turned by hand, it stays turned while the same system is on the card.
+        let mut st = load(&h.ctx);
+        st.globe.lon = 100.0;
+        store(&h.ctx, st);
+        h.run_steps(3);
+        assert_eq!(load(&h.ctx).globe.lon, 100.0);
+        // Another system turns it to its own area.
+        let mut st = load(&h.ctx);
+        st.selected = Some("EPSG:4326".to_string());
+        store(&h.ctx, st);
+        h.run_steps(3);
+        assert_eq!(load(&h.ctx).globe, globe::fitted(area("EPSG:4326")));
+    }
+
+    #[test]
+    fn the_picture_switches_to_the_flat_map_and_back_and_a_new_window_starts_on_the_globe() {
+        use egui_kittest::kittest::{NodeT, Queryable};
+        let mut h = window_on("projectProperties", Offer::All, "EPSG:2056", vec2(1400.0, 900.0));
+        h.run_steps(4);
+        assert!(!load(&h.ctx).flat);
+        h.get_by_label("Flat").click();
+        h.run_steps(3);
+        assert!(load(&h.ctx).flat);
+        assert!(h.get_by_label("Center on the area").accesskit_node().is_disabled(), "nothing to center on a flat map");
+        h.get_by_label("Globe").click();
+        h.run_steps(3);
+        assert!(!load(&h.ctx).flat);
+        h.get_by_label("Flat").click();
+        h.run_steps(3);
+        open_for(&h.ctx, "projectProperties", Offer::All, "EPSG:2056");
+        assert!(!load(&h.ctx).flat && load(&h.ctx).globe_for.is_none());
+    }
+
+    #[test]
+    fn center_on_the_area_brings_a_turned_globe_back_to_it() {
+        use egui_kittest::kittest::Queryable;
+        let mut h = window_on("projectProperties", Offer::All, "EPSG:2056", vec2(1400.0, 900.0));
+        h.run_steps(4);
+        let fitted = globe::fitted(crs_search::lookup("EPSG:2056").and_then(|f| f.bounds));
+        assert_eq!(load(&h.ctx).globe, fitted);
+        let mut st = load(&h.ctx);
+        st.globe = globe::Globe { lon: -120.0, lat: -40.0, zoom: 7.0 };
+        store(&h.ctx, st);
+        h.run_steps(3);
+        assert_ne!(load(&h.ctx).globe, fitted);
+        h.get_by_label("Center on the area").click();
+        h.run_steps(3);
+        assert_eq!(load(&h.ctx).globe, fitted);
+    }
+
+    #[test]
+    fn the_picture_has_a_name_on_each_view_and_is_turned_to_an_area_across_the_antimeridian() {
+        use egui_kittest::kittest::Queryable;
+        let across = crs_search::catalog().find(|f| f.bounds.is_some_and(|b| b[0] > b[2])).expect("a system across the antimeridian");
+        let mut h = window_on("projectProperties", Offer::All, across.code.as_str(), vec2(1400.0, 900.0));
+        h.run_steps(4);
+        assert_eq!(load(&h.ctx).globe, globe::fitted(across.bounds));
+        assert!(h.query_by_label("Area of use on a globe").is_some());
+        h.get_by_label("Flat").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Area of use on a flat map").is_some() && h.query_by_label("Area of use on a globe").is_none());
+        h.get_by_label("Globe").click();
+        h.run_steps(3);
+        assert!(h.query_by_label("Area of use on a globe").is_some());
     }
 
     #[test]
