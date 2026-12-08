@@ -294,6 +294,101 @@ fn composite_bands_legacy_manifest_selects_and_stages_rasters_in_order() {
     assert_eq!(spec_of(&explicit).unwrap().0.params[0].kind, ParamKind::VectorLayers);
 }
 
+/// The runner's guessed types for three parameters are corrected (#4063), and only while the
+/// manifest still gives the guess.
+#[test]
+fn misread_parameters_get_their_types() {
+    let f = Fixture::new();
+    // The parameters #4063 reports, as `geolibre manifests` 1.8.1 gives them.
+    let pan = json!({"id": "panchromatic_sharpening", "display_name": "Panchromatic Sharpening", "category": "Raster",
+    "defaults": {"output_mode": "packed"},
+    "params": [
+        {"name": "composite", "data_kind": "string", "required": false, "description": "Packed RGB multispectral composite.",
+         "schema": {"kind": "string"}},
+        {"name": "pan", "io_role": "input", "data_kind": "raster", "required": true, "schema": {"kind": "input"}},
+        {"name": "output_mode", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}},
+        {"name": "output", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}}
+    ]});
+    let kinds = |m: &Value| spec_of(m).unwrap().0.params.iter().map(|p| (p.name, p.kind)).collect::<Vec<_>>();
+    assert_eq!(
+        kinds(&pan),
+        [
+            ("composite", ParamKind::RasterLayer),
+            ("pan", ParamKind::RasterLayer),
+            ("output_mode", ParamKind::Choice(&["packed", "bands"])),
+            ("output", ParamKind::Text)
+        ]
+    );
+    let (spec, meta) = spec_of(&pan).unwrap();
+    assert_eq!(spec.params.iter().find(|p| p.name == "output_mode").map(|p| p.default), Some("\"packed\""));
+    // Straight to `prepare_with`, as a run of a registered GeoLibre tool goes: `resolve_params` only
+    // fills its defaults, but checks the choices and checkboxes of a tool it doesn't know.
+    let argv = |params: Value| prepare_with(&spec, &meta, &f, &params).unwrap().argv("/work");
+    // The composite is staged as a layer, and `bands` reaches the runner; one output comes back.
+    let j = prepare_with(&spec, &meta, &f, &json!({"composite": "dem", "pan": "embedded", "output_mode": "bands"})).unwrap();
+    assert_eq!(
+        j.argv("/work"),
+        ["--composite=/work/in0-dem.tif", "--pan=/work/in1-embedded.tif", "--output_mode=bands", "--output=/work/output.tif"]
+    );
+    assert_eq!(j.outputs, [("output.tif".to_string(), "Panchromatic Sharpening".to_string())]);
+    // The default is left to the runner, as for any option.
+    assert_eq!(argv(json!({"pan": "dem", "output_mode": "packed"})), ["--pan=/work/in0-dem.tif", "--output=/work/output.tif"]);
+
+    let clip = json!({"id": "clip_raster_to_polygon", "display_name": "Clip Raster To Polygon", "category": "Raster",
+    "defaults": {"maintain_dimensions": false},
+    "params": [
+        {"name": "input", "io_role": "input", "data_kind": "raster", "required": true, "schema": {"kind": "input"}},
+        {"name": "maintain_dimensions", "io_role": "input", "data_kind": "raster", "required": false,
+         "description": "Preserve original raster dimensions.", "schema": {"kind": "input", "cardinality": "single"}},
+        {"name": "output", "io_role": "output", "data_kind": "raster", "required": false, "schema": {"kind": "output"}}
+    ]});
+    let (spec, meta) = spec_of(&clip).unwrap();
+    let field = spec.params.iter().find(|p| p.name == "maintain_dimensions").unwrap();
+    assert_eq!((field.kind, field.default), (ParamKind::Bool, "false"));
+    let flag = |v: Value| {
+        let j = prepare_with(&spec, &meta, &f, &json!({"input": "dem", "maintain_dimensions": v})).unwrap();
+        j.argv("/work").into_iter().filter(|a| a.starts_with("--maintain_dimensions")).collect::<Vec<_>>()
+    };
+    // `true` was refused as a list of layer names; the form sends it as text.
+    assert_eq!(flag(json!(true)), ["--maintain_dimensions=true"]);
+    assert_eq!(flag(json!(" true ")), ["--maintain_dimensions=true"]);
+    // False is the default and null is none: the runner's own default, as for other checkboxes.
+    assert!(flag(json!(false)).is_empty() && flag(json!("false")).is_empty() && flag(Value::Null).is_empty());
+    // Not a boolean: RustGIS passes it as given, as it does every GeoLibre option's value (#406).
+    assert_eq!(flag(json!("yes")), ["--maintain_dimensions=yes"]);
+
+    // A runner that declares a type other than the guess is read as it says.
+    let mut declared = pan.clone();
+    declared["params"][0] = json!({"name": "composite", "io_role": "input", "data_kind": "vector", "schema": {"kind": "input"}});
+    declared["params"][2] = json!({"name": "output_mode", "data_kind": "string", "schema": {"kind": "string"}});
+    assert_eq!(
+        kinds(&declared),
+        [
+            ("composite", ParamKind::VectorLayer),
+            ("pan", ParamKind::RasterLayer),
+            ("output_mode", ParamKind::Text),
+            ("output", ParamKind::Text)
+        ]
+    );
+    let mut declared = clip.clone();
+    declared["params"][1] = json!({"name": "maintain_dimensions", "data_kind": "string", "schema": {"kind": "string"}});
+    assert_eq!(
+        kinds(&declared),
+        [("input", ParamKind::RasterLayer), ("maintain_dimensions", ParamKind::Text), ("output", ParamKind::Text)]
+    );
+    // Another tool's parameters of these names keep the runner's reading.
+    let mut other = pan;
+    other["id"] = json!("other_tool");
+    assert_eq!(kinds(&other), [("composite", ParamKind::Text), ("pan", ParamKind::RasterLayer), ("output", ParamKind::Text)]);
+    assert_eq!(spec_of(&other).unwrap().1.params.iter().filter(|p| p.role == Role::Output).count(), 2);
+    let mut other = clip;
+    other["id"] = json!("other_tool");
+    assert_eq!(
+        kinds(&other),
+        [("input", ParamKind::RasterLayer), ("maintain_dimensions", ParamKind::RasterLayer), ("output", ParamKind::Text)]
+    );
+}
+
 #[test]
 fn composite_bands_runner_preserves_selected_band_order() {
     let Some(mut f) = setup() else { return };

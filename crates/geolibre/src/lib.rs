@@ -245,6 +245,32 @@ fn field_kind(name: &str) -> Option<ParamKind> {
     }
 }
 
+/// What the runner's guess makes of a parameter it has no type for, corrected (#4063).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Misread {
+    /// A choice of these values, guessed an output file.
+    Choice(&'static [&'static str]),
+    /// A checkbox, guessed an input raster.
+    Bool,
+    /// One raster layer, guessed text.
+    Raster,
+}
+
+/// The runner (GeoLibre 1.8.x) guesses the type of a parameter its tool doesn't declare from the
+/// name and description, and gets these wrong (#4063): a name starting with `output` makes an
+/// output file, the word "raster" in a description makes an input raster, and `composite`'s
+/// description has neither word, so it stays text. Each is corrected only while the manifest
+/// still gives that guess (`role` and `data` are its `io_role` and `data_kind`), so a runner that
+/// declares another type wins.
+fn misread(id: &str, name: &str, role: Option<&str>, data: Option<&str>) -> Option<Misread> {
+    match (id, name, role, data) {
+        ("panchromatic_sharpening", "output_mode", Some("output"), _) => Some(Misread::Choice(&["packed", "bands"])),
+        ("panchromatic_sharpening", "composite", None, Some("string")) => Some(Misread::Raster),
+        ("clip_raster_to_polygon", "maintain_dimensions", Some("input"), Some("raster")) => Some(Misread::Bool),
+        _ => None,
+    }
+}
+
 /// Builds the form and staging metadata together, including legacy Composite Bands inputs.
 fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
     let id = m.get("id")?.as_str()?;
@@ -266,8 +292,17 @@ fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
             && schema.and_then(|s| s.get("kind")).and_then(Value::as_str) == Some("string");
         // Raster Calculator takes several rasters, though GeoLibre 1.8.1 calls the input single.
         let calculator_inputs = id == CALCULATOR && pname == "inputs";
-        let data = if composite_inputs { Data::Raster } else { Data::of(p.get("data_kind").and_then(Value::as_str).unwrap_or("")) };
+        let misread = misread(id, pname, p.get("io_role").and_then(Value::as_str), p.get("data_kind").and_then(Value::as_str));
+        let data = match misread {
+            Some(Misread::Raster) => Data::Raster,
+            Some(Misread::Bool) => Data::Bool,
+            Some(Misread::Choice(_)) => Data::Other,
+            None if composite_inputs => Data::Raster,
+            None => Data::of(p.get("data_kind").and_then(Value::as_str).unwrap_or("")),
+        };
         let role = match p.get("io_role").and_then(Value::as_str) {
+            _ if misread == Some(Misread::Raster) => Role::Input,
+            _ if misread.is_some() => Role::Option,
             None if composite_inputs => Role::Input,
             Some("input") => Role::Input,
             Some("output") => Role::Output,
@@ -285,6 +320,7 @@ fn spec_of(m: &Value) -> Option<(ToolSpec, Meta)> {
             continue;
         }
         let kind = match role {
+            _ if let Some(Misread::Choice(options)) = misread => ParamKind::Choice(options),
             // Several layers, picked in order in the form (#270); files typed in go as text.
             Role::Input if many => match data {
                 Data::Raster => ParamKind::RasterLayers,
